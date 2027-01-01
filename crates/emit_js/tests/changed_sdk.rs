@@ -6,6 +6,7 @@ use dartforge_elements::model::LibraryId;
 use dartforge_elements::sdk::SdkLayout;
 use dartforge_types::table::{CoreTypes, TypeTable};
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 /// What the analysis of the whole SDK of `sdk` says of `files`: the text and the
@@ -65,24 +66,52 @@ fn diagnostics(sdk: &SdkLayout, files: &[PathBuf]) -> BTreeMap<PathBuf, Vec<(Str
     found
 }
 
-/// The diagnostics of the changed files of `changed` that `original` does not have.
-fn introduced(original: &SdkLayout, changed: &SdkLayout) -> Vec<String> {
-    let files: Vec<PathBuf> = changed.replacements.keys().cloned().collect();
-    assert!(!files.is_empty());
-    let mut before = diagnostics(original, &files);
-    let mut out = Vec::new();
-    for (file, found) in diagnostics(changed, &files) {
-        let known = before.entry(file.clone()).or_default();
-        for d in found {
-            if let Some(i) = known.iter().position(|k| *k == d) {
-                known.swap_remove(i);
-            } else {
-                out.push(format!("{}: {}: {}", file.display(), d.0, d.1));
+/// For each SDK of `changed`, the diagnostics of its changed files that `original`
+/// does not have.
+fn introduced(original: &SdkLayout, changed: &[SdkLayout]) -> Vec<Vec<String>> {
+    let files = |sdk: &SdkLayout| sdk.replacements.keys().cloned().collect::<Vec<_>>();
+    let all: Vec<PathBuf> = changed.iter().flat_map(files).collect();
+    let before = diagnostics(original, &all);
+    (changed.iter())
+        .map(|sdk| {
+            let files = files(sdk);
+            assert!(!files.is_empty());
+            let mut before = before.clone();
+            let mut out = Vec::new();
+            for (file, found) in diagnostics(sdk, &files) {
+                let known = before.entry(file.clone()).or_default();
+                for d in found {
+                    if let Some(i) = known.iter().position(|k| *k == d) {
+                        known.swap_remove(i);
+                    } else {
+                        out.push(format!("{}: {}: {}", file.display(), d.0, d.1));
+                    }
+                }
             }
-        }
-    }
-    out
+            out
+        })
+        .collect()
 }
+
+/// `changed` with a mistake of types in the file of the tear-off of `toString`:
+/// the function that `JS` returns has no type.
+fn with_a_mistake(mut changed: SdkLayout, dir: &Path) -> SdkLayout {
+    let (_, patched) = (changed.replacements.iter_mut())
+        .find(|(original, _)| original.ends_with("private/ddc_runtime/operations.dart"))
+        .expect("the changed operations.dart");
+    let text = std::fs::read_to_string(&*patched).unwrap();
+    let typed: Vec<_> = text.match_indices("final tear = JS<").collect();
+    assert_eq!(typed.len(), 1, "the tear-off of toString");
+    let start = typed[0].0 + "final tear = JS".len();
+    let end = start + text[start..].find("('!', ").unwrap();
+    *patched = dir.join("operations_with_a_mistake.dart");
+    std::fs::write(&*patched, format!("{}{}", &text[..start], &text[end..])).unwrap();
+    changed
+}
+
+/// The first file that the WebAssembly target takes from the SDK. Dart 3.14 does not
+/// have it: its patches of `dart:io` and `dart:isolate` are in `_internal/wasm/common`.
+const WASM_FILE: &str = "_internal/wasm/lib/io_patch.dart";
 
 #[test]
 fn the_changed_files_of_the_sdk_have_no_new_diagnostic() {
@@ -90,18 +119,38 @@ fn the_changed_files_of_the_sdk_have_no_new_diagnostic() {
         let lib = SdkLayout::discover().expect("an SDK");
         let web = SdkLayout::load(&lib, "dartdevc").unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let mut found = Vec::new();
-        for legacy_browsers in [false, true] {
+        let patched = |legacy_browsers| {
             let mut changed = SdkLayout::load(&lib, "dartdevc").unwrap();
             dartforge_emit_js::sdk_patches::apply(&mut changed, dir.path(), legacy_browsers);
-            found.extend(introduced(&web, &changed));
-        }
+            changed
+        };
+        let control = with_a_mistake(patched(false), dir.path());
+        let mut found = introduced(&web, &[patched(false), patched(true), control]);
+        // Without this the test could pass because it reads the original files.
+        let mistake = found.pop().unwrap();
+        assert!(
+            mistake.iter().any(|d| !found[0].contains(d)),
+            "the mistake put in operations.dart was not seen: {mistake:?}"
+        );
         let vm = SdkLayout::load(&lib, "vm").unwrap();
         let overlay = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../native_sdk");
-        for target in ["dartforge_native", "dartforge_wasm"] {
-            let changed = SdkLayout::load_with_overlay(&lib, &overlay, target).unwrap();
-            found.extend(introduced(&vm, &changed));
+        let load = |target| SdkLayout::load_with_overlay(&lib, &overlay, target);
+        let mut changed = vec![load("dartforge_native").unwrap()];
+        match load("dartforge_wasm") {
+            Ok(sdk) => changed.push(sdk),
+            // Until `dartforge_wasm` names the files of Dart 3.14, as `versions."3.14"` of
+            // its section. It is read as soon as it loads; any other error is a failure.
+            Err(e) if !lib.join(WASM_FILE).exists() && e.contains(WASM_FILE) => {
+                // Not `eprintln!`, which the harness hides when the test passes.
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "SKIPPED: dartforge_wasm, because this SDK has no such file: {e}"
+                );
+            }
+            Err(e) => panic!("{e}"),
         }
+        found.extend(introduced(&vm, &changed));
+        let mut found = found.concat();
         found.sort();
         found.dedup();
         assert!(found.is_empty(), "{}:\n{}", found.len(), found.join("\n"));
