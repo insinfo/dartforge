@@ -195,8 +195,54 @@ jobs:
           name: The programs of the change against the VM
           no_output_timeout: 30m
           command: bash scripts/short-corpus.sh
+      # Proof only: the four programs under ARC.
+      - run:
+          name: ARC
+          when: always
+          no_output_timeout: 40m
+          command: |
+            set -uo pipefail
+            export DARTFORGE_BIN=$PWD/target/release/dartforge
+            bad=0; mkdir -p short-reports; h=./target/release/dartforge-differential
+            for p in 931_ 938_ 939_ 940_ 969_ 970_ 971_ 972_ 973_ 974_ 975_ 976_ 977_ 978_ 979_; do
+              for m in "--native" "--native --gc-stress" "--native --optimize" "--native --optimize --gc-stress"; do
+                r=short-reports/arc-$p.txt
+                DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 $h $m --exec-limit 120 --corpus corpus/native --filter $p --jobs 2 --quiet > $r 2>&1 || true
+                echo "== arc $p $m"; grep -E '^(DartForge |FAIL|DART!)' $r | cut -c1-300
+                grep -q '^DartForge native: *1/1 ok' $r || { tail -20 $r; bad=1; }
+              done
+            done
+            exit $bad
       - store_artifacts:
           path: short-reports
+
+  # Proof only: the unit tests of the native emitter and of the runtime.
+  native-unit:
+    executor: rust
+    steps:
+      - prepare
+      - llvm
+      - run:
+          name: Tests of dartforge-emit-native and dartforge-runtime
+          no_output_timeout: 50m
+          command: >-
+            PATH=/usr/lib/llvm-22/bin:$PATH
+            cargo test --locked --release --no-fail-fast -p dartforge-emit-native -p dartforge-runtime
+            --features dartforge-emit-native/embedded-llvm -- --include-ignored
+      - run:
+          name: The changed files of the SDK have no new diagnostic
+          when: always
+          no_output_timeout: 30m
+          command: |
+            t() { DARTFORGE_DART_SDK=$1 DART_SDK=$1 DARTFORGE_SDK_LIB=$1/lib cargo test --locked --release -p dartforge-emit-js --test changed_sdk -- --include-ignored; }
+            bad=0
+            echo "== SDK 3.6.2"; t /opt/dart-sdk || bad=1
+            curl -sSfL -o /tmp/dart314.zip https://storage.googleapis.com/dart-archive/channels/stable/release/3.14.5/sdk/dartsdk-linux-x64-release.zip
+            mkdir -p /tmp/dart314; unzip -q /tmp/dart314.zip -d /tmp/dart314
+            echo "== SDK 3.14.5"; t /tmp/dart314/dart-sdk > /tmp/out.txt 2>&1 || true
+            bash scripts/changed-sdk-known.sh /tmp/out.txt scripts/changed-sdk-known.txt || bad=1
+            exit $bad
+      - save
 
 workflows:
   tests:
@@ -228,3 +274,4 @@ workflows:
     jobs:
       - short
       - short-tests
+      - native-unit

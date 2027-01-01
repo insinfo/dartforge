@@ -1802,7 +1802,7 @@ fn producer_live(reachability: &Reach, patterns: &str) -> bool {
 
 /// `pattern` (a [`Summary::guarded_refs`] pattern: `*` for any text at either
 /// end) matches the node name `name`.
-fn name_matches(pattern: &str, name: &str) -> bool {
+pub(crate) fn name_matches(pattern: &str, name: &str) -> bool {
     match (pattern.strip_prefix('*'), pattern.strip_suffix('*')) {
         (Some(rest), _) if rest.ends_with('*') => name.contains(&rest[..rest.len() - 1]),
         (Some(suffix), _) => name.ends_with(suffix),

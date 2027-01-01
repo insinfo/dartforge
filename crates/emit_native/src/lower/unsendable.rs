@@ -10,6 +10,9 @@
 //! The compiler knows the whole hierarchy, so it writes one line per such class
 //! in the RTI table (`U<class> <kind> …`, read by `runtime/src/ports.rs`) and
 //! sending a message costs the one lookup by class it already did.
+//!
+//! The same table marks the one class that does go, but whose text is not a
+//! value: `StringBuffer` writes into the string it holds (`U<class> T`).
 
 use crate::context::Context;
 use dartforge_elements::model::ClassId;
@@ -19,7 +22,8 @@ use dartforge_frontend::ast::{Annotation, DeclKind};
 ///
 /// * `U<class> M <uri> <name>`: marked, refused with the library and the name;
 /// * `U<class> K <kind>`: refused as `(object is a <kind>)`;
-/// * `U<class> S <kind>`: the same, only while the first field is not `null`.
+/// * `U<class> S <kind>`: the same, only while the first field is not `null`;
+/// * `U<class> T`: sent, with a copy of the string of its first field.
 pub(super) fn line(ctx: &Context, c: ClassId) -> Option<String> {
     let id = ctx.class_id_of(c)?;
     let class = &ctx.program.classes[c.0 as usize];
@@ -41,6 +45,9 @@ pub(super) fn line(ctx: &Context, c: ClassId) -> Option<String> {
             return Some(format!("U{id} {k} {text}\n"));
         }
     }
+    if extends_string_buffer(ctx, c) {
+        return Some(format!("U{id} T\n"));
+    }
     let ancestors = ctx.outline.hierarchy.get(c);
     let marked = is_marked(ctx, c)
         || ancestors.is_some_and(|d| d.supertypes.keys().any(|&s| is_marked(ctx, s)));
@@ -53,6 +60,22 @@ pub(super) fn line(ctx: &Context, c: ClassId) -> Option<String> {
         (uri, _) => uri.replace(' ', "%20"),
     };
     Some(format!("U{id} M {uri} {name}\n"))
+}
+
+/// `c` is `StringBuffer` or extends it: the first field of its objects is the
+/// text buffer of `native_sdk/core/string_buffer_patch.dart`, which every
+/// `write` changes in place. A class that only implements it has no buffer.
+fn extends_string_buffer(ctx: &Context, c: ClassId) -> bool {
+    std::iter::successors(Some(c), |c| {
+        ctx.program.classes[c.0 as usize].supertype_class
+    })
+    .any(|c| {
+        let class = &ctx.program.classes[c.0 as usize];
+        let library = ctx.program.library(class.library);
+        library.is_sdk
+            && library.uri == "dart:core"
+            && ctx.symbol_name(class.name) == "StringBuffer"
+    })
 }
 
 /// Class `c` carries the mark itself.
