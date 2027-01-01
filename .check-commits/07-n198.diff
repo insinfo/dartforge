@@ -1,0 +1,55 @@
+diff --git a/corpus/js/838_searches_from_the_middle_of_a_pair.dart b/corpus/js/838_searches_from_the_middle_of_a_pair.dart
+new file mode 100644
+index 000000000..45bd5b854
+--- /dev/null
++++ b/corpus/js/838_searches_from_the_middle_of_a_pair.dart
+@@ -0,0 +1,24 @@
++// ddc-wrong: `allMatches` never ends when it starts in the middle of a pair and the match is empty
++// prod-follows-vm: dart2js has the same endless loop, in 3.6.2 and 3.14.5 (UP107)
++// A search that starts between the two halves of a surrogate pair, with `unicode: true`, starts at
++// the pair; without it, at the position given. `take` ends the loop of the official JavaScript.
++// The pairs are in groups: the V8 of Node 22 searches a pattern that is only text from the position given.
++List<String> all(RegExp r, String s, int start) =>
++    [for (final m in r.allMatches(s, start).take(20)) '${m.start}-${m.end}'];
++
++void main() {
++  const s = '\u{1F600}x\u{1F601}\u{1F601}';
++  for (final unicode in [true, false]) {
++    for (final source in ['.', 'x?', '[^x]', r'(?:\u{1F600})', '(?:\u{1F601})', r'$', '^', '^.', r'(?<=x).', r'\b', '']) {
++      final r = RegExp(source, unicode: unicode);
++      print('$unicode "$source" ${[for (var i = 0; i <= s.length; i++) all(r, s, i)]}');
++      print([for (var i = 0; i <= s.length; i++) r.matchAsPrefix(s, i)?.start]);
++      print('${r.firstMatch(s)?.end} ${s.indexOf(r, 1)} ${s.lastIndexOf(r)} ${s.split(r).length} '
++          '${s.replaceFirst(r, '-', 1).length}');
++    }
++  }
++  const lone = '\u{1F600}'; // Its first half after a first half.
++  final broken = '${lone[0]}$lone${lone[1]}';
++  final any = RegExp('.', unicode: true);
++  print([for (var i = 0; i <= broken.length; i++) all(any, broken, i)]);
++}
+diff --git a/crates/runtime/src/regexp.rs b/crates/runtime/src/regexp.rs
+index 01fb8133a..2a4aaf986 100644
+--- a/crates/runtime/src/regexp.rs
++++ b/crates/runtime/src/regexp.rs
+@@ -1550,6 +1550,8 @@ fn search<U: Copy + Into<u32>>(m: &mut ReMachine<'_, U>, start: usize, sticky: b
+             return Some((start - 1, end));
+         }
+     }
++    // A search from the middle of a pair begins at the pair, as in the VM.
++    let start = start - usize::from(!sticky && m.inside_pair(start));
+     for i in start..=m.s.len() {
+         let possible = p.first.is_none_or(|t| m.read(i).is_some_and(|(c, _)| p.accepts(t, c)));
+         if possible && let Some(end) = m.run(i) {
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index dfeaf3c6f..71cd936ac 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -122,6 +122,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N186 cadeia inteira de `?.` e `?[]` | feito | Resultado errado: com `a` nulo, `a?[0](x)`, `a?.f(x)(y)` e `a?.f!(x)` lançavam em vez de dar `null`, porque o encerramento da cadeia não alcançava a chamada do valor; o mesmo num acesso a lista de `dart:typed_data`. Caso: `corpus/native` 326. |
+ | N196 argumento omitido em chamada pela tabela de métodos | feito | Resultado errado sem aviso: com `calc(int x, [int step = 10])` na interface e `[int step = 100]` na classe, `i.calc(5)` usava o 10 da interface quando a chamada ia pela tabela de métodos: mais de quatro implementações do membro, ou alguma classe que responde por `noSuchMethod`. A chamada passa agora só os argumentos escritos, e o método que roda preenche os seus. Caso: `corpus/js` 835. |
+ | N197 `x[i] += v` com `[]` e `[]=` de interfaces diferentes | feito | Programa válido recusado: com `[]=` declarado na interface e `[]` herdado de outra, a atribuição composta dava `missing operator []`. Caso: `corpus/js` 837. |
++| N198 busca com `unicode: true` a partir do meio de um par | feito | Resultado errado: `RegExp(…, unicode: true)` que começa entre as duas metades de um par substituto não recuava ao começo do par, como faz a VM. Caso: `corpus/js` 838. |
+ 
+ ## JIT
+ 

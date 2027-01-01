@@ -1,0 +1,117 @@
+diff --git a/corpus/js/837_index_operators_of_two_interfaces.dart b/corpus/js/837_index_operators_of_two_interfaces.dart
+new file mode 100644
+index 000000000..67bc7269f
+--- /dev/null
++++ b/corpus/js/837_index_operators_of_two_interfaces.dart
+@@ -0,0 +1,72 @@
++// `x[i] += v` when `[]` and `[]=` come from different interfaces of the class of `x`.
++abstract interface class Readable<T> {
++  T operator [](int i);
++}
++
++abstract interface class Writable<T> {
++  void operator []=(int i, T v);
++}
++
++abstract interface class ReadWrite implements Readable<int>, Writable<int> {}
++
++abstract interface class WriteAndRead implements Readable<int> {
++  void operator []=(int i, int v);
++}
++
++abstract interface class ReadAndWrite implements Writable<int> {
++  int operator [](int i);
++}
++
++abstract interface class Texts implements Readable<String?>, Writable<String?> {}
++
++class Store implements ReadWrite, WriteAndRead, ReadAndWrite {
++  final List<int> data;
++  final List<String> ops = [];
++  Store(this.data);
++  @override
++  int operator [](int i) {
++    ops.add('get $i');
++    return data[i];
++  }
++
++  @override
++  void operator []=(int i, int v) {
++    ops.add('set $i $v');
++    data[i] = v;
++  }
++}
++
++class Names implements Texts {
++  final Map<int, String?> names = {};
++  @override
++  String? operator [](int i) => names[i];
++  @override
++  void operator []=(int i, String? v) => names[i] = v;
++}
++
++T step<T>(List<String> ops, String tag, T v) {
++  ops.add(tag);
++  return v;
++}
++
++int add<T extends ReadWrite>(T x) => x[0] += 7;
++
++void main() {
++  final s = Store([10, 20, 30]);
++  final ReadWrite a = s;
++  final WriteAndRead b = s;
++  final ReadAndWrite c = s;
++  print(step(s.ops, 'a', a)[step(s.ops, 'i', 0)] += step(s.ops, 'v', 5));
++  print('${a[1]++} ${++a[2]} ${a[0]--}');
++  print(step(s.ops, 'b', b)[step(s.ops, 'i', 1)] *= 2);
++  print(step(s.ops, 'c', c)[step(s.ops, 'i', 2)] ~/= 3);
++  print(add(s));
++  b[0] <<= 1;
++  print('${s.data} ${s.ops}');
++  final Texts t = Names();
++  print(t[0] ??= 'first');
++  print(t[0] ??= step(s.ops, 'never', 'second'));
++  t[0] = '${t[0]}!';
++  final Texts? none = null;
++  print('${none?[0] ??= 'x'} ${t[0]} ${s.ops.last}');
++}
+diff --git a/crates/emit_native/src/lower/assignment.rs b/crates/emit_native/src/lower/assignment.rs
+index e9986f4c0..3e0c04b93 100644
+--- a/crates/emit_native/src/lower/assignment.rs
++++ b/crates/emit_native/src/lower/assignment.rs
+@@ -1023,10 +1023,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 // members.
+                 if let Some(set) = self.program_operator(*t, "[]=") {
+                     let cur = if composite {
+-                        let Some(get) = self.program_operator(*t, "[]") else {
+-                            return self.unsupported("missing operator []", span);
+-                        };
+-                        Some(self.call_member(t_op.clone(), get, &[(None, i_op.clone())], span))
++                        let args = [(None, i_op.clone())];
++                        // `[]` may come from another interface than `[]=`.
++                        Some(match self.program_operator(*t, "[]") {
++                            Some(get) => self.call_member(t_op.clone(), get, &args, span),
++                            None => self.call_by_name_typed(
++                                t_op.clone(),
++                                *t,
++                                super::sdk_source::AccessKind::Call,
++                                "[]",
++                                &args,
++                            ),
++                        })
+                     } else {
+                         None
+                     };
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index 1a482f0a6..8387fcd6f 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -121,6 +121,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N185 `for` com padrão tinha uma só variável | feito | Resultado errado sem aviso: em `for (var (i, n) = (0, 3); i < n; i++)`, a closure criada no corpo via a variável da última volta, no comando e em literais de coleção. Cada volta ganha as suas variáveis, como no `for` comum. Caso: `corpus/js` 824. |
+ | N186 cadeia inteira de `?.` e `?[]` | feito | Resultado errado: com `a` nulo, `a?[0](x)`, `a?.f(x)(y)` e `a?.f!(x)` lançavam em vez de dar `null`, porque o encerramento da cadeia não alcançava a chamada do valor; o mesmo num acesso a lista de `dart:typed_data`. Caso: `corpus/native` 326. |
+ | N196 argumento omitido em chamada pela tabela de métodos | feito | Resultado errado sem aviso: com `calc(int x, [int step = 10])` na interface e `[int step = 100]` na classe, `i.calc(5)` usava o 10 da interface quando a chamada ia pela tabela de métodos: mais de quatro implementações do membro, ou alguma classe que responde por `noSuchMethod`. A chamada passa agora só os argumentos escritos, e o método que roda preenche os seus. Caso: `corpus/js` 835. |
++| N197 `x[i] += v` com `[]` e `[]=` de interfaces diferentes | feito | Programa válido recusado: com `[]=` declarado na interface e `[]` herdado de outra, a atribuição composta dava `missing operator []`. Caso: `corpus/js` 837. |
+ 
+ ## JIT
+ 

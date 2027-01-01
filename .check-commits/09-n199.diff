@@ -1,0 +1,482 @@
+diff --git a/corpus/native/836_continuations_registered_in_the_zone.dart b/corpus/native/836_continuations_registered_in_the_zone.dart
+new file mode 100644
+index 000000000..97808d79c
+--- /dev/null
++++ b/corpus/native/836_continuations_registered_in_the_zone.dart
+@@ -0,0 +1,102 @@
++// The continuations of the `await`s of an activation are registered in its zone, once: one unary
++// and one binary callback, whatever the number of `await`s. The root zone registers nothing.
++import 'dart:async';
++
++var _unary = 0, _binary = 0, _nullary = 0, _runs = 0, _binaryRuns = 0;
++
++final spec = ZoneSpecification(
++  registerCallback: <R>(self, parent, zone, f) {
++    _nullary++;
++    return parent.registerCallback(zone, f);
++  },
++  registerUnaryCallback: <R, T>(self, parent, zone, f) {
++    _unary++;
++    return parent.registerUnaryCallback<R, T>(zone, (T x) => f(x));
++  },
++  registerBinaryCallback: <R, A, B>(self, parent, zone, f) {
++    _binary++;
++    return parent.registerBinaryCallback<R, A, B>(zone, (A a, B b) => f(a, b));
++  },
++  runUnary: <R, T>(self, parent, zone, f, x) {
++    _runs++;
++    return parent.runUnary(zone, f, x);
++  },
++  runBinary: <R, A, B>(self, parent, zone, f, a, b) {
++    _binaryRuns++;
++    return parent.runBinary(zone, f, a, b);
++  },
++);
++
++class Own implements Future<int> {
++  final Future<int> of;
++  Own(this.of);
++  @override
++  Future<R> then<R>(FutureOr<R> Function(int) f, {Function? onError}) => of.then(f, onError: onError);
++  @override
++  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
++}
++
++Future<void> count(String name, FutureOr<Object?> Function() body) async {
++  _unary = _binary = _nullary = _runs = _binaryRuns = 0;
++  Object? result;
++  try {
++    result = await runZoned(() async => body(), zoneSpecification: spec);
++  } catch (e) {
++    result = 'threw $e';
++  }
++  print('$name $result unary $_unary binary $_binary runs $_runs $_binaryRuns');
++}
++
++Stream<int> stream(int n) async* {
++  for (var i = 0; i < n; i++) {
++    yield await i + await Future.value(1);
++  }
++}
++
++Future<void> main() async {
++  await count('none', () async => 1);
++  await count('value', () async => await 1);
++  await count('three values', () async => await 1 + await 2 + await 3);
++  await count('completed', () async {
++    final f = Future.value(4);
++    await null;
++    return await f + await f;
++  });
++  await count('pending', () async {
++    final c = Completer<int>();
++    scheduleMicrotask(() => c.complete(21));
++    final v = await c.future;
++    return v * 2;
++  });
++  await count('error', () async {
++    final c = Completer<int>();
++    scheduleMicrotask(() => c.completeError('e'));
++    try {
++      return await c.future;
++    } catch (e) {
++      return 'caught $e';
++    }
++  });
++  await count('uncaught', () async {
++    await null;
++    throw 'late';
++  });
++  await count('own future', () async => await Own(Future.value(7)));
++  await count('async*', () async {
++    var sum = 0;
++    await for (final x in stream(3)) {
++      sum += x;
++    }
++    return sum;
++  });
++  // Another zone at the first `await`: the one of the activation.
++  final zone = Zone.current.fork(specification: spec, zoneValues: {#k: 'inner'});
++  _unary = 0;
++  final v = await zone.run(() async {
++    await null;
++    final a = Zone.current[#k];
++    await Zone.root.run(() async => await null);
++    return '$a ${Zone.current[#k]}';
++  });
++  print('$v $_unary ${Zone.current[#k]}');
++}
+diff --git a/crates/emit_native/src/lower/async_sm.rs b/crates/emit_native/src/lower/async_sm.rs
+index 17ff8cb4a..5cda76d31 100644
+--- a/crates/emit_native/src/lower/async_sm.rs
++++ b/crates/emit_native/src/lower/async_sm.rs
+@@ -6,13 +6,13 @@
+ //!
+ //! * **the stub `f`** (the usual symbol): creates the **frame** — a heap
+ //!   object —, the `Completer` (`_makeAsyncAwaitCompleter`), the closure of the body
+-//!   (registered in the zone by `_wrapBody`) and starts the body
++//!   (guarded by `_wrapBody`) and starts the body
+ //!   synchronously (`_asyncStartSync`), returning `completer.future`;
+ //! * **the body `f$async(env, code, result)`**, a closure with the
+ //!   frame in its environment. The entry block reads the frame and jumps on the
+ //!   `state` kept in it: 0 is the start; each `await` is a state.
+ //!
+-//! **`await e`.** Writes state `k` into the frame, calls `_asyncAwait(e,
++//! **`await e`.** Writes state `k` into the frame, calls `_asyncAwaitIn(e,
+ //! body)` and **returns**; the resumption block `R_k` is only reached by the
+ //! `switch` of the entry, when the `Future` completes and calls the body again.
+ //! With `code == 1` (`_ERROR`) the `result` is an `_DfAsyncError`: the error is
+@@ -115,7 +115,7 @@ pub struct AsyncState {
+     /// `sync*`: the iterator that calls the body (a parameter; null for the others).
+     pub iterator: Operand,
+     pub frame: Operand,
+-    /// The body closure registered in the zone (the one `_asyncAwait` receives).
++    /// The body closure (the one `_asyncAwaitIn` receives).
+     pub body: Operand,
+     /// The `Completer` (`async`) or the controller of the stream (`async*`).
+     pub completer: Operand,
+@@ -725,8 +725,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         }
+     }
+ 
+-    /// The body closure over the frame, registered in the zone
+-    /// (`_wrapBody`) and kept in the frame.
++    /// The body closure over the frame, guarded (`_wrapBody`) and kept in the frame.
+     fn close_body(&mut self, frame: Operand, symbol_ent: String, span: Span) -> Operand {
+         let env = self.emit(
+             Instruction::AllocEnv {
+@@ -1204,9 +1203,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         }
+         let st = self.async_state.as_ref().expect("async body");
+         let (frame, fn_body) = (st.frame.clone(), st.body.clone());
+-        // An `async` body reuses the continuations kept in its completer
+-        // (`_asyncAwaitIn`); `async*` keeps `_asyncAwait`.
+-        let completer = (st.ty == BodyType::Async).then(|| st.completer.clone());
++        // The completer of an `async` body, or the controller of an `async*`
++        // one, keeps the continuations of the activation.
++        let state = st.completer.clone();
+         let k = st.resumptions.len() as i64 + 1;
+         let awaitable = check.map(|r| {
+             let ty = self.recipe_rti(&r);
+@@ -1219,24 +1218,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             e.waits.push((k, position));
+         }
+         self.store_position(frame, Q_STATE, Operand::Constant(Constant::Int(k)));
+-        match (completer, awaitable) {
+-            (Some(completer), None) => {
+-                self.call_support("_asyncAwaitIn", vec![v, fn_body, completer], span);
+-            }
+-            (None, None) => {
+-                self.call_support("_asyncAwait", vec![v, fn_body], span);
+-            }
+-            (Some(completer), Some(awaitable)) => {
+-                self.call_support(
+-                    "_asyncAwaitCheckedIn",
+-                    vec![v, fn_body, completer, awaitable],
+-                    span,
+-                );
+-            }
+-            (None, Some(awaitable)) => {
+-                self.call_support("_asyncAwaitChecked", vec![v, fn_body, awaitable], span);
+-            }
+-        }
++        match awaitable {
++            None => self.call_support("_asyncAwaitIn", vec![v, fn_body, state], span),
++            Some(awaitable) => self.call_support(
++                "_asyncAwaitCheckedIn",
++                vec![v, fn_body, state, awaitable],
++                span,
++            ),
++        };
+         let suspends = self.current_block;
+         self.terminate_raw(Operand::Constant(Constant::Null));
+         let resumption = self.register_resumption(k, suspends);
+diff --git a/docs/NATIVO-PLANO.md b/docs/NATIVO-PLANO.md
+index de0d5ae8f..4fc027478 100644
+--- a/docs/NATIVO-PLANO.md
++++ b/docs/NATIVO-PLANO.md
+@@ -1112,9 +1112,10 @@ mediu.
+ (`rewrite_async.dart`) e os apoios do `async_patch` de δ: o stub cria o
+ quadro (um objeto do heap), o `Completer`
+ (`_makeAsyncAwaitCompleter<T>`, `T` o tipo do valor do `Future`), a closure
+-do corpo registrada na zona (`_wrapBody`) e começa por
++do corpo (`_wrapBody`; quem registra na zona as continuações é o primeiro `await`,
++como na VM) e começa por
+ `_asyncStartSync`. O corpo `f$async(env, código, resultado)` salta pelo estado
+-guardado no quadro; `await e` grava o estado, chama `_asyncAwait(e, corpo)` e
++guardado no quadro; `await e` grava o estado, chama `_asyncAwaitIn(e, corpo, …)` e
+ retorna, e o bloco de retomada só é alcançado pelo `switch` da entrada. Com
+ `código == _ERROR` o erro é lançado no ponto do `await` com o rastro dele e
+ segue o caminho de exceção pendente de sempre (os `try`/`catch`/`finally` em
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index 53e42e964..d4be93a38 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -124,6 +124,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N197 `x[i] += v` com `[]` e `[]=` de interfaces diferentes | feito | Programa válido recusado: com `[]=` declarado na interface e `[]` herdado de outra, a atribuição composta dava `missing operator []`. Caso: `corpus/js` 837. |
+ | N198 busca com `unicode: true` a partir do meio de um par | feito | Resultado errado: `RegExp(…, unicode: true)` que começa entre as duas metades de um par substituto não recuava ao começo do par, como faz a VM. Caso: `corpus/js` 838. |
+ | N192 `(?<` dentro de uma classe de caracteres | feito | Programa válido recusado: em `RegExp(r"[(?<a)]\k")`, o texto `(?<` da classe era tomado por um grupo com nome, e `\k` dava `Invalid named reference`. Caso: `corpus/js` 839. |
++| N199 continuações do `await` registradas na zona | feito | Resultado errado: a VM registra na zona, no primeiro `await` de cada execução de uma função `async` ou `async*`, um `registerUnaryCallback` e um `registerBinaryCallback`; aqui só o segundo era chamado, também sem nenhum `await`. O estado do `await` é agora um só para `async` e `async*`. Caso: `corpus/native` 836. |
+ 
+ ## JIT
+ 
+diff --git a/native_sdk/async/async_patch.dart b/native_sdk/async/async_patch.dart
+index 82f589428..d5f8037b9 100644
+--- a/native_sdk/async/async_patch.dart
++++ b/native_sdk/async/async_patch.dart
+@@ -48,11 +48,8 @@ final class _DfAsyncError {
+   _DfAsyncError(this.err, this.trace);
+ }
+ 
+-class _AsyncAwaitCompleter<T> implements Completer<T> {
++class _AsyncAwaitCompleter<T> extends _AwaitState implements Completer<T> {
+   final _future = _Future<T>();
+-  bool isSync;
+-
+-  _AsyncAwaitCompleter() : isSync = false;
+ 
+   void complete([FutureOr<T>? value]) {
+     // Every path requires that, if the value is null, `null as T` passes.
+@@ -86,15 +83,41 @@ class _AsyncAwaitCompleter<T> implements Completer<T> {
+ 
+   Future<T> get future => _future;
+   bool get isCompleted => !_future._mayComplete;
++}
++
++/// What an activation of an `async` or `async*` function keeps between its
++/// `await`s: the part of the VM's `_SuspendState` that awaits.
++class _AwaitState {
++  /// The activation got to an `await`.
++  bool isSync = false;
+ 
+   /// The continuations of this activation's `await`s, created at the first one
+-  /// and reused by the next ones (the VM's `_SuspendState._thenCallback` and
+-  /// `_errorCallback`): `_awaitOnObject` allocated both closures at every
+-  /// `await`. They capture the body through the `vm:awaiter-link` parameter, so
+-  /// the symbolic stack trace follows them as before.
++  /// and reused by the next ones. They capture the body through the
++  /// `vm:awaiter-link` parameter, so the symbolic stack trace follows them.
+   FutureOr<dynamic> Function(dynamic)? _thenCallback;
+   Function? _errorCallback;
+ 
++  /// The VM's `_SuspendState._createAsyncCallbacks`: the current zone gets each
++  /// continuation once in the activation.
++  @pragma("dartforge:hidden-frame")
++  void _createAsyncCallbacks(@pragma('vm:awaiter-link') _WrappedAsyncBody bodyFunction) {
++    FutureOr<dynamic> Function(dynamic) thenCallback =
++        (result) => bodyFunction(_SUCCESS, result);
++    dynamic Function(Object, StackTrace) errorCallback =
++        (Object error, StackTrace stackTrace) {
++      bodyFunction(_ERROR, _DfAsyncError(error, stackTrace));
++    };
++    final zone = Zone._current;
++    // The root zone registers nothing.
++    if (!identical(zone, _rootZone)) {
++      thenCallback = zone.registerUnaryCallback<dynamic, dynamic>(thenCallback);
++      errorCallback =
++          zone.registerBinaryCallback<dynamic, Object, StackTrace>(errorCallback);
++    }
++    _thenCallback = thenCallback;
++    _errorCallback = errorCallback;
++  }
++
+   @pragma("dartforge:hidden-frame")
+   void _await(Object? object, @pragma('vm:awaiter-link') _WrappedAsyncBody bodyFunction) {
+     // From the first `await` on, an uncaught exception completes the future
+@@ -103,12 +126,9 @@ class _AsyncAwaitCompleter<T> implements Completer<T> {
+     // before the call returns reaches the zone synchronously when nothing
+     // listens yet (`await_user_defined_future_soundness`).
+     isSync = true;
+-    final thenCallback =
+-        _thenCallback ??= (result) => bodyFunction(_SUCCESS, result);
+-    final errorCallback =
+-        _errorCallback ??= (Object error, StackTrace stackTrace) {
+-      bodyFunction(_ERROR, _DfAsyncError(error, stackTrace));
+-    };
++    if (_thenCallback == null) _createAsyncCallbacks(bodyFunction);
++    final thenCallback = unsafeCast<FutureOr<dynamic> Function(dynamic)>(_thenCallback);
++    final errorCallback = unsafeCast<Function>(_errorCallback);
+     // The VM's `_SuspendState._await`: a completed `_Future` and a value that is
+     // not a `Future` resume the body from a microtask of their own, without a
+     // `_FutureListener`, a result `_Future` and `_propagateToListeners`.
+@@ -116,32 +136,38 @@ class _AsyncAwaitCompleter<T> implements Completer<T> {
+       if (object._isComplete) {
+         _awaitCompletedFuture(object, thenCallback, errorCallback);
+       } else {
+-        // The continuation was already registered in the zone (`_wrapBody`).
+         object._thenAwait(thenCallback, errorCallback);
+       }
+     } else if (object is! Future) {
+       _awaitNotFuture(object, thenCallback);
+     } else {
+-      // A user-defined future: the value is checked against its `T`
+-      // (`_checkFutureValue`, as in `_awaitOnObject`).
+-      object.then((result) {
+-        _checkFutureValue(object, result);
+-        return bodyFunction(_SUCCESS, result);
+-      }, onError: errorCallback);
++      _awaitUserDefinedFuture(object, thenCallback, errorCallback);
+     }
+   }
+ 
++  /// A user-defined `Future<T>` may hand the continuation a value that is no
++  /// `T`: the VM instantiates the callback with the type argument of the future
++  /// (`_SuspendState._awaitUserDefinedFuture`), so the call throws a
++  /// `TypeError` before the body resumes.
++  @pragma("dartforge:hidden-frame")
++  void _awaitUserDefinedFuture(
++      Future future,
++      @pragma('vm:awaiter-link') FutureOr<dynamic> Function(dynamic) thenCallback,
++      Function errorCallback) {
++    future.then((result) {
++      _checkFutureValue(future, result);
++      return thenCallback(result);
++    }, onError: errorCallback);
++  }
++
+   /// Resumes the body with `object` itself, a `Future` or not (the failed
+   /// check of `_awaitWithTypeCheck`).
+   @pragma("dartforge:hidden-frame")
+   void _awaitValue(Object? object, @pragma('vm:awaiter-link') _WrappedAsyncBody bodyFunction) {
+     isSync = true;
+-    final thenCallback =
+-        _thenCallback ??= (result) => bodyFunction(_SUCCESS, result);
+-    _errorCallback ??= (Object error, StackTrace stackTrace) {
+-      bodyFunction(_ERROR, _DfAsyncError(error, stackTrace));
+-    };
+-    _awaitNotFuture(object, thenCallback);
++    if (_thenCallback == null) _createAsyncCallbacks(bodyFunction);
++    _awaitNotFuture(
++        object, unsafeCast<FutureOr<dynamic> Function(dynamic)>(_thenCallback));
+   }
+ 
+   /// The VM's `_SuspendState._awaitCompletedFuture`: the continuation runs in
+@@ -243,50 +269,27 @@ class _DeferredNotLoadedError extends Error implements NoSuchMethodError {
+   String toString() => "Deferred library $_prefix was not loaded.";
+ }
+ 
+-/// The `await` of an `async` function: registers the continuation on the object.
+-@pragma("vm:entry-point", "call")
+-@pragma("dartforge:hidden-frame")
+-dynamic _asyncAwait(dynamic object, _WrappedAsyncBody bodyFunction) {
+-  _awaitOnObject(object, bodyFunction);
+-}
+-
+-/// The `await` of an `async` function, with its `Completer`: the
+-/// continuations are those of the activation (`_AsyncAwaitCompleter._await`).
++/// The `await` of an `async` or `async*` function, with the `Completer` or the
++/// controller of the activation, which keeps the continuations.
+ @pragma("vm:entry-point", "call")
+ @pragma("dartforge:hidden-frame")
+ dynamic _asyncAwaitIn(
+-    dynamic object, _WrappedAsyncBody bodyFunction, _AsyncAwaitCompleter completer) {
+-  completer._await(object, bodyFunction);
++    dynamic object, _WrappedAsyncBody bodyFunction, _AwaitState state) {
++  state._await(object, bodyFunction);
+ }
+ 
+-/// The `await` of an `async` function whose operand needs the runtime check
+-/// (the VM's `_SuspendState._awaitWithTypeCheck`): the compiler tested `object
+-/// is Future<flatten(S)>` into `awaitable`; an object that failed it resumes the
+-/// body as a value that is not a `Future`.
++/// The `await` of an `async` or `async*` function whose operand needs the
++/// runtime check (the VM's `_SuspendState._awaitWithTypeCheck`): the compiler
++/// tested `object is Future<flatten(S)>` into `awaitable`; an object that failed
++/// it resumes the body as a value that is not a `Future`.
+ @pragma("vm:entry-point", "call")
+ @pragma("dartforge:hidden-frame")
+ dynamic _asyncAwaitCheckedIn(dynamic object, _WrappedAsyncBody bodyFunction,
+-    _AsyncAwaitCompleter completer, bool awaitable) {
++    _AwaitState state, bool awaitable) {
+   if (awaitable) {
+-    completer._await(object, bodyFunction);
++    state._await(object, bodyFunction);
+   } else {
+-    completer._awaitValue(object, bodyFunction);
+-  }
+-}
+-
+-/// [_asyncAwaitCheckedIn] for an `async*` body.
+-@pragma("vm:entry-point", "call")
+-@pragma("dartforge:hidden-frame")
+-dynamic _asyncAwaitChecked(
+-    dynamic object, _WrappedAsyncBody bodyFunction, bool awaitable) {
+-  if (awaitable) {
+-    _awaitOnObject(object, bodyFunction);
+-  } else {
+-    _Future future = _Future().._setValue(object);
+-    future._thenAwait((result) => bodyFunction(_SUCCESS, result),
+-        (Object error, StackTrace stackTrace) {
+-      bodyFunction(_ERROR, _DfAsyncError(error, stackTrace));
+-    });
++    state._awaitValue(object, bodyFunction);
+   }
+ }
+ 
+@@ -308,42 +311,8 @@ dynamic _asyncRethrow(
+   completer.completeError(error, stackTrace);
+ }
+ 
+-/// Awaits `object`: if it is a `Future`, registers the continuation on it;
+-/// otherwise, on a `_Future` already completed with it (the microtask order is
+-/// the source's).
+-///
+-/// `vm:awaiter-link`: the closures that capture `bodyFunction` carry the
+-/// symbolic stack trace to the awaiter (the VM's `TryGetAwaiterLink`).
+-@pragma("dartforge:hidden-frame")
+-void _awaitOnObject(object, @pragma('vm:awaiter-link') _WrappedAsyncBody bodyFunction) {
+-  FutureOr<dynamic> Function(dynamic) thenCallback =
+-      (result) => bodyFunction(_SUCCESS, result);
+-
+-  Function errorCallback = (Object error, StackTrace stackTrace) {
+-    bodyFunction(_ERROR, _DfAsyncError(error, stackTrace));
+-  };
+-
+-  if (object is _Future) {
+-    // The continuation was already registered in the zone (`_wrapBody`).
+-    object._thenAwait(thenCallback, errorCallback);
+-  } else if (object is Future) {
+-    // A user-defined `Future<T>` may hand the continuation a value that is no
+-    // `T`: the VM instantiates the callback with the future's type argument
+-    // (`_awaitUserDefinedFuture`), so the call throws a `TypeError` before
+-    // the body resumes.
+-    object.then((result) {
+-      _checkFutureValue(object, result);
+-      return bodyFunction(_SUCCESS, result);
+-    }, onError: errorCallback);
+-  } else {
+-    _Future future = _Future().._setValue(object);
+-    future._thenAwait(thenCallback, errorCallback);
+-  }
+-}
+-
+-/// Registers the body in the current zone and guards it: if resuming throws,
+-/// the body is called again with `_ERROR` — the loop dart2js writes in JS in
+-/// `_wrapJsFunctionForAsync`.
++/// Guards the body: if resuming throws, the body is called again with `_ERROR`
++/// — the loop dart2js writes in JS in `_wrapJsFunctionForAsync`.
+ @pragma("vm:entry-point", "call")
+ @pragma("dartforge:hidden-frame")
+ _WrappedAsyncBody _wrapBody(@pragma('vm:awaiter-link') _WrappedAsyncBody body) {
+@@ -359,11 +328,7 @@ _WrappedAsyncBody _wrapBody(@pragma('vm:awaiter-link') _WrappedAsyncBody body) {
+     }
+   }
+ 
+-  // The root zone registers nothing (`_RootZone.registerBinaryCallback` returns
+-  // the function itself); the VM skips the call there too.
+-  final zone = Zone.current;
+-  if (identical(zone, _rootZone)) return guarded;
+-  return zone.registerBinaryCallback<void, int, dynamic>(guarded);
++  return guarded;
+ }
+ 
+ // ─── sync* ──────────────────────────────────────────────────────────────────
+@@ -535,7 +500,7 @@ class _SyncStarIterator<T> implements Iterator<T> {
+ //   `_asyncStarError(c, e, s)`.
+ 
+ @pragma("vm:entry-point")
+-class _AsyncStarStreamController<T> {
++class _AsyncStarStreamController<T> extends _AwaitState {
+   StreamController<T> controller;
+   void Function(Object?)? asyncStarBody;
+   bool isAdding = false;

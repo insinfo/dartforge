@@ -132,11 +132,9 @@ jobs:
       - prepare
       - llvm
       - run:
-          name: cargo check
+          name: Each commit of the change
           no_output_timeout: 30m
-          command: >-
-            cargo check --locked --workspace --all-targets --keep-going
-            --features dartforge-emit-native/embedded-llvm,dartforge-cli/native,dartforge-cli/jit
+          command: bash .check-commits/run.sh
       - save
 
   web:

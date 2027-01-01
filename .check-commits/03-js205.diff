@@ -1,0 +1,117 @@
+diff --git a/corpus/js/834_function_value_read_before_an_await.dart b/corpus/js/834_function_value_read_before_an_await.dart
+new file mode 100644
+index 000000000..afb6f2a6d
+--- /dev/null
++++ b/corpus/js/834_function_value_read_before_an_await.dart
+@@ -0,0 +1,49 @@
++// The function of a call is read before the arguments, also when one of them has an `await`.
++int Function(int) top = (x) => x + 1;
++dynamic loose = (int x) => x + 2;
++int Function(int)? maybe = (x) => x + 3;
++T Function<T>(T) generic = <T>(T x) => x;
++
++class Holder {
++  static int Function(int) shared = (x) => x + 4;
++  static int plain(int x) => x + 5;
++  int Function(int) fn = (x) => x + 6;
++  final List<int Function(int)> list = [(x) => x + 7];
++  int Function(int) operator [](int i) => list[i];
++
++  Future<List<int>> run() async => [
++        fn(await swap(1, () => fn = (x) => -1)),
++        this.fn(await swap(1, () => fn = (x) => -2)),
++      ];
++}
++
++Future<T> swap<T>(T v, void Function() change) async {
++  await null;
++  change();
++  return v;
++}
++
++Future<void> main() async {
++  print(top(await swap(1, () => top = (x) => -1)));
++  print(top(await swap(1, () => top = (x) => -2)));
++  print(loose(await swap(1, () => loose = (int x) => -1)));
++  print(maybe!(await swap(1, () => maybe = null)));
++  generic = <T>(T x) => x;
++  print(generic(await swap(1, () => generic = <T>(T x) => throw 'late')));
++  print(Holder.shared(await swap(1, () => Holder.shared = (x) => -1)));
++  print(Holder.plain(await swap(1, () {})));
++  final h = Holder();
++  print(h.fn(await swap(1, () => h.fn = (x) => -1)));
++  print(h.list[0](await swap(1, () => h.list[0] = (x) => -1)));
++  print(h[0](await swap(1, () => h.list[0] = (x) => -2)));
++  final list = [(int x) => x * 10];
++  print(list[0](await swap(1, () => list[0] = (x) => -1)));
++  final map = {'k': (int x) => x * 11};
++  print(map['k']!(await swap(1, () => map['k'] = (x) => -1)));
++  final record = (f: (int x) => x * 12, 3);
++  print(record.f(await swap(1, () {})));
++  var local = (int x) => x * 13;
++  print(local(await swap(1, () => local = (x) => -1)));
++  print(await h.run());
++  print((await swap(top, () {}))(await swap(1, () => top = (x) => -3)));
++}
+diff --git a/crates/emit_js/src/async_machine.rs b/crates/emit_js/src/async_machine.rs
+index 3d5ee6316..5492a1b9a 100644
+--- a/crates/emit_js/src/async_machine.rs
++++ b/crates/emit_js/src/async_machine.rs
+@@ -1421,7 +1421,8 @@ impl Lower<'_> {
+                         return Err("callee with yield");
+                     }
+                     _ => {
+-                        let mut items = vec![callee];
++                        // As written: `(0, o.f)(…)` stays in parentheses.
++                        let mut items = vec![&c.callee];
+                         items.extend(args.iter().copied());
+                         let mut v = self.in_order(&items)?;
+                         let f = v.remove(0);
+diff --git a/crates/emit_js/src/call.rs b/crates/emit_js/src/call.rs
+index 037dde555..cc609421d 100644
+--- a/crates/emit_js/src/call.rs
++++ b/crates/emit_js/src/call.rs
+@@ -319,16 +319,23 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 let (args, ret, targs) = self.emit_args_for(fty, arguments, expected);
+                 let mut all = targs;
+                 all.extend(args);
+-                // A static or a top level of JavaScript.
+-                let f = if f.code.starts_with("dart.global.") {
+-                    self.without_receiver(f.clone())
++                let args = all.join(", ");
++                // A static or a top level of JavaScript is called without its
++                // object. `o.f(await x)`: the function is the one of before the
++                // `await`. In a state machine, `o.f(…)` is the call of a
++                // method, which is read after it; `(0, o.f)(…)` is the call of
++                // a value.
++                let callee = if f.code.starts_with("dart.global.") {
++                    self.without_receiver(f.clone()).at(P_PRIMARY).into_owned()
++                } else if self.ctx.production()
++                    && args.contains("yield")
++                    && !crate::expr::is_simple(&f.code)
++                {
++                    format!("(0, {})", f.at(P_ASSIGN))
+                 } else {
+-                    f.clone()
++                    f.at(P_PRIMARY).into_owned()
+                 };
+-                (
+-                    Js::prim(format!("{}({})", f.at(P_PRIMARY), all.join(", "))),
+-                    ret,
+-                )
++                (Js::prim(format!("{callee}({args})")), ret)
+             }
+             // Object with a `call` method (callable class): `o(args)` is
+             // `o.call(args)`, dispatched on the receiver type like any other
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index f8bd177ac..874122a6e 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -281,6 +281,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | JS197 cadeia inteira de `?.` e `?[]` em JavaScript | feito | Resultado errado, em desenvolvimento e em produção: com `a` nulo, `a?[0](x)`, `a?.f(x)(y)` e `a?.f!(x)` lançavam `NoSuchMethodError` em vez de dar `null`. É a N186 no JavaScript. Caso: `corpus/js` 826. |
+ | JS198 getter chamável lido antes dos argumentos | feito | Ordem errada, em desenvolvimento e em produção: `o.g(x)` lia `g` antes de avaliar `x` quando o getter dá um objeto de uma classe com `call`, ou é `dynamic` e a chamada tem argumentos de tipo. Caso: `corpus/js` 827. |
+ | JS204 precedência de uma função escrita no lugar da chamada | feito | Resultado errado sem aviso, só em produção: `if (c) return false; return a || b;`, numa função com `prefer-inline`, virava `!c && a || b`, sem os parênteses de `a || b`, e `f(a, b) && c` perdia os do corpo de `f`. As condições levam agora a sua precedência. Caso: `corpus/js` 833. |
++| JS205 função de uma chamada lida depois do `await` dos argumentos | feito | Resultado errado sem aviso, só em produção: em `f(await x)`, com `f` uma variável de nível superior ou estática, a máquina de estados lia `f` depois do `await`, e uma troca feita nesse meio-tempo mudava a função chamada. Caso: `corpus/js` 834. |
+ 
+ ## Tipos e analisador
+ 

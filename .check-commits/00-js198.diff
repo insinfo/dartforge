@@ -1,0 +1,248 @@
+diff --git a/corpus/js/827_callable_getters_after_the_arguments.dart b/corpus/js/827_callable_getters_after_the_arguments.dart
+new file mode 100644
+index 000000000..abcfed2b0
+--- /dev/null
++++ b/corpus/js/827_callable_getters_after_the_arguments.dart
+@@ -0,0 +1,137 @@
++// `h.g(f())` where `g` is a getter or a field: the receiver, the arguments, the getter and then the
++// call, whatever the type of the getter (a function, a class with `call`, `Function` or `dynamic`).
++// A static, top-level or extension getter, and one of `super`, runs before the arguments.
++final log = <String>[];
++
++class A {
++  int call(int x, {int k = 0}) {
++    log.add('call$x');
++    return x;
++  }
++}
++
++class H {
++  int Function(int) get function {
++    log.add('get');
++    return (x) => x;
++  }
++
++  A get callable {
++    log.add('get');
++    return A();
++  }
++
++  dynamic get any {
++    log.add('get');
++    return (int x) => x;
++  }
++
++  dynamic get anyGeneric {
++    log.add('get');
++    return <T>(T x) => x;
++  }
++
++  Function get plain {
++    log.add('get');
++    return (int x) => x;
++  }
++
++  T Function<T>(T) get generic {
++    log.add('get');
++    return <T>(T x) => x;
++  }
++
++  static A get fixed {
++    log.add('get');
++    return A();
++  }
++
++  void inside() {
++    callable(arg(1));
++    any(arg(2));
++    anyGeneric<int>(arg(3));
++    this.callable(arg(4));
++    function(arg(5));
++    fixed(arg(6));
++  }
++}
++
++class K extends H {
++  void inherited() {
++    super.callable(arg(1));
++    super.any(arg(2));
++    super.function(arg(3));
++  }
++}
++
++A get top {
++  log.add('get');
++  return A();
++}
++
++extension X on H {
++  A get extended {
++    log.add('get');
++    return A();
++  }
++}
++
++int arg(int x) {
++  log.add('arg$x');
++  return x;
++}
++
++H receiver(H h) {
++  log.add('receiver');
++  return h;
++}
++
++void show(String name) {
++  print('$name $log');
++  log.clear();
++}
++
++void main() {
++  final h = H();
++  final H? maybe = h;
++  dynamic d = h;
++  h.function(arg(1));
++  show('function');
++  h.callable(arg(2));
++  show('callable');
++  h.any(arg(3));
++  show('dynamic');
++  h.anyGeneric<int>(arg(4));
++  show('dynamic with type arguments');
++  h.plain(arg(5));
++  show('Function');
++  h.generic<int>(arg(6));
++  show('generic');
++  receiver(h).callable(arg(1), k: arg(2));
++  show('named');
++  h.callable(k: arg(1), arg(2));
++  show('named first');
++  maybe?.callable(arg(1));
++  show('null-aware');
++  h
++    ..callable(arg(1))
++    ..any(arg(2))
++    ..function(arg(3));
++  show('cascade');
++  d.callable(arg(1));
++  show('dynamic receiver');
++  H.fixed(arg(1));
++  show('static');
++  top(arg(1));
++  show('top level');
++  h.extended(arg(1));
++  show('extension');
++  (h.callable)(arg(1));
++  show('parentheses');
++  h.callable.call(arg(1));
++  show('call by name');
++  h.inside();
++  show('inside');
++  K().inherited();
++  show('super');
++}
+diff --git a/crates/emit_js/src/call.rs b/crates/emit_js/src/call.rs
+index bed259fcc..037dde555 100644
+--- a/crates/emit_js/src/call.rs
++++ b/crates/emit_js/src/call.rs
+@@ -1138,19 +1138,50 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                             let call = format!("{}{access}()", recv.at(P_PRIMARY));
+                             return (Js::prim(call), Ty::Dynamic);
+                         }
++                        // An object of a class with a `call` method: the text
++                        // that reads the method, and its type.
++                        let callable = match &mty {
++                            Ty::Iface {
++                                class,
++                                nullable: false,
++                                ..
++                            } if Some(*class) != self.ctx.function_ => self
++                                .ctx
++                                .lookup_member(&mty, "call", false, self.lib)
++                                .filter(|m| {
++                                    matches!(m.kind, MemberKind::Method(_))
++                                        && !self.ctx.is_js_member_kind(&m.kind)
++                                })
++                                .map(|m| {
++                                    let access = self.member_access(&mty, "call", false);
++                                    (access, self.ctx.member_ty(&m))
++                                }),
++                            _ => None,
++                        };
+                         if explicit
+                             && !arguments.args.is_empty()
+-                            && (typed_call
+-                                || on_receiver
+-                                || dynamic_call && arguments.type_args.is_empty())
++                            && (typed_call || dynamic_call || callable.is_some())
+                         {
+-                            let (targs, args, named, ret) = if typed_call {
++                            let signature = match &callable {
++                                Some((_, call)) => Some(call),
++                                None => typed_call.then_some(&mty),
++                            };
++                            let (targs, args, named, ret) = if let Some(signature) = signature {
+                                 let (args, ret, targs) =
+-                                    self.emit_args_for(&mty, arguments, expected);
++                                    self.emit_args_for(signature, arguments, expected);
+                                 (targs, args, None, ret)
+                             } else {
++                                let written: &[_] = if on_receiver {
++                                    &[]
++                                } else {
++                                    &arguments.type_args
++                                };
++                                let targs = written
++                                    .iter()
++                                    .map(|t| self.rti(&self.resolve_type(*t)))
++                                    .collect();
+                                 let (args, named, _) = self.emit_args_plain(arguments);
+-                                (Vec::new(), args, named, Ty::Dynamic)
++                                (targs, args, named, Ty::Dynamic)
+                             };
+                             let reorder = args
+                                 .iter()
+@@ -1186,17 +1217,23 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                                         getter, *r, recv_ty, name, &mty, false,
+                                     );
+                                 }
+-                                let call = if typed_call || on_receiver {
++                                let call = if signature.is_some() || on_receiver {
+                                     let mut all = targs;
+                                     all.extend(args);
+-                                    format!("{}({})", getter.at(P_PRIMARY), all.join(", "))
++                                    let access = callable.as_ref().map_or("", |(a, _)| a);
++                                    format!("{}{access}({})", getter.at(P_PRIMARY), all.join(", "))
+                                 } else {
+-                                    format!(
+-                                        "dart.dcall({}, [{}]{})",
+-                                        getter.code,
+-                                        args.join(", "),
+-                                        named.map(|n| format!(", {n}")).unwrap_or_default()
+-                                    )
++                                    let named = named.map(|n| format!(", {n}")).unwrap_or_default();
++                                    let args = args.join(", ");
++                                    if targs.is_empty() {
++                                        format!("dart.dcall({}, [{args}]{named})", getter.code)
++                                    } else {
++                                        format!(
++                                            "dart.dgcall({}, [{}], [{args}]{named})",
++                                            getter.code,
++                                            targs.join(", ")
++                                        )
++                                    }
+                                 };
+                                 if seq.is_empty() {
+                                     return (Js::prim(call), ret);
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index 85d2659a1..16106b1fc 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -278,6 +278,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | JS201 `for` com padrão em JavaScript | feito | Resultado errado sem aviso e módulo que não carregava, em desenvolvimento e em produção: a variável era uma só para todas as voltas; um nome repetido ou um rótulo dava `SyntaxError`; num `for` de coleção, a closure do inicializador via outra variável. As variáveis do padrão passam ao cabeçalho do `for`, que o JavaScript renova, e o rótulo fica junto do laço. Casos: `corpus/js` 824 e `corpus/modern` 641. |
+ | JS202 `%` e `>>` com variável de um `for` de coleção | feito | Resultado errado sem aviso, só em produção: a análise que dispensa a correção do resto negativo não via as atribuições dos laços dentro de listas, conjuntos e mapas. Caso: `corpus/js` 825. |
+ | JS197 cadeia inteira de `?.` e `?[]` em JavaScript | feito | Resultado errado, em desenvolvimento e em produção: com `a` nulo, `a?[0](x)`, `a?.f(x)(y)` e `a?.f!(x)` lançavam `NoSuchMethodError` em vez de dar `null`. É a N186 no JavaScript. Caso: `corpus/js` 826. |
++| JS198 getter chamável lido antes dos argumentos | feito | Ordem errada, em desenvolvimento e em produção: `o.g(x)` lia `g` antes de avaliar `x` quando o getter dá um objeto de uma classe com `call`, ou é `dynamic` e a chamada tem argumentos de tipo. Caso: `corpus/js` 827. |
+ 
+ ## Tipos e analisador
+ 

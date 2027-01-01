@@ -1,0 +1,163 @@
+diff --git a/corpus/js/835_defaults_of_the_method_that_runs.dart b/corpus/js/835_defaults_of_the_method_that_runs.dart
+new file mode 100644
+index 000000000..1065e9e0a
+--- /dev/null
++++ b/corpus/js/835_defaults_of_the_method_that_runs.dart
+@@ -0,0 +1,107 @@
++// An omitted optional argument has the default of the method that runs, not the one of the
++// interface: through an interface, `dynamic`, a tear-off, `super` and `Function.apply`, with few or
++// many implementations, and with a class that answers through `noSuchMethod`.
++abstract class I {
++  int pos(int x, [int a = 1, String b = 'i']);
++  int named(int x, {int a = 1, String b = 'i'});
++  T same<T>(T x, [T? y]);
++  double real([double d = 1.5]);
++}
++
++class A implements I {
++  int pos(int x, [int a = 10, String b = 'aa']) => x + a + b.length;
++  int named(int x, {int a = 10, String b = 'aa'}) => x + a + b.length;
++  T same<T>(T x, [T? y]) => y ?? x;
++  double real([double d = 2.25]) => d;
++}
++
++class B extends A {
++  int pos(int x, [int a = 100, String b = 'bbb']) => super.pos(x) + super.pos(x, a) + super.pos(x, a, b);
++  int named(int x, {String b = 'bbb', int a = 100, int c = 7}) =>
++      super.named(x) + super.named(x, a: a) + super.named(x, b: b) + c;
++  double real([double d = 3.25]) => d + super.real();
++}
++
++class C implements I {
++  int pos(int x, [int a = 1000, String b = 'cccc', int c = 5]) => x + a + b.length + c;
++  int named(int x, {int a = 1000, String b = 'cccc'}) => x + a + b.length;
++  T same<T>(T x, [T? y]) => x;
++  double real([double d = 4.25]) => d;
++}
++
++class D implements I {
++  int pos(int x, [int a = 10000, String b = '']) => x + a + b.length;
++  int named(int x, {int a = 10000, String b = ''}) => x + a + b.length;
++  T same<T>(T x, [T? y]) => x;
++  double real([double d = 5.25]) => d;
++}
++
++class E implements I {
++  int pos(int x, [int a = -1, String b = 'e']) => x + a + b.length;
++  int named(int x, {int a = -1, String b = 'e'}) => x + a + b.length;
++  T same<T>(T x, [T? y]) => x;
++  double real([double d = 6.25]) => d;
++}
++
++class F implements I {
++  int pos(int x, [int a = -2, String b = 'ff']) => x + a + b.length;
++  int named(int x, {int a = -2, String b = 'ff'}) => x + a + b.length;
++  T same<T>(T x, [T? y]) => x;
++  double real([double d = 7.25]) => d;
++}
++
++/// Few implementations, one through `noSuchMethod`.
++abstract class J {
++  int calc(int x, [int step = 10, int? none]);
++  int named(int x, {int step = 10, bool on = true});
++}
++
++class K implements J {
++  int calc(int x, [int step = 100, int? none]) => x + step + (none ?? 0);
++  int named(int x, {int step = 100, bool on = false}) => on ? x : x + step;
++}
++
++class Mock implements J {
++  final log = <String>[];
++  @override
++  dynamic noSuchMethod(Invocation i) {
++    final names = {for (final e in i.namedArguments.entries) '${e.key}': e.value};
++    log.add('${i.positionalArguments} ${names.length}'
++        ' ${names['Symbol("step")']} ${names['Symbol("on")']}');
++    return 0;
++  }
++}
++
++void all(I i) {
++  final dynamic d = i;
++  final pos = i.pos;
++  final named = i.named;
++  final Function f = i.pos;
++  print([
++    i.pos(1), i.pos(1, 2), i.pos(1, 2, 'x'), //
++    d.pos(1), d.pos(1, 2), pos(1), pos(1, 2), f(1),
++    Function.apply(i.pos, [1]), Function.apply(f, [1, 2]),
++  ]);
++  print([
++    i.named(1), i.named(1, a: 2), i.named(1, b: 'x'), i.named(b: 'x', 1), i.named(1, b: 'x', a: 2), //
++    d.named(1), d.named(1, b: 'x'), named(1), named(1, a: 2),
++    Function.apply(i.named, [1]), Function.apply(d.named, [1], {#b: 'xyz'}),
++  ]);
++  print([i.same(1), i.same<int>(1, 2), i.same('a', 'b'), i.real(), i.real(2.5), d.real()]);
++}
++
++void main() {
++  for (final i in <I>[A(), B(), C(), D(), E(), F()]) {
++    all(i);
++  }
++  final mock = Mock();
++  for (final j in <J>[K(), mock]) {
++    final dynamic d = j;
++    print('${j.calc(5)} ${j.calc(5, 6)} ${j.calc(5, 6, 7)} ${d.calc(5)} ${j.calc.call(5)}');
++    print('${j.named(5)} ${j.named(5, on: true)} ${j.named(5, step: 9)} ${d.named(5)}');
++    final f = j.calc;
++    final g = j.named;
++    print('${f(5)} ${g(5)} ${Function.apply(j.calc, [5])}');
++  }
++  mock.log.forEach(print);
++}
+diff --git a/crates/emit_native/src/lower/members.rs b/crates/emit_native/src/lower/members.rs
+index 8b7fb39d9..db37062ce 100644
+--- a/crates/emit_native/src/lower/members.rs
++++ b/crates/emit_native/src/lower/members.rs
+@@ -1975,29 +1975,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         } else {
+             Operand::Constant(Constant::Int(0))
+         };
+-        // The VM's forwarder passes all the parameters of the member,
+-        // with the defaults of the omitted optional ones.
+-        let complete_set: Vec<Evaluated> = if matches!(ty, AccessKind::Call) {
+-            let values = self.match_args(decl_fid, evaluated);
+-            self.ctx.outline.functions[decl_fid]
+-                .parameters
+-                .iter()
+-                .zip(values)
+-                .map(|(p, v)| {
+-                    (
+-                        if p.kind == ParameterKind::Named {
+-                            p.external_name
+-                        } else {
+-                            None
+-                        },
+-                        v,
+-                    )
+-                })
+-                .collect()
+-        } else {
+-            evaluated.to_vec()
+-        };
+-        let r = self.call_by_selector_with_tuple(recv, s, &complete_set, tuple);
++        // Only the arguments of the call: whoever answers fills in the omitted
++        // ones with its own defaults, which may not be those of `decl_fid`. The
++        // `noSuchMethod` forwarder has the defaults of the member it forwards.
++        let r = self.call_by_selector_with_tuple(recv, s, evaluated, tuple);
+         if ret == Type::Void {
+             Operand::Constant(Constant::Null)
+         } else {
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index 16106b1fc..d93e3fbe6 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -120,6 +120,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N184 `+` com texto à direita | feito | Queda em programa válido: `a + 'x'` com `a` do tipo `dynamic`, ou de uma classe com o seu `operator +`, era tratado como junção de textos pelo tipo do lado direito, e o programa abortava em `dartforge_string_concat`. Decide o tipo da esquerda. Um valor conhecido lido como `dynamic` (`(1 as dynamic) + 'x'`) também ia ao operador sem a conferência do argumento. Casos: `corpus/native` 324 e 823. |
+ | N185 `for` com padrão tinha uma só variável | feito | Resultado errado sem aviso: em `for (var (i, n) = (0, 3); i < n; i++)`, a closure criada no corpo via a variável da última volta, no comando e em literais de coleção. Cada volta ganha as suas variáveis, como no `for` comum. Caso: `corpus/js` 824. |
+ | N186 cadeia inteira de `?.` e `?[]` | feito | Resultado errado: com `a` nulo, `a?[0](x)`, `a?.f(x)(y)` e `a?.f!(x)` lançavam em vez de dar `null`, porque o encerramento da cadeia não alcançava a chamada do valor; o mesmo num acesso a lista de `dart:typed_data`. Caso: `corpus/native` 326. |
++| N196 argumento omitido em chamada pela tabela de métodos | feito | Resultado errado sem aviso: com `calc(int x, [int step = 10])` na interface e `[int step = 100]` na classe, `i.calc(5)` usava o 10 da interface quando a chamada ia pela tabela de métodos: mais de quatro implementações do membro, ou alguma classe que responde por `noSuchMethod`. A chamada passa agora só os argumentos escritos, e o método que roda preenche os seus. Caso: `corpus/js` 835. |
+ 
+ ## JIT
+ 

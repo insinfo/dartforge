@@ -1,0 +1,373 @@
+diff --git a/corpus/js/833_functions_written_at_the_call.dart b/corpus/js/833_functions_written_at_the_call.dart
+new file mode 100644
+index 000000000..ad81d2924
+--- /dev/null
++++ b/corpus/js/833_functions_written_at_the_call.dart
+@@ -0,0 +1,95 @@
++// A small function written in place of its call keeps the precedence of its result, also after a
++// guard.
++@pragma('dart2js:prefer-inline')
++bool guardOr(bool stop, bool a, bool b) {
++  if (stop) return false;
++  return a || b;
++}
++
++@pragma('dart2js:prefer-inline')
++bool guardAnd(bool pass, bool a, bool b) {
++  if (pass) return true;
++  return a && b;
++}
++
++@pragma('dart2js:prefer-inline')
++bool twoGuards(bool s1, bool s2, bool a, bool b) {
++  if (s1) return false;
++  if (s2) return true;
++  return a || b;
++}
++
++@pragma('dart2js:prefer-inline')
++bool guardNot(bool stop, bool a, bool b) {
++  if (stop) return false;
++  return !guardOr(a, a, b);
++}
++
++@pragma('dart2js:prefer-inline')
++bool either(bool a, bool b) => a || b;
++
++@pragma('dart2js:prefer-inline')
++bool pick(bool c, bool a, bool b) => c ? a : b;
++
++@pragma('dart2js:prefer-inline')
++bool both(bool a, bool b) => a && b;
++
++@pragma('dart2js:prefer-inline')
++bool nested(bool stop, bool a, bool b) {
++  if (stop) return false;
++  return either(a, b);
++}
++
++@pragma('dart2js:prefer-inline')
++bool negated(bool a, bool b) => !either(a, b);
++
++bool mark(List<String> log, String tag, bool value) {
++  log.add(tag);
++  return value;
++}
++
++void main() {
++  for (final s in [true, false]) {
++    for (final a in [true, false]) {
++      for (final b in [true, false]) {
++        print([
++          guardOr(s, a, b),
++          guardAnd(s, a, b),
++          twoGuards(s, !s, a, b),
++          twoGuards(s, s, a, b),
++          guardNot(s, a, b),
++          nested(s, a, b),
++          negated(a, b),
++          !either(a, b),
++          either(a, b) && s,
++          s && either(a, b),
++          both(either(a, s), b),
++          either(a, b) == s,
++          s == both(a, b),
++          either(a, b) ? 1 : 2,
++          guardOr(s, a, b) != guardAnd(s, a, b),
++          !guardOr(s, a, b),
++        ]);
++        final l = [
++          either(a, b) || s,
++          pick(s, a, b) && b,
++          b || pick(s, a, b),
++          !pick(s, a, b),
++          pick(s, a, b) ? 1 : 2,
++          pick(pick(s, a, b), b, a),
++          a && (s && b),
++          a || (b || s),
++          a && (b || s),
++          if (pick(s, a, b) && a) 'if',
++        ];
++        if (either(a, b) && s) l.add('statement');
++        print(l);
++      }
++    }
++  }
++  final log = <String>[];
++  final r = guardOr(mark(log, 's', false), mark(log, 'a', false), mark(log, 'b', true));
++  print('$r $log');
++  print(!either(mark(log, 'c', false), mark(log, 'd', false)));
++  print(log);
++}
+diff --git a/crates/emit_js/src/body.rs b/crates/emit_js/src/body.rs
+index cfa676ce2..2719032ce 100644
+--- a/crates/emit_js/src/body.rs
++++ b/crates/emit_js/src/body.rs
+@@ -2093,7 +2093,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                 }
+                 self.pending_promotions.clear();
+                 self.negated_promotions.clear();
+-                let (cjs, _) = self.emit_cond(*condition);
++                let cjs = self.emit_cond(*condition).0.code;
+                 let promos = std::mem::take(&mut self.pending_promotions);
+                 let neg_promos = std::mem::take(&mut self.negated_promotions);
+                 // Constant condition (typical of `const bool.fromEnvironment`):
+@@ -2136,7 +2136,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                 }
+             }
+             StmtKind::While { condition, body } => {
+-                let (cjs, _) = self.emit_cond(*condition);
++                let cjs = self.emit_cond(*condition).0.code;
+                 crate::open_block!(self.w, "while ({cjs}) {{");
+                 self.push_scope();
+                 self.continue_scopes.push(None);
+@@ -2152,7 +2152,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                 self.emit_stmt(*body);
+                 self.continue_scopes.pop();
+                 self.pop_scope();
+-                let (cjs, _) = self.emit_cond(*condition);
++                let cjs = self.emit_cond(*condition).0.code;
+                 crate::close_block!(self.w, "}} while ({cjs});");
+             }
+             StmtKind::For {
+@@ -2226,7 +2226,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                 if let Some(plan) = plan {
+                     self.w.open(&format!("if ({}) {{", plan.guard));
+                     let saved = std::mem::replace(&mut self.typed_loop_raw, plan.raw);
+-                    let cond_js = self.emit_cond(condition.unwrap()).0;
++                    let cond_js = self.emit_cond(condition.unwrap()).0.code;
+                     self.emit_loop_label(label.as_deref());
+                     self.w.open(&format!(
+                         "for ({init_js}; {cond_js}; {}) {{",
+@@ -2243,7 +2243,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                     self.w.open("else {");
+                 }
+                 let cond_js = match condition {
+-                    Some(c) => self.emit_cond(*c).0,
++                    Some(c) => self.emit_cond(*c).0.code,
+                     None => String::new(),
+                 };
+                 self.emit_loop_label(label.as_deref());
+@@ -2450,7 +2450,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                 if crate::own_sdk::omit_assert(self.ctx, self.lib) {
+                     return;
+                 }
+-                let (cjs, _) = self.emit_cond(*condition);
++                let cjs = self.emit_cond(*condition).0.code;
+                 let msg = match message {
+                     Some(m) => self.emit_expr(*m, None).0.code,
+                     None => "null".to_string(),
+@@ -2475,19 +2475,20 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+     }
+ 
+     /// Boolean condition (with `dart.test` when the type is not a strict `bool`).
+-    pub fn emit_cond(&mut self, e: ExprId) -> (String, Ty) {
++    pub fn emit_cond(&mut self, e: ExprId) -> (Js, Ty) {
+         let (js, ty) = self.emit_expr(e, Some(&self.ctx.t_bool()));
+-        if self.ctx.is_bool(&ty) {
+-            (js.code, ty)
++        let js = if self.ctx.is_bool(&ty) {
++            js
+         } else if !self.checks.downcasts {
+             // A trusted condition (`-O3`, `dart2js:downcast:trust`): no
+             // check, and only `true` is true, as `dart2js` compiles it.
+-            (format!("({} === true)", js.at(crate::js::P_EQ)), ty)
++            Js::prim(format!("({} === true)", js.at(crate::js::P_EQ)))
+         } else if ty.is_class(self.ctx.bool_) {
+-            (format!("dart.test({})", js.code), ty)
++            Js::prim(format!("dart.test({})", js.code))
+         } else {
+-            (format!("dart.dtest({})", js.code), ty)
+-        }
++            Js::prim(format!("dart.dtest({})", js.code))
++        };
++        (js, ty)
+     }
+ 
+     fn emit_var_list(&mut self, list: &ast::VariableList) {
+@@ -2731,7 +2732,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+         }
+         self.w.close("}");
+         if let Some(c) = condition {
+-            let (cjs, _) = self.emit_cond(c);
++            let cjs = self.emit_cond(c).0.code;
+             crate::emit_line!(self.w, "if (!({cjs})) break;");
+         }
+         self.push_scope();
+diff --git a/crates/emit_js/src/call_inline.rs b/crates/emit_js/src/call_inline.rs
+index 5c38a32d2..96bfeb4a0 100644
+--- a/crates/emit_js/src/call_inline.rs
++++ b/crates/emit_js/src/call_inline.rs
+@@ -35,7 +35,7 @@
+ 
+ use crate::body::FnEmitter;
+ use crate::ctx::Ctx;
+-use crate::js::Js;
++use crate::js::{Js, P_AND, P_ASSIGN};
+ use crate::ty::Ty;
+ use dartforge_elements::model::Element;
+ use dartforge_elements::model::{FunctionElementId, FunctionKind, FunctionRef, UnitId};
+@@ -553,7 +553,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+             reads_after_call(self.ctx, body.unit, params, e, &mut called, &mut late);
+         }
+         // Every `None` of `plain_arguments` comes before it emits anything.
+-        let (effects, values) = self.plain_arguments(fid, params, arguments, &late)?;
++        let (mut effects, values) = self.plain_arguments(fid, params, arguments, &late)?;
+         // The body is the function's: its library, no class, no extension.
+         let saved = (self.unit, self.lib);
+         let saved_scope = (
+@@ -572,9 +572,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+             self.inline_pure.push(js.clone());
+             self.declare_js(name.sym, js, ty);
+         }
+-        let mut code = {
+-            let (js, _) = self.emit_expr(body.result, Some(&ret));
+-            js.code
++        let (result, _) = self.emit_expr(body.result, Some(&ret));
++        let guarded = !body.guards.is_empty();
++        // After a guard, the result is an operand of `&&` or `||`: anything
++        // that binds less than `&&` (also `??`, which JavaScript does not mix
++        // with either) goes in parentheses.
++        let mut code = if guarded {
++            result.at(P_AND).into_owned()
++        } else {
++            String::new()
+         };
+         let mut paren = false;
+         for (c, lit) in body.guards.into_iter().rev() {
+@@ -597,12 +603,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         self.inline_depth -= 1;
+         (self.unit, self.lib) = saved;
+         (self.class, self.extension_this, self.current_extension) = saved_scope;
+-        if !effects.is_empty() {
+-            code = format!("({}, {code})", effects.join(", "));
+-        } else if paren {
+-            code = format!("({code})");
++        if !guarded {
++            if effects.is_empty() {
++                return Some((result, ret));
++            }
++            code = result.into_at(P_ASSIGN);
+         }
+-        Some((Js::prim(code), ret))
++        effects.push(code);
++        Some((Js::prim(format!("({})", effects.join(", "))), ret))
+     }
+ 
+     /// `a === b || f(a, b)` for a top-level function whose first statement
+diff --git a/crates/emit_js/src/expr.rs b/crates/emit_js/src/expr.rs
+index 3d80e0278..5570f3183 100644
+--- a/crates/emit_js/src/expr.rs
++++ b/crates/emit_js/src/expr.rs
+@@ -1963,7 +1963,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 self.pop_scope();
+                 let ty = self.ctx.lub(&at, &bt);
+                 (
+-                    Js::new(format!("{c} ? {} : {}", a.at(P_COND), b.at(P_COND)), P_COND),
++                    Js::new(
++                        format!("{} ? {} : {}", c.at(P_COND + 1), a.at(P_COND), b.at(P_COND)),
++                        P_COND,
++                    ),
+                     ty,
+                 )
+             }
+@@ -2744,7 +2747,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                     }
+                     return;
+                 }
+-                let (c, _) = self.emit_cond(*condition);
++                let c = self.emit_cond(*condition).0.code;
+                 crate::open_block!(self.w, "if ({c}) {{");
+                 self.emit_collection_element(then, elem_ty, value_ty, add);
+                 self.w.close("}");
+@@ -2807,7 +2810,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                     None => String::new(),
+                 };
+                 let cond_js = match condition {
+-                    Some(c) => self.emit_cond(*c).0,
++                    Some(c) => self.emit_cond(*c).0.code,
+                     None => String::new(),
+                 };
+                 let upd: Vec<String> = updates
+@@ -6007,9 +6010,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 self.pending_promotions = n;
+                 self.negated_promotions = p;
+                 (
+-                    // Conditions are returned as text, without precedence.
+-                    // An optimized call may have become a comparison.
+-                    Js::new(format!("!({c})"), P_UNARY),
++                    Js::new(format!("!({})", c.code), P_UNARY),
+                     self.ctx.t_bool(),
+                 )
+             }
+@@ -6630,14 +6631,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 self.pending_promotions.extend(right_promos);
+                 self.negated_promotions.clear();
+                 return (
+-                    Js::new(
+-                        format!(
+-                            "{} && {}",
+-                            Js::new(l, P_PRIMARY).at(P_AND),
+-                            Js::new(r, P_PRIMARY).at(P_AND + 1)
+-                        ),
+-                        P_AND,
+-                    ),
++                    // `&&` is associative: `a && (b && c)` is `a && b && c`.
++                    Js::new(format!("{} && {}", l.at(P_AND), r.at(P_AND)), P_AND),
+                     self.ctx.t_bool(),
+                 );
+             }
+@@ -6647,14 +6642,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 let (r, _) = self.emit_cond(right);
+                 self.pending_promotions.clear();
+                 return (
+-                    Js::new(
+-                        format!(
+-                            "{} || {}",
+-                            Js::new(l, P_PRIMARY).at(P_OR),
+-                            Js::new(r, P_PRIMARY).at(P_OR + 1)
+-                        ),
+-                        P_OR,
+-                    ),
++                    Js::new(format!("{} || {}", l.at(P_OR), r.at(P_OR)), P_OR),
+                     self.ctx.t_bool(),
+                 );
+             }
+diff --git a/crates/emit_js/src/extension_type.rs b/crates/emit_js/src/extension_type.rs
+index 0207e2efa..568d114b9 100644
+--- a/crates/emit_js/src/extension_type.rs
++++ b/crates/emit_js/src/extension_type.rs
+@@ -1448,7 +1448,7 @@ pub(crate) fn constructor_text(
+             ast::Initializer::Assert {
+                 condition, message, ..
+             } => {
+-                let (cjs, _) = e.emit_cond(*condition);
++                let cjs = e.emit_cond(*condition).0.code;
+                 let msg = message
+                     .map(|mm| e.emit_expr(mm, None).0.code)
+                     .unwrap_or("null".into());
+diff --git a/crates/emit_js/src/module.rs b/crates/emit_js/src/module.rs
+index 13a9f4fcc..9ed79af1b 100644
+--- a/crates/emit_js/src/module.rs
++++ b/crates/emit_js/src/module.rs
+@@ -6213,7 +6213,7 @@ fn emit_constructor(
+             ast::Initializer::Assert {
+                 condition, message, ..
+             } => {
+-                let (cjs, _) = e.emit_cond(*condition);
++                let cjs = e.emit_cond(*condition).0.code;
+                 let msg = message
+                     .map(|mm| e.emit_expr(mm, None).0.code)
+                     .unwrap_or("null".into());
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index d93e3fbe6..f8bd177ac 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -280,6 +280,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | JS202 `%` e `>>` com variável de um `for` de coleção | feito | Resultado errado sem aviso, só em produção: a análise que dispensa a correção do resto negativo não via as atribuições dos laços dentro de listas, conjuntos e mapas. Caso: `corpus/js` 825. |
+ | JS197 cadeia inteira de `?.` e `?[]` em JavaScript | feito | Resultado errado, em desenvolvimento e em produção: com `a` nulo, `a?[0](x)`, `a?.f(x)(y)` e `a?.f!(x)` lançavam `NoSuchMethodError` em vez de dar `null`. É a N186 no JavaScript. Caso: `corpus/js` 826. |
+ | JS198 getter chamável lido antes dos argumentos | feito | Ordem errada, em desenvolvimento e em produção: `o.g(x)` lia `g` antes de avaliar `x` quando o getter dá um objeto de uma classe com `call`, ou é `dynamic` e a chamada tem argumentos de tipo. Caso: `corpus/js` 827. |
++| JS204 precedência de uma função escrita no lugar da chamada | feito | Resultado errado sem aviso, só em produção: `if (c) return false; return a || b;`, numa função com `prefer-inline`, virava `!c && a || b`, sem os parênteses de `a || b`, e `f(a, b) && c` perdia os do corpo de `f`. As condições levam agora a sua precedência. Caso: `corpus/js` 833. |
+ 
+ ## Tipos e analisador
+ 

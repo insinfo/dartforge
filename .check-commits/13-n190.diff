@@ -1,0 +1,878 @@
+diff --git a/corpus/js/841_default_type_of_a_bound.dart b/corpus/js/841_default_type_of_a_bound.dart
+new file mode 100644
+index 000000000..0fae3bce3
+--- /dev/null
++++ b/corpus/js/841_default_type_of_a_bound.dart
+@@ -0,0 +1,74 @@
++// The type a parameter gets when nobody writes it, and its bound mentions a type parameter: `Never`
++// where the parameter of a function puts it, `dynamic` or the bound elsewhere. A dynamic call of a
++// generic function without type arguments takes the same types and checks them against the bounds.
++typedef Inv<Y> = Y Function(Y);
++typedef Con<Y> = void Function(Y);
++typedef Unused<Y> = int;
++
++class A<T extends Inv<T>> {}
++
++class B<T extends Con<T>> {}
++
++class C<T extends T Function(T)> {}
++
++class D<T extends void Function(U), U> {}
++
++class E<T extends void Function(U), U extends num> {}
++
++class F<T extends void Function(void Function(T))> {}
++
++class G<T extends void Function<S extends T>()> {}
++
++class L<X extends L<X>> {}
++
++typedef FL<X extends L<X>> = void Function(X);
++typedef FI<X extends L<X>> = X Function(X);
++typedef FN<X extends num> = void Function(X);
++
++class M {
++  void m<T extends void Function(T)>() => print(T);
++  void n<T extends void Function(U), U extends num>() => print('$T $U');
++}
++
++void f<T extends void Function(T)>() => print(T);
++void g<T extends Con<U>, U extends num>() => print('$T $U');
++
++Type typeOf<X>() => X;
++
++void main() {
++  print([B, C, D, E, F, L].join('\n'));
++  print([<B>[], <C>[], <D>[], <E>[], <F>[], <L>[]].map((x) => x.runtimeType).join('\n'));
++  print([FL, FI, FN].join('\n'));
++  print([typeOf<FL>(), typeOf<FI>(), typeOf<FN>()].join('\n'));
++  final Object x = (L<Never> v) {};
++  print('${x is FL} ${x is FI}');
++  print('$P $Q $R ${<P>[].runtimeType} ${P().runtimeType}');
++  final dynamic d = M();
++  attempt(() => d.m());
++  attempt(() => d.n());
++  final dynamic df = f;
++  attempt(() => df());
++  final dynamic dg = g;
++  attempt(() => dg());
++  void local<T extends void Function(T)>() => print(T);
++  final dynamic dl = local;
++  attempt(() => dl());
++  final dynamic dh = h;
++  attempt(() => dh());
++}
++
++class P<T extends Object?> {}
++
++class Q<T extends Object> {}
++
++class R<T extends dynamic> {}
++
++void h<T extends Object?>() => print(T);
++
++void attempt(void Function() call) {
++  try {
++    call();
++  } on TypeError {
++    print('TypeError');
++  }
++}
+diff --git a/crates/differential/production_levels.tsv b/crates/differential/production_levels.tsv
+index 531236e14..49749aabc 100644
+--- a/crates/differential/production_levels.tsv
++++ b/crates/differential/production_levels.tsv
+@@ -76,3 +76,4 @@
+ 4	480_single_evaluation_of_null_aware_targets	index range check	`list[3] ??= 1` on a three-element list writes the element, and `list[-1]` and `list[5]` return `null`, instead of throwing `RangeError` (dart2js -O4 prints the same)
+ 3	704_type_of_a_parameter_that_writes_a_field	implicit downcast	the implicit conversion of the `dynamic` argument to the type of the field is no longer checked
+ 3	705_private_members_of_a_mixin_of_another_library	parameter check	the argument of a `covariant` parameter or field that the mixin narrows is no longer checked
++3	841_default_type_of_a_bound	parameter check	the default type arguments of dynamic calls of generic functions are no longer checked against their bounds (`void Function(Never)` for `T extends void Function(T)`), as in dart2js
+diff --git a/crates/emit_js/src/body.rs b/crates/emit_js/src/body.rs
+index 2719032ce..e48c224b4 100644
+--- a/crates/emit_js/src/body.rs
++++ b/crates/emit_js/src/body.rs
+@@ -987,40 +987,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                                 nullable,
+                             };
+                         }
+-                        let nparams = self.ctx.class_params[c.0 as usize].len();
+-                        let mut args = args;
+-                        while args.len() < nparams {
+-                            // Raw type: instantiation to bounds. The implicit
+-                            // bound (`class C<T>`) gives `dynamic`, not the
+-                            // `Object?` the outline records; a written one gives
+-                            // itself (`instanciar_para_limites` of the shared
+-                            // inference).
+-                            let p = &self.ctx.class_params[c.0 as usize][args.len()];
+-                            let explicit = self
+-                                .ctx
+-                                .table
+-                                .param(dartforge_types::table::TypeParamId(p.id))
+-                                .explicit;
+-                            // A bound that references the class's own parameters
+-                            // (`class A<E extends A<E>>`): they count as `dynamic`
+-                            // in the bound (raw `A` is `A<A<dynamic>>`), otherwise
+-                            // the recipe references an out-of-scope parameter and
+-                            // the rti recurses forever.
+-                            let bound = if p.bound.mentions_params() {
+-                                let map: HashMap<u32, Ty> = self.ctx.class_params[c.0 as usize]
+-                                    .iter()
+-                                    .map(|q| (q.id, Ty::Dynamic))
+-                                    .collect();
+-                                p.bound.subst(&map)
+-                            } else {
+-                                (*p.bound).clone()
+-                            };
+-                            args.push(if p.bound.is_dynamic() || !explicit {
+-                                Ty::Dynamic
+-                            } else {
+-                                bound
+-                            });
+-                        }
++                        // A raw type (`C` for `class C<T extends num>`).
++                        let args = if args.is_empty() {
++                            self.ctx.this_ty_default(c).args().to_vec()
++                        } else {
++                            args
++                        };
+                         Ty::Iface {
+                             class: c,
+                             args,
+@@ -1029,10 +1001,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                     }
+                     Some(Element::Typedef(tid)) => {
+                         let data = &self.ctx.outline.typedefs[tid.0 as usize];
+-                        let mut map = HashMap::default();
+-                        for (p, a) in data.type_params.iter().zip(args.iter()) {
+-                            map.insert(p.0, a.clone());
+-                        }
++                        let args = if args.is_empty() {
++                            self.ctx.typedef_defaults(tid)
++                        } else {
++                            args
++                        };
++                        let ids = data.type_params.iter().map(|p| p.0);
++                        let map: HashMap<u32, Ty> = ids.zip(args).collect();
+                         let t = self.ctx.ty_of(data.target_type).subst_prop(&map);
+                         if nullable { t.with_nullable(true) } else { t }
+                     }
+diff --git a/crates/emit_js/src/call.rs b/crates/emit_js/src/call.rs
+index cc609421d..5eb11eddb 100644
+--- a/crates/emit_js/src/call.rs
++++ b/crates/emit_js/src/call.rs
+@@ -2092,6 +2092,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         {
+             if from_table.len() == tps.len() {
+                 for (t, p) in from_table.iter().zip(tps.iter()) {
++                    self.ctx.copy_of_param(p.id, t.0);
+                     self.shared_params.insert(
+                         t.0,
+                         Ty::Param {
+@@ -2244,7 +2245,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         let head = format!("({}) => {{", all_params.join(", "));
+         let text = self.wrap_async_head(kind, &head, &prologue, &written, &body, &ret_ty);
+         self.fn_type_params = saved_tps;
+-        self.shared_params = saved_common_params;
++        let enclosing = std::mem::replace(&mut self.shared_params, saved_common_params);
+         // SDK mode: `@ReifyFunctionTypes(false)` (the runtime) — a raw JS function.
+         if crate::own_sdk::no_reify(self.ctx, self.lib) {
+             return (Js::prim(format!("({text})")), fn_ty);
+@@ -2256,22 +2257,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+             // Instantiate to bounds; enclosing parameters are in scope where
+             // the closure is created, its own unsolved ones are `dynamic`.
+             let own: Vec<u32> = tps.iter().map(|p| p.id).collect();
+-            let mut solved: HashMap<u32, Ty> = HashMap::default();
+-            let mut defaults: Vec<String> = Vec::new();
+-            for p in tps.iter() {
+-                let bound = p.bound.subst(&solved);
+-                let mut params = Vec::new();
+-                bound.collect_params(&mut params);
+-                let d = if params.iter().any(|id| own.contains(id))
+-                    || crate::own_sdk::is_top(self.ctx, &bound)
+-                {
+-                    Ty::Dynamic
+-                } else {
+-                    bound
+-                };
+-                defaults.push(self.rti(&d));
+-                solved.insert(p.id, d);
+-            }
++            let defaults: Vec<String> = (self.ctx.default_arguments(&tps, |id| !own.contains(&id)))
++                .iter()
++                .map(|d| self.rti(&d.subst(&enclosing)))
++                .collect();
+             (
+                 Js::prim(format!(
+                     "dart.gFn({text}, {rti}, dart.constList(dart_rti._Universe.eval(dart_rti._theUniverse(), \"@\", true), [{}]))",
+diff --git a/crates/emit_js/src/ctx.rs b/crates/emit_js/src/ctx.rs
+index ad732f4f1..e870e9c87 100644
+--- a/crates/emit_js/src/ctx.rs
++++ b/crates/emit_js/src/ctx.rs
+@@ -233,6 +233,9 @@ pub struct Ctx<'a> {
+     /// Bounds by type parameter id: the ones this context met, which win over
+     /// those of the facts. [`Ctx::bound_of`] reads both.
+     param_bounds: RefCell<HashMap<u32, Ty>>,
++    /// The type parameter of the table that a fresh one copies
++    /// ([`Ctx::copy_of_param`]).
++    param_origins: RefCell<HashMap<u32, u32>>,
+     /// Their names, as the bounds; [`Ctx::is_param_named`] reads both.
+     param_names: RefCell<HashMap<u32, String>>,
+     pub next_param_id: RefCell<u32>,
+@@ -421,6 +424,7 @@ impl<'a> Ctx<'a> {
+             outline,
+             bodies,
+             param_bounds: RefCell::new(HashMap::default()),
++            param_origins: RefCell::new(HashMap::default()),
+             param_names: RefCell::new(HashMap::default()),
+             next_param_id: RefCell::new(1 << 30),
+             empty_sym: interner.lookup(""),
+@@ -2154,6 +2158,14 @@ impl<'a> Ctx<'a> {
+         }
+     }
+ 
++    /// The fresh parameter `id` stands for `origin`: whether its bound was
++    /// written and its default type are those of `origin`.
++    pub fn copy_of_param(&self, id: u32, origin: u32) {
++        let mut origins = self.param_origins.borrow_mut();
++        let origin = origins.get(&origin).copied().unwrap_or(origin);
++        origins.insert(id, origin);
++    }
++
+     /// Registers the bound of a type parameter, in this context only.
+     pub fn set_bound(&self, id: u32, bound: Ty) {
+         self.param_bounds.borrow_mut().insert(id, bound);
+@@ -3535,27 +3547,32 @@ impl<'a> Ctx<'a> {
+         }
+     }
+ 
+-    /// `C<dynamic, …>`: the class as a type literal without arguments.
+     /// The instantiation to bounds of the type parameters `params` (id and
+-    /// bound): no bound (or a top one) is `dynamic`; a bound, with the
++    /// bound): no bound is `dynamic`; a bound, with the
+     /// parameters already instantiated substituted, in dependency order;
+     /// those left in a bound cycle get the bound with the cycle's parameters
+     /// as `dynamic` (the VM's `C` for `class C<T extends num>` is `C<num>`).
++    /// Where the position of a parameter makes it `Never`, the analysis has
++    /// the answer (`TypeParameterData::default_type`).
+     pub fn bounds_instantiation(&self, params: &[(u32, Ty)]) -> Vec<Ty> {
+-        let top = |t: &Ty| match t {
+-            Ty::Dynamic | Ty::Void => true,
+-            Ty::Iface {
+-                class,
+-                nullable: true,
+-                ..
+-            } => Some(*class) == self.object,
+-            _ => false,
+-        };
+         let ids: Vec<u32> = params.iter().map(|(id, _)| *id).collect();
+         let mut done: HashMap<u32, Ty> = HashMap::default();
+-        for (id, b) in params {
+-            if top(b) {
+-                done.insert(*id, Ty::Dynamic);
++        for (id, bound) in params {
++            let origin = self.param_origins.borrow().get(id).copied();
++            match self.table.get_param(TypeParamId(origin.unwrap_or(*id))) {
++                Some(data) => {
++                    if let Some(t) = data.default_type {
++                        done.insert(*id, self.ty_of(t));
++                    } else if !data.explicit {
++                        done.insert(*id, Ty::Dynamic);
++                    }
++                }
++                // A parameter this compiler made up, whose bound may be the
++                // implicit one.
++                None if crate::own_sdk::is_top(self, bound) => {
++                    done.insert(*id, Ty::Dynamic);
++                }
++                None => {}
+             }
+         }
+         loop {
+@@ -3591,18 +3608,59 @@ impl<'a> Ctx<'a> {
+             .collect()
+     }
+ 
++    /// The arguments of the generic type alias `td` written without them.
++    pub fn typedef_defaults(&self, td: dartforge_elements::model::TypedefId) -> Vec<Ty> {
++        let params: Vec<(u32, Ty)> = self.outline.typedefs[td.0 as usize]
++            .type_params
++            .iter()
++            .map(|p| (p.0, self.ty_of(self.table.param(*p).bound)))
++            .collect();
++        self.bounds_instantiation(&params)
++    }
++
++    /// The type `C` of a generic class written without arguments.
+     pub fn this_ty_default(&self, c: ClassId) -> Ty {
+-        let args = self.class_params[c.0 as usize]
++        let params: Vec<_> = self.class_params[c.0 as usize]
+             .iter()
+-            .map(|_| Ty::Dynamic)
++            .map(|p| (p.id, (*p.bound).clone()))
+             .collect();
+         Ty::Iface {
+             class: c,
+-            args,
++            args: self.bounds_instantiation(&params),
+             nullable: false,
+         }
+     }
+ 
++    /// The default type arguments of the generic member `fid`, for the calls
++    /// that do not give them (`dynamic`). `keep` tells which type parameters of
++    /// others they may mention; the rest are `dynamic`.
++    pub fn default_type_arguments(
++        &self,
++        fid: FunctionElementId,
++        keep: impl Fn(u32) -> bool,
++    ) -> Vec<Ty> {
++        let params: Vec<TyParam> = self.outline.functions[fid.0 as usize]
++            .type_params
++            .iter()
++            .map(|p| self.ty_param_of(*p))
++            .collect();
++        self.default_arguments(&params, keep)
++    }
++
++    /// [`Self::default_type_arguments`] for the type parameters `params`.
++    pub fn default_arguments(&self, params: &[TyParam], keep: impl Fn(u32) -> bool) -> Vec<Ty> {
++        let bounds: Vec<_> = params.iter().map(|p| (p.id, (*p.bound).clone())).collect();
++        let mut defaults = self.bounds_instantiation(&bounds);
++        for d in &mut defaults {
++            let mut free = Vec::new();
++            d.collect_params(&mut free);
++            if !free.into_iter().all(&keep) {
++                *d = Ty::Dynamic;
++            }
++        }
++        defaults
++    }
++
+     /// The `this` type of a class: `C<T1..Tn>`.
+     pub fn this_ty(&self, c: ClassId) -> Ty {
+         let args = self.class_params[c.0 as usize]
+diff --git a/crates/emit_js/src/expr.rs b/crates/emit_js/src/expr.rs
+index 5570f3183..f68b64f01 100644
+--- a/crates/emit_js/src/expr.rs
++++ b/crates/emit_js/src/expr.rs
+@@ -3746,15 +3746,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+             Element::Class(c) => {
+                 // A generic class without arguments is instantiated to its
+                 // bounds (`C` is `C<num>` for `class C<T extends num>`).
+-                let params: Vec<(u32, Ty)> = self.ctx.class_params[c.0 as usize]
+-                    .iter()
+-                    .map(|p| (p.id, (*p.bound).clone()))
+-                    .collect();
+-                let ty = Ty::Iface {
+-                    class: c,
+-                    args: self.ctx.bounds_instantiation(&params),
+-                    nullable: false,
+-                };
++                let ty = self.ctx.this_ty_default(c);
+                 let rti = self.rti(&ty);
+                 // SDK mode: a type literal inside `JS()` is the raw rti.
+                 if self.in_foreign_js {
+@@ -3769,13 +3761,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+             // its parameters instantiated to bounds.
+             Element::Typedef(td) => {
+                 let data = &self.ctx.outline.typedefs[td.0 as usize];
+-                let params: Vec<(u32, Ty)> = data
+-                    .type_params
+-                    .iter()
+-                    .map(|p| (p.0, self.ctx.ty_of(self.ctx.table.param(*p).bound)))
+-                    .collect();
+-                let args = self.ctx.bounds_instantiation(&params);
+-                let map: HashMap<u32, Ty> = params.iter().map(|(id, _)| *id).zip(args).collect();
++                let ids = data.type_params.iter().map(|p| p.0);
++                let map: HashMap<u32, Ty> = ids.zip(self.ctx.typedef_defaults(td)).collect();
+                 let ty = self.ctx.ty_of(data.target_type).subst_prop(&map);
+                 let rti = self.rti(&ty);
+                 if self.in_foreign_js {
+@@ -3826,9 +3813,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         match ty {
+             Ty::Fn { type_params, .. } if !type_params.is_empty() => {
+                 let rti = self.rti(ty);
+-                let defaults: Vec<String> = type_params
++                let defaults: Vec<String> = (self.ctx.default_arguments(type_params, |_| false))
+                     .iter()
+-                    .map(|p| self.rti(&self.default_type_arg(&p.bound)))
++                    .map(|d| self.rti(d))
+                     .collect();
+                 Js::prim(format!(
+                     "dart.gFn({js}, {rti}, dart.constList(dart_rti._Universe.eval(dart_rti._theUniverse(), \"@\", true), [{}]))",
+@@ -3843,24 +3830,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         }
+     }
+ 
+-    pub fn default_type_arg(&self, bound: &Ty) -> Ty {
+-        if bound.mentions_params() {
+-            Ty::Dynamic
+-        } else if let Ty::Iface {
+-            class,
+-            nullable: true,
+-            ..
+-        } = bound
+-        {
+-            if Some(*class) == self.ctx.object {
+-                return Ty::Dynamic;
+-            }
+-            bound.clone()
+-        } else {
+-            bound.clone()
+-        }
+-    }
+-
+     pub fn emit_static_get(&mut self, c: ClassId, n: &str, mk: MemberKind) -> (Js, Ty) {
+         if let Some(js) = self.ctx.js_class_static_ref(c, mk, n) {
+             return match mk {
+@@ -5556,7 +5525,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         let class_params = self.ctx.class_params[c.0 as usize].clone();
+         let fresh: Vec<crate::ty::TyParam> = params
+             .iter()
+-            .map(|p| self.ctx.fresh_param(&p.name, (*p.bound).clone()))
++            .map(|p| {
++                let copy = self.ctx.fresh_param(&p.name, (*p.bound).clone());
++                self.ctx.copy_of_param(copy.id, p.id);
++                copy
++            })
+             .collect();
+         let map: HashMap<u32, Ty> = params
+             .iter()
+@@ -5652,12 +5625,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         let call = format!("{callee}({})", args.join(", "));
+         let mut all_params = type_js;
+         all_params.extend(value_js);
+-        let defaults: Vec<String> = fresh
++        let defaults: Vec<String> = (self.ctx.default_arguments(&fresh, |_| false))
+             .iter()
+-            .map(|f| {
+-                let d = self.default_type_arg(&f.bound);
+-                self.rti(&if d.mentions_params() { Ty::Dynamic } else { d })
+-            })
++            .map(|d| self.rti(d))
+             .collect();
+         let code = format!(
+             "dart.gFn(({}) => {call}, {}, dart.constList({}, [{}]))",
+@@ -8967,11 +8937,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 .emit_args_with_keys(&ctor_fn, arguments, &free, &mut subst, expected, anonymous);
+             self.interop_args = saved_interop;
+             self.constrain_by_bounds(params, &free, &mut subst);
+-            for p in params {
+-                let t = subst
+-                    .get(&p.id)
+-                    .cloned()
+-                    .unwrap_or_else(|| self.default_type_arg(&p.bound));
++            let defaults = self.ctx.default_arguments(params, |_| false);
++            for (p, default) in params.iter().zip(defaults) {
++                let t = subst.get(&p.id).cloned().unwrap_or(default);
+                 targs.push(t.clone());
+                 subst.insert(p.id, t);
+             }
+diff --git a/crates/emit_js/src/extension_type.rs b/crates/emit_js/src/extension_type.rs
+index 568d114b9..acff172e9 100644
+--- a/crates/emit_js/src/extension_type.rs
++++ b/crates/emit_js/src/extension_type.rs
+@@ -743,10 +743,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                         .iter()
+                         .map(|p| explicit.get(&p.id).cloned().unwrap_or(Ty::Dynamic))
+                         .collect(),
+-                    None => params
+-                        .iter()
+-                        .map(|p| self.default_type_arg(&p.bound))
+-                        .collect(),
++                    None => self.ctx.default_arguments(&params, |_| false),
+                 };
+                 value_ty(self.ctx, c, args)
+             } else {
+@@ -798,11 +795,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+             a
+         };
+         let mut all: Vec<String> = Vec::new();
+-        for p in &params {
+-            let t = subst
+-                .get(&p.id)
+-                .cloned()
+-                .unwrap_or_else(|| self.default_type_arg(&p.bound));
++        let defaults = self.ctx.default_arguments(&params, |_| false);
++        for (p, default) in params.iter().zip(defaults) {
++            let t = subst.get(&p.id).cloned().unwrap_or(default);
+             subst.insert(p.id, t.clone());
+             all.push(self.rti(&t));
+         }
+diff --git a/crates/emit_js/src/module.rs b/crates/emit_js/src/module.rs
+index 9ed79af1b..1d3c1eb11 100644
+--- a/crates/emit_js/src/module.rs
++++ b/crates/emit_js/src/module.rs
+@@ -2927,39 +2927,12 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
+                                 // receiver's instantiation (`_ti`); the
+                                 // method's own parameters in a bound take
+                                 // their own defaults.
+-                                let own: Vec<crate::ty::TyParam> = data
+-                                    .type_params
+-                                    .iter()
+-                                    .map(|p| ctx.ty_param_of(*p))
+-                                    .collect();
+                                 let class_ids: Vec<u32> = ctx.class_params[c.0 as usize]
+                                     .iter()
+                                     .map(|p| p.id)
+                                     .collect();
+-                                let mut defaults: Vec<Ty> = Vec::new();
+-                                for tp in &own {
+-                                    let map: HashMap<u32, Ty> = own
+-                                        .iter()
+-                                        .zip(
+-                                            defaults
+-                                                .iter()
+-                                                .cloned()
+-                                                .chain(std::iter::repeat(Ty::Dynamic)),
+-                                        )
+-                                        .map(|(q, d)| (q.id, d))
+-                                        .collect();
+-                                    let bound = tp.bound.subst(&map);
+-                                    let mut free = Vec::new();
+-                                    bound.collect_params(&mut free);
+-                                    let d = if crate::own_sdk::is_top(ctx, &bound)
+-                                        || free.iter().any(|id| !class_ids.contains(id))
+-                                    {
+-                                        Ty::Dynamic
+-                                    } else {
+-                                        bound
+-                                    };
+-                                    defaults.push(d);
+-                                }
++                                let defaults =
++                                    ctx.default_type_arguments(feid, |id| class_ids.contains(&id));
+                                 generic_methods.push((jsname.clone(), defaults));
+                             }
+                             if natives.contains(&name) || (name == "==" && !native_class) {
+@@ -3141,19 +3114,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
+                     // and dynamic calls read them).
+                     let data = &ctx.outline.functions[fid.0 as usize];
+                     if !data.type_params.is_empty() {
+-                        let defaults = data
+-                            .type_params
+-                            .iter()
+-                            .map(|p| {
+-                                // An unbounded parameter defaults to `dynamic`.
+-                                let bound = *ctx.ty_param_of(*p).bound;
+-                                if bound.mentions_params() || crate::own_sdk::is_top(ctx, &bound) {
+-                                    Ty::Dynamic
+-                                } else {
+-                                    bound
+-                                }
+-                            })
+-                            .collect();
++                        let defaults = ctx.default_type_arguments(fid, |_| false);
+                         generic_methods.push((jsname.clone(), defaults));
+                     }
+                     if natives.contains(&name) {
+@@ -3485,11 +3446,8 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
+                 if let Ty::Fn { type_params, .. } = &ty
+                     && !type_params.is_empty()
+                 {
+-                    let bounds: Vec<_> = type_params
+-                        .iter()
+-                        .map(|p| (p.id, (*p.bound).clone()))
+-                        .collect();
+-                    generic_methods.push((jsname.clone(), ctx.bounds_instantiation(&bounds)));
++                    let defaults = ctx.default_arguments(type_params, |_| true);
++                    generic_methods.push((jsname.clone(), defaults));
+                 }
+                 method_sigs.push((jsname, ty));
+             } else {
+@@ -4273,10 +4231,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
+                         Some(a) if !a.args.is_empty() => {
+                             e.common_instantiation(a, params.len()).unwrap_or_default()
+                         }
+-                        _ => params
+-                            .iter()
+-                            .map(|p| e.default_type_arg(&p.bound))
+-                            .collect(),
++                        _ => ctx.default_arguments(&params, |_| false),
+                     };
+                 }
+                 while tys.len() < params.len() {
+diff --git a/crates/emit_native/src/lower/rti.rs b/crates/emit_native/src/lower/rti.rs
+index c8bda3d73..328b6ee56 100644
+--- a/crates/emit_native/src/lower/rti.rs
++++ b/crates/emit_native/src/lower/rti.rs
+@@ -1395,9 +1395,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+     /// a `TypeError` "type 'S' is not a subtype of type 'B' of 'U'", as the
+     /// VM's dynamic entry.
+     /// [`Self::check_type_argument_bounds`] of all of them when the call passed a
+-    /// tuple (`own` nonzero). Without one, the instantiation to bounds satisfies
+-    /// every bound but those in a cycle: `T extends Iterable<T>` gives
+-    /// `Iterable<dynamic>`, which is no `Iterable<Iterable<dynamic>>`.
++    /// tuple (`own` nonzero). Without one, the default types satisfy every bound
++    /// but those in a cycle (`T extends Iterable<T>` gives `Iterable<dynamic>`,
++    /// which is no `Iterable<Iterable<dynamic>>`) and those of a parameter in a
++    /// contravariant position (`T extends void Function(T)`).
+     pub fn check_passed_type_argument_bounds(&mut self, own: Operand, params: &[TypeParamId]) {
+         if params.iter().all(|&p| {
+             let d = self.ctx.table.param(p);
+@@ -1405,10 +1406,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         }) {
+             return;
+         }
+-        let in_a_cycle: Vec<TypeParamId> = (params.iter().copied())
++        let unsatisfied: Vec<TypeParamId> = (params.iter().copied())
+             .filter(|&p| {
+-                (self.bounds_reached(p, params).iter())
+-                    .any(|&q| self.mentions_params(self.ctx.table.param(q).bound, &[p]))
++                self.ctx.table.param(p).default_type.is_some()
++                    || (self.bounds_reached(p, params).iter())
++                        .any(|&q| self.mentions_params(self.ctx.table.param(q).bound, &[p]))
+             })
+             .collect();
+         let passed = self.emit(
+@@ -1417,7 +1419,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         );
+         let b_check = self.new_block();
+         let b_end = self.new_block();
+-        let b_bounds = if in_a_cycle.is_empty() {
++        let b_bounds = if unsatisfied.is_empty() {
+             b_end
+         } else {
+             self.new_block()
+@@ -1429,7 +1431,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         });
+         if b_bounds != b_end {
+             self.set_block(b_bounds);
+-            self.check_type_argument_bounds(&in_a_cycle);
++            self.check_type_argument_bounds(&unsatisfied);
+             if !self.is_terminated() {
+                 self.terminate(Terminator::Branch(b_end));
+             }
+@@ -2391,13 +2393,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+     /// parameter without a bound is `dynamic`; one with a bound, the bound
+     /// with the parameters already instantiated substituted, in dependency
+     /// order; those left in a bound cycle (`T extends Comparable<T>`) have the
+-    /// cycle's parameters replaced by `dynamic`.
++    /// cycle's parameters replaced by `dynamic`. The parameters of `params` in
++    /// a contravariant position are `Never`, as the analysis recorded
++    /// (`TypeParameterData::default_type`).
+     pub(super) fn bounds_instantiation(&self, params: &[TypeParamId]) -> Vec<Recipe> {
+         let dynamic = self.type_recipe(self.ctx.core.dynamic_);
+         let mut map: HashMap<TypeParamId, Recipe> = HashMap::new();
+         for &p in params {
+             let d = self.ctx.table.param(p);
+-            if !d.explicit || matches!(self.ctx.table.get(d.bound), T::Dynamic) {
++            if let Some(t) = d.default_type {
++                map.insert(p, self.type_recipe(t));
++            } else if !d.explicit || matches!(self.ctx.table.get(d.bound), T::Dynamic) {
+                 map.insert(p, dynamic.clone());
+             }
+         }
+diff --git a/crates/types/src/inference/functions.rs b/crates/types/src/inference/functions.rs
+index 6999affe9..7ee27fe92 100644
+--- a/crates/types/src/inference/functions.rs
++++ b/crates/types/src/inference/functions.rs
+@@ -2793,6 +2793,7 @@ fn function_literal(
+             inf.table.set_type_param_bound(p, bt);
+         }
+     }
++    inf.record_default_types(&tps);
+     // Function context with the type parameters renamed to ours.
+     // `_matchTypeParameters` (3.6.2 `function_expression_resolver.dart:132-151`):
+     // a context with another number of type parameters gives nothing (a
+diff --git a/crates/types/src/inference/types.rs b/crates/types/src/inference/types.rs
+index 4d7fb0471..3d955a673 100644
+--- a/crates/types/src/inference/types.rs
++++ b/crates/types/src/inference/types.rs
+@@ -499,6 +499,17 @@ impl<'a> BodyInferrer<'a> {
+         crate::ops::default_types(params, alias_target, &aliases, self.table, self.core)
+     }
+ 
++    /// [`crate::ops::record_default_types`] of the type parameters of a
++    /// function written in a body.
++    pub(crate) fn record_default_types(&mut self, params: &[TypeParamId]) {
++        let typedefs = &self.outline.typedefs;
++        let aliases = |td: dartforge_elements::model::TypedefId| {
++            let d = typedefs.get(td.0 as usize)?;
++            Some((d.type_params.to_vec(), d.target_type))
++        };
++        crate::ops::record_default_types(params, None, &aliases, self.table, self.core);
++    }
++
+     /// Fresh copies (reused per list) of type parameters, with the bounds
+     /// rewritten in them.
+     pub(crate) fn new_parameters(&mut self, original: &[TypeParamId]) -> Vec<TypeParamId> {
+diff --git a/crates/types/src/ops.rs b/crates/types/src/ops.rs
+index 6ac93390b..1b44fa87b 100644
+--- a/crates/types/src/ops.rs
++++ b/crates/types/src/ops.rs
+@@ -402,6 +402,32 @@ pub fn default_types(
+     bounds
+ }
+ 
++/// Records in the table the default types of `params` ([`default_types`]) that
++/// are not their instantiation to bounds, for the compilers
++/// ([`crate::table::TypeParameterData::default_type`]).
++pub fn record_default_types(
++    params: &[TypeParamId],
++    alias_target: Option<TypeId>,
++    aliases: AliasLookup<'_>,
++    table: &mut TypeTable,
++    core: &CoreTypes,
++) {
++    // The two differ only where a bound mentions a parameter.
++    if !params.iter().any(|&p| {
++        let d = table.param(p);
++        d.explicit && mentions_parameters(d.bound, params, table)
++    }) {
++        return;
++    }
++    let defaults = default_types(params, alias_target, aliases, table, core);
++    let bounds = instantiate_to_bounds(params, &[], table, core);
++    for ((&p, default), bound) in params.iter().zip(defaults).zip(bounds) {
++        if table.canonical(default) != table.canonical(bound) {
++            table.param_mut(p).default_type = Some(default);
++        }
++    }
++}
++
+ /// Replaces the parameters of `subs` in `t` by their upper type, or by their
+ /// lower type in a contravariant position. When no lower type is chosen, the
+ /// result is the ordinary substitution by the upper types, which keeps the
+diff --git a/crates/types/src/resolve.rs b/crates/types/src/resolve.rs
+index c6b139584..8bdf2f59f 100644
+--- a/crates/types/src/resolve.rs
++++ b/crates/types/src/resolve.rs
+@@ -76,6 +76,32 @@ pub struct ExtensionTypeData {
+ }
+ 
+ impl OutlineTypes {
++    /// The default types of the type parameters declared after `from`
++    /// ([`crate::ops::record_default_types`]).
++    fn record_default_types(
++        &self,
++        from: dartforge_elements::frozen::Checkpoint,
++        table: &mut TypeTable,
++        core: &CoreTypes,
++    ) {
++        let aliases = |td: TypedefId| {
++            let d = self.typedefs.get(td.0 as usize)?;
++            Some((d.type_params.to_vec(), d.target_type))
++        };
++        let mut record = |params: &[TypeParamId], target: Option<TypeId>| {
++            crate::ops::record_default_types(params, target, &aliases, table, core);
++        };
++        for class in self.classes.iter().skip(from.classes) {
++            record(&class.type_params, None);
++        }
++        for typedef in self.typedefs.iter().skip(from.typedefs) {
++            record(&typedef.type_params, Some(typedef.target_type));
++        }
++        for function in self.functions.iter().skip(from.functions) {
++            record(&function.type_params, None);
++        }
++    }
++
+     /// Whether any class declaration explicitly specifies parameter variance.
+     ///
+     /// Production backends may omit variance-aware RTI only when this is false.
+@@ -841,6 +867,7 @@ impl<'a> OutlineResolver<'a> {
+             overrides_from,
+             overrides_again: Default::default(),
+         };
++        outline.record_default_types(self.from, self.table, self.core);
+ 
+         (outline, self.diagnostics, self.warning_units)
+     }
+@@ -887,6 +914,7 @@ impl<'a> OutlineResolver<'a> {
+             written_types: std::mem::take(&mut this.written_types),
+             ..this.prefix.take().expect("set by `onto`")
+         };
++        outline.record_default_types(this.from, this.table, this.core);
+         (outline, this.diagnostics, this.warning_units)
+     }
+ 
+diff --git a/crates/types/src/table.rs b/crates/types/src/table.rs
+index 0dd71888e..b1624f21d 100644
+--- a/crates/types/src/table.rs
++++ b/crates/types/src/table.rs
+@@ -54,6 +54,11 @@ pub struct TypeParameterData {
+     /// The bound was written (`T extends Object?`), and is not the implicit
+     /// `Object?`: instantiation to bounds and display tell them apart.
+     pub explicit: bool,
++    /// What the parameter is when nobody gives its argument (the CFE's
++    /// `TypeParameter.defaultType`), where it is not the instantiation to
++    /// bounds because of its position: `void Function(Never)` for `T extends
++    /// void Function(T)` ([`crate::ops::record_default_types`]).
++    pub default_type: Option<TypeId>,
+ }
+ 
+ /// Semantic representation of a Dart 3 type.
+@@ -597,6 +602,12 @@ impl TypeTable {
+         &self.type_params[id.0 as usize]
+     }
+ 
++    /// [`TypeTable::param`], or `None` for an id that is not of this table (a
++    /// parameter that a compiler made up).
++    pub fn get_param(&self, id: TypeParamId) -> Option<&TypeParameterData> {
++        self.type_params.get(id.0 as usize)
++    }
++
+     /// Gets a mutable reference to the data of a type parameter.
+     pub fn param_mut(&mut self, id: TypeParamId) -> &mut TypeParameterData {
+         &mut self.type_params[id.0 as usize]
+@@ -616,6 +627,7 @@ impl TypeTable {
+             bound,
+             variance,
+             explicit: false,
++            default_type: None,
+         };
+         if let Some(id) = self.free_params.pop() {
+             self.type_params[id.0 as usize] = data;
+@@ -806,7 +818,7 @@ impl TypeTable {
+                 .iter()
+                 .zip(&param_live)
+                 .filter(|(_, l)| **l)
+-                .map(|(p, _)| p.bound),
++                .flat_map(|(p, _)| std::iter::once(p.bound).chain(p.default_type)),
+         );
+         let mut children: Vec<TypeId> = Vec::new();
+         while let Some(t) = stack.pop() {
+@@ -824,7 +836,9 @@ impl TypeTable {
+                     && !*l
+                 {
+                     *l = true;
+-                    stack.push(self.type_params[p.0 as usize].bound);
++                    let data = &self.type_params[p.0 as usize];
++                    stack.push(data.bound);
++                    stack.extend(data.default_type);
+                 }
+             };
+             match &self.types[i] {
+@@ -906,9 +920,11 @@ impl TypeTable {
+         for (i, p) in self.type_params.iter_mut().enumerate() {
+             if param_live[i] {
+                 p.bound = f(p.bound);
++                p.default_type = p.default_type.map(f);
+             } else {
+                 // A free slot: its bound is no longer a type of the table.
+                 p.bound = TypeId(0);
++                p.default_type = None;
+                 self.free_params.push(TypeParamId(i as u32));
+             }
+         }
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index d1af379ef..b4d279004 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -128,6 +128,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N187 chamada de um campo de registro `dynamic` | feito | Queda em programa válido: `r.$1(10)`, com `r` do tipo `dynamic` e um registro como valor, lançava `NoSuchMethodError`. Caso: `corpus/js` 829. |
+ | N189 função instanciada com um tipo de função genérico | feito | Resultado errado sem aviso: em `make<U Function<U>(U)>`, as variáveis do argumento ficavam ligadas à função em volta do parâmetro trocado, e o tipo da função obtida saía outro. Caso: `corpus/js` 832. |
+ | N188 tipo genérico sem argumentos dentro de um tipo | feito | Resultado errado sem aviso: `Box`, com `class Box<T extends num>`, valia `Box<dynamic>` dentro de um tipo de função, e um tipo de extensão sem argumentos em `is`, `as` e padrões também, em vez de usar o limite do parâmetro. Caso: `corpus/js` 840. |
++| N190 tipo padrão de um limite em posição de parâmetro | feito | Resultado errado: com `class C<T extends void Function(T)>`, `C` valia `C<(dynamic) => void>`; o certo é `C<(Never) => void>`. A chamada dinâmica de função genérica sem argumentos de tipo usa o mesmo tipo padrão e confere o limite, com `TypeError`. Caso: `corpus/js` 841. |
+ 
+ ## JIT
+ 
+@@ -291,6 +292,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | JS205 função de uma chamada lida depois do `await` dos argumentos | feito | Resultado errado sem aviso, só em produção: em `f(await x)`, com `f` uma variável de nível superior ou estática, a máquina de estados lia `f` depois do `await`, e uma troca feita nesse meio-tempo mudava a função chamada. Caso: `corpus/js` 834. |
+ | JS206 getter escrito no lugar da chamada lê o objeto mais de uma vez | feito | Resultado errado sem aviso, só em produção: `bool get same => a == id;` virava `node.a === node.id`, e o getter `a` podia trocar a variável `node` entre as duas leituras. Só repete agora a leitura quando nada no corpo tem efeito, ou quando o objeto é `this`. Caso: `corpus/js` 843. |
+ | JS209 `allMatches` com `unicode: true` a partir do meio de um par | feito | Laço sem fim, em desenvolvimento e em produção: depois de um casamento vazio, a biblioteca oficial olha a posição em que a busca começou, e não o fim do casamento (UP107). Pela mesma causa, `String.indexOf` dava uma posição antes do início pedido. As duas correções seguem a VM. Caso: `corpus/js` 838. |
++| JS200 tipo padrão de um limite em posição de parâmetro em JavaScript | feito | Resultado errado, em desenvolvimento e em produção: é a N190 no JavaScript; `T extends Object?` sem argumento também valia `dynamic` em vez de `Object?`, e um tipo sem argumentos dentro de outro tipo não usava os limites que dependem de outros parâmetros. Uma só regra dá agora os argumentos padrão. Caso: `corpus/js` 841. |
+ 
+ ## Tipos e analisador
+ 

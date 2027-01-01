@@ -1,0 +1,177 @@
+diff --git a/corpus/js/840_raw_types_inside_a_type.dart b/corpus/js/840_raw_types_inside_a_type.dart
+new file mode 100644
+index 000000000..fa8fbb2cd
+--- /dev/null
++++ b/corpus/js/840_raw_types_inside_a_type.dart
+@@ -0,0 +1,88 @@
++// A generic type written without arguments takes the bounds of its parameters wherever it is written:
++// inside a function type or a record, as an extension type in `is` and `as`, in a pattern and in `on`.
++class Box<T extends num> {
++  final T value;
++  Box(this.value);
++}
++
++class Fn<T extends void Function(T)> {
++  const Fn();
++}
++
++class Fb<T extends Comparable<T>> {
++  const Fb();
++}
++
++class Two<A extends B, B extends num> {
++  const Two();
++}
++
++extension type NumId<T extends num>(T value) {}
++extension type StrBox<T extends String>(List<T> items) {}
++extension type Plain<T>(T value) {}
++
++typedef Raw = num Function(Box);
++typedef RawX = num Function(NumId);
++
++class Holder<T> {
++  bool isT(Object? o) => o is T;
++}
++
++String kind(Object f) => switch (f) {
++      num Function(Box) _ => 'fnBox',
++      num Function(NumId) _ => 'fnNumId',
++      _ => 'other',
++    };
++
++void main() {
++  final Object fn = (Box<num> b) => b.value;
++  final Object fi = (Box<int> b) => b.value;
++  final Object fd = (Box<dynamic> b) => 1;
++  print('${fn is num Function(Box)} ${fi is num Function(Box)} ${fd is num Function(Box)}');
++  print('${fn is Raw} ${fi is Raw} ${Holder<Raw>().isT(fn)} ${kind(fn)} ${kind(fi)}');
++  print('${fn is num Function({Box b})} ${fn is num Function([Box b])}');
++  final Object opt = ([Box<num>? b]) => 1;
++  print('${opt is num Function([Box])} ${opt is num Function([Box?])}');
++  final Object ret = () => <Box>[];
++  print('${ret is List<Box<num>> Function()} ${ret.runtimeType}');
++  final Object rec = (Box<num>(1), k: <Box>[]);
++  print('${rec is (Box, {List<Box> k})} ${rec is (Box, {List<Box<num>> k})}');
++
++  print('${Fn} ${Fb} ${Two}');
++  print('${<Fn>[].runtimeType} ${<Fb>[].runtimeType} ${<Two>[].runtimeType}');
++  final Object two = (Two<num, num> t) => 0;
++  print('${two is int Function(Two)}');
++  final Object fnn = (Fn<void Function(Never)> t) => 0;
++  print('${fnn is int Function(Fn)}');
++  final Object fbb = (Fb<Comparable<dynamic>> t) => 0;
++  print('${fbb is int Function(Fb)}');
++
++  for (final Object? x in ['s', 1, 2.5, null]) {
++    print('$x ${x is NumId} ${x is NumId?} ${x is Plain}');
++    try {
++      print(x as NumId);
++    } on TypeError {
++      print('TypeError');
++    }
++  }
++  print('${<int>[1] is StrBox} ${<String>['a'] is StrBox}');
++  print('${<NumId>[].runtimeType} ${<Plain>[].runtimeType} ${<StrBox>[] is List<List<String>>}');
++  final Object fx = (num n) => n;
++  print('${fx is num Function(NumId)} ${kind(fx)} ${fx is RawX}');
++  final Object s = 'x';
++  switch (s) {
++    case NumId():
++      print('NumId');
++    case StrBox():
++      print('StrBox');
++    default:
++      print('neither');
++  }
++  try {
++    throw 'text';
++  } on NumId {
++    print('caught NumId');
++  } catch (e) {
++    print('caught $e');
++  }
++}
+diff --git a/crates/emit_native/src/lower/rti.rs b/crates/emit_native/src/lower/rti.rs
+index 050eab576..c8bda3d73 100644
+--- a/crates/emit_native/src/lower/rti.rs
++++ b/crates/emit_native/src/lower/rti.rs
+@@ -574,19 +574,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                                 variables: false,
+                             };
+                             let mut strings = Vec::new();
+-                            for i in 0..params.len() {
++                            for x in args.iter() {
+                                 sub.text.clear();
+-                                match args.get(i) {
+-                                    Some(x) => self.write_annotation(
+-                                        unit_ast.ty(*x),
+-                                        linked_set,
+-                                        &mut sub,
+-                                    )?,
+-                                    None => sub.text.push('D'),
+-                                }
+-                                r.variables |= sub.variables;
++                                self.write_annotation(unit_ast.ty(*x), linked_set, &mut sub)?;
+                                 strings.push(sub.text.clone());
+                             }
++                            r.variables |= sub.variables;
++                            if args.is_empty() {
++                                for b in self.raw_arguments(&params, linked_set.len()) {
++                                    r.variables |= b.variables;
++                                    strings.push(b.text);
++                                }
++                            }
+                             let mut target = self.type_recipe_under(
+                                 self.ctx.erase(this),
+                                 &params,
+@@ -602,23 +601,26 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                         }
+                         Element::Class(c) => {
+                             r.text.push_str(&format!("C{}", self.ctx.id_rti(c)));
+-                            let n = self
+-                                .ctx
+-                                .outline
+-                                .classes
++                            let params: &[TypeParamId] = (self.ctx.outline.classes)
+                                 .get(c.0 as usize)
+-                                .map_or(0, |d| d.type_params.len());
+-                            if n > 0 {
++                                .map_or(&[], |d| &d.type_params);
++                            if !params.is_empty() {
+                                 r.text.push('<');
+-                                for i in 0..n {
++                                for (i, x) in args.iter().enumerate() {
+                                     if i > 0 {
+                                         r.text.push(',');
+                                     }
+-                                    match args.get(i) {
+-                                        Some(x) => {
+-                                            self.write_annotation(unit_ast.ty(*x), linked_set, r)?
++                                    self.write_annotation(unit_ast.ty(*x), linked_set, r)?;
++                                }
++                                // `C` for `C<num>`, with `C<T extends num>`.
++                                if args.is_empty() {
++                                    let raw = self.raw_arguments(params, linked_set.len());
++                                    for (i, b) in raw.iter().enumerate() {
++                                        if i > 0 {
++                                            r.text.push(',');
+                                         }
+-                                        None => r.text.push('D'),
++                                        r.text.push_str(&b.text);
++                                        r.variables |= b.variables;
+                                     }
+                                 }
+                                 r.text.push('>');
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index c417e9e1e..d1af379ef 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -127,6 +127,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N199 continuações do `await` registradas na zona | feito | Resultado errado: a VM registra na zona, no primeiro `await` de cada execução de uma função `async` ou `async*`, um `registerUnaryCallback` e um `registerBinaryCallback`; aqui só o segundo era chamado, também sem nenhum `await`. O estado do `await` é agora um só para `async` e `async*`. Caso: `corpus/native` 836. |
+ | N187 chamada de um campo de registro `dynamic` | feito | Queda em programa válido: `r.$1(10)`, com `r` do tipo `dynamic` e um registro como valor, lançava `NoSuchMethodError`. Caso: `corpus/js` 829. |
+ | N189 função instanciada com um tipo de função genérico | feito | Resultado errado sem aviso: em `make<U Function<U>(U)>`, as variáveis do argumento ficavam ligadas à função em volta do parâmetro trocado, e o tipo da função obtida saía outro. Caso: `corpus/js` 832. |
++| N188 tipo genérico sem argumentos dentro de um tipo | feito | Resultado errado sem aviso: `Box`, com `class Box<T extends num>`, valia `Box<dynamic>` dentro de um tipo de função, e um tipo de extensão sem argumentos em `is`, `as` e padrões também, em vez de usar o limite do parâmetro. Caso: `corpus/js` 840. |
+ 
+ ## JIT
+ 

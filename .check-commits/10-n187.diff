@@ -1,0 +1,316 @@
+diff --git a/corpus/js/829_calls_of_record_fields.dart b/corpus/js/829_calls_of_record_fields.dart
+new file mode 100644
+index 000000000..8745f6134
+--- /dev/null
++++ b/corpus/js/829_calls_of_record_fields.dart
+@@ -0,0 +1,42 @@
++// prod-follows-vm: dart2js loses the type arguments of the call of a record field (UP109)
++// `r.$1(x)` and `r.name(x)` where `r` is `dynamic` or `Record`: the field is read and its value
++// called. A record without the field, and another object, have no such method.
++class C {
++  int $1(int x) => x * 100;
++}
++
++class G {
++  int Function(int) get $1 => (x) => x * 1000;
++}
++
++int count = 0;
++
++int arg(int x) {
++  count++;
++  return x;
++}
++
++T same<T>(T x) => x;
++
++void main() {
++  final dynamic r = ((int x) => x + 1, (String s) => '$s!', 3);
++  print('${r.$1(arg(10))} ${r.$2('hi')} ${r.$3}');
++  final Record one = ((int a, {int b = 1}) => a * b,);
++  final dynamic d = one;
++  print('${d.$1(6)} ${d.$1(6, b: 7)}');
++  final dynamic named = (f: (int x) => x * 3, 5, (int x) => -x);
++  print('${named.f(4)} ${named.$1} ${named.$2(4)}');
++  final dynamic generic = (same, <T>(T x) => '$T');
++  print('${generic.$1<int>(3)} ${generic.$2<String>('x')}');
++  for (final dynamic x in [C(), G(), ((int x) => x,)]) {
++    print(x.$1(arg(2)));
++  }
++  count = 0;
++  for (final dynamic x in [(1, 2), 'text', null]) {
++    try {
++      print(x.$3(arg(1)));
++    } on NoSuchMethodError {
++      print('NoSuchMethodError $count');
++    }
++  }
++}
+diff --git a/crates/emit_native/src/lower/calls.rs b/crates/emit_native/src/lower/calls.rs
+index 09f79303b..8ddae9c87 100644
+--- a/crates/emit_native/src/lower/calls.rs
++++ b/crates/emit_native/src/lower/calls.rs
+@@ -696,36 +696,23 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                     return self.call_function_value(v, &evaluated);
+                 }
+             }
+-            // A record field (with a shape) of function type: `r.f(args)`.
+-            if !self.shapes_with_field(m_name).is_empty() {
+-                let name = m_name.to_string();
+-                let r2 = recv_op.clone();
+-                return self.call_record_field(
+-                    recv_op,
+-                    m_name,
+-                    &mut |s: &mut Self| s.evaluate_args(ast, &arguments.args),
+-                    &mut |s: &mut Self| {
+-                        s.call_without_member(
+-                            ast,
+-                            expr,
+-                            target,
+-                            inner_target,
+-                            &name,
+-                            r2.clone(),
+-                            arguments,
+-                        )
+-                    },
+-                );
++            // A record field of function type, named or positional, of a
++            // receiver that is not statically a record: `r.f(args)`.
++            if positional || !self.shapes_with_field(m_name).is_empty() {
++                let evaluated = self.evaluate_args(ast, &arguments.args);
++                let receiver = recv_op.clone();
++                return self.call_record_field(recv_op, m_name, &evaluated, &mut |s: &mut Self| {
++                    s.call_without_member(
++                        inner_target,
++                        m_name,
++                        receiver.clone(),
++                        arguments,
++                        &evaluated,
++                    )
++                });
+             }
+-            return self.call_without_member(
+-                ast,
+-                expr,
+-                target,
+-                inner_target,
+-                m_name,
+-                recv_op,
+-                arguments,
+-            );
++            let evaluated = self.evaluate_args(ast, &arguments.args);
++            return self.call_without_member(inner_target, m_name, recv_op, arguments, &evaluated);
+         }
+ 
+         // `super(…)` in a member: the superclass's `call` (`super.call(…)`).
+@@ -999,29 +986,23 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+     /// `target.m(args)` when `m` is not a static member of the type of the target: the
+     /// member through the dynamic class (a receiver without a useful type), `f.call(…)`, or
+     /// the SDK member through the selector.
+-    #[allow(clippy::too_many_arguments)]
+-    pub(super) fn call_without_member(
++    fn call_without_member(
+         &mut self,
+-        ast: &ast::Ast,
+-        expr: &ast::Expr,
+-        target: &ExprId,
+         inner_target: &ExprId,
+         m_name: &str,
+         recv_op: Operand,
+         arguments: &ast::Arguments,
++        evaluated: &[super::members::Evaluated],
+     ) -> Operand {
+         // `f.call(…)` on a function value.
+         if m_name == "call" && self.is_function_value(*inner_target) {
+-            let evaluated = self.evaluate_args(ast, &arguments.args);
+             let ty = self.ctx.get_type(self.unit_id, *inner_target);
+             if ty == Some(self.ctx.core.dynamic_) {
+-                return self.call_member_named_call(recv_op, arguments, &evaluated);
++                return self.call_member_named_call(recv_op, arguments, evaluated);
+             }
+-            return self.call_function_value(recv_op, &evaluated);
++            return self.call_function_value(recv_op, evaluated);
+         }
+-
+-        let _ = (expr, target);
+-        self.method_by_selector(ast, m_name, recv_op, arguments)
++        self.method_by_selector_evaluated(m_name, recv_op, arguments, evaluated)
+     }
+ 
+     /// `d.call(…)` with `d` dynamic: a closure is called; any other object is asked
+diff --git a/crates/emit_native/src/lower/records.rs b/crates/emit_native/src/lower/records.rs
+index c1f320bce..87bdc6503 100644
+--- a/crates/emit_native/src/lower/records.rs
++++ b/crates/emit_native/src/lower/records.rs
+@@ -212,6 +212,27 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         )
+     }
+ 
++    /// Field `k` (1-based) of a runtime positional record (`_Record`): the
++    /// number of fields is in word 0 of the body and the field in word `k`.
++    /// Goes on in the block of the read; the block returned, still open, is
++    /// where the record has fewer fields.
++    fn runtime_record_field(&mut self, recv: Operand, k: i64) -> (Operand, BlockId) {
++        let n = self.object_word(recv.clone(), 0, Type::I64);
++        let fits = self.emit(
++            Instruction::ICmp(ICmpOp::Sge, n, Operand::Constant(Constant::Int(k))),
++            Type::I1,
++        );
++        let b_read = self.new_block();
++        let b_outside = self.new_block();
++        self.terminate(Terminator::CondBranch {
++            cond: fits,
++            then_block: b_read,
++            else_block: b_outside,
++        });
++        self.set_block(b_read);
++        (self.object_word(recv, k, Type::Ref), b_outside)
++    }
++
+     /// `r.x`/`r.$k` by the dynamic class of the receiver (what is not a record goes
+     /// to `pattern`); `None` when no shape has the field and it is not
+     /// positional.
+@@ -264,23 +285,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         self.set_block(b_runtime);
+         match positional {
+             Some(k) => {
+-                // Inline: the number of fields in word 0 of the body and
+-                // field `k` (1-based) in word `k`; outside the shape,
+-                // `NoSuchMethodError`.
+-                let n = self.object_word(recv.clone(), 0, Type::I64);
+-                let fits = self.emit(
+-                    Instruction::ICmp(ICmpOp::Sge, n, Operand::Constant(Constant::Int(k))),
+-                    Type::I1,
+-                );
+-                let b_read = self.new_block();
+-                let b_outside = self.new_block();
+-                self.terminate(Terminator::CondBranch {
+-                    cond: fits,
+-                    then_block: b_read,
+-                    else_block: b_outside,
+-                });
+-                self.set_block(b_read);
+-                let v = self.object_word(recv.clone(), k, Type::Ref);
++                let (v, b_outside) = self.runtime_record_field(recv.clone(), k);
+                 entries.push((self.current_block, v));
+                 self.terminate(Terminator::Branch(join));
+                 self.set_block(b_outside);
+@@ -487,13 +492,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         self.terminate(Terminator::Return(Some(hash)));
+     }
+ 
+-    /// `r.f(args)` where `f` is a field of some record shape: in the records
+-    /// with the field, reads and calls the value; on other receivers, `pattern`.
++    /// `r.f(args)` where `f` is a field of some record shape or positional
++    /// (`$k`): in the records with the field, reads and calls the value; on
++    /// other receivers, `pattern`.
+     pub fn call_record_field(
+         &mut self,
+         recv: Operand,
+         name: &str,
+-        args: &mut dyn FnMut(&mut Self) -> Vec<super::members::Evaluated>,
++        args: &[super::members::Evaluated],
+         pattern: &mut dyn FnMut(&mut Self) -> Operand,
+     ) -> Operand {
+         let shapes = self.shapes_with_field(name);
+@@ -512,23 +518,46 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             .iter()
+             .map(|&(id, i)| (id, i, self.new_block()))
+             .collect();
++        let mut cases: Vec<(i64, BlockId)> = blocks.iter().map(|&(id, _, b)| (id, b)).collect();
++        let runtime = dartforge_frontend::ast::record_position(name)
++            .and_then(|k| i64::try_from(k).ok())
++            .map(|k| (k, self.new_block()));
++        if let Some((_, b)) = runtime {
++            cases.push((i64::from(dartforge_runtime::layout::cid::RECORD), b));
++        }
+         self.terminate(Terminator::Switch {
+             val: cls,
+             default: b_default,
+-            cases: blocks.iter().map(|&(id, _, b)| (id, b)).collect(),
++            cases,
+         });
++        // Every block makes the same call: with its type arguments.
++        let call = (self.current_call, self.callee_type);
+         let mut entries = Vec::new();
+         for (_, i, b) in blocks {
+             self.set_block(b);
++            (self.current_call, self.callee_type) = call;
+             let f = self.shape_field(recv.clone(), i);
+-            let ev = args(self);
+-            let r = self.call_function_value(f, &ev);
++            let r = self.call_function_value(f, args);
++            if !self.is_terminated() {
++                entries.push((self.current_block, r));
++                self.terminate(Terminator::Branch(join));
++            }
++        }
++        if let Some((k, b)) = runtime {
++            self.set_block(b);
++            (self.current_call, self.callee_type) = call;
++            let (f, b_outside) = self.runtime_record_field(recv.clone(), k);
++            let r = self.call_function_value(f, args);
+             if !self.is_terminated() {
++                let r = self.coerce(r, Type::Ref);
+                 entries.push((self.current_block, r));
+                 self.terminate(Terminator::Branch(join));
+             }
++            self.set_block(b_outside);
++            self.throw_nsm(name);
+         }
+         self.set_block(b_default);
++        (self.current_call, self.callee_type) = call;
+         let n_errors = self.errors.len();
+         let mut v = pattern(self);
+         if self.errors.len() > n_errors {
+diff --git a/docs/BUGS-DART-UPSTREAM.md b/docs/BUGS-DART-UPSTREAM.md
+index 5ef01a862..a04f49c11 100644
+--- a/docs/BUGS-DART-UPSTREAM.md
++++ b/docs/BUGS-DART-UPSTREAM.md
+@@ -123,6 +123,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
+ | UP111 | dartdevc | resultado errado sem aviso, ou parada | com um campo `static final` e um *setter* estático de mesmo nome, a escrita numa classe chama o *setter* e também muda o campo final; numa `extension`, lança `TypeError` | continua no 3.14.5 | não buscado |
+ | UP112 | dartdevc | programa válido que não roda | num `for` com rótulo e um *closure* no inicializador, `continue` com o rótulo dá erro de sintaxe no JavaScript | continua no 3.14.5 | não buscado |
+ | UP107 | dart2js e dartdevc | laço sem fim | `RegExp(…, unicode: true).allMatches(s, i)`, com `i` no meio de um par substituto e um casamento vazio, não termina; `s.indexOf(r, i)` dá uma posição antes de `i` | continua no 3.14.5 | não buscado |
++| UP109 | dart2js | resultado errado sem aviso | `r.$1<num>(x)`, com `r` do tipo `dynamic` e um registro como valor, perde os argumentos de tipo: a função recebe `dynamic` | continua no 3.14.5 | não buscado |
+ | UP113 | VM e dart2js | resultado errado sem aviso | um registro comparado com ele mesmo responde `true` sem comparar os campos; com um campo `double.nan`, ou com um `==` que responde `false`, a documentação de `Record.==` pede `false` | continua no 3.14.5 | não buscado |
+ | UP114 | Compilador comum (CFE) | programa válido recusado | por prefixo `deferred`, recusa `p.C<int>.named` e aceita `p.C.named<int>`, que é inválido | continua no 3.14.5 | — |
+ 
+@@ -2170,6 +2171,26 @@ void main() {
+ - **Actual:** the program compiled by `dart2js` 3.6.2 and 3.14.5 does not end. JavaScript moves the search back to the start of the pair, so the empty match is at 0, before the start position; `_AllMatchesIterator.moveNext` (`regexp_helper.dart`) decides whether to step over a whole pair by looking at `_nextIndex`, where the search began, instead of at the end of the match, and searches from 1 again. `dartdevc` has the same code. For the same reason `'\u{1F600}'.indexOf(RegExp('.', unicode: true), 1)` is `0`, less than the start; the VM gives `1`.
+ - *Origem:* JS209, 31/12/2026. O dartforge corrige as duas em desenvolvimento e em produção.
+ 
++### UP109
++
++**dart2js: a dynamic call of a function kept in a record field loses its type arguments.**
++
++```dart
++T Function<T>(T) id = <T>(T x) {
++  print(T);
++  return x;
++};
++
++void main() {
++  final dynamic r = (id, 1);
++  r.$1<num>(2);
++}
++```
++
++- **Expected:** `num`, as on the VM.
++- **Actual:** `dart2js` 3.6.2 and 3.14.5 print `dynamic`, with `-O1` and `-O2`.
++- *Origem:* N187, 31/12/2026.
++
+ ### UP113
+ 
+ **VM and dart2js: a record is always equal to itself, against the documentation of `Record.==`.**
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index d4be93a38..19d77cc1f 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -125,6 +125,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N198 busca com `unicode: true` a partir do meio de um par | feito | Resultado errado: `RegExp(…, unicode: true)` que começa entre as duas metades de um par substituto não recuava ao começo do par, como faz a VM. Caso: `corpus/js` 838. |
+ | N192 `(?<` dentro de uma classe de caracteres | feito | Programa válido recusado: em `RegExp(r"[(?<a)]\k")`, o texto `(?<` da classe era tomado por um grupo com nome, e `\k` dava `Invalid named reference`. Caso: `corpus/js` 839. |
+ | N199 continuações do `await` registradas na zona | feito | Resultado errado: a VM registra na zona, no primeiro `await` de cada execução de uma função `async` ou `async*`, um `registerUnaryCallback` e um `registerBinaryCallback`; aqui só o segundo era chamado, também sem nenhum `await`. O estado do `await` é agora um só para `async` e `async*`. Caso: `corpus/native` 836. |
++| N187 chamada de um campo de registro `dynamic` | feito | Queda em programa válido: `r.$1(10)`, com `r` do tipo `dynamic` e um registro como valor, lançava `NoSuchMethodError`. Caso: `corpus/js` 829. |
+ 
+ ## JIT
+ 

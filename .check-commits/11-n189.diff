@@ -1,0 +1,323 @@
+diff --git a/corpus/js/832_generic_function_as_a_type_argument.dart b/corpus/js/832_generic_function_as_a_type_argument.dart
+new file mode 100644
+index 000000000..1fb33b183
+--- /dev/null
++++ b/corpus/js/832_generic_function_as_a_type_argument.dart
+@@ -0,0 +1,22 @@
++// A generic function instantiated with a generic function type: the type variables of the argument
++// stay bound to it, not to the function types around it.
++typedef Id = U Function<U>(U);
++
++S Function<S>(T, S) make<T>(T x) => <S>(T a, S b) => b;
++List<S Function<S>(T, List<S>)> list<T>() => [];
++(T, S Function<S>(T)) Function<S>(S)? record<T>() => null;
++
++void main() {
++  final Object f = make<Id>;
++  print(f is S Function<S>(Id, S) Function(Id));
++  print(f is S Function<S>(S Function<U>(S), S) Function(Id));
++  final Object g = make<Id>(<U>(U u) => u);
++  print(g is S Function<S>(Id, S));
++  print(g is S Function<S>(S Function<U>(S), S));
++  final Object l = list<Id>;
++  print(l is List<S Function<S>(Id, List<S>)> Function());
++  print(l is List<S Function<S>(S Function<U>(U), List<S>)> Function());
++  print(f.runtimeType == (make<U Function<U>(U)>).runtimeType);
++  final Object n = make<int>;
++  print(n is S Function<S>(int, S) Function(int));
++}
+diff --git a/crates/emit_native/src/lower/rti.rs b/crates/emit_native/src/lower/rti.rs
+index e7f28cb7b..050eab576 100644
+--- a/crates/emit_native/src/lower/rti.rs
++++ b/crates/emit_native/src/lower/rti.rs
+@@ -49,12 +49,12 @@ fn core_class(ctx: &Context, name_str: &str) -> Option<ClassId> {
+     }
+ }
+ 
+-/// Stable hash (FNV-1a 64) of a recipe: the name of its global.
+ /// `text` (a recipe written at level 0) with each bound variable `B<n>`
+ /// moved to `B<n + by>`, for a recipe placed under `by` enclosing generic
+-/// function binders. A name of a named parameter or record field (followed
++/// function binders; those below `from`, bound around the whole recipe, stay.
++/// A name of a named parameter or record field (followed
+ /// by `:`) is left as it is.
+-fn shift_bound_levels(text: &str, by: usize) -> String {
++fn shift_bound_levels(text: &str, from: usize, by: usize) -> String {
+     if by == 0 || !text.contains('B') {
+         return text.to_string();
+     }
+@@ -71,7 +71,7 @@ fn shift_bound_levels(text: &str, by: usize) -> String {
+             }
+             if j > i + 1 && bytes.get(j) != Some(&b':') {
+                 let n: usize = text[i + 1..j].parse().unwrap_or(0);
+-                out.push_str(&format!("B{}", n + by));
++                out.push_str(&format!("B{}", if n < from { n } else { n + by }));
+                 i = j;
+                 continue;
+             }
+@@ -82,6 +82,7 @@ fn shift_bound_levels(text: &str, by: usize) -> String {
+     out
+ }
+ 
++/// Stable hash (FNV-1a 64) of a recipe: the name of its global.
+ fn recipe_hash(r: &str) -> String {
+     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+     for b in r.bytes() {
+@@ -147,6 +148,24 @@ impl Context<'_> {
+     }
+ }
+ 
++/// What [`FnBuilder::write_type`] writes in place of type parameters.
++#[derive(Default)]
++struct Replacements<'r> {
++    params: Option<&'r HashMap<TypeParamId, Recipe>>,
++    /// The generic function binders around the type written: its own begin at
++    /// this level, and so do those of the replacements.
++    level: usize,
++}
++
++impl<'r> From<&'r HashMap<TypeParamId, Recipe>> for Replacements<'r> {
++    fn from(params: &'r HashMap<TypeParamId, Recipe>) -> Self {
++        Replacements {
++            params: Some(params),
++            level: 0,
++        }
++    }
++}
++
+ impl<'a, 'c> FnBuilder<'a, 'c> {
+     /// Index of `p` in the type parameters of its owner, with the letter of the
+     /// variable: `P` (class of the current code) or `M` (current function, or
+@@ -212,7 +231,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             text: String::new(),
+             variables: false,
+         };
+-        self.write_type(t, &mut Vec::new(), &HashMap::new(), &mut r);
++        self.write_type(t, &mut Vec::new(), &Replacements::default(), &mut r);
+         r
+     }
+ 
+@@ -228,7 +247,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             text: String::new(),
+             variables: false,
+         };
+-        self.write_type(t, &mut Vec::new(), subst, &mut r);
++        self.write_type(t, &mut Vec::new(), &subst.into(), &mut r);
+         r
+     }
+ 
+@@ -250,7 +269,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         &self,
+         t: TypeId,
+         linked_set: &mut Vec<TypeParamId>,
+-        subst: &HashMap<TypeParamId, Recipe>,
++        subst: &Replacements<'_>,
+         r: &mut Recipe,
+     ) {
+         // An extension type is, at runtime, that of the representation.
+@@ -293,14 +312,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             // analysis; reified, it is `X` itself (as in dart2js and in the
+             // NORM of the inference specification).
+             T::TypeParameter { param, .. } | T::Intersection { param, .. } => {
+-                if let Some(s) = subst.get(param) {
++                if let Some(s) = subst.params.and_then(|m| m.get(param)) {
+                     // Under generic function binders (`TTT extends TT`), the
+                     // replacement's bound variables move down as many levels.
+-                    r.text
+-                        .push_str(&shift_bound_levels(&s.text, linked_set.len()));
++                    let moved = shift_bound_levels(&s.text, subst.level, linked_set.len());
++                    r.text.push_str(&moved);
+                     r.variables |= s.variables;
+                 } else if let Some(i) = linked_set.iter().rposition(|x| x == param) {
+-                    r.text.push_str(&format!("B{i}"));
++                    r.text.push_str(&format!("B{}", subst.level + i));
+                 } else if let Some((letter, i)) = self.variable_of(*param) {
+                     r.text.push_str(&format!("{letter}{i}"));
+                     r.variables = true;
+@@ -568,8 +587,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                                 r.variables |= sub.variables;
+                                 strings.push(sub.text.clone());
+                             }
+-                            let mut target =
+-                                self.type_recipe_with(self.ctx.erase(this), &params, &strings);
++                            let mut target = self.type_recipe_under(
++                                self.ctx.erase(this),
++                                &params,
++                                &strings,
++                                linked_set.len(),
++                            );
+                             r.variables |= target.variables;
+                             if a.nullable && !target.text.ends_with('?') {
+                                 target.text.push('?');
+@@ -619,15 +642,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                             // Without arguments, the instantiation to bounds
+                             // (`TEST_TYPEDEF` for `TEST_TYPEDEF<T Function<T>(T)>`).
+                             if args.is_empty() && !data.type_params.is_empty() {
+-                                for b in self.bounds_instantiation(&data.type_params) {
++                                for b in self.raw_arguments(&data.type_params, linked_set.len()) {
+                                     r.variables |= b.variables;
+                                     strings.push(b.text);
+                                 }
+                             }
+-                            let mut target = self.type_recipe_with(
++                            let mut target = self.type_recipe_under(
+                                 data.target_type,
+                                 &data.type_params,
+                                 &strings,
++                                linked_set.len(),
+                             );
+                             r.variables |= target.variables;
+                             if a.nullable {
+@@ -743,6 +767,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         Some(())
+     }
+ 
++    /// The type arguments of a generic type written without them, under
++    /// `level` generic function binders: the instantiation to bounds.
++    fn raw_arguments(&self, params: &[TypeParamId], level: usize) -> Vec<Recipe> {
++        let mut recipes = self.bounds_instantiation(params);
++        for r in &mut recipes {
++            r.text = shift_bound_levels(&r.text, 0, level);
++        }
++        recipes
++    }
++
+     /// Recipe of `t` with the parameters `params` replaced by the recipes
+     /// `args` (those of a typedef).
+     pub(super) fn type_recipe_with(
+@@ -750,10 +784,22 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         t: TypeId,
+         params: &[TypeParamId],
+         args: &[String],
++    ) -> Recipe {
++        self.type_recipe_under(t, params, args, 0)
++    }
++
++    /// [`Self::type_recipe_with`] under `level` generic function binders, which
++    /// `args` may mention.
++    fn type_recipe_under(
++        &self,
++        t: TypeId,
++        params: &[TypeParamId],
++        args: &[String],
++        level: usize,
+     ) -> Recipe {
+         // Without its argument, a parameter is `dynamic`: a typedef's is
+         // neither of a class nor of a function.
+-        let subst = params
++        let subst: HashMap<TypeParamId, Recipe> = params
+             .iter()
+             .enumerate()
+             .map(|(i, &p)| {
+@@ -762,7 +808,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 (p, Recipe { text, variables })
+             })
+             .collect();
+-        self.substituted_type_recipe(t, &subst)
++        let subst = Replacements {
++            params: Some(&subst),
++            level,
++        };
++        let mut r = Recipe {
++            text: String::new(),
++            variables: false,
++        };
++        self.write_type(t, &mut Vec::new(), &subst, &mut r);
++        r
+     }
+ 
+     /// The type of the recipe, as `I64`, in the current environment.
+@@ -2407,7 +2462,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         &self,
+         type_params: &[TypeParamId],
+         linked_set: &mut Vec<TypeParamId>,
+-        subst: &HashMap<TypeParamId, Recipe>,
++        subst: &Replacements<'_>,
+         r: &mut Recipe,
+     ) {
+         let object_nullable = self.ctx.core.object_nullable;
+@@ -2499,7 +2554,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         }
+         let top = self.type_recipe(self.ctx.core.object_nullable).text;
+         let mut linked_set: Vec<TypeParamId> = type_params.to_vec();
+-        let subst = HashMap::new();
++        let subst = Replacements::default();
+         let mut r = Recipe {
+             text: format!("F<{}", type_params.len()),
+             variables: false,
+diff --git a/crates/runtime/src/types.rs b/crates/runtime/src/types.rs
+index f87d84ac0..ec87201be 100644
+--- a/crates/runtime/src/types.rs
++++ b/crates/runtime/src/types.rs
+@@ -2284,26 +2284,37 @@ impl Universe {
+     /// `t` with the variables of the outermost generic function type
+     /// replaced: `B<i>` by `args[i]` for the first `args.len()` levels, and the
+     /// deeper levels shifted down (they bind the nested generic function types).
+-    fn instantiate_bound_variables(&mut self, t: i64, args: &[i64]) -> i64 {
++    /// `t` is under `depth` of those nested binders: an argument (a closed
++    /// type, whose bound variables are its own) moves down as many levels.
++    fn instantiate_bound_variables(&mut self, t: i64, args: &[i64], depth: usize) -> i64 {
+         let n = args.len();
+         match self.ty(t).clone() {
+-            Type::Enabled(i) if i < n => args[i],
++            Type::Enabled(i) if i < n => self.shift_enabled(args[i], depth),
+             Type::Enabled(i) => self.intern(Type::Enabled(i - n)),
+             Type::Interface(c, a) if !a.is_empty() => {
+-                let a = a.iter().map(|&x| self.instantiate_bound_variables(x, args)).collect();
++                let a = a
++                    .iter()
++                    .map(|&x| self.instantiate_bound_variables(x, args, depth))
++                    .collect();
+                 self.interface(c, a)
+             }
+             Type::Nullable(x) => {
+-                let y = self.instantiate_bound_variables(x, args);
++                let y = self.instantiate_bound_variables(x, args, depth);
+                 self.nullable(y)
+             }
+             Type::FutureOr(x) => {
+-                let y = self.instantiate_bound_variables(x, args);
++                let y = self.instantiate_bound_variables(x, args, depth);
+                 self.future_or(y)
+             }
+             ty @ (Type::Function { .. } | Type::Record { .. }) => {
+-                let mapped = ty.with_children(|x| self.instantiate_bound_variables(x, args));
+-                self.intern(mapped)
++                let nested = match &ty {
++                    Type::Function { generics, .. } => *generics,
++                    _ => 0,
++                };
++                let mapped =
++                    ty.with_children(|x| self.instantiate_bound_variables(x, args, depth + nested));
++                let mapped = self.intern(mapped);
++                self.normalize_never_bounds(mapped, depth)
+             }
+             _ => t,
+         }
+@@ -2344,12 +2355,12 @@ pub extern "C" fn dartforge_rti_instantiated_type(closure: i64, tuple: i64, ty:
+             if u.is_top(b) {
+                 continue;
+             }
+-            let bound = u.instantiate_bound_variables(b, &args);
++            let bound = u.instantiate_bound_variables(b, &args, 0);
+             if !u.sub(args[i], bound) {
+                 return Some((u.text(args[i]), u.text(bound), i));
+             }
+         }
+-        let function = function.with_children(|x| u.instantiate_bound_variables(x, &args));
++        let function = function.with_children(|x| u.instantiate_bound_variables(x, &args, 0));
+         instantiated = u.intern(function);
+         None
+     });
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index 19d77cc1f..c417e9e1e 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -126,6 +126,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N192 `(?<` dentro de uma classe de caracteres | feito | Programa válido recusado: em `RegExp(r"[(?<a)]\k")`, o texto `(?<` da classe era tomado por um grupo com nome, e `\k` dava `Invalid named reference`. Caso: `corpus/js` 839. |
+ | N199 continuações do `await` registradas na zona | feito | Resultado errado: a VM registra na zona, no primeiro `await` de cada execução de uma função `async` ou `async*`, um `registerUnaryCallback` e um `registerBinaryCallback`; aqui só o segundo era chamado, também sem nenhum `await`. O estado do `await` é agora um só para `async` e `async*`. Caso: `corpus/native` 836. |
+ | N187 chamada de um campo de registro `dynamic` | feito | Queda em programa válido: `r.$1(10)`, com `r` do tipo `dynamic` e um registro como valor, lançava `NoSuchMethodError`. Caso: `corpus/js` 829. |
++| N189 função instanciada com um tipo de função genérico | feito | Resultado errado sem aviso: em `make<U Function<U>(U)>`, as variáveis do argumento ficavam ligadas à função em volta do parâmetro trocado, e o tipo da função obtida saía outro. Caso: `corpus/js` 832. |
+ 
+ ## JIT
+ 

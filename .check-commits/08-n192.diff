@@ -1,0 +1,57 @@
+diff --git a/corpus/js/839_group_name_inside_a_class.dart b/corpus/js/839_group_name_inside_a_class.dart
+new file mode 100644
+index 000000000..f7504b094
+--- /dev/null
++++ b/corpus/js/839_group_name_inside_a_class.dart
+@@ -0,0 +1,15 @@
++// `(?<` between brackets is three characters, and does not make `\k` the reference of a name.
++void main() {
++  print(RegExp(r'[(?<a)]\k').hasMatch('(k'));
++  print(RegExp(r'[(?<a>]+').stringMatch('x(?<a>y'));
++  print(RegExp(r'[\](?<a>]\k').hasMatch(']k'));
++  print(RegExp(r'(?<a>x)[(?<b>]\k<a>').hasMatch('x(x'));
++  print(RegExp(r'\[(?<a>x)\k<a>').firstMatch('[xx')!.groupNames.toList());
++  for (final source in [r'[(?<a)](?<b>x)\k', r'[(](?<b>x)\k<a>']) {
++    try {
++      print(RegExp(source).hasMatch('(xk'));
++    } on FormatException {
++      print('FormatException');
++    }
++  }
++}
+diff --git a/crates/runtime/src/regexp.rs b/crates/runtime/src/regexp.rs
+index 2a4aaf986..f0bdd7f65 100644
+--- a/crates/runtime/src/regexp.rs
++++ b/crates/runtime/src/regexp.rs
+@@ -766,11 +766,19 @@ fn compile_re(pattern: &[u16], multiline: bool, sensitive: bool, unicode: bool,
+     let has_names = {
+         let mut i = 0;
+         let mut found = false;
++        // In a character class, `(?<` is three characters.
++        let mut in_class = false;
+         while i + 2 < s.len() {
+             if s[i] == '\\' as u32 {
+                 i += 2;
+                 continue;
+             }
++            if in_class {
++                in_class = s[i] != ']' as u32;
++                i += 1;
++                continue;
++            }
++            in_class = s[i] == '[' as u32;
+             if s[i] == '(' as u32
+                 && s[i + 1] == '?' as u32
+                 && s[i + 2] == '<' as u32
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index 71cd936ac..53e42e964 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -123,6 +123,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N196 argumento omitido em chamada pela tabela de métodos | feito | Resultado errado sem aviso: com `calc(int x, [int step = 10])` na interface e `[int step = 100]` na classe, `i.calc(5)` usava o 10 da interface quando a chamada ia pela tabela de métodos: mais de quatro implementações do membro, ou alguma classe que responde por `noSuchMethod`. A chamada passa agora só os argumentos escritos, e o método que roda preenche os seus. Caso: `corpus/js` 835. |
+ | N197 `x[i] += v` com `[]` e `[]=` de interfaces diferentes | feito | Programa válido recusado: com `[]=` declarado na interface e `[]` herdado de outra, a atribuição composta dava `missing operator []`. Caso: `corpus/js` 837. |
+ | N198 busca com `unicode: true` a partir do meio de um par | feito | Resultado errado: `RegExp(…, unicode: true)` que começa entre as duas metades de um par substituto não recuava ao começo do par, como faz a VM. Caso: `corpus/js` 838. |
++| N192 `(?<` dentro de uma classe de caracteres | feito | Programa válido recusado: em `RegExp(r"[(?<a)]\k")`, o texto `(?<` da classe era tomado por um grupo com nome, e `\k` dava `Invalid named reference`. Caso: `corpus/js` 839. |
+ 
+ ## JIT
+ 
