@@ -398,7 +398,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// The `call` of the class of `e`'s static type, or of the bound of the type
     /// variable that this type is.
-    fn call_member_of(&self, e: ExprId) -> Option<usize> {
+    pub(super) fn call_member_of(&self, e: ExprId) -> Option<usize> {
         self.call_member_of_type(self.ctx.get_type_raw(self.unit_id, e)?)
     }
 

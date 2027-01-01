@@ -338,6 +338,32 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.owner_type_args(receiver, owner)
     }
 
+    /// The member `name` of each class that the extension type of `recv`, or one it
+    /// implements, shows: the same object, with the type arguments of the
+    /// `implements` and not those of the representation. Empty when the receiver is
+    /// not of an extension type. `None` is the implicit `this`.
+    pub(crate) fn shown_members(
+        &self,
+        recv: Option<ExprId>,
+        name: &str,
+    ) -> Vec<crate::ctx::Member> {
+        let Some(receiver) = self.extension_receiver_type(recv) else {
+            return Vec::new();
+        };
+        let mut members = Vec::new();
+        for (c, args) in self.ext_type_and_supers(receiver) {
+            let params = &self.ctx.class_params[c.0 as usize];
+            let subst: HashMap<u32, Ty> = params.iter().map(|p| p.id).zip(args).collect();
+            for &i in self.ctx.outline.classes[c.0 as usize].interfaces.iter() {
+                if matches!(self.ctx.table.get(i), Type::Interface { .. }) {
+                    let shown = self.ctx.ty_of(i).subst_prop(&subst);
+                    members.extend(self.ctx.lookup_member(&shown, name, false, self.lib));
+                }
+            }
+        }
+        members
+    }
+
     fn extension_receiver_type(&self, recv: Option<ExprId>) -> Option<Ty> {
         match recv {
             Some(r) => self.ext_type_of_expr(r),

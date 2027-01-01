@@ -1254,7 +1254,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let v = self.combine(ast, op, cur, value);
                 return self.store_global(vid, v, span);
             }
-            let explicit_receiver = recv.is_some();
+            let other_receiver = recv.is_some() || self.this_of_extension();
             let Some(obj) = recv.or_else(|| self.this_param.clone()) else {
                 return self.unsupported("instance field outside an instance member", span);
             };
@@ -1267,12 +1267,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             if self.is_terminated() {
                 return v;
             }
-            // Through another receiver than `this`, the implicit setter of a
+            // Through another receiver than the `this` of a class, the implicit setter of a
             // covariant field checks the value against the receiver's type
             // arguments (`Fields<Object> c = Fields<int>(); c.x = 's'`).
-            let setter = explicit_receiver
-                .then(|| self.implicit_setter(vid))
-                .flatten();
+            let setter = other_receiver.then(|| self.implicit_setter(vid)).flatten();
             if !self.store_source_field(obj.clone(), vid, v.clone(), setter) {
                 if let Some(setter) = setter {
                     self.check_target_covariants(setter, &obj, &[(None, v.clone())]);

@@ -596,12 +596,35 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// type `D`) is the promoted type, whose members are the ones accessed. The
     /// emitter types the read as the variable itself, whose bound (`Object?`)
     /// has none of them.
-    fn receiver_ty(&self, e: ExprId, ty: Ty) -> Ty {
+    pub(crate) fn receiver_ty(&self, e: ExprId, ty: Ty) -> Ty {
         if !matches!(ty, Ty::Param { .. }) {
             return ty;
         }
         match self.promoted_bound(e) {
             Some(bound) if !bound.is_dynamic() => bound,
+            _ => ty,
+        }
+    }
+
+    /// The type that the value `e`, of type `ty`, has as the callee of a call: that of
+    /// the common inference where it is the one of a function or of an object and `ty`
+    /// is not. A local keeps here its declared type after `o as C; o(0)`, and a type
+    /// variable its own after a promotion; the call would be a dynamic one, whose
+    /// result has no type to check.
+    pub(crate) fn called_ty(&self, e: ExprId, ty: Ty) -> Ty {
+        if matches!(ty, Ty::Fn { .. }) {
+            return ty;
+        }
+        let called = self.receiver_ty(e, self.refine_by_common(e, ty.clone()));
+        match &called {
+            Ty::Fn {
+                nullable: false, ..
+            } => called,
+            Ty::Iface {
+                class,
+                nullable: false,
+                ..
+            } if Some(*class) != self.ctx.function_ => called,
             _ => ty,
         }
     }
@@ -3574,7 +3597,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             IdentTarget::ExtThisMember(_) => {
                 let t = self.extension_this.clone().unwrap_or(Ty::Dynamic);
                 self.choose_extension(Some(e), &n);
-                self.emit_member_get(&Js::prim("$this"), &t, &n, None)
+                let (js, ty) = self.emit_member_get(&Js::prim("$this"), &t, &n, None);
+                let js = self.contravariant_read_check(js, Some(e), None, &t, &n, &ty, true);
+                (js, ty)
             }
             IdentTarget::ThisExt => {
                 let t = self
@@ -4772,7 +4797,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
                 let member = self.access_member(Some(e), &recv_ty, &n, false);
                 let (js, ty) = self.emit_member_get(&recv, &recv_ty, &n, member);
-                let js = self.contravariant_read_check(js, *target, &recv_ty, &n, &ty, true);
+                let js = self.contravariant_read_check(
+                    js,
+                    Some(e),
+                    Some(*target),
+                    &recv_ty,
+                    &n,
+                    &ty,
+                    true,
+                );
                 let ty = if *null_aware {
                     ty.with_nullable(true)
                 } else {
@@ -4866,7 +4899,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     };
                     return (js, ty, vec![]);
                 }
-                self.emit_call(e, *target, arguments, expected)
+                let (js, ty, guards) = self.emit_call(e, *target, arguments, expected);
+                let js = self.called_object_check(js, e, *target, &ty);
+                (js, ty, guards)
             }
             _ => {
                 let (js, ty) = self.emit_expr(e, expected);
@@ -5044,46 +5079,121 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     }
 
     /// The DDC's covariance check of a member read through a receiver other
-    /// than `this` (a field, a getter, a method's result or tear-off) whose
-    /// declared type uses a type parameter of its class in a contravariant
-    /// position: the value may not have the static type (`C<Object> c =
-    /// C<String>(); c.f` with `void Function(T) f`), so it is cast to it.
+    /// than the `this` of a class (a field, a getter, a method's tear-off, and
+    /// without `read` the result of the method that `e` calls) whose declared type
+    /// uses a type parameter of its class in a contravariant position: the value
+    /// may not have the static type (`C<Object> c = C<String>(); c.f` with `void
+    /// Function(T) f`), so it is cast to it. `recv_expr` is `None` for the implicit
+    /// `this`. The `this` of an extension or of an extension type, written or not,
+    /// is one more such receiver. `result` is the type through `recv_ty`, which for
+    /// an extension type is the representation and not what the type shows.
+    #[allow(clippy::too_many_arguments)]
     pub fn contravariant_read_check(
         &self,
         js: Js,
-        recv_expr: ExprId,
+        e: Option<ExprId>,
+        recv_expr: Option<ExprId>,
         recv_ty: &Ty,
         name: &str,
         result: &Ty,
-        tear_off: bool,
+        read: bool,
     ) -> Js {
-        if matches!(self.expr(recv_expr).kind, ExprKind::This | ExprKind::Super)
-            || !self.checks.downcasts
-            || crate::own_sdk::is_top(self.ctx, result)
+        let recv_expr = match recv_expr.map(|r| &self.expr(r).kind) {
+            Some(ExprKind::Super) => return js,
+            None | Some(ExprKind::This) if self.extension_this.is_none() => return js,
+            Some(ExprKind::This) => None,
+            _ => recv_expr,
+        };
+        if !self.checks.downcasts {
+            return js;
+        }
+        let shown = self.shown_members(recv_expr, name);
+        let (member, shown) = if shown.is_empty() {
+            if crate::own_sdk::is_top(self.ctx, result) {
+                return js;
+            }
+            let found = self.ctx.lookup_member(recv_ty, name, false, self.lib);
+            (found.filter(|m| self.contravariant_member(m, read)), None)
+        } else {
+            let found = (shown.into_iter()).find(|m| self.contravariant_member(m, read));
+            let ty = found.as_ref().and_then(|m| self.shown_result(m, e, read));
+            (found, ty)
+        };
+        let result = shown.as_ref().unwrap_or(result);
+        if member.is_none() || crate::own_sdk::is_top(self.ctx, result) {
+            return js;
+        }
+        Js::prim(format!("{}[_as]({})", self.rti(result), js.code))
+    }
+
+    /// [`Self::contravariant_read_check`] of `js`, what the call `e` of an object,
+    /// given by `target`, returns: it runs the method `call` of its class, whatever
+    /// expression gives the object. That of an extension type itself, or of an
+    /// extension, is a static function.
+    fn called_object_check(&self, js: Js, e: ExprId, target: ExprId, result: &Ty) -> Js {
+        let Some(object) = self.common_type(target) else {
+            return js;
+        };
+        if !matches!(object, Ty::Iface { .. } | Ty::Param { .. })
+            || self.ext_type_implicit_call(target).is_some()
+            || self.implicit_call_extension(e, target).is_some()
         {
             return js;
         }
-        let Some(m) = self.ctx.lookup_member(recv_ty, name, false, self.lib) else {
-            return js;
-        };
+        let object = self.receiver_ty(target, object);
+        self.contravariant_read_check(js, Some(e), Some(target), &object, "call", result, false)
+    }
+
+    /// The type of `m`, or without `read` of what the method `m` returns, uses a type
+    /// parameter of its class, of the program, in a contravariant position.
+    fn contravariant_member(&self, m: &Member, read: bool) -> bool {
         if self.ctx.libs[self.ctx.lib_of_class(m.class).0 as usize].is_sdk {
-            return js;
+            return false;
         }
         let declared = match m.kind {
             // The tear-off of a method has the method's whole type.
-            MemberKind::Method(fid) if tear_off => self.ctx.fn_ty(fid),
+            MemberKind::Method(fid) if read => self.ctx.fn_ty(fid),
+            // The call of a getter's or a field's value: the value was checked.
+            MemberKind::Getter(_) | MemberKind::Field(_) if !read => return false,
             MemberKind::Method(fid) | MemberKind::Getter(fid) => match self.ctx.fn_ty(fid) {
                 Ty::Fn { ret, .. } => *ret,
                 t => t,
             },
             MemberKind::Field(vid) => self.ctx.var_ty(vid),
-            MemberKind::Setter(_) => return js,
+            MemberKind::Setter(_) => return false,
         };
         let ids: rustc_hash::FxHashSet<u32> = self.ctx.covariant_param_ids(m.class);
-        if !crate::own_sdk::occurs_covariantly(&declared, &ids, false) {
-            return js;
+        crate::own_sdk::occurs_covariantly(&declared, &ids, false)
+    }
+
+    /// The static type of `e`, which reads the member `m` that an extension type
+    /// shows or calls it, before the implicit instantiation of a generic function.
+    fn shown_result(&self, m: &Member, e: Option<ExprId>, read: bool) -> Option<Ty> {
+        let e = e?;
+        let unit = self.ctx.bodies.units.get(self.unit.0 as usize)?;
+        if unit.tearoff_instantiation(e).is_none()
+            && let Some(ty) = self.common_type(e)
+        {
+            return Some(ty);
         }
-        Js::prim(format!("{}[_as]({})", self.rti(result), js.code))
+        match self.ctx.member_ty(m) {
+            ty if read => Some(ty),
+            Ty::Fn {
+                type_params, ret, ..
+            } => {
+                let ExprKind::Call { arguments, .. } = &self.expr(e).kind else {
+                    return None;
+                };
+                let args = if type_params.is_empty() {
+                    Vec::new()
+                } else {
+                    self.common_instantiation(arguments, type_params.len())?
+                };
+                let ids = type_params.iter().map(|p| p.id);
+                Some(ret.subst(&ids.zip(args).collect()))
+            }
+            _ => None,
+        }
     }
 
     /// `super{access}` read with `this` as the receiver.

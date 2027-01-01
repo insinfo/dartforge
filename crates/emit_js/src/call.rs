@@ -130,7 +130,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     false,
                     Some(target),
                 );
-                let js = self.contravariant_read_check(js, receiver_expr, &recv_ty, &n, &ty, false);
+                let js = self.contravariant_read_check(
+                    js,
+                    Some(node),
+                    Some(receiver_expr),
+                    &recv_ty,
+                    &n,
+                    &ty,
+                    false,
+                );
                 let ty = if *null_aware {
                     ty.with_nullable(true)
                 } else {
@@ -168,6 +176,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         } else {
                             Js::prim(js)
                         };
+                        let ty = self.called_ty(target, ty);
                         let (r, rt) = self.emit_fn_value_call(&callee, &ty, arguments, expected);
                         (r, rt, vec![])
                     }
@@ -207,6 +216,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             false,
                             Some(target),
                         );
+                        let js =
+                            self.contravariant_read_check(js, Some(node), None, &t, &n, &ty, false);
                         (js, ty, vec![])
                     }
                     IdentTarget::ThisExt => {
@@ -282,7 +293,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             // the chain, which skips it (and its arguments) when `a` is null.
             _ if crate::expr::null_shorted(self.ast(), target) => {
                 let (fjs, fty, guards) = self.emit_target(target);
-                let (r, rt) = self.emit_fn_value_call(&fjs, &fty.non_null(), arguments, expected);
+                let fty = self.called_ty(target, fty.non_null());
+                let (r, rt) = self.emit_fn_value_call(&fjs, &fty, arguments, expected);
                 (r, rt, guards)
             }
             _ => {
@@ -299,6 +311,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     let read = Js::prim(code.to_string());
                     fjs = self.without_receiver(read);
                 }
+                let fty = self.called_ty(target, fty);
                 let (r, rt) = self.emit_fn_value_call(&fjs, &fty, arguments, expected);
                 (r, rt, vec![])
             }
@@ -352,6 +365,29 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         expected: Option<&Ty>,
         on_object: bool,
     ) -> (Js, Ty) {
+        // A type variable is called as what its bound is, a function or an object.
+        let bound = match fty {
+            Ty::Param { .. } => self.ctx.resolve_param_bound(fty),
+            _ => Ty::Dynamic,
+        };
+        let fty = match &bound {
+            Ty::Fn {
+                nullable: false, ..
+            } => &bound,
+            Ty::Iface {
+                class,
+                nullable: false,
+                ..
+            } if Some(*class) != self.ctx.function_
+                && self
+                    .ctx
+                    .lookup_member(&bound, "call", false, self.lib)
+                    .is_some_and(|m| matches!(m.kind, MemberKind::Method(_))) =>
+            {
+                &bound
+            }
+            _ => fty,
+        };
         match fty {
             Ty::Fn {
                 nullable: false, ..
@@ -981,6 +1017,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         Some((recv.clone(), ty))
     }
 
+    /// The receiver of the member that `node`, the target of a call, names through
+    /// another object than `super`: `Some(None)` is the implicit `this`.
+    fn called_receiver(&self, node: ExprId) -> Option<Option<ExprId>> {
+        match &self.expr(node).kind {
+            ExprKind::Property { target, .. } => {
+                (!matches!(self.expr(*target).kind, ExprKind::Super)).then_some(Some(*target))
+            }
+            ExprKind::Identifier(_) => Some(None),
+            _ => None,
+        }
+    }
+
     /// Call of the instance method `recv.name(args)`.
     ///
     /// `node` is the `recv.name` access in the source, when there is one: the
@@ -1196,7 +1244,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                 }));
                         // A promoted private field (`if (_a is B) _a(x)`): the
                         // type the common inference gave the read.
-                        let mty = match implicit_this.or(node).and_then(|n| self.common_type(n)) {
+                        let read = implicit_this.or(node);
+                        let mty = match read.and_then(|n| self.common_type(n)) {
                             Some(t)
                                 if !t.is_dynamic()
                                     && t != mty
@@ -1206,11 +1255,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             }
                             _ => mty,
                         };
-                        // `T get f` is called as what its bound is.
+                        // `T get f` is called as what its promotion or its bound is.
                         let member = mty;
                         let bound;
                         let mty = if matches!(member, Ty::Param { .. }) {
-                            bound = self.ctx.resolve_param_bound(&member);
+                            let promoted = match read {
+                                Some(n) => self.receiver_ty(n, member.clone()),
+                                None => member.clone(),
+                            };
+                            bound = self.ctx.resolve_param_bound(&promoted);
                             &bound
                         } else {
                             &member
@@ -1320,12 +1373,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                     .collect();
                                 let named = named.map(|n| late(&mut seq, n, false));
                                 let mut getter = Js::prim(format!("{receiver}{access}"));
-                                if let Some(node) = node
-                                    && let ExprKind::Property { target: r, .. } =
-                                        &self.expr(node).kind
-                                {
+                                if let Some(r) = node.and_then(|n| self.called_receiver(n)) {
                                     getter = self.contravariant_read_check(
-                                        getter, *r, recv_ty, name, &member, false,
+                                        getter, node, r, recv_ty, name, &member, true,
                                     );
                                 }
                                 let call = if signature.is_some() || on_receiver {
@@ -1357,13 +1407,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             }
                         }
                         let mut getter = Js::prim(format!("{}{access}", recv.at(P_PRIMARY)));
-                        if !is_super
-                            && let Some(node) = node
-                            && let ExprKind::Property { target: r, .. } = &self.expr(node).kind
-                            && !matches!(self.expr(*r).kind, ExprKind::Super)
-                        {
+                        if !is_super && let Some(r) = node.and_then(|n| self.called_receiver(n)) {
                             getter = self.contravariant_read_check(
-                                getter, *r, recv_ty, name, &member, false,
+                                getter, node, r, recv_ty, name, &member, true,
                             );
                         }
                         let on_object = self.ctx.is_js_member_kind(&m.kind);

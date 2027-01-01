@@ -94,6 +94,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             .or(self.this_ext_type.map(|(_, t)| t))
     }
 
+    /// The `this` here is the one of an extension or of an extension type: an object
+    /// seen through a static type, like any other receiver, whose type arguments may
+    /// be narrower. Only the `this` of a class needs no check.
+    pub(super) fn this_of_extension(&self) -> bool {
+        self.implicit_receiver().is_some()
+    }
+
     /// The extension type instance member that inference resolved
     /// for `e` (read, call, write or operator).
     pub fn member_te(&self, e: ExprId) -> Option<MemberRef> {

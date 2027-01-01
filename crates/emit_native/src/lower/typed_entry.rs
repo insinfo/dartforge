@@ -36,13 +36,14 @@ use super::fn_builder::FnBuilder;
 use super::members::Evaluated;
 use crate::context::Context;
 use crate::hir::*;
-use dartforge_elements::model::{ClassId, FunctionRef};
+use dartforge_elements::model::{ClassId, FunctionElementId, FunctionRef};
 use dartforge_frontend::ast::MemberKind;
 use dartforge_frontend::ast::{self, ParameterKind};
 use dartforge_intern::SymbolId;
 use dartforge_types::TypeId;
 use dartforge_types::resolved::{MemberRef, Resolved};
 use dartforge_types::table::{Type as T, TypeParamId, TypeParamOwner};
+use std::collections::HashMap;
 
 /// `t` does not mention a type parameter (neither of the class, nor of the function, nor the
 /// bound ones of a generic function type): the recipe is constant, so a value
@@ -782,37 +783,44 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// The static type to check the value of `e` against when `e` reads a
     /// member (a field, a getter, a method's result or tear-off) whose
     /// declared type uses a type parameter of its class in a contravariant
-    /// position, through a receiver other than `this`: the value may not have
-    /// the static type (`C<Object> c = C<String>(); c.f` with `void
-    /// Function(T) f`), and the CFE checks it.
+    /// position, through a receiver other than the `this` of a class: the value
+    /// may not have the static type (`C<Object> c = C<String>(); c.f` with `void
+    /// Function(T) f`), and the CFE checks it. The `this` of an extension or of an
+    /// extension type, written or not, is one more such receiver. The call of an
+    /// object runs its method `call`, whatever expression gives the object.
     pub(super) fn contravariant_member_access(
         &self,
         ast: &ast::Ast,
         e: ast::ExprId,
     ) -> Option<TypeId> {
+        let object = self.called_object(ast, e);
         let (receiver, access) = match &ast.expr(e).kind {
-            ast::ExprKind::Property { target, .. } => (*target, e),
+            ast::ExprKind::Property { target, .. } => (Some(*target), e),
+            ast::ExprKind::Identifier(_) => (None, e),
+            ast::ExprKind::Call { target, .. } if object.is_some() => (Some(*target), *target),
             ast::ExprKind::Call { target, .. } => match &ast.expr(*target).kind {
-                ast::ExprKind::Property { target: r, .. } => (*r, *target),
+                ast::ExprKind::Property { target: r, .. } => (Some(*r), *target),
+                ast::ExprKind::Identifier(_) => (None, *target),
                 _ => return None,
             },
             _ => return None,
         };
-        if matches!(
-            ast.expr(receiver).kind,
-            ast::ExprKind::This | ast::ExprKind::Super
-        ) {
-            return None;
+        match receiver.map(|r| &ast.expr(r).kind) {
+            Some(ast::ExprKind::Super) => return None,
+            None | Some(ast::ExprKind::This) if !self.this_of_extension() => return None,
+            _ => {}
         }
-        let member = [access, e].into_iter().find_map(|x| {
-            match self.ctx.get_resolved(self.unit_id, x)? {
-                Resolved::Member {
-                    member,
-                    via_super: false,
-                    ..
-                } => Some(*member),
-                _ => None,
-            }
+        let member = object.or_else(|| {
+            [access, e]
+                .into_iter()
+                .find_map(|x| match self.ctx.get_resolved(self.unit_id, x)? {
+                    Resolved::Member {
+                        member,
+                        via_super: false,
+                        ..
+                    } => Some(*member),
+                    _ => None,
+                })
         })?;
         let (class, ty) = match member {
             MemberRef::Variable(v) => {
@@ -849,11 +857,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let bounds = access == e
                     && func.kind == dartforge_elements::model::FunctionKind::Function
                     && func.class.is_some_and(|c| {
-                        o.type_params.iter().any(|&p| {
-                            let b = self.ctx.table.param(p).bound;
-                            mentions_covariant(self.ctx, b, c, true)
-                                || mentions_covariant(self.ctx, b, c, false)
-                        })
+                        !self.ctx.is_extension_type(c)
+                            && o.type_params.iter().any(|&p| {
+                                let b = self.ctx.table.param(p).bound;
+                                mentions_covariant(self.ctx, b, c, true)
+                                    || mentions_covariant(self.ctx, b, c, false)
+                            })
                     });
                 if bounds {
                     let t = self.ctx.get_type(self.unit_id, e)?;
@@ -862,11 +871,69 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 (func.class?, ty)
             }
         };
-        if !mentions_covariant(self.ctx, ty, class, false) {
+        // A member of the extension type itself is a static function, with the type
+        // arguments of the receiver's static type.
+        if self.ctx.is_extension_type(class) || !mentions_covariant(self.ctx, ty, class, false) {
             return None;
         }
         let t = self.ctx.get_type(self.unit_id, e)?;
         (!top(self.ctx, t)).then_some(t)
+    }
+
+    /// The method `call` that `e` runs, when `e` calls an object of a class with one:
+    /// `c(x)`, `o.field(x)`. That of an extension type itself is a static function; an
+    /// extension type that implements a class shows the `call` of that class, and not
+    /// the one of its representation, which may be a subclass that overrides it.
+    fn called_object(&self, ast: &ast::Ast, e: ast::ExprId) -> Option<MemberRef> {
+        let ast::ExprKind::Call { target, .. } = &ast.expr(e).kind else {
+            return None;
+        };
+        if self.implicit_call_te(ast, *target).is_some() {
+            return None;
+        }
+        let call = match self.called_extension_type(ast, *target) {
+            Some(shown) => self.shown_method(shown, "call")?,
+            None => self.call_member_of(*target)?,
+        };
+        let method = self.ctx.program.functions[call].kind
+            == dartforge_elements::model::FunctionKind::Function;
+        method.then_some(MemberRef::Function(FunctionElementId(call as u32)))
+    }
+
+    /// The extension type that is the static type of the value `e`, or that the
+    /// type variable of its type is bounded by.
+    fn called_extension_type(&self, ast: &ast::Ast, e: ast::ExprId) -> Option<ClassId> {
+        let t = match (&ast.expr(e).kind, self.this_ext_type) {
+            (ast::ExprKind::This, Some((_, t))) => t,
+            _ => self.ctx.get_type_raw(self.unit_id, e)?,
+        };
+        match self.ctx.table.get(self.bound_of(t)) {
+            T::ExtensionType { decl, .. } => Some(*decl),
+            _ => None,
+        }
+    }
+
+    /// The method `name` that the extension type `shown` has from the classes it
+    /// implements. Of several declarations, one whose result needs the check of
+    /// [`Self::contravariant_member_access`], if there is one.
+    fn shown_method(&self, shown: ClassId, name: &str) -> Option<usize> {
+        let sym = self.ctx.interner.lookup(name)?;
+        let data = self.ctx.outline.hierarchy.get(shown)?;
+        let mut supers: Vec<ClassId> = data.supertypes.keys().copied().collect();
+        supers.sort_by_key(|s| s.0);
+        let found: Vec<(ClassId, usize)> = supers
+            .into_iter()
+            .filter(|&c| c != shown && !self.ctx.is_extension_type(c))
+            .filter_map(|c| {
+                let f = self.ctx.declared_for(c, sym, self.library())?;
+                Some((c, f.0 as usize))
+            })
+            .collect();
+        let checked = found.iter().find(|&&(c, f)| {
+            let declared = self.ctx.outline.functions.get(f);
+            declared.is_some_and(|d| mentions_covariant(self.ctx, d.return_type, c, false))
+        });
+        checked.or(found.first()).map(|&(_, f)| f)
     }
 
     /// The type arguments of a call to the generic method `fid` through the
@@ -925,27 +992,52 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
-    /// The generic function type of `e` (`o.m`: a method tear-off, a getter or a
-    /// field) as the static type of `o` sees it, when inference instantiates it
-    /// implicitly.
+    /// The generic function type of `e` (`o.m`: a method tear-off, a getter, a field
+    /// or the result of a call) as the static type of `o` sees it, when inference
+    /// instantiates it implicitly.
     fn uninstantiated_tearoff_recipe(
         &self,
         ast: &ast::Ast,
         e: ast::ExprId,
     ) -> Option<super::rti::Recipe> {
-        self.ctx.bodies.units[self.unit_id.0 as usize].tearoff_instantiation(e)?;
-        let ast::ExprKind::Property { target, .. } = &ast.expr(e).kind else {
-            return None;
+        let unit = &self.ctx.bodies.units[self.unit_id.0 as usize];
+        unit.tearoff_instantiation(e)?;
+        let (access, call) = match &ast.expr(e).kind {
+            ast::ExprKind::Call { target, arguments } => (*target, Some(arguments)),
+            _ => (e, None),
         };
-        let Some(Resolved::Member { member, .. }) = self.ctx.get_resolved(self.unit_id, e) else {
-            return None;
+        let object = self.called_object(ast, e);
+        let mut recv = match &ast.expr(access).kind {
+            _ if object.is_some() => self.ctx.get_type_raw(self.unit_id, access)?,
+            ast::ExprKind::Property { target, .. } => {
+                self.ctx.get_type_raw(self.unit_id, *target)?
+            }
+            ast::ExprKind::Identifier(_) => self.implicit_receiver()?,
+            _ => return None,
         };
-        // The type of a method; of a getter or a field, that of the value.
-        let (class, sig) = match *member {
+        let member = object.or_else(|| {
+            [access, e]
+                .into_iter()
+                .find_map(|x| match self.ctx.get_resolved(self.unit_id, x)? {
+                    Resolved::Member { member, .. } => Some(*member),
+                    _ => None,
+                })
+        })?;
+        // The type of a method, or of what its call gives; of a getter or a field,
+        // that of the value.
+        let mut of_call = HashMap::new();
+        let (class, sig) = match member {
             MemberRef::Function(f) => {
                 let func = &self.ctx.program.functions[f.0 as usize];
                 let o = self.ctx.outline.functions.get(f.0 as usize)?;
-                let method = func.kind == dartforge_elements::model::FunctionKind::Function;
+                let method = call.is_none()
+                    && func.kind == dartforge_elements::model::FunctionKind::Function;
+                if let Some(arguments) = call
+                    && !o.type_params.is_empty()
+                {
+                    let args = unit.instantiation(arguments.span.start)?;
+                    of_call = self.replacements(&o.type_params, args);
+                }
                 (
                     func.class?,
                     if method { o.signature } else { o.return_type },
@@ -963,29 +1055,27 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             .get(class.0 as usize)?
             .type_params
             .clone();
-        let recv = self.ctx.get_type(self.unit_id, *target)?;
-        let T::Interface {
-            class: rc, args, ..
-        } = self.ctx.table.get(recv)
-        else {
-            return None;
+        // A type variable, promoted or not, has the members of its bound.
+        let (rc, args) = loop {
+            match self.ctx.table.get(recv) {
+                T::Interface { class, args, .. } => break (*class, args),
+                T::ExtensionType { decl, args, .. } => break (*decl, args),
+                T::TypeParameter { param, .. } => recv = self.ctx.table.param(*param).bound,
+                T::Intersection { bound, .. } => recv = *bound,
+                _ => return None,
+            }
         };
-        if *rc == class {
+        if rc == class {
             if args.len() != params.len() {
                 return None;
             }
-            let subst = self.replacements(&params, args);
+            let mut subst = self.replacements(&params, args);
+            subst.extend(of_call);
             return Some(self.substituted_type_recipe(sig, &subst));
         }
         // `C.T` is the argument of `C` in `R`'s supertype, where `R.U` is the
         // receiver's argument.
-        let sup = *self
-            .ctx
-            .outline
-            .hierarchy
-            .get(*rc)?
-            .supertypes
-            .get(&class)?;
+        let sup = *self.ctx.outline.hierarchy.get(rc)?.supertypes.get(&class)?;
         let T::Interface { args: sargs, .. } = self.ctx.table.get(sup) else {
             return None;
         };
@@ -994,11 +1084,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return None;
         }
         let outer = self.replacements(rparams, args);
-        let subst = params
+        let mut subst: HashMap<TypeParamId, _> = params
             .iter()
             .zip(sargs.iter())
             .map(|(&p, &a)| (p, self.substituted_type_recipe(a, &outer)))
             .collect();
+        subst.extend(of_call);
         Some(self.substituted_type_recipe(sig, &subst))
     }
 

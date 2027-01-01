@@ -246,6 +246,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                             .unsupported("instance method outside an instance member", expr.span);
                     };
                     self.arm_tuple(fid, expr_id, arguments);
+                    if self.this_of_extension() {
+                        self.check_covariant_bounds(fid, &this);
+                    }
                     return self.call_member(this, fid, &evaluated, expr.span);
                 }
                 Some(Resolved::Element(dartforge_elements::model::Element::Class(c)))
@@ -275,6 +278,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     if instance {
                         let evaluated = self.evaluate_args(ast, &arguments.args);
                         let v = self.read_implicit_member(member, expr.span);
+                        self.check_contravariant_value(ast, *target, &v);
                         return self.call_function_value(v, &evaluated);
                     }
                     let v = self.read_implicit_member(member, expr.span);
@@ -630,7 +634,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     }
                     let evaluated = self.evaluate_args(ast, &arguments.args);
                     self.arm_tuple(f.0 as usize, expr_id, arguments);
-                    if !matches!(ast.expr(*inner_target).kind, ExprKind::This) {
+                    if !matches!(ast.expr(*inner_target).kind, ExprKind::This)
+                        || self.this_of_extension()
+                    {
                         self.check_covariant_bounds(f.0 as usize, &recv_op);
                     }
                     return self.call_member(recv_op, f.0 as usize, &evaluated, expr.span);
