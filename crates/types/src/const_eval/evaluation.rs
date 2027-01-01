@@ -524,7 +524,8 @@ impl<'a> Engine<'a> {
             return v;
         }
         let own = crate::ops::non_nullable(v.ty, self.table);
-        let mut x = self.unknown(if self.sub(own, t) { own } else { t });
+        let narrow = if self.sub(own, t) { own } else { t };
+        let mut x = self.unknown(narrow);
         x.variable = v.variable;
         x.of_sdk = v.of_sdk;
         x
