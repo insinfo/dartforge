@@ -265,9 +265,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             StmtKind::If {
                 condition,
+                case_pattern: None,
+                guard: _,
                 then,
                 else_,
-                ..
             } => {
                 let cond_op = self.lower_expr(ast, *condition);
                 let cond_op = self.to_bool(cond_op);
@@ -1169,11 +1170,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     ok
                 })
             }
+            // With a `case`, the getters and operators of the pattern and the
+            // `when` run program code.
             StmtKind::If {
                 condition,
+                case_pattern: None,
+                guard: None,
                 then,
                 else_,
-                ..
             } => {
                 self.expression_without_calls(ast, *condition, list, inner)
                     && scope(*then, inner)
@@ -1694,11 +1698,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     }
                 }
             }
+            // Only asked about a `duplicable` body, which has no `case`.
             StmtKind::If {
                 condition,
+                case_pattern: _,
+                guard: _,
                 then,
                 else_,
-                ..
             } => {
                 self.indexed_accesses_expr(ast, *condition, i, false, out);
                 self.indexed_accesses_stmt(ast, *then, i, out);
@@ -1991,6 +1997,7 @@ import 'dart:typed_data';
 Object? sink;
 int get size => 1;
 set size(int v) {}
+extension on int { int get half => this - 1; }
 
 // The body calls nothing.
 int keepsParameter(List<int> xs, int size) { var s = 0; for (var i = 0; i < xs.length; i++) { s += size + 987654; s += xs[i]; } return s; }
@@ -2006,17 +2013,21 @@ class K { int own = 0; K(List<int> xs) { var s = 0; for (var i = 0; i < xs.lengt
   int callsMember(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (i > 9) { var count = 0; s += count; } s += count + 987654; } return s; } }
 int Function(List<int>) keepsClosure() => (xs) { var s = 0; for (var i = 0; i < xs.length; i++) { s += xs[i] + 987654; } return s; };
 
-// The body calls `size`, or the initializer of a `late` variable.
+// The body calls `size` or `half`, or the initializer of a `late` variable.
 int callsGetter(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { s += size + 987654; } return s; }
 int callsAfterBlock(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { { var size = 0; s += size; } s += size + 987654; } return s; }
 int callsInElse(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (i > 9) { var size = 0; s += size; } else { s += size + 987654; } } return s; }
 int callsSetter(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (i > 9) { var size = 0; s += size; } size = 987654; } return s; }
+int callsGuard(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case > 0 when v < size) { s += 1; } s += 987654; } return s; }
+int callsPatternGetter(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case int(half: > 0)) { s += 1; } s += 987654; } return s; }
+int callsInCase(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case > 0) { s += size + 987654; } } return s; }
 int callsInitializer(List<int> xs) { var s = 0; late int k = size; for (var i = 0; i < xs.length; i++) { s += k + 987654; } return s; }
 
 void main() {
   sink = [keepsParameter([1], 2), keepsLocals([1]), keepsSiblings([1]), keepsTyped, keepsShadow([1]), keepsWrites([1])];
   sink = [keepsGeneric([1], 2), K([1]).keepsMethod([1]), K([1]).callsMember([1]), keepsClosure()([1])];
   sink = [callsGetter([1]), callsAfterBlock([1]), callsInElse([1]), callsSetter([1]), callsInitializer([1])];
+  sink = [callsGuard([1]), callsPatternGetter([1]), callsInCase([1])];
 }
 "#;
 
@@ -2066,7 +2077,7 @@ void main() {
                     seen.push((f.symbol.clone(), bodies, if keeps { 2 } else { 1 }));
                 }
             }
-            assert_eq!(seen.len(), 16, "{seen:?}");
+            assert_eq!(seen.len(), 19, "{seen:?}");
             let wrong: Vec<_> = seen.iter().filter(|(_, n, want)| n != want).collect();
             assert!(wrong.is_empty(), "{wrong:?}");
         };
