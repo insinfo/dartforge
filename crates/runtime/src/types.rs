@@ -2284,26 +2284,37 @@ impl Universe {
     /// `t` with the variables of the outermost generic function type
     /// replaced: `B<i>` by `args[i]` for the first `args.len()` levels, and the
     /// deeper levels shifted down (they bind the nested generic function types).
-    fn instantiate_bound_variables(&mut self, t: i64, args: &[i64]) -> i64 {
+    /// `t` is under `depth` of those nested binders: an argument (a closed
+    /// type, whose bound variables are its own) moves down as many levels.
+    fn instantiate_bound_variables(&mut self, t: i64, args: &[i64], depth: usize) -> i64 {
         let n = args.len();
         match self.ty(t).clone() {
-            Type::Enabled(i) if i < n => args[i],
+            Type::Enabled(i) if i < n => self.shift_enabled(args[i], depth),
             Type::Enabled(i) => self.intern(Type::Enabled(i - n)),
             Type::Interface(c, a) if !a.is_empty() => {
-                let a = a.iter().map(|&x| self.instantiate_bound_variables(x, args)).collect();
+                let a = a
+                    .iter()
+                    .map(|&x| self.instantiate_bound_variables(x, args, depth))
+                    .collect();
                 self.interface(c, a)
             }
             Type::Nullable(x) => {
-                let y = self.instantiate_bound_variables(x, args);
+                let y = self.instantiate_bound_variables(x, args, depth);
                 self.nullable(y)
             }
             Type::FutureOr(x) => {
-                let y = self.instantiate_bound_variables(x, args);
+                let y = self.instantiate_bound_variables(x, args, depth);
                 self.future_or(y)
             }
             ty @ (Type::Function { .. } | Type::Record { .. }) => {
-                let mapped = ty.with_children(|x| self.instantiate_bound_variables(x, args));
-                self.intern(mapped)
+                let nested = match &ty {
+                    Type::Function { generics, .. } => *generics,
+                    _ => 0,
+                };
+                let mapped =
+                    ty.with_children(|x| self.instantiate_bound_variables(x, args, depth + nested));
+                let mapped = self.intern(mapped);
+                self.normalize_never_bounds(mapped, depth)
             }
             _ => t,
         }
@@ -2344,12 +2355,12 @@ pub extern "C" fn dartforge_rti_instantiated_type(closure: i64, tuple: i64, ty: 
             if u.is_top(b) {
                 continue;
             }
-            let bound = u.instantiate_bound_variables(b, &args);
+            let bound = u.instantiate_bound_variables(b, &args, 0);
             if !u.sub(args[i], bound) {
                 return Some((u.text(args[i]), u.text(bound), i));
             }
         }
-        let function = function.with_children(|x| u.instantiate_bound_variables(x, &args));
+        let function = function.with_children(|x| u.instantiate_bound_variables(x, &args, 0));
         instantiated = u.intern(function);
         None
     });

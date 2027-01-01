@@ -49,12 +49,12 @@ fn core_class(ctx: &Context, name_str: &str) -> Option<ClassId> {
     }
 }
 
-/// Stable hash (FNV-1a 64) of a recipe: the name of its global.
 /// `text` (a recipe written at level 0) with each bound variable `B<n>`
 /// moved to `B<n + by>`, for a recipe placed under `by` enclosing generic
-/// function binders. A name of a named parameter or record field (followed
+/// function binders; those below `from`, bound around the whole recipe, stay.
+/// A name of a named parameter or record field (followed
 /// by `:`) is left as it is.
-fn shift_bound_levels(text: &str, by: usize) -> String {
+fn shift_bound_levels(text: &str, from: usize, by: usize) -> String {
     if by == 0 || !text.contains('B') {
         return text.to_string();
     }
@@ -71,7 +71,7 @@ fn shift_bound_levels(text: &str, by: usize) -> String {
             }
             if j > i + 1 && bytes.get(j) != Some(&b':') {
                 let n: usize = text[i + 1..j].parse().unwrap_or(0);
-                out.push_str(&format!("B{}", n + by));
+                out.push_str(&format!("B{}", if n < from { n } else { n + by }));
                 i = j;
                 continue;
             }
@@ -82,6 +82,7 @@ fn shift_bound_levels(text: &str, by: usize) -> String {
     out
 }
 
+/// Stable hash (FNV-1a 64) of a recipe: the name of its global.
 fn recipe_hash(r: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in r.bytes() {
@@ -144,6 +145,24 @@ impl Context<'_> {
             .iter()
             .position(|x| *x == Some(id as u32))
             .map(|i| ClassId(i as u32))
+    }
+}
+
+/// What [`FnBuilder::write_type`] writes in place of type parameters.
+#[derive(Default)]
+struct Replacements<'r> {
+    params: Option<&'r HashMap<TypeParamId, Recipe>>,
+    /// The generic function binders around the type written: its own begin at
+    /// this level, and so do those of the replacements.
+    level: usize,
+}
+
+impl<'r> From<&'r HashMap<TypeParamId, Recipe>> for Replacements<'r> {
+    fn from(params: &'r HashMap<TypeParamId, Recipe>) -> Self {
+        Replacements {
+            params: Some(params),
+            level: 0,
+        }
     }
 }
 
@@ -212,7 +231,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             text: String::new(),
             variables: false,
         };
-        self.write_type(t, &mut Vec::new(), &HashMap::new(), &mut r);
+        self.write_type(t, &mut Vec::new(), &Replacements::default(), &mut r);
         r
     }
 
@@ -228,7 +247,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             text: String::new(),
             variables: false,
         };
-        self.write_type(t, &mut Vec::new(), subst, &mut r);
+        self.write_type(t, &mut Vec::new(), &subst.into(), &mut r);
         r
     }
 
@@ -250,7 +269,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         &self,
         t: TypeId,
         linked_set: &mut Vec<TypeParamId>,
-        subst: &HashMap<TypeParamId, Recipe>,
+        subst: &Replacements<'_>,
         r: &mut Recipe,
     ) {
         // An extension type is, at runtime, that of the representation.
@@ -293,14 +312,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             // analysis; reified, it is `X` itself (as in dart2js and in the
             // NORM of the inference specification).
             T::TypeParameter { param, .. } | T::Intersection { param, .. } => {
-                if let Some(s) = subst.get(param) {
+                if let Some(s) = subst.params.and_then(|m| m.get(param)) {
                     // Under generic function binders (`TTT extends TT`), the
                     // replacement's bound variables move down as many levels.
-                    r.text
-                        .push_str(&shift_bound_levels(&s.text, linked_set.len()));
+                    let moved = shift_bound_levels(&s.text, subst.level, linked_set.len());
+                    r.text.push_str(&moved);
                     r.variables |= s.variables;
                 } else if let Some(i) = linked_set.iter().rposition(|x| x == param) {
-                    r.text.push_str(&format!("B{i}"));
+                    r.text.push_str(&format!("B{}", subst.level + i));
                 } else if let Some((letter, i)) = self.variable_of(*param) {
                     r.text.push_str(&format!("{letter}{i}"));
                     r.variables = true;
@@ -555,21 +574,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                                 variables: false,
                             };
                             let mut strings = Vec::new();
-                            for i in 0..params.len() {
+                            for x in args.iter() {
                                 sub.text.clear();
-                                match args.get(i) {
-                                    Some(x) => self.write_annotation(
-                                        unit_ast.ty(*x),
-                                        linked_set,
-                                        &mut sub,
-                                    )?,
-                                    None => sub.text.push('D'),
-                                }
-                                r.variables |= sub.variables;
+                                self.write_annotation(unit_ast.ty(*x), linked_set, &mut sub)?;
                                 strings.push(sub.text.clone());
                             }
-                            let mut target =
-                                self.type_recipe_with(self.ctx.erase(this), &params, &strings);
+                            r.variables |= sub.variables;
+                            if args.is_empty() {
+                                for b in self.raw_arguments(&params, linked_set.len()) {
+                                    r.variables |= b.variables;
+                                    strings.push(b.text);
+                                }
+                            }
+                            let mut target = self.type_recipe_under(
+                                self.ctx.erase(this),
+                                &params,
+                                &strings,
+                                linked_set.len(),
+                            );
                             r.variables |= target.variables;
                             if a.nullable && !target.text.ends_with('?') {
                                 target.text.push('?');
@@ -579,23 +601,26 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         }
                         Element::Class(c) => {
                             r.text.push_str(&format!("C{}", self.ctx.id_rti(c)));
-                            let n = self
-                                .ctx
-                                .outline
-                                .classes
+                            let params: &[TypeParamId] = (self.ctx.outline.classes)
                                 .get(c.0 as usize)
-                                .map_or(0, |d| d.type_params.len());
-                            if n > 0 {
+                                .map_or(&[], |d| &d.type_params);
+                            if !params.is_empty() {
                                 r.text.push('<');
-                                for i in 0..n {
+                                for (i, x) in args.iter().enumerate() {
                                     if i > 0 {
                                         r.text.push(',');
                                     }
-                                    match args.get(i) {
-                                        Some(x) => {
-                                            self.write_annotation(unit_ast.ty(*x), linked_set, r)?
+                                    self.write_annotation(unit_ast.ty(*x), linked_set, r)?;
+                                }
+                                // `C` for `C<num>`, with `C<T extends num>`.
+                                if args.is_empty() {
+                                    let raw = self.raw_arguments(params, linked_set.len());
+                                    for (i, b) in raw.iter().enumerate() {
+                                        if i > 0 {
+                                            r.text.push(',');
                                         }
-                                        None => r.text.push('D'),
+                                        r.text.push_str(&b.text);
+                                        r.variables |= b.variables;
                                     }
                                 }
                                 r.text.push('>');
@@ -619,15 +644,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                             // Without arguments, the instantiation to bounds
                             // (`TEST_TYPEDEF` for `TEST_TYPEDEF<T Function<T>(T)>`).
                             if args.is_empty() && !data.type_params.is_empty() {
-                                for b in self.bounds_instantiation(&data.type_params) {
+                                for b in self.raw_arguments(&data.type_params, linked_set.len()) {
                                     r.variables |= b.variables;
                                     strings.push(b.text);
                                 }
                             }
-                            let mut target = self.type_recipe_with(
+                            let mut target = self.type_recipe_under(
                                 data.target_type,
                                 &data.type_params,
                                 &strings,
+                                linked_set.len(),
                             );
                             r.variables |= target.variables;
                             if a.nullable {
@@ -743,6 +769,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         Some(())
     }
 
+    /// The type arguments of a generic type written without them, under
+    /// `level` generic function binders: the instantiation to bounds.
+    fn raw_arguments(&self, params: &[TypeParamId], level: usize) -> Vec<Recipe> {
+        let mut recipes = self.bounds_instantiation(params);
+        for r in &mut recipes {
+            r.text = shift_bound_levels(&r.text, 0, level);
+        }
+        recipes
+    }
+
     /// Recipe of `t` with the parameters `params` replaced by the recipes
     /// `args` (those of a typedef).
     pub(super) fn type_recipe_with(
@@ -751,9 +787,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         params: &[TypeParamId],
         args: &[String],
     ) -> Recipe {
+        self.type_recipe_under(t, params, args, 0)
+    }
+
+    /// [`Self::type_recipe_with`] under `level` generic function binders, which
+    /// `args` may mention.
+    fn type_recipe_under(
+        &self,
+        t: TypeId,
+        params: &[TypeParamId],
+        args: &[String],
+        level: usize,
+    ) -> Recipe {
         // Without its argument, a parameter is `dynamic`: a typedef's is
         // neither of a class nor of a function.
-        let subst = params
+        let subst: HashMap<TypeParamId, Recipe> = params
             .iter()
             .enumerate()
             .map(|(i, &p)| {
@@ -762,7 +810,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 (p, Recipe { text, variables })
             })
             .collect();
-        self.substituted_type_recipe(t, &subst)
+        let subst = Replacements {
+            params: Some(&subst),
+            level,
+        };
+        let mut r = Recipe {
+            text: String::new(),
+            variables: false,
+        };
+        self.write_type(t, &mut Vec::new(), &subst, &mut r);
+        r
     }
 
     /// The type of the recipe, as `I64`, in the current environment.
@@ -1317,9 +1374,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// a `TypeError` "type 'S' is not a subtype of type 'B' of 'U'", as the
     /// VM's dynamic entry.
     /// [`Self::check_type_argument_bounds`] of all of them when the call passed a
-    /// tuple (`own` nonzero). Without one, the instantiation to bounds satisfies
-    /// every bound but those in a cycle: `T extends Iterable<T>` gives
-    /// `Iterable<dynamic>`, which is no `Iterable<Iterable<dynamic>>`.
+    /// tuple (`own` nonzero). Without one, the default types satisfy every bound
+    /// but those in a cycle (`T extends Iterable<T>` gives `Iterable<dynamic>`,
+    /// which is no `Iterable<Iterable<dynamic>>`) and those of a parameter in a
+    /// contravariant position (`T extends void Function(T)`).
     pub fn check_passed_type_argument_bounds(&mut self, own: Operand, params: &[TypeParamId]) {
         if params.iter().all(|&p| {
             let d = self.ctx.table.param(p);
@@ -1327,15 +1385,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }) {
             return;
         }
-        let in_a_cycle: Vec<TypeParamId> = (params.iter().copied())
+        let unsatisfied: Vec<TypeParamId> = (params.iter().copied())
             .filter(|&p| {
-                (self.bounds_reached(p, params).iter()).any(|&q| {
-                    super::typed_entry::mentions_params(
-                        self.ctx,
-                        self.ctx.table.param(q).bound,
-                        &[p],
-                    )
-                })
+                self.ctx.table.param(p).default_type.is_some()
+                    || (self.bounds_reached(p, params).iter()).any(|&q| {
+                        super::typed_entry::mentions_params(
+                            self.ctx,
+                            self.ctx.table.param(q).bound,
+                            &[p],
+                        )
+                    })
             })
             .collect();
         let passed = self.emit(
@@ -1344,7 +1403,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         );
         let b_check = self.new_block();
         let b_end = self.new_block();
-        let b_bounds = if in_a_cycle.is_empty() {
+        let b_bounds = if unsatisfied.is_empty() {
             b_end
         } else {
             self.new_block()
@@ -1356,7 +1415,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         });
         if b_bounds != b_end {
             self.set_block(b_bounds);
-            self.check_type_argument_bounds(&in_a_cycle);
+            self.check_type_argument_bounds(&unsatisfied);
             if !self.is_terminated() {
                 self.terminate(Terminator::Branch(b_end));
             }
@@ -2286,13 +2345,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// parameter without a bound is `dynamic`; one with a bound, the bound
     /// with the parameters already instantiated substituted, in dependency
     /// order; those left in a bound cycle (`T extends Comparable<T>`) have the
-    /// cycle's parameters replaced by `dynamic`.
+    /// cycle's parameters replaced by `dynamic`. The parameters of `params` in
+    /// a contravariant position are `Never`, as the analysis recorded
+    /// (`TypeParameterData::default_type`).
     pub(super) fn bounds_instantiation(&self, params: &[TypeParamId]) -> Vec<Recipe> {
         let dynamic = self.type_recipe(self.ctx.core.dynamic_);
         let mut map: HashMap<TypeParamId, Recipe> = HashMap::new();
         for &p in params {
             let d = self.ctx.table.param(p);
-            if !d.explicit || matches!(self.ctx.table.get(d.bound), T::Dynamic) {
+            if let Some(t) = d.default_type {
+                map.insert(p, self.type_recipe(t));
+            } else if !d.explicit || matches!(self.ctx.table.get(d.bound), T::Dynamic) {
                 map.insert(p, dynamic.clone());
             }
         }
@@ -2363,7 +2426,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         &self,
         type_params: &[TypeParamId],
         linked_set: &mut Vec<TypeParamId>,
-        subst: &HashMap<TypeParamId, Recipe>,
+        subst: &Replacements<'_>,
         r: &mut Recipe,
     ) {
         let object_nullable = self.ctx.core.object_nullable;
@@ -2455,7 +2518,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         let top = self.type_recipe(self.ctx.core.object_nullable).text;
         let mut linked_set: Vec<TypeParamId> = type_params.to_vec();
-        let subst = HashMap::new();
+        let subst = Replacements::default();
         let mut r = Recipe {
             text: format!("F<{}", type_params.len()),
             variables: false,
