@@ -44,7 +44,8 @@ pub const STACK_SLACK: usize = 256 * 1024;
 ///   real value);
 /// * `class_id`: the cid;
 /// * `map`: for `INSTANCE`, the reference bits of the first 32 fields; for
-///   strings, the hash (30 bits, 0 = not computed yet); for the others, 0;
+///   strings, the hash (30 bits, 0 = not computed yet); for the others, the
+///   identity hash (0 = not read yet), or the body words when `n` saturated;
 /// * `metadata`: the RTI, `id + 1` (0 = none).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -159,6 +160,9 @@ pub mod flags {
     pub const ATTACHMENT: u8 = 0x10;
     /// The mask of the compact shape of a `RAW` `_List`/`_ImmutableList`.
     pub const ELEMENT: u8 = 0x60;
+    /// The identity hash of this `INSTANCE` was read: it is next to the page
+    /// (`space.rs`, `Page::hashes`). The bit says something else in the other formats.
+    pub const HASHED: u8 = 0x20;
     /// `i64` elements.
     pub const ELEMENT_INT: u8 = 0x20;
     /// Elements with the bits of an `f64`.

@@ -484,6 +484,13 @@ o `_regenerateIndex` do próprio SDK; a classe que não é `_Map`/`_Set` sai
 na primeira consulta (uma chamada por classe, não por objeto)
 (`corpus/native/132`).
 
+**Ampliado (N231).** O índice é refeito para todas as tabelas de hash do
+SDK, também as que a VM esquece (por identidade, com `equals`/`hashCode` do
+programa, `HashMap` e `HashSet`). O ajudante fica em
+`native_sdk/collection/hash_factories.dart` e responde em dois passos: o que
+a tabela precisa, e o índice novo. Ele não usa mais `_regenerateIndex`: troca
+só o `_index`, e as chaves ficam nos mesmos lugares (`corpus/native/938`).
+
 ### C21. Fábrica redirecionadora para classe importada com prefixo
 
 **Medido.** O `mustache_template` não compilava: "não suportado no

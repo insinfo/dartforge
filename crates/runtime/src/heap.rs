@@ -2533,6 +2533,7 @@ impl Heap {
             self.arc_observe(handle, arc_word::INDEXED);
             if getter != 0 {
                 self.constants.insert(handle, getter);
+                self.share_identity_hash(handle, getter as u64);
             }
         }
     }
@@ -2778,6 +2779,7 @@ impl Heap {
         self.arc_swap_owning_root(h, old);
         self.tearoffs.insert(code, h);
         self.tearoff_code.insert(h, code);
+        self.share_identity_hash(h, code as u64);
         self.arc_observe(h, arc_word::INDEXED);
         self.permanents.insert(h);
         self.arc_observe(h, arc_word::INDEXED);
@@ -3405,6 +3407,10 @@ impl Heap {
     pub fn late_initialized(&self, key: (i64, i64)) -> bool {
         !self.late_fields_initialized.is_empty() && self.late_fields_initialized.contains(&key)
     }
+    /// Every mark of a `late` field or variable: the object and the index.
+    pub fn late_marks(&self) -> &crate::hash::HashSet<(i64, i64)> {
+        &self.late_fields_initialized
+    }
     /// Marks the `late` field `key` as written.
     pub fn mark_late(&mut self, key: (i64, i64)) {
         if self.late_fields_initialized.insert(key) {
@@ -3827,24 +3833,60 @@ impl Heap {
             "compiler bug: write to a static object"
         );
     }
-    /// The identity `hashCode` of object `h` of the space: taken from the
-    /// address, which does not change while the object lives (the collector does not move) and
-    /// is unique among the live — 30 scattered bits, never 0 (the VM draws one and
-    /// keeps it in the header; here the header has no room and does not need it).
-    /// `None` if `h` is not a live object of the space.
-    pub fn identity_hash(&self, h: i64) -> Option<i64> {
-        let b = match self.space_block(h) {
-            Some(b) => b,
-            None if self.is_static(h) => (h - HANDLE_OFFSET) as *mut Header,
-            None => return None,
-        };
-        // SAFETY: block of a page of the space.
+    /// A constant has the same identity hash in every isolate, as in the VM, where the
+    /// isolates share it: it comes from `origin`, which says the same constant in all of
+    /// them (the code that produces it, the id of a type).
+    pub fn share_identity_hash(&mut self, h: i64, origin: u64) {
+        let hash = (origin.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 34) as u32;
+        self.give_identity_hash(h, hash.max(1));
+    }
+    /// The identity hash that object `h` has, if one was read.
+    pub fn read_identity_hash(&self, h: i64) -> Option<u32> {
+        let b = self.space_block(h)?;
+        // SAFETY: block of a page of the space; a string keeps its own hash in `map`.
         #[allow(unsafe_code)]
-        if unsafe { (*b).state } == FREE {
+        unsafe {
+            if (*b).state == FREE || crate::layout::cid::is_string((*b).class_id) {
+                return None;
+            }
+            Some(self.objects.read_identity_hash(b)).filter(|&hash| hash != 0)
+        }
+    }
+    /// The object `h`, if it has no identity hash yet, gets `hash` (30 bits, not 0).
+    pub fn give_identity_hash(&mut self, h: i64, hash: u32) {
+        let Some(b) = self.space_block(h) else { return };
+        // SAFETY: as in `read_identity_hash`.
+        #[allow(unsafe_code)]
+        unsafe {
+            if (*b).state != FREE
+                && !crate::layout::cid::is_string((*b).class_id)
+                && self.objects.read_identity_hash(b) == 0
+            {
+                self.objects.give_identity_hash(b, hash);
+            }
+        }
+    }
+    /// The identity `hashCode` of object `h`: 30 bits, never 0, the same while the
+    /// object lives, and another one for the next object at its address, as in the VM,
+    /// which draws one and keeps it in the header ([`ObjectSpace::identity_hash`]).
+    /// The one of a static comes from its address, which no other object takes.
+    /// `None` if `h` is not a live object.
+    pub fn identity_hash(&mut self, h: i64) -> Option<i64> {
+        if let Some(b) = self.space_block(h) {
+            // SAFETY: block of a page of the space.
+            #[allow(unsafe_code)]
+            return unsafe {
+                if (*b).state == FREE {
+                    return None;
+                }
+                Some(i64::from(self.objects.identity_hash(b)))
+            };
+        }
+        if !self.is_static(h) {
             return None;
         }
-        let x = ((b as u64 >> 3).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 34) as i64;
-        Some(x.max(1))
+        let b = (h - HANDLE_OFFSET) as u64;
+        Some((((b >> 3).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 34) as i64).max(1))
     }
     /// The view of object `h` of the space (class and fields), or `None` if `h`
     /// is not a live object of the space (null, `Smi`, runtime value, scalar).
@@ -5928,6 +5970,85 @@ mod object_space {
         assert_eq!(heap.identity_hash(a), Some(ha));
         assert_ne!(heap.identity_hash(b), Some(ha));
         assert!(ha > 0 && ha <= 0x3fff_ffff);
+    }
+
+    /// Two objects that lived at the same address have different identity hashes,
+    /// in every format of body and with the hash kept in each place.
+    #[test]
+    fn identity_hash_changes_with_the_object_at_an_address() {
+        use crate::layout::{cid, flags};
+        let mut heap = Heap::new(false);
+        let (mut seen, mut addresses) = (Vec::new(), Vec::new());
+        for round in 0..6 {
+            let mut live = Vec::new();
+            for i in 0..3000 {
+                live.push(match i % 3 {
+                    0 => heap.allocate_object(1, 2),
+                    1 => heap.allocate_block(cid::LIST, 3, flags::REFS, 3),
+                    _ => heap.allocate_block(cid::LIST, 3, flags::RAW | flags::ELEMENT_INT, 3),
+                });
+            }
+            live.push(heap.allocate_block(cid::LIST, 70_000, flags::RAW | flags::ELEMENT_INT, 70_000));
+            for &o in &live {
+                heap.scratch_roots.push(o);
+            }
+            let hashes: Vec<_> = live.iter().map(|&o| heap.identity_hash(o).unwrap()).collect();
+            heap.collect();
+            for (&o, &h) in live.iter().zip(&hashes) {
+                assert_eq!(heap.identity_hash(o), Some(h), "round {round}");
+            }
+            heap.scratch_roots.clear();
+            heap.collect();
+            seen.extend(hashes);
+            addresses.extend(live);
+        }
+        let all = seen.len();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), all);
+        addresses.sort_unstable();
+        addresses.dedup();
+        assert!(addresses.len() < all, "no address came back");
+    }
+
+    /// The same around the size that saturates the count of the header, and for a page
+    /// that becomes one of another class.
+    #[test]
+    fn identity_hash_at_the_boundary_of_the_count_and_of_a_page() {
+        use crate::layout::{cid, flags};
+        let mut heap = Heap::new(false);
+        let (mut seen, mut addresses) = (Vec::new(), Vec::new());
+        let mut round = |heap: &mut Heap, make: &dyn Fn(&mut Heap) -> i64, count: usize| {
+            let live: Vec<i64> = (0..count).map(|_| make(heap)).collect();
+            heap.scratch_roots.extend(&live);
+            let hashes: Vec<_> = live.iter().map(|&o| heap.identity_hash(o).unwrap()).collect();
+            heap.collect();
+            for (&o, &h) in live.iter().zip(&hashes) {
+                assert_eq!(heap.identity_hash(o), Some(h));
+            }
+            heap.scratch_roots.clear();
+            heap.collect();
+            seen.extend(hashes);
+            addresses.extend(live);
+        };
+        for _ in 0..4 {
+            for n in [65_534usize, 65_535, 65_536] {
+                for format in [flags::REFS, flags::RAW | flags::ELEMENT_INT] {
+                    round(&mut heap, &|h| h.allocate_block(cid::LIST, n, format, n), 2);
+                }
+            }
+            for w in [1usize, 2, 7, 30, 200] {
+                round(&mut heap, &|h| h.allocate_object(1, w), 2000);
+                round(&mut heap, &|h| h.allocate_block(cid::LIST, w, flags::REFS, w), 2000);
+            }
+        }
+        let all = seen.len();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), all);
+        addresses.sort_unstable();
+        addresses.dedup();
+        assert!(addresses.len() < all, "no address came back");
     }
 
     /// The generated code's inline allocation: advances the cursor of the TLAB
@@ -8332,6 +8453,13 @@ impl Heap {
         self.weak_refs.insert(this, target);
         self.arc_observe(this, arc_word::WEAK);
         self.arc_observe(target, arc_word::WEAK);
+    }
+
+    /// `_WeakProperty` `this` now holds `value` while `key` lives (`ephemerons`).
+    pub(crate) fn set_ephemeron(&mut self, this: Ref, key: Ref, value: Ref) {
+        self.ephemerons.insert(this, (key, value));
+        self.arc_observe(this, arc_word::EPHEMERON);
+        self.arc_observe(key, arc_word::EPHEMERON);
     }
 
     /// Binds `pair` to `object`: when it dies, `finalizer(pair)` (`finalizable`).

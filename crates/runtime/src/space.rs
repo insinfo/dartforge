@@ -491,6 +491,16 @@ pub(crate) const fn allocation_bytes(words: usize) -> usize {
     }
 }
 
+/// Where the identity hashes of a new space start. Each isolate starts elsewhere: an
+/// object that `Isolate.exit` moves keeps its hash, and the first objects of many
+/// isolates would all have the same few.
+fn first_identity_hash() -> u32 {
+    static SPACES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    SPACES
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .wrapping_mul(0x61C8_8647)
+}
+
 // ─── Pages ─────────────────────────────────────────────────────────────────
 
 /// A page of the object space (blocks of a single size class) or a
@@ -517,6 +527,9 @@ pub(crate) struct Page {
     /// [`ObjectSpace::empties_list`]): its content is garbage from the dead until it is
     /// zeroed and formatted again, for any class.
     empty: bool,
+    /// The identity hash of each block, in a page where one was read
+    /// ([`ObjectSpace::identity_hash`]).
+    hashes: Option<Box<[u32]>>,
 }
 
 impl Page {
@@ -541,6 +554,7 @@ impl Page {
             inverse,
             offset,
             empty: false,
+            hashes: None,
         }
     }
     /// The first block (after the mark bitmap).
@@ -1067,6 +1081,9 @@ pub(crate) struct NativeAttachment {
 /// on each full collection (in address order).
 pub struct ObjectSpace {
     pub(crate) pages: Vec<Page>,
+    /// Counts the identity hashes the space gave ([`ObjectSpace::identity_hash`]), from
+    /// [`first_identity_hash`].
+    hashed: u32,
     /// The page of each base (handle validation).
     map: PageMap,
     /// The ranges `[start, end)` of free blocks of each class, zeroed
@@ -1186,6 +1203,7 @@ impl ObjectSpace {
             attachments: crate::hash::HashMap::default(),
             attachment_bytes: 0,
             extra: 0,
+            hashed: first_identity_hash(),
             inline_counts: false,
             legacy: Vec::new(),
         }
@@ -2125,6 +2143,117 @@ impl ObjectSpace {
             }
         }
         self.region_words(b)
+    }
+
+    /// The identity hash of the object of block `b`: 30 bits, never 0, given at the
+    /// first read and kept while the object lives. The place must forget it when the
+    /// address goes to another object, without a visit to the dead:
+    ///
+    /// * the formats other than `INSTANCE` leave `map` at 0, which each allocation
+    ///   writes again, except a large one (`map` may have the body words), alone in a
+    ///   [`Page`] that is made for it;
+    /// * an `INSTANCE` has no free word in the header: the hash is next to the page and
+    ///   counts only with [`crate::layout::flags::HASHED`], which the allocation clears
+    ///   with the header.
+    ///
+    /// # Safety
+    /// `b` is a live block of a page of this space.
+    #[inline]
+    pub(crate) unsafe fn identity_hash(&mut self, b: *mut Header) -> u32 {
+        // SAFETY: the function contract.
+        unsafe {
+            let read = self.read_identity_hash(b);
+            if read != 0 {
+                return read;
+            }
+            let hash = self.next_identity_hash();
+            self.give_identity_hash(b, hash);
+            hash
+        }
+    }
+
+    /// Is the hash of `b` next to its page, and not in `map`?
+    ///
+    /// # Safety
+    /// That of [`ObjectSpace::identity_hash`].
+    #[inline]
+    unsafe fn hash_by_the_page(b: *const Header) -> bool {
+        // SAFETY: the function contract.
+        unsafe { shape(b) == INSTANCE || (*b).n == u16::MAX }
+    }
+
+    /// The page of `b` and its index there.
+    #[inline]
+    fn place(&self, b: *const Header) -> (usize, usize) {
+        let base = b as usize & !(PAGE - 1);
+        let page = self.map.get(base).expect("a block of the space");
+        let i = self.pages[page]
+            .ix(b as usize - base)
+            .expect("the start of a block");
+        (page, i)
+    }
+
+    /// The identity hash that `b` has, or 0 if none was read.
+    ///
+    /// # Safety
+    /// That of [`ObjectSpace::identity_hash`].
+    #[inline]
+    pub(crate) unsafe fn read_identity_hash(&self, b: *const Header) -> u32 {
+        // SAFETY: the function contract.
+        unsafe {
+            if !Self::hash_by_the_page(b) {
+                return (*b).map;
+            }
+            if shape(b) == INSTANCE && (*b).flags & crate::layout::flags::HASHED == 0 {
+                return 0;
+            }
+        }
+        let (page, i) = self.place(b);
+        self.pages[page].hashes.as_ref().map_or(0, |h| h[i])
+    }
+
+    /// `b`, which has no identity hash yet, gets `hash` (not 0).
+    ///
+    /// # Safety
+    /// That of [`ObjectSpace::identity_hash`].
+    pub(crate) unsafe fn give_identity_hash(&mut self, b: *mut Header, hash: u32) {
+        // SAFETY: the function contract; the collector reads `map` only in `INSTANCE`.
+        unsafe {
+            if !Self::hash_by_the_page(b) {
+                (*b).map = hash;
+                return;
+            }
+        }
+        let (page, i) = self.place(b);
+        let page = &mut self.pages[page];
+        // SAFETY: the function contract.
+        let instance = unsafe { shape(b) == INSTANCE };
+        debug_assert!(
+            instance || page.class == LARGE,
+            "a saturated count outside a large page"
+        );
+        let hashes = page
+            .hashes
+            .get_or_insert_with(|| vec![0; page.blocks].into_boxed_slice());
+        // A page for another class is a new `Page`, without the hashes of this one.
+        debug_assert_eq!(hashes.len(), page.blocks);
+        hashes[i] = hash;
+        if instance {
+            // SAFETY: the function contract.
+            unsafe { (*b).flags |= crate::layout::flags::HASHED };
+        }
+    }
+
+    /// Successive multiples of an odd number: no value repeats in 2^30 objects, and
+    /// the low bits, the ones a table uses, go through all their values first.
+    fn next_identity_hash(&mut self) -> u32 {
+        loop {
+            self.hashed = self.hashed.wrapping_add(1);
+            let hash = self.hashed.wrapping_mul(0x9E37_79B1) & 0x3fff_ffff;
+            if hash != 0 {
+                return hash;
+            }
+        }
     }
 
     /// The words of the block of the large region of `b` (through the page map).

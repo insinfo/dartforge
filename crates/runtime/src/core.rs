@@ -517,8 +517,19 @@ pub extern "C" fn dartforge_canonical_tearoff(c: i64) -> i64 {
         m.len() as i64
     });
     // Permanent root, in ids no global or `Type` object uses.
-    HEAP.with(|heap| heap.borrow_mut().set_global_root(-(2_i64 << 40) - n, c));
+    HEAP.with(|heap| {
+        let mut heap = heap.borrow_mut();
+        heap.set_global_root(-(2_i64 << 40) - n, c);
+        let (code, tuple) = key;
+        heap.share_identity_hash(c, (code as u64).wrapping_add((tuple as u64) << 40 | 1));
+    });
     c
+}
+
+/// The [`static_instantiation`] of `h`, if it is the constant of it.
+fn canonical_tearoff(heap: &Heap, h: i64) -> Option<(i64, i64)> {
+    let key = static_instantiation(heap, &heap.closure(h)?)?;
+    (CANONICAL_TEAROFFS.with(|m| m.borrow().get(&key).copied()) == Some(h)).then_some(key)
 }
 
 /// The function and the type arguments of an instantiation of a static function
@@ -1348,11 +1359,14 @@ pub extern "C" fn dartforge_native_Closure_equals(this: i64, other_one: i64) -> 
 }
 
 /// `_Closure._computeHash` (`Closure_computeHash`): consistent with
-/// `Closure_equals` — the function and, for a method tear-off, the receiver.
+/// `Closure_equals`. A method tear-off combines the function and the identity hash of
+/// the receiver, and that of a static function has the hash of the function, the same
+/// in every isolate; any other closure, only equal to itself, has its own identity
+/// hash, like in the VM (`Closure::ComputeHash`).
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Closure_computeHash(this: i64) -> i64 {
     HEAP.with(|heap| {
-        let heap = heap.borrow();
+        let mut heap = heap.borrow_mut();
         let Some(c) = heap.closure(this) else { return 0 };
         if let Some((key, tuple)) = static_instantiation(&heap, &c) {
             let h = (key as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (tuple as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
@@ -1363,10 +1377,12 @@ pub extern "C" fn dartforge_native_Closure_computeHash(this: i64) -> i64 {
             let h = (dartforge_native_Closure_computeHash(inner) as u64) ^ (tuple as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
             return ((h >> 4) & 0x3FFF_FFFF) as i64;
         }
-        let mut h = (tearoff_key(c.code) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        if let Some(r) = tearoff_receiver(&heap, &c) {
-            h ^= (r as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
-        }
+        let receiver = match tearoff_receiver(&heap, &c) {
+            Some(r) => object_hash(&mut heap, r) as u64,
+            None if heap.tearoff_code(this).is_some() => 0,
+            None => return object_hash(&mut heap, this),
+        };
+        let h = (tearoff_key(c.code) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ receiver.wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
         // A positive 30-bit `Smi`, like the VM's hash.
         ((h >> 34) & 0x3FFF_FFFF) as i64
     })
@@ -1402,26 +1418,29 @@ pub extern "C" fn dartforge_native_DartForge_record_fieldAt(this: i64, i: i64) -
     })
 }
 
-/// `Object._getHash`/`identityHashCode` (`Object_getHash`, §2.10): an `int` is its
-/// own value; `true`/`false`, the VM's constants (1231/1237); a `String`, the hash of
-/// its content (the VM's `_identityHashCode` is `String_getHashCode`); the other
-/// objects, the header's identity hash (`Heap::identity_hash`, stable because the
-/// collector does not move).
+/// `Object._getHash`/`identityHashCode` (`Object_getHash`, §2.10): [`object_hash`].
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Object_getHash(o: i64) -> i64 {
-    HEAP.with(|heap| {
-        let heap = heap.borrow();
-        match heap.value(o) {
-            crate::heap::Value::Int(i) => return i,
-            crate::heap::Value::Bool(b) => return if b { 1231 } else { 1237 },
-            _ => {}
-        }
-        if o == 0 {
-            return 2011;
-        }
-        if heap.is_string(o) {
-            return heap.string_hash(o).map_or(0, i64::from);
-        }
-        heap.identity_hash(o).unwrap_or((o >> 3) & 0x3fff_ffff)
-    })
+    HEAP.with(|heap| object_hash(&mut heap.borrow_mut(), o))
+}
+
+/// The same for two values that are `identical`: an `int` is its own value;
+/// `true`/`false`, the VM's constants (1231/1237); a `double`, its `hashCode`; a
+/// `String`, the hash of its content (the VM's `_identityHashCode` is
+/// `String_getHashCode`); the other objects, the identity hash
+/// (`Heap::identity_hash`).
+fn object_hash(heap: &mut Heap, o: i64) -> i64 {
+    match heap.value(o) {
+        crate::heap::Value::Int(i) => return i,
+        crate::heap::Value::Bool(b) => return if b { 1231 } else { 1237 },
+        crate::heap::Value::Double(d) => return dartforge_native_DartForge_double_hashCode(d),
+        _ => {}
+    }
+    if o == 0 {
+        return 2011;
+    }
+    if heap.is_string(o) {
+        return heap.string_hash(o).map_or(0, i64::from);
+    }
+    heap.identity_hash(o).unwrap_or((o >> 3) & 0x3fff_ffff)
 }

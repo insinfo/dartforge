@@ -239,7 +239,8 @@ pub const HELPER_CONTRACTS: &[Contract] = &[
         calls_dart: false,
     },
     // `num` in Ref as double: the path that is not Smi/Mint unboxes through the
-    // runtime (a pending TypeError), as the marks of the helper say.
+    // runtime (a pending TypeError, whose constructor is Dart code), as the marks of
+    // the helper say.
     Contract {
         name: "df.num_to_double",
         parameters: &[ParamMode::Borrow],
@@ -247,7 +248,7 @@ pub const HELPER_CONTRACTS: &[Contract] = &[
         persistent_retention: false,
         invalidates_borrows: true,
         may_fail: true,
-        calls_dart: false,
+        calls_dart: true,
     },
     Contract {
         name: "df.typed_base",

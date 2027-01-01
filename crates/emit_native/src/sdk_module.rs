@@ -1986,8 +1986,8 @@ mod tests {
         // runner, corpus/native/45); 29 with `double.dart`, `integers.dart`
         // and `convert_patch.dart` (JSON, docs/NATIVO-PLANO.md); 30 with
         // `convert/json.dart` (writing in UTF-8, §13.2); 31 with
-        // `record_patch.dart` (N218).
-        assert_eq!(sdk.replacements.len(), 31);
+        // `record_patch.dart` (N218); 32 with `hash_factories.dart` (N231).
+        assert_eq!(sdk.replacements.len(), 32);
         for b in source_libraries() {
             assert!(sdk.library(b).is_some(), "dart:{b} outside the layout");
         }

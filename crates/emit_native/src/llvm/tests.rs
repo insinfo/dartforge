@@ -2848,3 +2848,101 @@ fn write_moves_the_token_when_the_drop_ends_the_straight_line() {
         "another predecessor reaches the drop"
     );
 }
+
+/// What the passes believe about a `@df.*` helper (`externs::effects_of`, and
+/// `simplify::pure_helper` for the writes) against its body: everything it
+/// calls, down to the runtime, whose rows `scripts/check-effects.py` proves.
+#[test]
+fn helper_effects_agree_with_their_bodies() {
+    use super::externs::effects_of;
+    use std::collections::{BTreeMap, BTreeSet};
+    let calls = |line: &str| {
+        let at = line.find("call ").or_else(|| line.find("invoke "))?;
+        let name = line[at..].split_once('@')?.1;
+        Some(name.split_once('(')?.0.trim_matches('"').to_string())
+    };
+    // The helpers that a pass may remove and that write: the cache of the hash,
+    // computed again, and the new object that they return.
+    let removable = [
+        "df.string_hash",
+        "df.string_allocate",
+        "df.box_int",
+        "df.box_double",
+        "df.simd_box",
+    ];
+    for (arc, nursery, prompt, production) in [
+        (false, false, false, false),
+        (false, false, false, true),
+        (true, false, false, true),
+        (true, true, false, true),
+        (true, false, true, true),
+        (true, true, true, true),
+    ] {
+        let mut module = Module::new();
+        module.arc_memory = arc;
+        module.arc_nursery_writes = nursery;
+        module.arc_prompt_death = prompt;
+        let mut emitter = LlvmEmitter::new(&module);
+        emitter.production = production;
+        emitter.arc_tag_guards = arc;
+        let ir = emitter.emit_all();
+        let mut bodies: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut open = None;
+        for line in ir.lines() {
+            if line.starts_with("define ") {
+                open = line
+                    .split_once('@')
+                    .map(|(_, r)| r.split('(').next().unwrap());
+            } else if line.starts_with('}') {
+                open = None;
+            } else if let Some(name) = open {
+                bodies.entry(name).or_default().push(line);
+            }
+        }
+        for (name, allocates, throws) in [
+            super::ir_strings::HELPER_EFFECTS,
+            super::ir_boxes::HELPER_EFFECTS,
+            super::ir_lists::HELPER_EFFECTS,
+            super::ir_typed::HELPER_EFFECTS,
+        ]
+        .concat()
+        {
+            let mut seen = BTreeSet::from([name.to_string()]);
+            let mut todo = vec![name.to_string()];
+            while let Some(f) = todo.pop() {
+                if f.starts_with("llvm.") {
+                    continue;
+                }
+                let Some(body) = bodies.get(f.as_str()) else {
+                    let e = effects_of(&f);
+                    assert!(
+                        (allocates || !e.allocates)
+                            && (throws || !e.throws)
+                            && (effects_of(name).calls_dart || !e.calls_dart),
+                        "{name} calls {f}, {e:?} (arc {arc}, nursery {nursery}, prompt {prompt})"
+                    );
+                    continue;
+                };
+                for line in body {
+                    assert!(
+                        !crate::optimize::simplify::pure_helper(name)
+                            || removable.contains(&name)
+                            || !["store ", "atomicrmw ", "cmpxchg ", "@llvm.mem"]
+                                .iter()
+                                .any(|w| line.contains(w)),
+                        "{name} is removable and writes in {f}: {line}"
+                    );
+                    assert!(
+                        !line.contains("call ") || line.contains('@') || line.contains(" asm "),
+                        "{name} calls an unknown address in {f}: {line}"
+                    );
+                    if let Some(c) = calls(line)
+                        && seen.insert(c.clone())
+                    {
+                        todo.push(c);
+                    }
+                }
+            }
+        }
+    }
+}

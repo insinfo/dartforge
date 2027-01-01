@@ -158,9 +158,14 @@ fn isolate_helper(name: &str) -> usize {
 /// Copies `value` to another isolate; `None` if it is not sendable (with the
 /// description in `DartForge_port_refusal`).
 fn copy_to_other_isolate(value: i64) -> Option<Graph> {
-    match copy_to_graph(value, false) {
+    sendable(copy_to_graph(value, false))
+}
+
+/// The graph, or the error of a message that is not sendable.
+fn sendable(graph: Result<Graph, IllegalMessage>) -> Option<Graph> {
+    match graph {
         Ok(g) => Some(g),
-        Err(IllegalMessage(d)) => {
+        Err(IllegalMessage { text: d, .. }) => {
             throw_argument_error(&format!("Illegal argument in isolate message: {d}"));
             None
         }
@@ -269,7 +274,7 @@ mod tests_control_owner {
         let (input, message) = with_isolate_entry(&input, &message, |input, message, _| {
             dartforge_exception_throw(input, 3);
             (input, message)
-        });
+        }).expect("nothing of the program runs");
         HEAP.with(|h| {
             let mut h = h.borrow_mut();
             h.collect();
@@ -305,7 +310,7 @@ mod tests_control_owner {
                 ready_flag
             });
             (input, message, ready_flag)
-        });
+        }).expect("nothing of the program runs");
         HEAP.with(|h| {
             let mut h = h.borrow_mut();
             h.collect();
@@ -642,13 +647,19 @@ struct IsolateRequest {
 
 /// Materializes the entry and the argument keeping owners until the call returns.
 /// The third slot belongs to the ready message produced by the handling.
-fn with_isolate_entry<R>(input: &Graph, message: &Graph, handle_it: impl FnOnce(i64, i64, i64) -> R) -> R {
+///
+/// `Err` says which of the two did not arrive: a hash code of the program threw
+/// while a table was indexed (`redo_copied_indices`); the exception is pending.
+fn with_isolate_entry<R>(input: &Graph, message: &Graph, handle_it: impl FnOnce(i64, i64, i64) -> R) -> Result<R, &'static str> {
     let frame = HEAP.with(|h| h.borrow_mut().push_owning_frame(3));
-    let input = materialize(input);
-    HEAP.with(|h| h.borrow_mut().set_root(frame, 0, input));
-    let message = materialize(message);
-    HEAP.with(|h| h.borrow_mut().set_root(frame, 1, message));
-    let result = handle_it(input, message, frame);
+    let arrives = |graph: &Graph, slot: usize, what: &'static str| {
+        let value = materialize(graph);
+        HEAP.with(|h| h.borrow_mut().set_root(frame, slot, value));
+        if dartforge_exception_pending() == 0 { Ok(value) } else { Err(what) }
+    };
+    let result = arrives(input, 0, "entrypoint")
+        .and_then(|input| Ok((input, arrives(message, 1, "arguments")?)))
+        .map(|(input, message)| handle_it(input, message, frame));
     HEAP.with(|h| h.borrow_mut().pop_frame(frame));
     result
 }
@@ -686,7 +697,7 @@ fn run_isolate(p: IsolateRequest) {
 }
 
 fn run_entry_and_loop(p: &IsolateRequest, call: extern "C" fn(i64) -> i64, control: i64, pause: i64, termination: i64) {
-    with_isolate_entry(&p.input, &p.message, |input, message, frame| {
+    let started = with_isolate_entry(&p.input, &p.message, |input, message, frame| {
         // SAFETY: registered by the `dart:isolate` overlay with the signatures
         // (`int`, `int`, `int`) → `List` and (`Function`, `Object?`) → `void`.
         let ready_flag = { let dart_target: usize = isolate_helper("_dartforgeReadyMessage"); move |a0: i64, a1: i64, a2: i64| -> i64 { dart_r3(dart_target, a0, a1, a2) } };
@@ -699,6 +710,19 @@ fn run_entry_and_loop(p: &IsolateRequest, call: extern "C" fn(i64) -> i64, contr
         }
         start(input, message);
     });
+    if let Err(what) = started {
+        // Like the VM (`runtime/lib/isolate.cc`,
+        // `EnqueueEntrypointInvocationAndNotifySpawner`): the spawner gets the
+        // error, and nobody listens to an isolate that did not start.
+        with_unhandled_error(|_, _, _| ());
+        with_state(|e| {
+            e.error_listeners.clear();
+            e.exit_listeners.clear();
+        });
+        let text = format!("Failed to deserialize the passed {what} to the new isolate.");
+        post(p.ready_flag, Portable::Str(text).to_graph());
+        return;
+    }
     dartforge_event_loop(call);
     if dartforge_exception_pending() != 0 && !unwinding_now() {
         report_unhandled_error();
@@ -862,7 +886,14 @@ pub extern "C" fn dartforge_native_Isolate_exit_(port: i64, message: i64) -> i64
             throw_argument_error("finalMessagePort is not a SendPort");
             return 0;
         };
-        let Some(g) = copy_to_other_isolate(message) else { return 0 };
+        let g = match copy_or_move_to_graph(message, false, true) {
+            Err(IllegalMessage { at_exit: Some((object, text)), .. }) => {
+                throw_argument_error_value(object, &text);
+                return 0;
+            }
+            g => g,
+        };
+        let Some(g) = sendable(g) else { return 0 };
         post(id, g);
     }
     begin_unwind();

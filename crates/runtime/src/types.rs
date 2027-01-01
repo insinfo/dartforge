@@ -2504,6 +2504,8 @@ pub extern "C" fn dartforge_rti_object_type(t: i64) -> i64 {
     let h = HEAP.with(|heap| {
         let mut heap = heap.borrow_mut();
         let h = heap.new_object(TYPE_CLASS, &[(t, false)]);
+        // The ids of the types are of the process.
+        heap.share_identity_hash(h, !(t as u64));
         // Permanent root in an id that the program globals (non-negative)
         // and the event loop (small negatives) do not use. The sabotage
         // `unrooted_type` (D12, docs/NATIVO-MAPAS-DE-PILHA-E-EXCECOES.md

@@ -3145,7 +3145,24 @@ pub const RUNTIME_HELPERS: &[&str] = &[
     "_dartforgeStateError",
     "_dartforgeTypeError",
     "_dartforgeUnsupportedError",
+    // Of the SDK itself (`expando_patch.dart`).
+    EXPANDO_HELPER,
 ];
+
+/// The helper that makes the tables of copied `Expando`s again. `dart:_compact_hash` has
+/// another function with this name, for its own tables.
+const EXPANDO_HELPER: &str = "_rehashObjects";
+
+/// Whether function `f` is the one that the runtime finds as `name`.
+fn is_runtime_helper(
+    ctx: &Context,
+    f: &dartforge_elements::model::FunctionElement,
+    name: &str,
+) -> bool {
+    f.class.is_none()
+        && RUNTIME_HELPERS.contains(&name)
+        && (name != EXPANDO_HELPER || ctx.program.library(f.library).uri == "dart:core")
+}
 
 /// The adapters of the instance members of the classes of the module and the
 /// method tables of its concrete classes (source SDK).
@@ -3153,7 +3170,7 @@ pub fn lower_adapters_and_tables(ctx: &Context, module: &mut Module) {
     lower_sdk_patterns(ctx, module);
     for (fid, f) in ctx.program.functions.iter().enumerate() {
         let name_str = ctx.symbol_name(f.name);
-        if f.class.is_none() && RUNTIME_HELPERS.contains(&name_str) {
+        if is_runtime_helper(ctx, f, name_str) {
             // A helper the closed world may leave out: the program registers it,
             // under the guard of its producers (`dynamic_invocation.rs`).
             if let Some(producers) = super::dynamic_invocation::guarded_helper(ctx, name_str) {
@@ -3167,14 +3184,23 @@ pub fn lower_adapters_and_tables(ctx: &Context, module: &mut Module) {
                 continue;
             }
         }
-        if f.class.is_none()
-            && RUNTIME_HELPERS.contains(&name_str)
-            && ctx.library_in_module(f.library)
-        {
+        if is_runtime_helper(ctx, f, name_str) && ctx.library_in_module(f.library) {
             module
                 .helpers
                 .push((name_str.to_string(), super::symbol_of(ctx, fid)));
         }
+    }
+    // The runtime looks a helper up by its name alone: a second function with it would
+    // take its place, and get arguments of another type.
+    let mut names: Vec<&str> = module
+        .guarded_helpers
+        .iter()
+        .map(|(n, ..)| n.as_str())
+        .collect();
+    names.extend(module.helpers.iter().map(|(n, _)| n.as_str()));
+    names.sort_unstable();
+    if let Some(twice) = names.windows(2).find(|w| w[0] == w[1]) {
+        panic!("compiler bug: two runtime helpers named {}", twice[0]);
     }
     for (k, class) in ctx.program.classes.iter().enumerate() {
         let cid = ClassId(k as u32);
@@ -4560,7 +4586,8 @@ mod helper_tests {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).unwrap();
-                for (i, _) in text.match_indices("\"_dartforge") {
+                let ours = text.match_indices("\"_dartforge");
+                for (i, _) in ours.chain(text.match_indices("\"_rehashObjects")) {
                     let name: String = text[i + 1..]
                         .chars()
                         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')

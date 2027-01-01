@@ -1,5 +1,5 @@
 //! Dynamic invocations, the only code that can reach `noSuchMethod`
-//! (WebAssembly modules).
+//! (WebAssembly modules), and the helpers the program registers itself.
 //!
 //! A statically checked call cannot miss: the receiver's class has the member
 //! the static type promises (an implementation or a `noSuchMethod` forwarder),
@@ -27,7 +27,8 @@
 //! stops with an internal error (`natives_lists.rs`, `helper`) instead of
 //! answering with another error than the VM's.
 //!
-//! Native executables keep every helper (the mark is not emitted).
+//! Native executables guard only the helpers of the copied maps and of the copied
+//! `Expando`s, whose producers are natives; they keep the other two (the mark is not emitted).
 
 use super::fn_builder::FnBuilder;
 use crate::context::Context;
@@ -69,6 +70,10 @@ const PORT_PRODUCERS: &[&str] = &[
     "dartforge_api_post_*",
 ];
 
+/// What writes an entry of an `Expando`: without one, no message has an entry to find
+/// again (`runtime/src/ports.rs`, `redo_copied_expandos`).
+const EXPANDO_PRODUCERS: &[&str] = &["dartforge_native_WeakProperty_setKey"];
+
 /// A producer that is always live (the program's entry, in the HIR pruning
 /// and in the link's): the guard of a helper the program needs whatever it
 /// calls ([`static_calls_may_miss`]). The SDK libraries of wasm never
@@ -76,19 +81,19 @@ const PORT_PRODUCERS: &[&str] = &[
 const ALWAYS: &[&str] = &["dartforge_entry"];
 
 /// The producers (`df.ref-when` patterns) of a runtime helper the program
-/// registers only when some live function cites one, on WebAssembly.
+/// registers only when some live function cites one.
 /// `None`: the SDK library registers it at startup.
 pub fn guarded_helper(ctx: &Context, name: &str) -> Option<&'static [&'static str]> {
-    if !crate::target::is_wasm() {
-        return None;
-    }
     match name {
+        // It reaches every hash table of the SDK: 66 KB of a hello world.
+        "_dartforgeRebuildCopiedIndex" => Some(PORT_PRODUCERS),
+        "_rehashObjects" => Some(EXPANDO_PRODUCERS),
+        _ if !crate::target::is_wasm() => None,
         "_dartforgeNoSuchMethod" | "_dartforgeCallError" if static_calls_may_miss(ctx) => {
             Some(ALWAYS)
         }
         "_dartforgeNoSuchMethod" => Some(NO_SUCH_METHOD_PRODUCERS),
         "_dartforgeCallError" => Some(CALL_ERROR_PRODUCERS),
-        "_dartforgeRebuildCopiedIndex" => Some(PORT_PRODUCERS),
         _ => None,
     }
 }
@@ -390,6 +395,67 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 .is_dynamic(ast, *target)
                 .then_some("cascade on a dynamic receiver"),
             _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PORT_PRODUCERS;
+    use crate::pruning::name_matches;
+
+    /// Every native that copies an object of the program for a message, and so
+    /// may ask for `_dartforgeRebuildCopiedIndex`, is a producer of its guard:
+    /// without one, the program would stop where the message arrives.
+    #[test]
+    fn the_natives_that_copy_a_message_keep_the_helper_of_the_copied_tables() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../runtime/src");
+        let (mut files, mut natives) = (Vec::new(), Vec::new());
+        let mut pending = vec![dir];
+        while let Some(d) = pending.pop() {
+            for entry in std::fs::read_dir(&d).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|e| e != "rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                if !text.contains("copy_to_graph(") {
+                    continue;
+                }
+                files.push(path.file_name().unwrap().to_str().unwrap().to_string());
+                // The body of each exported function goes up to the next line
+                // that starts with `}`.
+                for (at, mark) in text.match_indices("extern \"C\" fn dartforge_") {
+                    let name = &text[at + mark.len() - "dartforge_".len()..];
+                    let body = &name[..name.find("\n}").unwrap_or(name.len())];
+                    if body.contains("copy_to_graph(") || body.contains("copy_to_other_isolate(") {
+                        let end = name.find('(').unwrap();
+                        natives.push(name[..end].to_string());
+                    }
+                }
+            }
+        }
+        files.sort();
+        natives.sort();
+        // Another file here needs its entry points in `PORT_PRODUCERS`. What
+        // `isolates.rs` copies outside its natives runs in a spawned isolate or
+        // answers a control message, which one of these natives asked for.
+        assert_eq!(files, ["isolates.rs", "ports.rs"]);
+        assert_eq!(
+            natives,
+            [
+                "dartforge_native_DartForge_port_send",
+                "dartforge_native_Isolate_exit_",
+                "dartforge_native_Isolate_sendOOB",
+                "dartforge_native_Isolate_spawnFunction",
+            ]
+        );
+        for n in &natives {
+            assert!(PORT_PRODUCERS.iter().any(|p| name_matches(p, n)), "{n}");
         }
     }
 }

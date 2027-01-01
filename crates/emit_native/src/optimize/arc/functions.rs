@@ -2555,7 +2555,9 @@ mod publication_tests {
     #[test]
     fn owned_thunk_of_a_native_that_never_runs_dart_opens_no_scope() {
         for (native, scoped) in [
-            ("dartforge_native_List_allocate", false),
+            ("dartforge_native_String_toUpperCase", false),
+            // A negative length throws, and the error is built by Dart code.
+            ("dartforge_native_List_allocate", true),
             ("dartforge_native_String_charAt", true),
         ] {
             assert_eq!(crate::llvm::externs::effects_of(native).calls_dart, scoped);

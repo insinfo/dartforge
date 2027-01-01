@@ -8,6 +8,16 @@ fn throw_argument_error(message: &str) {
     with_roots(&[e], || dartforge_exception_throw(e, 3));
 }
 
+/// Throws `ArgumentError.value(value, null, message)`.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))] // `Isolate.exit` only (`isolates.rs`)
+fn throw_argument_error_value(value: i64, message: &str) {
+    with_roots(&[value], || {
+        let msg = allocate_str(message);
+        let e = with_roots(&[msg], || dartforge_argument_error_value(value, 1, 0, msg));
+        with_roots(&[e], || dartforge_exception_throw(e, 3));
+    });
+}
+
 /// Throws `StateError(message)` (the `_InternalError` of the VM's natives).
 fn throw_internal_error(message: &str) {
     let e = allocate_state_error(message);

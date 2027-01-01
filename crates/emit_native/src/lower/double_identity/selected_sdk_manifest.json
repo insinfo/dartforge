@@ -6,7 +6,7 @@
     {
       "library": "dart:_compact_hash",
       "role": 1,
-      "source_blake3": "b349d4590dd2fc5d1eff25e826ac714a308d4853c71666b126e239ee2a77b407"
+      "source_blake3": "74de8f3ee7d577e9c7f56516b572cb1af2e1ddf247e2f43931304e31ebaa5f20"
     },
     {
       "library": "dart:_http",
@@ -321,7 +321,7 @@
     {
       "library": "dart:collection",
       "role": 3,
-      "source_blake3": "8b5521690ecf895dfa5fc49026959d55b56782b6ca49af9d0cc8086c42cbd718"
+      "source_blake3": "8438e7eacbe5c156b06ff7129f2c2bba455cfba191f38f2fa63dea42dda5ec28"
     },
     {
       "library": "dart:collection",
