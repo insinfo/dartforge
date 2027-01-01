@@ -155,6 +155,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
 | N192 `(?<` dentro de uma classe de caracteres | feito | Programa válido recusado: em `RegExp(r"[(?<a)]\k")`, o texto `(?<` da classe era tomado por um grupo com nome, e `\k` dava `Invalid named reference`. Caso: `corpus/js` 839. |
 | N199 continuações do `await` registradas na zona | feito | Resultado errado: a VM registra na zona, no primeiro `await` de cada execução de uma função `async` ou `async*`, um `registerUnaryCallback` e um `registerBinaryCallback`; aqui só o segundo era chamado, também sem nenhum `await`. O estado do `await` é agora um só para `async` e `async*`. Caso: `corpus/native` 836. |
 | N187 chamada de um campo de registro `dynamic` | feito | Queda em programa válido: `r.$1(10)`, com `r` do tipo `dynamic` e um registro como valor, lançava `NoSuchMethodError`. Caso: `corpus/js` 829. |
+| N189 função instanciada com um tipo de função genérico | feito | Resultado errado sem aviso: em `make<U Function<U>(U)>`, as variáveis do argumento ficavam ligadas à função em volta do parâmetro trocado, e o tipo da função obtida saía outro. Caso: `corpus/js` 832. |
 
 ## JIT
 
