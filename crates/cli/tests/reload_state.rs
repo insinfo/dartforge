@@ -502,6 +502,25 @@ fn cli_live_records_keep_their_shape() {
     );
 }
 
+/// Constants already read take the value of the new code, and live enum values
+/// follow their name: position, fields and, when the value left the program,
+/// the text the VM gives to it.
+/// A value that comes back is another object.
+#[test]
+fn cli_constants_follow_the_edit() {
+    check_live_versions(
+        "constants",
+        &[
+            "v1 [a] {a: 1} k7 1-1.5 1.5 [k7, k1] k1 [k7, Size.big] [a] k7 | [a] k7 true true true | Color.red 0 true [Color.red, Color.blue] true [Color.red, Color.blue] | Size.big 1 b 2 b 2 big b | Size.last 2 last",
+            "v2 [a, b] {a: 1, b: 2} k8 2-2.5 2.5 [k8, k1, k3] k2 [k8, Size.big] [a, b] k8 | [a] k7 false true true | Color.red 1 true [Color.alpha, Color.red, Color.blue] true [Color.red, Color.blue] | Size.big 2 B 20 b 2 big B | Size.last 3 last",
+            "v3 [] {} k7 3-1.5 1.5 [] k3 [k7, Size.big] [] k7 | [a] k7 true true true | Color.red 1 true [Color.blue, Color.red] true [Color.red, Color.blue] | Size.big 0 B 5 b 2 big B | Size.last 1 last true",
+            "v4 [c] {c: 3} K7 1-3.5 3.5 [K7] K1 [K7, Size.big] [c] K7 | [a] k7 false false true | Color.red 0 true [Color.red] true [Color.red, Color.Deleted enum value from Color] | Size.big 1 B 7 b 2 big B | Size.Deleted enum value from Size -1 Deleted enum value from Size true",
+            "v5 [c] {c: 3} K8 1-3.5 3.5 [K7] K1 [K8, Size.big] [c] K8 | [a] k7 false false true | Color.red 0 true [Color.red, Color.blue] true [Color.red, Color.Deleted enum value from Color] | Size.big 1 B 7 b 2 big B | Size.Deleted enum value from Size -1 Deleted enum value from Size true false Color.blue 1",
+            "v6 [c] {c: 3} K7 1-3.5 3.5 [K7, K1] K1 [K7, Size.big] [c] K7 | [a] k7 false false true | Color.red 2 true [Color.green, Color.blue, Color.red] true [Color.red, Color.Deleted enum value from Color] | Size.big 1 B 9 b 2 big B | Size.Deleted enum value from Size -1 Deleted enum value from Size true false Color.blue 1",
+        ],
+    );
+}
+
 /// Structural reload (J03): a removed field, a new nullable field (before an
 /// existing one) and a new `late` field with an initializer. The live object
 /// migrates by name: `valor` carries on, `rotulo` is `null` and `dobro` runs

@@ -389,6 +389,101 @@ pub fn forget_previous_area_generations() {
     forget_area_table();
 }
 
+/// A constant of the program with a slot in the live generation of a reload: one row
+/// of the table of `df.prepare_constants` (`emit_native`, `llvm/refresh.rs`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ConstantSlot {
+    /// The slot of the value and the one of its flag (1: already read).
+    value: i64,
+    ready: i64,
+    /// One of the `CONSTANT_*` kinds.
+    kind: i64,
+    /// The getter that makes the value; for [`CONSTANT_DELETED`], the text of the
+    /// name, zero terminated.
+    getter: usize,
+}
+
+/// A number or `bool`: the next read evaluates it again.
+pub const CONSTANT_SCALAR: i64 = 0;
+/// Any other `const`.
+pub const CONSTANT_OBJECT: i64 = 1;
+/// A value of an `enum`: its object stays, with the index and the fields of the new code.
+pub const CONSTANT_ENUM: i64 = 2;
+/// A value the `enum` no longer has.
+pub const CONSTANT_DELETED: i64 = 3;
+
+/// The constants already read take the value they have in the new generation, at the
+/// end of its publication in this isolate. A constant has no state of its own, so
+/// its getter runs again: contents that did not change give the same canonical
+/// object (`Heap::canonical_instance`), and others a new one, while an old object that
+/// is still referenced stays as it was. The values of an `enum` keep their identity
+/// (they are keys and are compared with `==`), and only their contents change.
+///
+/// # Safety
+/// `area` is the area of the program, with the slots of the `n` rows of `table`;
+/// their getters are functions of the new generation, already published.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dartforge_refresh_constants(area: *mut i64, table: *const ConstantSlot, n: i64) {
+    // SAFETY: guaranteed by the caller.
+    let rows = unsafe { std::slice::from_raw_parts(table, usize::try_from(n).unwrap_or(0)) };
+    let slot = |i: i64| area.wrapping_add(i as usize);
+    let mut read = Vec::new();
+    for row in rows {
+        let (value, ready) = (slot(row.value), slot(row.ready));
+        // SAFETY: slots of the area, which only this thread writes.
+        let old = unsafe {
+            if *ready == 0 {
+                continue;
+            }
+            // A constant may use any other one: none of the old ones is read again.
+            if row.kind != CONSTANT_ENUM {
+                *ready = 0;
+            }
+            *value
+        };
+        match row.kind {
+            CONSTANT_DELETED => {
+                // SAFETY: a constant of the module, zero terminated.
+                let name = unsafe { std::ffi::CStr::from_ptr(row.getter as *const std::ffi::c_char) };
+                let name = name.to_string_lossy();
+                HEAP.with(|h| h.borrow_mut().delete_enum_value(old, &name));
+            }
+            CONSTANT_OBJECT => {
+                HEAP.with(|h| h.borrow_mut().forget_constant(old));
+                read.push((row, old));
+            }
+            CONSTANT_ENUM => read.push((row, old)),
+            _ => {}
+        }
+    }
+    for (row, old) in read {
+        // The getter is Dart code of the program, `() -> Object`.
+        if row.kind == CONSTANT_OBJECT {
+            in_native_scope_if_arc(|| dart_r0(row.getter));
+            continue;
+        }
+        let (value, ready) = (slot(row.value), slot(row.ready));
+        // The getter makes another object, and the old one takes its contents. While
+        // it runs, the flag's address is the root of the old one.
+        dartforge_gc_global_root(ready as i64, old);
+        // SAFETY: as above. The slot is emptied first: under ARC the getter would
+        // release the object that is there.
+        unsafe {
+            *value = 0;
+            *ready = 0;
+        }
+        in_native_scope_if_arc(|| {
+            let new = dart_r0(row.getter);
+            HEAP.with(|h| h.borrow_mut().take_contents(old, new));
+        });
+        // SAFETY: as above; the getter left the flag at 1.
+        unsafe { *value = old };
+        dartforge_gc_global_root(value as i64, old);
+        dartforge_gc_global_root(ready as i64, 0);
+    }
+}
+
 /// The slow path of `@df.get_area`: the area (`dartforge_globals_area`) and,
 /// in this thread's table, the entry for the module id (assigned now, if it does
 /// not have one yet).
