@@ -192,6 +192,12 @@ jobs:
             --features dartforge-cli/native,dartforge-cli/jit,dartforge-differential/embedded-llvm
       - save
       - run:
+          name: The proved loops and the never negative locals
+          no_output_timeout: 40m
+          command: |
+            cargo test --locked --release -p dartforge-emit-native --lib proved_loop
+            cargo test --locked --release -p dartforge-emit-js-production --test ssa --test production_forms --test positive_counter_modulo -- --include-ignored
+      - run:
           name: The programs of the change against the VM
           no_output_timeout: 30m
           command: bash scripts/short-corpus.sh

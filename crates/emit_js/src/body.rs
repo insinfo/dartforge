@@ -1787,7 +1787,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     };
                     let saved_nonnegative = std::mem::replace(
                         &mut self.nonnegative,
-                        nonnegative.then(|| crate::nonnegative::NonNegative::new(stmt.span, outer)),
+                        nonnegative.then(|| {
+                            crate::nonnegative::NonNegative::new(self.unit, stmt.span, outer)
+                        }),
                     );
                     self.push_scope();
                     self.hoist_locals(stmts);
