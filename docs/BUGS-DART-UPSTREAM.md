@@ -160,6 +160,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP147 | Compilador comum (CFE) | programa inválido derruba o compilador | ciclo de typedef pelo argumento de um alias genérico (`typedef A = Id<A>;` com `typedef Id<T> = T;`): estouro de pilha em vez de `cyclicTypedef` | continua no 3.14.5 | não buscado |
 | UP148 | Compilador comum (CFE) | programa válido derruba o compilador | onze aliases genéricos aninhados, cada um usando o anterior duas vezes (`typedef D1<X> = D0<D0<X>>;`), num `extends`: estouro de pilha no `dart run`, no `dart compile js` e no dartdevc | continua no 3.14.5 | não buscado |
 | UP154 | Compilador comum (CFE) | programa inválido derruba o compilador | typedef usado sem argumentos cujo parâmetro tem como limite o próprio typedef cru (`typedef Loop<T extends Loop> = T;` e `typedef A = Loop;`), ou dois assim que se citam: estouro de pilha em vez do erro de ciclo | continua no 3.14.5 | não buscado |
+| UP141 | VM | queda da VM em programa válido | um laço vazio que nunca termina dentro de um `try` (`try { while (true) {} } finally { … }`) derruba a VM quando ela otimiza a função | só existe no 3.14.5; o 3.6.2 está certo | não buscado |
 
 ## Texto para as issues
 
@@ -3056,6 +3057,25 @@ void main() {}
 - **Actual:** `dart run` of 3.6.2 and 3.14.5 stops with "Crash when compiling: Stack Overflow", and `dart compile js` of 3.14.5 with "The compiler crashed when compiling this element". The same happens with two typedefs whose bounds cite each other raw (`typedef L1<T extends L2> = T; typedef L2<T extends L1> = T; typedef A = L1;`).
 - **Notes:** the stack repeats the frames of UP147 (`type_alias_builder.dart:437,527`, `named_type_builder.dart:982` in 3.14.5). `A` uses `Loop` without arguments, so its parameter takes its bound, `Loop` raw again, and the chain of aliases ends at that parameter once more. Unlike UP147, the cycle passes through a bound and not a written argument.
 - *Origem:* FE93 (debate da v2), 01/01/2027.
+
+### UP141
+
+**VM: the JIT aborts on an empty endless loop inside a `try`**
+
+```dart
+void main() {
+  try {
+    while (true) {}
+  } finally {
+    print('end');
+  }
+}
+```
+
+- **Expected:** the program runs for ever, as in 3.6.2.
+- **Actual:** in 3.14.5 `dart run` aborts as soon as the loop is optimized, with `flow_graph_compiler.cc: 361: error: expected: src.constant().ptr() != Object::optimized_out().ptr()`. Seen on macOS arm64 and Linux x64, with and without `--enable-asserts`, and with `catch` in place of `finally`.
+- **Notes:** it does not depend on the variables of the function. A loop that counts (`for (var i = 0;; i++) {}`) does not abort. When another isolate kills the one that loops, the result depends on which comes first, the kill or the optimized code.
+- *Origem:* `corpus/native/531` na rodada com a 3.14.5, 01/01/2027.
 
 ## Como repetir
 
