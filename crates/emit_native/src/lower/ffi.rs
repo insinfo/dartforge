@@ -1384,8 +1384,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         )
     }
 
-    /// An `external` variable with `@Native<T>()`: the symbol and the type of the
-    /// data (`None`: it is not one).
+    /// An `external` variable with `@Native<T>()`, top-level or a static field: the
+    /// symbol and the type of the data (`None`: it is not one).
     fn native_variable(
         &self,
         vid: dartforge_elements::model::VariableId,
@@ -1395,11 +1395,19 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if !v.external {
             return None;
         }
-        let VariableRef::TopLevel { unit, decl, .. } = v.node else {
-            return None;
+        let (unit, metadata) = match v.node {
+            VariableRef::TopLevel { unit, decl, .. } => {
+                let ast = &self.ctx.program.unit(unit).ast;
+                (unit, &ast.decls[decl.0 as usize].metadata)
+            }
+            VariableRef::Field { unit, member, .. } if v.static_ => {
+                let ast = &self.ctx.program.unit(unit).ast;
+                (unit, &ast.members[member.0 as usize].metadata)
+            }
+            _ => return None,
         };
         let u = self.ctx.program.unit(unit);
-        let an = u.ast.decls[decl.0 as usize].metadata.iter().find(|an| {
+        let an = metadata.iter().find(|an| {
             an.name.last().map(|n| self.ctx.interner.resolve(n.sym)) == Some("Native")
         })?;
         let Some(types) = NativeTypes::of_program(self.ctx) else {
@@ -1410,8 +1418,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // `@Array(d0, d1…)` on the variable: the data is the C vector, with the
         // elements of the declared type (`Array<Array<…<E>>>`), like an `@Array`
         // field of a struct.
-        if let Some(size) = u.ast.decls[decl.0 as usize]
-            .metadata
+        if let Some(size) = metadata
             .iter()
             .filter_map(|an| self.ctx.ffi_annotations.get(&(unit, an.span.start)))
             .find(|value| types.array == Some(value.class))
@@ -1510,16 +1517,33 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         span: dartforge_diagnostics::Span,
     ) -> Operand {
         use dartforge_elements::model::Element;
-        let resolved = self.ctx.get_resolved(self.unit_id, arg).cloned();
-        let el = match resolved {
-            Some(dartforge_types::resolved::Resolved::Element(e)) => Some(e),
-            _ => match &ast.expr(arg).kind {
-                ast::ExprKind::Identifier(n) => match self.resolve_by_name(n.sym) {
-                    Some(dartforge_types::resolved::Resolved::Element(e)) => Some(e),
-                    _ => None,
-                },
+        use dartforge_types::resolved::{MemberRef, Resolved};
+        // The argument can have parentheses: it is still the element.
+        let mut arg = arg;
+        while let ast::ExprKind::Parenthesized(inner) = &ast.expr(arg).kind {
+            arg = *inner;
+        }
+        let resolved = match self.ctx.get_resolved(self.unit_id, arg).cloned() {
+            None => match &ast.expr(arg).kind {
+                ast::ExprKind::Identifier(n) => self.resolve_by_name(n.sym),
                 _ => None,
             },
+            resolved => resolved,
+        };
+        // A static method or field of a class, of an extension type or of an
+        // extension has a native address like a top-level one.
+        let el = match resolved {
+            Some(Resolved::Element(e)) => Some(e),
+            Some(Resolved::Member {
+                member: MemberRef::Function(f),
+                ..
+            })
+            | Some(Resolved::ExtensionMember { member: f, .. }) => Some(Element::Function(f)),
+            Some(Resolved::Member {
+                member: MemberRef::Variable(v),
+                ..
+            }) => Some(Element::Variable(v)),
+            _ => None,
         };
         let symbol = match el {
             Some(Element::Function(f)) => {
