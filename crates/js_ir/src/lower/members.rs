@@ -88,6 +88,10 @@ pub fn lower_field(input: Input<'_>, v: VariableId) -> Lowered<Body> {
         return refuse("external variable");
     }
     if let Some(e) = list.variables[index].initializer {
+        let span = input.program.unit(unit).ast.expr(e).span;
+        if through_a_deferred_prefix(input, element.library, unit, span.start..span.end) {
+            return refuse("deferred prefix");
+        }
         l.body.value = Some(if element.const_ {
             l.constant(ConstValue::Opaque, Some(e), ty)
         } else {

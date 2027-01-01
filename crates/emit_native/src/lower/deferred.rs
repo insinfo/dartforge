@@ -44,9 +44,9 @@ impl FnBuilder<'_, '_> {
     }
 
     /// The deferred prefix the expression `e` goes through (`p.x`, `p.f()`,
-    /// `p.x = v`, `p.x++`, `p.C.x`, `new p.C()`), with the inner expression that
-    /// is lowered on its own and so must not check again; `p.loadLibrary()` is
-    /// not an access.
+    /// `p.x = v`, `p.x++`, `p.C.x`, `p.C<int>.named()`, `new p.C()`), with the
+    /// inner expression that is lowered on its own and so must not check again;
+    /// `p.loadLibrary()` is not an access.
     pub(super) fn deferred_access(
         &self,
         ast: &ast::Ast,
@@ -60,7 +60,7 @@ impl FnBuilder<'_, '_> {
                 self.deferred_access(ast, *target)
                     .map(|(p, _)| (p, Some(*target)))
             }
-            ExprKind::Call { target, .. } => self
+            ExprKind::Call { target, .. } | ExprKind::TypeArguments { target, .. } => self
                 .deferred_access(ast, *target)
                 .map(|(p, _)| (p, Some(*target))),
             ExprKind::Assign { target, .. } => self

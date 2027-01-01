@@ -14,7 +14,7 @@ use crate::kernel::{
 };
 use dartforge_elements::model::{
     ClassId, ClassKind, Element, FunctionElementId, FunctionKind as ElementKind, FunctionRef,
-    Program, UnitId, VariableId,
+    LibraryId, Program, UnitId, VariableId,
 };
 use dartforge_frontend::ast::{
     self, AssignOp, BinaryOp, CollectionElement, CreationKeyword, ExprKind, ForInTarget, ForInit,
@@ -74,6 +74,10 @@ pub fn lower_function(input: Input<'_>, f: FunctionElementId) -> Lowered<Body> {
     let (unit, function) = match element.node {
         FunctionRef::Function { unit, function } => (unit, function),
         FunctionRef::Constructor { unit, member } => {
+            let span = input.program.unit(unit).ast.member(member).span;
+            if through_a_deferred_prefix(input, element.library, unit, span.start..span.end) {
+                return refuse("deferred prefix");
+            }
             return members::constructor(input, f, unit, member);
         }
         FunctionRef::None if element.kind == ElementKind::SyntheticConstructor => {
@@ -93,6 +97,14 @@ pub fn lower_function(input: Input<'_>, f: FunctionElementId) -> Lowered<Body> {
     if source.modifier != ast::AsyncModifier::None {
         return refuse("async or generator");
     }
+    if through_a_deferred_prefix(
+        input,
+        element.library,
+        unit,
+        source.span.start..source.span.end,
+    ) {
+        return refuse("deferred prefix");
+    }
     let data = &input.outline.functions[f.0 as usize];
     let this_class = element.class.filter(|_| !element.static_);
     let mut l = Lower::new(
@@ -110,6 +122,36 @@ pub fn lower_function(input: Input<'_>, f: FunctionElementId) -> Lowered<Body> {
     )?;
     let body = l.function_body(&source.body)?;
     Ok(l.finish(body))
+}
+
+/// The code in `span` names a deferred prefix: each access through it first
+/// checks that the library is loaded, which this form does not say. A local
+/// with the name of the prefix counts as well, which only refuses more.
+fn through_a_deferred_prefix(
+    input: Input<'_>,
+    library: LibraryId,
+    unit: UnitId,
+    span: std::ops::Range<usize>,
+) -> bool {
+    let prefixes: Vec<SymbolId> = (input.program.library(library).imports.iter())
+        .filter(|i| i.deferred)
+        .filter_map(|i| i.prefix)
+        .collect();
+    let ast = &input.program.unit(unit).ast;
+    !prefixes.is_empty()
+        && ast.exprs.iter().any(|e| {
+            let name = match &e.kind {
+                ExprKind::Identifier(name) => Some(name.sym),
+                ExprKind::InstanceCreation { ty, .. } => match &ast.ty(*ty).kind {
+                    ast::TypeKind::Named { name, .. } => name.first().map(|n| n.sym),
+                    _ => None,
+                },
+                _ => None,
+            };
+            name.is_some_and(|n| prefixes.contains(&n))
+                && span.start <= e.span.start
+                && e.span.end <= span.end
+        })
 }
 
 /// What a `break` or `continue` leaves.

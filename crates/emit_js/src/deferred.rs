@@ -36,8 +36,9 @@ impl FnEmitter<'_, '_> {
     }
 
     /// The deferred prefix the expression `e` goes through (`p.x`, `p.f()`,
-    /// `p.x = v`, `p.x++`, `p.C.x`, `new p.C()`), with the inner expression the
-    /// outer check covers; `p.loadLibrary()` is not an access.
+    /// `p.x = v`, `p.x++`, `p.C.x`, `p.C<int>.named()`, `new p.C()`), with the
+    /// inner expression the outer check covers; `p.loadLibrary()` is not an
+    /// access.
     pub(crate) fn deferred_access(&self, e: ExprId) -> Option<(SymbolId, Option<ExprId>)> {
         match &self.expr(e).kind {
             ExprKind::Property { target, name, .. } => {
@@ -47,7 +48,9 @@ impl FnEmitter<'_, '_> {
                 self.deferred_access(*target)
                     .map(|(p, _)| (p, Some(*target)))
             }
-            ExprKind::Call { target, .. } | ExprKind::Index { target, .. } => self
+            ExprKind::Call { target, .. }
+            | ExprKind::Index { target, .. }
+            | ExprKind::TypeArguments { target, .. } => self
                 .deferred_access(*target)
                 .map(|(p, _)| (p, Some(*target))),
             ExprKind::Assign { target, .. } => self
