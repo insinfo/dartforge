@@ -1428,6 +1428,8 @@ pub fn write_with_options(
 ///   a `NoSuchMethodError`, as in dart2js and DDC, which lower it so; a Dart
 ///   object keeps its member `call` (JS158; the production profile patches
 ///   `operations.dart`, `sdk_patches`);
+/// * a dynamic call of a name that only JavaScript gives to every object, like
+///   `valueOf`, finds no member of a Dart object, as in dart2js (JS216);
 /// * `Uri.base` throws where there is no `location`, as in the production profile;
 /// * an object of a host interface whose constructor is not a global, or of
 ///   another frame, gets its native class by its tag, as in dart2js (JS183);
@@ -1558,6 +1560,18 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         (
             "  let ftype = dart.getMethodType(obj, symbol);\n",
             "  let ftype = dart.getMethodType(obj, symbol);\n  if (ftype == null && dart.isJsInterop(obj) && dart._nativeClassByTag(obj) != null) return dart.callMethod(obj, name, typeArgs, args, named, displayName);\n",
+        ),
+        (
+            "  if (ftype == null) {\n    if (typeArgs != null) {\n",
+            "  if (ftype == null) {\n    if (obj !== void 0 && (displayName in Object.prototype || typeof obj == \"function\" && displayName in Function.prototype) && !dart.isJsInterop(obj) && ((o) => {\n      while (o !== null && !Object.prototype.hasOwnProperty.call(o, displayName)) o = Object.getPrototypeOf(o);\n      if (o !== Object.prototype && o !== Function.prototype) return false;\n      const member = Object.getOwnPropertyDescriptor(o, displayName);\n      return member.get !== void 0 || member.value === f;\n    })(obj)) return callNSM(\"Dynamic call of null.\");\n    if (typeArgs != null) {\n",
+        ),
+        (
+            "  let f = obj != null ? obj[symbol] : null;\n",
+            "  let f = obj == null || typeof obj == \"function\" && (symbol == \"caller\" || symbol == \"arguments\") && !dart.isJsInterop(obj) ? null : obj[symbol];\n",
+        ),
+        (
+            "      let value = obj[f];\n      if (value !== void 0) return value;",
+            "      let value = Object.prototype.hasOwnProperty.call(Object.getPrototypeOf(obj), f) ? obj[f] : void 0;\n      if (value !== void 0) return value;",
         ),
         (
             "    if (!!dart.global.location) {\n      return dart.global.location.href;\n    }\n    return \"\";",

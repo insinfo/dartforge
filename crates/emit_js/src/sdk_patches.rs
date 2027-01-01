@@ -234,6 +234,51 @@ const PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
         "      return (match == null) ? -1 : match.start;\n    }\n    var length = this.length;",
         "      return (match == null)\n          ? -1\n          : match.start < start\n              ? start\n              : match.start;\n    }\n    var length = this.length;",
     ),
+    // A dynamic call of a name that only JavaScript gives to every object or
+    // function (`valueOf`, `hasOwnProperty`, `bind`) finds no member of the Dart
+    // object, as in dart2js; the same for a dynamic read from a record, whose
+    // fields are getters of the class of its shape. It is asked only after the
+    // function has no signature, where no call of a Dart function gets, and a
+    // field that holds that very function of JavaScript is still a field.
+    // Nothing of those two prototypes is read, which could run a getter.
+    // The development profile has the same correction (`patch_dart_sdk`).
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "  if (ftype == null) {\n    // TODO(leafp): Allow JS objects to go through?\n",
+        r##"  if (ftype == null) {
+    if (JS<bool>('!', '''# !== void 0 && (# in Object.prototype ||
+            typeof # == "function" && # in Function.prototype)''',
+            obj, displayName, obj, displayName) &&
+        !isJsInterop(obj) &&
+        JS<bool>('!', '''((o) => {
+          while (o !== null && !Object.prototype.hasOwnProperty.call(o, #)) o = Object.getPrototypeOf(o);
+          if (o !== Object.prototype && o !== Function.prototype) return false;
+          const member = Object.getOwnPropertyDescriptor(o, #);
+          return member.get !== void 0 || member.value === #;
+        })(#)''', displayName, displayName, f, obj)) {
+      return callNSM('Dynamic call of null.');
+    }
+"##,
+    ),
+    // Two names of the functions of Dart throw when they are read.
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "  var f = obj != null ? JS('', '#[#]', obj, symbol) : null;\n",
+        r##"  var f = JS<bool>('!', '# == null || typeof # == "function" && (# == "caller" || # == "arguments")',
+              obj, obj, symbol, symbol) &&
+          (obj == null || !isJsInterop(obj))
+      ? null
+      : JS('', '#[#]', obj, symbol);
+"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "      var value = JS('', '#.#', obj, f);\n",
+        "      var value = JS('', 'Object.prototype.hasOwnProperty.call(Object.getPrototypeOf(#), #) ? #[#] : void 0', obj, f, obj, f);\n",
+    ),
     // `dart:developer` in production, as in the `developer_patch.dart` of
     // dart2js (3.6.2 and 3.14.5): `inspect` and `log` print nothing, an
     // extension is registered without a debugger attached (twice is an error),
