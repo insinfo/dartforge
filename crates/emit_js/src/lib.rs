@@ -1512,7 +1512,7 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
             concat!(
                 "dart._extensionMap = new Map();\ndart._nativeClassByTag = ",
                 sdk_patches::native_class_by_tag!(),
-                "(dart._extensionMap, dart._extensionType, dart._applyExtension);\n"
+                "(dart._extensionMap, dart._extensionType, dart._applyExtension, false);\n"
             ),
         ),
         (

@@ -2166,11 +2166,15 @@ impl<'a> Engine<'a> {
         if !self.foreign_open && opens_foreign(self.e.program, f) {
             self.open_foreign(f);
         }
-        if self.object_selectors && !self.interop_open && opens_interop(self.e.program, f) {
+        if self.include_sdk && !self.interop_open && opens_interop(self.e.program, f) {
             self.interop_open = true;
             let saved = self.cause;
             self.cause = Cause::Function(f);
-            self.open_object_members();
+            if self.object_selectors {
+                self.open_object_members();
+            } else {
+                self.open_typed_arrays();
+            }
             if std::mem::take(&mut self.held_byte_data)
                 && let Some(c) = self.byte_data
             {
@@ -2189,6 +2193,31 @@ impl<'a> Engine<'a> {
                 self.mark_fn_live(h);
                 self.cause = saved;
             }
+        }
+    }
+
+    /// A live interop entry can return a typed array even if the only type
+    /// mentioned is List. Core interfaces deliberately do not open the
+    /// native gate in natives_by_interface. Retain just the native list
+    /// peers here, without adding them to programs using typed_data alone.
+    fn open_typed_arrays(&mut self) {
+        let p = self.e.program;
+        if !p.needs_native_dispatch() {
+            return;
+        }
+        let mut arrays: Vec<_> = self
+            .natives
+            .iter()
+            .copied()
+            .filter(|&id| {
+                let c = p.class(id);
+                p.library(c.library).uri == "dart:_native_typed_data"
+                    && self.name(c.name).ends_with("List")
+            })
+            .collect();
+        arrays.sort_unstable();
+        for c in arrays {
+            self.instantiate(c);
         }
     }
 
@@ -2264,6 +2293,7 @@ impl<'a> Engine<'a> {
     /// is an `Object` ([`Engine::object_selectors`]): every `Object` member is
     /// a live selector and `core.Object` is instantiated.
     fn open_object_members(&mut self) {
+        self.open_typed_arrays();
         let mut names: Vec<String> = self
             .universal_names
             .iter()

@@ -6537,7 +6537,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let prim = ctx.is_js_primitive(&lt.non_null())
             && (ctx.is_js_primitive(&rt.non_null()) || rt.is_dynamic());
         let is_enum = lt.class().is_some_and(|c| ctx.is_enum_class(c));
-        if prim || is_enum {
+        let by_identity = |t: &Ty| {
+            t.class().is_some_and(|c| {
+                !ctx.is_js_primitive(&t.non_null())
+                    && ctx.filter.is_some_and(|f| f.identity_equals(c))
+            })
+        };
+        let object = !is_enum && !prim && by_identity(lt);
+        // JavaScript's `==` converts nothing between two objects or `null`.
+        if object && ln && rn && by_identity(rt) {
+            return Js::new(format!("{} == {}", l.at(P_EQ), r.at(P_EQ + 1)), P_EQ);
+        }
+        if prim || is_enum || object {
             if !ln || !rn {
                 return Js::new(format!("{} === {}", l.at(P_EQ), r.at(P_EQ + 1)), P_EQ);
             }
