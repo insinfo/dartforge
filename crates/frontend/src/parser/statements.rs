@@ -41,8 +41,8 @@
 //! initializer) does not fit in [`ForInit`] and produces an error.
 use super::{ForHeader, PResult, ParseError, Parser};
 use crate::ast::{
-    CatchClause, Expr, ExprKind, ForInTarget, ForInit, Function, FunctionKind, Stmt, StmtId,
-    StmtKind, SwitchCase, TypeId, Variable, VariableList,
+    Annotation, CatchClause, Expr, ExprKind, ForInTarget, ForInit, Function, FunctionKind, Stmt,
+    StmtId, StmtKind, SwitchCase, TypeId, Variable, VariableList,
 };
 use crate::token::{Keyword, Kind, Op};
 use dartforge_diagnostics::{Span, codes};
@@ -77,6 +77,14 @@ impl<'s, 'i> Parser<'s, 'i> {
         Ok(self.push_stmt(start, StmtKind::Block(stmts.into_boxed_slice())))
     }
 
+    fn keep_loop_metadata(&mut self, at: usize, metadata: Vec<Annotation>) {
+        if !metadata.is_empty() {
+            self.ast
+                .loop_metadata
+                .push((at, metadata.into_boxed_slice()));
+        }
+    }
+
     /// `(init; cond; upd)` or `(decl in e)`, with the parentheses, after `for`
     /// (and after `await`, which the caller consumes).
     pub(crate) fn parse_for_header(&mut self) -> PResult<ForHeader> {
@@ -94,6 +102,8 @@ impl<'s, 'i> Parser<'s, 'i> {
             let final_ = self.at_kw(Keyword::Final);
             self.advance();
             let pattern = self.parse_pattern_in(super::patterns::PatternContext::Declaration)?;
+            let at = self.ast.pattern(pattern).span.start;
+            self.keep_loop_metadata(at, metadata);
             // `for (var (a, b) = e; c; u)`: with `=`, the pattern is the
             // initialization of a classic `for`
             // (`parseForStatement`, `handleForInitializerPatternVariableAssignment`).
@@ -117,9 +127,25 @@ impl<'s, 'i> Parser<'s, 'i> {
         // Variable declaration: with a modifier or with a type.
         let has_modifier =
             self.at_kw(Keyword::Var) || self.at_kw(Keyword::Final) || self.at_kw(Keyword::Const);
-        if has_modifier || self.declaration_type_at(self.pos, true) {
+        let typed = has_modifier || self.declaration_type_at(self.pos, true);
+        // After an annotation only a declaration may come (`parseMetadataStar`
+        // in `parseExpressionStatementOrDeclaration`).
+        let untyped = !typed && !metadata.is_empty();
+        if untyped {
+            if self.at_op(Op::Semicolon) {
+                return Err(self.error(codes::parser::MISSING_IDENTIFIER, &[]));
+            }
+            let e = self.error(codes::parser::MISSING_CONST_FINAL_VAR_OR_TYPE, &[]);
+            let next = self.kind_of(self.pos + 1);
+            if self.kind_of(self.pos) != Kind::Ident
+                || !matches!(next, Kind::Keyword(Keyword::In) | Kind::Op(Op::Assign))
+            {
+                return Err(e);
+            }
+        }
+        if typed || untyped {
             let mut final_ = false;
-            let mut var_ = false;
+            let mut var_ = untyped;
             let mut const_ = false;
             let mut const_word = None;
             if self.eat_kw(Keyword::Final) {
@@ -152,6 +178,7 @@ impl<'s, 'i> Parser<'s, 'i> {
                     iterable,
                 });
             }
+            self.keep_loop_metadata(name.span.start, metadata);
             let mut variables = Vec::new();
             let initializer = self.parse_initializer_opt()?;
             variables.push(Variable { name, initializer });
@@ -180,8 +207,27 @@ impl<'s, 'i> Parser<'s, 'i> {
         }
 
         // `for (x in e)` or `for (e; ...; ...)`.
+        let target = self.pos;
         let expr = self.parse_expression()?;
-        if self.eat_kw(Keyword::In) {
+        if self.at_kw(Keyword::In) {
+            // Only a single identifier can name an existing loop variable.
+            let first = self.tokens[target];
+            if first.kind != Kind::Ident {
+                self.error_at(codes::parser::MISSING_IDENTIFIER, first.span, &[]);
+            } else if self.pos > target + 1 {
+                let extra = self.tokens[target + 1];
+                if extra.kind == Kind::Op(Op::Assign) {
+                    self.error_at(
+                        codes::parser::INITIALIZED_VARIABLE_IN_FOR_EACH,
+                        extra.span,
+                        &[],
+                    );
+                } else {
+                    let text = self.token_text(extra);
+                    self.error_at(codes::parser::UNEXPECTED_TOKEN, extra.span, &[text]);
+                }
+            }
+            self.advance();
             let iterable = self.parse_expression()?;
             self.expect_op(Op::RParen)?;
             return Ok(ForHeader::In {
@@ -1919,7 +1965,7 @@ mod tests {
                     ..
                 }
             ));
-            let out = ok("for (a.b in xs) {}");
+            let out = ok("for (async in xs) {}");
             assert!(matches!(
                 out.kind(),
                 StmtKind::ForIn {
@@ -1954,6 +2000,83 @@ mod tests {
                 out.ast.pattern(*pattern).kind,
                 PatternKind::Record { .. }
             ));
+        }
+
+        #[test]
+        fn an_annotated_loop_variable_is_a_declaration() {
+            use dartforge_diagnostics::codes::parser as c;
+
+            for (src, code, at) in [
+                ("for (@k x in xs) {}", c::MISSING_CONST_FINAL_VAR_OR_TYPE, 8),
+                (
+                    "for (@k x = 0; x < 1; x++) {}",
+                    c::MISSING_CONST_FINAL_VAR_OR_TYPE,
+                    8,
+                ),
+                (
+                    "for (@k h.f in xs) {}",
+                    c::MISSING_CONST_FINAL_VAR_OR_TYPE,
+                    8,
+                ),
+                ("for (@k ; ;) {}", c::MISSING_IDENTIFIER, 8),
+                (
+                    "return [for (@k x in xs) x];",
+                    c::MISSING_CONST_FINAL_VAR_OR_TYPE,
+                    16,
+                ),
+            ] {
+                let out = stmt(src);
+                assert_eq!(out.diagnostics[0].code, Some(code), "{src}");
+                assert_eq!(out.diagnostics[0].span.start, at, "{src}");
+            }
+            for src in [
+                "for (@k var x in xs) {}",
+                "for (@k int x = 0; x < 1; x++) {}",
+                "for (@k final (a, b) in xs) {}",
+                "for (@k var (a, b) = e; ;) {}",
+                "return [for (@k int x in xs) x];",
+            ] {
+                ok(src);
+            }
+        }
+
+        #[test]
+        fn for_in_requires_a_single_identifier() {
+            use dartforge_diagnostics::codes::parser as c;
+
+            for (src, code, token) in [
+                ("for (h.f in xs) {}", c::UNEXPECTED_TOKEN, "."),
+                ("for (a[0] in xs) {}", c::UNEXPECTED_TOKEN, "["),
+                ("for (this.x in xs) {}", c::MISSING_IDENTIFIER, "this"),
+                ("for ((x) in xs) {}", c::MISSING_IDENTIFIER, "("),
+                (
+                    "for (x = 0 in xs) {}",
+                    c::INITIALIZED_VARIABLE_IN_FOR_EACH,
+                    "=",
+                ),
+                ("await for (h.f in xs) {}", c::UNEXPECTED_TOKEN, "."),
+                ("return [for (h.f in xs) 1];", c::UNEXPECTED_TOKEN, "."),
+                ("return {for (a[0] in xs) 1};", c::UNEXPECTED_TOKEN, "["),
+                (
+                    "return {await for (h.f in xs) 1: 2};",
+                    c::UNEXPECTED_TOKEN,
+                    ".",
+                ),
+            ] {
+                let out = stmt_with(src, |p| p.in_async = true);
+                assert_eq!(out.diagnostics.len(), 1, "{src}: {:?}", out.diagnostics);
+                let d = &out.diagnostics[0];
+                assert_eq!(d.code, Some(code), "{src}");
+                assert_eq!(&src[d.span.start..d.span.end], token, "{src}");
+                assert!(out.result.is_ok() && out.at_eof, "{src}");
+            }
+            ok("for (await in xs) {}");
+            ok("for (var (a, b) in xs) {}");
+            ok("for (h.f = 0; h.f < 3; h.f++) {}");
+            ok("await for (x in xs) {}");
+            ok("return [for (get in xs) get];");
+            ok("return {for (x in xs) x};");
+            ok("return {for (var (a, b) in xs) a: b};");
         }
 
         #[test]

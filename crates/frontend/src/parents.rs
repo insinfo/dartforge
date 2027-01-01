@@ -98,6 +98,9 @@ pub fn all_annotations<'a>(a: &'a Ast, unit: &'a CompilationUnit) -> Vec<&'a Ann
     for (_, ms) in a.local_metadata.iter() {
         v.extend(ms.iter());
     }
+    for (_, ms) in a.loop_metadata.iter() {
+        v.extend(ms.iter());
+    }
     for s in a.stmts.iter() {
         if let StmtKind::ForIn {
             target: ForInTarget::Declared { metadata, .. },
@@ -475,6 +478,9 @@ impl Constructor<'_> {
             }
         }
         for (_, ms) in a.local_metadata.iter() {
+            self.annotations(ms);
+        }
+        for (_, ms) in a.loop_metadata.iter() {
             self.annotations(ms);
         }
         for s in a.stmts.iter() {

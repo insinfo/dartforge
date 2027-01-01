@@ -31,3 +31,15 @@ mixin M { late final int _m; }
 class A { num _m = 0; }
 class F extends A { late final int _m; }
 void main() {}
+=== refused 3
+import 'lib.dart' as p;
+void main() {
+  switch (1 as Object) { case p.G.new(): print(1); }
+}
+// lib.dart
+class G { const G(); }
+=== refused 3
+class E<T> { const E(); }
+void main() {
+  switch (1 as Object) { case E<int>.new(): print(1); }
+}

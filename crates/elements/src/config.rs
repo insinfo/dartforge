@@ -52,6 +52,8 @@ pub struct PackageConfig {
     /// phases before its own). Importing one of them stays unresolved, as in the
     /// official `BuildStep.resolver`.
     pub hidden: Option<Arc<std::collections::HashSet<PathBuf>>>,
+    /// [`crate::sdk::SdkLayout::libraries_by_uri`] of this load.
+    pub libraries_by_uri: bool,
     /// [`PackageConfig::package_dirs`] by directory (the first one of each,
     /// in their order), built on the first [`PackageConfig::package_of_file`].
     dir_index: std::sync::OnceLock<HashMap<PathBuf, usize>>,
@@ -427,6 +429,7 @@ impl PackageConfig {
             generated_root,
             generated_sources: None,
             hidden: None,
+            libraries_by_uri: false,
             dir_index: std::sync::OnceLock::new(),
         })
     }

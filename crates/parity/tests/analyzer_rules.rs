@@ -1738,3 +1738,81 @@ fn literal_constructor_in_a_constant_context() {
     let code = "non_const_call_to_literal_constructor".to_string();
     assert_eq!(found, vec![(code.clone(), 7, 11), (code, 9, 12)]);
 }
+
+/// A relative address in a package's `lib/`: `..` stops at its root, `%20` is
+/// a space, and the error of a `part` shows the `package:` address, whether
+/// the file exists outside `lib/` or not (`dart analyze` 3.6.2 and 3.14.5).
+#[test]
+fn relative_addresses_in_a_package() {
+    let engine = engine();
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = repo.join(format!("target/tmp-agent/addresses-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let files = [
+        ("pubspec.yaml", "name: p2\nenvironment:\n  sdk: ^3.6.0\n"),
+        ("out.dart", "int o = 1;\n"),
+        ("outpart.dart", "part of 'lib/src/u.dart';\n"),
+        ("lib/c.dart", "int c = 1;\n"),
+        ("lib/a b/s.dart", "int s = 1;\n"),
+        ("lib/inpart.dart", "part of 'src/u.dart';\n"),
+        (
+            "lib/src/u.dart",
+            "import '../../../c.dart';\nimport '../../out.dart';\nimport 'a%20b/s.dart';\n\
+             import '../a%20b/s.dart';\npart '../../inpart.dart';\npart '../../outpart.dart';\n\
+             part 'none.dart';\nint x = c + s;\n",
+        ),
+        (
+            "test/t.dart",
+            "import '../lib/c.dart';\nimport '../out.dart';\nint y = c + o;\n",
+        ),
+    ];
+    for (name, text) in files {
+        let file = root.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let config = root.join(".dart_tool/package_config.json");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(
+        &config,
+        r#"{"configVersion":2,"packages":[{"name":"p2","rootUri":"../","packageUri":"lib/","languageVersion":"3.6"}]}"#,
+    )
+    .unwrap();
+    let ex = Execution {
+        workers: 1,
+        batch_size: 1,
+        progress: false,
+        isolate: None,
+        max_time: std::time::Duration::from_secs(600),
+    };
+    let r = run_ours(
+        &engine,
+        &root,
+        &[root.join("lib/src/u.dart"), root.join("test/t.dart")],
+        Some(&config),
+        &filters::AnalysisOptions::default(),
+        &ex,
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    let found: Vec<(&str, usize, &str)> = r
+        .records
+        .iter()
+        .filter(|x| x.code == "uri_does_not_exist")
+        .map(|x| (x.file.as_str(), x.line, x.problem_message.as_str()))
+        .collect();
+    let missing = |uri: &str| format!("Target of URI doesn't exist: '{uri}'.");
+    let expected = [
+        (2, missing("../../out.dart")),
+        (3, missing("a%20b/s.dart")),
+        (6, missing("package:p2/outpart.dart")),
+        (7, missing("package:p2/src/none.dart")),
+    ];
+    assert_eq!(
+        found,
+        expected
+            .iter()
+            .map(|(line, message)| ("lib/src/u.dart", *line, message.as_str()))
+            .collect::<Vec<_>>()
+    );
+    assert!(r.records.iter().all(|x| x.code != "undefined_identifier"));
+}
