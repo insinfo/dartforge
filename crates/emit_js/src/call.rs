@@ -1145,8 +1145,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             }
                             _ => mty,
                         };
+                        // `T get f` is called as what its bound is.
+                        let member = mty;
+                        let bound;
+                        let mty = if matches!(member, Ty::Param { .. }) {
+                            bound = self.ctx.resolve_param_bound(&member);
+                            &bound
+                        } else {
+                            &member
+                        };
                         let dynamic_call = mty.is_dynamic()
-                            || matches!(&mty, Ty::Iface { class, .. } if Some(*class) == self.ctx.function_);
+                            || matches!(mty, Ty::Iface { class, .. } if Some(*class) == self.ctx.function_);
                         let typed_call = matches!(
                             mty,
                             Ty::Fn {
@@ -1167,20 +1176,20 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         }
                         // An object of a class with a `call` method: the text
                         // that reads the method, and its type.
-                        let callable = match &mty {
+                        let callable = match mty {
                             Ty::Iface {
                                 class,
                                 nullable: false,
                                 ..
                             } if Some(*class) != self.ctx.function_ => self
                                 .ctx
-                                .lookup_member(&mty, "call", false, self.lib)
+                                .lookup_member(mty, "call", false, self.lib)
                                 .filter(|m| {
                                     matches!(m.kind, MemberKind::Method(_))
                                         && !self.ctx.is_js_member_kind(&m.kind)
                                 })
                                 .map(|m| {
-                                    let access = self.member_access(&mty, "call", false);
+                                    let access = self.member_access(mty, "call", false);
                                     (access, self.ctx.member_ty(&m))
                                 }),
                             _ => None,
@@ -1191,7 +1200,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         {
                             let signature = match &callable {
                                 Some((_, call)) => Some(call),
-                                None => typed_call.then_some(&mty),
+                                None => typed_call.then_some(mty),
                             };
                             let (targs, args, named, ret) = if let Some(signature) = signature {
                                 let (args, ret, targs) =
@@ -1241,7 +1250,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                         &self.expr(node).kind
                                 {
                                     getter = self.contravariant_read_check(
-                                        getter, *r, recv_ty, name, &mty, false,
+                                        getter, *r, recv_ty, name, &member, false,
                                     );
                                 }
                                 let call = if signature.is_some() || on_receiver {
@@ -1275,10 +1284,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             && let ExprKind::Property { target: r, .. } = &self.expr(node).kind
                             && !matches!(self.expr(*r).kind, ExprKind::Super)
                         {
-                            getter = self
-                                .contravariant_read_check(getter, *r, recv_ty, name, &mty, false);
+                            getter = self.contravariant_read_check(
+                                getter, *r, recv_ty, name, &member, false,
+                            );
                         }
-                        self.emit_fn_value_call(&getter, &mty, arguments, expected)
+                        self.emit_fn_value_call(&getter, mty, arguments, expected)
                     }
                 }
             }
