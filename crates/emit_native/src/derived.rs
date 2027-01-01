@@ -25,13 +25,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// The storage of a core list: it changes when the list grows.
 pub(crate) const CORE_STORAGE: &str = "df.core_storage";
 
+/// The bytes of a struct or union, which a native call reads or writes.
+pub(crate) const COMPOUND_ADDRESS: &str = "dartforge_ffi_compound_address";
+
 /// The calls that give an address into the object of their first argument.
 pub(crate) const SOURCES: &[&str] = &[
     "df.typed_data",
     CORE_STORAGE,
     "df.list_storage",
     "df.list_grow",
-    "dartforge_ffi_compound_address",
+    COMPOUND_ADDRESS,
 ];
 
 /// Where an address comes from.
@@ -53,7 +56,10 @@ pub(crate) fn origins(f: &Function, sources: &[&'static str]) -> HashMap<ValueId
         for (v, inst, _) in f.blocks.iter().flat_map(|b| &b.instructions) {
             let origin = match inst {
                 Instruction::CallRuntime { name, args, .. } => {
-                    match (sources.iter().find(|s| *s == name), args.first()) {
+                    // Inside a scope of native roots the same call has a prefix.
+                    let base = name.strip_prefix(crate::optimize::arc::NATIVE_SCOPE_PREFIX);
+                    let base = base.unwrap_or(name);
+                    match (sources.iter().find(|s| **s == base), args.first()) {
                         (Some(source), Some((Operand::Val(owner), Type::Ref))) => Some(Origin {
                             owner: *owner,
                             root: *v,

@@ -1,48 +1,65 @@
-//! Addresses derived from lists: the data of a typed list
-//! (`@df.typed_data`) and the storage of a core list
-//! (`@df.core_storage`). Each access through them gets, right after,
-//! `@df.keep_alive(list)`: the list stays borrowed and alive up to there, and ARC
-//! puts the drop after the last access. The data of a typed list does not
-//! change while it lives; the storage of a core list changes when the list
-//! grows, so no path from its read to the access goes through a
+//! Addresses into an object: the data of a typed list
+//! (`@df.typed_data`), the storage of a core list
+//! (`@df.core_storage`) and the bytes of a struct or union
+//! ([`COMPOUND_ADDRESS`]). Each access through them gets, right after,
+//! `@df.keep_alive(owner)`: the owner stays borrowed and alive up to there, and ARC
+//! puts the drop after the last access. The data of a typed list and the bytes of a
+//! struct do not move while the owner lives; the storage of a core list changes when the
+//! list grows, so no path from its read to the access goes through a
 //! barrier. Proves neither bounds nor the shape of the elements (the lowering checks).
 
 use super::super::cfg::Cfg;
 use super::super::operands::{largest_ids, operands, terminator_operands};
-use crate::derived::CORE_STORAGE;
+use crate::derived::{COMPOUND_ADDRESS, CORE_STORAGE};
 use crate::hir::*;
 use std::collections::{HashMap, HashSet};
 
-/// The use that holds the list after an access through the derived address.
+/// The use that holds the owner after an access through the derived address.
 pub(crate) const KEEP_ALIVE: &str = "df.keep_alive";
 
 #[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Typed,
+    /// It changes when the list grows.
+    Core,
+    /// Only a native call uses it, for an argument or for the result.
+    Compound,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 struct Origin {
-    /// The list the address derives from.
-    list: ValueId,
+    /// The list or the struct the address derives from.
+    owner: ValueId,
     /// The read of the address (the helper).
     root: ValueId,
-    /// Core storage (changes when the list grows).
-    core: bool,
+    kind: Kind,
 }
 
 fn origins(f: &Function) -> HashMap<ValueId, Origin> {
-    crate::derived::origins(f, &["df.typed_data", CORE_STORAGE])
+    crate::derived::origins(f, &["df.typed_data", CORE_STORAGE, COMPOUND_ADDRESS])
         .into_iter()
         .map(|(v, o)| {
             let origin = Origin {
-                list: o.owner,
+                owner: o.owner,
                 root: o.root,
-                core: o.source == CORE_STORAGE,
+                kind: match o.source {
+                    CORE_STORAGE => Kind::Core,
+                    COMPOUND_ADDRESS => Kind::Compound,
+                    _ => Kind::Typed,
+                },
             };
             (v, origin)
         })
         .collect()
 }
 
-/// The values that are addresses derived from lists.
+/// The values that are addresses derived from lists: the ones a write may go through.
 pub(super) fn addresses(f: &Function) -> HashSet<ValueId> {
-    origins(f).into_keys().collect()
+    origins(f)
+        .into_iter()
+        .filter(|(_, o)| o.kind != Kind::Compound)
+        .map(|(v, _)| v)
+        .collect()
 }
 
 /// The address read or written by `inst`, if it is a memory access.
@@ -62,15 +79,53 @@ fn address(inst: &Instruction) -> Option<&Operand> {
     }
 }
 
-fn holds(inst: Option<&Instruction>, list: ValueId) -> bool {
-    matches!(inst, Some(Instruction::CallRuntime { name, args, ret_ty: Type::Void })
-        if name == KEEP_ALIVE && matches!(args.as_slice(), [(Operand::Val(l), Type::Ref)] if *l == list))
+/// The derived addresses that `inst` uses where it may: that of a list in a memory
+/// access, that of a struct in an argument by value or in the result of a native call.
+fn uses(inst: &Instruction, der: &HashMap<ValueId, Origin>) -> Vec<Origin> {
+    let origin = |o: &Operand, compound: bool| match o {
+        Operand::Val(d) => der
+            .get(d)
+            .copied()
+            .filter(|o| (o.kind == Kind::Compound) == compound),
+        _ => None,
+    };
+    match inst {
+        Instruction::CompositeNativeCall { args, dest, .. } => args
+            .iter()
+            .filter(|(_, t)| matches!(t, NativeType::Composite(_)))
+            .map(|(o, _)| o)
+            .chain(dest)
+            .filter_map(|o| origin(o, true))
+            .collect(),
+        _ => address(inst)
+            .and_then(|o| origin(o, false))
+            .into_iter()
+            .collect(),
+    }
 }
 
-fn keep_alive(list: ValueId) -> Instruction {
+/// What the `@df.keep_alive`s right after the instruction `at` hold.
+fn held(instructions: &[(ValueId, Instruction, Type)], at: usize) -> Vec<ValueId> {
+    instructions[at + 1..]
+        .iter()
+        .map_while(|(_, inst, _)| match inst {
+            Instruction::CallRuntime {
+                name,
+                args,
+                ret_ty: Type::Void,
+            } if name == KEEP_ALIVE => match args.as_slice() {
+                [(Operand::Val(owner), Type::Ref)] => Some(*owner),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+fn keep_alive(owner: ValueId) -> Instruction {
     Instruction::CallRuntime {
         name: KEEP_ALIVE.into(),
-        args: vec![(Operand::Val(list), Type::Ref)],
+        args: vec![(Operand::Val(owner), Type::Ref)],
         ret_ty: Type::Void,
     }
 }
@@ -103,7 +158,7 @@ fn barrier(inst: &Instruction) -> bool {
     }
 }
 
-/// Puts `@df.keep_alive(list)` after each access through a derived address
+/// Puts `@df.keep_alive(owner)` after each access through a derived address
 /// that does not have it yet (repeating changes nothing) and checks the resulting shape
 /// ([`verify`]).
 pub(super) fn keep_live(f: &mut Function) -> Result<(), String> {
@@ -116,17 +171,21 @@ pub(super) fn keep_live(f: &mut Function) -> Result<(), String> {
         let mut new_ones = Vec::with_capacity(b.instructions.len());
         let old_ones = std::mem::take(&mut b.instructions);
         for (k, (v, inst, ty)) in old_ones.iter().enumerate() {
-            let list = match address(inst) {
-                Some(Operand::Val(d)) => der.get(d).map(|o| o.list),
-                _ => None,
-            }
-            .filter(|l| !holds(old_ones.get(k + 1).map(|(_, i, _)| i), *l));
             new_ones.push((*v, inst.clone(), *ty));
-            if let Some(list) = list {
+            let found = uses(inst, &der);
+            if found.is_empty() {
+                continue;
+            }
+            let mut kept = held(&old_ones, k);
+            for Origin { owner, .. } in found {
+                if kept.contains(&owner) {
+                    continue;
+                }
+                kept.push(owner);
                 next_item = next_item
                     .checked_add(1)
                     .ok_or("SSA IDs exhausted while keeping lists alive")?;
-                new_ones.push((ValueId(next_item), keep_alive(list), Type::Void));
+                new_ones.push((ValueId(next_item), keep_alive(owner), Type::Void));
             }
         }
         b.instructions = new_ones;
@@ -137,7 +196,11 @@ pub(super) fn keep_live(f: &mut Function) -> Result<(), String> {
 /// The reads of core storage still valid at the entry of each
 /// block: valid on every path since the read, with no barrier in between.
 fn valid_storages(f: &Function, der: &HashMap<ValueId, Origin>) -> Vec<HashSet<ValueId>> {
-    let roots: HashSet<ValueId> = der.values().filter(|o| o.core).map(|o| o.root).collect();
+    let roots: HashSet<ValueId> = der
+        .values()
+        .filter(|o| o.kind == Kind::Core)
+        .map(|o| o.root)
+        .collect();
     let cfg = Cfg::new(f);
     let transfer = |bi: usize, mut state: HashSet<ValueId>| {
         for (v, inst, _) in &f.blocks[bi].instructions {
@@ -180,7 +243,7 @@ fn valid_storages(f: &Function, der: &HashMap<ValueId, Origin>) -> Vec<HashSet<V
 }
 
 /// Checks that the derived address only serves derivations and accesses, that
-/// each access is followed by `@df.keep_alive` of its list, and that no
+/// each access is followed by `@df.keep_alive` of its owner, and that no
 /// path from the read of core storage to the access has a barrier.
 pub(super) fn verify(f: &Function) -> Result<(), String> {
     let der = origins(f);
@@ -191,48 +254,46 @@ pub(super) fn verify(f: &Function) -> Result<(), String> {
     for (bi, b) in f.blocks.iter().enumerate() {
         let mut state = valid_set[bi].clone();
         for (i, (v, inst, _)) in b.instructions.iter().enumerate() {
-            let access = address(inst).and_then(|o| match o {
-                Operand::Val(d) => der.get(d).copied(),
-                _ => None,
-            });
-            let mut error = None;
+            let found = uses(inst, &der);
             let derivation = der.get(v).is_some_and(|o| o.root != *v);
-            let mut occurrences = 0;
+            let mut derived = Vec::new();
             operands(inst, &mut |o| {
                 if let Operand::Val(x) = o
                     && der.contains_key(x)
                 {
-                    occurrences += 1;
-                    if !derivation && access.is_none() {
-                        error = Some(*x);
-                    }
+                    derived.push(*x);
                 }
             });
-            // In an access, the address is the only derived operand.
-            if access.is_some() && occurrences != 1 {
-                error = Some(*v);
-            }
-            if let Some(x) = error {
+            // Nothing but those uses takes a derived address.
+            if !derivation && derived.len() != found.len() {
                 return Err(format!(
-                    "v{}: address derived from list v{} escapes in {}",
-                    v.0, x.0, f.symbol
+                    "v{}: derived address v{} escapes in {}",
+                    v.0, derived[0].0, f.symbol
                 ));
             }
             if barrier(inst) {
                 state.clear();
             }
-            if der.get(v).is_some_and(|o| o.core && o.root == *v) {
+            if der
+                .get(v)
+                .is_some_and(|o| o.kind == Kind::Core && o.root == *v)
+            {
                 state.insert(*v);
             }
-            let Some(o) = access else { continue };
-            let following = b.instructions.get(i + 1).map(|(_, inst, _)| inst);
-            if !holds(following, o.list) {
+            if found.is_empty() {
+                continue;
+            }
+            let kept = held(&b.instructions, i);
+            if let Some(o) = found.iter().find(|o| !kept.contains(&o.owner)) {
                 return Err(format!(
                     "v{}: access through a derived address without keeping v{} alive in {}",
-                    v.0, o.list.0, f.symbol
+                    v.0, o.owner.0, f.symbol
                 ));
             }
-            if o.core && !state.contains(&o.root) {
+            if let Some(o) = found
+                .iter()
+                .find(|o| o.kind == Kind::Core && !state.contains(&o.root))
+            {
                 let barriers: Vec<String> = f
                     .blocks
                     .iter()
@@ -252,7 +313,7 @@ pub(super) fn verify(f: &Function) -> Result<(), String> {
                     .collect();
                 return Err(format!(
                     "v{}: barrier between the read of the storage of v{} and the access in {} (barriers: {barriers:?})",
-                    v.0, o.list.0, f.symbol
+                    v.0, o.owner.0, f.symbol
                 ));
             }
         }
@@ -266,7 +327,7 @@ pub(super) fn verify(f: &Function) -> Result<(), String> {
         });
         if let Some(x) = escapes {
             return Err(format!(
-                "address derived from list v{} escapes in the terminator of b{} in {}",
+                "derived address v{} escapes in the terminator of b{} in {}",
                 x.0, b.id.0, f.symbol
             ));
         }
@@ -439,6 +500,81 @@ mod tests {
         ]);
         keep_live(&mut f).unwrap();
         assert_eq!(f.blocks[0].instructions.len(), 6);
+    }
+
+    fn composite_call(args: Vec<(u32, NativeType)>, dest: Option<u32>) -> Instruction {
+        Instruction::CompositeNativeCall {
+            target: val(1),
+            args: args.into_iter().map(|(v, t)| (val(v), t)).collect(),
+            ret: NativeType::Prim(CType::Void),
+            dest: dest.map(val),
+            variadic_flag: None,
+        }
+    }
+
+    fn compound() -> NativeType {
+        NativeType::Composite(LayoutC {
+            size: 8,
+            alignment: 8,
+            leaves: vec![(0, CType::I64)],
+        })
+    }
+
+    /// The address of each struct `v` of `of` in `v + 10`.
+    fn with_addresses(of: &[u32], call: Instruction) -> Function {
+        let mut instructions: Vec<_> = of
+            .iter()
+            .map(|&v| {
+                let inst = rt(COMPOUND_ADDRESS, vec![(val(v), Type::Ref)], Type::I64);
+                (ValueId(v + 10), inst, Type::I64)
+            })
+            .collect();
+        instructions.push((ValueId(20), call, Type::Void));
+        function(instructions)
+    }
+
+    #[test]
+    fn a_native_call_keeps_the_structs_it_receives() {
+        let args = vec![(12, compound()), (13, compound()), (12, compound())];
+        let mut f = with_addresses(&[2, 3, 4], composite_call(args, Some(14)));
+        keep_live(&mut f).unwrap();
+        // Each struct once, the one of the result too.
+        assert_eq!(held(&f.blocks[0].instructions, 3), [2, 3, 4].map(ValueId));
+        let before = format!("{f:?}");
+        keep_live(&mut f).unwrap();
+        assert_eq!(format!("{f:?}"), before);
+        // No write of the program may go through them.
+        assert!(addresses(&f).is_empty());
+        // The scope of native roots renames the call, and the check still finds it.
+        for (_, inst, _) in &mut f.blocks[0].instructions {
+            if let Instruction::CallRuntime { name, .. } = inst
+                && name == COMPOUND_ADDRESS
+            {
+                name.insert_str(0, super::super::NATIVE_SCOPE_PREFIX);
+            }
+        }
+        verify(&f).unwrap();
+        f.blocks[0].instructions.remove(5);
+        assert!(verify(&f).unwrap_err().contains("without keeping v3"));
+    }
+
+    #[test]
+    fn the_address_of_a_struct_goes_only_where_the_call_takes_a_struct() {
+        for call in [
+            composite_call(vec![(12, NativeType::Prim(CType::I64))], None),
+            composite_call(
+                vec![(12, compound()), (12, NativeType::Prim(CType::Ptr))],
+                None,
+            ),
+            Instruction::NativeLoad {
+                address: val(12),
+                index: val(1),
+                ty: CType::I64,
+            },
+        ] {
+            let mut f = with_addresses(&[2], call);
+            assert!(keep_live(&mut f).unwrap_err().contains("escapes"));
+        }
     }
 
     /// The storage read before the loop iterations (N13): the safepoint in the body
