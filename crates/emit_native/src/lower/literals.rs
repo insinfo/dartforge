@@ -750,7 +750,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         let constants = elements.iter().all(|el| match (el, typ) {
             (CollectionElement::Expression(e), Collection::List | Collection::Set) => {
-                self.constant_key(ast, *e, true).is_some()
+                self.is_constant_element(ast, *e)
             }
             (
                 CollectionElement::MapEntry {
@@ -760,10 +760,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     null_aware_value: false,
                 },
                 Collection::Map,
-            ) => {
-                self.constant_key(ast, *key, true).is_some()
-                    && self.constant_key(ast, *value, true).is_some()
-            }
+            ) => self.is_constant_element(ast, *key) && self.is_constant_element(ast, *value),
             _ => false,
         });
         if !constants {
@@ -817,9 +814,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     ) -> bool {
         elements.len() >= CHUNK_THRESHOLD
             && elements.iter().all(|el| match el {
-                CollectionElement::Expression(e) => self.constant_key(ast, *e, true).is_some(),
+                CollectionElement::Expression(e) => self.is_constant_element(ast, *e),
                 _ => false,
             })
+    }
+
+    /// `e` is a constant that another function may make: it needs nothing of this one
+    /// (a cast that runs may name a type variable).
+    fn is_constant_element(&self, ast: &ast::Ast, e: ExprId) -> bool {
+        (self.in_const_context || !super::constants::has_cast(ast, e))
+            && self.constant_key(ast, e, true).is_some()
     }
 
     /// `e` names a `const` (top-level or static, of this or of another

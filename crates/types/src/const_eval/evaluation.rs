@@ -1232,6 +1232,15 @@ impl<'a> Engine<'a> {
                     || tgt == self.core.dynamic_
                     || self.mentions_parameter(tgt)
                 {
+                    // Outside a constant expression the type variable has a value,
+                    // and the cast to it may fail. An unknown value is not enough:
+                    // of `(null as T) == null` it would be known.
+                    if self.conservative_string_interpolation
+                        && !in_const
+                        && tgt != self.core.dynamic_
+                    {
+                        return self.inv(u, e, c::CONST_EVAL_THROWS_EXCEPTION);
+                    }
                     return Constant::Value(v);
                 }
                 let tgt = self.erase(tgt);

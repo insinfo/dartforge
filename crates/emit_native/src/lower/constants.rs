@@ -1062,6 +1062,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if !folds || self.ctx.get_type(self.unit_id, e) != Some(self.ctx.core.string) {
             return None;
         }
+        // Outside a constant context a cast may fail (`'${null as int}'`), and the
+        // key of a constant takes it as done: `Context::constant_string` decides.
+        if !self.in_const_context && has_cast(ast, e) {
+            return None;
+        }
         // A plain literal already is the canonical one.
         if let ExprKind::String(s) = &ast.expr(e).kind
             && s.constant_value().is_some()
@@ -1085,6 +1090,66 @@ pub(super) fn const_shorthand(ast: &ast::Ast, target: ExprId) -> bool {
         ast.expr(target).kind,
         ExprKind::DotShorthand { const_: true, .. }
     )
+}
+
+/// Whether running `e`, which has a key ([`FnBuilder::constant_key`]), may run a cast.
+/// The constants (`const C(1 as int)`) were checked by the front end.
+pub(super) fn has_cast(ast: &ast::Ast, e: ExprId) -> bool {
+    let cast = |x: &ExprId| has_cast(ast, *x);
+    let in_arguments = |a: &ast::Arguments| a.args.iter().any(|x| has_cast(ast, x.value));
+    match &ast.expr(e).kind {
+        ExprKind::As { .. } => true,
+        ExprKind::Parenthesized(x) | ExprKind::Unary { operand: x, .. } => cast(x),
+        ExprKind::Binary { left, right, .. } => cast(left) || cast(right),
+        ExprKind::String(s) => {
+            (s.parts.iter()).any(|p| matches!(p, ast::StringPart::Interpolation(x) if cast(x)))
+        }
+        ExprKind::InstanceCreation {
+            keyword, arguments, ..
+        } => *keyword != Some(CreationKeyword::Const) && in_arguments(arguments),
+        ExprKind::Call { target, arguments } => {
+            !const_shorthand(ast, *target) && in_arguments(arguments)
+        }
+        ExprKind::List {
+            const_: false,
+            elements,
+            ..
+        }
+        | ExprKind::SetOrMap {
+            const_: false,
+            elements,
+            ..
+        } => elements.iter().any(|x| element_has_cast(ast, x)),
+        ExprKind::Record {
+            const_: false,
+            positional,
+            named,
+        } => positional.iter().any(cast) || named.iter().any(|(_, x)| cast(x)),
+        _ => false,
+    }
+}
+
+fn element_has_cast(ast: &ast::Ast, element: &CollectionElement) -> bool {
+    match element {
+        CollectionElement::Expression(x)
+        | CollectionElement::NullAwareExpression(x)
+        | CollectionElement::Spread { value: x, .. } => has_cast(ast, *x),
+        CollectionElement::MapEntry { key, value, .. } => {
+            has_cast(ast, *key) || has_cast(ast, *value)
+        }
+        CollectionElement::If {
+            condition,
+            then,
+            else_,
+            ..
+        } => {
+            has_cast(ast, *condition)
+                || element_has_cast(ast, then)
+                || (else_.as_deref()).is_some_and(|x| element_has_cast(ast, x))
+        }
+        // Without a key.
+        CollectionElement::For { .. } | CollectionElement::ForIn { .. } => false,
+    }
 }
 
 /// The value of the constant `int` operation `x op y`, with the VM's
