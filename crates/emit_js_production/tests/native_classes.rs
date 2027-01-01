@@ -77,6 +77,87 @@ fn native_classes_are_the_ones_of_dart2js() {
     }
 }
 
+/// An interface that is not a global of the page (`FontFaceSet` in Chrome 103)
+/// has the constructor of the interface above it; its class stays on its own
+/// prototype.
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn the_class_of_an_inherited_constructor_stays_on_its_prototype() {
+    let programs = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
+    let source = programs.join("native_classes_fonts.dart");
+    let prelude = programs.join("native_classes_fonts.cjs");
+    let directory = Scratch::new("native-classes-fonts");
+    let reference = directory.0.join("reference.js");
+    let output = Command::new("dart")
+        .args(["compile", "js", "-O2", "--no-source-maps"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&reference)
+        .output()
+        .unwrap();
+    successful(output, "dart2js");
+    let expected = node(&prelude, &reference, "dart2js");
+    assert_eq!(
+        expected,
+        "fonts true false true\ntarget false false true\nspeech false true true\nloaded\n"
+    );
+    for level in ["-O1", "-O2", "-O3", "-O4"] {
+        for ssa in ["0", "1"] {
+            let artifact = directory.0.join(format!("ours{level}{ssa}.js"));
+            compile(&source, &artifact, level, ssa);
+            let what = format!("{level} ssa={ssa}");
+            assert_eq!(node(&prelude, &artifact, &what), expected, "{what}");
+        }
+    }
+}
+
+/// The browser hands over objects whose class the program never names: a
+/// dynamic use of its members, and a test for a superclass that is not on the
+/// object's prototype chain, need that class all the same.
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn native_classes_that_nobody_names_are_the_ones_of_dart2js() {
+    let programs = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
+    let directory = Scratch::new("native-classes-unnamed");
+    for (name, host, line) in [
+        ("native_classes_unnamed", "unnamed", "text of here 12"),
+        ("native_classes_apart", "unnamed", "Response true"),
+        ("native_classes_given", "unnamed", "a { } a"),
+        ("native_classes_lists", "lists", "a { } 1"),
+    ] {
+        let prelude = programs.join(format!("native_classes_{host}.cjs"));
+        let source = programs.join(format!("{name}.dart"));
+        let reference = directory.0.join(format!("{name}.js"));
+        let output = Command::new("dart")
+            .args(["compile", "js", "-O2", "--no-source-maps"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&reference)
+            .output()
+            .unwrap();
+        successful(output, "dart2js");
+        let expected = node(&prelude, &reference, "dart2js");
+        assert!(expected.contains(line), "{name}: {expected}");
+        let reference = std::fs::read_to_string(&reference).unwrap();
+        for level in ["-O1", "-O2", "-O3", "-O4"] {
+            for ssa in ["0", "1"] {
+                let artifact = directory.0.join(format!("{name}{level}{ssa}.js"));
+                compile(&source, &artifact, level, ssa);
+                let what = format!("{name} {level} ssa={ssa}");
+                assert_eq!(node(&prelude, &artifact, &what), expected, "{what}");
+                // No class that dart2js leaves out comes with them.
+                let code = std::fs::read_to_string(&artifact).unwrap();
+                for class in ["VTTCue", "CSSImportRule"] {
+                    assert!(
+                        !code.contains(class) || reference.contains(class),
+                        "{what}: {class}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// An object whose tag throws has no native class. (dart2js lets the error out
 /// of the type test.)
 #[test]

@@ -39,14 +39,17 @@ use std::path::{Path, PathBuf};
 /// The class goes onto the prototype that has the tag, so the usual lookup
 /// answers from then on; a prototype without a class is remembered. An object
 /// of a subinterface may arrive after one of its superinterface: the marker is
-/// a getter, which looks for the more specific class first. The peers of the
-/// language's own types do not count, as in dart2js, whose table has only the
-/// `@Native` classes. `more` are other keys that the runtime reads the class of
-/// an object with.
+/// a getter, which looks for the more specific class first. The same marker
+/// goes onto a global interface when the runtime misses the constructor of a
+/// subclass (`registered`): a `FileWriter` inherits from `EventTarget`, the base
+/// of whatever a host adds as well. The other interfaces keep a plain marker.
+/// The peers of the language's own types do not count, as in dart2js, whose
+/// table has only the `@Native` classes. `more` are other keys that the runtime
+/// reads the class of an object with.
 macro_rules! native_class_by_tag {
     () => {
         r##"((classes, key, install, ...more) => {
-  const unknown = new WeakSet(), tagKey = Symbol.toStringTag;
+  const unknown = new WeakSet(), tagKey = Symbol.toStringTag, peers = new Map(), shared = new Set();
   const own = (object, name) => Object.prototype.hasOwnProperty.call(object, name);
   const define = (object, name, value) => Object.defineProperty(object, name, {value, writable: true, configurable: true});
   const find = (object, limit, known) => {
@@ -55,6 +58,7 @@ macro_rules! native_class_by_tag {
     try {
       first = Object.getPrototypeOf(object);
       if (first === null || first === Object.prototype || unknown.has(first) || own(object, key)) return known;
+      if (own(first, key)) return first[key];
       let tag = own(object, tagKey) ? null : object[tagKey];
       for (let proto = first; proto !== null && proto !== limit;) {
         const found = typeof tag == "string" && Object.isExtensible(proto) && !/^(Array|BigInt|Boolean|Error|Function|Number|RangeError|String|Symbol|TypeError)$/.test(tag) && classes.get(tag);
@@ -77,6 +81,9 @@ macro_rules! native_class_by_tag {
       define(proto, "constructor", peer);
     }
     install(peer, found);
+    look(proto, found);
+  };
+  const look = (proto, found) => {
     for (const marker of [key, ...more]) Object.defineProperty(proto, marker, {
       get() {
         return this === proto || Object.getPrototypeOf(this) === proto ? found : find(this, proto, found);
@@ -87,7 +94,29 @@ macro_rules! native_class_by_tag {
       configurable: true
     });
   };
-  return (object) => find(object);
+  const share = (type) => {
+    for (; typeof type == "function" && !shared.has(type); type = Object.getPrototypeOf(type)) {
+      const protos = peers.get(type);
+      if (protos) {
+        shared.add(type);
+        for (const proto of protos) look(proto, type);
+        return;
+      }
+    }
+  };
+  const lookup = (object) => find(object);
+  lookup.registered = (peer, type) => {
+    const proto = peer == null ? null : peer.prototype;
+    if (proto == null) {
+      share(Object.getPrototypeOf(type));
+      share(classes.get("EventTarget"));
+    } else if (own(proto, key)) {
+      if (shared.has(type)) look(proto, type);
+      else if (peers.has(type)) peers.get(type).push(proto);
+      else peers.set(type, [proto]);
+    }
+  };
+  return lookup;
 })"##
     };
 }
@@ -145,7 +174,65 @@ const PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
         "_internal/js_dev_runtime/private/ddc_runtime/classes.dart",
         r##"applyExtension(name, nativeObject) {
 "##,
-        "applyExtension(name, nativeObject) {\n  if (JS_GET_FLAG('WEB_PEERS') &&\n      (JS<bool>('!', '#[#] != null', nativeObject, _extensionType) ||\n          JS<bool>('!', '#(#) != null', _nativeClassByTag, nativeObject))) {\n    return;\n  }\n",
+        "applyExtension(name, nativeObject) {\n  if (JS_GET_FLAG('WEB_PEERS') &&\n      (JS<bool>('!', '#(#) != null', _nativeClassByTag, nativeObject) ||\n          JS<bool>('!', '#[#] != null', nativeObject, _extensionType))) {\n    return;\n  }\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/classes.dart",
+        r##"  JS('', '#.set(#, #)', _extensionMap, name, dartExtType);
+  var jsType = JS('', '#[#]', global_, name);
+  _applyExtension(jsType, dartExtType);
+"##,
+        r##"  JS('', '#.set(#, #)', _extensionMap, name, dartExtType);
+  var jsType = JS('', '#[#]', global_, name);
+  _applyExtension(jsType, dartExtType);
+  if (JS_GET_FLAG('WEB_PEERS')) {
+    JS('', '#.registered(#, #)', _nativeClassByTag, jsType, dartExtType);
+  }
+"##,
+    ),
+    // The file system of an entry and its root, whose interfaces have no global
+    // constructor: nothing else looks for their classes before the first member.
+    (
+        None,
+        "html/dart2js/html_dart2js.dart",
+        "  FileSystem? get filesystem native;\n",
+        r##"  FileSystem? get filesystem {
+    final value = _filesystem;
+    if (value != null) applyExtension('DOMFileSystem', value);
+    return value;
+  }
+
+  @JSName('filesystem')
+  FileSystem? get _filesystem native;
+"##,
+    ),
+    (
+        None,
+        "html/dart2js/html_dart2js.dart",
+        "  DirectoryEntry? get root native;\n",
+        r##"  DirectoryEntry? get root {
+    final value = _root;
+    if (value != null) applyExtension('DirectoryEntry', value);
+    return value;
+  }
+
+  @JSName('root')
+  DirectoryEntry? get _root native;
+"##,
+    ),
+    // A browser whose `FontFaceSet` is not global gives its prototype no
+    // constructor of its own either: the inherited one is `EventTarget`, and
+    // every object below it became a `FontFaceSet`.
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/runtime.dart",
+        r##"        $window.FontFaceSet = Object.getPrototypeOf($window.document.fonts).constructor;
+"##,
+        r##"        let fonts = Object.getPrototypeOf($window.document.fonts), type = fonts.constructor;
+        if (type.prototype !== fonts) (type = function() {}).prototype = fonts;
+        $window.FontFaceSet = type;
+"##,
     ),
     (
         None,
@@ -210,6 +297,47 @@ const PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
       JS<bool>('!', '#(#) != null', _nativeClassByTag, obj)) {
     return callMethod(obj, name, typeArgs, args, named, displayName);
   }
+"##,
+    ),
+    // A dynamic call of a name that only JavaScript gives to every object or
+    // function (`valueOf`, `hasOwnProperty`, `bind`) finds no member of the Dart
+    // object, as in dart2js; the same for a dynamic read from a record. The
+    // prototype of the functions has the names of both. It is asked only after the
+    // function has no signature, where no call of a Dart function gets. The
+    // development profile has the same correction (`patch_dart_sdk`).
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "  if (ftype == null) {\n    // TODO(leafp): Allow JS objects to go through?\n",
+        r##"  if (ftype == null) {
+    if (JS<bool>('!', '# === Function.prototype[#] && # !== void 0', f,
+            displayName, obj) &&
+        !isJsInterop(obj)) {
+      return callNSM('Dynamic call of null.');
+    }
+"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "      if (JS('!', '# !== void 0', value)) return value;\n",
+        "      if (JS('!', '# !== void 0 && # !== Object.prototype[#]', value, value, f)) {\n        return value;\n      }\n",
+    ),
+    // A dynamic call of a field of a Dart object that holds a function of
+    // JavaScript does not pass that object as `this`, as in dart2js. Only a program
+    // that may have such a function pays for it. The development profile has the
+    // same correction (`patch_dart_sdk`).
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "    if (typeArgs != null) {\n      // TODO(jmesserly): is there a sensible way to handle these?\n",
+        r##"    if (JS_GET_FLAG('JAVASCRIPT_FUNCTIONS') &&
+        JS<bool>('!', '# !== void 0', obj) &&
+        !isJsInterop(obj)) {
+      obj = JS('', 'void 0');
+    }
+    if (typeArgs != null) {
+      // TODO(jmesserly): is there a sensible way to handle these?
 "##,
     ),
     // `dart:developer` in production, as in the `developer_patch.dart` of
@@ -2687,6 +2815,7 @@ pub fn apply(sdk: &mut SdkLayout, dir: &Path, legacy_browsers: bool) {
             None => by_file.push((file, vec![(old, new)])),
         }
     }
+    let mut patched = Vec::new();
     for (file, edits) in by_file {
         let original = normalize(&sdk.root.join(file));
         if sdk.replacements.contains_key(&original) {
@@ -2699,6 +2828,7 @@ pub fn apply(sdk: &mut SdkLayout, dir: &Path, legacy_browsers: bool) {
             continue;
         };
         if let Some(path) = write_by_content(dir, file, &text) {
+            patched.push(original.clone());
             sdk.replacements.insert(original, path);
         }
     }
@@ -2716,10 +2846,13 @@ pub fn apply(sdk: &mut SdkLayout, dir: &Path, legacy_browsers: bool) {
     }
     for file in WEB_LIBRARIES {
         let original = normalize(&sdk.root.join(file));
-        if sdk.replacements.contains_key(&original) {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&original) else {
+        // A library with patches of its own gets the superclass as well.
+        let source = match sdk.replacements.get(&original) {
+            Some(path) if patched.contains(&original) => path,
+            Some(_) => continue,
+            None => &original,
+        };
+        let Ok(text) = std::fs::read_to_string(source) else {
             continue;
         };
         let text = text.replace(WEB_SUPERCLASS.0, WEB_SUPERCLASS.1);
@@ -2735,17 +2868,24 @@ pub(crate) fn original_if_current_patch(file: &str, selected: &str) -> Option<St
     if std::env::var("DARTFORGE_JSPROD_SDK_PATCHES").is_ok_and(|v| v == "0") {
         return None;
     }
-    if WEB_LIBRARIES.contains(&file) && !switched_off(NATIVE_TEXT) {
+    let web = WEB_LIBRARIES.contains(&file) && !switched_off(NATIVE_TEXT);
+    let mut without_superclass = selected.to_owned();
+    if web {
         let (from, to) = WEB_SUPERCLASS;
-        let canonical = selected.replace(to, from);
-        return (canonical.replace(from, to) == selected).then_some(canonical);
+        without_superclass = selected.replace(to, from);
+        if without_superclass.replace(from, to) != selected {
+            return None;
+        }
     }
     let edits: Vec<_> = PATCHES
         .iter()
         .filter(|(switch, path, _, _)| *path == file && !switched_off(*switch))
         .map(|(_, _, old, new)| (*old, *new))
         .collect();
-    reverse_and_roundtrip(selected, &edits)
+    if web && edits.is_empty() {
+        return Some(without_superclass);
+    }
+    reverse_and_roundtrip(&without_superclass, &edits)
 }
 
 fn reverse_and_roundtrip(selected: &str, edits: &[(&str, &str)]) -> Option<String> {
@@ -2858,6 +2998,39 @@ mod tests {
             super::reverse_and_roundtrip(&mutated, &edits).as_deref(),
             Some(original)
         );
+    }
+
+    /// The superclass of the browser's classes and the patches of one of these
+    /// libraries add up, whichever file has both.
+    #[test]
+    fn the_web_libraries_get_their_superclass_and_their_patches() {
+        let Some(lib) = dartforge_elements::sdk::SdkLayout::discover() else {
+            return;
+        };
+        let mut sdk = dartforge_elements::sdk::SdkLayout::load(&lib, "dartdevc").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        super::apply(&mut sdk, dir.path(), false);
+        for file in super::WEB_LIBRARIES {
+            let original = super::normalize(&sdk.root.join(file));
+            let text = std::fs::read_to_string(&sdk.replacements[&original]).unwrap();
+            assert!(!text.contains(super::WEB_SUPERCLASS.0), "{file}");
+            assert!(text.contains(super::WEB_SUPERCLASS.1), "{file}");
+            let canonical = std::fs::read_to_string(&original).unwrap();
+            for (_, _, old, new) in PATCHES.iter().filter(|p| p.1 == *file) {
+                let crlf = canonical.contains("\r\n");
+                let in_file = |t: &str| {
+                    if crlf {
+                        t.replace('\n', "\r\n")
+                    } else {
+                        t.to_owned()
+                    }
+                };
+                assert_eq!(canonical.matches(&in_file(old)).count(), 1, "{file}: {old}");
+                assert!(text.contains(&in_file(new)), "{file}: {new}");
+            }
+            let recovered = super::original_if_current_patch(file, &text);
+            assert!(recovered.as_deref() == Some(canonical.as_str()), "{file}");
+        }
     }
 
     #[test]

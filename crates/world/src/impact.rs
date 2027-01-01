@@ -408,18 +408,36 @@ pub(crate) fn of_variable(m: &mut Engine<'_>, v: VariableId) {
     }
 }
 
-/// The `@Creates` of a live member of a native class
-/// ([`crate::native_member_types`]): the classes the browser hands back.
-fn native_member_creates(m: &mut Engine<'_>, f: Option<FunctionElementId>, v: Option<VariableId>) {
-    let mut created = Vec::new();
-    if let Some(cs) = f.and_then(|f| m.native_member_fns.get(&f)) {
-        created.extend(cs.iter().copied());
-    }
-    if let Some(cs) = v.and_then(|v| m.native_member_vars.get(&v)) {
-        created.extend(cs.iter().copied());
-    }
+/// What a live member of a native class gives to the program: the classes of its
+/// `@Creates` ([`crate::native_member_types`]), or those of its signature when
+/// it is the browser that runs it.
+pub(crate) fn native_member_creates(
+    m: &mut Engine<'_>,
+    f: Option<FunctionElementId>,
+    v: Option<VariableId>,
+) {
+    let of_function = f.and_then(|f| m.native_member_fns.get(&f));
+    let of_variable = v.and_then(|v| m.native_member_vars.get(&v));
+    let annotated = of_function.is_some();
+    let created: Vec<ClassId> = (of_function.into_iter().chain(of_variable))
+        .flatten()
+        .copied()
+        .collect();
     for c in created {
-        m.mark_type(c);
+        m.native_created(c);
+    }
+    let p = m.e.program;
+    if let Some(f) = f
+        && let Some(c) = p.function(f).class
+        && m.natives.contains(&c)
+        && let FunctionRef::Function { unit, function } = p.function(f).node
+        && matches!(
+            p.unit(unit).ast.function(function).body,
+            FunctionBody::Native(_)
+        )
+        && let Some(ft) = m.e.outline.functions.get(f.0 as usize)
+    {
+        m.native_signature_gives(ft.signature, annotated);
     }
 }
 
@@ -2637,13 +2655,16 @@ fn expr(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
                         && let ExprKind::String(lit) = &ast.expr(a.value).kind
                         && let Some(spec) = lit.constant_value()
                     {
-                        for c in crate::native_spec_classes(
-                            &m.e,
-                            &m.natives,
-                            ctx.library,
-                            &spec.to_string_lossy(),
-                        ) {
-                            m.mark_type(c);
+                        let uri = m.e.program.library(ctx.library).uri.as_str();
+                        let web = crate::DOM_LIBRARIES.contains(&uri) || uri == "dart:js_util";
+                        for c in
+                            crate::native_spec_classes(&m.e, ctx.library, &spec.to_string_lossy())
+                        {
+                            if web {
+                                m.native_created(c);
+                            } else if m.natives.contains(&c) {
+                                m.mark_type(c);
+                            }
                         }
                     }
                     if let Some(a) = arguments.args.get(1)
