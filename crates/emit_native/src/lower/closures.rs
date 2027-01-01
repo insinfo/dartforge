@@ -2196,12 +2196,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// `f<T…>`: the closure of a generic function with the type arguments
     /// fixed (`tuple`, in the environment). The entry builds the tuple and calls the
-    /// function; the reified type is that of the instantiation (`ty`, static).
+    /// function; the reified type is that of the instantiation (`typ`, static).
+    /// `constant`: one object for all of them, when the type arguments have no
+    /// type variables.
     pub fn instantiated_tearoff(
         &mut self,
         fid: usize,
         tuple: &super::rti::Recipe,
         typ: Option<TypeId>,
+        constant: bool,
     ) -> Operand {
         let target = super::symbol_of(self.ctx, fid);
         let symbol_ent = format!("{target}$teari");
@@ -2249,7 +2252,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.absorb(e);
         }
         // The tuple goes raw (`I64`), as the entry reads it (`EnvGet` in `I64`).
-        let constant = !tuple.variables;
+        let constant = constant && !tuple.variables;
         let tuple = self.recipe_rti(tuple);
         let tuple = self.coerce(tuple, Type::I64);
         let env = self.emit(
