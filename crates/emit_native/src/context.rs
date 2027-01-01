@@ -2,6 +2,7 @@
 
 mod constant_strings;
 mod layout_type_identity;
+mod shorthands;
 
 use dartforge_elements::model::{FunctionElementId, LibraryId, Program, UnitId};
 use dartforge_intern::{Interner, SymbolId};
@@ -23,6 +24,10 @@ pub struct Context<'a> {
     pub core: &'a CoreTypes,
     pub outline: &'a OutlineTypes,
     pub bodies: &'a BodyTypes,
+    /// The static member or enum constant that each `.id` reads
+    /// (`context/shorthands.rs`).
+    shorthand_members:
+        std::collections::HashMap<(UnitId, dartforge_frontend::ast::ExprId), Resolved>,
     /// A copy of `table` for the subtype tests of [`Context::inherited_default`],
     /// which intern types; made on the first one.
     subtype_table: std::sync::Mutex<Option<TypeTable>>,
@@ -398,6 +403,7 @@ impl<'a> Context<'a> {
             core,
             outline,
             bodies,
+            shorthand_members: shorthands::members(program, bodies),
             subtype_table: std::sync::Mutex::new(None),
             constant_strings: std::sync::OnceLock::new(),
             js_value: std::sync::OnceLock::new(),
@@ -907,11 +913,18 @@ impl<'a> Context<'a> {
             == dartforge_elements::model::ClassKind::ExtensionType
     }
 
+    /// What `expr` denotes. A dot shorthand of a static member or enum constant
+    /// denotes that member, like `D.id`; one of a constructor, the class.
     pub fn get_resolved(
         &self,
         unit: UnitId,
         expr: dartforge_frontend::ast::ExprId,
     ) -> Option<&Resolved> {
+        if !self.shorthand_members.is_empty()
+            && let Some(member) = self.shorthand_members.get(&(unit, expr))
+        {
+            return Some(member);
+        }
         let u_idx = unit.0 as usize;
         if u_idx < self.bodies.units.len() {
             self.bodies.units[u_idx].get_resolved(expr)
