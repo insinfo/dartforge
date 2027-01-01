@@ -438,6 +438,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         ) {
             return true;
         }
+        if let Some((c, k)) = self.shorthand_constructor(ast, e) {
+            return super::extension_types::primary_name(self.ctx, c) == Some(k)
+                || self.forwarded_constructor(c, k).is_some();
+        }
         let ExprKind::Property { target, name, .. } = &ast.expr(e).kind else {
             return false;
         };
@@ -453,15 +457,59 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         })
     }
 
-    /// `e` is a constant that a closure value may come from: in a constant
-    /// context anything, elsewhere the name of a `const` variable. (The
-    /// tear-off of a static function has a lowering of its own.)
-    fn names_constant(&self, ast: &ast::Ast, e: ExprId) -> bool {
+    /// The tear-off `expr` of the constructor `key` of the class `c`, declared or
+    /// forwarded by a named mixin application.
+    fn class_constructor_tearoff(
+        &mut self,
+        expr: ExprId,
+        c: dartforge_elements::model::ClassId,
+        key: dartforge_intern::SymbolId,
+        span: dartforge_diagnostics::Span,
+    ) -> Option<Operand> {
+        let (f, concrete) = self.forwarded_constructor(c, key)?;
+        // A generic class with the type arguments inferred from the context
+        // (`putIfAbsent(k, HashSet.new)` is `HashSet<V> Function()`): the
+        // tear-off is the instantiated one, like `C<T…>.new`.
+        if let Some(typ) = self.ctx.get_type(self.unit_id, expr)
+            && let Some((object, tuple)) = self.tearoff_instantiation(c, typ)
+        {
+            return Some(self.instantiated_constructor_tearoff(
+                f.0 as usize,
+                concrete,
+                &object,
+                &tuple,
+                Some(typ),
+                span,
+            ));
+        }
+        let t = self.constructor_tearoff(f.0 as usize, concrete, span);
+        self.tearoff_generic_signature(&t, f.0 as usize, concrete, expr);
+        Some(t)
+    }
+
+    /// The instantiation of `e`, a generic function, is a constant: anything is
+    /// inside a constant expression; elsewhere, that of the tear-off of a static or
+    /// top-level function or of a constructor, and that of a `const` variable. A
+    /// `final` variable makes a new object each time. Behind a deferred prefix the
+    /// front end puts the check that the library is loaded in the way, but for a
+    /// tear-off that its context instantiates (`explicit` is false).
+    fn instantiates_constant(&self, ast: &ast::Ast, e: ExprId, explicit: bool) -> bool {
         if self.in_const_context {
             return true;
         }
+        if let ExprKind::Parenthesized(e) = &ast.expr(e).kind {
+            return self.instantiates_constant(ast, *e, explicit);
+        }
+        let deferred = self.deferred_access(ast, e).is_some();
+        if self.target_generic_function(ast, e).is_some() || self.names_constructor(ast, e) {
+            return !(deferred && explicit);
+        }
+        !deferred && self.names_constant_variable(ast, e)
+    }
+
+    /// `e` is the name of a `const` variable.
+    fn names_constant_variable(&self, ast: &ast::Ast, e: ExprId) -> bool {
         let variable = match &ast.expr(e).kind {
-            ExprKind::Parenthesized(e) => return self.names_constant(ast, *e),
             ExprKind::Identifier(name) if self.lookup_local(name.sym).is_some() => {
                 return self.local_consts.get(name.sym).is_some();
             }
@@ -525,7 +573,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // instantiated type and carries the type arguments.
         if matches!(
             ast.expr(expr_id).kind,
-            ExprKind::Identifier(_) | ExprKind::Property { .. }
+            ExprKind::Identifier(_) | ExprKind::Property { .. } | ExprKind::DotShorthand { .. }
         ) && let Some(args) = self.ctx.bodies.units[self.unit_id.0 as usize]
             .tearoff_instantiation(expr_id)
             .map(<[_]>::to_vec)
@@ -536,7 +584,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             if let Some(error) = self.interop_tearoff(fid, ast.expr(expr_id).span) {
                 return error;
             }
-            return self.instantiated_tearoff(fid, &tuple, typ);
+            return self.instantiated_tearoff(fid, &tuple, typ, true);
         }
         // Any other value the inference instantiates implicitly (a method
         // tear-off `int Function() f = o.m;`, a local generic function): the
@@ -558,7 +606,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             let tuple = self.type_argument_tuple(&args);
             let typ = self.ctx.get_type(self.unit_id, expr_id);
-            let constant = self.names_constant(ast, expr_id);
+            let constant = self.instantiates_constant(ast, expr_id, false);
             return self.instantiate_closure_value(value, constant, &tuple, typ);
         }
         let proceed = std::mem::replace(&mut self.continue_chain, false);
@@ -1440,26 +1488,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         } else {
                             Some(name.sym)
                         };
-                        if let Some((f, concrete)) = key.and_then(|k| self.forwarded_constructor(c, k)) && !matches!(resolved, Some(Resolved::Member { .. }))
+                        if !matches!(resolved, Some(Resolved::Member { .. }))
+                            && let Some(t) =
+                                key.and_then(|k| self.class_constructor_tearoff(expr_id, c, k, span))
                         {
-                            // A generic class with the type arguments
-                            // inferred from the context (`putIfAbsent(k,
-                            // HashSet.new)` is `HashSet<V> Function()`): the
-                            // tear-off is the instantiated one, like `C<T…>.new`.
-                            if let Some(typ) = self.ctx.get_type(self.unit_id, expr_id)
-                                && let Some((object, tuple)) = self.tearoff_instantiation(c, typ)
-                            {
-                                return self.instantiated_constructor_tearoff(
-                                    f.0 as usize,
-                                    concrete,
-                                    &object,
-                                    &tuple,
-                                    Some(typ),
-                                    span,
-                                );
-                            }
-                            let t = self.constructor_tearoff(f.0 as usize, concrete, span);
-                            self.tearoff_generic_signature(&t, f.0 as usize, concrete, expr_id);
                             return t;
                         }
                     }
@@ -1675,6 +1707,38 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             ExprKind::Record { positional, .. } => {
                 self.lower_positional_record(ast, expr_id, positional)
             }
+            // `.id` (3.10): the static member of the declaration of the context, or
+            // the tear-off of its constructor.
+            ExprKind::DotShorthand { name, .. } => {
+                if let Some((c, k)) = self.shorthand_constructor(ast, expr_id) {
+                    let te = self.ctx.is_extension_type(c)
+                        && (super::extension_types::primary_name(self.ctx, c) == Some(k)
+                            || self.ctx.program.classes[c.0 as usize]
+                                .constructors
+                                .contains_key(&k));
+                    if te {
+                        return self.constructor_tearoff_te(expr_id, c, None, k, expr.span);
+                    }
+                    if let Some(t) = self.class_constructor_tearoff(expr_id, c, k, expr.span) {
+                        return t;
+                    }
+                }
+                match self.ctx.get_resolved(self.unit_id, expr_id).cloned() {
+                    Some(Resolved::Member { class, .. })
+                        if self.ctx.symbol_name(name.sym) == "values"
+                            && super::enums::is_enum(self.ctx, class) =>
+                    {
+                        self.enum_values(class, expr.span)
+                    }
+                    Some(Resolved::Member { member, .. }) => {
+                        self.read_static_member(member, expr.span)
+                    }
+                    _ => {
+                        let name = self.ctx.symbol_name(name.sym);
+                        self.unsupported(&format!("dot shorthand `{name}`"), expr.span)
+                    }
+                }
+            }
             ExprKind::Call { target, arguments } => {
                 self.lower_call(ast, expr_id, expr, target, arguments)
             }
@@ -1885,7 +1949,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if let Some(error) = self.interop_tearoff(fid, expr.span) {
                     return error;
                 }
-                self.instantiated_tearoff(fid, &tuple, typ)
+                let constant = self.instantiates_constant(ast, *target, true);
+                self.instantiated_tearoff(fid, &tuple, typ, constant)
             }
             // `C<T…>` as an expression: the canonical `Type` object of the instantiated
             // type (the raw literal `C` is in `members.rs`).
@@ -1963,7 +2028,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     variables: args.variables,
                 };
                 let typ = self.ctx.get_type(self.unit_id, expr_id);
-                let constant = self.names_constant(ast, *target);
+                let constant = self.instantiates_constant(ast, *target, true);
                 self.instantiate_closure_value(value, constant, &tuple, typ)
             }
             // `o<T…>` on an object whose class has a generic `call`
@@ -2122,10 +2187,14 @@ fn expression_position(ast: &ast::Ast, source: &str, expr_id: ExprId) -> Option<
     let e = ast.expr(expr_id);
     match &e.kind {
         ExprKind::Call { target, .. } => match &ast.expr(*target).kind {
-            ExprKind::Property { name, .. } | ExprKind::Identifier(name) => Some(name.span.start),
+            ExprKind::Property { name, .. }
+            | ExprKind::Identifier(name)
+            | ExprKind::DotShorthand { name, .. } => Some(name.span.start),
             _ => Some(after(ast.expr(*target).span.end)),
         },
-        ExprKind::Property { name, .. } => Some(name.span.start),
+        ExprKind::Property { name, .. } | ExprKind::DotShorthand { name, .. } => {
+            Some(name.span.start)
+        }
         ExprKind::Index { target, .. } => Some(after(ast.expr(*target).span.end)),
         ExprKind::Binary { left, .. }
         | ExprKind::Assign { target: left, .. }

@@ -598,6 +598,9 @@ pub struct Context {
     pub candidates: Slot<std::cell::Cell<*mut i64>>,
     pub n_candidates: Slot<std::cell::Cell<usize>>,
     pub candidates_cap: Slot<std::cell::Cell<usize>>,
+    /// The room on the stack in which any frame is taken to fit
+    /// (`dartforge_stack_room`), set with [`Context::stack_limit`].
+    pub enough_stack: Slot<std::cell::Cell<usize>>,
 }
 
 /// The lookup tables of a thread that the generated code reads through
@@ -726,6 +729,7 @@ thread_local! {
             candidates: Slot::new(std::cell::Cell::new(std::ptr::null_mut())),
             n_candidates: Slot::new(std::cell::Cell::new(0)),
             candidates_cap: Slot::new(std::cell::Cell::new(0)),
+            enough_stack: Slot::new(std::cell::Cell::new(0)),
         }
     };
 }
@@ -4061,6 +4065,40 @@ impl Heap {
                 self.mark_late((h, j as i64));
             }
         }
+    }
+
+    /// The object `old` takes the fields and the type arguments of `new`, of the same
+    /// class: the new contents of a value of an `enum` on a reload
+    /// (`dartforge_refresh_constants`). `new` is no constant any more.
+    pub fn take_contents(&mut self, old: i64, new: i64) {
+        self.forget_constant(new);
+        self.permanents.remove(&new);
+        let (Some(fields), metadata) = (self.object(new).map(|o| o.to_vec()), self.metadata(new))
+        else {
+            return;
+        };
+        let b = self.live_block(old);
+        self.swap_fields(b, &fields);
+        self.set_metadata(old, metadata);
+    }
+
+    /// The value `h` of an `enum` that no longer has it, as the VM leaves one: index
+    /// -1 and the text `name`.
+    pub fn delete_enum_value(&mut self, h: i64, name: &str) {
+        let name = self.string_literal(crate::text::Text::from_rust_str(name).view());
+        self.forget_constant(h);
+        let Some(mut fields) = self.object(h).map(|o| o.to_vec()) else {
+            return;
+        };
+        fields[0] = (-1, false);
+        fields[1] = (name, true);
+        let b = self.live_block(h);
+        self.swap_fields(b, &fields);
+    }
+
+    /// No getter produces the object `h` any more: a message to another isolate copies it.
+    pub fn forget_constant(&mut self, h: i64) {
+        self.constants.remove(&h);
     }
 
     /// Replaces the fields of the object of block `b` with `value_list`: in the block itself

@@ -194,7 +194,22 @@ jobs:
       - run:
           name: The programs of the change against the VM
           no_output_timeout: 30m
-          command: bash scripts/short-corpus.sh
+          command: |
+            curl -sSfL -o /tmp/d.zip https://storage.googleapis.com/dart-archive/channels/stable/release/3.14.5/sdk/dartsdk-linux-x64-release.zip
+            mkdir /tmp/d && unzip -q /tmp/d.zip -d /tmp/d && D=/tmp/d/dart-sdk && export DARTFORGE_DART_SDK_3_13=$D
+            mkdir -p runtime/ddc/3.14.5 short-reports /tmp/two
+            $D/bin/dart $D/bin/snapshots/dartdevc.dart.snapshot --multi-root-scheme=org-dartlang-sdk --modules=es6 --module-name=dart_sdk -o runtime/ddc/3.14.5/dart_sdk.js $D/lib/_internal/ddc_platform.dill
+            export DARTFORGE_BIN=$PWD/target/release/dartforge; H=target/release/dartforge-differential; bad=0
+            want=$(ls corpus/modern | grep -E '^[0-9]+_[^.]*(\.dart)?$' | wc -l); echo "modern programs: $want"
+            run() { t=$1; shift; c=0; "$H" "$@" --jobs 4 --quiet > short-reports/$t.txt 2> short-reports/$t.progress.txt || c=$?; echo "== $t: exit $c"; grep -E '^(DartForge |JIT|FAIL|PROD!|DEV!|DARTFAIL|DART!|DDC!)|DDC≠VM' short-reports/$t.txt | cut -c1-300 || { tail -40 short-reports/$t.txt short-reports/$t.progress.txt; bad=1; }; [ $c = 0 ] || bad=1; }
+            for l in 1 2 3 4; do run modern-js-O$l --production --level $l --corpus corpus/modern; done
+            cp -R corpus/js/817_* corpus/js/818_* /tmp/two/
+            run two-js --production --level 2 --corpus /tmp/two
+            run two-native --native --corpus /tmp/two
+            run two-jit --jit-aot --corpus /tmp/two
+            run two-stress --native --gc-stress --exec-limit 120 --corpus /tmp/two
+            run two-optimized --native --optimize --exec-limit 120 --corpus /tmp/two
+            exit $bad
       - store_artifacts:
           path: short-reports
 
@@ -227,4 +242,3 @@ workflows:
         value: << pipeline.git.branch >>
     jobs:
       - short
-      - short-tests

@@ -16,7 +16,13 @@
 //! The rest is rejected with the exact message, without changing the session: a
 //! new field that is neither nullable nor `late` (the live object has no value for
 //! it), a field that changed its type or its `late` (the stored value may not
-//! fit), and changes in the enum fields.
+//! fit).
+//!
+//! The values of an `enum` are constants: after the publication the runtime gives them
+//! the fields of the new code (`dartforge_refresh_constants`), whatever changed in
+//! them, unless some value was deleted, whose object has no new contents.
+
+use std::collections::HashSet;
 
 /// A layout field written in the IR.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,11 +116,22 @@ pub(crate) fn ir_layouts(ir: &str) -> Vec<Layout> {
         .collect()
 }
 
+/// The enums with a value that some reload deleted (`; df.enum.deleted <class> …`).
+pub(crate) fn classes_with_deleted_values(ir: &str) -> HashSet<i64> {
+    ir.lines()
+        .filter_map(|l| {
+            let rest = l.strip_prefix("; df.enum.deleted ")?;
+            rest.split(' ').next()?.parse().ok()
+        })
+        .collect()
+}
+
 /// The migration of the classes whose layout changed from `before` to `after`, or
 /// the rejection message. `name` gives a class's name by id.
 pub(crate) fn plan_fn(
     before: &[Layout],
     after: &[Layout],
+    with_deleted_values: &HashSet<i64>,
     name: &dyn Fn(i64) -> String,
 ) -> Result<Vec<Migration>, String> {
     let mut plan = Vec::new();
@@ -123,10 +140,13 @@ pub(crate) fn plan_fn(
             continue;
         };
         let class = name(old_gen.class);
+        let refreshed = old_gen.base > 0
+            && new.base == old_gen.base
+            && !with_deleted_values.contains(&old_gen.class);
         // Display strings such as `Foo` cannot distinguish declarations in
         // different libraries. Check preserved fields even when all displayed
         // layout metadata is unchanged; legacy text alone supplies no proof.
-        for field in &new.fields {
+        for field in new.fields.iter().filter(|_| !refreshed) {
             if let Some(previous) = old_gen
                 .fields
                 .iter()
@@ -162,7 +182,7 @@ pub(crate) fn plan_fn(
         // Owner-less field keys remain usable when unambiguous, but every
         // preserved field still requires the versioned semantic type identity.
         for layout in [old_gen, new] {
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = HashSet::new();
             if layout
                 .fields
                 .iter()
@@ -188,6 +208,14 @@ pub(crate) fn plan_fn(
             ));
         }
         let mut origin: Vec<i64> = (0..new.base as i64).collect();
+        if refreshed {
+            origin.extend(new.fields.iter().map(|_| -1));
+            plan.push(Migration {
+                class: old_gen.class,
+                origin,
+            });
+            continue;
+        }
         for c in &new.fields {
             match old_gen
                 .fields
@@ -289,7 +317,7 @@ mod tests_mod {
                 field("d", false, true, "int"),
             ],
         }];
-        let plan = plan_fn(&before, &after, &|_| "C".into()).expect("aceita");
+        let plan = plan_fn(&before, &after, &HashSet::new(), &|_| "C".into()).expect("aceita");
         assert_eq!(
             plan,
             vec![Migration {
@@ -315,7 +343,7 @@ mod tests_mod {
                 field("z", false, false, "int"),
             ],
         }];
-        let error = plan_fn(&before, &new, &|_| "C".into()).unwrap_err();
+        let error = plan_fn(&before, &new, &HashSet::new(), &|_| "C".into()).unwrap_err();
         assert!(
             error.contains("the new field `z` of C (int) is neither nullable nor `late`"),
             "{error}"
@@ -325,11 +353,31 @@ mod tests_mod {
             base: 0,
             fields: vec![field("a", false, false, "String")],
         }];
-        let error = plan_fn(&before, &ty, &|_| "C".into()).unwrap_err();
+        let error = plan_fn(&before, &ty, &HashSet::new(), &|_| "C".into()).unwrap_err();
         assert!(
             error.contains("changed its type (int to String)"),
             "{error}"
         );
+    }
+
+    /// The values of an enum take the fields of the new code, except for the enum
+    /// that has the object of a deleted value.
+    #[test]
+    fn the_fields_of_an_enum_may_change() {
+        let layout = |fields| Layout {
+            class: 5,
+            base: 2,
+            fields,
+        };
+        let before = [layout(vec![field("label", false, false, "String")])];
+        let after = [layout(vec![
+            field("hot", false, false, "bool"),
+            field("label", false, false, "int"),
+        ])];
+        let plan = plan_fn(&before, &after, &HashSet::new(), &|_| "C".into()).unwrap();
+        assert_eq!(plan[0].origin, vec![0, 1, -1, -1]);
+        let deleted = classes_with_deleted_values("; df.enum.deleted 5 dfg.a.E.x E\n");
+        assert!(plan_fn(&before, &after, &deleted, &|_| "C".into()).is_err());
     }
 
     #[test]
@@ -352,7 +400,14 @@ mod tests_mod {
             fields: vec![second.clone(), first],
         };
         assert_eq!(
-            plan_fn(std::slice::from_ref(&old), &[reordered], &|_| "C".into()).unwrap()[0].origin,
+            plan_fn(
+                std::slice::from_ref(&old),
+                &[reordered],
+                &HashSet::new(),
+                &|_| "C".into()
+            )
+            .unwrap()[0]
+                .origin,
             vec![1, 0]
         );
         let removed = Layout {
@@ -361,7 +416,7 @@ mod tests_mod {
             fields: vec![second],
         };
         assert_eq!(
-            plan_fn(&[old], &[removed], &|_| "C".into()).unwrap()[0].origin,
+            plan_fn(&[old], &[removed], &HashSet::new(), &|_| "C".into()).unwrap()[0].origin,
             vec![1]
         );
         let parsed = ir_layouts("; df.fields 5 0 _value::int:base$2edart$3aBase\n");
@@ -385,6 +440,7 @@ mod tests_mod {
             plan_fn(
                 std::slice::from_ref(&old),
                 std::slice::from_ref(&new),
+                &HashSet::new(),
                 &|_| "C".into()
             )
             .unwrap_err()
@@ -394,6 +450,7 @@ mod tests_mod {
             plan_fn(
                 std::slice::from_ref(&old),
                 std::slice::from_ref(&old),
+                &HashSet::new(),
                 &|_| "C".into()
             )
             .unwrap()
@@ -408,7 +465,7 @@ mod tests_mod {
         };
         for (before, after) in [(new.clone(), annotated.clone()), (annotated, new)] {
             assert!(
-                plan_fn(&[before], &[after], &|_| "C".into())
+                plan_fn(&[before], &[after], &HashSet::new(), &|_| "C".into())
                     .unwrap_err()
                     .contains("changed format")
             );
@@ -431,7 +488,7 @@ mod tests_mod {
             );
             assert!(layouts[0].fields[0].type_identity.is_none());
             assert!(
-                plan_fn(&layouts, &layouts, &|_| "Box".into())
+                plan_fn(&layouts, &layouts, &HashSet::new(), &|_| "Box".into())
                     .unwrap_err()
                     .contains("type identity")
             );
@@ -460,7 +517,10 @@ mod tests_mod {
                 base: 0,
                 fields: vec![changed],
             };
-            let error = plan_fn(std::slice::from_ref(&old), &[new], &|_| "Box".into()).unwrap_err();
+            let error = plan_fn(std::slice::from_ref(&old), &[new], &HashSet::new(), &|_| {
+                "Box".into()
+            })
+            .unwrap_err();
             assert!(
                 error.contains("changed its type")
                     && error.contains("structural type identity differs"),
@@ -476,6 +536,7 @@ mod tests_mod {
                 base: 0,
                 fields: vec![alias],
             }],
+            &HashSet::new(),
             &|_| "Box".into(),
         )
         .unwrap();
@@ -509,7 +570,7 @@ mod tests_mod {
             std::fs::write(&entry, "import 'child.dart'; final instance = Child(); int turns = 0; void main() { if (++turns != 2 || instance.baseValue != 101 || instance.childValue != 202 || instance.extra != null) throw StateError('Live private fields were not preserved'); print(instance.baseValue + instance.childValue); }\n").unwrap();
             let after = dartforge_emit_native::emit_reloadable_ir(&entry, &options, Some(&before.text)).unwrap();
             let new = ir_layouts(&after.text);
-            let plan = plan_fn(&old, &new, &|id| format!("class {id}")).unwrap();
+            let plan = plan_fn(&old, &new, &HashSet::new(), &|id| format!("class {id}")).unwrap();
             assert_eq!(plan.iter().find(|migration| migration.class == old_child.class).unwrap().origin, vec![0, 1, -1]);
             let dll = dartforge_emit_native::sdk_module::source_sdk_dll().unwrap();
             let mut session = crate::JitSession::new_for_ir_with(&before.text, Some(&dll)).unwrap();
