@@ -125,7 +125,7 @@ fn check(cases: &str) -> usize {
 }
 
 #[test]
-fn the_overrides_that_the_specification_forbids_are_refused() {
+fn what_the_specification_forbids_is_refused() {
     with_a_large_stack(|| assert!(check(include_str!("rejection/specification.txt")) >= 6));
 }
 
@@ -145,4 +145,66 @@ fn with_a_large_stack(test: fn()) {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn prefixed_enum_constants_in_constructor_initializers() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.dart");
+    std::fs::write(
+        dir.path().join("flag.dart"),
+        "enum Flag { off, on }
+         typedef State = Flag;
+         extension Ext on Flag { static Flag first() => Flag.off; }",
+    )
+    .unwrap();
+    std::fs::write(
+        &main,
+        "import 'flag.dart' as p;
+         class Holder {
+           final List<p.Flag> flags;
+           final p.Flag Function() first;
+           const Holder() : flags = p.State.values, first = p.Ext.first;
+         }
+         void main() { const h = Holder(); print(h.flags); }",
+    )
+    .unwrap();
+    for web in [true, false] {
+        let found = errors(std::slice::from_ref(&main), web);
+        assert!(found.is_empty(), "{found:?}");
+    }
+}
+
+/// A part has the import prefixes of its library, the deferred ones too (the
+/// lines are those of the CFE and of `dart analyze` 3.6.2).
+#[test]
+fn a_part_sees_the_deferred_prefixes_of_its_library() {
+    with_a_large_stack(|| {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = dartforge_elements::config::canonicalize(tmp.path()).unwrap();
+        let write = |name: &str, text: &str| {
+            std::fs::write(dir.join(name), text).unwrap();
+            dir.join(name)
+        };
+        write(
+            "lib.dart",
+            "class C { final int a; const C(this.a); static const k = 4; }\nconst c = C(0);\n",
+        );
+        let main = write(
+            "main.dart",
+            "import 'lib.dart' deferred as d;\nimport 'lib.dart' as p;\npart 'part.dart';\nvoid main() => g();\n",
+        );
+        let part = write(
+            "part.dart",
+            "part of 'main.dart';\n@d.c\n@p.c\nvoid g([Object? x = d.c, Object? y = const d.C(1)]) {\n  const z = d.C.k;\n  print(const [d.C(1), p.C(2)]);\n  print([x, y, z, d.C(1), d.c]);\n}\nclass H {\n  const H() : f = d.c, g = p.c;\n  final Object f, g;\n}\n",
+        );
+        let found = errors(&[main], true);
+        let mut lines: Vec<usize> = found.iter().map(|e| e.line).collect();
+        lines.sort_unstable();
+        assert!(
+            found.iter().all(|e| e.file == part.to_string_lossy()) && lines == [2, 4, 4, 5, 6, 10],
+            "{:#?}",
+            found.iter().map(CompileError::headline).collect::<Vec<_>>()
+        );
+    });
 }

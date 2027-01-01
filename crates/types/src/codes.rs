@@ -352,11 +352,6 @@ pub fn rejects_compilation(d: &dartforge_diagnostics::Diagnostic) -> bool {
             && d.code.is_some_and(|c| REJECTING_CODES.contains(&c)))
 }
 
-pub const WILDCARD_DOES_NOT_BIND: DiagnosticCode = DiagnosticCode::new(
-    "undefined_identifier",
-    "no visible '_': in a 3.7+ library, locals and parameters named '_' are wildcards and do not bind a name",
-);
-
 pub const DOT_SHORTHAND_NO_CONTEXT: DiagnosticCode = DiagnosticCode::new(
     "dot_shorthand_missing_context",
     "the dot shorthand '.{0}' needs a context type that denotes a class, mixin, enum or extension type",

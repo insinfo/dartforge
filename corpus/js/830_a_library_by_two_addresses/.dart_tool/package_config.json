@@ -1,0 +1,11 @@
+{
+  "configVersion": 2,
+  "packages": [
+    {
+      "name": "pk",
+      "rootUri": "../pk/",
+      "packageUri": "lib/",
+      "languageVersion": "3.6"
+    }
+  ]
+}
