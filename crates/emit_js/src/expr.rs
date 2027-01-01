@@ -2762,6 +2762,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 ..
             } => {
                 self.push_scope();
+                if let Some(ast::ForInit::Variables(list)) = init
+                    && list
+                        .variables
+                        .iter()
+                        .any(|v| v.initializer.is_some_and(|e| self.contains_closure(e)))
+                {
+                    self.emit_for_capturing_init(None, list, *condition, updates, |s| {
+                        s.emit_collection_element(body, elem_ty, value_ty, add);
+                    });
+                    self.pop_scope();
+                    return;
+                }
+                let mut copied = false;
                 let init_js = match init {
                     Some(ast::ForInit::Variables(list)) => {
                         let mut parts = Vec::new();
@@ -2785,8 +2798,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                     Some(ast::ForInit::Expression(e)) => self.emit_expr(*e, None).0.code,
                     Some(ast::ForInit::Pattern { pattern, value, .. }) => {
-                        self.emit_pattern_variables(*pattern, *value);
-                        String::new()
+                        self.w.open("{");
+                        let binds = self.emit_pattern_variables(*pattern, *value);
+                        let init = self.pattern_loop_variables(&binds);
+                        copied = !init.is_empty();
+                        init
                     }
                     None => String::new(),
                 };
@@ -2804,6 +2820,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 ));
                 self.emit_collection_element(body, elem_ty, value_ty, add);
                 self.w.close("}");
+                if copied {
+                    self.pop_scope();
+                }
+                if let Some(ast::ForInit::Pattern { .. }) = init {
+                    self.w.close("}");
+                }
                 self.pop_scope();
             }
             CollectionElement::ForIn {
