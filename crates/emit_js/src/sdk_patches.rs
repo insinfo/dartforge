@@ -620,15 +620,16 @@ final bool _hasUserTiming = JS<bool>(
         "  _installProperties(\n      jsProto, dartExtType, JS('', '#[#]', jsProto, _extensionType));\n",
         "  // Production: collected first, so that each member is defined once on\n  // `jsProto` (a redefinition makes V8 turn the prototype into a dictionary).\n  var staged = JS<Object>('!', 'Object.create(null)');\n  _installProperties(\n      staged, dartExtType, JS('', '#[#]', jsProto, _extensionType));\n  copyTheseProperties(jsProto, staged, getOwnPropertySymbols(staged));\n",
     ),
-    // `dart.global` falls back to `new Function('return this;')()` when no
-    // `window`, `global` or `self` exists; the production file defines
-    // `self` before anything else runs (`bundle.rs`), so the fallback is
-    // never taken.
+    // `dart.global` is `window`, `global` or `self`, the first that exists, or
+    // `new Function('return this;')()`. The production file defines `self`
+    // before anything else runs (`bundle.rs`), and it is the global object, as
+    // in dart2js: a worker where a script has put another object in `window`
+    // or `global` has the right one only there.
     (
         Some("DARTFORGE_JSPROD_FLOOR_PATCHES"),
         "_internal/js_dev_runtime/private/ddc_runtime/runtime.dart",
-        "      : (typeof self != \"undefined\") ? self : null;\n    if (!globalState) {\n      // Some platforms (e.g., d8) do not define any of the above.  The\n      // following is a non-CSP safe way to access the global object:\n      globalState = new Function('return this;')();\n    }\n",
-        "      : self; // Production: the file defines `self` first.\n",
+        "    var globalState = (typeof window != \"undefined\") ? window\n      : (typeof global != \"undefined\") ? global\n      : (typeof self != \"undefined\") ? self : null;\n    if (!globalState) {\n      // Some platforms (e.g., d8) do not define any of the above.  The\n      // following is a non-CSP safe way to access the global object:\n      globalState = new Function('return this;')();\n    }\n",
+        "    var globalState = self; // Production: the file defines it first.\n",
     ),
     // `Error.safeToString` tests the primitives and strings and then calls
     // `_objectToString`, `Primitives.safeToString`, which runs the same
@@ -1258,6 +1259,16 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
         "_internal/js_dev_runtime/patch/async_patch.dart",
         "    } else if (value is Future<T>) {\n      assert(!_future._isComplete);\n      _future._chainFuture(value);\n    } else {\n      _future._completeWithValue(value);\n    }\n",
         "    } else if (value is Future && value is Future<T>) {\n      assert(!_future._isComplete);\n      _future._chainFuture(value);\n    } else {\n      _future._completeWithValue(unsafeCast<T>(value));\n    }\n",
+    ),
+    // The turn of the microtasks of Dart: a promise catches the error that the
+    // program does not, and the page gets `unhandledrejection`. From
+    // `queueMicrotask` it goes to `window.onerror`, as in dart2js, and the turn
+    // makes no promise.
+    (
+        Some("DARTFORGE_JSPROD_QUEUE_MICROTASK"),
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "    JS('', '#.Promise.resolve(null).then(#)', dart.global_, () {\n",
+        "    JS('', '#.queueMicrotask(#)', dart.global_, () {\n",
     ),
     // The two callbacks of an `await` depend only on the body of the
     // `async` invocation: they are made on its first `await` and kept on the

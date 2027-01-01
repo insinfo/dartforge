@@ -521,7 +521,7 @@ impl IdentifierStrings {
 /// file (a global binding, and so a property of the global object, which
 /// the prologue writes as `globalThis.self = globalThis` and the runtime
 /// may read through an alias of the global object), and every property
-/// read or written on a free identifier (`self.$__dfLoad`, `process.on`,
+/// read or written on a free identifier (`self.$__dfLoad`,
 /// `Object.create`). A free identifier never names a Dart object: the
 /// emitted file declares all of its own.
 fn host_names(program: &oxc_ast::ast::Program<'_>) -> Vec<String> {

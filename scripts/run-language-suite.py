@@ -230,11 +230,14 @@ def package_config(sdk):
                        % (name, rel, version))
     return '{"configVersion":2,"packages":[\n' + ",\n".join(entries) + "\n]}\n"
 
-MAIN_MJS = """process.on('uncaughtException', (e) => {{
+# What Node runs before a program: an uncaught error ends it as in the VM.
+UNCAUGHT = """process.on('uncaughtException', (e) => {
   console.error('Unhandled exception:\\n' + e);
   process.exit(255);
-}});
-import {{ {exp} as m }} from './{mod}.js';
+});
+"""
+
+MAIN_MJS = """import {{ {exp} as m }} from './{mod}.js';
 m.main();
 """
 
@@ -496,12 +499,18 @@ def dartaot(test):
     return {"code": c, "out": o, "err": clip(e)}
 
 
+def run_module(d):
+    """`main.mjs` of `d` in Node, after UNCAUGHT."""
+    open(os.path.join(d, "uncaught.cjs"), "w").write(UNCAUGHT)
+    return run([NODE, "-r", "./uncaught.cjs", "main.mjs"], d)
+
+
 def forge(test):
     d = work_dir("forge", test)
     c, o, e = run([FORGE, "compile-js", test, "-o", d, "--packages", os.path.join(SDK, ".dart_tool/package_config.json")] + forge_experiment_flags(test), SDK, 120)
     if c != 0 or not os.path.exists(os.path.join(d, "main.mjs")):
         return compile_failure(c, o, e)
-    c, o, e = run([NODE, "main.mjs"], d)
+    c, o, e = run_module(d)
     return {"code": c, "out": o, "err": clip(e)}
 
 
@@ -745,7 +754,7 @@ def ddc(test):
     if exp is None:
         return {"code": -1000, "out": "", "err": "no export"}
     open(os.path.join(d, "main.mjs"), "w").write(MAIN_MJS.format(exp=exp, mod=mod))
-    c, o, e = run([NODE, "main.mjs"], d)
+    c, o, e = run_module(d)
     return {"code": c, "out": o, "err": clip(e)}
 
 

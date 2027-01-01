@@ -207,7 +207,7 @@ const JS_PROTOCOL: &[&str] = &[
     "fileName",
     "stackTraceLimit",
     "captureStackTrace",
-    // Node's bootstrap and pruning verifier call these host properties.
+    // The pruning verifier calls these host properties of Node.
     // A Dart member with the same name must not rename the host access.
     "on",
     "exit",

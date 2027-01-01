@@ -1,11 +1,14 @@
-//! The Node bootstrap keeps its host properties when Dart members use the
-//! same names, and reports uncaught synchronous and asynchronous errors once.
+//! An error that the program does not catch, synchronous or asynchronous, ends
+//! it as in dart2js: the file installs no handler, and Node writes the text of
+//! the error with its stack trace, once, and exits with 1.
+//! The asynchronous ones reach the host as errors, and not as rejected
+//! promises, and the microtasks after them run.
 
 use std::process::Command;
 
 #[test]
 #[ignore = "requires the Dart SDK sources and Node on PATH"]
-fn uncaught_exceptions_keep_the_host_protocol() {
+fn uncaught_exceptions_reach_the_host() {
     let directory = std::env::temp_dir().join(format!(
         "dartforge-uncaught-exceptions-{}-{}",
         std::process::id(),
@@ -59,19 +62,104 @@ fn uncaught_exceptions_keep_the_host_protocol() {
             );
             let run = Command::new("node").arg(&artifact).output().unwrap();
             let stderr = String::from_utf8_lossy(&run.stderr).replace("\r\n", "\n");
-            assert_eq!(run.status.code(), Some(255), "{name} {level}: {stderr}");
+            assert_eq!(run.status.code(), Some(1), "{name} {level}: {stderr}");
             assert_eq!(
                 String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
                 "[1, 2, 3, 4]\n",
                 "{name} {level}"
             );
-            // The error that carries the Dart object has an empty name, as
-            // in dart2js (JS195): the text is the Dart one, as in the VM.
             assert_eq!(
-                stderr, "Unhandled exception:\nproduction failure\n",
-                "{name} {level}"
+                stderr.matches("production failure\n    at ").count(),
+                1,
+                "{name} {level}: {stderr}"
             );
+            assert!(!stderr.contains("Unhandled"), "{name} {level}: {stderr}");
         }
+    }
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// The handlers of the host, before the program: what comes as an error, as
+/// `window.onerror` gets it, and what comes as a rejected promise.
+const HANDLERS: &str = "process.on('uncaughtException', (e, origin) => console.log(origin + ': ' + e.message.split('\\n')[0]));
+process.on('unhandledRejection', (e) => console.log('rejection: ' + e.message.split('\\n')[0]));
+";
+
+const ASYNCHRONOUS: &str = "import 'dart:async';
+
+Future<void> late(String text) async {
+  await null;
+  throw text;
+}
+
+void main() {
+  scheduleMicrotask(() => throw 'microtask');
+  scheduleMicrotask(() => print('the next microtask'));
+  late('body');
+  Future<void>.error(StateError('future'));
+  Future<int>(() => 1).then((_) => throw ArgumentError('then'));
+  Completer<void>().completeError('completer');
+  Stream<int>.error('stream').listen(print);
+  Timer(Duration.zero, () => throw 'timer');
+  runZonedGuarded(() {
+    scheduleMicrotask(() => throw 'zone');
+  }, (error, _) => print('caught: $error'));
+  Timer(const Duration(milliseconds: 20), () => print('end'));
+}
+";
+
+/// The lines of the page compiled by dart2js, in this order.
+const EXPECTED: &str = "uncaughtException: microtask
+the next microtask
+uncaughtException: body
+uncaughtException: Bad state: future
+uncaughtException: completer
+uncaughtException: stream
+caught: zone
+uncaughtException: Invalid argument(s): then
+uncaughtException: timer
+end
+";
+
+#[test]
+#[ignore = "requires the Dart SDK sources and Node on PATH"]
+fn asynchronous_errors_are_no_rejected_promises() {
+    let directory = std::env::temp_dir().join(format!(
+        "dartforge-asynchronous-errors-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("asynchronous.dart");
+    std::fs::write(&source, ASYNCHRONOUS).unwrap();
+    std::fs::write(directory.join("handlers.cjs"), HANDLERS).unwrap();
+    for level in ["-O1", "-O2", "-O3", "-O4"] {
+        let compile = Command::new(env!("CARGO_BIN_EXE_dartforge-jsprod"))
+            .arg(&source)
+            .arg("-o")
+            .arg(directory.join("out.js"))
+            .arg(level)
+            .output()
+            .unwrap();
+        assert!(
+            compile.status.success(),
+            "{level}: {}",
+            String::from_utf8_lossy(&compile.stderr)
+        );
+        let run = Command::new("node")
+            .args(["-r", "./handlers.cjs", "out.js"])
+            .current_dir(&directory)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
+            EXPECTED,
+            "{level}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
     }
     std::fs::remove_dir_all(directory).unwrap();
 }
