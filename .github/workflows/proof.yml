@@ -185,7 +185,7 @@ jobs:
     name: native ${{ matrix.part }} (${{ matrix.os }})
     if: inputs.suite == 'all' || inputs.suite == 'native' || startsWith(github.ref_name, 'proof/native-') || startsWith(github.ref_name, 'proof/all-')
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
@@ -201,6 +201,15 @@ jobs:
             part: optimized-gc-stress
           - os: ubuntu-latest
             part: optimized-arc
+          # The ARC with the counts in the generated code. Without the audit, which moves them to the runtime.
+          - os: ubuntu-latest
+            part: prepared
+          - os: ubuntu-latest
+            part: optimized-prepared
+          - os: ubuntu-latest
+            part: optimized-prepared-gc-stress
+          - os: ubuntu-latest
+            part: optimized-prepared-audit
           # What ci.yml tests of the runtime, the JIT and the native command line.
           - os: ubuntu-latest
             part: runtime
@@ -280,9 +289,17 @@ jobs:
             arc) export DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 ;;
             optimized) mode='--native --optimize --exec-limit 120' ;;
             optimized-gc-stress) mode='--native --optimize --gc-stress --exec-limit 120' ;;
+            prepared) export DARTFORGE_MEMORY=arc DARTFORGE_ARC_PREPARED=1 ;;
+            optimized-prepared) mode='--native --optimize --exec-limit 120'; export DARTFORGE_MEMORY=arc DARTFORGE_ARC_PREPARED=1 ;;
+            optimized-prepared-gc-stress) mode='--native --optimize --gc-stress --exec-limit 120'; export DARTFORGE_MEMORY=arc DARTFORGE_ARC_PREPARED=1 ;;
+            optimized-prepared-audit) mode='--native --optimize --exec-limit 120'; export DARTFORGE_MEMORY=arc DARTFORGE_ARC_PREPARED=1 DARTFORGE_ARC_CHECK=1 ;;
             optimized-arc) mode='--native --optimize --exec-limit 120'; export DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 ;;
           esac
           bad=0
+          # Alone first: the generation of the SDK in this mode is the largest of all, and its peak is what N254 wants to lower.
+          case ${{ matrix.part }} in
+            prepared|optimized-prepared) sudo apt-get install -y -qq time > /dev/null; o=; [ ${{ matrix.part }} = prepared ] || o=--optimize; c=0; /usr/bin/time -v ./target/release/dartforge compile-native corpus/js/01_print.dart -o first.exe --memory arc $o > time.txt 2>&1 || c=$?; echo "::notice title=${{ matrix.part }} generation of the SDK::exit $c, $(grep -E 'Maximum resident|Elapsed|User time' time.txt | tr -s '\t\n' ' ')" ;;
+          esac
           for s in native js; do
             c=0; ./target/release/dartforge-differential $mode --corpus corpus/$s --jobs 3 --quiet > report-$s.txt 2> progress-$s.txt || c=$?
             line=$(grep -m1 -E '^DartForge ' report-$s.txt || true)

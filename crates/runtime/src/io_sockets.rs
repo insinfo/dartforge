@@ -871,12 +871,14 @@ fn ready_bytes(s: &std::net::TcpStream) -> i64 {
     i64::from(n)
 }
 
-/// `SynchronousSocket_CloseSync`.
+/// `SynchronousSocket_CloseSync`. The SDK declares it without a type, so the caller reads
+/// an object: `null`.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_SynchronousSocket_CloseSync(this: i64) {
+pub extern "C" fn dartforge_native_SynchronousSocket_CloseSync(this: i64) -> i64 {
     if let Some(s) = sync_socket(this) {
         s.take();
     }
+    0
 }
 
 /// `SynchronousSocket_GetPort`: the local port or the `OSError`.
@@ -956,20 +958,24 @@ pub extern "C" fn dartforge_native_SynchronousSocket_WriteList(this: i64, buffer
     }
 }
 
-/// `SynchronousSocket_ShutdownRead`.
+/// `SynchronousSocket_ShutdownRead`. The SDK declares it without a type, so the caller reads
+/// an object: `null`.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_SynchronousSocket_ShutdownRead(this: i64) {
+pub extern "C" fn dartforge_native_SynchronousSocket_ShutdownRead(this: i64) -> i64 {
     if let Some(Some(s)) = sync_socket(this) {
         let _ = s.shutdown(std::net::Shutdown::Read);
     }
+    0
 }
 
-/// `SynchronousSocket_ShutdownWrite`.
+/// `SynchronousSocket_ShutdownWrite`. The SDK declares it without a type, so the caller reads
+/// an object: `null`.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_SynchronousSocket_ShutdownWrite(this: i64) {
+pub extern "C" fn dartforge_native_SynchronousSocket_ShutdownWrite(this: i64) -> i64 {
     if let Some(Some(s)) = sync_socket(this) {
         let _ = s.shutdown(std::net::Shutdown::Write);
     }
+    0
 }
 
 // ---------------------------------------------------------------------------

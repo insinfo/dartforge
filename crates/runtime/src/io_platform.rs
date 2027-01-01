@@ -833,9 +833,10 @@ pub extern "C" fn dartforge_native_Stdout_AnsiSupported(fd: i64) -> i64 {
 // end of the program reads on every target.
 
 /// `Process_Exit`: ends the process right away (the VM uses `_exit`, without the
-/// global destructors; `std`'s standard output is flushed first).
+/// global destructors; `std`'s standard output is flushed first). The SDK declares it
+/// `Never`, which is an object in the HIR: the signature says so, and it never returns.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_Process_Exit(status: i64) {
+pub extern "C" fn dartforge_native_Process_Exit(status: i64) -> i64 {
     use std::io::Write;
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
