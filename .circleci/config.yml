@@ -160,21 +160,6 @@ jobs:
 
   # Beside `short`: a test that no longer compiles would only show in the long
   # proof. Nothing runs here, so the code is compiled without optimization.
-  short-tests:
-    executor:
-      name: rust
-      image: cimg/rust:1.86-node
-    environment:
-      CARGO_PROFILE_RELEASE_OPT_LEVEL: '0'
-    steps:
-      - prepare
-      - llvm
-      - run:
-          name: Compile the tests of the changed crates and of their dependents
-          no_output_timeout: 40m
-          command: node scripts/touched-tests.mjs
-      - save
-
   short:
     executor:
       name: rust
@@ -197,6 +182,58 @@ jobs:
           command: bash scripts/short-corpus.sh
       - store_artifacts:
           path: short-reports
+
+  lot-steps:
+    executor:
+      name: rust
+      image: cimg/rust:1.86-node
+    steps:
+      - prepare
+      - llvm
+      - run:
+          name: steps
+          no_output_timeout: 55m
+          environment:
+            CARGO_TERM_COLOR: never
+          command: bash .ci-lot/steps.sh
+      - save
+      - store_artifacts:
+          path: /tmp/r
+
+  lot-tests:
+    executor:
+      name: rust
+      image: cimg/rust:1.86-node
+    steps:
+      - prepare
+      - llvm
+      - dart_sdk_js
+      - run:
+          name: tests
+          no_output_timeout: 55m
+          environment:
+            CARGO_TERM_COLOR: never
+          command: bash .ci-lot/tests.sh
+      - save
+      - store_artifacts:
+          path: /tmp/r
+
+  lot-native:
+    executor:
+      name: rust
+      image: cimg/rust:1.86-node
+    steps:
+      - prepare
+      - llvm
+      - run:
+          name: native
+          no_output_timeout: 55m
+          environment:
+            CARGO_TERM_COLOR: never
+          command: bash .ci-lot/native.sh
+      - save
+      - store_artifacts:
+          path: /tmp/r
 
 workflows:
   tests:
@@ -226,5 +263,7 @@ workflows:
         pattern: ^circle/short-.+$
         value: << pipeline.git.branch >>
     jobs:
+      - lot-steps
       - short
-      - short-tests
+      - lot-tests
+      - lot-native

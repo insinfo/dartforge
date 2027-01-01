@@ -1,0 +1,534 @@
+diff --git a/crates/cli/src/failure.rs b/crates/cli/src/failure.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..98d545408d9cb9fe9eba61904be8bfa358f2f318
+--- /dev/null
++++ b/crates/cli/src/failure.rs
+@@ -0,0 +1,83 @@
++//! The exit codes of the commands that `dart` has too, as measured with 3.6.2
++//! and 3.14.5: `run` is `dart run`; `aot`, `compile-native` and `compile-wasm`
++//! are `dart compile exe` and `dart compile wasm`. The JavaScript compilers end
++//! every refusal with 1, as `dart compile js`, and a program that ran ends with
++//! its own code.
++use std::error::Error;
++#[cfg(feature = "native")]
++use std::path::Path;
++
++/// The arguments are not valid.
++#[cfg(feature = "native")]
++const USAGE: u8 = 64;
++/// `dart run` of a program without `main`.
++#[cfg(feature = "jit")]
++const NO_MAIN: u8 = 253;
++/// The program does not compile.
++#[cfg(feature = "native")]
++const COMPILATION: u8 = 254;
++/// The program is not a file.
++#[cfg(feature = "native")]
++const NO_FILE: u8 = 255;
++
++/// An error with the exit code of its command.
++#[derive(Debug)]
++pub struct Failure {
++    code: u8,
++    message: String,
++}
++
++impl std::fmt::Display for Failure {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str(&self.message)
++    }
++}
++
++impl Error for Failure {}
++
++/// `error` as one of the arguments, unless it says what it is.
++#[cfg(feature = "native")]
++pub fn usage(error: Box<dyn Error>) -> Box<dyn Error> {
++    if error.is::<Failure>() {
++        return error;
++    }
++    failure(USAGE, error.to_string())
++}
++
++/// An error of DartForge itself, which `dart` has no code for.
++#[cfg(feature = "native")]
++pub fn internal(error: impl ToString) -> Box<dyn Error> {
++    failure(1, error.to_string())
++}
++
++/// `message` ended the compilation of `input`.
++#[cfg(feature = "native")]
++pub fn compilation(input: &Path, message: String) -> Box<dyn Error> {
++    let code = if input.is_file() {
++        COMPILATION
++    } else {
++        NO_FILE
++    };
++    failure(code, message)
++}
++
++/// [`compilation`] for `run`, which has a code of its own for a program
++/// without `main`.
++#[cfg(feature = "jit")]
++pub fn run(input: &Path, message: String) -> Box<dyn Error> {
++    if message.contains(dartforge_emit_native::NO_MAIN) {
++        return failure(NO_MAIN, message);
++    }
++    compilation(input, message)
++}
++
++#[cfg(feature = "native")]
++fn failure(code: u8, message: String) -> Box<dyn Error> {
++    Box::new(Failure { code, message })
++}
++
++/// The exit code of a command that ended with `error`: 1 unless it is a
++/// [`Failure`].
++pub fn code(error: &(dyn Error + 'static)) -> u8 {
++    error.downcast_ref::<Failure>().map_or(1, |f| f.code)
++}
+diff --git a/crates/cli/src/jit.rs b/crates/cli/src/jit.rs
+index c3d8e36aabff57990f0a802a395ead45f5880e1a..9dfd1e63bb57faec2b207dd807fcabd93fae64c4 100644
+--- a/crates/cli/src/jit.rs
++++ b/crates/cli/src/jit.rs
+@@ -10,6 +10,7 @@
+ //! Both commands consume the **same** LLVM IR that `dartforge aot` hands to
+ //! Clang (`dartforge_emit_native::emit_ir`). See `docs/JIT.md`.
+ #![cfg_attr(not(feature = "jit"), allow(unused))]
++use crate::failure;
+ use std::path::{Path, PathBuf};
+ 
+ type Outcome = Result<(), Box<dyn std::error::Error>>;
+@@ -233,6 +234,11 @@ fn sdk_library(ir: &str, sdk: Option<&Path>) -> Result<Option<PathBuf>, String>
+ /// phases of the emission and of the JIT (`docs/JIT.md`, «Medição por fase»).
+ #[cfg(feature = "jit")]
+ pub fn run(args: &[std::ffi::OsString]) -> Outcome {
++    run_program(args).map_err(failure::usage)
++}
++
++#[cfg(feature = "jit")]
++fn run_program(args: &[std::ffi::OsString]) -> Outcome {
+     crate::native::set_memory_policy("tracing")?;
+     let usage = "usage: dartforge run [--sdk <lib>] [--packages <package_config.json>] [--timings] [--enable-asserts] [--memory=tracing|arc] [-Dname=value] [--language-version x.y] [--enable-experiment=a,b] <input.dart> [--] [<main arguments>…]\n       dartforge run --ir <program.ll> [--timings] [--] [<main arguments>…]\n  --enable-asserts  runs the asserts (off by default, as in `dart run`)";
+     let mut language = dartforge_elements::sdk::LanguageOptions::default();
+@@ -297,7 +303,10 @@ pub fn run(args: &[std::ffi::OsString]) -> Outcome {
+     let flags = jit_flags(enable_asserts);
+     program_args.extend(explicit_args);
+     if let Some(input) = &input {
+-        publish_package_config(input, packages.as_deref())?;
++        publish_package_config(input, packages.as_deref()).map_err(|e| {
++            let name = packages.as_deref().unwrap_or(input).display();
++            failure::compilation(input, format!("Error when reading '{name}': {e}"))
++        })?;
+     }
+     dartforge_jit::set_arguments(program_args);
+     if let Some(input) = &input {
+@@ -312,16 +321,19 @@ pub fn run(args: &[std::ffi::OsString]) -> Outcome {
+                 packages.as_deref(),
+                 &language,
+                 flags,
+-            )?;
++            )
++            .map_err(|e| failure::run(&input, e))?;
+             let times = ir.times;
+             (ir.text, Some(times))
+         }
+         (None, Some(file)) => {
+-            let ir = std::fs::read_to_string(&file)
+-                .map_err(|e| format!("could not read {}: {e}", file.display()))?;
+-            if let (Some(asked), Some(recorded)) =
+-                (enable_asserts, dartforge_emit_native::ir_dart_flags(&ir)?)
+-                && asked != recorded.enable_asserts
++            let ir = std::fs::read_to_string(&file).map_err(|e| {
++                failure::internal(format!("could not read {}: {e}", file.display()))
++            })?;
++            if let (Some(asked), Some(recorded)) = (
++                enable_asserts,
++                dartforge_emit_native::ir_dart_flags(&ir).map_err(failure::internal)?,
++            ) && asked != recorded.enable_asserts
+             {
+                 return Err(format!(
+                     "{} was compiled with the asserts {}; compile the source again to change them",
+@@ -336,9 +348,9 @@ pub fn run(args: &[std::ffi::OsString]) -> Outcome {
+     };
+     let prepare_ir = prepare_started.map(|started| started.elapsed());
+     let sdk_started = timings.then(std::time::Instant::now);
+-    let sdk_dll = sdk_library(&ir, sdk.as_deref())?;
++    let sdk_dll = sdk_library(&ir, sdk.as_deref()).map_err(failure::internal)?;
+     let sdk_library = sdk_started.map(|started| started.elapsed());
+-    let report = dartforge_jit::run_ir_with(&ir, sdk_dll.as_deref())?;
++    let report = dartforge_jit::run_ir_with(&ir, sdk_dll.as_deref()).map_err(failure::internal)?;
+     use std::io::Write;
+     let _ = std::io::stdout().flush();
+     if timings {
+@@ -581,6 +593,9 @@ pub fn reload(args: &[std::ffi::OsString]) -> Outcome {
+                 &language,
+                 flags,
+             ) {
++                Err(error) if once && generation == 0 => {
++                    return Err(failure::run(&input, error));
++                }
+                 Err(error) => {
+                     eprintln!("[reload] compilation error:\n{error}");
+                     if generation == 0 {
+@@ -646,21 +661,20 @@ pub fn reload(args: &[std::ffi::OsString]) -> Outcome {
+                 }
+             }
+         }
+-        if let Some(current) = child.as_mut() {
+-            if !end_reported && let Some(status) = current.try_wait()? {
+-                end_reported = true;
+-                let code = status.code().unwrap_or(-1);
+-                eprintln!("[reload] generation {generation} ended with code {code}");
+-                if once {
+-                    if code != 0 {
+-                        drop(temp);
+-                        std::process::exit(code);
+-                    }
+-                    return Ok(());
++        if let Some(current) = child.as_mut()
++            && !end_reported
++            && let Some(status) = current.try_wait()?
++        {
++            end_reported = true;
++            let code = status.code().unwrap_or(-1);
++            eprintln!("[reload] generation {generation} ended with code {code}");
++            if once {
++                if code != 0 {
++                    drop(temp);
++                    std::process::exit(code);
+                 }
++                return Ok(());
+             }
+-        } else if once && generation == 0 {
+-            return Err("the first compilation failed".into());
+         }
+         std::thread::sleep(std::time::Duration::from_millis(interval_ms));
+     }
+@@ -779,7 +793,7 @@ fn live_reload(
+                         dartforge_jit::JitSession::new_for_ir_with(&ir.text, sdk_dll.as_deref())?;
+                     break (session, ir);
+                 }
+-                Err(error) if once => return Err(error.into()),
++                Err(error) if once => return Err(failure::run(input, error)),
+                 Err(error) => {
+                     eprintln!("[reload] compilation error:\n{error}");
+                     eprintln!("[reload] no generation running; waiting for the next edit");
+diff --git a/crates/cli/src/main.rs b/crates/cli/src/main.rs
+index f9163e733fbf0c347609b8fbad5982209bc32c6c..8f89304279d3d57ca7127d9288e442f157a9a7d4 100644
+--- a/crates/cli/src/main.rs
++++ b/crates/cli/src/main.rs
+@@ -2,6 +2,7 @@
+ use std::{env, path::PathBuf, process::ExitCode};
+ mod analyze;
+ mod engine;
++mod failure;
+ mod format;
+ mod jit;
+ mod macros;
+@@ -25,7 +26,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
+     #[cfg(feature = "native")]
+     let args = {
+         let mut args = args;
+-        native::select_destination(&mut args)?;
++        native::select_destination(&mut args).map_err(failure::usage)?;
+         args
+     };
+     if args.first().is_some_and(|arg| arg == "abi-info") {
+@@ -140,7 +141,7 @@ fn command() -> ExitCode {
+         Ok(()) => ExitCode::SUCCESS,
+         Err(e) => {
+             eprintln!("error: {e}");
+-            ExitCode::FAILURE
++            ExitCode::from(failure::code(&*e))
+         }
+     }
+ }
+diff --git a/crates/cli/src/native.rs b/crates/cli/src/native.rs
+index b0b795369e288d5d8045898191c24289166c8a17..87fd3489c5a968ce41d377fd6f1365cddfb9f46a 100644
+--- a/crates/cli/src/native.rs
++++ b/crates/cli/src/native.rs
+@@ -6,6 +6,9 @@
+ #![cfg_attr(not(feature = "native"), allow(unused))]
+ use std::{fs, path::PathBuf};
+ 
++#[cfg(feature = "native")]
++use crate::failure;
++
+ type Outcome = Result<(), Box<dyn std::error::Error>>;
+ 
+ #[cfg(not(feature = "native"))]
+@@ -185,6 +188,11 @@ fn dart_flags(optimize: bool, enable_asserts: bool) -> dartforge_emit_native::Da
+ /// instead of accepted and ignored, because silently not doing what the flag
+ /// says is worse than not having the flag.
+ pub fn aot(args: &[std::ffi::OsString]) -> Outcome {
++    compile_aot(args).map_err(failure::usage)
++}
++
++#[cfg(feature = "native")]
++fn compile_aot(args: &[std::ffi::OsString]) -> Outcome {
+     // The CLI option selects ARC; an inherited environment does not change the default.
+     set_memory_policy("tracing")?;
+     set_subsystem("console")?;
+@@ -316,6 +324,7 @@ pub fn aot(args: &[std::ffi::OsString]) -> Outcome {
+ 
+     // Large stack: the lowering recurses over the AST and real programs
+     // overflow the main thread's default 8 MiB stack.
++    let entry = input.clone();
+     std::thread::Builder::new()
+         .stack_size(1 << 30)
+         .spawn(move || {
+@@ -339,14 +348,20 @@ pub fn aot(args: &[std::ffi::OsString]) -> Outcome {
+                     .map_err(|e| e.to_string())
+             })
+         })
+-        .map_err(|e| e.to_string())?
++        .map_err(failure::internal)?
+         .join()
+-        .map_err(|_| "the AOT compilation aborted".to_string())??;
++        .unwrap_or_else(|_| Err("the AOT compilation aborted".to_string()))
++        .map_err(|e| failure::compilation(&entry, e))?;
+     Ok(())
+ }
+ 
+ #[cfg(feature = "native")]
+-pub fn run_compile_native(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
++pub fn run_compile_native(args: &[std::ffi::OsString]) -> Outcome {
++    compile_native(args).map_err(failure::usage)
++}
++
++#[cfg(feature = "native")]
++fn compile_native(args: &[std::ffi::OsString]) -> Outcome {
+     set_memory_policy("tracing")?;
+     set_subsystem("console")?;
+     use dartforge_elements::sdk::LanguageOptions;
+@@ -536,9 +551,10 @@ pub fn run_compile_native(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std
+                     .map_err(|e| e.to_string())
+             })
+         })
+-        .map_err(|e| e.to_string())?
++        .map_err(failure::internal)?
+         .join()
+-        .map_err(|_| "the native compilation aborted".to_string())??;
++        .unwrap_or_else(|_| Err("the native compilation aborted".to_string()))
++        .map_err(|e| failure::compilation(&input, e))?;
+ 
+     Ok(())
+ }
+@@ -560,7 +576,12 @@ const NATIVE_ONLY_OPTIONS: [&str; 5] = [
+ /// the counterpart of `dart compile wasm`. The destination was selected before
+ /// (`select_destination`); the pipeline is `compile-native`'s, without the
+ /// options of a native executable.
+-pub fn run_compile_wasm(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
++pub fn run_compile_wasm(args: &[std::ffi::OsString]) -> Outcome {
++    compile_wasm(args).map_err(failure::usage)
++}
++
++#[cfg(feature = "native")]
++fn compile_wasm(args: &[std::ffi::OsString]) -> Outcome {
+     let usage = "usage: dartforge compile-wasm <input.dart> -o <module.wasm> [--optimize] [--enable-asserts] [--debug] [--timings] [--exceptions check|tables] [--sdk <lib>] [--packages <package_config.json>] [--dartforge-contracts verify|ignore] [-Dname=value] [--language-version x.y] [--enable-experiment=a,b]
+        dartforge compile-wasm <input.dart> --emit-ir -o <output.ll> [--digest] [...]
+   WebAssembly over a 32-bit linear memory with DartForge's own collector, no
+@@ -589,7 +610,7 @@ pub fn run_compile_wasm(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::
+     if !args.iter().any(|a| a == "--optimize") {
+         args.push("--optimize".into());
+     }
+-    run_compile_native(&args)
++    compile_native(&args)
+ }
+ 
+ #[cfg(feature = "native")]
+@@ -626,6 +647,7 @@ fn emit_native_ir(command: IrEmission) -> Outcome {
+         contracts,
+         flags,
+     } = command;
++    let entry = input.clone();
+     let ir = std::thread::Builder::new()
+         .stack_size(1 << 30)
+         .spawn(move || {
+@@ -646,15 +668,19 @@ fn emit_native_ir(command: IrEmission) -> Outcome {
+                 dartforge_emit_native::emit_ir_with_flags(&input, &options, flags)
+             })
+         })
+-        .map_err(|e| e.to_string())?
++        .map_err(failure::internal)?
+         .join()
+-        .map_err(|_| "the LLVM IR emission aborted".to_string())??;
++        .unwrap_or_else(|_| Err("the LLVM IR emission aborted".to_string()))
++        .map_err(|e| failure::compilation(&entry, e))?;
+     if timings {
+         eprintln!("--- Native Emission Timings ---");
+         ir.print_times();
+     }
+     if let Some(out) = out {
+-        fs::write(&out, &ir.text).map_err(|e| format!("failed to write {}: {e}", out.display()))?;
++        let unwritten = |path: &std::path::Path, e| {
++            failure::compilation(&entry, format!("failed to write {}: {e}", path.display()))
++        };
++        fs::write(&out, &ir.text).map_err(|e| unwritten(&out, e))?;
+         let mut report = ir.contracts.json().clone();
+         report["artifact"] = serde_json::json!({
+             "kind": "llvm_ir", "path": out.display().to_string(),
+@@ -662,7 +688,7 @@ fn emit_native_ir(command: IrEmission) -> Outcome {
+         });
+         let manifest = dartforge_emit_native::contracts::manifest_path(&out);
+         fs::write(&manifest, serde_json::to_vec_pretty(&report)?)
+-            .map_err(|e| format!("failed to write {}: {e}", manifest.display()))?;
++            .map_err(|e| unwritten(&manifest, e))?;
+     }
+     if digest {
+         let r = dartforge_emit_native::summary::IrSummary::of(&ir.text);
+diff --git a/crates/cli/tests/exit_codes.rs b/crates/cli/tests/exit_codes.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f5e19cb17520eb328118feca984d17f1142688e2
+--- /dev/null
++++ b/crates/cli/tests/exit_codes.rs
+@@ -0,0 +1,118 @@
++//! The exit codes of `run`, `aot`, `compile-native` and `compile-wasm`, those
++//! that `dart run`, `dart compile exe` and `dart compile wasm` 3.6.2 and 3.14.5
++//! give for the same programs; `compile-js` keeps the 1 of `dart compile js`.
++#![cfg(feature = "native")]
++
++use std::path::{Path, PathBuf};
++use std::process::Command;
++
++struct Directory(PathBuf);
++impl Drop for Directory {
++    fn drop(&mut self) {
++        let _ = std::fs::remove_dir_all(&self.0);
++    }
++}
++
++fn directory(name: &str) -> Directory {
++    let d = std::env::temp_dir().join(format!("dartforge-exit-{name}-{}", std::process::id()));
++    std::fs::create_dir_all(&d).unwrap();
++    Directory(d)
++}
++
++fn code(at: &Path, args: &[&str]) -> (Option<i32>, String) {
++    let output = Command::new(env!("CARGO_BIN_EXE_dartforge"))
++        .args(args)
++        .current_dir(at)
++        .output()
++        .unwrap();
++    (
++        output.status.code(),
++        String::from_utf8_lossy(&output.stderr).into_owned(),
++    )
++}
++
++#[test]
++fn invalid_arguments_end_with_64() {
++    let d = directory("usage");
++    let mut commands: Vec<&[&str]> = vec![
++        &["aot"],
++        &["aot", "a.dart", "a.exe", "--nope"],
++        &["aot", "a.dart", "a.exe", "--memory=wrong"],
++        &["aot", "a.dart", "a.exe", "--target=wrong"],
++        &["compile-native", "a.dart"],
++        &["compile-wasm"],
++        &["compile-wasm", "a.dart", "-o", "a.wasm", "--cpu=native"],
++    ];
++    if cfg!(feature = "jit") {
++        commands.push(&["run"]);
++        commands.push(&["run", "--memory=wrong", "a.dart"]);
++    }
++    for args in commands {
++        let (code, stderr) = code(&d.0, args);
++        assert_eq!(code, Some(64), "{args:?}: {stderr}");
++    }
++    assert_eq!(code(&d.0, &["compile-js"]).0, Some(1));
++}
++
++#[test]
++#[ignore = "requires the Dart 3.6.2 SDK and LLVM"]
++fn refused_programs_and_programs_that_ran() {
++    let d = directory("programs");
++    let write = |name: &str, text: &str| std::fs::write(d.0.join(name), text).unwrap();
++    write("type.dart", "void main() { int x = 'a'; }");
++    write("syntax.dart", "void main( {");
++    write("import.dart", "import 'nope.dart'; void main() {}");
++    write("no_main.dart", "int notMain = 1;");
++    write("ok.dart", "void main() {}");
++    write("throw.dart", "void main() { throw 'x'; }");
++    write("exit.dart", "import 'dart:io'; void main() { exit(3); }");
++    write(
++        "code.dart",
++        "import 'dart:io'; void main() { exitCode = 7; }",
++    );
++    write("bad.json", "{bad");
++    std::fs::create_dir(d.0.join("folder.dart")).unwrap();
++    // The program, the code of `run`, of the compilers and of `compile-js`.
++    for (program, run, compile, js) in [
++        ("type.dart", 254, 254, 1),
++        ("syntax.dart", 254, 254, 1),
++        ("import.dart", 254, 254, 1),
++        ("missing.dart", 255, 255, 1),
++        ("folder.dart", 255, 255, 1),
++        ("no_main.dart", 253, 254, 0),
++        ("throw.dart", 255, 0, 0),
++        ("exit.dart", 3, 0, 0),
++        ("code.dart", 7, 0, 0),
++        ("ok.dart", 0, 0, 0),
++    ] {
++        let mut commands: Vec<(Vec<&str>, i32)> = vec![
++            (vec!["aot", program, "a.exe"], compile),
++            (vec!["compile-native", program, "-o", "n.exe"], compile),
++            (vec!["compile-wasm", program, "-o", "w.wasm"], compile),
++            (vec!["compile-js", program, "-o", "js"], js),
++        ];
++        if cfg!(feature = "jit") {
++            commands.push((vec!["run", program], run));
++        }
++        for (args, expected) in commands {
++            let (code, stderr) = code(&d.0, &args);
++            assert_eq!(code, Some(expected), "{args:?}: {stderr}");
++        }
++    }
++    let mut commands = vec![vec!["aot", "ok.dart", "a.exe"]];
++    if cfg!(feature = "jit") {
++        commands.push(vec!["run"]);
++    }
++    for packages in ["bad.json", "none.json"] {
++        for command in &commands {
++            let mut args = command.clone();
++            args.extend(["--packages", packages]);
++            if command[0] == "run" {
++                args.push("ok.dart");
++            }
++            let (code, stderr) = code(&d.0, &args);
++            assert_eq!(code, Some(254), "{args:?}: {stderr}");
++            assert!(stderr.contains(packages), "{args:?}: {stderr}");
++        }
++    }
++}
+diff --git a/crates/emit_native/src/lib.rs b/crates/emit_native/src/lib.rs
+index 854230916462751444489ecabac305a742acb209..c80355414021acf2a2d1f6ee7a65b264d48dbf52 100644
+--- a/crates/emit_native/src/lib.rs
++++ b/crates/emit_native/src/lib.rs
+@@ -403,6 +403,10 @@ pub fn emit_ir(entry: &Path, options: &CompileOptions) -> Result<EmittedIr, Stri
+     emit_ir_with(entry, options)
+ }
+ 
++/// What the error of a program without `main` says: `dart run` has an exit code
++/// of its own for it.
++pub const NO_MAIN: &str = "the program does not define a `main` function";
++
+ /// The `lib/` of the Dart SDK: what [`SdkLayout::discover`] finds (the environment
+ /// variable, the distribution, the `dart` on `PATH`), or the error that says how
+ /// to point to it.
+@@ -865,11 +869,9 @@ fn emit_ir_internal(
+     // function defined"). On reload, it is the file read in the middle of a
+     // write (empty), which cannot become a generation.
+     if ctx.entry_main.is_none() {
+-        return Err(
+-            "compile error: the program does not define a `main` function \
+-                    (Invoked Dart programs must have a 'main' function defined)"
+-                .to_string(),
+-        );
++        return Err(format!(
++            "compile error: {NO_MAIN} (Invoked Dart programs must have a 'main' function defined)"
++        ));
+     }
+     // The ids of the SDK classes are those of the compiled SDK, not those of what this
+     // program loaded (`context::IdTable`).

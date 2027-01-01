@@ -16,10 +16,6 @@ pub struct PackageInfo {
     /// The package's `languageVersion`: the default version of its libraries
     /// (`docs/VERSOES-LINGUAGEM.md`). `None` when the entry does not have one.
     pub language_version: Option<LanguageVersion>,
-    /// The text of `languageVersion` when it exists but is not `x.y`: it is a
-    /// compile error for the package's libraries (the CFE says
-    /// `LanguageVersionInvalidInDotPackages`).
-    pub invalid_language_version: Option<String>,
 }
 
 /// Mapping of packages to their directories and language versions.
@@ -228,8 +224,11 @@ impl PackageConfig {
     /// Finds the `package_config.json` file, searching from the directory of
     /// `entry` and walking up the directory tree.
     pub fn discover(entry: &Path) -> Option<PathBuf> {
-        let parent = if crate::fs_cache::is_dir(entry) {
-            entry
+        // `main.dart` and `../../x/main.dart` have the directories above the
+        // current one too, which their text does not name.
+        let entry = crate::load::normalize(&std::path::absolute(entry).ok()?);
+        let parent = if crate::fs_cache::is_dir(&entry) {
+            entry.as_path()
         } else {
             entry.parent()?
         };
@@ -252,8 +251,8 @@ impl PackageConfig {
     /// [`crate::fs_cache::clear`] and [`crate::fs_cache::forget`] invalidate it.
     ///
     /// # Errors
-    /// Returns a message on I/O failure, invalid JSON or a `configVersion`
-    /// other than 2.
+    /// Returns a message on I/O failure or on anything that
+    /// `package:package_config` refuses in the file ([`read_packages`]).
     pub fn load(path: &Path) -> Result<Self, String> {
         type Cache = HashMap<
             PathBuf,
@@ -284,8 +283,13 @@ impl PackageConfig {
             return Ok(c.clone());
         }
         let text = std::fs::read_to_string(path)
-            .map_err(|e| format!("could not read {}: {e}", path.display()))?;
-        let loaded = Self::load_text(path, &text)?;
+            .map_err(|e| format!("Error when reading '{}': {e}", path.display()))?;
+        let loaded = Self::load_text(path, &text).map_err(|e| {
+            format!(
+                "Problem in packages configuration file '{}': {e}",
+                path.display()
+            )
+        })?;
         if let Some(stamp) = stamp {
             cache
                 .lock()
@@ -299,88 +303,30 @@ impl PackageConfig {
     }
 
     fn load_text(path: &Path, text: &str) -> Result<Self, String> {
-        let json: serde_json::Value = serde_json::from_str(text)
-            .map_err(|e| format!("invalid JSON in {}: {e}", path.display()))?;
-
-        if json.get("configVersion").and_then(|v| v.as_u64()) != Some(2) {
-            return Err(format!("configVersion of {} must be 2", path.display()));
-        }
-
-        let entries = json
-            .get("packages")
-            .and_then(|v| v.as_array())
-            .ok_or_else(|| format!("field 'packages' missing in {}", path.display()))?;
-
-        let canonical_dir = path
+        // The parent of a bare file name is the empty path, not a directory.
+        let parent = path
             .parent()
-            .and_then(|p| canonicalize(p).ok())
-            .unwrap_or_else(|| path.parent().unwrap_or(Path::new(".")).to_path_buf());
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let canonical_dir = canonicalize(parent)
+            .or_else(|_| std::path::absolute(parent))
+            .unwrap_or_else(|_| parent.to_path_buf());
         let base_url = Url::from_directory_path(&canonical_dir)
             .map_err(|_| format!("invalid path for URL: {}", canonical_dir.display()))?;
-
-        let mut packages = HashMap::new();
-        for entry in entries {
-            let name = entry
-                .get("name")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| format!("package without a name in {}", path.display()))?;
-
-            let root_str = entry
-                .get("rootUri")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| format!("package '{name}' without rootUri in {}", path.display()))?;
-            // `rootUri` is a directory but pub writes it without a trailing `/`
-            // (`.../collection-1.19.1`); without the slash, `join("lib/")` would replace
-            // the last segment instead of descending into it.
-            let root_dir = if root_str.ends_with('/') {
-                root_str.to_string()
-            } else {
-                format!("{root_str}/")
-            };
-            let root_uri = base_url
-                .join(&root_dir)
-                .map_err(|e| format!("invalid rootUri in '{name}': {e}"))?;
-
-            let package_str = entry
-                .get("packageUri")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            // Makes sure package_uri ends with '/' so child files can be joined
-            let normalized_pkg = if package_str.is_empty() || package_str.ends_with('/') {
-                package_str.to_string()
-            } else {
-                format!("{package_str}/")
-            };
-            let package_uri = root_uri
-                .join(&normalized_pkg)
-                .map_err(|e| format!("invalid packageUri in '{name}': {e}"))?;
-
-            // Package files share the canonical directory identity of entry files
-            // and editor overlays. Resolve directory links once per configuration;
-            // existing and unsaved children then use the same lexical base.
-            let package_uri = package_uri
-                .to_file_path()
-                .ok()
-                .and_then(|path| Url::from_directory_path(canonical_package_directory(&path)).ok())
-                .unwrap_or(package_uri);
-
-            let version_text = entry.get("languageVersion").and_then(|v| v.as_str());
-            let language_version = version_text.and_then(LanguageVersion::parse);
-            let invalid_language_version = version_text
-                .filter(|_| language_version.is_none())
-                .map(str::to_string);
-
-            packages.insert(
-                name.to_string(),
-                PackageInfo {
-                    name: name.to_string(),
-                    root_uri,
-                    package_uri,
-                    language_version,
-                    invalid_language_version,
-                },
-            );
-        }
+        let packages: HashMap<String, PackageInfo> = read_packages(text, &base_url)?
+            .into_iter()
+            .map(|mut p| {
+                // Package files share the canonical directory identity of entry files
+                // and editor overlays. Resolve directory links once per configuration;
+                // existing and unsaved children then use the same lexical base.
+                if let Some(url) = p.package_uri.to_file_path().ok().and_then(|path| {
+                    Url::from_directory_path(canonical_package_directory(&path)).ok()
+                }) {
+                    p.package_uri = url;
+                }
+                (p.name.clone(), p)
+            })
+            .collect();
 
         let mut root_dirs: Vec<(String, PathBuf)> = packages
             .values()
@@ -493,14 +439,157 @@ impl PackageConfig {
                 }
             }
 
-            let origin = self
-                .origin
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "configuration not found".to_string());
-            Err(format!("package '{pkg_name}' not mapped in {origin}"))
+            Err(match &self.origin {
+                Some(origin) => {
+                    format!("package '{pkg_name}' not mapped in {}", origin.display())
+                }
+                None => format!("package '{pkg_name}' not mapped: no package configuration"),
+            })
         }
     }
+}
+
+/// The packages of a `package_config.json` in `base`, with the rules of
+/// `package:package_config` (`parsePackageConfigJson`, `SimplePackage.validate`
+/// and `TriePackageTree`), which the official tools read the file with. Any
+/// error discards the whole file: the compilers refuse the program and the
+/// analyzer goes on without packages.
+///
+/// # Errors
+/// The message of the first problem.
+fn read_packages(text: &str, base: &Url) -> Result<Vec<PackageInfo>, String> {
+    // Dart's UTF-8 decoder drops the byte order mark.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let json: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let file = json.as_object().ok_or("value is not a JSON object")?;
+    let version = file
+        .get("configVersion")
+        .ok_or("Missing configVersion entry")?;
+    if !version.is_i64() && !version.is_u64() {
+        return Err("configVersion is not a JSON int".to_string());
+    }
+    if !matches!(version.as_u64(), Some(1 | 2)) {
+        return Err("configVersion must be in the range 1 to 2".to_string());
+    }
+    let entries = file
+        .get("packages")
+        .ok_or("Missing packages list")?
+        .as_array()
+        .ok_or("packages is not a JSON array")?;
+    let mut packages = Vec::with_capacity(entries.len());
+    for entry in entries {
+        packages.push(read_package(entry, base)?);
+    }
+    packages.sort_by(|a, b| a.root_uri.as_str().cmp(b.root_uri.as_str()));
+    let mut names = std::collections::HashSet::new();
+    // The packages by scheme and path of the root, which end in `/`.
+    let mut roots: HashMap<(&str, &str), &PackageInfo> = HashMap::new();
+    for p in &packages {
+        if !names.insert(p.name.as_str()) {
+            return Err(format!("Duplicate package name '{}'", p.name));
+        }
+        let (scheme, path) = (p.root_uri.scheme(), p.root_uri.path());
+        for (end, _) in path.match_indices('/') {
+            let Some(outer) = roots.get(&(scheme, &path[..=end])) else {
+                continue;
+            };
+            if end + 1 == path.len() {
+                return Err(format!(
+                    "Packages {} and {} have the same root directory: {}",
+                    p.name, outer.name, p.root_uri
+                ));
+            }
+            if outer.package_uri.as_str().starts_with(p.root_uri.as_str()) {
+                return Err(format!(
+                    "Package {} is inside the root of package {1}, and the package root of {1} is inside the root of {0}",
+                    p.name, outer.name
+                ));
+            }
+        }
+        roots.insert((scheme, path), p);
+    }
+    Ok(packages)
+}
+
+/// One entry of the list `packages` ([`read_packages`]).
+fn read_package(entry: &serde_json::Value, base: &Url) -> Result<PackageInfo, String> {
+    let entry = entry
+        .as_object()
+        .ok_or("package entry is not a JSON object")?;
+    let name = entry
+        .get("name")
+        .ok_or("Missing name entry")?
+        .as_str()
+        .ok_or("name is not a JSON string")?;
+    let string = |key: &str| match entry.get(key) {
+        None => Ok(None),
+        Some(v) => v
+            .as_str()
+            .map(Some)
+            .ok_or_else(|| format!("{key} of package {name} is not a JSON string")),
+    };
+    let root = string("rootUri")?.ok_or("Missing rootUri entry")?;
+    let package = string("packageUri")?;
+    let language_version = string("languageVersion")?
+        .map(read_language_version)
+        .transpose()?;
+    // `checkPackageName`: the characters that a path segment has unescaped, and
+    // at least one that is not a dot.
+    let valid = |c: u8| c.is_ascii_alphanumeric() || b"!$&'()*+,-.;=@_~".contains(&c);
+    if !name.bytes().all(valid) || name.bytes().all(|c| c == b'.') {
+        return Err(format!("Not a valid package name: '{name}'"));
+    }
+    // `base` joined with the text, as a directory: pub writes `rootUri` without
+    // the trailing `/` (`.../collection-1.19.1`).
+    let directory = |base: &Url, text: &str| -> Result<Url, String> {
+        let mut url = base
+            .join(text)
+            .map_err(|e| format!("In package {name}: {e}: '{text}'"))?;
+        if url.scheme() == "package" {
+            return Err(format!("In package {name}: Must not be a package URI"));
+        }
+        if url.query().is_some() || url.fragment().is_some() || url.cannot_be_a_base() {
+            return Err(format!(
+                "In package {name}: Not an absolute URI with no query or fragment with a path ending in /"
+            ));
+        }
+        if !url.path().ends_with('/') {
+            let path = format!("{}/", url.path());
+            url.set_path(&path);
+        }
+        Ok(url)
+    };
+    let root_uri = directory(base, root)?;
+    let package_uri = match package {
+        Some(text) => directory(&root_uri, text)?,
+        None => root_uri.clone(),
+    };
+    if !package_uri.as_str().starts_with(root_uri.as_str()) {
+        return Err(format!(
+            "In package {name}: The package URI root is not below the package root"
+        ));
+    }
+    Ok(PackageInfo {
+        name: name.to_string(),
+        root_uri,
+        package_uri,
+        language_version,
+    })
+}
+
+/// `parseLanguageVersion` of `package:package_config`: two numerals without
+/// sign, spaces or leading zeros, with a dot between them.
+fn read_language_version(text: &str) -> Result<LanguageVersion, String> {
+    let numeral = |s: &str| {
+        !s.is_empty()
+            && s.bytes().all(|c| c.is_ascii_digit())
+            && (s == "0" || !s.starts_with('0'))
+            && s.parse::<u32>().is_ok_and(|n| n <= 0x7FFF_FFFF)
+    };
+    text.split_once('.')
+        .filter(|(major, minor)| numeral(major) && numeral(minor))
+        .and_then(|_| LanguageVersion::parse(text))
+        .ok_or_else(|| format!("Not a valid language version: '{text}'"))
 }
 
 #[cfg(test)]

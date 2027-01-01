@@ -110,10 +110,7 @@ fn escape_error(b: &[u8]) -> Option<&'static str> {
 impl Parser<'_> {
     /// `parseExpression`.
     pub(super) fn expression(&mut self) -> R<NodeId> {
-        self.enter_()?;
-        let r = self.inner_expression();
-        self.leave();
-        r
+        self.in_expression(Self::inner_expression)
     }
 
     fn inner_expression(&mut self) -> R<NodeId> {

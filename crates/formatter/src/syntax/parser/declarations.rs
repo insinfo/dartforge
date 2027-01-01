@@ -2064,14 +2064,13 @@ impl Parser<'_> {
         if self.kw(self.pos, Keyword::Throw) {
             return self.expression_without_cascade();
         }
-        self.enter_()?;
-        let r = self.precedence(
-            super::prec::ASSIGNMENT,
-            true,
-            super::expressions::ConstCtx::NoneKind,
-        );
-        self.leave();
-        let r = r?;
+        let r = self.in_expression(|p| {
+            p.precedence(
+                super::prec::ASSIGNMENT,
+                true,
+                super::expressions::ConstCtx::NoneKind,
+            )
+        })?;
         self.without_super(r)?;
         Ok(r)
     }

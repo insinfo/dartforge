@@ -198,7 +198,7 @@ fn in_parallel(functions: &mut [Function], pass: &(dyn Fn(&mut Function) -> bool
             .map(|_| {
                 let (chunks, next_item) = (&chunks, &next_item);
                 std::thread::Builder::new()
-                    .stack_size(64 << 20)
+                    .stack_size(dartforge_elements::parallel::STACK)
                     .spawn_scoped(s, move || {
                         let mut changed = false;
                         loop {
