@@ -1135,15 +1135,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // static type is `dynamic`, so nobody checked the argument. The
                 // entry of the operator has to. Two numbers have an instruction,
                 // except a `double` with an operator of `int` alone.
-                let bits = matches!(
-                    op,
-                    BinaryOp::BitAnd
-                        | BinaryOp::BitOr
-                        | BinaryOp::BitXor
-                        | BinaryOp::Shl
-                        | BinaryOp::Shr
-                        | BinaryOp::UShr
-                );
+                let bits = Self::int_operator(*op);
                 let direct = |t: Type| t == Type::I64 || !bits && Self::is_numeric_scalar(t);
                 if l_ty.is_none_or(|t| t == self.ctx.core.dynamic_)
                     && !matches!(op, BinaryOp::Eq | BinaryOp::NotEq)

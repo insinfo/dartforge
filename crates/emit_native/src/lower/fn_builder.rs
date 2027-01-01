@@ -1863,13 +1863,28 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.set_block(normal_div_block);
     }
 
-    /// Operator of a compound assignment (`a op= b`).
+    /// The operators of `int` whose parameter is an `int`, and not a `num`.
+    pub(super) fn int_operator(op: BinaryOp) -> bool {
+        matches!(
+            op,
+            BinaryOp::BitAnd
+                | BinaryOp::BitOr
+                | BinaryOp::BitXor
+                | BinaryOp::Shl
+                | BinaryOp::Shr
+                | BinaryOp::UShr
+        )
+    }
+
+    /// Operator of a compound assignment (`a op= b`). `right_int`: the static type
+    /// of `b` is `int`.
     pub fn lower_binary_op_helper(
         &mut self,
         op: BinaryOp,
         lop: Operand,
         rop: Operand,
         admits_smi: bool,
+        right_int: bool,
     ) -> Operand {
         // The current value in `Ref` may be a `String`, a nullable number or
         // another object. The type of the right operand does not prove that it is
@@ -1887,7 +1902,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 },
                 Type::F64,
             )
-        } else if tr == Type::Ref && tl == Type::I64 {
+        } else if tr == Type::Ref && tl == Type::I64 && (right_int || Self::int_operator(op)) {
+            // Any other operator of `int` takes a `num` (`x ~/= 2.5`).
             self.coerce(rop, tl)
         } else {
             rop

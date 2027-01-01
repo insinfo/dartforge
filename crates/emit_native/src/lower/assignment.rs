@@ -156,13 +156,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let ty = self.operand_type(&cur);
                 // One side excluding int is enough for the Smi join to be impossible.
                 // The destination may be a getter/index without a type known here.
-                let admits_smi = match value {
-                    Rhs::Expr(e) => self.type_admits_smi(self.ctx.get_type(self.unit_id, e)),
-                    Rhs::One | Rhs::Value(_) => true,
+                let (admits_smi, int) = match value {
+                    Rhs::Expr(e) => {
+                        let t = self.ctx.get_type(self.unit_id, e);
+                        let int = t.is_some_and(|t| self.ctx.is_int(self.bound_of(t)));
+                        (self.type_admits_smi(t), int)
+                    }
+                    Rhs::One | Rhs::Value(_) => (true, true),
                 };
                 let rhs = self.lower_rhs(ast, value, ty);
                 self.cast_operand(value, &rhs);
-                let v = self.lower_binary_op_helper(b, cur, rhs, admits_smi);
+                let v = self.lower_binary_op_helper(b, cur, rhs, admits_smi, int);
                 self.written_result(op, value, v)
             }
             _ => {
