@@ -956,7 +956,8 @@ pub fn compile_with_options<R>(
             .unwrap_or_else(|| std::path::PathBuf::from("C:/tools/dartsdk-3.6.2/lib")),
     };
     let mut sdk = SdkLayout::load(&sdk_dir, "dartdevc")?;
-    language.apply(&mut sdk);
+    require_supported_sdk(&sdk)?;
+    language.apply(&mut sdk)?;
     sdk.libraries_by_uri = true;
     dartforge_elements::environment::CompilationEnvironment::new(
         dartforge_elements::environment::EnvironmentTarget::JavaScript,
@@ -1379,6 +1380,15 @@ pub fn write_with_options(
     Ok(written)
 }
 
+/// Refuses an SDK whose libraries the JavaScript targets do not compile.
+///
+/// # Errors
+/// Those of [`dartforge_elements::sdk::SdkLayout::require_supported`].
+pub fn require_supported_sdk(sdk: &dartforge_elements::sdk::SdkLayout) -> Result<(), String> {
+    use dartforge_frontend::LanguageVersion;
+    sdk.require_supported("JavaScript", &[LanguageVersion::FLOOR])
+}
+
 /// The development profile's corrections to DDC's `dart_sdk.js`, where its
 /// runtime prints differently from the VM. Each one is an exact text
 /// replacement; a text not found (another SDK) stays as DDC wrote it.
@@ -1402,6 +1412,11 @@ pub fn write_with_options(
 ///   `dart.constants`, since a `Map` does not separate it from `0`
 ///   (`docs/PENDENCIAS.md`, JS45; the production profile patches
 ///   `operations.dart`, `sdk_patches`);
+/// * the runtime of a 3.14 SDK gets back `bind`, which the emitter calls: the
+///   method bound to its object, where `tearoff` resolves the member at each
+///   call for DDC's hot reload. Its own tear-offs become the same thing, so
+///   that both kinds are equal by object and method (the production profile
+///   patches `operations.dart` and `interceptors.dart`, `sdk_patches::v3_14`).
 /// * a `null` that is `undefined` in JavaScript (a hole of a list, a group of a
 ///   regular expression that did not match, the result of a function without a
 ///   `return`) is the key `null` of the identity maps and sets, which are a
@@ -1456,6 +1471,55 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
             "dart._lookupNonTerminal = function _lookupNonTerminal(map, key) {\n  if (key === 0 && 1 / key < 0) key = dart.constants;\n  let result = map.get(key);",
         ),
         (
+            "dart.tearoff = function tearoff(context, immediateMethodTargetOrLabel, property) {\n  if (context == null) context = _interceptors.jsNull;\n",
+            r#"dart._checkModuleNullSafetyMode = function _checkModuleNullSafetyMode(isModuleSound) {};
+dart.bind = function bind(obj, name, method) {
+  if (obj == null) obj = _interceptors.jsNull;
+  if (method == null) method = obj[name];
+  if (typeof method != "function") return dart._lateTearoff(obj, null, name);
+  let f = method.bind(obj);
+  f._boundObject = obj;
+  f._boundMethod = method;
+  let methodType = dart.getMethodType(obj, name);
+  if (methodType != null) {
+    if (dart_rti.isGenericFunctionType(methodType)) {
+      f._defaultTypeArgs = dart.getMethodDefaultTypeArgs(obj, name);
+    }
+    f[dart._functionRti] = methodType;
+  }
+  return f;
+};
+dart.tearoff = function tearoff(context, immediateMethodTargetOrLabel, property) {
+  if (context == null) context = _interceptors.jsNull;
+  return dart.bind(context, dart._canonicalMember(context, property));
+};
+dart._lateTearoff = function _lateTearoff(context, immediateMethodTargetOrLabel, property) {
+"#,
+        ),
+        (
+            "if (f == null || dart.test(f._boundObject[f._boundName] == null)) {",
+            "if (f == null || f._boundMethod == null) {",
+        ),
+        (
+            "return boundObj === otherFn._boundObject && originalFn._boundName === otherFn._boundName && originalFn._boundMethodTarget === otherFn._boundMethodTarget;",
+            "return boundObj === otherFn._boundObject && originalFn._boundMethod === otherFn._boundMethod;",
+        ),
+        (
+            r#"    let boundName = this._boundName;
+    let boundMethodTarget = this._boundMethodTarget;
+    let hash = 17 * 31 + core.identityHashCode(boundName) & 536870911;
+    hash = hash * 31 + core.identityHashCode(boundMethodTarget) & 536870911;
+    if (!this._isStaticTearoff) {
+      hash = hash * 31 + dart.hashCode(boundObj) & 536870911;
+    }
+    return hash;
+"#,
+            r#"    let boundMethod = this._boundMethod;
+    let hash = 17 * 31 + dart.hashCode(boundObj) & 536870911;
+    return hash * 31 + core.identityHashCode(boundMethod) & 536870911;
+"#,
+        ),
+        (
             "  if (typeof obj == \"function\" && name == \"call\") {\n    return dart.dgcall(obj, typeArgs, args, named);",
             "  if (name == \"call\" && (typeof obj == \"function\" || dart.isJsInterop(obj))) {\n    return dart.dgcall(obj, typeArgs, args, named);",
         ),
@@ -1474,6 +1538,10 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         (
             "[_eval](\"IdentityMap.V\")[_as](value);\n    let map = this[_map$];\n    let length = map.size;\n    map.set(key, value);",
             "[_eval](\"IdentityMap.V\")[_as](value);\n    let map = this[_map$];\n    let length = map.size;\n    map.set(key ?? null, value);",
+        ),
+        (
+            "[_eval](\"IdentityMap.V\")[_as](value$);\n    let map = this[_map];\n    let length = map.size;\n    map.set(key, value$);",
+            "[_eval](\"IdentityMap.V\")[_as](value$);\n    let map = this[_map];\n    let length = map.size;\n    map.set(key ?? null, value$);",
         ),
         (
             "    if (this[_map$].has(key)) {\n      return this[_map$].get(key);",
@@ -1528,6 +1596,10 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
             "          return dart_rti.instanceType(obj);\n        }\n        if (dart._nativeClassByTag(obj) != null) return dart_rti.instanceType(obj);\n        return dart_rti._Universe",
         ),
         (
+            "          return dart_rti.instanceType(obj);\n        }\n        return T$.LegacyJavaScriptObject()",
+            "          return dart_rti.instanceType(obj);\n        }\n        if (dart._nativeClassByTag(obj) != null) return dart_rti.instanceType(obj);\n        return T$.LegacyJavaScriptObject()",
+        ),
+        (
             "    if (dart.isJsInterop(obj)) return obj[f];",
             "    if (dart.isJsInterop(obj)) return dart._nativeClassByTag(obj) != null ? dart.dload(obj, field) : obj[f];",
         ),
@@ -1556,6 +1628,12 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
     for (old, new) in EDITS {
         if out.contains(old) {
             out = std::borrow::Cow::Owned(out.replacen(old, new, 1));
+        } else if old.contains("$]") {
+            // DDC 3.14 writes some private names without the `$` at the end.
+            let (old, new) = (old.replace("$]", "]"), new.replace("$]", "]"));
+            if out.contains(&old) {
+                out = std::borrow::Cow::Owned(out.replacen(&old, &new, 1));
+            }
         }
     }
     out

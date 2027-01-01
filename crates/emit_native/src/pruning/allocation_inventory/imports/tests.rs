@@ -593,7 +593,10 @@ fn actual_selected_sdk_inventory_loads_without_authorizing_opaque_startup() {
         assert!(!inventory.call(symbol, &[], Type::Ptr));
         assert!(!inventory.known_node(symbol));
     }
-    let startup = crate::sdk_module::sdk_records();
+    let startup: Vec<_> = crate::sdk_module::source_libraries(crate::sdk_tests())
+        .iter()
+        .map(|name| crate::sdk_module::registration_symbol(&format!("dart:{name}")))
+        .collect();
     #[cfg(feature = "embedded-llvm")]
     super::bitcode_tests::compare_selected_objects(
         directory,

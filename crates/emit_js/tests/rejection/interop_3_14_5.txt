@@ -1,0 +1,215 @@
+# The programs of `interop_3_6_2.txt` whose verdict or messages are others with
+# dart2js 3.14.5, in the same format.
+=== accepted
+import 'dart:js_interop'; extension E<T extends JSObject> on T { external int f(); } void main() {}
+=== refused 1
+import 'dart:js_interop'; void m() { (({int? a}) {}).toJS; } void main() {}
+//! Functions converted via 'toJS' cannot declare named parameters.
+=== refused 1
+import 'dart:js_interop'; void m() { (<T extends JSAny>(T a) {}).toJS; } void main() {}
+//! Functions converted via 'toJS' cannot declare type parameters.
+=== refused 1
+import 'dart:js_interop'; void m(Function f) { f.toJS; } void main() {}
+//! Functions converted via 'toJS' require a statically known function type, but Type 'Function' is not a precise function type, e.g., `void Function()`.
+=== refused 1
+import 'dart:js_interop'; void m<T extends void Function()>(T f) { f.toJS; } void main() {}
+//! Functions converted via 'toJS' require a statically known function type, but Type 'T' is not a precise function type, e.g., `void Function()`.
+=== refused 1
+import 'dart:js_interop'; void m(void Function(Object) f) { f.toJSCaptureThis; } void main() {}
+//! Function converted via 'toJSCaptureThis' contains invalid types in its function signature: 'void Function(*Object*)'.
+=== refused 1
+import 'dart:js_interop'; void m(void Function({int a}) f) { f.toJSCaptureThis; } void main() {}
+//! Functions converted via 'toJSCaptureThis' cannot declare named parameters.
+=== accepted
+import 'dart:js_interop'; void m() { (() async {}).toJS; } void main() {}
+=== refused 1
+import 'dart:js_interop'; class A { @JSExport() A(); } void main() {}
+//! Member '<unnamed>' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+=== refused 1
+import 'dart:js_interop'; extension type A._(JSObject _) { @JS('x') external A(); @JS() external factory A.b(); @JS('y') external A.l({int a}); } void main() {}
+//! The '@JS' annotation on an extension type constructor has no effect.
+=== refused 1
+import 'package:js/js.dart'; @JS('ArrayBuffer') class W {} void main() {}
+//! Non-static JS interop class 'W' conflicts with natively supported class 'NativeArrayBuffer' in 'dart:_native_typed_data'.
+=== refused 1
+import 'dart:js_interop'; void m() { (() async {}).toJS; (() async => 1.toJS).toJS; (() async => 1).toJS; ((int a) async => 1.toJS).toJS; (([int? a]) async {}).toJS; } void main() {}
+//! Calling 'toJS' on a function returning 'Future<T>' requires 'T' to be a subtype of 'JSAny?' or 'void'.
+//! Functions converted via 'toJS' that return 'Future<Null>' cannot declare optional parameters.
+=== refused 1
+import 'dart:js_interop'; import 'dart:async'; void m(FutureOr<void> Function() f, Future<JSAny?>? Function() g, Future<Null> Function() h, Future<dynamic> Function() i) { f.toJS; g.toJS; h.toJS; i.toJS; } void main() {}
+//! Calling 'toJS' on a function returning 'Future<T>' requires 'T' to be a subtype of 'JSAny?' or 'void'.
+//! Function converted via 'toJS' contains invalid types in its function signature: '*FutureOr<void>* Function()'.
+=== refused 1
+import 'dart:js_interop'; void m() { ((JSObject t) async {}).toJSCaptureThis; ((JSObject t) async => 1).toJSCaptureThis; } void main() {}
+//! Calling 'toJS' on a function returning 'Future<T>' requires 'T' to be a subtype of 'JSAny?' or 'void'.
+=== refused 4
+import 'dart:js_interop';
+import 'dart:js_interop' as j;
+void f(Function g, Object Function() h, void Function(int) ok) {
+  FunctionToJSExportedDartFunction(g).toJS;
+  FunctionToJSExportedDartFunction(h).toJS;
+  j.FunctionToJSExportedDartFunction(h).toJS;
+  FunctionToJSExportedDartFunction(ok).toJS;
+}
+void main() {}
+//! 4:39: Functions converted via 'toJS' require a statically known function type, but Type 'Function' is not a precise function type, e.g., `void Function()`.
+//! 5:39: Function converted via 'toJS' contains invalid types in its function signature: '*Object* Function()'.
+//! 6:41: Function converted via 'toJS' contains invalid types in its function signature: '*Object* Function()'.
+=== refused 3
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject {
+  external E.lit({required Object b, Object? a, required int c});
+  external E.ok({required int b, int? a});
+  external void cb(void Function({required int x}) f);
+  external void opt(int a, [Object? b]);
+}
+@JS() @staticInterop @anonymous class S { external factory S({required Object b, int? a, required List<int> c}); }
+void u(void Function({required int x}) f, int Function(int, {required Object y}) g) { f.toJS; g.toJS; }
+void main() {}
+//! 3:12: External JS interop member contains invalid types in its function signature: 'E Function({*a: Object?*, *required b: Object*, required c: int})'.
+//! 5:17: External JS interop member contains invalid types in its function signature: 'void Function(*void Function({required x: int})*)'.
+//! 6:17: External JS interop member contains invalid types in its function signature: 'void Function(int, *Object?*)'.
+//! 8:60: External JS interop member contains invalid types in its function signature: 'S Function({a: int?, *required b: Object*, *required c: List<int>*})'.
+//! 9:89: Functions converted via 'toJS' cannot declare named parameters.
+//! 9:97: Function converted via 'toJS' contains invalid types in its function signature: 'int Function(int, {*required y: Object*})'.
+//! 9:97: Functions converted via 'toJS' cannot declare named parameters.
+=== refused 5
+import 'dart:js_interop';
+import 'dart:async';
+typedef Cb = void Function(Object);
+typedef L = List<int>;
+@JS() external void a(Cb c);
+@JS() external void b(L l);
+@JS() external void c(List<void Function({int x, required String y})> l);
+@JS() external void d((int, {String b, int a}) r);
+@JS() external void e((int,) r);
+@JS() external void f(T Function<T extends num>(T) g);
+@JS() external void g(void Function([int, String?])? h);
+@JS() external (int, int) get rec;
+@JS() external FutureOr<int> h();
+@JS() external void i(Cb? c);
+@JS() external void j(Map<String, L> m);
+@JS() external void k<T extends Object>(T a, List<T?> b);
+@JS() external void l(S<Never> f, Null n, Type t);
+@JS() external void m(dynamic Function<A, B extends List<A>>(A, {B b}) g);
+class S<T> {}
+void u(void Function(Cb) x, L Function(Cb, {required L l}) y, void Function<T extends L>(T) z) { x.toJS; y.toJS; z.toJS; }
+void main() {}
+//! 5:21: External JS interop member contains invalid types in its function signature: 'void Function(*void Function(Object)*)'.
+//! 6:21: External JS interop member contains invalid types in its function signature: 'void Function(*List<int>*)'.
+//! 7:21: External JS interop member contains invalid types in its function signature: 'void Function(*List<void Function({x: int, required y: String})>*)'.
+//! 8:21: External JS interop member contains invalid types in its function signature: 'void Function(*(int, {int a, String b})*)'.
+//! 9:21: External JS interop member contains invalid types in its function signature: 'void Function(*(int)*)'.
+//! 10:21: External JS interop member contains invalid types in its function signature: 'void Function(*T Function<T extends num>(T)*)'.
+//! 11:21: External JS interop member contains invalid types in its function signature: 'void Function(*void Function([int, String?])?*)'.
+//! 12:31: External JS interop member contains an invalid type: '(int, int)'.
+//! 13:30: External JS interop member contains invalid types in its function signature: '*FutureOr<int>* Function()'.
+//! 14:21: External JS interop member contains invalid types in its function signature: 'void Function(*void Function(Object)?*)'.
+//! 15:21: External JS interop member contains invalid types in its function signature: 'void Function(*Map<String, List<int>>*)'.
+//! 16:21: External JS interop member contains invalid types in its function signature: 'void Function(*T*, *List<T?>*)'.
+//! 17:21: External JS interop member contains invalid types in its function signature: 'void Function(*S<Never>*, Null, *Type*)'.
+//! 18:21: External JS interop member contains invalid types in its function signature: 'void Function(*dynamic Function<A, B extends List<A>>(A, {b: B})*)'.
+//! 20:100: Function converted via 'toJS' contains invalid types in its function signature: 'void Function(*void Function(Object)*)'.
+//! 20:108: Function converted via 'toJS' contains invalid types in its function signature: '*List<int>* Function(*void Function(Object)*, {*required l: List<int>*})'.
+//! 20:108: Functions converted via 'toJS' cannot declare named parameters.
+//! 20:116: Function converted via 'toJS' contains invalid types in its function signature: 'void Function(*T*)'.
+//! 20:116: Functions converted via 'toJS' cannot declare type parameters.
+=== refused 5
+import 'dart:js_interop';
+typedef Cb = void Function(Object);
+typedef L = List<int>;
+class W<T> {}
+@JS() external L get a;
+@JS() external Cb get b;
+@JS() external void Function({int x, required String y}) get c;
+@JS() external (int,) get d;
+@JS() external ({int b, String a}) get e;
+@JS() external T Function<T extends num>(T)? get f;
+@JS() external set g(L? v);
+@JS() external void Function([int]) h;
+void z<T>(T t, JSAny? v) { createJSInteropWrapper<W<L>>(W()); createJSInteropWrapper<L>([]); v.isA<List<int>>(); }
+void y(JSAny? v) { createJSInteropWrapper<Cb>((_) {}); createJSInteropWrapper<(int,)>((1,)); createJSInteropWrapper<void Function({int x})>(({int x = 1}) {}); }
+void main() {}
+//! 5:22: External JS interop member contains an invalid type: 'List<int>'.
+//! 6:23: External JS interop member contains an invalid type: 'void Function(Object)'.
+//! 7:62: External JS interop member contains an invalid type: 'void Function({int x, required String y})'.
+//! 8:27: External JS interop member contains an invalid type: '(int)'.
+//! 9:40: External JS interop member contains an invalid type: '({String a, int b})'.
+//! 10:50: External JS interop member contains an invalid type: 'T Function<T extends num>(T)?'.
+//! 11:20: External JS interop member contains an invalid type: 'List<int>?'.
+//! 12:37: External JS interop member contains an invalid type: 'void Function([int])'.
+//! 13:28: Class 'W' does not have a `@JSExport` on it or any of its members.
+//! 13:63: Class 'List' does not have a `@JSExport` on it or any of its members.
+//! 13:96: Type argument 'List<int>' provided to 'isA' cannot be a type variable and must be an interop extension type that can be determined at compile-time.
+//! 14:20: Type argument 'void Function(Object)' needs to be an interface type.
+//! 14:56: Type argument '(int)' needs to be an interface type.
+//! 14:94: Type argument 'void Function({int x})' needs to be an interface type.
+=== accepted
+import 'dart:js_interop';
+void callbacks(Future<JSString> Function() f, Future<void> Function(JSAny?) g) {
+  f.toJS;
+  g.toJSCaptureThis;
+}
+void main() { print("ok"); }
+=== refused 8
+import 'dart:js_interop';
+
+extension type Wrap(JSString s) implements JSString {}
+extension type Literal(JSObject o) implements JSObject {
+  external Literal.make({int? x});
+}
+void check<T extends JSAny>(JSAny? v, Function f, void Function({int? x}) named, void Function<T>() generic, Object Function(Object) bad) {
+  print(v.isA<T>());
+  print(v.isA<Wrap>());
+  print(v.isA<Literal>());
+  print(v.isA);
+  print(f.toJS);
+  print(f.toJSCaptureThis);
+  print(named.toJS);
+  print(generic.toJS);
+  print(bad.toJS);
+}
+void main() {}
+//! 8:11: Type argument 'T' provided to 'isA' cannot be a type variable and must be an interop extension type that can be determined at compile-time.
+//! 9:11: Type argument 'Wrap' wraps primitive JS type 'JSString', which is specially handled using 'typeof'.
+//! 10:11: Type argument 'Literal' has an object literal constructor. Because 'isA' uses the type's name or '@JS()' rename, this may result in an incorrect type check.
+//! 11:11: 'isA' can't be torn off.
+//! 12:11: Functions converted via 'toJS' require a statically known function type, but Type 'Function' is not a precise function type, e.g., `void Function()`.
+//! 13:11: Functions converted via 'toJSCaptureThis' require a statically known function type, but Type 'Function' is not a precise function type, e.g., `void Function()`.
+//! 14:15: Functions converted via 'toJS' cannot declare named parameters.
+//! 15:17: Functions converted via 'toJS' cannot declare type parameters.
+//! 16:13: Function converted via 'toJS' contains invalid types in its function signature: '*Object* Function(*Object*)'.
+=== refused 4
+@JS()
+library;
+import 'dart:js_interop';
+external int unmarked();
+@JS() external int top();
+@JS() extension type X(JSObject _) implements JSObject {
+  @JS('renamed') external X.named();
+}
+void main() { print(top()); }
+//! 4:14: Only JS interop members may be 'external'.
+//! 7:27: The '@JS' annotation on an extension type constructor has no effect.
+=== refused 3
+import 'dart:js_interop';
+@JS() extension type Value(JSObject _) implements JSObject {
+  @JS('renamed') external Value.named();
+}
+void main() { print("ok"); }
+//! The '@JS' annotation on an extension type constructor has no effect.
+=== refused 7
+import 'dart:js_interop';
+@JSExport('X') class X { int i = 2; }
+@JS() external void a([int i = 0]);
+void test(Future<JSAny?> Function() f, Future<void> Function() g, Future<int> Function() h, Future<void> Function([int?]) i) {
+  f.toJS;
+  g.toJS;
+  h.toJS;
+  i.toJS;
+}
+void main() {}
+//! 2:22: Warning: The value in the `@JSExport` annotation on the class or mixin 'X' will be ignored.
+//! 3:28: Warning: Initializers for parameters are ignored on static interop external functions.
+//! 7:5: Calling 'toJS' on a function returning 'Future<T>' requires 'T' to be a subtype of 'JSAny?' or 'void'.
+//! 8:5: Functions converted via 'toJS' that return 'Future<void>' cannot declare optional parameters.

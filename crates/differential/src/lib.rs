@@ -292,13 +292,18 @@ impl Limiter {
 /// keeps only the summary: the text is discarded while still inside the
 /// `limiter`'s slot, so that its memory does not add up with the next
 /// emission's.
-pub fn emit_corpus_ir(programs: &[Program], threads: usize, limiter: &Limiter) -> Vec<ProgramIr> {
+pub fn emit_corpus_ir(
+    env: &Environment,
+    programs: &[Program],
+    threads: usize,
+    limiter: &Limiter,
+) -> Vec<ProgramIr> {
     in_parallel(
         programs,
         threads,
         |p| ProgramIr {
             name: p.name.clone(),
-            result: limiter.run(|| dartforge_native_ir(p).map(|text| IrSummary::of(&text))),
+            result: limiter.run(|| dartforge_native_ir(env, p).map(|text| IrSummary::of(&text))),
         },
         |_| {},
     )

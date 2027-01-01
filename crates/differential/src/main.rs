@@ -136,7 +136,7 @@ fn ir_determinism(env: &Environment, programs: &[Program], workers: &[usize]) {
     let mut first: Option<(String, usize)> = None;
     for n in workers {
         let start = std::time::Instant::now();
-        let current = emit_corpus_ir(programs, *n, &limiter);
+        let current = emit_corpus_ir(env, programs, *n, &limiter);
         let sec = start.elapsed().as_secs_f64();
         // The `worker(s)` lines are picked up by CI (see the module docs).
         match &reference {
@@ -194,12 +194,12 @@ fn investigate_divergence(env: &Environment, program: &Program, n: usize, limite
     let dir = env.work_dir.join("determinism");
     let _ = std::fs::create_dir_all(&dir);
     let text = |r: Result<String, String>| r.unwrap_or_else(|e| format!("ERROR: {e}\n"));
-    let alone = text(limiter.run(|| dartforge_native_ir(program)));
+    let alone = text(limiter.run(|| dartforge_native_ir(env, program)));
     let copies = vec![program.clone(); n.max(1)];
     let concurrent = in_parallel(
         &copies,
         n,
-        |p| text(limiter.run(|| dartforge_native_ir(p))),
+        |p| text(limiter.run(|| dartforge_native_ir(env, p))),
         |_| {},
     );
     let other = concurrent
@@ -355,7 +355,13 @@ fn main() {
         dartforge_emit_native::target::select(dartforge_emit_native::target::NativeTarget::Wasm32)
             .expect("select the WebAssembly destination before any compilation");
     }
-    let mut programs = list(&corpus, filter.as_deref());
+    let mut programs: Vec<_> = list(&corpus, filter.as_deref())
+        .into_iter()
+        .map(|p| match env.oracle(&p).map(|sdk| sdk.version) {
+            Ok(version) => p.with_sdk(version),
+            Err(_) => p,
+        })
+        .collect();
     if let Some((k, n)) = shard {
         programs = corpus::shard(programs, k, n);
         eprintln!("shard {k}/{n}: {} programs", programs.len());

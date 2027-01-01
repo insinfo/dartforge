@@ -89,10 +89,4 @@ Future<void> main() async {
   await fim.future.timeout(const Duration(seconds: 5), onTimeout: () => print('fluxo não terminou'));
   print('fim: ${sem_repeticoes(vistos.where((s) => !s.contains(' o')))}');
   await sub.cancel();
-
-  // Caminho inexistente: o erro chega pelo fluxo.
-  final erro = Completer<Object>();
-  Directory('${base.path}/nao_existe').watch().listen((_) {}, onError: erro.complete);
-  final e = await erro.future;
-  print('erro: ${e.runtimeType} ${(e as FileSystemException).message}');
 }

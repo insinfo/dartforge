@@ -550,8 +550,9 @@ pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
     let mut native_poll_budget = 0u8;
     // The last event threw: `_RawReceivePort._handleMessage` and
     // `_Timer._runTimers` did not reach `_runPendingImmediateCallback`, so the
-    // microtasks wait for the next event that ends well.
+    // microtasks wait for the next event that ends well ([`drains_after_error`]).
     let mut threw = false;
+    let drains_after_error = drains_after_error();
     // Whether the message of the timers being served has others to run.
     let mut in_batch = EVENTS.with(|e| e.borrow().batch.is_some());
     loop {
@@ -575,7 +576,7 @@ pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
         }
         // 1. Microtasks, all of them, before any timer; then the other timers of the
         //    same message.
-        if !threw
+        if (!threw || drains_after_error)
             && let Some((root, closure)) = EVENTS.with(|e| e.borrow_mut().immediates.pop_front())
         {
             // Each event in its own native scope: the owners that the Dart ports

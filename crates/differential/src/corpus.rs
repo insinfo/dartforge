@@ -43,6 +43,12 @@
 //!   versioned expected output, as for `vm-wrong`; `verify` checks that none
 //!   of the three tools prints it. It excludes `vm-wrong`, `ddc-wrong` and
 //!   `diverge-ddc`;
+//! * `// sdk-3.14: <header>` — that header, for a reference SDK of 3.14 or
+//!   later only ([`read_header_for`]); its `erro-de-compilacao` is a program
+//!   that the earlier compilers accept, and `vm-right` says that the VM is the
+//!   reference again: the defect of the `vm-wrong` or `sdk-wrong` was fixed.
+//!   `// sdk-3.14 linux: <header>` is that header on Linux only (`windows` and
+//!   `macos` too), for a defect that the VM of the other systems does not have;
 //! * `// diverge-hosts: reason` — the WebAssembly hosts (the browser and the
 //!   executor) print, by definition of the host ABI, different things: the
 //!   browser cross-check (`DARTFORGE_BROWSER`) does not apply.
@@ -136,6 +142,10 @@ pub struct Header {
     pub compile_error: bool,
     pub experiments: Vec<String>,
     pub defines: Vec<String>,
+    /// `// sdk-3.14: vm-wrong: …` with an older reference SDK, or `// sdk-3.14:
+    /// vm-right` with a later one: the program has an expected output, which this
+    /// SDK does not read.
+    pub expected_later: bool,
 }
 
 /// The expected output of a `// vm-wrong:` or `// sdk-wrong:` program: next to
@@ -179,15 +189,58 @@ pub fn sdk_wrong_text_failure(text: &str) -> Option<&'static str> {
     None
 }
 
-/// Reads the harness headers in the first lines of the file.
+/// Reads the harness headers in the first lines of the file, for the floor SDK.
 pub fn read_header(source: &str) -> Header {
+    read_header_for(source, LanguageVersion::FLOOR)
+}
+
+/// Reads the harness headers for the reference SDK `sdk`. `// sdk-3.14: <header>`
+/// is a header that only an SDK of that version or later reads; one about the
+/// reference (`diverge-ddc`, `ddc-wrong`, `vm-wrong`, `sdk-wrong`, `vm-right`) then
+/// takes the place of those without a version. With a system after the version
+/// (`// sdk-3.14 linux:`), only on that one.
+pub fn read_header_for(source: &str, sdk: LanguageVersion) -> Header {
+    read_header_on(source, sdk, std::env::consts::OS)
+}
+
+fn read_header_on(source: &str, sdk: LanguageVersion, system: &str) -> Header {
     let mut c = Header::default();
+    let mut lines: Vec<&str> = Vec::new();
+    let mut later: Vec<&str> = Vec::new();
     for l in source.lines().take(20) {
         // A byte order mark before the first line's comment is not text.
         let Some(rest) = l.trim().trim_start_matches('\u{feff}').strip_prefix("//") else {
             continue;
         };
         let rest = rest.trim_start();
+        let versioned = (rest.strip_prefix("sdk-"))
+            .and_then(|r| r.split_once(':'))
+            .and_then(|(when, header)| {
+                let (v, on) = when.split_once(' ').unwrap_or((when, system));
+                let v = LanguageVersion::parse(v)?;
+                Some((v <= sdk && on.trim() == system, header.trim_start()))
+            });
+        match versioned {
+            Some((true, header)) => later.push(header),
+            Some((_, header)) => {
+                c.expected_later |=
+                    header.starts_with("vm-wrong:") || header.starts_with("sdk-wrong:");
+            }
+            None => lines.push(rest),
+        }
+    }
+    let of_reference = |l: &&str| {
+        ["diverge-ddc:", "ddc-wrong:", "vm-wrong:", "sdk-wrong:"]
+            .iter()
+            .any(|h| l.starts_with(h))
+            || l.trim_end() == "vm-right"
+    };
+    c.expected_later |= later.iter().any(|l| l.trim_end() == "vm-right");
+    if later.iter().any(|l| of_reference(&l)) {
+        lines.retain(|l| !of_reference(&l));
+    }
+    lines.extend(later);
+    for rest in lines {
         if let Some(m) = rest.strip_prefix("diverge-ddc:") {
             c.diverge_ddc.get_or_insert_with(|| m.trim().to_string());
         } else if let Some(m) = rest.strip_prefix("prod-follows-vm:") {
@@ -231,8 +284,22 @@ pub fn read_header(source: &str) -> Header {
 impl Program {
     /// A program with the headers read from `entry`.
     pub fn new(name: String, entry: PathBuf, files: Vec<PathBuf>) -> Program {
+        Self::for_sdk(name, entry, files, LanguageVersion::FLOOR)
+    }
+
+    /// The same program with the headers the reference SDK `sdk` reads
+    /// ([`read_header_for`]).
+    #[must_use]
+    pub fn with_sdk(self, sdk: LanguageVersion) -> Program {
+        Program {
+            pending: self.pending,
+            ..Self::for_sdk(self.name, self.entry, self.files, sdk)
+        }
+    }
+
+    fn for_sdk(name: String, entry: PathBuf, files: Vec<PathBuf>, sdk: LanguageVersion) -> Program {
         let source = std::fs::read_to_string(&entry).unwrap_or_default();
-        let c = read_header(&source);
+        let c = read_header_for(&source, sdk);
         let forge_entry = entry.parent().and_then(|dir| {
             let manifest = std::fs::read_to_string(dir.join("dartforge-entrada.txt")).ok()?;
             let rel = manifest
@@ -255,7 +322,7 @@ impl Program {
         let has_expected = c.vm_wrong.is_some() || c.sdk_wrong.is_some();
         let expected_orphan = candidates
             .into_iter()
-            .find(|p| p.is_file() && (!has_expected || *p != canonical));
+            .find(|p| p.is_file() && (!has_expected && !c.expected_later || *p != canonical));
         let expected = has_expected.then(|| Output {
             stdout: std::fs::read_to_string(expected_path(&entry))
                 .unwrap_or_default()
@@ -628,6 +695,50 @@ mod tests {
             read_header("// definicoes: a=1  b=texto\nvoid main() {}").defines,
             ["a=1", "b=texto"]
         );
+    }
+
+    #[test]
+    fn a_header_of_a_later_sdk() {
+        let source = "// ddc-wrong: a stub\n// sdk-3.14: vm-wrong: no check\n// sdk-3.14: erro-de-compilacao\nvoid main() {}";
+        let old = read_header(source);
+        assert_eq!(old.ddc_wrong, Some("a stub".into()));
+        assert_eq!((old.vm_wrong, old.compile_error), (None, false));
+        assert!(old.expected_later);
+        for v in [14, 15] {
+            let new = read_header_for(source, LanguageVersion::new(3, v));
+            assert_eq!(new.ddc_wrong, None);
+            assert_eq!(new.vm_wrong, Some("no check".into()));
+            assert!(new.compile_error && !new.expected_later);
+        }
+    }
+
+    /// A defect of one system: elsewhere the VM is the reference, and the expected
+    /// output next to the program is not an orphan.
+    #[test]
+    fn a_header_of_a_later_sdk_on_one_system() {
+        let source = "// sdk-3.14 linux: vm-wrong: never ends\nvoid main() {}";
+        let (old, new) = (LanguageVersion::FLOOR, LanguageVersion::new(3, 14));
+        let here = read_header_on(source, new, "linux");
+        assert_eq!(here.vm_wrong, Some("never ends".into()));
+        assert!(!here.expected_later);
+        for other in [
+            read_header_on(source, new, "macos"),
+            read_header_on(source, old, "linux"),
+        ] {
+            assert_eq!(other.vm_wrong, None);
+            assert!(other.expected_later);
+        }
+    }
+
+    #[test]
+    fn a_defect_that_a_later_sdk_fixed() {
+        let source = "// sdk-wrong: UP1, a section\n// sdk-3.14: vm-right\nvoid main() {}";
+        let old = read_header(source);
+        assert_eq!(old.sdk_wrong, Some("UP1, a section".into()));
+        assert!(!old.expected_later);
+        let new = read_header_for(source, LanguageVersion::new(3, 14));
+        assert_eq!((new.sdk_wrong, new.vm_wrong), (None, None));
+        assert!(new.expected_later);
     }
 
     #[test]

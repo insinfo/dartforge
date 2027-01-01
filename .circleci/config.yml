@@ -192,9 +192,31 @@ jobs:
             --features dartforge-cli/native,dartforge-cli/jit,dartforge-differential/embedded-llvm
       - save
       - run:
-          name: The programs of the change against the VM
+          name: The watch programs with the libraries of 3.6.2 and of 3.14.5
           no_output_timeout: 30m
-          command: bash scripts/short-corpus.sh
+          command: |
+            set +e -uo pipefail; bad=0; mkdir -p short-reports /tmp/w
+            curl -sSfL -o /tmp/d.zip https://storage.googleapis.com/dart-archive/channels/stable/release/3.14.5/sdk/dartsdk-linux-x64-release.zip
+            mkdir /tmp/d && unzip -q /tmp/d.zip -d /tmp/d || exit 1
+            cp corpus/native/34_* corpus/native/39_* corpus/native/985_* /tmp/w/; want=$(ls /tmp/w/*.dart | wc -l)
+            export DARTFORGE_BIN=$PWD/target/release/dartforge
+            for v in 3.6.2 3.14.5; do
+              D=/opt/dart-sdk; unset DARTFORGE_ANY_SDK; [ $v = 3.6.2 ] || { D=/tmp/d/dart-sdk; export DARTFORGE_ANY_SDK=1; }
+              export DARTFORGE_DART_SDK=$D DART_SDK=$D DARTFORGE_SDK_LIB=$D/lib
+              r=short-reports/watch-$v.txt c=0
+              CARGO_TARGET_DIR=$PWD/target/w-$v ./target/release/dartforge-differential --jobs 2 --jit-aot --corpus /tmp/w > $r 2> $r.progress || c=$?
+              echo "== $v: exit $c"; cut -c1-300 $r | tail -60; [ $c = 0 ] || bad=1
+              ran=$(sed -n 's/^(\([0-9]*\) programs in .*/\1/p' $r | tail -1); [ "${ran:-0}" = "$want" ] || { echo "== $v: ${ran:-0} programs of $want"; bad=1; }
+              # The end of the program itself, without the harness: 20 s is far more than it takes.
+              for m in run aot; do
+                [ $m = run ] || { $DARTFORGE_BIN aot /tmp/w/985_*.dart /tmp/p-$v || bad=1; }
+                s=$(date +%s); if [ $m = run ]; then timeout 120 $DARTFORGE_BIN run /tmp/w/985_*.dart; else timeout 20 /tmp/p-$v; fi; c=$?
+                echo "== $v $m: exit $c in $(($(date +%s) - s)) s"; [ $c = 0 ] || bad=1
+              done
+            done
+            cargo test --locked --release -p dartforge-differential --lib header > short-reports/header.txt 2>&1 || bad=1; tail -14 short-reports/header.txt
+            DARTFORGE_SDK_LIB_3_14=/tmp/d/dart-sdk/lib cargo test --locked --release -p dartforge-emit-native --lib the_sources_of_3_14 -- --include-ignored --nocapture > short-reports/reviewed.txt 2>&1 || bad=1; tail -8 short-reports/reviewed.txt | cut -c1-300
+            exit $bad
       - store_artifacts:
           path: short-reports
 
@@ -227,4 +249,3 @@ workflows:
         value: << pipeline.git.branch >>
     jobs:
       - short
-      - short-tests

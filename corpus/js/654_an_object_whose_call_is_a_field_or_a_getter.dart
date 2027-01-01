@@ -1,4 +1,5 @@
 // vm-wrong: a dynamic invocation of an object calls its method `call`; a field or a getter with that name is not a method, and `noSuchMethod` gets `#call` (language specification, "Function Expression Invocation"; tests/language/call/method_must_not_be_field_test.dart and method_must_not_be_getter_test.dart). The VM 3.6.2 calls the value of the field or getter; the VM 3.14.5, DDC and dart2js do not.
+// sdk-3.14: vm-right
 class Field {
   int Function(int) call = (v) => v + 1;
 }

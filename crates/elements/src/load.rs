@@ -502,6 +502,7 @@ fn load_lenient_(
     package_config.hidden = hidden;
     package_config.libraries_by_uri = sdk.libraries_by_uri;
 
+    let platform = sdk.platform_features();
     let (mut program, frozen, onto, reorder, previous) = match layout {
         Layout::Plain => (Program::default(), None, None, None, None),
         Layout::FrozenFirst(f) => (Program::default(), Some(f), None, None, None),
@@ -547,7 +548,7 @@ fn load_lenient_(
             group_owner: Default::default(),
             unit_scopes: HashMap::new(),
             is_sdk: true,
-            features: LibraryFeatures::floor(),
+            features: platform,
         });
         uri_to_library.insert(core_uri, core_id);
         program.core = Some(core_id);
@@ -597,7 +598,7 @@ fn load_lenient_(
                 unit_scopes: HashMap::new(),
                 is_sdk,
                 features: if is_sdk {
-                    LibraryFeatures::floor()
+                    platform
                 } else {
                     LibraryFeatures::current()
                 },
@@ -703,9 +704,13 @@ fn load_lenient_(
                         unit: u.unit,
                         library: lib_id,
                         role: u.role,
-                        features: LibraryFeatures::floor(),
+                        features: platform,
                         skipped: Vec::new(),
-                        reference: dartforge_diagnostics::AnalyzerReference::V3_6,
+                        reference: if platform.version() > LanguageVersion::FLOOR {
+                            dartforge_diagnostics::AnalyzerReference::V3_13
+                        } else {
+                            dartforge_diagnostics::AnalyzerReference::V3_6
+                        },
                     });
                     program.libraries[lib_id.0 as usize].units.push(unit_id);
                 }
@@ -717,7 +722,7 @@ fn load_lenient_(
                     &lib_uri,
                     lib_id,
                     UnitRole::Library,
-                    Version::Sdk,
+                    Version::Sdk(platform),
                     interner,
                     &mut program,
                     &mut diagnostics,
@@ -740,7 +745,7 @@ fn load_lenient_(
                         &patch_uri,
                         lib_id,
                         UnitRole::Patch,
-                        Version::Sdk,
+                        Version::Sdk(platform),
                         interner,
                         &mut program,
                         &mut diagnostics,
@@ -1008,7 +1013,7 @@ fn load_lenient_(
                         }
                         let of_library = program.libraries[lib_id.0 as usize].features;
                         let part_version = if program.libraries[lib_id.0 as usize].is_sdk {
-                            Version::Sdk
+                            Version::Sdk(platform)
                         } else {
                             Version::Part {
                                 of_library,
@@ -1099,6 +1104,7 @@ fn load_lenient_(
                             Ok((target_canonical_uri, _)) => {
                                 let target_lib_id = get_or_create_library(
                                     &target_canonical_uri,
+                                    platform,
                                     &mut program,
                                     &mut uri_to_library,
                                     &mut queue,
@@ -1141,6 +1147,7 @@ fn load_lenient_(
                             Ok((target_canonical_uri, _)) => {
                                 let target_lib_id = get_or_create_library(
                                     &target_canonical_uri,
+                                    platform,
                                     &mut program,
                                     &mut uri_to_library,
                                     &mut queue,
@@ -1500,8 +1507,9 @@ fn unescaped(uri: &str) -> Option<String> {
 /// (the marker) and the `package_config`.
 #[derive(Clone, Copy)]
 enum Version<'c> {
-    /// SDK library, patch or part: always the floor (D1).
-    Sdk,
+    /// SDK library, patch or part: the version of the SDK (D1,
+    /// [`SdkLayout::platform_features`]).
+    Sdk(LibraryFeatures),
     /// Main unit of a user or package library.
     Library {
         config: &'c PackageConfig,
@@ -1527,7 +1535,7 @@ fn unit_features(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> LibraryFeatures {
     match version {
-        Version::Sdk => LibraryFeatures::floor(),
+        Version::Sdk(features) => features,
         Version::Library {
             config,
             current_version,
@@ -1789,6 +1797,7 @@ fn uri_on_disk(uri: &str, package_config: &PackageConfig) -> Option<String> {
 
 fn get_or_create_library(
     canonical_uri: &str,
+    platform: LibraryFeatures,
     program: &mut Program,
     uri_to_library: &mut HashMap<String, LibraryId>,
     queue: &mut VecDeque<LibraryId>,
@@ -1821,7 +1830,7 @@ fn get_or_create_library(
             unit_scopes: HashMap::new(),
             is_sdk,
             features: if is_sdk {
-                LibraryFeatures::floor()
+                platform
             } else {
                 LibraryFeatures::current()
             },
@@ -1959,7 +1968,7 @@ fn resolve_directive_target(
         {
             return Err(message.clone());
         }
-        if sdk.library(sdk_name).is_some() {
+        if (sdk.library(sdk_name)).is_some_and(|l| l.importable || base_uri.starts_with("dart:")) {
             Ok((format!("dart:{sdk_name}"), None))
         } else {
             // Like the CFE: a library of another platform (`dart:js_interop` on native,
@@ -2348,6 +2357,7 @@ mod conditional_import_context_tests {
                 path: PathBuf::new(),
                 patches: Vec::new(),
                 supported: true,
+                importable: true,
             },
         );
         sdk.libraries.insert(
@@ -2357,6 +2367,7 @@ mod conditional_import_context_tests {
                 path: PathBuf::new(),
                 patches: Vec::new(),
                 supported: false,
+                importable: true,
             },
         );
         assert_eq!(selected("dart.library.io", &sdk), "alternative.dart");
@@ -2389,6 +2400,7 @@ mod conditional_import_context_tests {
                 path: PathBuf::new(),
                 patches: Vec::new(),
                 supported: true,
+                importable: true,
             },
         );
         for supported in [true, false, true] {
@@ -2414,6 +2426,7 @@ mod conditional_import_context_tests {
                 path: PathBuf::new(),
                 patches: Vec::new(),
                 supported: true,
+                importable: true,
             },
         );
         let supported = crate::SdkCache::hash(&sdk, "dartdevc");
