@@ -30,6 +30,7 @@ mod simplify;
 mod tables;
 
 mod checked_double_roundtrip;
+mod conditional_sums;
 mod constant_args;
 mod constant_specialize;
 pub(crate) mod enum_constants;
@@ -368,6 +369,8 @@ pub fn optimize(module: &mut Module) {
             false
         });
     }
+    // Last: what it leaves is for LLVM, and no later pass has to keep `-0.0` apart.
+    in_parallel(&mut module.functions, &|f| conditional_sums::rewrite(f) > 0);
     if module.arc_memory {
         direct_locals::prune(module);
         arc::analysis::origins::prune(module);

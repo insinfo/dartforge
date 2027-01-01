@@ -1,0 +1,58 @@
+0 jklmopqu jk d d ymo ef
+  e abefgk small
+1 acjlmopqsu acjo acd acd cybmo cC
+  ac abefgk small
+-1 bijlmopqu bj bd bd ydmo 
+  b abefgk negative
+7 adejlmopqu adejmo adm adm ya7bemo a7dx
+  adfg bdefghijk seven
+8 ajlmopqu ajmo adm adm ya8bmo a8d
+  adfg befgik eight
+9007199254740991 ajlmopqu ajmo adm adm ya9007199254740991bmo a9007199254740991d
+  adfg befik odd 9007199254740991
+9007199254740992 agjlmopqu ajmo adm adm ya9007199254740992bmo a9007199254740992d
+  adfg befik other
+9007199254740993 afhjlmopqu afgjmo adm adm ya9007199254740993bmo a9007199254740993d
+  adfg befik big
+-9007199254740993 bijlmopqu bj bd bd ydmo 
+  b abegk negative
+9223372036854775807 afhjlmopqu afjmo adm adm ya9223372036854775807bmo a9223372036854775807d
+  adfg beik big
+-9223372036854775808 bijlmopqu bj bd bd ydmo 
+  b abegk negative
+0.0 jkKlnop jkp d d bef
+  eh zero
+-0.0 jkKlnopw jkp d d bef
+  eh zero
+0.5 jlnop j d d 
+  h other 0.5
+1.0 acjlnops acj acd acd cC
+  ac other 1.0
+-1.0 bijlnopw bjp bd bd b
+  bh negative
+7.0 adejlnop adejn adn7.0 adn7.0 dx
+  ad seven
+7.5 ajlnop ajn adn7.5 adn7.5 d
+  ad seven
+9007199254740992.0 afjlnop ajn adn9007199254740992.0 adn9007199254740992.0 d
+  ad other 9007199254740992.0
+9223372036854776000.0 afjlnopu afjn adn9223372036854776000.0 adn9223372036854776000.0 d
+  ad other 9223372036854776000.0
+NaN jnop j d d 
+   nan
+Infinity afjnopu afjn adnInfinity adnInfinity d
+  ad infinity
+-Infinity bijnopw bjp bd bd b
+  bh negative
+5e-324 jlnop j d d b
+  h near
+zo z !!!
+!!! !!! ?! ?!
+gG x adf bcdg
+first first seven empty long other
+abcdfghil
+e0.25kl
+de-0.0gl
+kl
+abfhk
+5112

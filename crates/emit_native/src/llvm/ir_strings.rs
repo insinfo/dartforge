@@ -43,9 +43,10 @@ use std::fmt::Write;
 ///   first query;
 /// * `@df.string_equals(a, b)`: `==` between two strings (identity; different lengths and
 ///   different computed hashes give false without a call; two strings of the same
-///   class are compared unit by unit inline, the one-character strings of
+///   class are compared eight bytes at a time, the one-character strings of
 ///   `String.[]` among them, whose hash is often not computed yet, by
-///   `@df.string_units_equal`, out of line so that each comparison site stays
+///   `@df.string_units_equal` (every string takes whole words; what its last
+///   word has past the units is shifted out), out of line so that each comparison site stays
 ///   small, and a GC leaf like the runtime comparison it falls back to, so with
 ///   roots by maps its call is no statepoint; only a one-byte string against a
 ///   two-byte one goes to the runtime);
@@ -209,19 +210,35 @@ unidades:
   %nb = shl i64 %n, %sh
   %ua = getelementptr inbounds i8, ptr %pa, i64 22
   %ub = getelementptr inbounds i8, ptr %pb, i64 22
-  br label %laco
-laco:
-  %i = phi i64 [ 0, %unidades ], [ %i1, %compara ]
-  %fim = icmp eq i64 %i, %nb
-  br i1 %fim, label %sim, label %compara
-compara:
+  %whole = and i64 %nb, -8
+  br label %words
+words:
+  %i = phi i64 [ 0, %unidades ], [ %i1, %word ]
+  %done = icmp eq i64 %i, %whole
+  br i1 %done, label %rest, label %word
+word:
   %xa = getelementptr inbounds i8, ptr %ua, i64 %i
   %xb = getelementptr inbounds i8, ptr %ub, i64 %i
-  %ba = load i8, ptr %xa, align 1
-  %bb = load i8, ptr %xb, align 1
-  %i1 = add i64 %i, 1
-  %eb = icmp eq i8 %ba, %bb
-  br i1 %eb, label %laco, label %nao
+  %wa = load i64, ptr %xa, align 8
+  %wb = load i64, ptr %xb, align 8
+  %i1 = add i64 %i, 8
+  %eb = icmp eq i64 %wa, %wb
+  br i1 %eb, label %words, label %nao
+rest:
+  %left = and i64 %nb, 7
+  %none = icmp eq i64 %left, 0
+  br i1 %none, label %sim, label %last
+last:
+  %ya = getelementptr inbounds i8, ptr %ua, i64 %whole
+  %yb = getelementptr inbounds i8, ptr %ub, i64 %whole
+  %la = load i64, ptr %ya, align 8
+  %lb = load i64, ptr %yb, align 8
+  %diff = xor i64 %la, %lb
+  %used = shl i64 %left, 3
+  %past = sub i64 64, %used
+  %seen = shl i64 %diff, %past
+  %el = icmp eq i64 %seen, 0
+  br i1 %el, label %sim, label %nao
 lento:
   %r = call i8 @dartforge_string_equals(i64 %a, i64 %b)
   %rb1 = icmp ne i8 %r, 0
