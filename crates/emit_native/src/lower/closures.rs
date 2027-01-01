@@ -978,31 +978,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 else_block: b_error,
             });
             self.set_block(b_error);
-            if let Some((recv, name, code)) = self.nsm_on_mismatch.clone() {
-                // The uniform entry of a method: the receiver's `noSuchMethod`
-                // with the `Invocation`, whose result is the call's.
-                let name = self.emit(Instruction::Const(Constant::String(name)), Type::Ref);
-                let recv = self.coerce(recv, Type::Ref);
-                let r = self.emit_call_with_check(
-                    Instruction::CallRuntime {
-                        name: "dartforge_nsm_mismatch".to_string(),
-                        args: vec![
-                            (recv, Type::Ref),
-                            (name, Type::Ref),
-                            (Operand::Constant(Constant::Int(code)), Type::I64),
-                            (args.clone(), Type::Ptr),
-                            (desc.clone(), Type::Ptr),
-                        ],
-                        ret_ty: Type::Ref,
-                    },
-                    Type::Ref,
-                );
-                if !self.is_terminated() {
-                    self.terminate(Terminator::Return(Some(r)));
-                }
-            } else {
-                self.refuse_call();
-            }
+            self.refuse_arguments(&args, &desc);
             self.set_block(b_ok);
         }
 
@@ -1427,6 +1403,35 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.terminate(Terminator::Return(Some(Operand::Constant(Constant::Null))));
     }
 
+    /// Ends the current block, in a uniform entry, for a call whose arguments or type
+    /// arguments the function cannot take.
+    fn refuse_arguments(&mut self, args: &Operand, desc: &Operand) {
+        let Some((recv, name, code)) = self.nsm_on_mismatch.clone() else {
+            return self.refuse_call();
+        };
+        // The uniform entry of a method: the receiver's `noSuchMethod` with the
+        // `Invocation`, whose result is the call's.
+        let name = self.emit(Instruction::Const(Constant::String(name)), Type::Ref);
+        let recv = self.coerce(recv, Type::Ref);
+        let r = self.emit_call_with_check(
+            Instruction::CallRuntime {
+                name: "dartforge_nsm_mismatch".to_string(),
+                args: vec![
+                    (recv, Type::Ref),
+                    (name, Type::Ref),
+                    (Operand::Constant(Constant::Int(code)), Type::I64),
+                    (args.clone(), Type::Ptr),
+                    (desc.clone(), Type::Ptr),
+                ],
+                ret_ty: Type::Ref,
+            },
+            Type::Ref,
+        );
+        if !self.is_terminated() {
+            self.terminate(Terminator::Return(Some(r)));
+        }
+    }
+
     /// The check of [`Self::unpack_closure`] alone, for an entry that forwards
     /// the vector as it came.
     pub(super) fn check_type_argument_count(&mut self, args: &Operand, desc: &Operand, n: usize) {
@@ -1453,7 +1458,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             });
         }
         self.set_block(b_error);
-        self.refuse_call();
+        self.refuse_arguments(args, desc);
         self.set_block(b_ok);
     }
 

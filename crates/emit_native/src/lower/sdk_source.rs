@@ -2346,7 +2346,8 @@ fn generate_nsm_forwarder(
             // Arguments that do not match (a dynamic call) go to
             // `noSuchMethod` as they are, also for the inaccessible member.
             b.nsm_on_mismatch = Some((this.clone(), member.clone(), 0));
-            let unpacked = b.unpack(&infos, args.clone(), desc.clone());
+            let n = b.type_parameter_count(fid);
+            let unpacked = b.unpack_closure(&infos, args.clone(), desc.clone(), n);
             b.nsm_on_mismatch = None;
             let Some(vals) = unpacked else {
                 b.finish(module);
@@ -2609,6 +2610,11 @@ fn lower_function_adapters_at(ctx: &Context, module: &mut Module, fid: usize, ap
                 let infos = b.function_params(fid);
                 let member = ctx.symbol_text(ctx.symbol_name(f.name), f.library);
                 b.nsm_on_mismatch = Some((recv.clone(), member.clone(), 0));
+                // The type arguments too, before any value is checked. The caller of
+                // the typed entry passed those that the static type requires.
+                if !typed {
+                    b.check_type_argument_count(&args, &desc, b.type_parameter_count(fid));
+                }
                 let unpacked = b.unpack(&infos, args.clone(), desc.clone());
                 b.nsm_on_mismatch = None;
                 let Some(vals) = unpacked else {
@@ -2649,54 +2655,6 @@ fn lower_function_adapters_at(ctx: &Context, module: &mut Module, fid: usize, ap
                         Type::I64,
                     );
                     passed = Some(own.clone());
-                    // The typed entry's caller passed the type arguments the
-                    // static type of the call requires (or none).
-                    if typed {
-                        return b.tuple_or_bounds_of(fid, own, &recv);
-                    }
-                    // Type arguments of another arity: the receiver's
-                    // `noSuchMethod`, as in the VM.
-                    let none = b.emit(
-                        Instruction::ICmp(
-                            ICmpOp::Eq,
-                            own.clone(),
-                            Operand::Constant(Constant::Int(0)),
-                        ),
-                        Type::I1,
-                    );
-                    let n = ctx.outline.functions[fid].type_params.len();
-                    let same = b.type_argument_count_is(own.clone(), n);
-                    let ok = b.emit(Instruction::Or(none, same), Type::I1);
-                    let b_ok = b.new_block();
-                    let b_nsm = b.new_block();
-                    b.terminate(Terminator::CondBranch {
-                        cond: ok,
-                        then_block: b_ok,
-                        else_block: b_nsm,
-                    });
-                    b.set_block(b_nsm);
-                    let name = b.emit(
-                        Instruction::Const(Constant::String(member.clone())),
-                        Type::Ref,
-                    );
-                    let r = b.emit_call_with_check(
-                        Instruction::CallRuntime {
-                            name: "dartforge_nsm_mismatch".to_string(),
-                            args: vec![
-                                (recv.clone(), Type::Ref),
-                                (name, Type::Ref),
-                                (Operand::Constant(Constant::Int(0)), Type::I64),
-                                (args.clone(), Type::Ptr),
-                                (desc.clone(), Type::Ptr),
-                            ],
-                            ret_ty: Type::Ref,
-                        },
-                        Type::Ref,
-                    );
-                    if !b.is_terminated() {
-                        b.terminate(Terminator::Return(Some(r)));
-                    }
-                    b.set_block(b_ok);
                     b.tuple_or_bounds_of(fid, own, &recv)
                 });
                 b.check_entry_arguments_with(fid, &vals, typed);
@@ -2708,46 +2666,6 @@ fn lower_function_adapters_at(ctx: &Context, module: &mut Module, fid: usize, ap
                         });
                     }
                     b.check_method_type_arguments(fid, &vals, Some(recv.clone()), t.clone(), typed);
-                }
-                // A method without type parameters called with type arguments
-                // (`(c as dynamic).m2<int>(…)`): the receiver's
-                // `noSuchMethod`, as in the VM.
-                if tuple.is_none() && !typed {
-                    let own = b.slot_tuple(&args, &desc);
-                    let passed = b.emit(
-                        Instruction::ICmp(ICmpOp::Ne, own, Operand::Constant(Constant::Int(0))),
-                        Type::I1,
-                    );
-                    let b_nsm = b.new_block();
-                    let b_ok = b.new_block();
-                    b.terminate(Terminator::CondBranch {
-                        cond: passed,
-                        then_block: b_nsm,
-                        else_block: b_ok,
-                    });
-                    b.set_block(b_nsm);
-                    let name = b.emit(
-                        Instruction::Const(Constant::String(member.clone())),
-                        Type::Ref,
-                    );
-                    let r = b.emit_call_with_check(
-                        Instruction::CallRuntime {
-                            name: "dartforge_nsm_mismatch".to_string(),
-                            args: vec![
-                                (recv.clone(), Type::Ref),
-                                (name, Type::Ref),
-                                (Operand::Constant(Constant::Int(0)), Type::I64),
-                                (args.clone(), Type::Ptr),
-                                (desc.clone(), Type::Ptr),
-                            ],
-                            ret_ty: Type::Ref,
-                        },
-                        Type::Ref,
-                    );
-                    if !b.is_terminated() {
-                        b.terminate(Terminator::Return(Some(r)));
-                    }
-                    b.set_block(b_ok);
                 }
                 let reprs: Vec<Type> = ctx.outline.functions[fid]
                     .parameters
