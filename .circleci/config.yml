@@ -192,6 +192,18 @@ jobs:
             --features dartforge-cli/native,dartforge-cli/jit,dartforge-differential/embedded-llvm
       - save
       - run:
+          name: The getters of package:js (JS187, JS198, JS205, JS212)
+          no_output_timeout: 40m
+          command: >-
+            cargo test --locked --release -p dartforge-emit-js-production
+            --test legacy_interop_names --test ssa -- --include-ignored
+      - run:
+          name: The changed files of the SDK have no new diagnostic
+          no_output_timeout: 30m
+          command: >-
+            cargo test --locked --release -p dartforge-emit-js
+            --test changed_sdk -- --include-ignored
+      - run:
           name: The programs of the change against the VM
           no_output_timeout: 30m
           command: bash scripts/short-corpus.sh
