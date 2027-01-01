@@ -5707,10 +5707,11 @@ fn unary(
                     // (`_checkForInvalidAssignmentIncDec`,
                     // an611:src/dart/resolver/prefix_expression_resolver.dart:96-110).
                     if !inf.is_dynamic(read) && !matches!(inf.table.get(read), Type::Void) {
-                        // In the CFE the `1` is a literal in the parameter's
-                        // context, so it can be a `double`.
+                        // The `1` is a literal in the parameter's context, so it
+                        // can be a `double`: the compilers and the analyzer of
+                        // 3.14.5 accept it. Only the analyzer of 3.6.2 does not.
                         if let Some(p) = param
-                            && !(inf.table.for_compile && inf.sub(double, p))
+                            && !inf.sub(double, p)
                         {
                             let sp = inf.span_expr(cx.unit, without_parentheses(inf, cx, operand));
                             inf.verify_assignable(

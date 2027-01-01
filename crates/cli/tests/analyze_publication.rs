@@ -146,6 +146,32 @@ fn a_member_of_an_extension_type_in_a_constant_is_reported() {
     );
 }
 
+/// The `1` of `++` and `--` is a literal in the context of the operator's
+/// parameter, as for the compilers and the analyzer of 3.14.5 (FE83).
+#[test]
+fn an_increment_with_an_operator_that_takes_a_double_is_accepted() {
+    let fixture = Fixture::new(
+        "class A {\n  A operator +(double o) => this;\n  A operator -(String o) => this;\n}\n\
+         extension type E(int i) {\n  E operator +(double? o) => this;\n}\n\
+         class G<T> {\n  G<T> operator +(T o) => this;\n}\n\
+         void f(A a, E e, G<double> g, G<String> s) {\n  a++;\n  ++a;\n  e++;\n  g++;\n  s++;\n  a--;\n}\n",
+    );
+    let found = report(&fixture.analyze(false));
+    let found: Vec<(&str, u64)> = (found["diagnostics"].as_array().unwrap().iter())
+        .map(|d| {
+            let line = &d["location"]["range"]["start"]["line"];
+            (d["code"].as_str().unwrap(), line.as_u64().unwrap())
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("argument_type_not_assignable", 16),
+            ("argument_type_not_assignable", 17),
+        ]
+    );
+}
+
 #[test]
 fn cannot_ignore_keeps_the_published_assignment_error() {
     let f = Fixture::new(
