@@ -145,6 +145,19 @@ pub struct Graph {
     /// `C<int>.new`), with the function and the type arguments: the destination has its
     /// own, or this copy becomes it ([`canonical_tearoff`]).
     instantiations: Vec<(usize, (i64, i64))>,
+    /// What the weak objects hold, which the heap also keeps outside them.
+    weak: Vec<WeakEdge>,
+}
+
+/// What a weak object of a message holds. Only an object that something else of the message
+/// reaches counts, as in the VM (`runtime/vm/object_graph_copy.cc`): a target or a key that
+/// the isolates share, which no message copies, is left out like a dead one.
+#[derive(Clone, Copy, Debug)]
+enum WeakEdge {
+    /// The `WeakReference` of a node and its target.
+    Target(usize, GValue),
+    /// The `_WeakProperty` (an entry of an `Expando`) of a node, its key and its value.
+    Entry(usize, GValue, GValue),
 }
 
 /// Why a message cannot be sent.
@@ -257,6 +270,8 @@ thread_local! {
     static NOT_SENDABLE: RefCell<crate::hash::HashMap<i64, Unsendable>> = RefCell::new(crate::hash::HashMap::default());
     /// The classes whose instances cannot change, registered by the same lines.
     static IMMUTABLE: RefCell<crate::hash::HashSet<i64>> = RefCell::new(crate::hash::HashSet::default());
+    /// The class of the `Expando`s, registered by the same lines.
+    static EXPANDOS: RefCell<crate::hash::HashSet<i64>> = RefCell::new(crate::hash::HashSet::default());
     /// The description of the last refused message.
     static LAST_REJECTION: RefCell<String> = const { RefCell::new(String::new()) };
 }
@@ -271,13 +286,17 @@ struct Unsendable {
     while_active: bool,
 }
 
-/// Registers a class that no message carries, or whose instances the isolates of the VM
-/// share, from its line of the RTI table (`emit_native/src/lower/unsendable.rs`). The
+/// Registers a class that no message carries or whose instances a message treats in another
+/// way, from its line of the RTI table (`emit_native/src/lower/unsendable.rs`). The
 /// description is the VM's without the private library suffix and without the retaining path.
 fn register_unsendable_class(class: i64, line: &str) {
     let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
     if kind == "I" {
         IMMUTABLE.with(|i| i.borrow_mut().insert(class));
+        return;
+    }
+    if kind == "E" {
+        EXPANDOS.with(|e| e.borrow_mut().insert(class));
         return;
     }
     let (text, at_exit) = match rest.split_once(' ') {
@@ -480,45 +499,90 @@ fn copy_to_graph(root: i64, carry: Carry) -> Result<Graph, IllegalMessage> {
     // `ByteData` view has no methods for one either.
     let mut classes = std::collections::BTreeSet::new();
     let mut instantiations = Vec::new();
+    let (mut weak, mut references) = (Vec::new(), Vec::new());
+    // The entries whose key nothing reached yet: the node, the key and the value.
+    let mut waiting: Vec<(usize, i64, i64)> = Vec::new();
     let r = HEAP.with(|heap| reached.value(&heap.borrow(), root));
     let mut i = 0;
-    while let Some(&h) = reached.found.get(i) {
-        let r = HEAP.with(|heap| -> Result<(GNode, i64), IllegalMessage> {
-            let heap = heap.borrow();
-            let meta = i64::from(heap.header(h).metadata);
-            if carry == Carry::Copy {
-                classes.insert(i64::from(heap.header(h).class_id));
+    loop {
+        while let Some(&h) = reached.found.get(i) {
+            let r = HEAP.with(|heap| -> Result<(GNode, i64), IllegalMessage> {
+                let heap = heap.borrow();
+                let meta = i64::from(heap.header(h).metadata);
+                if carry == Carry::Copy {
+                    classes.insert(i64::from(heap.header(h).class_id));
+                }
+                let no = block_node(&heap, h, &mut |x| reached.value(&heap, x), &mut transferred)?;
+                // The mark of an initializer that is running (an index below -1) stays: it
+                // does not run in the copy.
+                if let GNode::Instance { cid, fields } = &no {
+                    let written = heap
+                        .late_indices(*cid, fields.len())
+                        .filter(|&k| heap.late_initialized((h, k)));
+                    lates.extend(written.map(|k| (i, k)));
+                }
+                if let Some(key) = canonical_tearoff(&heap, h) {
+                    instantiations.push((i, key));
+                }
+                if let Some(&target) = heap.weak_refs.get(&h) {
+                    references.push((i, target));
+                }
+                if let Some(&(key, value)) = heap.ephemerons.get(&h)
+                    && crate::layout::is_object(key)
+                    && !shared_in_the_vm(&heap, key)
+                {
+                    waiting.push((i, key, value));
+                }
+                Ok((no, meta))
+            });
+            let (mut no, meta) = r?;
+            let meta = match types.as_mut() {
+                // The metadata is `1 + type` (0 = no type, `types.rs`).
+                Some(t) if meta != 0 => 1 + t.export(meta - 1),
+                _ => meta,
+            };
+            // A `Type` object carries the type through the message table.
+            if let (Some(t), GNode::Instance { cid, fields }) = (types.as_mut(), &mut no)
+                && i64::from(*cid) == TYPE_CLASS
+                && let Some((GValue::Word(id), _)) = fields.first().copied()
+            {
+                fields[0] = (GValue::Word(t.export(id)), false);
             }
-            let no = block_node(&heap, h, &mut |x| reached.value(&heap, x), &mut transferred)?;
-            // The mark of an initializer that is running (an index below -1) stays: it
-            // does not run in the copy.
-            if let GNode::Instance { cid, fields } = &no {
-                let written = heap
-                    .late_indices(*cid, fields.len())
-                    .filter(|&k| heap.late_initialized((h, k)));
-                lates.extend(written.map(|k| (i, k)));
-            }
-            if let Some(key) = canonical_tearoff(&heap, h) {
-                instantiations.push((i, key));
-            }
-            Ok((no, meta))
-        });
-        let (mut no, meta) = r?;
-        let meta = match types.as_mut() {
-            // The metadata is `1 + type` (0 = no type, `types.rs`).
-            Some(t) if meta != 0 => 1 + t.export(meta - 1),
-            _ => meta,
-        };
-        // A `Type` object carries the type through the message table.
-        if let (Some(t), GNode::Instance { cid, fields }) = (types.as_mut(), &mut no)
-            && i64::from(*cid) == TYPE_CLASS
-            && let Some((GValue::Word(id), _)) = fields.first().copied()
-        {
-            fields[0] = (GValue::Word(t.export(id)), false);
+            reached.nodes[i] = (no, meta);
+            i += 1;
         }
-        reached.nodes[i] = (no, meta);
-        i += 1;
+        // Nothing else waits: each entry whose key was found goes, in the order of the VM, and
+        // its value can reach other keys.
+        HEAP.with(|heap| {
+            let heap = heap.borrow();
+            let mut at = 0;
+            while let Some(&(holder, key, value)) = waiting.get(at) {
+                let Some(&k) = reached.map.get(&key) else {
+                    at += 1;
+                    continue;
+                };
+                weak.push(WeakEdge::Entry(
+                    holder,
+                    GValue::No(k),
+                    reached.value(&heap, value),
+                ));
+                waiting.swap_remove(at);
+            }
+        });
+        if i == reached.found.len() {
+            break;
+        }
     }
+    HEAP.with(|heap| {
+        let heap = heap.borrow();
+        for (i, target) in references {
+            if let Some(&t) = reached.map.get(&target)
+                && !shared_in_the_vm(&heap, target)
+            {
+                weak.push(WeakEdge::Target(i, GValue::No(t)));
+            }
+        }
+    });
     // Sent `TransferableTypedData` become empty at the source.
     if !transferred.is_empty() {
         HEAP.with(|heap| {
@@ -543,6 +607,7 @@ fn copy_to_graph(root: i64, carry: Carry) -> Result<Graph, IllegalMessage> {
         tables,
         lates,
         instantiations,
+        weak,
         ..Graph::bare(reached.nodes, r)
     })
 }
@@ -565,6 +630,15 @@ impl Graph {
                 | GNode::FromRuntime { .. } => {}
             }
         }
+        for edge in &self.weak {
+            match edge {
+                WeakEdge::Target(_, target) => f(target),
+                WeakEdge::Entry(_, key, value) => {
+                    f(key);
+                    f(value);
+                }
+            }
+        }
     }
 
     /// The graph of these nodes, without anything that the heap keeps outside the objects.
@@ -577,6 +651,7 @@ impl Graph {
             tables: Vec::new(),
             lates: Vec::new(),
             instantiations: Vec::new(),
+            weak: Vec::new(),
         }
     }
 
@@ -1125,6 +1200,16 @@ fn materialize(g: &Graph) -> i64 {
         for &(i, k) in &g.lates {
             heap.mark_late((handles[i], k));
         }
+        for edge in &g.weak {
+            match edge {
+                WeakEdge::Target(i, target) => {
+                    heap.set_weak_target(handles[*i], word(target, &handles))
+                }
+                WeakEdge::Entry(i, key, value) => {
+                    heap.set_ephemeron(handles[*i], word(key, &handles), word(value, &handles))
+                }
+            }
+        }
         word(&g.root, &handles)
     });
     // The instantiations that this isolate did not have are its constants now.
@@ -1132,8 +1217,56 @@ fn materialize(g: &Graph) -> i64 {
         dartforge_canonical_tearoff(handles[i]);
     }
     redo_copied_indices(g, &handles);
+    if dartforge_exception_pending() == 0 {
+        redo_copied_expandos(g, &handles);
+    }
     HEAP.with(|heap| heap.borrow_mut().pop_frame(frame));
     result
+}
+
+/// An `Expando` keeps its entries by the identity hash of the keys, and the copies have
+/// another: `dart:core` makes its table again (`_rehashObjects`), as the VM asks it to. It
+/// runs no code of the program. Without an entry, the table has nothing to find.
+fn redo_copied_expandos(g: &Graph, handles: &[i64]) {
+    if !g
+        .weak
+        .iter()
+        .any(|edge| matches!(edge, WeakEdge::Entry(..)))
+    {
+        return;
+    }
+    let expandos: Vec<i64> = EXPANDOS.with(|e| {
+        let e = e.borrow();
+        let copied = g.nodes.iter().zip(handles);
+        let expando =
+            |no: &GNode| matches!(no, GNode::Instance { cid, .. } if e.contains(&i64::from(*cid)));
+        copied
+            .filter(|((no, _), _)| expando(no))
+            .map(|(_, &h)| h)
+            .collect()
+    });
+    if expandos.is_empty() {
+        return;
+    }
+    let Some(redo) = helper("_rehashObjects") else {
+        return;
+    };
+    // The objects stay rooted in the frame of [`materialize`]; the list, in its own.
+    let (frame, list) = HEAP.with(|heap| {
+        let mut heap = heap.borrow_mut();
+        let frame = heap.push_owning_frame(1);
+        let list = heap.new_list(
+            crate::layout::cid::LIST,
+            expandos.len(),
+            crate::lists::Element::General,
+        );
+        heap.set_root(frame, 0, list);
+        heap.write_refs(list, 1, &expandos);
+        (frame, list)
+    });
+    // `void _rehashObjects(List objects)`.
+    dart_v1(redo, list);
+    HEAP.with(|heap| heap.borrow_mut().pop_frame(frame));
 }
 
 /// Copied `_Map`/`_Set` arrive with the source's `_index`, computed with

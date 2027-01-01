@@ -27,7 +27,8 @@
 //! stops with an internal error (`natives_lists.rs`, `helper`) instead of
 //! answering with another error than the VM's.
 //!
-//! Native executables keep every helper (the mark is not emitted).
+//! Native executables guard only the helper of the copied `Expando`s, whose producer is a
+//! native; they keep the others (the mark is not emitted).
 
 use super::fn_builder::FnBuilder;
 use crate::context::Context;
@@ -69,6 +70,10 @@ const PORT_PRODUCERS: &[&str] = &[
     "dartforge_api_post_*",
 ];
 
+/// What writes an entry of an `Expando`: without it, no message has one to find again
+/// (`runtime/src/ports.rs`, `redo_copied_expandos`).
+const EXPANDO_PRODUCERS: &[&str] = &["dartforge_native_WeakProperty_setKey"];
+
 /// A producer that is always live (the program's entry, in the HIR pruning
 /// and in the link's): the guard of a helper the program needs whatever it
 /// calls ([`static_calls_may_miss`]). The SDK libraries of wasm never
@@ -76,9 +81,13 @@ const PORT_PRODUCERS: &[&str] = &[
 const ALWAYS: &[&str] = &["dartforge_entry"];
 
 /// The producers (`df.ref-when` patterns) of a runtime helper the program
-/// registers only when some live function cites one, on WebAssembly.
+/// registers only when some live function cites one: all of them on WebAssembly, the
+/// one of the copied `Expando`s everywhere.
 /// `None`: the SDK library registers it at startup.
 pub fn guarded_helper(ctx: &Context, name: &str) -> Option<&'static [&'static str]> {
+    if name == super::sdk_source::EXPANDO_HELPER {
+        return Some(EXPANDO_PRODUCERS);
+    }
     if !crate::target::is_wasm() {
         return None;
     }

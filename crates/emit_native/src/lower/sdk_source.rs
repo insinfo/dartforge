@@ -3075,12 +3075,22 @@ pub const RUNTIME_HELPERS: &[&str] = &[
     "_dartforgeStateError",
     "_dartforgeTypeError",
     "_dartforgeUnsupportedError",
+    EXPANDO_HELPER,
 ];
+
+/// The function of the SDK itself that makes the tables of copied `Expando`s again
+/// (`expando_patch.dart`). `dart:_compact_hash` has another one with this name, for its own
+/// tables.
+pub(super) const EXPANDO_HELPER: &str = "_rehashObjects";
 
 /// Whether function `f` is the one that the runtime finds as `name`. The runtime looks it up
 /// by the name alone, so a function of the program with the same name must not take its place.
 fn is_runtime_helper(ctx: &Context, f: &FunctionElement, name: &str) -> bool {
-    f.class.is_none() && RUNTIME_HELPERS.contains(&name) && ctx.program.library(f.library).is_sdk
+    let library = ctx.program.library(f.library);
+    f.class.is_none()
+        && RUNTIME_HELPERS.contains(&name)
+        && library.is_sdk
+        && (name != EXPANDO_HELPER || library.uri == "dart:core")
 }
 
 /// The adapters of the instance members of the classes of the module and the
@@ -4504,7 +4514,8 @@ mod helper_tests {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).unwrap();
-                for (i, _) in text.match_indices("\"_dartforge") {
+                let ours = text.match_indices("\"_dartforge");
+                for (i, _) in ours.chain(text.match_indices("\"_rehashObjects")) {
                     let name: String = text[i + 1..]
                         .chars()
                         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')

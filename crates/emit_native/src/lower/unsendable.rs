@@ -27,7 +27,8 @@ use dartforge_frontend::ast::{Annotation, Ast, DeclKind};
 /// * `U<class> M <uri> <name>`: marked, refused with the library and the name;
 /// * `U<class> K <kind>`: refused as `(object is a <kind>)`;
 /// * `U<class> S <kind>`: the same, only while the first field is not `null`;
-/// * `U<class> I`: its instances cannot change.
+/// * `U<class> I`: its instances cannot change;
+/// * `U<class> E`: sent, and the copy of an `Expando` finds its entries again.
 pub(super) fn line(ctx: &Context, c: ClassId) -> Option<String> {
     let id = ctx.class_id_of(c)?;
     let class = &ctx.program.classes[c.0 as usize];
@@ -47,6 +48,9 @@ pub(super) fn line(ctx: &Context, c: ClassId) -> Option<String> {
         };
         if let Some((k, text)) = kind {
             return Some(format!("U{id} {k} {text}\n"));
+        }
+        if library.uri == "dart:core" && name == "Expando" {
+            return Some(format!("U{id} E\n"));
         }
         let immutable = [
             ("dart:isolate", "_Capability"),
