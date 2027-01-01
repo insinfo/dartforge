@@ -233,6 +233,9 @@ pub struct Ctx<'a> {
     /// Bounds by type parameter id: the ones this context met, which win over
     /// those of the facts. [`Ctx::bound_of`] reads both.
     param_bounds: RefCell<HashMap<u32, Ty>>,
+    /// The type parameter of the table that a fresh one copies
+    /// ([`Ctx::copy_of_param`]).
+    param_origins: RefCell<HashMap<u32, u32>>,
     /// Their names, as the bounds; [`Ctx::is_param_named`] reads both.
     param_names: RefCell<HashMap<u32, String>>,
     pub next_param_id: RefCell<u32>,
@@ -421,6 +424,7 @@ impl<'a> Ctx<'a> {
             outline,
             bodies,
             param_bounds: RefCell::new(HashMap::default()),
+            param_origins: RefCell::new(HashMap::default()),
             param_names: RefCell::new(HashMap::default()),
             next_param_id: RefCell::new(1 << 30),
             empty_sym: interner.lookup(""),
@@ -2178,6 +2182,14 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// The fresh parameter `id` stands for `origin`: whether its bound was
+    /// written and its default type are those of `origin`.
+    pub fn copy_of_param(&self, id: u32, origin: u32) {
+        let mut origins = self.param_origins.borrow_mut();
+        let origin = origins.get(&origin).copied().unwrap_or(origin);
+        origins.insert(id, origin);
+    }
+
     /// Registers the bound of a type parameter, in this context only.
     pub fn set_bound(&self, id: u32, bound: Ty) {
         self.param_bounds.borrow_mut().insert(id, bound);
@@ -3559,27 +3571,32 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// `C<dynamic, …>`: the class as a type literal without arguments.
     /// The instantiation to bounds of the type parameters `params` (id and
-    /// bound): no bound (or a top one) is `dynamic`; a bound, with the
+    /// bound): no bound is `dynamic`; a bound, with the
     /// parameters already instantiated substituted, in dependency order;
     /// those left in a bound cycle get the bound with the cycle's parameters
     /// as `dynamic` (the VM's `C` for `class C<T extends num>` is `C<num>`).
+    /// Where the position of a parameter makes it `Never`, the analysis has
+    /// the answer (`TypeParameterData::default_type`).
     pub fn bounds_instantiation(&self, params: &[(u32, Ty)]) -> Vec<Ty> {
-        let top = |t: &Ty| match t {
-            Ty::Dynamic | Ty::Void => true,
-            Ty::Iface {
-                class,
-                nullable: true,
-                ..
-            } => Some(*class) == self.object,
-            _ => false,
-        };
         let ids: Vec<u32> = params.iter().map(|(id, _)| *id).collect();
         let mut done: HashMap<u32, Ty> = HashMap::default();
-        for (id, b) in params {
-            if top(b) {
-                done.insert(*id, Ty::Dynamic);
+        for (id, bound) in params {
+            let origin = self.param_origins.borrow().get(id).copied();
+            match self.table.get_param(TypeParamId(origin.unwrap_or(*id))) {
+                Some(data) => {
+                    if let Some(t) = data.default_type {
+                        done.insert(*id, self.ty_of(t));
+                    } else if !data.explicit {
+                        done.insert(*id, Ty::Dynamic);
+                    }
+                }
+                // A parameter this compiler made up, whose bound may be the
+                // implicit one.
+                None if crate::own_sdk::is_top(self, bound) => {
+                    done.insert(*id, Ty::Dynamic);
+                }
+                None => {}
             }
         }
         loop {
@@ -3615,16 +3632,57 @@ impl<'a> Ctx<'a> {
             .collect()
     }
 
-    pub fn this_ty_default(&self, c: ClassId) -> Ty {
-        let args = self.class_params[c.0 as usize]
+    /// The arguments of the generic type alias `td` written without them.
+    pub fn typedef_defaults(&self, td: dartforge_elements::model::TypedefId) -> Vec<Ty> {
+        let params: Vec<(u32, Ty)> = self.outline.typedefs[td.0 as usize]
+            .type_params
             .iter()
-            .map(|_| Ty::Dynamic)
+            .map(|p| (p.0, self.ty_of(self.table.param(*p).bound)))
+            .collect();
+        self.bounds_instantiation(&params)
+    }
+
+    /// The type `C` of a generic class written without arguments.
+    pub fn this_ty_default(&self, c: ClassId) -> Ty {
+        let params: Vec<_> = self.class_params[c.0 as usize]
+            .iter()
+            .map(|p| (p.id, (*p.bound).clone()))
             .collect();
         Ty::Iface {
             class: c,
-            args,
+            args: self.bounds_instantiation(&params),
             nullable: false,
         }
+    }
+
+    /// The default type arguments of the generic member `fid`, for the calls
+    /// that do not give them (`dynamic`). `keep` tells which type parameters of
+    /// others they may mention; the rest are `dynamic`.
+    pub fn default_type_arguments(
+        &self,
+        fid: FunctionElementId,
+        keep: impl Fn(u32) -> bool,
+    ) -> Vec<Ty> {
+        let params: Vec<TyParam> = self.outline.functions[fid.0 as usize]
+            .type_params
+            .iter()
+            .map(|p| self.ty_param_of(*p))
+            .collect();
+        self.default_arguments(&params, keep)
+    }
+
+    /// [`Self::default_type_arguments`] for the type parameters `params`.
+    pub fn default_arguments(&self, params: &[TyParam], keep: impl Fn(u32) -> bool) -> Vec<Ty> {
+        let bounds: Vec<_> = params.iter().map(|p| (p.id, (*p.bound).clone())).collect();
+        let mut defaults = self.bounds_instantiation(&bounds);
+        for d in &mut defaults {
+            let mut free = Vec::new();
+            d.collect_params(&mut free);
+            if !free.into_iter().all(&keep) {
+                *d = Ty::Dynamic;
+            }
+        }
+        defaults
     }
 
     /// The `this` type of a class: `C<T1..Tn>`.

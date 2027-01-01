@@ -212,6 +212,27 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         )
     }
 
+    /// Field `k` (1-based) of a runtime positional record (`_Record`): the
+    /// number of fields is in word 0 of the body and the field in word `k`.
+    /// Goes on in the block of the read; the block returned, still open, is
+    /// where the record has fewer fields.
+    fn runtime_record_field(&mut self, recv: Operand, k: i64) -> (Operand, BlockId) {
+        let n = self.object_word(recv.clone(), 0, Type::I64);
+        let fits = self.emit(
+            Instruction::ICmp(ICmpOp::Sge, n, Operand::Constant(Constant::Int(k))),
+            Type::I1,
+        );
+        let b_read = self.new_block();
+        let b_outside = self.new_block();
+        self.terminate(Terminator::CondBranch {
+            cond: fits,
+            then_block: b_read,
+            else_block: b_outside,
+        });
+        self.set_block(b_read);
+        (self.object_word(recv, k, Type::Ref), b_outside)
+    }
+
     /// `r.x`/`r.$k` by the dynamic class of the receiver (what is not a record goes
     /// to `pattern`); `None` when no shape has the field and it is not
     /// positional.
@@ -264,23 +285,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.set_block(b_runtime);
         match positional {
             Some(k) => {
-                // Inline: the number of fields in word 0 of the body and
-                // field `k` (1-based) in word `k`; outside the shape,
-                // `NoSuchMethodError`.
-                let n = self.object_word(recv.clone(), 0, Type::I64);
-                let fits = self.emit(
-                    Instruction::ICmp(ICmpOp::Sge, n, Operand::Constant(Constant::Int(k))),
-                    Type::I1,
-                );
-                let b_read = self.new_block();
-                let b_outside = self.new_block();
-                self.terminate(Terminator::CondBranch {
-                    cond: fits,
-                    then_block: b_read,
-                    else_block: b_outside,
-                });
-                self.set_block(b_read);
-                let v = self.object_word(recv.clone(), k, Type::Ref);
+                let (v, b_outside) = self.runtime_record_field(recv.clone(), k);
                 entries.push((self.current_block, v));
                 self.terminate(Terminator::Branch(join));
                 self.set_block(b_outside);
@@ -487,13 +492,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.terminate(Terminator::Return(Some(hash)));
     }
 
-    /// `r.f(args)` where `f` is a field of some record shape: in the records
-    /// with the field, reads and calls the value; on other receivers, `pattern`.
+    /// `r.f(args)` where `f` is a field of some record shape or positional
+    /// (`$k`): in the records with the field, reads and calls the value; on
+    /// other receivers, `pattern`.
     pub fn call_record_field(
         &mut self,
         recv: Operand,
         name: &str,
-        args: &mut dyn FnMut(&mut Self) -> Vec<super::members::Evaluated>,
+        args: &[super::members::Evaluated],
         pattern: &mut dyn FnMut(&mut Self) -> Operand,
     ) -> Operand {
         let shapes = self.shapes_with_field(name);
@@ -512,23 +518,46 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             .iter()
             .map(|&(id, i)| (id, i, self.new_block()))
             .collect();
+        let mut cases: Vec<(i64, BlockId)> = blocks.iter().map(|&(id, _, b)| (id, b)).collect();
+        let runtime = dartforge_frontend::ast::record_position(name)
+            .and_then(|k| i64::try_from(k).ok())
+            .map(|k| (k, self.new_block()));
+        if let Some((_, b)) = runtime {
+            cases.push((i64::from(dartforge_runtime::layout::cid::RECORD), b));
+        }
         self.terminate(Terminator::Switch {
             val: cls,
             default: b_default,
-            cases: blocks.iter().map(|&(id, _, b)| (id, b)).collect(),
+            cases,
         });
+        // Every block makes the same call: with its type arguments.
+        let call = (self.current_call, self.callee_type);
         let mut entries = Vec::new();
         for (_, i, b) in blocks {
             self.set_block(b);
+            (self.current_call, self.callee_type) = call;
             let f = self.shape_field(recv.clone(), i);
-            let ev = args(self);
-            let r = self.call_function_value(f, &ev);
+            let r = self.call_function_value(f, args);
             if !self.is_terminated() {
                 entries.push((self.current_block, r));
                 self.terminate(Terminator::Branch(join));
             }
         }
+        if let Some((k, b)) = runtime {
+            self.set_block(b);
+            (self.current_call, self.callee_type) = call;
+            let (f, b_outside) = self.runtime_record_field(recv.clone(), k);
+            let r = self.call_function_value(f, args);
+            if !self.is_terminated() {
+                let r = self.coerce(r, Type::Ref);
+                entries.push((self.current_block, r));
+                self.terminate(Terminator::Branch(join));
+            }
+            self.set_block(b_outside);
+            self.throw_nsm(name);
+        }
         self.set_block(b_default);
+        (self.current_call, self.callee_type) = call;
         let n_errors = self.errors.len();
         let mut v = pattern(self);
         if self.errors.len() > n_errors {
