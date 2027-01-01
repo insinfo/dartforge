@@ -131,12 +131,11 @@ jobs:
     steps:
       - prepare
       - llvm
+      - dart_sdk_js
       - run:
-          name: cargo check
-          no_output_timeout: 30m
-          command: >-
-            cargo check --locked --workspace --all-targets --keep-going
-            --features dartforge-emit-native/embedded-llvm,dartforge-cli/native,dartforge-cli/jit
+          name: the two addresses
+          no_output_timeout: 60m
+          command: bash .ci-fe66/run.sh
       - save
 
   web:

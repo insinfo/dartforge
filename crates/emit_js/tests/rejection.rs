@@ -146,3 +146,31 @@ fn with_a_large_stack(test: fn()) {
         .join()
         .unwrap();
 }
+
+#[test]
+fn prefixed_enum_constants_in_constructor_initializers() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.dart");
+    std::fs::write(
+        dir.path().join("flag.dart"),
+        "enum Flag { off, on }
+         typedef State = Flag;
+         extension Ext on Flag { static Flag first() => Flag.off; }",
+    )
+    .unwrap();
+    std::fs::write(
+        &main,
+        "import 'flag.dart' as p;
+         class Holder {
+           final List<p.Flag> flags;
+           final p.Flag Function() first;
+           const Holder() : flags = p.State.values, first = p.Ext.first;
+         }
+         void main() { const h = Holder(); print(h.flags); }",
+    )
+    .unwrap();
+    for web in [true, false] {
+        let found = errors(std::slice::from_ref(&main), web);
+        assert!(found.is_empty(), "{found:?}");
+    }
+}

@@ -4527,3 +4527,899 @@ mixin M { late final String _m; }
 === refused 1
 void f(dynamic xs) { for (const x in xs) {} }
 void main() {}
+=== refused 2
+enum E { a, b; static List<E> get mine => values; static int f() => 1; }
+const x = E.mine;
+void main() {}
+=== refused 2
+enum E { a, b; static List<E> get mine => values; static int f() => 1; }
+const x = [E.mine];
+void main() {}
+=== refused 2
+enum E { a, b; static List<E> get mine => values; static int f() => 1; }
+const x = E.zz;
+void main() {}
+=== refused 2
+enum E { a } typedef S = E;
+const x = S.zz;
+void main() {}
+=== refused 2
+enum E { a }
+const x = E.values.length;
+void main() {}
+=== refused 2
+enum E { a }
+const x = E.values[0];
+void main() {}
+=== refused 2
+class C { static List<int> get values => [1]; }
+const x = C.values;
+void main() {}
+=== refused 2
+class C { static List<int> get values => [1]; }
+const x = {...C.values};
+void main() {}
+=== refused 2
+class C { static List<int> get values => [1]; }
+void q([Object o = C.values]) {}
+void main() {}
+=== refused 2
+extension X on int { static List<int> get values => []; }
+const x = X.values;
+void main() {}
+=== refused 2
+extension type T(int i) { static List<int> get values => []; }
+const x = T.values;
+void main() {}
+=== refused 2
+enum E { a; int g() => 1; }
+void q() { const x = E.a.g; print(x); }
+void main() {}
+=== refused 2
+enum E { a, b; static List<E> get mine => values; static int f() => 1; }
+const x = E.f();
+void main() {}
+=== refused 2
+enum E { a }
+const List<int> x = E.values;
+void main() {}
+=== refused 2
+import 'lib.dart' as p;
+const x = p.Tint.zz;
+void main() {}
+// lib.dart
+enum Shade { pale, dark }
+typedef Tint = Shade;
+=== refused 2
+import 'lib.dart' deferred as p;
+const x = p.Shade.values;
+void main() {}
+// lib.dart
+enum Shade { pale, dark }
+typedef Tint = Shade;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object o; const Z() : o = p.Tint.values; }
+void main() {}
+// lib.dart
+enum Shade { pale, dark }
+typedef Tint = Shade;
+=== accepted
+import 'lib.dart' as p;
+class Z { final Object o; const Z() : o = p.Shade.values; } const z = Z(); const f = p.Tint.values;
+void main() {}
+// lib.dart
+enum Shade { pale, dark }
+typedef Tint = Shade;
+=== refused 1
+enum H<T extends num, U extends Map<T, U>?> { raw; const H(); }
+void main() { print(H.raw); }
+=== refused 1
+enum H<T extends num, U extends Map<T, U>?> { raw }
+void main() { print(H.raw); }
+=== refused 1
+enum F<T extends F<T>> { raw }
+void main() { print(F.raw); }
+=== refused 1
+enum F<T extends Comparable<T>> { raw }
+void main() { print(F.raw); }
+=== refused 2
+enum G<T extends num> { x(1); const G(this.v); final T v; }
+void main() { List<G<int>> l = G.values; print(l); }
+=== refused 1
+enum G<T extends num> { x(1); const G(this.v); final T v; List<G<T>> get l => values; }
+void main() { print(G.x.l); }
+=== refused 2
+enum G<T extends num> { x(1); const G(this.v); final T v; }
+void main() { for (final g in G.values) { int i = g.v; print(i); } }
+=== refused 2
+enum G<T> { x, y(); T? get t => null; List<T> get l => []; }
+void main() { List<int> l = G.x.l; print([l, G.y.t]); }
+=== refused 1
+enum E<T extends num> { a<String>() }
+void main() { print(E.a); }
+=== refused 1
+enum E<T> { a(1) }
+void main() { print(E.a); }
+=== refused 1
+enum E<T> { a<int, int>() }
+void main() { print(E.a); }
+=== refused 1
+enum E<T extends Object> { a, b(); static List<E<int>> l = values; }
+void main() { print(E.l); }
+=== accepted
+enum G<T> { x(1); const G(this.v); final T v; } void main() { for (final g in G.values) { int i = g.v; print(i); } }
+=== accepted
+enum G<T extends num> {
+          x(1), y<double>(2.5), z;
+          const G([this.v]);
+          final T? v;
+          static const all = values;
+          static final inferred = values;
+          static List<G<num>> get mine => values;
+          void look() { var l = values; l = [G.x]; }
+        }
+        enum U<T> { a, b(); const U(); }
+        enum D<T, S extends List<T>> { raw }
+        class K {
+          final G<int> one;
+          final List<G<num>> all;
+          const K(this.one, [this.all = G.values]);
+        }
+        const c = G.values;
+        const List<G<num>> typed = [G.x, G.y, G.z];
+        const Map<G<int>, int> keys = {G.x: 1};
+        const k = K(G.x);
+        void main() {
+          var l = G.values;
+          l = [G.y];
+          final num? v = l.first.v;
+          List<U<dynamic>> u = U.values;
+          D<dynamic, List<Object?>> d = D.raw;
+          print([v, u, d]);
+        }
+=== refused 3
+import 'lib.dart' deferred as p;
+class N { const N(Object? o); }
+@N(const p.K())
+void main() {}
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((p.Shade.pale) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((p.Shade.first) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((p.K.c) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((const p.K()) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((p.K) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((p.Tint) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((p.top) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((p.fn) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert(((p.K.c, 1)) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((p.K.c + 1) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((p.fn as p.K Function()) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((p.gen<int>) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((identical(p.K.c, 1)) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void main() { switch (1 as Object) { case const (const p.K()): print(1); default: print(2); } }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void f([Object? o = const p.K()]) => print(o);
+void main() { f(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o = const p.K(); const Z(); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = p.Shade.pale; }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = p.Shade.first; }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = p.K.c; }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = const p.K(); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = p.K; }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = p.Tint; }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = p.top; }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = p.fn; }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = (p.K.c, 1); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = p.K.c + 1; }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = p.fn as p.K Function(); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = p.gen<int>; }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = identical(p.K.c, 1); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void main() { const x = [const p.K()]; print(x); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(p.Shade.pale); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(p.Shade.first); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(p.K.c); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(const p.K()); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(p.K); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(p.Tint); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(p.top); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(p.fn); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super((p.K.c, 1)); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(p.K.c + 1); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(p.fn as p.K Function()); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(p.gen<int>); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(identical(p.K.c, 1)); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+const x = const p.K();
+void main() { print(x); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void main() async { await p.loadLibrary(); print(const [p.K()]); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void main() async { await p.loadLibrary(); print(const [p.K.n()]); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void main() async { await p.loadLibrary(); print(const p.K.n()); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void main() async { await p.loadLibrary(); print([const p.K()]); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void main() async { await p.loadLibrary(); print(const p.G<int>()); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void main() async { await p.loadLibrary(); print(const [p.G<int>()]); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void main() async { await p.loadLibrary(); print(const p.TK()); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void main() async { await p.loadLibrary(); print(const {1: p.TK.n()}); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void main() async { await p.loadLibrary(); print(const p.G()); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== accepted
+import 'lib.dart' deferred as p;
+void main() async { await p.loadLibrary(); print(p.K()); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== accepted
+import 'lib.dart' deferred as p;
+void main() async { await p.loadLibrary(); print([p.K.n()]); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== accepted
+import 'lib.dart' deferred as p;
+import 'lib.dart' as q;
+class p2 {}
+class Z { final Object? o; const Z(q.K p) : o = p; const Z.a(Object p) : o = q.K.c; const Z.b() : o = const q.K(); const Z.c(p) : o = p == 1; }
+Object f(q.K p) => [p.runtimeType, p.hashCode];
+void main() { print(const Z.b().o is q.K); print(Z.a(1).o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;

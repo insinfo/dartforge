@@ -28,7 +28,7 @@ pub mod rti_table;
 pub(crate) mod universal_parent;
 
 /// First line of a summary; the number changes with the format.
-const HEADER: &str = "dartforge-poda\t11";
+const HEADER: &str = "dartforge-poda\t12";
 
 /// The selector of an object called as a function (`d(1)`): the entry of its
 /// *method* `call`. A field or a getter `call` has only `c:call`, which is what
@@ -1153,21 +1153,6 @@ pub fn summarize(ir: &str, module: &str, externals: &[ModuleTable]) -> Summary {
                     if seen_selectors.insert(h) {
                         r.selectors.push((h, t.clone()));
                     }
-                    // The fallback of the typed selector (`dartforge_selector`).
-                    if let Some(without_t) = t.strip_prefix('t') {
-                        let h2 = selector_hash(without_t);
-                        if let Some(classes) = &exact {
-                            r.exact_receiver_calls
-                                .extend(classes.iter().map(|&cid| (d.name, h2, cid)));
-                        } else if let Some(cone) = cone {
-                            r.receiver_calls.push((d.name, h2, cone));
-                        } else {
-                            d.calls.push(h2);
-                        }
-                        if seen_selectors.insert(h2) {
-                            r.selectors.push((h2, without_t.to_string()));
-                        }
-                    }
                 }
             }
             if l.contains('@') {
@@ -1478,6 +1463,8 @@ struct Graph {
     parent_edges: HashMap<i64, Vec<i64>>,
     /// Table node → (cid, pairs).
     tables: HashMap<u32, (i64, Vec<(i64, u32)>)>,
+    /// The pairs `(typed, untyped)` added to a table by [`Graph::add_fallbacks`].
+    fallbacks: HashMap<u32, Vec<(i64, i64)>>,
     strings: HashMap<i64, String>,
     /// The nodes some module defines (the others belong to the runtime or are external).
     defined: HashSet<u32>,
@@ -1513,6 +1500,7 @@ impl Graph {
             ambiguous_classes: HashSet::new(),
             parent_edges: HashMap::new(),
             tables: HashMap::new(),
+            fallbacks: HashMap::new(),
             strings: HashMap::new(),
             defined: HashSet::new(),
             guarded: HashMap::new(),
@@ -1554,6 +1542,7 @@ impl Graph {
                 ));
             }
         }
+        g.add_fallbacks();
         // The patterns resolve against every name of every summary: a producer
         // no module cites never becomes live.
         for (source, target, patterns) in guarded_names {
@@ -1570,6 +1559,35 @@ impl Graph {
                 .push((target, producers));
         }
         g
+    }
+
+    /// A typed call (`tc:m`) of a class without the typed entry takes the usual
+    /// one (`c:m`), as `dartforge_selector` does. The tables of those classes
+    /// answer to the typed selector too; in the others a typed call does not
+    /// keep the usual entry, which is then only for the calls that name it.
+    fn add_fallbacks(&mut self) {
+        let typed: HashMap<i64, i64> = self
+            .strings
+            .iter()
+            .filter_map(|(&h, s)| Some((selector_hash(s.strip_prefix('t')?), h)))
+            .collect();
+        if typed.is_empty() {
+            return;
+        }
+        for (&table, (_, pairs)) in &mut self.tables {
+            let own: HashSet<i64> = pairs.iter().map(|&(h, _)| h).collect();
+            let mut added = Vec::new();
+            for i in 0..pairs.len() {
+                let (untyped, entry) = pairs[i];
+                if let Some(&h) = typed.get(&untyped).filter(|h| !own.contains(h)) {
+                    pairs.push((h, entry));
+                    added.push((h, untyped));
+                }
+            }
+            if !added.is_empty() {
+                self.fallbacks.insert(table, added);
+            }
+        }
     }
 
     /// A name root (§3.6), if some module defines it: the entry of the
@@ -1755,6 +1773,13 @@ impl Graph {
                     .iter()
                     .map(|&r| (r, Cause::Ref(node))),
             );
+        }
+        for (&table, added) in &self.fallbacks {
+            for &(typed, untyped) in added {
+                if let Some(&caller) = pair_callers.get(&(table, typed)) {
+                    pair_callers.entry((table, untyped)).or_insert(caller);
+                }
+            }
         }
         Reach {
             names: self.names,
@@ -2265,21 +2290,6 @@ fn hir_summary_body(m: &crate::hir::Module) -> Summary {
         }
         if seen_selectors.insert(h) {
             r.selectors.push((h, text.to_string()));
-        }
-        // The fallback of the typed selector (`dartforge_selector`), as in the IR.
-        if let Some(without_t) = text.strip_prefix('t') {
-            let h2 = selector_hash(without_t);
-            if let Some(classes) = exact {
-                r.exact_receiver_calls
-                    .extend(classes.iter().map(|&cid| (d.name, h2, i64::from(cid))));
-            } else if let Some(cone) = cone {
-                r.receiver_calls.push((d.name, h2, cone));
-            } else {
-                d.calls.push(h2);
-            }
-            if seen_selectors.insert(h2) {
-                r.selectors.push((h2, without_t.to_string()));
-            }
         }
     };
     for f in &m.functions {
@@ -2817,16 +2827,55 @@ define i32 @main() {
     }
 
     #[test]
-    fn typed_selector_also_calls_untyped() {
-        let ir = program("tc:usado");
-        let r = summarize(&ir, "p", &[]);
-        let main = r
-            .definitions
-            .iter()
-            .find(|d| r.names[d.name as usize] == "main")
+    fn a_typed_call_keeps_the_usual_entry_only_without_the_typed_one() {
+        let table = |name: &str, cid: i64, selectors: &[&str]| {
+            let mut pairs: Vec<(i64, String)> = selectors
+                .iter()
+                .map(|s| (h(s), format!("@{name}.{}", s.replace(':', "_"))))
+                .collect();
+            pairs.sort();
+            let mut ir = table_line(
+                &format!("@df.mt.{name}$d = private unnamed_addr constant "),
+                cid,
+                &pairs,
+            );
+            for (_, f) in &pairs {
+                write!(ir, "define i64 {f}(i64 %a) {{\n  ret i64 0\n}}\n").unwrap();
+            }
+            write!(
+                ir,
+                "define ptr @df.mt.{name}() {{\n  ret ptr @df.mt.{name}$d\n}}\n"
+            )
             .unwrap();
-        assert!(main.calls.contains(&h("tc:usado")));
-        assert!(main.calls.contains(&h("c:usado")));
+            ir
+        };
+        let ir = |called: &str| {
+            format!(
+                "@df.seln.0 = private unnamed_addr constant [{} x i8] c\"{called}\"\n\
+                 @df.seld.0 = private unnamed_addr constant {{ i64, ptr, i64 }} {{ i64 {}, ptr @df.seln.0, i64 {} }}\n\
+                 {}{}\
+                 define i32 @main() {{\n  %t = call ptr @df.mt.Both()\n  %u = call ptr @df.mt.Usual()\n  \
+                 %f = call ptr @df.selector_d(ptr %ic, i64 %o, ptr @df.seld.0)\n  ret i32 0\n}}\n",
+                called.len(),
+                h(called),
+                called.len(),
+                table("Both", 1, &["c:used", "tc:used", "c:other"]),
+                table("Usual", 2, &["c:used", "c:other"]),
+            )
+        };
+        let entries = |called: &str| -> Vec<bool> {
+            let m = assemble(&ir(called), &[], true).unwrap();
+            [
+                "Both.c_used",
+                "Both.tc_used",
+                "Usual.c_used",
+                "Usual.c_other",
+            ]
+            .map(|f| m.ir.matches(&format!("@{f}")).count() == 2)
+            .to_vec()
+        };
+        assert_eq!(entries("tc:used"), [false, true, true, false]);
+        assert_eq!(entries("c:used"), [true, false, true, false]);
     }
 
     /// The program that declares `@df.register.sdk_tables` gets it defined with
@@ -2908,8 +2957,6 @@ define i32 @main() {
             .find(|d| r.names[d.name as usize] == "main")
             .unwrap();
         assert!(main.calls.contains(&h("tc:usado")), "{:?}", main.calls);
-        // The fallback of the typed selector.
-        assert!(main.calls.contains(&h("c:usado")), "{:?}", main.calls);
         // The descriptor is cited (it stays live with its caller).
         assert!(
             main.refs
@@ -3630,7 +3677,7 @@ mod declared_field_summary_tests {
     fn persistent_field_facts_refuse_corruption_and_old_schema() {
         let summary = hir_summary(&module()).to_text();
         assert!(
-            Summary::from_string(&summary.replace("dartforge-poda\t11", "dartforge-poda\t10"))
+            Summary::from_string(&summary.replace("dartforge-poda\t12", "dartforge-poda\t11"))
                 .is_err()
         );
         assert!(
