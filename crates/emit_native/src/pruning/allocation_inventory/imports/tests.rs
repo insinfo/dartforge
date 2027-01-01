@@ -125,6 +125,33 @@ fn exact_private_utf8_names_extend_the_entry_only_metadata_domain() {
 }
 
 #[test]
+fn the_trace_slot_of_an_error_is_the_only_field_position_certified() {
+    let ir = "; df.cone-class 900\n@slot = private constant [17 x i8] c\"Error._stackTrace\"\ndefine void @df.register.dart$3atest() {\n call void @dartforge_register_stack_trace_field(i64 900, ptr @slot, i64 17, i64 0)\n ret void\n}\n";
+    let entry = |ir: &str| {
+        let (dir, names, runtime) = fixtures(ir);
+        let inventory = Inventory::load(dir.path(), "test-key", true, &names, &runtime).unwrap();
+        let symbol = "dartforge_register_stack_trace_field";
+        assert!(!inventory.known_node(symbol));
+        assert!(!inventory.call(symbol, &[], Type::Void));
+        inventory.entry("df.register.dart$3atest")
+    };
+    assert!(entry(ir));
+    for (from, to) in [
+        // Another field: the walk of the awaiters reads it.
+        ("Error._stackTrace", "Timer._stackTrace"),
+        ("i64 900, ptr", "i64 901, ptr"),
+        ("i64 900, ptr", "i64 -1, ptr"),
+        ("i64 17, i64 0", "i64 17, i64 -1"),
+        ("i64 17, i64 0", "i64 16, i64 0"),
+        ("ptr @slot", "ptr null"),
+        ("i64 17, i64 0", "i64 17, i32 0"),
+    ] {
+        assert_eq!(ir.matches(from).count(), 1, "{from}");
+        assert!(!entry(&ir.replace(from, to)), "{from} -> {to}");
+    }
+}
+
+#[test]
 fn text_metadata_startups_do_not_require_a_subtype_call() {
     for api in [
         "dartforge_register_class_name",
