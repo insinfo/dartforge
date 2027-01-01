@@ -39,6 +39,10 @@ the program calls through interop, replaceAll for one, is not provided
 (docs/JS-PRODUCAO.md, section 4.1). Not available with --sdk-ddc or
 --verify-stub.
 
+--verify-stub (or DARTFORGE_JSPROD_VERIFY=stub) emits what the analysis finds
+dead as a stub that stops the program with exit code 97. It uses the pruned
+DDC SDK and cannot be combined with --own-sdk.
+
 --memory=fast uses every processor (the default); --memory=low uses at most two
 threads and gives the memory of each phase back when it ends. Without the option,
 DARTFORGE_MEMORY_PROFILE chooses.
@@ -157,6 +161,13 @@ fn run() -> Result<(), String> {
     op.omit_late_names = (op.omit_late_names || omit_late_names) && !no_omit_late_names;
     op.omit_implicit_checks |= omit_implicit_checks;
     op.trust_primitives |= trust_primitives;
+    // The verifier's stub mode only exists on the DDC path (`Options::default`,
+    // docs/JS-PRODUCAO-SDK-PROPRIO.md section 12): with the own SDK its output
+    // stops at startup. `--verify-stub` turns the own SDK off, so both are on
+    // only after a later `--own-sdk`, or with `DARTFORGE_JSPROD_VERIFY=stub`.
+    if op.stub && op.own_sdk {
+        return Err("--verify-stub only exists with the DDC SDK: not with --own-sdk".into());
+    }
     if op.legacy_browsers && !op.own_sdk {
         return Err("--legacy-browsers needs the own SDK (not --sdk-ddc nor --verify-stub)".into());
     }

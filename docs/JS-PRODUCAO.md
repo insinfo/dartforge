@@ -377,6 +377,9 @@ que o mundo diz morto vira `dart_podado("uri::C.m")`, que escreve
 pega na execução, com o nome.
 `scripts/verify-js-pruning.ps1` compila sem poda, com poda e em stub, e
 compara as três execuções.
+O modo *stub* só existe com o `dart_sdk.js` podado do DDC. O compilador
+recusa `--own-sdk` depois de `--verify-stub`, e `--own-sdk` com
+`DARTFORGE_JSPROD_VERIFY=stub`. `--verify-stub` depois de `--own-sdk` volta ao DDC, como antes.
 
 **Diagnóstico:**
 
