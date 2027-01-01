@@ -65,6 +65,15 @@ fn endless_recursion_is_an_error_the_program_catches() {
     );
 }
 
+/// The frames of our development code are larger than those of the VM, so the
+/// program has a larger stack (`layout::PROGRAM_STACK`): what fits there fits here.
+#[test]
+#[ignore = "native proof with the source-built SDK and LLVM; run in CI"]
+fn a_recursion_that_fits_in_an_executable_of_the_vm_fits() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/deep_recursion.dart");
+    overflows("fits", [&source, &source], &"50000 9000 value\n".repeat(2));
+}
+
 /// A recursion that calls, near any depth, functions that throw nothing and take
 /// much stack: one frame of thousands of variables, larger than the slack under
 /// the stack limit, and a chain of functions that is as large only as a whole.

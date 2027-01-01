@@ -105,8 +105,8 @@ fn fatal_context(message: &str) -> ! {
     std::process::abort()
 }
 
-/// The stack Dart code may use on one thread: that of the main thread on macOS and
-/// Linux. An isolate thread reserves more ([`crate::isolates`], 64 MiB) as room
+/// The stack Dart code may use on one thread: that of the main thread
+/// ([`crate::layout::PROGRAM_STACK`]). An isolate thread reserves more ([`crate::isolates`], 64 MiB) as room
 /// for the runtime, not for deeper Dart recursion: an unbounded recursion on it
 /// went 2 million frames deep, and unwinding them by tables (`--exceptions
 /// tables`) took 2.9 s. The VM gives every Dart thread, the main isolate's
@@ -115,6 +115,145 @@ fn fatal_context(message: &str) -> ! {
 /// recursion; frames here are larger (the roots frame), so the budget stays
 /// above the VM's rather than risk a recursion the VM accepts.
 const DART_STACK: usize = crate::layout::PROGRAM_STACK;
+
+/// The limit of the main thread's stack in the system's resource limits.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[repr(C)]
+struct ResourceLimit {
+    soft: u64,
+    hard: u64,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const RLIMIT_STACK: i32 = 3;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[allow(unsafe_code)]
+unsafe extern "C" {
+    fn getrlimit(resource: i32, limit: *mut ResourceLimit) -> i32;
+    #[cfg(target_os = "linux")]
+    fn setrlimit(resource: i32, limit: *const ResourceLimit) -> i32;
+}
+
+/// The soft limit that this process found, when [`raise_stack_limit`] changed it.
+#[cfg(target_os = "linux")]
+static FOUND_STACK_LIMIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The top and the size of the main thread's stack after [`raise_stack_limit`]. On
+/// macOS `pthread_get_stacksize_np` goes on with the size from before; on Linux the
+/// top is that of the frame that raised it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+static RAISED_STACK: [std::sync::atomic::AtomicUsize; 2] = [const { std::sync::atomic::AtomicUsize::new(0) }; 2];
+
+/// The main thread has the stack of the soft limit of the process, 8 MiB by default:
+/// the program raises it to [`crate::layout::PROGRAM_STACK`] when it starts. A
+/// smaller limit was somebody's choice, and stays.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[allow(unsafe_code)]
+pub fn raise_stack_limit() {
+    const DEFAULT: u64 = 8 * 1024 * 1024;
+    // macOS takes a little from the 8 MiB.
+    const ROUNDING: u64 = 64 * 1024;
+    let mut limit = ResourceLimit { soft: 0, hard: 0 };
+    // SAFETY: a local structure with the layout of `struct rlimit` in 64 bits.
+    if unsafe { getrlimit(RLIMIT_STACK, &mut limit) } != 0 {
+        return;
+    }
+    let wanted = (crate::layout::PROGRAM_STACK as u64).min(limit.hard);
+    if limit.soft + ROUNDING < DEFAULT || limit.soft >= wanted {
+        return;
+    }
+    if let Some(top) = extend_stack(&limit, wanted) {
+        for (place, value) in RAISED_STACK.iter().zip([top, wanted as usize]) {
+            place.store(value, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// Linux reads the limit when the stack grows, and keeps at least 128 MiB below its
+/// top free of mappings. Returns the top.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn extend_stack(limit: &ResourceLimit, wanted: u64) -> Option<usize> {
+    let raised = ResourceLimit { soft: wanted, hard: limit.hard };
+    // SAFETY: a local structure with the layout of `struct rlimit` in 64 bits.
+    if unsafe { setrlimit(RLIMIT_STACK, &raised) } != 0 {
+        return None;
+    }
+    FOUND_STACK_LIMIT.store(limit.soft, std::sync::atomic::Ordering::Relaxed);
+    Some(std::ptr::from_ref(limit) as usize)
+}
+
+/// macOS sets aside 64 MiB below the top of the stack and leaves what is below the
+/// soft limit without access: the part that the program wants gets it here. The
+/// limit stays, for the processes that this one starts: a child made by the thread
+/// of an isolate cannot lower it back. Returns the top.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn extend_stack(limit: &ResourceLimit, wanted: u64) -> Option<usize> {
+    const BASIC_INFO_64: i32 = 9;
+    const READ_WRITE: i32 = 3;
+    unsafe extern "C" {
+        static mach_task_self_: u32;
+        fn mach_vm_region(
+            task: u32,
+            address: *mut u64,
+            size: *mut u64,
+            flavor: i32,
+            info: *mut i32,
+            count: *mut u32,
+            object: *mut u32,
+        ) -> i32;
+        fn mprotect(address: *mut u8, size: usize, protection: i32) -> i32;
+    }
+    // The thread of the JIT is not the main one, and has its own stack.
+    let (low, top) = stack_bounds().filter(|(low, high)| (high - low) as u64 == limit.soft)?;
+    let bottom = top - wanted as usize;
+    // `struct vm_region_basic_info_64`: the protection and the greatest one come first.
+    let (mut address, mut size, mut info, mut count, mut object) = (bottom as u64, 0u64, [0i32; 9], 9u32, 0u32);
+    // SAFETY: local variables, with the size of `info` in `count`.
+    let found = unsafe {
+        mach_vm_region(
+            mach_task_self_,
+            &mut address,
+            &mut size,
+            BASIC_INFO_64,
+            info.as_mut_ptr(),
+            &mut count,
+            &mut object,
+        )
+    };
+    let reserved = found == 0
+        && address <= bottom as u64
+        && address + size >= low as u64
+        && info[0] == 0
+        && info[1] & READ_WRITE == READ_WRITE;
+    // SAFETY: the pages between the wanted bottom and the accessible part of the
+    // stack are the ones that the system reserved for it, still without access.
+    (reserved && unsafe { mprotect(bottom as *mut u8, low - bottom, READ_WRITE) } == 0).then_some(top)
+}
+
+/// In the child of a `fork`, before it becomes another program: that one gets the
+/// limit that this process found. Not when the main thread made the `fork` with more
+/// of its stack in use, or almost: the child still runs there.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+pub fn restore_stack_limit() {
+    let found = FOUND_STACK_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
+    let mut limit = ResourceLimit { soft: 0, hard: 0 };
+    let [top, size] = [0, 1].map(|k| RAISED_STACK[k].load(std::sync::atomic::Ordering::Relaxed));
+    let used = top.wrapping_sub(std::ptr::from_ref(&limit) as usize);
+    if used < size && used as u64 + (1 << 20) > found {
+        return;
+    }
+    // SAFETY: system calls that are safe after a `fork`, with a local structure.
+    unsafe {
+        if found != 0 && getrlimit(RLIMIT_STACK, &mut limit) == 0 {
+            limit.soft = found;
+            setrlimit(RLIMIT_STACK, &limit);
+        }
+    }
+}
 
 /// The lowest address Dart code on the current thread may use: the bottom of the
 /// stack plus the [`crate::layout::STACK_SLACK`], and no more than [`DART_STACK`] below its top;
@@ -186,7 +325,9 @@ fn stack_bounds() -> Option<(usize, usize)> {
     unsafe {
         let t = pthread_self();
         let high = pthread_get_stackaddr_np(t);
-        Some((high.saturating_sub(pthread_get_stacksize_np(t)), high))
+        let [top, raised] = [0, 1].map(|k| RAISED_STACK[k].load(std::sync::atomic::Ordering::Relaxed));
+        let size = if high == top { raised } else { pthread_get_stacksize_np(t) };
+        Some((high.saturating_sub(size), high))
     }
 }
 
@@ -241,8 +382,8 @@ pub extern "C" fn dartforge_stack_overflow() {
 /// (`llvm/mod.rs`, `emit_large_frame_entry`). `frame` is an estimate, often many
 /// times the real one, so it refuses nothing while half of the stack of this thread
 /// is left (`Context::enough_stack`): a program that fits must not fail because of
-/// the estimate. Of the 8 MiB of [`DART_STACK`], a frame that really takes more than
-/// that half has over 170 thousand references alive at once.
+/// the estimate. Of the 16 MiB of [`DART_STACK`], a frame that really takes more than
+/// that half has over 340 thousand references alive at once.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_stack_room(frame: i64) -> i64 {
     let (limit, enough) = crate::heap::CONTEXT.with(|c| (c.stack_limit.get(), c.enough_stack.get()));
@@ -768,7 +909,7 @@ mod tests_gc_roots {
     use super::*;
 
     #[test]
-    fn dart_code_gets_at_most_eight_mib_of_a_larger_thread_stack() {
+    fn dart_code_gets_at_most_the_stack_of_a_program_of_a_larger_one() {
         std::thread::Builder::new()
             .stack_size(64 * 1024 * 1024)
             .spawn(|| {
@@ -800,7 +941,7 @@ mod tests_gc_roots {
             }
             (dartforge_stack_room(frame as i64), dartforge_stack_room(1 << 30))
         }
-        // The stack is what the system gave the thread, not always 8 MiB.
+        // The stack is what the system gave the thread, not always the same.
         for size in [DART_STACK / 8, DART_STACK] {
             // Nor always what was asked for: glibc keeps the stack of a thread that
             // ended, and gives this one to the next that asks for less.

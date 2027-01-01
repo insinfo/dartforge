@@ -15,11 +15,13 @@
 /// (`block + 2`).
 pub type Ref = i64;
 
-/// The stack that a program gets, in bytes: what macOS and Linux give a main thread
-/// by default. The JIT asks for the same for its thread, and the linker for the main
-/// thread of a Windows executable, which would have 1 MiB. The VM gives a thread
-/// 1 MiB, but its frames are smaller than ours, those of development above all.
-pub const PROGRAM_STACK: usize = 8 * 1024 * 1024;
+/// The stack that a program gets, in bytes. The VM gives a thread 1 MiB, but its
+/// frames are smaller than ours, those of development above all, where every value
+/// has a place of its own: with the 8 MiB of a main thread on macOS and Linux, a
+/// recursion through `forEach` went 6 700 levels deep, and 9 700 in the VM.
+/// The JIT asks for this size for its thread, the linker for the main thread on
+/// Windows, and the program itself on macOS and Linux (`raise_stack_limit`).
+pub const PROGRAM_STACK: usize = 16 * 1024 * 1024;
 
 /// Slack between the limit that generated code checks
 /// ([`context::STACK_LIMIT`]) and the end of the thread's stack: what the runtime
