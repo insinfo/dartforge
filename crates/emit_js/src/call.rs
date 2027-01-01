@@ -6,8 +6,9 @@ use crate::expr::{ExtensionAccess, ExtensionSite, Guard, IdentTarget};
 use crate::js::{self, Js, P_ASSIGN, P_COMMA, P_PRIMARY};
 use crate::ty::{ParameterTypes, Ty, TyParam};
 use dartforge_elements::js_interop::{IS_JS_ANY, is_a_helper};
-use dartforge_elements::model::{ClassId, Element, FunctionKind};
+use dartforge_elements::model::{ClassId, Element, FunctionElementId, FunctionKind};
 use dartforge_frontend::ast::{self, ExprId, ExprKind};
+use dartforge_types::resolved::{MemberRef, Resolved};
 use rustc_hash::FxHashMap as HashMap;
 
 impl<'m, 'a> FnEmitter<'m, 'a> {
@@ -302,13 +303,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let (mut fjs, fty) = self.emit_expr(target, None);
                 // `(o.f)(x)` calls the value of the getter, not a method of `o`.
                 // The parentheses alone do not separate the two in JavaScript.
+                // In development only a member of JavaScript is separated: the
+                // DDC writes the one of a Dart object as `o.f(x)`.
                 let (mut inner, mut code) = (target, fjs.code.as_str());
                 while let ExprKind::Parenthesized(i) = self.expr(inner).kind
                     && let Some(c) = code.strip_prefix('(').and_then(|c| c.strip_suffix(')'))
                 {
                     (inner, code) = (i, c);
                 }
-                if matches!(self.expr(inner).kind, ExprKind::Property { .. }) && inner != target {
+                if matches!(self.expr(inner).kind, ExprKind::Property { .. })
+                    && inner != target
+                    && (self.ctx.production() || self.reads_javascript(inner))
+                {
                     let read = Js::prim(code.to_string());
                     fjs = self.without_receiver(read);
                 }
@@ -316,6 +322,24 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let (r, rt) = self.emit_fn_value_call(&fjs, &fty, arguments, expected);
                 (r, rt, vec![])
             }
+        }
+    }
+
+    /// Whether the read `e` is of an external member of JavaScript.
+    fn reads_javascript(&self, e: ExprId) -> bool {
+        let of_function = |f: FunctionElementId| {
+            self.ctx.is_js_member(f)
+                || (self.ctx.program.function(f).variable).is_some_and(|v| self.ctx.is_js_var(v))
+        };
+        match self.common_resolution(e) {
+            Some(Resolved::Member { member, .. }) => match *member {
+                MemberRef::Function(f) => of_function(f),
+                MemberRef::Variable(v) => self.ctx.is_js_var(v),
+            },
+            Some(Resolved::ExtensionMember { member, .. }) => of_function(*member),
+            Some(Resolved::Element(Element::Function(f))) => of_function(*f),
+            Some(Resolved::Element(Element::Variable(v))) => self.ctx.is_js_var(*v),
+            _ => false,
         }
     }
 
@@ -1316,8 +1340,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                 }),
                             _ => None,
                         };
+                        // In development a function of JavaScript that a member
+                        // of type `Function` or `dynamic` holds is called on the
+                        // object that has the member, as in the DDC. Only the
+                        // `this` changes: the DDC's `dart.dsend` would also give
+                        // a call that the value refuses to the `noSuchMethod` of
+                        // that object, which the VM and dart2js do not (UP194).
+                        let gives_holder = explicit
+                            && dynamic_call
+                            && !self.ctx.production()
+                            && arguments.type_args.is_empty();
                         if explicit
-                            && !arguments.args.is_empty()
+                            && (gives_holder || !arguments.args.is_empty())
                             && (typed_call || dynamic_call || callable.is_some())
                         {
                             let signature = match &callable {
@@ -1360,7 +1394,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                 || named.as_ref().is_some_and(|a| !crate::expr::is_simple(a));
                             {
                                 let mut seq = Vec::new();
-                                let receiver = if !reorder || receiver_keeps {
+                                let receiver = if (!reorder || receiver_keeps)
+                                    && (!gives_holder || crate::expr::is_simple(&recv.code))
+                                {
                                     recv.code.clone()
                                 } else {
                                     let r = self.temp();
@@ -1395,7 +1431,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                     }
                                     format!("{}{access}({})", getter.at(P_PRIMARY), all.join(", "))
                                 } else {
-                                    let named = named.map(|n| format!(", {n}")).unwrap_or_default();
+                                    let mut named =
+                                        named.map(|n| format!(", {n}")).unwrap_or_default();
+                                    if gives_holder {
+                                        if named.is_empty() {
+                                            named.push_str(", null");
+                                        }
+                                        named.push_str(&format!(", {receiver}"));
+                                    }
                                     let args = args.join(", ");
                                     if targs.is_empty() {
                                         format!("dart.dcall({}, [{args}]{named})", getter.code)

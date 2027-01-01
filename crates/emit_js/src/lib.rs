@@ -1449,6 +1449,8 @@ pub fn require_supported_sdk(sdk: &dartforge_elements::sdk::SdkLayout) -> Result
 ///   `valueOf`, finds no member of a Dart object, as in dart2js (JS216);
 /// * a function of JavaScript made in another page is a function, although it
 ///   is not an `instanceof` the `Function` of this one (JS215);
+/// * `dart.dcall` takes the object whose member holds the function, which a
+///   function of JavaScript gets as `this` (JS347);
 /// * `Uri.base` throws where there is no `location`, as in the production profile;
 /// * an object of a host interface whose constructor is not a global, or of
 ///   another frame, gets its native class by its tag, as in dart2js (JS183);
@@ -1670,6 +1672,15 @@ dart._lateTearoff = function _lateTearoff(context, immediateMethodTargetOrLabel,
         (
             "  let f = obj != null ? obj[symbol] : null;\n",
             "  let f = obj == null || typeof obj == \"function\" && (symbol == \"caller\" || symbol == \"arguments\") && !dart.isJsInterop(obj) ? null : obj[symbol];\n",
+        ),
+        (
+            "dart.dcall = function dcall(f, args, named = null) {\n",
+            r#"dart.dcall = function dcall(f, args, named = null, holder) {
+  if (holder !== void 0 && typeof f == "function" && f[dart._functionRti] == null) {
+    if (named != null) args.push(named);
+    return f.apply(holder, args);
+  }
+"#,
         ),
         (
             "  if (!(f instanceof Function)) {\n",
