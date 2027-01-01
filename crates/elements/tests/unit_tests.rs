@@ -877,6 +877,96 @@ fn a_file_of_a_package_by_two_addresses() {
     assert_eq!(uris("bin/main.dart", &sdk).1, 1);
 }
 
+/// A `package:` address is read as `Uri.parse` does, and the files found are
+/// those of the official compiler and of `dart analyze`, 3.6.2 and 3.14.5 (FE80).
+#[test]
+fn package_addresses_as_the_official_tools_read_them() {
+    let tmp = tempdir().unwrap();
+    let mut sdk = empty_sdk(tmp.path());
+    let proj = tmp.path().canonicalize().unwrap().join("proj");
+    fs::create_dir_all(proj.join("lib/src")).unwrap();
+    fs::create_dir_all(proj.join("test")).unwrap();
+    fs::create_dir_all(proj.join(".dart_tool")).unwrap();
+    let config = proj.join(".dart_tool/package_config.json");
+    fs::write(
+        &config,
+        r#"{"configVersion":2,"packages":[{"name":"p3","rootUri":"../","packageUri":"lib/","languageVersion":"3.6"}]}"#,
+    )
+    .unwrap();
+    fs::write(proj.join("lib/c.dart"), "int c = 1;\n").unwrap();
+    for by_uri in [false, true] {
+        sdk.libraries_by_uri = by_uri;
+        for folder in ["lib/src", "test"] {
+            let found = |directive: &str| {
+                let entry = proj.join(folder).join("m.dart");
+                fs::write(&entry, directive).unwrap();
+                let mut names = Interner::new();
+                let (program, errors) =
+                    dartforge_elements::load::load_lenient(&entry, &sdk, Some(&config), &mut names);
+                let c = program
+                    .libraries
+                    .iter()
+                    .any(|l| l.uri == "package:p3/c.dart");
+                assert_eq!(c, errors.is_empty(), "{directive}: {errors:?}");
+                c
+            };
+            for address in [
+                "package:p3/c.dart",
+                "Package:p3/c.dart",
+                "PACKAGE:p3/c.dart",
+                "package:%703/c.dart",
+                "package:p3/%63.dart",
+                "package:./p3/c.dart",
+                "package:p3/src/../c.dart",
+                "package:p3/src/%2e%2E/c.dart",
+            ] {
+                assert!(found(&format!("import '{address}';\n")), "{address}");
+                assert!(found(&format!("export '{address}';\n")), "{address}");
+            }
+            for address in [
+                "package:P3/c.dart",
+                "package:p3/c.dart#f",
+                "package:p3/../c.dart",
+                "package:p3/../lib/c.dart",
+                "package:p3/../../p3/lib/c.dart",
+                "package:/c.dart",
+                "package:p3//c.dart",
+            ] {
+                assert!(!found(&format!("import '{address}';\n")), "{address}");
+                assert!(!found(&format!("export '{address}';\n")), "{address}");
+            }
+            // The official compiler finds no file here, and `dart analyze` does.
+            let relative = if folder == "test" { "../lib" } else { ".." };
+            for address in [
+                "package:p3/c.dart?q",
+                "package:p3/c.dart/",
+                "package:/p3/c.dart",
+                "package:p3/../p3/c.dart",
+                &format!("{relative}/c.dart?q"),
+                &format!("{relative}/c.dart?q/../x"),
+                &format!("{relative}/c.dart/"),
+            ] {
+                let directive = format!("import '{address}';\n");
+                assert_eq!(found(&directive), !by_uri, "{address}");
+            }
+        }
+    }
+    // The part, its `part of` and a relative address with a fragment.
+    fs::write(proj.join("lib/l.dart"), "part 'Package:p3/q.dart';\n").unwrap();
+    fs::write(proj.join("lib/q.dart"), "part of 'PACKAGE:%703/l.dart';\n").unwrap();
+    fs::write(proj.join("lib/r.dart"), "import 'c.dart#f';\n").unwrap();
+    for (entry, errors) in [("lib/l.dart", 0), ("lib/r.dart", 1)] {
+        let mut names = Interner::new();
+        let (_, found) = dartforge_elements::load::load_lenient(
+            &proj.join(entry),
+            &sdk,
+            Some(&config),
+            &mut names,
+        );
+        assert_eq!(found.len(), errors, "{entry}: {found:?}");
+    }
+}
+
 /// A directive names a file with a `file:` address or with escapes, as in the
 /// VM and in dart2js, and every spelling is one library (FE64).
 #[test]

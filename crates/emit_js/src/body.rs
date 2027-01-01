@@ -941,23 +941,28 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     (None, name[0].sym)
                 };
                 let n = self.name(sym);
-                if lib.is_none() {
-                    match n {
-                        "dynamic" => return Ty::Dynamic,
-                        "void" => return Ty::Void,
-                        "Never" => return if nullable { Ty::Null } else { Ty::Never },
-                        "Null" => return Ty::Null,
-                        _ => {}
-                    }
-                    if let Some(p) = self.type_param_by_name(n) {
-                        return p.with_nullable(nullable);
-                    }
-                }
                 let binding = match lib {
                     Some(p) => self.ctx.program.lookup_prefixed_in_unit(self.unit, p, sym),
                     None => self.ctx.program.lookup_in_unit(self.unit, sym),
                 };
-                match binding.and_then(|b| b.getter) {
+                let element = binding.and_then(|b| b.getter);
+                if lib.is_none()
+                    && let Some(p) = self.type_param_by_name(n)
+                {
+                    return p.with_nullable(nullable);
+                }
+                // `dart:core`'s names without an element; a declaration of the program
+                // with the name comes first (`class Never {}`).
+                match (element, n) {
+                    (None, "dynamic") => return Ty::Dynamic,
+                    (None, "void") => return Ty::Void,
+                    (None, "Never") => return if nullable { Ty::Null } else { Ty::Never },
+                    (Some(Element::Class(c)), _) if Some(c) == self.ctx.core.null_class => {
+                        return Ty::Null;
+                    }
+                    _ => {}
+                }
+                match element {
                     Some(Element::Class(c)) => {
                         let class = self.ctx.program.class(c);
                         if class.kind == dartforge_elements::model::ClassKind::ExtensionType

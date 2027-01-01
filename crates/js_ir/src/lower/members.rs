@@ -370,6 +370,9 @@ impl<'a> Lower<'a> {
             let Some(r) = &k.redirect else {
                 return Ok(f);
             };
+            if dartforge_types::redirection::deferred_prefix(program, unit, r).is_some() {
+                return refuse("redirecting factory to a deferred library");
+            }
             let (class, name) =
                 dartforge_types::redirection::class_and_constructor(program, unit, r)
                     .ok_or(Refusal("target of a redirecting factory"))?;
@@ -391,6 +394,9 @@ impl<'a> Lower<'a> {
     /// `factory C(…) = D<…>.name;`, as `=> D<…>.name(…)`.
     fn redirect(&mut self, r: &'a ast::RedirectTarget, k: &'a ast::Constructor) -> Lowered<StmtId> {
         let program = self.input.program;
+        if dartforge_types::redirection::deferred_prefix(program, self.unit, r).is_some() {
+            return refuse("redirecting factory to a deferred library");
+        }
         let (class, name) =
             dartforge_types::redirection::class_and_constructor(program, self.unit, r)
                 .ok_or(Refusal("target of a redirecting factory"))?;

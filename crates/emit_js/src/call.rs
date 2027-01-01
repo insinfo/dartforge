@@ -582,7 +582,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             {
                 continue;
             }
-            if self.ctx.is_subtype(&s, &p.bound.subst(subst)) {
+            if self.ctx.fits_with_check(&s, &p.bound.subst(subst)) {
                 continue;
             }
             self.match_type(&p.bound, &s, free, subst);
@@ -1131,7 +1131,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         // type the common inference gave the read.
                         let mty = match implicit_this.or(node).and_then(|n| self.common_type(n)) {
                             Some(t)
-                                if !t.is_dynamic() && t != mty && self.ctx.is_subtype(&t, &mty) =>
+                                if !t.is_dynamic()
+                                    && t != mty
+                                    && self.ctx.fits_with_check(&t, &mty) =>
                             {
                                 t
                             }
@@ -2198,7 +2200,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     (Some(e), AsyncKind::None)
                         if !e.is_dynamic()
                             && !e.mentions_params()
-                            && self.ctx.is_subtype(&i, e)
+                            && self.ctx.fits_with_check(&i, e)
                             && !matches!(i, Ty::Never) =>
                     {
                         if matches!(e, Ty::Void) {
@@ -2315,20 +2317,27 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             .and_then(|c| self.ctx.as_super(&r.non_null(), c))
             .and_then(|s| s.args().first().cloned());
         match e {
-            Some(e) if !self.ctx.is_subtype(&inferred, &e) => r.clone(),
+            Some(e) if !self.ctx.fits_with_check(&inferred, &e) => r.clone(),
             _ => inferred,
         }
     }
 
+    /// `flatten(t)`: through the bounds and the superinterfaces, with the `?`.
     pub fn flatten_future(&self, t: &Ty) -> Ty {
-        match t {
-            Ty::FutureOr { arg, .. } => (**arg).clone(),
-            Ty::Iface { class, args, .. }
-                if Some(*class) == self.ctx.future_ && !args.is_empty() =>
-            {
-                args[0].clone()
-            }
-            _ => t.clone(),
+        let of = self.ctx.resolve_param_bound(t);
+        let arg = match &of {
+            Ty::FutureOr { arg, .. } => Some((**arg).clone()),
+            Ty::Iface { .. } => self
+                .ctx
+                .future_
+                .and_then(|f| self.ctx.as_super(&of, f))
+                .and_then(|f| f.args().first().cloned()),
+            _ => None,
+        };
+        match arg {
+            Some(arg) if of.is_nullable() => arg.with_nullable(true),
+            Some(arg) => arg,
+            None => t.clone(),
         }
     }
 
