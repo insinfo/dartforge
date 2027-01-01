@@ -107,6 +107,10 @@ fn a_field_without_a_layout_is_refused() {
     let positive = "Array dimensions must be positive numbers.";
     let one_array = "Field 'a' must have exactly one 'Array' annotation.";
     let matches = "Field 'a' must have an 'Array' annotation that matches the dimensions.";
+    let native = "Field 'a' requires exactly one annotation to declare its native type, which \
+                  cannot be Void. dart:ffi Structs and Unions cannot have regular Dart fields.";
+    let null = "Field 'a' cannot be nullable or have type 'Null', it must be `int`, `double`, \
+                `Pointer`, or a subtype of `Struct` or `Union`.";
     for (field, expected) in [
         ("@Array(0) external Array<Uint8> a;", positive),
         ("@Array(-1) external Array<Uint8> a;", positive),
@@ -122,6 +126,25 @@ fn a_field_without_a_layout_is_refused() {
             "external int a;",
             "Field 'a' requires exactly one annotation to declare its native type, which cannot \
              be Void. dart:ffi Structs and Unions cannot have regular Dart fields.",
+        ),
+        ("@Array(0) external Array<Uint8> get a;", positive),
+        (
+            "@Array.variable() external Array<Uint8> get a; @Int8() external int get b;",
+            "Variable length 'Array's must only occur as the last field of Structs.",
+        ),
+        (
+            "external int get a; external set a(int v);",
+            "Field 'a' requires exactly one annotation to declare its native type, which cannot \
+             be Void. dart:ffi Structs and Unions cannot have regular Dart fields.",
+        ),
+        ("external String a;", native),
+        ("external String get a;", native),
+        ("external int? a;", null),
+        ("external get a;", null),
+        (
+            "@Double() external int a;",
+            "Expected type 'int' to be 'double', which is the Dart type corresponding to \
+             'Double'.",
         ),
     ] {
         let source = format!(
