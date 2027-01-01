@@ -226,6 +226,9 @@ pub struct Ctx<'a> {
     emission: std::sync::Arc<EmissionFacts>,
     compilation_constants:
         RefCell<HashMap<(UnitId, ast::ExprId), Option<dartforge_types::const_eval::value::Value>>>,
+    /// [`Ctx::table`] with the types that [`Ctx::compilation_constant`] adds, copied on
+    /// first use. It is of this context alone: no thread waits for the constants of another.
+    constant_table: RefCell<Option<TypeTable>>,
     pub program: &'a Program,
     pub interner: &'a Interner,
     pub table: &'a TypeTable,
@@ -352,7 +355,8 @@ impl<'a> Ctx<'a> {
     }
 
     /// Resolves a compilation expression, including imported and local constants.
-    /// The private type table keeps evaluator allocations out of emission state.
+    /// The types it adds go to [`Ctx::constant_table`]: nothing else of the context may
+    /// read a type of the value.
     pub(crate) fn compilation_constant(
         &self,
         unit: UnitId,
@@ -361,14 +365,15 @@ impl<'a> Ctx<'a> {
         if let Some(value) = self.compilation_constants.borrow().get(&(unit, expression)) {
             return value.clone();
         }
-        let mut table = self.table.clone();
+        let mut table = self.constant_table.borrow_mut();
+        let table = table.get_or_insert_with(|| self.table.clone());
         let inferred = (0..self.program.libraries.len())
             .map(|index| LibraryId(index as u32))
             .collect();
         let mut engine = dartforge_types::const_eval::evaluation::Engine::new(
             self.program,
             self.interner,
-            &mut table,
+            table,
             self.core,
             self.outline,
             self.bodies,
@@ -419,6 +424,7 @@ impl<'a> Ctx<'a> {
             facts: cache.0.clone().unwrap_or_default(),
             emission: std::sync::Arc::default(),
             compilation_constants: RefCell::new(HashMap::default()),
+            constant_table: RefCell::new(None),
             program,
             interner,
             table,
@@ -447,6 +453,8 @@ impl<'a> Ctx<'a> {
         };
         if cache.0.is_none() {
             ctx.compute_facts();
+            // Few programs ask for a constant after the names of their declarations.
+            ctx.constant_table.take();
             cache.0 = Some(ctx.facts.clone());
         }
         ctx

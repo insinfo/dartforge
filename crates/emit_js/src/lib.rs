@@ -431,6 +431,20 @@ impl<'a> Analysis<'a> {
         )
     }
 
+    /// [`Analysis::ctx`] with the facts that the emissions of this program share, for a
+    /// question between two of them. `emissions` must be of this analysis.
+    pub fn ctx_of(&self, emissions: &mut Emissions) -> ctx::Ctx<'a> {
+        ctx::Ctx::with_facts(
+            self.program,
+            self.interner,
+            self.table,
+            self.core,
+            self.outline,
+            self.bodies,
+            &mut emissions.facts,
+        )
+    }
+
     /// Emits the program. `filter: None` is exactly [`emit_program`].
     pub fn emit<'b>(&'b self, filter: Option<&'b dyn filter::Liveness>) -> Result<Emitted, String> {
         let mut ctx: ctx::Ctx<'b> = ctx::Ctx::new(
@@ -561,8 +575,8 @@ pub struct EmittedWithSdk {
     pub late_fields: bool,
 }
 
-/// What the emissions of one program share ([`Analysis::emit_part_with_sdk`]):
-/// nothing in it depends on the filter.
+/// What the emissions of one program share ([`Analysis::emit_part_with_sdk`],
+/// [`Analysis::ctx_of`]): nothing in it depends on the filter.
 #[derive(Default)]
 pub struct Emissions {
     facts: ctx::FactsCache,

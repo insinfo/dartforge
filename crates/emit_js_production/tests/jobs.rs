@@ -12,6 +12,7 @@ fn any_number_of_threads_and_any_profile_gives_the_same_file() {
     for program in [
         "241_class_name_table_front_coding",
         "117_biblioteca_ciclo/main",
+        "../../crates/emit_js_production/tests/programs/constant_names",
     ] {
         let compile = |options: &[&str]| {
             let artifact = directory.join(format!("{}.js", program.replace('/', "-")));

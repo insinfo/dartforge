@@ -942,7 +942,7 @@ fn fixed_point(
         }
         // `DARTFORGE_JSPROD_NAMED=0` keeps the source names.
         let named_args = if std::env::var("DARTFORGE_JSPROD_NAMED").map_or(true, |v| v != "0") {
-            crate::named_args::compute(a, &world)
+            crate::named_args::compute(a, &world, &mut emissions)
         } else {
             None
         };

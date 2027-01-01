@@ -51,6 +51,7 @@ fn suffix(mut n: usize) -> String {
 pub fn compute(
     a: &dartforge_emit_js::Analysis<'_>,
     world: &dartforge_world::World,
+    emissions: &mut dartforge_emit_js::Emissions,
 ) -> Option<NamedArgs> {
     let p = a.program;
     let i = a.interner;
@@ -83,7 +84,7 @@ pub fn compute(
             return None;
         }
     }
-    let ctx = a.ctx();
+    let ctx = a.ctx_of(emissions);
     let mut all: BTreeSet<String> = BTreeSet::new();
     // How many functions declare each name: the most common ones get the
     // one-letter keys.
