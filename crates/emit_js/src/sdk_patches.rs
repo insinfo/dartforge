@@ -1754,6 +1754,34 @@ Object? _continuationType<T>() => TYPE_REF<dynamic Function(T)>();
         "      init = null;\n      value = x;\n      setter(x);\n",
         "      init = null;\n      value = x;\n      setter(x);\n      if (typeof $to != 'function') $defineProperty($to, $name, {value, writable: true});\n",
     ),
+    // Each of those definitions changes the shape of the library object, and
+    // V8 copies the whole shape: the first reads of `n` fields cost `n²`, one
+    // second for a library with 1000. The object of a prototype has a shape of
+    // its own that is changed in place, and `dart2js` makes one of the object
+    // that holds its static fields (`convertToFastObject`,
+    // `js_emitter/startup_emitter/fragment_emitter.dart`). Writing a field of
+    // such an object is slower, so a small library stays as it is: up to 64
+    // fields the copies cost less than a millisecond. The count is the one of
+    // the object, which keeps it: each class has a definition of its own, and
+    // so has each variable of a program with deferred imports.
+    (
+        Some("DARTFORGE_JSPROD_LAZY_DATA_PROPERTIES"),
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "  for (var name in getOwnNamesAndSymbols(from)) {\n    defineLazyField(to, name, getOwnPropertyDescriptor(from, name));\n  }\n}\n",
+        r#"  var count = 0;
+  for (var name in getOwnNamesAndSymbols(from)) {
+    defineLazyField(to, name, getOwnPropertyDescriptor(from, name));
+    count++;
+  }
+  if (JS<bool>('!', 'typeof # == "function"', to)) return;
+  final key = JS('', 'Symbol.for("dartforge.lazies")');
+  final before = JS<int>('!', '#[#] || 0', to, key);
+  final after = before + count;
+  JS('', '#[#] = #', to, key, after);
+  if (before <= 64 && after > 64) JS('', 'Object.setPrototypeOf({}, #)', to);
+}
+"#,
+    ),
     // `List.sort()` without a comparator ran the Dart `Sort.sort` with
     // `Comparable.compare(a as Comparable, b as Comparable)` at each
     // comparison. When every element is a JavaScript number (or every one a
