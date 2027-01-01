@@ -735,3 +735,31 @@ fn classes_of_other_libraries_change_the_storage_of_private_fields() {
         (&[("main.dart", &plain)], Loaded),
     ]);
 }
+
+/// The warnings of a declaration (a deferred type that only the analyzer refuses)
+/// and of a body are printed again only when their library is compiled again.
+#[test]
+fn the_warnings_are_those_of_the_libraries_compiled_again() {
+    let p = Project::new();
+    let output = p.dir.join("session");
+    let main = "import 'a.dart';\nvoid main() { print(f(1)); }\n";
+    let a = "import 'b.dart' deferred as p;\ntypedef T = p.B;\nint f(int x) { if (x == null) { return 1; } return x; }\n";
+    let write = |name: &str, text: &str| std::fs::write(p.dir.join(name), text).unwrap();
+    write("main.dart", main);
+    write("a.dart", a);
+    write("b.dart", "class B {}\n");
+    let mut session = p.session(&output);
+    let mut warnings = |name: &str, text: &str| {
+        write(name, text);
+        session.file_changed(&p.dir.join(name));
+        let report = session.compile();
+        let report = report.unwrap_or_else(|f| panic!("{:?}", f.errors));
+        report.type_warnings
+    };
+    let all = warnings("main.dart", main);
+    assert!(all >= 2, "{all}");
+    assert_eq!(warnings("main.dart", &main.replace("f(1)", "f(2)")), 0);
+    let edited = a.replace("return 1", "return 2");
+    assert_eq!(warnings("a.dart", &edited), all);
+    assert_eq!(warnings("main.dart", main), 0);
+}
