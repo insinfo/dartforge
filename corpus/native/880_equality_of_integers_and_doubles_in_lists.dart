@@ -1,3 +1,4 @@
+// vm-wrong: the VM rounds the int before it compares it with a double (UP120)
 // Equality of 64-bit integers, boxed or not, with each other and with doubles, in every kind of list.
 import 'dart:typed_data';
 

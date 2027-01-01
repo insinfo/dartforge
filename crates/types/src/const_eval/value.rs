@@ -119,6 +119,20 @@ fn throws<T>(code: Code) -> R<T> {
     Err(Exception::new(code))
 }
 
+/// The order of an `int` and a `double` by their numerical values: the `int` may
+/// have no equal `double`. On the web it is always the `double` it rounds to.
+/// `None`: NaN.
+pub(super) fn order_int_double(i: i64, d: f64, web: bool) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    match (i as f64).partial_cmp(&d)? {
+        Ordering::Equal if web => Some(Ordering::Equal),
+        // The ints that round to 2^63 are all below it.
+        Ordering::Equal if d >= 9_223_372_036_854_775_808.0 => Some(Ordering::Less),
+        Ordering::Equal => Some(i.cmp(&(d as i64))),
+        order => Some(order),
+    }
+}
+
 impl InstanceState {
     pub fn unknown(&self) -> bool {
         match self {
@@ -467,6 +481,7 @@ impl InstanceState {
     fn compare(
         &self,
         d: &InstanceState,
+        web: bool,
         f: impl Fn(std::cmp::Ordering) -> bool,
     ) -> R<InstanceState> {
         let value = |s: &InstanceState| -> Option<Option<f64>> {
@@ -496,7 +511,14 @@ impl InstanceState {
                 let Some(b) = b else {
                     return Ok(InstanceState::Bool(None));
                 };
-                Ok(InstanceState::Bool(Some(match a.partial_cmp(&b) {
+                let order = match (self, d) {
+                    (&InstanceState::Int(Some(i)), _) => order_int_double(i, b, web),
+                    (_, &InstanceState::Int(Some(i))) => {
+                        order_int_double(i, a, web).map(std::cmp::Ordering::reverse)
+                    }
+                    _ => a.partial_cmp(&b),
+                };
+                Ok(InstanceState::Bool(Some(match order {
                     Some(o) => f(o),
                     None => false,
                 })))
@@ -504,17 +526,17 @@ impl InstanceState {
         }
     }
 
-    pub fn greater(&self, d: &InstanceState) -> R<InstanceState> {
-        self.compare(d, |o| o == std::cmp::Ordering::Greater)
+    pub fn greater(&self, d: &InstanceState, web: bool) -> R<InstanceState> {
+        self.compare(d, web, |o| o == std::cmp::Ordering::Greater)
     }
-    pub fn greater_or_equal(&self, d: &InstanceState) -> R<InstanceState> {
-        self.compare(d, |o| o != std::cmp::Ordering::Less)
+    pub fn greater_or_equal(&self, d: &InstanceState, web: bool) -> R<InstanceState> {
+        self.compare(d, web, |o| o != std::cmp::Ordering::Less)
     }
-    pub fn less(&self, d: &InstanceState) -> R<InstanceState> {
-        self.compare(d, |o| o == std::cmp::Ordering::Less)
+    pub fn less(&self, d: &InstanceState, web: bool) -> R<InstanceState> {
+        self.compare(d, web, |o| o == std::cmp::Ordering::Less)
     }
-    pub fn less_or_equal(&self, d: &InstanceState) -> R<InstanceState> {
-        self.compare(d, |o| o != std::cmp::Ordering::Greater)
+    pub fn less_or_equal(&self, d: &InstanceState, web: bool) -> R<InstanceState> {
+        self.compare(d, web, |o| o != std::cmp::Ordering::Greater)
     }
 
     fn bits(
