@@ -743,10 +743,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         .iter()
                         .map(|p| explicit.get(&p.id).cloned().unwrap_or(Ty::Dynamic))
                         .collect(),
-                    None => params
-                        .iter()
-                        .map(|p| self.default_type_arg(&p.bound))
-                        .collect(),
+                    None => self.ctx.default_arguments(&params, |_| false),
                 };
                 value_ty(self.ctx, c, args)
             } else {
@@ -798,11 +795,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             a
         };
         let mut all: Vec<String> = Vec::new();
-        for p in &params {
-            let t = subst
-                .get(&p.id)
-                .cloned()
-                .unwrap_or_else(|| self.default_type_arg(&p.bound));
+        let defaults = self.ctx.default_arguments(&params, |_| false);
+        for (p, default) in params.iter().zip(defaults) {
+            let t = subst.get(&p.id).cloned().unwrap_or(default);
             subst.insert(p.id, t.clone());
             all.push(self.rti(&t));
         }
@@ -1448,7 +1443,7 @@ pub(crate) fn constructor_text(
             ast::Initializer::Assert {
                 condition, message, ..
             } => {
-                let (cjs, _) = e.emit_cond(*condition);
+                let cjs = e.emit_cond(*condition).0.code;
                 let msg = message
                     .map(|mm| e.emit_expr(mm, None).0.code)
                     .unwrap_or("null".into());

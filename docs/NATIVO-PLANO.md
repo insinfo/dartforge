@@ -1112,9 +1112,10 @@ mediu.
 (`rewrite_async.dart`) e os apoios do `async_patch` de δ: o stub cria o
 quadro (um objeto do heap), o `Completer`
 (`_makeAsyncAwaitCompleter<T>`, `T` o tipo do valor do `Future`), a closure
-do corpo registrada na zona (`_wrapBody`) e começa por
+do corpo (`_wrapBody`; quem registra na zona as continuações é o primeiro `await`,
+como na VM) e começa por
 `_asyncStartSync`. O corpo `f$async(env, código, resultado)` salta pelo estado
-guardado no quadro; `await e` grava o estado, chama `_asyncAwait(e, corpo)` e
+guardado no quadro; `await e` grava o estado, chama `_asyncAwaitIn(e, corpo, …)` e
 retorna, e o bloco de retomada só é alcançado pelo `switch` da entrada. Com
 `código == _ERROR` o erro é lançado no ponto do `await` com o rastro dele e
 segue o caminho de exceção pendente de sempre (os `try`/`catch`/`finally` em
