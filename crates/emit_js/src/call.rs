@@ -1118,14 +1118,20 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                     _ => {
                         // Getter/field returning a function. On an instance
-                        // (`a.m(arg)`, `m(arg)` with implicit `this`) the VM
-                        // evaluates the arguments before reading the member;
+                        // (`a.m(arg)`, `m(arg)` with implicit `this`, also the
+                        // one of an extension) the VM evaluates the arguments
+                        // before reading the member;
                         // `super`, statics and top-level getters read it first.
                         let explicit = !is_super
                             && (implicit_this.is_some()
-                                || node.is_some_and(|n| {
-                                    matches!(&self.expr(n).kind, ExprKind::Property { target, .. }
-                                        if !matches!(self.expr(*target).kind, ExprKind::Super))
+                                || node.is_some_and(|n| match &self.expr(n).kind {
+                                    ExprKind::Property { target, .. } => {
+                                        !matches!(self.expr(*target).kind, ExprKind::Super)
+                                    }
+                                    // Only a member of the extended type comes here
+                                    // with its name alone: a static getter, one of a
+                                    // library and one of the extension do not.
+                                    kind => matches!(kind, ExprKind::Identifier(_)),
                                 }));
                         // A promoted private field (`if (_a is B) _a(x)`): the
                         // type the common inference gave the read.
