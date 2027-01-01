@@ -543,7 +543,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         let value = match ty {
             Some(t) => self.lower_initializer_of(init.unit, init.expression, t),
-            None => self.lower_expr_of(init.unit, init.expression),
+            None => self.lower_initializer_expression(init.unit, init.expression),
         };
         self.scopes = scopes;
         self.local_consts = consts;

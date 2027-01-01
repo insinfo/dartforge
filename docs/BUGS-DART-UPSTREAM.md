@@ -152,6 +152,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP158 | dart2js | resultado errado | uma função do JavaScript criada em outra página (outro objeto global) não pode ser chamada depois de lida de um objeto: `NoSuchMethodError` | continua no 3.14.5 | não buscado |
 | UP172 | dart2js | resultado errado sem aviso | `if` e `!` sobre uma variável `final` de valor `true` de uma biblioteca adiada tomam o outro ramo, depois de carregada | continua no 3.14.5 | não buscado |
 | UP152 | CFE | parada do compilador | `import` ou `part of` com um endereço de arquivo que tem consulta ou fragmento (`a.dart?x`) dá "Crash when compiling" em vez de um erro na diretiva | continua no 3.14.5 | não buscado |
+| UP146 | dart2js | resultado errado sem aviso | uma função dentro do inicializador de um campo de instância não compartilha a variável do `for` que ela captura: lê `undefined`, e o que ela escreve se perde; com construtor que redireciona, o compilador cai | continua no 3.14.5 | — |
 
 ## Texto para as issues
 
@@ -2869,6 +2870,27 @@ int a = 1;
 - **Actual:** `dart run` 3.6.2 and 3.14.5 print `Crash when compiling file:///.../a.dart?x`, `Unsupported operation: Cannot extract a file path from a URI with a query component` and a stack trace. `part of 'l.dart?x'` and `part of 'l.dart#x'` do the same.
 - **Notes:** `_IoFileSystemEntity.readAsBytes` (`pkg/front_end/lib/src/api_prototype/standard_file_system.dart`) calls `File.fromUri` with the address, and `_Uri.toFilePath` throws.
 - *Origem:* revisão da FE80 e da FE81, 01/01/2027.
+
+### UP146
+
+**dart2js: a closure in a field initializer does not share the loop variable that it captures.**
+
+```dart
+String observe(int Function() read, int value) => '${read()} $value';
+
+class Box {
+  final list = [for (var i = 0; i < 2; i++) observe(() => i, i += 4)];
+}
+
+void main() {
+  print(Box().list);
+}
+```
+
+- **Expected:** `[4 4]`, as on the VM.
+- **Actual:** `dart compile js` 3.6.2 and 3.14.5, at `-O1` and `-O2`, print `[undefined 4]`. With a closure that writes the variable (`[for (var i = 0; i < 6; i++) ...[twice(() => i++), i]]`) the writes are lost.
+- **Notes:** only the initializer of an instance field: a static, a top-level variable, a `late` field and the initializer list of a constructor are right. With a constructor that redirects to another one whose initializer list has such a loop, the compiler stops: `Internal Error: Cannot find value local(Box.#i)`, `The compiler is broken`.
+- *Origem:* 01/01/2027, revisão da N284.
 
 ## Como repetir
 

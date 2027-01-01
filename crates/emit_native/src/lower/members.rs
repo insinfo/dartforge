@@ -1650,6 +1650,33 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         v
     }
 
+    /// The initializer `init` (of `unit`) of a variable. It is outside the body that
+    /// [`Self::prepare_captures`] analyzed: that of a field is run by a constructor
+    /// or by a getter, and that of a `late` local by the function that reads it. The
+    /// variables that it declares itself (`[for (var i = 0; …) () => i]`) and that a
+    /// closure captures are found here.
+    pub(super) fn lower_initializer_expression(&mut self, unit: UnitId, init: ExprId) -> Operand {
+        let body = FunctionBody::Expression(init);
+        let root = super::capture::Root {
+            parameters: &[],
+            body: Some(&body),
+            initializers: &[],
+        };
+        let ast = &self.ctx.program.unit(unit).ast;
+        let mut cells = super::capture::analyze(self.ctx, unit, ast, root).cells;
+        // The offsets are those of one unit.
+        if unit == self.unit_id {
+            if cells.is_empty() {
+                return self.lower_expr_of(unit, init);
+            }
+            cells.extend(self.cells.iter().copied());
+        }
+        let saved = std::mem::replace(&mut self.cells, cells);
+        let v = self.lower_expr_of(unit, init);
+        self.cells = saved;
+        v
+    }
+
     /// The initializer `init` (of `unit`) of a variable of type `ty`, with the
     /// implicit downcast of a `dynamic` one.
     pub(super) fn lower_initializer_of(
@@ -1658,7 +1685,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         init: ExprId,
         ty: dartforge_types::TypeId,
     ) -> Operand {
-        let v = self.lower_expr_of(unit, init);
+        let v = self.lower_initializer_expression(unit, init);
         let saved = std::mem::replace(&mut self.unit_id, unit);
         self.implicit_downcast(init, &v, ty);
         self.unit_id = saved;
