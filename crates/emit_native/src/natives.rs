@@ -414,6 +414,7 @@ pub const NATIVES: &[NativeEntry] = &[
     runtime("EventHandler_SendData"),
     runtime("EventHandler_TimerMillisecondClock"),
     pending("Ffi_GetFfiNativeResolver"),
+    pending("Ffi_createNativeCallableIsolateGroupBound"),
     pending("Ffi_createNativeCallableIsolateLocal"),
     pending("Ffi_createNativeCallableListener"),
     pending("Ffi_deleteIsolateGroupNativeCallable"),
@@ -425,6 +426,8 @@ pub const NATIVES: &[NativeEntry] = &[
     runtime("Ffi_dl_providesSymbol"),
     pending("Ffi_nativeAsyncCallbackFunction"),
     pending("Ffi_nativeCallbackFunction"),
+    pending("Ffi_nativeIsolateGroupBoundCallbackFunction"),
+    pending("Ffi_nativeIsolateGroupBoundClosureFunction"),
     pending("Ffi_nativeIsolateLocalCallbackFunction"),
     runtime("FileSystemWatcher_CloseWatcher"),
     runtime("FileSystemWatcher_GetSocketId"),
@@ -589,7 +592,11 @@ pub const NATIVES: &[NativeEntry] = &[
     pending("Internal_boundsCheckForPartialInstantiation"),
     pending("Internal_collectAllGarbage"),
     pending("Internal_deoptimizeFunctionsOnStack"),
+    // Declared by the library of 3.14, called by nothing in it.
+    pending("Internal_ensureDeeplyImmutable"),
     pending("Internal_extractTypeArguments"),
+    // The entry of the VM itself for the tear-off of a generic closure.
+    pending("Internal_instantiateClosure"),
     pending("Internal_loadDynamicModule"),
     runtime("Internal_makeFixedListUnmodifiable"),
     runtime("Internal_makeListFixedLength"),
@@ -1172,55 +1179,80 @@ mod inventory {
         assert!(native("Inexistente").is_none());
     }
 
+    /// The unpatched `external`s of the source libraries of the SDK at `lib`, with the
+    /// overlay of `target`.
+    fn externals_of(
+        lib: &std::path::Path,
+        target: &str,
+        libraries: &[&'static str],
+    ) -> Vec<SdkExternal> {
+        let overlay = crate::sdk_module::overlay_dir();
+        let sdk = dartforge_elements::sdk::SdkLayout::load_with_overlay(lib, &overlay, target);
+        let sdk = crate::sdk_module::sdk_sources_layout(sdk.unwrap());
+        let tmp = tempfile::tempdir().unwrap();
+        let entry = tmp.path().join("main.dart");
+        let mut source = String::new();
+        for b in libraries {
+            source.push_str(&format!("import 'dart:{b}';\n"));
+        }
+        source.push_str("void main() {}\n");
+        std::fs::write(&entry, source).unwrap();
+        let mut interner = dartforge_intern::Interner::new();
+        let (program, diags) =
+            dartforge_elements::load::load_lenient(&entry, &sdk, None, &mut interner);
+        assert!(diags.is_empty(), "{target}: {diags:?}");
+        inventory(&program, &interner, libraries)
+    }
+
+    /// The names of the natives that the files of `folder` declare, in the text: those
+    /// of the overlay of an SDK that is not installed.
+    fn named_in(folder: &std::path::Path, names: &mut std::collections::BTreeSet<String>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                named_in(&path, names);
+            } else if path.extension().is_some_and(|e| e == "dart") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                for part in text.split("external-name\"").skip(1) {
+                    names.extend(part.split('"').nth(1).map(String::from));
+                }
+            }
+        }
+    }
+
     /// Every source native (with the overlay of each destination) has an
-    /// entry, and every entry is still a source native of some destination or a
+    /// entry, and every entry is still a source native of some destination, of some
+    /// SDK (that of 3.14 is the one of `DARTFORGE_SDK_LIB_3_14`) or a
     /// versioned package runtime contract.
     #[test]
     fn every_source_native_has_entry() {
-        crate::sdk_tests();
-        let externals = std::thread::Builder::new()
+        use dartforge_elements::sdk::SdkVersion;
+        use dartforge_frontend::LanguageVersion;
+        let main = crate::sdk_tests();
+        let newer = std::env::var_os("DARTFORGE_SDK_LIB_3_14").map(std::path::PathBuf::from);
+        let of =
+            |lib: &std::path::Path, v| SdkVersion::of_lib(lib).is_some_and(|s| s.language == v);
+        let with_3_14 = newer.is_some() || of(main, LanguageVersion::DART_3_14);
+        let (externals, older) = std::thread::Builder::new()
             .stack_size(64 << 20)
-            .spawn(|| {
-                let mut all = Vec::new();
-                for (target, libraries) in [
-                    (
-                        crate::sdk_module::OVERLAY_TARGET,
-                        crate::sdk_module::source_libraries(crate::sdk_tests()),
-                    ),
-                    (
-                        crate::sdk_module::WASM_OVERLAY_TARGET,
-                        crate::sdk_module::WASM_SOURCE_LIBRARIES.to_vec(),
-                    ),
-                ] {
+            .spawn(move || {
+                let (mut all, mut older) = (Vec::new(), Vec::new());
+                for lib in [Some(main), newer.as_deref()].into_iter().flatten() {
+                    let libraries = crate::sdk_module::source_libraries(lib);
+                    let target = crate::sdk_module::OVERLAY_TARGET;
+                    let mut found = externals_of(lib, target, &libraries);
                     // The WebAssembly target only compiles the libraries of 3.6.
-                    if target == crate::sdk_module::WASM_OVERLAY_TARGET
-                        && !crate::sdk_module::wasm_supports(crate::sdk_tests())
-                    {
-                        continue;
+                    if crate::sdk_module::wasm_supports(lib) {
+                        let target = crate::sdk_module::WASM_OVERLAY_TARGET;
+                        let libraries = crate::sdk_module::WASM_SOURCE_LIBRARIES;
+                        found.extend(externals_of(lib, target, libraries));
                     }
-                    let sdk = crate::sdk_module::sdk_sources_layout(
-                        dartforge_elements::sdk::SdkLayout::load_with_overlay(
-                            crate::sdk_tests(),
-                            &crate::sdk_module::overlay_dir(),
-                            target,
-                        )
-                        .unwrap(),
-                    );
-                    let tmp = tempfile::tempdir().unwrap();
-                    let entry = tmp.path().join("main.dart");
-                    let mut source = String::new();
-                    for b in &libraries {
-                        source.push_str(&format!("import 'dart:{b}';\n"));
+                    if !of(lib, LanguageVersion::DART_3_14) {
+                        older.extend(found.iter().filter_map(|e| e.native.clone()));
                     }
-                    source.push_str("void main() {}\n");
-                    std::fs::write(&entry, source).unwrap();
-                    let mut interner = dartforge_intern::Interner::new();
-                    let (program, diags) =
-                        dartforge_elements::load::load_lenient(&entry, &sdk, None, &mut interner);
-                    assert!(diags.is_empty(), "{target}: {diags:?}");
-                    all.extend(inventory(&program, &interner, &libraries));
+                    all.extend(found);
                 }
-                all
+                (all, older)
             })
             .unwrap()
             .join()
@@ -1245,12 +1277,17 @@ mod inventory {
             "DartForge_native_pump_set_dispatcher",
             "DartForge_native_pump_supported",
         ];
-        // Only the libraries of Dart 3.14 declare these (corpus/sdk-3.14).
+        // What only the libraries of Dart 3.14 declare: read in them, or in our overlay
+        // of them and in this list, which those libraries check whenever they are there.
         let since_3_14 = [
-            "DartForge_FileSystemWatcher_events",
             "Developer_NativeRuntime_stopStreamingTimeline",
             "Developer_NativeRuntime_streamTimelineTo",
+            "Ffi_createNativeCallableIsolateGroupBound",
             "Ffi_deleteIsolateGroupNativeCallable",
+            "Ffi_nativeIsolateGroupBoundCallbackFunction",
+            "Ffi_nativeIsolateGroupBoundClosureFunction",
+            "Internal_ensureDeeplyImmutable",
+            "Internal_instantiateClosure",
             "Isolate_create_",
             "Isolate_isPinnedToCurrentThread",
             "Isolate_pinToCurrentThread",
@@ -1260,12 +1297,33 @@ mod inventory {
             "Timer_postTimerEvent",
             "TypedDataBase_memEquals",
         ];
-        let leftover: Vec<&str> = NATIVES
-            .iter()
-            .map(|n| n.name)
-            .filter(|n| {
-                !names.contains(n) && !package_contracts.contains(n) && !since_3_14.contains(n)
-            })
+        let older: std::collections::BTreeSet<&str> = older.iter().map(String::as_str).collect();
+        if older.is_empty() {
+            eprintln!("no SDK of Dart 3.6: the entries that no library uses are not checked");
+            return;
+        }
+        let mut overlay = std::collections::BTreeSet::new();
+        named_in(&crate::sdk_module::overlay_dir().join("3.14"), &mut overlay);
+        assert!(!overlay.is_empty(), "no native in the overlay of 3.14");
+        for name in &overlay {
+            assert!(
+                native(name).is_some(),
+                "{name} of the overlay of 3.14 has no entry"
+            );
+        }
+        if with_3_14 {
+            let only: Vec<&str> = (names.difference(&older).copied())
+                .filter(|n| !overlay.contains(*n))
+                .collect();
+            assert_eq!(only, since_3_14, "what only the libraries of 3.14 declare");
+        }
+        let known = |n: &&str| {
+            names.contains(n)
+                || package_contracts.contains(n)
+                || !with_3_14 && (overlay.contains(*n) || since_3_14.contains(n))
+        };
+        let leftover: Vec<&str> = (NATIVES.iter().map(|n| n.name))
+            .filter(|n| !known(n))
             .collect();
         assert!(
             leftover.is_empty(),

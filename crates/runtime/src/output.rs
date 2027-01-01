@@ -267,7 +267,11 @@ fn vm_object_text(heap: &Heap, h: i64) -> String {
     }
     fn push(parts: &mut Vec<Part>, record: RecordParts) {
         parts.push(Part::Text(")"));
-        let RecordParts { fields, positional, mut names } = record;
+        let RecordParts {
+            fields,
+            positional,
+            mut names,
+        } = record;
         for (i, field) in fields.into_iter().enumerate().rev() {
             parts.push(Part::Field(field));
             if i >= positional {
@@ -309,16 +313,27 @@ fn vm_text_or_record(heap: &Heap, h: i64, in_record: bool) -> Result<String, Rec
         cid::CLOSURE => closure_text(heap, h),
         cid::RECORD => {
             let fields = heap.record(h).unwrap().to_vec();
-            return Err(RecordParts { positional: fields.len(), fields, names: Vec::new() });
+            return Err(RecordParts {
+                positional: fields.len(),
+                fields,
+                names: Vec::new(),
+            });
         }
         cid::GROWABLE_LIST => format!("Instance(length:{}) of '_GrowableList'", heap.list_len(h)),
         cid::LIST | cid::IMMUTABLE_LIST => {
-            format!("{} len:{}", cid::SDK_CLASSES[class as usize - 1].2, heap.list_len(h))
+            format!(
+                "{} len:{}",
+                cid::SDK_CLASSES[class as usize - 1].2,
+                heap.list_len(h)
+            )
         }
         c if cid::is_typed(c) => {
             let name = cid::SDK_CLASSES[c as usize - 1].2;
             if cid::is_internal_typed(c) && heap.header(h).flags & flags::EXTERNAL != 0 {
-                return Ok(format!("_External{}Array", &name[1..name.len() - "List".len()]));
+                return Ok(format!(
+                    "_External{}Array",
+                    &name[1..name.len() - "List".len()]
+                ));
             }
             name.to_string()
         }
@@ -328,7 +343,10 @@ fn vm_text_or_record(heap: &Heap, h: i64, in_record: bool) -> Result<String, Rec
         // The class id of a `StackTrace` of the runtime (`exceptions.rs`).
         1006 => trace_text(h).unwrap_or_default(),
         c if i64::from(c) == TYPE_CLASS => {
-            let ty = heap.readable_object(h).and_then(|o| o.first()).map_or(0, |f| f.0);
+            let ty = heap
+                .readable_object(h)
+                .and_then(|o| o.first())
+                .map_or(0, |f| f.0);
             RTI.with(|u| u.borrow().type_object_text(ty, in_record))
         }
         _ => return declared_class_text(heap, h, class),
@@ -396,7 +414,10 @@ fn declared_class_text(heap: &Heap, h: i64, class: i32) -> Result<String, Record
             names: named.iter().map(|(name, _)| name.clone()).collect(),
         });
     }
-    Ok(format!("Instance of '{}'", name.as_deref().unwrap_or("Object")))
+    Ok(format!(
+        "Instance of '{}'",
+        name.as_deref().unwrap_or("Object")
+    ))
 }
 
 /// The text of an object of an SDK class. The fields are read by position, the
@@ -408,9 +429,9 @@ fn sdk_class_text(heap: &Heap, h: i64, class: i32, kind: VmText) -> String {
     let flag = |i| field(i).and_then(|f| field_bool(heap, f)).unwrap_or(false);
     let reference = |i| field(i).filter(|f| f.1).map_or(0, |f| f.0);
     match kind {
-        VmText::Class => {
-            text_with_arguments(h).or_else(|| registered_name(class)).unwrap_or_default()
-        }
+        VmText::Class => text_with_arguments(h)
+            .or_else(|| registered_name(class))
+            .unwrap_or_default(),
         VmText::Fixed(text) => text.to_string(),
         VmText::UserTag => string_in_text(heap, reference(0)),
         VmText::Pointer => format!("Pointer: address=0x{:x}", int(0) as usize),
@@ -421,8 +442,16 @@ fn sdk_class_text(heap: &Heap, h: i64, class: i32, kind: VmText) -> String {
         // `_usedData` and `_deletedKeys` of `_HashVMBase`.
         VmText::Hash(name, slots) => format!("{name} len:{}", int(3) / slots - int(4)),
         VmText::RegExp => {
-            let mut text = format!("RegExp: pattern={} flags=", string_in_text(heap, reference(0)));
-            for (enabled, letter) in [(!flag(2), 'i'), (flag(1), 'm'), (flag(4), 's'), (flag(3), 'u')] {
+            let mut text = format!(
+                "RegExp: pattern={} flags=",
+                string_in_text(heap, reference(0))
+            );
+            for (enabled, letter) in [
+                (!flag(2), 'i'),
+                (flag(1), 'm'),
+                (flag(4), 's'),
+                (flag(3), 'u'),
+            ] {
                 if enabled {
                     text.push(letter);
                 }
@@ -446,8 +475,12 @@ fn closure_text(heap: &Heap, h: i64) -> String {
         closure = heap.closure(inner).unwrap();
     }
     let mut text = format!("Closure: {}", type_text_of_value(h));
-    if let Some((name, is_static)) = TEAROFF_NAMES.with(|m| m.borrow().get(&closure.code).cloned()) {
-        text.push_str(&format!(" from Function '{name}':{}.", if is_static { " static" } else { "" }));
+    if let Some((name, is_static)) = TEAROFF_NAMES.with(|m| m.borrow().get(&closure.code).cloned())
+    {
+        text.push_str(&format!(
+            " from Function '{name}':{}.",
+            if is_static { " static" } else { "" }
+        ));
     }
     text
 }
@@ -511,7 +544,14 @@ fn describe_value(heap: &Heap, value: crate::heap::Value, depth: usize, output: 
 
 /// The elements `items` between `opens` and `closes`, separated by commas, up to
 /// 101 (after that, `...`).
-fn describe_sequence(heap: &Heap, items: &[crate::heap::Value], depth: usize, opens: char, closes: char, output: &mut StringMut) {
+fn describe_sequence(
+    heap: &Heap,
+    items: &[crate::heap::Value],
+    depth: usize,
+    opens: char,
+    closes: char,
+    output: &mut StringMut,
+) {
     output.push(opens);
     for (index, item) in items.iter().take(101).enumerate() {
         if index > 0 {
@@ -550,7 +590,12 @@ fn describe_ref(heap: &Heap, r: i64, depth: usize, output: &mut StringMut) {
             describe_sequence(heap, &items, depth, '[', ']', output);
         }
         cid::RECORD => {
-            let items: Vec<Value> = heap.record(r).unwrap_or(&[]).iter().map(|&x| Value::Ref(x)).collect();
+            let items: Vec<Value> = heap
+                .record(r)
+                .unwrap_or(&[])
+                .iter()
+                .map(|&x| Value::Ref(x))
+                .collect();
             output.push('(');
             for (index, item) in items.iter().enumerate() {
                 if index > 0 {
@@ -563,7 +608,11 @@ fn describe_ref(heap: &Heap, r: i64, depth: usize, output: &mut StringMut) {
         // Boxes (R3): they print as the scalar they carry.
         cid::MINT => output.push_str(&heap.int_of(r).unwrap_or(0).to_string()),
         cid::DOUBLE => output.push_str(&format_double(heap.double_of(r).unwrap_or(0.0))),
-        cid::BOOL => output.push_str(if heap.bool_of(r) == Some(true) { "true" } else { "false" }),
+        cid::BOOL => output.push_str(if heap.bool_of(r) == Some(true) {
+            "true"
+        } else {
+            "false"
+        }),
         cid::CONTEXT | cid::CELL | cid::STRING_ACCUMULATOR | cid::REGEXP_PROGRAM => {
             output.push_str("Instance");
         }
@@ -590,7 +639,9 @@ fn describe_object(heap: &Heap, r: i64, depth: usize, output: &mut StringMut) {
         }
         return;
     }
-    let name = CLASS_NAMES.with(|map| map.borrow().get(&class_id).cloned()).unwrap_or_else(|| "Object".to_string());
+    let name = CLASS_NAMES
+        .with(|map| map.borrow().get(&class_id).cloned())
+        .unwrap_or_else(|| "Object".to_string());
     // Field `i` as a `Value` (a scalar stored unboxed is an `int`).
     let field_value = |i: usize| -> crate::heap::Value {
         match fields.get(i) {
@@ -611,16 +662,22 @@ fn describe_object(heap: &Heap, r: i64, depth: usize, output: &mut StringMut) {
     } else if name == "FormatException" {
         let m_opt = text(0);
         let s_opt = text(1);
-        let off_opt = fields.get(2).and_then(|(b, _)| if *b >= 0 { Some(*b) } else { None });
+        let off_opt = fields
+            .get(2)
+            .and_then(|(b, _)| if *b >= 0 { Some(*b) } else { None });
         if let Some(s) = s_opt {
             let m = m_opt.unwrap_or_default();
             if let Some(off) = off_opt {
                 let char_idx = off + 1;
                 let spaces = " ".repeat(off as usize);
                 if m.is_empty() {
-                    output.push_str(&format!("FormatException (at character {char_idx})\n{s}\n{spaces}^\n"));
+                    output.push_str(&format!(
+                        "FormatException (at character {char_idx})\n{s}\n{spaces}^\n"
+                    ));
                 } else {
-                    output.push_str(&format!("FormatException: {m} (at character {char_idx})\n{s}\n{spaces}^\n"));
+                    output.push_str(&format!(
+                        "FormatException: {m} (at character {char_idx})\n{s}\n{spaces}^\n"
+                    ));
                 }
             } else if m.is_empty() {
                 output.push_str(&format!("FormatException\n{s}"));
@@ -659,7 +716,9 @@ fn describe_object(heap: &Heap, r: i64, depth: usize, output: &mut StringMut) {
                 Some(&(v_bits, false)) => v_bits.to_string(),
             };
             match (n_opt, m_opt) {
-                (Some(n), Some(m)) => output.push_str(&format!("Invalid argument ({n}): {m}: {val_str}")),
+                (Some(n), Some(m)) => {
+                    output.push_str(&format!("Invalid argument ({n}): {m}: {val_str}"))
+                }
                 (Some(n), None) => output.push_str(&format!("Invalid argument ({n}): {val_str}")),
                 (None, Some(m)) => output.push_str(&format!("Invalid argument: {m}: {val_str}")),
                 (None, None) => output.push_str(&format!("Invalid argument: {val_str}")),
@@ -691,10 +750,18 @@ fn describe_object(heap: &Heap, r: i64, depth: usize, output: &mut StringMut) {
                 format!("Only valid value is {start_val}")
             };
             match (n_opt, m_opt) {
-                (Some(n), Some(m)) => output.push_str(&format!("RangeError ({n}): {m}: {explanation}: {inv_val}")),
-                (Some(n), None) => output.push_str(&format!("RangeError ({n}): Invalid value: {explanation}: {inv_val}")),
-                (None, Some(m)) => output.push_str(&format!("RangeError: {m}: {explanation}: {inv_val}")),
-                (None, None) => output.push_str(&format!("RangeError: Invalid value: {explanation}: {inv_val}")),
+                (Some(n), Some(m)) => {
+                    output.push_str(&format!("RangeError ({n}): {m}: {explanation}: {inv_val}"))
+                }
+                (Some(n), None) => output.push_str(&format!(
+                    "RangeError ({n}): Invalid value: {explanation}: {inv_val}"
+                )),
+                (None, Some(m)) => {
+                    output.push_str(&format!("RangeError: {m}: {explanation}: {inv_val}"))
+                }
+                (None, None) => output.push_str(&format!(
+                    "RangeError: Invalid value: {explanation}: {inv_val}"
+                )),
             }
         } else if kind == 2 {
             match (n_opt, m_opt) {
@@ -706,9 +773,13 @@ fn describe_object(heap: &Heap, r: i64, depth: usize, output: &mut StringMut) {
         } else if has_val {
             match (n_opt, m_opt) {
                 (Some(n), Some(m)) => output.push_str(&format!("RangeError ({n}): {m}: {inv_val}")),
-                (Some(n), None) => output.push_str(&format!("RangeError ({n}): Value not in range: {inv_val}")),
+                (Some(n), None) => {
+                    output.push_str(&format!("RangeError ({n}): Value not in range: {inv_val}"))
+                }
                 (None, Some(m)) => output.push_str(&format!("RangeError: {m}: {inv_val}")),
-                (None, None) => output.push_str(&format!("RangeError: Value not in range: {inv_val}")),
+                (None, None) => {
+                    output.push_str(&format!("RangeError: Value not in range: {inv_val}"))
+                }
             }
         } else if let Some(m) = m_opt {
             output.push_str(&format!("RangeError: {m}"));
@@ -879,11 +950,23 @@ mod tests_vm_object_text {
         fn fields<'a>(source: &'a str, class: &str) -> Vec<&'a str> {
             let start = source.find(&format!("class {class}")).unwrap();
             let body = &source[start..start + source[start..].find("\n}").unwrap()];
-            let member = |l: &&str| l.starts_with("  ") && !l.starts_with("   ") && l.trim_end().ends_with(';');
+            let member = |l: &&str| {
+                l.starts_with("  ") && !l.starts_with("   ") && l.trim_end().ends_with(';')
+            };
             (body.lines().filter(member))
-                .filter(|l| !["  static ", "  //", "  @", "  }"].iter().any(|p| l.starts_with(p)))
-                .map(|l| l.trim_end().trim_end_matches(';').split(" = ").next().unwrap())
-                .filter(|l| !l.contains('('))
+                .filter(|l| {
+                    !["  static ", "  //", "  @", "  }"]
+                        .iter()
+                        .any(|p| l.starts_with(p))
+                })
+                .map(|l| {
+                    l.trim_end()
+                        .trim_end_matches(';')
+                        .split(" = ")
+                        .next()
+                        .unwrap()
+                })
+                .filter(|l| !l.contains(['(', ')']))
                 .filter(|l| !l.contains("=>"))
                 .map(|l| l.rsplit(' ').next().unwrap())
                 .collect()
@@ -896,12 +979,27 @@ mod tests_vm_object_text {
         let finalizer = include_str!("../../../native_sdk/ffi/ffi_native_finalizer_patch.dart");
         let map = fields(hash, "_HashVMBase implements");
         assert_eq!(map[3..], ["_usedData", "_deletedKeys"], "{map:?}");
-        let flags = ["pattern", "isMultiLine", "isCaseSensitive", "isUnicode", "isDotAll"];
+        let flags = [
+            "pattern",
+            "isMultiLine",
+            "isCaseSensitive",
+            "isUnicode",
+            "isDotAll",
+        ];
         assert_eq!(fields(regexp, "_RegExp implements")[..5], flags);
         assert_eq!(fields(tag, "_UserTag implements"), ["label"]);
         assert_eq!(fields(pointer, "Pointer<T")[0], "_address");
         assert_eq!(fields(library, "DynamicLibrary ")[0], "_handle");
-        assert_eq!(fields(finalizer, "_NativeFinalizer implements")[0], "_callback");
+        assert_eq!(
+            fields(finalizer, "_NativeFinalizer implements")[0],
+            "_callback"
+        );
+        // The declarations of 3.14 are these with more members, and no more fields.
+        let regexp = include_str!("../../../native_sdk/3.14/core/regexp_patch.dart");
+        let finalizer =
+            include_str!("../../../native_sdk/3.14/ffi/ffi_native_finalizer_patch.dart");
+        assert_eq!(fields(regexp, "_RegExp implements"), [""; 0]);
+        assert_eq!(fields(finalizer, "_NativeFinalizer {"), [""; 0]);
     }
 
     #[test]
@@ -910,7 +1008,10 @@ mod tests_vm_object_text {
         check(growable, "Instance(length:1) of '_GrowableList'");
         let fixed = HEAP.with(|h| h.borrow_mut().new_list(cid::LIST, 2, Element::General));
         check(fixed, "_List len:2");
-        let immutable = HEAP.with(|h| h.borrow_mut().new_list(cid::IMMUTABLE_LIST, 1, Element::General));
+        let immutable = HEAP.with(|h| {
+            h.borrow_mut()
+                .new_list(cid::IMMUTABLE_LIST, 1, Element::General)
+        });
         check(immutable, "_ImmutableList len:1");
         let bytes = HEAP.with(|h| h.borrow_mut().new_typed(ty::UINT8, 16));
         let frame = dartforge_arc_frame_open_v1(1);
@@ -918,17 +1019,31 @@ mod tests_vm_object_text {
         check(bytes, "_Uint8List");
         for (class, name) in [
             (cid::BYTE_DATA_VIEW, "_ByteDataView"),
-            (cid::UNMODIFIABLE_BYTE_DATA_VIEW, "_UnmodifiableByteDataView"),
+            (
+                cid::UNMODIFIABLE_BYTE_DATA_VIEW,
+                "_UnmodifiableByteDataView",
+            ),
             (cid::view(ty::UINT8, false), "_Uint8ArrayView"),
-            (cid::view(ty::FLOAT32X4, true), "_UnmodifiableFloat32x4ArrayView"),
+            (
+                cid::view(ty::FLOAT32X4, true),
+                "_UnmodifiableFloat32x4ArrayView",
+            ),
         ] {
-            let view = HEAP.with(|h| h.borrow_mut().new_view(class, bytes, 0, 1)).unwrap();
+            let view = HEAP
+                .with(|h| h.borrow_mut().new_view(class, bytes, 0, 1))
+                .unwrap();
             check(view, name);
         }
         dartforge_arc_frame_close_v1(frame);
-        let external = HEAP.with(|h| h.borrow_mut().external_typed(ty::UINT8, std::ptr::null_mut(), 0));
+        let external = HEAP.with(|h| {
+            h.borrow_mut()
+                .external_typed(ty::UINT8, std::ptr::null_mut(), 0)
+        });
         check(external, "_ExternalUint8Array");
-        check(new_i32x4([-1, 0, 1, 2]), "[ffffffff, 00000000, 00000001, 00000002]");
+        check(
+            new_i32x4([-1, 0, 1, 2]),
+            "[ffffffff, 00000000, 00000001, 00000002]",
+        );
     }
 
     #[test]
@@ -946,19 +1061,30 @@ mod tests_vm_object_text {
             let frame = dartforge_arc_frame_open_v1(1);
             dartforge_arc_frame_copy_v1(frame, 0, map);
             check(map, "_Map len:2");
-            CLASS_NAMES.with(|m| m.borrow_mut().insert(1010, "ConcurrentModificationError".to_string()));
+            CLASS_NAMES.with(|m| {
+                m.borrow_mut()
+                    .insert(1010, "ConcurrentModificationError".to_string())
+            });
             HEAP.with(|h| {
                 let mut heap = h.borrow_mut();
                 let error = heap.new_object(1010, &[(map, true)]);
-                assert_eq!(describe_handle(&heap, error), "Concurrent modification during iteration: _Map len:2.");
+                assert_eq!(
+                    describe_handle(&heap, error),
+                    "Concurrent modification during iteration: _Map len:2."
+                );
             });
             dartforge_arc_frame_close_v1(frame);
-            check(HEAP.with(|h| h.borrow_mut().new_object(502, &fields)), "Instance of '_Map'");
+            check(
+                HEAP.with(|h| h.borrow_mut().new_object(502, &fields)),
+                "Instance of '_Map'",
+            );
             let weak = HEAP.with(|h| h.borrow_mut().new_object(503, &[]));
             let ty = units_recipe("C503<C504>".encode_utf16().collect());
             dartforge_rti_set(weak, ty);
             check(weak, "_WeakReference<P>");
-        }).join().unwrap();
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
@@ -969,9 +1095,14 @@ mod tests_vm_object_text {
             RTI.with(|u| {
                 let u = u.borrow();
                 assert_eq!(u.type_object_text(function, false), "((String) => int)?");
-                assert_eq!(u.type_object_text(function, true), "((dynamic, String) => int)?");
+                assert_eq!(
+                    u.type_object_text(function, true),
+                    "((dynamic, String) => int)?"
+                );
             });
-        }).join().unwrap();
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
@@ -991,9 +1122,16 @@ mod tests_vm_object_text {
                     heap.root(frame, label);
                     let tag = heap.new_object(601, &[(label, true)]);
                     heap.root(frame, tag);
-                    let re = heap.new_object(602, &[
-                        (label, true), (1, false), (0, false), (Heap::box_bool(true), true), (1, false),
-                    ]);
+                    let re = heap.new_object(
+                        602,
+                        &[
+                            (label, true),
+                            (1, false),
+                            (0, false),
+                            (Heap::box_bool(true), true),
+                            (1, false),
+                        ],
+                    );
                     heap.root(frame, re);
                     let inner = heap.new_counted_record(&[tag, re]);
                     heap.root(frame, inner);
@@ -1005,9 +1143,14 @@ mod tests_vm_object_text {
                 });
                 dartforge_rti_named_record(record, 1, names);
                 dartforge_arc_collect();
-                check(record, "Record (Record (é😀\0b, RegExp: pattern=é😀\0b flags=imsu), a: null)");
+                check(
+                    record,
+                    "Record (Record (é😀\0b, RegExp: pattern=é😀\0b flags=imsu), a: null)",
+                );
                 HEAP.with(|h| h.borrow_mut().pop_frame(frame));
-            }).join().unwrap();
+            })
+            .join()
+            .unwrap();
         }
     }
 }
