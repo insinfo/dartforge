@@ -46,25 +46,15 @@ pub(super) fn provisional_summary(f: &Function, may_fail: bool) -> DartFunctionC
 }
 
 /// The summary of a Dart function of another prepared image, from the
-/// `CallStatic` call of `f`: the representation of each operand (as the emitter
-/// declares it), the return of the call and possible failure.
-pub(super) fn external_summary(
-    f: &Function,
+/// `CallStatic` call: the representation of each operand in `types`, those of the
+/// calling function (as the emitter declares it), the return of the call and possible
+/// failure.
+fn external_summary(
+    types: &HashMap<ValueId, Type>,
     symbol: &str,
     args: &[Operand],
     ret: Type,
 ) -> DartFunctionContract {
-    let types: HashMap<ValueId, Type> = f
-        .params
-        .iter()
-        .map(|(v, _, t)| (*v, *t))
-        .chain(
-            f.blocks
-                .iter()
-                .flat_map(|b| &b.instructions)
-                .map(|(v, _, t)| (*v, *t)),
-        )
-        .collect();
     let ty = |o: &Operand| match o {
         Operand::Val(v) => types.get(v).copied().unwrap_or(Type::I64),
         Operand::Constant(Constant::Int(_) | Constant::Function(_)) => Type::I64,
@@ -95,6 +85,8 @@ pub(super) fn external_summaries(
 ) -> Result<Vec<DartFunctionContract>, String> {
     let mut by_symbol: HashMap<String, DartFunctionContract> = HashMap::new();
     for f in functions {
+        // One map for all the calls of the function: a large literal has thousands.
+        let types = std::cell::LazyCell::new(|| super::super::operands::function_types(f));
         for (_, inst, _) in f.blocks.iter().flat_map(|b| &b.instructions) {
             let Instruction::CallStatic {
                 symbol,
@@ -107,7 +99,7 @@ pub(super) fn external_summaries(
             if locals.contains(symbol) {
                 continue;
             }
-            let r = external_summary(f, symbol, args, *ret_ty);
+            let r = external_summary(&types, symbol, args, *ret_ty);
             match by_symbol.get(symbol) {
                 Some(previous)
                     if (&previous.parameters, previous.ret) != (&r.parameters, r.ret) =>
