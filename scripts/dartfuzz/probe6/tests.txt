@@ -1,0 +1,3 @@
+-p dartforge-emit-js-production --test uncaught_exceptions -- --include-ignored
+-p dartforge-emit-js --lib sdk_patches
+-p dartforge-emit-js-production -- --include-ignored

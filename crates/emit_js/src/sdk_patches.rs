@@ -443,6 +443,21 @@ final bool _hasUserTiming = JS<bool>(
         "      constructor(error) {\n        super();\n        if (error == null) error = #;",
         "      constructor(error) {\n        super();\n        this.name = \"\";\n        if (error == null) error = #;",
     ),
+    // Its `constructor` is `Error` too, and not a class of the runtime with a
+    // minified name: error monitors group what the page reports by that name.
+    // A computed name, because a class may not have a getter `constructor`.
+    (
+        Some("DARTFORGE_JSPROD_ERROR_CONSTRUCTOR"),
+        "_internal/js_dev_runtime/private/ddc_runtime/errors.dart",
+        "class DartError extends Error {\n",
+        "class DartError extends Error {\n      get ['constructor']() { return Error; }\n",
+    ),
+    (
+        Some("DARTFORGE_JSPROD_ERROR_CONSTRUCTOR"),
+        "_internal/js_dev_runtime/private/ddc_runtime/errors.dart",
+        "class RethrownDartError extends # {\n",
+        "class RethrownDartError extends # {\n      get ['constructor']() { return Error; }\n",
+    ),
     // `getThrown` (live in every program with a `catch`) recognizes a stack
     // overflow by `message.contains('call stack')`: `String.contains` takes a
     // `Pattern`, and its generic path kept `allMatches` with the match
@@ -1423,6 +1438,87 @@ void _startMicrotaskLoop() {
     JS('', '#.\$awaitError = #', bodyFunction, errorCallback);
   }
 "#,
+    ),
+    // The error that an `await` receives goes to the body of the `async`
+    // function, whose `catch` reads the Dart object and its trace, and which
+    // completes a future with both when it does not catch it: the page never
+    // sees the JavaScript error around them. DDC makes a `RethrownDartError`,
+    // and `super()` captures a stack that nobody reads, for each `async`
+    // function that the error crosses: 3.4 us of the 3.6 us of such an `await`
+    // in Node. An object with the same prototype and the same two properties
+    // takes its place, and it is linked to an `Error` of Dart, as before, for
+    // `Error.stackTrace`.
+    (
+        Some("DARTFORGE_JSPROD_AWAITED_ERRORS"),
+        "_internal/js_dev_runtime/private/ddc_runtime/errors.dart",
+        r#"// This is a utility function: it is only intended to be called from dev
+// tools.
+"#,
+        r#"/// A [RethrownDartError] that captures no stack of JavaScript: it may not
+/// reach the page.
+final Object _ErrorWithoutStack = JS('!', '''((base) => {
+  function ErrorWithoutStack(error, trace) {
+    this[#] = error;
+    this[#] = trace;
+  }
+  ErrorWithoutStack.prototype = base.prototype;
+  return ErrorWithoutStack;
+})(#)''', _thrownValue, _stackTrace, RethrownDartError);
+
+/// [createErrorWithStack] for the body of an `async` function, which gives the
+/// page nothing of what it catches.
+Object? awaitedError(Object exception, StackTrace trace) {
+  if (JS<bool>('!', '# instanceof #', trace, JS_CLASS_REF(_StackTrace))) {
+    var originalError = JS<_StackTrace>('!', '#', trace)._jsError;
+    if (identical(exception, getThrown(originalError))) {
+      return originalError;
+    }
+  }
+  var error = JS('', 'new #(#, #)', _ErrorWithoutStack, exception, trace);
+  if (JS<bool>('!', 'typeof # == "object" && #[#] == null', exception, exception, _jsError)) {
+    JS('', '#[#] = #', exception, _jsError, error);
+  }
+  return error;
+}
+
+// This is a utility function: it is only intended to be called from dev
+// tools.
+"#,
+    ),
+    // The link of an `Error` of Dart that a future receives: only
+    // `Error.stackTrace` reads it.
+    (
+        Some("DARTFORGE_JSPROD_AWAITED_ERRORS"),
+        "_internal/js_dev_runtime/private/ddc_runtime/errors.dart",
+        "    JS('', 'new #(#, #)', RethrownDartError, error, stackTrace);
+",
+        "    JS('', '#[#] = new #(#, #)', error, _jsError, _ErrorWithoutStack, error, stackTrace);
+",
+    ),
+    // The callback of an `await` takes the error and the trace and returns
+    // nothing: no test of its type, and no check of what it returns.
+    (
+        Some("DARTFORGE_JSPROD_AWAITED_ERRORS"),
+        "async/future_impl.dart",
+        "    assert(handlesError && hasErrorCallback);
+    var errorCallback = this.errorCallback; // To enable promotion.
+",
+        r#"    assert(handlesError && hasErrorCallback);
+    if ((state & maskAwait) != 0 &&
+        identical(_zone, _rootZone) &&
+        identical(Zone._current, _rootZone)) {
+      unsafeCast<dynamic Function(Object, StackTrace)>(this.errorCallback)(
+          asyncError.error, asyncError.stackTrace);
+      return unsafeCast(null);
+    }
+    var errorCallback = this.errorCallback; // To enable promotion.
+"#,
+    ),
+    (
+        Some("DARTFORGE_JSPROD_AWAITED_ERRORS"),
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "final wrappedException = dart.createErrorWithStack(error, stackTrace);",
+        "final wrappedException = dart.awaitedError(error, stackTrace);",
     ),
     // Every `await` on a `_Future` called `_thenAwait<dynamic>`, which
     // evaluates `_Future<E>` from `E` and `_FutureListener<T, E>` from the
