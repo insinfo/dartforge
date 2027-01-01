@@ -2078,7 +2078,7 @@ void main() {
 ```
 
 - **Expected:** `ok`. The label is on a loop.
-- **Actual:** 3.6.2 (VM, `dart2js`) reports "A 'continue' label must be on a loop or a switch member."; `dart analyze` finds nothing. The same happens with a `for-in` over a variable declared outside and with an `await for` with a pattern. 3.14.5 prints `ok`.
+- **Actual:** 3.6.2 and 3.13.4 (VM, `dart2js`, `dartdevc`) report "A 'continue' label must be on a loop or a switch member."; `dart analyze` finds nothing. The same happens with a `for-in` with a pattern or over a variable declared outside, and with an `await for` with a pattern. 3.14.5 prints `ok`.
 - *Origem:* JS201, 31/12/2026.
 
 ### UP105
