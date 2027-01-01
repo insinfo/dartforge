@@ -286,18 +286,30 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 (r, rt, guards)
             }
             _ => {
-                let (fjs, fty) = self.emit_expr(target, None);
+                let (mut fjs, fty) = self.emit_expr(target, None);
+                // `(o.f)(x)` calls the value of the getter, not a method of `o`.
+                // The parentheses alone do not separate the two in JavaScript.
+                let (mut inner, mut code) = (target, fjs.code.as_str());
+                while let ExprKind::Parenthesized(i) = self.expr(inner).kind
+                    && let Some(c) = code.strip_prefix('(').and_then(|c| c.strip_suffix(')'))
+                {
+                    (inner, code) = (i, c);
+                }
+                if matches!(self.expr(inner).kind, ExprKind::Property { .. }) && inner != target {
+                    let read = Js::prim(code.to_string());
+                    fjs = self.without_receiver(read);
+                }
                 let (r, rt) = self.emit_fn_value_call(&fjs, &fty, arguments, expected);
                 (r, rt, vec![])
             }
         }
     }
 
-    /// Production: the function that a member of JavaScript holds, to be called
-    /// without the object it was read from, as in dart2js. The checks of the
-    /// value, where the level has them, already separate the two.
+    /// The function that a member of JavaScript holds, to be called without the
+    /// object it was read from, as in dart2js and in the DDC. The checks of the
+    /// value, where there are any, already separate the two.
     pub(crate) fn without_receiver(&self, read: Js) -> Js {
-        if self.ctx.production() && !read.code.ends_with(')') {
+        if !read.code.ends_with(')') && !crate::expr::is_simple(&read.code) {
             Js::prim(format!("(0, {})", read.code))
         } else {
             read
