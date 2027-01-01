@@ -2391,7 +2391,7 @@ class NullThrownFromJavaScriptException implements Exception {
         r#"  if (JS<bool>('!', '# instanceof #', obj, JS_CLASS_REF(Object))) {
     return bind(obj, 'toString', null);
   }
-  final tear = JS('', '() => String(#)', obj);
+  final tear = JS<String Function()>('!', '() => String(#)', obj);
   JS('', '#._boundObject = #', tear, obj);
   JS('', '#._boundMethod = "toString"', tear);
   return tear;
@@ -2405,7 +2405,7 @@ class NullThrownFromJavaScriptException implements Exception {
         r#"  if (JS<bool>('!', '# instanceof #', obj, JS_CLASS_REF(Object))) {
     return tearoff(obj, null, 'toString');
   }
-  final tear = JS('', '() => String(#)', obj);
+  final tear = JS<Object>('!', '() => String(#)', obj);
   JS('', '#._boundObject = #', tear, obj);
   JS('', '#._boundName = "toString"', tear);
   JS('', '#._boundMethodTarget = "toString"', tear);
