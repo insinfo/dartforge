@@ -56,7 +56,7 @@ pub struct CallbackContext {
     closure: std::sync::atomic::AtomicI64,
     /// The port of the `NativeCallable.listener`.
     port: i64,
-    /// The native signature (RTI), for the arguments' `Pointer<X>`s.
+    /// The native signature (RTI), for the text of its errors.
     fn_signature: i64,
     /// The signature key (`i_pp`): letters of the return and of the parameters.
     key: String,
@@ -221,7 +221,10 @@ mod executable_memory {
 
     // Only slots whose address was never returned or stored may be recycled.
     pub(super) fn release_unpublished(memory: usize) {
-        FREE_SLOTS.lock().unwrap_or_else(|e| e.into_inner()).push(memory);
+        FREE_SLOTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(memory);
     }
 
     pub fn allocate() -> Option<usize> {
@@ -396,7 +399,10 @@ fn install_callback(ctx: Box<CallbackContext>) -> Result<usize, String> {
     // The owner lease is acquired only after executable allocation succeeds.
     // Retirement and selection share a lock; after this point the chosen code
     // is permanently resident even if the callback is immediately closed.
-    let input = callback_entries().lock().unwrap_or_else(|e| e.into_inner()).publish(&ctx.key);
+    let input = callback_entries()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .publish(&ctx.key);
     let Some(input) = input else {
         executable_memory::release_unpublished(memory);
         let text = RTI.with(|u| u.borrow().text(ctx.fn_signature));
@@ -703,7 +709,14 @@ pub unsafe extern "C" fn dartforge_ffi_callback_enter(ctx: *mut CallbackContext)
     }
     c.active_list
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    OWNER_FFI_CALLBACK_DEPTH.with(|depth| depth.set(depth.get().checked_add(1).expect("Native callback depth overflow")));
+    OWNER_FFI_CALLBACK_DEPTH.with(|depth| {
+        depth.set(
+            depth
+                .get()
+                .checked_add(1)
+                .expect("Native callback depth overflow"),
+        )
+    });
     0
 }
 
@@ -732,19 +745,13 @@ pub unsafe extern "C" fn dartforge_ffi_callback_closure(ctx: i64) -> i64 {
     }
 }
 
-/// The Dart `Pointer<X>` of argument `i` (address `address`).
+/// The Dart `Pointer` of an argument (address `address`).
 ///
 /// # Safety
 /// As [`dartforge_ffi_callback_enter`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dartforge_ffi_callback_pointer(ctx: i64, i: i64, address: i64) -> i64 {
-    // SAFETY: guaranteed by the caller.
-    let ns = unsafe { (*(ctx as *const CallbackContext)).fn_signature };
-    let ty = RTI.with(|u| match u.borrow().ty(ns) {
-        Type::Function { pos, .. } => pos.get(i as usize).copied(),
-        _ => None,
-    });
-    new_pointer(address, ty)
+pub unsafe extern "C" fn dartforge_ffi_callback_pointer(_ctx: i64, _i: i64, address: i64) -> i64 {
+    new_pointer(address)
 }
 
 /// The callback's closure under ARC, with a code owner.
@@ -763,7 +770,7 @@ pub unsafe extern "C" fn dartforge_arc_ffi_callback_closure_owned_v1(ctx: i64) -
     closure
 }
 
-/// The `Pointer<X>` of argument `i` under ARC, with a code owner.
+/// The `Pointer` of argument `i` under ARC, with a code owner.
 ///
 /// The Dart helper `_dartforgePointer` runs inside a native scope: the token of
 /// the Owned port's return stays in it and is copied into the caller's owner
@@ -803,7 +810,14 @@ pub unsafe extern "C" fn dartforge_ffi_callback_exit(
         .active_list
         .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     assert!(active > 0, "Callback exit without an active local entry");
-    OWNER_FFI_CALLBACK_DEPTH.with(|depth| depth.set(depth.get().checked_sub(1).expect("Native callback exit without an owner entry")));
+    OWNER_FFI_CALLBACK_DEPTH.with(|depth| {
+        depth.set(
+            depth
+                .get()
+                .checked_sub(1)
+                .expect("Native callback exit without an owner entry"),
+        )
+    });
     let threw = dartforge_exception_pending() != 0;
     if threw {
         dartforge_exception_clear();
@@ -1187,7 +1201,7 @@ pub unsafe extern "C" fn dartforge_ffi_callback_post(
 }
 
 /// `DartForge_ffi_callback_args(message)`: the Dart arguments of a `listener`
-/// message (the pointers become `Pointer<X>`s of the signature).
+/// message (the addresses become `Pointer`s).
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_ffi_callback_args(message: i64) -> i64 {
     // The elements of the message (a core list), in the `Ref` position.
@@ -1225,21 +1239,13 @@ pub extern "C" fn dartforge_native_DartForge_ffi_callback_args(message: i64) -> 
         return dart_fixed_list(&[]);
     }
     // SAFETY: the live registry or claimed request proves this retained context.
-    let (key, ns, skip) = unsafe {
+    let (key, skip) = unsafe {
         let c = &*(ctx as *const CallbackContext);
         if c.mode == MODE_SYNC && !claimed_sync {
             return dart_fixed_list(&[]);
         }
-        (
-            c.key.clone(),
-            c.fn_signature,
-            if c.mode == MODE_SYNC { 2 } else { 1 },
-        )
+        (c.key.clone(), if c.mode == MODE_SYNC { 2 } else { 1 })
     };
-    let types: Vec<i64> = RTI.with(|u| match u.borrow().ty(ns) {
-        Type::Function { pos, .. } => pos.to_vec(),
-        _ => Vec::new(),
-    });
     // Each argument becomes a `Ref` rooted in the frame (an integer's box, the
     // `Pointer`, the copied struct), and the list is built at the end.
     let n = items.len().saturating_sub(skip);
@@ -1248,7 +1254,7 @@ pub extern "C" fn dartforge_native_DartForge_ffi_callback_args(message: i64) -> 
     let mut out = Vec::with_capacity(n);
     for (i, (v, p)) in items.iter().skip(skip).zip(params).enumerate() {
         let x = match p {
-            KeyPart::Letter('p') => new_pointer(integer(v), types.get(i).copied()),
+            KeyPart::Letter('p') => new_pointer(integer(v)),
             // The struct's bytes become a struct over Dart memory.
             KeyPart::Compound(rti) => {
                 let bytes = match v {
@@ -1399,8 +1405,14 @@ mod late_callback_tests {
             assert!(!in_owner_ffi_callback());
             // SAFETY: the retained context belongs to this native thread.
             unsafe {
-                assert_eq!(dartforge_ffi_callback_enter(address as *mut CallbackContext), 0);
-                assert_eq!(dartforge_ffi_callback_enter(address as *mut CallbackContext), 0);
+                assert_eq!(
+                    dartforge_ffi_callback_enter(address as *mut CallbackContext),
+                    0
+                );
+                assert_eq!(
+                    dartforge_ffi_callback_enter(address as *mut CallbackContext),
+                    0
+                );
             }
             assert_eq!(OWNER_FFI_CALLBACK_DEPTH.with(|depth| depth.get()), 2);
             dartforge_event_loop(never_dispatch);
@@ -1409,23 +1421,39 @@ mod late_callback_tests {
             let mut result = 0;
             // The ordinary exceptional-return protocol still catches and clears
             // the StateError, while the outer native frame remains active.
-            assert_eq!(unsafe { dartforge_ffi_callback_exit(address as *mut CallbackContext, &mut result) }, 1);
+            assert_eq!(
+                unsafe {
+                    dartforge_ffi_callback_exit(address as *mut CallbackContext, &mut result)
+                },
+                1
+            );
             assert_eq!(result, 91);
             assert_eq!(dartforge_exception_pending(), 0);
             assert!(in_owner_ffi_callback());
             assert!(EventLoopGuard::enter().is_none());
             result = 17;
-            assert_eq!(unsafe { dartforge_ffi_callback_exit(address as *mut CallbackContext, &mut result) }, 0);
+            assert_eq!(
+                unsafe {
+                    dartforge_ffi_callback_exit(address as *mut CallbackContext, &mut result)
+                },
+                0
+            );
             assert_eq!(result, 17);
             assert!(!in_owner_ffi_callback());
             assert!(EventLoopGuard::enter().is_some());
             dartforge_native_DartForge_ffi_callback_delete(address as i64);
-            assert_eq!(unsafe { dartforge_ffi_callback_enter(address as *mut CallbackContext) }, 2);
+            assert_eq!(
+                unsafe { dartforge_ffi_callback_enter(address as *mut CallbackContext) },
+                2
+            );
             assert!(!in_owner_ffi_callback());
         }
         let listener = context(MODE_LISTENER, 0, 0);
         let address = listener as *const CallbackContext as usize;
-        assert_eq!(unsafe { dartforge_ffi_callback_enter(address as *mut CallbackContext) }, 1);
+        assert_eq!(
+            unsafe { dartforge_ffi_callback_enter(address as *mut CallbackContext) },
+            1
+        );
         assert!(!in_owner_ffi_callback());
         dartforge_native_DartForge_ffi_callback_delete(address as i64);
     }

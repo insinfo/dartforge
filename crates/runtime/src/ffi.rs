@@ -42,7 +42,9 @@ fn native_type_letter(class: i64) -> Option<char> {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_ffi_register_type(class: i64, letter: i64) {
-    let Some(c) = u32::try_from(letter).ok().and_then(char::from_u32) else { return };
+    let Some(c) = u32::try_from(letter).ok().and_then(char::from_u32) else {
+        return;
+    };
     NATIVE_TYPES.with(|t| t.borrow_mut().insert(class, c));
 }
 
@@ -103,8 +105,18 @@ fn key_part(t: i64, s: &mut String) -> Result<(), String> {
 /// The key (`lower/ffi.rs::chave_da_assinatura`) of the native signature `ns`.
 fn signature_key(ns: i64) -> Result<String, String> {
     let (ret, pos) = RTI.with(|u| match u.borrow().ty(ns) {
-        Type::Function { generics: 0, ret, pos, n_required, named, .. } if named.is_empty() && *n_required == pos.len() => Ok((*ret, pos.clone())),
-        _ => Err(format!("`{}` is not a native function signature", u.borrow().text(ns))),
+        Type::Function {
+            generics: 0,
+            ret,
+            pos,
+            n_required,
+            named,
+            ..
+        } if named.is_empty() && *n_required == pos.len() => Ok((*ret, pos.clone())),
+        _ => Err(format!(
+            "`{}` is not a native function signature",
+            u.borrow().text(ns)
+        )),
     })?;
     let mut s = String::with_capacity(pos.len() + 2);
     key_part(ret, &mut s)?;
@@ -113,7 +125,9 @@ fn signature_key(ns: i64) -> Result<String, String> {
         // `VarArgs<(T1, T2…)>`/`VarArgs<T>`: the marker and the variadic types.
         let variadic = RTI.with(|u| {
             let u = u.borrow();
-            let Type::Interface(c, args) = u.ty(p) else { return None };
+            let Type::Interface(c, args) = u.ty(p) else {
+                return None;
+            };
             if native_type_letter(*c) != Some('*') {
                 return None;
             }
@@ -182,7 +196,9 @@ pub extern "C" fn dartforge_native_DartForge_ffi_function(address: i64, ns: i64,
     };
     let Some(input) = TRAMPOLINES.with(|t| t.borrow().get(&key).copied()) else {
         let text = RTI.with(|u| u.borrow().text(ns));
-        throw_unsupported(&format!("the native signature `{text}` was not compiled into this program (it must be written as a constant type argument)"));
+        throw_unsupported(&format!(
+            "the native signature `{text}` was not compiled into this program (it must be written as a constant type argument)"
+        ));
         return 0;
     };
     HEAP.with(|h| {
@@ -200,21 +216,16 @@ pub extern "C" fn dartforge_native_DartForge_ffi_function(address: i64, ns: i64,
     })
 }
 
-/// The environment `[address, fn_signature]` of a trampoline's closure.
-fn closure_env(clo: i64) -> (i64, i64) {
+/// The address in the environment `[address, fn_signature]` of a trampoline's closure.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_ffi_closure_address(clo: i64) -> i64 {
     HEAP.with(|h| {
         let h = h.borrow();
         let Some(c) = h.closure(clo) else {
             panic!("compiler bug: FFI trampoline without a closure");
         };
-        let env = c.context.0;
-        (h.capture(env, 0).0, h.capture(env, 1).0)
+        h.capture(c.context.0, 0).0
     })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn dartforge_ffi_closure_address(clo: i64) -> i64 {
-    closure_env(clo).0
 }
 
 /// The address of a `Pointer` (the `_address` field).
@@ -242,17 +253,13 @@ pub extern "C" fn dartforge_ffi_pointer_address(pointer: i64) -> i64 {
     }
 }
 
-/// The `Pointer<X>` that a native call returns (`X` from the signature).
+/// The `Pointer` that a native call returns.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_ffi_return_pointer(address: i64, clo: i64) -> i64 {
-    let (_, ns) = closure_env(clo);
-    new_pointer(address, RTI.with(|u| match u.borrow().ty(ns) {
-        Type::Function { ret, .. } => Some(*ret),
-        _ => None,
-    }))
+pub extern "C" fn dartforge_ffi_return_pointer(address: i64, _clo: i64) -> i64 {
+    new_pointer(address)
 }
 
-/// The `Pointer<X>` that a native call returns, under ARC, with a code owner.
+/// The `Pointer` that a native call returns, under ARC, with a code owner.
 ///
 /// `clo` is borrowed by the caller. The Dart helper `_dartforgePointer` runs
 /// inside a native scope: the token of the Owned port's return stays in it and is
@@ -268,19 +275,18 @@ pub extern "C" fn dartforge_arc_ffi_return_pointer_owned_v1(address: i64, clo: i
     owner_in_native_scope(|| dartforge_ffi_return_pointer(address, clo))
 }
 
-/// A Dart `Pointer` with the address and, if known, the type `Pointer<X>`.
-fn new_pointer(address: i64, ty: Option<i64>) -> i64 {
+/// A Dart `Pointer` (always a `Pointer<Never>`) with the address.
+fn new_pointer(address: i64) -> i64 {
     let Some(f) = helper("_dartforgePointer") else {
         panic!("compiler bug: dart:ffi without a registered `_dartforgePointer`");
     };
     // SAFETY: registered by the `dart:ffi` overlay with the signature (`int`) →
     // `Pointer`.
-    let f = { let dart_target: usize = f; move |a0: i64| -> i64 { dart_r1(dart_target, a0) } };
-    let p = f(address);
-    if let Some(t) = ty {
-        HEAP.with(|h| h.borrow_mut().set_metadata(p, t + 1));
-    }
-    p
+    let f = {
+        let dart_target: usize = f;
+        move |a0: i64| -> i64 { dart_r1(dart_target, a0) }
+    };
+    f(address)
 }
 
 // ---------------------------------------------------------------------------
@@ -292,7 +298,9 @@ fn with_memory<R>(base: i64, offset: i64, n: usize, f: impl FnOnce(*mut u8) -> R
     let list = HEAP.with(|h| resolver(&h.borrow(), base));
     if let Some(t) = list {
         let total = t.bytes;
-        let begin = usize::try_from(offset).ok().filter(|&d| d.checked_add(n).is_some_and(|end| end <= total));
+        let begin = usize::try_from(offset)
+            .ok()
+            .filter(|&d| d.checked_add(n).is_some_and(|end| end <= total));
         let Some(begin) = begin else {
             throw_range_error(offset, total as i64);
             return None;
@@ -309,7 +317,10 @@ fn with_memory<R>(base: i64, offset: i64, n: usize, f: impl FnOnce(*mut u8) -> R
 }
 
 fn throw_range_error(ix: i64, total: i64) {
-    let m = allocate_str(&format!("Invalid value: Not in inclusive range 0..{}: {ix}", total - 1));
+    let m = allocate_str(&format!(
+        "Invalid value: Not in inclusive range 0..{}: {ix}",
+        total - 1
+    ));
     let e = with_roots(&[m], || dartforge_range_error_new(m));
     with_roots(&[e], || dartforge_exception_throw(e, 3));
 }
@@ -319,12 +330,17 @@ fn throw_range_error(ix: i64, total: i64) {
 fn load_native<T: Copy + Into<i128>>(base: i64, offset: i64) -> i64 {
     // SAFETY: native memory is what the program indicated (as in C); heap memory
     // was checked against the bounds.
-    with_memory(base, offset, std::mem::size_of::<T>(), |p| unsafe { std::ptr::read_unaligned(p.cast::<T>()) }.into() as i64).unwrap_or(0)
+    with_memory(base, offset, std::mem::size_of::<T>(), |p| {
+        unsafe { std::ptr::read_unaligned(p.cast::<T>()) }.into() as i64
+    })
+    .unwrap_or(0)
 }
 
 fn write_native<T: Copy>(base: i64, offset: i64, value: T) {
     // SAFETY: as in `load_native`.
-    with_memory(base, offset, std::mem::size_of::<T>(), |p| unsafe { std::ptr::write_unaligned(p.cast::<T>(), value) });
+    with_memory(base, offset, std::mem::size_of::<T>(), |p| unsafe {
+        std::ptr::write_unaligned(p.cast::<T>(), value)
+    });
 }
 
 #[unsafe(no_mangle)]
@@ -410,25 +426,35 @@ pub extern "C" fn dartforge_native_DartForge_ffi_store_u64(base: i64, offset: i6
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_ffi_load_f32(base: i64, offset: i64) -> f64 {
     // SAFETY: as in `carga_e_gravacao!`.
-    with_memory(base, offset, 4, |p| f64::from(unsafe { std::ptr::read_unaligned(p.cast::<f32>()) })).unwrap_or(0.0)
+    with_memory(base, offset, 4, |p| {
+        f64::from(unsafe { std::ptr::read_unaligned(p.cast::<f32>()) })
+    })
+    .unwrap_or(0.0)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_ffi_store_f32(base: i64, offset: i64, value: f64) {
     // SAFETY: as in `carga_e_gravacao!`.
-    with_memory(base, offset, 4, |p| unsafe { std::ptr::write_unaligned(p.cast::<f32>(), value as f32) });
+    with_memory(base, offset, 4, |p| unsafe {
+        std::ptr::write_unaligned(p.cast::<f32>(), value as f32)
+    });
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_ffi_load_f64(base: i64, offset: i64) -> f64 {
     // SAFETY: as in `carga_e_gravacao!`.
-    with_memory(base, offset, 8, |p| unsafe { std::ptr::read_unaligned(p.cast::<f64>()) }).unwrap_or(0.0)
+    with_memory(base, offset, 8, |p| unsafe {
+        std::ptr::read_unaligned(p.cast::<f64>())
+    })
+    .unwrap_or(0.0)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_ffi_store_f64(base: i64, offset: i64, value: f64) {
     // SAFETY: as in `carga_e_gravacao!`.
-    with_memory(base, offset, 8, |p| unsafe { std::ptr::write_unaligned(p.cast::<f64>(), value) });
+    with_memory(base, offset, 8, |p| unsafe {
+        std::ptr::write_unaligned(p.cast::<f64>(), value)
+    });
 }
 
 /// The load of an ABI-specific integer (`Long`, `Size`…): the C type that the
@@ -456,7 +482,12 @@ pub extern "C" fn dartforge_native_DartForge_ffi_load_abi(ty: i64, base: i64, of
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_DartForge_ffi_store_abi(ty: i64, base: i64, offset: i64, value: i64) {
+pub extern "C" fn dartforge_native_DartForge_ffi_store_abi(
+    ty: i64,
+    base: i64,
+    offset: i64,
+    value: i64,
+) {
     match object_type_type(ty).map(type_letter) {
         Some(Ok('a' | 'h')) => dartforge_native_DartForge_ffi_store_u8(base, offset, value),
         Some(Ok('s' | 't')) => dartforge_native_DartForge_ffi_store_u16(base, offset, value),
@@ -469,15 +500,27 @@ pub extern "C" fn dartforge_native_DartForge_ffi_store_abi(ty: i64, base: i64, o
 
 /// `_memCopy(target, targetOffset, source, sourceOffset, length)`.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_DartForge_ffi_copy(dest: i64, dest_offset: i64, origin: i64, source_offset: i64, n: i64) {
+pub extern "C" fn dartforge_native_DartForge_ffi_copy(
+    dest: i64,
+    dest_offset: i64,
+    origin: i64,
+    source_offset: i64,
+    n: i64,
+) {
     let Ok(n) = usize::try_from(n) else { return };
     let mut buf = vec![0u8; n];
     // SAFETY: as in `carga_e_gravacao!`; the intermediate buffer separates the two
     // bases (which may be the same heap list).
-    if with_memory(origin, source_offset, n, |p| unsafe { std::ptr::copy_nonoverlapping(p, buf.as_mut_ptr(), n) }).is_none() {
+    if with_memory(origin, source_offset, n, |p| unsafe {
+        std::ptr::copy_nonoverlapping(p, buf.as_mut_ptr(), n)
+    })
+    .is_none()
+    {
         return;
     }
-    with_memory(dest, dest_offset, n, |p| unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), p, n) });
+    with_memory(dest, dest_offset, n, |p| unsafe {
+        std::ptr::copy_nonoverlapping(buf.as_ptr(), p, n)
+    });
 }
 
 /// `_abi()`: the target's index in `Abi.values`.
@@ -508,7 +551,10 @@ fn throw_ffi_argument_error(msg: String) -> i64 {
 mod dl {
     unsafe extern "C" {
         pub fn dlopen(file_path: *const std::ffi::c_char, mode: i32) -> *mut std::ffi::c_void;
-        pub fn dlsym(h: *mut std::ffi::c_void, name: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+        pub fn dlsym(
+            h: *mut std::ffi::c_void,
+            name: *const std::ffi::c_char,
+        ) -> *mut std::ffi::c_void;
         pub fn dlclose(h: *mut std::ffi::c_void) -> i32;
         pub fn dlerror() -> *const std::ffi::c_char;
     }
@@ -542,7 +588,9 @@ mod dl {
             return String::new();
         }
         // SAFETY: NUL-terminated text.
-        unsafe { std::ffi::CStr::from_ptr(e) }.to_string_lossy().into_owned()
+        unsafe { std::ffi::CStr::from_ptr(e) }
+            .to_string_lossy()
+            .into_owned()
     }
 }
 
@@ -566,7 +614,14 @@ mod dl {
             let mut v = vec![0usize; n as usize];
             let mut needs = 0u32;
             // SAFETY: the buffer has `n` handles.
-            let ok = unsafe { K32EnumProcessModules(GetCurrentProcess(), v.as_mut_ptr(), n * std::mem::size_of::<usize>() as u32, &mut needs) } != 0;
+            let ok = unsafe {
+                K32EnumProcessModules(
+                    GetCurrentProcess(),
+                    v.as_mut_ptr(),
+                    n * std::mem::size_of::<usize>() as u32,
+                    &mut needs,
+                )
+            } != 0;
             if !ok {
                 return Vec::new();
             }
@@ -583,30 +638,44 @@ mod dl {
 /// `Ffi_dl_open(path)`: the handle, or `ArgumentError` with the system error.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Ffi_dl_open(file_path: i64) -> i64 {
-    let text = HEAP.with(|h| h.borrow().text(file_path).map(|t| t.to_dart_string()).unwrap_or_default());
+    let text = HEAP.with(|h| {
+        h.borrow()
+            .text(file_path)
+            .map(|t| t.to_dart_string())
+            .unwrap_or_default()
+    });
     #[cfg(unix)]
     {
         let Ok(c) = std::ffi::CString::new(text.clone()) else {
-            return throw_ffi_argument_error(format!("Failed to load dynamic library '{text}': invalid path"));
+            return throw_ffi_argument_error(format!(
+                "Failed to load dynamic library '{text}': invalid path"
+            ));
         };
         // SAFETY: opens the library with a valid C path.
         let h = unsafe { dl::dlopen(c.as_ptr(), dl::RTLD_LAZY) };
         if h.is_null() {
-            return throw_ffi_argument_error(format!("Failed to load dynamic library '{text}': {}", dl::error()));
+            return throw_ffi_argument_error(format!(
+                "Failed to load dynamic library '{text}': {}",
+                dl::error()
+            ));
         }
         h as i64
     }
     #[cfg(windows)]
     {
         if text.contains('\0') {
-            return throw_ffi_argument_error(format!("Failed to load dynamic library '{text}': invalid path"));
+            return throw_ffi_argument_error(format!(
+                "Failed to load dynamic library '{text}': invalid path"
+            ));
         }
         let w: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
         // SAFETY: NUL-terminated UTF-16 name.
         let h = unsafe { dl::LoadLibraryW(w.as_ptr()) };
         if h == 0 {
             let code = unsafe { dl::GetLastError() };
-            return throw_ffi_argument_error(format!("Failed to load dynamic library '{text}': error code {code}"));
+            return throw_ffi_argument_error(format!(
+                "Failed to load dynamic library '{text}': error code {code}"
+            ));
         }
         h as i64
     }
@@ -647,7 +716,11 @@ pub extern "C" fn dartforge_native_Ffi_dl_executableLibrary() -> i64 {
 fn search_for(handle: i64, name: &std::ffi::CStr) -> usize {
     #[cfg(unix)]
     {
-        let h = if handle == PROCESS_HANDLE { dl::RTLD_DEFAULT } else { handle as *mut std::ffi::c_void };
+        let h = if handle == PROCESS_HANDLE {
+            dl::RTLD_DEFAULT
+        } else {
+            handle as *mut std::ffi::c_void
+        };
         // SAFETY: a handle from `dlopen` (or `RTLD_DEFAULT`) and a valid C name.
         let search = || unsafe { dl::dlsym(h, name.as_ptr()) as usize };
         let p = search();
@@ -682,7 +755,12 @@ fn search_for(handle: i64, name: &std::ffi::CStr) -> usize {
 /// `Ffi_dl_lookup(handle, symbolName)`: the address, or `ArgumentError`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Ffi_dl_lookup(handle: i64, name: i64) -> i64 {
-    let text = HEAP.with(|h| h.borrow().text(name).map(|t| t.to_dart_string()).unwrap_or_default());
+    let text = HEAP.with(|h| {
+        h.borrow()
+            .text(name)
+            .map(|t| t.to_dart_string())
+            .unwrap_or_default()
+    });
     let Ok(c) = std::ffi::CString::new(text.clone()) else {
         return throw_ffi_argument_error(format!("Failed to lookup symbol '{text}'"));
     };
@@ -701,7 +779,12 @@ pub extern "C" fn dartforge_native_Ffi_dl_lookup(handle: i64, name: i64) -> i64 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Ffi_dl_providesSymbol(handle: i64, name: i64) -> u8 {
-    let text = HEAP.with(|h| h.borrow().text(name).map(|t| t.to_dart_string()).unwrap_or_default());
+    let text = HEAP.with(|h| {
+        h.borrow()
+            .text(name)
+            .map(|t| t.to_dart_string())
+            .unwrap_or_default()
+    });
     std::ffi::CString::new(text).map_or(0, |c| u8::from(search_for(handle, &c) != 0))
 }
 
@@ -755,7 +838,18 @@ pub extern "C" fn dartforge_ffi_register_compound(
     size: i64,
     _alignment: i64,
 ) {
-    FFI_COMPOUNDS.with(|c| c.borrow_mut().insert(rti, FfiCompound { class, fields, base_index, offset_index, size }));
+    FFI_COMPOUNDS.with(|c| {
+        c.borrow_mut().insert(
+            rti,
+            FfiCompound {
+                class,
+                fields,
+                base_index,
+                offset_index,
+                size,
+            },
+        )
+    });
 }
 
 fn compound_from_rti(rti: i64) -> Option<FfiCompound> {
@@ -795,7 +889,11 @@ pub extern "C" fn dartforge_ffi_compound(rti: i64, base: i64, offset: i64) -> i6
 /// `Pointer<S>.ref`/`[i]` (the overlay): the instance of `S` over `base` + `offset`,
 /// through the `Type` object of `S`.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_DartForge_ffi_compound_of_type(ty: i64, base: i64, offset: i64) -> i64 {
+pub extern "C" fn dartforge_native_DartForge_ffi_compound_of_type(
+    ty: i64,
+    base: i64,
+    offset: i64,
+) -> i64 {
     let Some(rti) = object_type_type(ty).and_then(type_rti_class) else {
         throw_argument_error("struct type argument expected");
         return 0;
@@ -806,7 +904,7 @@ pub extern "C" fn dartforge_native_DartForge_ffi_compound_of_type(ty: i64, base:
 /// A `Pointer` (type `Pointer<Never>`) with the address (a struct's `Pointer` field).
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_ffi_pointer_new(address: i64) -> i64 {
-    new_pointer(address, None)
+    new_pointer(address)
 }
 
 /// The address of the native symbol `name` (UTF-8), for an `external` with
@@ -822,7 +920,8 @@ pub unsafe extern "C" fn dartforge_ffi_native_symbol(name: *const u8, n: i64) ->
     // SAFETY: guaranteed by the caller (a module constant).
     let name = unsafe { std::slice::from_raw_parts(name, usize::try_from(n).unwrap_or(0)) };
     let name = String::from_utf8_lossy(name).into_owned();
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<crate::hash::HashMap<String, i64>>> = std::sync::OnceLock::new();
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<crate::hash::HashMap<String, i64>>> =
+        std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     if let Some(&e) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&name) {
         return e;
@@ -830,11 +929,16 @@ pub unsafe extern "C" fn dartforge_ffi_native_symbol(name: *const u8, n: i64) ->
     let e = resolve_native_address(&name, |c| search_for(PROCESS_HANDLE, c)) as i64;
     match e {
         e if e != 0 => {
-            cache.lock().unwrap_or_else(|e| e.into_inner()).insert(name, e);
+            cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(name, e);
             e
         }
         _ => {
-            throw_argument_error(&format!("Couldn't resolve native function '{name}' in the process: symbol not found"));
+            throw_argument_error(&format!(
+                "Couldn't resolve native function '{name}' in the process: symbol not found"
+            ));
             0
         }
     }
@@ -842,9 +946,8 @@ pub unsafe extern "C" fn dartforge_ffi_native_symbol(name: *const u8, n: i64) ->
 
 /// Local selection comes before the foreign lookup so as not to cross heaps/TLS.
 fn resolve_native_address(name: &str, process: impl FnOnce(&std::ffi::CStr) -> usize) -> usize {
-    runtime_native_address(name).unwrap_or_else(|| {
-        std::ffi::CString::new(name).map_or(0, |c| process(&c))
-    })
+    runtime_native_address(name)
+        .unwrap_or_else(|| std::ffi::CString::new(name).map_or(0, |c| process(&c)))
 }
 
 #[cfg(test)]
@@ -870,12 +973,20 @@ mod tests_resolve_native {
 
     #[test]
     fn foreign_symbol_keeps_lookup_and_invalid_name_does_not_call_it() {
-        assert_eq!(resolve_native_address("user_library_symbol", |c| {
-            assert_eq!(c.to_bytes(), b"user_library_symbol");
+        assert_eq!(
+            resolve_native_address("user_library_symbol", |c| {
+                assert_eq!(c.to_bytes(), b"user_library_symbol");
+                0xbeef
+            }),
             0xbeef
-        }), 0xbeef);
+        );
         assert_eq!(resolve_native_address("missing", |_| 0), 0);
-        assert_eq!(resolve_native_address("invalid\0name", |_| panic!("an invalid name reached the lookup")), 0);
+        assert_eq!(
+            resolve_native_address("invalid\0name", |_| panic!(
+                "an invalid name reached the lookup"
+            )),
+            0
+        );
     }
 }
 
@@ -897,15 +1008,28 @@ pub extern "C" fn dartforge_typed_external(class_id: i64, ty: i64, pointer: i64,
         throw_argument_error("asTypedList on nullptr");
         return 0;
     }
-    debug_assert_eq!(class_id, i64::from(crate::layout::cid::typed(ty)), "typed list cid outside the contract");
+    debug_assert_eq!(
+        class_id,
+        i64::from(crate::layout::cid::typed(ty)),
+        "typed list cid outside the contract"
+    );
     // The internal list with `EXTERNAL` (§2.5): the length and the native address.
-    HEAP.with(|h| h.borrow_mut().external_typed(ty, address as usize as *mut u8, n as usize))
+    HEAP.with(|h| {
+        h.borrow_mut()
+            .external_typed(ty, address as usize as *mut u8, n as usize)
+    })
 }
 
 /// [`dartforge_typed_external`] that registers the class's method table on the first
 /// allocation (like `dartforge_typed_new_t`).
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_typed_external_t(class_id: i64, ty: i64, pointer: i64, n: i64, f: extern "C" fn() -> *const i64) -> i64 {
+pub extern "C" fn dartforge_typed_external_t(
+    class_id: i64,
+    ty: i64,
+    pointer: i64,
+    n: i64,
+    f: extern "C" fn() -> *const i64,
+) -> i64 {
     dartforge_register_table(class_id, f);
     dartforge_typed_external(class_id, ty, pointer, n)
 }
@@ -917,7 +1041,12 @@ pub extern "C" fn dartforge_typed_external_t(class_id: i64, ty: i64, pointer: i6
 pub extern "C" fn dartforge_ffi_compound_address(obj: i64) -> i64 {
     let data = HEAP.with(|h| match h.borrow().object(obj) {
         Some(fields) => {
-            let c = FFI_COMPOUNDS.with(|c| c.borrow().values().find(|c| c.class == fields.class_id).copied())?;
+            let c = FFI_COMPOUNDS.with(|c| {
+                c.borrow()
+                    .values()
+                    .find(|c| c.class == fields.class_id)
+                    .copied()
+            })?;
             let field = |i: i64| usize::try_from(i).ok().and_then(|i| fields.get(i));
             Some((c, field(c.base_index)?, field(c.offset_index)?))
         }
@@ -927,7 +1056,11 @@ pub extern "C" fn dartforge_ffi_compound_address(obj: i64) -> i64 {
         throw_argument_error("a Struct or Union was expected in a native call");
         return 0;
     };
-    let offset = if is_ref_kind { HEAP.with(|h| h.borrow().int_of(offset)).unwrap_or(0) } else { offset };
+    let offset = if is_ref_kind {
+        HEAP.with(|h| h.borrow().int_of(offset)).unwrap_or(0)
+    } else {
+        offset
+    };
     with_memory(base, offset, c.size as usize, |p| p as i64).unwrap_or(0)
 }
 
@@ -969,7 +1102,13 @@ pub extern "C" fn dartforge_ffi_compound_copy(rti: i64, address: i64) -> i64 {
     if dest != 0 && address != 0 {
         // SAFETY: `address` has the struct's `n` bytes (the C entry or a message);
         // `dest`, those of the new struct.
-        unsafe { std::ptr::copy_nonoverlapping(address as usize as *const u8, dest as usize as *mut u8, n) };
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                address as usize as *const u8,
+                dest as usize as *mut u8,
+                n,
+            )
+        };
     }
     new
 }
@@ -1072,7 +1211,10 @@ pub extern "C" fn dartforge_ffi_handles_close_with_object(scope: i64, handle: i6
 /// owner before the scope's cells release their roots. Invalid handle: a pending
 /// `ArgumentError`, null and no owner.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_arc_ffi_handles_close_with_object_owned_v1(scope: i64, handle: i64) -> i64 {
+pub extern "C" fn dartforge_arc_ffi_handles_close_with_object_owned_v1(
+    scope: i64,
+    handle: i64,
+) -> i64 {
     // The owner before closing the handles; the error runs in a native scope.
     in_native_scope(|| {
         let obj = live_object_of_handle(handle);

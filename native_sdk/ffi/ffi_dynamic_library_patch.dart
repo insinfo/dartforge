@@ -46,7 +46,7 @@ final class DynamicLibrary {
 
   @patch
   Pointer<T> lookup<T extends NativeType>(String symbolName) =>
-      new Pointer<T>._withAddress(_lookup(_handle, symbolName));
+      _dartforgePointer(_lookup(_handle, symbolName));
 
   @patch
   bool providesSymbol(String symbolName) => _providesSymbol(_handle, symbolName);

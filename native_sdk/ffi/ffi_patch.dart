@@ -99,8 +99,10 @@ external int _sizeOfNative(Type type);
 @pragma("vm:external-name", "DartForge_ffi_function")
 external Object _nativeFunction(int addr, Type signature, Type type);
 
-Pointer<T> _fromAddress<T extends NativeType>(int ptr) =>
-    new Pointer<T>._withAddress(ptr);
+/// A `Pointer` keeps no type argument at run time: every one is a `Pointer<Never>`,
+/// a subtype of `Pointer<T>` for any `T`. What needs `T` is an extension and takes it
+/// from the static type.
+Pointer<T> _fromAddress<T extends NativeType>(int ptr) => _dartforgePointer(ptr);
 
 /// Argument for vm:ffi:call-closure pragma describing FFI call.
 final class _FfiCall<NativeSignature> {
@@ -607,7 +609,7 @@ external double _loadDoubleUnaligned(Object typedDataBase, int offsetInBytes);
 // The native targets are 64-bit: a pointer is an `Int64`.
 Pointer<S> _loadPointer<S extends NativeType>(
         Object typedDataBase, int offsetInBytes) =>
-    new Pointer<S>._withAddress(_loadInt64(typedDataBase, offsetInBytes));
+    _dartforgePointer(_loadInt64(typedDataBase, offsetInBytes));
 
 @pragma("vm:external-name", "DartForge_ffi_store_i8")
 external void _storeInt8(Object typedDataBase, int offsetInBytes, int value);
@@ -672,7 +674,7 @@ Array<Never> _dartforgeArray(Object base, int byteOffset, int size,
         List<int> dimensions, int elementBytes) =>
     new Array<Never>._(base, byteOffset, size, dimensions, elementBytes);
 
-/// The `Pointer` that the trampoline of a native function returns.
+/// The only place that creates a `Pointer`, also for the runtime.
 @pragma("vm:entry-point")
 Pointer<Never> _dartforgePointer(int addr) =>
     new Pointer<Never>._withAddress(addr);
