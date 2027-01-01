@@ -143,6 +143,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP117 | CFE | queda do compilador | `import 'lib/src%2Fs.dart'`, com a barra escrita como `%2F`, derruba o compilador em vez de achar o arquivo ou dar um erro; o `dart analyze` aceita | continua no 3.14.5 | não buscado |
 | UP119 | CFE | queda do compilador | `import 'dart:core?q'` ou `import 'dart:core#f'`, programas inválidos, derrubam o compilador em vez de dar o erro de biblioteca que não existe | continua no 3.14.5 | não buscado |
 | UP123 | analyzer | programa inválido aceito | argumentos de tipo escritos num valor de função que pode ser nulo (`f<int>` com `T Function<T>(T)? f`): os compiladores recusam, o `dart analyze` não | continua no 3.14.5 | não buscado |
+| UP139 | dart2js | resultado errado sem aviso | `button.runtimeType == div.runtimeType` dá `true` com `-O1` e `-O2` quando o programa não cita as classes dos dois elementos | continua no 3.14.5 | não achado |
 
 ## Texto para as issues
 
@@ -2495,6 +2496,26 @@ void main() {
 - **Expected:** `a` and `b`, as the VM and `dart2js` print.
 - **Actual:** the program compiled by dartdevc 3.6.2 throws `LateInitializationError: Local 'name' has not been initialized.` The loop writes the variable without marking it as initialized. 3.14.5 prints `a` and `b`, and so does 3.6.2 with the type `String`.
 - *Origem:* 01/01/2027, caso da JS226 (`corpus/js/935`).
+
+### UP139
+
+**dart2js: two objects of different `dart:html` classes have the same `runtimeType` in an optimized program.**
+
+```dart
+import 'dart:html';
+
+void main() {
+  final Object? button = document.createElement('button');
+  final Object? div = document.createElement('div');
+  print(button.runtimeType == div.runtimeType);
+  print('${button.runtimeType} ${div.runtimeType}');
+}
+```
+
+- **Expected:** `false`, then `ButtonElement DivElement`, as with `-O0`.
+- **Actual:** `dart compile js` 3.6.2 and 3.14.5 at `-O1` and `-O2` print `true`, then `HtmlElement HtmlElement`.
+- **Notes:** `prepareNativeClasses` (`js_emitter/native_emitter.dart`) joins a native class that has no live member, check or stub to its superclass, and does not count the use of `runtimeType`. One `button is ButtonElement` and one `div is DivElement` anywhere in the program make both lines right.
+- *Origem:* 01/01/2027, caso da JS234.
 
 ### UP97
 
