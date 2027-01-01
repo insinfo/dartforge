@@ -35,7 +35,7 @@
 
 use crate::body::FnEmitter;
 use crate::ctx::Ctx;
-use crate::js::Js;
+use crate::js::{Js, P_AND, P_ASSIGN};
 use crate::ty::Ty;
 use dartforge_elements::model::Element;
 use dartforge_elements::model::{FunctionElementId, FunctionKind, FunctionRef, UnitId};
@@ -553,7 +553,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             reads_after_call(self.ctx, body.unit, params, e, &mut called, &mut late);
         }
         // Every `None` of `plain_arguments` comes before it emits anything.
-        let (effects, values) = self.plain_arguments(fid, params, arguments, &late)?;
+        let (mut effects, values) = self.plain_arguments(fid, params, arguments, &late)?;
         // The body is the function's: its library, no class, no extension.
         let saved = (self.unit, self.lib);
         let saved_scope = (
@@ -572,9 +572,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             self.inline_pure.push(js.clone());
             self.declare_js(name.sym, js, ty);
         }
-        let mut code = {
-            let (js, _) = self.emit_expr(body.result, Some(&ret));
-            js.code
+        let (result, _) = self.emit_expr(body.result, Some(&ret));
+        let guarded = !body.guards.is_empty();
+        // After a guard, the result is an operand of `&&` or `||`: anything
+        // that binds less than `&&` (also `??`, which JavaScript does not mix
+        // with either) goes in parentheses.
+        let mut code = if guarded {
+            result.at(P_AND).into_owned()
+        } else {
+            String::new()
         };
         let mut paren = false;
         for (c, lit) in body.guards.into_iter().rev() {
@@ -597,12 +603,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.inline_depth -= 1;
         (self.unit, self.lib) = saved;
         (self.class, self.extension_this, self.current_extension) = saved_scope;
-        if !effects.is_empty() {
-            code = format!("({}, {code})", effects.join(", "));
-        } else if paren {
-            code = format!("({code})");
+        if !guarded {
+            if effects.is_empty() {
+                return Some((result, ret));
+            }
+            code = result.into_at(P_ASSIGN);
         }
-        Some((Js::prim(code), ret))
+        effects.push(code);
+        Some((Js::prim(format!("({})", effects.join(", "))), ret))
     }
 
     /// `a === b || f(a, b)` for a top-level function whose first statement
