@@ -22,6 +22,49 @@ use dartforge_types::table::{Type as DartType, TypeId};
 #[cfg(test)]
 mod cache_failure_tests;
 
+/// The constants of the program that have a slot in the globals area of `module`: the
+/// `const` variables, the enum values and the canonical constants of the expressions.
+pub(crate) fn slots(ctx: &crate::context::Context, module: &Module) -> Vec<ConstantSlot> {
+    use dartforge_elements::model::{VariableId, VariableRef};
+    let defined: std::collections::HashSet<&str> =
+        module.functions.iter().map(|f| f.symbol.as_str()).collect();
+    let mut variables = std::collections::HashMap::new();
+    for (i, v) in ctx.program.variables.iter().enumerate() {
+        let vid = VariableId(i as u32);
+        let enum_value = matches!(v.node, VariableRef::EnumConstant { .. });
+        if (v.const_ || enum_value)
+            && ctx.library_in_module(v.library)
+            && super::is_global(ctx, vid)
+        {
+            variables.insert(super::global_value_symbol(ctx, vid), (vid, enum_value));
+        }
+    }
+    let slot = |(_, ty, value): &(u32, Type, String)| {
+        let (getter, kind) = match variables.get(value) {
+            Some(&(vid, enum_value)) => {
+                let class = (ctx.program.variables[vid.0 as usize].class).filter(|_| enum_value);
+                let kind = match class {
+                    Some(c) => ConstantKind::Enum {
+                        class: ctx.class_id_of(c)?,
+                        name: ctx.symbol_name(ctx.program.class(c).name).to_string(),
+                    },
+                    None if *ty == Type::Ref => ConstantKind::Object,
+                    None => ConstantKind::Scalar,
+                };
+                (super::global_symbol(ctx, vid), kind)
+            }
+            None if value.starts_with("dfc.") => (format!("{value}.get"), ConstantKind::Object),
+            None => return None,
+        };
+        defined.contains(getter.as_str()).then(|| ConstantSlot {
+            value: value.clone(),
+            getter,
+            kind,
+        })
+    };
+    module.globals.iter().filter_map(slot).collect()
+}
+
 impl<'a, 'c> FnBuilder<'a, 'c> {
     /// Name of a `#x` literal ([`crate::context::Context::symbol_text`]).
     pub fn symbol_literal_name(&self, names: &[ast::Name]) -> String {
@@ -158,7 +201,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     _ => None,
                 }
             }
-            ExprKind::Identifier(_) | ExprKind::Property { .. } => {
+            ExprKind::Identifier(_) | ExprKind::Property { .. } | ExprKind::DotShorthand { .. } => {
                 // The tear-off of a top-level or static function is a constant
                 // (`const F(main)`): the same key for the same function.
                 let tearoff = match self.ctx.get_resolved(self.unit_id, e) {
@@ -207,7 +250,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
                 self.creation_key(ast, e, arguments)
             }
-            ExprKind::Call { arguments, .. } if in_const => self.creation_key(ast, e, arguments),
+            ExprKind::Call { target, arguments } if in_const || const_shorthand(ast, *target) => {
+                self.creation_key(ast, e, arguments)
+            }
             ExprKind::List {
                 const_, elements, ..
             } => {
@@ -421,7 +466,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.constant_reader(self.unit_id, c.outer.clone())
                     .spread_parts(ast, c.initializer(), map)
             }
-            ExprKind::Identifier(_) | ExprKind::Property { .. } => {
+            ExprKind::Identifier(_) | ExprKind::Property { .. } | ExprKind::DotShorthand { .. } => {
                 let vid = match self.ctx.get_resolved(self.unit_id, e) {
                     Some(Resolved::Element(Element::Variable(v))) => *v,
                     Some(Resolved::Element(Element::Function(f))) => {
@@ -659,7 +704,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 ctx_const || *const_
             }
             ExprKind::Record { const_, .. } => ctx_const || *const_,
-            ExprKind::Call { .. } => ctx_const,
+            ExprKind::Call { target, .. } => ctx_const || const_shorthand(ast, *target),
             _ => false,
         };
         if !explicit {
@@ -1010,6 +1055,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 &ast.expr(e).kind,
                 ExprKind::Identifier(_)
                     | ExprKind::Property { .. }
+                    | ExprKind::DotShorthand { .. }
                     | ExprKind::Binary { .. }
                     | ExprKind::String(_)
             ) && self.in_const_context;
@@ -1031,6 +1077,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.in_const_context = saved;
         v
     }
+}
+
+/// `target` is that of a `const .id(…)`, a constant creation.
+pub(super) fn const_shorthand(ast: &ast::Ast, target: ExprId) -> bool {
+    matches!(
+        ast.expr(target).kind,
+        ExprKind::DotShorthand { const_: true, .. }
+    )
 }
 
 /// The value of the constant `int` operation `x op y`, with the VM's
