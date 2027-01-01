@@ -350,6 +350,7 @@ const NATIVES_WITHOUT_RESULT: &[&str] = &[
     "dartforge_native_DartForge_sb_write",
     "dartforge_native_DartForge_sb_write_char_code",
     "dartforge_native_DartForge_scheduleImmediate",
+    "dartforge_native_DartForge_set_continuation_type",
     "dartforge_native_DartForge_string_split_by_code",
     "dartforge_native_DartForge_tls_context_alpn",
     "dartforge_native_DartForge_tls_context_set_min_version",

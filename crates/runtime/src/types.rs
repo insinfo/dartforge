@@ -644,7 +644,13 @@ impl Universe {
                     .collect();
                 let named = named
                     .iter()
-                    .map(|(n, x, r)| (n.clone(), self.substitute_at(*x, class, function, depth + generics), *r))
+                    .map(|(n, x, r)| {
+                        (
+                            n.clone(),
+                            self.substitute_at(*x, class, function, depth + generics),
+                            *r,
+                        )
+                    })
                     .collect();
                 let f = self.intern(Type::Function {
                     generics,
@@ -719,12 +725,18 @@ impl Universe {
             return f;
         };
         let ret = self.replace_enabled(ret, never);
-        let pos = pos.iter().map(|&x| self.replace_enabled(x, never)).collect();
+        let pos = pos
+            .iter()
+            .map(|&x| self.replace_enabled(x, never))
+            .collect();
         let named = named
             .iter()
             .map(|(n, x, r)| (n.clone(), self.replace_enabled(*x, never), *r))
             .collect();
-        let bounds = bounds.iter().map(|&x| self.replace_enabled(x, never)).collect();
+        let bounds = bounds
+            .iter()
+            .map(|&x| self.replace_enabled(x, never))
+            .collect();
         self.intern(Type::Function {
             generics,
             bounds,
@@ -740,7 +752,10 @@ impl Universe {
         match self.ty(t).clone() {
             Type::Enabled(i) if levels.contains(&i) => T_NEVER,
             Type::Interface(c, args) if !args.is_empty() => {
-                let a = args.iter().map(|&x| self.replace_enabled(x, levels)).collect();
+                let a = args
+                    .iter()
+                    .map(|&x| self.replace_enabled(x, levels))
+                    .collect();
                 self.interface(c, a)
             }
             Type::Nullable(x) => {
@@ -922,8 +937,8 @@ impl Universe {
                     self.bound_env.push(b1.get(i).copied().unwrap_or(T_DYNAMIC));
                 }
                 let r = 'body: {
-                        // The type parameters must have the same bounds (each a
-                        // subtype of the other); an absent one is a top type.
+                    // The type parameters must have the same bounds (each a
+                    // subtype of the other); an absent one is a top type.
                     for i in 0..g1 {
                         let x = b1.get(i).copied().unwrap_or(T_DYNAMIC);
                         let y = b2.get(i).copied().unwrap_or(T_DYNAMIC);
@@ -1012,7 +1027,10 @@ impl Universe {
                 if args.is_empty() {
                     name
                 } else {
-                    let a: Vec<String> = args.iter().map(|&x| self.text_in(x, names, depth, internal)).collect();
+                    let a: Vec<String> = args
+                        .iter()
+                        .map(|&x| self.text_in(x, names, depth, internal))
+                        .collect();
                     format!("{name}<{}>", a.join(", "))
                 }
             }
@@ -1036,24 +1054,37 @@ impl Universe {
                 let level = names.len();
                 let inner = if *generics > 0 { depth + 1 } else { depth };
                 for i in 0..*generics {
-                    names.push(if depth == 0 { format!("Y{i}") } else { format!("F{depth}Y{i}") });
+                    names.push(if depth == 0 {
+                        format!("Y{i}")
+                    } else {
+                        format!("F{depth}Y{i}")
+                    });
                 }
                 let depth = inner;
-                let mut part_list: Vec<String> =
-                    pos[..*n_required].iter().map(|&x| self.text_in(x, names, depth, internal)).collect();
+                let mut part_list: Vec<String> = pos[..*n_required]
+                    .iter()
+                    .map(|&x| self.text_in(x, names, depth, internal))
+                    .collect();
                 if internal {
                     // `FunctionType::ToCString` lists the implicit closure argument.
                     part_list.insert(0, "dynamic".to_string());
                 }
                 if pos.len() > *n_required {
-                    let o: Vec<String> = pos[*n_required..].iter().map(|&x| self.text_in(x, names, depth, internal)).collect();
+                    let o: Vec<String> = pos[*n_required..]
+                        .iter()
+                        .map(|&x| self.text_in(x, names, depth, internal))
+                        .collect();
                     part_list.push(format!("[{}]", o.join(", ")));
                 }
                 if !named.is_empty() {
                     let n: Vec<String> = named
                         .iter()
                         .map(|(m, x, r)| {
-                            format!("{}{} {m}", if *r { "required " } else { "" }, self.text_in(*x, names, depth, internal))
+                            format!(
+                                "{}{} {m}",
+                                if *r { "required " } else { "" },
+                                self.text_in(*x, names, depth, internal)
+                            )
                         })
                         .collect();
                     part_list.push(format!("{{{}}}", n.join(", ")));
@@ -1065,7 +1096,10 @@ impl Universe {
                             let name = names[level + i].clone();
                             match bounds.get(i) {
                                 Some(&b) if !self.is_top(b) => {
-                                    format!("{name} extends {}", self.text_in(b, names, depth, internal))
+                                    format!(
+                                        "{name} extends {}",
+                                        self.text_in(b, names, depth, internal)
+                                    )
                                 }
                                 _ => name,
                             }
@@ -1075,12 +1109,19 @@ impl Universe {
                 } else {
                     String::new()
                 };
-                let r = format!("{g}({}) => {}", part_list.join(", "), self.text_in(*ret, names, depth, internal));
+                let r = format!(
+                    "{g}({}) => {}",
+                    part_list.join(", "),
+                    self.text_in(*ret, names, depth, internal)
+                );
                 names.truncate(level);
                 r
             }
             Type::Record { pos, named } => {
-                let mut part_list: Vec<String> = pos.iter().map(|&x| self.text_in(x, names, depth, internal)).collect();
+                let mut part_list: Vec<String> = pos
+                    .iter()
+                    .map(|&x| self.text_in(x, names, depth, internal))
+                    .collect();
                 if !named.is_empty() {
                     let n: Vec<String> = named
                         .iter()
@@ -1094,7 +1135,10 @@ impl Universe {
             Type::ClassParam(i) => format!("P{i}"),
             Type::FunctionParam(i) => format!("M{i}"),
             Type::Tuple(a) => {
-                let v: Vec<String> = a.iter().map(|&x| self.text_in(x, names, depth, internal)).collect();
+                let v: Vec<String> = a
+                    .iter()
+                    .map(|&x| self.text_in(x, names, depth, internal))
+                    .collect();
                 format!("<{}>", v.join(", "))
             }
         }
@@ -1387,7 +1431,10 @@ fn visible_type(u: &mut Universe, t: i64) -> i64 {
         }
         Type::Record { pos, named } => {
             let pos = pos.into_iter().map(|x| visible_type(u, x)).collect();
-            let named = named.into_iter().map(|(n, x)| (n, visible_type(u, x))).collect();
+            let named = named
+                .into_iter()
+                .map(|(n, x)| (n, visible_type(u, x)))
+                .collect();
             u.intern(Type::Record { pos, named })
         }
         _ => t,
@@ -1755,7 +1802,8 @@ fn register_rti_table(bytes: &[u8]) {
             // experiment, one digit per parameter (`Universe::variances`).
             "V" => RTI.with(|u| {
                 let mut u = u.borrow_mut();
-                u.variances.insert(id, b.bytes().map(|d| d.wrapping_sub(b'0')).collect());
+                u.variances
+                    .insert(id, b.bytes().map(|d| d.wrapping_sub(b'0')).collect());
                 u.cache_sub.clear();
                 u.forget_memos();
             }),
@@ -2485,6 +2533,28 @@ pub extern "C" fn dartforge_native_DartForge_check_future_value(future: i64, val
     with_roots(&[name], || dartforge_rti_as_with_context(value, t, 2, name));
 }
 
+/// `_setContinuationType(callback, future)` of `async_patch.dart`: the continuation of an
+/// `await` of a user-defined `Future<T>` is a `dynamic Function(T)`, as the VM's callback
+/// instantiated with `T` (`_awaitUserDefinedFuture`). Its code takes any value and checks it
+/// with [`dartforge_native_DartForge_check_future_value`].
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_native_DartForge_set_continuation_type(callback: i64, future: i64) {
+    let (model, class) = RTI.with(|u| {
+        let mut u = u.borrow_mut();
+        let value = u.intern(Type::ClassParam(0));
+        let model = u.intern(Type::Function {
+            generics: 0,
+            bounds: Vec::new(),
+            ret: T_DYNAMIC,
+            pos: vec![value],
+            n_required: 1,
+            named: Vec::new(),
+        });
+        (model, u.rt.future)
+    });
+    dartforge_rti_set(callback, dartforge_rti_eval(model, future, class, 0));
+}
+
 /// Heap class id of the `Type` object (the VM's `_Type`): an object with the
 /// type id in field 0, canonical per type (`identical(A, A)`, map
 /// key). The compiler registers the class with its `toString`.
@@ -2543,7 +2613,10 @@ pub extern "C" fn dartforge_arc_rti_object_type_owned_v1(t: i64) -> i64 {
 fn type_of_type_object(h: i64) -> Option<i64> {
     let t = HEAP.with(|heap| {
         let heap = heap.borrow();
-        heap.object(h).filter(|o| o.class_id == TYPE_CLASS).and_then(|o| o.first()).map(|f| f.0)
+        heap.object(h)
+            .filter(|o| o.class_id == TYPE_CLASS)
+            .and_then(|o| o.first())
+            .map(|f| f.0)
     })?;
     Some(RTI.with(|u| u.borrow_mut().with_sorted_names(t)))
 }
@@ -2659,7 +2732,10 @@ mod cast_error_tests {
                 assert_eq!(dartforge_unbox_int(allocate_str("x")), 0);
                 check_error("type 'String' is not a subtype of type 'int'");
                 let value = HEAP.with(|h| h.borrow_mut().new_object(32003, &[]));
-                dartforge_rti_set(value, units_recipe("C32003<C32001>".encode_utf16().collect()));
+                dartforge_rti_set(
+                    value,
+                    units_recipe("C32003<C32001>".encode_utf16().collect()),
+                );
                 assert_eq!(dartforge_unbox_bool(value), 0);
                 check_error("type 'Box<int>' is not a subtype of type 'bool'");
                 dartforge_rti_as_with_context(0, int, 1, 0);

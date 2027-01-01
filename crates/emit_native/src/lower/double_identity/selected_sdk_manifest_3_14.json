@@ -276,17 +276,17 @@
     {
       "library": "dart:async",
       "role": 3,
-      "source_blake3": "400800bb6fd439197c465abbd66f8bc73718f129b443d219f0c3c367f4f38e04"
-    },
-    {
-      "library": "dart:async",
-      "role": 3,
       "source_blake3": "78a5d190a2bf09c8a410eec40b722f3d68625cc7f5a6bc6d840be2aa913e58ee"
     },
     {
       "library": "dart:async",
       "role": 3,
       "source_blake3": "7e0e1ba7088fa65589cb596077211618dd9c88b15231a6ecc814938d7863d4a6"
+    },
+    {
+      "library": "dart:async",
+      "role": 3,
+      "source_blake3": "a2eacc11bd6710d585f0d680a8b12387db70867b2d039ec6daef95b8acca87e6"
     },
     {
       "library": "dart:collection",
