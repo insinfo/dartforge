@@ -1,3 +1,4 @@
+// prod-follows-dart2js: the class of a list is `JSArray` in its text.
 // Many classes whose names share long prefixes, as the views of an ngdart
 // component (`_ViewLiAccordionComponent0`, `…1`): the production profile
 // writes the table of displayable class names with front coding, and every

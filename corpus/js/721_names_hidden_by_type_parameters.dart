@@ -1,3 +1,4 @@
+// prod-follows-dart2js: the class of a list is `JSArray` in its text.
 // A type parameter hides every declaration around it with its name: read as a
 // value, written as a type, in a test, a cast, a pattern and a `catch` (N193).
 class T<A> {}

@@ -1,3 +1,4 @@
+// prod-follows-dart2js: the class of a list is `JSArray` in its text.
 // A local, a parameter, a function, a type parameter or a variable of a pattern
 // may have a name with `$`, or one that the generated JavaScript gives to a
 // member of the SDK (`$length` is its alias of `length`) or to its runtime.

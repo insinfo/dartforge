@@ -1986,6 +1986,15 @@ String foreignFunctionText(f) {
 }
 "#,
     ),
+    // `runtimeType` of a list is the class of the value, as in dart2js: the
+    // text is `JSArray<int>`, also in the message of a failed cast, and it is
+    // not equal to `List<int>`.
+    (
+        LIST_TYPE,
+        "_internal/js_dev_runtime/private/js_array.dart",
+        "  Type get runtimeType => List<E>;\n",
+        "  Type get runtimeType => JSArray<E>;\n",
+    ),
     // The values of JavaScript have the interceptor and the text that dart2js
     // gives them. An error and a `String`, `Number`, `Boolean`, `Symbol` or
     // `BigInt` object are objects without a class in Dart, with the text of
@@ -2639,6 +2648,9 @@ const FOREIGN_TEXT: Option<&str> = Some("DARTFORGE_JSPROD_FOREIGN_TEXT");
 
 /// The switch of the errors and the objects of primitives of JavaScript.
 const JS_VALUES: Option<&str> = Some("DARTFORGE_JSPROD_JS_VALUES");
+
+/// The switch of the runtime type of a list.
+const LIST_TYPE: Option<&str> = Some("DARTFORGE_JSPROD_LIST_TYPE");
 
 /// Whether the patch of `switch` is left out: the switch set to `0`. The
 /// `JSArray` patches are also left out under the experimental fresh-list

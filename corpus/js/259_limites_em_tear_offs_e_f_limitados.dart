@@ -1,3 +1,4 @@
+// prod-follows-dart2js: the class of a list is `JSArray` in its text.
 // Tearing off a generic method whose type parameter's bound mentions the
 // class's type parameter checks the tear-off against its static type (the
 // bound is an invariant position). A generic function type with an F-bounded

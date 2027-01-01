@@ -1,3 +1,4 @@
+// prod-follows-dart2js: the class of a list is `JSArray`, another type than `List`.
 // A class written as an expression is the type that the same text denotes in an
 // annotation: a `FutureOr` is a union with its normal form, and an extension
 // type is its representation.

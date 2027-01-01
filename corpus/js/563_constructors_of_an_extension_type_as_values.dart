@@ -1,4 +1,5 @@
 // ddc-wrong: dartdevc 3.6.2 names the type parameters of a generic function type T1, T2, ... in its text, where the VM writes Y0, Y1, ...; nothing else differs.
+// prod-list-class: 1, 2, 4, 5, 6, 7, 9, 10, 11, 12, 14, 16, 19: dart2js cannot be the reference, because it names type parameters as dartdevc does.
 // The value `E.name` of a constructor of a generic extension type is generic, and a canonical constant.
 extension type E(int v) {
   E.o(int a, [int b = 2]) : this(a * b);

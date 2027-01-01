@@ -1,3 +1,4 @@
+// prod-follows-dart2js: the class of a list is `JSArray` in its text.
 // Compound assignments whose read and write are members of an extension or
 // extension type, inherited or not: each receiver and index once, with the
 // arguments of the declaring type.
