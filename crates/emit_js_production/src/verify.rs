@@ -15,6 +15,7 @@
 //! discovers dependencies introduced by emission, such as native peer
 //! registration and the runtime helpers for signatures.
 
+use crate::filter::RecipeIds;
 use crate::scan;
 use dartforge_elements::model::{
     ClassId, Element, FunctionElementId, LibraryId, Program, VariableId,
@@ -697,7 +698,8 @@ pub struct Reader<'a> {
     libs: &'a HashMap<String, LibraryId>,
     /// rti recipe (`main|D`, `_rti|Rti`) → namespace variable.
     by_recipe: HashMap<String, &'a str>,
-    /// Short recipe id (`|id`) → `var.Class`.
+    /// Short recipe id (`|id`) → `var.Class`, of the classes whose id the emission
+    /// asked for.
     ids: HashMap<String, String>,
 }
 
@@ -706,7 +708,7 @@ impl<'a> Reader<'a> {
         libs: &'a HashMap<String, LibraryId>,
         program: &Program,
         interner: &Interner,
-        recipe_ids: Option<&[String]>,
+        recipe_ids: &RecipeIds,
     ) -> Reader<'a> {
         let mut by_recipe: HashMap<String, &str> = HashMap::default();
         for (var, l) in libs {
@@ -724,18 +726,13 @@ impl<'a> Reader<'a> {
         }
         let lib_var: HashMap<LibraryId, &str> =
             libs.iter().map(|(v, l)| (*l, v.as_str())).collect();
-        let ids = recipe_ids
-            .map_or_else(
-                || dartforge_emit_js::recipe_ids(program, interner),
-                <[String]>::to_vec,
-            )
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, id)| {
-                let c = program.class(ClassId(i as u32));
-                lib_var
-                    .get(&c.library)
-                    .map(|v| (id, format!("{v}.{}", interner.resolve(c.name))))
+        let ids = (recipe_ids.asked())
+            .filter_map(|(id, c)| {
+                let c = program.class(c);
+                lib_var.get(&c.library).map(|v| {
+                    let class = format!("{v}.{}", interner.resolve(c.name));
+                    (id.to_string(), class)
+                })
             })
             .collect();
         Reader {
@@ -768,7 +765,7 @@ pub fn check(
     program: &Program,
     interner: &Interner,
     world: &World,
-    recipe_ids: Option<&[String]>,
+    recipe_ids: &RecipeIds,
 ) -> Missing {
     let texts: Vec<&str> = modules.iter().map(|(_, t)| t.as_str()).collect();
     let scans = Reader::new(libs, program, interner, recipe_ids)

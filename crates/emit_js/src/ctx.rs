@@ -4172,8 +4172,8 @@ impl<'a> Ctx<'a> {
     pub fn class_recipe(&self, c: ClassId) -> String {
         let lib = self.lib_of_class(c);
         if self.sdk.is_some() && self.short_recipe {
-            if let Some(ids) = self.filter.and_then(|f| f.recipe_ids()) {
-                return format!("|{}", ids[c.0 as usize]);
+            if let Some(id) = self.filter.and_then(|f| f.recipe_id(c)) {
+                return format!("|{id}");
             }
             let ids = self
                 .emission

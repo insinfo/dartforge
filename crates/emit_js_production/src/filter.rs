@@ -4,32 +4,81 @@
 use dartforge_elements::model::{ClassId, FunctionElementId, Program, VariableId};
 use dartforge_emit_js::filter::{Level, Liveness, State};
 use dartforge_world::{ClassLevel, World};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The short recipe ids ranked by `world`: the live classes among the
-/// frequent ones first (`int`, `String`, `List`…), then the instantiated
-/// classes, then those only used as types, then the dead ones
-/// (`dartforge_emit_js::recipe_ids_ranked`). The live classes get the short
-/// ids and the name table (`t$N`) has no holes for the dead ones. Ranking by
-/// how often the text cites each class was measured too: a little smaller in
-/// the corpus, but larger in gzip and in both projects.
-/// `DARTFORGE_JSPROD_RANKED_IDS=0` keeps the program's order.
-pub fn recipe_ids(
-    world: &World,
-    program: &Program,
-    interner: &dartforge_intern::Interner,
-) -> Option<Vec<String>> {
-    if dartforge_elements::env_switch!("DARTFORGE_JSPROD_RANKED_IDS").is_some_and(|v| v == "0") {
-        return None;
+/// The short recipe ids of one emission, and the classes whose id it asked for, to
+/// write it ([`Liveness::recipe_id`]). Who reads the text back (`verify::Reader`,
+/// `own_sdk::recipe_names`) knows an id only as the name of one of them: a text of the
+/// program that looks like the id of another class names nothing. Some of them may not
+/// be in the text: the emitter drops part of what it writes.
+#[derive(Debug)]
+pub struct RecipeIds {
+    /// Of each class (index: `ClassId`).
+    ids: Vec<String>,
+    /// One bit for each class, set by the threads of the emission.
+    asked: Vec<AtomicU64>,
+}
+
+impl RecipeIds {
+    fn new(ids: Vec<String>) -> RecipeIds {
+        let words = ids.len().div_ceil(64);
+        RecipeIds {
+            ids,
+            asked: (0..words).map(|_| AtomicU64::new(0)).collect(),
+        }
     }
-    Some(dartforge_emit_js::recipe_ids_ranked(
-        program,
-        interner,
-        |c, frequent| match world.class_level(c) {
-            ClassLevel::Dead => (2u8, 0u8),
-            ClassLevel::Instantiated => (u8::from(!frequent), 0),
-            ClassLevel::Type => (u8::from(!frequent), 1),
-        },
-    ))
+
+    /// The ids in the order of the program (`dartforge_emit_js::recipe_ids`).
+    pub fn in_program_order(program: &Program, interner: &dartforge_intern::Interner) -> RecipeIds {
+        RecipeIds::new(dartforge_emit_js::recipe_ids(program, interner))
+    }
+
+    /// The ids ranked by `world`: the live classes among the
+    /// frequent ones first (`int`, `String`, `List`…), then the instantiated
+    /// classes, then those only used as types, then the dead ones
+    /// (`dartforge_emit_js::recipe_ids_ranked`). The live classes get the short
+    /// ids and the name table (`t$N`) has no holes for the dead ones. Ranking by
+    /// how often the text cites each class was measured too: a little smaller in
+    /// the corpus, but larger in gzip and in both projects.
+    /// `DARTFORGE_JSPROD_RANKED_IDS=0` keeps the program's order.
+    pub fn ranked(
+        world: &World,
+        program: &Program,
+        interner: &dartforge_intern::Interner,
+    ) -> RecipeIds {
+        if dartforge_elements::env_switch!("DARTFORGE_JSPROD_RANKED_IDS").is_some_and(|v| v == "0")
+        {
+            return RecipeIds::in_program_order(program, interner);
+        }
+        RecipeIds::new(dartforge_emit_js::recipe_ids_ranked(
+            program,
+            interner,
+            |c, frequent| match world.class_level(c) {
+                ClassLevel::Dead => (2u8, 0u8),
+                ClassLevel::Instantiated => (u8::from(!frequent), 0),
+                ClassLevel::Type => (u8::from(!frequent), 1),
+            },
+        ))
+    }
+
+    fn ask(&self, c: ClassId) -> &str {
+        let c = c.0 as usize;
+        let (word, bit) = (&self.asked[c / 64], 1u64 << (c % 64));
+        // Almost every recipe is of a class already noted: only reading leaves the word
+        // in the cache of every thread.
+        if word.load(Ordering::Relaxed) & bit == 0 {
+            word.fetch_or(bit, Ordering::Relaxed);
+        }
+        &self.ids[c]
+    }
+
+    /// The ids asked for and their classes, in the order of the program. Complete once
+    /// the threads of the emission have ended.
+    pub fn asked(&self) -> impl Iterator<Item = (&str, ClassId)> {
+        (self.ids.iter().enumerate())
+            .filter(move |(c, _)| (self.asked[c / 64].load(Ordering::Relaxed) >> (c % 64)) & 1 != 0)
+            .map(|(c, id)| (id.as_str(), ClassId(c as u32)))
+    }
 }
 
 /// What every thread of one emission reads of its world and options.
@@ -47,9 +96,8 @@ pub struct Round<'m> {
     /// the `dartx` signature entries of Dart classes outside the native
     /// chains; `None`: all of them.
     pub symbol_signatures: Option<&'m rustc_hash::FxHashSet<String>>,
-    /// The short recipe ids ranked by the world (`recipe_ids`); `None`: the
-    /// program's order.
-    pub recipe_ids: Option<&'m [String]>,
+    /// The short recipe ids, which note the classes this emission asks for.
+    pub recipe_ids: &'m RecipeIds,
     /// Short keys for named parameters (`named_args.rs`).
     pub named_args: Option<&'m crate::named_args::NamedArgs>,
     /// `--omit-implicit-checks` (`-O3`, `-O4`).
@@ -264,8 +312,8 @@ impl Liveness for Adapter<'_> {
                     || s.contains(dartforge_emit_js::body::js_member_name(name).as_str())
             })
     }
-    fn recipe_ids(&self) -> Option<&[String]> {
-        self.recipe_ids
+    fn recipe_id(&self, c: ClassId) -> Option<&str> {
+        Some(self.recipe_ids.ask(c))
     }
     fn rti_live(&self) -> bool {
         self.stub || self.rti_live
@@ -364,5 +412,22 @@ impl Liveness for Adapter<'_> {
     fn named_source_table(&self) -> Option<String> {
         let keys = self.named_source_keys?;
         Some(self.named_args?.reverse_json(keys))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_recipe_ids_asked_for_name_a_class() {
+        // In an order that is not that of the program, as the ranked ones.
+        let ids = RecipeIds::new((0..130).rev().map(|n| format!("i{n}")).collect());
+        assert_eq!(ids.asked().count(), 0);
+        for class in [129, 0, 63, 64, 64] {
+            assert_eq!(ids.ask(ClassId(class)), format!("i{}", 129 - class));
+        }
+        let asked: Vec<(&str, u32)> = ids.asked().map(|(id, c)| (id, c.0)).collect();
+        assert_eq!(asked, [("i129", 0), ("i66", 63), ("i65", 64), ("i0", 129)]);
     }
 }

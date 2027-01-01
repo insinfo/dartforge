@@ -75,10 +75,11 @@ pub trait Liveness {
     fn symbol_signature(&self, _name: &str) -> bool {
         true
     }
-    /// The short recipe id of each class (index: `ClassId`), when the
-    /// caller ranks them ([`crate::recipe_ids_ranked`]); `None`: the
-    /// program's own order ([`crate::recipe_ids`]).
-    fn recipe_ids(&self) -> Option<&[String]> {
+    /// The short recipe id of class `c`, when the caller ranks them
+    /// ([`crate::recipe_ids_ranked`]); `None`: the program's own order
+    /// ([`crate::recipe_ids`]). Asked only to write the id
+    /// ([`crate::ctx::Ctx::class_recipe`]), so the filter may note the class.
+    fn recipe_id(&self, _c: ClassId) -> Option<&str> {
         None
     }
     /// The class's `addRtiResources` (its recipe on the constructor and its

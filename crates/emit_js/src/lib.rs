@@ -212,6 +212,8 @@ pub const ID_NEXT: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXY
 /// assert_eq!(dartforge_emit_js::id_number("aa"), Some(54));
 /// assert_eq!(dartforge_emit_js::id_number("ba"), Some(55));
 /// assert_eq!(dartforge_emit_js::id_number("ab"), Some(54 + 54));
+/// // Any text of a program may ask: no id has a number this large.
+/// assert_eq!(dartforge_emit_js::id_number("aaaaaaaaaaaaa"), None);
 /// ```
 pub fn id_number(id: &str) -> Option<usize> {
     let b = id.as_bytes();
@@ -219,8 +221,9 @@ pub fn id_number(id: &str) -> Option<usize> {
     let mut n = ID_FIRST.iter().position(|c| *c == first)?;
     let mut weight = ID_FIRST.len();
     for c in &b[1..] {
-        n += (ID_NEXT.iter().position(|x| x == c)? + 1) * weight;
-        weight *= ID_NEXT.len();
+        let digit = ID_NEXT.iter().position(|x| x == c)? + 1;
+        n = n.checked_add(digit.checked_mul(weight)?)?;
+        weight = weight.checked_mul(ID_NEXT.len())?;
     }
     Some(n)
 }

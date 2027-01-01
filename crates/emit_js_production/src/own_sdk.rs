@@ -733,11 +733,10 @@ fn cause_chain(
     out.join(" <- ")
 }
 
-/// A converged phase: the emission and the recipe ids it used
-/// (`filter::recipe_ids`).
+/// A converged phase: the emission and the recipe ids it used.
 type Converged = (
     EmittedWithSdk,
-    Option<Vec<String>>,
+    std::sync::Arc<filter::RecipeIds>,
     Option<crate::Precomputed>,
 );
 
@@ -947,7 +946,7 @@ fn fixed_point(
         } else {
             None
         };
-        let ids = filter::recipe_ids(&world, a.program, a.interner);
+        let ids = std::sync::Arc::new(filter::RecipeIds::ranked(&world, a.program, a.interner));
         let signatures = match signatures {
             Signatures::All => None,
             Signatures::Of(names) => Some(names),
@@ -958,7 +957,7 @@ fn fixed_point(
             program: a.program,
             interner: a.interner,
             stub: op.stub,
-            recipe_ids: ids.as_deref(),
+            recipe_ids: &ids,
             signatures: signatures.map(|s| &s.names),
             symbol_signatures: signatures.map(|s| &s.symbols),
             named_args: named_args.as_ref(),
@@ -1033,7 +1032,7 @@ fn fixed_point(
             .chain(entry)
             .chain([sdk.as_str()])
             .collect();
-        let reader = verify::Reader::new(&libs, a.program, a.interner, ids.as_deref());
+        let reader = verify::Reader::new(&libs, a.program, a.interner, &ids);
         let mut scans = reader.scan(&texts, jobs);
         let sdk_scan = scans.pop().expect("the SDK text");
         let entry_scan = entry.map(|_| scans.pop().expect("the text of the entry"));
@@ -1197,7 +1196,7 @@ fn fixed_point(
                 // names the minifier keeps, which only need the final world.
                 // The world on this thread: it reuses the memory the rounds
                 // gave back.
-                let recipe_ids = ids.as_deref();
+                let recipe_ids: &filter::RecipeIds = &ids;
                 let report = &*report;
                 let (names, initial) = dartforge_elements::parallel::join(
                     jobs,
@@ -1208,7 +1207,7 @@ fn fixed_point(
                             &report.js_names,
                             report.named_args.as_ref().map(|n| &n.map),
                         );
-                        let rti = recipe_names(a, recipe_ids);
+                        let rti = recipe_names(a, Some(recipe_ids));
                         crate::Precomputed {
                             names,
                             rti,
@@ -1811,7 +1810,7 @@ pub fn emit(
         && std::env::var("DARTFORGE_JSPROD_SIGNATURE_PHASES").map_or(true, |v| v == "0")
         && let Some((e, ids, pre)) = fixed_point(a, input, op, Signatures::Found, &mut report)?
     {
-        report.recipe_ids = ids;
+        report.recipe_ids = Some(ids);
         report.precomputed = pre;
         return Ok((e, Some(report)));
     }
@@ -1827,7 +1826,7 @@ pub fn emit(
         return Ok((e, Some(report)));
     };
     if all {
-        report.recipe_ids = first_ids;
+        report.recipe_ids = Some(first_ids);
         report.precomputed = first_pre;
         return Ok((first, Some(report)));
     }
@@ -1844,7 +1843,7 @@ pub fn emit(
         };
         let new = names_of(&e, jobs);
         if new.is_subset(&names) {
-            report.recipe_ids = ids;
+            report.recipe_ids = Some(ids);
             report.precomputed = pre;
             return Ok((e, Some(report)));
         }
@@ -1864,7 +1863,7 @@ pub fn emit(
     }
     // The second phase did not close: the first one (with every signature)
     // stands.
-    report.recipe_ids = first_ids;
+    report.recipe_ids = Some(first_ids);
     report.precomputed = first_pre;
     Ok((first, Some(report)))
 }
@@ -1930,32 +1929,24 @@ pub fn alias_recipes(js: &str) -> String {
     out
 }
 
-/// Short recipe id → class name (`dartforge_emit_js::recipe_ids`), for
-/// the table that `_rtiToString` looks up (§9.5 of
-/// `docs/JS-PRODUCAO-TAMANHO.md`).
+/// Short recipe id → class name, for the table that `_rtiToString` looks up
+/// (§9.5 of `docs/JS-PRODUCAO-TAMANHO.md`): of the classes whose id the emission
+/// asked for, or of all when it had no filter (`None`).
 pub fn recipe_names(
     a: &dartforge_emit_js::Analysis<'_>,
-    ids: Option<&[String]>,
+    ids: Option<&filter::RecipeIds>,
 ) -> HashMap<String, String> {
-    ids.map_or_else(
-        || dartforge_emit_js::recipe_ids(a.program, a.interner),
-        <[String]>::to_vec,
-    )
-    .into_iter()
-    .enumerate()
-    .map(|(i, id)| {
-        (
-            id,
-            a.interner
-                .resolve(
-                    a.program
-                        .class(dartforge_elements::model::ClassId(i as u32))
-                        .name,
-                )
-                .to_string(),
-        )
-    })
-    .collect()
+    use dartforge_elements::model::ClassId;
+    let name = |c: ClassId| a.interner.resolve(a.program.class(c).name).to_string();
+    match ids {
+        Some(ids) => (ids.asked())
+            .map(|(id, c)| (id.to_string(), name(c)))
+            .collect(),
+        None => (dartforge_emit_js::recipe_ids(a.program, a.interner).into_iter())
+            .enumerate()
+            .map(|(i, id)| (id, name(ClassId(i as u32))))
+            .collect(),
+    }
 }
 
 /// What DDC's `unmangleGlobalNameIfPreservedAnyways` (`js_names.dart`)

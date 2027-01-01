@@ -109,9 +109,9 @@ pub struct WorldReport {
     pub js_names: rustc_hash::FxHashSet<String>,
     /// The named-parameter map used in the final emission (`named_args.rs`).
     pub named_args: Option<crate::named_args::NamedArgs>,
-    /// The short recipe ids of the final emission (`filter::recipe_ids`);
-    /// `None`: the program's order.
-    pub recipe_ids: Option<Vec<String>>,
+    /// The short recipe ids of the final emission; `None`: it had no filter, and
+    /// the ids have the order of the program.
+    pub recipe_ids: Option<std::sync::Arc<filter::RecipeIds>>,
     /// The property and recipe names of the final world, when the fixed point
     /// computed them alongside the units of the parts.
     pub precomputed: Option<Precomputed>,
@@ -511,6 +511,7 @@ pub fn emit_with_world(
         let t = Instant::now();
         let world = dartforge_world::compute(input, &roots);
         report.world_time += t.elapsed();
+        let recipe_ids = filter::RecipeIds::in_program_order(a.program, a.interner);
         let shared = filter::Round {
             world: &world,
             program: a.program,
@@ -518,7 +519,7 @@ pub fn emit_with_world(
             stub: op.stub,
             signatures: None,
             symbol_signatures: None,
-            recipe_ids: None,
+            recipe_ids: &recipe_ids,
             named_args: None,
             omit_implicit_checks: false,
             trust_primitives: false,
@@ -540,7 +541,14 @@ pub fn emit_with_world(
         let t = Instant::now();
         // JS identifier → library, to translate `L$x.Name` into an element.
         let libs = verify::libraries_from_text(&emitted.modules, a.program);
-        let missing = verify::check(&emitted.modules, &libs, a.program, a.interner, &world, None);
+        let missing = verify::check(
+            &emitted.modules,
+            &libs,
+            a.program,
+            a.interner,
+            &world,
+            &recipe_ids,
+        );
         report.verify_time += t.elapsed();
         report.rounds = round;
         report.no_element = missing.no_element.clone();
