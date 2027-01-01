@@ -151,6 +151,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP134 | dartdevc | resultado errado sem aviso | onde `FontFaceSet` não é global (Chrome 103), todo `EventTarget` é um `FontFaceSet` | continua no 3.14.5 | não buscado |
 | UP158 | dart2js | resultado errado | uma função do JavaScript criada em outra página (outro objeto global) não pode ser chamada depois de lida de um objeto: `NoSuchMethodError` | continua no 3.14.5 | não buscado |
 | UP172 | dart2js | resultado errado sem aviso | `if` e `!` sobre uma variável `final` de valor `true` de uma biblioteca adiada tomam o outro ramo, depois de carregada | continua no 3.14.5 | não buscado |
+| UP152 | CFE | parada do compilador | `import` ou `part of` com um endereço de arquivo que tem consulta ou fragmento (`a.dart?x`) dá "Crash when compiling" em vez de um erro na diretiva | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -2846,6 +2847,28 @@ Future<void> main() async {
 - **Actual:** `true`, `else`, `true` in 3.6.2 and 3.14.5, at every level from `-O0` to `-O4`, with no warning. `p.on ? 1 : 2` gives `2` too. With a `const` variable they are right, and so are `&&` and `||`.
 - **Notes:** the value is a constant of the deferred part (`DeferredGlobalConstantValue`), which is a constant and is not the constant `true`, so a condition on it is decided as false while compiling: the function that has only the `if` becomes `checkDeferredIsLoaded("p"); return "else";`.
 - *Origem:* JS265, `corpus/js/1072_constants_of_a_deferred_library`, 01/01/2027.
+
+### UP152
+
+**CFE: a file address with a query or a fragment stops the compiler instead of giving an error**
+
+`bin/main.dart`:
+
+```dart
+import 'a.dart?x';
+void main() => print(a);
+```
+
+`bin/a.dart`:
+
+```dart
+int a = 1;
+```
+
+- **Expected:** an error at the directive, as for a file that does not exist. `dart analyze` 3.6.2 and 3.14.5 accepts the program and reads `a.dart`. Inside a package, the same address gives a clean error: `Package URIs must not have a query part`.
+- **Actual:** `dart run` 3.6.2 and 3.14.5 print `Crash when compiling file:///.../a.dart?x`, `Unsupported operation: Cannot extract a file path from a URI with a query component` and a stack trace. `part of 'l.dart?x'` and `part of 'l.dart#x'` do the same.
+- **Notes:** `_IoFileSystemEntity.readAsBytes` (`pkg/front_end/lib/src/api_prototype/standard_file_system.dart`) calls `File.fromUri` with the address, and `_Uri.toFilePath` throws.
+- *Origem:* revisão da FE80 e da FE81, 01/01/2027.
 
 ## Como repetir
 

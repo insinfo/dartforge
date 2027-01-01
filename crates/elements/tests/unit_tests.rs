@@ -736,6 +736,7 @@ fn part_of_names_the_file_that_includes_it() {
             other,
         ),
         ("", "part of 'a.dart';\n".to_string(), other),
+        ("", "part of '${x}.dart';\n".to_string(), other),
         // The library is `package:p/a.dart`, whatever its file is.
         (
             "",
@@ -749,6 +750,68 @@ fn part_of_names_the_file_that_includes_it() {
         ),
     ] {
         assert_eq!(errors("lib", library, &part), [message], "{library}{part}");
+    }
+}
+
+/// For the analysis, `part of` names a file, whatever address it has: a part inside a
+/// package may name its library by the `file:` address, as in `dart analyze` 3.6.2 and
+/// 3.14.5. A part of another library is no unit (FE81).
+#[test]
+fn part_of_names_a_file_for_the_analysis() {
+    let dir = tempdir().unwrap();
+    let mut sdk = empty_sdk(dir.path());
+    sdk.only_own_parts = true;
+    let proj = dir.path().canonicalize().unwrap().join("proj");
+    fs::create_dir_all(proj.join("lib")).unwrap();
+    let config = proj.join("package_config.json");
+    fs::write(
+        &config,
+        r#"{"configVersion":2,"packages":[{"name":"p","rootUri":"./","packageUri":"lib/","languageVersion":"3.6"}]}"#,
+    )
+    .unwrap();
+    let main = proj.join("lib/a.dart");
+    fs::write(&main, "part 'p.dart';\n").unwrap();
+    let own = url::Url::from_file_path(&main).unwrap();
+    for (part_of, accepted) in [
+        (own.as_str(), true),
+        ("PACKAGE:p/a.dart", true),
+        ("a.dart?q", true),
+        ("a.dart/", true),
+        ("a.dart#", false),
+        ("b.dart", false),
+        ("${x}.dart", false),
+    ] {
+        fs::write(proj.join("lib/p.dart"), format!("part of '{part_of}';\n")).unwrap();
+        let mut names = Interner::new();
+        let (program, errors) =
+            dartforge_elements::load::load_lenient(&main, &sdk, Some(&config), &mut names);
+        assert_eq!(errors.is_empty(), accepted, "{part_of}: {errors:?}");
+        let library = program
+            .libraries
+            .iter()
+            .find(|l| l.uri == "package:p/a.dart")
+            .unwrap();
+        let (units, foreign) = if accepted { (2, 0) } else { (1, 1) };
+        assert_eq!(library.units.len(), units, "{part_of}");
+        assert_eq!(library.foreign_parts.len(), foreign, "{part_of}");
+    }
+    // Outside a package, where the empty fragment is none.
+    let main = proj.join("bin/a.dart");
+    fs::create_dir_all(proj.join("bin")).unwrap();
+    fs::write(&main, "part 'p.dart';\n").unwrap();
+    for (part_of, accepted) in [
+        ("a.dart?", true),
+        ("a.dart#", true),
+        ("a.dart?q", true),
+        ("a.dart/", true),
+        ("a.dart#f", false),
+        ("package:p/a.dart", false),
+    ] {
+        fs::write(proj.join("bin/p.dart"), format!("part of '{part_of}';\n")).unwrap();
+        let mut names = Interner::new();
+        let (_, errors) =
+            dartforge_elements::load::load_lenient(&main, &sdk, Some(&config), &mut names);
+        assert_eq!(errors.is_empty(), accepted, "{part_of}: {errors:?}");
     }
 }
 

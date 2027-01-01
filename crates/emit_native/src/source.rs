@@ -110,6 +110,7 @@ pub fn split_core_parts(program: &mut Program) -> Option<LibraryId> {
             .filter(|(u, _)| units.contains(u))
             .map(|(u, p)| (*u, *p))
             .collect(),
+        foreign_parts: Vec::new(),
         representative: Default::default(),
         group_owner: Default::default(),
         unit_scopes: origin

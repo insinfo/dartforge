@@ -59,6 +59,40 @@ pub fn string_lit_value(lit: &ast::StringLit) -> Option<String> {
     Some(out)
 }
 
+/// Is the file a part (`part of`)? Looks at the directives before the first
+/// declaration, without a parse.
+///
+/// ```
+/// use dartforge_elements::load::is_part;
+/// assert!(is_part("// c\npart\n  of 'a.dart';\n"));
+/// assert!(!is_part("part 'of.dart';\n"));
+/// ```
+pub fn is_part(text: &str) -> bool {
+    let mut in_block = false;
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let t = line.trim();
+        if in_block {
+            if t.contains("*/") {
+                in_block = false;
+            }
+            continue;
+        }
+        if t.is_empty() || t.starts_with("//") || t.starts_with('@') || t.starts_with("#!") {
+            continue;
+        }
+        if t.starts_with("/*") {
+            in_block = !t.contains("*/");
+            continue;
+        }
+        let mut words = t
+            .split_whitespace()
+            .chain(lines.flat_map(str::split_whitespace));
+        return words.next() == Some("part") && words.next().is_some_and(|w| w.starts_with("of"));
+    }
+    false
+}
+
 /// Loads a program and accumulates diagnostics without aborting, returning
 /// the `Program` and a `Vec<Diagnostic>`.
 pub fn load_lenient(
@@ -543,6 +577,7 @@ fn load_lenient_(
             scope: HashMap::new(),
             prefixes: HashMap::new(),
             unit_parents: HashMap::new(),
+            foreign_parts: Vec::new(),
             representative: Default::default(),
             group_owner: Default::default(),
             unit_scopes: HashMap::new(),
@@ -592,6 +627,7 @@ fn load_lenient_(
                 scope: HashMap::new(),
                 prefixes: HashMap::new(),
                 unit_parents: HashMap::new(),
+                foreign_parts: Vec::new(),
                 representative: Default::default(),
                 group_owner: Default::default(),
                 unit_scopes: HashMap::new(),
@@ -1052,7 +1088,7 @@ fn load_lenient_(
                             place(&mut diagnostics[before..], base_path, Some(span));
                         }
                         if let Some(p_uid) = part_unit {
-                            let before = diagnostics.len();
+                            let checked = diagnostics.len();
                             if augmentation {
                                 verify_augment_library(
                                     &program,
@@ -1067,15 +1103,27 @@ fn load_lenient_(
                                 unit_id,
                                 directive_uri_span(&program.units[unit_id.0 as usize], dir_idx),
                                 &package_config,
+                                sdk.only_own_parts,
                                 interner,
                             ) {
                                 if d.code != Some(codes::compile_time_error::PART_OF_NON_PART) {
                                     for_the_analysis(&mut d, base_path);
                                 }
                                 let span = d.span;
-                                diagnostics.push(d.at(base_path.to_string_lossy(), span));
+                                let d = d.at(base_path.to_string_lossy(), span);
+                                if sdk.only_own_parts && written_in_program {
+                                    // The errors of its text belong to the library that has it.
+                                    diagnostics.truncate(before);
+                                    diagnostics.push(d);
+                                    program.units.truncate(p_uid.0 as usize);
+                                    program.libraries[lib_id.0 as usize]
+                                        .foreign_parts
+                                        .push((canonical_part, part_uri));
+                                    continue;
+                                }
+                                diagnostics.push(d);
                             }
-                            place(&mut diagnostics[before..], &canonical_part, None);
+                            place(&mut diagnostics[checked..], &canonical_part, None);
                             // The SDK stays in the usual discovery order (the same as the SDK cache's):
                             // there are no augmentations there.
                             let libr = &mut program.libraries[lib_id.0 as usize];
@@ -1932,6 +1980,7 @@ fn get_or_create_library(
             scope: HashMap::new(),
             prefixes: HashMap::new(),
             unit_parents: HashMap::new(),
+            foreign_parts: Vec::new(),
             representative: Default::default(),
             group_owner: Default::default(),
             unit_scopes: HashMap::new(),
@@ -2357,8 +2406,15 @@ fn verify_augment_library(
 }
 
 /// Whether `part of 'uri'`, written in `part`, names the file `including`. The official
-/// front end compares URIs: one file that two packages reach is two files.
-fn part_of_names(uri: &str, part: &Unit, including: &Unit, config: &PackageConfig) -> bool {
+/// front end compares URIs: one file that two packages reach is two files. With `by_file`,
+/// as in `dart analyze`, it is one.
+fn part_of_names(
+    uri: &str,
+    part: &Unit,
+    including: &Unit,
+    config: &PackageConfig,
+    by_file: bool,
+) -> bool {
     let named = match resolve_relative_to_package(&part.uri, uri) {
         Some(named) => named,
         None => package_address(uri).into_owned(),
@@ -2371,14 +2427,20 @@ fn part_of_names(uri: &str, part: &Unit, including: &Unit, config: &PackageConfi
         Some(rest.split('/').next().unwrap_or(rest).to_string())
     };
     // The same file with another spelling (`./a.dart`, an escape, a generated file).
-    if package(&named) != package(&including.uri) {
+    if !by_file && package(&named) != package(&including.uri) {
         return false;
     }
     let path = if named.starts_with("package:") {
         config.resolve_package_uri(&named).ok()
     } else {
         let dir = part.path.as_deref().and_then(Path::parent);
-        Some(file_of_uri(dir.unwrap_or(Path::new(".")), &named))
+        let dir = dir.unwrap_or(Path::new("."));
+        // The analyzer reads the address as that of any directive (`a.dart?q`, `a.dart/`).
+        Some(if by_file {
+            file_of_directive(dir, &named, false)
+        } else {
+            file_of_uri(dir, &named)
+        })
     };
     let is_including = |path: &Path| {
         including
@@ -2391,7 +2453,9 @@ fn part_of_names(uri: &str, part: &Unit, including: &Unit, config: &PackageConfi
 
 /// The error of the `part` directive that names `part_unit_id`, when that file does not
 /// say that it is a part of the library `lib_id` (`_resolvePartDirective`,
-/// `library_analyzer.dart`); `including` is the file with the directive.
+/// `library_analyzer.dart`); `including` is the file with the directive, and `by_file`
+/// is that of [`part_of_names`].
+#[allow(clippy::too_many_arguments)]
 fn verify_part_of(
     program: &Program,
     part_unit_id: UnitId,
@@ -2399,6 +2463,7 @@ fn verify_part_of(
     including: UnitId,
     span: Span,
     config: &PackageConfig,
+    by_file: bool,
     interner: &Interner,
 ) -> Option<Diagnostic> {
     let part = &program.units[part_unit_id.0 as usize];
@@ -2416,16 +2481,16 @@ fn verify_part_of(
         ));
     };
     if let Some(uri) = uri {
-        let uri = string_lit_value(uri)?;
-        let of_this_library = if library.is_sdk {
-            uri == library.uri
-                || library
-                    .units
-                    .iter()
-                    .any(|u| part_of_names(&uri, part, &program.units[u.0 as usize], config))
-        } else {
-            part_of_names(&uri, part, including, config)
-        };
+        let names = |uri: &str, unit: &Unit| part_of_names(uri, part, unit, config, by_file);
+        // An address with an interpolation names no file.
+        let of_this_library = string_lit_value(uri).is_some_and(|uri| {
+            if library.is_sdk {
+                let mut units = library.units.iter();
+                uri == library.uri || units.any(|u| names(&uri, &program.units[u.0 as usize]))
+            } else {
+                names(&uri, including)
+            }
+        });
         return (!of_this_library).then(|| {
             Diagnostic::with_code(
                 codes::compile_time_error::PART_OF_DIFFERENT_LIBRARY,

@@ -225,3 +225,31 @@ fn a_part_of_another_library_is_reported() {
         assert_eq!(found, expected);
     }
 }
+
+/// The names that only a file of another library declares are not found, as with `dart
+/// analyze` 3.6.2 and 3.14.5; those of a part of this library are (FE81).
+#[test]
+fn names_of_a_part_of_another_library_are_not_found() {
+    let f = Fixture::new(
+        "part 'a.dart';\npart 'b.dart';\npart 'c.dart';\nvar x = a;\nvar y = b;\nvar z = c;\n",
+    );
+    std::fs::write(f.root.join("a.dart"), "part of 'other.dart';\nint a = 1;\n").unwrap();
+    std::fs::write(f.root.join("b.dart"), "part of 'main.dart';\nint b = 1;\n").unwrap();
+    std::fs::write(f.root.join("c.dart"), "int c = 1;\n").unwrap();
+    let found = report(&f.analyze(false));
+    let found: Vec<(&str, u64)> = (found["diagnostics"].as_array().unwrap().iter())
+        .map(|d| {
+            let line = &d["location"]["range"]["start"]["line"];
+            (d["code"].as_str().unwrap(), line.as_u64().unwrap())
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("part_of_different_library", 1),
+            ("part_of_non_part", 3),
+            ("undefined_identifier", 4),
+            ("undefined_identifier", 6),
+        ]
+    );
+}

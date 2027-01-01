@@ -138,6 +138,11 @@ pub struct SdkLayout {
     /// `dart compile js`: on in every compilation. Off, the file is one
     /// library: the analysis, as `dart analyze`, and the builders.
     pub libraries_by_uri: bool,
+    /// A file whose `part of` names another library is no unit of the library that
+    /// includes it, and its names are not visible there: on for the analysis
+    /// (`PartIncludeWithFile.includedPart`). A compilation keeps the unit, and the error
+    /// of the directive stops it.
+    pub only_own_parts: bool,
 }
 
 /// Command-line language options: `--language-version x.y` (the current
@@ -290,6 +295,7 @@ impl SdkLayout {
             refuses_private_imports: false,
             disk_names: false,
             libraries_by_uri: false,
+            only_own_parts: false,
         })
     }
 
@@ -380,6 +386,7 @@ impl SdkLayout {
             refuses_private_imports: false,
             disk_names: false,
             libraries_by_uri: false,
+            only_own_parts: false,
         })
     }
 

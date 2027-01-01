@@ -611,6 +611,13 @@ impl Resident {
                 first = first.min(u.library.0 as usize);
             }
         }
+        // A file that is no part of the library that names it may become one.
+        for (i, l) in (program.libraries.iter().enumerate()).skip(frozen.libraries) {
+            if (l.foreign_parts.iter()).any(|(p, _)| changed.contains(&*key_of(p))) {
+                first = first.min(i);
+                break;
+            }
+        }
         if first >= program.libraries.len() {
             first = entry.min(program.libraries.len().saturating_sub(1));
         }
@@ -1498,29 +1505,7 @@ fn canonical(p: &Path) -> PathBuf {
     c.unwrap_or_else(|| p.to_path_buf())
 }
 
-/// Is the file a part (`part of`)? Looks at the directives before the first
-/// declaration.
-pub fn is_part(text: &str) -> bool {
-    let mut in_block = false;
-    for line in text.lines() {
-        let t = line.trim();
-        if in_block {
-            if t.contains("*/") {
-                in_block = false;
-            }
-            continue;
-        }
-        if t.is_empty() || t.starts_with("//") || t.starts_with('@') || t.starts_with("#!") {
-            continue;
-        }
-        if t.starts_with("/*") {
-            in_block = !t.contains("*/");
-            continue;
-        }
-        return t.starts_with("part of");
-    }
-    false
-}
+pub use dartforge_elements::load::is_part;
 
 /// The `package:` address of `uri`, a relative one in a directive of a file of
 /// the directory `base`, when that directory is in the `lib/` of a package.
@@ -1540,7 +1525,7 @@ fn uri_in_package(
 }
 
 /// The path of a directive URI written in a file of the directory `base`, found
-/// as the loading does; `dart:` and the other schemes have none.
+/// as the loading does; `dart:` and the schemes other than `file:` have none.
 fn resolve_directive_uri(
     uri: &str,
     base: &Path,
@@ -1550,7 +1535,10 @@ fn resolve_directive_uri(
     if uri.starts_with("package:") {
         return config?.resolve_package_uri(uri).ok();
     }
-    if dartforge_elements::load::has_scheme(uri) {
+    let file = uri
+        .get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("file:"));
+    if dartforge_elements::load::has_scheme(uri) && !file {
         return None;
     }
     if let Some(named) = uri_in_package(uri, base, config) {
@@ -1768,6 +1756,7 @@ impl Engine {
     pub fn new(sdk_lib: &Path) -> Result<Engine, String> {
         let mut sdk = SdkLayout::load(sdk_lib, "dartdevc")?;
         sdk.disk_names = true;
+        sdk.only_own_parts = true;
         // `dart analyze` uses no compilation profile: it sees every public
         // library of the platform, from source and without patches. Those the
         // DDC profile lacks (`dart:ffi`, `dart:mirrors`, `dart:cli`,
@@ -2109,7 +2098,7 @@ impl Engine {
                         .path
                         .as_deref()
                         .is_some_and(|f| !key(f).starts_with(root))
-                })
+                }) && (lib.foreign_parts.iter()).all(|(f, _)| !key(f).starts_with(root))
         };
         let (interner, mut units, slot, program_bytes, mut resident_counter) = match resident {
             Some(r) => {
@@ -2293,8 +2282,9 @@ impl Engine {
                                 .load_diags
                                 .into_iter()
                                 .filter(|d| {
+                                    // `path:offset: text`; a drive has a `:` too.
                                     d.message
-                                        .split_once(':')
+                                        .split_once(&format!(":{}: ", d.span.start))
                                         .is_some_and(|(p, _)| kept.contains(p))
                                 })
                                 .collect();
@@ -2544,13 +2534,15 @@ impl Engine {
                     analysis.report(k, d, phase::DIRECTIVES);
                     continue;
                 }
-                if texts.contains_key(&directive_key(&text, &base, config.as_ref())) {
-                    // An open document not saved yet: it exists for the editor.
+                // An open document, maybe not saved yet, exists for the editor.
+                let open = texts.contains_key(&directive_key(&text, &base, config.as_ref()));
+                if open && !part {
                     continue;
                 }
-                if let Some(d) =
+                let missing = (!open).then(|| {
                     self.directive_without_target(&text, &base, config.as_ref(), lit.span, part)
-                {
+                });
+                if let Some(d) = missing.flatten() {
                     analysis.report(k, d, phase::DIRECTIVES);
                 } else if part
                     && let Some(target_uri) =
@@ -3885,10 +3877,14 @@ impl Engine {
         if part {
             return None;
         }
-        if let Some(u) = loaded
-            && !u.uri.is_empty()
+        let loaded = loaded.map(|u| &u.uri).or_else(|| {
+            let mut foreign = program.libraries.iter().flat_map(|l| &l.foreign_parts);
+            foreign.find(|(p, _)| key(p) == k).map(|(_, uri)| uri)
+        });
+        if let Some(uri) = loaded
+            && !uri.is_empty()
         {
-            return Some(u.uri.clone());
+            return Some(uri.clone());
         }
         if dartforge_elements::load::has_scheme(uri) {
             return Some(uri.to_string());
@@ -4454,6 +4450,87 @@ mod tests {
         for f in [&a, &c] {
             assert_eq!(shown(&kept, f), shown(&fresh, f), "{}", f.display());
             assert!(!shown(&kept, f).is_empty(), "{}", f.display());
+        }
+        let sdk = SdkLayout::load(&root.join("sdk/lib"), "dartdevc").unwrap();
+        let _ = std::fs::remove_file(dartforge_elements::SdkCache::path(&sdk, "dartdevc"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A file that names another library, or none, is no part of the one that includes
+    /// it, and a change of its `part of` in the editor reloads that library (FE81).
+    #[test]
+    fn resident_sees_a_file_become_a_part() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/tmp-agent/engine-foreign-part-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["sdk/lib/core", "lib", ".dart_tool"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::write(
+            root.join("sdk/lib/libraries.json"),
+            r#"{"dartdevc":{"libraries":{"core":{"uri":"core/core.dart","patches":[]}}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("sdk/lib/core/core.dart"),
+            "class Object {} class bool {} class num {} class int extends num {} class Null {}",
+        )
+        .unwrap();
+        let packages = root.join(".dart_tool/package_config.json");
+        std::fs::write(
+            &packages,
+            r#"{"configVersion":2,"packages":[{"name":"x","rootUri":"../","packageUri":"lib/","languageVersion":"3.6"}]}"#,
+        )
+        .unwrap();
+        let (l, q) = (root.join("lib/l.dart"), root.join("lib/q.dart"));
+        std::fs::write(&l, "part 'q.dart';\nvar x = p;\n").unwrap();
+        let foreign = "part of 'other.dart';\nint p = 1;\n";
+        std::fs::write(&q, foreign).unwrap();
+        let engine = Engine::new(&root.join("sdk/lib")).unwrap();
+        let mut resident = Resident::new();
+        let batch = std::slice::from_ref(&l);
+        let none = HashMap::new();
+        let shown = |r: &AnalysisResult| {
+            let mut v: Vec<(usize, usize, String)> = (r.files[&key(&l)].diags.iter())
+                .map(|d| (d.span.start, d.span.end, d.message.clone()))
+                .collect();
+            v.sort();
+            v
+        };
+        let saved = engine
+            .analyze_with(&root, batch, Some(&packages), &none, &|| false)
+            .unwrap();
+        for (text, errors) in [
+            (foreign, 2),
+            ("part of 'l.dart';\nint p = 1;\n", 0),
+            ("int p = 1;\n", 2),
+            (foreign, 2),
+        ] {
+            let texts = HashMap::from([(key(&q), text.to_string())]);
+            let kept = engine
+                .analyze_resident(
+                    &mut resident,
+                    &root,
+                    batch,
+                    Some(&packages),
+                    &texts,
+                    &|| false,
+                )
+                .unwrap();
+            let fresh = engine
+                .analyze_with(&root, batch, Some(&packages), &texts, &|| false)
+                .unwrap();
+            let found = shown(&kept);
+            assert_eq!(found, shown(&fresh), "{text}");
+            assert_eq!(found.len(), errors, "{text}: {found:?}");
+            if text == foreign {
+                assert_eq!(found, shown(&saved));
+            }
+            if errors > 0 {
+                assert!(found[0].2.contains("'package:x/q.dart'"), "{found:?}");
+            }
         }
         let sdk = SdkLayout::load(&root.join("sdk/lib"), "dartdevc").unwrap();
         let _ = std::fs::remove_file(dartforge_elements::SdkCache::path(&sdk, "dartdevc"));

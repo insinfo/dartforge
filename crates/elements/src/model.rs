@@ -544,6 +544,10 @@ pub struct Library {
     /// The file that included each part (or augmentation) of the library: the
     /// parts tree (`part` inside `part`, `parts-with-imports`).
     pub unit_parents: HashMap<UnitId, UnitId>,
+    /// The files that a `part` directive of this library names and that are not
+    /// parts of it, with their URIs ([`crate::sdk::SdkLayout::only_own_parts`]). They
+    /// are no units of this library, but a change in one may make it a part.
+    pub foreign_parts: Vec<(std::path::PathBuf, String)>,
     /// The scope of each unit when some part has its own imports
     /// (`parts-with-imports`): a file's imports apply to it and to its parts,
     /// and the inner ones hide the outer ones. Empty when only the library file

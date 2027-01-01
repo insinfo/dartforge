@@ -221,8 +221,7 @@ impl GenerationStage for BuildStage {
         v.retain(|p| {
             (p.starts_with(&lib) || p.starts_with(&web))
                 && !hidden.contains(p)
-                && std::fs::read_to_string(p)
-                    .is_ok_and(|t| !t.lines().any(|l| l.trim_start().starts_with("part of")))
+                && std::fs::read_to_string(p).is_ok_and(|t| !dartforge_elements::load::is_part(&t))
         });
         v
     }
