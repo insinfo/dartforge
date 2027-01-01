@@ -718,7 +718,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     fn fits_unchecked(&self, fid: FunctionElementId, got: &Ty, want: &Ty) -> bool {
         self.ctx.proves_subtype(got, want)
             || (!crate::checks::Checks::of_function(self.ctx, fid).downcasts
-                && self.ctx.is_subtype(got, want))
+                && self.ctx.fits_with_check(got, want))
     }
 
     /// `recv.name` through the getter of `m` (of type `ty`), written in place

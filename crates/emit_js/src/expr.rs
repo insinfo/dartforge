@@ -747,7 +747,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             {
                 ty
             }
-            Some(c) if !c.is_dynamic() && c != ty && self.ctx.is_subtype(&c, &ty) => c,
+            Some(c) if !c.is_dynamic() && c != ty && self.ctx.fits_with_check(&c, &ty) => c,
             _ => ty,
         }
     }
@@ -1186,7 +1186,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             // `null as dynamic`: only a type that may refuse `null` checks it.
             let may_fail = js.code != "null"
                 || matches!(expected, Ty::Param { .. })
-                || !self.ctx.is_subtype(&Ty::Null, expected);
+                || !self.ctx.proves_subtype(&Ty::Null, expected);
             if needs_cast && may_fail && self.checks.downcasts {
                 return (self.as_cast(&js, expected), expected.clone());
             }
@@ -1974,7 +1974,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 // Local variable promotion.
                 if let ExprKind::Identifier(n) = &self.expr(*value).kind {
                     if self.lookup_local(n.sym).is_some()
-                        && (self.ctx.is_subtype(&t, &vty) || vty.is_dynamic())
+                        && (self.ctx.proves_subtype(&t, &vty) || vty.is_dynamic())
                     {
                         if *negated {
                             self.negated_promotions.push((n.sym, t.clone()));
@@ -4386,7 +4386,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 continue;
             }
             let on_s = on.subst(&subst);
-            if !self.ctx.is_subtype(recv_nn, &on_s) && !recv_nn.is_dynamic() {
+            if !self.ctx.fits_with_check(recv_nn, &on_s) && !recv_nn.is_dynamic() {
                 continue;
             }
             // The inferred arguments must satisfy the bounds
@@ -4399,7 +4399,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 subst.get(&p.id).is_none_or(|a| {
                     a.is_dynamic()
                         || matches!(a, Ty::Fn { type_params, .. } if !type_params.is_empty())
-                        || self.ctx.is_subtype(a, &p.bound.subst(&subst))
+                        || self.ctx.fits_with_check(a, &p.bound.subst(&subst))
                 })
             });
             if !within_bounds {
@@ -4432,7 +4432,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         .with_tops(&top);
                     let on_s = on_s.with_tops(&top);
                     let order = |a: &Ty, b: &Ty| {
-                        let (ab, ba) = (self.ctx.is_subtype(a, b), self.ctx.is_subtype(b, a));
+                        let (ab, ba) = (
+                            self.ctx.fits_with_check(a, b),
+                            self.ctx.fits_with_check(b, a),
+                        );
                         ab.cmp(&ba)
                     };
                     order(&on_s, &bon)
@@ -6985,7 +6988,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         // Promotion by assignment: a `dynamic`/nullable local takes the value's type when compatible.
                         if lty.is_nullable()
                             && !lty.is_dynamic()
-                            && self.ctx.is_subtype(vty, &lty)
+                            && self.ctx.fits_with_check(vty, &lty)
                             && !vty.is_dynamic()
                             && !matches!(vty, Ty::Null)
                         {

@@ -1458,8 +1458,13 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
                     .filter_map(|st| ctx.lookup_member(st, &name, false, library))
                     .map(|m| ctx.member_ty(&m))
                     .collect();
+                // Two generic functions are not proved to agree.
                 sigs.iter()
-                    .find(|t| sigs.iter().all(|u| ctx.is_subtype(t, u)))
+                    .find(|t| sigs.iter().all(|u| ctx.proves_subtype(t, u)))
+                    .or_else(|| {
+                        sigs.iter()
+                            .find(|t| sigs.iter().all(|u| ctx.fits_with_check(t, u)))
+                    })
                     .or_else(|| sigs.first())
                     .cloned()
                     .unwrap_or(Ty::Dynamic)
