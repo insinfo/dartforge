@@ -1,0 +1,113 @@
+# The functions of the runtime that call an address from memory or from a parameter, which the
+# call graph of `scripts/check-effects.py` cannot follow. One row per function, without the
+# generic arguments; the closures of a function are one row.
+#   macos linux windows wasm   how many of these calls it has, without optimization
+#   effects   what the called code may do: collects, throws, runs_dart, all, or - for none
+#   reason    why that is all
+# A function without a row, another number of calls and a row that matches nothing are errors.
+# name	macos	linux	windows	wasm	effects	reason
+abi::dart_apply	0	0	0	2	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_r0_invoke	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_r0_invoke::{closure}	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_r1_invoke	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_r1_invoke::{closure}	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_r2_invoke	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_r2_invoke::{closure}	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_r3_invoke	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_r3_invoke::{closure}	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_r4_invoke	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_r4_invoke::{closure}	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_r5_invoke	1	1	1	0	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_r5_invoke::{closure}	1	1	1	0	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_r7_invoke	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_r7_invoke::{closure}	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_v0	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_v0::{closure}	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_v1	1	1	1	0	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_v1::{closure}	1	1	1	0	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_v2	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_v2::{closure}	1	1	1	1	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_v3	1	1	1	0	runs_dart	the calls of generated code; each row that reaches them
+abi::dart_v3::{closure}	1	1	1	0	runs_dart	the calls of generated code; each row that reaches them
+dartforge_init	1	1	1	1	all	runs the initialization of the program
+dartforge_publish_generation	4	4	4	4	all	runs the registration of a new generation
+std::thread::local::LocalKey::try_with	1	1	1	1	-	the first value of a thread local, mentioned by its key
+abi::remove_live_isolate	1	1	1	1	all	an action another thread asked for
+abi::serve_safepoints	1	1	1	0	all	an action another thread asked for
+abi::unmark_main_isolate	1	1	1	1	all	an action another thread asked for
+dartforge_api_post_cobject	1	1	1	1	-	the finalizer of external bytes, which may not call Dart
+abi::dartforge_api_new_native_port::{closure}	1	1	1	1	-	the handler of a port, in a thread of its own
+dartforge_register_table	1	1	1	1	-	a generated function that returns the address of a constant
+dartforge_register_tables	1	1	1	1	-	a generated function that returns the address of a constant
+abi::re_match::{closure}	2	2	2	2	-	a matcher of this crate, which reads a text
+abi::allocate_attachment	1	1	1	1	collects	`recompile`, which allocates the object of a regular expression
+abi::post	1	1	1	1	-	what `open_native_port` stored: each of its callers hands the message to another thread
+abi::fsevents::Watcher::watch_path	4	0	0	0	-	CoreServices, found with `dlsym`
+abi::fsevents::stop	3	0	0	0	-	CoreServices, found with `dlsym`
+abi::io_windows::finish_accept	0	0	1	0	-	a function of Winsock, found with `WSAIoctl`
+abi::io_windows::issue_accept	0	0	1	0	-	a function of Winsock, found with `WSAIoctl`
+abi::io_windows::issue_disconnect	0	0	1	0	-	a function of Winsock, found with `WSAIoctl`
+abi::io_windows::start_connect	0	0	1	0	-	a function of Winsock, found with `WSAIoctl`
+heap::Heap::arc_settle	2	2	2	2	-	a native finalizer, which as in the VM may not touch the heap nor call Dart
+heap::Heap::drain_arc	2	2	2	2	-	a native finalizer, which as in the VM may not touch the heap nor call Dart
+heap::Heap::run_collection	2	2	2	2	-	a native finalizer, which as in the VM may not touch the heap nor call Dart
+heap::Heap::shutdown_finalizers	1	1	1	1	-	a native finalizer, which as in the VM may not touch the heap nor call Dart
+heap::Heap::sync_arc	2	2	2	2	-	a native finalizer, which as in the VM may not touch the heap nor call Dart
+heap::Heap::arc_observe	1	1	1	1	-	a function of this crate, or a generated one that only counts
+heap::Heap::check_arc::{closure}	1	1	1	1	-	a function of this crate, or a generated one that only counts
+heap::Heap::hold_dead_candidates	1	1	1	1	-	a function of this crate, or a generated one that only counts
+heap::Heap::prompt_die	1	1	1	1	-	a function of this crate, or a generated one that only counts
+arc::ArcHeapState::add_candidate	1	1	1	1	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::add_candidate::{closure}	1	1	1	1	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::alive	1	1	1	1	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::audit_with	1	1	1	1	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::collect_cycles_in	8	8	8	8	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::collect_cycles_in::{closure}	2	2	2	2	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::dead	1	1	1	1	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::decide_young	1	1	1	1	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::decide_young::{closure}	1	1	1	1	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::discard_located	5	5	5	5	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::drain_zeros	3	3	3	3	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::mark_side_edges	1	1	1	1	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::meta	1	1	1	1	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::protect	1	1	1	1	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::purge_dead_candidates	1	1	1	1	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::purge_dead_candidates::{closure}	1	1	1	1	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::register_live_with	2	2	2	2	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::register_live_with::{closure}	2	2	2	2	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::release	1	1	1	1	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::release::{closure}	1	1	1	1	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::resume_deferred	1	1	1	1	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::retain_if_registered	1	1	1	1	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::review	1	1	1	1	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+arc::ArcHeapState::set_snapshot	1	1	1	1	-	`prompt_word` or `block_without_refs` of this crate, which read a header
+<space::ObjectSpace as core::ops::drop::Drop>::drop	1	1	1	1	-	a function of this crate that gives back the memory of a block
+space::ObjectSpace::release_dead	1	1	1	1	-	a function of this crate that gives back the memory of a block
+space::ObjectSpace::release_dead_out_of_line::{closure}	1	1	1	1	-	a function of this crate that gives back the memory of a block
+space::ObjectSpace::young_handed_out	2	2	2	2	-	a function of this crate that gives back the memory of a block
+space::ObjectSpace::young_marked::{closure}	1	1	1	1	-	a function of this crate that gives back the memory of a block
+<&dyn rustls::crypto::KeyProvider as core::fmt::Debug>::fmt	1	1	1	0	-	the tables of `std`, whose values this crate makes
+<&dyn rustls::crypto::SecureRandom as core::fmt::Debug>::fmt	1	1	1	0	-	the tables of `std`, whose values this crate makes
+<&dyn rustls::crypto::SupportedKxGroup as core::fmt::Debug>::fmt	1	1	1	0	-	the tables of `std`, whose values this crate makes
+<alloc::boxed::Box as core::iter::traits::iterator::Iterator>::next	1	1	1	1	-	the tables of `std`, whose values this crate makes
+<alloc::boxed::Box as core::ops::function::Fn>::call	1	1	1	1	-	the tables of `std`, whose values this crate makes
+core::fmt::Formatter::write_fmt	1	1	1	1	-	the tables of `std`, whose values this crate makes
+core::io::error::Error::is_interrupted	1	1	1	1	-	the tables of `std`, whose values this crate makes
+core::io::error::Error::kind	1	1	1	0	-	the tables of `std`, whose values this crate makes
+core::ptr::drop_glue	1	1	1	1	-	the tables of `std`, whose values this crate makes
+<heap::HeapGraph as arc::ArcGraph>::edges	1	1	1	1	-	an argument `&dyn Fn`, mentioned by the function that makes it
+<heap::HeapGraph as arc::ArcGraph>::take_edges	1	1	1	1	-	an argument `&dyn Fn`, mentioned by the function that makes it
+<heap::HeapGraph as arc::ArcGraph>::take_edges::{closure}	2	2	2	2	-	an argument `&dyn Fn`, mentioned by the function that makes it
+abi::block_node	1	1	1	1	-	an argument `&dyn Fn`, mentioned by the function that makes it
+abi::block_node::{closure}	3	3	3	3	-	an argument `&dyn Fn`, mentioned by the function that makes it
+abi::fixed_list_node::{closure}	1	1	1	1	-	an argument `&dyn Fn`, mentioned by the function that makes it
+abi::ring_consume::{closure}	1	1	1	0	-	an argument `&dyn Fn`, mentioned by the function that makes it
+abi::ring_fill::{closure}	1	1	1	0	-	an argument `&dyn Fn`, mentioned by the function that makes it
+hashbrown::raw::RawTableInner::find_or_find_insert_index_inner	1	1	1	0	-	an argument `&dyn Fn`, mentioned by the function that makes it
+hashbrown::raw::RawTableInner::rehash_in_place	1	1	1	1	-	an argument `&dyn Fn`, mentioned by the function that makes it
+heap::Heap::arc_drain_zeros	1	1	1	1	-	an argument `&dyn Fn`, mentioned by the function that makes it
+heap::Heap::ref_positions	3	3	3	3	-	an argument `&dyn Fn`, mentioned by the function that makes it
+heap::Heap::visit_attachment_edges	1	1	1	1	-	an argument `&dyn Fn`, mentioned by the function that makes it
+heap::Heap::visit_strong_references::{closure}	1	1	1	1	-	an argument `&dyn Fn`, mentioned by the function that makes it
+heap::visit_frame	3	3	3	0	-	an argument `&dyn Fn`, mentioned by the function that makes it
+__rust_try	2	2	3	0	-	`catch_unwind`, whose closure is mentioned by the caller

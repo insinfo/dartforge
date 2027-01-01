@@ -501,7 +501,7 @@ fn pure(inst: &Instruction) -> bool {
 /// either, but its place is its meaning: the object lives up to there. Those that
 /// allocate (boxes, strings, SIMD) are removable like an object allocation;
 /// `@df.string_hash` only fills the hash cache.
-fn pure_helper(name: &str) -> bool {
+pub(crate) fn pure_helper(name: &str) -> bool {
     name.starts_with("df.")
         && !name.contains("write")
         && !matches!(name, "df.list_grow" | "df.keep_alive")
