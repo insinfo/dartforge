@@ -158,6 +158,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
 | N189 função instanciada com um tipo de função genérico | feito | Resultado errado sem aviso: em `make<U Function<U>(U)>`, as variáveis do argumento ficavam ligadas à função em volta do parâmetro trocado, e o tipo da função obtida saía outro. Caso: `corpus/js` 832. |
 | N188 tipo genérico sem argumentos dentro de um tipo | feito | Resultado errado sem aviso: `Box`, com `class Box<T extends num>`, valia `Box<dynamic>` dentro de um tipo de função, e um tipo de extensão sem argumentos em `is`, `as` e padrões também, em vez de usar o limite do parâmetro. Caso: `corpus/js` 840. |
 | N190 tipo padrão de um limite em posição de parâmetro | feito | Resultado errado: com `class C<T extends void Function(T)>`, `C` valia `C<(dynamic) => void>`; o certo é `C<(Never) => void>`. A chamada dinâmica de função genérica sem argumentos de tipo usa o mesmo tipo padrão e confere o limite, com `TypeError`. Caso: `corpus/js` 841. |
+| N181 `toStringAsExponential()` sem argumento | feito | Resultado errado sem aviso: no empate entre dois candidatos mais curtos, arredondava para cima (`1.6582067800885623e+15`); a VM fica com o par, como em `toString()`. Os dois usam agora a mesma conversão. Caso: `corpus/js` 842. |
 
 ## JIT
 
