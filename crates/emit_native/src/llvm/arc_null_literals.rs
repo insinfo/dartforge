@@ -369,6 +369,93 @@ fn malformed_types_order_duplicate_ids_and_cross_block_facts_are_refused() {
     assert!(!knows(&wrong_return));
 }
 
+/// The fact goes to the blocks that only its block leads to, and stops where another
+/// path arrives: there the value may not be the one that ran.
+#[test]
+fn a_fact_follows_the_only_path_from_its_block() {
+    let mut f = produced(
+        Instruction::Box {
+            op: Operand::Constant(Constant::Int(9)),
+            from: Type::I64,
+        },
+        Type::Ref,
+    )
+    .functions
+    .remove(0);
+    let block = |id: u32, terminator: Terminator| BasicBlock {
+        id: BlockId(id),
+        instructions: vec![],
+        terminator,
+    };
+    f.blocks[0].terminator = Terminator::CondBranch {
+        cond: Operand::Constant(Constant::Bool(true)),
+        then_block: BlockId(1),
+        else_block: BlockId(2),
+    };
+    f.blocks.extend([
+        block(1, Terminator::Branch(BlockId(3))),
+        block(2, Terminator::Branch(BlockId(4))),
+        block(3, Terminator::Branch(BlockId(4))),
+        block(4, Terminator::Return(None)),
+        // Nothing leads here.
+        block(5, Terminator::Return(None)),
+    ]);
+    let known = |f: &Function| {
+        let proof = super::arc_immediates::ImmediateRefs::new(f, true);
+        (1..6)
+            .filter(|b| proof.contains(&Operand::Val(ValueId(0)), BlockId(*b), 0))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(known(&f), [1, 2, 3]);
+    // Two ways lead to 1 now: nothing is known there, nor in 3, after it.
+    f.blocks[3].terminator = Terminator::Branch(BlockId(1));
+    assert_eq!(known(&f), [2, 4]);
+}
+
+/// A constant box is one line, without the blocks of the inline box: a `phi` after it
+/// names the block where it is, and the one of a variable box, the last of its blocks.
+#[test]
+fn a_phi_after_a_box_names_the_block_that_exists() {
+    let boxed = |n: Operand| Instruction::CallRuntime {
+        name: "dartforge_arc_box_int_owned_v1".into(),
+        args: vec![(n, Type::I64)],
+        ret_ty: Type::Ref,
+    };
+    let program = |n: Operand, before: Option<Instruction>| {
+        let mut module = produced(boxed(n), Type::Ref);
+        let f = &mut module.functions[0];
+        if let Some(before) = before {
+            let first = (ValueId(7), before, Type::Ref);
+            f.blocks[0].instructions.insert(0, first);
+        }
+        f.params = vec![(ValueId(8), "n".into(), Type::I64)];
+        f.blocks[0].terminator = Terminator::Branch(BlockId(1));
+        f.blocks.push(BasicBlock {
+            id: BlockId(1),
+            instructions: vec![(
+                ValueId(9),
+                Instruction::Phi {
+                    ty: Type::Ref,
+                    incoming: vec![(BlockId(0), Operand::Val(ValueId(0)))],
+                },
+                Type::Ref,
+            )],
+            terminator: Terminator::Return(Some(Operand::Val(ValueId(9)))),
+        });
+        LlvmEmitter::new(&module).emit_all()
+    };
+    let of_31 = || Operand::Constant(Constant::Int(31));
+    let constant = program(of_31(), None);
+    assert!(constant.contains("%v0 = add i64 0, 63"), "{constant}");
+    assert!(!constant.contains("bi0.fim"), "{constant}");
+    let variable = program(Operand::Val(ValueId(8)), None);
+    assert!(variable.contains("\nbi0.fim:"), "{variable}");
+    assert!(variable.contains("[ %v0, %bi0.fim ]"), "{variable}");
+    // After an instruction that splits the block, the constant is in its last part.
+    let both = program(of_31(), Some(boxed(Operand::Val(ValueId(8)))));
+    assert!(both.contains("[ %v0, %bi7.fim ]"), "{both}");
+}
+
 #[test]
 fn invalid_scalar_operands_are_not_silently_reinterpreted_as_null() {
     for value in [

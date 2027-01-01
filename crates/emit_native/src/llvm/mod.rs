@@ -1,6 +1,7 @@
 //! LLVM IR generator from the native HIR.
 
 mod arc_context;
+mod arc_counts;
 mod arc_ports;
 pub mod c_abi;
 mod debug_info;
@@ -1730,6 +1731,13 @@ impl<'a> LlvmEmitter<'a> {
         };
         self.has_frame = !self.slots.is_empty() || self.check.is_some();
         self.pending_conditions = pending_conditions(func);
+        let counts_out_of_line = if self.arc_tag_guards && self.module.arc_prompt_death {
+            let none = Default::default();
+            let pads = tab.map_or(&none, |t| &t.landing_pads);
+            arc_counts::out_of_line(func, &self.pending_conditions, pads)
+        } else {
+            Default::default()
+        };
         self.has_ctx = self.has_frame
             || Self::requires_explicit_context(func, tab)
             || self.module.checks_deep_stack.contains(&func.symbol);
@@ -1820,7 +1828,8 @@ impl<'a> LlvmEmitter<'a> {
                         && !self.outlined_helpers.iter().any(|h| h == "rti_test")
                     {
                         Some((b.id.0, format!("rt{v}.fim")))
-                    } else if self.prepared_inline_box_int(i) {
+                    } else if self.prepared_inline_box_int(i) && immediate_refs.boxed(*vid).is_none()
+                    {
                         Some((b.id.0, format!("bi{v}.fim")))
                     } else if self.prepared_inline_closure(i) {
                         Some((b.id.0, format!("cl{v}.fim")))
@@ -1876,6 +1885,12 @@ impl<'a> LlvmEmitter<'a> {
             writeln!(self.out, "b{}:", block.id.0).unwrap();
             let block_start = self.out.len();
             block_starts.push(block_start);
+            let (arc_retain_target, arc_release_target) = if counts_out_of_line.contains(&block.id)
+            {
+                (arc_tag_guards::RETAIN_CALL, arc_tag_guards::RELEASE_CALL)
+            } else {
+                (arc_retain_target, arc_release_target)
+            };
             self.current_label = format!("b{}", block.id.0);
             // The landing pad of an `invoke`: whoever unwound up to here left the
             // exception pending and its roots frames (and those of the crossed
@@ -2971,6 +2986,13 @@ impl<'a> LlvmEmitter<'a> {
                         )
                         .unwrap();
                         self.current_label = format!("cl{v}.fim");
+                    }
+                    Instruction::CallRuntime { .. }
+                        if self.prepared_inline_box_int(inst)
+                            && immediate_refs.boxed(ValueId(v)).is_some() =>
+                    {
+                        let bits = immediate_refs.boxed(ValueId(v)).expect("just seen");
+                        writeln!(self.out, "  %v{v} = add i64 0, {bits}").unwrap();
                     }
                     Instruction::CallRuntime { args, .. } if self.prepared_inline_box_int(inst) => {
                         let x = self.coerce(&args[0].0, Type::I64);
@@ -8611,6 +8633,8 @@ impl<'a> LlvmEmitter<'a> {
 const MAP_LEAVES: &[&str] = &[
     arc_tag_guards::RETAIN,
     arc_tag_guards::RELEASE,
+    arc_tag_guards::RETAIN_CALL,
+    arc_tag_guards::RELEASE_CALL,
     "df.body",
     "df.barrier",
     "df.element_barrier",

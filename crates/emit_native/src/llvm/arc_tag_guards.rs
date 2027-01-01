@@ -4,6 +4,9 @@ use std::fmt::Write;
 
 pub(super) const RETAIN: &str = "df.arc_retain_ref";
 pub(super) const RELEASE: &str = "df.arc_release_ref";
+/// [`RETAIN`] and [`RELEASE`] of [`prompt_helpers`] as one call (`arc_counts.rs`).
+pub(super) const RETAIN_CALL: &str = "df.arc_retain_call";
+pub(super) const RELEASE_CALL: &str = "df.arc_release_call";
 
 pub(super) const HELPERS: &str = r#"
 define internal void @df.arc_retain_ref(i64 %value) alwaysinline nounwind "gc-leaf-function" {
@@ -212,7 +215,16 @@ no:
         word = word("yes", "no"),
         live = arc_word::LIVE,
     );
-    retain + &release + &store_ok + &counted
+    let calls = [(RETAIN_CALL, RETAIN), (RELEASE_CALL, RELEASE)].map(|(name, helper)| {
+        format!(
+            r#"define internal void @{name}(i64 %value) noinline nounwind "gc-leaf-function" {{
+  call void @{helper}(i64 %value)
+  ret void
+}}
+"#
+        )
+    });
+    retain + &release + &calls.concat() + &store_ok + &counted
 }
 
 /// [`prompt_helpers`]'s test that a value's inline retain is a plain count.
