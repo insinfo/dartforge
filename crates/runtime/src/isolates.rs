@@ -24,8 +24,9 @@
 // pending exception cannot be caught (`exceptions.rs`). Control is served between
 // events and also at the safepoint of each loop iteration
 // ([`dartforge_safepoint`], the role of the VM's stack check): an immediate
-// `kill` or a `ping` reach an isolate stuck in a loop without events; a `kill`
-// with `beforeNextEvent` waits for the current event to finish.
+// `kill` or `ping` reach an isolate stuck in a loop without events; those
+// with `beforeNextEvent` wait for the current event to finish
+// ([`ends_before_next_event`]).
 
 /// `Isolate.immediate` (the priority of `kill` and `ping`).
 const IMMEDIATE_PRIORITY: i64 = 0;
@@ -92,6 +93,8 @@ struct IsolateState {
     /// The accepted `kill` is immediate (`Isolate.immediate`): a loop's safepoint
     /// unwinds the isolate without waiting for the event loop (J01).
     shut_down_now: bool,
+    /// The `ping` and `kill` messages that wait for the current event to finish.
+    before_next_event: std::collections::VecDeque<Graph>,
 }
 
 thread_local! {
@@ -125,6 +128,7 @@ fn with_state<R>(f: impl FnOnce(&mut IsolateState) -> R) -> R {
                 error_listeners: Vec::new(),
                 shut_down: false,
                 shut_down_now: false,
+                before_next_event: std::collections::VecDeque::new(),
             }
         });
         f(e)
@@ -185,7 +189,7 @@ fn copy_to_other_isolate(value: i64) -> Option<Graph> {
 // ---------------------------------------------------------------------------
 // The control port.
 
-/// Serves the pending control messages.
+/// Serves the pending control messages; those for the end of the event wait for it.
 fn serve_control() {
     // A WebAssembly module has a single isolate and no ports (`dart:isolate`
     // throws `UnsupportedError`, as in dart2wasm): nothing to serve.
@@ -193,17 +197,54 @@ fn serve_control() {
         return;
     }
     while let Some(g) = next_control() {
-        with_control_message(&g, handle_control_message);
+        let waits = with_control_message(&g, |msg| {
+            let waits = waits_for_the_event(msg);
+            if !waits {
+                handle_control_message(msg);
+            }
+            waits
+        });
+        if waits {
+            with_state(|e| e.before_next_event.push_back(g));
+        }
     }
 }
 
-/// Whether the isolate must end (`kill`).
-fn isolate_ended() -> bool {
+/// A `ping` or `kill` (`[0, type, …, priority]`) that is not immediate: it is served
+/// when control is back in the event loop, in the order of arrival.
+fn waits_for_the_event(msg: i64) -> bool {
+    let items = control_items(msg);
+    let int = |i: usize| items.get(i).and_then(|v| int_from(*v));
+    matches!(int(1), Some(OOB_PING | OOB_KILL)) && int(3).is_some_and(|p| p != IMMEDIATE_PRIORITY)
+}
+
+/// The event loop is between two events: serves the messages that waited for it, up
+/// to a `kill`. Returns whether the isolate must end.
+fn ends_before_next_event() -> bool {
     // A WebAssembly module has a single isolate, which nobody kills.
     if cfg!(target_arch = "wasm32") {
         return false;
     }
-    ISOLATE.with(|i| i.borrow().as_ref().is_some_and(|e| e.shut_down))
+    loop {
+        let message = ISOLATE.with(|i| match i.borrow_mut().as_mut() {
+            Some(e) if e.shut_down => Err(true),
+            Some(e) => e.before_next_event.pop_front().ok_or(false),
+            None => Err(false),
+        });
+        match message {
+            Ok(g) => with_control_message(&g, handle_control_message),
+            Err(ended) => return ended,
+        }
+    }
+}
+
+/// Whether some message waits for the current event to finish.
+fn waits_before_next_event() -> bool {
+    ISOLATE.with(|i| {
+        i.borrow()
+            .as_ref()
+            .is_some_and(|e| !e.before_next_event.is_empty())
+    })
 }
 
 /// Keeps the owner of the materialized message until handling ends. Publication in
@@ -258,12 +299,14 @@ mod tests_control_owner {
             send_kill(None, IMMEDIATE_PRIORITY);
             send_kill(Some(cap + 1), IMMEDIATE_PRIORITY);
             serve_control();
-            assert!(!isolate_ended());
+            assert!(!ends_before_next_event());
             assert_eq!(dartforge_exception_pending(), 0);
             // Before the next event: the code after the call still runs.
             send_kill(Some(cap), 1);
             serve_control();
-            assert!(isolate_ended());
+            assert!(waits_before_next_event());
+            assert!(!with_state(|e| e.shut_down));
+            assert!(ends_before_next_event());
             assert_eq!(dartforge_exception_pending(), 0);
             send_kill(Some(cap), IMMEDIATE_PRIORITY);
             assert_eq!(dartforge_exception_pending(), 1);
@@ -437,18 +480,22 @@ mod tests_control_owner {
     }
 }
 
-/// `IsolateMessageHandler::HandleLibMessage`: `[0, type, …]`.
-fn handle_control_message(msg: i64) {
-    use crate::heap::Value;
-    // The message is a core list (`lists.rs`): the elements unboxed, in the
-    // storage's form.
-    let items: Vec<Value> = HEAP.with(|h| {
+/// The elements of a control message: a core list (`lists.rs`), unboxed in the
+/// storage's form.
+fn control_items(msg: i64) -> Vec<crate::heap::Value> {
+    HEAP.with(|h| {
         let h = h.borrow();
         if !crate::layout::is_object(msg) || !h.is_list(msg) {
             return Vec::new();
         }
         (0..h.list_len(msg)).map(|i| h.list_get(msg, i)).collect()
-    });
+    })
+}
+
+/// `IsolateMessageHandler::HandleLibMessage`: `[0, type, …]`.
+fn handle_control_message(msg: i64) {
+    use crate::heap::Value;
+    let items = control_items(msg);
     let Some(ty) = items.get(1).and_then(|v| int_from(*v)) else {
         return;
     };
@@ -481,8 +528,6 @@ fn handle_control_message(msg: i64) {
         }
         OOB_PING => {
             let Some(port) = id(2) else { return };
-            // Both priorities answer here: control is served between events,
-            // before the next one.
             let response = value(4);
             if let Ok(g) = copy_to_graph(response, false) {
                 post(port, g);

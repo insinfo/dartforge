@@ -1395,7 +1395,7 @@ pub struct IsolateQueue {
     /// (`Context::interrupt`), or 0 after it ended. A control message
     /// sets it: the generated code reads it at the safepoint of each loop
     /// iteration and calls [`dartforge_safepoint`], which serves the control without
-    /// waiting for the next event — an immediate `kill` or a `ping` reach
+    /// waiting for the next event — an immediate `kill` or `ping` reach
     /// an isolate stuck in a loop without events, like the VM's stack
     /// check. The mutex guarantees nobody writes after the thread zeroed it.
     interrupt: std::sync::Mutex<usize>,

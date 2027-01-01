@@ -365,6 +365,9 @@ fn event_ready_without_timers() -> bool {
     if HEAP.with(|heap| !heap.borrow().ready_finalizations.is_empty()) {
         return true;
     }
+    if waits_before_next_event() {
+        return true;
+    }
     if QUEUE.with(|queue| {
         let messages = queue.messages.lock().unwrap_or_else(|e| e.into_inner());
         !messages.normal.is_empty()
@@ -623,7 +626,18 @@ pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
                 continue;
             }
         }
-        // 1b. The ready finalizations (`Finalizer`, `finalizers.rs`): in the
+        // 2. The requests at the safepoint (the publication of a JIT reload,
+        //    `ports.rs`) and the control messages (`isolates.rs`), between one
+        //    event and the next, with those that waited for the event. In the VM
+        //    the latter are in front of the queue.
+        if has_requests() {
+            serve_safepoints();
+            serve_control();
+        }
+        if ends_before_next_event() {
+            return;
+        }
+        // 2b. The ready finalizations (`Finalizer`, `finalizers.rs`): in the
         //     VM they arrive as a message to the isolate; here, between events.
         if let Some((frame, action)) = start_finalization() {
             threw = false;
@@ -631,16 +645,7 @@ pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
             finish_finalization(frame);
             continue;
         }
-        // 2. The requests at the safepoint (the publication of a JIT reload,
-        //    `ports.rs`) and the control messages (`isolates.rs`), between one
-        //    event and the next; when paused, the isolate only serves those two.
-        if has_requests() {
-            serve_safepoints();
-            serve_control();
-        }
-        if isolate_ended() {
-            return;
-        }
+        // A paused isolate runs no event.
         if paused_isolate() {
             wait_message(None, true);
             continue;
@@ -1512,6 +1517,7 @@ mod tests_event_deadline_snapshot {
                 error_listeners: vec![],
                 shut_down: false,
                 shut_down_now: false,
+                before_next_event: Default::default(),
             }));
         });
         assert_eq!(dartforge_native_DartForge_event_next_deadline_micros(), -1);
