@@ -280,3 +280,14 @@ fn a_callback_that_leaves_the_isolate_ends_its_code() {
         Duration::from_secs(60),
     );
 }
+
+#[test]
+#[ignore = "compiles with the source-built SDK and links with Clang; runs in the CI of each system"]
+fn names_with_a_zero_character_are_refused() {
+    compile_and_run(
+        "names_with_zero",
+        &[],
+        &include_str!("fixtures/names_with_zero.txt").replace("\r\n", "\n"),
+        Duration::from_secs(120),
+    );
+}

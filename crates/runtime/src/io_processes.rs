@@ -574,6 +574,13 @@ pub extern "C" fn dartforge_native_Process_Start(
             }
         }
     };
+    // Names, arguments and variables with a zero character are refused.
+    let all = [&path_b].into_iter().chain(&args).chain(&dir).chain(env_vars.iter().flatten());
+    if all.into_iter().any(|t| t.contains(&0)) {
+        let e = OsError::from_code(os_code::INVALID);
+        start_failure(status, e.code, &e.message);
+        return 0;
+    }
     match start_process(&path_b, &args, dir.as_deref(), env_vars.as_deref(), mode.clamp(0, 3)) {
         Ok(r) => {
             if mode_with_stdio(mode) {

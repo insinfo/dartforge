@@ -260,6 +260,10 @@ impl OsAddress {
 
     /// A Unix domain address (`sockaddr_un`).
     fn from_unix_path(file_path: &[u8]) -> IoResult<OsAddress> {
+        // Linux's abstract names start with a zero and are not names of files.
+        if !(cfg!(any(target_os = "linux", target_os = "android")) && file_path.first() == Some(&0)) {
+            checked_name(file_path)?;
+        }
         if file_path.len() >= network_only::UNIX_PATH_SIZE {
             return Err(OsError::from_code(network_only::EINVAL));
         }

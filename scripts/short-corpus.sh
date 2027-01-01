@@ -60,4 +60,5 @@ for suite in js native; do
   run "optimized-$suite" 1 --native --optimize --exec-limit 120 --corpus "$work/$suite"
   run "optimized-gc-stress-$suite" 1 --native --optimize --gc-stress --exec-limit 120 --corpus "$work/$suite"
 done
+cargo test --locked --release -p dartforge-cli --features native,jit --test io_regression -- --include-ignored || bad=1
 exit $bad

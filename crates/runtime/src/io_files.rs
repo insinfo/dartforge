@@ -237,14 +237,29 @@ fn bytes_from_value_list(heap: &Heap, h: i64) -> Vec<u8> {
         .collect()
 }
 
-/// The path of a `rawPath` (a NUL-terminated UTF-8 `Uint8List`, the VM's
-/// `DartUtils::GetNativeTypedDataArgument`): the bytes up to the NUL.
-fn path_bytes(raw: i64) -> Vec<u8> {
-    let mut b = typed_list_bytes(raw).unwrap_or_default();
-    if let Some(end) = b.iter().position(|&c| c == 0) {
-        b.truncate(end);
+/// The name `b`, given by the program: the names of files with a zero character
+/// are refused. Every name passes here before any system call.
+fn checked_name(b: &[u8]) -> IoResult<&[u8]> {
+    if b.contains(&0) {
+        return Err(OsError { code: -1, message: "file name contained an unexpected NUL byte".to_string() });
     }
-    b
+    Ok(b)
+}
+
+/// A `rawPath` of `dart:io` without the zero that ends it
+/// (`FileSystemEntity._toNullTerminatedUtf8Array`).
+fn without_terminator(raw: &[u8]) -> &[u8] {
+    raw.strip_suffix(&[0]).unwrap_or(raw)
+}
+
+fn checked_raw_name(raw: &[u8]) -> IoResult<&[u8]> {
+    checked_name(without_terminator(raw))
+}
+
+/// The path of a `rawPath` in bytes.
+fn path_bytes(raw: i64) -> IoResult<Vec<u8>> {
+    let b = typed_list_bytes(raw).unwrap_or_default();
+    Ok(checked_raw_name(&b)?.to_vec())
 }
 
 
@@ -260,13 +275,14 @@ fn path_bytes_of(p: &std::path::Path) -> Vec<u8> {
 }
 
 /// The path of a Dart `rawPath`.
-fn raw_path(raw: i64) -> std::path::PathBuf {
-    path_from_bytes(&path_bytes(raw))
+fn raw_path(raw: i64) -> IoResult<std::path::PathBuf> {
+    let b = typed_list_bytes(raw).unwrap_or_default();
+    Ok(path_from_bytes(checked_raw_name(&b)?))
 }
 
 /// The path of a Dart `String` (`DartUtils::GetNativeStringArgument`: UTF-8).
-fn path_text(s: i64) -> std::path::PathBuf {
-    path_from_bytes(&utf8_of_string(s))
+fn path_text(s: i64) -> IoResult<std::path::PathBuf> {
+    Ok(path_from_bytes(checked_name(&utf8_of_string(s))?))
 }
 
 /// The UTF-8 of a Dart `String` (a lone surrogate becomes U+FFFD, as in the VM's
@@ -1110,17 +1126,17 @@ fn stdio_kind(fd: i64) -> IoResult<i64> {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_Exists(_ns: i64, raw: i64) -> i64 {
-    dart_bool(file_exists(&raw_path(raw)))
+    dart_bool(raw_path(raw).is_ok_and(|p| file_exists(&p)))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_Create(_ns: i64, raw: i64, exclusive: u8) -> i64 {
-    dart_true_or_error(create_file(&raw_path(raw), exclusive != 0))
+    dart_true_or_error(raw_path(raw).and_then(|p| create_file(&p, exclusive != 0)))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_CreateLink(_ns: i64, raw: i64, target: i64) -> i64 {
-    dart_null_or_error(create_link(&raw_path(raw), &path_text(target)))
+    dart_null_or_error(raw_path(raw).and_then(|p| create_link(&p, &path_text(target)?)))
 }
 
 /// `File_CreatePipe`: `[pointer of read_side, pointer of write_side]`.
@@ -1152,63 +1168,63 @@ fn create_pipe() -> IoResult<(i64, i64)> {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_LinkTarget(_ns: i64, raw: i64) -> i64 {
-    dart_or_error(link_target(&raw_path(raw)), |b| dart_string_from_bytes(&b))
+    dart_or_error(raw_path(raw).and_then(|p| link_target(&p)), |b| dart_string_from_bytes(&b))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_Delete(_ns: i64, raw: i64) -> i64 {
-    dart_true_or_error(delete_file(&raw_path(raw)))
+    dart_true_or_error(raw_path(raw).and_then(|p| delete_file(&p)))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_DeleteLink(_ns: i64, raw: i64) -> i64 {
-    dart_true_or_error(delete_link(&raw_path(raw)))
+    dart_true_or_error(raw_path(raw).and_then(|p| delete_link(&p)))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_Rename(_ns: i64, raw: i64, new: i64) -> i64 {
-    dart_true_or_error(rename_file(&raw_path(raw), &path_text(new)))
+    dart_true_or_error(raw_path(raw).and_then(|p| rename_file(&p, &path_text(new)?)))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_RenameLink(_ns: i64, raw: i64, new: i64) -> i64 {
-    dart_true_or_error(rename_link(&raw_path(raw), &path_text(new)))
+    dart_true_or_error(raw_path(raw).and_then(|p| rename_link(&p, &path_text(new)?)))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_Copy(_ns: i64, raw: i64, new: i64) -> i64 {
-    dart_true_or_error(copy_file(&raw_path(raw), &path_text(new)))
+    dart_true_or_error(raw_path(raw).and_then(|p| copy_file(&p, &path_text(new)?)))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_LengthFromPath(_ns: i64, raw: i64) -> i64 {
-    dart_or_error(file_metadata(&raw_path(raw)), |m| dart_int(m.len() as i64))
+    dart_or_error(raw_path(raw).and_then(|p| file_metadata(&p)), |m| dart_int(m.len() as i64))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_LastModified(_ns: i64, raw: i64) -> i64 {
-    dart_or_error(last_modified(&raw_path(raw)), dart_int)
+    dart_or_error(raw_path(raw).and_then(|p| last_modified(&p)), dart_int)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_LastAccessed(_ns: i64, raw: i64) -> i64 {
-    dart_or_error(last_accessed(&raw_path(raw)), dart_int)
+    dart_or_error(raw_path(raw).and_then(|p| last_accessed(&p)), dart_int)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_SetLastModified(_ns: i64, raw: i64, ms: i64) -> i64 {
-    dart_null_or_error(change_instants(&raw_path(raw), None, Some(ms)))
+    dart_null_or_error(raw_path(raw).and_then(|p| change_instants(&p, None, Some(ms))))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_SetLastAccessed(_ns: i64, raw: i64, ms: i64) -> i64 {
-    dart_null_or_error(change_instants(&raw_path(raw), Some(ms), None))
+    dart_null_or_error(raw_path(raw).and_then(|p| change_instants(&p, Some(ms), None)))
 }
 
 /// `File_Open`: the pointer of the open file (an `int`) or the `OSError`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_Open(_ns: i64, raw: i64, mode: i64) -> i64 {
-    dart_or_error(open_file(&raw_path(raw), mode), |d| dart_int(NativeFile::new(d)))
+    dart_or_error(raw_path(raw).and_then(|p| open_file(&p, mode)), |d| dart_int(NativeFile::new(d)))
 }
 
 /// `File_OpenStdio`: the file of standard input/output `fd`.
@@ -1234,23 +1250,23 @@ pub extern "C" fn dartforge_native_File_GetStdioHandleType(fd: i64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_GetType(_ns: i64, raw: i64, follow: u8) -> i64 {
-    dart_int(path_type(&raw_path(raw), follow != 0))
+    dart_int(raw_path(raw).map_or(TYPE_NOT_FOUND, |p| path_type(&p, follow != 0)))
 }
 
 /// `File_Stat`: the `Int64List` of [`statistics`], or the `OSError`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_Stat(_ns: i64, file_path: i64) -> i64 {
-    dart_or_error(statistics(&path_text(file_path)), |d| dart_int64s(&d))
+    dart_or_error(path_text(file_path).and_then(|p| statistics(&p)), |d| dart_int64s(&d))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_AreIdentical(_ns: i64, a: i64, b: i64) -> i64 {
-    dart_or_error(identical(&path_text(a), &path_text(b)), dart_bool)
+    dart_or_error(path_text(a).and_then(|p| identical(&p, &path_text(b)?)), dart_bool)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_File_ResolveSymbolicLinks(_ns: i64, raw: i64) -> i64 {
-    dart_or_error(canonical_path(&raw_path(raw)), |b| dart_string_from_bytes(&b))
+    dart_or_error(raw_path(raw).and_then(|p| canonical_path(&p)), |b| dart_string_from_bytes(&b))
 }
 
 // ---------------------------------------------------------------------------

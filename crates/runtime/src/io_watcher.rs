@@ -150,6 +150,11 @@ pub extern "C" fn dartforge_native_FileSystemWatcher_CloseWatcher(id: i64) {
 /// watch subdirectories: `recursive` is ignored, as in the VM.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_FileSystemWatcher_WatchPath(id: i64, _ns: i64, file_path: i64, events: i64, recursive: u8) -> i64 {
+    let name = utf8_of_string(file_path);
+    if let Err(e) = checked_name(&name) {
+        throw_os_error(&e);
+        return 0;
+    }
     let recursive = recursive != 0;
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
@@ -168,7 +173,7 @@ pub extern "C" fn dartforge_native_FileSystemWatcher_WatchPath(id: i64, _ns: i64
         if events & fs_event::MOVER != 0 {
             mask |= IN_MOVE;
         }
-        let Ok(c) = std::ffi::CString::new(utf8_of_string(file_path)) else {
+        let Ok(c) = std::ffi::CString::new(name) else {
             throw_os_error(&OsError::invalid_argument());
             return 0;
         };
@@ -191,7 +196,7 @@ pub extern "C" fn dartforge_native_FileSystemWatcher_WatchPath(id: i64, _ns: i64
         if events & fs_event::MODIFY_CONTENT != 0 {
             filter_obj |= FILE_NOTIFY_CHANGE_LAST_WRITE;
         }
-        match watch_directory(&String::from_utf8_lossy(&utf8_of_string(file_path)), filter_obj, recursive) {
+        match watch_directory(&String::from_utf8_lossy(&name), filter_obj, recursive) {
             Ok(d) => d,
             Err(e) => {
                 throw_os_error(&e);
@@ -205,7 +210,7 @@ pub extern "C" fn dartforge_native_FileSystemWatcher_WatchPath(id: i64, _ns: i64
         let _ = events;
         // SAFETY: `id` is the live watcher from `InitWatcher`.
         let observer = unsafe { &*(id as *const fsevents::Watcher) };
-        match observer.watch_path(&utf8_of_string(file_path), recursive) {
+        match observer.watch_path(&name, recursive) {
             Ok(no) => no,
             Err(e) => {
                 throw_os_error(&e);
@@ -215,7 +220,7 @@ pub extern "C" fn dartforge_native_FileSystemWatcher_WatchPath(id: i64, _ns: i64
     }
     #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
     {
-        let _ = (id, file_path, events, recursive);
+        let _ = (id, name, events, recursive);
         throw_os_error(&OsError::invalid_argument());
         0
     }
