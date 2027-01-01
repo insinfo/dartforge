@@ -212,6 +212,28 @@ const PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
   }
 "##,
     ),
+    // `RegExp.allMatches` steps over the pair at the end of an empty match, as
+    // on the VM. It looked at the position where the search began: from the
+    // middle of a pair, where the match is before that position, it never
+    // ended (JS209; the development profile has the same correction,
+    // `patch_dart_sdk`).
+    (
+        None,
+        "_internal/js_dev_runtime/private/regexp_helper.dart",
+        r#"              _nextIndex + 1 < string.length &&
+              _isLeadSurrogate(string.codeUnitAt(_nextIndex)) &&
+              _isTrailSurrogate(string.codeUnitAt(_nextIndex + 1))) {"#,
+        r#"              nextIndex + 1 < string.length &&
+              _isLeadSurrogate(string.codeUnitAt(nextIndex)) &&
+              _isTrailSurrogate(string.codeUnitAt(nextIndex + 1))) {"#,
+    ),
+    // The same search gives `String.indexOf` a position before its start.
+    (
+        None,
+        "_internal/js_dev_runtime/private/js_string.dart",
+        "      return (match == null) ? -1 : match.start;\n    }\n    var length = this.length;",
+        "      return (match == null)\n          ? -1\n          : match.start < start\n              ? start\n              : match.start;\n    }\n    var length = this.length;",
+    ),
     // `dart:developer` in production, as in the `developer_patch.dart` of
     // dart2js (3.6.2 and 3.14.5): `inspect` and `log` print nothing, an
     // extension is registered without a debugger attached (twice is an error),

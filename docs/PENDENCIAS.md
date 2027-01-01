@@ -325,6 +325,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
 | JS204 precedência de uma função escrita no lugar da chamada | feito | Resultado errado sem aviso, só em produção: `if (c) return false; return a || b;`, numa função com `prefer-inline`, virava `!c && a || b`, sem os parênteses de `a || b`, e `f(a, b) && c` perdia os do corpo de `f`. As condições levam agora a sua precedência. Caso: `corpus/js` 833. |
 | JS205 função de uma chamada lida depois do `await` dos argumentos | feito | Resultado errado sem aviso, só em produção: em `f(await x)`, com `f` uma variável de nível superior ou estática, a máquina de estados lia `f` depois do `await`, e uma troca feita nesse meio-tempo mudava a função chamada. Caso: `corpus/js` 834. |
 | JS206 getter escrito no lugar da chamada lê o objeto mais de uma vez | feito | Resultado errado sem aviso, só em produção: `bool get same => a == id;` virava `node.a === node.id`, e o getter `a` podia trocar a variável `node` entre as duas leituras. Só repete agora a leitura quando nada no corpo tem efeito, ou quando o objeto é `this`. Caso: `corpus/js` 843. |
+| JS209 `allMatches` com `unicode: true` a partir do meio de um par | feito | Laço sem fim, em desenvolvimento e em produção: depois de um casamento vazio, a biblioteca oficial olha a posição em que a busca começou, e não o fim do casamento (UP107). Pela mesma causa, `String.indexOf` dava uma posição antes do início pedido. As duas correções seguem a VM. Caso: `corpus/js` 838. |
 
 ## Tipos e analisador
 
