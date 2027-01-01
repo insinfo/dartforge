@@ -133,6 +133,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP129 | dartdevc | resultado errado sem aviso | `continue` para o rótulo de um `case` cuja constante repete a de um `case` anterior vai para o anterior | continua no 3.14.5 | — |
 | UP130 | dartdevc | parada de programa válido | um `late` local anulável usado como variável de um `for-in` (`for (name in …)`) é lido como não inicializado | corrigido no 3.14.5 | — |
 | UP97 | CFE | queda do compilador | `for (a[0] in xs)` e `for (h?.f in xs)`, programas inválidos, derrubam o compilador em vez de dar o erro de sintaxe | corrigido no 3.14.5 | não buscada |
+| UP100 | dart2js | resultado errado sem aviso | `<Object?>[1].runtimeType` é `JSArray<dynamic>` e o da lista `const` é `JSArray<Object?>`: dois tipos diferentes para o mesmo | continua no 3.14.5 | não buscado |
+| UP101 | dartdevc | resultado errado sem aviso | `catch (e)` não apanha `null` nem `undefined` lançados pelo JavaScript | continua no 3.14.5 | não buscado |
 | UP108 | CFE | programa inválido aceito | `case E<int>.new():` e `case p.C.new():` compilam e rodam; a gramática só permite uma criação num padrão com `const`, e o `dart analyze` recusa | continua no 3.14.5 | não buscado |
 | UP117 | CFE | queda do compilador | `import 'lib/src%2Fs.dart'`, com a barra escrita como `%2F`, derruba o compilador em vez de achar o arquivo ou dar um erro; o `dart analyze` aceita | continua no 3.14.5 | não buscado |
 | UP119 | CFE | queda do compilador | `import 'dart:core?q'` ou `import 'dart:core#f'`, programas inválidos, derrubam o compilador em vez de dar o erro de biblioteca que não existe | continua no 3.14.5 | não buscado |
@@ -2503,6 +2505,47 @@ void main() {
 - **Actual:** `dart analyze` of 3.6.2 and 3.14.5 says "No issues found!".
 - **Notes:** The same happens with a null-aware tear-off, `m?.make<int>`, in 3.14.5; 3.6.2 reports `unchecked_use_of_nullable_value` there.
 - *Origem:* caso de junção da N193 com a N170, 31/12/2026.
+
+### UP100
+
+**dart2js: the runtime type of `<Object?>[]` is that of `<dynamic>[]`, unless the list is constant**
+
+```dart
+void main() {
+  print(<Object?>[1].runtimeType);
+  print(const <Object?>[1].runtimeType);
+  print(<Object?>[1].runtimeType == const <Object?>[1].runtimeType);
+}
+```
+
+- **Expected:** `Object?` as the type argument of the two lists, and `true`, as in the VM and in dartdevc 3.6.2.
+- **Actual:** in 3.6.2 and 3.14.5, `JSArray<dynamic>`, `JSArray<Object?>` and `false`, from `-O0` to `-O4` in 3.6.2 (3.14.5 checked at `-O1`).
+- **Notes:** a literal whose type argument is a top type probably gets no type at all, and an array without one is read as `JSArray<dynamic>`.
+- *Origem:* the case of JS174 (`corpus/js/797`).
+
+### UP101
+
+**dartdevc: `catch (e)` does not catch a `null` thrown by JavaScript**
+
+```dart
+import 'dart:js_interop';
+
+@JS('eval')
+external JSAny? evaluate(String source);
+
+void main() {
+  try {
+    evaluate('throw null');
+  } catch (e) {
+    print('caught $e');
+  }
+}
+```
+
+- **Expected:** `caught` and a text, as dart2js 3.6.2, which gives `Throw of null ('null' from JavaScript)`: a `catch` without `on` catches everything.
+- **Actual:** in 3.6.2 and 3.14.5 the `null` leaves the `try` and ends the program. So does `undefined`.
+- **Notes:** the clause is compiled as a test of `Object`, which `null` does not pass, and `getThrown` returns the `null` as it is.
+- *Origem:* the case of JS173. Our development profile follows dartdevc; production follows dart2js.
 
 ## Como repetir
 
