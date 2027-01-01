@@ -126,6 +126,110 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
+    /// `a == b` of a constant pattern (`a` is the constant) or of `== b` (`a` is
+    /// the matched value), with `a` of static type `of`. The `==` of a `String`
+    /// belongs to the SDK: identity, length, hash and then the code units.
+    fn constant_equality(
+        &mut self,
+        a: Operand,
+        of: Option<dartforge_types::TypeId>,
+        b: Operand,
+        span: Span,
+    ) -> Operand {
+        let reference = |s: &Self, v: &Operand| s.operand_type(v) == Type::Ref;
+        if of == Some(self.ctx.core.string) && reference(self, &a) && reference(self, &b) {
+            return self.string_equality(a, b);
+        }
+        self.operate(BinaryOp::Eq, a, b, false, span)
+    }
+
+    /// Matching a value against `p` runs no code of the program, and neither
+    /// does a read of the variables it binds, which go into `inner` (the
+    /// variables whose scope is open, as in `statement_without_calls`).
+    ///
+    /// A constant pattern calls the `==` of the constant, whatever the value is:
+    /// that of the SDK, for a constant of the core library and for an enum. A
+    /// relational pattern calls the operator of the value, which then has to be
+    /// an `int`, a `double`, a `bool` or a `String`, and not the one of an extension. An
+    /// object pattern calls its getters.
+    pub(super) fn pattern_without_calls(
+        &self,
+        ast: &ast::Ast,
+        p: PatternId,
+        inner: &mut Vec<SymbolId>,
+    ) -> bool {
+        let ok = self.pattern_without_calls_(ast, p, inner);
+        if !ok { eprintln!("  refused pattern {:?} matched {:?}", ast.pattern(p).kind, self.matched_type(p).map(|t| self.ctx.table.get(t).clone())); }
+        ok
+    }
+    fn pattern_without_calls_(
+        &self,
+        ast: &ast::Ast,
+        p: PatternId,
+        inner: &mut Vec<SymbolId>,
+    ) -> bool {
+        // The `==` of these belongs to the SDK.
+        let plain = |t: Option<dartforge_types::TypeId>| {
+            let c = &self.ctx.core;
+            self.core_value(t) || t == Some(c.null)
+        };
+        let constant = |e: ExprId| {
+            super::members::literal_pattern(ast, e)
+                || matches!(ast.expr(e).kind, ExprKind::Property { .. })
+                    && (plain(self.ctx.get_type(self.unit_id, e))
+                        || super::enums::certified_enum_constant(self.ctx, self.unit_id, e)
+                            .is_some_and(|(c, _)| {
+                                super::enums::enum_identity_operator(self.ctx, c)
+                            }))
+        };
+        match &ast.pattern(p).kind {
+            PatternKind::Wildcard { ty: _ } => true,
+            // A bare name is a constant. One that the body declares is not
+            // known yet.
+            PatternKind::Variable {
+                ty: None,
+                name,
+                var_: false,
+                final_: false,
+            } if self.ctx.symbol_name(name.sym) != "_" => {
+                !inner.contains(&name.sym) && plain(self.named_constant(name.sym).map(|(_, t)| t))
+            }
+            PatternKind::Variable {
+                ty: _,
+                name,
+                var_: _,
+                final_: _,
+            } => {
+                inner.push(name.sym);
+                self.core_value(self.ctx.local_type(self.unit_id, name.span.start))
+            }
+            PatternKind::Constant(e) => constant(*e),
+            PatternKind::Relational { op: _, value } => {
+                let unit = &self.ctx.bodies.units[self.unit_id.0 as usize];
+                self.pattern_static_member(unit.relational_operators.get(&p))
+                    .is_none()
+                    && self.core_value(self.matched_type(p))
+                    && (constant(*value)
+                        || matches!(&ast.expr(*value).kind, ExprKind::Identifier(n)
+                            if !inner.contains(&n.sym)
+                                && plain(self.named_constant(n.sym).map(|(_, t)| t))))
+            }
+            PatternKind::Or(a, b) | PatternKind::And(a, b) => {
+                self.pattern_without_calls(ast, *a, inner)
+                    && self.pattern_without_calls(ast, *b, inner)
+            }
+            PatternKind::Parenthesized(x) | PatternKind::NullCheck(x) => {
+                self.pattern_without_calls(ast, *x, inner)
+            }
+            PatternKind::Object { ty: _, fields } => fields.is_empty(),
+            PatternKind::NullAssert(_)
+            | PatternKind::Cast { .. }
+            | PatternKind::List { .. }
+            | PatternKind::Map { .. }
+            | PatternKind::Record { .. } => false,
+        }
+    }
+
     /// The program class named by an annotated type, if it is one.
     fn type_class(&self, ty: &ast::TypeAnnotation) -> Option<ClassId> {
         let ast::TypeKind::Named { name, .. } = &ty.kind else {
@@ -263,8 +367,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         match &pat.kind {
             PatternKind::Wildcard { ty } => {
                 if let Some(t) = ty {
-                    let v = self.coerce(val_ref, Type::Ref);
-                    let ok = self.test_type(ast.ty(*t), v);
+                    let ok = self.test_type(ast.ty(*t), val_ref);
                     self.require(ok, failure);
                 }
             }
@@ -293,13 +396,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let (constant, of) = self.named_constant(name.sym).unzip();
                 let step = self.comparison_step(BinaryOp::Eq, |_| constant, of, true);
                 let key = self.match_path(key, step);
-                let ok = self.read_once(key, |b| b.operate(BinaryOp::Eq, c, val_ref, false, span));
+                let ok = self.read_once(key, |b| b.constant_equality(c, of, val_ref, span));
                 self.require(ok, failure);
             }
             PatternKind::Variable { ty, name, .. } => {
                 if let Some(t) = ty {
-                    let v = self.coerce(val_ref.clone(), Type::Ref);
-                    let ok = self.test_type(ast.ty(*t), v);
+                    let ok = self.test_type(ast.ty(*t), val_ref.clone());
                     self.require(ok, failure);
                 }
                 if linkage == Linkage::Assign {
@@ -340,7 +442,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         let step =
                             self.comparison_step(BinaryOp::Eq, |b| b.value_key(ast, *e), of, true);
                         let key = self.match_path(key, step);
-                        self.read_once(key, |b| b.operate(BinaryOp::Eq, c, val_ref, false, span))
+                        self.read_once(key, |b| b.constant_equality(c, of, val_ref, span))
                     }
                 };
                 self.require(ok, failure);
@@ -378,7 +480,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         }
                         return b.to_bool(ok);
                     }
+                    // Two numbers as scalars are compared in place, without a box.
+                    let scalars = [&val_ref, &c]
+                        .into_iter()
+                        .all(|v| Self::is_numeric_scalar(b.operand_type(v)));
                     if op == BinaryOp::Eq {
+                        return b.constant_equality(val_ref, of, c, span);
+                    }
+                    if scalars {
                         return b.operate(op, val_ref, c, false, span);
                     }
                     // The operator of the matched value, which may be

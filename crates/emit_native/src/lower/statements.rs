@@ -1128,12 +1128,25 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         list: SymbolId,
         counter: SymbolId,
     ) -> bool {
-        self.statement_without_calls(ast, body, list, &mut vec![counter])
+        let ok = self.statement_without_calls(ast, body, list, &mut vec![counter]);
+        eprintln!("PROOF {} {ok}", self.func.symbol);
+        ok
     }
 
     /// `inner`: the counter and the variables of the body whose scope is open
     /// at `s`, from the outermost to the innermost.
     fn statement_without_calls(
+        &self,
+        ast: &ast::Ast,
+        s: StmtId,
+        list: SymbolId,
+        inner: &mut Vec<SymbolId>,
+    ) -> bool {
+        let ok = self.statement_without_calls_(ast, s, list, inner);
+        if !ok { eprintln!("  refused stmt {:?}", ast.stmt(s).kind); }
+        ok
+    }
+    fn statement_without_calls_(
         &self,
         ast: &ast::Ast,
         s: StmtId,
@@ -1165,23 +1178,45 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     let ok = v
                         .initializer
                         .is_none_or(|e| self.expression_without_calls(ast, e, list, inner))
-                        && self.scalar(self.ctx.local_type(self.unit_id, v.name.span.start));
+                        && self.core_value(self.ctx.local_type(self.unit_id, v.name.span.start));
                     inner.push(v.name.sym);
                     ok
                 })
             }
-            // With a `case`, the getters and operators of the pattern and the
-            // `when` run program code.
+            // The variables of the pattern are seen by the `when` and the first
+            // branch.
             StmtKind::If {
                 condition,
-                case_pattern: None,
-                guard: None,
+                case_pattern,
+                guard,
                 then,
                 else_,
             } => {
-                self.expression_without_calls(ast, *condition, list, inner)
-                    && scope(*then, inner)
-                    && else_.is_none_or(|x| scope(x, inner))
+                let open = inner.len();
+                let ok = self.expression_without_calls(ast, *condition, list, inner)
+                    && case_pattern.is_none_or(|p| self.pattern_without_calls(ast, p, inner))
+                    && guard.is_none_or(|g| self.expression_without_calls(ast, g, list, inner))
+                    && scope(*then, inner);
+                inner.truncate(open);
+                ok && else_.is_none_or(|x| scope(x, inner))
+            }
+            // As an `if` with a `case`. Each case has its own variables; those of
+            // cases that share a body are declared again by the last one.
+            StmtKind::Switch { value, cases } => {
+                self.expression_without_calls(ast, *value, list, inner)
+                    && cases.iter().all(|c| {
+                        let open = inner.len();
+                        let ok = c
+                            .pattern
+                            .is_none_or(|p| self.pattern_without_calls(ast, p, inner))
+                            && c.guard
+                                .is_none_or(|g| self.expression_without_calls(ast, g, list, inner))
+                            && c.body
+                                .iter()
+                                .all(|&x| self.statement_without_calls(ast, x, list, inner));
+                        inner.truncate(open);
+                        ok
+                    })
             }
             StmtKind::Break(None) | StmtKind::Continue(None) => true,
             _ => false,
@@ -1190,12 +1225,37 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// `int`, `double` or `bool` (non-nullable): their operators belong to the
     /// compiler, they are not called.
-    fn scalar(&self, t: Option<dartforge_types::TypeId>) -> bool {
+    pub(super) fn scalar(&self, t: Option<dartforge_types::TypeId>) -> bool {
         let c = &self.ctx.core;
         t.is_some_and(|t| t == c.int || t == c.double || t == c.bool_)
     }
 
+    /// `int`, `double`, `bool`, `String` or one of them with `null`: the `==` belongs to the SDK.
+    pub(super) fn core_value(&self, t: Option<dartforge_types::TypeId>) -> bool {
+        let c = &self.ctx.core;
+        let class = |t| match self.ctx.table.get(t) {
+            dartforge_types::table::Type::Interface { class, .. } => Some(*class),
+            _ => None,
+        };
+        t.and_then(class).is_some_and(|t| {
+            [c.int, c.double, c.bool_, c.string]
+                .iter()
+                .any(|&x| class(x) == Some(t))
+        })
+    }
+
     fn expression_without_calls(
+        &self,
+        ast: &ast::Ast,
+        e: ExprId,
+        list: SymbolId,
+        inner: &[SymbolId],
+    ) -> bool {
+        let ok = self.expression_without_calls_(ast, e, list, inner);
+        if !ok { eprintln!("  refused expr {:?} type {:?} resolved {:?} ext {}", ast.expr(e).kind, self.ctx.get_type(self.unit_id, e).map(|t| self.ctx.table.get(t).clone()), self.ctx.get_resolved(self.unit_id, e), self.accesses_extension(ast, e)); }
+        ok
+    }
+    fn expression_without_calls_(
         &self,
         ast: &ast::Ast,
         e: ExprId,
@@ -1236,13 +1296,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return false;
         }
         match &ast.expr(e).kind {
-            ExprKind::Int(_) | ExprKind::Double(_) | ExprKind::Bool(_) => true,
-            ExprKind::Identifier(n) => local(e, n) && (self.scalar(ty(e)) || is_list(e, n)),
+            ExprKind::Int(_) | ExprKind::Double(_) | ExprKind::Bool(_) | ExprKind::Null => true,
+            ExprKind::String(_) => super::members::literal_pattern(ast, e),
+            ExprKind::Identifier(n) => local(e, n) && (self.core_value(ty(e)) || is_list(e, n)),
             ExprKind::Parenthesized(x) => sub(*x),
             ExprKind::Binary { op, left, right } => {
                 !matches!(op, ast::BinaryOp::IfNull)
-                    && self.scalar(ty(*left))
-                    && self.scalar(ty(*right))
+                    && (self.scalar(ty(*left)) && self.scalar(ty(*right))
+                        || matches!(op, ast::BinaryOp::Eq | ast::BinaryOp::NotEq)
+                            && [*left, *right].into_iter().all(|x| {
+                                self.core_value(ty(x)) || matches!(ast.expr(x).kind, ExprKind::Null)
+                            }))
                     && sub(*left)
                     && sub(*right)
             }
@@ -1252,6 +1316,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 then,
                 else_,
             } => sub(*condition) && sub(*then) && sub(*else_),
+            ExprKind::Switch { value, cases } => {
+                sub(*value)
+                    && cases.iter().all(|c| {
+                        let mut inner = inner.to_vec();
+                        self.pattern_without_calls(ast, c.pattern, &mut inner)
+                            && c.guard
+                                .is_none_or(|g| self.expression_without_calls(ast, g, list, &inner))
+                            && self.expression_without_calls(ast, c.body, list, &inner)
+                    })
+            }
             ExprKind::Index {
                 target,
                 index,
@@ -1998,6 +2072,13 @@ Object? sink;
 int get size => 1;
 set size(int v) {}
 extension on int { int get half => this - 1; }
+extension on bool { bool operator <(bool o) => size > 0; }
+extension on String { bool operator <(String o) => size > 0; int get half => size; }
+enum Kind { a, b }
+class Same { const Same(); static const one = Same(); bool operator ==(Object o) => size > 0; }
+const limit = 9;
+const text = 'x';
+const Object same = Same();
 
 // The body calls nothing.
 int keepsParameter(List<int> xs, int size) { var s = 0; for (var i = 0; i < xs.length; i++) { s += size + 987654; s += xs[i]; } return s; }
@@ -2011,23 +2092,60 @@ class K { int own = 0; K(List<int> xs) { var s = 0; for (var i = 0; i < xs.lengt
   int keepsMethod(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { s += xs[i] + 987654; } return s; }
   int get count => 1;
   int callsMember(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (i > 9) { var count = 0; s += count; } s += count + 987654; } return s; } }
+int keepsRelation(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case > 2 && < limit || == -1) { s += v; } s += 987654; } return s; }
+int keepsConstants(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] case 3 || limit || null || 'x') { s += xs[i]; } else if (i case int()) { s -= 987654; } } return s; }
+int keepsVariable(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] case final size when size > 2) { s += size; } else if (xs[i] case int v && > 1) { s += v + 987654; } } return s; }
+int keepsSwitch(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case < 0: continue; case 1 || limit: s += 1; break; case final size when size > 2: s += size; case 2: case 0: xs[i] = i; default: var size = i; s += size; } s += 987654; } return s; }
+int keepsSwitchValue(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { s += switch (xs[i]) { < 0 => xs[i], final size when size > 2 => size, 1 || limit => switch (i > 2) { true => 1, false => 2 }, _ => 987654 }; } return s; }
+int keepsNullable(List<int?> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; switch (v) { case null: s += 1; case 1 || 2: s += 2; case final w? when w > 5: s += w; } if (v == 3 || i != v || null == v) { s += 987654; } } return s; }
+int keepsObjects(List<Object?> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case 1 || 'x' || Kind.a: s += 1; case int v && > 5: s += v; case Object(): s += 2; } s += 987654; } return s; }
+int keepsEnum(List<Kind> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case Kind.a: s += 1; case Kind.b: s += 2; } s += switch (xs[i]) { Kind.b => 987654, Kind.a => 1 }; } return s; }
+int keepsText(List<String> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v == 'a' || 'b' != v) { s += 1; } if (v case 'c' || text || != 'd') { s += 1; } s += 987654; } return s; }
+int keepsTextSwitch(List<String> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case 'a': s += 1; case text || 'b': s += 2; case final v when v == 'c' && i > 2: s += 3; } s += switch (xs[i]) { 'a' => 1, text => 2, _ => 987654 }; } return s; }
+int keepsNullableText(List<String?> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v == null) { continue; } switch (v) { case 'a': s += 987654; } } return s; }
 int Function(List<int>) keepsClosure() => (xs) { var s = 0; for (var i = 0; i < xs.length; i++) { s += xs[i] + 987654; } return s; };
 
-// The body calls `size` or `half`, or the initializer of a `late` variable.
+// The body calls `size`, `half` or an operator of the program, or the initializer of a `late` variable.
 int callsGetter(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { s += size + 987654; } return s; }
 int callsAfterBlock(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { { var size = 0; s += size; } s += size + 987654; } return s; }
 int callsInElse(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (i > 9) { var size = 0; s += size; } else { s += size + 987654; } } return s; }
 int callsSetter(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (i > 9) { var size = 0; s += size; } size = 987654; } return s; }
 int callsGuard(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case > 0 when v < size) { s += 1; } s += 987654; } return s; }
 int callsPatternGetter(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case int(half: > 0)) { s += 1; } s += 987654; } return s; }
+int callsEquality(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case const Same()) { s += 1; } s += 987654; } return s; }
+int callsEqualityOfName(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case 3 || same) { s += 1; } s += 987654; } return s; }
+int callsOperator(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final b = xs[i] > 3; if (b case < true) { s += 1; } s += 987654; } return s; }
+int callsAfterVariable(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] case final size when size > 2) { s += size; } else { s += size + 987654; } } return s; }
+int callsInSwitch(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case final size when size > 2: s += size; default: s += size; } s += 987654; } return s; }
+int callsInSwitchGuard(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case > 1 when i < size: s += 1; } s += 987654; } return s; }
+int callsInSwitchPattern(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case 1: case same: s += 1; } s += 987654; } return s; }
+int callsBySwitched(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i].half) { case 1: s += 1; } s += 987654; } return s; }
+int callsInSwitchValue(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { s += switch (xs[i]) { final size when size > 2 => size, _ => size }; s += 987654; } return s; }
+int callsInSwitchValueGuard(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { s += switch (xs[i]) { > 1 when i < size => 1, int(half: 3) => 2, _ => 3 }; s += 987654; } return s; }
+int callsOfObject(List<Object> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case == 1: s += 1; } s += 987654; } return s; }
+int callsOfDynamic(List<dynamic> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] case > 1) { s += 1; } s += 987654; } return s; }
+int callsObjectEquality(List<Object> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] == 1) { s += 1; } s += 987654; } return s; }
+int callsMixedEnum(List<Object> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case Same.one: s += 1; } s += 987654; } return s; }
+int callsTextEquality(List<String> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] case const Same()) { s += 1; } s += 987654; } return s; }
+int callsTextOperator(List<String> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] case < 'c') { s += 1; } s += 987654; } return s; }
+int callsTextComparison(List<String> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v < 'c') { s += 1; } s += 987654; } return s; }
+int callsTextGetter(List<String> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case String(half: 1): s += 1; } s += 987654; } return s; }
+int callsInText(List<String> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] == '$size') { s += 1; } s += 987654; } return s; }
 int callsInCase(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case > 0) { s += size + 987654; } } return s; }
 int callsInitializer(List<int> xs) { var s = 0; late int k = size; for (var i = 0; i < xs.length; i++) { s += k + 987654; } return s; }
 
 void main() {
   sink = [keepsParameter([1], 2), keepsLocals([1]), keepsSiblings([1]), keepsTyped, keepsShadow([1]), keepsWrites([1])];
+  sink = [keepsRelation([1]), keepsConstants([1]), keepsVariable([1])];
   sink = [keepsGeneric([1], 2), K([1]).keepsMethod([1]), K([1]).callsMember([1]), keepsClosure()([1])];
   sink = [callsGetter([1]), callsAfterBlock([1]), callsInElse([1]), callsSetter([1]), callsInitializer([1])];
+  sink = [keepsSwitch([1]), keepsSwitchValue([1]), callsInSwitch([1]), callsInSwitchGuard([1]), callsInSwitchPattern([1])];
+  sink = [keepsNullable([1]), keepsObjects([1]), keepsEnum([Kind.a]), callsOfObject([1]), callsOfDynamic([1]), callsObjectEquality([1]), callsMixedEnum([1])];
+  sink = [keepsText(['a']), keepsTextSwitch(['a']), keepsNullableText(['a']), callsTextEquality(['a']), callsTextOperator(['a'])];
+  sink = [callsTextComparison(['a']), callsTextGetter(['a']), callsInText(['a'])];
+  sink = [callsBySwitched([1]), callsInSwitchValue([1]), callsInSwitchValueGuard([1])];
   sink = [callsGuard([1]), callsPatternGetter([1]), callsInCase([1])];
+  sink = [callsEquality([1]), callsEqualityOfName([1]), callsOperator([1]), callsAfterVariable([1])];
 }
 "#;
 
@@ -2060,7 +2178,9 @@ void main() {
                 );
             }
             let te = crate::erasure::compute(&program, &outline, &mut table);
-            let mut ctx = Context::new(&program, &interner, &table, &core, &outline, &bodies);
+            // The `==` of an enum is known only with the SDK compiled.
+            let mut ctx = Context::new(&program, &interner, &table, &core, &outline, &bodies)
+                .with_source_sdk();
             ctx.te = te;
             let m = crate::lower::lower_program(&ctx);
             assert!(m.errors.is_empty(), "{:?}", m.errors);
@@ -2077,7 +2197,7 @@ void main() {
                     seen.push((f.symbol.clone(), bodies, if keeps { 2 } else { 1 }));
                 }
             }
-            assert_eq!(seen.len(), 19, "{seen:?}");
+            assert_eq!(seen.len(), 49, "{seen:?}");
             let wrong: Vec<_> = seen.iter().filter(|(_, n, want)| n != want).collect();
             assert!(wrong.is_empty(), "{wrong:?}");
         };

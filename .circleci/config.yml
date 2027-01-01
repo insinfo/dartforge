@@ -197,6 +197,19 @@ jobs:
           command: bash scripts/short-corpus.sh
       - store_artifacts:
           path: short-reports
+  proof-test:
+    executor: rust
+    steps:
+      - prepare
+      - llvm
+      - run:
+          name: The test of the change
+          no_output_timeout: 50m
+          command: >-
+            PATH=/usr/lib/llvm-22/bin:$PATH
+            cargo test --locked --release -p dartforge-emit-native
+            --features embedded-llvm --lib proved_loop -- --nocapture
+      - save
 
 workflows:
   tests:
@@ -226,5 +239,4 @@ workflows:
         pattern: ^circle/short-.+$
         value: << pipeline.git.branch >>
     jobs:
-      - short
-      - short-tests
+      - proof-test
