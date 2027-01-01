@@ -940,73 +940,19 @@ impl<'a> Context<'a> {
         }
     }
 
+    /// `int` or `int?` of `dart:core`.
     pub fn is_int(&self, ty: TypeId) -> bool {
-        if self.core.int_class.is_some() && ty == self.core.int {
-            return true;
-        }
-        match self.table.get(ty) {
-            Type::Interface { class, .. } => {
-                let name = self.symbol_name(self.program.classes[class.0 as usize].name);
-                name == "int"
-            }
-            _ => false,
-        }
+        self.is_of_class(ty, self.core.int_class)
     }
 
-    pub fn is_double(&self, ty: TypeId) -> bool {
-        match self.table.get(ty) {
-            Type::Interface { class, .. } => {
-                let name = self.symbol_name(self.program.classes[class.0 as usize].name);
-                name == "double"
-            }
-            _ => false,
-        }
-    }
-
-    pub fn is_bool(&self, ty: TypeId) -> bool {
-        if self.core.bool_class.is_some() && ty == self.core.bool_ {
-            return true;
-        }
-        match self.table.get(ty) {
-            Type::Interface { class, .. } => {
-                let name = self.symbol_name(self.program.classes[class.0 as usize].name);
-                name == "bool"
-            }
-            _ => false,
-        }
-    }
-
+    /// `String` or `String?` of `dart:core`.
     pub fn is_string(&self, ty: TypeId) -> bool {
-        if self.core.string_class.is_some() && ty == self.core.string {
-            return true;
-        }
-        match self.table.get(ty) {
-            Type::Interface { class, .. } => {
-                let name = self.symbol_name(self.program.classes[class.0 as usize].name);
-                name == "String"
-            }
-            _ => false,
-        }
+        self.is_of_class(ty, self.core.string_class)
     }
 
-    pub fn is_list(&self, ty: TypeId) -> bool {
-        match self.table.get(ty) {
-            Type::Interface { class, .. } => {
-                let name = self.symbol_name(self.program.classes[class.0 as usize].name);
-                name == "List"
-            }
-            _ => false,
-        }
-    }
-
-    pub fn is_map(&self, ty: TypeId) -> bool {
-        match self.table.get(ty) {
-            Type::Interface { class, .. } => {
-                let name = self.symbol_name(self.program.classes[class.0 as usize].name);
-                name == "Map"
-            }
-            _ => false,
-        }
+    /// By the class and not by its name: a program may declare its own `String`.
+    fn is_of_class(&self, ty: TypeId, class: Option<dartforge_elements::model::ClassId>) -> bool {
+        matches!(self.table.get(ty), Type::Interface { class: c, .. } if Some(*c) == class)
     }
 
     pub fn is_void(&self, ty: TypeId) -> bool {

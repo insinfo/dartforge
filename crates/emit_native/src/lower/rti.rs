@@ -532,6 +532,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if core { text } else { "" }
     }
 
+    /// The type argument `t` is written `dynamic` or `Object?`: the test by class is
+    /// enough, whatever arguments the value has. Not a type variable of that name.
+    pub fn is_top_argument(&self, t: &ast::TypeAnnotation) -> bool {
+        let TypeKind::Named { name, args } = &t.kind else {
+            return false;
+        };
+        let top = match self.core_type_name(name) {
+            "dynamic" => true,
+            "Object" => t.nullable,
+            _ => false,
+        };
+        top && args.is_empty()
+            && !(name.len() == 1 && self.type_variable_recipe(name[0].sym).is_some())
+    }
+
     fn write_annotation(
         &self,
         a: &ast::TypeAnnotation,
@@ -2645,14 +2660,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 {
                     return true;
                 }
-                let trivial = |t: &ast::TypeAnnotation| match &t.kind {
-                    TypeKind::Named { name, args } if args.is_empty() => {
-                        let s = self.core_type_name(name);
-                        s == "dynamic" || (s == "Object" && t.nullable)
-                    }
-                    _ => false,
-                };
-                !args.iter().all(|x| trivial(unit_ast.ty(*x)))
+                !args.iter().all(|x| self.is_top_argument(unit_ast.ty(*x)))
             }
         }
     }

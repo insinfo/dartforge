@@ -1538,6 +1538,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.default_return_operand()
     }
 
+    /// A scalar in `repr` is a `name`, the type of `dart:core`; `None` when this table
+    /// does not say (`_Smi`).
+    pub(super) fn scalar_is(repr: Type, name: &str) -> Option<bool> {
+        match (name, repr) {
+            ("int", Type::I64)
+            | ("double", Type::F64)
+            | ("bool", Type::I1 | Type::I8)
+            | ("num" | "Comparable", Type::I64 | Type::F64)
+            | ("Object" | "dynamic", _) => Some(true),
+            ("Comparable", Type::I1 | Type::I8) => Some(false),
+            _ => None,
+        }
+    }
+
     /// `op is T` in the representation of `op`.
     ///
     /// A scalar (`I64`/`F64`/`I1`) has its type decided at compile time. `Ref`
@@ -1570,14 +1584,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let name_str = self.core_type_name(name);
         let repr = self.operand_type(&op);
         if repr != Type::Ref {
-            let r = matches!(
-                (name_str, repr),
-                ("int", Type::I64)
-                    | ("double", Type::F64)
-                    | ("bool", Type::I1 | Type::I8)
-                    | ("num", Type::I64 | Type::F64)
-                    | ("Object" | "dynamic" | "Comparable", _)
-            );
+            let r = Self::scalar_is(repr, name_str).unwrap_or(false);
             return Operand::Constant(Constant::Bool(r));
         }
         // `null` is the zero handle, whatever class id the heap gives it

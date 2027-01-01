@@ -1014,14 +1014,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return without_class(self);
         };
         let unit_ast = &self.ctx.program.unit(self.unit_id).ast;
-        let trivial = |t: &dartforge_frontend::ast::TypeAnnotation| match &t.kind {
-            dartforge_frontend::ast::TypeKind::Named { name, args } if args.is_empty() => {
-                let s = self.core_type_name(name);
-                s == "dynamic" || (s == "Object" && t.nullable)
-            }
-            _ => false,
-        };
-        let arguments = !args.is_empty() && !args.iter().all(|a| trivial(unit_ast.ty(*a)));
+        let arguments = !args.iter().all(|a| self.is_top_argument(unit_ast.ty(*a)));
         if arguments && !only_class {
             return None;
         }
@@ -1064,19 +1057,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let mut op = op;
         let repr = self.operand_type(&op);
         if repr != Type::Ref {
-            // Scalar: true already at compile time for the obvious supertypes;
+            // Scalar: known already at compile time for the obvious supertypes;
             // the rest (`_Smi`, `_IntegerImplementation`, `Pattern`…) by the
             // class of the box — an `int` is a `_Smi` or a `_Mint` depending on the value.
-            let correct = matches!(
-                (name_str, repr),
-                ("int", Type::I64)
-                    | ("double", Type::F64)
-                    | ("bool", Type::I1 | Type::I8)
-                    | ("num", Type::I64 | Type::F64)
-                    | ("Object" | "dynamic" | "Comparable", _)
-            );
-            if correct {
-                return Some(Operand::Constant(Constant::Bool(true)));
+            if let Some(r) = Self::scalar_is(repr, name_str) {
+                return Some(Operand::Constant(Constant::Bool(r)));
             }
             op = self.coerce(op, Type::Ref);
         }
