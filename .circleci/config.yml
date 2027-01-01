@@ -193,10 +193,29 @@ jobs:
       - save
       - run:
           name: The programs of the change against the VM
-          no_output_timeout: 30m
+          no_output_timeout: 90m
           command: bash scripts/short-corpus.sh
       - store_artifacts:
           path: short-reports
+
+  # Proof only: the tests of the crates the lot changes.
+  lot-emit:
+    executor: rust
+    steps:
+      - prepare
+      - restore_cache:
+          keys:
+            - cargo-short-{{ checksum "Cargo.lock" }}-
+      - llvm
+      - run:
+          name: runtime and emit_native tests (with the ignored ones)
+          no_output_timeout: 40m
+          command: |
+            export DARTFORGE_TEST_SDK_LIB=$DARTFORGE_SDK_LIB PATH=/usr/lib/llvm-22/bin:$PATH
+            bad=0
+            cargo test --locked --release --no-fail-fast -p dartforge-runtime || bad=1
+            cargo test --locked --release --no-fail-fast -p dartforge-emit-native --features embedded-llvm -- --include-ignored || bad=1
+            exit $bad
 
 workflows:
   tests:
@@ -227,4 +246,4 @@ workflows:
         value: << pipeline.git.branch >>
     jobs:
       - short
-      - short-tests
+      - lot-emit

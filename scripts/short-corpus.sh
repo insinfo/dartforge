@@ -60,4 +60,7 @@ for suite in js native; do
   run "optimized-$suite" 1 --native --optimize --exec-limit 120 --corpus "$work/$suite"
   run "optimized-gc-stress-$suite" 1 --native --optimize --gc-stress --exec-limit 120 --corpus "$work/$suite"
 done
+# Proof only: every program of corpus/native, as an executable.
+run "all-native" 1 --native --exec-limit 120 --corpus corpus/native
+run "all-optimized" 1 --native --optimize --exec-limit 120 --corpus corpus/native
 exit $bad
