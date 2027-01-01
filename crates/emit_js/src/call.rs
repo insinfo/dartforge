@@ -319,16 +319,23 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let (args, ret, targs) = self.emit_args_for(fty, arguments, expected);
                 let mut all = targs;
                 all.extend(args);
-                // A static or a top level of JavaScript.
-                let f = if f.code.starts_with("dart.global.") {
-                    self.without_receiver(f.clone())
+                let args = all.join(", ");
+                // A static or a top level of JavaScript is called without its
+                // object. `o.f(await x)`: the function is the one of before the
+                // `await`. In a state machine, `o.f(…)` is the call of a
+                // method, which is read after it; `(0, o.f)(…)` is the call of
+                // a value.
+                let callee = if f.code.starts_with("dart.global.") {
+                    self.without_receiver(f.clone()).at(P_PRIMARY).into_owned()
+                } else if self.ctx.production()
+                    && args.contains("yield")
+                    && !crate::expr::is_simple(&f.code)
+                {
+                    format!("(0, {})", f.at(P_ASSIGN))
                 } else {
-                    f.clone()
+                    f.at(P_PRIMARY).into_owned()
                 };
-                (
-                    Js::prim(format!("{}({})", f.at(P_PRIMARY), all.join(", "))),
-                    ret,
-                )
+                (Js::prim(format!("{callee}({args})")), ret)
             }
             // Object with a `call` method (callable class): `o(args)` is
             // `o.call(args)`, dispatched on the receiver type like any other

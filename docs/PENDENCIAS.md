@@ -322,6 +322,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
 | JS229 `+=`, `++` e `--` com operador de extension type | feito | No JavaScript, a atribuição composta usava o operador do número ou da `String` quando um `extension type` declara outro: resultado errado sem erro. Agora chama o operador declarado. No executável, um `extension type` genérico passa a receber os argumentos de tipo do valor lido. Casos js 867 e 932 |
 | JS198 getter chamável lido antes dos argumentos | feito | Ordem errada, em desenvolvimento e em produção: `o.g(x)` lia `g` antes de avaliar `x` quando o getter dá um objeto de uma classe com `call`, ou é `dynamic` e a chamada tem argumentos de tipo. Caso: `corpus/js` 827. |
 | JS204 precedência de uma função escrita no lugar da chamada | feito | Resultado errado sem aviso, só em produção: `if (c) return false; return a || b;`, numa função com `prefer-inline`, virava `!c && a || b`, sem os parênteses de `a || b`, e `f(a, b) && c` perdia os do corpo de `f`. As condições levam agora a sua precedência. Caso: `corpus/js` 833. |
+| JS205 função de uma chamada lida depois do `await` dos argumentos | feito | Resultado errado sem aviso, só em produção: em `f(await x)`, com `f` uma variável de nível superior ou estática, a máquina de estados lia `f` depois do `await`, e uma troca feita nesse meio-tempo mudava a função chamada. Caso: `corpus/js` 834. |
 
 ## Tipos e analisador
 
