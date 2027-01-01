@@ -60,4 +60,12 @@ for suite in js native; do
   run "optimized-$suite" 1 --native --optimize --exec-limit 120 --corpus "$work/$suite"
   run "optimized-gc-stress-$suite" 1 --native --optimize --gc-stress --exec-limit 120 --corpus "$work/$suite"
 done
+for suite in js native; do
+  [ -n "$(ls -A "$work/$suite")" ] || continue
+  for check in 0 1; do
+    if [ $check = 1 ]; then export DARTFORGE_ARC_CHECK=1; fi
+    DARTFORGE_MEMORY=arc run "arc$check-$suite" 1 --native --corpus "$work/$suite"
+    DARTFORGE_MEMORY=arc run "optimized-arc$check-$suite" 1 --native --optimize --exec-limit 120 --corpus "$work/$suite"
+  done; unset DARTFORGE_ARC_CHECK
+done
 exit $bad
