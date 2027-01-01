@@ -1490,6 +1490,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         crate::js::P_EQ,
                     );
                 }
+                // Production: every value but `null` is an `Object`.
+                if Some(*class) == self.ctx.object && self.ctx.production() {
+                    return Js::new(
+                        format!("{} != null", value.at(crate::js::P_EQ)),
+                        crate::js::P_EQ,
+                    );
+                }
                 // Production: the rti's own tests (`_isNum` for `num` and
                 // `double`, `_isInt` for `int`), without evaluating the rti.
                 // `int` reads the value three times: only a name.

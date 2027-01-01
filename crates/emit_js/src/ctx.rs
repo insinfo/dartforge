@@ -2358,13 +2358,29 @@ impl<'a> Ctx<'a> {
     }
     /// A value of type `t` may be `null` (the CFE's `isPotentiallyNullable`):
     /// besides the nullable types, a type variable whose bound may be nullable
-    /// (`T` in `class C<T>`) and a `FutureOr` of such a type. It is what
-    /// decides whether `null` can mean "not assigned" in a `late` variable.
+    /// (`T` in `class C<T>`), a `FutureOr` of such a type and an interop
+    /// extension type, which keeps its own type here, whose representation may
+    /// be. It is what decides whether `null` can mean "not assigned" in a `late`
+    /// variable.
     pub fn is_potentially_nullable(&self, t: &Ty) -> bool {
+        self.potentially_nullable_at(t, 0)
+    }
+
+    fn potentially_nullable_at(&self, t: &Ty, depth: u32) -> bool {
         match self.resolve_param_bound(t) {
-            Ty::FutureOr { arg, nullable } => nullable || self.is_potentially_nullable(&arg),
-            // A cycle of bounds (`resolve_param_bound` gives up): either.
+            // A cycle of bounds: either.
+            _ if depth > 24 => true,
             Ty::Param { .. } => true,
+            Ty::FutureOr { arg, nullable } => {
+                nullable || self.potentially_nullable_at(&arg, depth + 1)
+            }
+            Ty::Iface {
+                class,
+                args,
+                nullable: false,
+            } if self.interop_ext_types.contains(&class) => self
+                .erase_ext(class, &args)
+                .is_none_or(|rep| self.potentially_nullable_at(&rep, depth + 1)),
             t => t.is_nullable(),
         }
     }
@@ -3849,7 +3865,15 @@ impl<'a> Ctx<'a> {
                 Ty::Iface {
                     class, nullable, ..
                 },
-            ) if Some(*class) == self.object => *nullable || !a.is_nullable(),
+            ) if Some(*class) == self.object => {
+                // `T <: Object` needs a bound that leaves `null` out (JS317).
+                *nullable
+                    || !(if proof {
+                        self.is_potentially_nullable(a)
+                    } else {
+                        a.is_nullable()
+                    })
+            }
             (Ty::Null, b) => b.is_nullable(),
             (a, Ty::FutureOr { arg, nullable }) => {
                 if a.is_nullable() && !*nullable {
@@ -4035,6 +4059,10 @@ impl<'a> Ctx<'a> {
             (Ty::Void, _) | (_, Ty::Void) => Ty::Void,
             _ => {
                 let nullable = a.is_nullable() || b.is_nullable();
+                // For a type that is neither of the two: `T` and `int` give
+                // `Object?`.
+                let either_null =
+                    || self.is_potentially_nullable(a) || self.is_potentially_nullable(b);
                 let an = a.non_null();
                 let bn = b.non_null();
                 if self.proves_subtype(&an, &bn) {
@@ -4079,7 +4107,7 @@ impl<'a> Ctx<'a> {
                     let mut cur = Some(an.clone());
                     while let Some(t) = cur {
                         if self.proves_subtype(&bn, &t) {
-                            return t.with_nullable(nullable);
+                            return t.with_nullable(either_null());
                         }
                         let supers = self.direct_supers(&t);
                         cur = supers.first().cloned();
@@ -4092,7 +4120,7 @@ impl<'a> Ctx<'a> {
                         .unwrap_or(Ty::Dynamic)
                         .with_nullable(nullable);
                 }
-                self.t_object().with_nullable(nullable)
+                self.t_object().with_nullable(either_null())
             }
         }
     }

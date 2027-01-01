@@ -668,6 +668,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// [`crate::ctx::Ctx::proves_subtype`] of the value of `e`, whose type is
+    /// `ty`: a promoted type variable also has the type it is promoted to.
+    pub(crate) fn proves_value(&self, e: ExprId, ty: &Ty, to: &Ty) -> bool {
+        self.ctx.proves_subtype(ty, to)
+            || matches!(ty, Ty::Param { .. })
+                && (self.promoted_bound(e)).is_some_and(|bound| self.ctx.proves_subtype(&bound, to))
+    }
+
+    /// The value of `e`, whose type is `ty`, may be `null`: `x!` checks it. In
+    /// `x!` with `x` of type `T` the type alone does not tell (JS317).
+    fn may_be_null(&self, e: ExprId, ty: &Ty) -> bool {
+        self.ctx
+            .is_potentially_nullable(&self.receiver_ty(e, ty.clone()))
+    }
+
     pub fn common_type(&self, e: ExprId) -> Option<Ty> {
         if e.0 == u32::MAX {
             return None;
@@ -1684,18 +1699,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// Production: `v as T` where the static type of `v` is `S?` with `S` a
     /// subtype of `T` (the `_current as E` of every SDK iterator, `E?` to
-    /// `E`). A value that is not `null` already has the type (sound null
-    /// safety), so only `null` goes to the check: `(t = v) != null ? t :
-    /// T._as(t)`, as `dart2js` writes it. The check of `null` stays, since `T`
-    /// may be nullable at run time. `DARTFORGE_JSPROD_NON_NULL_CASTS=0` keeps
-    /// the full check.
+    /// `E`), or any type that may be `null` when `T` is `Object`. A value that
+    /// is not `null` already has the type (sound null safety), so only `null`
+    /// goes to the check: `(t = v) != null ? t : T._as(t)`, as `dart2js` writes
+    /// it. The check of `null` stays, since `T` may be nullable at run time.
+    /// `DARTFORGE_JSPROD_NON_NULL_CASTS=0` keeps the full check.
     pub(crate) fn non_null_cast(&mut self, v: &Js, vty: &Ty, t: &Ty) -> Option<Js> {
         if !self.ctx.production()
             || vty.is_dynamic()
-            || !vty.is_nullable()
+            || !self.ctx.is_potentially_nullable(vty)
             || matches!(vty, Ty::Null | Ty::Void)
             || t.is_nullable()
-            || !self.ctx.proves_subtype(&vty.non_null(), t)
+            // Every value but `null` is an `Object`.
+            || !(t.is_class(self.ctx.object) || self.ctx.proves_subtype(&vty.non_null(), t))
             || dartforge_elements::env_switch!("DARTFORGE_JSPROD_NON_NULL_CASTS")
                 .is_some_and(|x| x == "0")
         {
@@ -2074,7 +2090,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 // instantiation of a generic function (JS117).
                 let (v, vty) = self.emit_expr(*value, None);
                 // `dart2js:as:trust`: the value is assumed to have the type.
-                if (self.ctx.proves_subtype(&vty, &t) && !vty.is_dynamic())
+                if (self.proves_value(*value, &vty, &t) && !vty.is_dynamic())
                     || !self.checks.explicit_casts
                 {
                     return (v, t);
@@ -4704,7 +4720,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let (v, vty) = self.emit_expr(operand, None);
                 (v, vty, vec![])
             };
-            if !vty.is_nullable() && !vty.is_dynamic() {
+            if !self.may_be_null(operand, &vty) {
                 return (v, vty, guards);
             }
             return (
@@ -6187,7 +6203,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             UnaryOp::NullAssert => {
                 let (v, vty) = self.emit_expr(operand, None);
-                if !vty.is_nullable() && !vty.is_dynamic() {
+                if !self.may_be_null(operand, &vty) {
                     return (v, vty);
                 }
                 (
