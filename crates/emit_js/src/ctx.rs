@@ -2905,17 +2905,22 @@ impl<'a> Ctx<'a> {
     /// `with`): its mixins come first, then its own members, because
     /// `dart.applyMixin` only copies the members declared in the class.
     pub fn applied_mixins(&self, c: ClassId) -> Vec<ClassId> {
-        fn expand(ctx: &Ctx, mx: ClassId, depth: usize, out: &mut Vec<ClassId>) {
-            if depth < 32 {
+        // `path`: the mixins being expanded. A mixin that applies itself,
+        // even through others, is an error that stays in the model: it is not
+        // expanded again (FE111).
+        fn expand(ctx: &Ctx, mx: ClassId, path: &mut Vec<ClassId>, out: &mut Vec<ClassId>) {
+            if !path.contains(&mx) {
+                path.push(mx);
                 for &inner in ctx.mixins_of(mx).iter() {
-                    expand(ctx, inner, depth + 1, out);
+                    expand(ctx, inner, path, out);
                 }
+                path.pop();
             }
             out.push(mx);
         }
         let mut out = Vec::new();
         for &mx in self.mixins_of(c).iter() {
-            expand(self, mx, 0, &mut out);
+            expand(self, mx, &mut Vec::new(), &mut out);
         }
         out
     }

@@ -2088,11 +2088,11 @@ fn has_default(
     bodies: Option<&crate::resolved::BodyTypes>,
     f: FunctionElementId,
     i: usize,
-    prof: u32,
 ) -> bool {
-    if prof > 32 {
-        return false;
-    }
+    // It ends without a bound: it only goes up while `inherited_default` finds
+    // a default up the chain of `super.x`, which has no repeated parameter
+    // (`chain_to_default`), and each step is one parameter closer to it
+    // (FE111).
     let FunctionRef::Constructor { unit, member } = program.function(f).node else {
         return false;
     };
@@ -2112,17 +2112,7 @@ fn has_default(
         return false;
     }
     match super_parameter(program, interner, f, i) {
-        Some((fs, j)) => has_default(
-            program,
-            interner,
-            table,
-            core,
-            outline,
-            bodies,
-            fs,
-            j,
-            prof + 1,
-        ),
+        Some((fs, j)) => has_default(program, interner, table, core, outline, bodies, fs, j),
         None => false,
     }
 }
@@ -2238,7 +2228,6 @@ pub fn default_values_with(
                         bodies,
                         FunctionElementId(i as u32),
                         idx,
-                        0,
                     )
                 {
                     continue;

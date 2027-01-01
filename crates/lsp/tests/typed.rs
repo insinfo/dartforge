@@ -387,3 +387,55 @@ fn pulled_diagnostics_instead_of_pushed() {
     );
     assert_eq!(closed["result"], json!({"kind": "full", "items": []}));
 }
+
+/// Class cycles with super parameters (FE111), with and without a default
+/// value and with a mixin application in the cycle: the typed analysis ends
+/// and publishes the cycle, with the codes of `dart analyze` 3.14.5 (in a
+/// cycle the superclass is `Object`, so a super parameter has no parameter
+/// to pass to). The same programs go through `analyze` in the CLI test
+/// `analyze_inheritance_cycles`.
+#[test]
+fn inheritance_cycles_with_super_parameters_end_with_the_cycle_error() {
+    let mut p = Project::new("tipado-ciclos");
+    let cases: [(&str, &str, usize, &str); 4] = [
+        (
+            "lib/two.dart",
+            "class A extends B {\n  A({super.x});\n}\n\nclass B extends A {\n  B({super.x = 1});\n}\n\nvoid main() {\n  A();\n}\n",
+            2,
+            "named",
+        ),
+        (
+            "lib/three.dart",
+            "class A extends C {\n  A([super.x]);\n}\n\nclass B extends A {\n  B([super.x = 2]);\n}\n\nclass C extends B {\n  C([super.x]);\n}\n\nvoid main() {\n  B();\n}\n",
+            3,
+            "positional",
+        ),
+        (
+            "lib/mixin.dart",
+            "mixin M {\n  int get m => 1;\n}\n\nclass A extends B with M {\n  A({super.x});\n}\n\nclass B extends A {\n  B({super.x = 3});\n}\n\nclass C extends B with M {\n  C({super.x});\n}\n\nvoid main() {\n  C();\n}\n",
+            2,
+            "named",
+        ),
+        (
+            "lib/required.dart",
+            "class A extends B {\n  A(super.x);\n}\n\nclass B extends A {\n  B(super.x);\n}\n\nvoid main() {\n  A(1);\n}\n",
+            2,
+            "positional",
+        ),
+    ];
+    for (relative, text, n, kind) in cases {
+        let outputs = open_and_wait(&mut p, relative, text);
+        let uri = p.uri(relative);
+        let typed = last(&outputs, &uri)
+            .unwrap_or_else(|| panic!("no typed publication for {relative}: {outputs:?}"));
+        let mut got = codes(typed);
+        got.sort();
+        let mut want = Vec::new();
+        for _ in 0..n {
+            want.push("recursive_interface_inheritance".to_string());
+            want.push(format!("super_formal_parameter_without_associated_{kind}"));
+        }
+        want.sort();
+        assert_eq!(got, want, "{relative}: {typed}");
+    }
+}

@@ -88,15 +88,20 @@ fn push_mixin(ctx: &Context, m: ClassId, exit: &mut Vec<ClassId>) {
 /// only, which is enough for member lookup and for the layout; `super` inside
 /// a mixin needs the application it runs in (`mixin_application`).
 pub fn full_linearization(ctx: &Context, cid: ClassId) -> Vec<ClassId> {
-    fn push_all(ctx: &Context, m: ClassId, exit: &mut Vec<ClassId>, depth: usize) {
+    // `path`: the mixins being expanded. A mixin applied inside itself, even
+    // through others, is an error that stays in the model: it is not
+    // expanded again (FE111).
+    fn push_all(ctx: &Context, m: ClassId, exit: &mut Vec<ClassId>, path: &mut Vec<ClassId>) {
         let class_ref = &ctx.program.classes[m.0 as usize];
-        if depth > 64 || !ctx.compiled_library(class_ref.library) {
+        if path.contains(&m) || !ctx.compiled_library(class_ref.library) {
             return;
         }
         exit.push(m);
+        path.push(m);
         for &inner in class_ref.mixin_classes.iter().rev() {
-            push_all(ctx, inner, exit, depth + 1);
+            push_all(ctx, inner, exit, path);
         }
+        path.pop();
     }
     let mut exit = Vec::new();
     let mut classes = Vec::new();
@@ -109,7 +114,7 @@ pub fn full_linearization(ctx: &Context, cid: ClassId) -> Vec<ClassId> {
         classes.push(c);
         exit.push(c);
         for &m in class_ref.mixin_classes.iter().rev() {
-            push_all(ctx, m, &mut exit, 0);
+            push_all(ctx, m, &mut exit, &mut Vec::new());
         }
         current = class_ref.supertype_class;
     }

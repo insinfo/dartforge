@@ -89,10 +89,16 @@ fn chain_to_default(
         if p.default_value.is_some() {
             return Some(chain);
         }
-        if !p.super_ || chain.len() > 32 {
+        if !p.super_ {
             return None;
         }
-        chain.push(super_parameter(program, interner, f, i)?);
+        // A parameter met again is a circular hierarchy, an error that stays
+        // in the model: no default (FE111).
+        let next = super_parameter(program, interner, f, i)?;
+        if chain.contains(&next) {
+            return None;
+        }
+        chain.push(next);
     }
 }
 

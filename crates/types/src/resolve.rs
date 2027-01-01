@@ -2174,7 +2174,7 @@ impl<'a> OutlineResolver<'a> {
                                 self.core.dynamic_
                             })
                     } else if p.super_ {
-                        self.super_param_type(func, ctor, p, 0, hierarchy)
+                        self.super_param_type(func, ctor, p, &mut Vec::new(), hierarchy)
                             .unwrap_or_else(|| {
                                 self.inferred_formals.push((func_id, i));
                                 self.core.dynamic_
@@ -3284,10 +3284,10 @@ impl<'a> OutlineResolver<'a> {
         func: &FunctionElement,
         ctor: &ast::Constructor,
         p: &ast::Parameter,
-        depth: u32,
+        seen: &mut Vec<ClassId>,
         hierarchy: &ClassHierarchy,
     ) -> Option<TypeId> {
-        let (t, owner) = self.super_param_type_raw(func, ctor, p, depth, hierarchy)?;
+        let (t, owner) = self.super_param_type_raw(func, ctor, p, seen, hierarchy)?;
         Some(
             self.instantiate_from_super(func, owner, t, hierarchy)
                 .unwrap_or(t),
@@ -3295,19 +3295,23 @@ impl<'a> OutlineResolver<'a> {
     }
 
     /// The type of the parameter the `super.x` `p` forwards to, in terms of the
-    /// class that declares its constructor, and that class.
+    /// class that declares its constructor, and that class. `seen`: the
+    /// classes whose constructors are on the way; a class met again is a
+    /// circular hierarchy, an error that stays in the model, and gives `None`
+    /// (FE111).
     fn super_param_type_raw(
         &mut self,
         func: &FunctionElement,
         ctor: &ast::Constructor,
         p: &ast::Parameter,
-        depth: u32,
+        seen: &mut Vec<ClassId>,
         hierarchy: &ClassHierarchy,
     ) -> Option<(TypeId, ClassId)> {
-        if depth > 8 {
+        let class = func.class?;
+        if seen.contains(&class) {
             return None;
         }
-        let class = func.class?;
+        seen.push(class);
         let sup = self.program.class(class).supertype_class?;
         let super_name = ctor.initializers.iter().find_map(|i| match i {
             ast::Initializer::Super { constructor, .. } => Some(constructor.map(|n| n.sym)),
@@ -3368,7 +3372,7 @@ impl<'a> OutlineResolver<'a> {
         if sp.super_ {
             let sfunc2 = self.program.function(sfid);
             return Some((
-                self.super_param_type(sfunc2, sctor, sp, depth + 1, hierarchy)?,
+                self.super_param_type(sfunc2, sctor, sp, seen, hierarchy)?,
                 sup,
             ));
         }

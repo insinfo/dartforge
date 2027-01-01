@@ -365,12 +365,12 @@ fn pragmas(ctx: &Ctx, unit: UnitId, metadata: &[ast::Annotation]) -> Vec<Pragma>
                     .program
                     .lookup_in_unit(unit, n.sym)
                     .and_then(|b| b.getter)
-                    .and_then(|el| constant_pragma(ctx, el, 0)),
+                    .and_then(|el| constant_pragma(ctx, el, &mut Vec::new())),
                 [prefix, n] => ctx
                     .program
                     .lookup_prefixed_in_unit(unit, prefix.sym, n.sym)
                     .and_then(|b| b.getter)
-                    .and_then(|el| constant_pragma(ctx, el, 0)),
+                    .and_then(|el| constant_pragma(ctx, el, &mut Vec::new())),
                 _ => None,
             },
         };
@@ -407,10 +407,18 @@ fn pragma_argument(ctx: &Ctx, unit: UnitId, args: &ast::Arguments) -> Option<Str
     }
 }
 
-/// The pragma name a constant variable evaluates to.
-fn constant_pragma(ctx: &Ctx, el: Element, depth: u32) -> Option<String> {
+/// The pragma name a constant variable evaluates to. `seen`: the constants
+/// whose initializers are being read; a constant that depends on itself is an
+/// error that stays in the model, and gives `None` (FE111).
+fn constant_pragma(ctx: &Ctx, el: Element, seen: &mut Vec<Element>) -> Option<String> {
+    if seen.contains(&el) {
+        return None;
+    }
     let (unit, x) = constant_initializer(ctx, el)?;
-    pragma_value(ctx, unit, x, depth + 1)
+    seen.push(el);
+    let value = pragma_value(ctx, unit, x, seen);
+    seen.pop();
+    value
 }
 
 /// The initializer of a `const` variable.
@@ -444,14 +452,13 @@ fn constant_initializer(ctx: &Ctx, el: Element) -> Option<(UnitId, ExprId)> {
 }
 
 /// The pragma name of a constant expression: `pragma('x')`, a constant
-/// that holds one, or a conditional between them.
-fn pragma_value(ctx: &Ctx, unit: UnitId, x: ExprId, depth: u32) -> Option<String> {
-    if depth > 16 {
-        return None;
-    }
+/// that holds one, or a conditional between them. `seen`: the constants
+/// whose initializers are being read ([`constant_pragma`]); the nesting of one
+/// expression is the parser's.
+fn pragma_value(ctx: &Ctx, unit: UnitId, x: ExprId, seen: &mut Vec<Element>) -> Option<String> {
     let a = &ctx.program.unit(unit).ast;
     match &a.expr(x).kind {
-        ExprKind::Parenthesized(i) => pragma_value(ctx, unit, *i, depth + 1),
+        ExprKind::Parenthesized(i) => pragma_value(ctx, unit, *i, seen),
         ExprKind::InstanceCreation {
             ty,
             constructor: None,
@@ -471,17 +478,17 @@ fn pragma_value(ctx: &Ctx, unit: UnitId, x: ExprId, depth: u32) -> Option<String
         },
         ExprKind::Identifier(n) => {
             let el = ctx.program.lookup_in_unit(unit, n.sym)?.getter?;
-            constant_pragma(ctx, el, depth)
+            constant_pragma(ctx, el, seen)
         }
         ExprKind::Conditional {
             condition,
             then,
             else_,
         } => {
-            if bool_value(ctx, unit, *condition, depth + 1)? {
-                pragma_value(ctx, unit, *then, depth + 1)
+            if bool_value(ctx, unit, *condition, seen)? {
+                pragma_value(ctx, unit, *then, seen)
             } else {
-                pragma_value(ctx, unit, *else_, depth + 1)
+                pragma_value(ctx, unit, *else_, seen)
             }
         }
         _ => None,
@@ -492,23 +499,28 @@ fn pragma_value(ctx: &Ctx, unit: UnitId, x: ExprId, depth: u32) -> Option<String
 /// pragma: literals, `!`, constants, `identical(a, b)` of number literals
 /// (`identical(1, 1.0)` is true in JavaScript) and
 /// `bool.fromEnvironment(name)` under this compilation's declarations.
-fn bool_value(ctx: &Ctx, unit: UnitId, x: ExprId, depth: u32) -> Option<bool> {
-    if depth > 16 {
-        return None;
-    }
+/// `seen`: the constants whose initializers are being read, as in
+/// [`constant_pragma`].
+fn bool_value(ctx: &Ctx, unit: UnitId, x: ExprId, seen: &mut Vec<Element>) -> Option<bool> {
     let u = ctx.program.unit(unit);
     let a = &u.ast;
     match &a.expr(x).kind {
         ExprKind::Bool(b) => Some(*b),
-        ExprKind::Parenthesized(i) => bool_value(ctx, unit, *i, depth + 1),
+        ExprKind::Parenthesized(i) => bool_value(ctx, unit, *i, seen),
         ExprKind::Unary {
             op: ast::UnaryOp::Not,
             operand,
-        } => bool_value(ctx, unit, *operand, depth + 1).map(|b| !b),
+        } => bool_value(ctx, unit, *operand, seen).map(|b| !b),
         ExprKind::Identifier(n) => {
             let el = ctx.program.lookup_in_unit(unit, n.sym)?.getter?;
+            if seen.contains(&el) {
+                return None;
+            }
             let (u2, init) = constant_initializer(ctx, el)?;
-            bool_value(ctx, u2, init, depth + 1)
+            seen.push(el);
+            let value = bool_value(ctx, u2, init, seen);
+            seen.pop();
+            value
         }
         ExprKind::Call { target, arguments } => {
             let number = |e: ExprId| -> Option<f64> {
@@ -553,7 +565,7 @@ fn bool_value(ctx: &Ctx, unit: UnitId, x: ExprId, depth: u32) -> Option<bool> {
                             .as_ref()
                             .is_some_and(|name| ctx.interner.resolve(name.sym) == "defaultValue")
                     }) {
-                        Some(argument) => bool_value(ctx, unit, argument.value, depth + 1),
+                        Some(argument) => bool_value(ctx, unit, argument.value, seen),
                         None => Some(false),
                     }
                 }

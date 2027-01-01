@@ -161,11 +161,21 @@ impl<'r, 'a> MetadataReader<'r, 'a> {
     /// The analyzer's `allSupertypes` (`ClassHierarchy._getHierarchy`): for the
     /// supertype, the `on` constraints, the interfaces and the mixins, in that
     /// order, the type itself and then its supertypes, without repetition.
-    fn supertypes(&self, id: ClassId, depth: u32) -> Vec<ClassId> {
+    fn supertypes(&self, id: ClassId) -> Vec<ClassId> {
         let mut output: Vec<ClassId> = Vec::new();
-        if depth > 64 {
-            return output;
-        }
+        self.push_supertypes(id, &mut output);
+        output
+    }
+
+    /// [`Self::supertypes`] of `id` appended to `output`: one depth-first
+    /// search for the whole answer, in which each class is output the first
+    /// time the search meets it, and the search does not go below a class
+    /// already output. In a hierarchy without cycles, everything below a
+    /// class is output right after it, so the classes below a repeated one
+    /// are already out and the order is that of merging each direct
+    /// supertype's own answer. In a circular hierarchy (an error that stays in
+    /// the model) the search ends (FE111).
+    fn push_supertypes(&self, id: ClassId, output: &mut Vec<ClassId>) {
         let c = self.r.program().class(id);
         let mut direct: Vec<ClassId> = Vec::new();
         direct.extend(c.supertype_class);
@@ -175,16 +185,12 @@ impl<'r, 'a> MetadataReader<'r, 'a> {
         direct.extend(c.interface_classes.iter().copied());
         direct.extend(c.mixin_classes.iter().copied());
         for t in direct {
-            if !output.contains(&t) {
-                output.push(t);
+            if output.contains(&t) {
+                continue;
             }
-            for x in self.supertypes(t, depth + 1) {
-                if !output.contains(&x) {
-                    output.push(x);
-                }
-            }
+            output.push(t);
+            self.push_supertypes(t, output);
         }
-        output
     }
 
     /// The class an annotation name designates (`Input`, `ng.Input`).
@@ -258,7 +264,7 @@ impl<'r, 'a> MetadataReader<'r, 'a> {
         };
         self.arguments(&decl, annotation, &mut d);
         // `_collectInheritableMetadata` e `DirectiveVisitor.visitDirective`.
-        let mut order: Vec<ClassId> = self.supertypes(id, 0);
+        let mut order: Vec<ClassId> = self.supertypes(id);
         order.reverse();
         order.push(id);
         let mut inputs: Vec<(String, Input)> = Vec::new();

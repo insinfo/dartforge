@@ -2238,7 +2238,9 @@ fn forwarding_superclass(
     mut c: ClassId,
     mut targs: Box<[TypeId]>,
 ) -> (ClassId, Box<[TypeId]>) {
-    for _ in 0..16 {
+    // Each step goes up to the superclass: distinct classes in a program
+    // without errors, so only a circular hierarchy reaches this bound (FE111).
+    for _ in 0..=inf.program.classes.len() {
         let class = inf.program.class(c);
         if class.kind != ClassKind::MixinApplication || !class.constructors.is_empty() {
             break;
