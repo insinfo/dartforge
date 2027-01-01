@@ -1851,7 +1851,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                                     _ => self.ctx.interner.lookup(""),
                                 },
                             };
-                            match name_str {
+                            match name_str.map(|n| self.constructor_key(n)) {
                                 Some(n) => {
                                     self.build_te(ast, expr_id, decl, n, &arguments.args, expr.span)
                                 }

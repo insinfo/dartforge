@@ -145,6 +145,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP123 | analyzer | programa inválido aceito | argumentos de tipo escritos num valor de função que pode ser nulo (`f<int>` com `T Function<T>(T)? f`): os compiladores recusam, o `dart analyze` não | continua no 3.14.5 | não buscado |
 | UP139 | dart2js | resultado errado sem aviso | `button.runtimeType == div.runtimeType` dá `true` com `-O1` e `-O2` quando o programa não cita as classes dos dois elementos | continua no 3.14.5 | não achado |
 | UP136 | Compilador comum (CFE) | programa válido recusado | fábrica que redireciona para um alias por um prefixo de import (`= p.Alias.make`): "Couldn't find constructor" | continua no 3.14.5 | — |
+| UP138 | analyzer | programa válido recusado | `super.x` com `super.new()` escrito: "No associated positional super constructor parameter" | corrigido no 3.14.5 | — |
 
 ## Texto para as issues
 
@@ -2688,6 +2689,26 @@ class Target implements Source { Target(); Target.named(); }
 - **Actual:** `dart run` and dart2js 3.6.2 and 3.14.5: `Couldn't find constructor 'p.Alias.named'.` The unnamed constructor (`= p.Alias`), a generic alias and the alias of an extension type fail in the same way.
 - **Notes:** UP30 and UP31 are other defects of the redirection to an alias. We did not look for the cause in the source.
 - *Origem:* investigação do JS237, 01/01/2027.
+
+### UP138
+
+**analyzer 3.6.2: a super parameter is refused when the super constructor is written `super.new()`**
+
+```dart
+class A {
+  final int x;
+  A(this.x);
+}
+class B extends A {
+  B(super.x) : super.new();
+}
+void main() => print(B(2).x);
+```
+
+- **Expected:** No error, as with `: super()`; `dart run` prints `2`.
+- **Actual:** `dart analyze` 3.6.2 reports `super_formal_parameter_without_associated_positional` ("No associated positional super constructor parameter"). 3.14.5 finds no error.
+- **Notes:** `super.new` and `super` name the same constructor.
+- *Origem:* investigação do N263, 01/01/2027.
 
 ## Como repetir
 

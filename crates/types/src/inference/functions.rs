@@ -1909,9 +1909,14 @@ fn super_constructor(
         })
         .flatten();
     let (s, st) = analyzer_supertype(inf, c)?;
-    let key = the_name.or(inf.sym.empty)?;
+    let mut key = the_name.or(inf.sym.empty)?;
     if Some(key) == inf.sym.new_ {
-        return None;
+        // `super.new()` is `super()`. The analyzer 3.6.2 does not find it and refuses every
+        // `super.x` of the constructor (UP138); the front end accepts them.
+        if !inf.table.for_compile {
+            return None;
+        }
+        key = inf.sym.empty?;
     }
     let mut current = s;
     let mut passed_on = false;

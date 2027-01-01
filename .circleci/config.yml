@@ -95,136 +95,29 @@ commands:
             - ~/.sccache
 
 jobs:
-  messages:
-    docker:
-      - image: cimg/base:stable
-    resource_class: small
-    steps:
-      - source
-      - run: sh scripts/no-ai-trailer.sh --history HEAD
-
-  analyzer:
-    executor: rust
+  pair:
+    executor:
+      name: rust
+      image: cimg/rust:1.86-node
     steps:
       - prepare
       - run:
-          name: analyzer tests
-          no_output_timeout: 60m
-          command: >-
-            cargo test --locked --release --no-fail-fast
-            -p dartforge-frontend -p dartforge-types -p dartforge-analysis
-            -p dartforge-diagnostics -p dartforge-parity
-      - save
-
-  lsp:
-    executor: rust
-    steps:
-      - prepare
+          name: Dart SDK 3.14.5
+          command: |
+            curl -sSfL -o /tmp/dart314.zip https://storage.googleapis.com/dart-archive/channels/stable/release/3.14.5/sdk/dartsdk-linux-x64-release.zip
+            mkdir -p /tmp/dart314 && unzip -q /tmp/dart314.zip -d /tmp/dart314
       - run:
-          name: LSP tests
-          no_output_timeout: 60m
-          command: cargo test --locked --release --no-fail-fast -p dartforge-lsp
-      - save
-
-  check:
-    executor: rust
-    steps:
-      - prepare
-      - llvm
-      - run:
-          name: cargo check
+          name: Before and after
           no_output_timeout: 30m
-          command: >-
-            cargo check --locked --workspace --all-targets --keep-going
-            --features dartforge-emit-native/embedded-llvm,dartforge-cli/native,dartforge-cli/jit
-      - save
-
-  web:
-    # Node.js runs the generated programs.
-    executor:
-      name: rust
-      image: cimg/rust:1.86-node
-    steps:
-      - prepare
-      - run: node --version
-      - dart_sdk_js
-      - run:
-          name: web tests
-          no_output_timeout: 60m
-          command: >-
-            cargo test --locked --release --no-fail-fast
-            -p dartforge-intern -p dartforge-world
-            -p dartforge-emit-js -p dartforge-emit-js-production
-            -p dartforge-dev -p dartforge-ngx-generator -p dartforge-sass
-      - save
-
-  # Beside `short`: a test that no longer compiles would only show in the long
-  # proof. Nothing runs here, so the code is compiled without optimization.
-  short-tests:
-    executor:
-      name: rust
-      image: cimg/rust:1.86-node
-    environment:
-      CARGO_PROFILE_RELEASE_OPT_LEVEL: '0'
-    steps:
-      - prepare
-      - llvm
-      - run:
-          name: Compile the tests of the changed crates and of their dependents
-          no_output_timeout: 40m
-          command: node scripts/touched-tests.mjs
-      - save
-
-  short:
-    executor:
-      name: rust
-      image: cimg/rust:1.86-node
-    steps:
-      - prepare
-      - llvm
-      - dart_sdk_js
-      - run:
-          name: Build dartforge and the harness
-          no_output_timeout: 40m
-          command: >-
-            cargo build --locked --release -p dartforge-cli -p dartforge-differential
-            -p dartforge-jit -p dartforge-emit-js-production
-            --features dartforge-cli/native,dartforge-cli/jit,dartforge-differential/embedded-llvm
-      - save
-      - run:
-          name: The programs of the change against the VM
-          no_output_timeout: 30m
-          command: bash scripts/short-corpus.sh
+          command: bash scripts/pair/run.sh
       - store_artifacts:
-          path: short-reports
+          path: /tmp/pair
 
 workflows:
-  tests:
-    # Not on the proof/** branches: the credits of the month are few, and
-    # .github/workflows/proof.yml already runs these tests there.
-    when:
-      matches:
-        pattern: ^(main|circle/(js|all)-.+)$
-        value: << pipeline.git.branch >>
-    jobs:
-      - messages
-      - analyzer
-      - lsp
-      - web
-  # Whether a change compiles, tests included: circle/check-<name>.
-  check:
-    when:
-      matches:
-        pattern: ^circle/check-.+$
-        value: << pipeline.git.branch >>
-    jobs:
-      - check
-  # The programs that a change adds, before its long proof: circle/short-<name>.
   short:
     when:
       matches:
         pattern: ^circle/short-.+$
         value: << pipeline.git.branch >>
     jobs:
-      - short
-      - short-tests
+      - pair

@@ -120,11 +120,10 @@ pub fn has_constructor(ctx: &Ctx, c: ClassId, name: &str) -> bool {
 pub(crate) fn primary_constructor_name(ctx: &Ctx, c: ClassId) -> Option<String> {
     let decl = ctx.program.class(c).decl?;
     match &ctx.program.unit(decl.unit).ast.decl(decl.decl).kind {
-        DeclKind::ExtensionType(ed) => Some(
-            ed.constructor
-                .map(|n| ctx.name(n.sym).to_string())
-                .unwrap_or_default(),
-        ),
+        DeclKind::ExtensionType(ed) => {
+            let key = ed.constructor_key(ctx.interner);
+            Some(key.map_or("", |k| ctx.name(k)).to_string())
+        }
         _ => None,
     }
 }
@@ -1139,8 +1138,8 @@ pub(crate) fn emit_extension_type(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut W
                     }
                     continue;
                 }
-                let sym = ctor.name.map(|n| n.sym).or(ctx.empty_sym);
-                let Some(fid) = sym.and_then(|s| class.constructors.get(&s).copied()) else {
+                let key = ast::constructor_key(ctor.name, ctx.interner);
+                let Some(fid) = key.and_then(|s| class.constructors.get(&s).copied()) else {
                     continue;
                 };
                 if !live(fid) {
@@ -1432,9 +1431,8 @@ pub(crate) fn constructor_text(
                 arguments,
                 ..
             } => {
-                let n = constructor
-                    .map(|n| ctx.name(n.sym).to_string())
-                    .unwrap_or_default();
+                let n = ast::constructor_key(*constructor, ctx.interner);
+                let n = n.map_or("", |k| ctx.name(k));
                 let args: Vec<Ty> = ctx.class_params[c.0 as usize]
                     .iter()
                     .map(|p| Ty::Param {
@@ -1443,7 +1441,7 @@ pub(crate) fn constructor_text(
                         nullable: false,
                     })
                     .collect();
-                let (js, _) = e.ext_type_construct(c, args, true, &n, arguments, None);
+                let (js, _) = e.ext_type_construct(c, args, true, n, arguments, None);
                 flush_stmts(&mut e, &mut body);
                 crate::emit_line!(body, "$this = {};", js.code);
             }

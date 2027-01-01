@@ -3783,6 +3783,46 @@ fn constant_modern_explicit_shorthand_constructor_defaults() {
     assert!(!diags.is_empty(), "non-const constructors must be rejected");
 }
 
+/// `B(super.x) : super.new();` is `: super()`. The analyzer 3.6.2 does not find `super.new` and
+/// refuses every `super.x` (UP138); the front end finds it, and refuses only a parameter that the
+/// super constructor does not have.
+#[test]
+fn super_parameters_with_a_written_super_new() {
+    const MISSING: &str = "super_formal_parameter_without_associated_positional";
+    for (super_parameters, parameters, for_analyzer, for_compilers) in [
+        ("this.x", "super.x", 1, 0),
+        ("this.x, [int y = 0]", "super.x, super.y", 2, 0),
+        ("", "super.x", 1, 1),
+        ("this.x", "super.x, super.y", 2, 1),
+    ] {
+        let source = format!(
+            "class A {{\n  int x = 0;\n  A({super_parameters});\n}}\n\
+             class B extends A {{\n  B({parameters}) : super.new();\n}}\n\
+             void main() {{}}\n"
+        );
+        for (for_compile, expected) in [(false, for_analyzer), (true, for_compilers)] {
+            let mode =
+                diagnostics_in_mode(&source, !for_compile, for_compile, AnalyzerReference::V3_6);
+            let Some(found) = mode else { return };
+            let names = code_names(&found);
+            let missing = names.iter().filter(|n| **n == MISSING).count();
+            assert_eq!(
+                missing, expected,
+                "for_compile {for_compile}: {source}{names:?}"
+            );
+            assert_eq!(names.len(), expected, "{source}{names:?}");
+        }
+        // Written as `super()`, both agree.
+        let plain = source.replace("super.new()", "super()");
+        for for_compile in [false, true] {
+            let mode =
+                diagnostics_in_mode(&plain, !for_compile, for_compile, AnalyzerReference::V3_6);
+            let Some(found) = mode else { return };
+            assert_eq!(code_names(&found).len(), for_compilers, "{plain}");
+        }
+    }
+}
+
 /// [`constant_diagnostics_of`] in the analyzer's mode (types keep their
 /// decoration and the pattern flow applies, as in `dartforge analyze`).
 fn analyzer_diagnostics_of(source: &str) -> Option<Vec<dartforge_diagnostics::Diagnostic>> {
