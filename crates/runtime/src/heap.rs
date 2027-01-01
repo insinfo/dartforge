@@ -598,6 +598,9 @@ pub struct Context {
     pub candidates: Slot<std::cell::Cell<*mut i64>>,
     pub n_candidates: Slot<std::cell::Cell<usize>>,
     pub candidates_cap: Slot<std::cell::Cell<usize>>,
+    /// The room on the stack in which any frame is taken to fit
+    /// (`dartforge_stack_room`), set with [`Context::stack_limit`].
+    pub enough_stack: Slot<std::cell::Cell<usize>>,
 }
 
 /// The lookup tables of a thread that the generated code reads through
@@ -726,6 +729,7 @@ thread_local! {
             candidates: Slot::new(std::cell::Cell::new(std::ptr::null_mut())),
             n_candidates: Slot::new(std::cell::Cell::new(0)),
             candidates_cap: Slot::new(std::cell::Cell::new(0)),
+            enough_stack: Slot::new(std::cell::Cell::new(0)),
         }
     };
 }

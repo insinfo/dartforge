@@ -11,6 +11,95 @@
 
 use std::path::{Path, PathBuf};
 
+/// The file that a finished directory of the cache has.
+pub(crate) const READY: &str = "pronto";
+
+/// Moves `tmp`, finished and with the [`READY`] mark, to `dir`. A directory already
+/// there stays if it has the mark: another process finished first. Without it, it is
+/// what is left of one that lost files, and `tmp` takes its place.
+///
+/// # Errors
+///
+/// `dir` is not there with the mark at the end.
+pub(crate) fn install(tmp: &Path, dir: &Path) -> Result<(), String> {
+    let ready = || dir.join(READY).is_file();
+    let mut installed = std::fs::rename(tmp, dir).is_ok();
+    if !installed && !ready() {
+        // Aside first: between the test and a removal, another process could put a
+        // finished directory there.
+        let aside = dir.with_extension(format!("old.{}", std::process::id()));
+        let _ = std::fs::rename(dir, &aside);
+        installed = std::fs::rename(tmp, dir).is_ok();
+        let _ = std::fs::remove_dir_all(&aside);
+    }
+    let _ = std::fs::remove_dir_all(tmp);
+    if installed || ready() {
+        return Ok(());
+    }
+    Err(format!("could not install {}", dir.display()))
+}
+
+/// The turn to generate something large in `dir`, one process at a time: each
+/// generation uses every core and gigabytes, and several at once ran out of memory. The
+/// caller looks at the cache again once it has the turn, since the process before may
+/// have made what it needs. The turn ends with the value, and the system ends that of a
+/// process that dies.
+///
+/// `None`: the directory cannot be written, or its file system has no locks. Each
+/// process then generates by itself, and [`install`] keeps one result.
+pub(crate) fn turn(dir: &Path, what: &str) -> Option<std::fs::File> {
+    use std::fs::TryLockError;
+    use std::time::{Duration, Instant};
+    /// How long a process waits before it says so.
+    const SILENT: Duration = Duration::from_secs(3);
+
+    std::fs::create_dir_all(dir).ok()?;
+    let file = (std::fs::File::options().create(true).truncate(false))
+        .write(true)
+        .open(dir.join("generating.lock"))
+        .ok()?;
+    let start = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(TryLockError::WouldBlock) if start.elapsed() < SILENT => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(TryLockError::WouldBlock) => {
+                eprintln!("Waiting for another dartforge process to prepare {what}...");
+                return file.lock().is_ok().then_some(file);
+            }
+            Err(TryLockError::Error(_)) => return None,
+        }
+    }
+}
+
+/// What tells this machine from the others that use the same cache over a network,
+/// where a lock may hold on one machine only: a hash of its name, for the name of a file.
+/// `None`: the name is not known.
+pub(crate) fn machine() -> Option<String> {
+    let name = host_name().filter(|name| !name.is_empty())?;
+    Some(blake3::hash(&name).to_hex()[..16].to_string())
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn host_name() -> Option<Vec<u8>> {
+    unsafe extern "C" {
+        fn gethostname(name: *mut std::ffi::c_char, length: usize) -> i32;
+    }
+    let mut name = [0u8; 256];
+    // SAFETY: the function writes at most the length it receives, that of the buffer.
+    let result = unsafe { gethostname(name.as_mut_ptr().cast(), name.len()) };
+    let end = name.iter().position(|&byte| byte == 0)?;
+    (result == 0).then(|| name[..end].to_vec())
+}
+
+#[cfg(not(unix))]
+fn host_name() -> Option<Vec<u8>> {
+    Some(std::env::var("COMPUTERNAME").ok()?.into_bytes())
+}
+
 /// Directory of the native backend caches (objects, source SDK):
 /// `DARTFORGE_NATIVE_CACHE`; in the distribution, the user cache
 /// (`~/.cache/dartforge/native`…); in a development tree,
@@ -121,4 +210,62 @@ fn precompiled_runtime(name: &str) -> Result<PathBuf, String> {
             location.join(", ")
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{READY, install, turn};
+
+    #[test]
+    fn a_directory_without_the_mark_is_replaced() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("0123-4567");
+        let make = |name: &str, text: &str| {
+            let tmp = root.path().join(name);
+            std::fs::create_dir(&tmp).unwrap();
+            std::fs::write(tmp.join("a.lib"), text).unwrap();
+            std::fs::write(tmp.join(READY), "").unwrap();
+            tmp
+        };
+        let text = || std::fs::read_to_string(dir.join("a.lib")).unwrap();
+
+        install(&make("first", "first"), &dir).unwrap();
+        assert_eq!(text(), "first");
+        // A finished one stays.
+        install(&make("second", "second"), &dir).unwrap();
+        assert_eq!(text(), "first");
+        // One that lost the mark does not.
+        std::fs::remove_file(dir.join(READY)).unwrap();
+        install(&make("third", "third"), &dir).unwrap();
+        assert_eq!(text(), "third");
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_turn_waits_for_the_one_before() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sdk");
+        let first = turn(&dir, "a test").expect("the first turn");
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let second = s.spawn(|| {
+                let second = turn(&dir, "a test");
+                assert!(done.load(std::sync::atomic::Ordering::SeqCst));
+                second.is_some()
+            });
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!(!second.is_finished());
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            drop(first);
+            assert!(second.join().unwrap());
+        });
+    }
+
+    #[test]
+    fn a_directory_that_cannot_be_made_gives_no_turn() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        assert!(turn(&file.join("sdk"), "a test").is_none());
+    }
 }
