@@ -56,5 +56,21 @@ for suite in js native; do
   run "native-$suite" 1 --native --corpus "$work/$suite"
   run "gc-stress-$suite" 1 --native --gc-stress --exec-limit 120 --corpus "$work/$suite"
   run "jit-$suite" 1 --jit-aot --corpus "$work/$suite"
+  # What users ship: some passes and object layouts exist only there.
+  run "optimized-$suite" 1 --native --optimize --exec-limit 120 --corpus "$work/$suite"
+  run "optimized-gc-stress-$suite" 1 --native --optimize --gc-stress --exec-limit 120 --corpus "$work/$suite"
+done
+# The programs of the list lengths, with their written output.
+for p in crates/cli/tests/fixtures/lengths_*.dart; do
+  n=$(basename "$p" .dart)
+  for o in "" "--optimize" "--memory=arc" "--memory=arc --optimize"; do
+    "$DARTFORGE_BIN" compile-native "$p" $o -o "$work/p" > "$reports/$n.log" 2>&1 || { echo "== $n [$o]: does not compile"; tail -5 "$reports/$n.log"; bad=1; continue; }
+    for stress in 0 1; do
+      if DARTFORGE_GC_STRESS=$stress "$work/p" 2>&1 | cmp - "${p%.dart}.txt"; then echo "== $n [$o] gc-stress=$stress: ok"; else echo "== $n [$o] gc-stress=$stress: DIFFERENT"; bad=1; fi
+    done
+  done
+  for stress in 0 1; do
+    if DARTFORGE_GC_STRESS=$stress "$DARTFORGE_BIN" run "$p" 2>&1 | cmp - "${p%.dart}.txt"; then echo "== $n [JIT] gc-stress=$stress: ok"; else echo "== $n [JIT] gc-stress=$stress: DIFFERENT"; bad=1; fi
+  done
 done
 exit $bad
