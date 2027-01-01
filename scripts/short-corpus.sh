@@ -59,5 +59,11 @@ for suite in js native; do
   # What users ship: some passes and object layouts exist only there.
   run "optimized-$suite" 1 --native --optimize --exec-limit 120 --corpus "$work/$suite"
   run "optimized-gc-stress-$suite" 1 --native --optimize --gc-stress --exec-limit 120 --corpus "$work/$suite"
+  export DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1
+  run "arc-$suite" 1 --native --exec-limit 120 --corpus "$work/$suite"
+  run "optimized-arc-$suite" 1 --native --optimize --exec-limit 120 --corpus "$work/$suite"
+  unset DARTFORGE_MEMORY DARTFORGE_ARC_CHECK
 done
+# Only for this proof: the tests of the constant evaluator.
+cargo test --locked --release --no-fail-fast -p dartforge-types || bad=1
 exit $bad

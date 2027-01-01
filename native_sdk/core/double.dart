@@ -100,7 +100,9 @@ final class _Double implements double {
   @pragma("vm:exact-result-type", bool)
   @pragma("vm:never-inline")
   bool operator ==(Object other) {
-    return (other is num) && _equal(other.toDouble());
+    // By the numerical value: an int may have no equal double.
+    if (other is int) return _equalToInteger(other);
+    return other is double && _equal(other);
   }
 
   @pragma("vm:exact-result-type", bool)
@@ -121,8 +123,14 @@ final class _Double implements double {
   @pragma("vm:exact-result-type", bool)
   @pragma("vm:never-inline")
   bool operator >(num other) {
-    return _greaterThan(other.toDouble());
+    return other is int
+        ? _greaterThanInteger(other)
+        : _greaterThan(other.toDouble());
   }
+
+  @pragma("vm:exact-result-type", bool)
+  @pragma("vm:external-name", "Double_greaterThanInteger")
+  external bool _greaterThanInteger(int other);
 
   @pragma("vm:exact-result-type", bool)
   @pragma("vm:external-name", "Double_greaterThan")
