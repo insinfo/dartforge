@@ -1411,6 +1411,10 @@ pub fn write_with_options(
 ///   a `NoSuchMethodError`, as in dart2js and DDC, which lower it so; a Dart
 ///   object keeps its member `call` (JS158; the production profile patches
 ///   `operations.dart`, `sdk_patches`);
+/// * a dynamic call of a name that only JavaScript gives to every object, like
+///   `valueOf`, finds no member of a Dart object, as in dart2js (JS216);
+/// * a dynamic call of a field of a Dart object that holds a function of
+///   JavaScript does not pass that object as `this`, as in dart2js (JS215);
 /// * `Uri.base` throws where there is no `location`, as in the production profile;
 /// * an object of a host interface whose constructor is not a global, or of
 ///   another frame, gets its native class by its tag, as in dart2js (JS183);
@@ -1517,7 +1521,23 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         ),
         (
             "dart.applyExtension = function applyExtension(name, nativeObject) {\n",
-            "dart.applyExtension = function applyExtension(name, nativeObject) {\n  if (nativeObject[dart._extensionType] != null || dart._nativeClassByTag(nativeObject) != null) return;\n",
+            "dart.applyExtension = function applyExtension(name, nativeObject) {\n  if (dart._nativeClassByTag(nativeObject) != null || nativeObject[dart._extensionType] != null) return;\n",
+        ),
+        (
+            "  dart._applyExtension(jsType, dartExtType);\n};\ndart.applyExtensionForTesting",
+            "  dart._applyExtension(jsType, dartExtType);\n  dart._nativeClassByTag.registered(jsType, dartExtType);\n};\ndart.applyExtensionForTesting",
+        ),
+        (
+            "        window.FontFaceSet = Object.getPrototypeOf(window.document.fonts).constructor;\n",
+            "        let fonts = Object.getPrototypeOf(window.document.fonts), type = fonts.constructor;\n        if (type.prototype !== fonts) (type = function() {}).prototype = fonts;\n        window.FontFaceSet = type;\n",
+        ),
+        (
+            "$filesystem]() {\n    return this.filesystem;",
+            "$filesystem]() {\n    let value = this.filesystem;\n    if (value != null) dart._nativeClassByTag(value);\n    return value;",
+        ),
+        (
+            "    return this.root;\n  }\n};\ndart.addRtiResources(html$.FileSystem,",
+            "    let value = this.root;\n    if (value != null) dart._nativeClassByTag(value);\n    return value;\n  }\n};\ndart.addRtiResources(html$.FileSystem,",
         ),
         (
             "          if (classRef == null) classRef = _interceptors.LegacyJavaScriptObject;",
@@ -1538,6 +1558,18 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         (
             "  let ftype = dart.getMethodType(obj, symbol);\n",
             "  let ftype = dart.getMethodType(obj, symbol);\n  if (ftype == null && dart.isJsInterop(obj) && dart._nativeClassByTag(obj) != null) return dart.callMethod(obj, name, typeArgs, args, named, displayName);\n",
+        ),
+        (
+            "  if (ftype == null) {\n    if (typeArgs != null) {\n",
+            "  if (ftype == null) {\n    if (f === Function.prototype[displayName] && obj !== void 0 && !dart.isJsInterop(obj)) return callNSM(\"Dynamic call of null.\");\n    if (typeArgs != null) {\n",
+        ),
+        (
+            "    if (typeArgs != null) {\n      dart.throwTypeError(\"call to JS object `\"",
+            "    if (obj !== void 0 && !dart.isJsInterop(obj)) obj = void 0;\n    if (typeArgs != null) {\n      dart.throwTypeError(\"call to JS object `\"",
+        ),
+        (
+            "      let value = obj[f];\n      if (value !== void 0) return value;",
+            "      let value = obj[f];\n      if (value !== void 0 && value !== Object.prototype[f]) return value;",
         ),
         (
             "    if (!!dart.global.location) {\n      return dart.global.location.href;\n    }\n    return \"\";",

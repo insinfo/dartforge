@@ -1160,9 +1160,19 @@ impl Generator<'_, '_, '_> {
             ) {
                 return refuse("ssa: call of a value");
             }
+            // `o.f(x)` of an object of JavaScript calls `f` on `o`, which the
+            // graph does not tell from `(o.f)(x)`.
+            if let Op::Getter(c) = self.g.op(node.inputs[0])
+                && let Some(getter) = self.g.calls[c.index()].callee.function()
+                && (ctx.is_js_member(getter)
+                    || (ctx.program.function(getter).class).is_some_and(|c| ctx.is_js_class(c)))
+            {
+                return refuse("ssa: call of a member of JavaScript");
+            }
             let mut texts = texts.into_iter();
             let f = texts.next().ok_or(Refusal("ssa: callee"))?;
             let args = self.arguments(call, texts);
+            let f = self.e.called_value(f);
             return Ok(Js::prim(format!("{}({args})", f.at(P_PRIMARY))));
         }
         let f = call.callee.function().ok_or(Refusal("ssa: callee"))?;
