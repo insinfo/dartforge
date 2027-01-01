@@ -160,6 +160,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP147 | Compilador comum (CFE) | programa inválido derruba o compilador | ciclo de typedef pelo argumento de um alias genérico (`typedef A = Id<A>;` com `typedef Id<T> = T;`): estouro de pilha em vez de `cyclicTypedef` | continua no 3.14.5 | não buscado |
 | UP148 | Compilador comum (CFE) | programa válido derruba o compilador | onze aliases genéricos aninhados, cada um usando o anterior duas vezes (`typedef D1<X> = D0<D0<X>>;`), num `extends`: estouro de pilha no `dart run`, no `dart compile js` e no dartdevc | continua no 3.14.5 | não buscado |
 | UP154 | Compilador comum (CFE) | programa inválido derruba o compilador | typedef usado sem argumentos cujo parâmetro tem como limite o próprio typedef cru (`typedef Loop<T extends Loop> = T;` e `typedef A = Loop;`), ou dois assim que se citam: estouro de pilha em vez do erro de ciclo | continua no 3.14.5 | não buscado |
+| UP137 | VM | programa que não termina | no Linux, `Directory('não existe').watch()` dá o erro certo, mas o observador do inotify fica ligado e o processo nunca acaba | só existe no 3.14.5; o 3.6.2 está certo | — |
 | UP141 | VM | queda da VM em programa válido | um laço vazio que nunca termina dentro de um `try` (`try { while (true) {} } finally { … }`) derruba a VM quando ela otimiza a função | só existe no 3.14.5; o 3.6.2 está certo | não buscado |
 
 ## Texto para as issues
@@ -3105,6 +3106,27 @@ antes disso.
   (`parser_impl.dart`) não tem `=>`, `else` nem `==`. Falta conferir a gramática.
 - **Parâmetros nomeados `toString` e `constructor` no dartdevc:** a mesma causa do
   UP15 pode atingir esses nomes; o programa mínimo só cobre `hasOwnProperty`.
+
+### UP137
+
+**VM: on Linux, a program that watches a path that does not exist never ends**
+
+```dart
+import 'dart:io';
+
+void main() {
+  Directory('/does/not/exist').watch().listen(
+    (_) {},
+    onError: (e) => print('error: $e'),
+    onDone: () => print('done'),
+  );
+}
+```
+
+- **Expected:** the error, `done`, and the end of the program, as in 3.6.2.
+- **Actual:** 3.14.5 prints both lines and the process stays alive, with `dart run` on Linux x64.
+- **Notes:** `_MultiplexingFileSystemWatcher._startWatching` (`sdk/lib/_internal/vm/bin/file_patch.dart`) starts the inotify watcher before it watches the path. When `_watchPath` throws, no `_WatchedPath` was created, so nobody calls `_stopWatcher` and its subscription keeps the isolate alive. Watching a path that exists and cancelling ends the program, because that stops the watcher. macOS accepts a path that does not exist.
+- *Origem:* 01/01/2027, `corpus/native/34` com a biblioteca do 3.14.5, no Linux.
 
 ## Já relatados por outros
 
