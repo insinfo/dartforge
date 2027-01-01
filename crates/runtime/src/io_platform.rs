@@ -30,7 +30,14 @@ fn system_random_bytes(dest: &mut [u8]) -> IoResult<()> {
     const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 2;
     for block in dest.chunks_mut(u32::MAX as usize) {
         // SAFETY: `block` is writable with the size passed.
-        let status = unsafe { BCryptGenRandom(std::ptr::null_mut(), block.as_mut_ptr(), block.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                block.as_mut_ptr(),
+                block.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
         if status != 0 {
             return Err(OsError::from_code(status));
         }
@@ -42,7 +49,9 @@ fn system_random_bytes(dest: &mut [u8]) -> IoResult<()> {
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Crypto_GetRandomBytes(n: i64) -> i64 {
     if !(0..=4096).contains(&n) {
-        let msg = allocate_str("Invalid argument: count must be a positive int less than or equal to 4096.");
+        let msg = allocate_str(
+            "Invalid argument: count must be a positive int less than or equal to 4096.",
+        );
         with_roots(&[msg], || dartforge_exception_throw(msg, 3));
         return 0;
     }
@@ -72,11 +81,22 @@ pub extern "C" fn dartforge_prepare_embedder() {
     prepare_process_signals();
     // SAFETY: registered by the overlay's `dart:io` library with the signature
     // (`String`) → `Object`.
-    let start = { let dart_target: usize = start; move |a0: i64| -> i64 { dart_r1(dart_target, a0) } };
+    let start = {
+        let dart_target: usize = start;
+        move |a0: i64| -> i64 { dart_r1(dart_target, a0) }
+    };
     // The script: what the host set (the `.dart` the JIT runs, like `dart run`),
     // otherwise the executable's `argv[0]` (the AOT, like the VM).
-    let defined = program_script().lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let script = defined.unwrap_or_else(|| std::env::args_os().next().map(|a| path_bytes_of(std::path::Path::new(&a))).unwrap_or_default());
+    let defined = program_script()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let script = defined.unwrap_or_else(|| {
+        std::env::args_os()
+            .next()
+            .map(|a| path_bytes_of(std::path::Path::new(&a)))
+            .unwrap_or_default()
+    });
     let script = dart_string_from_bytes(&script);
     let hook = with_roots(&[script], || start(script));
     if dartforge_exception_pending() != 0 {
@@ -85,7 +105,10 @@ pub extern "C" fn dartforge_prepare_embedder() {
     if let Some(define) = helper("_dartforgeSetBaseUri") {
         // SAFETY: registered by the overlay's `dart:core` library with the
         // signature (`Uri Function()`) → `void`.
-        let define = { let dart_target: usize = define; move |a0: i64| { dart_v1(dart_target, a0) } };
+        let define = {
+            let dart_target: usize = define;
+            move |a0: i64| dart_v1(dart_target, a0)
+        };
         with_roots(&[hook], || define(hook));
     }
 }
@@ -203,14 +226,17 @@ fn system_version() -> IoResult<String> {
     unsafe extern "C" {
         fn uname(u: *mut Utsname) -> i32;
     }
-    let mut u = Utsname { fields: [[0; 65]; 6] };
+    let mut u = Utsname {
+        fields: [[0; 65]; 6],
+    };
     // SAFETY: `u` has the size of Linux's `struct utsname`.
     if unsafe { uname(&mut u) } != 0 {
         return Err(OsError::of(&std::io::Error::last_os_error()));
     }
     let field = |i: usize| {
         let c = &u.fields[i];
-        String::from_utf8_lossy(&c[..c.iter().position(|&b| b == 0).unwrap_or(c.len())]).into_owned()
+        String::from_utf8_lossy(&c[..c.iter().position(|&b| b == 0).unwrap_or(c.len())])
+            .into_owned()
     };
     Ok(format!("{} {} {}", field(0), field(2), field(3)))
 }
@@ -218,21 +244,49 @@ fn system_version() -> IoResult<String> {
 fn system_version() -> IoResult<String> {
     fn sysctl_string(name_str: &std::ffi::CStr) -> IoResult<String> {
         unsafe extern "C" {
-            fn sysctlbyname(name_str: *const std::ffi::c_char, v: *mut std::ffi::c_void, n: *mut usize, new: *mut std::ffi::c_void, nn: usize) -> i32;
+            fn sysctlbyname(
+                name_str: *const std::ffi::c_char,
+                v: *mut std::ffi::c_void,
+                n: *mut usize,
+                new: *mut std::ffi::c_void,
+                nn: usize,
+            ) -> i32;
         }
         let mut n = 0usize;
         // SAFETY: first the size, then the value into a buffer of that size.
-        if unsafe { sysctlbyname(name_str.as_ptr(), std::ptr::null_mut(), &mut n, std::ptr::null_mut(), 0) } != 0 {
+        if unsafe {
+            sysctlbyname(
+                name_str.as_ptr(),
+                std::ptr::null_mut(),
+                &mut n,
+                std::ptr::null_mut(),
+                0,
+            )
+        } != 0
+        {
             return Err(OsError::of(&std::io::Error::last_os_error()));
         }
         let mut b = vec![0u8; n];
-        if unsafe { sysctlbyname(name_str.as_ptr(), b.as_mut_ptr().cast(), &mut n, std::ptr::null_mut(), 0) } != 0 {
+        if unsafe {
+            sysctlbyname(
+                name_str.as_ptr(),
+                b.as_mut_ptr().cast(),
+                &mut n,
+                std::ptr::null_mut(),
+                0,
+            )
+        } != 0
+        {
             return Err(OsError::of(&std::io::Error::last_os_error()));
         }
         b.truncate(b.iter().position(|&c| c == 0).unwrap_or(n));
         Ok(String::from_utf8_lossy(&b).into_owned())
     }
-    Ok(format!("Version {} (Build {})", sysctl_string(c"kern.osproductversion")?, sysctl_string(c"kern.osversion")?))
+    Ok(format!(
+        "Version {} (Build {})",
+        sysctl_string(c"kern.osproductversion")?,
+        sysctl_string(c"kern.osversion")?
+    ))
 }
 #[cfg(windows)]
 fn system_version() -> IoResult<String> {
@@ -257,7 +311,17 @@ fn system_version() -> IoResult<String> {
         let mut b = [0u16; 256];
         let mut n = std::mem::size_of_val(&b) as u32;
         // SAFETY: the buffer has `n` bytes.
-        let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, sub.as_ptr(), wide(name_str).as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), b.as_mut_ptr().cast(), &mut n) };
+        let r = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                sub.as_ptr(),
+                wide(name_str).as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                b.as_mut_ptr().cast(),
+                &mut n,
+            )
+        };
         if r != 0 {
             return Err(OsError::from_code(r));
         }
@@ -268,15 +332,31 @@ fn system_version() -> IoResult<String> {
         let mut v = 0u32;
         let mut n = 4u32;
         // SAFETY: `v` has 4 bytes.
-        let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, sub.as_ptr(), wide(name_str).as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&mut v as *mut u32).cast(), &mut n) };
+        let r = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                sub.as_ptr(),
+                wide(name_str).as_ptr(),
+                RRF_RT_REG_DWORD,
+                std::ptr::null_mut(),
+                (&mut v as *mut u32).cast(),
+                &mut n,
+            )
+        };
         (r == 0).then_some(v)
     };
     let name_str = text("ProductName")?;
     let number = match word("CurrentMajorVersionNumber") {
-        Some(larger) => format!("{larger}.{}", word("CurrentMinorVersionNumber").ok_or_else(|| OsError::from_code(2))?),
+        Some(larger) => format!(
+            "{larger}.{}",
+            word("CurrentMinorVersionNumber").ok_or_else(|| OsError::from_code(2))?
+        ),
         None => text("CurrentVersion")?,
     };
-    Ok(format!("\"{name_str}\" {number} (Build {})", text("CurrentBuild")?))
+    Ok(format!(
+        "\"{name_str}\" {number} (Build {})",
+        text("CurrentBuild")?
+    ))
 }
 
 /// `Platform::LocalHostname`.
@@ -352,7 +432,11 @@ fn locale_name() -> IoResult<String> {
     // SAFETY: CoreFoundation objects created and released here.
     unsafe {
         let languages = CFLocaleCopyPreferredLanguages();
-        let preferred = if CFArrayGetCount(languages) >= 1 { text(CFArrayGetValueAtIndex(languages, 0)) } else { None };
+        let preferred = if CFArrayGetCount(languages) >= 1 {
+            text(CFArrayGetValueAtIndex(languages, 0))
+        } else {
+            None
+        };
         CFRelease(languages);
         if let Some(l) = preferred {
             return Ok(l);
@@ -375,7 +459,9 @@ fn locale_name() -> IoResult<String> {
     if n == 0 {
         return Err(OsError::of(&std::io::Error::last_os_error()));
     }
-    Ok(String::from_utf16_lossy(&b[..(n as usize).saturating_sub(1)]))
+    Ok(String::from_utf16_lossy(
+        &b[..(n as usize).saturating_sub(1)],
+    ))
 }
 
 /// The environment variables as `NAME=value` (those that are not valid UTF-8 are
@@ -393,7 +479,6 @@ fn environment_variables() -> Vec<String> {
     }
     out
 }
-
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Platform_NumberOfProcessors() -> i64 {
@@ -465,7 +550,6 @@ fn main_arguments() -> &'static std::sync::Mutex<Option<Vec<String>>> {
     &A
 }
 
-
 /// Sets the program's `Platform.script` (before `main`).
 pub fn set_program_script(file_path: Vec<u8>) {
     *program_script().lock().unwrap_or_else(|e| e.into_inner()) = Some(file_path);
@@ -507,7 +591,10 @@ pub unsafe extern "C" fn dartforge_set_main_arguments(data: *const u8, size: usi
         // SAFETY: guaranteed by the caller.
         unsafe { std::slice::from_raw_parts(data, size) }
     };
-    let mut arguments: Vec<String> = bytes.split(|&b| b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+    let mut arguments: Vec<String> = bytes
+        .split(|&b| b == 0)
+        .map(|a| String::from_utf8_lossy(a).into_owned())
+        .collect();
     // The last NUL leaves an empty piece that is not an argument.
     arguments.pop();
     set_main_arguments(arguments);
@@ -521,7 +608,12 @@ pub extern "C" fn dartforge_main_arguments() -> i64 {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
-        .unwrap_or_else(|| std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect());
+        .unwrap_or_else(|| {
+            std::env::args_os()
+                .skip(1)
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        });
     dart_string_list(&arguments, true)
 }
 
@@ -534,7 +626,9 @@ pub extern "C" fn dartforge_native_Platform_GetVersion() -> i64 {
     // The full version, as the VM writes it (the compiler asked `dart --version`
     // for it, with the channel and the date): only the system is missing.
     if version.contains(" (") {
-        return allocate_str(&format!("{version} on \"{SYSTEM_NAME}_{ARCHITECTURE_NAME}\""));
+        return allocate_str(&format!(
+            "{version} on \"{SYSTEM_NAME}_{ARCHITECTURE_NAME}\""
+        ));
     }
     let chan = if version.contains("-edge") {
         "edge"
@@ -545,7 +639,9 @@ pub extern "C" fn dartforge_native_Platform_GetVersion() -> i64 {
     } else {
         "stable"
     };
-    allocate_str(&format!("{version} ({chan}) on \"{SYSTEM_NAME}_{ARCHITECTURE_NAME}\""))
+    allocate_str(&format!(
+        "{version} ({chan}) on \"{SYSTEM_NAME}_{ARCHITECTURE_NAME}\""
+    ))
 }
 
 #[unsafe(no_mangle)]
@@ -574,7 +670,9 @@ struct Termios([u8; 128]);
 impl Termios {
     #[cfg(target_os = "linux")]
     fn lflag(&self) -> u64 {
-        u64::from(u32::from_ne_bytes(self.0[12..16].try_into().expect("4 bytes")))
+        u64::from(u32::from_ne_bytes(
+            self.0[12..16].try_into().expect("4 bytes"),
+        ))
     }
     #[cfg(target_os = "linux")]
     fn write_lflag(&mut self, v: u64) {
@@ -644,7 +742,8 @@ fn change_terminal_mode(fd: i64, m: TerminalMode, enabled_flag: bool) -> IoResul
 fn supports_ansi(fd: i64) -> bool {
     let term = std::env::var("TERM").unwrap_or_default();
     // SAFETY: a query without effects.
-    (unsafe { isatty(fd as i32) } != 0) && ["xterm", "screen", "rxvt"].iter().any(|t| term.contains(t))
+    (unsafe { isatty(fd as i32) } != 0)
+        && ["xterm", "screen", "rxvt"].iter().any(|t| term.contains(t))
 }
 
 #[cfg(unix)]
@@ -660,7 +759,12 @@ fn terminal_size(fd: i64) -> IoResult<(i64, i64)> {
     const TIOCGWINSZ: std::ffi::c_ulong = 0x5413;
     #[cfg(not(target_os = "linux"))]
     const TIOCGWINSZ: std::ffi::c_ulong = 0x4008_7468;
-    let mut w = Winsize { line_list: 0, columns: 0, x: 0, y: 0 };
+    let mut w = Winsize {
+        line_list: 0,
+        columns: 0,
+        x: 0,
+        y: 0,
+    };
     // SAFETY: `w` is the `struct winsize`.
     let r = unsafe { ioctl(fd as i32, TIOCGWINSZ, &mut w as *mut Winsize) };
     if r == 0 && (w.columns != 0 || w.line_list != 0) {
@@ -720,11 +824,17 @@ fn change_terminal_mode(_fd: i64, m: TerminalMode, enabled_flag: bool) -> IoResu
     let bit = match m {
         TerminalMode::Echo => 0x4,
         TerminalMode::Line => 0x2,
-        TerminalMode::EchoNewline if enabled_flag => return Err(OsError::from_code(775 /* ERROR_NOT_CAPABLE */)),
+        TerminalMode::EchoNewline if enabled_flag => {
+            return Err(OsError::from_code(775 /* ERROR_NOT_CAPABLE */));
+        }
         TerminalMode::EchoNewline => return Ok(()),
     };
     let current = console_mode(0)?;
-    let new = if enabled_flag { current | bit } else { current & !bit };
+    let new = if enabled_flag {
+        current | bit
+    } else {
+        current & !bit
+    };
     // SAFETY: changes the mode of a process handle.
     if unsafe { SetConsoleMode(default_handle_of(0), new) } == 0 {
         return Err(OsError::of(&std::io::Error::last_os_error()));
@@ -755,7 +865,9 @@ fn terminal_size(fd: i64) -> IoResult<(i64, i64)> {
     }
     // SAFETY: the structure is plain data; the function fills it.
     let mut i: Info = unsafe { std::mem::zeroed() };
-    if unsafe { GetConsoleScreenBufferInfo(default_handle_of(if fd == 1 { 1 } else { 2 }), &mut i) } == 0 {
+    if unsafe { GetConsoleScreenBufferInfo(default_handle_of(if fd == 1 { 1 } else { 2 }), &mut i) }
+        == 0
+    {
         return Err(OsError::of(&std::io::Error::last_os_error()));
     }
     let [left, top, right, base] = i.window;
@@ -787,7 +899,11 @@ pub extern "C" fn dartforge_native_Stdin_GetEchoMode(fd: i64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Stdin_SetEchoMode(fd: i64, enabled_flag: u8) -> i64 {
-    dart_true_or_error(change_terminal_mode(fd, TerminalMode::Echo, enabled_flag != 0))
+    dart_true_or_error(change_terminal_mode(
+        fd,
+        TerminalMode::Echo,
+        enabled_flag != 0,
+    ))
 }
 
 #[unsafe(no_mangle)]
@@ -797,7 +913,11 @@ pub extern "C" fn dartforge_native_Stdin_GetEchoNewlineMode(fd: i64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Stdin_SetEchoNewlineMode(fd: i64, enabled_flag: u8) -> i64 {
-    dart_true_or_error(change_terminal_mode(fd, TerminalMode::EchoNewline, enabled_flag != 0))
+    dart_true_or_error(change_terminal_mode(
+        fd,
+        TerminalMode::EchoNewline,
+        enabled_flag != 0,
+    ))
 }
 
 #[unsafe(no_mangle)]
@@ -807,7 +927,11 @@ pub extern "C" fn dartforge_native_Stdin_GetLineMode(fd: i64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Stdin_SetLineMode(fd: i64, enabled_flag: u8) -> i64 {
-    dart_true_or_error(change_terminal_mode(fd, TerminalMode::Line, enabled_flag != 0))
+    dart_true_or_error(change_terminal_mode(
+        fd,
+        TerminalMode::Line,
+        enabled_flag != 0,
+    ))
 }
 
 #[unsafe(no_mangle)]
@@ -818,7 +942,9 @@ pub extern "C" fn dartforge_native_Stdin_AnsiSupported(fd: i64) -> i64 {
 /// `Stdout_GetTerminalSize`: `[columns, lines]` or the `OSError`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Stdout_GetTerminalSize(fd: i64) -> i64 {
-    dart_or_error(terminal_size(fd), |(c, l)| dart_fixed_list(&[dart_int(c), dart_int(l)]))
+    dart_or_error(terminal_size(fd), |(c, l)| {
+        dart_fixed_list(&[dart_int(c), dart_int(l)])
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -833,9 +959,10 @@ pub extern "C" fn dartforge_native_Stdout_AnsiSupported(fd: i64) -> i64 {
 // end of the program reads on every target.
 
 /// `Process_Exit`: ends the process right away (the VM uses `_exit`, without the
-/// global destructors; `std`'s standard output is flushed first).
+/// global destructors; `std`'s standard output is flushed first). The SDK declares it
+/// `Never`, which is an object in the HIR: the signature says so, and it never returns.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_Process_Exit(status: i64) {
+pub extern "C" fn dartforge_native_Process_Exit(status: i64) -> i64 {
     use std::io::Write;
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
@@ -887,7 +1014,16 @@ fn utf8_to_system(s: &[u8]) -> Vec<u8> {
 unsafe extern "system" {
     fn GetConsoleCP() -> u32;
     fn MultiByteToWideChar(cp: u32, flags: u32, s: *const u8, n: i32, w: *mut u16, nw: i32) -> i32;
-    fn WideCharToMultiByte(cp: u32, flags: u32, w: *const u16, nw: i32, s: *mut u8, n: i32, pattern: *const u8, used_it: *mut i32) -> i32;
+    fn WideCharToMultiByte(
+        cp: u32,
+        flags: u32,
+        w: *const u16,
+        nw: i32,
+        s: *mut u8,
+        n: i32,
+        pattern: *const u8,
+        used_it: *mut i32,
+    ) -> i32;
 }
 #[cfg(windows)]
 fn system_to_utf8(b: &[u8]) -> String {
@@ -912,9 +1048,27 @@ fn utf8_to_system(s: &[u8]) -> Vec<u8> {
     // SAFETY: sizes queried before; the buffers have the requested size.
     unsafe {
         let cp = GetConsoleCP();
-        let n = WideCharToMultiByte(cp, 0, w.as_ptr(), w.len() as i32, std::ptr::null_mut(), 0, std::ptr::null(), std::ptr::null_mut());
+        let n = WideCharToMultiByte(
+            cp,
+            0,
+            w.as_ptr(),
+            w.len() as i32,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+        );
         let mut b = vec![0u8; n.max(0) as usize];
-        WideCharToMultiByte(cp, 0, w.as_ptr(), w.len() as i32, b.as_mut_ptr(), n, std::ptr::null(), std::ptr::null_mut());
+        WideCharToMultiByte(
+            cp,
+            0,
+            w.as_ptr(),
+            w.len() as i32,
+            b.as_mut_ptr(),
+            n,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+        );
         b
     }
 }

@@ -2568,10 +2568,16 @@ mod publication_tests {
                 true,
                 false,
             ),
-            // A negative length throws, and the error is built by Dart code.
+            // A negative length throws, in a scope of its own.
             (
                 "dartforge_native_List_allocate",
                 &[Type::Ref, Type::I64][..],
+                true,
+                false,
+            ),
+            (
+                "dartforge_native_DartForge_ffi_callback_args",
+                &[Type::Ref][..],
                 true,
                 true,
             ),

@@ -52,7 +52,11 @@ pub extern "C" fn dartforge_native_Integer_moduloFromInteger(this: i64, other_on
     }
     let rest = other_one.wrapping_rem(this);
     if rest < 0 {
-        if this < 0 { rest.wrapping_sub(this) } else { rest.wrapping_add(this) }
+        if this < 0 {
+            rest.wrapping_sub(this)
+        } else {
+            rest.wrapping_add(this)
+        }
     } else {
         rest
     }
@@ -88,17 +92,38 @@ pub extern "C" fn dartforge_native_Integer_bitXorFromInteger(this: i64, other_on
 /// the sign (`>>`).
 fn shift(value: i64, amount: i64, ty: u8) -> i64 {
     if amount < 0 {
-        // The VM's `ArgumentError(count)`: "Invalid argument(s): -1".
-        let value = HEAP.with(|h| h.borrow_mut().box_int(amount));
-        let err = dartforge_argument_error_new(value, 0);
-        dartforge_exception_throw(err, 3);
+        // The VM's `ArgumentError(count)`: "Invalid argument(s): -1". In a native
+        // scope of its own: the Dart constructor returns an owner.
+        in_native_scope_if_arc(|| {
+            let value = HEAP.with(|h| h.borrow_mut().box_int(amount));
+            let err = dartforge_argument_error_new(value, 0);
+            dartforge_exception_throw(err, 3);
+        });
         return 0;
     }
     let large = amount >= 64;
     match ty {
-        0 => if large { 0 } else { value.wrapping_shl(amount as u32) },
-        1 => if large { if value < 0 { -1 } else { 0 } } else { value >> amount },
-        _ => if large { 0 } else { ((value as u64) >> amount) as i64 },
+        0 => {
+            if large {
+                0
+            } else {
+                value.wrapping_shl(amount as u32)
+            }
+        }
+        1 => {
+            if large {
+                if value < 0 { -1 } else { 0 }
+            } else {
+                value >> amount
+            }
+        }
+        _ => {
+            if large {
+                0
+            } else {
+                ((value as u64) >> amount) as i64
+            }
+        }
     }
 }
 
@@ -200,7 +225,9 @@ pub extern "C" fn dartforge_native_Double_equal(this: f64, other_one: f64) -> u8
 fn order_int_double(i: i64, d: f64) -> Option<std::cmp::Ordering> {
     match (i as f64).partial_cmp(&d)? {
         // The ints that round to 2^63 are all below it.
-        std::cmp::Ordering::Equal if d >= 9.223_372_036_854_775_808e18 => Some(std::cmp::Ordering::Less),
+        std::cmp::Ordering::Equal if d >= 9.223_372_036_854_775_808e18 => {
+            Some(std::cmp::Ordering::Less)
+        }
         // An integral value in the range of `int`: the conversion is exact.
         std::cmp::Ordering::Equal => Some(i.cmp(&(d as i64))),
         order => Some(order),
@@ -289,7 +316,14 @@ fn write_vm_double(d: f64, out: &mut [u8; VM_DOUBLE_SIZE]) -> usize {
         return n;
     }
     if d == 0.0 {
-        by(if d.is_sign_negative() { b"-0.0" } else { b"0.0" }, &mut n);
+        by(
+            if d.is_sign_negative() {
+                b"-0.0"
+            } else {
+                b"0.0"
+            },
+            &mut n,
+        );
         return n;
     }
     // The shortest digits that round-trip (`double_shortest.rs`).
@@ -402,7 +436,10 @@ fn vm_double_string_old(d: f64) -> String {
 pub extern "C" fn dartforge_native_Double_toString(this: f64) -> i64 {
     let mut buf = [0u8; VM_DOUBLE_SIZE];
     let n = write_vm_double(this, &mut buf);
-    HEAP.with(|heap| heap.borrow_mut().allocate_string(crate::text::TextRef::OneByte(&buf[..n])))
+    HEAP.with(|heap| {
+        heap.borrow_mut()
+            .allocate_string(crate::text::TextRef::OneByte(&buf[..n]))
+    })
 }
 
 /// The overlay's `_Double._bitsOf(d)` (`double.dart`): the bits of the `double`,
@@ -497,7 +534,10 @@ pub extern "C" fn dartforge_native_DartForge_double_remainder(this: f64, other_o
 /// equality); otherwise the folded bits, `(b ^ b >>> 32)` in 62 bits.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_double_hashCode(this: f64) -> i64 {
-    if this.is_finite() && this == this.trunc() && (-9.223_372_036_854_775_808e18..9.223_372_036_854_775_808e18).contains(&this) {
+    if this.is_finite()
+        && this == this.trunc()
+        && (-9.223_372_036_854_775_808e18..9.223_372_036_854_775_808e18).contains(&this)
+    {
         return dartforge_native_DartForge_int_hashCode(this as i64);
     }
     let b = this.to_bits();
@@ -518,7 +558,9 @@ pub extern "C" fn dartforge_native_Double_parse(text: i64, start: i64, end: i64)
     let (i, f) = (start.max(0) as usize, end.max(0) as usize);
     let read_so_far = HEAP.with(|heap| {
         let heap = heap.borrow();
-        let Some(t) = heap.text(text) else { return Err(None) };
+        let Some(t) = heap.text(text) else {
+            return Err(None);
+        };
         if f < i || f > t.len() {
             return Err(None);
         }
@@ -544,7 +586,9 @@ pub extern "C" fn dartforge_native_Double_parse(text: i64, start: i64, end: i64)
     let valid = body == "NaN"
         || body == "Infinity"
         || (!body.is_empty()
-            && body.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-'))
+            && body
+                .chars()
+                .all(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-'))
             && body.chars().any(|c| c.is_ascii_digit()));
     if !valid {
         return 0;
@@ -552,7 +596,11 @@ pub extern "C" fn dartforge_native_Double_parse(text: i64, start: i64, end: i64)
     let v = if body == "NaN" {
         f64::NAN
     } else if body == "Infinity" {
-        if t.starts_with('-') { f64::NEG_INFINITY } else { f64::INFINITY }
+        if t.starts_with('-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        }
     } else {
         match t.parse::<f64>() {
             Ok(v) => v,
@@ -640,8 +688,12 @@ mod tests_native_numbers {
         }
         let (exact, _) = exact_decimal(d);
         // The digit values of the new text, without the leading zeros.
-        let digits: Vec<u8> =
-            new.bytes().take_while(|&c| c != b'e').filter(u8::is_ascii_digit).map(|c| c - b'0').collect();
+        let digits: Vec<u8> = new
+            .bytes()
+            .take_while(|&c| c != b'e')
+            .filter(u8::is_ascii_digit)
+            .map(|c| c - b'0')
+            .collect();
         let digits = &digits[digits.iter().position(|&c| c != 0).unwrap_or(0)..];
         let n = digits.len();
         let tie = exact.len() > n
@@ -740,7 +792,10 @@ mod tests_native_numbers {
         }
         // Swapped operands: `a op b` is `b._opFromInteger(a)`.
         let op = |f: extern "C" fn(i64, i64) -> i64, a: i64, b: i64| f(b, a);
-        assert_eq!(op(dartforge_native_Integer_truncDivFromInteger, i64::MIN, -1), i64::MIN);
+        assert_eq!(
+            op(dartforge_native_Integer_truncDivFromInteger, i64::MIN, -1),
+            i64::MIN
+        );
         assert_eq!(op(dartforge_native_Integer_moduloFromInteger, -7, 3), 2);
         assert_eq!(op(dartforge_native_Integer_moduloFromInteger, 7, -3), 1);
         assert_eq!(op(dartforge_native_Integer_moduloFromInteger, -7, -3), 2);
@@ -748,10 +803,17 @@ mod tests_native_numbers {
         assert_eq!(op(dartforge_native_Integer_shlFromInteger, 1, 63), i64::MIN);
         assert_eq!(op(dartforge_native_Integer_shlFromInteger, 1, 64), 0);
         assert_eq!(op(dartforge_native_Integer_shrFromInteger, -1, 70), -1);
-        assert_eq!(op(dartforge_native_Integer_ushrFromInteger, -1, 1), i64::MAX);
+        assert_eq!(
+            op(dartforge_native_Integer_ushrFromInteger, -1, 1),
+            i64::MAX
+        );
         assert_eq!(op(dartforge_native_Integer_ushrFromInteger, -1, 64), 0);
         assert_eq!(op(dartforge_native_Integer_subFromInteger, 10, 3), 7);
-        assert_eq!(dartforge_native_Integer_greaterThanFromInteger(3, 10), 1, "10 > 3");
+        assert_eq!(
+            dartforge_native_Integer_greaterThanFromInteger(3, 10),
+            1,
+            "10 > 3"
+        );
     }
 }
 
@@ -763,8 +825,16 @@ fn exact_decimal(d: f64) -> (Vec<u8>, i32) {
     let bits = d.abs().to_bits();
     let exp_bits = ((bits >> 52) & 0x7FF) as i32;
     let frac = bits & ((1u64 << 52) - 1);
-    let (m, e) = if exp_bits == 0 { (frac, -1074) } else { (frac | (1u64 << 52), exp_bits - 1075) };
-    let mut limbs: Vec<u32> = vec![(m % 1_000_000_000) as u32, ((m / 1_000_000_000) % 1_000_000_000) as u32, (m / 1_000_000_000_000_000_000) as u32];
+    let (m, e) = if exp_bits == 0 {
+        (frac, -1074)
+    } else {
+        (frac | (1u64 << 52), exp_bits - 1075)
+    };
+    let mut limbs: Vec<u32> = vec![
+        (m % 1_000_000_000) as u32,
+        ((m / 1_000_000_000) % 1_000_000_000) as u32,
+        (m / 1_000_000_000_000_000_000) as u32,
+    ];
     let mut mul = |f: u64, times: i32, limbs: &mut Vec<u32>| {
         for _ in 0..times {
             let mut goes = 0u64;
@@ -840,7 +910,11 @@ pub fn double_with_fixed(d: f64, f: i64) -> String {
     if d.is_sign_negative() {
         s.push('-');
     }
-    let (digits, point) = if d == 0.0 { (vec![0], 1) } else { exact_decimal(d) };
+    let (digits, point) = if d == 0.0 {
+        (vec![0], 1)
+    } else {
+        exact_decimal(d)
+    };
     let (v, point) = round_to(&digits, point, point + f);
     // `v` has the digits up to place `f` after the point; pad on the left.
     let integers = point.max(0) as usize;
@@ -967,19 +1041,28 @@ pub fn double_with_precision(d: f64, p: i64) -> String {
 /// `Double_toStringAsFixed`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Double_toStringAsFixed(this: f64, digits: i64) -> i64 {
-    HEAP.with(|heap| heap.borrow_mut().allocate_str(&double_with_fixed(this, digits)))
+    HEAP.with(|heap| {
+        heap.borrow_mut()
+            .allocate_str(&double_with_fixed(this, digits))
+    })
 }
 
 /// `Double_toStringAsExponential`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Double_toStringAsExponential(this: f64, digits: i64) -> i64 {
-    HEAP.with(|heap| heap.borrow_mut().allocate_str(&double_with_exponent(this, digits)))
+    HEAP.with(|heap| {
+        heap.borrow_mut()
+            .allocate_str(&double_with_exponent(this, digits))
+    })
 }
 
 /// `Double_toStringAsPrecision`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Double_toStringAsPrecision(this: f64, precision: i64) -> i64 {
-    HEAP.with(|heap| heap.borrow_mut().allocate_str(&double_with_precision(this, precision)))
+    HEAP.with(|heap| {
+        heap.borrow_mut()
+            .allocate_str(&double_with_precision(this, precision))
+    })
 }
 
 #[cfg(test)]
@@ -1021,11 +1104,26 @@ mod to_string_as_tests {
             (-2.5, ["-3", "-2.50", "-2.50000", "-2.500e+0", "-2.500"]),
             (1.005, ["1", "1.00", "1.00500", "1.005e+0", "1.005"]),
             (123.456, ["123", "123.46", "123.45600", "1.235e+2", "123.5"]),
-            (-0.001, ["-0", "-0.00", "-0.00100", "-1.000e-3", "-0.001000"]),
-            (1e20, ["100000000000000000000", "100000000000000000000.00", "100000000000000000000.00000", "1.000e+20", "1.000e+20"]),
+            (
+                -0.001,
+                ["-0", "-0.00", "-0.00100", "-1.000e-3", "-0.001000"],
+            ),
+            (
+                1e20,
+                [
+                    "100000000000000000000",
+                    "100000000000000000000.00",
+                    "100000000000000000000.00000",
+                    "1.000e+20",
+                    "1.000e+20",
+                ],
+            ),
             (0.1, ["0", "0.10", "0.10000", "1.000e-1", "0.1000"]),
             (3.14159, ["3", "3.14", "3.14159", "3.142e+0", "3.142"]),
-            (999.9999, ["1000", "1000.00", "999.99990", "1.000e+3", "1000"]),
+            (
+                999.9999,
+                ["1000", "1000.00", "999.99990", "1.000e+3", "1000"],
+            ),
             (5e-324, ["0", "0.00", "0.00000", "4.941e-324", "4.941e-324"]),
             (0.5, ["1", "0.50", "0.50000", "5.000e-1", "0.5000"]),
             (1.5, ["2", "1.50", "1.50000", "1.500e+0", "1.500"]),
@@ -1034,8 +1132,16 @@ mod to_string_as_tests {
             assert_eq!(double_with_fixed(d, 0), e[0], "{d}.toStringAsFixed(0)");
             assert_eq!(double_with_fixed(d, 2), e[1], "{d}.toStringAsFixed(2)");
             assert_eq!(double_with_fixed(d, 5), e[2], "{d}.toStringAsFixed(5)");
-            assert_eq!(double_with_exponent(d, 3), e[3], "{d}.toStringAsExponential(3)");
-            assert_eq!(double_with_precision(d, 4), e[4], "{d}.toStringAsPrecision(4)");
+            assert_eq!(
+                double_with_exponent(d, 3),
+                e[3],
+                "{d}.toStringAsExponential(3)"
+            );
+            assert_eq!(
+                double_with_precision(d, 4),
+                e[4],
+                "{d}.toStringAsPrecision(4)"
+            );
         }
     }
 }

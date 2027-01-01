@@ -70,7 +70,12 @@ fn dest_address(addr: i64, port: i64, scope: i64) -> Option<OsAddress> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_Socket_CreateConnect(this: i64, addr: i64, port: i64, scope: i64) -> i64 {
+pub extern "C" fn dartforge_native_Socket_CreateConnect(
+    this: i64,
+    addr: i64,
+    port: i64,
+    scope: i64,
+) -> i64 {
     let Some(e) = dest_address(addr, port, scope) else {
         throw_invalid_address();
         return 0;
@@ -79,22 +84,46 @@ pub extern "C" fn dartforge_native_Socket_CreateConnect(this: i64, addr: i64, po
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_Socket_CreateBindConnect(this: i64, addr: i64, port: i64, origin: i64, source_port: i64, scope: i64) -> i64 {
-    let (Some(e), Some(o)) = (dest_address(addr, port, scope), dest_address(origin, source_port, 0)) else {
+pub extern "C" fn dartforge_native_Socket_CreateBindConnect(
+    this: i64,
+    addr: i64,
+    port: i64,
+    origin: i64,
+    source_port: i64,
+    scope: i64,
+) -> i64 {
+    let (Some(e), Some(o)) = (
+        dest_address(addr, port, scope),
+        dest_address(origin, source_port, 0),
+    ) else {
         throw_invalid_address();
         return 0;
     };
-    created_socket(this, create_connection_with_source(&e, &o), SocketFinalizer::Normal)
+    created_socket(
+        this,
+        create_connection_with_source(&e, &o),
+        SocketFinalizer::Normal,
+    )
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_Socket_CreateUnixDomainConnect(this: i64, file_path: i64, _ns: i64) -> i64 {
-    let r = OsAddress::from_unix_path(&utf8_of_string(file_path)).and_then(|e| create_unix_connection(&e, None));
+pub extern "C" fn dartforge_native_Socket_CreateUnixDomainConnect(
+    this: i64,
+    file_path: i64,
+    _ns: i64,
+) -> i64 {
+    let r = OsAddress::from_unix_path(&utf8_of_string(file_path))
+        .and_then(|e| create_unix_connection(&e, None));
     created_socket(this, r, SocketFinalizer::Normal)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_Socket_CreateUnixDomainBindConnect(this: i64, file_path: i64, origin: i64, _ns: i64) -> i64 {
+pub extern "C" fn dartforge_native_Socket_CreateUnixDomainBindConnect(
+    this: i64,
+    file_path: i64,
+    origin: i64,
+    _ns: i64,
+) -> i64 {
     let r = OsAddress::from_unix_path(&utf8_of_string(file_path)).and_then(|e| {
         let o = OsAddress::from_unix_path(&utf8_of_string(origin))?;
         create_unix_connection(&e, Some(&o))
@@ -122,17 +151,29 @@ pub extern "C" fn dartforge_native_ServerSocket_CreateBindListen(
     let port = e.port();
     let (v6_only, shared) = (v6_only != 0, shared != 0);
     if port > 0 {
-        if let Some(existing) = reg.sockets.iter_mut().find(|s| s.port == port && s.address == e.ip()) {
+        if let Some(existing) = reg
+            .sockets
+            .iter_mut()
+            .find(|s| s.port == port && s.address == e.ip())
+        {
             let message = if !existing.shared || !shared {
-                Some("The shared flag to bind() needs to be `true` if binding multiple times on the same (address, port) combination.")
+                Some(
+                    "The shared flag to bind() needs to be `true` if binding multiple times on the same (address, port) combination.",
+                )
             } else if existing.v6_only != v6_only {
-                Some("The v6Only flag to bind() needs to be the same if binding multiple times on the same (address, port) combination.")
+                Some(
+                    "The v6Only flag to bind() needs to be the same if binding multiple times on the same (address, port) combination.",
+                )
             } else {
                 None
             };
             if let Some(m) = message {
                 drop(reg);
-                return OsError { code: -1, message: m.to_string() }.to_dart();
+                return OsError {
+                    code: -1,
+                    message: m.to_string(),
+                }
+                .to_dart();
             }
             existing.uses_list += 1;
             let fd = existing.descriptor;
@@ -169,11 +210,21 @@ pub extern "C" fn dartforge_native_ServerSocket_CreateBindListen(
 
 /// `ServerSocket_CreateUnixDomainBindListen`: like the TCP one, sharing by path.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_ServerSocket_CreateUnixDomainBindListen(this: i64, file_path: i64, queue: i64, shared: u8, _ns: i64) -> i64 {
+pub extern "C" fn dartforge_native_ServerSocket_CreateUnixDomainBindListen(
+    this: i64,
+    file_path: i64,
+    queue: i64,
+    shared: u8,
+    _ns: i64,
+) -> i64 {
     let file_path = utf8_of_string(file_path);
     let shared = shared != 0;
     let mut reg = listen_record();
-    if let Some(existing) = reg.sockets.iter_mut().find(|s| s.unix_path.as_deref() == Some(&file_path[..])) {
+    if let Some(existing) = reg
+        .sockets
+        .iter_mut()
+        .find(|s| s.unix_path.as_deref() == Some(&file_path[..]))
+    {
         if !existing.shared || !shared {
             drop(reg);
             return OsError {
@@ -190,13 +241,14 @@ pub extern "C" fn dartforge_native_ServerSocket_CreateUnixDomainBindListen(this:
         reuse_socket_on_object(this, p, SocketFinalizer::Listen);
         return dart_bool(true);
     }
-    let fd = match OsAddress::from_unix_path(&file_path).and_then(|e| create_unix_listener(&e, queue)) {
-        Ok(fd) => fd,
-        Err(e) => {
-            drop(reg);
-            return e.to_dart();
-        }
-    };
+    let fd =
+        match OsAddress::from_unix_path(&file_path).and_then(|e| create_unix_listener(&e, queue)) {
+            Ok(fd) => fd,
+            Err(e) => {
+                drop(reg);
+                return e.to_dart();
+            }
+        };
     let p = NativeSocket::new(fd);
     reg.sockets.push(ListeningSocket {
         address: Vec::new(),
@@ -216,7 +268,9 @@ pub extern "C" fn dartforge_native_ServerSocket_CreateUnixDomainBindListen(this:
 /// `ServerSocket_Accept(socket)`: `true` with the new connection in the object.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_ServerSocket_Accept(this: i64, new: i64) -> u8 {
-    let Some(s) = object_socket(this) else { return 0 };
+    let Some(s) = object_socket(this) else {
+        return 0;
+    };
     let fd = accept_conn(s.descriptor());
     if fd >= 0 {
         set_socket_on_object(new, fd, SocketFinalizer::Normal);
@@ -228,7 +282,9 @@ pub extern "C" fn dartforge_native_ServerSocket_Accept(this: i64, new: i64) -> u
 /// `Socket_Available`: the ready bytes (1 if the system cannot tell).
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Socket_Available(this: i64) -> i64 {
-    let Some(s) = object_socket(this) else { return 0 };
+    let Some(s) = object_socket(this) else {
+        return 0;
+    };
     let n = available(s);
     if n >= 0 { n } else { 1 }
 }
@@ -243,7 +299,9 @@ pub extern "C" fn dartforge_native_Socket_Available(this: i64) -> i64 {
 /// closes, in the VM too.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Socket_Read(this: i64, n: i64) -> i64 {
-    let Some(s) = object_socket(this) else { return 0 };
+    let Some(s) = object_socket(this) else {
+        return 0;
+    };
     if n < 0 {
         throw_os_error(&OsError::invalid_argument());
         return 0;
@@ -251,26 +309,32 @@ pub extern "C" fn dartforge_native_Socket_Read(this: i64, n: i64) -> i64 {
     // As in the SDK's Socket_Read: read directly into the Dart buffer, then
     // copy only a short read to an exactly sized result. Root the receiver
     // before allocation so collection cannot finalize the native socket.
-    let (buffer, result) = with_roots(&[this], || HEAP.with(|heap| {
-        let mut heap = heap.borrow_mut();
-        let buffer = heap.new_typed(TYPE_UINT8, n as usize);
-        let result = read_from(s, heap.typed_bytes_mut(buffer).unwrap());
-        (buffer, result)
-    }));
+    let (buffer, result) = with_roots(&[this], || {
+        HEAP.with(|heap| {
+            let mut heap = heap.borrow_mut();
+            let buffer = heap.new_typed(TYPE_UINT8, n as usize);
+            let result = read_from(s, heap.typed_bytes_mut(buffer).unwrap());
+            (buffer, result)
+        })
+    });
     match result {
         Ok(read_list) if read_list as i64 == n => buffer,
         Ok(0) => 0,
-        Ok(read_list) => with_roots(&[buffer], || HEAP.with(|heap| {
-            let mut heap = heap.borrow_mut();
-            let short = heap.new_typed(TYPE_UINT8, read_list);
-            let source = heap.typed(buffer).unwrap();
-            let dest = heap.typed(short).unwrap();
-            // SAFETY: distinct, internal buffers rooted across allocation;
-            // read_from returned at most the destination's requested length.
-            // The exclusive heap borrow prevents collection and other access.
-            unsafe { std::ptr::copy_nonoverlapping(source.data, dest.data, read_list); }
-            short
-        })),
+        Ok(read_list) => with_roots(&[buffer], || {
+            HEAP.with(|heap| {
+                let mut heap = heap.borrow_mut();
+                let short = heap.new_typed(TYPE_UINT8, read_list);
+                let source = heap.typed(buffer).unwrap();
+                let dest = heap.typed(short).unwrap();
+                // SAFETY: distinct, internal buffers rooted across allocation;
+                // read_from returned at most the destination's requested length.
+                // The exclusive heap borrow prevents collection and other access.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(source.data, dest.data, read_list);
+                }
+                short
+            })
+        }),
         Err(e) => {
             throw_os_error(&e);
             0
@@ -280,8 +344,15 @@ pub extern "C" fn dartforge_native_Socket_Read(this: i64, n: i64) -> i64 {
 
 /// `Socket_WriteList(buffer, offset, bytes)`: the bytes written.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_Socket_WriteList(this: i64, buffer: i64, start: i64, n: i64) -> i64 {
-    let Some(s) = object_socket(this) else { return 0 };
+pub extern "C" fn dartforge_native_Socket_WriteList(
+    this: i64,
+    buffer: i64,
+    start: i64,
+    n: i64,
+) -> i64 {
+    let Some(s) = object_socket(this) else {
+        return 0;
+    };
     // Keep the Dart storage alive until the OS has consumed the slice. Unix
     // writes synchronously; Windows copies the submitted slice into its owned
     // overlapped operation before returning. Neither path calls Dart or collects.
@@ -310,7 +381,9 @@ pub extern "C" fn dartforge_native_Socket_HasPendingWrite(this: i64) -> u8 {
 /// `Socket_GetPort`: the local port, or the `OSError`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Socket_GetPort(this: i64) -> i64 {
-    let Some(s) = object_socket(this) else { return 0 };
+    let Some(s) = object_socket(this) else {
+        return 0;
+    };
     let p = local_port(s.descriptor());
     if p > 0 {
         return dart_int(p);
@@ -322,7 +395,9 @@ pub extern "C" fn dartforge_native_Socket_GetPort(this: i64) -> i64 {
 /// Unix domain).
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Socket_GetRemotePeer(this: i64) -> i64 {
-    let Some(s) = object_socket(this) else { return 0 };
+    let Some(s) = object_socket(this) else {
+        return 0;
+    };
     match remote_peer(s.descriptor()) {
         Ok((e, port)) => {
             let ty = e.ty();
@@ -347,9 +422,15 @@ pub extern "C" fn dartforge_native_Socket_GetRemotePeer(this: i64) -> i64 {
 /// `Socket_GetError`: the pending error as an `OSError`, or `null`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Socket_GetError(this: i64) -> i64 {
-    let Some(s) = object_socket(this) else { return 0 };
+    let Some(s) = object_socket(this) else {
+        return 0;
+    };
     let c = pending_error(s.descriptor());
-    if c != 0 { OsError::from_code(c).to_dart() } else { 0 }
+    if c != 0 {
+        OsError::from_code(c).to_dart()
+    } else {
+        0
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -361,7 +442,9 @@ pub extern "C" fn dartforge_native_Socket_GetFD(this: i64) -> i64 {
 /// other) or the `OSError`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Socket_GetType(sock: i64) -> i64 {
-    let Some(s) = object_socket(sock) else { return 0 };
+    let Some(s) = object_socket(sock) else {
+        return 0;
+    };
     dart_or_error(descriptor_type(s.descriptor()), dart_int)
 }
 
@@ -389,7 +472,11 @@ pub extern "C" fn dartforge_native_Socket_GetSocketId(this: i64) -> i64 {
 /// (the `_NativeSocket` created for an already open descriptor: the signal pipes).
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Socket_SetSocketId(this: i64, id: i64, flag_bits: i64) {
-    let f = if flag_bits & (1 << 21) != 0 { SocketFinalizer::Signal } else { SocketFinalizer::Normal };
+    let f = if flag_bits & (1 << 21) != 0 {
+        SocketFinalizer::Signal
+    } else {
+        SocketFinalizer::Normal
+    };
     set_socket_on_object(this, id, f);
 }
 
@@ -409,7 +496,9 @@ pub extern "C" fn dartforge_native_OSError_inProgressErrorCode() -> i64 {
 /// `SO_BROADCAST`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Socket_GetOption(this: i64, option: i64, protocol: i64) -> i64 {
-    let Some(s) = object_socket(this) else { return 0 };
+    let Some(s) = object_socket(this) else {
+        return 0;
+    };
     match get_option(s.descriptor(), option, protocol == TYPE_IPV4) {
         Some(v) if option == 2 => dart_int(v),
         Some(v) => dart_bool(v != 0),
@@ -422,7 +511,12 @@ pub extern "C" fn dartforge_native_Socket_GetOption(this: i64, option: i64, prot
 
 /// `Socket_SetOption(option, protocol, value)`.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_Socket_SetOption(this: i64, option: i64, protocol: i64, value: i64) {
+pub extern "C" fn dartforge_native_Socket_SetOption(
+    this: i64,
+    option: i64,
+    protocol: i64,
+    value: i64,
+) {
     let Some(s) = object_socket(this) else { return };
     if !(0..=4).contains(&option) || option == 3 {
         throw_argument_error("option to setOption() is outside expected range");
@@ -442,7 +536,12 @@ pub extern "C" fn dartforge_native_Socket_SetOption(this: i64, option: i64, prot
 
 /// `Socket_SetRawOption(level, option, data)`.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_Socket_SetRawOption(this: i64, level: i64, option: i64, data: i64) {
+pub extern "C" fn dartforge_native_Socket_SetRawOption(
+    this: i64,
+    level: i64,
+    option: i64,
+    data: i64,
+) {
     let Some(s) = object_socket(this) else { return };
     let b = typed_list_bytes(data).unwrap_or_default();
     if !set_raw_option(s.descriptor(), level, option, &b) {
@@ -458,7 +557,12 @@ pub extern "C" fn dartforge_native_Socket_JoinMulticast(this: i64, addr: i64, if
 
 /// `Socket_LeaveMulticast(addr, interfaceAddr, interfaceIndex)`.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_Socket_LeaveMulticast(this: i64, addr: i64, iface: i64, ix: i64) {
+pub extern "C" fn dartforge_native_Socket_LeaveMulticast(
+    this: i64,
+    addr: i64,
+    iface: i64,
+    ix: i64,
+) {
     multicast(this, addr, iface, ix, false);
 }
 
@@ -473,7 +577,11 @@ fn multicast(this: i64, addr: i64, iface: i64, ix: i64, join: bool) {
         throw_argument_error("Invalid multicast address");
         return;
     };
-    let iface = if iface == 0 { None } else { typed_list_bytes(iface) };
+    let iface = if iface == 0 {
+        None
+    } else {
+        typed_list_bytes(iface)
+    };
     let v4 = group.len() == 4;
     let (level, option, data) = multicast_option(&group, iface.as_deref(), ix, v4, join);
     if !set_raw_option(s.descriptor(), level, option, &data) {
@@ -486,7 +594,13 @@ const LEVEL_IP: i64 = 0;
 const LEVEL_IPV6: i64 = 41;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn multicast_option(group: &[u8], _iface: Option<&[u8]>, ix: i64, v4: bool, join: bool) -> (i64, i64, Vec<u8>) {
+fn multicast_option(
+    group: &[u8],
+    _iface: Option<&[u8]>,
+    ix: i64,
+    v4: bool,
+    join: bool,
+) -> (i64, i64, Vec<u8>) {
     // `struct group_req { uint32_t gr_interface; struct sockaddr_storage
     // gr_group; }`: the `sockaddr_storage` aligned to 8 (136 bytes).
     const MCAST_JOIN_GROUP: i64 = 42;
@@ -500,12 +614,22 @@ fn multicast_option(group: &[u8], _iface: Option<&[u8]>, ix: i64, v4: bool, join
         r[8..10].copy_from_slice(&10u16.to_ne_bytes()); // AF_INET6
         r[16..32].copy_from_slice(group);
     }
-    let option = if join { MCAST_JOIN_GROUP } else { MCAST_LEAVE_GROUP };
+    let option = if join {
+        MCAST_JOIN_GROUP
+    } else {
+        MCAST_LEAVE_GROUP
+    };
     (if v4 { LEVEL_IP } else { LEVEL_IPV6 }, option, r)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn multicast_option(group: &[u8], iface: Option<&[u8]>, ix: i64, v4: bool, join: bool) -> (i64, i64, Vec<u8>) {
+fn multicast_option(
+    group: &[u8],
+    iface: Option<&[u8]>,
+    ix: i64,
+    v4: bool,
+    join: bool,
+) -> (i64, i64, Vec<u8>) {
     // `IP_ADD_MEMBERSHIP`/`IP_DROP_MEMBERSHIP` and `IPV6_JOIN_GROUP`/
     // `IPV6_LEAVE_GROUP` are 12 and 13 on macOS and Windows.
     let option = if join { 12 } else { 13 };
@@ -528,7 +652,12 @@ fn multicast_option(group: &[u8], iface: Option<&[u8]>, ix: i64, v4: bool, join:
 
 /// `Socket_GetRawOption(level, option, data)`: writes the value into `data`.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_Socket_GetRawOption(this: i64, level: i64, option: i64, data: i64) {
+pub extern "C" fn dartforge_native_Socket_GetRawOption(
+    this: i64,
+    level: i64,
+    option: i64,
+    data: i64,
+) {
     let Some(s) = object_socket(this) else { return };
     let mut b = typed_list_bytes(data).unwrap_or_default();
     if !get_raw_option(s.descriptor(), level, option, &mut b) {
@@ -553,7 +682,16 @@ pub extern "C" fn dartforge_native_RawSocketOption_GetOptionValue(key: i64) -> i
 /// `Socket_Fatal(msg)`: an unrecoverable `dart:io` error (the VM aborts).
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Socket_Fatal(msg: i64) {
-    let text = if msg == 0 { String::from("(null)") } else { HEAP.with(|h| h.borrow().text(msg).map(|t| t.to_dart_string()).unwrap_or_default()) };
+    let text = if msg == 0 {
+        String::from("(null)")
+    } else {
+        HEAP.with(|h| {
+            h.borrow()
+                .text(msg)
+                .map(|t| t.to_dart_string())
+                .unwrap_or_default()
+        })
+    };
     eprintln!("Fatal error in dart:io (socket): {text}");
     std::process::abort();
 }
@@ -562,18 +700,31 @@ pub extern "C" fn dartforge_native_Socket_Fatal(msg: i64) {
 // UDP.
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_Socket_CreateBindDatagram(this: i64, addr: i64, port: i64, reuse_address: u8, reuse_port: u8, ttl: i64) -> i64 {
+pub extern "C" fn dartforge_native_Socket_CreateBindDatagram(
+    this: i64,
+    addr: i64,
+    port: i64,
+    reuse_address: u8,
+    reuse_port: u8,
+    ttl: i64,
+) -> i64 {
     let Some(e) = dest_address(addr, port, 0) else {
         throw_invalid_address();
         return 0;
     };
-    created_socket(this, create_datagram(&e, reuse_address != 0, reuse_port != 0, ttl), SocketFinalizer::Normal)
+    created_socket(
+        this,
+        create_datagram(&e, reuse_address != 0, reuse_port != 0, ttl),
+        SocketFinalizer::Normal,
+    )
 }
 
 /// `Socket_AvailableDatagram`: whether there is a datagram.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Socket_AvailableDatagram(this: i64) -> u8 {
-    let Some(s) = object_socket(this) else { return 0 };
+    let Some(s) = object_socket(this) else {
+        return 0;
+    };
     u8::from(has_datagram(s.descriptor()))
 }
 
@@ -624,7 +775,9 @@ pub extern "C" fn dartforge_arc_socket_recvfrom_owned_v1(this: i64) -> i64 {
 }
 
 fn socket_recvfrom(this: i64, owned: bool) -> i64 {
-    let Some(s) = object_socket(this) else { return 0 };
+    let Some(s) = object_socket(this) else {
+        return 0;
+    };
     let (buf, e) = match receive_datagram(s.descriptor(), MAX_DATAGRAM_SIZE) {
         Ok(Some(x)) => x,
         Ok(None) => return 0,
@@ -638,16 +791,19 @@ fn socket_recvfrom(this: i64, owned: bool) -> i64 {
     };
     // SAFETY: registered by the `dart:io` overlay with the signature (`Uint8List`,
     // `String`, `Uint8List`, `int`, `int`).
-    let g = { let dart_target: usize = f; move |a0: i64, a1: i64, a2: i64, a3: i64, a4: i64| -> i64 {
-        if owned {
-            let guard = arc_prepare_port(dart_target, 5)
-                .expect("incompatible ARC datagram callback")
-                .expect("ARC datagram callback without an Owned registration");
-            arc_finish_port(Some(guard), dart_r5_invoke(dart_target, a0, a1, a2, a3, a4))
-        } else {
-            dart_r5(dart_target, a0, a1, a2, a3, a4)
+    let g = {
+        let dart_target: usize = f;
+        move |a0: i64, a1: i64, a2: i64, a3: i64, a4: i64| -> i64 {
+            if owned {
+                let guard = arc_prepare_port(dart_target, 5)
+                    .expect("incompatible ARC datagram callback")
+                    .expect("ARC datagram callback without an Owned registration");
+                arc_finish_port(Some(guard), dart_r5_invoke(dart_target, a0, a1, a2, a3, a4))
+            } else {
+                dart_r5(dart_target, a0, a1, a2, a3, a4)
+            }
         }
-    } };
+    };
     let data = dart_bytes(buf);
     let text = with_roots(&[data], || allocate_str(&e.text()));
     let ip = with_roots(&[data, text], || dart_bytes(e.ip()));
@@ -657,8 +813,17 @@ fn socket_recvfrom(this: i64, owned: bool) -> i64 {
 /// `Socket_SendTo(buffer, offset, bytes, address, port)`: the bytes sent (0 if the
 /// socket is full).
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_Socket_SendTo(this: i64, buffer: i64, start: i64, n: i64, addr: i64, port: i64) -> i64 {
-    let Some(s) = object_socket(this) else { return 0 };
+pub extern "C" fn dartforge_native_Socket_SendTo(
+    this: i64,
+    buffer: i64,
+    start: i64,
+    n: i64,
+    addr: i64,
+    port: i64,
+) -> i64 {
+    let Some(s) = object_socket(this) else {
+        return 0;
+    };
     let Some(e) = dest_address(addr, port, 0) else {
         throw_invalid_address();
         return 0;
@@ -681,7 +846,12 @@ pub extern "C" fn dartforge_native_Socket_SendTo(this: i64, buffer: i64, start: 
 /// `InternetAddress_Parse(address)`: the bytes of the numeric address, or `null`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_InternetAddress_Parse(text: i64) -> i64 {
-    let t = HEAP.with(|h| h.borrow().text(text).map(|t| t.to_dart_string()).unwrap_or_default());
+    let t = HEAP.with(|h| {
+        h.borrow()
+            .text(text)
+            .map(|t| t.to_dart_string())
+            .unwrap_or_default()
+    });
     parse_address(&t).map_or(0, dart_bytes)
 }
 
@@ -699,7 +869,12 @@ pub extern "C" fn dartforge_native_InternetAddress_RawAddrToString(addr: i64) ->
 /// IPv6 with `%interface`, or the `OSError`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_InternetAddress_ParseScopedLinkLocalAddress(text: i64) -> i64 {
-    let t = HEAP.with(|h| h.borrow().text(text).map(|t| t.to_dart_string()).unwrap_or_default());
+    let t = HEAP.with(|h| {
+        h.borrow()
+            .text(text)
+            .map(|t| t.to_dart_string())
+            .unwrap_or_default()
+    });
     match resolve_name(&t, TYPE_IPV6) {
         Ok(v) if !v.is_empty() => dart_int(v[0].scope()),
         Ok(_) => OsError::from_code(os_code::INVALID).to_dart(),
@@ -712,13 +887,21 @@ pub extern "C" fn dartforge_native_InternetAddress_ParseScopedLinkLocalAddress(t
 
 /// `Socket::LookupRequest(host, type)`: `[0, [type, text, bytes, scope]…]`.
 fn resolve_request(d: &[Portable]) -> Portable {
-    let (Some(host), Some(ty)) = (d.first().and_then(Portable::str), d.get(1).and_then(Portable::int)) else {
+    let (Some(host), Some(ty)) = (
+        d.first().and_then(Portable::str),
+        d.get(1).and_then(Portable::int),
+    ) else {
         return invalid_argument();
     };
     response(resolve_name(host, ty), |v| {
         let mut l = vec![Portable::Int(0)];
         for e in v {
-            l.push(Portable::List(vec![Portable::Int(e.ty()), Portable::Str(e.text()), Portable::Bytes(e.ip()), Portable::Int(e.scope())]));
+            l.push(Portable::List(vec![
+                Portable::Int(e.ty()),
+                Portable::Str(e.text()),
+                Portable::Bytes(e.ip()),
+                Portable::Int(e.scope()),
+            ]));
         }
         Portable::List(l)
     })
@@ -732,7 +915,13 @@ fn interfaces_request(d: &[Portable]) -> Portable {
     response(list_interfaces(ty), |v| {
         let mut l = vec![Portable::Int(0)];
         for (e, name, ix) in v {
-            l.push(Portable::List(vec![Portable::Int(e.ty()), Portable::Str(e.text()), Portable::Bytes(e.ip()), Portable::Str(name), Portable::Int(ix)]));
+            l.push(Portable::List(vec![
+                Portable::Int(e.ty()),
+                Portable::Str(e.text()),
+                Portable::Bytes(e.ip()),
+                Portable::Str(name),
+                Portable::Int(ix),
+            ]));
         }
         Portable::List(l)
     })
@@ -740,7 +929,11 @@ fn interfaces_request(d: &[Portable]) -> Portable {
 
 /// `Socket::ReverseLookupRequest(address)`: the address's name.
 fn reverse_resolve_request(d: &[Portable]) -> Portable {
-    let Some(e) = d.first().and_then(Portable::bytes).and_then(OsAddress::from_ip) else {
+    let Some(e) = d
+        .first()
+        .and_then(Portable::bytes)
+        .and_then(OsAddress::from_ip)
+    else {
         return invalid_argument();
     };
     response(address_name(&e), Portable::Str)
@@ -818,7 +1011,11 @@ pub extern "C" fn dartforge_native_SynchronousSocket_LookupRequest(host: i64, ty
 /// `SynchronousSocket_CreateConnectSync(addr, port)`: `null` when connected, or the
 /// `OSError`.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_SynchronousSocket_CreateConnectSync(this: i64, addr: i64, port: i64) -> i64 {
+pub extern "C" fn dartforge_native_SynchronousSocket_CreateConnectSync(
+    this: i64,
+    addr: i64,
+    port: i64,
+) -> i64 {
     let ip = match typed_list_bytes(addr).as_deref() {
         Some(&[a, b, c, d]) => std::net::IpAddr::from([a, b, c, d]),
         Some(b) if b.len() == 16 => {
@@ -845,7 +1042,9 @@ pub extern "C" fn dartforge_native_SynchronousSocket_CreateConnectSync(this: i64
 /// `SynchronousSocket_Available`: the bytes already received and not read.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_SynchronousSocket_Available(this: i64) -> i64 {
-    let Some(Some(s)) = sync_socket(this) else { return dart_int(0) };
+    let Some(Some(s)) = sync_socket(this) else {
+        return dart_int(0);
+    };
     dart_int(ready_bytes(s).max(0))
 }
 
@@ -871,18 +1070,22 @@ fn ready_bytes(s: &std::net::TcpStream) -> i64 {
     i64::from(n)
 }
 
-/// `SynchronousSocket_CloseSync`.
+/// `SynchronousSocket_CloseSync`. The SDK declares it without a type, so the caller reads
+/// an object: `null`.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_SynchronousSocket_CloseSync(this: i64) {
+pub extern "C" fn dartforge_native_SynchronousSocket_CloseSync(this: i64) -> i64 {
     if let Some(s) = sync_socket(this) {
         s.take();
     }
+    0
 }
 
 /// `SynchronousSocket_GetPort`: the local port or the `OSError`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_SynchronousSocket_GetPort(this: i64) -> i64 {
-    let Some(Some(s)) = sync_socket(this) else { return 0 };
+    let Some(Some(s)) = sync_socket(this) else {
+        return 0;
+    };
     match s.local_addr() {
         Ok(a) => dart_int(i64::from(a.port())),
         Err(e) => io_error(&e),
@@ -893,11 +1096,15 @@ pub extern "C" fn dartforge_native_SynchronousSocket_GetPort(this: i64) -> i64 {
 /// `OSError`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_SynchronousSocket_GetRemotePeer(this: i64) -> i64 {
-    let Some(Some(s)) = sync_socket(this) else { return 0 };
+    let Some(Some(s)) = sync_socket(this) else {
+        return 0;
+    };
     match s.peer_addr() {
         Ok(a) => {
             let e = dart_ip_address(a.ip());
-            with_roots(&[e], || dart_fixed_list(&[e, dart_int(i64::from(a.port()))]))
+            with_roots(&[e], || {
+                dart_fixed_list(&[e, dart_int(i64::from(a.port()))])
+            })
         }
         Err(e) => io_error(&e),
     }
@@ -908,7 +1115,9 @@ pub extern "C" fn dartforge_native_SynchronousSocket_GetRemotePeer(this: i64) ->
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_SynchronousSocket_Read(this: i64, len: i64) -> i64 {
     use std::io::Read;
-    let Some(Some(s)) = sync_socket(this) else { return 0 };
+    let Some(Some(s)) = sync_socket(this) else {
+        return 0;
+    };
     let len = len.max(0) as usize;
     let mut buf = vec![0u8; len];
     match s.read(&mut buf) {
@@ -924,9 +1133,16 @@ pub extern "C" fn dartforge_native_SynchronousSocket_Read(this: i64, len: i64) -
 /// `SynchronousSocket_ReadList(buffer, offset, bytes)`: writes into `buffer` and
 /// returns how many it read (0 at the end of the stream), or the `OSError`.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_SynchronousSocket_ReadList(this: i64, buffer: i64, start: i64, n: i64) -> i64 {
+pub extern "C" fn dartforge_native_SynchronousSocket_ReadList(
+    this: i64,
+    buffer: i64,
+    start: i64,
+    n: i64,
+) -> i64 {
     use std::io::Read;
-    let Some(Some(s)) = sync_socket(this) else { return 0 };
+    let Some(Some(s)) = sync_socket(this) else {
+        return 0;
+    };
     let start = start.max(0) as usize;
     let n = n.max(0) as usize;
     let mut buf = vec![0u8; n];
@@ -942,9 +1158,16 @@ pub extern "C" fn dartforge_native_SynchronousSocket_ReadList(this: i64, buffer:
 /// `SynchronousSocket_WriteList(buffer, offset, bytes)`: writes everything and
 /// returns how many, or the `OSError`.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_SynchronousSocket_WriteList(this: i64, buffer: i64, start: i64, n: i64) -> i64 {
+pub extern "C" fn dartforge_native_SynchronousSocket_WriteList(
+    this: i64,
+    buffer: i64,
+    start: i64,
+    n: i64,
+) -> i64 {
     use std::io::Write;
-    let Some(Some(s)) = sync_socket(this) else { return 0 };
+    let Some(Some(s)) = sync_socket(this) else {
+        return 0;
+    };
     let start = start.max(0) as usize;
     let n = n.max(0) as usize;
     let bytes = typed_list_bytes(buffer).unwrap_or_default();
@@ -956,20 +1179,24 @@ pub extern "C" fn dartforge_native_SynchronousSocket_WriteList(this: i64, buffer
     }
 }
 
-/// `SynchronousSocket_ShutdownRead`.
+/// `SynchronousSocket_ShutdownRead`. The SDK declares it without a type, so the caller reads
+/// an object: `null`.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_SynchronousSocket_ShutdownRead(this: i64) {
+pub extern "C" fn dartforge_native_SynchronousSocket_ShutdownRead(this: i64) -> i64 {
     if let Some(Some(s)) = sync_socket(this) {
         let _ = s.shutdown(std::net::Shutdown::Read);
     }
+    0
 }
 
-/// `SynchronousSocket_ShutdownWrite`.
+/// `SynchronousSocket_ShutdownWrite`. The SDK declares it without a type, so the caller reads
+/// an object: `null`.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_SynchronousSocket_ShutdownWrite(this: i64) {
+pub extern "C" fn dartforge_native_SynchronousSocket_ShutdownWrite(this: i64) -> i64 {
     if let Some(Some(s)) = sync_socket(this) {
         let _ = s.shutdown(std::net::Shutdown::Write);
     }
+    0
 }
 
 // ---------------------------------------------------------------------------
@@ -1012,7 +1239,10 @@ pub extern "C" fn dartforge_native_SocketControlMessage_fromHandles(resources: i
     #[cfg(unix)]
     {
         // SAFETY: `(List<ResourceHandle>, int, int) → Object`.
-        let f = { let dart_target: usize = io_helper("_dartforgeResourcesMessage"); move |a0: i64, a1: i64, a2: i64| -> i64 { dart_r3(dart_target, a0, a1, a2) } };
+        let f = {
+            let dart_target: usize = io_helper("_dartforgeResourcesMessage");
+            move |a0: i64, a1: i64, a2: i64| -> i64 { dart_r3(dart_target, a0, a1, a2) }
+        };
         let (level, ty) = resource_level_and_type();
         f(resources, level, ty)
     }
@@ -1030,7 +1260,10 @@ pub extern "C" fn dartforge_native_SocketControlMessageImpl_extractHandles(this:
     #[cfg(unix)]
     {
         // SAFETY: `(Object, int, int) → List<ResourceHandle>`.
-        let f = { let dart_target: usize = io_helper("_dartforgeMessageResources"); move |a0: i64, a1: i64, a2: i64| -> i64 { dart_r3(dart_target, a0, a1, a2) } };
+        let f = {
+            let dart_target: usize = io_helper("_dartforgeMessageResources");
+            move |a0: i64, a1: i64, a2: i64| -> i64 { dart_r3(dart_target, a0, a1, a2) }
+        };
         let (level, ty) = resource_level_and_type();
         f(this, level, ty)
     }
@@ -1045,8 +1278,16 @@ pub extern "C" fn dartforge_native_SocketControlMessageImpl_extractHandles(this:
 /// `Socket_SendMessage(buffer, offset, bytes, controlMessages)`: the bytes sent;
 /// `controlMessages` is `[level, type, Uint8List]*`.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_Socket_SendMessage(this: i64, buffer: i64, start: i64, n: i64, controls: i64) -> i64 {
-    let Some(s) = object_socket(this) else { return 0 };
+pub extern "C" fn dartforge_native_Socket_SendMessage(
+    this: i64,
+    buffer: i64,
+    start: i64,
+    n: i64,
+    controls: i64,
+) -> i64 {
+    let Some(s) = object_socket(this) else {
+        return 0;
+    };
     #[cfg(unix)]
     {
         let bytes = typed_list_bytes(buffer).unwrap_or_default();
@@ -1060,7 +1301,11 @@ pub extern "C" fn dartforge_native_Socket_SendMessage(this: i64, buffer: i64, st
                 crate::heap::Value::Ref(r) => (r, true),
                 _ => (0, false),
             };
-            match (int_from_list(controls, i), int_from_list(controls, i + 1), typed_list_bytes(data_ref)) {
+            match (
+                int_from_list(controls, i),
+                int_from_list(controls, i + 1),
+                typed_list_bytes(data_ref),
+            ) {
                 (Some(level), Some(ty), Some(d)) if data_and_ref => messages.push((level, ty, d)),
                 _ => {
                     throw_argument_error("Invalid control message");
@@ -1088,7 +1333,9 @@ pub extern "C" fn dartforge_native_Socket_SendMessage(this: i64, buffer: i64, st
 /// `Uint8List` of the data.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Socket_ReceiveMessage(this: i64, n: i64) -> i64 {
-    let Some(s) = object_socket(this) else { return 0 };
+    let Some(s) = object_socket(this) else {
+        return 0;
+    };
     #[cfg(unix)]
     {
         let (data, messages) = match receive_message(s.descriptor(), n.max(0) as usize) {
@@ -1122,8 +1369,14 @@ pub extern "C" fn dartforge_native_ResourceHandleImpl_toFile(this: i64) -> i64 {
     #[cfg(unix)]
     {
         // SAFETY: `(Object) → int` and `(int) → RandomAccessFile`.
-        let descriptor = { let dart_target: usize = io_helper("_dartforgeResourceDescriptor"); move |a0: i64| -> i64 { dart_r1(dart_target, a0) } };
-        let file = { let dart_target: usize = io_helper("_dartforgeResourceFile"); move |a0: i64| -> i64 { dart_r1(dart_target, a0) } };
+        let descriptor = {
+            let dart_target: usize = io_helper("_dartforgeResourceDescriptor");
+            move |a0: i64| -> i64 { dart_r1(dart_target, a0) }
+        };
+        let file = {
+            let dart_target: usize = io_helper("_dartforgeResourceFile");
+            move |a0: i64| -> i64 { dart_r1(dart_target, a0) }
+        };
         file(NativeFile::new(descriptor(this)))
     }
     #[cfg(windows)]
@@ -1141,16 +1394,25 @@ pub extern "C" fn dartforge_native_ResourceHandleImpl_toRawSocket(this: i64) -> 
     #[cfg(unix)]
     {
         // SAFETY: `(Object) → int`.
-        let descriptor = { let dart_target: usize = io_helper("_dartforgeResourceDescriptor"); move |a0: i64| -> i64 { dart_r1(dart_target, a0) } };
+        let descriptor = {
+            let dart_target: usize = io_helper("_dartforgeResourceDescriptor");
+            move |a0: i64| -> i64 { dart_r1(dart_target, a0) }
+        };
         let fd = descriptor(this);
         match local_address(fd) {
             Ok(e) => {
                 let ty = e.ty();
                 let text = e.text();
-                let raw = if ty == TYPE_UNIX { text.clone().into_bytes() } else { e.ip() };
+                let raw = if ty == TYPE_UNIX {
+                    text.clone().into_bytes()
+                } else {
+                    e.ip()
+                };
                 let t = allocate_str(&text);
                 let b = with_roots(&[t], || dart_bytes(raw));
-                with_roots(&[t, b], || dart_fixed_list(&[dart_int(ty), t, b, dart_int(fd)]))
+                with_roots(&[t, b], || {
+                    dart_fixed_list(&[dart_int(ty), t, b, dart_int(fd)])
+                })
             }
             Err(e) => {
                 throw_os_error(&e);
@@ -1223,13 +1485,19 @@ mod tests_socket_write_slices {
         HEAP.with(|h| {
             let h = h.borrow();
             assert_eq!(h.typed_bytes(short).unwrap(), b"ef");
-            assert_eq!(usize::from(h.header(short).n), crate::layout::typed_words(2, 1));
+            assert_eq!(
+                usize::from(h.header(short).n),
+                crate::layout::typed_words(2, 1)
+            );
             assert!(h.is_live_object(object));
         });
         assert_eq!(dartforge_native_Socket_Read(object, 16), 0);
         drop(sender);
         assert_eq!(dartforge_native_Socket_Read(object, 16), 0);
-        let old_helper = HELPERS.with(|h| h.borrow_mut().insert("_dartforgeOSError".into(), os_error as usize));
+        let old_helper = HELPERS.with(|h| {
+            h.borrow_mut()
+                .insert("_dartforgeOSError".into(), os_error as usize)
+        });
         assert_eq!(dartforge_native_Socket_Read(object, -1), 0);
         assert_ne!(dartforge_exception_pending(), 0);
         dartforge_exception_clear();
@@ -1242,14 +1510,19 @@ mod tests_socket_write_slices {
         NativeSocket::free(peer);
         HELPERS.with(|h| {
             let mut h = h.borrow_mut();
-            if let Some(previous) = old_helper { h.insert("_dartforgeOSError".into(), previous); }
-            else { h.remove("_dartforgeOSError"); }
+            if let Some(previous) = old_helper {
+                h.insert("_dartforgeOSError".into(), previous);
+            } else {
+                h.remove("_dartforgeOSError");
+            }
         });
         HEAP.with(|h| {
             let mut h = h.borrow_mut();
             h.pop_frame(frame);
         });
-        HEAP.with(|h| { h.replace(previous); });
+        HEAP.with(|h| {
+            h.replace(previous);
+        });
     }
 
     #[test]
@@ -1269,13 +1542,14 @@ mod tests_socket_write_slices {
             h.typed_bytes_mut(internal)
                 .unwrap()
                 .copy_from_slice(b"internal");
-            let view = h.new_view(
-                crate::typed_lists::view_cid(TYPE_UINT8, true),
-                internal,
-                2,
-                4,
-            )
-            .unwrap();
+            let view = h
+                .new_view(
+                    crate::typed_lists::view_cid(TYPE_UINT8, true),
+                    internal,
+                    2,
+                    4,
+                )
+                .unwrap();
             let native = h.external_typed(TYPE_UINT8, external.as_mut_ptr(), external.len());
             (object, internal, view, native)
         });

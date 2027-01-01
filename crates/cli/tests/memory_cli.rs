@@ -350,11 +350,30 @@ fn jit_and_reload_select_the_policy_and_keep_the_program_arguments() {
 #[test]
 #[ignore = "native proof with the source-built SDK and LLVM; run in CI"]
 fn lengths_that_overflow_never_give_a_smaller_object() {
+    run_fixtures(&[
+        "lengths_views",
+        "lengths_padding",
+        "lengths_insert_all",
+        "lengths_while_reading",
+    ]);
+}
+
+/// What closing or shutting down a `RawSynchronousSocket` gives is `null`, and it stays
+/// so after collections.
+#[test]
+#[ignore = "native proof with the source-built SDK and LLVM; run in CI"]
+fn closing_a_synchronous_socket_gives_null() {
+    run_fixtures(&["closed_socket"]);
+}
+
+/// The programs `names` of `tests/fixtures` print their `.txt` as executables of each
+/// profile, with and without a collection before each allocation, and in the JIT.
+fn run_fixtures(names: &[&str]) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let dir = root.join(format!("../../target/lengths-{}", std::process::id()));
+    let dir = root.join(format!("../../target/{}-{}", names[0], std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    for name in ["views", "padding", "insert_all", "while_reading"] {
-        let source = root.join(format!("tests/fixtures/lengths_{name}.dart"));
+    for name in names {
+        let source = root.join(format!("tests/fixtures/{name}.dart"));
         let expected = std::fs::read_to_string(source.with_extension("txt"))
             .unwrap()
             .replace("\r\n", "\n");

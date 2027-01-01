@@ -215,6 +215,8 @@ pub struct ArcStats {
 /// A native goes here only when every path of its body into Dart is one of those
 /// throws; `natives_scoping_their_dart_run_dart` keeps the names in the table.
 pub const NATIVES_SCOPING_THEIR_DART: &[&str] = &[
+    "dartforge_native_DartForge_GrowableList_reserve",
+    "dartforge_native_DartForge_check_future_value",
     "dartforge_native_DartForge_list_get",
     "dartforge_native_DartForge_string_codeUnitAt",
     "dartforge_native_DartForge_typed_getInt8",
@@ -236,6 +238,11 @@ pub const NATIVES_SCOPING_THEIR_DART: &[&str] = &[
     "dartforge_native_DartForge_typed_setUint32",
     "dartforge_native_DartForge_typed_setUint64",
     "dartforge_native_GrowableList_setIndexed",
+    "dartforge_native_GrowableList_setLength",
+    "dartforge_native_Integer_shlFromInteger",
+    "dartforge_native_Integer_shrFromInteger",
+    "dartforge_native_Integer_ushrFromInteger",
+    "dartforge_native_List_allocate",
     "dartforge_native_List_setIndexed",
     "dartforge_native_String_charAt",
     "dartforge_native_String_toLowerCase",
@@ -245,9 +252,12 @@ pub const NATIVES_SCOPING_THEIR_DART: &[&str] = &[
     "dartforge_native_TypedData_SetFloat32",
     "dartforge_native_TypedData_SetFloat64",
     "dartforge_rti_as_with_context",
+    "dartforge_string_repeat",
     "dartforge_unbox_bool",
     "dartforge_unbox_double",
     "dartforge_unbox_int",
+    "dartforge_view_new",
+    "dartforge_view_new_t",
 ];
 
 /// The cycle round's mark of an object of region `R` in its in-object word, while the
