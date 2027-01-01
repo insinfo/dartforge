@@ -654,6 +654,21 @@ final bool _hasUserTiming = JS<bool>(
         "    var globalState = (typeof window != \"undefined\") ? window\n      : (typeof global != \"undefined\") ? global\n      : (typeof self != \"undefined\") ? self : null;\n    if (!globalState) {\n      // Some platforms (e.g., d8) do not define any of the above.  The\n      // following is a non-CSP safe way to access the global object:\n      globalState = new Function('return this;')();\n    }\n",
         "    var globalState = self; // Production: the file defines it first.\n",
     ),
+    // DDC asks V8 for whole stack traces. dart2js leaves the limit of the page
+    // (10 frames in V8): each error captures its stack when it is made, in a
+    // time that grows with the frames.
+    (
+        Some("DARTFORGE_JSPROD_STACK_LIMIT"),
+        "_internal/js_dev_runtime/private/ddc_runtime/runtime.dart",
+        r#"    // By default, stack traces cutoff at 10.  Set the limit to Infinity for
+    // better debugging.
+    if (globalState.Error) {
+      globalState.Error.stackTraceLimit = Infinity;
+    }
+"#,
+        r#"    // Production: the stack trace limit is the one of the page.
+"#,
+    ),
     // `Error.safeToString` tests the primitives and strings and then calls
     // `_objectToString`, `Primitives.safeToString`, which runs the same
     // tests with the same results (`toString` of a number, `bool` or
