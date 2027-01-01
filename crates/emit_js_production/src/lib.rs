@@ -521,6 +521,7 @@ pub fn emit_with_world(
             recipe_ids: None,
             named_args: None,
             omit_implicit_checks: false,
+            host_values: true,
             trust_primitives: false,
             omit_late_names: op.omit_late_names,
             legacy_browsers: false,

@@ -182,6 +182,11 @@ pub trait Liveness {
     fn omit_implicit_checks(&self) -> bool {
         false
     }
+    /// Whether the program can have a value that the scripts of the page choose,
+    /// such as a `Proxy` (`dartforge_world::World::host_values_seen`).
+    fn host_values(&self) -> bool {
+        true
+    }
     /// `-O4` (the `--trust-primitives` of `dart2js`): index range checks on
     /// the indexable primitives are not emitted unless a member's pragma asks
     /// for them ([`crate::checks`]). **Unsafe**.

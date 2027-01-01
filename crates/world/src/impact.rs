@@ -68,6 +68,7 @@ pub(crate) fn of_function(m: &mut Engine<'_>, f: FunctionElementId) {
     native_member_creates(m, Some(f), func.variable);
     match m.function_node(f) {
         FunctionRef::Function { unit, function } => {
+            m.host_values_seen |= gives_any_value(m, f, unit, function);
             let ctx = Context {
                 unit,
                 library: func.library,
@@ -420,6 +421,36 @@ fn native_member_creates(m: &mut Engine<'_>, f: Option<FunctionElementId>, v: Op
     }
     for c in created {
         m.mark_type(c);
+    }
+}
+
+/// Whether `f` is a native member of the DOM whose value may be one that the
+/// scripts of the page chose ([`crate::World::host_values_seen`]).
+fn gives_any_value(
+    m: &Engine<'_>,
+    f: FunctionElementId,
+    unit: UnitId,
+    id: ast::FunctionId,
+) -> bool {
+    use dartforge_types::table::Type;
+    let p = m.e.program;
+    let func = p.function(f);
+    if !matches!(p.unit(unit).ast.function(id).body, FunctionBody::Native(_))
+        || !crate::DOM_LIBRARIES.contains(&p.library(func.library).uri.as_str())
+        || crate::BROWSER_VALUES
+            .contains(&(m.name(func.name)).trim_end_matches(|c: char| c.is_ascii_digit()))
+    {
+        return false;
+    }
+    let Some(signature) = m.e.outline.functions.get(f.0 as usize) else {
+        return true;
+    };
+    match m.e.table.get(signature.return_type) {
+        Type::Dynamic => true,
+        Type::Interface { class, .. } => {
+            (["Object", "List"].iter()).any(|name| m.core_class(name) == Some(*class))
+        }
+        _ => false,
     }
 }
 
