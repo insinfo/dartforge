@@ -40,7 +40,11 @@ fn with_string<R>(handle: i64, f: impl FnOnce(crate::text::TextRef<'_>) -> R) ->
 /// The construction copy of a string's units (for the algorithms that allocate in
 /// the middle). Not a string: `None`.
 fn string_copy(handle: i64) -> Option<Text> {
-    HEAP.with(|heap| heap.borrow().text(handle).map(crate::text::TextRef::to_string_fn))
+    HEAP.with(|heap| {
+        heap.borrow()
+            .text(handle)
+            .map(crate::text::TextRef::to_string_fn)
+    })
 }
 
 /// The copy of a string; a value that is not a string is a compiler bug (N4).
@@ -68,7 +72,10 @@ fn throw_out_of_memory() {
     in_native_scope_if_arc(|| {
         let error = if let Some(f) = helper("_dartforgeOutOfMemoryError") {
             // SAFETY: helper registered by dart:_internal as () -> Object.
-            let g = { let dart_target: usize = f; move || -> i64 { dart_r0(dart_target) } };
+            let g = {
+                let dart_target: usize = f;
+                move || -> i64 { dart_r0(dart_target) }
+            };
             g()
         } else {
             let msg = error_text("Out of Memory");
@@ -112,7 +119,9 @@ fn valid_range(start: i64, end: i64, len: usize) -> Option<(usize, usize)> {
 fn value_int(heap: &Heap, v: crate::heap::Value) -> Option<i64> {
     match v {
         crate::heap::Value::Int(x) => Some(x),
-        crate::heap::Value::Ref(r) if crate::layout::smi::is_smi(r) => Some(crate::layout::smi::value(r)),
+        crate::heap::Value::Ref(r) if crate::layout::smi::is_smi(r) => {
+            Some(crate::layout::smi::value(r))
+        }
         crate::heap::Value::Ref(r) if crate::layout::is_object(r) => heap.int_of(r),
         _ => None,
     }
@@ -136,7 +145,11 @@ pub unsafe extern "C" fn dartforge_string_new(ptr: *const u8, len: i64) -> i64 {
     // same address after a JIT reload. Without this, every evaluation converted
     // the bytes to UTF-16 and searched the heap's literal map.
     let key = (ptr as usize, bytes.len());
-    let found_item = LITERALS_BY_ADDRESS.with(|m| m.borrow().get(&key).and_then(|(b, h)| (**b == *bytes).then_some(*h)));
+    let found_item = LITERALS_BY_ADDRESS.with(|m| {
+        m.borrow()
+            .get(&key)
+            .and_then(|(b, h)| (**b == *bytes).then_some(*h))
+    });
     if let Some(h) = found_item {
         return h;
     }
@@ -261,15 +274,27 @@ pub unsafe extern "C" fn dartforge_arc_string_join_owned_v1(part_list: *const i6
 unsafe fn join_typed(part_list: *const i64, n: i64, owned: bool) -> i64 {
     let n = usize::try_from(n).expect("invalid number of parts");
     // SAFETY: guaranteed by the caller.
-    let part_list: &[i64] = if n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(part_list, 2 * n) } };
+    let part_list: &[i64] = if n == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(part_list, 2 * n) }
+    };
     HEAP.with(|heap| {
         let mut heap = heap.borrow_mut();
         // The parts stay rooted during the allocation by observational scratch
         // roots (no count to change, cheaper than an owning frame).
         let mark = owned.then(|| {
-            assert!(part_list.chunks_exact(2).all(|p| matches!(p[0], 0 | 1)), "invalid part kind");
+            assert!(
+                part_list.chunks_exact(2).all(|p| matches!(p[0], 0 | 1)),
+                "invalid part kind"
+            );
             let mark = heap.scratch_roots.len();
-            heap.scratch_roots.extend(part_list.chunks_exact(2).filter(|p| p[0] == 0).map(|p| p[1]));
+            heap.scratch_roots.extend(
+                part_list
+                    .chunks_exact(2)
+                    .filter(|p| p[0] == 0)
+                    .map(|p| p[1]),
+            );
             mark
         });
         let (mut total, mut one) = (0usize, true);
@@ -277,7 +302,9 @@ unsafe fn join_typed(part_list: *const i64, n: i64, owned: bool) -> i64 {
             if p[0] == 1 {
                 total += decimal_len(p[1]);
             } else {
-                let t = heap.text(p[1]).expect("compiler bug: string expected in the interpolation");
+                let t = heap
+                    .text(p[1])
+                    .expect("compiler bug: string expected in the interpolation");
                 total += t.len();
                 one &= t.fits_in_one_byte();
             }
@@ -293,12 +320,15 @@ unsafe fn join_typed(part_list: *const i64, n: i64, owned: bool) -> i64 {
             } else {
                 // Rooted by the emitter (or by `frame`): read again after the
                 // allocation, which may have collected.
-                heap.text(p[1]).expect("compiler bug: string expected in the interpolation")
+                heap.text(p[1])
+                    .expect("compiler bug: string expected in the interpolation")
             };
             // SAFETY: `pos + t.len() ≤ total` units of room from `units`, in the
             // form chosen for all the parts; the result is another block than any
             // part, and `buf` is on the stack.
-            unsafe { crate::text::write_units(units.add(pos * crate::text::unit_size(two)), two, t) };
+            unsafe {
+                crate::text::write_units(units.add(pos * crate::text::unit_size(two)), two, t)
+            };
             pos += t.len();
         }
         if let Some(mark) = mark {
@@ -340,7 +370,8 @@ fn pattern_of(handle: i64) -> Option<Pattern> {
         if let Some(t) = heap.text(handle) {
             return Some(Pattern::Text(t.to_string_fn()));
         }
-        (crate::layout::is_object(handle) && heap.class(handle) == crate::layout::cid::REGEXP_PROGRAM)
+        (crate::layout::is_object(handle)
+            && heap.class(handle) == crate::layout::cid::REGEXP_PROGRAM)
             .then_some(Pattern::RegExp(handle))
     })
 }
@@ -360,7 +391,9 @@ fn next_item(target: &Text, pattern: &Pattern, since: usize) -> Option<(usize, u
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_string_index_of(handle: i64, pat_handle: i64, start: i64) -> i64 {
     let t = copied_string(handle);
-    let Some(p) = pattern_of(pat_handle) else { return -1 };
+    let Some(p) = pattern_of(pat_handle) else {
+        return -1;
+    };
     if start < 0 || start as usize > t.len() {
         throw_range_err(start, 0, t.len() as i64, "start");
         return 0;
@@ -376,7 +409,10 @@ type Chunk = (Option<bool>, Text);
 /// already rooted (G6: a collection in the middle sees the previous pieces through
 /// the list).
 fn chunk_list(items: Vec<Chunk>) -> i64 {
-    let list = HEAP.with(|h| h.borrow_mut().new_growable(0, 0, crate::lists::Element::General));
+    let list = HEAP.with(|h| {
+        h.borrow_mut()
+            .new_growable(0, 0, crate::lists::Element::General)
+    });
     with_roots(&[list], || {
         for (before, text) in items {
             HEAP.with(|h| {
@@ -400,7 +436,9 @@ fn occurrences(target: &Text, pattern: &Pattern) -> Vec<(usize, usize)> {
     let mut v = Vec::new();
     let mut i = 0;
     while i <= target.len() {
-        let Some((a, n)) = next_item(target, pattern, i) else { break };
+        let Some((a, n)) = next_item(target, pattern, i) else {
+            break;
+        };
         v.push((a, n));
         i = if n == 0 { a + 1 } else { a + n };
     }
@@ -434,43 +472,71 @@ fn fill(handle: i64, width: i64, pad_handle: i64, left: bool) -> i64 {
     allocate_string(out.end())
 }
 
-/// The VM's `toUpperCase`/`toLowerCase` (`String::Transform`, `object.cc`):
-/// **simple** mapping, one code point to one code point (`CaseMapping`), so
-/// `'ß'.toUpperCase()` is `'ß'` (JS gives `SS`). Rust's full mapping is only used
-/// when it gives a single character. Nothing to change returns the receiver
-/// itself.
+/// `toUpperCase`/`toLowerCase`: each code point by itself ([`simple_case`]), so
+/// `'ß'.toUpperCase()` is `'ß'` (JS gives `SS`). Nothing to change returns the
+/// receiver itself.
 fn transform(handle: i64, uppercase: bool) -> i64 {
-    let new = with_string(handle, |t| {
-        // Pure ASCII: the single-pass path, without the Unicode table.
-        if let crate::text::TextRef::OneByte(b) = t
-            && b.is_ascii()
-        {
-            let changes_flag = if uppercase { b.iter().any(u8::is_ascii_lowercase) } else { b.iter().any(u8::is_ascii_uppercase) };
-            if !changes_flag {
-                return None;
-            }
-            let v: Vec<u8> = b.iter().map(|c| if uppercase { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }).collect();
-            return Some(Text::OneByte(v));
+    let (changed, all) = with_string(handle, |t| {
+        let (mut changed, mut all, mut i) = (false, 0, 0);
+        while i < t.len() {
+            let (point, units) = t.point_at(i);
+            let new = simple_case(point, uppercase);
+            changed |= new != point;
+            all |= new;
+            i += units;
         }
-        let mut u = Vec::with_capacity(t.len());
-        let mut changed = false;
-        for p in t.points() {
-            let new = char::from_u32(p).map_or(p, |c| {
-                let mut it: Box<dyn Iterator<Item = char>> =
-                    if uppercase { Box::new(c.to_uppercase()) } else { Box::new(c.to_lowercase()) };
-                match (it.next(), it.next()) {
-                    (Some(x), None) => x as u32,
-                    _ => p,
-                }
-            });
-            changed |= new != p;
-            crate::text::push_point(&mut u, new);
-        }
-        changed.then(|| Text::from_units(u))
+        (changed, all)
     });
-    match new {
-        Some(t) => allocate_string(t),
-        None => handle,
+    if !changed {
+        return handle;
+    }
+    let two = all > 0xFF;
+    let made = HEAP.with(|heap| {
+        let mut heap = heap.borrow_mut();
+        let len = heap.text(handle).map_or(0, crate::text::TextRef::len);
+        if !heap.has_room(crate::layout::string_words(len, two)) {
+            return None;
+        }
+        let (new, units) = heap.new_string_units(len, two);
+        // Rooted by the emitter: read again after the allocation.
+        let t = heap.text(handle).expect("compiler bug: string expected");
+        // SAFETY: `units` has room for the `len` units of `t` in the form that
+        // holds every new one (`all`), and a code point keeps its number of units;
+        // `new` is another block than `handle`.
+        unsafe { write_case(units, two, t, uppercase) };
+        Some(new)
+    });
+    made.unwrap_or_else(|| {
+        throw_out_of_memory();
+        0
+    })
+}
+
+/// Writes `t` at `p` in upper or in lower case, in units of the form `two`.
+///
+/// # Safety
+/// `p` has room for `t.len()` units of the form `two`, where every new one fits,
+/// and does not overlap `t`.
+unsafe fn write_case(p: *mut u8, two: bool, t: crate::text::TextRef<'_>, uppercase: bool) {
+    let mut i = 0;
+    while i < t.len() {
+        let (point, units) = t.point_at(i);
+        let new = simple_case(point, uppercase);
+        debug_assert_eq!(new > 0xFFFF, units == 2, "{point:#x} left its plane");
+        // SAFETY: the function contract; `i + units <= t.len()`.
+        unsafe {
+            if !two {
+                p.add(i).write(new as u8);
+            } else if units == 1 {
+                p.cast::<u16>().add(i).write_unaligned(new as u16);
+            } else {
+                let pair = new - 0x10000;
+                let d = p.cast::<u16>().add(i);
+                d.write_unaligned(0xD800 + (pair >> 10) as u16);
+                d.add(1).write_unaligned(0xDC00 + (pair & 0x3FF) as u16);
+            }
+        }
+        i += units;
     }
 }
 
@@ -480,7 +546,9 @@ pub extern "C" fn dartforge_string_repeat(handle: i64, times: i64) -> i64 {
     let times = usize::try_from(times).unwrap_or(0);
     let repeated = HEAP.with(|heap| {
         let mut heap = heap.borrow_mut();
-        let (n, one) = heap.text(handle).map_or((0, true), |t| (t.len(), t.fits_in_one_byte()));
+        let (n, one) = heap
+            .text(handle)
+            .map_or((0, true), |t| (t.len(), t.fits_in_one_byte()));
         let total = n.checked_mul(times)?;
         if !heap.has_room(crate::layout::string_words(total, !one)) {
             return None;
@@ -492,7 +560,13 @@ pub extern "C" fn dartforge_string_repeat(handle: i64, times: i64) -> i64 {
             for k in 0..times {
                 // SAFETY: `k·n + n ≤ total` units of room from `units`, in the
                 // source's form; `r` is another block than `handle`.
-                unsafe { crate::text::write_units(units.add(k * n * crate::text::unit_size(!one)), !one, t) };
+                unsafe {
+                    crate::text::write_units(
+                        units.add(k * n * crate::text::unit_size(!one)),
+                        !one,
+                        t,
+                    )
+                };
             }
         }
         Some(r)
@@ -557,6 +631,37 @@ fn string_to_parse(handle: i64) -> String {
 }
 
 #[cfg(test)]
+mod tests_simple_case {
+    use super::*;
+
+    /// The digests of every code point, surrogates included
+    /// (`h = h * 65599 + mapped`, in 32 bits).
+    #[test]
+    fn every_point_maps_to_one_point() {
+        for (uppercase, expected) in [(true, 3_941_865_624u32), (false, 2_263_357_186)] {
+            let digest = (0..=0x10ffff).fold(0u32, |h, p| {
+                h.wrapping_mul(65599)
+                    .wrapping_add(simple_case(p, uppercase))
+            });
+            assert_eq!(digest, expected);
+        }
+    }
+
+    #[test]
+    fn lone_surrogates_stay_and_nothing_expands() {
+        let h = allocate_string(Text::from_units(vec![0xd800, 0x1fb3, 0xdf, 0xfb03, 0xdc00]));
+        let upper = dartforge_native_String_toUpperCase(h);
+        assert_eq!(
+            copied_string(upper).points(),
+            [0xd800, 0x1fbc, 0xdf, 0xfb03, 0xdc00]
+        );
+        assert_eq!(dartforge_native_String_toUpperCase(upper), upper);
+        let lower = dartforge_native_String_toLowerCase(allocate_str("\u{130}\u{10400}"));
+        assert_eq!(copied_string(lower).points(), [0x69, 0x10428]);
+    }
+}
+
+#[cfg(test)]
 mod tests_owned_join {
     use super::*;
 
@@ -564,7 +669,9 @@ mod tests_owned_join {
     fn owned_join_roots_parts_copies_units_and_releases_on_release() {
         for arc in [false, true] {
             let previous = HEAP.with(|h| h.replace(Heap::new(true)));
-            if arc { HEAP.with(|h| h.borrow_mut().enable_arc()); }
+            if arc {
+                HEAP.with(|h| h.borrow_mut().enable_arc());
+            }
             // The parts lose the test's root before the call (no collection
             // between the two): during the allocation, only the factory protects them.
             let frame = HEAP.with(|h| h.borrow_mut().push_owning_frame(2));
@@ -576,12 +683,17 @@ mod tests_owned_join {
             let r = unsafe { dartforge_arc_string_join_owned_v1(part_list.as_ptr(), 4) };
             dartforge_arc_collect();
             assert_eq!(dartforge_arc_observe_heap_v1(r), 3);
-            let expected: Vec<u16> = "part without owner-9223372036854775808".encode_utf16()
-                .chain([0xD800, 0x41, u16::from(b'0')]).collect();
+            let expected: Vec<u16> = "part without owner-9223372036854775808"
+                .encode_utf16()
+                .chain([0xD800, 0x41, u16::from(b'0')])
+                .collect();
             HEAP.with(|h| {
                 let heap = h.borrow();
                 let t = heap.text(r).unwrap();
-                assert_eq!((0..t.len()).map(|i| t.unit(i)).collect::<Vec<_>>(), expected);
+                assert_eq!(
+                    (0..t.len()).map(|i| t.unit(i)).collect::<Vec<_>>(),
+                    expected
+                );
             });
             dartforge_arc_release(r);
             dartforge_arc_collect();
@@ -589,7 +701,9 @@ mod tests_owned_join {
             let empty = unsafe { dartforge_arc_string_join_owned_v1(std::ptr::null(), 0) };
             assert_eq!(dartforge_arc_observe_heap_v1(empty), 3);
             dartforge_arc_release(empty);
-            HEAP.with(|h| { h.replace(previous); });
+            HEAP.with(|h| {
+                h.replace(previous);
+            });
         }
     }
 }
@@ -602,7 +716,20 @@ mod tests_decimal_text {
     /// the text of every magnitude, `i64::MIN` included, and its length.
     #[test]
     fn to_string_i64_writes_the_decimal_text_of_every_magnitude() {
-        let mut values = vec![0, 1, -1, 9, 10, 99, 100, 101, i64::MAX, i64::MIN, i64::MIN + 1, i64::MAX - 1];
+        let mut values = vec![
+            0,
+            1,
+            -1,
+            9,
+            10,
+            99,
+            100,
+            101,
+            i64::MAX,
+            i64::MIN,
+            i64::MIN + 1,
+            i64::MAX - 1,
+        ];
         let mut p = 1i64;
         for _ in 0..18 {
             p *= 10;
@@ -620,7 +747,13 @@ mod tests_decimal_text {
             // SAFETY: three readable pairs; `h` is a live string.
             let joined = unsafe { dartforge_string_join_typed(part_list.as_ptr(), 3) };
             let expected = format!("{expected}{expected}{}", v.wrapping_neg());
-            HEAP.with(|heap| assert_eq!(heap.borrow().text(joined).unwrap(), expected.as_str(), "{v}"));
+            HEAP.with(|heap| {
+                assert_eq!(
+                    heap.borrow().text(joined).unwrap(),
+                    expected.as_str(),
+                    "{v}"
+                )
+            });
         }
     }
 }

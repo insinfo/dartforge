@@ -49,6 +49,8 @@ const FRAGMENTS: &[&str] = &[
     // `DARTFORGE_EFFECTS=check`: the effects table check.
     "effects_check",
     "output",
+    // The case mapping of `toUpperCase` and `toLowerCase`.
+    "case_mapping",
     "strings",
     "collections",
     "closures",

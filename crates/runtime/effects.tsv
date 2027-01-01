@@ -750,8 +750,8 @@ dartforge_native_String_concat	1	1	0
 dartforge_native_String_concatRange	1	1	0
 dartforge_native_String_getHashCode	1	1	0
 dartforge_native_String_getLength	1	1	0
-dartforge_native_String_toLowerCase	1	1	0
-dartforge_native_String_toUpperCase	1	1	0
+dartforge_native_String_toLowerCase	1	1	1
+dartforge_native_String_toUpperCase	1	1	1
 dartforge_native_SynchronousSocket_Available	1	1	0
 dartforge_native_SynchronousSocket_CloseSync	1	1	0
 dartforge_native_SynchronousSocket_CreateConnectSync	1	1	1

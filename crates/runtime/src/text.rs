@@ -484,6 +484,19 @@ impl<'a> TextRef<'a> {
         }
         out
     }
+    /// The code point that starts at unit `i`, and its units: a surrogate pair is
+    /// one; a lone surrogate is itself.
+    #[inline]
+    pub fn point_at(self, i: usize) -> (u32, usize) {
+        let u = u32::from(self.unit(i));
+        if (0xD800..0xDC00).contains(&u) && i + 1 < self.len() {
+            let v = u32::from(self.unit(i + 1));
+            if (0xDC00..0xE000).contains(&v) {
+                return (0x10000 + ((u - 0xD800) << 10) + (v - 0xDC00), 2);
+            }
+        }
+        (u, 1)
+    }
     /// The code points (`runes`): a surrogate pair becomes the scalar; a lone
     /// surrogate comes out as itself (`dart:core`'s `RuneIterator`).
     pub fn points(self) -> Vec<u32> {
@@ -494,17 +507,9 @@ impl<'a> TextRef<'a> {
         let mut out = Vec::with_capacity(n);
         let mut i = 0;
         while i < n {
-            let u = self.unit(i);
-            if (0xD800..0xDC00).contains(&u) && i + 1 < n {
-                let v = self.unit(i + 1);
-                if (0xDC00..0xE000).contains(&v) {
-                    out.push(0x10000 + ((u32::from(u) - 0xD800) << 10) + (u32::from(v) - 0xDC00));
-                    i += 2;
-                    continue;
-                }
-            }
-            out.push(u32::from(u));
-            i += 1;
+            let (point, units) = self.point_at(i);
+            out.push(point);
+            i += units;
         }
         out
     }

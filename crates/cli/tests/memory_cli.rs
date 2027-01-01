@@ -388,3 +388,61 @@ fn lengths_that_overflow_never_give_a_smaller_object() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A long text that changes case and has no room for the result is an
+/// `OutOfMemoryError` the program catches.
+#[test]
+fn a_case_conversion_without_room_is_an_error_the_program_catches() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = root.join(format!("../../target/case-room-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("main.dart");
+    std::fs::write(
+        &source,
+        r#"void main() {
+  final text = '\u1fb3' * 20000000;
+  for (final change in [(String s) => s.toUpperCase(), (String s) => s.toLowerCase()]) {
+    try {
+      print(change(text).length);
+    } on OutOfMemoryError {
+      print('OutOfMemoryError');
+    } finally {
+      print('after');
+    }
+  }
+  print('\u1fb3'.toUpperCase().codeUnits);
+}
+"#,
+    )
+    .unwrap();
+    let expected = "OutOfMemoryError\nafter\n20000000\nafter\n[8124]\n";
+    for options in [&[][..], &["--optimize"], &["--memory=arc"]] {
+        let exe = dir.join(if cfg!(windows) { "main.exe" } else { "main" });
+        let output = Command::new(env!("CARGO_BIN_EXE_dartforge"))
+            .arg("compile-native")
+            .arg(&source)
+            .args(options)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{options:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut program = Command::new(&exe);
+        check(
+            program.env("DARTFORGE_HEAP_MAX_MB", "64").output().unwrap(),
+            expected,
+        );
+    }
+    if cfg!(feature = "jit") {
+        let mut run = Command::new(env!("CARGO_BIN_EXE_dartforge"));
+        run.arg("run")
+            .arg(&source)
+            .env("DARTFORGE_HEAP_MAX_MB", "64");
+        check(run.output().unwrap(), expected);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

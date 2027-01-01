@@ -19,6 +19,9 @@ and root ordering follows `pkg/analyzer/lib/src/dart/analysis/context_locator.da
 Dot-segment removal in `crates/lsp/src/workspace_symbols/uri_resolution.rs`
 adapts `sdk/lib/core/uri.dart` (Copyright (c) 2012, the Dart project authors),
 also under that BSD license.
+The case mapping in `crates/runtime/src/case_mapping.rs` has the tables and the rule
+of `runtime/vm/unicode_data.cc` and `runtime/platform/unicode.h` (Copyright (c) 2011
+and 2012, the Dart project authors), under that BSD license.
 
 `corpus/diagnostics/` (the parity scoreboard of `crates/parity`) contains
 copies of `tests/language` and excerpts of `pkg/analyzer/test/src/diagnostics`
