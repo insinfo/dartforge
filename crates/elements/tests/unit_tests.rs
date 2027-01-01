@@ -1,7 +1,7 @@
 use dartforge_elements::load::load;
 use dartforge_elements::model::*;
 use dartforge_elements::sdk::SdkLayout;
-use dartforge_intern::Interner;
+use dartforge_intern::{Interner, SymbolId};
 use std::fs;
 use std::path::Path;
 use tempfile::tempdir;
@@ -387,6 +387,45 @@ fn test_supertype_resolution() {
     assert_eq!(sub_class.supertype_class, Some(base_id));
     assert_eq!(sub_class.mixin_classes, vec![mix_id]);
     assert_eq!(sub_class.interface_classes, vec![iface_id]);
+}
+
+/// Without `extends`, the superclass is the `Object` of `dart:core`, also when
+/// the library declares a class with that name.
+#[test]
+fn the_default_superclass_is_not_looked_up_by_name() {
+    let tmp = tempdir().unwrap();
+    let sdk = empty_sdk(tmp.path());
+    let mut interner = Interner::new();
+    let main_dart = tmp.path().join("main.dart");
+    fs::write(
+        &main_dart,
+        r#"
+        class Object {}
+        class Plain {}
+        class Written extends Object {}
+        "#,
+    )
+    .unwrap();
+
+    let prog = load(&main_dart, &sdk, None, &mut interner).expect("loading failed");
+
+    let object_sym = interner.intern("Object");
+    let class = |name: SymbolId, in_core: bool| {
+        prog.classes
+            .iter()
+            .position(|c| c.name == name && (Some(c.library) == prog.core) == in_core)
+            .map(|i| ClassId(i as u32))
+            .unwrap()
+    };
+    let core_object = class(object_sym, true);
+    let own_object = class(object_sym, false);
+    let plain = class(interner.intern("Plain"), false);
+    let written = class(interner.intern("Written"), false);
+
+    assert_eq!(prog.class(core_object).supertype_class, None);
+    assert_eq!(prog.class(own_object).supertype_class, Some(core_object));
+    assert_eq!(prog.class(plain).supertype_class, Some(core_object));
+    assert_eq!(prog.class(written).supertype_class, Some(own_object));
 }
 
 #[test]

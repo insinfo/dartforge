@@ -240,7 +240,10 @@ pub(crate) fn build_outline_from_reordered(
     t_phase = std::time::Instant::now();
     // -----------------------------------------------------------------------
     let object_sym = interner.intern("Object");
-    let core_id = program.core;
+    let object = program
+        .core
+        .and_then(|core| program.library(core).declared.get(&object_sym))
+        .and_then(|b| b.getter);
 
     forget_function_supertypes(program, interner, from.classes);
     for class_idx in from.classes..program.classes.len() {
@@ -257,11 +260,11 @@ pub(crate) fn build_outline_from_reordered(
         let resolved_super = if let Some((unit_id, type_id)) = supertype_ref {
             resolve_type_to_class(program, lib_id, unit_id, type_id)
         } else if class_kind == ClassKind::Class || class_kind == ClassKind::MixinApplication {
-            // If omitted and not the Object class: the default is dart:core's Object
-            if class_name != object_sym {
-                resolve_name_to_class(program, lib_id, None, object_sym, core_id)
-            } else {
-                None
+            // If omitted, the class `Object` of `dart:core`, and not what the
+            // name means in the library.
+            match object {
+                Some(Element::Class(c)) if c != class_id => Some(c),
+                _ => None,
             }
         } else {
             None

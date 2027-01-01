@@ -6992,3 +6992,24 @@ FC<Con<Never>>? c;
 FC<void Function(Never)>? c1;
 FF<FutureOr<dynamic>>? o;
 void main() {}
+=== accepted
+import 'dart:core' hide Object;
+class A { String who() => 'A'; }
+typedef Object = A;
+void main() => print(A().who());
+=== accepted
+class A { String who() => 'A'; }
+typedef Object = A;
+void main() { print(A().who()); print(A() is A); }
+=== accepted
+class Object {}
+class A implements Object {}
+void main() { print(A() is Object); print(A().hashCode is int); }
+=== accepted
+class B {}
+class Object extends B {}
+void main() { print(Object() is B); print(B() is Object); }
+=== accepted
+typedef Object = void Function();
+class Plain {}
+void main() { print(Plain().hashCode is int); }
