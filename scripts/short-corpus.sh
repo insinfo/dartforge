@@ -60,4 +60,14 @@ for suite in js native; do
   run "optimized-$suite" 1 --native --optimize --exec-limit 120 --corpus "$work/$suite"
   run "optimized-gc-stress-$suite" 1 --native --optimize --gc-stress --exec-limit 120 --corpus "$work/$suite"
 done
+for suite in js native; do
+  [ -n "$(ls -A "$work/$suite")" ] || continue
+  DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 run "arc-$suite" 1 --native --exec-limit 120 --corpus "$work/$suite"
+  DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 run "optimized-arc-$suite" 1 --native --optimize --exec-limit 120 --corpus "$work/$suite"
+done
+# The programs of the newer language version, all of them: their VM is the newer one.
+for level in 1 2 4; do run "modern-js-O$level" 0 --production --level "$level" --corpus corpus/modern; done
+run modern-native 1 --native --corpus corpus/modern
+run modern-jit 1 --jit-aot --corpus corpus/modern
+run modern-optimized 1 --native --optimize --exec-limit 120 --corpus corpus/modern
 exit $bad
