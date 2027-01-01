@@ -38,8 +38,8 @@ enum GValue {
     /// A static object of the image (`PERMANENT`): the same address in every
     /// isolate of the process, never collected nor written.
     Static(i64),
-    /// A permanent object of the source heap, passed by identity (only
-    /// when source and destination are the same isolate).
+    /// An object of the source heap that the VM shares ([`shared_in_the_vm`]), passed by
+    /// identity (only when source and destination are the same isolate).
     Same(i64),
     /// A canonical constant, by the generated getter that produces it: the destination
     /// receives its own canonical instance (the VM's isolate group
@@ -141,6 +141,10 @@ pub struct Graph {
     /// The `late` fields and captured variables already written, which the heap
     /// keeps outside the objects (`Heap::late_initialized`): the node and the index.
     lates: Vec<(usize, i64)>,
+    /// The nodes that are constant instantiations of static functions (`f<int>`,
+    /// `C<int>.new`), with the function and the type arguments: the destination has its
+    /// own, or this copy becomes it ([`canonical_tearoff`]).
+    instantiations: Vec<(usize, (i64, i64))>,
 }
 
 /// Why a message cannot be sent.
@@ -152,56 +156,86 @@ pub struct IllegalMessage {
     pub at_exit: Option<(i64, String)>,
 }
 
-/// The word `h` (in a `Ref` position) in the graph: immediate, static, by
-/// identity, canonical, or the object's node (reserved now and filled
-/// when the turn of `h` in `found` comes, at the same index).
-fn ref_of_handle(
-    heap: &Heap,
-    h: i64,
-    map: &mut crate::hash::HashMap<i64, usize>,
-    found: &mut Vec<i64>,
-    nodes: &mut Vec<(GNode, i64)>,
-    share: bool,
-) -> GValue {
-    if !crate::layout::is_object(h) {
-        return GValue::Word(h);
-    }
-    if heap.is_static(h) {
-        return GValue::Static(h);
-    }
-    if share {
-        if heap.is_permanent(h) || heap.is_string(h) {
-            return GValue::Same(h);
+/// Where the objects of a message go.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Carry {
+    /// To this same isolate, which shares what cannot change.
+    Share,
+    /// To another isolate.
+    Copy,
+    /// To a native port, whose handler has no heap: a constant goes by its contents too.
+    Native,
+}
+
+/// Whether the isolates of the VM share object `h`, which no message copies then
+/// (`CanShareObject`, `runtime/vm/object_graph_copy.cc`): a constant, a type, a function, a
+/// string, and the objects of the classes that cannot change.
+fn shared_in_the_vm(heap: &Heap, h: i64) -> bool {
+    let class = i64::from(heap.class(h));
+    heap.is_permanent(h)
+        || heap.is_string(h)
+        || class == TYPE_CLASS
+        || IMMUTABLE.with(|i| i.borrow().contains(&class))
+        || canonical_tearoff(heap, h).is_some()
+}
+
+/// What the walk over a message reached.
+struct Reached {
+    carry: Carry,
+    /// The node of each object.
+    map: crate::hash::HashMap<i64, usize>,
+    /// The objects found, in the order of their nodes.
+    found: Vec<i64>,
+    nodes: Vec<(GNode, i64)>,
+}
+
+impl Reached {
+    /// The word `h` (in a `Ref` position) in the graph: immediate, static, by
+    /// identity, canonical, or the object's node (reserved now and filled
+    /// when the turn of `h` in `found` comes, at the same index).
+    fn value(&mut self, heap: &Heap, h: i64) -> GValue {
+        if !crate::layout::is_object(h) {
+            return GValue::Word(h);
         }
-    } else if let Some(g) = heap.constant_getter(h) {
-        return GValue::Constant(g);
-    } else if let Some(c) = heap.tearoff_code(h) {
-        let (typed_one, abi) = heap.closure(h).map_or((0, 0), |f| (f.typed_one, f.abi));
-        return GValue::TearOff {
-            code: c,
-            typed_one,
-            abi,
-            metadata: heap.header(h).metadata,
-        };
+        if heap.is_static(h) {
+            return GValue::Static(h);
+        }
+        if self.carry == Carry::Share {
+            if shared_in_the_vm(heap, h) {
+                return GValue::Same(h);
+            }
+        } else if self.carry != Carry::Native
+            && let Some(g) = heap.constant_getter(h)
+        {
+            return GValue::Constant(g);
+        } else if let Some(c) = heap.tearoff_code(h) {
+            let (typed_one, abi) = heap.closure(h).map_or((0, 0), |f| (f.typed_one, f.abi));
+            return GValue::TearOff {
+                code: c,
+                typed_one,
+                abi,
+                metadata: heap.header(h).metadata,
+            };
+        }
+        let c = *heap.header(h);
+        // A native attachment the graph does not know how to copy (only the
+        // `StringBuffer` accumulator and the `RegExp` program have a copy) arrives as `null`.
+        if c.flags & crate::layout::flags::ATTACHMENT != 0
+            && c.class_id != crate::layout::cid::STRING_ACCUMULATOR
+            && c.class_id != crate::layout::cid::REGEXP_PROGRAM
+        {
+            return GValue::Word(0);
+        }
+        if let Some(&i) = self.map.get(&h) {
+            return GValue::No(i);
+        }
+        let i = self.nodes.len();
+        self.map.insert(h, i);
+        // Reserves the node; the content is filled when the turn of `h` comes.
+        self.nodes.push((GNode::Accumulator(Vec::new()), 0));
+        self.found.push(h);
+        GValue::No(i)
     }
-    let c = *heap.header(h);
-    // A native attachment the graph does not know how to copy (only the
-    // `StringBuffer` accumulator and the `RegExp` program have a copy) arrives as `null`.
-    if c.flags & crate::layout::flags::ATTACHMENT != 0
-        && c.class_id != crate::layout::cid::STRING_ACCUMULATOR
-        && c.class_id != crate::layout::cid::REGEXP_PROGRAM
-    {
-        return GValue::Word(0);
-    }
-    if let Some(&i) = map.get(&h) {
-        return GValue::No(i);
-    }
-    let i = nodes.len();
-    map.insert(h, i);
-    // Reserves the node; the content is filled when the turn of `h` comes.
-    nodes.push((GNode::Accumulator(Vec::new()), 0));
-    found.push(h);
-    GValue::No(i)
 }
 
 /// Classes whose first field is MOVED in a message (the
@@ -221,6 +255,8 @@ thread_local! {
     /// Classes whose instances cannot go in a message, registered by the
     /// `U` lines of the RTI table ([`register_unsendable_class`]).
     static NOT_SENDABLE: RefCell<crate::hash::HashMap<i64, Unsendable>> = RefCell::new(crate::hash::HashMap::default());
+    /// The classes whose instances cannot change, registered by the same lines.
+    static IMMUTABLE: RefCell<crate::hash::HashSet<i64>> = RefCell::new(crate::hash::HashSet::default());
     /// The description of the last refused message.
     static LAST_REJECTION: RefCell<String> = const { RefCell::new(String::new()) };
 }
@@ -235,11 +271,15 @@ struct Unsendable {
     while_active: bool,
 }
 
-/// Registers a class that no message carries, from its line of the RTI table
-/// (`emit_native/src/lower/unsendable.rs`). The description is the VM's without
-/// the private library suffix and without the retaining path.
+/// Registers a class that no message carries, or whose instances the isolates of the VM
+/// share, from its line of the RTI table (`emit_native/src/lower/unsendable.rs`). The
+/// description is the VM's without the private library suffix and without the retaining path.
 fn register_unsendable_class(class: i64, line: &str) {
     let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
+    if kind == "I" {
+        IMMUTABLE.with(|i| i.borrow_mut().insert(class));
+        return;
+    }
     let (text, at_exit) = match rest.split_once(' ') {
         Some((uri, name)) if kind == "M" => (
             format!(
@@ -422,40 +462,34 @@ fn block_node(
 }
 
 /// Copies the value `root` (a value in a `Ref` position) into a graph.
-/// `share`: the destination is this same isolate.
 ///
 /// The objects go level by level, as in the VM (`object_graph_copy.cc`): a program sees
 /// the order in the object that a refusal names and in the `hashCode` calls of
 /// [`redo_copied_indices`], which follows the nodes.
-fn copy_to_graph(root: i64, share: bool) -> Result<Graph, IllegalMessage> {
-    let mut map = crate::hash::HashMap::default();
-    // The objects found, in the order of their nodes.
-    let mut found = Vec::new();
-    let mut nodes: Vec<(GNode, i64)> = Vec::new();
-    let mut types = (!share).then(MessageTypes::default);
+fn copy_to_graph(root: i64, carry: Carry) -> Result<Graph, IllegalMessage> {
+    let mut reached = Reached {
+        carry,
+        map: crate::hash::HashMap::default(),
+        found: Vec::new(),
+        nodes: Vec::new(),
+    };
+    let mut types = (carry != Carry::Share).then(MessageTypes::default);
     let mut transferred: Vec<i64> = Vec::new();
     let mut lates: Vec<(usize, i64)> = Vec::new();
     // The classes of the copied objects, in every format: an isolate that never made a
     // `ByteData` view has no methods for one either.
     let mut classes = std::collections::BTreeSet::new();
-    let r = HEAP.with(|heap| {
-        ref_of_handle(
-            &heap.borrow(),
-            root,
-            &mut map,
-            &mut found,
-            &mut nodes,
-            share,
-        )
-    });
+    let mut instantiations = Vec::new();
+    let r = HEAP.with(|heap| reached.value(&heap.borrow(), root));
     let mut i = 0;
-    while let Some(&h) = found.get(i) {
+    while let Some(&h) = reached.found.get(i) {
         let r = HEAP.with(|heap| -> Result<(GNode, i64), IllegalMessage> {
             let heap = heap.borrow();
             let meta = i64::from(heap.header(h).metadata);
-            classes.insert(i64::from(heap.header(h).class_id));
-            let mut v = |x: i64| ref_of_handle(&heap, x, &mut map, &mut found, &mut nodes, share);
-            let no = block_node(&heap, h, &mut v, &mut transferred)?;
+            if carry == Carry::Copy {
+                classes.insert(i64::from(heap.header(h).class_id));
+            }
+            let no = block_node(&heap, h, &mut |x| reached.value(&heap, x), &mut transferred)?;
             // The mark of an initializer that is running (an index below -1) stays: it
             // does not run in the copy.
             if let GNode::Instance { cid, fields } = &no {
@@ -463,6 +497,9 @@ fn copy_to_graph(root: i64, share: bool) -> Result<Graph, IllegalMessage> {
                     .late_indices(*cid, fields.len())
                     .filter(|&k| heap.late_initialized((h, k)));
                 lates.extend(written.map(|k| (i, k)));
+            }
+            if let Some(key) = canonical_tearoff(&heap, h) {
+                instantiations.push((i, key));
             }
             Ok((no, meta))
         });
@@ -479,7 +516,7 @@ fn copy_to_graph(root: i64, share: bool) -> Result<Graph, IllegalMessage> {
         {
             fields[0] = (GValue::Word(t.export(id)), false);
         }
-        nodes[i] = (no, meta);
+        reached.nodes[i] = (no, meta);
         i += 1;
     }
     // Sent `TransferableTypedData` become empty at the source.
@@ -493,24 +530,20 @@ fn copy_to_graph(root: i64, share: bool) -> Result<Graph, IllegalMessage> {
             }
         });
     }
-    let tables = if share {
-        Vec::new()
-    } else {
-        METHODS.with(|m| {
-            let m = m.borrow();
-            classes
-                .into_iter()
-                .filter_map(|c| m.get(&c).map(|t| (c, t.clone())))
-                .collect()
-        })
-    };
+    let tables = METHODS.with(|m| {
+        let m = m.borrow();
+        classes
+            .into_iter()
+            .filter_map(|c| m.get(&c).map(|t| (c, t.clone())))
+            .collect()
+    });
     Ok(Graph {
-        nodes,
-        root: r,
         origin: isolate_id(),
         types,
         tables,
         lates,
+        instantiations,
+        ..Graph::bare(reached.nodes, r)
     })
 }
 
@@ -534,17 +567,23 @@ impl Graph {
         }
     }
 
-    /// A single-value graph, without nodes (runtime answers): `null` or
-    /// a `Smi`.
-    fn immediate(r: i64) -> Graph {
+    /// The graph of these nodes, without anything that the heap keeps outside the objects.
+    fn bare(nodes: Vec<(GNode, i64)>, root: GValue) -> Graph {
         Graph {
-            nodes: Vec::new(),
-            root: GValue::Word(r),
+            nodes,
+            root,
             origin: 0,
             types: None,
             tables: Vec::new(),
             lates: Vec::new(),
+            instantiations: Vec::new(),
         }
+    }
+
+    /// A single-value graph, without nodes (runtime answers): `null` or
+    /// a `Smi`.
+    fn immediate(r: i64) -> Graph {
+        Graph::bare(Vec::new(), GValue::Word(r))
     }
 
     /// The graph of `null`.
@@ -819,14 +858,7 @@ impl Portable {
         }
         let mut nodes = Vec::new();
         let root = val(self, &mut nodes);
-        Graph {
-            nodes,
-            root,
-            origin: 0,
-            types: None,
-            tables: Vec::new(),
-            lates: Vec::new(),
-        }
+        Graph::bare(nodes, root)
     }
 }
 
@@ -927,23 +959,10 @@ fn materialize(g: &Graph) -> i64 {
             }
         });
     }
-    // The message types in this isolate's universe, and its canonical `Type`
-    // objects (outside the heap borrow).
-    let type_ids = g.types.as_ref().map(MessageTypes::import);
-    let mut type_objects: crate::hash::HashMap<usize, i64> = crate::hash::HashMap::default();
-    if let Some(ids) = &type_ids {
-        for (i, (no, _)) in g.nodes.iter().enumerate() {
-            if let GNode::Instance { cid, fields } = no
-                && i64::from(*cid) == TYPE_CLASS
-                && let Some((GValue::Word(k), _)) = fields.first()
-            {
-                type_objects.insert(i, dartforge_rti_object_type(ids[*k as usize]));
-            }
-        }
-    }
     // This isolate's canonical constants, through the getters (outside the
     // heap borrow: the getter is generated code, which allocates the first
-    // time). They are permanent: they need no root during assembly.
+    // time). They are permanent: they need no root during assembly. Before the lookup
+    // below, because one can hold an `f<int>` that this isolate did not have yet.
     let mut canonical: crate::hash::HashMap<usize, i64> = crate::hash::HashMap::default();
     let mut tearoffs: crate::hash::HashMap<i64, i64> = crate::hash::HashMap::default();
     g.visit_values(|v| match *v {
@@ -982,6 +1001,26 @@ fn materialize(g: &Graph) -> i64 {
         }
         _ => {}
     });
+    // The message types in this isolate's universe, and the nodes this isolate already has
+    // as canonical objects: every `Type` and the instantiations of static functions
+    // (outside the heap borrow).
+    let type_ids = g.types.as_ref().map(MessageTypes::import);
+    let mut canonical_nodes: crate::hash::HashMap<usize, i64> = crate::hash::HashMap::default();
+    if let Some(ids) = &type_ids {
+        for (i, (no, _)) in g.nodes.iter().enumerate() {
+            if let GNode::Instance { cid, fields } = no
+                && i64::from(*cid) == TYPE_CLASS
+                && let Some((GValue::Word(k), _)) = fields.first()
+            {
+                canonical_nodes.insert(i, dartforge_rti_object_type(ids[*k as usize]));
+            }
+        }
+    }
+    for &(i, key) in &g.instantiations {
+        if let Some(h) = CANONICAL_TEAROFFS.with(|m| m.borrow().get(&key).copied()) {
+            canonical_nodes.insert(i, h);
+        }
+    }
     // Owning copies of the nodes, including attachments created outside the
     // heap borrow, last until the edges are linked and the indices rebuilt.
     let frame = HEAP.with(|heap| heap.borrow_mut().push_owning_frame(g.nodes.len()));
@@ -998,7 +1037,7 @@ fn materialize(g: &Graph) -> i64 {
             if handles[i] != 0 {
                 continue;
             }
-            let h = match type_objects.get(&i) {
+            let h = match canonical_nodes.get(&i) {
                 Some(&h) => h,
                 None => match allocate_node(&mut heap, no) {
                     Some(h) => h,
@@ -1055,7 +1094,7 @@ fn materialize(g: &Graph) -> i64 {
             }
         }
         for (i, (no, meta)) in g.nodes.iter().enumerate() {
-            if type_objects.contains_key(&i) {
+            if canonical_nodes.contains_key(&i) {
                 continue;
             }
             let h = handles[i];
@@ -1088,6 +1127,10 @@ fn materialize(g: &Graph) -> i64 {
         }
         word(&g.root, &handles)
     });
+    // The instantiations that this isolate did not have are its constants now.
+    for &(i, _) in &g.instantiations {
+        dartforge_canonical_tearoff(handles[i]);
+    }
     redo_copied_indices(g, &handles);
     HEAP.with(|heap| heap.borrow_mut().pop_frame(frame));
     result
@@ -1152,7 +1195,7 @@ mod tests_owners_materialization {
             h.set_root(frame, 0, text);
             (frame, text)
         });
-        let graph = copy_to_graph(text, true).ok().unwrap();
+        let graph = copy_to_graph(text, Carry::Share).ok().unwrap();
         close_isolate_ports();
         HEAP.with(|h| {
             let mut h = h.borrow_mut();
@@ -1167,6 +1210,28 @@ mod tests_owners_materialization {
         });
     }
 
+    /// The handler of a native port has no heap to call the getter of a constant in.
+    #[test]
+    fn native_port_receives_the_contents_of_a_constant() {
+        let previous = HEAP.with(|h| h.replace(Heap::new(false)));
+        let list = HEAP.with(|h| {
+            let mut h = h.borrow_mut();
+            let list = h.new_list(crate::layout::cid::LIST, 1, crate::lists::Element::General);
+            h.write_refs(list, 1, &[smi::of(7).unwrap()]);
+            h.mark_constant(list, 16);
+            list
+        });
+        let sent = |carry| copy_to_graph(list, carry).ok().unwrap();
+        assert!(matches!(sent(Carry::Copy).root, GValue::Constant(16)));
+        let Portable::List(items) = sent(Carry::Native).to_portable() else {
+            panic!("not a list")
+        };
+        assert_eq!(items[0].int(), Some(7));
+        HEAP.with(|h| {
+            h.replace(previous);
+        });
+    }
+
     #[test]
     fn sender_with_old_clone_does_not_publish_after_shutdown() {
         let queue = QUEUE.with(|f| f.clone());
@@ -1175,18 +1240,7 @@ mod tests_owners_materialization {
         let dest = queue.clone();
         let sender = std::thread::spawn(move || {
             free.wait();
-            post_to_queue(
-                &dest,
-                123,
-                Graph {
-                    nodes: Vec::new(),
-                    root: GValue::Word(0),
-                    origin: 0,
-                    types: None,
-                    tables: Vec::new(),
-                    lates: Vec::new(),
-                },
-            );
+            post_to_queue(&dest, 123, Graph::bare(Vec::new(), GValue::Word(0)));
         });
         close_isolate_ports();
         barrier.wait();
@@ -1328,30 +1382,27 @@ mod tests_owners_materialization {
             h.enable_arc();
             h.push_owning_frame(1)
         });
+        let nodes = vec![
+            (
+                GNode::Refs {
+                    cid: crate::layout::cid::LIST,
+                    word0: 2,
+                    refs: vec![GValue::No(1), GValue::No(1)],
+                },
+                0,
+            ),
+            (
+                GNode::Refs {
+                    cid: crate::layout::cid::LIST,
+                    word0: 1,
+                    refs: vec![GValue::No(0)],
+                },
+                0,
+            ),
+        ];
         let graph = Graph {
-            nodes: vec![
-                (
-                    GNode::Refs {
-                        cid: crate::layout::cid::LIST,
-                        word0: 2,
-                        refs: vec![GValue::No(1), GValue::No(1)],
-                    },
-                    0,
-                ),
-                (
-                    GNode::Refs {
-                        cid: crate::layout::cid::LIST,
-                        word0: 1,
-                        refs: vec![GValue::No(0)],
-                    },
-                    0,
-                ),
-            ],
-            root: GValue::No(0),
             origin: isolate_id(),
-            types: None,
-            tables: Vec::new(),
-            lates: Vec::new(),
+            ..Graph::bare(nodes, GValue::No(0))
         };
         let root = materialize(&graph);
         HEAP.with(|h| {
@@ -2219,12 +2270,16 @@ pub extern "C" fn dartforge_native_DartForge_port_keeps_alive(id: i64) -> u8 {
 /// `DartForge_port_refusal`).
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_port_send(id: i64, message: i64) -> u8 {
-    let same = {
+    let carry = {
         let r = rec().lock().unwrap_or_else(|e| e.into_inner());
         let queue = QUEUE.with(|f| f.id);
-        matches!(r.get(&id), Some(Owner::Isolate(f)) if f.id == queue)
+        match r.get(&id) {
+            Some(Owner::Isolate(f)) if f.id == queue => Carry::Share,
+            Some(Owner::Native(_)) => Carry::Native,
+            _ => Carry::Copy,
+        }
     };
-    match copy_to_graph(message, same) {
+    match copy_to_graph(message, carry) {
         Ok(g) => {
             post(id, g);
             0

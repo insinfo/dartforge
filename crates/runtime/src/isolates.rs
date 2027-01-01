@@ -177,7 +177,7 @@ fn isolate_helper(name: &str) -> usize {
 /// Copies `value` to another isolate; `None` if it is not sendable (with the
 /// description in `DartForge_port_refusal`).
 fn copy_to_other_isolate(value: i64) -> Option<Graph> {
-    sendable(copy_to_graph(value, false))
+    sendable(copy_to_graph(value, Carry::Copy))
 }
 
 /// The graph, or the error of a message that is not sendable.
@@ -596,7 +596,7 @@ fn handle_control_message(msg: i64) {
         OOB_PING => {
             let Some(port) = id(2) else { return };
             let response = value(4);
-            if let Ok(g) = copy_to_graph(response, false) {
+            if let Ok(g) = copy_to_graph(response, Carry::Copy) {
                 post(port, g);
             }
         }
@@ -612,7 +612,7 @@ fn handle_control_message(msg: i64) {
         }
         OOB_LISTEN_EXIT => {
             let Some(port) = id(2) else { return };
-            let Ok(response) = copy_to_graph(value(3), false) else {
+            let Ok(response) = copy_to_graph(value(3), Carry::Copy) else {
                 return;
             };
             with_state(|e| {
@@ -736,7 +736,7 @@ fn report_error_guarded(error: i64, trace: i64, frame: i64) -> bool {
                 trace.trim_end()
             );
         }
-    } else if let Ok(g) = copy_to_graph(description, false) {
+    } else if let Ok(g) = copy_to_graph(description, Carry::Copy) {
         notify_error_listeners(&listeners, g);
     }
     fatal
@@ -912,7 +912,7 @@ fn run_entry_and_loop(
             return;
         }
         HEAP.with(|h| h.borrow_mut().set_root(frame, 2, m));
-        if let Ok(g) = copy_to_graph(m, false) {
+        if let Ok(g) = copy_to_graph(m, Carry::Copy) {
             post(p.ready_flag, g);
         }
         start(input, message);
@@ -1125,7 +1125,7 @@ pub extern "C" fn dartforge_native_Isolate_exit_(port: i64, message: i64) -> i64
             throw_argument_error("finalMessagePort is not a SendPort");
             return 0;
         };
-        let g = match copy_to_graph(message, false) {
+        let g = match copy_to_graph(message, Carry::Copy) {
             Err(IllegalMessage {
                 at_exit: Some((object, text)),
                 ..

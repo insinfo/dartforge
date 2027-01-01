@@ -1,4 +1,5 @@
-//! The classes whose instances do not go in an isolate message.
+//! The classes whose instances do not go in an isolate message, and those whose instances the
+//! isolates of the VM share.
 //!
 //! The VM marks a class `@pragma('vm:isolate-unsendable')` (the SDK writes it
 //! `@vmIsolateUnsendable`), and the mark holds for every class that extends,
@@ -9,19 +10,24 @@
 //! A few objects are refused by what they are instead: `sync*` bodies,
 //! finalizers, dynamic libraries, ports and user tags.
 //!
+//! An object that cannot change is not copied either: the VM passes the object itself
+//! (`CanShareObject`, `runtime/vm/object_graph_copy.cc`). Those are the instances of the
+//! classes marked `@pragma('vm:deeply-immutable')` and of a few that the VM knows.
+//!
 //! The compiler knows the whole hierarchy, so it writes one line per such class
 //! in the RTI table (`U<class> <kind> …`, read by `runtime/src/ports.rs`) and
 //! sending a message costs the one lookup by class it already did.
 
 use crate::context::Context;
 use dartforge_elements::model::ClassId;
-use dartforge_frontend::ast::{Annotation, DeclKind};
+use dartforge_frontend::ast::{Annotation, Ast, DeclKind};
 
-/// The `U` line of class `c`, or `None` when its instances can be sent.
+/// The `U` line of class `c`, or `None` when a message copies its instances.
 ///
 /// * `U<class> M <uri> <name>`: marked, refused with the library and the name;
 /// * `U<class> K <kind>`: refused as `(object is a <kind>)`;
-/// * `U<class> S <kind>`: the same, only while the first field is not `null`.
+/// * `U<class> S <kind>`: the same, only while the first field is not `null`;
+/// * `U<class> I`: its instances cannot change.
 pub(super) fn line(ctx: &Context, c: ClassId) -> Option<String> {
     let id = ctx.class_id_of(c)?;
     let class = &ctx.program.classes[c.0 as usize];
@@ -42,13 +48,22 @@ pub(super) fn line(ctx: &Context, c: ClassId) -> Option<String> {
         if let Some((k, text)) = kind {
             return Some(format!("U{id} {k} {text}\n"));
         }
+        let immutable = [
+            ("dart:isolate", "_Capability"),
+            ("dart:isolate", "_SendPort"),
+            ("dart:core", "_RegExp"),
+            ("dart:core", "_StackTrace"),
+        ];
+        if immutable.contains(&(library.uri.as_str(), name)) {
+            return Some(format!("U{id} I\n"));
+        }
     }
     let ancestors = ctx.outline.hierarchy.get(c);
     let marked = is_marked(ctx, c)
         || extends(ctx, c, "dart:nativewrappers", "NativeFieldWrapperClass1")
         || ancestors.is_some_and(|d| d.supertypes.keys().any(|&s| is_marked(ctx, s)));
     if !marked {
-        return None;
+        return has_pragma(ctx, c, "vm:deeply-immutable").then(|| format!("U{id} I\n"));
     }
     // The VM declares its timer in `dart:isolate`.
     let uri = match (library.uri.as_str(), name) {
@@ -77,11 +92,6 @@ fn is_marked(ctx: &Context, c: ClassId) -> bool {
     if library.is_sdk && library.uri == "dart:ffi" && ctx.symbol_name(class.name) == "Finalizable" {
         return true;
     }
-    let Some(d) = class.decl else {
-        return false;
-    };
-    let ast = &ctx.program.unit(d.unit).ast;
-    let decl = &ast.decls[d.decl.0 as usize];
     let constant = |an: &Annotation| {
         library.is_sdk
             && an.arguments.is_none()
@@ -90,9 +100,22 @@ fn is_marked(ctx: &Context, c: ClassId) -> bool {
                 .last()
                 .is_some_and(|n| ctx.interner.resolve(n.sym) == "vmIsolateUnsendable")
     };
-    !matches!(decl.kind, DeclKind::Function(_))
-        && decl.metadata.iter().any(|an| {
-            constant(an)
-                || crate::source::pragma_with_string(ctx.interner, ast, an, "vm:isolate-unsendable")
-        })
+    annotations(ctx, c).is_some_and(|(_, all)| all.iter().any(constant))
+        || has_pragma(ctx, c, "vm:isolate-unsendable")
+}
+
+/// Class `c` has the annotation `@pragma('name')`.
+fn has_pragma(ctx: &Context, c: ClassId, name: &str) -> bool {
+    annotations(ctx, c).is_some_and(|(ast, all)| {
+        let same = |an: &Annotation| crate::source::pragma_with_string(ctx.interner, ast, an, name);
+        all.iter().any(same)
+    })
+}
+
+/// The annotations of the declaration of class `c`, and its unit.
+fn annotations<'a>(ctx: &'a Context, c: ClassId) -> Option<(&'a Ast, &'a [Annotation])> {
+    let d = ctx.program.classes[c.0 as usize].decl?;
+    let ast = &ctx.program.unit(d.unit).ast;
+    let decl = &ast.decls[d.decl.0 as usize];
+    (!matches!(decl.kind, DeclKind::Function(_))).then_some((ast, &decl.metadata[..]))
 }

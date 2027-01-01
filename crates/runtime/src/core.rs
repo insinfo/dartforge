@@ -571,6 +571,12 @@ pub extern "C" fn dartforge_canonical_tearoff(c: i64) -> i64 {
     c
 }
 
+/// The [`static_instantiation`] of `h`, if it is the constant of it.
+fn canonical_tearoff(heap: &Heap, h: i64) -> Option<(i64, i64)> {
+    let key = static_instantiation(heap, &heap.closure(h)?)?;
+    (CANONICAL_TEAROFFS.with(|m| m.borrow().get(&key).copied()) == Some(h)).then_some(key)
+}
+
 /// The function and the type arguments of an instantiation of a static function
 /// (top-level, static or constructor), which are its identity for `==`, `hashCode`
 /// and constants: the key of the function's own tear-off and the tuple. The
