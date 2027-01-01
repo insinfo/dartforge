@@ -195,6 +195,12 @@ jobs:
           name: The programs of the change against the VM
           no_output_timeout: 30m
           command: bash scripts/short-corpus.sh
+      - run:
+          name: The ignored tests of the production emitter that the change touches
+          no_output_timeout: 30m
+          command: >-
+            cargo test --locked --release --no-fail-fast -p dartforge-emit-js-production
+            --lib --test native_classes --test legacy_interop_names --test ssa --test native_object_text --test accessor_inline -- --include-ignored --test-threads 2
       - store_artifacts:
           path: short-reports
 

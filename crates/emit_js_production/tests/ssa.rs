@@ -55,6 +55,7 @@ fn the_programs_of_the_pipeline_do_the_same_with_it() {
             let name = p.file_name().unwrap().to_string_lossy();
             name.contains("_ssa_") || name.starts_with("400_")
         })
+        .map(|p| if p.is_dir() { p.join("main.dart") } else { p })
         .collect();
     programs.sort();
     assert!(programs.len() >= 6, "{programs:?}");

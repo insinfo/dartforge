@@ -9,6 +9,12 @@ use dartforge_elements::model::{ClassId, Element, FunctionKind};
 use dartforge_frontend::ast::{self, ExprId, ExprKind};
 use rustc_hash::FxHashMap as HashMap;
 
+/// Whether `code`, a primary expression, reads a member (`a.b`, `a[0]`).
+fn is_member_read(code: &str) -> bool {
+    let name = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+    code.ends_with(']') || code.trim_end_matches(name).ends_with('.')
+}
+
 impl<'m, 'a> FnEmitter<'m, 'a> {
     /// `f(args)`, `a.m(args)`, `C.named(args)`, `p.f(args)`…
     pub fn emit_call(
@@ -286,17 +292,29 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 (r, rt, guards)
             }
             _ => {
-                let (mut fjs, fty) = self.emit_expr(target, None);
+                // `called_value` has to see the read inside the parentheses.
+                let mut callee = target;
+                while self.ctx.javascript_functions
+                    && self.ctx.production()
+                    && let ExprKind::Parenthesized(inner) = self.expr(callee).kind
+                {
+                    callee = inner;
+                }
+                let (mut fjs, fty) = self.emit_expr(callee, None);
                 // `(o.f)(x)` calls the value of the getter, not a method of `o`.
                 // The parentheses alone do not separate the two in JavaScript.
-                let (mut inner, mut code) = (target, fjs.code.as_str());
+                let (mut inner, mut code) = (callee, fjs.code.as_str());
                 while let ExprKind::Parenthesized(i) = self.expr(inner).kind
                     && let Some(c) = code.strip_prefix('(').and_then(|c| c.strip_suffix(')'))
                 {
                     (inner, code) = (i, c);
                 }
                 if matches!(self.expr(inner).kind, ExprKind::Property { .. }) && inner != target {
-                    let read = Js::prim(code.to_string());
+                    let read = if inner == callee {
+                        fjs
+                    } else {
+                        Js::prim(code.to_string())
+                    };
                     fjs = self.without_receiver(read);
                 }
                 let (r, rt) = self.emit_fn_value_call(&fjs, &fty, arguments, expected);
@@ -316,6 +334,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// Production: `f`, a function value about to be called. Read from a member
+    /// of a Dart object, a list or a library it must not get that object as
+    /// `this` where it may be a plain function of JavaScript, as in dart2js.
+    fn called_value(&self, f: Js) -> Js {
+        if self.ctx.javascript_functions && f.prec == P_PRIMARY && is_member_read(&f.code) {
+            self.without_receiver(f)
+        } else {
+            f
+        }
+    }
+
     /// Call of a function value.
     pub fn emit_fn_value_call(
         &mut self,
@@ -323,6 +352,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         fty: &Ty,
         arguments: &ast::Arguments,
         expected: Option<&Ty>,
+    ) -> (Js, Ty) {
+        self.emit_fn_value_call_on(f, fty, arguments, expected, false)
+    }
+
+    /// [`Self::emit_fn_value_call`]; with `on_object`, `f` is the member of a
+    /// JavaScript object, which is called on that object.
+    fn emit_fn_value_call_on(
+        &mut self,
+        f: &Js,
+        fty: &Ty,
+        arguments: &ast::Arguments,
+        expected: Option<&Ty>,
+        on_object: bool,
     ) -> (Js, Ty) {
         match fty {
             Ty::Fn {
@@ -344,8 +386,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     && !crate::expr::is_simple(&f.code)
                 {
                     format!("(0, {})", f.at(P_ASSIGN))
-                } else {
+                } else if on_object {
                     f.at(P_PRIMARY).into_owned()
+                } else {
+                    self.called_value(f.clone()).at(P_PRIMARY).into_owned()
                 };
                 (Js::prim(format!("{callee}({args})")), ret)
             }
@@ -1240,6 +1284,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                     let mut all = targs;
                                     all.extend(args);
                                     let access = callable.as_ref().map_or("", |(a, _)| a);
+                                    if access.is_empty() && !self.ctx.is_js_member_kind(&m.kind) {
+                                        getter = self.called_value(getter);
+                                    }
                                     format!("{}{access}({})", getter.at(P_PRIMARY), all.join(", "))
                                 } else {
                                     let named = named.map(|n| format!(", {n}")).unwrap_or_default();
@@ -1270,7 +1317,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             getter = self
                                 .contravariant_read_check(getter, *r, recv_ty, name, &mty, false);
                         }
-                        self.emit_fn_value_call(&getter, &mty, arguments, expected)
+                        let on_object = self.ctx.is_js_member_kind(&m.kind);
+                        self.emit_fn_value_call_on(&getter, &mty, arguments, expected, on_object)
                     }
                 }
             }

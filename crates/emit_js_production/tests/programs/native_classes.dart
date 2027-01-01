@@ -19,6 +19,8 @@ String kinds(Object? value) => [
       if (value is Entry) 'Entry',
       if (value is FileEntry) 'FileEntry',
       if (value is Blob) 'Blob',
+      if (value is EventTarget) 'EventTarget',
+      if (value is FileWriter) 'FileWriter',
     ].join(' ');
 
 /// The names of the host, as members of a Dart class.
@@ -52,7 +54,27 @@ void check(String label, Object? Function() body) {
   }
 }
 
-void main() {
+Future<void> main() async {
+  // JS217: an interface without a global constructor below one that has it. First,
+  // since an object of no known class makes dart2js stop looking at the tag of
+  // the next one without a constructor.
+
+  // dart2js knows only the classes that a live member of the browser gives.
+  if (make('plain') == null) await window.requestFileSystem(1);
+  check('writer', () => kinds(make('writer')));
+  check('writer cast', () => (make('writer') as FileWriter).position);
+  check('writer dynamic', () => (make('writer') as dynamic).position);
+  check('target', () => kinds(make('target')));
+  check('page target', () => kinds(make('page target')));
+  check('writer again', () => kinds(make('writer')));
+  // Nothing looks for the class of the root before its first member.
+  final root = (make('files') as FileSystem).root!;
+  final file = await root.createFile('a.txt');
+  check('created file', () => '${root.name} ${kinds(file)}');
+  final created = await (file as FileEntry).createWriter();
+  check('created writer', () => '${kinds(created)} ${created.position}');
+  check('of an entry', () => file.filesystem!.name);
+
   // No global constructor: the tag alone names the class.
   check('file system', () => kinds(make('DOMFileSystem')));
   check('cast', () => (make('DOMFileSystem') as FileSystem).name);
