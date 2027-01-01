@@ -463,7 +463,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             match a.name {
                 Some(n) => {
                     let value = if last_positional.is_some_and(|l| i < l)
-                        && !crate::expr::is_simple(&js.code)
+                        && !self.keeps_value(a.value, &js.code, arguments)
                     {
                         let t = self.temp();
                         pending.push(format!("{t} = {}", js.at(P_ASSIGN)));
@@ -491,6 +491,33 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             Some(format!("{{{}}}", named.join(", ")))
         };
         (pos, named_obj, tys)
+    }
+
+    /// `code`, the text of `e`, has the same value after the expressions that
+    /// come later in the call of `arguments`: a literal, also the one that a
+    /// constant became (`C.max`), `this`, or a variable that neither those
+    /// expressions nor a function inside its own writes. An expression that
+    /// became the name of a variable (`x!`, `x as T`,
+    /// a constructor of an extension type) counts as one that is written.
+    fn keeps_value(&self, e: ExprId, code: &str, arguments: &ast::Arguments) -> bool {
+        let mut e = e;
+        while let ExprKind::Parenthesized(inner) = &self.expr(e).kind {
+            e = *inner;
+        }
+        let literal = code.starts_with(|c: char| c.is_ascii_digit())
+            || matches!(code, "true" | "false" | "null");
+        crate::expr::is_simple(code)
+            && match &self.expr(e).kind {
+                _ if literal => true,
+                ExprKind::Identifier(name) => {
+                    let last = arguments.args.last().map_or(e, |a| a.value);
+                    let later = self.expr(e).span.start..self.expr(last).span.end;
+                    let own = self.declared_in_this_function(name.sym);
+                    !(self.ctx.unit_facts(self.unit)).may_change(self.ast(), name.sym, later, own)
+                }
+                ExprKind::This => true,
+                _ => false,
+            }
     }
 
     /// Emits arguments for a known function type; returns (JS args, substituted return type, rtis of the type arguments).
@@ -808,14 +835,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             let js = out[i].clone().unwrap_or_else(|| "null".into());
             match a.name {
                 Some(nm) => {
-                    let value =
-                        if last_positional.is_some_and(|l| i < l) && !crate::expr::is_simple(&js) {
-                            let t = self.temp();
-                            pending.push(format!("{t} = {js}"));
-                            t
-                        } else {
-                            js
-                        };
+                    let value = if last_positional.is_some_and(|l| i < l)
+                        && !self.keeps_value(a.value, &js, arguments)
+                    {
+                        let t = self.temp();
+                        pending.push(format!("{t} = {js}"));
+                        t
+                    } else {
+                        js
+                    };
                     let name = self.name(nm.sym);
                     let key = if anonymous {
                         js::legacy_literal_key(name)
@@ -1252,21 +1280,34 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                 let (args, named, _) = self.emit_args_plain(arguments);
                                 (targs, args, named, Ty::Dynamic)
                             };
-                            let reorder = args
-                                .iter()
-                                .chain(named.iter())
-                                .any(|a| !crate::expr::is_simple(a));
+                            // A variable that a later argument or the getter may
+                            // change is read before them.
+                            let mut positional = arguments.args.iter().filter(|a| a.name.is_none());
+                            let keeps: Vec<bool> = (args.iter())
+                                .map(|a| match positional.next() {
+                                    Some(written) => self.keeps_value(written.value, a, arguments),
+                                    None => crate::expr::is_simple(a),
+                                })
+                                .collect();
+                            let receiver_keeps = match node.map(|n| &self.expr(n).kind) {
+                                Some(ExprKind::Property { target, .. }) => {
+                                    self.keeps_value(*target, &recv.code, arguments)
+                                }
+                                _ => crate::expr::is_simple(&recv.code),
+                            };
+                            let reorder = keeps.contains(&false)
+                                || named.as_ref().is_some_and(|a| !crate::expr::is_simple(a));
                             {
                                 let mut seq = Vec::new();
-                                let receiver = if !reorder || crate::expr::is_simple(&recv.code) {
+                                let receiver = if !reorder || receiver_keeps {
                                     recv.code.clone()
                                 } else {
                                     let r = self.temp();
                                     seq.push(format!("{r} = {}", recv.at(P_ASSIGN)));
                                     r
                                 };
-                                let mut late = |seq: &mut Vec<String>, a: String| {
-                                    if !reorder || crate::expr::is_simple(&a) {
+                                let mut late = |seq: &mut Vec<String>, a: String, keeps| {
+                                    if !reorder || keeps {
                                         a
                                     } else {
                                         let t = self.temp();
@@ -1274,9 +1315,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                         t
                                     }
                                 };
-                                let args: Vec<String> =
-                                    args.into_iter().map(|a| late(&mut seq, a)).collect();
-                                let named = named.map(|n| late(&mut seq, n));
+                                let args: Vec<String> = (args.into_iter().zip(keeps))
+                                    .map(|(a, keeps)| late(&mut seq, a, keeps))
+                                    .collect();
+                                let named = named.map(|n| late(&mut seq, n, false));
                                 let mut getter = Js::prim(format!("{receiver}{access}"));
                                 if let Some(node) = node
                                     && let ExprKind::Property { target: r, .. } =

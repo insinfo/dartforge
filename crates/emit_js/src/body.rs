@@ -74,6 +74,7 @@ pub struct SavedFn {
     is_static: bool,
     switch_labels: Vec<(Option<String>, usize)>,
     checks: crate::checks::Checks,
+    fn_scope: usize,
 }
 
 pub struct FnEmitter<'m, 'a> {
@@ -87,6 +88,8 @@ pub struct FnEmitter<'m, 'a> {
     pub class: Option<ClassId>,
     pub is_static: bool,
     pub scopes: Vec<HashMap<SymbolId, Local>>,
+    /// Where the scopes of the function being written begin in `scopes`.
+    fn_scope: usize,
     /// Function type parameters in scope (innermost first): (id, JS name).
     pub fn_type_params: Vec<(u32, String)>,
     pub temps: Vec<String>,
@@ -330,6 +333,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             class,
             is_static,
             scopes: vec![HashMap::default()],
+            fn_scope: 0,
             fn_type_params: Vec::new(),
             temps: Vec::new(),
             temp_counter: 0,
@@ -554,6 +558,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
         None
     }
+    /// The local variable `sym` is of the function being written, not of one
+    /// around it. The copy of a variable with a promoted type
+    /// ([`Self::declare_promoted`]) has the JavaScript name of the variable.
+    pub(crate) fn declared_in_this_function(&self, sym: SymbolId) -> bool {
+        let (around, own) = self.scopes.split_at(self.fn_scope);
+        let local = own.iter().rev().find_map(|s| s.get(&sym));
+        local.is_some_and(|l| {
+            let mut outer = around.iter().filter_map(|s| s.get(&sym));
+            !outer.any(|o| o.js == l.js)
+        })
+    }
     pub fn set_local_ty(&mut self, sym: SymbolId, ty: Ty) {
         for s in self.scopes.iter_mut().rev() {
             if let Some(l) = s.get_mut(&sym) {
@@ -615,6 +630,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             is_static: self.is_static,
             switch_labels: std::mem::take(&mut self.switch_labels),
             checks: self.checks,
+            fn_scope: std::mem::replace(&mut self.fn_scope, self.scopes.len()),
         };
         // A closure has the level's checks, not its member's pragmas (as in
         // `dart2js`, where it is a member of its own).
@@ -646,6 +662,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.switch_labels = saved.switch_labels;
         self.fresh_list_append = saved.fresh_lists;
         self.checks = saved.checks;
+        self.fn_scope = saved.fn_scope;
         (body, returns)
     }
 
@@ -3672,6 +3689,94 @@ fn is_reserved_property(name: &str) -> bool {
 pub(crate) struct UnitFacts {
     /// The `switch` statements with case labels and an unlabeled `continue`.
     pub continued_switches: Vec<dartforge_diagnostics::Span>,
+    /// What [`Self::may_change`] looks at.
+    writes: std::sync::OnceLock<Writes>,
+}
+
+/// The writes of variables in a unit, apart from their declarations.
+struct Writes {
+    /// Where each name is written, in the order of the text.
+    places: HashMap<SymbolId, Vec<usize>>,
+    /// How many of them each frame has, without those of the frames inside it.
+    direct: HashMap<(SymbolId, usize), usize>,
+    /// By start, the outer one first.
+    frames: Vec<Frame>,
+}
+
+/// A part of the text of a unit that runs on its own.
+struct Frame {
+    span: dartforge_diagnostics::Span,
+    kind: FrameKind,
+    /// The innermost one around it.
+    parent: Option<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum FrameKind {
+    /// A declaration or a member of a class: no local variable is seen out of
+    /// the innermost one.
+    Owner,
+    Function,
+    /// The value of a `late` variable, which the first read computes.
+    Late,
+}
+
+impl Writes {
+    fn new(ast: &Ast) -> Self {
+        let owners = (ast.decls.iter().map(|d| d.span)).chain(ast.members.iter().map(|m| m.span));
+        let functions = ast.functions.iter().map(|f| f.span);
+        let late = ast.stmts.iter().filter_map(|s| match &s.kind {
+            StmtKind::Variables(list) if list.late => Some(&list.variables),
+            _ => None,
+        });
+        let late = late.flatten().filter_map(|v| v.initializer);
+        let mut spans: Vec<_> = (owners.map(|s| (s, FrameKind::Owner)))
+            .chain(functions.map(|s| (s, FrameKind::Function)))
+            .chain(late.map(|e| (ast.expr(e).span, FrameKind::Late)))
+            .collect();
+        spans.sort_unstable_by_key(|(s, kind)| (s.start, std::cmp::Reverse(s.end), *kind));
+        let mut frames: Vec<Frame> = Vec::with_capacity(spans.len());
+        for (span, kind) in spans {
+            let mut parent = frames.len().checked_sub(1);
+            while let Some(i) = parent.filter(|&i| frames[i].span.end < span.end) {
+                parent = frames[i].parent;
+            }
+            frames.push(Frame { span, kind, parent });
+        }
+        let mut writes = Writes {
+            places: HashMap::default(),
+            direct: HashMap::default(),
+            frames,
+        };
+        let unit = dartforge_diagnostics::Span {
+            start: 0,
+            end: usize::MAX,
+        };
+        each_name_written_in(ast, unit, false, &mut |name, at| {
+            writes.places.entry(name).or_default().push(at);
+            if let Some(frame) = writes.frame_at(at, |_| true) {
+                *writes.direct.entry((name, frame)).or_default() += 1;
+            }
+        });
+        for places in writes.places.values_mut() {
+            places.sort_unstable();
+        }
+        writes
+    }
+
+    /// The innermost frame around `at` of a kind that `wanted` accepts.
+    fn frame_at(&self, at: usize, wanted: impl Fn(FrameKind) -> bool) -> Option<usize> {
+        let before = self.frames.partition_point(|f| f.span.start <= at);
+        let mut frame = before.checked_sub(1);
+        while let Some(i) = frame {
+            let f = &self.frames[i];
+            if at < f.span.end && wanted(f.kind) {
+                break;
+            }
+            frame = f.parent;
+        }
+        frame
+    }
 }
 
 impl UnitFacts {
@@ -3691,7 +3796,46 @@ impl UnitFacts {
                     .any(|s| matches!(s.kind, StmtKind::Continue(None)) && inside(s.span, *span))
             })
             .collect();
-        UnitFacts { continued_switches }
+        UnitFacts {
+            continued_switches,
+            writes: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// The local variable called `name` that is read at the start of `later` may
+    /// have another value at its end, and after a getter called there: an
+    /// expression in `later` writes it, or a function or the value of a `late`
+    /// variable, which the getter may run. `own`: it is a variable of the
+    /// innermost function around, whose own statements do not run then; one of a
+    /// function around that may be written by another call of this one. Another
+    /// variable of the same name counts as this one.
+    pub(crate) fn may_change(
+        &self,
+        ast: &Ast,
+        name: SymbolId,
+        later: std::ops::Range<usize>,
+        own: bool,
+    ) -> bool {
+        let writes = self.writes.get_or_init(|| Writes::new(ast));
+        let Some(places) = writes.places.get(&name) else {
+            return false;
+        };
+        let count = |start: usize, end: usize| {
+            places.partition_point(|&at| at < end) - places.partition_point(|&at| at < start)
+        };
+        if count(later.start, later.end) > 0 {
+            return true;
+        }
+        let scope = writes.frame_at(later.start, |kind| match own {
+            true => kind != FrameKind::Late,
+            false => kind == FrameKind::Owner,
+        });
+        let Some(scope) = scope else {
+            return true;
+        };
+        let direct = writes.direct.get(&(name, scope)).filter(|_| own);
+        let span = writes.frames[scope].span;
+        count(span.start, span.end) > direct.copied().unwrap_or(0)
     }
 
     /// The loop `span` has one of those `switch` statements inside.
@@ -3705,12 +3849,28 @@ impl UnitFacts {
 /// The names that some node inside `span` writes: assignments, `++` and `--`,
 /// the variables of patterns and the target of a `for (x in …)`.
 fn names_written_in(ast: &Ast, span: dartforge_diagnostics::Span) -> HashSet<SymbolId> {
-    fn target(ast: &Ast, e: ExprId, out: &mut HashSet<SymbolId>) {
+    let mut out = HashSet::default();
+    each_name_written_in(ast, span, true, &mut |name, _| {
+        out.insert(name);
+    });
+    out
+}
+
+/// [`names_written_in`]: each name with the place of the write. Without
+/// `declared`, the variables that a pattern declares do not count, only those
+/// that a pattern assignment (`(a, b) = e`) writes.
+fn each_name_written_in(
+    ast: &Ast,
+    span: dartforge_diagnostics::Span,
+    declared: bool,
+    out: &mut dyn FnMut(SymbolId, usize),
+) {
+    fn target(ast: &Ast, e: ExprId, out: &mut dyn FnMut(SymbolId, usize)) {
         if let ExprKind::Identifier(n) = &ast.expr(e).kind {
-            out.insert(n.sym);
+            out(n.sym, ast.expr(e).span.start);
         }
     }
-    fn element(ast: &Ast, e: &CollectionElement, out: &mut HashSet<SymbolId>) {
+    fn element(ast: &Ast, e: &CollectionElement, out: &mut dyn FnMut(SymbolId, usize)) {
         match e {
             CollectionElement::If { then, else_, .. } => {
                 element(ast, then, out);
@@ -3731,18 +3891,19 @@ fn names_written_in(ast: &Ast, span: dartforge_diagnostics::Span) -> HashSet<Sym
         }
     }
     let inside = |s: dartforge_diagnostics::Span| span.start <= s.start && s.end <= span.end;
-    let mut out = HashSet::default();
+    let mut assignments: Vec<dartforge_diagnostics::Span> = Vec::new();
     for e in ast.exprs.iter().filter(|e| inside(e.span)) {
         match &e.kind {
-            ExprKind::Assign { target: t, .. } => target(ast, *t, &mut out),
+            ExprKind::Assign { target: t, .. } => target(ast, *t, out),
+            ExprKind::PatternAssign { pattern, .. } => assignments.push(ast.pattern(*pattern).span),
             ExprKind::Unary {
                 op:
                     UnaryOp::PrefixInc | UnaryOp::PrefixDec | UnaryOp::PostfixInc | UnaryOp::PostfixDec,
                 operand,
-            } => target(ast, *operand, &mut out),
+            } => target(ast, *operand, out),
             ExprKind::List { elements, .. } | ExprKind::SetOrMap { elements, .. } => {
                 for e in elements.iter() {
-                    element(ast, e, &mut out);
+                    element(ast, e, out);
                 }
             }
             _ => {}
@@ -3754,15 +3915,22 @@ fn names_written_in(ast: &Ast, span: dartforge_diagnostics::Span) -> HashSet<Sym
             ..
         } = &s.kind
         {
-            target(ast, *e, &mut out);
+            target(ast, *e, out);
         }
     }
+    // Only constants are in a pattern, so none of these is inside another.
+    assignments.sort_unstable_by_key(|s| s.start);
     for p in ast.patterns.iter().filter(|p| inside(p.span)) {
-        if let PatternKind::Variable { name, .. } = &p.kind {
-            out.insert(name.sym);
+        let assigned = || {
+            let next = assignments.partition_point(|s| s.start <= p.span.start);
+            next > 0 && p.span.end <= assignments[next - 1].end
+        };
+        if let PatternKind::Variable { name, .. } = &p.kind
+            && (declared || assigned())
+        {
+            out(name.sym, p.span.start);
         }
     }
-    out
 }
 
 /// Property name of a top-level element (the same as in Dart).
