@@ -293,6 +293,96 @@ pub fn infer_bodies(
     }
 }
 
+/// Infers the declarations of the SDK whose values the constants of the
+/// libraries `of` read, into the tables of `bodies`, and records them in
+/// [`BodyTypes::sdk_constants`]. `of` are libraries that `bodies` already has.
+/// Nothing is reported: the SDK is not judged. Units of the SDK that have
+/// their tables from an earlier inference are only recorded.
+pub fn infer_sdk_constants(
+    program: &Program,
+    interner: &Interner,
+    table: &mut TypeTable,
+    core: &CoreTypes,
+    outline: &mut crate::resolve::OutlineTypes,
+    bodies: &mut BodyTypes,
+    of: &[LibraryId],
+) {
+    let mut citations =
+        crate::const_eval::citations::Citations::of_sdk(program, interner, bodies, of);
+    let mut pieces = citations.sdk_pieces(program);
+    if pieces.is_empty() {
+        return;
+    }
+    let sdk: Vec<LibraryId> = (0..program.libraries.len() as u32)
+        .map(LibraryId)
+        .filter(|&l| program.library(l).is_sdk)
+        .collect();
+    let ready: Vec<bool> = bodies.units.iter().map(|u| u.has_tables()).collect();
+    let mut inf = BodyInferrer::with_tables(
+        program,
+        interner,
+        table,
+        core,
+        outline,
+        Some(UnitId(u32::MAX)),
+        None,
+    );
+    std::mem::swap(&mut inf.body_types, bodies);
+    inf.only_libraries = Some(sdk.iter().map(|l| l.0).collect());
+    inf.record_locals = true;
+    let mut started = false;
+    while !pieces.is_empty() {
+        for piece in pieces {
+            if !inf.body_types.sdk_constants.insert(piece) {
+                continue;
+            }
+            if unit_of_body(program, piece).is_none_or(|u| ready[u.0 as usize]) {
+                continue;
+            }
+            if !started {
+                started = true;
+                inf.allocate_bodies_of(&sdk);
+                inf.use_retained_sketch();
+                inf.note_formals();
+                inf.complete_field_overrides();
+                inf.infer_overrides();
+                inf.complete_formals();
+            }
+            match piece {
+                BodyRef::Variable(v) => inf.reinfer_variable(v),
+                BodyRef::Function(f) => functions::infer_declared_function(&mut inf, f),
+            }
+        }
+        citations.follow_sdk(program, &inf.body_types);
+        pieces = citations.sdk_pieces(program);
+    }
+    if started {
+        let units = inf.body_types.units.iter().enumerate();
+        let new = units.filter(|(i, u)| u.has_tables() && !ready[*i]);
+        inf.body_types.sdk_constant_units = new.map(|(i, _)| i).collect();
+    }
+    std::mem::swap(&mut inf.body_types, bodies);
+}
+
+/// The unit in which `body` is written; `None` for a synthetic declaration.
+fn unit_of_body(program: &Program, body: BodyRef) -> Option<UnitId> {
+    use dartforge_elements::model::FunctionRef;
+    match body {
+        BodyRef::Variable(v) => match program.variable(v).node {
+            VariableRef::TopLevel { unit, .. }
+            | VariableRef::Field { unit, .. }
+            | VariableRef::EnumConstant { unit, .. } => Some(unit),
+            _ => None,
+        },
+        BodyRef::Function(f) => match program.function(f).node {
+            FunctionRef::Function { unit, .. } | FunctionRef::Constructor { unit, .. } => {
+                Some(unit)
+            }
+            _ => None,
+        },
+    }
+}
+
 /// What the inference passes over one program share when they run one after
 /// the other (the analysis engine runs one pass per library): results that
 /// do not depend on the pass. Without it, each pass recomputed the interfaces
@@ -715,6 +805,8 @@ impl<'a> BodyInferrer<'a> {
             body_types: BodyTypes {
                 units,
                 used_extensions: std::collections::HashSet::new(),
+                sdk_constants: std::collections::HashSet::new(),
+                sdk_constant_units: Vec::new(),
             },
             only_libraries: None,
             only_mask: Vec::new(),

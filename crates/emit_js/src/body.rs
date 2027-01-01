@@ -1791,12 +1791,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     self.push_scope();
                     self.hoist_locals(stmts);
                     self.fresh_list_append = self.fresh_lists(stmts);
-                    for &st in stmts.iter() {
-                        self.emit_stmt(st);
-                        if self.always_exits(st) {
-                            break;
-                        }
-                    }
+                    self.emit_statements(stmts, true);
                     self.pop_scope();
                     self.nonnegative = saved_nonnegative;
                 } else {
@@ -1993,16 +1988,11 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
             StmtKind::Block(stmts) => {
                 self.w.open("{");
                 self.push_scope();
-                for &st in stmts.iter() {
-                    self.emit_stmt(st);
-                    if self.always_exits(st) {
-                        break;
-                    }
-                }
+                self.emit_statements(stmts, true);
                 self.pop_scope();
                 self.w.close("}");
             }
-            StmtKind::Variables(list) => self.emit_var_list(list),
+            StmtKind::Variables(list) => self.emit_var_list(list, &mut Vec::new()),
             StmtKind::PatternVariables { pattern, value, .. } => {
                 let schema = self.pattern_schema(*pattern);
                 let (vjs, vty) = self.emit_expr(*value, schema.as_ref());
@@ -2489,7 +2479,31 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
         }
     }
 
-    fn emit_var_list(&mut self, list: &ast::VariableList) {
+    /// The statements of a block, without the local constants that nobody reads:
+    /// a use of a generic one with known type arguments is the instantiation,
+    /// written there. Only the finished block tells, since a closure, a `late`
+    /// initializer or an instantiation with type arguments of the run time
+    /// still reads the function itself.
+    fn emit_statements(&mut self, stmts: &[StmtId], stop_at_exit: bool) {
+        let mut candidates = Vec::new();
+        for &st in stmts {
+            if let StmtKind::Variables(list) = &self.ast().stmt(st).kind {
+                self.emit_var_list(list, &mut candidates);
+            } else {
+                self.emit_stmt(st);
+            }
+            if stop_at_exit && self.always_exits(st) {
+                break;
+            }
+        }
+        crate::const_slots::drop_unread(&mut self.w.out, &candidates);
+    }
+
+    fn emit_var_list(
+        &mut self,
+        list: &ast::VariableList,
+        candidates: &mut Vec<(std::ops::Range<usize>, String)>,
+    ) {
         let declared = list.ty.map(|t| self.resolve_type(t));
         for v in list.variables.iter() {
             // Another declaration with the same name in the same scope: the program
@@ -2542,11 +2556,23 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                             l.late_final = list.final_;
                         }
                     } else {
+                        let start = self.w.out.len();
                         crate::emit_line!(self.w, "let {jsn} = {};", js.code);
                         let value = list
                             .const_
                             .then(|| self.closed_constant(&js.code))
                             .flatten();
+                        // Only a bare tear-off of a declaration, or an alias
+                        // of one: its evaluation has no effect.
+                        if let Some(code) = &value
+                            && crate::const_slots::enabled(self.ctx)
+                            && code.starts_with("dart.gFn(")
+                            && self.is_constant_tear_off(code)
+                            && crate::const_slots::matching_paren(code.as_bytes(), "dart.gFn".len())
+                                == Some(code.len() - 1)
+                        {
+                            candidates.push((start..self.w.out.len(), jsn.clone()));
+                        }
                         if list.const_
                             && let Some(l) =
                                 self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
@@ -3142,9 +3168,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                     }
                     self.w.open("{");
                     self.push_scope();
-                    for &s in c.body.iter() {
-                        self.emit_stmt(s);
-                    }
+                    self.emit_statements(&c.body, false);
                     self.pop_scope();
                     if !self.ends_with_jump(&c.body) {
                         crate::emit_line!(self.w, "break {label};");
@@ -3192,9 +3216,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 if has_stmts {
                     self.w.open("{");
                     self.push_scope();
-                    for &s in c.body.iter() {
-                        self.emit_stmt(s);
-                    }
+                    self.emit_statements(&c.body, false);
                     self.pop_scope();
                     // Dart 3: no implicit fallthrough.
                     if !self.ends_with_jump(&c.body) {
@@ -3360,9 +3382,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
             crate::open_block!(self.w, "if ({full}) {{");
             // The body is a scope inside the pattern variables' one.
             self.push_scope();
-            for &s in body_case.body.iter() {
-                self.emit_stmt(s);
-            }
+            self.emit_statements(&body_case.body, false);
             self.pop_scope();
             if !self.ends_with_jump(&body_case.body) {
                 crate::emit_line!(self.w, "break {label};");

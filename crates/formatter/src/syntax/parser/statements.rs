@@ -10,7 +10,7 @@ use super::super::tree::{Node, NodeId};
 use super::lookahead::TypeInfo;
 use super::patterns::PatternCtx;
 use super::types::MemberKind;
-use super::{AsyncKind, LoopState, Parser, R};
+use super::{AsyncKind, LoopState, MAX_NESTED, Parser, R};
 
 /// Start of a local declaration: metadata and modifiers already read.
 pub(super) struct Decl {
@@ -49,8 +49,10 @@ enum ForStart {
 impl Parser<'_> {
     /// `parseStatement`.
     pub(super) fn statement(&mut self) -> R<NodeId> {
-        self.enter_()?;
+        self.enter_below(self.statement_depth, MAX_NESTED)?;
+        self.statement_depth += 1;
         let r = self.statement_x();
+        self.statement_depth -= 1;
         self.leave();
         r
     }

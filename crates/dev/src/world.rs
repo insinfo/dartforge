@@ -399,6 +399,27 @@ impl World {
         }
     }
 
+    /// Infers the constants of the SDK that the libraries `inferred` cite, for
+    /// the evaluation of theirs.
+    pub fn infer_sdk_constants(
+        &mut self,
+        interner: &Interner,
+        bodies: &mut BodyTypes,
+        inferred: &HashSet<LibraryId>,
+    ) {
+        let mut of: Vec<LibraryId> = inferred.iter().copied().collect();
+        of.sort_unstable();
+        dartforge_types::const_eval::infer_sdk_constants(
+            &self.program,
+            interner,
+            &mut self.table,
+            &self.core,
+            &mut self.outline,
+            bodies,
+            &of,
+        );
+    }
+
     /// Takes back what [`World::lend_cited`] lent.
     pub fn return_cited(&mut self, bodies: &mut BodyTypes, lent: &[LibraryId]) {
         for l in lent {

@@ -174,7 +174,19 @@ fn constants_with_one_place_need_no_table() {
 X top<X>(X x) => x;
 const copy = top;
 class Box<T> {{ Box(T value); }}
-int Function(int) ofInt() => top;
+int Function(int) ofInt() {{
+  const onlyInstantiated = top;
+  int Function(int) f = onlyInstantiated;
+  return f;
+}}
+T Function(T) runtime<T>() {{
+  const local = top;
+  return local;
+}}
+bool captured() {{
+  const local = top;
+  return identical((() => local)(), top);
+}}
 String Function(String) ofString() => top;
 Box<int> Function(int) box() => Box.new;
 int Function(int) other() => {other};
@@ -183,6 +195,9 @@ void main() {{
   print(identical(ofInt(), ofString()));
   print(identical(box(), box()));
   print(identical(ofInt(), other()));
+  print(identical(runtime<int>(), runtime<int>()));
+  print(runtime<String>()('ok'));
+  print(captured());
 }}
 "#
         )
@@ -203,7 +218,11 @@ void main() {{
         .expect("production compilation");
         assert_eq!(production.js.contains("t$constInstance"), tables, "{other}");
         assert!(!production.js.contains("t$constTearOff"), "{other}");
-        assert_eq!(node_output(&production.js), "true\nfalse\ntrue\ntrue\n");
+        assert!(!production.js.contains("let onlyInstantiated ="));
+        assert_eq!(
+            node_output(&production.js),
+            "true\nfalse\ntrue\ntrue\nfalse\nok\ntrue\n"
+        );
     }
     std::fs::remove_dir_all(directory).unwrap();
 }

@@ -906,10 +906,7 @@ impl Resident {
     ) -> Option<R> {
         let mut world = self.world.take()?;
         let last = world.last.take().unwrap_or_else(|| LastBodies {
-            bodies: dartforge_types::BodyTypes {
-                units: vec![Default::default(); world.program.units.len()],
-                used_extensions: Default::default(),
-            },
+            bodies: dartforge_types::BodyTypes::empty(world.program.units.len()),
             libraries: Vec::new(),
         });
         let World {
@@ -2979,7 +2976,7 @@ impl Engine {
         // analyzer resolves the constant initializers of every library at link
         // time (`ConstantInitializersResolver`) and evaluates them on demand
         // (`computeConstantValue`); here they are inferred, reporting nothing
-        // of theirs. The SDK stays opaque (a valid unknown value).
+        // of theirs. Of the SDK, only the constants that they cite are.
         let mut inferred: HashSet<LibraryId> = own_libs.iter().copied().collect();
         let frozen_end = program.frozen.map_or(0, |f| f.libraries);
         if cited.collections != table.collections() {
@@ -3039,6 +3036,13 @@ impl Engine {
             }
         }
         // Constants (`ConstantVerifier`), reported only on the batch's.
+        if let Some(bodies) = &mut bodies {
+            let mut of: Vec<LibraryId> = inferred.iter().copied().collect();
+            of.sort_unstable();
+            dartforge_types::const_eval::infer_sdk_constants(
+                program, interner, table, core, outline, bodies, &of,
+            );
+        }
         times.mark("cited constants");
         if let Some(bodies) = &bodies {
             // The exhaustiveness on which 3.6.2 throws removes the whole library.
@@ -3816,6 +3820,9 @@ impl Engine {
                     a.lint_reports = None;
                 }
             }
+        }
+        if let Some(bodies) = &mut bodies {
+            bodies.drop_sdk_constants();
         }
         if keep_bodies
             && let Some(bodies) = bodies.take()

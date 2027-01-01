@@ -403,6 +403,10 @@ pub fn emit_ir(entry: &Path, options: &CompileOptions) -> Result<EmittedIr, Stri
     emit_ir_with(entry, options)
 }
 
+/// What the error of a program without `main` says: `dart run` has an exit code
+/// of its own for it.
+pub const NO_MAIN: &str = "the program does not define a `main` function";
+
 /// The `lib/` of the Dart SDK: what [`SdkLayout::discover`] finds (the environment
 /// variable, the distribution, the `dart` on `PATH`), or the error that says how
 /// to point to it.
@@ -688,7 +692,7 @@ fn emit_ir_internal(
         .filter(|(_, lib)| !lib.is_sdk)
         .map(|(i, _)| dartforge_elements::model::LibraryId(i as u32))
         .collect();
-    let (bodies, body_diags, body_units) = dartforge_types::infer_library_bodies_with_units(
+    let (mut bodies, body_diags, body_units) = dartforge_types::infer_library_bodies_with_units(
         &program,
         &interner,
         &mut table,
@@ -697,10 +701,20 @@ fn emit_ir_internal(
         &user_libraries,
         true,
     );
+    dartforge_types::const_eval::infer_sdk_constants(
+        &program,
+        &interner,
+        &mut table,
+        &core,
+        &mut outline,
+        &mut bodies,
+        &user_libraries,
+    );
     // The compile-time errors refuse the program, as with the official
     // compilers (`dartforge_analysis::rejection`, the same as the JS compilers');
     // legality is independent of reachability and of what the lowering supports.
-    // SDK bodies stay opaque, with their public declarations available.
+    // Of the SDK, whose public declarations are available, only the constants
+    // that the program cites have their bodies.
     let inferred = user_libraries.iter().copied().collect();
     let outline_count = outline_diags.len();
     let typed = outline_units
@@ -724,6 +738,7 @@ fn emit_ir_internal(
         typed,
         outline_count,
     );
+    bodies.drop_sdk_constants();
     if !errors.is_empty() {
         return Err(refusal(&errors, &rejection::summary(&errors)));
     }
@@ -865,11 +880,9 @@ fn emit_ir_internal(
     // function defined"). On reload, it is the file read in the middle of a
     // write (empty), which cannot become a generation.
     if ctx.entry_main.is_none() {
-        return Err(
-            "compile error: the program does not define a `main` function \
-                    (Invoked Dart programs must have a 'main' function defined)"
-                .to_string(),
-        );
+        return Err(format!(
+            "compile error: {NO_MAIN} (Invoked Dart programs must have a 'main' function defined)"
+        ));
     }
     // The ids of the SDK classes are those of the compiled SDK, not those of what this
     // program loaded (`context::IdTable`).

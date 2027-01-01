@@ -478,6 +478,32 @@ pub struct BodyTypes {
         dartforge_elements::model::LibraryId,
         dartforge_elements::model::ExtensionId,
     )>,
+    /// The declarations of the SDK that the constant evaluation may read: the
+    /// constants that the program cites and what they cite in turn
+    /// ([`crate::const_eval::infer_sdk_constants`]). A constant of the SDK that
+    /// is not here is unknown.
+    pub sdk_constants: std::collections::HashSet<crate::BodyRef>,
+    /// The units of the SDK that have tables only for `sdk_constants`.
+    pub(crate) sdk_constant_units: Vec<usize>,
+}
+
+impl BodyTypes {
+    /// The tables of a program of `units` units of which no body was inferred.
+    pub fn empty(units: usize) -> BodyTypes {
+        BodyTypes {
+            units: vec![UnitBodyTypes::default(); units],
+            ..BodyTypes::default()
+        }
+    }
+
+    /// Gives back the tables of the SDK that only the evaluation of constants
+    /// needed.
+    pub fn drop_sdk_constants(&mut self) {
+        self.sdk_constants = Default::default();
+        for unit in std::mem::take(&mut self.sdk_constant_units) {
+            self.units[unit] = UnitBodyTypes::default();
+        }
+    }
 }
 
 /// A local (variable, parameter or local function) visible at a point of

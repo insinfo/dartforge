@@ -1942,13 +1942,23 @@ mod tests {
 
     #[test]
     fn depth_limited() {
-        let src = format!("{}int{}", "List<".repeat(600), ">".repeat(600));
-        with_parser(&src, |p| {
-            assert!(p.parse_type().is_err());
-            assert!(!p.diagnostics.is_empty());
-            assert_eq!(p.depth, 0);
-            assert_eq!(p.in_type_args, 0);
-        });
+        // Only the stack limits the types, as in the SDK's parser; that of a
+        // test is too small for this in a debug build.
+        let nested = |n: usize, accepted: bool| {
+            let src = format!("{}int{}", "List<".repeat(n), ">".repeat(n));
+            with_parser(&src, |p| {
+                assert_eq!(p.parse_type().is_ok(), accepted, "{n}");
+                assert_eq!(p.diagnostics.is_empty(), accepted, "{n}");
+                assert_eq!(p.depth, 0);
+                assert_eq!(p.in_type_args, 0);
+            });
+        };
+        let run = move || {
+            nested(1000, true);
+            nested(MAX_DEPTH as usize + 10, false);
+        };
+        let thread = std::thread::Builder::new().stack_size(1 << 30);
+        thread.spawn(run).unwrap().join().unwrap();
     }
 
     // -- type parameters -------------------------------------------------------
