@@ -950,6 +950,57 @@ impl Heap {
         r
     }
 
+    /// Appends to the growable list `list` the pieces of `source` between the
+    /// occurrences of the unit `code`, in order (both rooted by the caller). The
+    /// pieces are counted first: the storage is allocated once, with that size, and
+    /// a piece goes straight into it.
+    pub fn split_by_code(&mut self, source: Ref, list: Ref, code: i64) {
+        let Some((b, cid::ONE_BYTE_STRING)) = self.string_block(source) else {
+            let units: Vec<u16> = self
+                .text(source)
+                .expect("compiler bug: string expected")
+                .units()
+                .collect();
+            let mut start = 0;
+            let ends = (0..units.len()).filter(|&i| i64::from(units[i]) == code);
+            for end in ends.chain([units.len()]) {
+                let piece = self.string_slice(source, start, end);
+                self.list_push(list, crate::heap::Value::Ref(piece));
+                start = end + 1;
+            }
+            return;
+        };
+        // SAFETY: the units of a live one-byte string, `len` bytes from `b + UNITS`.
+        // The caller roots it, strings do not move and nobody writes to a published
+        // one: the view stays valid through the allocations below.
+        let units: &[u8] = unsafe {
+            let len = *((b + offsets::LENGTH) as *const i64) as usize;
+            std::slice::from_raw_parts((b + offsets::UNITS) as *const u8, len)
+        };
+        let is_code = |u: &u8| i64::from(*u) == code;
+        let pieces = units.iter().filter(|u| is_code(u)).count() + 1;
+        let before = self.list_len(list);
+        self.list_reserve(list, before + pieces);
+        let data = self.list_data(list);
+        assert!(
+            self.list_shape(list) == crate::lists::Element::General,
+            "compiler bug: a list of strings expected"
+        );
+        let mut start = 0;
+        for i in 0..pieces {
+            let rest = &units[start..];
+            let piece = &rest[..rest.iter().position(is_code).unwrap_or(rest.len())];
+            let (h, p) = self.new_string_units(piece.len(), false);
+            // SAFETY: `p` has room for the units of the piece, in another block.
+            unsafe { std::ptr::copy_nonoverlapping(piece.as_ptr(), p, piece.len()) };
+            // The storage may have aged in a collection of an earlier allocation:
+            // the write keeps its barrier.
+            self.write_ref(data, 1 + before + i, h);
+            start += piece.len() + 1;
+        }
+        self.set_field(list, 0, (before + pieces) as i64, false);
+    }
+
     /// The concatenation of the strings `part_list` (rooted by the caller), in a
     /// single allocation, in canonical form. An element that is not a string is a
     /// compiler bug (panic).
@@ -1207,6 +1258,40 @@ mod tests_strings {
             TextRef::OneByte(b"b").compare(TextRef::OneByte(b"ab")),
             std::cmp::Ordering::Greater
         );
+    }
+
+    #[test]
+    fn split_reserves_the_pieces_and_keeps_what_the_list_had() {
+        // Collecting at every allocation: the pieces already made live in the storage.
+        let mut heap = Heap::new(true);
+        let frame = heap.push_frame_with_slots(2);
+        for (text, code, expected) in [
+            ("a,bc,,d", b',', vec!["a", "bc", "", "d"]),
+            (",", b',', vec!["", ""]),
+            ("abc", b',', vec!["abc"]),
+            ("", b',', vec![""]),
+            ("é;ü", b';', vec!["é", "ü"]),
+            ("€;b;", b';', vec!["€", "b", ""]),
+        ] {
+            let source = heap.allocate_str(text);
+            heap.set_root(frame, 0, source);
+            let list = heap.new_growable(0, 0, crate::lists::Element::General);
+            heap.set_root(frame, 1, list);
+            heap.split_by_code(source, list, i64::from(code));
+            let read = |heap: &Heap| -> Vec<Text> {
+                (0..heap.list_len(list))
+                    .map(|i| match heap.list_get(list, i) {
+                        crate::heap::Value::Ref(h) => heap.text(h).unwrap().to_string_fn(),
+                        v => panic!("{v:?}"),
+                    })
+                    .collect()
+            };
+            let expected: Vec<Text> = expected.into_iter().map(Text::from_rust_str).collect();
+            assert_eq!(read(&heap), expected);
+            // The list goes on growing, and a second split appends.
+            heap.split_by_code(source, list, i64::from(code));
+            assert_eq!(read(&heap), [expected.clone(), expected].concat());
+        }
     }
 
     #[test]

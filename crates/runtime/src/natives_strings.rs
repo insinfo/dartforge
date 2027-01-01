@@ -202,29 +202,8 @@ pub extern "C" fn dartforge_native_DartForge_string_last_index_of(this: i64, oth
 /// same loop, with each piece allocated here.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_string_split_by_code(this: i64, list: i64, code: i64) {
-    // The boundaries first (without allocating); then each piece copied from the
-    // block. `this` and `list` are rooted by the caller; each piece, as soon as it
-    // is allocated, goes into the list (the collection of a following allocation
-    // sees it).
-    let ranges: Vec<(usize, usize)> = with_string(this, |t| {
-        let mut v = Vec::new();
-        let mut start = 0;
-        for (i, u) in t.units().enumerate() {
-            if i64::from(u) == code {
-                v.push((start, i));
-                start = i + 1;
-            }
-        }
-        v.push((start, t.len()));
-        v
-    });
-    for (a, b) in ranges {
-        HEAP.with(|heap| {
-            let mut heap = heap.borrow_mut();
-            let h = heap.string_slice(this, a, b);
-            heap.list_push(list, crate::heap::Value::Ref(h));
-        });
-    }
+    // `this` and `list` are rooted by the caller.
+    HEAP.with(|heap| heap.borrow_mut().split_by_code(this, list, code));
 }
 
 /// `copyStringUnits(target, at, source, from, count)` of the text buffers
