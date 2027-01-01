@@ -1,0 +1,715 @@
+diff --git a/corpus/native/647_stack_trace_of_an_asynchronous_error.dart b/corpus/native/647_stack_trace_of_an_asynchronous_error.dart
+new file mode 100644
+index 00000000..0d27ee63
+--- /dev/null
++++ b/corpus/native/647_stack_trace_of_an_asynchronous_error.dart
+@@ -0,0 +1,85 @@
++// An asynchronous error writes the stack trace in the `Error` that has none yet,
++// and only in the field that comes from `Error` by inheritance.
++import 'dart:async';
++
++class BaseError extends Error {
++  Object? marker;
++}
++
++class ChildError extends BaseError {
++  StackTrace? _stackTrace;
++}
++
++class InterfaceOnly implements Error {
++  Object? marker;
++  StackTrace? stackTrace;
++}
++
++class Plain {
++  Object? marker;
++}
++
++Future<void> main() async {
++  final first = StackTrace.fromString('first');
++  final second = StackTrace.fromString('second');
++  final sdk = StateError('bad state');
++  Future<void>.error(sdk, first).ignore();
++  print('future ${identical(sdk.stackTrace, first)}');
++  final child = ChildError();
++  final c = Completer<void>();
++  c.future.ignore();
++  c.completeError(child, first);
++  print('complete ${child.stackTrace} ${child.marker} ${child._stackTrace}');
++  final sync = Completer<void>.sync();
++  sync.future.ignore();
++  sync.completeError(child, second);
++  print('complete again ${child.stackTrace}');
++  final streamError = ArgumentError('bad');
++  final stream = StreamController<int>();
++  stream.stream.listen(null, onError: (Object e, StackTrace s) {
++    print('listen ${(e as Error).stackTrace} $s');
++  });
++  stream.addError(streamError, first);
++  print('add ${streamError.stackTrace}');
++  await stream.close();
++  try {
++    throw child;
++  } catch (e, s) {
++    print('throw later ${child.stackTrace} ${identical(s, first)}');
++  }
++  try {
++    Error.throwWithStackTrace(child, second);
++  } catch (e, s) {
++    print('explicit later ${child.stackTrace} $s');
++  }
++  final thrown = ChildError();
++  try {
++    Error.throwWithStackTrace(thrown, first);
++  } catch (_) {}
++  try {
++    await Future<void>.error(thrown, second);
++  } catch (e, s) {
++    print('throw first ${thrown.stackTrace} $s');
++  }
++  final empty = ChildError();
++  Future<void>.error(empty).ignore();
++  print('default ${identical(empty.stackTrace, StackTrace.empty)}');
++  final fake = InterfaceOnly();
++  Future<void>.error(fake, first).ignore();
++  try {
++    throw fake;
++  } catch (_) {}
++  print('implements ${fake.marker} ${fake.stackTrace}');
++  final plain = Plain();
++  Future<void>.error(plain, first).ignore();
++  print('plain ${plain.marker}');
++  final replacement = ChildError();
++  final original = ChildError();
++  runZoned(() {
++    Future<void>.error(original, first).ignore();
++  }, zoneSpecification: ZoneSpecification(
++    errorCallback: (self, parent, zone, error, stack) =>
++        AsyncError(replacement, second),
++  ));
++  print('zone ${original.stackTrace} ${replacement.stackTrace}');
++}
+diff --git a/corpus/native/650_errors_by_inheritance_or_interface.dart b/corpus/native/650_errors_by_inheritance_or_interface.dart
+new file mode 100644
+index 00000000..c4b12d06
+--- /dev/null
++++ b/corpus/native/650_errors_by_inheritance_or_interface.dart
+@@ -0,0 +1,153 @@
++// Who has the stack trace of a throw: the classes that extend `Error`, at any
++// distance and with mixins between, and not those that only implement it.
++import 'dart:async';
++
++mixin OnError on Error {
++  int a = 1;
++}
++mixin Plain {
++  Object? first;
++  Object? second = 2;
++}
++
++class Far extends Near with OnError, Plain {
++  Object? last;
++}
++
++class Near extends StateError {
++  Near() : super('near');
++}
++
++class Applied = ArgumentError with Plain;
++
++class Only with Plain implements Error {
++  Object? third;
++  @override
++  StackTrace? get stackTrace => null;
++}
++
++class Silent implements StateError {
++  Object? x;
++  Object? y;
++  @override
++  dynamic noSuchMethod(Invocation i) => 'missing ${i.memberName == #stackTrace}';
++  String toString() => 'Silent $x $y';
++}
++
++enum Kind implements Error {
++  one, two;
++
++  StackTrace? get stackTrace => null;
++}
++
++class Generic<T> extends Error {
++  T? value;
++  Generic([this.value]);
++}
++
++class Overrides extends Error {
++  StackTrace? get stackTrace => StackTrace.fromString('own');
++}
++
++bool? thrown(Object error) {
++  try {
++    throw error;
++  } catch (e, s) {
++    return e is Error && e is! Silent ? e.stackTrace != null && '$s'.isNotEmpty : null;
++  }
++}
++
++Future<String> later(Object error, StackTrace trace) async {
++  try {
++    await Future<void>.error(error, trace);
++  } catch (e, s) {
++    return '${e is Error && e is! Silent ? '${e.stackTrace}' == '$trace' : null} ${'$s' == '$trace'}';
++  }
++  return 'no error';
++}
++
++Future<void> main() async {
++  final trace = StackTrace.fromString('given');
++  final other = StackTrace.fromString('other');
++  final makers = <String, Object Function()>{
++    'far': Far.new,
++    'near': Near.new,
++    'applied': () => Applied('x'),
++    'only': Only.new,
++    'silent': Silent.new,
++    'enum': () => Kind.two,
++    'generic': () => Generic<int>(3),
++    'overrides': Overrides.new,
++    'range': () => RangeError.range(5, 0, 1),
++    'index': () => RangeError.index(5, [1]),
++    'argument': () => ArgumentError.value(1, 'x'),
++    'unsupported': () => UnsupportedError('x'),
++    'unimplemented': () => UnimplementedError(),
++    'change': () => ConcurrentModificationError([1]),
++    'assertion': () => AssertionError('x'),
++    'type': () => TypeError(),
++    'overflow': () => StackOverflowError(),
++    'format': () => FormatException('x', 'y', 0),
++    'text': () => 'text',
++    'number': () => 1,
++  };
++  for (final MapEntry(key: name, value: make) in makers.entries) {
++    print('$name thrown ${thrown(make())}');
++    print('$name later ${await later(make(), trace)}');
++    final both = make();
++    thrown(both);
++    final first = both is Error && both is! Silent ? both.stackTrace : null;
++    await later(both, trace);
++    if (both is Error && both is! Silent) print('$name first ${identical(first, both.stackTrace) || both is Overrides}');
++    final again = make();
++    await later(again, trace);
++    await later(again, other);
++    if (again is Error && again is! Silent) print('$name again ${again.stackTrace}');
++  }
++  final far = Far();
++  await later(far, trace);
++  print('${far.a} ${far.first} ${far.second} ${far.last} ${far.message}');
++  final generic = Generic<String>('v');
++  await later(generic, trace);
++  print('${generic.value} ${generic.stackTrace}');
++  final silent = Silent();
++  thrown(silent);
++  await later(silent, trace);
++  print(silent);
++  // The errors that the runtime itself throws.
++  final list = [1];
++  for (final f in <Object? Function()>[
++    () => list[3],
++    () => 1 ~/ (list.length - 1),
++    () => (list as dynamic).missing,
++    () => (list as dynamic) as String,
++    () => const [1].add(2),
++  ]) {
++    try {
++      f();
++    } on Error catch (e) {
++      final first = e.stackTrace;
++      await later(e, trace);
++      print('runtime ${first != null} ${identical(first, e.stackTrace)}');
++    }
++  }
++  // Rethrown, and out of an asynchronous generator.
++  final rethrown = Near();
++  try {
++    try {
++      Error.throwWithStackTrace(rethrown, trace);
++    } catch (_) {
++      rethrow;
++    }
++  } catch (_, s) {
++    print('rethrown $s ${rethrown.stackTrace}');
++  }
++  Stream<int> stream(Object e) async* {
++    yield 1;
++    yield* Stream<int>.error(e, trace);
++  }
++
++  final streamed = Near();
++  await stream(streamed).handleError((Object e, StackTrace s) => print('stream $s')).drain<void>();
++  print('streamed ${streamed.stackTrace}');
++}
+diff --git a/crates/emit_native/src/hir.rs b/crates/emit_native/src/hir.rs
+index 2f5a59d9..dfacc254 100644
+--- a/crates/emit_native/src/hir.rs
++++ b/crates/emit_native/src/hir.rs
+@@ -1363,9 +1363,8 @@ pub struct Module {
+     /// Program with the source SDK: the registration functions of the SDK
+     /// libraries, called by `dartforge_entry` before those of the program.
+     pub sdk_records: Vec<String>,
+-    /// The `dart:async` fields that the stack trace walks to find the awaiter
+-    /// (§13.14): `(class id, "Class.field", position)`, registered at
+-    /// startup with the symbolic stack trace.
++    /// Stack trace slots and symbolic awaiter fields (§13.14), registered
++    /// at startup as `(class id, "Class.field", position)`.
+     pub trace_fields: Vec<(u32, String, usize)>,
+     /// The tear-off entries that the stack trace recognizes in the stream branches
+     /// (§13.14): `(entry symbol, kind)`, kind 1 for
+diff --git a/crates/emit_native/src/llvm/mod.rs b/crates/emit_native/src/llvm/mod.rs
+index 35258b13..0eb882f8 100644
+--- a/crates/emit_native/src/llvm/mod.rs
++++ b/crates/emit_native/src/llvm/mod.rs
+@@ -659,13 +659,20 @@ impl<'a> LlvmEmitter<'a> {
+         }
+     }
+ 
+-    /// The registration of the `dart:async` fields that the stack trace walks (§13.14).
++    /// The stack trace field positions, independent of image section registration.
+     fn trace_field_registration_calls(&self) -> String {
+         let mut s = String::new();
++        let symbolic = self.vm_stack_trace.is_some() && !self.stack_trace_in_jit;
+         for (cid, name_str, position) in &self.module.trace_fields {
++            if !symbolic && name_str != "Error._stackTrace" {
++                continue;
++            }
+             let idx = self.string_const_index(name_str.as_bytes()).unwrap_or(0);
+             writeln!(s, "  call void @dartforge_register_stack_trace_field(i64 {cid}, ptr @.str.{idx}, i64 {}, i64 {position})", name_str.len()).unwrap();
+         }
++        if !symbolic {
++            return s;
++        }
+         // The tear-off entries of the stream branches.
+         // Only those that survived pruning (the entry disappears with its creator).
+         for (sym_name, kind) in &self.module.stack_trace_tearoffs {
+@@ -5589,9 +5596,8 @@ impl<'a> LlvmEmitter<'a> {
+         }
+         if let Some(c) = self.trace_registration_call() {
+             self.out.push_str(&c);
+-            let fields = self.trace_field_registration_calls();
+-            self.out.push_str(&fields);
+         }
++        self.out.push_str(&self.trace_field_registration_calls());
+         // Registers the subtyping graph
+         for (sub, sup) in &self.module.subtyping_edges {
+             writeln!(
+diff --git a/crates/emit_native/src/llvm/selectors.rs b/crates/emit_native/src/llvm/selectors.rs
+index 8a713f0a..71a481fb 100644
+--- a/crates/emit_native/src/llvm/selectors.rs
++++ b/crates/emit_native/src/llvm/selectors.rs
+@@ -475,8 +475,8 @@ impl LlvmEmitter<'_> {
+         // The symbolic stack trace (§13.14): the table of the image, idempotent.
+         if let Some(c) = self.trace_registration_call() {
+             body.push_str(&c);
+-            body.push_str(&self.trace_field_registration_calls());
+         }
++        body.push_str(&self.trace_field_registration_calls());
+         // The program classes (and the record shapes) register their table
+         // at startup. The SDK's `_StackTrace` needs it too: the runtime creates the
+         // first trace directly, without going through `object_new_t`, which is the
+diff --git a/crates/emit_native/src/lower/layouts_arc.rs b/crates/emit_native/src/lower/layouts_arc.rs
+index c49400be..eabc6a73 100644
+--- a/crates/emit_native/src/lower/layouts_arc.rs
++++ b/crates/emit_native/src/lower/layouts_arc.rs
+@@ -66,6 +66,69 @@ mod tests {
+     use dartforge_intern::Interner;
+     use dartforge_types::table::{CoreTypes, TypeTable};
+ 
++    #[test]
++    fn native_trace_slot_follows_the_core_declaration_in_both_modules() {
++        std::thread::Builder::new()
++            .stack_size(64 << 20)
++            .spawn(|| {
++                let dir = tempfile::tempdir().unwrap();
++                let entry = dir.path().join("main.dart");
++                std::fs::write(
++                    &entry,
++                    r#"
++class Derived extends StateError { Derived() : super('x'); }
++class Other implements Error { StackTrace? _stackTrace; StackTrace? get stackTrace => _stackTrace; }
++void main() { print(Derived().stackTrace); print(Other().stackTrace); }
++"#,
++                )
++                .unwrap();
++                let sdk = crate::sdk_module::load_native_sdk(crate::sdk_tests()).unwrap();
++                let mut interner = Interner::new();
++                let program =
++                    dartforge_elements::load::load(&entry, &sdk, None, &mut interner).unwrap();
++                let mut table = TypeTable::new();
++                let core = CoreTypes::init(&mut table, &program, &interner);
++                let (mut outline, _) =
++                    dartforge_types::resolve_outline(&program, &interner, &mut table, &core);
++                let (bodies, _) = dartforge_types::infer_library_bodies(
++                    &program,
++                    &interner,
++                    &mut table,
++                    &core,
++                    &mut outline,
++                    &[program.entry.unwrap()],
++                );
++                let mut ctx = Context::new(&program, &interner, &table, &core, &outline, &bodies)
++                    .with_source_sdk();
++                ctx.arc_memory = true;
++                let library = program
++                    .class(ctx.sdk_class("core", "Error").unwrap())
++                    .library;
++                let app = crate::lower::class_registration_facts(&ctx);
++                let sdk = crate::lower::class_registration_facts(&ctx.only_the_library(library));
++                for (module, name) in [(&app, "Derived"), (&sdk, "StateError")] {
++                    let cid = module.classes.iter().find(|c| c.name == name).unwrap().id;
++                    let (_, _, slot) = module
++                        .trace_fields
++                        .iter()
++                        .find(|(id, field, _)| *id == cid && field == "Error._stackTrace")
++                        .unwrap();
++                    assert_eq!(module.arc_field_layouts[&cid][*slot], Type::Ref);
++                    let summary = crate::pruning::hir_summary(module);
++                    let field = summary.declared_field_layouts[&cid][*slot]
++                        .as_ref()
++                        .unwrap();
++                    assert_eq!(field.identity(), ("dart:core", "Error", "_stackTrace"));
++                    assert!(!field.is_final);
++                }
++                let other = app.classes.iter().find(|c| c.name == "Other").unwrap().id;
++                assert!(!app.trace_fields.iter().any(|(id, _, _)| *id == other));
++            })
++            .unwrap()
++            .join()
++            .unwrap();
++    }
++
+     #[test]
+     fn source_preserves_inherited_mixin_enum_and_late_layout_only_in_arc() {
+         std::thread::Builder::new()
+diff --git a/crates/emit_native/src/lower/mod.rs b/crates/emit_native/src/lower/mod.rs
+index aa48e50d..e1593a17 100644
+--- a/crates/emit_native/src/lower/mod.rs
++++ b/crates/emit_native/src/lower/mod.rs
+@@ -417,6 +417,15 @@ fn register_program_classes(ctx: &Context, module: &mut Module) {
+     // below, not an allocated nominal CID (fixed CIDs start at one). Missing
+     // real parents remain open; this synthetic root adds no unknown ancestry.
+     module.pruning_class_ids.insert(0);
++    // The VM writes this field directly, including without symbolic traces.
++    // Only layouts inheriting the actual dart:core declaration have the slot.
++    let error_trace = ctx.sdk_class("core", "Error").and_then(|error| {
++        ctx.field_for(
++            error,
++            ctx.interner.lookup("_stackTrace")?,
++            ctx.program.class(error).library,
++        )
++    });
+     let mut counts = std::collections::HashMap::new();
+     for cid in ctx.class_ids.iter().flatten() {
+         *counts.entry(*cid).or_insert(0usize) += 1;
+@@ -444,6 +453,13 @@ fn register_program_classes(ctx: &Context, module: &mut Module) {
+         }
+         let fields = members::layout(ctx, cid);
+         let base = enums::layout_base(ctx, cid);
++        if let Some(trace) = error_trace
++            && let Some(index) = fields.iter().position(|&v| v == trace)
++        {
++            module
++                .trace_fields
++                .push((class_id, "Error._stackTrace".into(), base + index));
++        }
+         layouts_arc::register(ctx, module, class_id, &fields, base);
+         if class_id >= dartforge_runtime::layout::FIRST_FREE_CID as u32
+             && !module.pruning_ambiguous_class_ids.contains(&class_id)
+diff --git a/crates/emit_native/src/pruning/allocation_inventory/imports/registry.rs b/crates/emit_native/src/pruning/allocation_inventory/imports/registry.rs
+index 2464ff37..d9f6e49f 100644
+--- a/crates/emit_native/src/pruning/allocation_inventory/imports/registry.rs
++++ b/crates/emit_native/src/pruning/allocation_inventory/imports/registry.rs
+@@ -6,9 +6,12 @@ use std::collections::{HashMap, HashSet};
+ pub(super) const SUBCLASS: &str = "dartforge_register_subclass";
+ const CLASS_NAME: &str = "dartforge_register_class_name";
+ const ARGUMENT_NAME: &str = "dartforge_register_argument_name";
++/// The position of `Error._stackTrace` in a class that inherits it, for the
++/// runtime to write the first trace of an error there.
++const TRACE_FIELD: &str = "dartforge_register_stack_trace_field";
+ 
+ pub(super) fn metadata_api(symbol: &str) -> bool {
+-    matches!(symbol, SUBCLASS | CLASS_NAME | ARGUMENT_NAME)
++    matches!(symbol, SUBCLASS | CLASS_NAME | ARGUMENT_NAME | TRACE_FIELD)
+ }
+ 
+ fn literal(argument: &str) -> Option<i64> {
+@@ -196,6 +199,46 @@ pub(super) fn metadata_startups(
+                     covered_names.insert(key);
+                     true
+                 }
++                // Only the slot of `Error`: the runtime reads the other names
++                // to walk the awaiters. A layout that is known has that field
++                // at the position.
++                TRACE_FIELD
++                    if call.abi.parameters == ["i64", "ptr", "i64", "i64"]
++                        && call.arguments.len() == 4 =>
++                {
++                    let Some(cid) = literal(&call.arguments[0]) else {
++                        return false;
++                    };
++                    let Some((text, key)) = text_constant(
++                        &function.module,
++                        &call.arguments[1],
++                        &call.arguments[2],
++                        byte_contents,
++                    ) else {
++                        return false;
++                    };
++                    let Some(position) =
++                        literal(&call.arguments[3]).and_then(|p| usize::try_from(p).ok())
++                    else {
++                        return false;
++                    };
++                    covered_names.insert(key);
++                    text == "Error._stackTrace"
++                        && valid_cid(cid)
++                        && summary.nominal_classes.contains(&cid)
++                        && summary
++                            .declared_field_layouts
++                            .get(&(cid as u32))
++                            .is_none_or(|slots| {
++                                slots.get(position).is_some_and(|slot| {
++                                    slot.as_ref().is_some_and(|field| {
++                                        field.library_uri == "dart:core"
++                                            && field.owner == "Error"
++                                            && field.name == "_stackTrace"
++                                    })
++                                })
++                            })
++                }
+                 _ => false,
+             }
+         }) {
+diff --git a/crates/emit_native/src/pruning/allocation_inventory/imports/tests.rs b/crates/emit_native/src/pruning/allocation_inventory/imports/tests.rs
+index 61450aaa..8e7a232b 100644
+--- a/crates/emit_native/src/pruning/allocation_inventory/imports/tests.rs
++++ b/crates/emit_native/src/pruning/allocation_inventory/imports/tests.rs
+@@ -124,6 +124,33 @@ fn exact_private_utf8_names_extend_the_entry_only_metadata_domain() {
+     }
+ }
+ 
++#[test]
++fn the_trace_slot_of_an_error_is_the_only_field_position_certified() {
++    let ir = "; df.cone-class 900\n@slot = private constant [17 x i8] c\"Error._stackTrace\"\ndefine void @df.register.dart$3atest() {\n call void @dartforge_register_stack_trace_field(i64 900, ptr @slot, i64 17, i64 0)\n ret void\n}\n";
++    let entry = |ir: &str| {
++        let (dir, names, runtime) = fixtures(ir);
++        let inventory = Inventory::load(dir.path(), "test-key", true, &names, &runtime).unwrap();
++        let symbol = "dartforge_register_stack_trace_field";
++        assert!(!inventory.known_node(symbol));
++        assert!(!inventory.call(symbol, &[], Type::Void));
++        inventory.entry("df.register.dart$3atest")
++    };
++    assert!(entry(ir));
++    for (from, to) in [
++        // Another field: the walk of the awaiters reads it.
++        ("Error._stackTrace", "Timer._stackTrace"),
++        ("i64 900, ptr", "i64 901, ptr"),
++        ("i64 900, ptr", "i64 -1, ptr"),
++        ("i64 17, i64 0", "i64 17, i64 -1"),
++        ("i64 17, i64 0", "i64 16, i64 0"),
++        ("ptr @slot", "ptr null"),
++        ("i64 17, i64 0", "i64 17, i32 0"),
++    ] {
++        assert_eq!(ir.matches(from).count(), 1, "{from}");
++        assert!(!entry(&ir.replace(from, to)), "{from} -> {to}");
++    }
++}
++
+ #[test]
+ fn text_metadata_startups_do_not_require_a_subtype_call() {
+     for api in [
+diff --git a/crates/runtime/src/core.rs b/crates/runtime/src/core.rs
+index b3f4aebd..3d192e3e 100644
+--- a/crates/runtime/src/core.rs
++++ b/crates/runtime/src/core.rs
+@@ -416,7 +416,10 @@ pub unsafe extern "C" fn dartforge_register_class_name(class_id: i64, ptr: *cons
+         unsafe { std::slice::from_raw_parts(ptr, len) }
+     };
+     let name = std::str::from_utf8(bytes).expect("UTF-8").to_string();
+-    CLASS_NAMES.with(|map| map.borrow_mut().insert(class_id, name));
++    if CLASS_NAMES.with(|map| map.borrow_mut().insert(class_id, name)).is_some() {
++        // A reload can change the superclass. Field registration follows the names.
++        ERROR_TRACE_FIELDS.with(|slots| slots.borrow_mut().remove(&class_id));
++    }
+ }
+ 
+ /// Registers the entry `code` of a function tear-off: the function's name and
+diff --git a/crates/runtime/src/events.rs b/crates/runtime/src/events.rs
+index 4b9c178f..c1490eb0 100644
+--- a/crates/runtime/src/events.rs
++++ b/crates/runtime/src/events.rs
+@@ -756,13 +756,65 @@ fn fire_timer(call: extern "C" fn(i64) -> i64, (deadline, seq, id): (i64, i64, i
+     }
+ }
+ 
+-/// `_trySetStackTrace(error, stackTrace)` (the VM's `Error_trySetStackTrace`):
+-/// writes the stack trace into an `Error` that does not have one yet. Program
+-/// and source errors keep the stack trace in their own layout (the source's
+-/// `Error`, P5); the runtime's (ids 1000–1012) already receive it at `throw`.
+-/// Until `Error` comes from source, there is nothing to write.
++/// Records the first async trace without installing a pending exception.
+ #[unsafe(no_mangle)]
+-pub extern "C" fn dartforge_native_Error_trySetStackTrace(_error: i64, _trace: i64) {}
++pub extern "C" fn dartforge_native_Error_trySetStackTrace(error: i64, trace: i64) {
++    HEAP.with(|h| {
++        let mut heap = h.borrow_mut();
++        if let Some(index) = vacant_error_trace(&heap, error) {
++            heap.set_field(error, index, trace, true);
++        }
++    });
++}
++
++#[cfg(test)]
++mod tests_error_trace {
++    use super::*;
++
++    #[test]
++    fn only_the_inherited_slot_owns_the_first_trace() {
++        let name = b"Error._stackTrace";
++        // SAFETY: static UTF-8 name.
++        unsafe { dartforge_register_stack_trace_field(9101, name.as_ptr(), name.len() as i64, 1) };
++        dartforge_register_subclass(9102, 9101); // Interface only.
++        for arc in [false, true] {
++            let previous = HEAP.with(|h| h.replace(Heap::new(true)));
++            let (frame, error, other, first, second) = HEAP.with(|h| {
++                let mut heap = h.borrow_mut();
++                if arc { heap.enable_arc_prompt(); }
++                let frame = heap.push_owning_frame(4);
++                let error = heap.new_object(9101, &[(42, false), (0, false)]);
++                heap.set_root(frame, 0, error);
++                let other = heap.new_object(9102, &[(0, true), (0, true)]);
++                heap.set_root(frame, 1, other);
++                let first = heap.new_object(9103, &[]);
++                heap.set_root(frame, 2, first);
++                let second = heap.new_object(9103, &[]);
++                heap.set_root(frame, 3, second);
++                (frame, error, other, first, second)
++            });
++            dartforge_native_Error_trySetStackTrace(other, first);
++            dartforge_native_Error_trySetStackTrace(error, first);
++            dartforge_native_Error_trySetStackTrace(error, second);
++            dartforge_throw_with_stack_trace(error, 3, second);
++            assert_eq!(dartforge_stack_trace_get(), second);
++            dartforge_exception_clear();
++            HEAP.with(|h| {
++                let mut heap = h.borrow_mut();
++                heap.set_root(frame, 2, 0);
++                heap.set_root(frame, 3, 0);
++                heap.collect();
++                assert_eq!(heap.object(other).unwrap().to_vec(), [(0, true), (0, true)]);
++                assert_eq!(heap.object(error).unwrap().to_vec(), [(42, false), (first, true)]);
++                assert!(heap.is_live_object(first) && !heap.is_live_object(second));
++                heap.pop_frame(frame);
++                heap.collect();
++                assert!(!heap.is_live_object(first));
++            });
++            HEAP.with(|h| { h.replace(previous); });
++        }
++    }
++}
+ 
+ #[cfg(test)]
+ mod tests_event_loop_reentry {
+diff --git a/crates/runtime/src/exceptions.rs b/crates/runtime/src/exceptions.rs
+index 2742c480..4c414ed5 100644
+--- a/crates/runtime/src/exceptions.rs
++++ b/crates/runtime/src/exceptions.rs
+@@ -257,6 +257,27 @@ fn allocate_range_error(message: &str) -> i64 {
+     allocate_error_with_message(1004, message, Vec::new(), Vec::new()) // RangeError
+ }
+ 
++thread_local! {
++    // Class ids, like the method tables, belong to the isolate.
++    static ERROR_TRACE_FIELDS: RefCell<HashMap<i64, usize>> = RefCell::new(HashMap::default());
++}
++
++/// The first trace stays on the error, independently of the pending throw.
++fn vacant_error_trace(heap: &Heap, error: i64) -> Option<usize> {
++    let fields = heap.object(error)?;
++    let cid = fields.class_id;
++    let index = if (1000..=1012).contains(&cid) && dartforge_is_subclass(cid, 1007) != 0 {
++        match cid {
++            1003 => 5,
++            1004 => 7,
++            _ => 1,
++        }
++    } else {
++        ERROR_TRACE_FIELDS.with(|slots| slots.borrow().get(&cid).copied())?
++    };
++    (fields.get(index)?.0 == 0).then_some(index)
++}
++
+ /// Registers the pending exception; references must be alive and rooted.
+ #[unsafe(no_mangle)]
+ pub extern "C" fn dartforge_exception_throw(bits: i64, tag: u8) {
+@@ -269,37 +290,13 @@ pub extern "C" fn dartforge_exception_throw(bits: i64, tag: u8) {
+     let value = abi_exception(bits, tag);
+     let reference = exception_ref(value).unwrap_or(0);
+     if reference != 0 {
+-        // The SDK from source reserves the first field of `Error` for
+-        // `_stackTrace`; subclasses keep that prefix in the R7 layout. The
+-        // internal errors (ids 1000–1012) keep their own indices. The stack trace
+-        // is allocated WITHOUT an open mutable borrow of the heap (G6).
+-        let sdk_error = CLASS_NAMES.with(|map| {
+-            map.borrow().iter().find(|(_, name)| *name == "Error").map(|(&id, _)| id)
+-        });
+-        let needs = HEAP.with(|heap| match heap.borrow().object(reference) {
+-            Some(fields) if (1000..=1012).contains(&fields.class_id) && dartforge_is_subclass(fields.class_id, 1007) != 0 => {
+-                let st_idx = match fields.class_id {
+-                    1003 => 5,
+-                    1004 => 7,
+-                    _ => 1,
+-                };
+-                // Without the stack trace field, nothing (an out-of-line body only
+-                // appears on a JIT reload: production code reads the body once per
+-                // object, `llvm/mod.rs`, `ajudante_do_corpo`).
+-                fields.get(st_idx).is_some_and(|f| f.0 == 0).then_some(st_idx)
+-            }
+-            Some(fields) if sdk_error.is_some_and(|cid| dartforge_is_subclass(fields.class_id, cid) != 0) => {
+-                fields.first().is_some_and(|(value_ref, _)| value_ref == 0).then_some(0)
+-            }
+-            _ => None,
+-        });
++        let needs = HEAP.with(|heap| vacant_error_trace(&heap.borrow(), reference));
+         if let Some(st_idx) = needs {
+             // The stack trace allocates: the error stays rooted until it becomes
+             // the pending exception (the thrower did not always root it).
+             let st = with_roots(&[reference], || dartforge_stack_trace_get());
+             HEAP.with(|heap| {
+                 let mut heap = heap.borrow_mut();
+-                heap.ensure_fields(reference, st_idx + 1);
+                 heap.set_field(reference, st_idx, st, true);
+             });
+         }
+diff --git a/crates/runtime/src/stack_trace.rs b/crates/runtime/src/stack_trace.rs
+index 9a98b60a..7ab667fe 100644
+--- a/crates/runtime/src/stack_trace.rs
++++ b/crates/runtime/src/stack_trace.rs
+@@ -233,7 +233,7 @@ pub extern "C" fn dartforge_unregister_stack_trace(start: *const u8) {
+     }
+ }
+ 
+-/// The position of a `dart:async` field that the awaiter chain reads
++/// The position of an error trace or an awaiter field
+ /// (`"Class.field"`, `n` bytes at `name`). Idempotent; neither allocates on the
+ /// collector's heap nor throws.
+ ///
+@@ -248,6 +248,10 @@ pub unsafe extern "C" fn dartforge_register_stack_trace_field(class: i64, name:
+     // SAFETY: the function's contract.
+     let bytes = unsafe { std::slice::from_raw_parts(name, n) };
+     let Ok(name) = std::str::from_utf8(bytes) else { return };
++    if name == "Error._stackTrace" {
++        ERROR_TRACE_FIELDS.with(|fields| fields.borrow_mut().insert(class, cur_position));
++        return;
++    }
+     let mut fields = TRACE_FIELDS.lock().unwrap_or_else(|e| e.into_inner());
+     if !fields.iter().any(|(c, x, _)| *c == class && x == name) {
+         fields.push((class, name.to_string(), cur_position));

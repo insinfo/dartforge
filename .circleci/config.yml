@@ -198,6 +198,36 @@ jobs:
       - store_artifacts:
           path: short-reports
 
+  lot-steps:
+    executor:
+      name: rust
+      image: cimg/rust:1.86-node
+    steps:
+      - prepare
+      - llvm
+      - run:
+          name: steps
+          no_output_timeout: 55m
+          environment:
+            CARGO_TERM_COLOR: never
+          command: bash .ci-lot/steps.sh
+      - save
+
+  lot-arc:
+    executor:
+      name: rust
+      image: cimg/rust:1.86-node
+    steps:
+      - prepare
+      - llvm
+      - run:
+          name: arc
+          no_output_timeout: 55m
+          environment:
+            CARGO_TERM_COLOR: never
+          command: bash .ci-lot/arc.sh
+      - save
+
 workflows:
   tests:
     # Not on the proof/** branches: the credits of the month are few, and
@@ -226,5 +256,7 @@ workflows:
         pattern: ^circle/short-.+$
         value: << pipeline.git.branch >>
     jobs:
+      - lot-steps
+      - lot-arc
       - short
       - short-tests
