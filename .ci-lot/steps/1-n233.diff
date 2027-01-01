@@ -1,0 +1,111 @@
+diff --git a/corpus/native/945_an_expando_forgets_the_keys_that_died.dart b/corpus/native/945_an_expando_forgets_the_keys_that_died.dart
+new file mode 100644
+index 000000000..f3003f9c5
+--- /dev/null
++++ b/corpus/native/945_an_expando_forgets_the_keys_that_died.dart
+@@ -0,0 +1,45 @@
++// The entry of a key that died does not answer for a new object, which can have
++// the address of the key; neither with an integer as the value.
++import 'dart:typed_data';
++
++List<Object> held = [];
++
++// Few objects, but enough bytes for collections of the whole heap.
++void collect() {
++  for (int i = 0; i < 40; i++) {
++    held = [Uint8List(4000000)];
++  }
++  held = [];
++}
++
++int check(Expando map, Object Function(int) value) {
++  int wrong = 0;
++  for (int round = 0; round < 2; round++) {
++    var keys = List.generate(100, (_) => Object());
++    for (int i = 0; i < keys.length; i++) {
++      map[keys[i]] = value(i);
++    }
++    collect();
++    for (int i = 0; i < keys.length; i++) {
++      if ('${map[keys[i]]}' != '${value(i)}') wrong++;
++    }
++    keys = [];
++    collect();
++    for (final object in List.generate(2000, (_) => Object())) {
++      if (map[object] != null) wrong++;
++    }
++  }
++  return wrong;
++}
++
++void main() {
++  print(check(Expando<int>(), (i) => i));
++  print(check(Expando<Object>(), (i) => [i]));
++  print(check(Expando<Object>(), (i) => i.isEven ? i : 'text $i'));
++  // Entries of dead keys only: their slots are used again.
++  final map = Expando<int>();
++  for (int i = 0; i < 60; i++) {
++    map[Object()] = i;
++  }
++  print('done');
++}
+diff --git a/crates/runtime/src/heap.rs b/crates/runtime/src/heap.rs
+index ad6136cf3..5322e0902 100644
+--- a/crates/runtime/src/heap.rs
++++ b/crates/runtime/src/heap.rs
+@@ -8734,7 +8734,18 @@ impl Heap {
+                 }
+                 !dead(holder)
+             });
+-            let holders: Vec<Ref> = self.ephemerons.keys().copied().filter(dead).collect();
++            // A dead key takes its entry along, as the discard does for the counted
++            // ones: an entry that was not counted (a small integer as the value, a
++            // young survivor in it) would keep the address of the key, which a new
++            // object can receive.
++            let mut holders: Vec<Ref> = Vec::new();
++            for (holder, entry) in &mut self.ephemerons {
++                if dead(holder) {
++                    holders.push(*holder);
++                } else if dead(&entry.0) {
++                    *entry = (0, 0);
++                }
++            }
+             self.attachments.retain_mut(|a| {
+                 if matches!(a.action, FinalizerAction::Native(_, _, _)) && dead(&a.owner) {
+                     a.owner = 0;
+@@ -9930,6 +9941,35 @@ mod arc_no_heap {
+         heap.pop_frame(owning);
+     }
+ 
++    /// Nursery mode: an entry that was not counted, because its value is a small
++    /// integer, forgets the key that died. Before, it kept the address of the key,
++    /// and a new object that received the address found the value of the other.
++    #[test]
++    fn nursery_forgets_the_dead_key_of_an_uncounted_ephemeron() {
++        for full in [false, true] {
++            let mut heap = Heap::new(false);
++            heap.verify = true;
++            heap.enable_arc();
++            heap.arc.as_mut().unwrap().check = true;
++            heap.arc.as_mut().unwrap().pure = false;
++            let seven = smi::of(7).unwrap();
++            let owning = heap.push_owning_frame(2);
++            let holder = heap.allocate_str("holder");
++            heap.set_root(owning, 0, holder);
++            let key = heap.allocate_str("key");
++            heap.set_root(owning, 1, key);
++            heap.ephemerons.insert(holder, (key, seven));
++            heap.run_collection(true);
++            heap.run_collection(true);
++            assert_eq!(heap.ephemerons[&holder], (key, seven));
++            heap.set_root(owning, 1, 0);
++            heap.run_collection(!full);
++            assert!(!alive(&heap, key));
++            assert_eq!(heap.ephemerons[&holder], (0, 0), "full {full}");
++            heap.pop_frame(owning);
++        }
++    }
++
+     /// Nursery mode with aging: an entry of an expando counts its value only when
+     /// the holder, the key and the value have a count. Before, the count of a value
+     /// that stayed young was lost, and an old value whose holder or key stayed
