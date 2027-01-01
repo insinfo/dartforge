@@ -127,6 +127,10 @@ impl FnEmitter<'_, '_> {
         arrays: &mut Vec<SymbolId>,
         raw: &mut HashMap<ExprId, Ty>,
     ) -> bool {
+        // An operator declared in an extension type is a call.
+        if self.ext_type_member(e).is_some() {
+            return false;
+        }
         match &self.expr(e).kind {
             ExprKind::Int(_) | ExprKind::Double(_) => true,
             ExprKind::Identifier(n) => self.lookup_local(n.sym).is_some_and(|l| {
@@ -218,6 +222,7 @@ impl FnEmitter<'_, '_> {
                         return false;
                     };
                     s != index
+                        && self.ext_type_member(*e).is_none()
                         && self.lookup_local(s).is_some_and(|l| {
                             self.ctx.is_num_like(&l.ty)
                                 && !l.ty.is_nullable()

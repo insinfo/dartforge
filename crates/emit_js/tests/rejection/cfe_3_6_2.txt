@@ -1671,6 +1671,105 @@ import 'dart:math' deferred as l;
 class A<T> { A(); A.n(); static void m<T>() {} }
 class B { l.Random get f => throw 0; }
 void main() {}
+=== every 31 32 33 34 35 36 37 38 39 40 41 42 43 44 48 50 51 53 54 55 56 58 59 61 62 63 68 69 70 71 72 73 74 78 79 84 86 88 91 92 94
+extension type const Meter(int v) implements int {
+  Meter operator +(Meter o) => Meter(v + o.v);
+  Meter operator -(int o) => Meter(v - o);
+  Meter operator *(num o) => Meter(1);
+  bool operator <(num o) => true;
+  Meter operator -() => Meter(v);
+  Meter operator ~() => Meter(v);
+  Meter operator &(int o) => Meter(v);
+  Meter remainder(num o) => Meter(v);
+  Meter clamp(num a, num b) => Meter(v);
+  Meter abs() => this;
+}
+extension type const Some(int v) implements int {
+  Some operator *(Some o) => Some(v * o.v);
+}
+extension type const Scale(double v) implements double {
+  Scale operator +(double o) => Scale(v + o);
+  Scale operator -(int o) => Scale(v - o);
+}
+extension type const Word(String v) implements String {
+  Word operator +(String o) => Word(v + o);
+  int get length => 1;
+}
+extension type const Name(String v) implements String {}
+void main() {
+  var m = Meter(1);
+  var s = Some(1);
+  var d = Scale(1.0);
+  var w = Word('a');
+  var n = Name('a');
+  m = m + 1;
+  m += 1;
+  m++;
+  m = s + 1;
+  s = s + 1;
+  s += 1;
+  s++;
+  ++s;
+  s = s * 2;
+  s *= 2;
+  s = s.remainder(2);
+  s = s.clamp(1, 2);
+  s = -s;
+  d = d * 2;
+  d++;
+  d--;
+  d = d + 1;
+  d = d - 1.0;
+  d = d - 1;
+  m = m - 1.0;
+  m = m.remainder('a');
+  m = m.clamp(1, 2);
+  w = w * 2;
+  w = w + 1;
+  n = n + 'b';
+  n += 'b';
+  w += 'b';
+  final int i = m / 2;
+  final double x = m + m;
+  final String y = w + 'a';
+  final List<Some> l = [s + s];
+  m = m ~/ 2;
+  m <<= 1;
+  m &= 1;
+  print([m, s, d, w, n, i, x, y, l]);
+}
+
+const a1 = Meter(1) + Meter(2);
+const a2 = Meter(1) - 2;
+const a3 = Meter(1) * 2;
+const a4 = Meter(1) < 2;
+const a5 = -Meter(1);
+const a6 = ~Meter(1);
+const a7 = Meter(1) & 1;
+const a8 = Meter(1) | 1;
+const a9 = Meter(1) / 2;
+const b1 = Some(1) + 1;
+const b2 = Some(2) * Some(3);
+const b3 = Some(2) * 3;
+const b4 = -Some(2);
+const b5 = 1 + Some(2);
+const b6 = Some(1) == Some(1);
+const b7 = Meter(1) == 1;
+const c1 = Scale(1.0) + 1.0;
+const c2 = Scale(1.0) * 2;
+const e1 = Word('a') + 'b';
+const e2 = 'b' + Word('a');
+const e3 = Word('a').length;
+const e4 = Name('a').length;
+const e5 = Name('a') + 'b';
+const e6 = Name('a') * 2;
+const Some b8 = Some(1) + 1;
+const int b9 = Some(1) + 1;
+const Meter a0 = Meter(1) | 1;
+const z1 = identical(Meter(1), 1);
+const z2 = Meter(1) is int;
+const z3 = '${Meter(1)}${Word('a')}';
+const z4 = true ? Meter(1) : 2;
 === accepted
 import 'dart:math' deferred as l;
 class A<T> { A(); A.n(); static void m<T>() {} }

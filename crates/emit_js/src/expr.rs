@@ -6095,6 +6095,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         node: Option<ExprId>,
     ) -> (Js, Ty) {
         let ctx = self.ctx;
+        // `a += b` and `a++` with an operator declared in an extension type
+        // (`a + b` does not get here): `lt` is already the representation, whose
+        // operator of the same name is another one.
+        if let Some(n) = node
+            && let Some((owner, MemberRef::Function(f))) = self.ext_type_member(n)
+        {
+            let receiver = self.compound_receiver_type(n);
+            return self.ext_type_operator_on(&l, receiver, owner, f, &[r]);
+        }
         if let Some(ext) = node.and_then(|n| self.operator_extension(n)) {
             self.forced_ext = Some(ext);
             if let Some(call) = self.binary_extension_call(&l, lt, binop_name(op), &r) {
@@ -8244,7 +8253,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         };
         if prefix {
             let (res, rty) = self.emit_binop_values(bop, read, &read_ty, v, &vty, Some(node));
-            let ty = if literal.is_some() { read_ty } else { rty };
+            // `++x` has the type that the operator gives, that of `x` in a number.
+            let number = literal.is_some() && self.ctx.is_num_like_nullable(&read_ty);
+            let ty = if number { read_ty } else { rty };
             let (res, ty) = self.converted_operator_result(node, res, ty);
             let assign = write(self, &res);
             let code = if prefix_parts.is_empty() {
