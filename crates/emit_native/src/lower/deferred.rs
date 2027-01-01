@@ -47,7 +47,7 @@ impl FnBuilder<'_, '_> {
     /// `p.x = v`, `p.x++`, `p.C.x`, `new p.C()`), with the inner expression that
     /// is lowered on its own and so must not check again; `p.loadLibrary()` is
     /// not an access.
-    fn deferred_access(&self, ast: &ast::Ast, e: ExprId) -> Option<(SymbolId, Option<ExprId>)> {
+    pub(super) fn deferred_access(&self, ast: &ast::Ast, e: ExprId) -> Option<(SymbolId, Option<ExprId>)> {
         match &ast.expr(e).kind {
             ExprKind::Property { target, name, .. } => {
                 if let Some(p) = self.deferred_prefix_of(ast, *target) {

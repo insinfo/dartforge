@@ -33,11 +33,18 @@ use std::fmt::Write;
 /// * `@df.list_read(a, i)`: word `i` (a `Ref` in the general shape);
 /// * `@df.list_write_ref(a, i, v)`: writes the `Ref` and applies the element
 ///   barrier (`@df.element_barrier`, with cards);
+/// * `@df.list_write_unboxed(a, i, v, f)`: writes the value of the box `v` in the
+///   compact shape `f` and returns 1; 0, with nothing written, if it is not a `Smi` for
+///   `int` nor a `double` for `double`;
 /// * `@df.list_write_len(l, n)`: the length of a `_GrowableList`, without a
 ///   barrier (it is not a reference; the VM's `_setLength`);
 /// * `@df.list_write_data(l, d)`: replaces the storage of a `_GrowableList`
 ///   with the barrier when `d` has the shape of the current one (returns 1); otherwise it does not write
-///   and returns 0 (the native gives the shape to the new one).
+///   and returns 0 (the native gives the shape to the new one);
+/// * `@df.list_literal_word/_ref(l, i, v)`: writes element `i` of the list of a
+///   literal, a `_GrowableList` whose shape is known; `@df.list_literal_append_*(l, v)`
+///   appends to it. One instruction for each element in the function of the literal:
+///   what they compute takes no slot of its frame at `-O0`.
 pub const HELPERS: &str = "define internal i64 @df.list_len(i64 %l) alwaysinline {\n\
   %p = inttoptr i64 %l to ptr\n\
   %q = getelementptr inbounds i8, ptr %p, i64 14\n\
@@ -87,6 +94,36 @@ define internal void @df.list_write_ref(i64 %a, i64 %i, i64 %v) alwaysinline {\n
   store i64 %v, ptr %e, align 8\n\
   call void @df.element_barrier(i64 %a, i64 %i, i64 %v)\n\
   ret void\n\
+}\n\
+define internal i64 @df.list_write_unboxed(i64 %a, i64 %i, i64 %v, i64 %f) {\n\
+entry:\n\
+  switch i64 %f, label %no [ i64 34, label %int\n i64 66, label %double ]\n\
+int:\n\
+  %s = and i64 %v, 1\n\
+  %small = icmp ne i64 %s, 0\n\
+  %n = ashr i64 %v, 1\n\
+  br i1 %small, label %write, label %no\n\
+double:\n\
+  %m = and i64 %v, -9223372036854775801\n\
+  %object = icmp eq i64 %m, 2\n\
+  br i1 %object, label %class, label %no\n\
+class:\n\
+  %p = inttoptr i64 %v to ptr\n\
+  %cp = getelementptr inbounds i8, ptr %p, i64 2\n\
+  %c = load i32, ptr %cp, align 4, !invariant.load !{}\n\
+  %is = icmp eq i32 %c, 4\n\
+  %vp = getelementptr inbounds i8, ptr %p, i64 14\n\
+  br i1 %is, label %unbox, label %no\n\
+unbox:\n\
+  %d = load i64, ptr %vp, align 8\n\
+  br label %write\n\
+write:\n\
+  %w = phi i64 [ %n, %int ], [ %d, %unbox ]\n\
+  %e = call ptr @df.list_element(i64 %a, i64 %i)\n\
+  store i64 %w, ptr %e, align 8\n\
+  ret i64 1\n\
+no:\n\
+  ret i64 0\n\
 }\n\
 define internal void @df.list_write_len(i64 %l, i64 %n) alwaysinline {\n\
   %p = inttoptr i64 %l to ptr\n\
@@ -152,6 +189,62 @@ grava:\n\
 fim:\n\
   %r = phi i64 [ 1, %grava ], [ 0, %entrada ]\n\
   ret i64 %r\n\
+}\n\
+define internal void @df.list_literal_word(i64 %l, i64 %i, i64 %v) alwaysinline {\n\
+  %p = inttoptr i64 %l to ptr\n\
+  %q = getelementptr inbounds i8, ptr %p, i64 22\n\
+  %a = load i64, ptr %q, align 8\n\
+  %e = call ptr @df.list_element(i64 %a, i64 %i)\n\
+  store i64 %v, ptr %e, align 8\n\
+  ret void\n\
+}\n\
+define internal void @df.list_literal_ref(i64 %l, i64 %i, i64 %v) {\n\
+  %p = inttoptr i64 %l to ptr\n\
+  %q = getelementptr inbounds i8, ptr %p, i64 22\n\
+  %a = load i64, ptr %q, align 8\n\
+  call void @df.list_write_ref(i64 %a, i64 %i, i64 %v)\n\
+  ret void\n\
+}\n\
+define internal void @df.list_literal_append_word(i64 %l, i64 %v) {\n\
+entry:\n\
+  %p = inttoptr i64 %l to ptr\n\
+  %q = getelementptr inbounds i8, ptr %p, i64 22\n\
+  %a = load i64, ptr %q, align 8\n\
+  %len = call i64 @df.list_len(i64 %l)\n\
+  %cap = call i64 @df.list_len(i64 %a)\n\
+  %has = icmp ult i64 %len, %cap\n\
+  %x = call i1 @llvm.expect.i1(i1 %has, i1 true)\n\
+  br i1 %x, label %write, label %full\n\
+full:\n\
+  call void @dartforge_list_literal_grow(i64 %l)\n\
+  %b = load i64, ptr %q, align 8\n\
+  br label %write\n\
+write:\n\
+  %s = phi i64 [ %a, %entry ], [ %b, %full ]\n\
+  %e = call ptr @df.list_element(i64 %s, i64 %len)\n\
+  store i64 %v, ptr %e, align 8\n\
+  %n = add i64 %len, 1\n\
+  call void @df.list_write_len(i64 %l, i64 %n)\n\
+  ret void\n\
+}\n\
+define internal void @df.list_literal_append_ref(i64 %l, i64 %v) {\n\
+entry:\n\
+  %p = inttoptr i64 %l to ptr\n\
+  %q = getelementptr inbounds i8, ptr %p, i64 22\n\
+  %a = load i64, ptr %q, align 8\n\
+  %len = call i64 @df.list_len(i64 %l)\n\
+  %cap = call i64 @df.list_len(i64 %a)\n\
+  %has = icmp ult i64 %len, %cap\n\
+  %x = call i1 @llvm.expect.i1(i1 %has, i1 true)\n\
+  br i1 %x, label %write, label %full\n\
+full:\n\
+  %r = call i64 @dartforge_list_append(i64 %l, i64 %v)\n\
+  ret void\n\
+write:\n\
+  call void @df.list_write_ref(i64 %a, i64 %len, i64 %v)\n\
+  %n = add i64 %len, 1\n\
+  call void @df.list_write_len(i64 %l, i64 %n)\n\
+  ret void\n\
 }\n";
 
 // The numbers in the text of `HELPERS` are those of the layout contract (relative to the
@@ -165,6 +258,9 @@ const _: () = {
     assert!(offsets::FLAGS as i64 - h as i64 == -1);
     assert!(cid::GROWABLE_LIST == 10);
     assert!(flags::FORMAT | flags::ELEMENT == 102);
+    assert!(flags::RAW | flags::ELEMENT_INT == 34);
+    assert!(flags::RAW | flags::ELEMENT_DOUBLE == 66);
+    assert!(offsets::VALUE - h == 14 && cid::DOUBLE == 4);
 };
 
 /// The helpers of the module: under ARC (`Module::arc_memory`), the element write
@@ -245,11 +341,72 @@ pub(super) const HELPER_EFFECTS: &[(&str, bool, bool)] = &[
     ("df.list_capacity", false, false),
     ("df.list_read", false, false),
     ("df.list_write_ref", false, false),
+    ("df.list_write_unboxed", false, false),
     ("df.list_write_len", false, false),
     ("df.list_write_data", false, false),
     // Allocates the new storage (`df.allocate`, which may collect).
     ("df.list_grow", true, false),
+    ("df.list_literal_word", false, false),
+    ("df.list_literal_ref", false, false),
+    // Grow the storage when it is full.
+    ("df.list_literal_append_word", true, false),
+    ("df.list_literal_append_ref", true, false),
+    // The empty literal with its type ([`LlvmEmitter::emit_empty_list`]).
+    ("df.list_empty", true, false),
 ];
+
+/// `@df.list_empty(ctx, cache, ty)`: the empty literal of the type `ty`, from the TLAB,
+/// when the site has already made one of this type. Its cache (`dartforge_list_empty`,
+/// which fills it) holds `ty + 1` with the metadata of the list in the high half, and the
+/// shared empty storage of the shape. The block comes zeroed, so its length is there, and
+/// it is young, so nothing needs a barrier. What misses goes to the runtime.
+pub(super) fn empty_helper() -> String {
+    const {
+        assert!(offsets::METADATA == offsets::MAP + 4);
+    }
+    let words = layout::instance_words(2);
+    format!(
+        "define internal i64 @df.list_empty(ptr %ctx, ptr %c, i64 %t) alwaysinline {{\n\
+  %k = load i64, ptr %c, align 8\n\
+  %kt = and i64 %k, 4294967295\n\
+  %t1 = add i64 %t, 1\n\
+  %eq = icmp eq i64 %kt, %t1\n\
+  %ga = getelementptr inbounds i8, ptr %ctx, i64 {cursor}\n\
+  %g = load ptr, ptr %ga, align 8\n\
+  %ea = getelementptr inbounds i8, ptr %ctx, i64 {end}\n\
+  %e = load ptr, ptr %ea, align 8\n\
+  %n = getelementptr i8, ptr %g, i64 {size}\n\
+  %fits = icmp ule ptr %n, %e\n\
+  %ok = and i1 %eq, %fits\n\
+  br i1 %ok, label %hit, label %miss, !prof !{{!\"branch_weights\", i32 2000, i32 1}}\n\
+hit:\n\
+  store ptr %n, ptr %ga, align 8\n\
+  store i64 {header}, ptr %g, align 8\n\
+  %mp = getelementptr inbounds i8, ptr %g, i64 {map}\n\
+  %kh = and i64 %k, -4294967296\n\
+  %mm = or i64 %kh, 2\n\
+  store i64 %mm, ptr %mp, align 8\n\
+  %sa = getelementptr inbounds i64, ptr %c, i64 1\n\
+  %s = load i64, ptr %sa, align 8\n\
+  %dp = getelementptr inbounds i8, ptr %g, i64 {data}\n\
+  store i64 %s, ptr %dp, align 8\n\
+  %gi = ptrtoint ptr %g to i64\n\
+  %h = add i64 %gi, {handle}\n\
+  ret i64 %h\n\
+miss:\n\
+  %r = call i64 @dartforge_list_empty(ptr %c, i64 %t)\n\
+  ret i64 %r\n\
+}}\n",
+        cursor = layout::context::tlab_cursor(words),
+        end = layout::context::tlab_end(words),
+        size = layout::block_bytes(words),
+        header = layout::header_word(layout::state::YOUNG, flags::INSTANCE, 2, cid::GROWABLE_LIST)
+            as i64,
+        map = offsets::MAP,
+        data = offsets::GROWABLE_DATA,
+        handle = layout::HANDLE_OFFSET,
+    )
+}
 
 /// The per-module emission state of lists.
 #[derive(Default)]
@@ -309,6 +466,39 @@ impl LlvmEmitter<'_> {
             && !self.out_of_line_allocation
             && (1..layout::TLAB_N).contains(&elements.len())
             && (Self::literal_shape(&tags).is_some() || Self::mixed_boxes_inline(&tags))
+    }
+
+    /// Is it the empty literal `<E>[]` with its type (`lower/literals.rs`)? Never under
+    /// ARC.
+    pub(super) fn empty_list(inst: &Instruction) -> bool {
+        matches!(inst, Instruction::CallRuntime { name, .. } if name == "df.list_empty")
+    }
+
+    /// The empty literal: inline through the cache of the site ([`empty_helper`]) in
+    /// production, otherwise a call, which looks for the type and the shape each time.
+    pub(super) fn emit_empty_list(&mut self, v: u32, args: &[(Operand, Type)]) {
+        let ty = self.coerce(&args[0].0, Type::I64);
+        if !self.production
+            || !self.has_ctx
+            || self.maps
+            || self.out_of_line_allocation
+            || super::externs::check_effects()
+        {
+            let _ = writeln!(
+                self.out,
+                "  %v{v} = call i64 @dartforge_list_empty(ptr null, i64 {ty})"
+            );
+            return;
+        }
+        let slot = self.cache_slot();
+        let _ = writeln!(
+            self.out,
+            "  %le{v}c = getelementptr i64, ptr %area, i64 {slot}"
+        );
+        let _ = writeln!(
+            self.out,
+            "  %v{v} = call i64 @df.list_empty(ptr %ctx, ptr %le{v}c, i64 {ty})"
+        );
     }
 
     /// The literal list: a `_GrowableList` of capacity `n` with the words

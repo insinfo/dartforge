@@ -258,7 +258,7 @@ jobs:
       - name: JIT tests (with the ignored ones)
         if: ${{ !cancelled() && matrix.part == 'runtime' }}
         run: cargo test --locked --release --no-fail-fast -p dartforge-jit -- --include-ignored
-      - name: Native command line tests (memory, dart:io, reload, size, debugging)
+      - name: Native command line tests (memory, dart:io, reload, size, debugging, stack traces)
         if: ${{ !cancelled() && matrix.part == 'runtime' }}
         run: |
           sudo apt-get install -y -qq gdb

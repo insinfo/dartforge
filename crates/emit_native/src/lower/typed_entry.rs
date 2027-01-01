@@ -765,7 +765,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// variable, a `return`, an initializer.
     pub(super) fn implicit_downcast(&mut self, e: ast::ExprId, value: &Operand, target: TypeId) {
         if self.dynamic_expression(e) {
-            self.downcast_dynamic(value, target);
+            self.at_value(e, |s| s.downcast_dynamic(value, target));
         }
     }
 
@@ -1033,8 +1033,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             variables: inner.variables,
         };
         let rti = self.recipe_rti(&recipe);
-        let v = self.coerce(value.clone(), Type::Ref);
-        self.cast_rti_in(v, rti, super::rti::CastContext::Implicit);
+        self.at_value(e, |s| {
+            let v = s.coerce(value.clone(), Type::Ref);
+            s.cast_rti_in(v, rti, super::rti::CastContext::Implicit);
+        });
     }
 
     /// Member `name` in the interface of class `c` (declared in it or in a

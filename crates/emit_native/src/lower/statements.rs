@@ -31,8 +31,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if !self.ctx.enable_asserts {
             return;
         }
-        let c = self.lower_expr(ast, condition);
-        let c = self.to_bool(c);
+        let c = self.lower_condition(ast, condition);
         let fail_b = self.new_block();
         let cont_b = self.new_block();
         self.terminate(Terminator::CondBranch {
@@ -235,11 +234,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         let dynamic_init = self.ctx.get_type(self.unit_id, init_id)
                             == Some(self.ctx.core.dynamic_);
                         if let Some(tid) = var_ty_opt.filter(|_| dynamic_init) {
-                            self.check_type_or_throw(
-                                ast.ty(tid),
-                                op.clone(),
-                                super::rti::CastContext::Implicit,
-                            );
+                            self.positioned(var.name.span.start, |s| {
+                                s.check_type_or_throw(
+                                    ast.ty(tid),
+                                    op.clone(),
+                                    super::rti::CastContext::Implicit,
+                                );
+                            });
                         }
                         op
                     } else {
@@ -269,8 +270,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 else_,
                 ..
             } => {
-                let cond_op = self.lower_expr(ast, *condition);
-                let cond_op = self.to_bool(cond_op);
+                let cond_op = self.lower_condition(ast, *condition);
                 let then_b = self.new_block();
                 let else_b = self.new_block();
                 let merge_b = self.new_block();
@@ -308,8 +308,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.terminate(Terminator::Branch(loop_header));
                 self.set_block(loop_header);
 
-                let cond_op = self.lower_expr(ast, *condition);
-                let cond_op = self.to_bool(cond_op);
+                let cond_op = self.lower_condition(ast, *condition);
                 self.terminate(Terminator::CondBranch {
                     cond: cond_op,
                     then_block: loop_body,
@@ -364,8 +363,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
 
                 self.set_block(loop_cond);
-                let cond_op = self.lower_expr(ast, *condition);
-                let cond_op = self.to_bool(cond_op);
+                let cond_op = self.lower_condition(ast, *condition);
                 self.terminate(Terminator::CondBranch {
                     cond: cond_op,
                     then_block: loop_body,
@@ -1335,8 +1333,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.set_block(loop_header);
 
         if let Some(cond_id) = &condition {
-            let cond_op = self.lower_expr(ast, *cond_id);
-            let cond_op = self.to_bool(cond_op);
+            let cond_op = self.lower_condition(ast, *cond_id);
             self.terminate(Terminator::CondBranch {
                 cond: cond_op,
                 then_block: loop_body,

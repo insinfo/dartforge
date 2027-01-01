@@ -1001,7 +1001,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// representation: the `Ref` (`@df.word_ref`, which the
     /// emitter roots like any `Ref`), or the bits of the scalar. Under ARC,
     /// the general list goes through the checked read that produces an owner.
-    fn load_in_shape(
+    pub(super) fn load_in_shape(
         &mut self,
         list: &Operand,
         data: &Operand,
@@ -1416,15 +1416,15 @@ pub(super) fn arc_list_ref_read() -> &'static str {
 /// The shape of a runtime list storage: the `FORMAT` and
 /// `ELEMENT` bits of the `flags` (`layout::flags`, §2.3 and §2.16).
 pub(super) const SHAPE_GENERAL: i64 = dartforge_runtime::layout::flags::REFS as i64;
-const SHAPE_INT: i64 =
+pub(super) const SHAPE_INT: i64 =
     (dartforge_runtime::layout::flags::RAW | dartforge_runtime::layout::flags::ELEMENT_INT) as i64;
-const SHAPE_DOUBLE: i64 = (dartforge_runtime::layout::flags::RAW
+pub(super) const SHAPE_DOUBLE: i64 = (dartforge_runtime::layout::flags::RAW
     | dartforge_runtime::layout::flags::ELEMENT_DOUBLE) as i64;
-const SHAPE_BOOL: i64 =
+pub(super) const SHAPE_BOOL: i64 =
     (dartforge_runtime::layout::flags::RAW | dartforge_runtime::layout::flags::ELEMENT_BOOL) as i64;
 
 /// Element 0 of a storage, from the handle (`b+24` = `h+22`).
-const STORAGE_ELEMENTS: i64 =
+pub(super) const STORAGE_ELEMENTS: i64 =
     dartforge_runtime::layout::offsets::ELEMENTS as i64 - dartforge_runtime::layout::HANDLE_OFFSET;
 
 /// The code of the compact shape of the elements of representation `t` (`int`,

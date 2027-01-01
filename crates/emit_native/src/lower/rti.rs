@@ -959,15 +959,19 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         );
     }
 
-    /// Stores in `obj` the static type `t` when it says something that the class
-    /// does not say (it has type arguments, or it is a function type).
-    pub fn define_rti_if_generic(&mut self, obj: Operand, t: TypeId) {
-        let useful = match self.ctx.table.get(t) {
+    /// Does the static type `t` of an object say something that its class does not?
+    pub(super) fn type_says_more(&self, t: TypeId) -> bool {
+        match self.ctx.table.get(t) {
             T::Interface { args, .. } => args.iter().any(|a| *a != self.ctx.core.dynamic_),
             T::Function { .. } => true,
             _ => false,
-        };
-        if useful {
+        }
+    }
+
+    /// Stores in `obj` the static type `t` when it says something that the class
+    /// does not say (it has type arguments, or it is a function type).
+    pub fn define_rti_if_generic(&mut self, obj: Operand, t: TypeId) {
+        if self.type_says_more(t) {
             let ty = self.type_rti(t);
             self.define_rti(obj, ty);
         }

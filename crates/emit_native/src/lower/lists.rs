@@ -19,15 +19,13 @@
 //! usual native, which throws the VM's error or converts the shape.
 
 use super::fn_builder::FnBuilder;
+use super::typed_items::{SHAPE_BOOL, SHAPE_DOUBLE, SHAPE_GENERAL, SHAPE_INT};
 use crate::hir::*;
-use dartforge_runtime::layout::{self, flags};
+use dartforge_runtime::layout;
 
 fn c(n: i64) -> Operand {
     Operand::Constant(Constant::Int(n))
 }
-
-/// The `FORMAT`/`ELEMENT` bits (`@df.list_shape`) of general storage.
-const SHAPE_GENERAL: i64 = flags::REFS as i64;
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
     /// The core lists go through the audited ARC entry points (ARC memory,
@@ -185,9 +183,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// `this._setIndexed(i, v)`: within range and with general storage,
-    /// the write with the element barrier (`@df.list_write_ref`); out of
-    /// range (the `RangeError (index)`) or compact (the unboxed value, or the
-    /// decompaction), the native.
+    /// the write with the element barrier (`@df.list_write_ref`); with a compact one,
+    /// the unboxed value (`@df.list_write_unboxed`); out of range (the `RangeError
+    /// (index)`), or with a value that the compact one does not hold, the native.
     fn store_index_inline(
         &mut self,
         native: &str,
@@ -210,12 +208,39 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.set_block(b_shape);
         let a = self.list_storage_inline(this.clone());
         let f = self.list_shape_inline(a.clone());
-        let general = self.emit(Instruction::ICmp(ICmpOp::Eq, f, c(SHAPE_GENERAL)), Type::I1);
+        let general = self.emit(
+            Instruction::ICmp(ICmpOp::Eq, f.clone(), c(SHAPE_GENERAL)),
+            Type::I1,
+        );
+        let compact = if self.arc_lists() {
+            slow
+        } else {
+            self.new_block()
+        };
         self.terminate(Terminator::CondBranch {
             cond: general,
             then_block: fast,
-            else_block: slow,
+            else_block: compact,
         });
+        if compact != slow {
+            self.set_block(compact);
+            let done = self.list_helper(
+                "df.list_write_unboxed",
+                vec![
+                    (a.clone(), Type::I64),
+                    (i.clone(), Type::I64),
+                    (v.clone(), Type::Ref),
+                    (f, Type::I64),
+                ],
+                Type::I64,
+            );
+            let done = self.emit(Instruction::ICmp(ICmpOp::Ne, done, c(0)), Type::I1);
+            self.terminate(Terminator::CondBranch {
+                cond: done,
+                then_block: end,
+                else_block: slow,
+            });
+        }
 
         self.set_block(fast);
         self.list_helper(
@@ -245,14 +270,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         Operand::Constant(Constant::Null)
     }
 
-    /// `this[i]` (`DartForge_list_get`): within range and with general
-    /// storage, the word read (`@df.list_read`, a `Ref`); out of range (the
-    /// `RangeError (length)`) or compact (the box of the element), the native.
+    /// `this[i]` (`DartForge_list_get`): within range, the word read from the general
+    /// storage (`@df.list_read`, a `Ref`), or the bits of the compact one in a box; out
+    /// of range (the `RangeError (length)`), the native.
     fn read_index_inline(&mut self, this: Operand, i: Operand) -> Operand {
         let n = self.list_len_inline(this.clone());
         let inside = self.emit(Instruction::ICmp(ICmpOp::Ult, i.clone(), n), Type::I1);
         let b_shape = self.new_block();
-        let fast = self.new_block();
         let slow = self.new_block();
         let end = self.new_block();
         self.terminate(Terminator::CondBranch {
@@ -264,20 +288,48 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.set_block(b_shape);
         let a = self.list_storage_inline(this.clone());
         let f = self.list_shape_inline(a.clone());
-        let general = self.emit(Instruction::ICmp(ICmpOp::Eq, f, c(SHAPE_GENERAL)), Type::I1);
-        self.terminate(Terminator::CondBranch {
-            cond: general,
-            then_block: fast,
-            else_block: slow,
-        });
-
-        self.set_block(fast);
-        let r_fast = self.list_helper(
-            "df.list_read",
-            vec![(a.clone(), self.operand_type(&a)), (i.clone(), Type::I64)],
-            Type::Ref,
-        );
-        self.terminate(Terminator::Branch(end));
+        // Under ARC a compact storage is read by the native.
+        let shapes: &[i64] = if self.arc_lists() {
+            &[SHAPE_GENERAL]
+        } else {
+            &[SHAPE_GENERAL, SHAPE_INT, SHAPE_DOUBLE, SHAPE_BOOL]
+        };
+        let mut entries = Vec::with_capacity(shapes.len() + 1);
+        for (k, &shape) in shapes.iter().enumerate() {
+            let is = self.emit(Instruction::ICmp(ICmpOp::Eq, f.clone(), c(shape)), Type::I1);
+            let yes = self.new_block();
+            let no = if k + 1 == shapes.len() {
+                slow
+            } else {
+                self.new_block()
+            };
+            self.terminate(Terminator::CondBranch {
+                cond: is,
+                then_block: yes,
+                else_block: no,
+            });
+            self.set_block(yes);
+            let v = if shape == SHAPE_GENERAL {
+                self.list_helper(
+                    "df.list_read",
+                    vec![(a.clone(), self.operand_type(&a)), (i.clone(), Type::I64)],
+                    Type::Ref,
+                )
+            } else {
+                // The value is out of the storage before its box, which may collect.
+                let data = self.emit(
+                    Instruction::Add(a.clone(), c(super::typed_items::STORAGE_ELEMENTS)),
+                    Type::I64,
+                );
+                let v = self.load_in_shape(&this, &data, &i, shape);
+                self.coerce(v, Type::Ref)
+            };
+            entries.push((self.current_block, v));
+            self.terminate(Terminator::Branch(end));
+            if no != slow {
+                self.set_block(no);
+            }
+        }
 
         self.set_block(slow);
         let r_slow = self.emit_call_with_check(
@@ -288,16 +340,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             },
             Type::Ref,
         );
-        let slow_end = self.current_block;
-        if self.is_terminated() {
-            self.set_block(end);
-            return r_fast;
+        if !self.is_terminated() {
+            entries.push((self.current_block, r_slow));
+            self.terminate(Terminator::Branch(end));
         }
-        self.terminate(Terminator::Branch(end));
         self.set_block(end);
         self.emit(
             Instruction::Phi {
-                incoming: vec![(fast, r_fast), (slow_end, r_slow)],
+                incoming: entries,
                 ty: Type::Ref,
             },
             Type::Ref,

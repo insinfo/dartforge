@@ -113,7 +113,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let base = format!(
                     "{}${}",
                     self.func.symbol,
-                    super::sanitize_symbol(self.ctx.symbol_name(s))
+                    crate::hir::local_name_part(self.ctx.symbol_name(s))
                 );
                 let mut name = base.clone();
                 let mut k = 1;
@@ -335,6 +335,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // The local `const`s in scope (a default value may name one): their
         // initializers, which are constant, evaluated again.
         b.local_consts = self.local_consts.clone();
+        b.captured_at = (captures.iter())
+            .filter_map(|(sym, l)| Some((*sym, self.declared_at(*sym, l)?)))
+            .collect();
         b.in_try_or_local_function = true;
         if f.modifier == AsyncModifier::None {
             b.return_context = typ.and_then(|t| match self.ctx.table.get(t) {
@@ -353,7 +356,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             b.stack_trace.chain_link = captures
                 .iter()
                 .enumerate()
-                .find(|(_, (_, l))| l.offset.is_some_and(|o| self.wait_link_at(ast, o)))
+                .find(|(_, (sym, l))| {
+                    self.declared_at(*sym, l)
+                        .is_some_and(|o| self.wait_link_at(ast, o))
+                })
                 .map(|(i, (_, l))| crate::hir::WaitLink {
                     index: if direct { 0 } else { base + i },
                     direct,
@@ -390,6 +396,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     finalizable: l.finalizable,
                     scope: 0,
                     offset: None,
+                    function: l.function,
                     late: None,
                 },
             );
@@ -471,16 +478,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         if f.modifier != AsyncModifier::None {
             // P6: an `async`, `sync*` or `async*` closure — the body becomes a state
-            // machine. The value/element type comes from the return annotation
-            // or from the static type of the closure; without either, `dynamic`.
-            use super::async_sm::AsyncReturn;
-            let ret_val = f.return_type.map(AsyncReturn::Annotation).or_else(|| {
-                typ.and_then(|t| match self.ctx.table.get(t) {
-                    dartforge_types::table::Type::Function { ret, .. } => {
-                        Some(AsyncReturn::Typed(*ret))
-                    }
-                    _ => None,
-                })
+            // machine. The value/element type comes from the static type of the
+            // closure; without one, `dynamic`.
+            let ret_val = typ.and_then(|t| match self.ctx.table.get(t) {
+                dartforge_types::table::Type::Function { ret, .. } => Some(*ret),
+                _ => None,
             });
             b.lower_async_body(
                 ast,
@@ -798,6 +800,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
+    /// The offset of the name of the local `sym` in its declaration, also when it is
+    /// of a function around this closure.
+    pub(super) fn declared_at(&self, sym: SymbolId, l: &super::locals::Local) -> Option<usize> {
+        l.offset.or_else(|| self.captured_at.get(&sym).copied())
+    }
+
     /// The parameter declared at `offset` has `@pragma('vm:awaiter-link')`:
     /// the closure that captures it leads to the frame of the awaiter
     /// (`StackTraceUtils`, `TryGetAwaiterLink`).
@@ -889,6 +897,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Type::Ref,
             Operand::Constant(Constant::Null),
         );
+        self.mark_local_function(name.sym);
         let typ = self.literal_function_type(ast, fid, None);
         let clo = self.lower_closure(ast, fid, span, typ);
         self.define_closure_rti(clo.clone(), ast, fid, None);
@@ -2195,12 +2204,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// `f<T…>`: the closure of a generic function with the type arguments
     /// fixed (`tuple`, in the environment). The entry builds the tuple and calls the
-    /// function; the reified type is that of the instantiation (`ty`, static).
+    /// function; the reified type is that of the instantiation (`typ`, static).
+    /// `constant`: one object for all of them, when the type arguments have no
+    /// type variables.
     pub fn instantiated_tearoff(
         &mut self,
         fid: usize,
         tuple: &super::rti::Recipe,
         typ: Option<TypeId>,
+        constant: bool,
     ) -> Operand {
         let target = super::symbol_of(self.ctx, fid);
         let symbol_ent = format!("{target}$teari");
@@ -2248,7 +2260,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.absorb(e);
         }
         // The tuple goes raw (`I64`), as the entry reads it (`EnvGet` in `I64`).
-        let constant = !tuple.variables;
+        let constant = constant && !tuple.variables;
         let tuple = self.recipe_rti(tuple);
         let tuple = self.coerce(tuple, Type::I64);
         let env = self.emit(

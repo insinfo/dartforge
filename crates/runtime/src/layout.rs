@@ -15,6 +15,22 @@
 /// (`block + 2`).
 pub type Ref = i64;
 
+/// The stack that a program gets, in bytes. The VM gives a thread 1 MiB, but its
+/// frames are smaller than ours, those of development above all, where every value
+/// has a place of its own: with the 8 MiB of a main thread on macOS and Linux, a
+/// recursion through `forEach` went 6 700 levels deep, and 9 700 in the VM.
+/// The JIT asks for this size for its thread, the linker for the main thread on
+/// Windows, and the program itself on macOS and Linux (`raise_stack_limit`).
+pub const PROGRAM_STACK: usize = 16 * 1024 * 1024;
+
+/// Slack between the limit that generated code checks
+/// ([`context::STACK_LIMIT`]) and the end of the thread's stack: what the runtime
+/// still uses to build and throw the `StackOverflowError` (the stack trace, the
+/// allocation) and for the native calls of a function that got past its prologue,
+/// with the frames that no prologue checks (`emit_native/src/optimize/stack_need.rs`
+/// bounds them).
+pub const STACK_SLACK: usize = 256 * 1024;
+
 /// The header of every block of the object space (16 bytes, fixed C layout: a
 /// contract with the emitter).
 ///

@@ -21,6 +21,8 @@ unsafe extern "C" {
 pub extern "C" fn main() -> i32 {
     #[cfg(windows)]
     let _console = windows_print_console::enter();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    raise_stack_limit();
     // The context of the main thread before any generated prologue (see
     // `dartforge_init`).
     dartforge_context();
@@ -43,6 +45,8 @@ pub extern "C" fn main() -> i32 {
 pub extern "C" fn dartforge_init(input: extern "C" fn(), to_string_fn: extern "C" fn(i64) -> i64) -> i32 {
     #[cfg(windows)]
     let _console = windows_print_console::enter();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    raise_stack_limit();
     // The context of the main thread, before any generated prologue: the
     // production prologue on macOS arm64 reads the `pthread` slot of the
     // context without a null check (`sdk_module::context_in_tsd`), so the key

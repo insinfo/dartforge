@@ -89,7 +89,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     self.implicit_index_write_cast(index, &i);
                 }
                 let v = self.lower_rhs(ast, value, ty);
-                self.downcast_written(op, value, &v);
+                self.downcast_written(ast, op, value, &v);
                 self.coerce(v, ty)
             }
             (ast::AssignOp::Compound(ast::BinaryOp::IfNull), Some(cur)) => {
@@ -105,7 +105,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.set_block(b_new);
                 let ty = self.operand_type(&cur);
                 let v = self.lower_rhs(ast, value, ty);
-                self.downcast_written(op, value, &v);
+                self.downcast_written(ast, op, value, &v);
                 let v = self.coerce(v, ty);
                 let new_end = self.current_block;
                 self.terminate(Terminator::Branch(b_end));
@@ -137,16 +137,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 });
                 let receiver = read.and_then(|t| self.ctx.get_type_raw(self.unit_id, t));
                 self.extension_access = self.active_compound.map(ExtensionSite::Expression);
-                let v = self.call_extension(
-                    cur,
-                    fid,
-                    &[(None, rhs)],
-                    receiver,
-                    None,
-                    Span { start: 0, end: 0 },
-                );
+                let v = self.at_assignment_operator(ast, |s| {
+                    s.call_extension(
+                        cur,
+                        fid,
+                        &[(None, rhs)],
+                        receiver,
+                        None,
+                        Span { start: 0, end: 0 },
+                    )
+                });
                 self.extension_access = None;
-                self.written_result(op, value, v)
+                self.written_result(ast, op, value, v)
             }
             (ast::AssignOp::Compound(b), Some(cur)) => {
                 let ty = self.operand_type(&cur);
@@ -158,12 +160,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 };
                 let rhs = self.lower_rhs(ast, value, ty);
                 self.cast_operand(value, &rhs);
-                let v = self.lower_binary_op_helper(b, cur, rhs, admits_smi);
-                self.written_result(op, value, v)
+                let v = self.at_assignment_operator(ast, |s| {
+                    s.lower_binary_op_helper(b, cur, rhs, admits_smi)
+                });
+                self.written_result(ast, op, value, v)
             }
             _ => {
                 let v = self.lower_rhs(ast, value, Type::Ref);
-                self.downcast_written(op, value, &v);
+                self.downcast_written(ast, op, value, &v);
                 v
             }
         }
@@ -171,14 +175,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// `v`, the result of the operator of the assignment in progress, as the
     /// target takes it: converted to a function, or cast when it is `dynamic`.
-    fn written_result(&mut self, op: ast::AssignOp, value: Rhs, v: Operand) -> Operand {
+    fn written_result(
+        &mut self,
+        ast: &ast::Ast,
+        op: ast::AssignOp,
+        value: Rhs,
+        v: Operand,
+    ) -> Operand {
         let span = Span { start: 0, end: 0 };
         if let Some(e) = self.active_compound
             && let Some(function) = self.written_function(e, &v, span)
         {
             return function;
         }
-        self.downcast_written(op, value, &v);
+        self.downcast_written(ast, op, value, &v);
         v
     }
 
@@ -1229,7 +1239,7 @@ impl FnBuilder<'_, '_> {
     /// `dynamic` — the value of `x = e` or `x ??= e`, the result of the
     /// operator of `x op= e` or `x++` —, the implicit downcast to the type of
     /// the target, which inference recorded (`UnitBodyTypes::write_types`).
-    fn downcast_written(&mut self, op: ast::AssignOp, value: Rhs, v: &Operand) {
+    fn downcast_written(&mut self, ast: &ast::Ast, op: ast::AssignOp, value: Rhs, v: &Operand) {
         let Some(assignment) = self.active_compound else {
             return;
         };
@@ -1251,7 +1261,25 @@ impl FnBuilder<'_, '_> {
                 .get(self.unit_id.0 as usize)
                 .and_then(|u| u.write_types.get(&assignment))
         {
-            self.downcast_dynamic(v, t);
+            // The value of `??=` is converted before it is the one to write; the value
+            // of `a[i] = e`, `a[i] op= e` and `a[i]++` is an argument of `[]=`.
+            let target = match &ast.expr(assignment).kind {
+                ast::ExprKind::Assign { target, .. } => Some(*target),
+                ast::ExprKind::Unary { operand, .. } => Some(*operand),
+                _ => None,
+            };
+            let indexed =
+                target.is_some_and(|t| matches!(ast.expr(t).kind, ast::ExprKind::Index { .. }));
+            match (op, value) {
+                (ast::AssignOp::Assign, Rhs::Expr(e)) if indexed => {
+                    self.at_value(e, |s| s.downcast_dynamic(v, t));
+                }
+                (ast::AssignOp::Compound(ast::BinaryOp::IfNull), Rhs::Expr(e)) => {
+                    self.at_if_null_value(ast, e, |s| s.downcast_dynamic(v, t));
+                }
+                _ if indexed => self.at_value(assignment, |s| s.downcast_dynamic(v, t)),
+                _ => self.downcast_dynamic(v, t),
+            }
         }
     }
 

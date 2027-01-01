@@ -13,6 +13,9 @@ use dartforge_types::table::{CoreTypes, Type, TypeId, TypeTable};
 type DispatchKey = (dartforge_elements::model::ClassId, SymbolId);
 /// Shared dispatch implementations, cached once per immutable program.
 type Implementations = std::sync::Arc<Vec<crate::lower::sdk_source::Implementation>>;
+/// The offsets of [`crate::lower::positions::final_locals`], for each unit asked.
+type FinalLocals =
+    std::collections::HashMap<UnitId, std::sync::Arc<std::collections::HashSet<usize>>>;
 /// Implementations annotated with their runtime class identifiers.
 type ClassImplementations = std::sync::Arc<Vec<(i64, crate::lower::sdk_source::Implementation)>>;
 
@@ -26,6 +29,7 @@ pub struct Context<'a> {
     /// A copy of `table` for the subtype tests of [`Context::inherited_default`],
     /// which intern types; made on the first one.
     subtype_table: std::sync::Mutex<Option<TypeTable>>,
+    final_locals: std::sync::Mutex<FinalLocals>,
     /// Proven interpolated strings for this module, evaluated once during lowering.
     constant_strings: std::sync::OnceLock<
         std::collections::HashMap<(UnitId, dartforge_frontend::ast::ExprId), Vec<u8>>,
@@ -355,6 +359,18 @@ impl<'a> Context<'a> {
         }
     }
 
+    /// The offsets of the names of the `final` locals of `unit`.
+    pub(crate) fn final_locals(
+        &self,
+        unit: UnitId,
+    ) -> std::sync::Arc<std::collections::HashSet<usize>> {
+        let mut cache = self.final_locals.lock().unwrap();
+        let locals = cache.entry(unit).or_insert_with(|| {
+            crate::lower::positions::final_locals(&self.program.unit(unit).ast).into()
+        });
+        locals.clone()
+    }
+
     /// `(line, column)`, starting from 1, of byte `offset` of unit `unit`,
     /// with debug info on.
     pub fn line_and_column(
@@ -394,6 +410,7 @@ impl<'a> Context<'a> {
             outline,
             bodies,
             subtype_table: std::sync::Mutex::new(None),
+            final_locals: Default::default(),
             constant_strings: std::sync::OnceLock::new(),
             js_value: std::sync::OnceLock::new(),
             code_units: std::sync::OnceLock::new(),
