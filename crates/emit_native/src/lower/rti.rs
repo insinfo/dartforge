@@ -1374,9 +1374,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// a `TypeError` "type 'S' is not a subtype of type 'B' of 'U'", as the
     /// VM's dynamic entry.
     /// [`Self::check_type_argument_bounds`] of all of them when the call passed a
-    /// tuple (`own` nonzero). Without one, the instantiation to bounds satisfies
-    /// every bound but those in a cycle: `T extends Iterable<T>` gives
-    /// `Iterable<dynamic>`, which is no `Iterable<Iterable<dynamic>>`.
+    /// tuple (`own` nonzero). Without one, the default types satisfy every bound
+    /// but those in a cycle (`T extends Iterable<T>` gives `Iterable<dynamic>`,
+    /// which is no `Iterable<Iterable<dynamic>>`) and those of a parameter in a
+    /// contravariant position (`T extends void Function(T)`).
     pub fn check_passed_type_argument_bounds(&mut self, own: Operand, params: &[TypeParamId]) {
         if params.iter().all(|&p| {
             let d = self.ctx.table.param(p);
@@ -1384,15 +1385,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }) {
             return;
         }
-        let in_a_cycle: Vec<TypeParamId> = (params.iter().copied())
+        let unsatisfied: Vec<TypeParamId> = (params.iter().copied())
             .filter(|&p| {
-                (self.bounds_reached(p, params).iter()).any(|&q| {
-                    super::typed_entry::mentions_params(
-                        self.ctx,
-                        self.ctx.table.param(q).bound,
-                        &[p],
-                    )
-                })
+                self.ctx.table.param(p).default_type.is_some()
+                    || (self.bounds_reached(p, params).iter()).any(|&q| {
+                        super::typed_entry::mentions_params(
+                            self.ctx,
+                            self.ctx.table.param(q).bound,
+                            &[p],
+                        )
+                    })
             })
             .collect();
         let passed = self.emit(
@@ -1401,7 +1403,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         );
         let b_check = self.new_block();
         let b_end = self.new_block();
-        let b_bounds = if in_a_cycle.is_empty() {
+        let b_bounds = if unsatisfied.is_empty() {
             b_end
         } else {
             self.new_block()
@@ -1413,7 +1415,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         });
         if b_bounds != b_end {
             self.set_block(b_bounds);
-            self.check_type_argument_bounds(&in_a_cycle);
+            self.check_type_argument_bounds(&unsatisfied);
             if !self.is_terminated() {
                 self.terminate(Terminator::Branch(b_end));
             }
@@ -2343,13 +2345,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// parameter without a bound is `dynamic`; one with a bound, the bound
     /// with the parameters already instantiated substituted, in dependency
     /// order; those left in a bound cycle (`T extends Comparable<T>`) have the
-    /// cycle's parameters replaced by `dynamic`.
+    /// cycle's parameters replaced by `dynamic`. The parameters of `params` in
+    /// a contravariant position are `Never`, as the analysis recorded
+    /// (`TypeParameterData::default_type`).
     pub(super) fn bounds_instantiation(&self, params: &[TypeParamId]) -> Vec<Recipe> {
         let dynamic = self.type_recipe(self.ctx.core.dynamic_);
         let mut map: HashMap<TypeParamId, Recipe> = HashMap::new();
         for &p in params {
             let d = self.ctx.table.param(p);
-            if !d.explicit || matches!(self.ctx.table.get(d.bound), T::Dynamic) {
+            if let Some(t) = d.default_type {
+                map.insert(p, self.type_recipe(t));
+            } else if !d.explicit || matches!(self.ctx.table.get(d.bound), T::Dynamic) {
                 map.insert(p, dynamic.clone());
             }
         }

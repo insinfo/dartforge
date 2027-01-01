@@ -3734,13 +3734,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             // its parameters instantiated to bounds.
             Element::Typedef(td) => {
                 let data = &self.ctx.outline.typedefs[td.0 as usize];
-                let params: Vec<(u32, Ty)> = data
-                    .type_params
-                    .iter()
-                    .map(|p| (p.0, self.ctx.ty_of(self.ctx.table.param(*p).bound)))
-                    .collect();
-                let args = self.ctx.bounds_instantiation(&params);
-                let map: HashMap<u32, Ty> = params.iter().map(|(id, _)| *id).zip(args).collect();
+                let ids = data.type_params.iter().map(|p| p.0);
+                let map: HashMap<u32, Ty> = ids.zip(self.ctx.typedef_defaults(td)).collect();
                 let ty = self.ctx.ty_of(data.target_type).subst_prop(&map);
                 let rti = self.rti(&ty);
                 if self.in_foreign_js {
@@ -3791,9 +3786,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         match ty {
             Ty::Fn { type_params, .. } if !type_params.is_empty() => {
                 let rti = self.rti(ty);
-                let defaults: Vec<String> = type_params
+                let defaults: Vec<String> = (self.ctx.default_arguments(type_params, |_| false))
                     .iter()
-                    .map(|p| self.rti(&self.default_type_arg(&p.bound)))
+                    .map(|d| self.rti(d))
                     .collect();
                 Js::prim(format!(
                     "dart.gFn({js}, {rti}, dart.constList(dart_rti._Universe.eval(dart_rti._theUniverse(), \"@\", true), [{}]))",
@@ -3805,24 +3800,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 Js::prim(format!("dart.fn({js}, {rti})"))
             }
             _ => Js::prim(js.to_string()),
-        }
-    }
-
-    pub fn default_type_arg(&self, bound: &Ty) -> Ty {
-        if bound.mentions_params() {
-            Ty::Dynamic
-        } else if let Ty::Iface {
-            class,
-            nullable: true,
-            ..
-        } = bound
-        {
-            if Some(*class) == self.ctx.object {
-                return Ty::Dynamic;
-            }
-            bound.clone()
-        } else {
-            bound.clone()
         }
     }
 
@@ -5521,7 +5498,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let class_params = self.ctx.class_params[c.0 as usize].clone();
         let fresh: Vec<crate::ty::TyParam> = params
             .iter()
-            .map(|p| self.ctx.fresh_param(&p.name, (*p.bound).clone()))
+            .map(|p| {
+                let copy = self.ctx.fresh_param(&p.name, (*p.bound).clone());
+                self.ctx.copy_of_param(copy.id, p.id);
+                copy
+            })
             .collect();
         let map: HashMap<u32, Ty> = params
             .iter()
@@ -5617,12 +5598,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let call = format!("{callee}({})", args.join(", "));
         let mut all_params = type_js;
         all_params.extend(value_js);
-        let defaults: Vec<String> = fresh
+        let defaults: Vec<String> = (self.ctx.default_arguments(&fresh, |_| false))
             .iter()
-            .map(|f| {
-                let d = self.default_type_arg(&f.bound);
-                self.rti(&if d.mentions_params() { Ty::Dynamic } else { d })
-            })
+            .map(|d| self.rti(d))
             .collect();
         let code = format!(
             "dart.gFn(({}) => {call}, {}, dart.constList({}, [{}]))",
@@ -8943,11 +8921,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 .emit_args_with_keys(&ctor_fn, arguments, &free, &mut subst, expected, anonymous);
             self.interop_args = saved_interop;
             self.constrain_by_bounds(params, &free, &mut subst);
-            for p in params {
-                let t = subst
-                    .get(&p.id)
-                    .cloned()
-                    .unwrap_or_else(|| self.default_type_arg(&p.bound));
+            let defaults = self.ctx.default_arguments(params, |_| false);
+            for (p, default) in params.iter().zip(defaults) {
+                let t = subst.get(&p.id).cloned().unwrap_or(default);
                 targs.push(t.clone());
                 subst.insert(p.id, t);
             }

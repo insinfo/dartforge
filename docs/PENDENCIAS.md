@@ -157,6 +157,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
 | N187 chamada de um campo de registro `dynamic` | feito | Queda em programa válido: `r.$1(10)`, com `r` do tipo `dynamic` e um registro como valor, lançava `NoSuchMethodError`. Caso: `corpus/js` 829. |
 | N189 função instanciada com um tipo de função genérico | feito | Resultado errado sem aviso: em `make<U Function<U>(U)>`, as variáveis do argumento ficavam ligadas à função em volta do parâmetro trocado, e o tipo da função obtida saía outro. Caso: `corpus/js` 832. |
 | N188 tipo genérico sem argumentos dentro de um tipo | feito | Resultado errado sem aviso: `Box`, com `class Box<T extends num>`, valia `Box<dynamic>` dentro de um tipo de função, e um tipo de extensão sem argumentos em `is`, `as` e padrões também, em vez de usar o limite do parâmetro. Caso: `corpus/js` 840. |
+| N190 tipo padrão de um limite em posição de parâmetro | feito | Resultado errado: com `class C<T extends void Function(T)>`, `C` valia `C<(dynamic) => void>`; o certo é `C<(Never) => void>`. A chamada dinâmica de função genérica sem argumentos de tipo usa o mesmo tipo padrão e confere o limite, com `TypeError`. Caso: `corpus/js` 841. |
 
 ## JIT
 
@@ -332,6 +333,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
 | JS205 função de uma chamada lida depois do `await` dos argumentos | feito | Resultado errado sem aviso, só em produção: em `f(await x)`, com `f` uma variável de nível superior ou estática, a máquina de estados lia `f` depois do `await`, e uma troca feita nesse meio-tempo mudava a função chamada. Caso: `corpus/js` 834. |
 | JS206 getter escrito no lugar da chamada lê o objeto mais de uma vez | feito | Resultado errado sem aviso, só em produção: `bool get same => a == id;` virava `node.a === node.id`, e o getter `a` podia trocar a variável `node` entre as duas leituras. Só repete agora a leitura quando nada no corpo tem efeito, ou quando o objeto é `this`. Caso: `corpus/js` 843. |
 | JS209 `allMatches` com `unicode: true` a partir do meio de um par | feito | Laço sem fim, em desenvolvimento e em produção: depois de um casamento vazio, a biblioteca oficial olha a posição em que a busca começou, e não o fim do casamento (UP107). Pela mesma causa, `String.indexOf` dava uma posição antes do início pedido. As duas correções seguem a VM. Caso: `corpus/js` 838. |
+| JS200 tipo padrão de um limite em posição de parâmetro em JavaScript | feito | Resultado errado, em desenvolvimento e em produção: é a N190 no JavaScript; `T extends Object?` sem argumento também valia `dynamic` em vez de `Object?`, e um tipo sem argumentos dentro de outro tipo não usava os limites que dependem de outros parâmetros. Uma só regra dá agora os argumentos padrão. Caso: `corpus/js` 841. |
 
 ## Tipos e analisador
 

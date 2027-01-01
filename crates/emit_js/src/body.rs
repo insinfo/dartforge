@@ -984,40 +984,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             let t = self.ctx.denoted_type(c, args);
                             return if nullable { t.with_nullable(true) } else { t };
                         }
-                        let nparams = self.ctx.class_params[c.0 as usize].len();
-                        let mut args = args;
-                        while args.len() < nparams {
-                            // Raw type: instantiation to bounds. The implicit
-                            // bound (`class C<T>`) gives `dynamic`, not the
-                            // `Object?` the outline records; a written one gives
-                            // itself (`instanciar_para_limites` of the shared
-                            // inference).
-                            let p = &self.ctx.class_params[c.0 as usize][args.len()];
-                            let explicit = self
-                                .ctx
-                                .table
-                                .param(dartforge_types::table::TypeParamId(p.id))
-                                .explicit;
-                            // A bound that references the class's own parameters
-                            // (`class A<E extends A<E>>`): they count as `dynamic`
-                            // in the bound (raw `A` is `A<A<dynamic>>`), otherwise
-                            // the recipe references an out-of-scope parameter and
-                            // the rti recurses forever.
-                            let bound = if p.bound.mentions_params() {
-                                let map: HashMap<u32, Ty> = self.ctx.class_params[c.0 as usize]
-                                    .iter()
-                                    .map(|q| (q.id, Ty::Dynamic))
-                                    .collect();
-                                p.bound.subst(&map)
-                            } else {
-                                (*p.bound).clone()
-                            };
-                            args.push(if p.bound.is_dynamic() || !explicit {
-                                Ty::Dynamic
-                            } else {
-                                bound
-                            });
-                        }
+                        // A raw type (`C` for `class C<T extends num>`).
+                        let args = if args.is_empty() {
+                            self.ctx.this_ty_default(c).args().to_vec()
+                        } else {
+                            args
+                        };
                         Ty::Iface {
                             class: c,
                             args,
@@ -1026,10 +998,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                     Some(Element::Typedef(tid)) => {
                         let data = &self.ctx.outline.typedefs[tid.0 as usize];
-                        let mut map = HashMap::default();
-                        for (p, a) in data.type_params.iter().zip(args.iter()) {
-                            map.insert(p.0, a.clone());
-                        }
+                        let args = if args.is_empty() {
+                            self.ctx.typedef_defaults(tid)
+                        } else {
+                            args
+                        };
+                        let ids = data.type_params.iter().map(|p| p.0);
+                        let map: HashMap<u32, Ty> = ids.zip(args).collect();
                         let t = self.ctx.ty_of(data.target_type).subst_prop(&map);
                         if nullable { t.with_nullable(true) } else { t }
                     }

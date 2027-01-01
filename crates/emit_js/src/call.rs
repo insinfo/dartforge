@@ -2092,6 +2092,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         {
             if from_table.len() == tps.len() {
                 for (t, p) in from_table.iter().zip(tps.iter()) {
+                    self.ctx.copy_of_param(p.id, t.0);
                     self.shared_params.insert(
                         t.0,
                         Ty::Param {
@@ -2244,7 +2245,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let head = format!("({}) => {{", all_params.join(", "));
         let text = self.wrap_async_head(kind, &head, &prologue, &written, &body, &ret_ty);
         self.fn_type_params = saved_tps;
-        self.shared_params = saved_common_params;
+        let enclosing = std::mem::replace(&mut self.shared_params, saved_common_params);
         // SDK mode: `@ReifyFunctionTypes(false)` (the runtime) — a raw JS function.
         if crate::own_sdk::no_reify(self.ctx, self.lib) {
             return (Js::prim(format!("({text})")), fn_ty);
@@ -2256,22 +2257,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             // Instantiate to bounds; enclosing parameters are in scope where
             // the closure is created, its own unsolved ones are `dynamic`.
             let own: Vec<u32> = tps.iter().map(|p| p.id).collect();
-            let mut solved: HashMap<u32, Ty> = HashMap::default();
-            let mut defaults: Vec<String> = Vec::new();
-            for p in tps.iter() {
-                let bound = p.bound.subst(&solved);
-                let mut params = Vec::new();
-                bound.collect_params(&mut params);
-                let d = if params.iter().any(|id| own.contains(id))
-                    || crate::own_sdk::is_top(self.ctx, &bound)
-                {
-                    Ty::Dynamic
-                } else {
-                    bound
-                };
-                defaults.push(self.rti(&d));
-                solved.insert(p.id, d);
-            }
+            let defaults: Vec<String> = (self.ctx.default_arguments(&tps, |id| !own.contains(&id)))
+                .iter()
+                .map(|d| self.rti(&d.subst(&enclosing)))
+                .collect();
             (
                 Js::prim(format!(
                     "dart.gFn({text}, {rti}, dart.constList(dart_rti._Universe.eval(dart_rti._theUniverse(), \"@\", true), [{}]))",
