@@ -170,7 +170,9 @@ fn check(cases: &str) -> usize {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
     // `package:js` exports a library that only the SDK's own packages may.
-    if let Some(js) = found.get_mut(&*dir.join("js/lib/js.dart").to_string_lossy()) {
+    // The path is a key here: on Windows, `join("js/lib")` would keep the `/`.
+    let js = dir.join("js").join("lib").join("js.dart");
+    if let Some(js) = found.get_mut(&*js.to_string_lossy()) {
         js.retain(|e| !rejection::is_internal_library(e));
     }
     found.retain(|_, errors| !errors.is_empty());
