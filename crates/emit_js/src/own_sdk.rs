@@ -2378,7 +2378,11 @@ pub fn emit_intrinsic(
                         .filter
                         .is_some_and(|f| f.named_source_table().is_some())
             } else if name == "WEB_PEERS" {
-                e.ctx.production() && e.ctx.program.has_web_library()
+                e.ctx.production() && e.ctx.program.needs_native_dispatch()
+            } else if name == "HOST_VALUES" {
+                e.ctx.production()
+                    && e.ctx.program.needs_native_dispatch()
+                    && e.ctx.filter.is_none_or(|f| f.host_values())
             } else {
                 SdkMode::flag(&name)?
             };

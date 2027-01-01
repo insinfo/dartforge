@@ -182,6 +182,11 @@ pub trait Liveness {
     fn omit_implicit_checks(&self) -> bool {
         false
     }
+    /// Whether the program can have a value that the scripts of the page choose,
+    /// such as a `Proxy` (`dartforge_world::World::host_values_seen`).
+    fn host_values(&self) -> bool {
+        true
+    }
     /// `-O4` (the `--trust-primitives` of `dart2js`): index range checks on
     /// the indexable primitives are not emitted unless a member's pragma asks
     /// for them ([`crate::checks`]). **Unsafe**.
@@ -209,6 +214,12 @@ pub trait Liveness {
     /// array of numbers (no immutability flag to check on a write). Without a
     /// filter, never.
     fn typed_array_class(&self, _c: ClassId) -> bool {
+        false
+    }
+    /// No object of class `c` or of a subtype of it has an `==` of its own: two
+    /// of them are equal when they are the same object. Without a filter,
+    /// never.
+    fn identity_equals(&self, _c: ClassId) -> bool {
         false
     }
     /// Whether the emission makes the production profile's choices that are

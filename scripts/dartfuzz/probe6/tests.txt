@@ -1,0 +1,1 @@
+-p dartforge-emit-js-production --no-fail-fast -- --include-ignored

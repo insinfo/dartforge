@@ -352,6 +352,8 @@ pub struct World {
     proto_chain: Vec<bool>,
     /// [`World::records_seen`].
     records_seen: bool,
+    /// [`World::host_values_seen`].
+    host_values_seen: bool,
 }
 
 /// The instantiated classes and their superclasses, transitively.
@@ -419,6 +421,12 @@ impl World {
     /// type or literal in live code, or `RecordImpl` instantiated.
     pub fn records_seen(&self) -> bool {
         self.records_seen
+    }
+    /// A live native member of the DOM gives a value of any type, which the
+    /// scripts of the page may have chosen (`CustomEvent.detail`), or an array,
+    /// which may be of another window (`SlotElement.assignedNodes`).
+    pub fn host_values_seen(&self) -> bool {
+        self.host_values_seen
     }
     /// The instantiated classes below `c` (itself included when
     /// instantiated): the classes a receiver of static class `c` can have.
@@ -522,6 +530,10 @@ pub struct Options {
     /// checked: [`World::records_seen`]). The `dart:_rti` branches for the
     /// record kind fold away (`constants.rs`).
     pub without_records: bool,
+    /// The program only gets from JavaScript what the browser itself makes, so
+    /// no `Proxy` and no list of another window (assumed, then checked:
+    /// [`World::host_values_seen`]).
+    pub without_host_values: bool,
     /// No legacy (`T*`) type exists at run time (assumed in sound null
     /// safety, then checked against the emitted recipes).
     pub without_legacy: bool,
@@ -1233,6 +1245,7 @@ impl<'a> Computation<'a> {
             m.constants = Some(Constants::new(e, op.without_asserts));
             if let Some(c) = &m.constants {
                 c.set_without_records(op.without_records);
+                c.set_without_host_values(op.without_host_values);
                 c.set_without_legacy(op.without_legacy);
                 c.set_without_dynamic_named(op.without_dynamic_named);
                 c.set_without_functions(op.without_functions);
@@ -1733,6 +1746,8 @@ pub(crate) struct Engine<'a> {
     held_polyfill: Option<FunctionElementId>,
     /// A record type or a record literal reached the world.
     records_seen: bool,
+    /// [`World::host_values_seen`].
+    pub(crate) host_values_seen: bool,
     /// `Engine::open_js_errors` happened.
     js_errors_open: bool,
     /// [`Roots::js_error_classes`] waiting for it.
@@ -1792,6 +1807,46 @@ pub const DOM_LIBRARIES: &[&str] = &[
     "dart:web_gl",
     "dart:indexed_db",
     "dart:web_sql",
+];
+
+/// The native members of [`DOM_LIBRARIES`] that are declared with any type, or
+/// as a list, but always give an object of an interface of the browser: a target
+/// of events, a window, a context of a canvas, a color or a pattern, a collection
+/// of the DOM. Without the number that ends the name of an overload. The others
+/// may give a value that the scripts of the page chose, or an array, which is the
+/// one of another window if the node came from there
+/// ([`World::host_values_seen`]).
+pub(crate) const BROWSER_VALUES: &[&str] = &[
+    "_cells",
+    "_children",
+    "_getContext_",
+    "_getElementsByTagName",
+    "_get_contentWindow",
+    "_get_currentTarget",
+    "_get_relatedTarget",
+    "_get_target",
+    "_get_view",
+    "_get_window",
+    "_querySelectorAll",
+    "_rows",
+    "_styleSheets",
+    "_tBodies",
+    "addedNodes",
+    "areas",
+    "childNodes",
+    "cssRules",
+    "elements",
+    "files",
+    "fillStyle",
+    "getElementsByClassName",
+    "getElementsByName",
+    "getElementsByTagName",
+    "labels",
+    "options",
+    "removedNodes",
+    "rules",
+    "strokeStyle",
+    "styleSheets",
 ];
 
 /// Whether `f` is the top-level `polyfill` of `dart:_runtime`.
@@ -2022,6 +2077,7 @@ impl<'a> Engine<'a> {
                 .is_some_and(|v| v == "0"),
             held_polyfill: None,
             records_seen: false,
+            host_values_seen: false,
             js_errors_open: dartforge_elements::env_switch!("DARTFORGE_JSPROD_JS_ERRORS_GATE")
                 .is_some_and(|v| v == "0"),
             held_js_errors: Vec::new(),
@@ -2166,11 +2222,15 @@ impl<'a> Engine<'a> {
         if !self.foreign_open && opens_foreign(self.e.program, f) {
             self.open_foreign(f);
         }
-        if self.object_selectors && !self.interop_open && opens_interop(self.e.program, f) {
+        if self.include_sdk && !self.interop_open && opens_interop(self.e.program, f) {
             self.interop_open = true;
             let saved = self.cause;
             self.cause = Cause::Function(f);
-            self.open_object_members();
+            if self.object_selectors {
+                self.open_object_members();
+            } else {
+                self.open_typed_arrays();
+            }
             if std::mem::take(&mut self.held_byte_data)
                 && let Some(c) = self.byte_data
             {
@@ -2189,6 +2249,31 @@ impl<'a> Engine<'a> {
                 self.mark_fn_live(h);
                 self.cause = saved;
             }
+        }
+    }
+
+    /// A live interop entry can return a typed array even if the only type
+    /// mentioned is List. Core interfaces deliberately do not open the
+    /// native gate in natives_by_interface. Retain just the native list
+    /// peers here, without adding them to programs using typed_data alone.
+    fn open_typed_arrays(&mut self) {
+        let p = self.e.program;
+        if !(self.constants.as_ref()).is_some_and(Constants::host_values) {
+            return;
+        }
+        let mut arrays: Vec<_> = self
+            .natives
+            .iter()
+            .copied()
+            .filter(|&id| {
+                let c = p.class(id);
+                p.library(c.library).uri == "dart:_native_typed_data"
+                    && self.name(c.name).ends_with("List")
+            })
+            .collect();
+        arrays.sort_unstable();
+        for c in arrays {
+            self.instantiate(c);
         }
     }
 
@@ -2264,6 +2349,7 @@ impl<'a> Engine<'a> {
     /// is an `Object` ([`Engine::object_selectors`]): every `Object` member is
     /// a live selector and `core.Object` is instantiated.
     fn open_object_members(&mut self) {
+        self.open_typed_arrays();
         let mut names: Vec<String> = self
             .universal_names
             .iter()
@@ -3402,6 +3488,7 @@ impl<'a> Engine<'a> {
                 .unwrap_or_default(),
             proto_chain: prototype_chains(self.e.program, &self.classes),
             records_seen: self.records_seen || self.record_impl_instantiated(),
+            host_values_seen: self.host_values_seen,
         }
     }
 
@@ -3501,6 +3588,7 @@ impl<'a> Engine<'a> {
             instantiated: self.instantiated,
             proto_chain,
             records_seen,
+            host_values_seen: self.host_values_seen,
             js_names: self.js_names,
             null_params,
         }

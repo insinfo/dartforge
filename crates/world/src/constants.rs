@@ -77,6 +77,7 @@ pub struct Settings {
     null_params: HashSet<ParamKey>,
     null_names: HashMap<SymbolId, u32>,
     without_records: bool,
+    without_host_values: bool,
     without_legacy: bool,
     without_functions: bool,
     without_function_targets: bool,
@@ -101,6 +102,9 @@ pub struct Constants<'a> {
     units: RefCell<HashMap<UnitId, Rc<UnitParams>>>,
     /// No record exists at run time ([`crate::Options::without_records`]).
     without_records: std::cell::Cell<bool>,
+    /// No value that the scripts of the page choose
+    /// ([`crate::Options::without_host_values`]).
+    without_host_values: std::cell::Cell<bool>,
     /// No legacy (`T*`) type exists at run time
     /// ([`crate::Options::without_legacy`]).
     without_legacy: std::cell::Cell<bool>,
@@ -141,6 +145,7 @@ impl<'a> Constants<'a> {
             null_names: RefCell::new(HashMap::default()),
             units: RefCell::new(HashMap::default()),
             without_records: std::cell::Cell::new(false),
+            without_host_values: std::cell::Cell::new(false),
             without_legacy: std::cell::Cell::new(false),
             dynamic_named: RefCell::new(HashSet::default()),
             without_functions: std::cell::Cell::new(false),
@@ -160,6 +165,7 @@ impl<'a> Constants<'a> {
             null_params: self.null_params.borrow().clone(),
             null_names: self.null_names.borrow().clone(),
             without_records: self.without_records.get(),
+            without_host_values: self.without_host_values.get(),
             without_legacy: self.without_legacy.get(),
             without_functions: self.without_functions.get(),
             without_function_targets: self.without_function_targets.get(),
@@ -180,6 +186,7 @@ impl<'a> Constants<'a> {
             null_params,
             null_names,
             without_records,
+            without_host_values,
             without_legacy,
             without_functions,
             without_function_targets,
@@ -198,6 +205,7 @@ impl<'a> Constants<'a> {
             null_names: RefCell::new(null_names),
             units: RefCell::new(HashMap::default()),
             without_records: Cell::new(without_records),
+            without_host_values: Cell::new(without_host_values),
             without_legacy: Cell::new(without_legacy),
             without_functions: Cell::new(without_functions),
             without_function_targets: Cell::new(without_function_targets),
@@ -235,6 +243,17 @@ impl<'a> Constants<'a> {
     /// `x is Record` (`x` a local).
     pub fn set_without_records(&self, b: bool) {
         self.without_records.set(b);
+    }
+
+    /// No value that the scripts of the page choose, such as a `Proxy`: the
+    /// production SDK patches' `JS_GET_FLAG('HOST_VALUES')` is `false`.
+    pub fn set_without_host_values(&self, b: bool) {
+        self.without_host_values.set(b);
+    }
+
+    /// Whether the program can have such a value, or any other from interop.
+    pub(crate) fn host_values(&self) -> bool {
+        self.e.program.needs_native_dispatch() && !self.without_host_values.get()
     }
 
     /// No legacy type exists at run time (sound null safety and no `*`
@@ -333,7 +352,8 @@ impl<'a> Constants<'a> {
             "DEV_COMPILER" | "SOUND_NULL_SAFETY" => Some(Value::Bool(true)),
             "OMIT_IMPLICIT_CHECKS" => Some(Value::Bool(self.omit_implicit_checks.get())),
             "NAMED_SOURCE_NAMES" => Some(Value::Bool(self.named_source_names.get())),
-            "WEB_PEERS" => Some(Value::Bool(p.has_web_library())),
+            "WEB_PEERS" => Some(Value::Bool(p.needs_native_dispatch())),
+            "HOST_VALUES" => Some(Value::Bool(self.host_values())),
             "MINIFIED" | "LEGACY" | "EXTRA_NULL_SAFETY_CHECKS" | "PRINT_LEGACY_STARS" => {
                 Some(Value::Bool(false))
             }
