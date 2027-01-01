@@ -36,7 +36,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP02 | VM | resultado errado sem aviso | o `return` abandonado por um `finally` interno substitui o que estava pendente | continua no 3.14.5 | — |
 | UP03 | VM e dartdevc | resultado errado sem aviso | campo `late final` genérico aceita valor do tipo errado | continua no 3.14.5 | — |
 | UP04 | Compilador comum (CFE) | resultado errado sem aviso | símbolo privado herdado por `super.x` passa a ser o da biblioteca da subclasse | continua no 3.14.5 | — |
-| UP05 | dartdevc | resultado errado sem aviso | em função `async`, a função criada no início de um `for` vê a variável da última volta | continua no 3.14.5 | — |
+| UP05 | dartdevc | resultado errado sem aviso | em função `async`, `sync*` ou `async*`, a função criada no início ou no corpo de um `for` vê a variável da última volta | continua no 3.14.5 | — |
 | UP06 | dartdevc | resultado errado sem aviso | a constante `-0.0` perde o sinal | continua no 3.14.5 | talvez relacionada: [#65054](https://github.com/dart-lang/sdk/issues/65054), aberta |
 | UP07 | dartdevc | resultado errado sem aviso | ignora o *getter* reescrito na subclasse | continua no 3.14.5 | — |
 | UP08 | dartdevc | resultado errado sem aviso | muda o campo final de uma `mixin class` | continua no 3.14.5 | — |
@@ -128,6 +128,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP125 | dart2js | programa válido derruba o compilador | `continue` para o rótulo de um `case`, de dentro de um `try` do mesmo `switch`, com `finally` ou com `catch` | continua no 3.14.5 | — |
 | UP126 | dart2js | programa válido derruba o compilador | chamada dinâmica de um método genérico cujo limite é o parâmetro de tipo da classe, quando o método também é lido como valor | continua no 3.14.5 | — |
 | UP127 | VM | resultado errado sem aviso | `Map.identity`, `Set.identity` e `HashMap` recebidos numa mensagem de isolate não acham as próprias chaves | continua no 3.14.5 | — |
+| UP131 | VM | erro diferente por modo | `l[i] = v` numa lista comum, com `i` que não cabe em 63 bits com sinal (`1 << 62`), lança `ArgumentError` em `dart run` e `RangeError` no executável e na leitura `l[i]` | continua no 3.14.5 | não buscado |
 | UP128 | dartdevc | laço sem fim | `continue` sem rótulo dentro de um `switch` que tem rótulo num `case`: o `switch` roda de novo, sem fim, em vez de o laço seguir | corrigido no 3.14.5 | — |
 | UP129 | dartdevc | resultado errado sem aviso | `continue` para o rótulo de um `case` cuja constante repete a de um `case` anterior vai para o anterior | continua no 3.14.5 | — |
 | UP130 | dartdevc | parada de programa válido | um `late` local anulável usado como variável de um `for-in` (`for (name in …)`) é lido como não inicializado | corrigido no 3.14.5 | — |
@@ -245,7 +246,7 @@ void main() {
 
 ### UP05
 
-**DDC: in an `async` function, a closure in a `for` initializer captures the variable of the last iteration**
+**DDC: in an `async`, `sync*` or `async*` function, the closures of a `for` capture the variable of the last iteration**
 
 ```dart
 Future<void> main() async {
@@ -260,7 +261,30 @@ Future<void> main() async {
 
 - **Expected:** `[0, 0, 0, 1, 0, 2]`, as the VM and dart2js print, and as dartdevc prints when `main` is not `async`.
 - **Actual:** dartdevc 3.6.2 and 3.14.5 print `[3, 3, 3, 3, 3, 3]`: the closures of the body share one variable too.
-- *Origem:* `corpus/js/274_captura_do_for_e_inferencias_de_retorno.dart`.
+- **Notes:** `sync*` and `async*` bodies do the same:
+
+```dart
+Iterable<int Function()> numbers() sync* {
+  for (var i = 0; i < 3; i++) {
+    yield () => i;
+  }
+}
+
+Stream<int Function()> stream() async* {
+  for (var i = 0; i < 3; i++) {
+    yield () => i;
+  }
+}
+
+Future<void> main() async {
+  final a = numbers().toList(), b = await stream().toList();
+  print(a.map((f) => f()).toList()); // Expected: [0, 1, 2]
+  print(b.map((f) => f()).toList()); // Expected: [0, 1, 2]
+}
+```
+
+  dartdevc 3.6.2 and 3.14.5 print `[3, 3, 3]` twice. The variable is a property of the one `asyncScope` object of the loop, which an iteration does not copy. A `for` with no `await` or `yield` in it is right, and so are a `for-in` and a variable declared in the body.
+- *Origem:* `corpus/js/274_captura_do_for_e_inferencias_de_retorno.dart`; 01/01/2027, caso da JS142 (`sync*` e `async*`).
 
 ### UP06
 
@@ -2359,6 +2383,26 @@ void main() {
 - **Actual:** dartdevc 3.6.2 and 3.14.5 print `first` twice. The `continue` stores the constant of the labeled case and runs the JavaScript switch again, which stops at the first `case 1`.
 - **Notes:** The same with strings, and with two enum constants that are the same object.
 - *Origem:* 01/01/2027, caso da JS224 (`corpus/js/934`).
+
+### UP131
+
+**VM: a list write with a very large index throws `ArgumentError` in `dart run` and `RangeError` in an executable.**
+
+```dart
+void main() {
+  final l = [1, 2, 3];
+  try {
+    l[1 << 62] = 0;
+  } catch (e) {
+    print(e.runtimeType);
+  }
+}
+```
+
+- **Expected:** a `RangeError`, as `List.operator []=` documents for an index out of bounds. `dart compile exe` gives it, and so does the read `l[1 << 62]` in both modes.
+- **Actual:** `dart run` of 3.6.2 and 3.14.5 throws `ArgumentError` ("Invalid argument(s): 4611686018427387904"), so `on RangeError` does not catch it.
+- **Notes:** The same happens with a list of fixed length and with any index that is not a Smi, negative ones included. `GrowableList_setIndexed` (`runtime/lib/growable_array.cc`) takes the index as a Smi argument and rejects any other integer before it compares the bounds. Typed lists are right.
+- *Origem:* 01/01/2027, caso da N235 (`corpus/native/948`).
 
 ### UP130
 
