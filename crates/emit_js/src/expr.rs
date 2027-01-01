@@ -6991,9 +6991,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 IdentTarget::Local(_, ty) => Some(ty),
                 IdentTarget::ThisMember(m) => {
                     let name = self.name(n.sym).to_string();
+                    // The setter as `this` sees it: from a subclass that fixes
+                    // the superclass's arguments (`IntBox extends Box<int>`),
+                    // `_last` of `Box<T>` is an `int?`, not a `T?` whose `T`
+                    // is not in scope here and would convert to its bound
+                    // (JS330). The same for a mixin and for its `on` type.
+                    let this_ty = self
+                        .class
+                        .map_or_else(|| self.ctx.this_ty(m.class), |c| self.ctx.this_ty(c));
                     let m2 = self
                         .ctx
-                        .lookup_member(&self.ctx.this_ty(m.class), &name, true, self.lib)
+                        .lookup_member(&this_ty, &name, true, self.lib)
                         .unwrap_or(m);
                     Some(self.ctx.member_ty(&m2))
                 }
