@@ -1257,7 +1257,8 @@ pub(crate) fn owning_library(
                 .ok()
                 .map(|p| key(&p));
         }
-        return Some(key(&path.parent()?.join(uri)));
+        let named = dartforge_elements::load::file_of_uri(path.parent()?, &uri);
+        return Some(key(&named));
     }
     let target = key(path);
     let root = crate::project::project_root(path);

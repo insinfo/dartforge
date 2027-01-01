@@ -132,6 +132,12 @@ pub struct SdkLayout {
     /// for the analysis, which compares them with folder listings and with the
     /// editor's documents. A compilation keeps the spelling of the source.
     pub disk_names: bool,
+    /// A file of a package's `lib/` that a file outside it imports by its path
+    /// (`../lib/a.dart`) is another library than `package:p/a.dart`, with its
+    /// own classes and variables, as in `dart run`, `dart compile exe` and
+    /// `dart compile js`: on in every compilation. Off, the file is one
+    /// library: the analysis, as `dart analyze`, and the builders.
+    pub libraries_by_uri: bool,
 }
 
 /// Command-line language options: `--language-version x.y` (the current
@@ -283,6 +289,7 @@ impl SdkLayout {
             user_import_errors: HashMap::new(),
             refuses_private_imports: false,
             disk_names: false,
+            libraries_by_uri: false,
         })
     }
 
@@ -372,6 +379,7 @@ impl SdkLayout {
             user_import_errors: HashMap::new(),
             refuses_private_imports: false,
             disk_names: false,
+            libraries_by_uri: false,
         })
     }
 
@@ -410,6 +418,7 @@ impl SdkLayout {
             .ok_or_else(|| format!("{target}.base missing in {}", path.display()))?;
         let mut sdk = Self::load(lib_dir, base)?;
         sdk.refuses_private_imports = true;
+        sdk.libraries_by_uri = true;
         // A target may change whole library entries of its base (another set
         // of patches, `supported: false`), add libraries its platform has and
         // the base does not (`"new": true`, the WebAssembly target's JavaScript

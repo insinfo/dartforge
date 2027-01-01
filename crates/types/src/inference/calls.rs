@@ -3029,10 +3029,15 @@ impl<'a> BodyInferrer<'a> {
             .and_then(|v| self.outline.variables[v.0 as usize].declared_type)
             .unwrap_or(self.core.dynamic_);
         let this = self.class_this_type(c);
+        // An enum without a declared constructor has the implicit `const E()`.
+        let positional: Box<[TypeId]> = match self.program.class(c).kind {
+            dartforge_elements::model::ClassKind::Enum => Box::new([]),
+            _ => Box::new([t]),
+        };
         self.table.intern(Type::Function {
             type_params: Box::new([]),
             ret: this,
-            positional: Box::new([t]),
+            positional,
             optional: Box::new([]),
             named: Box::new([]),
             nullable: false,

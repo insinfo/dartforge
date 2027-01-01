@@ -127,16 +127,18 @@ jobs:
       - save
 
   check:
-    executor: rust
+    executor:
+      name: rust
+      image: cimg/rust:1.86-node
     steps:
       - prepare
       - llvm
+      - llvm
+      - dart_sdk_js
       - run:
-          name: cargo check
-          no_output_timeout: 30m
-          command: >-
-            cargo check --locked --workspace --all-targets --keep-going
-            --features dartforge-emit-native/embedded-llvm,dartforge-cli/native,dartforge-cli/jit
+          name: the native unit tests
+          no_output_timeout: 60m
+          command: bash .ci-tests.sh
       - save
 
   web:

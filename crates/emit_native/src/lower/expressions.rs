@@ -924,15 +924,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     }
                 }
                 // No resolution (closure body, which inference does not
-                // visit yet): the name through the lexical scope — member of the enclosing
-                // class, then the library scope.
-                if let Some(op) = self.read_unresolved_name(sym, span) {
-                    return op;
-                }
-                // A type variable as an expression (`T`): the `Type` object
-                // of the current type argument.
+                // visit yet): the name through the lexical scope — type variable,
+                // member of the enclosing class, then the library scope.
                 if let Some(r) = self.type_variable_recipe(sym) {
                     return self.type_object(&r);
+                }
+                if let Some(op) = self.read_unresolved_name(sym, span) {
+                    return op;
                 }
                 let name_str = self.ctx.symbol_name(sym).to_string();
                 // `dynamic`, `Never` and `Null` are also expressions that

@@ -426,6 +426,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             crate::context::escape_str(self.ctx.symbol_name(class.name))
         );
         let consts: Vec<VariableId> = class.enum_constants.clone();
+        let list_type = self.enum_values_type(cid);
         self.generated_constant(&symbol, true, |b| {
             let mut elements = Vec::with_capacity(consts.len());
             for v in consts {
@@ -433,15 +434,40 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 elements.push((x, 3));
             }
             let l = b.emit(Instruction::AllocList { elements }, Type::Ref);
-            if let Some(list) = b.ctx.core.list_class {
-                let ty = b.recipe_rti(&super::rti::Recipe {
-                    text: format!("C{}<C{}>", b.ctx.id_rti(list), b.ctx.id_rti(cid)),
-                    variables: false,
-                });
+            if let Some(list_type) = list_type {
+                let recipe = b.type_recipe(list_type);
+                let ty = b.recipe_rti(&recipe);
                 b.define_rti(l.clone(), ty);
             }
             l
         })
+    }
+
+    /// The static type of `E.values`: `List<E>`, with a generic enum
+    /// instantiated to bounds.
+    fn enum_values_type(&self, cid: ClassId) -> Option<dartforge_types::table::TypeId> {
+        let class = &self.ctx.program.classes[cid.0 as usize];
+        let getter = self
+            .ctx
+            .interner
+            .lookup("values")
+            .and_then(|s| class.static_members.get(&s))?;
+        Some(self.ctx.outline.functions[getter.0 as usize].return_type)
+    }
+
+    /// The arguments of the raw enum, from the element type of its `values`.
+    fn raw_enum_arguments(&self, cid: ClassId) -> Vec<dartforge_types::table::TypeId> {
+        use dartforge_types::table::Type::Interface;
+        let Some(list) = self.enum_values_type(cid) else {
+            return Vec::new();
+        };
+        let Interface { args, .. } = self.ctx.table.get(list) else {
+            return Vec::new();
+        };
+        match args.first().map(|&e| self.ctx.table.get(e)) {
+            Some(Interface { args, .. }) => args.to_vec(),
+            _ => Vec::new(),
+        }
     }
 
     /// Body of the lazy getter of an enum value: creates the canonical
@@ -518,49 +544,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let params_len = self.ctx.outline.classes[cid.0 as usize].type_params.len();
             // Without written arguments, those that inference gave the
             // constructor call (`v2(y: 2)` is an `EnumAll<num, int>`).
-            let inferred: Option<Vec<dartforge_types::table::TypeId>> = e.constants[index]
-                .arguments
-                .as_ref()
-                .and_then(|a| {
-                    self.ctx
-                        .bodies
-                        .units
-                        .get(unit.0 as usize)?
-                        .instantiation(a.span.start)
-                })
-                .filter(|t| t.len() == params_len)
-                .map(<[dartforge_types::table::TypeId]>::to_vec);
-            let recipe = if let Some(types) = inferred.filter(|_| written_set.is_empty()) {
+            let recipe = if written_set.is_empty() {
+                let types = self
+                    .ctx
+                    .bodies
+                    .units
+                    .get(unit.0 as usize)
+                    .and_then(|b| b.instantiation(e.constants[index].arguments_start()))
+                    .filter(|t| t.len() == params_len)
+                    .map_or_else(|| self.raw_enum_arguments(cid), |t| t.to_vec());
                 let mut r = super::rti::Recipe {
                     text: String::new(),
                     variables: false,
                 };
-                for (i, t) in types.iter().enumerate() {
+                for (i, t) in types.into_iter().enumerate() {
                     if i > 0 {
                         r.text.push(',');
                     }
-                    let x = self.type_recipe(*t);
-                    r.text.push_str(&x.text);
-                    r.variables |= x.variables;
-                }
-                r
-            } else if written_set.is_empty() {
-                let params = self.ctx.outline.classes[cid.0 as usize].type_params.clone();
-                let mut r = super::rti::Recipe {
-                    text: String::new(),
-                    variables: false,
-                };
-                for (i, p) in params.iter().enumerate() {
-                    if i > 0 {
-                        r.text.push(',');
-                    }
-                    // Without a written bound, `dynamic` (instantiate to bounds).
-                    let d = self.ctx.table.param(*p);
-                    if !d.explicit {
-                        r.text.push('D');
-                        continue;
-                    }
-                    let x = self.type_recipe(d.bound);
+                    let x = self.type_recipe(t);
                     r.text.push_str(&x.text);
                     r.variables |= x.variables;
                 }

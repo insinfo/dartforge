@@ -153,8 +153,9 @@ fn set_stack_trace(value: &str) -> Result<(), String> {
 /// (`dartforge_emit_native::DartFlags`). `--optimize` is the profile of
 /// `dart compile exe`: asserts off (unless `--enable-asserts`) and
 /// `dart.vm.product` true; without it, the profile of the corpus oracle
-/// `dart run --enable-asserts` (asserts on, `dart.vm.product` false), which
-/// `run`/JIT and the differential harness keep.
+/// `dart run --enable-asserts` (asserts on, `dart.vm.product` false), which the
+/// differential harness keeps. `run` and `reload` have their own default,
+/// `DartFlags::RUN` (`jit.rs`).
 fn dart_flags(optimize: bool, enable_asserts: bool) -> dartforge_emit_native::DartFlags {
     use dartforge_emit_native::DartFlags;
     if optimize {
