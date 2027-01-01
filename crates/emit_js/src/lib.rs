@@ -975,7 +975,8 @@ pub fn compile_with_options<R>(
             .unwrap_or_else(|| std::path::PathBuf::from("C:/tools/dartsdk-3.6.2/lib")),
     };
     let mut sdk = SdkLayout::load(&sdk_dir, "dartdevc")?;
-    language.apply(&mut sdk);
+    require_supported_sdk(&sdk)?;
+    language.apply(&mut sdk)?;
     sdk.libraries_by_uri = true;
     dartforge_elements::environment::CompilationEnvironment::new(
         dartforge_elements::environment::EnvironmentTarget::JavaScript,
@@ -1398,6 +1399,15 @@ pub fn write_with_options(
     Ok(written)
 }
 
+/// Refuses an SDK whose libraries the JavaScript targets do not compile.
+///
+/// # Errors
+/// Those of [`dartforge_elements::sdk::SdkLayout::require_supported`].
+pub fn require_supported_sdk(sdk: &dartforge_elements::sdk::SdkLayout) -> Result<(), String> {
+    use dartforge_frontend::LanguageVersion;
+    sdk.require_supported("JavaScript", &[LanguageVersion::FLOOR])
+}
+
 /// The development profile's corrections to DDC's `dart_sdk.js`, where its
 /// runtime prints differently from the VM. Each one is an exact text
 /// replacement; a text not found (another SDK) stays as DDC wrote it.
@@ -1512,6 +1522,10 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
             "[_eval](\"IdentityMap.V\")[_as](value);\n    let map = this[_map$];\n    let length = map.size;\n    map.set(key ?? null, value);",
         ),
         (
+            "[_eval](\"IdentityMap.V\")[_as](value$);\n    let map = this[_map];\n    let length = map.size;\n    map.set(key, value$);",
+            "[_eval](\"IdentityMap.V\")[_as](value$);\n    let map = this[_map];\n    let length = map.size;\n    map.set(key ?? null, value$);",
+        ),
+        (
             "    if (this[_map$].has(key)) {\n      return this[_map$].get(key);",
             "    if (this[_map$].has(key ??= null)) {\n      return this[_map$].get(key);",
         ),
@@ -1578,6 +1592,10 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         (
             "          return dart_rti.instanceType(obj);\n        }\n        return dart_rti._Universe",
             "          return dart_rti.instanceType(obj);\n        }\n        if (dart._nativeClassByTag(obj) != null) return dart_rti.instanceType(obj);\n        return dart_rti._Universe",
+        ),
+        (
+            "          return dart_rti.instanceType(obj);\n        }\n        return T$.LegacyJavaScriptObject()",
+            "          return dart_rti.instanceType(obj);\n        }\n        if (dart._nativeClassByTag(obj) != null) return dart_rti.instanceType(obj);\n        return T$.LegacyJavaScriptObject()",
         ),
         (
             "    if (dart.isJsInterop(obj)) return obj[f];",
@@ -1706,6 +1724,12 @@ fn replace_each<'t>(
     for (old, new) in edits {
         if out.contains(old) {
             out = std::borrow::Cow::Owned(out.replacen(old, new, 1));
+        } else if old.contains("$]") {
+            // DDC 3.14 writes some private names without the `$` at the end.
+            let (old, new) = (old.replace("$]", "]"), new.replace("$]", "]"));
+            if out.contains(&old) {
+                out = std::borrow::Cow::Owned(out.replacen(&old, &new, 1));
+            }
         }
     }
     out

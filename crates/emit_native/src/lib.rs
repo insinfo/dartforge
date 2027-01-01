@@ -298,10 +298,11 @@ fn prune_program_hir(
 /// keeps it in the native cache, by version; without `dart`, only the number of the
 /// `version` file (`sqlite3` prints `Platform.version`).
 fn sdk_version(root: &Path) -> Option<String> {
-    let number = std::fs::read_to_string(root.join("version"))
-        .ok()?
-        .trim()
-        .to_string();
+    let number = match std::fs::read_to_string(root.join("version")) {
+        Ok(text) => text.trim().to_string(),
+        // A checkout of the sources.
+        Err(_) => dartforge_elements::sdk::SdkVersion::of_lib(&root.join("lib"))?.to_string(),
+    };
     let saved = cache::native_cache_dir().join(format!("sdk_version_{number}.txt"));
     if let Ok(v) = std::fs::read_to_string(&saved)
         && v.starts_with(&number)
@@ -623,7 +624,7 @@ fn emit_ir_internal(
         None => (None, None, Vec::new()),
     };
     if let Some(v) = options.language_version {
-        sdk.current_version = v;
+        sdk.set_language(v)?;
     }
     for experiment in &options.experiments {
         if !sdk.experiments.contains(experiment) {
@@ -815,6 +816,9 @@ fn emit_ir_internal(
     ctx.enable_asserts = flags.enable_asserts;
     ctx.product = flags.product;
     ctx.library_support = sdk_module::library_support(&sdk);
+    ctx.since_3_14 = sdk
+        .version
+        .is_some_and(|v| v.language >= dartforge_frontend::LanguageVersion::new(3, 14));
     // Production (`--optimize`): the platform constants of the target fold
     // (`lower/platform.rs`); development and the JIT read them at run time.
     ctx.production = options.optimize;
@@ -894,6 +898,7 @@ fn emit_ir_internal(
     hir_module.program_fields = ctx.program_fields();
     hir_module.sdk_records = sdk_module::sdk_records_of(ctx.program);
     hir_module.runtime_cids = sdk_module::runtime_cids(&ctx);
+    hir_module.since_3_14 = ctx.since_3_14;
     // `Platform.version` is `dart:io`'s, which the WebAssembly target does not have.
     hir_module.sdk_version = if crate::target::is_wasm() {
         None

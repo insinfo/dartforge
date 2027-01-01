@@ -150,6 +150,12 @@ impl SdkCache {
         mix(sdk.root.to_string_lossy().as_bytes());
         mix(&std::fs::read(sdk.root.join("libraries.json")).unwrap_or_default());
         mix(&std::fs::read(sdk.root.join("../version")).unwrap_or_default());
+        // The language version the units were parsed with, when it is not the
+        // floor (the key of an SDK at the floor stays as it was).
+        if sdk.platform_features() != dartforge_frontend::LibraryFeatures::floor() {
+            mix(b"platform-language");
+            mix(sdk.platform_features().version().to_string().as_bytes());
+        }
         // Overlay (`load_with_overlay`): each swap and the substitute's
         // content, in a stable order.
         let mut swaps: Vec<(&PathBuf, &PathBuf)> = sdk.replacements.iter().collect();
@@ -276,8 +282,12 @@ impl SdkCache {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
-        // Atomic write: another process may be reading the file.
-        let tmp = path.with_extension(format!("bin.{}", std::process::id()));
+        // Atomic write: another process, or another thread, may be reading or writing the file.
+        let tmp = path.with_extension(format!(
+            "bin.{}.{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         std::fs::write(&tmp, &bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
         if std::fs::rename(&tmp, path).is_err() {
             let _ = std::fs::remove_file(&tmp);
@@ -419,12 +429,8 @@ fn parse(
     let Ok(source) = std::fs::read_to_string(sdk.replacement(path).unwrap_or(path)) else {
         return Ok(None);
     };
-    // `dart:*` is always analyzed at the floor (docs/VERSOES-LINGUAGEM.md, D1).
-    let parsed = dartforge_frontend::parser::parse_with(
-        &source,
-        interner,
-        dartforge_frontend::LibraryFeatures::floor(),
-    );
+    // `dart:*` is analyzed at the version of the SDK (docs/VERSOES-LINGUAGEM.md, D1).
+    let parsed = dartforge_frontend::parser::parse_with(&source, interner, sdk.platform_features());
     if let Some(d) = parsed.diagnostics.first() {
         return Err(format!(
             "{}:{}: {}",

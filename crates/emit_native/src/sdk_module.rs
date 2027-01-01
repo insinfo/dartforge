@@ -124,7 +124,37 @@ pub fn overlay_dir() -> PathBuf {
 
 /// The native SDK: the `vm` section of `lib_dir` with the overlay.
 pub fn load_native_sdk(lib_dir: &Path) -> Result<SdkLayout, String> {
+    // By the version first: the overlay replaces files another SDK may not have.
+    let unpatched = SdkLayout {
+        root: lib_dir.to_path_buf(),
+        version: dartforge_elements::sdk::SdkVersion::of_lib(lib_dir),
+        ..SdkLayout::default()
+    };
+    if crate::target::is_wasm() {
+        unpatched.require_supported("WebAssembly", WASM_SUPPORTED_SDKS)?;
+    } else {
+        unpatched.require_supported("native", SUPPORTED_SDKS)?;
+    }
+    load_overlaid_sdk(lib_dir)
+}
+
+/// [`load_native_sdk`] of an SDK whose version was checked.
+pub(crate) fn load_overlaid_sdk(lib_dir: &Path) -> Result<SdkLayout, String> {
     SdkLayout::load_with_overlay(lib_dir, &overlay_dir(), overlay_target())
+}
+
+/// The SDKs whose libraries the native target compiles.
+const SUPPORTED_SDKS: &[dartforge_frontend::LanguageVersion] =
+    &[dartforge_frontend::LanguageVersion::FLOOR];
+/// The WebAssembly target's own overlay is only for these.
+const WASM_SUPPORTED_SDKS: &[dartforge_frontend::LanguageVersion] =
+    &[dartforge_frontend::LanguageVersion::FLOOR];
+
+/// The version of the SDK at `lib_dir` is one of the WebAssembly target's.
+#[cfg(test)]
+pub(crate) fn wasm_supports(lib_dir: &Path) -> bool {
+    dartforge_elements::sdk::SdkVersion::of_lib(lib_dir)
+        .is_none_or(|v| WASM_SUPPORTED_SDKS.contains(&v.language))
 }
 
 fn resolve_environment(

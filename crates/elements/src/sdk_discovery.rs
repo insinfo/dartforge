@@ -83,9 +83,12 @@ pub fn sdk_lib(path: &Path) -> Result<PathBuf, String> {
     Ok(lib)
 }
 
-/// The `version` file of the SDK whose `lib/` is `lib` (`3.6.2`).
+/// The version of the SDK whose `lib/` is `lib` (`3.6.2`): its `version` file, or
+/// `tools/VERSION` in a checkout of the sources.
 pub fn sdk_version(lib: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(lib.parent()?.join("version")).ok()?;
+    let Ok(text) = std::fs::read_to_string(lib.parent()?.join("version")) else {
+        return crate::sdk::SdkVersion::of_lib(lib).map(|v| v.to_string());
+    };
     let v = text.trim();
     (!v.is_empty()).then(|| v.to_string())
 }

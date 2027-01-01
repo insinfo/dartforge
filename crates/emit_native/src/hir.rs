@@ -89,6 +89,10 @@ pub enum OpSimd {
     /// with NaN, the second operand).
     Min,
     Max,
+    /// The same since Dart 3.14: `minimum` and `maximum` of IEEE 754 (a NaN wins,
+    /// `-0.0` is below `0.0`).
+    MinIeee,
+    MaxIeee,
     /// `max(min(a, hi), lo)`.
     Clamp,
     Neg,
@@ -1412,6 +1416,8 @@ pub struct Module {
     /// Program with the source SDK: the version of the compiled Dart SDK (its
     /// `version` file), which `Platform.version` reports.
     pub sdk_version: Option<String>,
+    /// The libraries are those of Dart 3.14 or newer.
+    pub since_3_14: bool,
     /// Source SDK members rejected in this module: (symbol, reason).
     /// Each one became a function that warns at runtime.
     pub rejected: Vec<(String, String)>,
