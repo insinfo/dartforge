@@ -17,6 +17,17 @@
 #   static   the multitests and the programs with errors to report: what the
 #            official front end refuses must be refused, and nothing else
 #
+# A branch proof/lang-release-<name> adds `jit` and `forge` to them: the round
+# before a version.
+#
+# A branch proof/lang-more-<name> runs the other modes instead, which can hide
+# a defect of their own:
+#   native-gc   the executables of `native`, with a collection before each allocation
+#   native-dev  executables without --optimize, whose asserts are on
+#   jit         `dartforge run`
+#   js-O1, js-O3  production JS at these levels
+#   forge       development JS, against the VM with asserts and dartdevc
+#
 # A part is red only when it did not finish. What differs from the reference
 # is in the summary of the run and in its artifact language-suite. Correctness
 # only: the runners are shared machines, so no time measured here counts.
@@ -44,10 +55,25 @@ jobs:
     name: suite and binaries
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    outputs:
+      # `target:parts` of each target, and the same as the matrix of `suite`.
+      targets: ${{ steps.targets.outputs.targets }}
+      matrix: ${{ steps.targets.outputs.matrix }}
     env:
       CARGO_BUILD_JOBS: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - id: targets
+        run: |
+          case "$GITHUB_REF_NAME" in
+            proof/lang-more-*) targets='native-gc:6 native-dev:4 jit:4 js-O1:3 js-O3:3 forge:3'; features=dartforge-cli/jit ;;
+            proof/lang-release-*) targets='native:4 native-stack:1 js-O2:3 js-O4:3 static:2 jit:4 forge:3'; features=dartforge-cli/native,dartforge-cli/jit ;;
+            *) targets='native:4 native-stack:1 js-O2:3 js-O4:3 static:2'; features=dartforge-cli/native ;;
+          esac
+          echo "FEATURES=$features" >> "$GITHUB_ENV"
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+          for t in $targets; do for i in $(seq "${t#*:}"); do echo "{\"target\":\"${t%:*}\",\"part\":\"$i/${t#*:}\"}"; done; done \
+            | jq -cs '{include: .}' | sed 's/^/matrix=/' >> "$GITHUB_OUTPUT"
       # The development compiler of the target static reads runtime/ddc/dart_sdk.js.
       - uses: ./.github/actions/dart
         with:
@@ -77,7 +103,7 @@ jobs:
           cat list-language-multi.txt list-language-static.txt > part-static.txt
           cp ../../scripts/language-suite-stack.txt part-native-stack.txt
           wc -l part-*.txt
-      - run: cargo build --locked --release -p dartforge-cli -p dartforge-emit-js-production --features dartforge-cli/native
+      - run: cargo build --locked --release -p dartforge-cli -p dartforge-emit-js-production --features "$FEATURES"
       # The runtime's static libraries are in the OUT_DIR of emit_native, at
       # the path the binary knows; tar also keeps the permission to execute.
       - name: Pack
@@ -103,22 +129,8 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: 6
-      matrix:
-        # The number after the slash is the number of parts of the target.
-        include:
-          - { target: native, part: 1/4 }
-          - { target: native, part: 2/4 }
-          - { target: native, part: 3/4 }
-          - { target: native, part: 4/4 }
-          - { target: native-stack, part: 1/1 }
-          - { target: js-O2, part: 1/3 }
-          - { target: js-O2, part: 2/3 }
-          - { target: js-O2, part: 3/3 }
-          - { target: js-O4, part: 1/3 }
-          - { target: js-O4, part: 2/3 }
-          - { target: js-O4, part: 3/3 }
-          - { target: static, part: 1/2 }
-          - { target: static, part: 2/2 }
+      # The parts of each target, from the step `targets`.
+      matrix: ${{ fromJSON(needs.build.outputs.matrix) }}
     env:
       TARGET: ${{ matrix.target }}
       PART: ${{ matrix.part }}
@@ -139,7 +151,7 @@ jobs:
         run: |
           tar -xzf suite.tgz && rm suite.tgz
           mkdir -p target/language-suite/results
-          case "$TARGET" in js-*) list=js;; *) list=$TARGET;; esac
+          case "$TARGET" in js-*|forge) list=js;; native-stack) list=native-stack;; native*|jit) list=native;; *) list=$TARGET;; esac
           echo "list=$list" >> "$GITHUB_OUTPUT"
           echo "part=${PART%/*}-of-${PART#*/}" >> "$GITHUB_OUTPUT"
           echo "DARTFORGE_CACHE_DIR=$PWD/target/language-suite/forge-cache" >> "$GITHUB_ENV"
@@ -162,7 +174,9 @@ jobs:
           }
           case "$TARGET" in
             static) run kernel kernel ;;
-            native*) run vm vm ;;
+            native-dev) run vm vm-asserts --asserts ;;
+            native*|jit) run vm vm ;;
+            forge) run vm vm-asserts --asserts; run ddc ddc ;;
             js-*) run vm vm; run dart2js dart2js --js-level "-${TARGET#js-}" ;;
           esac
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -179,17 +193,22 @@ jobs:
           out="$TARGET-${{ steps.names.outputs.part }}"
           suite() { python3 scripts/run-language-suite.py "$@"; }
           select="--out $out --list target/language-suite/part-$LIST.txt --shard $PART $LIMITS"
+          reference=vm
           case "$TARGET" in
             static) suite static $select ;;
             native) suite native --stack-trace symbolic $select ;;
             native-stack) suite native $select ;;
+            native-gc) DARTFORGE_GC_STRESS=1 suite native --stack-trace symbolic $select --timeout 240 ;;
+            native-dev) reference=vm-asserts; suite native --no-optimize --stack-trace symbolic --ref vm-asserts $select ;;
+            jit) suite jit $select ;;
+            forge) reference=vm-asserts; suite forge --ref vm-asserts $select ;;
             js-*) suite jsprod --js-level "-${TARGET#js-}" $select ;;
           esac 2>&1 | cut -c1-300 | tee counts.txt
           grep -q '"state": "complete"' "target/language-suite/results/$out.run.json" || {
             echo "::error title=$TARGET $PART::$(tail -1 counts.txt)"; exit 1; }
           mkdir -p report
           mv counts.txt "report/$out.counts.txt"
-          suite report "$out" > "report/$out.differences.txt"
+          suite report "$out" --ref "$reference" > "report/$out.differences.txt"
           [ "$TARGET" != static ] || cp target/language-suite/results/kernel.json "report/$out.reference.json"
           cp "target/language-suite/results/$out.json" "target/language-suite/results/$out.run.json" report/
           { echo "### $TARGET $PART"; echo '```text'; head -c 60000 "report/$out.differences.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -204,7 +223,7 @@ jobs:
 
   differences:
     name: what differs
-    needs: suite
+    needs: [build, suite]
     if: always() && needs.suite.result != 'skipped' && needs.suite.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -214,16 +233,20 @@ jobs:
           pattern: part-*
           path: parts
           merge-multiple: true
-      - name: One list for all the targets
+      - name: One list for the targets
+        env:
+          TARGETS: ${{ needs.build.outputs.targets }}
         run: |
           set -euo pipefail
           shopt -s nullglob
-          for target in native native-stack js-O2 js-O4 static; do
+          # Every target that was asked for, also one without a result.
+          for asked in $TARGETS; do
+            target=${asked%:*}; parts=${asked#*:}
             files=(parts/$target-[0-9]*.differences.txt)
-            [ ${#files[@]} -gt 0 ] || { echo "== $target: no part finished"; echo; continue; }
+            [ ${#files[@]} -gt 0 ] || { echo "== $target: 0 of $parts parts finished"; echo; continue; }
             programs=$(awk '/^== /{for (i = 1; i < NF; i++) if ($(i + 1) == "programs,") n += $i} END{print n + 0}' "${files[@]}")
             differ=$(awk '/^== /{n += $(NF - 1)} END{print n + 0}' "${files[@]}")
-            echo "== $target: ${#files[@]} parts, $programs programs, $differ differ"
+            echo "== $target: ${#files[@]} of $parts parts finished, $programs programs, $differ differ"
             grep -hv '^== ' "${files[@]}" || true
             echo
           done > differences.txt
