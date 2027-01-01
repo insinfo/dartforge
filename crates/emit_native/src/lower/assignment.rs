@@ -486,7 +486,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             (ast::AssignOp::Compound(b), Rhs::Expr(e)) => {
                 let cur = self.read_local_by_name(sym).expect("local SIMD");
+                let own = self
+                    .active_compound
+                    .and_then(|e| self.extension_operator(e));
                 let simd_op = match (b, k) {
+                    // The operator of an extension or of an extension type.
+                    _ if own.is_some() => None,
                     (ast::BinaryOp::Add, _) => Some(OpSimd::Add),
                     (ast::BinaryOp::Sub, _) => Some(OpSimd::Sub),
                     (ast::BinaryOp::Mul, Type::V4F32 | Type::V2F64) => Some(OpSimd::Mul),

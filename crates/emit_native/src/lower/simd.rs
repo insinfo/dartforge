@@ -15,6 +15,7 @@
 
 use super::fn_builder::FnBuilder;
 use crate::hir::*;
+use dartforge_elements::model::ClassId;
 use dartforge_frontend::ast::{self, BinaryOp, ExprId, ExprKind, UnaryOp};
 use dartforge_types::TypeId;
 use dartforge_types::resolved::Resolved;
@@ -65,6 +66,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         else {
             return None;
         };
+        self.simd_class(*class)
+    }
+
+    /// The unboxed vector of the SIMD class `class` of `dart:typed_data`.
+    fn simd_class(&self, class: ClassId) -> Option<Type> {
         let c = &self.ctx.program.classes[class.0 as usize];
         if self.ctx.program.library(c.library).uri != "dart:typed_data" {
             return None;
@@ -95,13 +101,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 };
                 u8::try_from(v).ok()
             }
-            ExprKind::Property { target, name, .. } => {
-                let ExprKind::Identifier(c) = &ast.expr(*target).kind else {
+            ExprKind::Property { name, .. } => {
+                let Some(Resolved::Member { class, .. }) = self.ctx.get_resolved(self.unit_id, e)
+                else {
                     return None;
                 };
-                if !matches!(self.ctx.symbol_name(c.sym), "Float32x4" | "Int32x4") {
-                    return None;
-                }
+                self.simd_class(*class)?;
                 let name_str = self.ctx.symbol_name(name.sym);
                 let lanes: Vec<u8> = name_str.chars().map(lane).collect::<Option<_>>()?;
                 if lanes.len() != 4 {
@@ -566,7 +571,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 target,
                 index,
                 null_aware: false,
-            } => {
+            } if self.extension_operator(e).is_none() => {
                 if let Some(ix) = self.indexable(self.ctx.get_type(self.unit_id, *target))
                     && let super::typed_items::Indexable::Simd { .. } = ix
                 {
@@ -685,8 +690,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 else {
                     return None;
                 };
+                // The lane getter of an extension type over the vector is its own.
                 if lane(self.ctx.symbol_name(l.sym).chars().next()?)? != i
                     || self.ctx.symbol_name(l.sym).len() != 1
+                    || self.accesses_extension(ast, *p)
                 {
                     return None;
                 }
