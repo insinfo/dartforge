@@ -7965,7 +7965,11 @@ impl<'a> LlvmEmitter<'a> {
             .any(|(_, i, _)| match i {
                 Instruction::CallRuntime { name, .. }
                 | Instruction::DeclaredFieldCall { name, .. } => {
+                    // A native that runs Dart only to build its error never comes
+                    // back to this function: no recursion passes through it.
                     externs::effects_of(name).calls_dart
+                        && !dartforge_runtime::arc::NATIVES_SCOPING_THEIR_DART
+                            .contains(&name.as_str())
                 }
                 Instruction::StoreGlobal { .. }
                 | Instruction::CallStatic { .. }

@@ -26,7 +26,7 @@ mod mem2reg;
 pub(crate) mod operands;
 mod representation_constants;
 pub(crate) mod scc;
-mod simplify;
+pub(crate) mod simplify;
 pub(crate) mod stack_need;
 mod tables;
 
