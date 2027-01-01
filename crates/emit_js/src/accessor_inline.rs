@@ -22,7 +22,8 @@
 //!   its own) and each read goes through the same emission as written by
 //!   hand, so a nested trivial getter is inlined too. The receiver is
 //!   evaluated once, at the same point: the body must mention `this` once, or
-//!   the receiver must be `this` or a local; a body that evaluates something
+//!   the receiver must be `this` or a local (only `this` when a read of the
+//!   body may run code that assigns the local); a body that evaluates something
 //!   before `this` (an operation) needs such a receiver as well. A getter with
 //!   `@pragma('dart2js:never-inline')` (or `noInline`) is left alone, and so
 //!   is one whose body needs an implicit cast (the read's type must be a
@@ -85,6 +86,11 @@ struct Getter {
     chain: bool,
     /// How many times the body evaluates `this`.
     this_uses: u32,
+    /// Every read of the body is of a plain field, or of a getter like this
+    /// one: no code of the program runs between two of them.
+    pure: bool,
+    /// The body evaluates `this` after a read that may run code of the program.
+    this_after_code: bool,
 }
 
 /// An inlinable setter body: `target = parameter`.
@@ -306,18 +312,73 @@ const OPERATORS: [BinaryOp; 9] = [
     BinaryOp::GtEq,
 ];
 
+/// What [`shape`] counts in a body.
+struct Count {
+    nodes: u32,
+    /// The evaluations of `this`.
+    this_uses: u32,
+    /// No read runs code of the program.
+    pure: bool,
+    /// An evaluation of `this` comes after one that may run such code.
+    this_after_code: bool,
+}
+
+impl Count {
+    fn new() -> Count {
+        Count {
+            nodes: 0,
+            this_uses: 0,
+            pure: true,
+            this_after_code: false,
+        }
+    }
+
+    /// One more evaluation of `this`; the body is visited in the order in which
+    /// it runs.
+    fn this(&mut self) {
+        self.this_uses += 1;
+        self.this_after_code |= !self.pure;
+    }
+}
+
+/// Whether the read of an instance member runs no code of the program: a plain
+/// field, or the only target of an inlinable getter whose reads are such.
+fn effect_free_read(ctx: &Ctx, member: MemberRef) -> bool {
+    let (class, field, fid) = match member {
+        MemberRef::Variable(v) => (ctx.program.variable(v).class, Some(v), None),
+        MemberRef::Function(f) => {
+            let fun = ctx.program.function(f);
+            (fun.class, fun.variable, Some(f))
+        }
+    };
+    let Some(class) = class else { return false };
+    if let Some(v) = field {
+        return plain_field(ctx, class, v);
+    }
+    let Some(fid) = fid.filter(|&f| ctx.program.function(f).kind == FunctionKind::Getter) else {
+        return false;
+    };
+    let receiver = Ty::Iface {
+        class,
+        args: vec![],
+        nullable: false,
+    };
+    getter(ctx, fid).is_some_and(|g| g.pure)
+        && single_target(ctx, &receiver, class, &[ctx.program.function(fid).name])
+}
+
 /// Checks the shape of a getter body: `Some(chain)` when it is inlinable,
 /// counting the nodes and the evaluations of `this`.
-fn shape(ctx: &Ctx, unit: UnitId, e: ExprId, nodes: &mut u32, this_uses: &mut u32) -> Option<bool> {
-    *nodes += 1;
-    if *nodes > MAX_NODES {
+fn shape(ctx: &Ctx, unit: UnitId, e: ExprId, count: &mut Count) -> Option<bool> {
+    count.nodes += 1;
+    if count.nodes > MAX_NODES {
         return None;
     }
     let ast = &ctx.program.unit(unit).ast;
     match &ast.expr(e).kind {
-        ExprKind::Parenthesized(x) => shape(ctx, unit, *x, nodes, this_uses),
+        ExprKind::Parenthesized(x) => shape(ctx, unit, *x, count),
         ExprKind::This => {
-            *this_uses += 1;
+            count.this();
             Some(true)
         }
         ExprKind::Identifier(_) => match resolved(ctx, unit, e)? {
@@ -329,7 +390,8 @@ fn shape(ctx: &Ctx, unit: UnitId, e: ExprId, nodes: &mut u32, this_uses: &mut u3
                 if is_static(ctx, *member) {
                     const_static(ctx, *member).then_some(false)
                 } else {
-                    *this_uses += 1;
+                    count.this();
+                    count.pure &= effect_free_read(ctx, *member);
                     Some(true)
                 }
             }
@@ -349,7 +411,9 @@ fn shape(ctx: &Ctx, unit: UnitId, e: ExprId, nodes: &mut u32, this_uses: &mut u3
                     const_static(ctx, *member).then_some(false)
                 } else {
                     // The receiver of a read is itself a chain.
-                    shape(ctx, unit, *target, nodes, this_uses)?.then_some(true)
+                    let chain = shape(ctx, unit, *target, count)?;
+                    count.pure &= effect_free_read(ctx, *member);
+                    chain.then_some(true)
                 }
             }
             _ => None,
@@ -360,8 +424,12 @@ fn shape(ctx: &Ctx, unit: UnitId, e: ExprId, nodes: &mut u32, this_uses: &mut u3
         }
         ExprKind::Bool(_) | ExprKind::Null => Some(false),
         ExprKind::Binary { op, left, right } if OPERATORS.contains(op) => {
-            shape(ctx, unit, *left, nodes, this_uses)?;
-            shape(ctx, unit, *right, nodes, this_uses)?;
+            shape(ctx, unit, *left, count)?;
+            shape(ctx, unit, *right, count)?;
+            // The operator of any other class is code of the program.
+            count.pure &= (ctx.bodies.units.get(unit.0 as usize))
+                .and_then(|u| u.get_type(*left))
+                .is_some_and(|t| ctx.is_js_primitive(&ctx.ty_of(t).non_null()));
             Some(false)
         }
         _ => None,
@@ -372,14 +440,18 @@ fn getter(ctx: &Ctx, fid: FunctionElementId) -> Option<Getter> {
     if let Some(g) = ctx.accessor_memo.borrow().getters.get(&fid) {
         return *g;
     }
+    // A getter that reads itself does not get past this entry.
+    ctx.accessor_memo.borrow_mut().getters.insert(fid, None);
     let found = body_expr(ctx, fid).and_then(|(unit, expr)| {
-        let (mut nodes, mut this_uses) = (0, 0);
-        let chain = shape(ctx, unit, expr, &mut nodes, &mut this_uses)?;
+        let mut count = Count::new();
+        let chain = shape(ctx, unit, expr, &mut count)?;
         Some(Getter {
             unit,
             expr,
             chain,
-            this_uses,
+            this_uses: count.this_uses,
+            pure: count.pure,
+            this_after_code: count.this_after_code,
         })
     });
     ctx.accessor_memo.borrow_mut().getters.insert(fid, found);
@@ -429,8 +501,7 @@ fn setter(ctx: &Ctx, fid: FunctionElementId) -> Option<Setter> {
                 null_aware: false,
                 ..
             } => {
-                let (mut nodes, mut this_uses) = (0, 0);
-                if shape(ctx, unit, *chain, &mut nodes, &mut this_uses) != Some(true) {
+                if shape(ctx, unit, *chain, &mut Count::new()) != Some(true) {
                     return why("target chain", name);
                 }
             }
@@ -641,6 +712,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         Some(Js::prim(format!("({}[{store}] ?? {js})", recv.code)))
     }
 
+    /// The body of `fid` gives a value of type `got` where it needs a `want`
+    /// with no check: the type proves it, or the function trusts its implicit
+    /// casts. `dynamic`, alone or inside a type, proves nothing (JS141).
+    fn fits_unchecked(&self, fid: FunctionElementId, got: &Ty, want: &Ty) -> bool {
+        self.ctx.proves_subtype(got, want)
+            || (!crate::checks::Checks::of_function(self.ctx, fid).downcasts
+                && self.ctx.fits_with_check(got, want))
+    }
+
     /// `recv.name` through the getter of `m` (of type `ty`), written in place
     /// when it is trivial and the only target.
     pub(crate) fn inline_getter(
@@ -660,6 +740,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if (!g.chain || g.this_uses != 1) && !pure_receiver(recv) {
             return None;
         }
+        // The body reads the receiver again after a getter that may assign the
+        // variable that holds it.
+        if g.this_after_code && !matches!(recv.code.as_str(), "this" | "t$this") {
+            return None;
+        }
         let name = self.ctx.program.function(fid).name;
         if !single_target(self.ctx, recv_ty, m.class, &[name]) {
             return None;
@@ -667,7 +752,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let this_ty = self.ctx.as_super(&recv_ty.non_null(), m.class)?;
         let (js, got) =
             self.in_body_of(g.unit, m.class, |s| s.inline_expr(g.expr, recv, &this_ty))?;
-        self.ctx.is_subtype(&got, ty).then(|| (js, ty.clone()))
+        self.fits_unchecked(fid, &got, ty).then(|| (js, ty.clone()))
     }
 
     /// `recv.name = v` through a setter, written in place when it is trivial
@@ -746,7 +831,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             if !same_declaration(e.ctx, target.kind, *member) {
                 return why("another field declaration", name);
             }
-            if !e.ctx.is_subtype(&param_ty, &e.ctx.member_ty(&target)) {
+            if !e.fits_unchecked(fid, &param_ty, &e.ctx.member_ty(&target)) {
                 return why("value type", name);
             }
             if let Some(js) = e.inline_setter(&chain, &chain_ty, &field, v) {

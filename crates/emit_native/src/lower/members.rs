@@ -1733,6 +1733,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         (target != fid).then_some((target, concrete))
     }
 
+    /// The factory `fid` redirects to a constructor of a deferred library: its
+    /// body checks that the library is loaded, so the call goes through it.
+    fn redirects_to_deferred(&self, fid: usize) -> bool {
+        let FunctionRef::Constructor { unit, member } = self.ctx.program.functions[fid].node else {
+            return false;
+        };
+        let MemberKind::Constructor(c) = &self.ctx.program.unit(unit).ast.member(member).kind
+        else {
+            return false;
+        };
+        c.redirect.as_ref().is_some_and(|r| {
+            dartforge_types::redirection::deferred_prefix(self.ctx.program, unit, r).is_some()
+        })
+    }
+
     /// Matches evaluated arguments with the parameters of `fid`: positional ones in
     /// order, named ones by name, missing ones by the default value (N5).
     pub fn match_args(&mut self, fid: usize, evaluated: &[Evaluated]) -> Vec<Operand> {
@@ -1975,29 +1990,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         } else {
             Operand::Constant(Constant::Int(0))
         };
-        // The VM's forwarder passes all the parameters of the member,
-        // with the defaults of the omitted optional ones.
-        let complete_set: Vec<Evaluated> = if matches!(ty, AccessKind::Call) {
-            let values = self.match_args(decl_fid, evaluated);
-            self.ctx.outline.functions[decl_fid]
-                .parameters
-                .iter()
-                .zip(values)
-                .map(|(p, v)| {
-                    (
-                        if p.kind == ParameterKind::Named {
-                            p.external_name
-                        } else {
-                            None
-                        },
-                        v,
-                    )
-                })
-                .collect()
-        } else {
-            evaluated.to_vec()
-        };
-        let r = self.call_by_selector_with_tuple(recv, s, &complete_set, tuple);
+        // Only the arguments of the call: whoever answers fills in the omitted
+        // ones with its own defaults, which may not be those of `decl_fid`. The
+        // `noSuchMethod` forwarder has the defaults of the member it forwards.
+        let r = self.call_by_selector_with_tuple(recv, s, evaluated, tuple);
         if ret == Type::Void {
             Operand::Constant(Constant::Null)
         } else {
@@ -2377,6 +2373,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             && explicit_rti.is_none()
             && explicit_tuple.is_none()
             && !self.generic_class(cid_ctor)
+            && !self.redirects_to_deferred(fid)
             && let Some((target, target_concrete)) = self.redirected_target(fid)
             && let Some(target_class) = target_concrete.or(self.ctx.program.functions[target].class)
             && !self.generic_class(target_class)

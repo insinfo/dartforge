@@ -939,23 +939,28 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     (None, name[0].sym)
                 };
                 let n = self.name(sym);
-                if lib.is_none() {
-                    match n {
-                        "dynamic" => return Ty::Dynamic,
-                        "void" => return Ty::Void,
-                        "Never" => return if nullable { Ty::Null } else { Ty::Never },
-                        "Null" => return Ty::Null,
-                        _ => {}
-                    }
-                    if let Some(p) = self.type_param_by_name(n) {
-                        return p.with_nullable(nullable);
-                    }
-                }
                 let binding = match lib {
                     Some(p) => self.ctx.program.lookup_prefixed_in_unit(self.unit, p, sym),
                     None => self.ctx.program.lookup_in_unit(self.unit, sym),
                 };
-                match binding.and_then(|b| b.getter) {
+                let element = binding.and_then(|b| b.getter);
+                if lib.is_none()
+                    && let Some(p) = self.type_param_by_name(n)
+                {
+                    return p.with_nullable(nullable);
+                }
+                // `dart:core`'s names without an element; a declaration of the program
+                // with the name comes first (`class Never {}`).
+                match (element, n) {
+                    (None, "dynamic") => return Ty::Dynamic,
+                    (None, "void") => return Ty::Void,
+                    (None, "Never") => return if nullable { Ty::Null } else { Ty::Never },
+                    (Some(Element::Class(c)), _) if Some(c) == self.ctx.core.null_class => {
+                        return Ty::Null;
+                    }
+                    _ => {}
+                }
+                match element {
                     Some(Element::Class(c)) => {
                         let class = self.ctx.program.class(c);
                         if class.kind == dartforge_elements::model::ClassKind::ExtensionType
@@ -984,40 +989,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             let t = self.ctx.denoted_type(c, args);
                             return if nullable { t.with_nullable(true) } else { t };
                         }
-                        let nparams = self.ctx.class_params[c.0 as usize].len();
-                        let mut args = args;
-                        while args.len() < nparams {
-                            // Raw type: instantiation to bounds. The implicit
-                            // bound (`class C<T>`) gives `dynamic`, not the
-                            // `Object?` the outline records; a written one gives
-                            // itself (`instanciar_para_limites` of the shared
-                            // inference).
-                            let p = &self.ctx.class_params[c.0 as usize][args.len()];
-                            let explicit = self
-                                .ctx
-                                .table
-                                .param(dartforge_types::table::TypeParamId(p.id))
-                                .explicit;
-                            // A bound that references the class's own parameters
-                            // (`class A<E extends A<E>>`): they count as `dynamic`
-                            // in the bound (raw `A` is `A<A<dynamic>>`), otherwise
-                            // the recipe references an out-of-scope parameter and
-                            // the rti recurses forever.
-                            let bound = if p.bound.mentions_params() {
-                                let map: HashMap<u32, Ty> = self.ctx.class_params[c.0 as usize]
-                                    .iter()
-                                    .map(|q| (q.id, Ty::Dynamic))
-                                    .collect();
-                                p.bound.subst(&map)
-                            } else {
-                                (*p.bound).clone()
-                            };
-                            args.push(if p.bound.is_dynamic() || !explicit {
-                                Ty::Dynamic
-                            } else {
-                                bound
-                            });
-                        }
+                        // A raw type (`C` for `class C<T extends num>`).
+                        let args = if args.is_empty() {
+                            self.ctx.this_ty_default(c).args().to_vec()
+                        } else {
+                            args
+                        };
                         Ty::Iface {
                             class: c,
                             args,
@@ -1026,10 +1003,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                     Some(Element::Typedef(tid)) => {
                         let data = &self.ctx.outline.typedefs[tid.0 as usize];
-                        let mut map = HashMap::default();
-                        for (p, a) in data.type_params.iter().zip(args.iter()) {
-                            map.insert(p.0, a.clone());
-                        }
+                        let args = if args.is_empty() {
+                            self.ctx.typedef_defaults(tid)
+                        } else {
+                            args
+                        };
+                        let ids = data.type_params.iter().map(|p| p.0);
+                        let map: HashMap<u32, Ty> = ids.zip(args).collect();
                         let t = self.ctx.ty_of(data.target_type).subst_prop(&map);
                         if nullable { t.with_nullable(true) } else { t }
                     }
@@ -2092,7 +2072,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 }
                 self.pending_promotions.clear();
                 self.negated_promotions.clear();
-                let (cjs, _) = self.emit_cond(*condition);
+                let cjs = self.emit_cond(*condition).0.code;
                 let promos = std::mem::take(&mut self.pending_promotions);
                 let neg_promos = std::mem::take(&mut self.negated_promotions);
                 // Constant condition (typical of `const bool.fromEnvironment`):
@@ -2135,7 +2115,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 }
             }
             StmtKind::While { condition, body } => {
-                let (cjs, _) = self.emit_cond(*condition);
+                let cjs = self.emit_cond(*condition).0.code;
                 crate::open_block!(self.w, "while ({cjs}) {{");
                 self.push_scope();
                 self.continue_scopes.push(None);
@@ -2151,7 +2131,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 self.emit_stmt(*body);
                 self.continue_scopes.pop();
                 self.pop_scope();
-                let (cjs, _) = self.emit_cond(*condition);
+                let cjs = self.emit_cond(*condition).0.code;
                 crate::close_block!(self.w, "}} while ({cjs});");
             }
             StmtKind::For {
@@ -2225,7 +2205,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 if let Some(plan) = plan {
                     self.w.open(&format!("if ({}) {{", plan.guard));
                     let saved = std::mem::replace(&mut self.typed_loop_raw, plan.raw);
-                    let cond_js = self.emit_cond(condition.unwrap()).0;
+                    let cond_js = self.emit_cond(condition.unwrap()).0.code;
                     self.emit_loop_label(label.as_deref());
                     self.w.open(&format!(
                         "for ({init_js}; {cond_js}; {}) {{",
@@ -2242,7 +2222,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                     self.w.open("else {");
                 }
                 let cond_js = match condition {
-                    Some(c) => self.emit_cond(*c).0,
+                    Some(c) => self.emit_cond(*c).0.code,
                     None => String::new(),
                 };
                 self.emit_loop_label(label.as_deref());
@@ -2449,7 +2429,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 if crate::own_sdk::omit_assert(self.ctx, self.lib) {
                     return;
                 }
-                let (cjs, _) = self.emit_cond(*condition);
+                let cjs = self.emit_cond(*condition).0.code;
                 let msg = match message {
                     Some(m) => self.emit_expr(*m, None).0.code,
                     None => "null".to_string(),
@@ -2474,19 +2454,20 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
     }
 
     /// Boolean condition (with `dart.test` when the type is not a strict `bool`).
-    pub fn emit_cond(&mut self, e: ExprId) -> (String, Ty) {
+    pub fn emit_cond(&mut self, e: ExprId) -> (Js, Ty) {
         let (js, ty) = self.emit_expr(e, Some(&self.ctx.t_bool()));
-        if self.ctx.is_bool(&ty) {
-            (js.code, ty)
+        let js = if self.ctx.is_bool(&ty) {
+            js
         } else if !self.checks.downcasts {
             // A trusted condition (`-O3`, `dart2js:downcast:trust`): no
             // check, and only `true` is true, as `dart2js` compiles it.
-            (format!("({} === true)", js.at(crate::js::P_EQ)), ty)
+            Js::prim(format!("({} === true)", js.at(crate::js::P_EQ)))
         } else if ty.is_class(self.ctx.bool_) {
-            (format!("dart.test({})", js.code), ty)
+            Js::prim(format!("dart.test({})", js.code))
         } else {
-            (format!("dart.dtest({})", js.code), ty)
-        }
+            Js::prim(format!("dart.dtest({})", js.code))
+        };
+        (js, ty)
     }
 
     fn emit_var_list(&mut self, list: &ast::VariableList) {
@@ -2730,7 +2711,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
         }
         self.w.close("}");
         if let Some(c) = condition {
-            let (cjs, _) = self.emit_cond(c);
+            let cjs = self.emit_cond(c).0.code;
             crate::emit_line!(self.w, "if (!({cjs})) break;");
         }
         self.push_scope();

@@ -212,6 +212,28 @@ const PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
   }
 "##,
     ),
+    // `RegExp.allMatches` steps over the pair at the end of an empty match, as
+    // on the VM. It looked at the position where the search began: from the
+    // middle of a pair, where the match is before that position, it never
+    // ended (JS209; the development profile has the same correction,
+    // `patch_dart_sdk`).
+    (
+        None,
+        "_internal/js_dev_runtime/private/regexp_helper.dart",
+        r#"              _nextIndex + 1 < string.length &&
+              _isLeadSurrogate(string.codeUnitAt(_nextIndex)) &&
+              _isTrailSurrogate(string.codeUnitAt(_nextIndex + 1))) {"#,
+        r#"              nextIndex + 1 < string.length &&
+              _isLeadSurrogate(string.codeUnitAt(nextIndex)) &&
+              _isTrailSurrogate(string.codeUnitAt(nextIndex + 1))) {"#,
+    ),
+    // The same search gives `String.indexOf` a position before its start.
+    (
+        None,
+        "_internal/js_dev_runtime/private/js_string.dart",
+        "      return (match == null) ? -1 : match.start;\n    }\n    var length = this.length;",
+        "      return (match == null)\n          ? -1\n          : match.start < start\n              ? start\n              : match.start;\n    }\n    var length = this.length;",
+    ),
     // `dart:developer` in production, as in the `developer_patch.dart` of
     // dart2js (3.6.2 and 3.14.5): `inspect` and `log` print nothing, an
     // extension is registered without a debugger attached (twice is an error),
@@ -1321,6 +1343,61 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
         "    future._thenAwait(thenCallback, errorCallback);\n",
         "    future._thenAwaitDynamic(thenCallback, errorCallback);\n",
     ),
+    // JS116. The continuation of an `await` received by the `then` of a future
+    // written by the user takes the type argument of that future, as on the VM
+    // (`_SuspendState._awaitUserDefinedFuture`): `then` cannot cast it to
+    // `Function(dynamic)` nor call it dynamically with a value of another
+    // type. dart2js gives a `(dynamic) => void` and the ill-typed value goes on
+    // (UP51). A library future already guarantees its value: its branch is
+    // the same, and this one is a function of its own. It names the function of
+    // `dart:_runtime`, which the emitter writes in place: the text of the one of
+    // `dart:_internal` calls it, and nothing defines it.
+    //
+    // An error that `then` throws leaves the function through the `await`;
+    // on the VM the function has already suspended, so its future completes
+    // at once and not in a microtask (`_SuspendState._handleException`): the
+    // error carries the mark that `_asyncRethrow` reads.
+    (
+        None,
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "    show JS, JS_RAW_EXCEPTION, JSExportName, RAW_DART_FUNCTION_REF;\n",
+        "    show JS, JS_RAW_EXCEPTION, JSExportName, RAW_DART_FUNCTION_REF, TYPE_REF;\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "    object.then(thenCallback, onError: errorCallback);\n",
+        "    _awaitUserFuture(object, thenCallback, errorCallback);\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "  completer.completeError(dart.getThrown(object)!, dart.stackTrace(object));\n",
+        "  if (JS<bool>('!', '#.\\$fromThen === true', object)) completer.isSync = true;\n  completer.completeError(dart.getThrown(object)!, dart.stackTrace(object));\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "typedef _WrappedAsyncBody = void Function(int errorCode, Object? result);\n",
+        r#"typedef _WrappedAsyncBody = void Function(int errorCode, Object? result);
+
+/// `await` on a future that is not a [_Future].
+void _awaitUserFuture(Future object, Function next, Function onError) {
+  try {
+    object.then(
+        unsafeCast(dart.fn(JS('', '(value) => #(value)', next),
+            dart.extractTypeArguments<Future>(object, _continuationType))),
+        onError: onError);
+  } catch (_) {
+    JS('', 'Object(#).\$fromThen = true', JS_RAW_EXCEPTION());
+    rethrow;
+  }
+}
+
+/// The type of the function that continues an `await` on a `Future<T>`.
+Object? _continuationType<T>() => TYPE_REF<dynamic Function(T)>();
+"#,
+    ),
     // In the root zone, `registerBinaryCallback` returns its callback: the
     // body of every `async` invocation was a `dart.fn` closure (with its
     // rti) around the protected step, made through `Zone.current`'s
@@ -1421,9 +1498,10 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
     // instead of a JavaScript `Set`: an integer element is an element
     // lookup, as in the `LinkedHashSet` of dart2js (`docs/JS-PRODUCAO-VELOCIDADE.md` §12). Its
     // own iterator walks the cells and checks the modification count before
-    // each step, as the `Set`-based one did. Equality is the one of the
-    // JavaScript `Set` (`SameValueZero`): a `NaN` element is found again and
-    // `-0.0` is `0` (the set keeps `0`).
+    // each step, as the `Set`-based one did. `-0.0` is `0` (the set keeps
+    // `0`). A `NaN` equals no element, itself included, as in dart2js
+    // (`identical` is `===`): its cell is in the list only, so each `add`
+    // inserts one more and none is found again.
     (
         Some("DARTFORGE_JSPROD_IDENTITY_SET_CELLS"),
         "_internal/js_dev_runtime/private/identity_hash_set.dart",
@@ -1561,6 +1639,10 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
     }
     var t = _rest ??= JS('', 'new Map()');
     if (JS('', '#.get(#)', t, element) != null) return false;
+    if (JS<bool>('!', '# !== #', element, element)) {
+      _link(element);
+      return true;
+    }
     if (element == null) {
       var c = _link(null);
       JS('', '#.set(null, #)', t, c);
@@ -1666,6 +1748,81 @@ final class _IdentitySetIterator<E> implements Iterator<E> {
   }
 }
 "##,
+    ),
+    // The JavaScript `Set` and `Map` behind the other sets and maps compare
+    // with `SameValueZero`: they found a `NaN` again and kept one. In dart2js
+    // a `NaN` equals no element, so the set keeps each one added and finds
+    // none, and the same goes for the keys of a map. An object stands for each
+    // of them in the JavaScript collection, whose `values` or `keys` and
+    // `entries`, the only ways its elements are read, give the `NaN` back. A
+    // collection without `NaN` runs the code of before.
+    (
+        None,
+        "_internal/js_dev_runtime/private/linked_hash_map.dart",
+        "/// A linked hash map implementation based on ES6 Map.\n",
+        r##"/// What stands for one more `NaN` in the JavaScript set or map [table].
+_nanKey(table) => JS('', r'''((t) => {
+  let Nan = t.$nan;
+  if (Nan === void 0) {
+    Nan = t.$nan = class {};
+    let real = (x) => x instanceof Nan ? NaN : x;
+    let wrap = (read, f) => function*() {
+      for (let x of read.call(t)) yield f(x);
+    };
+    if (t instanceof Map) {
+      t.keys = wrap(t.keys, real);
+      t.entries = wrap(t.entries, (e) => [real(e[0]), e[1]]);
+    } else {
+      t.values = wrap(t.values, real);
+    }
+  }
+  return new Nan();
+})(#)''', table);
+
+/// A linked hash map implementation based on ES6 Map.
+"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/linked_hash_set.dart",
+        "    } else if (JS<bool>('!', '#.has(#)', map, key)) {\n      return false;\n    }\n    JS('', '#.add(#)', map, key);\n",
+        "    } else if (JS<bool>('!', '#.has(#)', map, key)) {\n      return false;\n    }\n    JS('', '#.add(#)', map,\n        JS<bool>('!', '# === #', key, key) ? key : _nanKey(map));\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/linked_hash_set.dart",
+        "      JS('', '#.add(#)', map, key);\n    }\n    if (length != ",
+        "      JS('', '#.add(#)', map,\n          JS<bool>('!', '# === #', key, key) ? key : _nanKey(map));\n    }\n    if (length != ",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/linked_hash_map.dart",
+        "        key = putLinkedMapKey(key, keyMap);\n      }\n      JS('', '#.set(#, #)', map, key, value);\n",
+        "        key = putLinkedMapKey(key, keyMap);\n      }\n      JS('', '#.set(#, #)', map,\n          JS<bool>('!', '# === #', key, key) ? key : _nanKey(map), value);\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/linked_hash_map.dart",
+        "      JS('', '#.set(#, #)', _map, key, value);\n",
+        "      JS('', '#.set(#, #)', _map,\n          JS<bool>('!', '# === #', key, key) ? key : _nanKey(_map), value);\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/linked_hash_map.dart",
+        "    int length = JS('', '#.size', map);\n    JS('', '#.set(#, #)', map, key, value);\n",
+        "    int length = JS('', '#.size', map);\n    JS('', '#.set(#, #)', map,\n        JS<bool>('!', '# === #', key, key) ? key : _nanKey(map), value);\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/linked_hash_map.dart",
+        "      value = JS('', 'null');\n    }\n    JS('', '#.set(#, #)', map, key, value);\n",
+        "      value = JS('', 'null');\n    }\n    JS('', '#.set(#, #)', map,\n        JS<bool>('!', '# === #', key, key) ? key : _nanKey(map), value);\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/linked_hash_map.dart",
+        "    V value = ifAbsent();\n    if (JS<bool>('!', '# === void 0', value)) value = JS<V>('', '#', null);\n    JS('', '#.set(#, #)', map, key, value);\n",
+        "    V value = ifAbsent();\n    if (JS<bool>('!', '# === void 0', value)) value = JS<V>('', '#', null);\n    JS('', '#.set(#, #)', map,\n        JS<bool>('!', '# === #', key, key) ? key : _nanKey(map), value);\n",
     ),
     // `gbind` (the instantiation of a generic function, `f<int>`): the
     // wrapper of one type argument passes it and the arguments as written,

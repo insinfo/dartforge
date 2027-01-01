@@ -6,13 +6,13 @@
 //!
 //! * **the stub `f`** (the usual symbol): creates the **frame** — a heap
 //!   object —, the `Completer` (`_makeAsyncAwaitCompleter`), the closure of the body
-//!   (registered in the zone by `_wrapBody`) and starts the body
+//!   (guarded by `_wrapBody`) and starts the body
 //!   synchronously (`_asyncStartSync`), returning `completer.future`;
 //! * **the body `f$async(env, code, result)`**, a closure with the
 //!   frame in its environment. The entry block reads the frame and jumps on the
 //!   `state` kept in it: 0 is the start; each `await` is a state.
 //!
-//! **`await e`.** Writes state `k` into the frame, calls `_asyncAwait(e,
+//! **`await e`.** Writes state `k` into the frame, calls `_asyncAwaitIn(e,
 //! body)` and **returns**; the resumption block `R_k` is only reached by the
 //! `switch` of the entry, when the `Future` completes and calls the body again.
 //! With `code == 1` (`_ERROR`) the `result` is an `_DfAsyncError`: the error is
@@ -107,7 +107,7 @@ pub struct AsyncState {
     /// `sync*`: the iterator that calls the body (a parameter; null for the others).
     pub iterator: Operand,
     pub frame: Operand,
-    /// The body closure registered in the zone (the one `_asyncAwait` receives).
+    /// The body closure (the one `_asyncAwaitIn` receives).
     pub body: Operand,
     /// The `Completer` (`async`) or the controller of the stream (`async*`).
     pub completer: Operand,
@@ -680,8 +680,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
-    /// The body closure over the frame, registered in the zone
-    /// (`_wrapBody`) and kept in the frame.
+    /// The body closure over the frame, guarded (`_wrapBody`) and kept in the frame.
     fn close_body(&mut self, frame: Operand, symbol_ent: String, span: Span) -> Operand {
         let env = self.emit(
             Instruction::AllocEnv {
@@ -1055,8 +1054,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.terminate_raw(Operand::Constant(Constant::Null));
     }
 
-    /// `await e` (specification §17.34): suspends until the `Future` completes.
-    pub fn lower_await(&mut self, ast: &ast::Ast, e: ast::ExprId, span: Span) -> Operand {
+    /// `await e`, the expression `whole` (specification §17.34): suspends until the `Future` completes.
+    pub fn lower_await(
+        &mut self,
+        ast: &ast::Ast,
+        whole: ast::ExprId,
+        e: ast::ExprId,
+        span: Span,
+    ) -> Operand {
         if !self
             .async_state
             .as_ref()
@@ -1065,73 +1070,23 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return self.unsupported("await outside an async function", span);
         }
         let v = self.lower_expr(ast, e);
-        let check = self.await_check_type(e);
+        let check = self.await_check_type(whole);
         self.await_value_checked(v, check, span)
     }
 
-    /// The CFE's runtime check type of `await e` (`AwaitExpression.runtimeCheckType`,
-    /// the VM's `_awaitWithTypeCheck`): when the static type `S` of `e` is not a
-    /// future type, the value is awaited only if it is a `Future<flatten(S)>`, and
-    /// otherwise it is the result itself — `await o` with `Object o =
-    /// Future<Object?>.value()` keeps the future, which is no `Future<Object>`.
-    /// `None` when no check is needed: `S` is a future type, `dynamic`, or a
-    /// class that cannot implement `Future`.
+    /// The CFE's runtime check type of the `await` expression `e`
+    /// (`AwaitExpression.runtimeCheckType`, the VM's `_awaitWithTypeCheck`): the
+    /// operand is awaited only if it is a `Future<flatten(S)>`, and otherwise it is
+    /// the result itself — `await o` with `Object o = Future<Object?>.value()` keeps
+    /// the future, which is no `Future<Object>`. `None` when inference found that no
+    /// test is needed (`BodyInferrer::await_type`).
     fn await_check_type(&self, e: ast::ExprId) -> Option<super::rti::Recipe> {
-        use dartforge_types::table::Type as T;
         let future = self.ctx.core.future_class?;
-        // An extension type awaits as its erasure (`ExtensionFuture`
-        // implementing `Future<String?>` is a future type).
-        let s = self.ctx.erase(self.ctx.get_type(self.unit_id, e)?);
-        let flattened = match self.ctx.table.get(s) {
-            T::FutureOr { arg, .. } => *arg,
-            T::Interface { class, args, .. } => {
-                let core = &self.ctx.core;
-                let sealed = [
-                    core.int_class,
-                    core.double_class,
-                    core.num_class,
-                    core.bool_class,
-                    core.string_class,
-                    core.null_class,
-                ];
-                if self.future_argument(*class, args).is_some() || sealed.contains(&Some(*class)) {
-                    return None;
-                }
-                s
-            }
-            T::TypeParameter { param, .. } | T::Intersection { param, .. } => {
-                // A promoted variable (`X & B`) flattens as its promotion,
-                // an unpromoted one as its bound when that is a future type.
-                let mut bound = match self.ctx.table.get(s) {
-                    T::Intersection { bound, .. } => *bound,
-                    _ => self.ctx.table.param(*param).bound,
-                };
-                // A bound that is another variable (`X extends Y`, `Y extends
-                // Future<int>`) flattens as that variable's bound.
-                for _ in 0..16 {
-                    bound = self.ctx.erase(bound);
-                    match self.ctx.table.get(bound) {
-                        T::TypeParameter { param, .. } => {
-                            bound = self.ctx.table.param(*param).bound
-                        }
-                        T::Intersection { bound: b, .. } => bound = *b,
-                        _ => break,
-                    }
-                }
-                match self.ctx.table.get(bound) {
-                    T::FutureOr { arg, .. } => *arg,
-                    T::Interface { class, args, .. } => {
-                        if self.future_argument(*class, args).is_some() {
-                            return None;
-                        }
-                        s
-                    }
-                    _ => s,
-                }
-            }
-            _ => return None,
+        let types = self.ctx.bodies.units.get(self.unit_id.0 as usize)?;
+        let &(flattened, true) = types.awaits.get(&e)? else {
+            return None;
         };
-        let inner = self.type_recipe(flattened);
+        let inner = self.type_recipe(self.ctx.erase(flattened));
         Some(super::rti::Recipe {
             text: format!("C{}<{}>", self.ctx.id_rti(future), inner.text),
             variables: inner.variables,
@@ -1170,9 +1125,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         let st = self.async_state.as_ref().expect("async body");
         let (frame, fn_body) = (st.frame.clone(), st.body.clone());
-        // An `async` body reuses the continuations kept in its completer
-        // (`_asyncAwaitIn`); `async*` keeps `_asyncAwait`.
-        let completer = (st.ty == BodyType::Async).then(|| st.completer.clone());
+        // The completer of an `async` body, or the controller of an `async*`
+        // one, keeps the continuations of the activation.
+        let state = st.completer.clone();
         let k = st.resumptions.len() as i64 + 1;
         let awaitable = check.map(|r| {
             let ty = self.recipe_rti(&r);
@@ -1185,24 +1140,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             e.waits.push((k, position));
         }
         self.store_position(frame, Q_STATE, Operand::Constant(Constant::Int(k)));
-        match (completer, awaitable) {
-            (Some(completer), None) => {
-                self.call_support("_asyncAwaitIn", vec![v, fn_body, completer], span);
-            }
-            (None, None) => {
-                self.call_support("_asyncAwait", vec![v, fn_body], span);
-            }
-            (Some(completer), Some(awaitable)) => {
-                self.call_support(
-                    "_asyncAwaitCheckedIn",
-                    vec![v, fn_body, completer, awaitable],
-                    span,
-                );
-            }
-            (None, Some(awaitable)) => {
-                self.call_support("_asyncAwaitChecked", vec![v, fn_body, awaitable], span);
-            }
-        }
+        match awaitable {
+            None => self.call_support("_asyncAwaitIn", vec![v, fn_body, state], span),
+            Some(awaitable) => self.call_support(
+                "_asyncAwaitCheckedIn",
+                vec![v, fn_body, state, awaitable],
+                span,
+            ),
+        };
         let suspends = self.current_block;
         self.terminate_raw(Operand::Constant(Constant::Null));
         let resumption = self.register_resumption(k, suspends);
