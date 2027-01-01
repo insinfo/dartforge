@@ -44,7 +44,8 @@ pub const STACK_SLACK: usize = 256 * 1024;
 ///   real value);
 /// * `class_id`: the cid;
 /// * `map`: for `INSTANCE`, the reference bits of the first 32 fields; for
-///   strings, the hash (30 bits, 0 = not computed yet); for the others, 0;
+///   strings, the hash (30 bits, 0 = not computed yet); for the others, the
+///   identity hash (0 = not read yet), or the body words when `n` saturated;
 /// * `metadata`: the RTI, `id + 1` (0 = none).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -100,6 +101,9 @@ pub const ELEMENTS_PER_CARD: usize = 32;
 pub const ELEMENTS_PER_CARD_WORD: usize = 2048;
 /// The first cid of the classes that are not in [`cid::SDK_CLASSES`].
 pub const FIRST_FREE_CID: i64 = 128;
+
+/// The class of the `Type` objects (`types.rs`), whose first field is the id of the type.
+pub const TYPE_CLASS: i64 = 0x3FFF_FF01;
 
 const _: () = {
     assert!(N_CLASSES == 89);
@@ -159,6 +163,9 @@ pub mod flags {
     pub const ATTACHMENT: u8 = 0x10;
     /// The mask of the compact shape of a `RAW` `_List`/`_ImmutableList`.
     pub const ELEMENT: u8 = 0x60;
+    /// The identity hash of this `INSTANCE` was read: it is next to the page
+    /// (`space.rs`, `Page::hashes`). The bit says something else in the other formats.
+    pub const HASHED: u8 = 0x20;
     /// `i64` elements.
     pub const ELEMENT_INT: u8 = 0x20;
     /// Elements with the bits of an `f64`.

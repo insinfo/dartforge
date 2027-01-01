@@ -16,7 +16,11 @@ unsafe extern "C" {
 }
 
 /// Invokes once the program linked against the Rust runtime.
-#[cfg(not(any(dartforge_runtime_embedded, dartforge_runtime_dll, target_arch = "wasm32")))]
+#[cfg(not(any(
+    dartforge_runtime_embedded,
+    dartforge_runtime_dll,
+    target_arch = "wasm32"
+)))]
 #[unsafe(no_mangle)]
 pub extern "C" fn main() -> i32 {
     #[cfg(windows)]
@@ -42,7 +46,10 @@ pub extern "C" fn main() -> i32 {
 /// executable's `main` — which the emitter writes — calls this function with its
 /// `dartforge_entry`.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_init(input: extern "C" fn(), to_string_fn: extern "C" fn(i64) -> i64) -> i32 {
+pub extern "C" fn dartforge_init(
+    input: extern "C" fn(),
+    to_string_fn: extern "C" fn(i64) -> i64,
+) -> i32 {
     #[cfg(windows)]
     let _console = windows_print_console::enter();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -112,7 +119,9 @@ pub fn finalize_program() -> i32 {
     // The standalone profile does not run unmark_main_isolate().
     struct RetireCallbacks;
     impl Drop for RetireCallbacks {
-        fn drop(&mut self) { retire_isolate_callbacks(); }
+        fn drop(&mut self) {
+            retire_isolate_callbacks();
+        }
     }
     let _retire_callbacks = RetireCallbacks;
     // The main isolate has ended: the attached `NativeFinalizer`s run.
@@ -166,7 +175,10 @@ pub fn finalize_program() -> i32 {
     // `Isolate.kill` on the main isolate: the VM's message and code.
     if ISOLATE.with(|i| i.borrow().as_ref().is_some_and(|e| e.shut_down)) {
         use std::io::Write;
-        let _ = writeln!(crate::console::stderr(), "isolate terminated by Isolate.kill");
+        let _ = writeln!(
+            crate::console::stderr(),
+            "isolate terminated by Isolate.kill"
+        );
         return 255;
     }
     // `DARTFORGE_GC_STATS=1` writes the statistics; `=require` too, and returns 70
@@ -189,7 +201,9 @@ pub fn finalize_program() -> i32 {
         });
     }
     if statistics == "require" && nothing_exercised {
-        eprintln!("dartforge: DARTFORGE_GC_STATS=require and the run did not exercise the collector (no collection, or no root read from a map)");
+        eprintln!(
+            "dartforge: DARTFORGE_GC_STATS=require and the run did not exercise the collector (no collection, or no root read from a map)"
+        );
         return 70;
     }
     if crate::console::env_var("DARTFORGE_GC_MEMORY").is_ok_and(|v| !v.is_empty() && v != "0") {
@@ -208,9 +222,9 @@ fn global_exit_code() -> i32 {
     EXIT_CODE.load(std::sync::atomic::Ordering::Relaxed) as i32
 }
 
-use crate::heap::{CONTEXT, Heap, Text, StringMut};
-use std::cell::RefCell;
 use crate::hash::{HashMap, HashSet};
+use crate::heap::{CONTEXT, Heap, StringMut, Text};
+use std::cell::RefCell;
 
 /// The cell of an isolate's thread-local state (the heap, the RTI universe).
 /// A WebAssembly module has one thread, whose locals are never destroyed: the
@@ -329,7 +343,13 @@ impl SubtypeMaps {
                 // range (the runtime's `_Type` class, `0x3FFF_FF01`), which stay in
                 // the runtime.
                 let mut larger = 0i64;
-                let dense = |id: i64| if (0..LARGEST_MAPPED_TARGET).contains(&id) { id } else { 0 };
+                let dense = |id: i64| {
+                    if (0..LARGEST_MAPPED_TARGET).contains(&id) {
+                        id
+                    } else {
+                        0
+                    }
+                };
                 for (&sub, supers) in m.iter() {
                     larger = larger.max(dense(sub));
                     for &s in supers {
@@ -391,7 +411,10 @@ const FAST_SUBTYPE_SLOTS: usize = 512;
 
 /// The slot of (class, target) in [`SUBTYPE_FAST`].
 fn subtype_slot(class_id: i64, target_class: i64) -> usize {
-    (class_id.wrapping_mul(0x9E37_79B9).wrapping_add(target_class) as usize) & (FAST_SUBTYPE_SLOTS - 1)
+    (class_id
+        .wrapping_mul(0x9E37_79B9)
+        .wrapping_add(target_class) as usize)
+        & (FAST_SUBTYPE_SLOTS - 1)
 }
 
 /// The heap for the fast-path functions that the emitter declares with restricted
@@ -429,11 +452,23 @@ pub unsafe extern "C" fn dartforge_register_class_name(class_id: i64, ptr: *cons
 /// # Safety
 /// `ptr` points to `len` readable UTF-8 bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dartforge_register_tearoff(code: *const u8, ptr: *const u8, len: i64, is_static: u8) {
+pub unsafe extern "C" fn dartforge_register_tearoff(
+    code: *const u8,
+    ptr: *const u8,
+    len: i64,
+    is_static: u8,
+) {
     let len = usize::try_from(len).expect("invalid length");
-    let bytes = if len == 0 { &[] } else { unsafe { std::slice::from_raw_parts(ptr, len) } };
+    let bytes = if len == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(ptr, len) }
+    };
     let name = String::from_utf8_lossy(bytes).into_owned();
-    TEAROFF_NAMES.with(|map| map.borrow_mut().insert(code as usize as i64, (name, is_static != 0)));
+    TEAROFF_NAMES.with(|map| {
+        map.borrow_mut()
+            .insert(code as usize as i64, (name, is_static != 0))
+    });
 }
 
 /// [`dartforge_register_tearoff`] and [`dartforge_register_tearoff_key`] on
@@ -444,7 +479,13 @@ pub unsafe extern "C" fn dartforge_register_tearoff(code: *const u8, ptr: *const
 /// # Safety
 /// `ptr` points to `len` readable bytes (a module constant).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dartforge_note_tearoff(code: *const u8, ptr: *const u8, len: i64, is_static: u8, key: i64) {
+pub unsafe extern "C" fn dartforge_note_tearoff(
+    code: *const u8,
+    ptr: *const u8,
+    len: i64,
+    is_static: u8,
+    key: i64,
+) {
     if TEAROFF_NAMES.with(|map| map.borrow().contains_key(&(code as usize as i64))) {
         return;
     }
@@ -464,7 +505,9 @@ pub extern "C" fn dartforge_register_tearoff_key(code: *const u8, key: i64) {
 
 /// The identity of the closure code `code`: its registered key, or the code.
 fn tearoff_key(code: i64) -> i64 {
-    TEAROFF_KEYS.with(|map| map.borrow().get(&code).copied()).unwrap_or(code)
+    TEAROFF_KEYS
+        .with(|map| map.borrow().get(&code).copied())
+        .unwrap_or(code)
 }
 
 /// Registers the code of an instantiation closure (`f<int>` of a value of
@@ -517,7 +560,14 @@ pub extern "C" fn dartforge_canonical_tearoff(c: i64) -> i64 {
         m.len() as i64
     });
     // Permanent root, in ids no global or `Type` object uses.
-    HEAP.with(|heap| heap.borrow_mut().set_global_root(-(2_i64 << 40) - n, c));
+    HEAP.with(|heap| {
+        let mut heap = heap.borrow_mut();
+        heap.set_global_root(-(2_i64 << 40) - n, c);
+        let (code, tuple) = key;
+        // Both are of the process: the constant has one hash in every isolate.
+        let origin = (code as u64).wrapping_add((tuple as u64) << 40 | 1);
+        heap.give_identity_hash(c, crate::space::scattered(origin));
+    });
     c
 }
 
@@ -528,7 +578,13 @@ pub extern "C" fn dartforge_canonical_tearoff(c: i64) -> i64 {
 /// with the tuple, or an instantiation closure around the tear-off
 /// (`final g = f; g<int>`): the VM tells no difference.
 fn static_instantiation(heap: &Heap, c: &crate::boxes::ClosureRef) -> Option<(i64, i64)> {
-    let is_static = |code: i64| TEAROFF_NAMES.with(|m| m.borrow().get(&code).is_some_and(|(_, is_static)| *is_static));
+    let is_static = |code: i64| {
+        TEAROFF_NAMES.with(|m| {
+            m.borrow()
+                .get(&code)
+                .is_some_and(|(_, is_static)| *is_static)
+        })
+    };
     if let Some((inner, tuple)) = instantiation_parts(heap, c) {
         let inner = heap.closure(inner)?;
         // The tear-off of an extension's instance method has its receiver there.
@@ -543,7 +599,9 @@ fn static_instantiation(heap: &Heap, c: &crate::boxes::ClosureRef) -> Option<(i6
     let o = heap.object(ctx)?;
     // The tuple, or the type of the object and the tuple of the class.
     match (o.len(), o.get(0), o.get(1)) {
-        (1, Some((tuple, false)), _) | (2, Some((_, false)), Some((tuple, false))) => Some((tearoff_key(c.code), tuple)),
+        (1, Some((tuple, false)), _) | (2, Some((_, false)), Some((tuple, false))) => {
+            Some((tearoff_key(c.code), tuple))
+        }
         _ => None,
     }
 }
@@ -592,7 +650,11 @@ pub extern "C" fn dartforge_register_subclass(sub_id: i64, super_id: i64) {
 /// `data` points to `len` readable bytes in that format.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dartforge_register_classes(data: *const u8, len: i64) {
-    let bytes = if len <= 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len as usize) } };
+    let bytes = if len <= 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(data, len as usize) }
+    };
     fn next(bytes: &[u8], at: &mut usize) -> i64 {
         let mut v = 0i64;
         let mut shift = 0;
@@ -694,8 +756,6 @@ fn subclass_by_graph(class_id: i64, target_class: i64) -> u8 {
     })
 }
 
-
-
 /// Allocates an initially zeroed object, with fields still without references.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_object_new(class_id: i64, field_count: i64) -> i64 {
@@ -736,7 +796,10 @@ pub extern "C" fn dartforge_object_new_m(class_id: i64, field_count: i64, map: i
         // the block, and the heap borrow keeps the collector away.
         unsafe {
             let header = (h - crate::layout::HANDLE_OFFSET) as *mut u8;
-            header.add(crate::layout::offsets::MAP).cast::<u32>().write(map);
+            header
+                .add(crate::layout::offsets::MAP)
+                .cast::<u32>()
+                .write(map);
         }
         heap.refill_tlab(crate::layout::instance_words(n));
         h
@@ -934,8 +997,12 @@ pub extern "C" fn dartforge_late_field_set_initializing(handle: i64, index: i64,
 /// comparison is by value anyway. Strings, by their units.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_equal(a: i64, b: i64) -> u8 {
-    if a == b { return 1; }
-    if a == 0 || b == 0 { return 0; }
+    if a == b {
+        return 1;
+    }
+    if a == 0 || b == 0 {
+        return 0;
+    }
     HEAP.with(|heap| {
         let heap = heap.borrow();
         use crate::heap::Value::{Bool, Double, Int, Ref};
@@ -943,7 +1010,9 @@ pub extern "C" fn dartforge_equal(a: i64, b: i64) -> u8 {
             (Int(x), Int(y)) => x == y,
             (Bool(x), Bool(y)) => x == y,
             (Double(x), Double(y)) => x == y,
-            (Int(x), Double(y)) | (Double(y), Int(x)) => order_int_double(x, y) == Some(std::cmp::Ordering::Equal),
+            (Int(x), Double(y)) | (Double(y), Int(x)) => {
+                order_int_double(x, y) == Some(std::cmp::Ordering::Equal)
+            }
             (Ref(x), Ref(y)) => heap.is_string(x) && heap.is_string(y) && heap.strings_equal(x, y),
             _ => false,
         })
@@ -956,7 +1025,9 @@ pub extern "C" fn dartforge_equal(a: i64, b: i64) -> u8 {
 /// `@df.identical_one`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_identical(a: i64, b: i64) -> u8 {
-    if a == b { return 1; }
+    if a == b {
+        return 1;
+    }
     HEAP.with(|heap| u8::from(heap.borrow().identical_one(a, b)))
 }
 
@@ -1004,7 +1075,6 @@ pub extern "C" fn dartforge_unbox_bool(h: i64) -> u8 {
     )
 }
 
-
 /// The class of a value: the cid from an object's header, 1 (`Null`) for null and
 /// 2 (`_Smi`) for a `Smi` (§2.4). Generated code reads it inline (`@df.class`);
 /// this is the runtime's and that of `ClassID.getID`. Only reads the heap.
@@ -1040,7 +1110,9 @@ pub unsafe extern "C" fn dartforge_record_new(pairs: *const i64, len: i64) -> i6
     } else {
         // SAFETY: the function's contract.
         let raw = unsafe { std::slice::from_raw_parts(pairs, len * 2) };
-        raw.chunks_exact(2).map(|pair| pair_value(pair[0], pair[1])).collect()
+        raw.chunks_exact(2)
+            .map(|pair| pair_value(pair[0], pair[1]))
+            .collect()
     };
     HEAP.with(|heap| {
         let mut heap = heap.borrow_mut();
@@ -1123,7 +1195,9 @@ mod tests_owners_record_and_concat {
     fn record_getter_borrows_field_without_creating_independent_owner() {
         for arc in [false, true] {
             let previous = HEAP.with(|h| h.replace(Heap::new(true)));
-            if arc { HEAP.with(|h| h.borrow_mut().enable_arc()); }
+            if arc {
+                HEAP.with(|h| h.borrow_mut().enable_arc());
+            }
             let text = HEAP.with(|h| h.borrow_mut().allocate_str("borrowed field"));
             dartforge_arc_retain(text);
             let pair_list = [text, 3];
@@ -1143,7 +1217,9 @@ mod tests_owners_record_and_concat {
             dartforge_arc_collect();
             assert!(!HEAP.with(|h| h.borrow().is_live_object(field)));
             assert!(!HEAP.with(|h| h.borrow().is_live_object(record)));
-            HEAP.with(|h| { h.replace(previous); });
+            HEAP.with(|h| {
+                h.replace(previous);
+            });
         }
     }
 
@@ -1151,7 +1227,9 @@ mod tests_owners_record_and_concat {
         let previous = HEAP.with(|h| h.replace(Heap::new(true)));
         HEAP.with(|h| h.borrow_mut().enable_arc());
         f();
-        HEAP.with(|h| { h.replace(previous); });
+        HEAP.with(|h| {
+            h.replace(previous);
+        });
     }
 
     #[test]
@@ -1175,7 +1253,10 @@ mod tests_owners_record_and_concat {
                 let fields = h.record(record).unwrap().to_vec();
                 assert_eq!(fields[0], text);
                 assert_eq!(fields[2], text);
-                assert!(matches!(h.value(fields[1]), crate::heap::Value::Int(i64::MAX)));
+                assert!(matches!(
+                    h.value(fields[1]),
+                    crate::heap::Value::Int(i64::MAX)
+                ));
                 assert!(matches!(h.value(fields[3]), crate::heap::Value::Double(x) if x == 2.5));
                 h.pop_frame(frame);
                 h.collect();
@@ -1208,7 +1289,10 @@ mod tests_owners_record_and_concat {
                 assert!(!h.is_live_object(a) && !h.is_live_object(b));
                 let data = h.list_data(out);
                 let boxes = h.words(data)[1..3].to_vec();
-                assert!(matches!(h.value(boxes[0]), crate::heap::Value::Int(i64::MAX)));
+                assert!(matches!(
+                    h.value(boxes[0]),
+                    crate::heap::Value::Int(i64::MAX)
+                ));
                 assert!(matches!(h.value(boxes[1]), crate::heap::Value::Double(x) if x == 2.5));
                 h.pop_frame(frame);
                 h.collect();
@@ -1296,12 +1380,19 @@ pub extern "C" fn dartforge_native_Identical_comparison(a: i64, b: i64) -> u8 {
 /// object has the same context, but its code is not a tear-off entry, and neither is
 /// that of an extension member's tear-off.
 fn tearoff_receiver(heap: &Heap, c: &crate::boxes::ClosureRef) -> Option<i64> {
-    let method = TEAROFF_NAMES.with(|m| m.borrow().get(&c.code).is_some_and(|(_, is_static)| !is_static));
+    let method = TEAROFF_NAMES.with(|m| {
+        m.borrow()
+            .get(&c.code)
+            .is_some_and(|(_, is_static)| !is_static)
+    });
     let (ctx, is_ref_kind) = c.context;
     if !method {
         return None;
     }
-    if !is_ref_kind || !crate::heap::is_object(ctx) || heap.class(ctx) != crate::layout::cid::CONTEXT {
+    if !is_ref_kind
+        || !crate::heap::is_object(ctx)
+        || heap.class(ctx) != crate::layout::cid::CONTEXT
+    {
         return None;
     }
     let o = heap.object(ctx)?;
@@ -1323,20 +1414,27 @@ pub extern "C" fn dartforge_native_Closure_equals(this: i64, other_one: i64) -> 
     // static function.
     let parts = HEAP.with(|heap| {
         let heap = heap.borrow();
-        let (Some(a), Some(b)) = (heap.closure(this), heap.closure(other_one)) else { return None };
+        let (Some(a), Some(b)) = (heap.closure(this), heap.closure(other_one)) else {
+            return None;
+        };
         if let Some(a) = static_instantiation(&heap, &a) {
             return Some(Err(u8::from(static_instantiation(&heap, &b) == Some(a))));
         }
         if a.code != b.code && tearoff_key(a.code) != tearoff_key(b.code) {
             return Some(Err(0));
         }
-        if let (Some(x), Some(y)) = (instantiation_parts(&heap, &a), instantiation_parts(&heap, &b)) {
+        if let (Some(x), Some(y)) = (
+            instantiation_parts(&heap, &a),
+            instantiation_parts(&heap, &b),
+        ) {
             return Some(Ok((x, y)));
         }
-        Some(Err(match (tearoff_receiver(&heap, &a), tearoff_receiver(&heap, &b)) {
-            (Some(x), Some(y)) => u8::from(heap.identical_one(x, y)),
-            _ => 0,
-        }))
+        Some(Err(
+            match (tearoff_receiver(&heap, &a), tearoff_receiver(&heap, &b)) {
+                (Some(x), Some(y)) => u8::from(heap.identical_one(x, y)),
+                _ => 0,
+            },
+        ))
     });
     match parts {
         None => 0,
@@ -1348,25 +1446,35 @@ pub extern "C" fn dartforge_native_Closure_equals(this: i64, other_one: i64) -> 
 }
 
 /// `_Closure._computeHash` (`Closure_computeHash`): consistent with
-/// `Closure_equals` — the function and, for a method tear-off, the receiver.
+/// `Closure_equals`. A method tear-off combines the function and the identity hash of
+/// the receiver, and that of a static function has the hash of the function, the same
+/// in every isolate; any other closure, only equal to itself, has its own identity
+/// hash, like in the VM (`Closure::ComputeHash`).
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Closure_computeHash(this: i64) -> i64 {
     HEAP.with(|heap| {
-        let heap = heap.borrow();
-        let Some(c) = heap.closure(this) else { return 0 };
+        let mut heap = heap.borrow_mut();
+        let Some(c) = heap.closure(this) else {
+            return 0;
+        };
         if let Some((key, tuple)) = static_instantiation(&heap, &c) {
-            let h = (key as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (tuple as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+            let h = (key as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                ^ (tuple as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
             return ((h >> 34) & 0x3FFF_FFFF) as i64;
         }
         if let Some((inner, tuple)) = instantiation_parts(&heap, &c) {
             drop(heap);
-            let h = (dartforge_native_Closure_computeHash(inner) as u64) ^ (tuple as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let h = (dartforge_native_Closure_computeHash(inner) as u64)
+                ^ (tuple as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
             return ((h >> 4) & 0x3FFF_FFFF) as i64;
         }
-        let mut h = (tearoff_key(c.code) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        if let Some(r) = tearoff_receiver(&heap, &c) {
-            h ^= (r as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
-        }
+        let receiver = match tearoff_receiver(&heap, &c) {
+            Some(r) => object_hash(&mut heap, r) as u64,
+            None if heap.tearoff_code(this).is_some() => 0,
+            None => return object_hash(&mut heap, this),
+        };
+        let h = (tearoff_key(c.code) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ receiver.wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
         // A positive 30-bit `Smi`, like the VM's hash.
         ((h >> 34) & 0x3FFF_FFFF) as i64
     })
@@ -1388,7 +1496,13 @@ pub extern "C" fn dartforge_native_DartForge_record_shape(this: i64) -> i64 {
 /// `_ImmutableList`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_record_fieldNames(_this: i64) -> i64 {
-    HEAP.with(|heap| heap.borrow_mut().new_list(crate::layout::cid::IMMUTABLE_LIST, 0, crate::lists::Element::General))
+    HEAP.with(|heap| {
+        heap.borrow_mut().new_list(
+            crate::layout::cid::IMMUTABLE_LIST,
+            0,
+            crate::lists::Element::General,
+        )
+    })
 }
 
 /// `_Record._fieldAt(i)`: the field (already in a `Ref` position), or null outside
@@ -1398,30 +1512,36 @@ pub extern "C" fn dartforge_native_DartForge_record_fieldAt(this: i64, i: i64) -
     HEAP.with(|heap| {
         let heap = heap.borrow();
         let fields = heap.record(this);
-        usize::try_from(i).ok().and_then(|i| fields.and_then(|c| c.get(i).copied())).unwrap_or(0)
+        usize::try_from(i)
+            .ok()
+            .and_then(|i| fields.and_then(|c| c.get(i).copied()))
+            .unwrap_or(0)
     })
 }
 
-/// `Object._getHash`/`identityHashCode` (`Object_getHash`, §2.10): an `int` is its
-/// own value; `true`/`false`, the VM's constants (1231/1237); a `String`, the hash of
-/// its content (the VM's `_identityHashCode` is `String_getHashCode`); the other
-/// objects, the header's identity hash (`Heap::identity_hash`, stable because the
-/// collector does not move).
+/// `Object._getHash`/`identityHashCode` (`Object_getHash`, §2.10): [`object_hash`].
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Object_getHash(o: i64) -> i64 {
-    HEAP.with(|heap| {
-        let heap = heap.borrow();
-        match heap.value(o) {
-            crate::heap::Value::Int(i) => return i,
-            crate::heap::Value::Bool(b) => return if b { 1231 } else { 1237 },
-            _ => {}
-        }
-        if o == 0 {
-            return 2011;
-        }
-        if heap.is_string(o) {
-            return heap.string_hash(o).map_or(0, i64::from);
-        }
-        heap.identity_hash(o).unwrap_or((o >> 3) & 0x3fff_ffff)
-    })
+    HEAP.with(|heap| object_hash(&mut heap.borrow_mut(), o))
+}
+
+/// The same for two values that are `identical`: an `int` is its own value;
+/// `true`/`false`, the VM's constants (1231/1237); a `double`, its `hashCode`; a
+/// `String`, the hash of its content (the VM's `_identityHashCode` is
+/// `String_getHashCode`); the other objects, the identity hash
+/// (`Heap::identity_hash`).
+fn object_hash(heap: &mut Heap, o: i64) -> i64 {
+    match heap.value(o) {
+        crate::heap::Value::Int(i) => return i,
+        crate::heap::Value::Bool(b) => return if b { 1231 } else { 1237 },
+        crate::heap::Value::Double(d) => return dartforge_native_DartForge_double_hashCode(d),
+        _ => {}
+    }
+    if o == 0 {
+        return 2011;
+    }
+    if heap.is_string(o) {
+        return heap.string_hash(o).map_or(0, i64::from);
+    }
+    heap.identity_hash(o).unwrap_or((o >> 3) & 0x3fff_ffff)
 }

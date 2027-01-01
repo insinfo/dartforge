@@ -491,6 +491,12 @@ pub(crate) const fn allocation_bytes(words: usize) -> usize {
     }
 }
 
+/// 30 bits of `origin`, never 0: the identity hash of what every isolate has to itself and
+/// the VM shares.
+pub(crate) fn scattered(origin: u64) -> u32 {
+    ((origin.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 34) as u32).max(1)
+}
+
 // ─── Pages ─────────────────────────────────────────────────────────────────
 
 /// A page of the object space (blocks of a single size class) or a
@@ -517,6 +523,9 @@ pub(crate) struct Page {
     /// [`ObjectSpace::empties_list`]): its content is garbage from the dead until it is
     /// zeroed and formatted again, for any class.
     empty: bool,
+    /// The identity hash of each block, in a page where one was read
+    /// (`Heap::identity_hash`).
+    hashes: Option<Box<[u32]>>,
 }
 
 impl Page {
@@ -541,6 +550,7 @@ impl Page {
             inverse,
             offset,
             empty: false,
+            hashes: None,
         }
     }
     /// The first block (after the mark bitmap).
@@ -1067,6 +1077,8 @@ pub(crate) struct NativeAttachment {
 /// on each full collection (in address order).
 pub struct ObjectSpace {
     pub(crate) pages: Vec<Page>,
+    /// How many identity hashes the space gave (`Heap::identity_hash`).
+    hashed: u32,
     /// The page of each base (handle validation).
     map: PageMap,
     /// The ranges `[start, end)` of free blocks of each class, zeroed
@@ -1186,6 +1198,7 @@ impl ObjectSpace {
             attachments: crate::hash::HashMap::default(),
             attachment_bytes: 0,
             extra: 0,
+            hashed: 0,
             inline_counts: false,
             legacy: Vec::new(),
         }
@@ -2127,6 +2140,108 @@ impl ObjectSpace {
         self.region_words(b)
     }
 
+    // The identity hash of an object (`Heap::identity_hash`): 30 bits, never 0, given at the
+    // first read and kept while the object lives. The place must forget it when the address
+    // goes to another object, without a visit to the dead:
+    //
+    // * the formats other than `INSTANCE` leave `map` at 0, which each allocation
+    //   writes again, except a large one (`map` may have the body words), alone in a
+    //   [`Page`] that is made for it;
+    // * an `INSTANCE` has no free word in the header: the hash is next to the page and
+    //   counts only with [`crate::layout::flags::HASHED`], which the allocation clears
+    //   with the header.
+
+    /// Is the hash of `b` next to its page, and not in `map`?
+    ///
+    /// # Safety
+    /// `b` is a live block of a page of this space.
+    #[inline]
+    unsafe fn hash_by_the_page(b: *const Header) -> bool {
+        // SAFETY: the function contract.
+        unsafe { shape(b) == INSTANCE || (*b).n == u16::MAX }
+    }
+
+    /// The page of `b` and its index there.
+    #[inline]
+    fn place(&self, b: *const Header) -> (usize, usize) {
+        let base = b as usize & !(PAGE - 1);
+        let page = self.map.get(base).expect("a block of the space");
+        let i = self.pages[page]
+            .ix(b as usize - base)
+            .expect("the start of a block");
+        (page, i)
+    }
+
+    /// The identity hash that `b` has, or 0 if none was read.
+    ///
+    /// # Safety
+    /// `b` is a live block of a page of this space.
+    #[inline]
+    pub(crate) unsafe fn read_identity_hash(&self, b: *const Header) -> u32 {
+        // SAFETY: the function contract.
+        unsafe {
+            if !Self::hash_by_the_page(b) {
+                return (*b).map;
+            }
+            if shape(b) == INSTANCE && (*b).flags & crate::layout::flags::HASHED == 0 {
+                return 0;
+            }
+        }
+        let (page, i) = self.place(b);
+        self.pages[page].hashes.as_ref().map_or(0, |h| h[i])
+    }
+
+    /// `b`, which has no identity hash yet, gets `hash` (not 0).
+    ///
+    /// # Safety
+    /// `b` is a live block of a page of this space.
+    pub(crate) unsafe fn give_identity_hash(&mut self, b: *mut Header, hash: u32) {
+        // SAFETY: the function contract; the collector reads `map` only in `INSTANCE`.
+        unsafe {
+            if !Self::hash_by_the_page(b) {
+                (*b).map = hash;
+                return;
+            }
+        }
+        let (page, i) = self.place(b);
+        let page = &mut self.pages[page];
+        // SAFETY: the function contract.
+        let instance = unsafe { shape(b) == INSTANCE };
+        debug_assert!(
+            instance || page.class == LARGE,
+            "a saturated count outside a large page"
+        );
+        let hashes = page
+            .hashes
+            .get_or_insert_with(|| vec![0; page.blocks].into_boxed_slice());
+        // A page for another class is a new `Page`, without the hashes of this one.
+        debug_assert_eq!(hashes.len(), page.blocks);
+        hashes[i] = hash;
+        if instance {
+            // SAFETY: the function contract.
+            unsafe { (*b).flags |= crate::layout::flags::HASHED };
+        }
+    }
+
+    /// A number that no other object of the space got, in 2^30 - 1 of them. Each step is a
+    /// bijection of 30 bits, and the low bits, the ones a table uses, depend on all the
+    /// others: objects made one after the other do not fall in the same places.
+    pub(crate) fn next_identity_hash(&mut self) -> u32 {
+        const MASK: u32 = (1 << 30) - 1;
+        loop {
+            self.hashed = self.hashed.wrapping_add(1);
+            let mut x = self.hashed & MASK;
+            x ^= x >> 15;
+            x = x.wrapping_mul(0x2C1B_3C6D) & MASK;
+            x ^= x >> 12;
+            x = x.wrapping_mul(0x297A_2D39) & MASK;
+            x ^= x >> 15;
+            if x != 0 {
+                return x;
+            }
+        }
+    }
+
     /// The words of the block of the large region of `b` (through the page map).
     #[cold]
     #[inline(never)]
@@ -2504,9 +2619,15 @@ impl ObjectSpace {
         );
         let _ = writeln!(
             s,
-            "[memory] space vectors: pages {} KiB, free {} ranges, young {} KiB, ranges {} KiB, remembered {} KiB",
+            "[memory] space vectors: pages {} KiB, identity hashes {} KiB, free {} ranges, young {} KiB, ranges {} KiB, remembered {} KiB",
             kib(self.pages.capacity() * std::mem::size_of::<Page>()
                 + self.map.regions.len() * 4 * (1 << PageMap::BITS)),
+            kib(self
+                .pages
+                .iter()
+                .filter_map(|p| p.hashes.as_ref())
+                .map(|h| h.len() * 4)
+                .sum()),
             self.free_list.iter().map(Vec::len).sum::<usize>(),
             kib(self.young_set.capacity() * 16),
             kib(self.ranges.capacity() * 24),

@@ -2558,7 +2558,7 @@ pub extern "C" fn dartforge_native_DartForge_set_continuation_type(callback: i64
 /// Heap class id of the `Type` object (the VM's `_Type`): an object with the
 /// type id in field 0, canonical per type (`identical(A, A)`, map
 /// key). The compiler registers the class with its `toString`.
-const TYPE_CLASS: i64 = 0x3FFF_FF01;
+const TYPE_CLASS: i64 = crate::layout::TYPE_CLASS;
 
 thread_local! {
     static TYPE_OBJECTS: RefCell<HashMap<i64, i64>> = RefCell::new(HashMap::default());
