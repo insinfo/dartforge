@@ -952,7 +952,7 @@ impl<'a> Parser<'a> {
             i = self.type_params(i + 1, &mut type_parameters);
             let mut ctor_name = None;
             if self.k(i) == Tk::Dot && self.id(i + 1) {
-                ctor_name = Some(self.lex(i + 1).to_string());
+                ctor_name = Some(self.lex(i + 1).to_string()).filter(|n| n != "new");
                 i += 2;
             }
             let mut primary = None;

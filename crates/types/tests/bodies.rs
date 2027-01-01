@@ -3263,6 +3263,37 @@ fn augmentation_inherits_omitted_types() {
     );
 }
 
+/// `C` and `C.new` are the same constructor, also for an augmentation: each of the two
+/// spellings augments the other, as `dart analyze` 3.14.5 says (`augmentations`,
+/// `enhanced-parts`).
+#[test]
+fn augmentation_of_a_constructor_written_as_new() {
+    let tmp = tempdir().unwrap();
+    let mut sdk = mock_sdk(tmp.path());
+    sdk.experiments
+        .push(dartforge_frontend::features::Feature::Augmentations);
+    sdk.experiments
+        .push(dartforge_frontend::features::Feature::EnhancedParts);
+    let mut interner = Interner::new();
+    let the_proj = tmp.path().join("proj");
+    fs::create_dir_all(&the_proj).unwrap();
+    fs::write(
+        the_proj.join("main.dart"),
+        "part 'p.dart';\nclass A {\n  A(int x);\n}\nclass B {\n  B.new(int x);\n}\nvoid main() {\n  A(1);\n  B(1);\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        the_proj.join("p.dart"),
+        "part of 'main.dart';\naugment class A {\n  augment A.new(int x) {}\n}\naugment class B {\n  augment B(int x) {}\n}\n",
+    )
+    .unwrap();
+    let (_, load_diags) = load_lenient(&the_proj.join("main.dart"), &sdk, None, &mut interner);
+    assert!(
+        load_diags.iter().all(|d| !d.message.contains("augment")),
+        "{load_diags:?}"
+    );
+}
+
 /// Enum augmentation: new values (after those of the declaration), instance
 /// and static members. `dart analyze` 3.13.4 (`augmentations`,
 /// `enhanced-parts`) reports nothing on this program; here neither, and the
@@ -3781,6 +3812,50 @@ fn constant_modern_explicit_shorthand_constructor_defaults() {
         void main() { use(); }";
     let diags = constant_diagnostics_of(source).unwrap();
     assert!(!diags.is_empty(), "non-const constructors must be rejected");
+}
+
+/// `B(super.x) : super.new();` is `: super()`. The analyzer 3.6.2 does not find `super.new` and
+/// refuses every `super.x` (UP138); the front end and the analyzer 3.14.5 find it, and refuse only a
+/// parameter that the super constructor does not have.
+#[test]
+fn super_parameters_with_a_written_super_new() {
+    const MISSING: &str = "super_formal_parameter_without_associated_positional";
+    for (super_parameters, parameters, for_analyzer, for_compilers) in [
+        ("this.x", "super.x", 1, 0),
+        ("this.x, [int y = 0]", "super.x, super.y", 2, 0),
+        ("", "super.x", 1, 1),
+        ("this.x", "super.x, super.y", 2, 1),
+    ] {
+        let source = format!(
+            "class A {{\n  int x = 0;\n  A({super_parameters});\n}}\n\
+             class B extends A {{\n  B({parameters}) : super.new();\n}}\n\
+             void main() {{}}\n"
+        );
+        for (for_compile, reference, expected) in [
+            (false, AnalyzerReference::V3_6, for_analyzer),
+            (true, AnalyzerReference::V3_6, for_compilers),
+            (false, AnalyzerReference::V3_13, for_compilers),
+            (true, AnalyzerReference::V3_13, for_compilers),
+        ] {
+            let mode = diagnostics_in_mode(&source, !for_compile, for_compile, reference);
+            let Some(found) = mode else { return };
+            let names = code_names(&found);
+            let missing = names.iter().filter(|n| **n == MISSING).count();
+            assert_eq!(
+                missing, expected,
+                "for_compile {for_compile}: {source}{names:?}"
+            );
+            assert_eq!(names.len(), expected, "{source}{names:?}");
+        }
+        // Written as `super()`, both agree.
+        let plain = source.replace("super.new()", "super()");
+        for for_compile in [false, true] {
+            let mode =
+                diagnostics_in_mode(&plain, !for_compile, for_compile, AnalyzerReference::V3_6);
+            let Some(found) = mode else { return };
+            assert_eq!(code_names(&found).len(), for_compilers, "{plain}");
+        }
+    }
 }
 
 /// [`constant_diagnostics_of`] in the analyzer's mode (types keep their

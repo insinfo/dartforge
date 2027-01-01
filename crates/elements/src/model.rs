@@ -12,7 +12,7 @@
 use dartforge_diagnostics::Span;
 use dartforge_frontend::LibraryFeatures;
 use dartforge_frontend::ast::{self, Ast, CompilationUnit, DeclId, FunctionId, MemberId};
-use dartforge_intern::SymbolId;
+use dartforge_intern::{Interner, SymbolId};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -612,6 +612,68 @@ pub struct TypeParameterElement {
     pub bound: Option<(UnitId, ast::TypeId)>,
 }
 
+/// The constructors of a class by key. The constructor `C` and the constructor `C.new` are
+/// the same one, with the key `""`: [`Constructors::get`] and [`Constructors::contains_key`]
+/// take the name as it is written.
+#[derive(Debug, Default)]
+pub struct Constructors {
+    by_key: BTreeMap<SymbolId, FunctionElementId>,
+    /// The symbols `new` and `""`.
+    names: Option<(SymbolId, SymbolId)>,
+}
+
+impl Constructors {
+    pub fn new(names: &mut Interner) -> Constructors {
+        Constructors {
+            by_key: BTreeMap::new(),
+            names: Some((names.intern("new"), names.intern(""))),
+        }
+    }
+
+    fn key(&self, name: SymbolId) -> SymbolId {
+        match self.names {
+            Some((new, unnamed)) if name == new => unnamed,
+            _ => name,
+        }
+    }
+
+    pub fn get(&self, name: &SymbolId) -> Option<&FunctionElementId> {
+        self.by_key.get(&self.key(*name))
+    }
+
+    pub fn contains_key(&self, name: &SymbolId) -> bool {
+        self.get(name).is_some()
+    }
+
+    pub fn insert(&mut self, name: SymbolId, f: FunctionElementId) -> Option<FunctionElementId> {
+        self.by_key.insert(self.key(name), f)
+    }
+
+    pub fn entry(
+        &mut self,
+        name: SymbolId,
+    ) -> std::collections::btree_map::Entry<'_, SymbolId, FunctionElementId> {
+        self.by_key.entry(self.key(name))
+    }
+
+    pub fn retain(&mut self, keep: impl FnMut(&SymbolId, &mut FunctionElementId) -> bool) {
+        self.by_key.retain(keep);
+    }
+
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut FunctionElementId> {
+        self.by_key.values_mut()
+    }
+}
+
+/// The map itself: its walks and its size.
+impl std::ops::Deref for Constructors {
+    type Target = BTreeMap<SymbolId, FunctionElementId>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.by_key
+    }
+}
+
 #[derive(Debug)]
 pub struct ClassElement {
     pub name: SymbolId,
@@ -643,12 +705,12 @@ pub struct ClassElement {
     /// (`_visitPropertyFirst`), with the last one winning.
     pub shadowed_instance_members: Vec<(SymbolId, FunctionElementId)>,
     pub static_members: HashMap<SymbolId, FunctionElementId>,
-    /// Constructors by name; the unnamed one uses the empty symbol `""`. The key
-    /// is the `SymbolId`, whose order is that of **interning**: in a resident
+    /// Constructors by name; the unnamed one uses the empty symbol `""`. The order
+    /// is that of the `SymbolId`s, which is that of **interning**: in a resident
     /// session (`dartforge dev`) it depends on the order of the edits, so
     /// walking the map directly makes a recompilation's output diverge from a
     /// clean compilation's. Emitters walk [`ClassElement::constructors`].
-    pub constructors: BTreeMap<SymbolId, FunctionElementId>,
+    pub constructors: Constructors,
     /// Instance and static fields, in declaration order.
     pub fields: Vec<VariableId>,
     /// Constants of an `enum`, in order.

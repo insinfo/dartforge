@@ -2942,7 +2942,7 @@ impl<'a> BodyInferrer<'a> {
         let d = cl.decl?;
         match &self.program.unit(d.unit).ast.decl(d.decl).kind {
             ast::DeclKind::ExtensionType(et)
-                if et.constructor.map(|n| n.sym).or(self.sym.empty) == Some(the_name) =>
+                if et.constructor_key(self.interner) == Some(the_name) =>
             {
                 Some(None)
             }

@@ -51,10 +51,7 @@ pub fn instance_owner(ctx: &Context, fid: usize) -> Option<ClassId> {
 pub fn primary_name(ctx: &Context, c: ClassId) -> Option<SymbolId> {
     let decl = ctx.program.class(c).decl?;
     match &ctx.program.unit(decl.unit).ast.decl(decl.decl).kind {
-        DeclKind::ExtensionType(ed) => match ed.constructor {
-            Some(n) => Some(n.sym),
-            None => ctx.interner.lookup(""),
-        },
+        DeclKind::ExtensionType(ed) => ed.constructor_key(ctx.interner),
         _ => None,
     }
 }
@@ -246,11 +243,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return None;
         };
         let c = self.named_extension_type(ast, *target)?;
-        let is_constructor = primary_name(self.ctx, c) == Some(name.sym)
+        let name = self.constructor_key(name.sym);
+        let is_constructor = primary_name(self.ctx, c) == Some(name)
             || self.ctx.program.classes[c.0 as usize]
                 .constructors
-                .contains_key(&name.sym);
-        is_constructor.then_some((c, name.sym))
+                .contains_key(&name);
+        is_constructor.then_some((c, name))
     }
 
     /// `E.name(args)` (`expr` is the creation, whose static type gives the
@@ -269,7 +267,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let Some(a) = args.first() else {
                 return self.unsupported("primary constructor without an argument", span);
             };
-            let v = self.lower_expr(ast, a.value);
+            // `const .new([1])`: the keyword makes the argument a constant too. In a
+            // constant context it already is.
+            let const_shorthand = matches!(
+                &ast.expr(expr).kind,
+                ExprKind::Call { target, .. } if super::constants::const_shorthand(ast, *target)
+            );
+            let v = if const_shorthand {
+                self.lower_in_const_context(ast, a.value)
+            } else {
+                self.lower_expr(ast, a.value)
+            };
             self.implicit_argument_cast(a.value, &v);
             if self.is_terminated() {
                 return v;
@@ -534,7 +542,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     span,
                 } => {
                     let name_str = match constructor {
-                        Some(n) => Some(n.sym),
+                        Some(n) => Some(self.constructor_key(n.sym)),
                         None => self.ctx.interner.lookup(""),
                     };
                     val_ref = Some(match name_str {

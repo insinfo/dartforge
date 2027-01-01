@@ -76,6 +76,29 @@ fn output_is_identical_to_the_official_compiler() {
     assert!(checked >= 80, "only {checked} probes were found");
 }
 
+/// `super.new(…)` is `super(…)`: the type of `super.service` comes from the unnamed constructor.
+#[test]
+fn a_written_super_new_is_the_unnamed_constructor() {
+    let (_dir, root) = package();
+    let file = root.join("lib/inherited.dart");
+    let text = fs::read_to_string(&file).unwrap();
+    let generated = || {
+        let c = Compiler::open(&root).unwrap();
+        match compile(&c, &file) {
+            Outcome::Generated { text, .. } => text,
+            other => panic!("{other:?}"),
+        }
+    };
+    let implicit = generated();
+    let written = text.replace(
+        "OnlySuper(super.service);",
+        "OnlySuper(super.service) : super.new();",
+    );
+    assert_ne!(text, written);
+    fs::write(&file, written).unwrap();
+    assert_eq!(implicit, generated());
+}
+
 #[test]
 fn unsupported_features_are_refused_by_name() {
     let (_dir, root) = package();

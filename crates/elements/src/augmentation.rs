@@ -31,7 +31,7 @@ use dartforge_diagnostics::{Diagnostic, Span};
 use dartforge_frontend::ast::{self, DeclKind, FunctionBody, MemberKind};
 use dartforge_frontend::features::Feature;
 use dartforge_intern::{Interner, SymbolId};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 /// What the merge needs to read and write, besides the elements.
 pub(crate) struct Merge<'a> {
@@ -325,7 +325,7 @@ fn apply_members(
                 let c = &pools.classes[cid.0 as usize];
                 let exists_ = match &m.kind {
                     MemberKind::Constructor(k) => {
-                        let s = k.name.map(|n| n.sym).unwrap_or(f.empty_sym);
+                        let s = ast::constructor_key(k.name, f.interner).unwrap_or(f.empty_sym);
                         c.constructors.get(&s).is_some_and(|id| {
                             pools.functions[id.0 as usize].kind
                                 != FunctionKind::SyntheticConstructor
@@ -402,7 +402,7 @@ fn apply_members(
                 }
             }
             MemberKind::Constructor(k) => {
-                let sym = k.name.map(|n| n.sym).unwrap_or(f.empty_sym);
+                let sym = ast::constructor_key(k.name, f.interner).unwrap_or(f.empty_sym);
                 let span = k.name.map(|n| n.span).unwrap_or(k.class_name.span);
                 let Some(&old) = pools.classes[cid.0 as usize].constructors.get(&sym) else {
                     f.error(
@@ -619,7 +619,7 @@ fn empty_class(library: LibraryId, name: SymbolId) -> ClassElement {
         instance_members: HashMap::new(),
         shadowed_instance_members: Vec::new(),
         static_members: HashMap::new(),
-        constructors: BTreeMap::new(),
+        constructors: crate::model::Constructors::default(),
         fields: Vec::new(),
         enum_constants: Vec::new(),
         representation: None,

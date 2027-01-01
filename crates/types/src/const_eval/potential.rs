@@ -57,7 +57,9 @@ pub fn collect_into(
             ) {
                 return;
             }
-            if let Some(Resolved::Constructor(_)) = m.resolved(u, e) {
+            if matches!(m.resolved(u, e), Some(Resolved::Constructor(_)))
+                || m.called_extension_primary(u, *target).is_some()
+            {
                 if !in_const {
                     nodes.push(span);
                 }
@@ -146,9 +148,6 @@ pub fn collect_into(
         }
         ExprKind::Property { target, name, .. } => {
             // What the CFE evaluates besides (see `Engine::property`).
-            if m.extension_primary_tearoff(u, e).is_some() {
-                return;
-            }
             if m.is_cfe_access(u, e) {
                 collect_into(m, cx, *target, params_list, in_const, nodes);
                 return;
@@ -160,7 +159,7 @@ pub fn collect_into(
             let is_constructor = matches!(
                 m.resolved(u, e),
                 Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. })
-            );
+            ) || m.extension_primary_tearoff(u, e).is_some();
             if is_constructor || m.is_constant_of_declaration(u, e) {
                 return;
             }

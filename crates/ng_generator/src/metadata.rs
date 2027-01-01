@@ -1204,6 +1204,11 @@ impl<'r, 'a> MetadataReader<'r, 'a> {
         g
     }
 
+    /// `C(…)` and `C.new(…)` declare the same constructor.
+    fn is_unnamed(&self, c: &ast::Constructor) -> bool {
+        c.name.is_none_or(|n| self.name(&n) == "new")
+    }
+
     /// The dependencies of the unnamed constructor (or the first one), like
     /// `CompileTypeMetadataVisitor.unnamedConstructor`.
     fn dependencies(&self, decl: &Declaration<'a>, d: &mut Directive) {
@@ -1218,7 +1223,7 @@ impl<'r, 'a> MetadataReader<'r, 'a> {
         }
         let Some(ctor) = constructors
             .iter()
-            .find(|c| c.name.is_none())
+            .find(|c| self.is_unnamed(c))
             .or(constructors.first())
         else {
             return;
@@ -2163,7 +2168,7 @@ impl<'r, 'a> MetadataReader<'r, 'a> {
                 constructors.push(k);
             }
         }
-        let unnamed = constructors.iter().find(|k| k.name.is_none()).copied();
+        let unnamed = constructors.iter().find(|k| self.is_unnamed(k)).copied();
         let chosen = if !decl.is_abstract && (unnamed.is_some() || constructors.is_empty()) {
             unnamed
         } else {

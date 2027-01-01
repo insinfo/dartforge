@@ -1912,9 +1912,18 @@ fn super_constructor(
         })
         .flatten();
     let (s, st) = analyzer_supertype(inf, c)?;
-    let key = the_name.or(inf.sym.empty)?;
+    let mut key = the_name.or(inf.sym.empty)?;
     if Some(key) == inf.sym.new_ {
-        return None;
+        // `super.new()` is `super()`. The analyzer 3.6.2 does not find it and refuses every
+        // `super.x` of the constructor (UP138); the front end and the later analyzers do.
+        let unit = inf.program.class(c).decl.map(|d| d.unit);
+        let old = unit.is_none_or(|u| {
+            inf.program.reference(u) == dartforge_diagnostics::AnalyzerReference::V3_6
+        });
+        if old && !inf.table.for_compile {
+            return None;
+        }
+        key = inf.sym.empty?;
     }
     let mut current = s;
     let mut passed_on = false;
@@ -1993,9 +2002,12 @@ fn super_parameters(
     let (positional_args, named_args): (Vec<TypeId>, Vec<(dartforge_intern::SymbolId, TypeId)>) =
         match associated {
             Some((s, st, k)) => {
+                // Its types are in terms of the class that declares it, which is not `s`
+                // when `s` is a mixin application (`class S = A<int> with M;`).
                 let map = match inf.table.get(st).clone() {
                     Type::Interface { args, .. } => {
-                        let ps = inf.outline.classes[s.0 as usize].type_params.clone();
+                        let (owner, args) = forwarding_superclass(inf, s, args);
+                        let ps = inf.outline.classes[owner.0 as usize].type_params.clone();
                         (ps.len() == args.len()).then(|| inf.map(&ps, &args))
                     }
                     _ => None,

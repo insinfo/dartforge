@@ -45,7 +45,7 @@ fn main() {
                     f.node
                 );
             }
-            for (sym, fid) in &c.constructors {
+            for (sym, fid) in c.constructors.iter() {
                 let f = program.function(*fid);
                 let n = interner.resolve(*sym);
                 if n != ctor_name && !ctor_name.is_empty() {

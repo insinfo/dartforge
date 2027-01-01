@@ -537,3 +537,8 @@ invalid_assignment
 duplicate_part
 part_of_different_library
 part_of_unnamed_library
+
+# 2027-01-01: every form of a constant creation through a deferred prefix, and its annotations, as
+# `dart analyze` 3.14.5 says it (a language 3.6 annotation as 3.6.2).
+const_deferred_class
+invalid_annotation_from_deferred_library

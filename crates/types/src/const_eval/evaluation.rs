@@ -1237,25 +1237,13 @@ impl<'a> Engine<'a> {
                     }
                     // `const E(0)` through the primary constructor of an extension
                     // type (without a function in the model): the representation.
-                    let static_ = self
-                        .body
-                        .units
-                        .get(u.0 as usize)
-                        .and_then(|b| b.get_type(e));
-                    if let Some(t) = static_
-                        && let Type::ExtensionType { decl: k, .. } = self.table.get(t).clone()
-                        && let Some(r) = self.extension_primary(
-                            cx,
-                            e,
-                            k,
-                            constructor.map(|n| n.sym),
-                            arguments,
-                            true,
-                        )
-                    {
-                        return r;
-                    }
-                    return self.inv(u, e, c::INVALID_CONSTANT);
+                    return match self.created_extension_primary(u, e, name.map(|n| n.sym)) {
+                        Some(primary) => {
+                            let kw = self.creation_keyword(u, e, keyword.is_some());
+                            self.extension_primary(cx, e, primary, arguments, kw)
+                        }
+                        None => self.inv(u, e, c::INVALID_CONSTANT),
+                    };
                 };
                 let kw = self.creation_keyword(u, e, keyword.is_some());
                 let r = self.call_constructor(cx, e, *f, arguments, kw, None);
@@ -1298,14 +1286,12 @@ impl<'a> Engine<'a> {
                 // `A.n(1)`), which the model does not keep as a function: the creation
                 // is worth the representation (`_fieldMap[representation]`, 3.6.2
                 // `evaluation.dart:2573-2578`), the evaluated argument.
-                if let Some(r) = self.creation_via_extension_primary(
-                    cx,
-                    e,
-                    tgt,
-                    arguments,
-                    in_const || explicit_const,
-                ) {
-                    return r;
+                if let Some(primary) = self.called_extension_primary(u, tgt) {
+                    if !in_const && !explicit_const {
+                        return self.generic(u, e, false);
+                    }
+                    let keyword = self.creation_keyword(u, e, explicit_const);
+                    return self.extension_primary(cx, e, primary, arguments, keyword);
                 }
                 // `assert(…)` as an expression is a `FunctionExpressionInvocation`
                 // (the generic `visitNode`), not a `MethodInvocation`.
@@ -3116,8 +3102,26 @@ impl<'a> Engine<'a> {
         in_const: bool,
     ) -> R {
         let u = cx.unit;
+        // `p.C.new` with a deferred `p`: to the front end it is no constant, with the error of
+        // `p.C`; the analyzer does not look at the prefix of a constructor.
+        let deferred = self.behind_deferred_prefix(u, e);
+        if deferred
+            && self.table.for_compile
+            && let Constant::Invalid(i) = self.evaluate(cx, tgt, in_const)
+        {
+            return Constant::Invalid(i);
+        }
         if let Some(k) = self.extension_primary_tearoff(u, e) {
             return Constant::Value(self.constructor_reference(cx, e, Function::Primary(k)));
+        }
+        if deferred
+            && !self.table.for_compile
+            && matches!(
+                self.resolved(u, e),
+                Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. })
+            )
+        {
+            return self.constant_value(cx, e, e, true);
         }
         let a = self.ast(u);
         let simple_target = matches!(a.expr(tgt).kind, ExprKind::Identifier(_));
@@ -3157,6 +3161,10 @@ impl<'a> Engine<'a> {
             && self.program.class(*k).kind == ClassKind::ExtensionType
             && !simple_target
         {
+            // `p.E.zero` with a deferred `p`: the error is at the type, as for a class.
+            if deferred && let ExprKind::Property { name: written, .. } = &a.expr(tgt).kind {
+                return self.deferred_library_error(u, e, written.span);
+            }
             return self.constant_value(cx, e, e, true);
         }
         let prefix = match self.evaluate(cx, tgt, in_const) {
@@ -3235,23 +3243,17 @@ impl<'a> Engine<'a> {
     }
 
     /// The extension type whose primary constructor `e` tears off (`X.new`),
-    /// which is not an element and stays unresolved. Only for a compiler: a
-    /// constant for the CFE, not for the analyzer.
+    /// which is not an element and stays unresolved.
     pub fn extension_primary_tearoff(&self, u: UnitId, e: ExprId) -> Option<ClassId> {
-        if !self.table.for_compile || self.resolved(u, e).is_some() {
+        if self.resolved(u, e).is_some() {
             return None;
         }
         let a = self.ast(u);
         let ExprKind::Property { target, name, .. } = &a.expr(e).kind else {
             return None;
         };
-        let target = match &a.expr(*target).kind {
-            ExprKind::TypeArguments { target, .. } => target,
-            _ => target,
-        };
-        self.resolved(u, *target)
-            .and_then(|r| self.extension_type_named(r))
-            .filter(|k| self.extension_primary_of(*k, Some(name.sym)).is_some())
+        self.named_class(u, *target)
+            .filter(|k| self.extension_primary_of(u, *k, Some(name.sym)).is_some())
     }
 
     /// Is `e` a constant that a declaration has without a `const` variable: the
@@ -3296,7 +3298,7 @@ impl<'a> Engine<'a> {
             Some(Resolved::Element(Element::Class(_) | Element::Typedef(_))) => {
                 self.later_analyzer(u)
             }
-            _ => false,
+            _ => !self.table.for_compile && self.extension_primary_tearoff(u, e).is_some(),
         }
     }
 
@@ -3317,12 +3319,11 @@ impl<'a> Engine<'a> {
         is_prefix && self.deferred_prefix(u, root)
     }
 
-    /// The class that `r` names; for a compiler, also through a `typedef` of an
-    /// extension type.
+    /// The class that `r` names, also through a `typedef` of an extension type.
     fn extension_type_named(&self, r: &Resolved) -> Option<ClassId> {
         match r {
             Resolved::Element(Element::Class(k)) => Some(*k),
-            Resolved::Element(Element::Typedef(t)) if self.table.for_compile => {
+            Resolved::Element(Element::Typedef(t)) => {
                 match self
                     .table
                     .get(self.outline.typedefs[t.0 as usize].target_type)
@@ -3550,8 +3551,9 @@ impl<'a> Engine<'a> {
             ExprKind::InstanceCreation { .. } => {
                 Some(c::CONST_CONSTRUCTOR_CONSTANT_FROM_DEFERRED_LIBRARY)
             }
-            ExprKind::Call { .. }
-                if matches!(self.resolved(u, p), Some(Resolved::Constructor(_))) =>
+            ExprKind::Call { target, .. }
+                if matches!(self.resolved(u, p), Some(Resolved::Constructor(_)))
+                    || self.called_extension_primary(u, *target).is_some() =>
             {
                 Some(c::CONST_CONSTRUCTOR_CONSTANT_FROM_DEFERRED_LIBRARY)
             }
@@ -3616,31 +3618,51 @@ impl<'a> Engine<'a> {
         Some(Constant::Invalid(Box::new(i)))
     }
 
-    /// `tgt(args)` that creates through the primary constructor of an extension
-    /// type: the target is the type (`A`) or `A.the_name` with the primary's name.
-    /// Outside a constant context it is the generic one; the primary without
-    /// `const`, too.
-    fn creation_via_extension_primary(
-        &mut self,
-        cx: &Ctx,
-        e: ExprId,
+    /// The class that the expression `e` names, with or without an import prefix and
+    /// type arguments: `E`, `p.E`, `E<int>`.
+    fn named_class(&self, u: UnitId, e: ExprId) -> Option<ClassId> {
+        let e = match &self.ast(u).expr(e).kind {
+            ExprKind::TypeArguments { target, .. } => *target,
+            _ => e,
+        };
+        self.extension_type_named(self.resolved(u, e)?)
+    }
+
+    /// The extension type whose primary constructor, which is not an element, a call of
+    /// `tgt` invokes, and whether it is `const`: `E(1)`, `p.E(1)`, `E<int>(1)`, `E.name(1)`,
+    /// `.name(1)`.
+    pub(super) fn called_extension_primary(
+        &self,
+        u: UnitId,
         tgt: ExprId,
-        arguments: &ast::Arguments,
-        in_const: bool,
-    ) -> Option<R> {
-        let u = cx.unit;
-        let a = self.ast(u);
-        let (cls, the_name) = match &a.expr(tgt).kind {
-            ExprKind::Identifier(_) => (self.resolved(u, tgt).cloned(), None),
+    ) -> Option<(ClassId, bool)> {
+        let (k, the_name) = match &self.ast(u).expr(tgt).kind {
+            // The declaration is the context's.
+            ExprKind::DotShorthand { name, .. } => (self.named_class(u, tgt)?, Some(name.sym)),
+            _ if let Some(k) = self.named_class(u, tgt) => (k, None),
             ExprKind::Property { target, name, .. } => {
-                (self.resolved(u, *target).cloned(), Some(name.sym))
+                (self.named_class(u, *target)?, Some(name.sym))
             }
-            // `.new(1)`, `.name(1)`: the declaration is the context's.
-            ExprKind::DotShorthand { name, .. } => (self.resolved(u, tgt).cloned(), Some(name.sym)),
             _ => return None,
         };
-        let k = self.extension_type_named(cls.as_ref()?)?;
-        self.extension_primary(cx, e, k, the_name, arguments, in_const)
+        (self.extension_primary_of(u, k, the_name)).map(|et| (k, et.const_))
+    }
+
+    /// [`Self::called_extension_primary`] of the creation `e` with a keyword, whose
+    /// written constructor is `the_name`.
+    pub(super) fn created_extension_primary(
+        &self,
+        u: UnitId,
+        e: ExprId,
+        the_name: Option<SymbolId>,
+    ) -> Option<(ClassId, bool)> {
+        if self.resolved(u, e).is_some() {
+            return None;
+        }
+        let Type::ExtensionType { decl, .. } = self.table.get(self.the_static(u, e)) else {
+            return None;
+        };
+        (self.extension_primary_of(u, *decl, the_name)).map(|et| (*decl, et.const_))
     }
 
     /// The type that the class `k` with `args` denotes when it is written as an
@@ -3712,10 +3734,11 @@ impl<'a> Engine<'a> {
         (!crate::ops::mentions_free(self.table, t, &Default::default(), 0)).then_some(t)
     }
 
-    /// The declaration of extension type `k`, when `the_name` (that of a written
-    /// constructor) names its primary constructor.
-    fn extension_primary_of(
+    /// The declaration of extension type `k`, when `the_name` (that of a constructor
+    /// written in unit `u`) names its primary constructor.
+    pub(super) fn extension_primary_of(
         &self,
+        u: UnitId,
         k: ClassId,
         the_name: Option<SymbolId>,
     ) -> Option<&'a ast::ExtensionTypeDecl> {
@@ -3723,34 +3746,127 @@ impl<'a> Engine<'a> {
         let ast::DeclKind::ExtensionType(et) = &self.ast(d.unit).decl(d.decl).kind else {
             return None;
         };
-        let of_primary = match (the_name, et.constructor) {
-            (None, None) => true,
-            (Some(n), Some(c)) => n == c.sym,
-            (Some(n), None) => self.interner.resolve(n) == "new",
-            (None, Some(_)) => false,
-        };
-        of_primary.then_some(et)
+        let written = the_name.filter(|n| self.interner.resolve(*n) != "new");
+        // A private name is that of its library.
+        if written.is_some_and(|n| self.interner.resolve(n).starts_with('_'))
+            && self.program.class(k).library != self.program.unit(u).library
+        {
+            return None;
+        }
+        let key = written.or_else(|| self.interner.lookup(""));
+        (et.constructor_key(self.interner) == key).then_some(et)
     }
 
-    /// The creation through the primary constructor of extension type `k`
-    /// (`the_name`: that of the written constructor): it is worth the
-    /// representation, the evaluated argument.
+    /// The arguments of the constant creation `e` that `InvalidConstant.genericError`
+    /// gives a code of their own: none of a dot shorthand, which is no
+    /// `InstanceCreationExpression`, and the named ones only after 3.6.
+    fn mark_creation_arguments(&mut self, u: UnitId, e: ExprId, arguments: &ast::Arguments) {
+        let a = self.ast(u);
+        if let ExprKind::Call { target, .. } = &a.expr(e).kind
+            && matches!(a.expr(*target).kind, ExprKind::DotShorthand { .. })
+        {
+            return;
+        }
+        let named_too = self.later_analyzer(u);
+        for arg in arguments.args.iter() {
+            if arg.name.is_none() || named_too {
+                self.creation_args.insert((u, arg.value));
+            }
+        }
+    }
+
+    /// The constant creation `e`, with the keyword at `keyword`, through the primary
+    /// constructor of the extension type `k`, which is `const` or not.
     fn extension_primary(
         &mut self,
         cx: &Ctx,
         e: ExprId,
+        (k, const_): (ClassId, bool),
+        arguments: &ast::Arguments,
+        keyword: Option<Span>,
+    ) -> R {
+        let u = cx.unit;
+        if !const_ {
+            let span = keyword.unwrap_or_else(|| self.span(u, e));
+            let error = self.error(u, span, c::CONST_WITH_NON_CONST);
+            return Constant::Invalid(Box::new(error));
+        }
+        self.mark_creation_arguments(u, e, arguments);
+        let typ = self.the_static(u, e);
+        let r = self.primary_value(cx, k, typ, arguments, true);
+        self.format_constructor_error(u, e, r)
+    }
+
+    /// The object of type `typ` that the primary constructor of the extension type `k`
+    /// creates: it is worth its representation, the only argument, which is checked as the
+    /// argument of any constructor (`_checkParameters`).
+    fn primary_value(
+        &mut self,
+        cx: &Ctx,
         k: ClassId,
-        the_name: Option<SymbolId>,
+        typ: TypeId,
         arguments: &ast::Arguments,
         in_const: bool,
-    ) -> Option<R> {
+    ) -> R {
         let u = cx.unit;
-        let et = self.extension_primary_of(k, the_name)?;
-        if !in_const || !et.const_ {
-            return Some(self.generic(u, e, false));
+        let Some(arg) = arguments.args.iter().find(|x| x.name.is_none()) else {
+            return Constant::Value(self.unknown(typ));
+        };
+        let expected = self.representation_of(k, typ);
+        let v = match self.value_of(cx, arg.value, expected, in_const) {
+            Constant::Value(v) => v,
+            i => return i,
+        };
+        let at = ErrorAt {
+            unit: u,
+            span: self.span(u, arg.value),
+        };
+        let static_ = self.the_static(u, arg.value);
+        self.checked_representation(v, expected, at, Some(static_))
+    }
+
+    /// The declared type of the representation of `typ`, an instance of the extension type
+    /// `k`: that of the parameter of its primary constructor.
+    fn representation_of(&mut self, k: ClassId, typ: TypeId) -> TypeId {
+        let params = self.outline.classes[k.0 as usize].type_params.as_slice();
+        let declared = (self.program.class(k).representation)
+            .and_then(|v| self.outline.variables[v.0 as usize].declared_type);
+        let args = match self.table.get(typ) {
+            Type::ExtensionType { decl, args, .. } if *decl == k && args.len() == params.len() => {
+                args.to_vec()
+            }
+            _ if params.is_empty() => Vec::new(),
+            _ => return self.core.dynamic_,
+        };
+        match declared {
+            Some(t) => {
+                let map = params.iter().copied().zip(args).collect();
+                crate::ops::substitute(t, &map, self.table)
+            }
+            None => self.core.dynamic_,
         }
-        let x = arguments.args.iter().find(|x| x.name.is_none())?;
-        Some(self.evaluate(cx, x.value, true))
+    }
+
+    /// The argument `v` of a primary constructor, checked as `_checkParameters` does: the
+    /// object is worth it. `static_` is the type of its expression, at `at`.
+    fn checked_representation(
+        &mut self,
+        v: Value,
+        expected: TypeId,
+        at: ErrorAt,
+        static_: Option<TypeId>,
+    ) -> R {
+        if !self.matches_type(&v, expected) {
+            let exception = static_.is_some_and(|t| self.assignable(t, expected));
+            let mut e = self.error(at.unit, at.span, c::CONST_CONSTRUCTOR_PARAM_TYPE_MISMATCH);
+            e.args = vec![
+                self.format_without_alias(v.ty),
+                self.format_without_alias(expected),
+            ];
+            e.exception = exception;
+            return Constant::Invalid(Box::new(e));
+        }
+        Constant::Value(self.expected(v, expected))
     }
 
     /// The implicit instantiation of tear-off `e` (`typeArgumentTypes` of a
@@ -4875,11 +4991,7 @@ impl<'a> Engine<'a> {
             unit: u,
             span: self.span(u, e),
         };
-        for arg in args.args.iter() {
-            if arg.name.is_none() {
-                self.creation_args.insert((u, arg.value));
-            }
-        }
+        self.mark_creation_arguments(u, e, args);
         let r = self.evaluate_call(
             cx,
             error,
@@ -4993,7 +5105,19 @@ impl<'a> Engine<'a> {
             }
         }
         // `const` factory redirections up to a constructor that is not one.
-        let (f, typ) = self.follow_redirections(f, typ);
+        let (f, typ) = match self.follow_redirections(f, typ) {
+            (Function::Element(f), typ) => (f, typ),
+            (Function::Primary(k), typ) => {
+                let Some(v) = positional_args.into_iter().next() else {
+                    return Constant::Value(self.unknown(typ));
+                };
+                let (unit, span, static_) = (positional_targets.first().copied().flatten())
+                    .map_or((error.unit, error.span, None), |(u, s, t)| (u, s, Some(t)));
+                let expected = self.representation_of(k, typ);
+                return self.checked_representation(v, expected, ErrorAt { unit, span }, static_);
+            }
+            (_, typ) => return Constant::Value(self.unknown(typ)),
+        };
         // The constructor is not cycle-free (`isCycleFree`,
         // `evaluation.dart:3090-3099`): an unknown of the type, without an error.
         if self.graph.constructors_in_cycle.contains(&f) {
@@ -5043,7 +5167,7 @@ impl<'a> Engine<'a> {
         &mut self,
         mut f: FunctionElementId,
         mut typ: TypeId,
-    ) -> (FunctionElementId, TypeId) {
+    ) -> (Function, TypeId) {
         let mut seen = vec![f];
         loop {
             let fe = self.program.function(f);
@@ -5060,6 +5184,10 @@ impl<'a> Engine<'a> {
             let Some((g, t)) = self.redirection_target(f, typ) else {
                 break;
             };
+            let g = match g {
+                Function::Element(g) => g,
+                primary => return (primary, t),
+            };
             if !self.program.function(self.program.public(g)).const_ || seen.contains(&g) {
                 break;
             }
@@ -5067,7 +5195,24 @@ impl<'a> Engine<'a> {
             f = g;
             typ = t;
         }
-        (f, typ)
+        (Function::Element(f), typ)
+    }
+
+    /// The constructor of the class `k` with the key `key`, as the target of a constant
+    /// factory: one of its elements, or the primary of an extension type, when `const`.
+    fn constant_target(&self, k: ClassId, key: SymbolId) -> Option<Function> {
+        if let Some((g, _)) = self.program.constructor_or_forwarded(k, key) {
+            return Some(Function::Element(g));
+        }
+        let d = self.program.class(k).decl?;
+        let ast::DeclKind::ExtensionType(et) = &self.ast(d.unit).decl(d.decl).kind else {
+            return None;
+        };
+        let written = match self.interner.resolve(key) {
+            "new" => self.interner.lookup(""),
+            _ => Some(key),
+        };
+        (et.const_ && et.constructor_key(self.interner) == written).then_some(Function::Primary(k))
     }
 
     /// The constructor that factory `f` redirects to (`= C.the_name`), and the
@@ -5076,7 +5221,7 @@ impl<'a> Engine<'a> {
         &mut self,
         f: FunctionElementId,
         typ: TypeId,
-    ) -> Option<(FunctionElementId, TypeId)> {
+    ) -> Option<(Function, TypeId)> {
         let FunctionRef::Constructor { unit, member } = self.program.function(f).node else {
             return None;
         };
@@ -5085,13 +5230,17 @@ impl<'a> Engine<'a> {
         };
         let r = k.redirect.as_ref()?;
         // The type that the inference gave the target, in the type parameters of
-        // the factory's class.
+        // the factory's class. The analyzer reads the written type, except that
+        // of an alias (`= Alias.name`), which only the inference expands.
         if let Some(&target) = self
             .body
             .units
             .get(unit.0 as usize)
             .and_then(|b| b.redirect_types.get(&r.ty))
-            .filter(|_| self.table.for_compile)
+            .filter(|_| {
+                self.table.for_compile
+                    || crate::redirection::class_and_constructor(self.program, unit, r).is_none()
+            })
         {
             let (tgt, name) = crate::redirection::aliased_class_and_constructor(
                 self.program,
@@ -5104,13 +5253,14 @@ impl<'a> Engine<'a> {
                 Some(n) => n.sym,
                 None => self.interner.lookup("")?,
             };
-            let (g, _) = self.program.constructor_or_forwarded(tgt, key)?;
+            let g = self.constant_target(tgt, key)?;
             let owner = self.program.function(f).class?;
             let params = &self.outline.classes[owner.0 as usize].type_params;
             let map = match self.table.get(typ) {
-                Type::Interface { class, args, .. } if *class == owner => {
-                    params.iter().copied().zip(args.iter().copied()).collect()
-                }
+                Type::Interface { class, args, .. }
+                | Type::ExtensionType {
+                    decl: class, args, ..
+                } if *class == owner => params.iter().copied().zip(args.iter().copied()).collect(),
                 _ => HashMap::new(),
             };
             return Some((g, crate::ops::substitute(target, &map, self.table)));
@@ -5140,7 +5290,7 @@ impl<'a> Engine<'a> {
             Some(n) => n,
             None => self.interner.lookup("")?,
         };
-        let (g, _) = self.program.constructor_or_forwarded(tgt, the_key)?;
+        let g = self.constant_target(tgt, the_key)?;
         // The type arguments go through the declaration
         // (`ConstructorMember.redirectedConstructor`): a written target whose
         // arguments are type parameters of the factory's class
@@ -5148,18 +5298,17 @@ impl<'a> Engine<'a> {
         // of the original type when the class is the same; otherwise, raw.
         let raw = |m: &mut Self| {
             let n = m.program.class(tgt).type_params.len();
-            m.table.intern(Type::Interface {
-                class: tgt,
-                args: vec![m.core.dynamic_; n].into_boxed_slice(),
-                nullable: false,
-            })
+            m.created_type(tgt, vec![m.core.dynamic_; n])
         };
         let written_args: Vec<ast::TypeId> = match &self.ast(unit).ty(r.ty).kind {
             ast::TypeKind::Named { args, .. } => args.to_vec(),
             _ => Vec::new(),
         };
         let t = match self.table.get(typ).clone() {
-            Type::Interface { class, args, .. } if !written_args.is_empty() => {
+            Type::Interface { class, args, .. }
+            | Type::ExtensionType {
+                decl: class, args, ..
+            } if !written_args.is_empty() => {
                 let params = &self.program.class(class).type_params;
                 let mapped: Option<Vec<TypeId>> = written_args
                     .iter()
@@ -5180,19 +5329,38 @@ impl<'a> Engine<'a> {
                     .collect();
                 match mapped {
                     Some(a) if a.len() == self.program.class(tgt).type_params.len() => {
-                        self.table.intern(Type::Interface {
-                            class: tgt,
-                            args: a.into_boxed_slice(),
-                            nullable: false,
-                        })
+                        self.created_type(tgt, a)
                     }
                     _ => raw(self),
                 }
             }
-            Type::Interface { class, .. } if class == tgt => typ,
+            Type::Interface { class, .. } | Type::ExtensionType { decl: class, .. }
+                if class == tgt =>
+            {
+                typ
+            }
             _ => raw(self),
         };
         Some((g, t))
+    }
+
+    /// The type of an object that a constructor of `k` creates.
+    fn created_type(&mut self, k: ClassId, args: Vec<TypeId>) -> TypeId {
+        let (args, nullable) = (args.into_boxed_slice(), false);
+        self.table
+            .intern(if self.program.class(k).kind == ClassKind::ExtensionType {
+                Type::ExtensionType {
+                    decl: k,
+                    args,
+                    nullable,
+                }
+            } else {
+                Type::Interface {
+                    class: k,
+                    args,
+                    nullable,
+                }
+            })
     }
 
     /// The field formals of core's `pragma` and of the interop annotations
@@ -5829,6 +5997,14 @@ impl<'a> Engine<'a> {
                                 None,
                                 false,
                             );
+                            return Generator::ready(r);
+                        }
+                        // `: this(x)` to the primary constructor of an extension type.
+                        if tgt.is_none()
+                            && (self.extension_primary_of(cu, k, constructor.map(|n| n.sym)))
+                                .is_some_and(|et| et.const_)
+                        {
+                            let r = self.primary_value(&cxi, k, typ, arguments, false);
                             return Generator::ready(r);
                         }
                     }

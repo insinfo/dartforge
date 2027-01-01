@@ -493,8 +493,7 @@ impl Verifier<'_, '_> {
         let d = program.class(class).decl?;
         match &program.unit(d.unit).ast.decl(d.decl).kind {
             ast::DeclKind::ExtensionType(et) => {
-                let written = et.constructor.map(|n| n.sym);
-                (written.or_else(|| self.m.interner.lookup("")) == Some(name)).then_some(et.const_)
+                (et.constructor_key(self.m.interner) == Some(name)).then_some(et.const_)
             }
             _ => None,
         }
@@ -1840,6 +1839,10 @@ impl Verifier<'_, '_> {
                         && !self.non_const_forwarded(*ty, *constructor, a.expr(e).span)
                         && (self.m)
                             .forwarded_constructor(u, e, name.map(|n| n.sym))
+                            .is_some()
+                    || const_
+                        && (self.m)
+                            .created_extension_primary(u, e, name.map(|n| n.sym))
                             .is_some();
                 // `visitInstanceCreationExpression` (`isConst`: `const`, or
                 // without a keyword in a constant context).
@@ -1858,9 +1861,16 @@ impl Verifier<'_, '_> {
                 }
             }
             ExprKind::Call { target, arguments } => {
-                if in_const
+                // `const .id(…)` is a constant creation outside a constant
+                // context too (`visitDotShorthandConstructorInvocation`).
+                let const_shorthand = matches!(
+                    a.expr(*target).kind,
+                    ExprKind::DotShorthand { const_: true, .. }
+                );
+                if (in_const || const_shorthand)
                     && (matches!(self.m.resolved(u, e), Some(Resolved::Constructor(_)))
-                        || self.m.forwarded_call(u, e, *target).is_some())
+                        || self.m.forwarded_call(u, e, *target).is_some()
+                        || self.m.called_extension_primary(u, *target).is_some())
                 {
                     // The `NamedType` of the creation without `new`: the call's type
                     // arguments or those of the `C<T>` before `.the_name`.
@@ -2657,6 +2667,7 @@ impl Verifier<'_, '_> {
             Some(the_name.sym)
         };
         the_key.is_some_and(|k| program.class(c).constructors.contains_key(&k))
+            || (self.m.extension_primary_of(u, c, Some(the_name.sym))).is_some()
     }
 
     fn annotation_type(&self, x: ast::TypeId) -> Option<TypeId> {

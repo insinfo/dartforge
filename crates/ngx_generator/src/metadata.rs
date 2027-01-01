@@ -1079,7 +1079,8 @@ fn source<'a>(lib: &'a Library, e: &ConstExpr) -> &'a str {
     &lib.source[e.offset..e.end]
 }
 
-/// The named superclass constructor that the initializers of `ctor` call.
+/// The named superclass constructor that the initializers of `ctor` call; `super.new(…)` calls
+/// the unnamed one.
 fn super_constructor<'a>(unit: &'a Library, ctor: &Constructor) -> Option<&'a str> {
     let (start, end) = ctor.initializers?;
     let text = unit.source.get(start..end)?;
@@ -1105,7 +1106,7 @@ fn super_constructor<'a>(unit: &'a Library, ctor: &Constructor) -> Option<&'a st
                 .trim_start_matches(names::is_trimmed)
                 .starts_with('(')
         {
-            return Some(&rest[..length]);
+            return Some(&rest[..length]).filter(|&name| name != "new");
         }
     }
     None

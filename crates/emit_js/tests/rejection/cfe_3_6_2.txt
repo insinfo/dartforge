@@ -7767,3 +7767,224 @@ const yes = 1.0 / (-4.0 % 2.0) > 0.0; int f((bool, Duration) x) => switch (x) { 
 === refused 1
 int f((bool, bool, Duration) x) => switch (x) { (_, _, Duration.zero) => 0, (true || false, true, _) => 1 }; void main() => print(f((true, true, Duration.zero)));
 //! is not exhaustively matched by the switch cases
+=== every 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 37
+import 'lib.dart';
+import 'lib.dart' as p;
+import 'lib.dart' deferred as q;
+const dynamic text = 's';
+const dynamic number = 1;
+var x = 1;
+const a1 = P(number);
+const a2 = P(text);
+const a3 = p.P(text);
+const a4 = const p.P(text);
+const a5 = P.r(text);
+const a6 = p.AP(text);
+const a7 = p.P(x);
+const a8 = const P(x);
+const a9 = N(1);
+const b1 = const p.N(1);
+const b2 = q.P(1);
+const b3 = q.P.new(1);
+const b4 = q.G<int>(1);
+const b5 = const q.P(1);
+const b6 = q.P.r(1);
+const b7 = const q.AP(1);
+const b8 = {P(1), p.P(1)};
+const b9 = {P(1): 1, 1: 2};
+@N(1)
+@q.P(1)
+@P(x)
+void f([P a = const P(1), P b = P(x)]) {
+  print(const P(x));
+  print(const [P(x)]);
+  const c = p.P(x);
+  const d = q.P(1);
+  const e = p.P(2);
+  print([c, d, e]);
+}
+class C<T> {
+  f() => const G<T>(1 as dynamic);
+}
+void main() {}
+// lib.dart
+extension type const P(int v) {
+  const P.r(int a) : this.new(a);
+}
+extension type const G<T>(T v) {}
+extension type N(int v) {}
+typedef AP = P;
+=== every 2 3 4 5 6 7 8 9 10 11 17 18 19 21 22 24 25 26
+import 'lib.dart' deferred as q;
+const a = [q.K.new];
+const b = {1: q.K.n};
+const c = (q.K.new, x: q.K.n);
+const d = J(q.K.new);
+const e = [q.P.new];
+const f = {1: q.AP.new};
+const g = (q.P.new, x: q.G<int>.new);
+const h = J(q.P.new);
+const i = q.K.new;
+const j = q.G<int>.new;
+class J {
+  const J(Object o);
+}
+class H {
+  final Object o;
+  const H([this.o = q.K.new]);
+  const H.b([this.o = q.L<int>.new]);
+  const H.c([this.o = q.P.new]);
+}
+@J(q.K.new)
+@J(q.G<int>.new)
+void main() {
+  const k = q.K.new;
+  const l = q.P.new;
+  print(const [q.L<int>.new, q.G<int>.new]);
+  print([k, l]);
+}
+// lib.dart
+class K { const K(int x); const K.n(int x); }
+class L<T> { const L(int x); }
+extension type const P(int v) {}
+extension type const G<T>(T v) {}
+typedef AP = P;
+=== every 3
+class A { const A(int x) : assert(x > 0); }
+class B extends A { const B() : super.new(-1); }
+const b = B();
+void main() { print(b); }
+=== refused
+class A { final Object o; const A() : o = const B(); }
+class B extends A { const B() : super.new(); }
+void main() { const A(); }
+=== refused 1
+extension type const E(int v) {
+  const E.r(dynamic x) : this(x);
+  const factory E.f(dynamic x) = E.r;
+}
+const a = E.f('s');
+void main() => print(a);
+=== refused 1
+extension type const E<T>(T value) {
+  const E.pass(dynamic x) : this(x);
+  const factory E.make(dynamic x) = E<T>.pass;
+}
+const Object? a = E<int>.make('s');
+void main() => print(a);
+=== every 2 3 4 5 6 7 8 9 10 11 12 13
+import 'lib.dart' deferred as q;
+const a = q.E.zero;
+const b = q.C.zero;
+const c = q.P.new;
+const d = q.P.named;
+const e = P(q.value);
+const f = C(q.value);
+const g = [P(q.value)];
+const h = [C(q.value)];
+const i = P(1 + q.value);
+const j = C(1 + q.value);
+@P(q.value)
+@C(q.value)
+void main() {}
+class C { const C(int v); }
+extension type const P(int v) {}
+// lib.dart
+extension type const E(int v) { static const zero = 0; }
+class C { static const zero = 0; }
+extension type P._(int v) { P.new(int v) : this._(v); P.named(int v) : this._(v); }
+const int value = 3;
+=== every 12 13 14 15 18 22
+extension type const E<T>(T value) {
+  const E.pass(dynamic x) : this(x);
+  const factory E.make(dynamic x) = E<T>.pass;
+  const factory E.direct(T x) = E<T>;
+}
+extension type const F(int value) {
+  const F.pass(dynamic x) : this(x);
+  const factory F.make(dynamic x) = F.pass;
+  const factory F.direct(int x) = F;
+}
+const dynamic s = 's';
+const Object? a = E<int>.make('s');
+const b = F.make('s');
+const Object? c = E<int>.direct(s);
+const Object? d = F.direct(s);
+const Object? e = E<String>.direct(s);
+class G<T> {
+  f() => const [E<T>.new, E<T>.pass];
+}
+class H<T> {
+  const H();
+  f() => const [H<T>.new];
+}
+void main() {}
+=== every 9 10 11 12 13 14 15 16 17 18 19 20 21 22
+class E { final int value; const E.new(this.value); }
+class N { N(); N.k(int x); }
+extension type const P(int value) {}
+extension type Q(int value) {}
+typedef AP = P;
+var y = 1;
+const dynamic bad = 'wrong';
+void main() {
+  final E a = const E(y);
+  final E b = const .new(y);
+  final E c = const .new(bad);
+  final P d = const P(y);
+  final P e = const .new(y);
+  final P f = const .new(bad);
+  final N g = const N();
+  final N h = const .new();
+  final N i = const .k(1);
+  final Q j = const Q(1);
+  final Q k = const .new(1);
+  final AP l = const .new(bad);
+  final P m = const .new(y + 1);
+  final List<P> n = [const .new(bad), .new(y)];
+  print([a, b, c, d, e, f, g, h, i, j, k, l, m, n]);
+}
+=== every 4 5 6
+class E<T> { final T value; const E.new(this.value); }
+extension type const P<T>(T value) {}
+void f<T>(T t) {
+  final E<T> a = const .new(1 as dynamic);
+  final P<T> b = const .new(1 as dynamic);
+  final E<T> c = const E(1 as dynamic);
+  print([a, b, c]);
+}
+void main() => f(1);
+=== refused 4
+extension type const E(int value) {}
+void main() {
+  const dynamic bad = 'wrong';
+  final E x = const E(bad);
+  print(x.value);
+}
+=== refused 6
+extension type const E(int v) {
+  const factory E.f(int x) = A;
+}
+typedef A = E;
+const dynamic d = 's';
+const Object? a = E.f(d);
+void main() => print(a);
+=== accepted
+extension type const E(int v) {
+  const factory E.f(int x) = A;
+}
+typedef A = E;
+const Object? a = E.f(3);
+void main() => print(a);
+=== refused 4
+class E<T> { const E(T v); const factory E.f(T x) = A<T>; }
+typedef A<X> = E<X>;
+const dynamic d = 's';
+const Object? a = E<int>.f(d);
+void main() => print(a);
+=== accepted
+class E<T> { const E(T v); const factory E.f(T x) = A<T>; }
+typedef A<X> = E<X>;
+const dynamic d = 3;
+const Object? a = E<int>.f(d);
+void main() => print(a);

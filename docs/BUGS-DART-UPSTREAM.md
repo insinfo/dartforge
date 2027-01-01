@@ -163,6 +163,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP154 | Compilador comum (CFE) | programa inválido derruba o compilador | typedef usado sem argumentos cujo parâmetro tem como limite o próprio typedef cru (`typedef Loop<T extends Loop> = T;` e `typedef A = Loop;`), ou dois assim que se citam: estouro de pilha em vez do erro de ciclo | continua no 3.14.5 | não buscado |
 | UP137 | VM | programa que não termina | no Linux, `Directory('não existe').watch()` dá o erro certo, mas o observador do inotify fica ligado e o processo nunca acaba | só existe no 3.14.5; o 3.6.2 está certo | — |
 | UP141 | VM | queda da VM em programa válido | um laço vazio que nunca termina dentro de um `try` (`try { while (true) {} } finally { … }`) derruba a VM quando ela otimiza a função | só existe no 3.14.5; o 3.6.2 está certo | não buscado |
+| UP138 | analyzer | programa válido recusado | `super.x` com `super.new()` escrito: "No associated positional super constructor parameter" | corrigido no 3.14.5 | — |
+| UP161 | analyzer | programa inválido aceito | `const f = p.C.new;` com `p` adiado (`deferred`): o compilador recusa, o `dart analyze` não | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -3105,6 +3107,52 @@ void main() {
 - **Notes:** the call is compiled to `dart.dsend(o, 'f', [1])`, and `_checkAndCall` (`ddc_runtime/operations.dart`) reports the refused call to `noSuchMethod(originalTarget, …)`, where `originalTarget` is the object and not the function read from it. `(A().f)(1)`, compiled to `dart.dcall(o.f, [1])`, is right.
 - *Origem:* 01/01/2027, `corpus/js/1265_calls_a_getter_value_refuses`.
 
+
+### UP138
+
+**analyzer 3.6.2: a super parameter is refused when the super constructor is written `super.new()`**
+
+```dart
+class A {
+  final int x;
+  A(this.x);
+}
+class B extends A {
+  B(super.x) : super.new();
+}
+void main() => print(B(2).x);
+```
+
+- **Expected:** No error, as with `: super()`; `dart run` prints `2`.
+- **Actual:** `dart analyze` 3.6.2 reports `super_formal_parameter_without_associated_positional` ("No associated positional super constructor parameter"). 3.14.5 finds no error.
+- **Notes:** `super.new` and `super` name the same constructor.
+- *Origem:* investigação do N263, 01/01/2027.
+
+### UP161
+
+**analyzer: a constructor torn off through a deferred prefix is accepted as a constant**
+
+`lib.dart`:
+
+```dart
+class C {
+  const C(int x);
+}
+```
+
+`main.dart`:
+
+```dart
+import 'lib.dart' deferred as p;
+
+const f = p.C.new;
+void main() {}
+```
+
+- **Expected:** An error: nothing that comes through a deferred prefix is a constant. `dart run` reports "'p' can't be used in a constant expression because it's marked as 'deferred'".
+- **Actual:** `dart analyze` 3.6.2 and 3.14.5 report nothing. `const f = p.C;` is refused (`const_initialized_with_non_constant_value_from_deferred_library`). The same in a literal, a default value, an annotation and a pattern.
+- **Notes:** The constructor reference is evaluated without a look at the prefix of its type.
+- *Origem:* leitura da especificação EXTNEW (N263), 01/01/2027.
 
 ## Como repetir
 

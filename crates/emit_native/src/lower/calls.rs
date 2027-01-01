@@ -1170,7 +1170,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// The name under which the class keeps the constructor written `C.name`:
     /// `C.new` is the unnamed one.
-    fn constructor_key(&self, name: dartforge_intern::SymbolId) -> dartforge_intern::SymbolId {
+    pub(super) fn constructor_key(
+        &self,
+        name: dartforge_intern::SymbolId,
+    ) -> dartforge_intern::SymbolId {
         if self.ctx.symbol_name(name) == "new" {
             return self.ctx.interner.lookup("").unwrap_or(name);
         }

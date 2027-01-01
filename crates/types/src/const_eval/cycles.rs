@@ -1258,13 +1258,16 @@ impl<'p, 'a> Walk<'p, 'a> {
                 self.creation(e, is_const, in_const, arguments);
             }
             ExprKind::Call { target, arguments } => {
-                if matches!(self.m.resolved(u, e), Some(Resolved::Constructor(_))) {
-                    // Implicit creation: constant in a constant context
-                    // (or with the dot shorthand's `const`).
-                    let const_shorthand = matches!(
-                        a.expr(*target).kind,
-                        ExprKind::DotShorthand { const_: true, .. }
-                    );
+                // Implicit creation: constant in a constant context (or with the
+                // dot shorthand's `const`). The primary constructor of an
+                // extension type is no function, only its argument matters.
+                let const_shorthand = matches!(
+                    a.expr(*target).kind,
+                    ExprKind::DotShorthand { const_: true, .. }
+                );
+                if matches!(self.m.resolved(u, e), Some(Resolved::Constructor(_)))
+                    || const_shorthand && self.m.called_extension_primary(u, *target).is_some()
+                {
                     self.creation(e, in_const || const_shorthand, in_const, arguments);
                     return;
                 }

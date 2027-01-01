@@ -8427,21 +8427,42 @@ impl<'a> BodyInferrer<'a> {
     fn const_primary(&self, cx: &Body, tgt: ExprId) -> bool {
         let a = ast(self, cx);
         let bt = &self.body_types.units[cx.unit.0 as usize];
-        let (cls, the_name) = match &a.expr(tgt).kind {
-            ExprKind::Identifier(_) => (tgt, self.sym.empty),
-            ExprKind::Property { target, name, .. } => (*target, Some(name.sym)),
+        // The class that an expression names, with or without an import prefix and type
+        // arguments: `E`, `p.E`, `E<int>`.
+        let named = |e: ExprId| {
+            let e = match &a.expr(e).kind {
+                ExprKind::TypeArguments { target, .. } => *target,
+                _ => e,
+            };
+            match bt.get_resolved(e)? {
+                Resolved::Element(Element::Class(c)) => Some(*c),
+                Resolved::Element(Element::Typedef(t)) => {
+                    match self
+                        .table
+                        .get(self.outline.typedefs[t.0 as usize].target_type)
+                    {
+                        Type::ExtensionType { decl, .. } => Some(*decl),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        };
+        let (c, the_name) = match &a.expr(tgt).kind {
+            // The declaration is the context's.
+            ExprKind::DotShorthand { name, .. } => (named(tgt), Some(name.sym)),
+            _ if named(tgt).is_some() => (named(tgt), None),
+            ExprKind::Property { target, name, .. } => (named(*target), Some(name.sym)),
             _ => return false,
         };
-        let Some(Resolved::Element(Element::Class(c))) = bt.get_resolved(cls) else {
+        let the_name = the_name.filter(|n| Some(*n) != self.sym.new_);
+        let (Some(c), Some(the_name)) = (c, the_name.or(self.sym.empty)) else {
             return false;
         };
-        let Some(the_name) = the_name else {
-            return false;
-        };
-        if self.constructor_or_primary(*c, the_name) != Some(None) {
+        if self.constructor_or_primary(c, the_name) != Some(None) {
             return false;
         }
-        let Some(d) = self.program.class(*c).decl else {
+        let Some(d) = self.program.class(c).decl else {
             return false;
         };
         matches!(&self.program.unit(d.unit).ast.decl(d.decl).kind, ast::DeclKind::ExtensionType(et) if et.const_)

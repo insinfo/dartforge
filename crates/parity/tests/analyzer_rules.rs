@@ -433,6 +433,156 @@ const CASES: &[AnalyzerCase] = &[
             ("uri_does_not_exist", 2, 8, 12),
         ],
     ),
+    // Constants through the primary constructor of an extension type, which is no element of
+    // the model: as those of a class (3.6.2).
+    (
+        "primary_constants_lib.dart",
+        "extension type const P(int v) {\n  const P.r(int a) : this.new(a);\n}\nextension type const G<T>(T v) {}\nextension type N(int v) {}\ntypedef AP = P;\n",
+        &[],
+    ),
+    (
+        "primary_constants.dart",
+        "import 'primary_constants_lib.dart';\nimport 'primary_constants_lib.dart' as p;\nimport 'primary_constants_lib.dart' deferred as q;\nconst dynamic text = 's';\nconst dynamic number = 1;\nvar x = 1;\nconst a1 = P(number);\nconst a2 = P(text);\nconst a3 = p.P(text);\nconst a4 = const p.P(text);\nconst a5 = P.r(text);\nconst a6 = p.AP(text);\nconst a7 = p.P(x);\nconst a8 = const P(x);\nconst a9 = N(1);\nconst b1 = const p.N(1);\nconst b2 = q.P(1);\nconst b3 = q.P.new(1);\nconst b4 = q.G<int>(1);\nconst b5 = const q.P(1);\nconst b6 = q.P.r(1);\nconst b7 = const q.AP(1);\nconst b8 = {P(1), p.P(1)};\nconst b9 = {P(1): 1, 1: 2};\n@N(1)\n@q.P(1)\n@P(x)\nvoid f([P a = const P(1), P b = P(x)]) {\n  print(const P(x));\n  print(const [P(x)]);\n  const c = p.P(x);\n  const d = q.P(1);\n  const e = p.P(2);\n  print([c, d, e]);\n}\nclass C<T> {\n  f() => const G<T>(1 as dynamic);\n}\nvoid main() {}\n",
+        &[
+            ("const_eval_throws_exception", 8, 12, 7),
+            ("const_eval_throws_exception", 9, 12, 9),
+            ("const_eval_throws_exception", 10, 12, 15),
+            ("const_eval_throws_exception", 11, 12, 9),
+            ("const_eval_throws_exception", 12, 12, 10),
+            ("const_initialized_with_non_constant_value", 13, 16, 1),
+            ("const_with_non_constant_argument", 13, 16, 1),
+            ("const_initialized_with_non_constant_value", 14, 20, 1),
+            ("const_with_non_constant_argument", 14, 20, 1),
+            ("const_initialized_with_non_constant_value", 15, 12, 4),
+            ("const_with_non_const", 15, 12, 4),
+            ("const_initialized_with_non_constant_value", 16, 12, 5),
+            ("const_with_non_const", 16, 12, 5),
+            ("const_deferred_class", 17, 12, 3),
+            ("const_deferred_class", 18, 12, 7),
+            ("const_deferred_class", 19, 12, 8),
+            ("const_deferred_class", 20, 18, 3),
+            ("const_deferred_class", 21, 12, 5),
+            ("const_deferred_class", 22, 18, 4),
+            ("equal_elements_in_const_set", 23, 19, 6),
+            ("equal_keys_in_const_map", 24, 22, 1),
+            ("non_constant_annotation_constructor", 25, 1, 5),
+            ("invalid_annotation_from_deferred_library", 26, 2, 3),
+            ("const_with_non_constant_argument", 27, 4, 1),
+            ("non_constant_default_value", 28, 33, 4),
+            ("const_with_non_constant_argument", 29, 17, 1),
+            ("const_with_non_constant_argument", 30, 18, 1),
+            ("non_constant_list_element", 30, 18, 1),
+            ("const_initialized_with_non_constant_value", 31, 17, 1),
+            ("const_with_non_constant_argument", 31, 17, 1),
+            ("const_deferred_class", 32, 13, 3),
+            ("const_eval_throws_exception", 37, 10, 24),
+            ("const_with_type_parameters", 37, 18, 1),
+        ],
+    ),
+    // The analyzer does not look at a deferred prefix before a constructor (3.6.2 and 3.14.5); the
+    // front end does.
+    (
+        "deferred_tear_offs_lib.dart",
+        "class K { const K(int x); const K.n(int x); }\nclass L<T> { const L(int x); }\nextension type const P(int v) {}\nextension type const G<T>(T v) {}\ntypedef AP = P;\n",
+        &[],
+    ),
+    (
+        "deferred_tear_offs.dart",
+        "import 'deferred_tear_offs_lib.dart' deferred as q;\nconst a = [q.K.new];\nconst b = {1: q.K.n};\nconst c = (q.K.new, x: q.K.n);\nconst d = J(q.K.new);\nconst e = [q.P.new];\nconst f = {1: q.AP.new};\nconst g = (q.P.new, x: q.G<int>.new);\nconst h = J(q.P.new);\nconst i = q.K.new;\nconst j = q.G<int>.new;\nclass J {\n  const J(Object o);\n}\nclass H {\n  final Object o;\n  const H([this.o = q.K.new]);\n  const H.b([this.o = q.L<int>.new]);\n  const H.c([this.o = q.P.new]);\n}\n@J(q.K.new)\n@J(q.G<int>.new)\nvoid main() {\n  const k = q.K.new;\n  const l = q.P.new;\n  print(const [q.L<int>.new, q.G<int>.new]);\n  print([k, l]);\n}\n",
+        &[],
+    ),
+    // `super.new(…)` in a constant runs the constructor of the superclass.
+    (
+        "assert_behind_super_new.dart",
+        "class A { const A(int x) : assert(x > 0); }\nclass B extends A { const B() : super.new(-1); }\nconst b = B();\nvoid main() { print(b); }\n",
+        &[("const_eval_throws_exception", 3, 11, 3)],
+    ),
+    (
+        "cycle_through_super_new.dart",
+        "class A { final Object o; const A() : o = const B(); }\nclass B extends A { const B() : super.new(); }\nvoid main() { const A(); }\n",
+        &[
+            ("recursive_constant_constructor", 1, 33, 1),
+            ("recursive_constant_constructor", 2, 27, 1),
+        ],
+    ),
+    // What a deferred library holds is no constant, also behind the primary constructor of an
+    // extension type and as the field of one (3.6.2 and 3.14.5).
+    (
+        "deferred_lib.dart",
+        "extension type const E(int v) { static const zero = 0; }\nclass C { static const zero = 0; }\nextension type P._(int v) { P.new(int v) : this._(v); P.named(int v) : this._(v); }\nconst int value = 3;\n",
+        &[],
+    ),
+    (
+        "deferred.dart",
+        "import 'deferred_lib.dart' deferred as q;\nconst a = q.E.zero;\nconst b = q.C.zero;\nconst c = q.P.new;\nconst d = q.P.named;\nconst e = P(q.value);\nconst f = C(q.value);\nconst g = [P(q.value)];\nconst h = [C(q.value)];\nconst i = P(1 + q.value);\nconst j = C(1 + q.value);\n@P(q.value)\n@C(q.value)\nvoid main() {}\nclass C { const C(int v); }\nextension type const P(int v) {}\n",
+        &[
+            (
+                "const_initialized_with_non_constant_value_from_deferred_library",
+                2,
+                13,
+                1,
+            ),
+            (
+                "const_initialized_with_non_constant_value_from_deferred_library",
+                3,
+                13,
+                1,
+            ),
+            ("const_initialized_with_non_constant_value", 6, 15, 5),
+            ("collection_element_from_deferred_library", 6, 15, 5),
+            ("const_initialized_with_non_constant_value", 7, 15, 5),
+            ("collection_element_from_deferred_library", 7, 15, 5),
+            ("const_initialized_with_non_constant_value", 8, 16, 5),
+            ("collection_element_from_deferred_library", 8, 16, 5),
+            ("non_constant_list_element", 8, 16, 5),
+            ("const_initialized_with_non_constant_value", 9, 16, 5),
+            ("collection_element_from_deferred_library", 9, 16, 5),
+            ("non_constant_list_element", 9, 16, 5),
+            ("const_initialized_with_non_constant_value", 10, 19, 5),
+            ("collection_element_from_deferred_library", 10, 19, 5),
+            ("const_initialized_with_non_constant_value", 11, 19, 5),
+            ("collection_element_from_deferred_library", 11, 19, 5),
+            (
+                "invalid_annotation_constant_value_from_deferred_library",
+                12,
+                6,
+                5,
+            ),
+            (
+                "invalid_annotation_constant_value_from_deferred_library",
+                13,
+                6,
+                5,
+            ),
+        ],
+    ),
+    // A constant factory that redirects to the primary constructor of an extension type checks
+    // its argument, and a tear-off of one has no type parameter (3.6.2 and 3.14.5).
+    (
+        "primary_targets.dart",
+        "extension type const E<T>(T value) {\n  const E.pass(dynamic x) : this(x);\n  const factory E.make(dynamic x) = E<T>.pass;\n  const factory E.direct(T x) = E<T>;\n}\nextension type const F(int value) {\n  const F.pass(dynamic x) : this(x);\n  const factory F.make(dynamic x) = F.pass;\n  const factory F.direct(int x) = F;\n}\nconst dynamic s = 's';\nconst Object? a = E<int>.make('s');\nconst b = F.make('s');\nconst Object? c = E<int>.direct(s);\nconst Object? d = F.direct(s);\nconst Object? e = E<String>.direct(s);\nclass G<T> {\n  f() => const [E<T>.new, E<T>.pass];\n}\nclass H<T> {\n  const H();\n  f() => const [H<T>.new];\n}\nvoid main() {}\n",
+        &[
+            ("const_eval_throws_exception", 12, 19, 16),
+            ("const_eval_throws_exception", 13, 11, 11),
+            ("const_eval_throws_exception", 14, 19, 16),
+            ("const_eval_throws_exception", 15, 19, 11),
+            ("const_with_type_parameters", 18, 19, 1),
+            ("const_with_type_parameters", 18, 29, 1),
+            ("const_with_type_parameters", 22, 19, 1),
+        ],
+    ),
+    // A constant factory that redirects through an alias checks its argument, and the argument of
+    // a named parameter that is no constant has the general code (3.6.2).
+    (
+        "aliased_targets.dart",
+        "extension type const E(int v) {\n  const factory E.f(int x) = A;\n}\ntypedef A = E;\nclass C<T> {\n  const C(T v);\n  const C.named({required T v});\n  const factory C.f(T x) = B<T>;\n}\ntypedef B<X> = C<X>;\nconst dynamic text = 's';\nconst dynamic number = 3;\nvar y = 1;\nconst Object? a = E.f(text);\nconst Object? b = E.f(number);\nconst Object? c = C<int>.f(text);\nconst Object? d = C<int>.f(number);\nvoid main() {\n  final E e = const E(text);\n  final C f = const C.named(v: y);\n  print([a, b, c, d, e, f]);\n}\n",
+        &[
+            ("const_eval_throws_exception", 14, 19, 9),
+            ("const_eval_throws_exception", 16, 19, 14),
+            ("const_eval_throws_exception", 19, 15, 13),
+            ("invalid_constant", 20, 32, 1),
+        ],
+    ),
     (
         "privado_lib.dart",
         "class Class {\n  Class._constructor();\n  Class();\n}\n",
