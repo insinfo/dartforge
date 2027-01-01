@@ -126,6 +126,79 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
+    /// Matching a value of type `int`, `double` or `bool` against `p` runs no
+    /// code of the program, and neither does a read of the variables it binds,
+    /// which go into `inner` (the variables whose scope is open, as in
+    /// `statement_without_calls`).
+    ///
+    /// Such a value has no operator of the program, so what is left to refuse is
+    /// the `==` of a constant of another class (`constant == value`), an operator
+    /// of an extension and the getters of an object pattern. A list, map or
+    /// record pattern never matches one.
+    pub(super) fn pattern_without_calls(
+        &self,
+        ast: &ast::Ast,
+        p: PatternId,
+        inner: &mut Vec<SymbolId>,
+    ) -> bool {
+        // The `==` of these belongs to the SDK.
+        let plain = |t: Option<dartforge_types::TypeId>| {
+            let c = &self.ctx.core;
+            self.scalar(t) || t.is_some_and(|t| t == c.string || t == c.null)
+        };
+        let constant = |e: ExprId| {
+            super::members::literal_pattern(ast, e)
+                || matches!(ast.expr(e).kind, ExprKind::Property { .. })
+                    && plain(self.ctx.get_type(self.unit_id, e))
+        };
+        match &ast.pattern(p).kind {
+            PatternKind::Wildcard { ty: _ } => true,
+            // A bare name is a constant. One that the body declares is not
+            // known yet.
+            PatternKind::Variable {
+                ty: None,
+                name,
+                var_: false,
+                final_: false,
+            } if self.ctx.symbol_name(name.sym) != "_" => {
+                !inner.contains(&name.sym)
+                    && plain(self.named_constant(name.sym).map(|(_, t)| t))
+            }
+            PatternKind::Variable {
+                ty: _,
+                name,
+                var_: _,
+                final_: _,
+            } => {
+                inner.push(name.sym);
+                self.scalar(self.ctx.local_type(self.unit_id, name.span.start))
+            }
+            PatternKind::Constant(e) => constant(*e),
+            PatternKind::Relational { op: _, value } => {
+                let unit = &self.ctx.bodies.units[self.unit_id.0 as usize];
+                self.pattern_static_member(unit.relational_operators.get(&p))
+                    .is_none()
+                    && (constant(*value)
+                        || matches!(&ast.expr(*value).kind, ExprKind::Identifier(n)
+                            if !inner.contains(&n.sym)
+                                && plain(self.named_constant(n.sym).map(|(_, t)| t))))
+            }
+            PatternKind::Or(a, b) | PatternKind::And(a, b) => {
+                self.pattern_without_calls(ast, *a, inner)
+                    && self.pattern_without_calls(ast, *b, inner)
+            }
+            PatternKind::Parenthesized(x) | PatternKind::NullCheck(x) => {
+                self.pattern_without_calls(ast, *x, inner)
+            }
+            PatternKind::Object { ty: _, fields } => fields.is_empty(),
+            PatternKind::NullAssert(_)
+            | PatternKind::Cast { .. }
+            | PatternKind::List { .. }
+            | PatternKind::Map { .. }
+            | PatternKind::Record { .. } => false,
+        }
+    }
+
     /// The program class named by an annotated type, if it is one.
     fn type_class(&self, ty: &ast::TypeAnnotation) -> Option<ClassId> {
         let ast::TypeKind::Named { name, .. } = &ty.kind else {

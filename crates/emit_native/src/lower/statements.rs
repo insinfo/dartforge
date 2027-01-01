@@ -1170,18 +1170,26 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     ok
                 })
             }
-            // With a `case`, the getters and operators of the pattern and the
-            // `when` run program code.
+            // The variables of the pattern are seen by the `when` and the first
+            // branch. The getters and operators of a pattern over anything but a
+            // scalar may run program code.
             StmtKind::If {
                 condition,
-                case_pattern: None,
-                guard: None,
+                case_pattern,
+                guard,
                 then,
                 else_,
             } => {
-                self.expression_without_calls(ast, *condition, list, inner)
-                    && scope(*then, inner)
-                    && else_.is_none_or(|x| scope(x, inner))
+                let open = inner.len();
+                let ok = self.expression_without_calls(ast, *condition, list, inner)
+                    && case_pattern.is_none_or(|p| {
+                        self.scalar(self.ctx.get_type(self.unit_id, *condition))
+                            && self.pattern_without_calls(ast, p, inner)
+                    })
+                    && guard.is_none_or(|g| self.expression_without_calls(ast, g, list, inner))
+                    && scope(*then, inner);
+                inner.truncate(open);
+                ok && else_.is_none_or(|x| scope(x, inner))
             }
             StmtKind::Break(None) | StmtKind::Continue(None) => true,
             _ => false,
@@ -1190,7 +1198,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// `int`, `double` or `bool` (non-nullable): their operators belong to the
     /// compiler, they are not called.
-    fn scalar(&self, t: Option<dartforge_types::TypeId>) -> bool {
+    pub(super) fn scalar(&self, t: Option<dartforge_types::TypeId>) -> bool {
         let c = &self.ctx.core;
         t.is_some_and(|t| t == c.int || t == c.double || t == c.bool_)
     }
@@ -1998,6 +2006,10 @@ Object? sink;
 int get size => 1;
 set size(int v) {}
 extension on int { int get half => this - 1; }
+extension on bool { bool operator <(bool o) => size > 0; }
+class Same { const Same(); bool operator ==(Object o) => size > 0; }
+const limit = 9;
+const Object same = Same();
 
 // The body calls nothing.
 int keepsParameter(List<int> xs, int size) { var s = 0; for (var i = 0; i < xs.length; i++) { s += size + 987654; s += xs[i]; } return s; }
@@ -2011,23 +2023,32 @@ class K { int own = 0; K(List<int> xs) { var s = 0; for (var i = 0; i < xs.lengt
   int keepsMethod(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { s += xs[i] + 987654; } return s; }
   int get count => 1;
   int callsMember(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (i > 9) { var count = 0; s += count; } s += count + 987654; } return s; } }
+int keepsRelation(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case > 2 && < limit || == -1) { s += v; } s += 987654; } return s; }
+int keepsConstants(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] case 3 || limit || null || 'x') { s += xs[i]; } else if (i case int()) { s -= 987654; } } return s; }
+int keepsVariable(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] case final size when size > 2) { s += size; } else if (xs[i] case int v && > 1) { s += v + 987654; } } return s; }
 int Function(List<int>) keepsClosure() => (xs) { var s = 0; for (var i = 0; i < xs.length; i++) { s += xs[i] + 987654; } return s; };
 
-// The body calls `size` or `half`, or the initializer of a `late` variable.
+// The body calls `size`, `half` or an operator of the program, or the initializer of a `late` variable.
 int callsGetter(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { s += size + 987654; } return s; }
 int callsAfterBlock(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { { var size = 0; s += size; } s += size + 987654; } return s; }
 int callsInElse(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (i > 9) { var size = 0; s += size; } else { s += size + 987654; } } return s; }
 int callsSetter(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (i > 9) { var size = 0; s += size; } size = 987654; } return s; }
 int callsGuard(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case > 0 when v < size) { s += 1; } s += 987654; } return s; }
 int callsPatternGetter(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case int(half: > 0)) { s += 1; } s += 987654; } return s; }
+int callsEquality(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case const Same()) { s += 1; } s += 987654; } return s; }
+int callsEqualityOfName(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case 3 || same) { s += 1; } s += 987654; } return s; }
+int callsOperator(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final b = xs[i] > 3; if (b case < true) { s += 1; } s += 987654; } return s; }
+int callsAfterVariable(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] case final size when size > 2) { s += size; } else { s += size + 987654; } } return s; }
 int callsInCase(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case > 0) { s += size + 987654; } } return s; }
 int callsInitializer(List<int> xs) { var s = 0; late int k = size; for (var i = 0; i < xs.length; i++) { s += k + 987654; } return s; }
 
 void main() {
   sink = [keepsParameter([1], 2), keepsLocals([1]), keepsSiblings([1]), keepsTyped, keepsShadow([1]), keepsWrites([1])];
+  sink = [keepsRelation([1]), keepsConstants([1]), keepsVariable([1])];
   sink = [keepsGeneric([1], 2), K([1]).keepsMethod([1]), K([1]).callsMember([1]), keepsClosure()([1])];
   sink = [callsGetter([1]), callsAfterBlock([1]), callsInElse([1]), callsSetter([1]), callsInitializer([1])];
   sink = [callsGuard([1]), callsPatternGetter([1]), callsInCase([1])];
+  sink = [callsEquality([1]), callsEqualityOfName([1]), callsOperator([1]), callsAfterVariable([1])];
 }
 "#;
 
@@ -2077,7 +2098,7 @@ void main() {
                     seen.push((f.symbol.clone(), bodies, if keeps { 2 } else { 1 }));
                 }
             }
-            assert_eq!(seen.len(), 19, "{seen:?}");
+            assert_eq!(seen.len(), 26, "{seen:?}");
             let wrong: Vec<_> = seen.iter().filter(|(_, n, want)| n != want).collect();
             assert!(wrong.is_empty(), "{wrong:?}");
         };
