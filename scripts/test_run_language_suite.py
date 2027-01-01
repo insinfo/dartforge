@@ -302,7 +302,12 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("Expect.equals(<42>, <x>) fails.", suite.error_messages(nested))
         self.assertFalse({m for m in suite.error_messages(nested) if m.startswith("Node.js")})
         self.assertEqual(suite.clip("start" + "x" * 9000 + "end")[:5] + suite.clip("start" + "x" * 9000 + "end")[-3:], "startend")
+        # Node prints the line that threw first: of a minified program it is the whole program.
+        for program in ("x" * 90000, "throw new (dart.DartError)(exception);"):
+            shown = result(1, "", suite.clip("/w/main.js:1\n%s\n   ^\n\n<ref *1> DartError: Expect.fail('a')\n    at b (/w/main.js:1:2)\n" % program))
+            self.assertEqual(suite.error_messages(shown), {"DartError: Expect.fail('a')"})
         self.assertEqual(why("c.dart", refused("x"), result(252), None, "native"), "crash: r")
+        self.assertEqual(why("c.dart", refused("x"), result(252), None, "jit"), "crash: r")
         self.assertIsNone(why("c.dart", refused("x"), result(254), None, "native"))
 
     def test_a_thrown_error_is_known_by_its_words(self):

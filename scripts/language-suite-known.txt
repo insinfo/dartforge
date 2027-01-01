@@ -4,7 +4,7 @@
 #
 #   targets | program (`*` matches anything) | rule | reason
 #
-# A target may name a level: `js-O4`.
+# A target may name a level: `js-O4`. The lines of `native` are also those of `jit`.
 #
 # Rules, checked on every report, so that a new defect in one of these programs
 # shows up again:
@@ -50,6 +50,10 @@ js | tests/language/stack_trace/full2_test.dart | dart2js | looks for the names 
 js | tests/language/stack_trace/demangle_ctors_test.dart | dart2js | looks for the names of the functions in the stack of a minified program
 js | tests/language/regress/regress21795_test.dart | dart2js | looks for the names of the functions in the stack of a minified program
 js | tests/language/stack_trace/stack_trace_test.dart | apart: Expect.contains('issue12940' // Expect.contains('issue12940' | looks for the names of the functions in the stack of a minified program
+js-O1 | tests/language/stack_trace/rethrow_error_test_none.dart | text | prints a stack trace, which here has the frames of JavaScript
+js-O1 | tests/language/stack_trace/rethrow_error_test_withtraceparameter.dart | text | prints a stack trace, which here has the frames of JavaScript
+js-O1 | tests/language/stack_trace/rethrow_nonerror_test.dart | text | prints a stack trace, which here has the frames of JavaScript
+js-O1 | tests/language/stack_trace/stack_trace_test.dart | text | prints a stack trace, which here has the frames of JavaScript
 js-O2 | tests/language/stack_trace/rethrow_error_test_none.dart | stack | reads the lines of a VM stack trace
 js-O4 | tests/language/stack_trace/rethrow_error_test_none.dart | apart: Cannot read properties of undefined // Cannot read properties of undefined | reads the lines of a VM stack trace, which are not there
 js-O4 | tests/language/stack_trace/rethrow_nonerror_test.dart | apart: Cannot read properties of undefined // Cannot read properties of undefined | reads the lines of a VM stack trace, which are not there
@@ -70,11 +74,14 @@ native js | tests/language/unsorted/savannah_test.dart | numbers | prints identi
 native js | tests/language/patterns/non_interface_object_pattern_test.dart | numbers | prints identity hash codes
 native | tests/language/unsorted/disassemble_test.dart | text | prints the path of the executable that runs the test
 native js | tests/language/static_weak_reference_test.dart | passes | a weak reference to a function that is not used is null only in an executable and in JavaScript; `dart run` keeps the function
-native js | tests/language/main/no_main_test_01.dart | crash | no main: everyone refuses it, and `dart run` answers 253
-native js | tests/language/augmentation_libraries/class_augmentation_test.dart | crash | uses macros, which were abandoned
-native js | tests/language/least_upper_bound/least_upper_bound_greatest_closure_2_test.dart | crash | the stack of the official front end and of `dart analyze` overflows on this program, which has no error
+native js forge | tests/language/main/no_main_test_01.dart | crash | no main: everyone refuses it, and `dart run` answers 253
+native js forge | tests/language/augmentation_libraries/class_augmentation_test.dart | crash | uses macros, which were abandoned
+native js forge | tests/language/least_upper_bound/least_upper_bound_greatest_closure_2_test.dart | crash | the stack of the official front end and of `dart analyze` overflows on this program, which has no error
 native | tests/language/private/private3_test.dart | text | prints a stack trace, whose last frames are the ones of `dart run`; an official executable prints others too
 native | tests/language/private/mixin_exception_throw_test.dart | text | prints a stack trace, whose last frames are the ones of `dart run`; an official executable prints others too
+native | tests/language/stack_trace/rethrow_error_test_none.dart | text | prints a stack trace, whose last frames are the ones of `dart run`; an official executable prints others too
+native | tests/language/stack_trace/rethrow_error_test_withtraceparameter.dart | text | prints a stack trace, whose last frames are the ones of `dart run`; an official executable prints others too
+native | tests/language/stack_trace/rethrow_nonerror_test.dart | text | prints a stack trace, whose last frames are the ones of `dart run`; an official executable prints others too
 native | tests/language/vm/async_await_catch_stacktrace_test.dart | text | prints a stack trace, whose last frames are the ones of `dart run`; an official executable prints others too
 native | tests/language/vm/lazy_deopt_with_exception_and_stacktrace_test.dart | text | prints a stack trace, whose last frames are the ones of `dart run`; an official executable prints others too
 native | tests/language/stack_trace/stack_trace_test.dart | text | prints a stack trace, whose last frames are the ones of `dart run`; an official executable prints others too

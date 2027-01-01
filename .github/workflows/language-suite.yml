@@ -200,7 +200,7 @@ jobs:
             native-stack) suite native $select ;;
             native-gc) DARTFORGE_GC_STRESS=1 suite native --stack-trace symbolic $select --timeout 240 ;;
             native-dev) reference=vm-asserts; suite native --no-optimize --stack-trace symbolic --ref vm-asserts $select ;;
-            jit) suite jit $select ;;
+            jit) DARTFORGE_STACK_TRACE=symbolic suite jit $select ;;
             forge) reference=vm-asserts; suite forge --ref vm-asserts $select ;;
             js-*) suite jsprod --js-level "-${TARGET#js-}" $select ;;
           esac 2>&1 | cut -c1-300 | tee counts.txt

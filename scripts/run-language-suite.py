@@ -404,7 +404,9 @@ def limit_reached(r):
 
 
 def clip(text):
-    """The start and the end of an error: the message comes before a long stack trace."""
+    """The start and the end of an error: the message comes before a long stack trace, and
+    after the line of the source that Node prints, the whole program when it is minified."""
+    text = "\n".join(line if len(line) <= 600 else line[:200] + " [...] " + line[-200:] for line in text.split("\n"))
     return text if len(text) <= 4000 else text[:2000] + "\n[...]\n" + text[-2000:]
 
 
@@ -1001,7 +1003,10 @@ def error_messages(r):
     """The messages of a refusal or of an uncaught error, without place, prefix or
     the integer literals they cite (the compilers may stop at another one)."""
     found = set()
-    for line in r["err"].splitlines():
+    lines = r["err"].splitlines()
+    # Node prints first the line of the source that threw, with a mark under it.
+    mark = next((i for i, line in enumerate(lines[:6]) if line.strip() and not line.strip(" ^")), -1)
+    for line in lines[mark + 1:]:
         line = line.strip()
         if r["code"] == -1000:
             quoted = re.search(r"(The integer literal .* can't be represented exactly in JavaScript"
@@ -1011,6 +1016,8 @@ def error_messages(r):
         else:
             # dart2js: the message alone, or after the class; its stack frames start with `at`.
             line = "" if line.startswith(("at ", "node:", "/", "Node.js v")) or line == "Unhandled exception:" else line
+            # An error that reaches itself through its fields has a number before it.
+            line = re.sub(r"^<ref \*\d+> ", "", line)
             # An error with a cause is printed as an object: `a: 'the message',`.
             quoted = re.match(r"""(?:dartException: \w+ \{ )?a: (['"])(.*)\1,?""", line)
             line = quoted[2] if quoted else re.sub(r"^(Uncaught )?Error: ", "", line)
@@ -1024,6 +1031,8 @@ def known_reason(tool, test, r, vm_r, web_r, known, level=None):
     line in language-suite-known.txt, if the line's rule still holds."""
     target = {"jsprod": "js"}.get(tool, tool)
     names = {target, target + (level or "")}
+    if tool == "jit":
+        names.add("native")
     for targets, program, rule, reason in known:
         if not names & set(targets.split()) or not fnmatch.fnmatchcase(test, program):
             continue
