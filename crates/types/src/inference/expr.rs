@@ -5674,6 +5674,7 @@ fn unary(
             let res = match sym.map(|s| inf.lookup_member(cx.lib, read, s, false)) {
                 Some(Search::Finding(m)) => {
                     resolve_member(inf, cx, e, &m);
+                    record_compound_receiver(inf, cx, e, read);
                     let (ret, param) = match inf.table.get(m.ty) {
                         Type::Function {
                             ret, positional, ..
@@ -5906,6 +5907,20 @@ fn save_compound_extension(
         .unwrap_or_default();
     unit.compound_extension_members
         .insert(target, (resolved.clone(), args));
+}
+
+/// Keeps the type read from the target of the compound assignment, `++` or
+/// `--` `e` when its operator is declared in an extension type
+/// (`UnitBodyTypes::compound_receivers`).
+fn record_compound_receiver(inf: &mut BodyInferrer<'_>, cx: &Body, e: ExprId, read: TypeId) {
+    let unit = &mut inf.body_types.units[cx.unit.0 as usize];
+    let of_extension_type = matches!(unit.get_resolved(e), Some(r @ Resolved::Member { .. })
+        if r.is_extension_member(inf.program));
+    if of_extension_type {
+        unit.compound_receivers.insert(e, read);
+    } else if !unit.compound_receivers.is_empty() {
+        unit.compound_receivers.remove(&e);
+    }
 }
 
 /// For `x op= e` / `x++`: reads the target, returning `(typ lido, typ of write, local)`.
@@ -6680,6 +6695,7 @@ fn assignment(
             };
             let (t, _) =
                 binary_operator(inf, cx, read, sym, (the_value, write), positions, Some(e));
+            record_compound_receiver(inf, cx, e, read);
             let t = convert_written(inf, cx, e, t, write);
             // `x op= e`: the operator's return against the write type, at the right
             // side (`_resolveTypes` + `_checkForInvalidAssignment`,
