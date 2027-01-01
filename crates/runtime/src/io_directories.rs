@@ -189,7 +189,8 @@ impl Listing {
                 return ListingEntry::End;
             };
             if level.reader.is_none() {
-                match std::fs::read_dir(path_from_bytes(&level.prefix)) {
+                let opened = checked_name(&level.prefix).and_then(|p| Ok(std::fs::read_dir(path_from_bytes(p))?));
+                match opened {
                     Ok(r) => level.reader = Some(r),
                     Err(e) => {
                         // The error's path is the directory's: the root's as it
@@ -200,7 +201,7 @@ impl Listing {
                             file_path.truncate(file_path.len() - PATH_SEPARATOR.len());
                         }
                         self.stack.pop();
-                        return ListingEntry::Error(OsError::of(&e), file_path);
+                        return ListingEntry::Error(e, file_path);
                     }
                 }
             }
@@ -302,19 +303,19 @@ pub extern "C" fn dartforge_native_Directory_Current(_ns: i64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Directory_SetCurrent(_ns: i64, raw: i64) -> i64 {
-    dart_true_or_error(std::env::set_current_dir(raw_path(raw)).map_err(OsError::from))
+    dart_true_or_error(raw_path(raw).and_then(|p| std::env::set_current_dir(p).map_err(OsError::from)))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Directory_Exists(_ns: i64, raw: i64) -> i64 {
-    dart_or_error(directory_exists(&raw_path(raw)), |e| {
+    dart_or_error(raw_path(raw).map_or(Ok(false), |p| directory_exists(&p)), |e| {
         dart_int(if e { DIRECTORY_EXISTS } else { DIRECTORY_NOT_FOUND })
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Directory_Create(_ns: i64, raw: i64) -> i64 {
-    dart_true_or_error(create_directory(&raw_path(raw)))
+    dart_true_or_error(raw_path(raw).and_then(|p| create_directory(&p)))
 }
 
 #[unsafe(no_mangle)]
@@ -324,17 +325,17 @@ pub extern "C" fn dartforge_native_Directory_SystemTemp(_ns: i64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Directory_CreateTemp(_ns: i64, raw: i64) -> i64 {
-    dart_or_error(create_temp_directory(&path_bytes(raw)), |b| dart_string_from_bytes(&b))
+    dart_or_error(path_bytes(raw).and_then(|b| create_temp_directory(&b)), |b| dart_string_from_bytes(&b))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Directory_Delete(_ns: i64, raw: i64, recursive: u8) -> i64 {
-    dart_true_or_error(delete_directory(&raw_path(raw), recursive != 0))
+    dart_true_or_error(raw_path(raw).and_then(|p| delete_directory(&p, recursive != 0)))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Directory_Rename(_ns: i64, raw: i64, new: i64) -> i64 {
-    dart_true_or_error(rename_directory(&raw_path(raw), &path_text(new)))
+    dart_true_or_error(raw_path(raw).and_then(|p| rename_directory(&p, &path_text(new)?)))
 }
 
 /// `Directory_FillWithDirectoryListing`: appends to `list` one
@@ -355,7 +356,8 @@ pub extern "C" fn dartforge_native_Directory_FillWithDirectoryListing(
     // signatures.
     let input = { let dart_target: usize = input; move |a0: i64, a1: i64, a2: i64| { dart_v3(dart_target, a0, a1, a2) } };
     let error = { let dart_target: usize = error; move |a0: i64, a1: i64| -> i64 { dart_r2(dart_target, a0, a1) } };
-    let mut listing = Listing::new_area(path_bytes(raw), recursive != 0, follow_links_flag != 0);
+    let raw = typed_list_bytes(raw).unwrap_or_default();
+    let mut listing = Listing::new_area(without_terminator(&raw).to_vec(), recursive != 0, follow_links_flag != 0);
     loop {
         match listing.next_item() {
             ListingEntry::End => return,

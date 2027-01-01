@@ -70,6 +70,18 @@ class _IOCrypto {
 // Unicode data would be in all of them.
 @patch
 abstract class FileSystemEntity {
+  /// Always with a zero after the name, whatever its last character is.
+  @patch
+  static Uint8List _toUtf8Array(String s) {
+    final name = utf8.encode(s);
+    return new Uint8List(name.length + 1)..setRange(0, name.length, name);
+  }
+
+  /// Whether the name has a zero character, and the operation is refused: the
+  /// steps before the operation itself (the directories above, the previous
+  /// link) do not run.
+  static bool _isRefused(String name) => name.contains('\x00');
+
   static bool _isSeparator(String path, int i) {
     final c = path.codeUnitAt(i);
     return c == 0x2F || (Platform.isWindows && c == 0x5C);
@@ -106,6 +118,113 @@ abstract class FileSystemEntity {
     while (i >= 0 && _isSeparator(path, i)) i--;
     if (i > rootEnd) return path.substring(0, i + 1);
     return rootEnd > -1 ? path.substring(0, rootEnd + 1) : '.';
+  }
+}
+
+@patch
+class _Directory {
+  @patch
+  Future<Directory> create({bool recursive = false}) {
+    if (recursive && !FileSystemEntity._isRefused(path)) {
+      return exists().then((exists) {
+        if (exists) return this;
+        if (path != parent.path) {
+          return parent.create(recursive: true).then((_) {
+            return create();
+          });
+        } else {
+          return create();
+        }
+      });
+    } else {
+      return _File._dispatchWithNamespace(
+          _IOService.directoryCreate, [null, _rawPath]).then((response) {
+        _checkForErrorResponse(response, "Creation failed", path);
+        return this;
+      });
+    }
+  }
+
+  @patch
+  void createSync({bool recursive = false}) {
+    if (recursive && !FileSystemEntity._isRefused(path)) {
+      if (existsSync()) return;
+      if (path != parent.path) {
+        parent.createSync(recursive: true);
+      }
+    }
+    var result = _create(_Namespace._namespace, _rawPath);
+    if (result is OSError) {
+      throw FileSystemException._fromOSError(result, "Creation failed", path);
+    }
+  }
+}
+
+@patch
+class _File {
+  @patch
+  Future<File> create({bool recursive = false, bool exclusive = false}) {
+    var result = recursive && !FileSystemEntity._isRefused(path)
+        ? parent.create(recursive: true)
+        : new Future.value(null);
+    return result
+        .then((_) => _dispatchWithNamespace(
+            _IOService.fileCreate, [null, _rawPath, exclusive]))
+        .then((response) {
+      _checkForErrorResponse(response, "Cannot create file", path);
+      return this;
+    });
+  }
+
+  @patch
+  void createSync({bool recursive = false, bool exclusive = false}) {
+    if (recursive && !FileSystemEntity._isRefused(path)) {
+      parent.createSync(recursive: true);
+    }
+    var result = _create(_Namespace._namespace, _rawPath, exclusive);
+    throwIfError(result, "Cannot create file", path);
+  }
+}
+
+@patch
+class _Link {
+  static bool _isRefused(String path, String target) =>
+      FileSystemEntity._isRefused(path) || FileSystemEntity._isRefused(target);
+
+  @patch
+  Future<Link> create(String target, {bool recursive = false}) {
+    var result = recursive && !_isRefused(path, target)
+        ? parent.create(recursive: true)
+        : new Future.value(null);
+    return result
+        .then((_) => _File._dispatchWithNamespace(
+            _IOService.fileCreateLink, [null, _rawPath, target]))
+        .then((response) {
+      _checkForErrorResponse(
+          response, "Cannot create link to target '$target'", path);
+      return this;
+    });
+  }
+
+  @patch
+  void createSync(String target, {bool recursive = false}) {
+    if (recursive && !_isRefused(path, target)) {
+      parent.createSync(recursive: true);
+    }
+    var result = _File._createLink(_Namespace._namespace, _rawPath, target);
+    throwIfError(result, "Cannot create link", path);
+  }
+
+  @patch
+  void updateSync(String target) {
+    if (!_isRefused(path, target)) deleteSync();
+    createSync(target);
+  }
+
+  @patch
+  Future<Link> update(String target) {
+    if (_isRefused(path, target)) return create(target);
+    return delete().then<Link>((_) => create(target));
   }
 }
 

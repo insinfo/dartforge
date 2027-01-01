@@ -1,0 +1,12 @@
+notes<0>.more: the disk is the same
+notes<0>: the disk is the same
+box<0>/inner: the disk is the same
+new/notes<0>: the disk is the same
+new<0>/notes: the disk is the same
+<0>notes: the disk is the same
+first
+1
+7
+notFound
+errors: file name contained an unexpected NUL byte -1
+wrong: 0

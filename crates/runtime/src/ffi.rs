@@ -598,6 +598,9 @@ pub extern "C" fn dartforge_native_Ffi_dl_open(file_path: i64) -> i64 {
     }
     #[cfg(windows)]
     {
+        if text.contains('\0') {
+            return throw_ffi_argument_error(format!("Failed to load dynamic library '{text}': invalid path"));
+        }
         let w: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
         // SAFETY: NUL-terminated UTF-16 name.
         let h = unsafe { dl::LoadLibraryW(w.as_ptr()) };

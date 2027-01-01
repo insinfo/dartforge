@@ -121,15 +121,27 @@ fn true_or_error(r: IoResult<()>) -> Portable {
     response(r, |()| Portable::Bool(true))
 }
 
-/// A path in bytes (`CObjectUint8Array`, NUL-terminated).
-fn request_path(p: &Portable) -> Option<std::path::PathBuf> {
-    let b = p.bytes()?;
-    let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
-    Some(path_from_bytes(&b[..end]))
+/// Why a request on a path is not served.
+enum Refusal {
+    /// Arguments of the wrong shape.
+    Shape,
+    /// The name is not one ([`checked_name`]).
+    Name(OsError),
 }
 
-fn request_text(p: &Portable) -> Option<std::path::PathBuf> {
-    Some(path_from_bytes(p.str()?.as_bytes()))
+impl From<OsError> for Refusal {
+    fn from(e: OsError) -> Refusal {
+        Refusal::Name(e)
+    }
+}
+
+/// A name in bytes (`CObjectUint8Array`, NUL-terminated).
+fn request_name(p: Option<&Portable>) -> Result<&[u8], Refusal> {
+    Ok(checked_raw_name(p.and_then(Portable::bytes).ok_or(Refusal::Shape)?)?)
+}
+
+fn request_text(p: Option<&Portable>) -> Result<std::path::PathBuf, Refusal> {
+    Ok(path_from_bytes(checked_name(p.and_then(Portable::str).ok_or(Refusal::Shape)?.as_bytes())?))
 }
 
 /// Serves request `request` (the VM's `IO_SERVICE_REQUEST_LIST`) with `d`.
@@ -168,7 +180,11 @@ fn answer_io_request(request: i64, d: &[Portable]) -> Portable {
         32 => resolve_request(d),
         33 => interfaces_request(d),
         34 => reverse_resolve_request(d),
-        _ => answer_path_request(request, d).unwrap_or_else(invalid_argument),
+        _ => match answer_path_request(request, d) {
+            Ok(r) => r,
+            Err(Refusal::Shape) => invalid_argument(),
+            Err(Refusal::Name(e)) => e.to_response(),
+        },
     }
 }
 
@@ -248,13 +264,21 @@ fn answer_file_request(request: i64, a: &NativeFile, d: &[Portable]) -> Portable
 }
 
 /// Requests on paths: `d[0]` is the namespace (ignored: there is only the
-/// default one), `d[1]` the path. `None`: arguments of the wrong shape.
-fn answer_path_request(request: i64, d: &[Portable]) -> Option<Portable> {
-    let file_path = || d.get(1).and_then(request_path);
-    let text = |i: usize| d.get(i).and_then(request_text);
-    let boolean = |i: usize| d.get(i).and_then(Portable::bool);
-    let int = |i: usize| d.get(i).and_then(Portable::int);
-    Some(match request {
+/// default one), `d[1]` the path.
+fn answer_path_request(request: i64, d: &[Portable]) -> Result<Portable, Refusal> {
+    let file_path = || request_name(d.get(1)).map(path_from_bytes);
+    let text = |i: usize| request_text(d.get(i));
+    let boolean = |i: usize| d.get(i).and_then(Portable::bool).ok_or(Refusal::Shape);
+    let int = |i: usize| d.get(i).and_then(Portable::int).ok_or(Refusal::Shape);
+    // No file has a name that is not one.
+    if let (0 | 27 | 37, Err(Refusal::Name(_))) = (request, request_name(d.get(1))) {
+        return Ok(match request {
+            0 => Portable::Bool(false),
+            27 => Portable::Int(TYPE_NOT_FOUND),
+            _ => Portable::Int(DIRECTORY_NOT_FOUND),
+        });
+    }
+    Ok(match request {
         0 => Portable::Bool(file_exists(&file_path()?)),
         1 => true_or_error(create_file(&file_path()?, boolean(2)?)),
         2 => true_or_error(delete_file(&file_path()?)),
@@ -279,18 +303,14 @@ fn answer_path_request(request: i64, d: &[Portable]) -> Option<Portable> {
         35 => true_or_error(create_directory(&file_path()?)),
         36 => true_or_error(delete_directory(&file_path()?, boolean(2)?)),
         37 => response(directory_exists(&file_path()?), |e| Portable::Int(if e { DIRECTORY_EXISTS } else { DIRECTORY_NOT_FOUND })),
-        38 => {
-            let b = d.get(1)?.bytes()?;
-            let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
-            response(create_temp_directory(&b[..end]), |n| Portable::Str(String::from_utf8_lossy(&n).into_owned()))
-        }
+        38 => response(create_temp_directory(request_name(d.get(1))?), |n| Portable::Str(String::from_utf8_lossy(&n).into_owned())),
+        // The listing itself reports a name that is refused.
         39 => {
-            let b = d.get(1)?.bytes()?;
-            let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
-            Portable::Int(AsyncListing::new_area(Listing::new_area(b[..end].to_vec(), boolean(2)?, boolean(3)?)))
+            let raw = d.get(1).and_then(Portable::bytes).ok_or(Refusal::Shape)?;
+            Portable::Int(AsyncListing::new_area(Listing::new_area(without_terminator(raw).to_vec(), boolean(2)?, boolean(3)?)))
         }
         42 => true_or_error(rename_directory(&file_path()?, &text(2)?)),
-        _ => return None,
+        _ => return Err(Refusal::Shape),
     })
 }
 

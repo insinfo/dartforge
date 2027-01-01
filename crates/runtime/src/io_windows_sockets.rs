@@ -496,6 +496,9 @@ mod windows_only {
 
     /// `SocketBase::LookupAddress` (first with `AI_ADDRCONFIG`).
     pub(super) fn resolve_name(host: &str, ty: i64) -> IoResult<Vec<OsAddress>> {
+        if host.contains('\0') {
+            return Err(OsError::from_code(os_code::INVALID));
+        }
         start_winsock();
         let name = wide(host);
         let family = match ty {
@@ -601,6 +604,9 @@ mod windows_only {
 
     /// `SocketBase::ParseAddress` (`InetPtonW`).
     pub(super) fn parse_address(text: &str) -> Option<Vec<u8>> {
+        if text.contains('\0') {
+            return None;
+        }
         start_winsock();
         let v6 = text.contains(':');
         let mut b = [0u8; 16];
