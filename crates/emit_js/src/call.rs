@@ -1138,19 +1138,50 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             let call = format!("{}{access}()", recv.at(P_PRIMARY));
                             return (Js::prim(call), Ty::Dynamic);
                         }
+                        // An object of a class with a `call` method: the text
+                        // that reads the method, and its type.
+                        let callable = match &mty {
+                            Ty::Iface {
+                                class,
+                                nullable: false,
+                                ..
+                            } if Some(*class) != self.ctx.function_ => self
+                                .ctx
+                                .lookup_member(&mty, "call", false, self.lib)
+                                .filter(|m| {
+                                    matches!(m.kind, MemberKind::Method(_))
+                                        && !self.ctx.is_js_member_kind(&m.kind)
+                                })
+                                .map(|m| {
+                                    let access = self.member_access(&mty, "call", false);
+                                    (access, self.ctx.member_ty(&m))
+                                }),
+                            _ => None,
+                        };
                         if explicit
                             && !arguments.args.is_empty()
-                            && (typed_call
-                                || on_receiver
-                                || dynamic_call && arguments.type_args.is_empty())
+                            && (typed_call || dynamic_call || callable.is_some())
                         {
-                            let (targs, args, named, ret) = if typed_call {
+                            let signature = match &callable {
+                                Some((_, call)) => Some(call),
+                                None => typed_call.then_some(&mty),
+                            };
+                            let (targs, args, named, ret) = if let Some(signature) = signature {
                                 let (args, ret, targs) =
-                                    self.emit_args_for(&mty, arguments, expected);
+                                    self.emit_args_for(signature, arguments, expected);
                                 (targs, args, None, ret)
                             } else {
+                                let written: &[_] = if on_receiver {
+                                    &[]
+                                } else {
+                                    &arguments.type_args
+                                };
+                                let targs = written
+                                    .iter()
+                                    .map(|t| self.rti(&self.resolve_type(*t)))
+                                    .collect();
                                 let (args, named, _) = self.emit_args_plain(arguments);
-                                (Vec::new(), args, named, Ty::Dynamic)
+                                (targs, args, named, Ty::Dynamic)
                             };
                             let reorder = args
                                 .iter()
@@ -1186,17 +1217,23 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                         getter, *r, recv_ty, name, &mty, false,
                                     );
                                 }
-                                let call = if typed_call || on_receiver {
+                                let call = if signature.is_some() || on_receiver {
                                     let mut all = targs;
                                     all.extend(args);
-                                    format!("{}({})", getter.at(P_PRIMARY), all.join(", "))
+                                    let access = callable.as_ref().map_or("", |(a, _)| a);
+                                    format!("{}{access}({})", getter.at(P_PRIMARY), all.join(", "))
                                 } else {
-                                    format!(
-                                        "dart.dcall({}, [{}]{})",
-                                        getter.code,
-                                        args.join(", "),
-                                        named.map(|n| format!(", {n}")).unwrap_or_default()
-                                    )
+                                    let named = named.map(|n| format!(", {n}")).unwrap_or_default();
+                                    let args = args.join(", ");
+                                    if targs.is_empty() {
+                                        format!("dart.dcall({}, [{args}]{named})", getter.code)
+                                    } else {
+                                        format!(
+                                            "dart.dgcall({}, [{}], [{args}]{named})",
+                                            getter.code,
+                                            targs.join(", ")
+                                        )
+                                    }
                                 };
                                 if seq.is_empty() {
                                     return (Js::prim(call), ret);
