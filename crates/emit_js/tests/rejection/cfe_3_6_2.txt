@@ -5423,3 +5423,17 @@ int fn() => 1;
 T gen<T>(T t) => t;
 class G<T> { const G(); }
 typedef TK = K;
+=== every 2 4
+class C<X extends L<int>> {}
+typedef L<T> = List<Undefined1>;
+class D<X extends M> {}
+typedef M<T> = List<Undefined2>;
+void main() => print([C, D]);
+=== every 2 4 6
+class C<X extends A> {}
+class A<X extends Undefined1> {}
+class D<X extends L> {}
+typedef L<T extends Undefined2> = List<T>;
+typedef M<T extends N> = List<T>;
+typedef N<T> = Map<T, Undefined3>;
+void main() => print([C, D, M]);
