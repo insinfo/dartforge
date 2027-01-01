@@ -433,8 +433,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     }
 
     /// `recv_ty`, or `JSArray<E>` when the receiver expression `e` is a
-    /// proven array.
+    /// proven array. `E` comes from `recv_ty`, a `List<E>`: the element type of
+    /// the proof is the declared one, which may name the type parameters of the
+    /// field's class instead of the arguments of the receiver (JS335).
     pub(crate) fn array_view(&self, e: ExprId, recv_ty: &Ty) -> Ty {
-        self.proven_array(e).unwrap_or_else(|| recv_ty.clone())
+        self.array_type(|s| {
+            let declared = s.proven_array_element(e)?;
+            Some(list_element(s.ctx, recv_ty).unwrap_or(declared))
+        })
+        .unwrap_or_else(|| recv_ty.clone())
     }
 }
