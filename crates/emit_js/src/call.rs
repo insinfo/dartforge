@@ -1147,7 +1147,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         // `list.add(v)` on a proven array (`crate::proven_array`):
                         // `void list.push(v)` (`add` returns nothing; `push`
                         // returns the length), the argument checked as for the
-                        // call.
+                        // call. With parameter checks on, the element type must
+                        // be the array's: through a receiver with wider type
+                        // arguments the call keeps `JSArray.add`, which checks
+                        // the element (JS311).
                         let push = fresh.is_none()
                             && !is_super
                             && name == "add"
@@ -1156,7 +1159,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             && arguments.type_args.is_empty()
                             && node.is_some_and(|n| match self.expr(n).kind {
                                 ExprKind::Property { target, .. } => {
-                                    self.proven_array(target).is_some()
+                                    if self.checks.parameters {
+                                        self.proven_array_exact(target)
+                                    } else {
+                                        self.proven_array(target).is_some()
+                                    }
                                 }
                                 _ => false,
                             });

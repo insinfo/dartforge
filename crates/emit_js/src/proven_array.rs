@@ -123,7 +123,7 @@ fn declaration<'a>(
 }
 
 /// The element type of `ty` when it is `List<E>`.
-fn list_element(ctx: &Ctx, ty: &Ty) -> Option<Ty> {
+pub(crate) fn list_element(ctx: &Ctx, ty: &Ty) -> Option<Ty> {
     match ty {
         Ty::Iface { class, args, .. } if Some(*class) == ctx.list_ && args.len() == 1 => {
             Some(args[0].clone())
@@ -147,11 +147,237 @@ fn literal_list_variable(ctx: &Ctx, vid: VariableId) -> Option<Ty> {
     list_element(ctx, &ctx.var_ty(vid))
 }
 
+/// The expression that the getter `f` returns, without its parentheses,
+/// when its body is `=> e` or `{ return e; }` and it is not asynchronous.
+fn getter_body(ctx: &Ctx, f: FunctionElementId) -> Option<(UnitId, ExprId)> {
+    let FunctionRef::Function { unit, function } = ctx.program.function(f).node else {
+        return None;
+    };
+    let ast = &ctx.program.unit(unit).ast;
+    let af = ast.function(function);
+    if af.modifier != ast::AsyncModifier::None {
+        return None;
+    }
+    let mut e = match af.body {
+        ast::FunctionBody::Expression(e) => e,
+        ast::FunctionBody::Block(b) => match &ast.stmt(b).kind {
+            ast::StmtKind::Block(stmts) if stmts.len() == 1 => match &ast.stmt(stmts[0]).kind {
+                ast::StmtKind::Return(Some(e)) => *e,
+                _ => return None,
+            },
+            _ => return None,
+        },
+        _ => return None,
+    };
+    while let ExprKind::Parenthesized(i) = &ast.expr(e).kind {
+        e = *i;
+    }
+    Some((unit, e))
+}
+
+/// Whether the getter `f`, which returns a field proven to hold arrays, takes
+/// it from its own `this`: the implicit getter of the field, or a forwarding
+/// getter `=> v` or `=> this.v` ([`FnEmitter::proven_array_getter`]), not
+/// `=> _d.v`, whose object may have narrower type arguments than `_d`'s
+/// declared type (JS311).
+pub(crate) fn getter_reads_own_field(ctx: &Ctx, f: FunctionElementId) -> bool {
+    ctx.program.function(f).variable.is_some()
+        || getter_body(ctx, f).is_some_and(|(unit, e)| {
+            let ast = &ctx.program.unit(unit).ast;
+            match &ast.expr(e).kind {
+                ExprKind::Identifier(_) => true,
+                ExprKind::Property { target, .. } => {
+                    matches!(ast.expr(*target).kind, ExprKind::This)
+                }
+                _ => false,
+            }
+        })
+}
+
+/// The field that the forwarding getter `f` returns (`=> v`, `=> this.v`,
+/// `=> _d.v`), by the resolution of its body, as
+/// [`FnEmitter::proven_array_getter`] reads it.
+fn forwarded_field(ctx: &Ctx, f: FunctionElementId) -> Option<VariableId> {
+    let (unit, e) = getter_body(ctx, f)?;
+    match ctx.bodies.units.get(unit.0 as usize)?.get_resolved(e)? {
+        Resolved::Member {
+            member,
+            via_super: false,
+            ..
+        } => match *member {
+            MemberRef::Variable(v) => Some(v),
+            MemberRef::Function(g) => ctx.program.function(g).variable,
+        },
+        _ => None,
+    }
+}
+
+/// The variable whose value the getter `f` returns: its own field, or the
+/// one a forwarding getter returns.
+pub(crate) fn getter_variable(ctx: &Ctx, f: FunctionElementId) -> Option<VariableId> {
+    ctx.program
+        .function(f)
+        .variable
+        .or_else(|| forwarded_field(ctx, f))
+}
+
+/// Whether every array that the proven variable `v` holds has `v`'s declared
+/// element type as its reified one: its initializer has `v`'s type
+/// ([`initializer_exact`]), and it is a final variable, whose only other
+/// value is that of a constructor's initializer list (a fresh literal without
+/// type arguments, whose context is the field's type), or a field that every
+/// write gives a literal of its own type
+/// ([`crate::field_writes::fresh_list_field_exact`]) (JS311).
+pub(crate) fn variable_exact(ctx: &Ctx, v: VariableId) -> bool {
+    initializer_exact(ctx, v)
+        && (ctx.program.variable(v).final_ || crate::field_writes::fresh_list_field_exact(ctx, v))
+}
+
+/// The initializer of the instance field `v` has `v`'s type as its static
+/// type. Under a declared type it does: [`fresh_list_literal`] leaves out
+/// explicit type arguments there, and a literal without them takes the
+/// declared type from the context. Without one, the field takes its type
+/// from the member it overrides when there is one, not from the initializer:
+/// `final stash = <int>[];` under `List<Object> get stash;` is a
+/// `List<Object>` that holds a `List<int>`. A top-level or static variable
+/// without a declared type has its initializer's type.
+fn initializer_exact(ctx: &Ctx, v: VariableId) -> bool {
+    let var = ctx.program.variable(v);
+    if var.static_ || !matches!(var.node, VariableRef::Field { .. }) {
+        return true;
+    }
+    let Some((unit, list, index)) = declaration(ctx, v) else {
+        return true;
+    };
+    let Some(init) = list.variables.get(index).and_then(|d| d.initializer) else {
+        return true;
+    };
+    list.ty.is_some()
+        || ctx
+            .bodies
+            .units
+            .get(unit.0 as usize)
+            .and_then(|u| u.get_type(init))
+            .is_some_and(|t| ctx.ty_of(t) == ctx.var_ty(v).non_null())
+}
+
 impl<'m, 'a> FnEmitter<'m, 'a> {
     /// `JSArray<E>` when the expression `e` can only be a growable
     /// JavaScript array made by a list literal (see the module).
     pub(crate) fn proven_array(&self, e: ExprId) -> Option<Ty> {
         self.array_type(|s| s.proven_array_element(e))
+    }
+
+    /// Whether [`Self::proven_array`] holds for `e` and its element type is
+    /// the array's own, so that an element of that static type may be stored
+    /// without the array's check (`add` as `push`). The reads (`length`, `[]`,
+    /// `for-in`) only ask whether it is an array (JS311).
+    pub(crate) fn proven_array_exact(&self, e: ExprId) -> bool {
+        self.proven_array(e)
+            .is_some_and(|array| self.array_element_exact(e, array.has_no_params()))
+    }
+
+    /// Whether the element type of the proven array `e`
+    /// ([`Self::proven_array_element`]; `plain`: it has no type parameters) is
+    /// the array's reified one. The element type of a field is its declared
+    /// one, so it is when it is `plain`, or when the field is read from the
+    /// class's own `this` ([`FnEmitter::own_receiver`]; inside an extension
+    /// the implicit receiver is the extension's), directly or by a getter that
+    /// returns it from its own `this` ([`getter_reads_own_field`]). Through another
+    /// receiver the static type arguments may be wider than the object's
+    /// (`Box<Object> b = Box<int>()`: `b.items` is a `List<int>` seen as a
+    /// `List<Object>`), and so through a getter that returns the field of
+    /// another object (`=> _d.items`). A local keeps the answer of its
+    /// initializer (`Local::wide_array`).
+    pub(crate) fn array_element_exact(&self, e: ExprId, plain: bool) -> bool {
+        match &self.expr(e).kind {
+            ExprKind::Parenthesized(i) => self.array_element_exact(*i, plain),
+            ExprKind::Unary {
+                op: ast::UnaryOp::NullAssert,
+                operand,
+            } => self.array_element_exact(*operand, plain),
+            ExprKind::Identifier(name) if self.lookup_local(name.sym).is_some() => {
+                self.lookup_local(name.sym).is_some_and(|l| !l.wide_array)
+            }
+            kind => {
+                self.proven_variable(e)
+                    .is_some_and(|v| variable_exact(self.ctx, v))
+                    && match kind {
+                        ExprKind::Identifier(_) => {
+                            plain || (self.extension_this.is_none() && self.read_of_own_field(e))
+                        }
+                        ExprKind::Property { target, .. } => {
+                            plain || (self.own_receiver(Some(*target)) && self.read_of_own_field(e))
+                        }
+                        _ => plain,
+                    }
+            }
+        }
+    }
+
+    /// The variable whose value the read `e` of a proven array gives: a
+    /// static, a top-level variable, or a field read directly, by its
+    /// implicit getter or by a forwarding getter ([`getter_variable`]).
+    fn proven_variable(&self, e: ExprId) -> Option<VariableId> {
+        use dartforge_elements::model::Element;
+        match &self.expr(e).kind {
+            ExprKind::Identifier(name) => {
+                match self.target_from_resolution(name.sym, self.common_resolution(e)?)? {
+                    IdentTarget::Element(Element::Variable(v))
+                    | IdentTarget::Static(_, MemberKind::Field(v)) => Some(v),
+                    IdentTarget::ThisMember(m) => match m.kind {
+                        MemberKind::Field(v) => Some(v),
+                        MemberKind::Getter(f) => getter_variable(self.ctx, f),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            }
+            ExprKind::Property { .. } => match self.common_resolution(e)? {
+                Resolved::Member {
+                    member: MemberRef::Variable(v),
+                    ..
+                } => Some(*v),
+                Resolved::Member {
+                    member: MemberRef::Function(f),
+                    ..
+                } => getter_variable(self.ctx, *f),
+                Resolved::Element(Element::Variable(v)) => Some(*v),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether the read `e` of a proven array from `this` takes the field
+    /// itself: a static, the field, its implicit getter, or a getter that
+    /// returns it from its own `this` ([`getter_reads_own_field`]).
+    fn read_of_own_field(&self, e: ExprId) -> bool {
+        let f = match &self.expr(e).kind {
+            ExprKind::Identifier(name) => {
+                match self
+                    .common_resolution(e)
+                    .and_then(|r| self.target_from_resolution(name.sym, r))
+                {
+                    Some(IdentTarget::ThisMember(m)) => match m.kind {
+                        MemberKind::Getter(f) => f,
+                        _ => return true,
+                    },
+                    Some(_) => return true,
+                    None => return false,
+                }
+            }
+            ExprKind::Property { .. } => match self.common_resolution(e) {
+                Some(Resolved::Member {
+                    member: MemberRef::Function(f),
+                    ..
+                }) => *f,
+                Some(_) => return true,
+                None => return false,
+            },
+            _ => return false,
+        };
+        getter_reads_own_field(self.ctx, f)
     }
 
     /// The same for a read of the variable `v`, when `v` is static or `plain`:
@@ -293,7 +519,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 if var.static_ || var.class.is_none() {
                     return literal_list_variable(self.ctx, v);
                 }
-                if matches!(self.expr(*target).kind, ExprKind::This) {
+                // The class's own `this`; the `this` of an extension or an
+                // extension type is any object of the type it is on, which
+                // another class may implement with a field or a getter of its
+                // own, and takes the path of another receiver (JS334).
+                if matches!(self.expr(*target).kind, ExprKind::This)
+                    && self.extension_this.is_none()
+                {
                     return self.this_field_array(MemberKind::Field(v));
                 }
                 // Another receiver: its static class and every class below
@@ -330,28 +562,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         {
             return None;
         }
-        let FunctionRef::Function { unit, function } = fe.node else {
-            return None;
-        };
+        let (unit, e) = getter_body(ctx, f)?;
         let ast = &ctx.program.unit(unit).ast;
-        let af = ast.function(function);
-        if af.modifier != ast::AsyncModifier::None {
-            return None;
-        }
-        let mut e = match af.body {
-            ast::FunctionBody::Expression(e) => e,
-            ast::FunctionBody::Block(b) => match &ast.stmt(b).kind {
-                ast::StmtKind::Block(stmts) if stmts.len() == 1 => match &ast.stmt(stmts[0]).kind {
-                    ast::StmtKind::Return(Some(e)) => *e,
-                    _ => return None,
-                },
-                _ => return None,
-            },
-            _ => return None,
-        };
-        while let ExprKind::Parenthesized(i) = &ast.expr(e).kind {
-            e = *i;
-        }
         let resolved = ctx.bodies.units.get(unit.0 as usize)?;
         // The field a resolution names (directly or by its implicit getter).
         let field = |r: Option<&Resolved>| -> Option<VariableId> {

@@ -57,10 +57,65 @@ pub struct Writes {
     /// forwarding setter: setters (of classes, extensions or top-level) and
     /// variables (fields and top-level ones, with their implicit setters).
     setter_declarations: HashMap<Key, u32>,
+    /// The static types of the fresh list literals written through each name
+    /// (not through a forwarding setter), without repetition: a literal takes
+    /// its type arguments from the context of the write, which is not always
+    /// the field's (`sink.items = [1]` through an interface setter of a
+    /// narrower type, `d.items = [1]` through `dynamic`) ([`fresh_list_field_exact`]).
+    literal_types: HashMap<Key, Vec<dartforge_types::table::TypeId>>,
+    /// The names written with a fresh list literal whose static type is not
+    /// recorded.
+    untyped_literals: HashSet<Key>,
+    /// The names written, with a fresh list literal or by a forwarding
+    /// setter, through a receiver other than the object the code runs on
+    /// (`o.x = [v]`, not `x = [v]`, `this.x = [v]` or `super.x = [v]`): a
+    /// literal made there takes the type arguments of the writer's object,
+    /// not those of the one it is stored in ([`fresh_list_field_exact`]).
+    foreign_writes: HashSet<Key>,
+}
+
+/// `e`, without its parentheses, when it is a list literal.
+fn list_literal(ast: &ast::Ast, mut e: ExprId) -> Option<ExprId> {
+    while let ExprKind::Parenthesized(i) = &ast.expr(e).kind {
+        e = *i;
+    }
+    matches!(ast.expr(e).kind, ExprKind::List { .. }).then_some(e)
+}
+
+/// The target `e` of a write stores into the object the code runs on: `x`
+/// (the caller leaves out locals and parameters), `this.x` or `super.x`.
+fn own_target(ast: &ast::Ast, e: ExprId) -> bool {
+    match &ast.expr(e).kind {
+        ExprKind::Parenthesized(i) => own_target(ast, *i),
+        ExprKind::Identifier(_) => true,
+        ExprKind::Property { target, .. } => {
+            let mut t = *target;
+            while let ExprKind::Parenthesized(i) = &ast.expr(t).kind {
+                t = *i;
+            }
+            matches!(ast.expr(t).kind, ExprKind::This | ExprKind::Super)
+        }
+        _ => false,
+    }
+}
+
+/// The receiver `e` of a write runs no code of the setter it is in: `this`,
+/// `super`, a name or a property of one. Its evaluation comes before the
+/// value's and cannot assign the setter's parameter (a getter does not see
+/// it); `pick(v = <int>[]).x = v` would store another value than the one
+/// the setter received.
+fn plain_receiver(ast: &ast::Ast, e: ExprId) -> bool {
+    match &ast.expr(e).kind {
+        ExprKind::Parenthesized(i) => plain_receiver(ast, *i),
+        ExprKind::This | ExprKind::Super | ExprKind::Identifier(_) => true,
+        ExprKind::Property { target, .. } => plain_receiver(ast, *target),
+        _ => false,
+    }
 }
 
 /// The write `o.x = v` that is the whole body of the instance setter `f`
-/// (`set s(T v) => o.x = v;` or `{ o.x = v; }`), with `v` its parameter.
+/// (`set s(T v) => o.x = v;` or `{ o.x = v; }`), with `v` its parameter and
+/// `o` a [`plain_receiver`].
 fn forwarding_write(ctx: &Ctx, f: FunctionElementId) -> Option<(UnitId, ExprId)> {
     let fe = ctx.program.function(f);
     if fe.kind != FunctionKind::Setter
@@ -92,12 +147,20 @@ fn forwarding_write(ctx: &Ctx, f: FunctionElementId) -> Option<(UnitId, ExprId)>
     }
     let ExprKind::Assign {
         op: AssignOp::Assign,
+        target,
         value,
-        ..
     } = &ast.expr(e).kind
     else {
         return None;
     };
+    let plain = match &ast.expr(*target).kind {
+        ExprKind::Identifier(_) => true,
+        ExprKind::Property { target, .. } => plain_receiver(ast, *target),
+        _ => false,
+    };
+    if !plain {
+        return None;
+    }
     // The value is the parameter, as written: an expression body declares no
     // local, so a local of that name is the parameter (as in
     // `accessor_inline`'s setters).
@@ -191,6 +254,27 @@ impl Writes {
                     }
                 }
             };
+            // The static type of a fresh list literal written through the
+            // name `k`, on the object the code runs on (`own`) or not.
+            let literal_type = |w: &mut Writes, k: Key, value: ExprId, own: bool| {
+                let Some(l) = list_literal(ast, value) else {
+                    return;
+                };
+                if !own {
+                    w.foreign_writes.insert(k);
+                }
+                match resolved.and_then(|r| r.get_type(l)) {
+                    Some(t) => {
+                        let types = w.literal_types.entry(k).or_default();
+                        if !types.contains(&t) {
+                            types.push(t);
+                        }
+                    }
+                    None => {
+                        w.untyped_literals.insert(k);
+                    }
+                }
+            };
             let mut loop_targets: Vec<ExprId> = Vec::new();
             fn element_targets(el: &CollectionElement, out: &mut Vec<ExprId>) {
                 match el {
@@ -219,12 +303,18 @@ impl Writes {
                         if let Some(k) = name(*target) {
                             *w.sites.entry(k).or_default() += 1;
                             let forward = forwarders.get(&(unit, ExprId(xi as u32)));
+                            let own = own_target(ast, *target);
                             if let Some(&f) = forward {
                                 let fe = p.function(f);
                                 let setter = key_of(fe.name, fe.library);
                                 w.forwards.entry(k).or_default().push((setter, f));
+                                if !own {
+                                    w.foreign_writes.insert(k);
+                                }
                             } else if !fresh {
                                 w.spoiled.insert(k);
+                            } else {
+                                literal_type(&mut w, k, *value, own);
                             }
                         }
                     }
@@ -282,6 +372,8 @@ impl Writes {
                         *w.sites.entry(key(name.sym)).or_default() += 1;
                         if !fresh_or_null(ast, *value) {
                             w.spoiled.insert(key(name.sym));
+                        } else {
+                            literal_type(&mut w, key(name.sym), *value, true);
                         }
                     }
                 }
@@ -346,4 +438,39 @@ pub(crate) fn fresh_list_field(ctx: &Ctx, v: VariableId) -> bool {
                     .is_some_and(|prm| ctx.ty_of(prm.ty) == ty)
         })
     })
+}
+
+/// [`fresh_list_field`], and every array the field holds has the field's
+/// declared type as its reified one: each literal written through its name,
+/// directly or through its forwarding setters, has the field's type as its
+/// static type (its type arguments come from the context of the write). The
+/// declaration's initializer is left to the caller
+/// (`crate::proven_array::variable_exact`). A field type that mentions the
+/// class's type parameters is the same type at runtime only for a literal
+/// made on the object it is stored in: `dst._s = [v]` through `dynamic` in a
+/// `Box<int>` makes a `List<int>` that a `Box<Object>` may receive, so such
+/// a field also asks that no literal and no forwarding setter write its name
+/// through another receiver. An element of the field's element type may then
+/// be stored without the array's check (JS311).
+pub(crate) fn fresh_list_field_exact(ctx: &Ctx, v: VariableId) -> bool {
+    if !fresh_list_field(ctx, v) {
+        return false;
+    }
+    let var = ctx.program.variable(v);
+    let private = ctx.interner.resolve(var.name).starts_with('_');
+    let key = (private.then_some(var.library), var.name);
+    let w = ctx.field_writes();
+    let ty = ctx.var_ty(v).non_null();
+    let generic = !ty.has_no_params();
+    let exact = |k: &Key| {
+        !w.untyped_literals.contains(k)
+            && !(generic && w.foreign_writes.contains(k))
+            && w.literal_types
+                .get(k)
+                .is_none_or(|types| types.iter().all(|&t| ctx.ty_of(t) == ty))
+    };
+    exact(&key)
+        && w.forwards
+            .get(&key)
+            .is_none_or(|fs| fs.iter().all(|(setter, _)| exact(setter)))
 }

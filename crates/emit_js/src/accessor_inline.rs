@@ -842,6 +842,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             if let Some(js) = e.inline_setter(&chain, &chain_ty, &field, v) {
                 return Some(js);
             }
+            // A covariant field stored without a setter of its own checks
+            // through its key method (`module::checked_setter_key`). `chain`
+            // is not the caller's `this`: it is seen through the setter's
+            // receiver type, whose type arguments may be wider than the
+            // object's (`Box<Object> inner = Box<int>()`), and
+            // `fits_unchecked` only compares static types (JS310).
+            if let Some(js) = e.checked_field_write(None, &chain, &chain_ty, &field, v) {
+                return Some(js);
+            }
             // What the setter's own body writes (a field's setter that checks
             // the value, or another setter, is called the same way).
             let access = e.member_access(&chain_ty, &field, true);

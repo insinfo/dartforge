@@ -53,6 +53,14 @@ pub struct Local {
     /// A final local initialized by a non-`const` list literal: always a
     /// growable JavaScript array (`crate::proven_array`).
     pub array: bool,
+    /// An `array` local whose element type may be wider than its array's:
+    /// initialized by a read through a receiver with wider type arguments
+    /// (`final l = b.items;` with `Box<Object> b = Box<int>()`) or from such
+    /// a local, or declared with a type that is not a `List` and promoted
+    /// later (`final Object o = [1];`) ([`FnEmitter::array_element_exact`]).
+    /// Reads use it as an array; a store of an element keeps the array's
+    /// check (JS311).
+    pub wide_array: bool,
     /// A final local without a declared type, initialized by a generative
     /// constructor call: its runtime type is exactly its static type, type
     /// arguments included (a covariant field written through it needs no
@@ -475,6 +483,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 late_final: false,
                 late: None,
                 array: false,
+                wide_array: false,
                 exact: false,
                 constant: false,
                 value: None,
@@ -551,6 +560,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 late_final: false,
                 late: None,
                 array: false,
+                wide_array: false,
                 exact: false,
                 constant: false,
                 value: None,
@@ -1737,6 +1747,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         late_final: false,
                         late: None,
                         array: false,
+                        wide_array: false,
                         exact: false,
                         constant: false,
                         value: None,
@@ -2785,16 +2796,27 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                     // A fresh list literal, or (without a declared type,
                     // so the same element type) a read already proven an
                     // array (`final views = containers[i].views;`).
+                    let fresh =
+                        crate::proven_array::fresh_list_literal(self.ast(), e, declared.is_some());
+                    let read = (!fresh && declared.is_none())
+                        .then(|| self.proven_array_element(e))
+                        .flatten();
+                    // A literal under a declared type that is not a `List`
+                    // (`final Object o = [1];`) takes its element type from its
+                    // elements, and a promotion (`o is List<Object>`) then gives
+                    // the local a wider one.
+                    let wide = read.as_ref().is_some_and(|element| {
+                        !self.array_element_exact(e, element.has_no_params())
+                    }) || declared
+                        .as_ref()
+                        .is_some_and(|d| crate::proven_array::list_element(self.ctx, d).is_none());
                     if list.final_
                         && !list.const_
-                        && (crate::proven_array::fresh_list_literal(
-                            self.ast(),
-                            e,
-                            declared.is_some(),
-                        ) || (declared.is_none() && self.proven_array_element(e).is_some()))
+                        && (fresh || read.is_some())
                         && let Some(l) = self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
                     {
                         l.array = true;
+                        l.wide_array = wide;
                     }
                     if list.final_
                         && declared.is_none()

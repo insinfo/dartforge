@@ -5036,7 +5036,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         name: &str,
         v: &Js,
     ) -> Option<Js> {
-        if matches!(recv.code.as_str(), "this" | "super" | "t$this") || recv_ty.is_dynamic() {
+        if self.own_receiver(recv_expr) || recv_ty.is_dynamic() {
             return None;
         }
         // A receiver whose runtime type is its static type: the value's
@@ -5053,6 +5053,20 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             recv.at(P_PRIMARY),
             v.code
         )))
+    }
+
+    /// Whether the receiver node `recv` is the `this` (or `super`) of the
+    /// class whose body is being written: its type arguments are the
+    /// object's own, so a value of the member's static type has the member's
+    /// type at run time. Decided on the syntax tree, never on the emitted
+    /// text: an inlined getter that returns `this` (`Box<Object?> get self =>
+    /// this;`, JS309) or a cast (`(this as Box<Object?>)`) also emits
+    /// `this`, seen through wider type arguments. Inside an extension `this`
+    /// is the extension's receiver (`$this`), seen through the `on` type
+    /// (FE116). No receiver node (a receiver the emitter made) is not `this`.
+    pub(crate) fn own_receiver(&self, recv: Option<ExprId>) -> bool {
+        self.extension_this.is_none()
+            && recv.is_some_and(|r| matches!(self.expr(r).kind, ExprKind::This | ExprKind::Super))
     }
 
     /// The key of the checked setter of the field `name` of `recv_ty`, when it has

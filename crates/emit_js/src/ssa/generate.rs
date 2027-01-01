@@ -1100,6 +1100,68 @@ impl Generator<'_, '_, '_> {
         })
     }
 
+    /// Whether the element type of the array `n` ([`Self::array`]) is the
+    /// array's reified one where `add` is called on it with the static
+    /// receiver type `lt` (`FnEmitter::array_element_exact`). The variable
+    /// read must hold only arrays of its declared type
+    /// (`proven_array::variable_exact`), and then either the declared element
+    /// type has no type parameters and is the element type of `lt`, or the
+    /// variable is a field of the function's own `this`, read directly or by
+    /// a getter that returns it from its own `this`, whose type for `this` is
+    /// `lt`. The node alone does not say it: a local of a wider type holds
+    /// the node it is given (`final List<Object> alias = xs;`, `final
+    /// Node<Object> me = this;`), an inlined getter of a wider type gives the
+    /// field's node, and an earlier read of the field is reused for a read
+    /// through a cast of `this` (`Assembler::field_get` looks the place up
+    /// through `unchecked`). Through another receiver the type arguments may
+    /// be wider than the object's (JS311).
+    fn array_element_exact(&self, n: NodeId, lt: &Ty) -> bool {
+        let ctx = self.host.ctx;
+        let Some(array) = self.array(n) else {
+            return false;
+        };
+        let get = self.g.unchecked(n);
+        // Only read for an instance field or getter, which has the receiver.
+        let this = || self.g.op(self.g.unchecked(self.g.node(get).inputs[0])) == Op::This;
+        let (variable, name, own) = match self.g.op(get) {
+            Op::FieldGet(v) => (Some(v), ctx.program.variable(v).name, this()),
+            Op::StaticGet(v) => (Some(v), ctx.program.variable(v).name, false),
+            Op::Getter(c) => match self.g.calls[c.index()].callee {
+                Callee::Static(f) => (
+                    ctx.program.function(f).variable,
+                    ctx.program.function(f).name,
+                    false,
+                ),
+                Callee::Instance(f) => (
+                    crate::proven_array::getter_variable(ctx, f),
+                    ctx.program.function(f).name,
+                    this() && crate::proven_array::getter_reads_own_field(ctx, f),
+                ),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        if !variable.is_some_and(|v| crate::proven_array::variable_exact(ctx, v)) {
+            return false;
+        }
+        if array.has_no_params() {
+            let element = match &array {
+                Ty::Iface { args, .. } => args.first(),
+                _ => None,
+            };
+            return crate::proven_array::list_element(ctx, &lt.non_null())
+                .is_some_and(|at_add| element == Some(&at_add));
+        }
+        own && ctx
+            .lookup_member(
+                &ctx.ty_of(self.g.node(self.g.unchecked(self.g.node(get).inputs[0])).ty),
+                self.e.name(name),
+                false,
+                self.e.lib,
+            )
+            .is_some_and(|m| ctx.member_ty(&m).non_null() == lt.non_null())
+    }
+
     /// The type of `n` as an array, when it reads a variable that only ever has
     /// one (`crate::proven_array`). A lazy variable is read through its getter.
     fn array(&self, n: NodeId) -> Option<Ty> {
@@ -1279,7 +1341,8 @@ impl Generator<'_, '_, '_> {
             let array = self.array(node.inputs[0]);
             let argument = (texts.len() == 2 && call.named.is_empty()).then(|| ty(self, 1));
             let lt = ty(self, 0);
-            return self.sdk_call(call, name, f, texts, lt, array, argument);
+            let exact = array.is_some() && self.array_element_exact(node.inputs[0], &lt);
+            return self.sdk_call(call, name, f, texts, lt, (array, exact), argument);
         }
         if !super::host::ordinary(ctx, f) || element.kind != FunctionKind::Function {
             if super::why() {
@@ -1398,7 +1461,9 @@ impl Generator<'_, '_, '_> {
 
     /// A method of a class of the SDK, with what the direct emitter writes in
     /// place of some (`emit_method_call`). `array`: the type of the receiver when
-    /// it can only be a growable array; `argument`: the type of a lone argument.
+    /// it can only be a growable array, and whether its element type is the
+    /// array's ([`Self::array_element_exact`]); `argument`: the type of a lone
+    /// argument.
     #[allow(clippy::too_many_arguments)]
     fn sdk_call(
         &mut self,
@@ -1407,7 +1472,7 @@ impl Generator<'_, '_, '_> {
         f: FunctionElementId,
         texts: Vec<Js>,
         lt: Ty,
-        array: Option<Ty>,
+        (array, exact): (Option<Ty>, bool),
         argument: Option<Ty>,
     ) -> Written<Js> {
         let ctx = self.host.ctx;
@@ -1434,7 +1499,9 @@ impl Generator<'_, '_, '_> {
         match (name, &texts[1..]) {
             ("[]", [i]) => return Ok(self.e.emit_index_get(recv, &view, i, None).0),
             ("[]=", [i, v]) => return Ok(self.e.emit_index_set_with(recv, &view, i, v, true)),
-            ("add", [v]) if is_array => {
+            // With parameter checks on, only into an array whose element type
+            // is its own; else `JSArray.add` checks the element (JS311).
+            ("add", [v]) if is_array && (exact || !self.e.checks.parameters) => {
                 let (recv, v) = (object(recv), v.at(P_ASSIGN));
                 return Ok(Js::prim(format!("(void {recv}.push({v}))")));
             }

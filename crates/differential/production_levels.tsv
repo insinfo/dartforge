@@ -93,5 +93,12 @@
 3	699_checks_of_inlined_members	implicit downcast	a `dynamic` value read or written as another type by a getter, a setter, a method, a closure or an index is no longer checked
 3	700_dynamic_values_in_every_place	implicit downcast	the implicit conversion of a `dynamic` value is no longer checked; the explicit casts, the patterns and the tests still are
 3	1107_checks_of_a_compound_write_with_two_accessors	parameter check	a value of another type given by a compound write to an accessor of a class through an extension type no longer throws `TypeError`, and the value stays; the `dynamic` index of `w[index] += 'z'` is no longer checked either
+3	1187_covariant_writes_through_a_widened_this	parameter check	the writes of the covariant fields through a getter that returns `this`, a closure, a cast of `this` and a local no longer throw `TypeError`, as in dart2js
+3	1188_inlined_relay_setters_of_covariant_fields	parameter check	the writes of the covariant fields by the relay setters no longer throw `TypeError`, as in dart2js
+3	1189_covariant_list_fields_through_wider_receivers	parameter check	the `add` of a `String` to the lists seen through wider type arguments no longer throws `TypeError`, and the lists print it, as in dart2js
+3	1229_proven_lists_read_through_the_this_of_an_extension	parameter check	the `add` of a `String` to the lists of another implementation no longer throws `TypeError`, and the lists print it, as in dart2js; the reads stay the same
+3	1230_adds_into_lists_of_concrete_and_mutable_fields	parameter check	the `add` of a `String` through a wider static type no longer throws `TypeError`, and the lists print it, as in dart2js
+3	1242_forwarding_setters_whose_receiver_replaces_the_value	parameter check	the `add` of a `String` to the `List<int>` that the setter's receiver put in a `List<Object>` field no longer throws `TypeError`, and the list prints it, as in dart2js; the reads stay the same
+3	1243_adds_into_lists_typed_by_overrides_promotions_and_other_objects	parameter check	the `add` of a `String` through a wider static type no longer throws `TypeError`, and the lists print it, as in dart2js
 3	1238_checked_read_inside_an_accessor_written_in_place	implicit downcast	the reads of `_cell` through a wider static type no longer throw `TypeError`, as in dart2js
 3	1124_sync_star_operands_and_current_are_checked	implicit downcast	the `dynamic` operand of a `yield*` is no longer checked, and a value that is not an `Iterable` gives no values instead of a `TypeError`
