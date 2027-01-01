@@ -2,6 +2,23 @@
 // time zone and entropy (the VM's `runtime/lib/date.cc`, `stopwatch.cc`,
 // `math.cc`). Table in `crates/emit_native/src/nativos.rs`.
 
+/// Whether the program was compiled with the libraries of Dart `major.minor` or newer:
+/// for what the VM changed without a trace in the sources of its libraries.
+#[cfg(not(target_arch = "wasm32"))]
+fn library_since(major: u32, minor: u32) -> bool {
+    static NUMBER: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+    let Some(text) = SDK_VERSION.get() else { return false };
+    *NUMBER.get_or_init(|| {
+        let mut parts = text.split('.').map(|p| p.parse().unwrap_or(0));
+        (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
+    }) >= (major, minor)
+}
+/// The WebAssembly target only takes the libraries of 3.6.
+#[cfg(target_arch = "wasm32")]
+fn library_since(_major: u32, _minor: u32) -> bool {
+    false
+}
+
 /// `Stopwatch_frequency`: ticks per second of the `Stopwatch_now` clock
 /// (nanoseconds, like the VM on Linux and macOS).
 #[unsafe(no_mangle)]

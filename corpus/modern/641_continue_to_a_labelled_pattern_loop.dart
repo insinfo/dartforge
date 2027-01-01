@@ -1,4 +1,5 @@
 // requer-dart: 3.13
+// sdk-3.14: vm-right
 // sdk-wrong: UP104, language specification, "Continue": a `continue` may name the label of any loop around it, whatever declares the variables of the loop. The front end refuses the four loops below (VM, dart2js and dartdevc, 3.6.2 and 3.13.4); 3.14.5 accepts them and prints the expected output.
 // `continue` to the label of a `for`, a `for-in` and an `await for` whose variables a pattern
 // declares, and of a `for-in` that assigns an existing variable.

@@ -63,8 +63,7 @@ pub extern "C" fn dartforge_native_Developer_registerExtension(method: i64, hand
     0
 }
 
-/// The version of the service protocol: 4.16, that of the VM 3.6.2.
-// TODO: Follow the SDK in use (3.14.5 has 4.21); its sources do not state the version.
+/// The version of the service protocol: 4.16 in the VM 3.6.2 and 4.21 in 3.14.5.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Developer_getServiceMajorVersion() -> i64 {
     4
@@ -72,7 +71,7 @@ pub extern "C" fn dartforge_native_Developer_getServiceMajorVersion() -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Developer_getServiceMinorVersion() -> i64 {
-    16
+    if library_since(3, 14) { 21 } else { 16 }
 }
 
 /// `Developer_getServerInfo(port)`: without a server, `null` on the port.
@@ -116,6 +115,29 @@ pub extern "C" fn dartforge_native_Developer_NativeRuntime_buildId() -> i64 {
 pub extern "C" fn dartforge_native_Timeline_isDartStreamEnabled() -> u8 {
     0
 }
+
+/// `NativeRuntime.streamTimelineTo` (3.14): there is no timeline here, and the message
+/// is that of a VM built without it.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_native_Developer_NativeRuntime_streamTimelineTo(
+    _recorder: i64,
+    _path: i64,
+    _streams: i64,
+    _profiler: u8,
+    _interval: i64,
+) {
+    throw_unsupported("Timeline support was excluded during build.");
+}
+
+/// `NativeRuntime.stopStreamingTimeline` (3.14), as above.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_native_Developer_NativeRuntime_stopStreamingTimeline() {
+    throw_unsupported("Timeline support was excluded during build.");
+}
+
+/// `_postTimerEvent` (3.14): an event of the VM service, which does not exist here.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_native_Timer_postTimerEvent(_milliseconds: i64) {}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Timeline_getNextTaskId() -> i64 {

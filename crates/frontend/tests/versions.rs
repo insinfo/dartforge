@@ -304,3 +304,21 @@ fn null_aware_only_in_38() {
     let (p, _) = parse_at((3, 8), "var l = {?a: 1, 'k': ?b, ?c: ?d};");
     assert!(p.diagnostics.is_empty(), "{:?}", messages(&p));
 }
+
+/// A representation field may end in a comma from 3.13 on, where the list is
+/// that of a primary constructor; a second field is refused in every version.
+#[test]
+fn representation_field_trailing_comma_from_313() {
+    let source = "extension type E<T>(\n  T x,\n) {}";
+    let (p, _) = parse_at((3, 13), source);
+    assert!(p.diagnostics.is_empty(), "{:?}", messages(&p));
+    let (p, _) = parse_at((3, 12), source);
+    assert_eq!(
+        messages(&p),
+        ["The representation field can't have a trailing comma."]
+    );
+    for version in [(3, 12), (3, 13)] {
+        let (p, _) = parse_at(version, "extension type E(int x, int y) {}");
+        assert_eq!(p.diagnostics.len(), 1, "{:?}", messages(&p));
+    }
+}

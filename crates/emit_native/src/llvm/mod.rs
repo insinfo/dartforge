@@ -1290,6 +1290,9 @@ impl<'a> LlvmEmitter<'a> {
             })
         });
         self.out.push_str(simd::DECLARATIONS);
+        if self.module.since_3_14 {
+            self.out.push_str(simd::DECLARATIONS_3_14);
+        }
         self.out.push_str("declare i8 @llvm.expect.i8(i8, i8)\n");
         self.out.push_str("declare i1 @llvm.expect.i1(i1, i1)\n");
         // The stack check's stack pointer ([`LlvmEmitter::emit_stack_check`]).

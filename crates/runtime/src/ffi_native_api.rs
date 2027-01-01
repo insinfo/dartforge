@@ -350,17 +350,19 @@ pub extern "C" fn dartforge_native_DartNativeApiFunctionPointer(name: i64) -> i6
 }
 
 /// The version of the DL API (`DART_API_DL_MAJOR_VERSION`/`MINOR`) of the
-/// reference VM.
-const DL_API_VERSION: (i32, i32) = (2, 5);
+/// reference VM: 2.5 in 3.6.2 and 2.7 in 3.14.5.
+fn dl_api_version() -> (i32, i32) {
+    (2, if library_since(3, 14) { 7 } else { 5 })
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartApiDLMajorVersion() -> i64 {
-    i64::from(DL_API_VERSION.0)
+    i64::from(dl_api_version().0)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartApiDLMinorVersion() -> i64 {
-    i64::from(DL_API_VERSION.1)
+    i64::from(dl_api_version().1)
 }
 
 /// `DartApiEntry { const char* name; void (*function)(void); }`.
@@ -388,7 +390,8 @@ fn api_data() -> usize {
             .collect();
         entries.push(ApiEntry { name: std::ptr::null(), function: 0 });
         let functions = Box::leak(entries.into_boxed_slice()).as_ptr();
-        let data = Box::leak(Box::new(ApiData { larger: DL_API_VERSION.0, minor: DL_API_VERSION.1, functions }));
+        let (larger, minor) = dl_api_version();
+        let data = Box::leak(Box::new(ApiData { larger, minor, functions }));
         data as *const ApiData as usize
     })
 }

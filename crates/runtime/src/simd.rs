@@ -80,6 +80,28 @@ fn simd_max<T: PartialOrd>(a: T, b: T) -> T {
     if a > b { a } else { b }
 }
 
+/// Whether the SIMD classes are those of Dart 3.14.
+fn simd_of_3_14() -> bool {
+    library_since(3, 14)
+}
+
+/// `min` and `max` of one lane: those of IEEE 754 since 3.14 (a NaN wins, `-0.0` is
+/// below `0.0`), the ternaries before it.
+fn lane_min<T: PartialOrd + Copy + Into<f64>>(a: T, b: T) -> T {
+    if simd_of_3_14() { ieee_min(a, b) } else { simd_min(a, b) }
+}
+fn lane_max<T: PartialOrd + Copy + Into<f64>>(a: T, b: T) -> T {
+    if simd_of_3_14() { ieee_max(a, b) } else { simd_max(a, b) }
+}
+fn ieee_min<T: PartialOrd + Copy + Into<f64>>(a: T, b: T) -> T {
+    let (x, y): (f64, f64) = (a.into(), b.into());
+    if x.is_nan() || !y.is_nan() && (x < y || x == y && x.is_sign_negative()) { a } else { b }
+}
+fn ieee_max<T: PartialOrd + Copy + Into<f64>>(a: T, b: T) -> T {
+    let (x, y): (f64, f64) = (a.into(), b.into());
+    if x.is_nan() || !y.is_nan() && (x > y || x == y && x.is_sign_positive()) { a } else { b }
+}
+
 /// The `clamp` of one lane, `max(min(v, upper), lower)`, like the VM's
 /// `Float32x4_clamp`/`Float64x2_clamp` (`runtime/lib/simd128.cc`), which changes
 /// with the architecture: on x64 they are the ternaries of `simd_min`/`simd_max`;
@@ -184,11 +206,11 @@ pub extern "C" fn dartforge_native_Float32x4_div(a: i64, b: i64) -> i64 {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Float32x4_min(a: i64, b: i64) -> i64 {
-    f32x4_binary(a, b, simd_min)
+    f32x4_binary(a, b, lane_min)
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Float32x4_max(a: i64, b: i64) -> i64 {
-    f32x4_binary(a, b, simd_max)
+    f32x4_binary(a, b, lane_max)
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Float32x4_negate(a: i64) -> i64 {
@@ -480,11 +502,11 @@ pub extern "C" fn dartforge_native_Float64x2_div(a: i64, b: i64) -> i64 {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Float64x2_min(a: i64, b: i64) -> i64 {
-    f64x2_binary(a, b, simd_min)
+    f64x2_binary(a, b, lane_min)
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Float64x2_max(a: i64, b: i64) -> i64 {
-    f64x2_binary(a, b, simd_max)
+    f64x2_binary(a, b, lane_max)
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Float64x2_negate(a: i64) -> i64 {
@@ -592,8 +614,8 @@ fn percent_f(x: f64) -> String {
 }
 
 /// The text of a SIMD value (the VM's `Object.toString`): `[x, y, z, w]` with
-/// `%f` for `Float32x4`/`Float64x2` and `%08x` for `Int32x4`; `None` for other
-/// values.
+/// `%f` for `Float32x4`/`Float64x2` and `%08x` for `Int32x4`, or `V128` since 3.14;
+/// `None` for other values.
 fn simd_string(h: i64) -> Option<String> {
     if !crate::layout::is_object(h) {
         return None;
@@ -603,7 +625,9 @@ fn simd_string(h: i64) -> Option<String> {
         x.is_live_object(h).then(|| x.header(h).class_id)
     })?;
     let e = |c: i32| c == cid;
-    if e(CID_FLOAT32X4) {
+    if crate::layout::cid::is_simd(cid) && simd_of_3_14() {
+        Some("V128".to_string())
+    } else if e(CID_FLOAT32X4) {
         let v: Vec<String> = f32x4_of(h).iter().map(|x| percent_f(f64::from(*x))).collect();
         Some(format!("[{}]", v.join(", ")))
     } else if e(CID_INT32X4) {

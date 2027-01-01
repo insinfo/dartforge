@@ -39,7 +39,9 @@ fn run() {
         }
     }
     let mut sdk = SdkLayout::load(&SdkLayout::discover().expect("an SDK"), "dartdevc").unwrap();
-    language.apply(&mut sdk);
+    language
+        .apply(&mut sdk)
+        .expect("a language version of the SDK");
     let files: Vec<PathBuf> = std::fs::read_to_string(list)
         .expect("the list")
         .lines()

@@ -26,28 +26,30 @@ pub(super) fn certify(ctx: &Context) -> bool {
     if !ctx.compiled_library(core) {
         reject!("clamp selected core not compiled");
     }
+    let integer = super::double_identity::selected_text(ctx, "integers.dart", INTEGER);
+    let double = super::double_identity::selected_text(ctx, "double.dart", DOUBLE);
     for (owner, source, physical, methods) in [
         (
             "_IntegerImplementation",
-            INTEGER,
+            integer,
             None,
             &["clamp", "compareTo"][..],
         ),
         (
             "_Smi",
-            INTEGER,
+            integer,
             Some(dartforge_runtime::layout::cid::SMI),
             &[][..],
         ),
         (
             "_Mint",
-            INTEGER,
+            integer,
             Some(dartforge_runtime::layout::cid::MINT),
             &[][..],
         ),
         (
             "_Double",
-            DOUBLE,
+            double,
             Some(dartforge_runtime::layout::cid::DOUBLE),
             &["clamp", "compareTo"][..],
         ),
@@ -176,9 +178,9 @@ pub(super) fn certify(ctx: &Context) -> bool {
             continue;
         }
         let expected = if native.starts_with("Double_") {
-            ("_Double", DOUBLE)
+            ("_Double", double)
         } else {
-            ("_IntegerImplementation", INTEGER)
+            ("_IntegerImplementation", integer)
         };
         let Some(owner) = function.class else {
             reject!("clamp native alias has no owner: {native}");

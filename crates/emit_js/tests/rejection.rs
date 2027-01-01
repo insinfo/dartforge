@@ -8,6 +8,10 @@
 //! The verdicts of `rejection/specification.txt` are those of the language
 //! specification and of `dart analyze`; those of `rejection/interop_3_6_2.txt`,
 //! with the messages, are those of dart2js.
+//!
+//! `rejection/cfe_3_14_5.txt` has the verdicts that change with the libraries of
+//! 3.14.5 (`DARTFORGE_SDK_LIB_3_14`), the front end that goes with them, and
+//! `rejection/interop_3_14_5.txt` those of the interop rules.
 
 use dartforge_elements::model::LibraryId;
 use dartforge_elements::sdk::SdkLayout;
@@ -21,17 +25,18 @@ mod integer_literals;
 
 /// The errors of `files`, loaded as the roots of one program for the web or for
 /// a native target.
-fn errors(files: &[PathBuf], web: bool) -> Vec<CompileError> {
-    errors_and_warnings(files, web, None).0
+fn errors(files: &[PathBuf], sdk_lib: &Path, web: bool) -> Vec<CompileError> {
+    errors_and_warnings(files, sdk_lib, web, None).0
 }
 
 /// [`errors`] with the packages of a `package_config.json`, and the warnings.
 fn errors_and_warnings(
     files: &[PathBuf],
+    sdk_lib: &Path,
     web: bool,
     packages: Option<&Path>,
 ) -> (Vec<CompileError>, Vec<String>) {
-    let sdk = SdkLayout::load(&SdkLayout::discover().expect("an SDK"), "dartdevc").unwrap();
+    let sdk = SdkLayout::load(sdk_lib, "dartdevc").unwrap();
     let mut interner = dartforge_intern::Interner::new();
     let roots: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
     let (program, load) = dartforge_elements::load::load_lenient_entries(
@@ -82,7 +87,26 @@ fn errors_and_warnings(
     (found, warnings.of_the_checks(&program).collect())
 }
 
-fn check(cases: &str) -> usize {
+/// The cases of a file: the verdict and the source.
+fn cases(text: &str) -> Vec<(&str, &str)> {
+    (text.split("\n=== ").skip(1))
+        .map(|case| case.split_once('\n').unwrap())
+        .collect()
+}
+
+/// Checks the verdicts of `text` with the library `sdk_lib`; those of `changed`
+/// take the place of the ones of 3.6.2.
+fn check(text: &str, sdk_lib: &Path, changed: &str) -> usize {
+    let changed = cases(changed);
+    let mut used = vec![0; changed.len()];
+    // Without the messages.
+    let program = |case: &str| -> String {
+        let lines = case.trim_end().lines();
+        lines
+            .filter(|l| !l.starts_with("//! "))
+            .map(|l| format!("{l}\n"))
+            .collect()
+    };
     let tmp = tempfile::tempdir().unwrap();
     // Errors carry the canonical path of their file.
     let dir = dartforge_elements::config::canonicalize(tmp.path()).unwrap();
@@ -102,8 +126,29 @@ fn check(cases: &str) -> usize {
     .unwrap();
     let mut files = Vec::new();
     let mut verdicts = Vec::new();
-    for (i, case) in cases.split("\n=== ").skip(1).enumerate() {
-        let (verdict, source) = case.split_once('\n').unwrap();
+    for (i, (verdict, source)) in cases(text).into_iter().enumerate() {
+        let new = changed.iter().position(|(_, s)| {
+            let s = s.trim_end();
+            // The long programs, by their beginning: the accepted one of the
+            // pair, since the refused one keeps its verdict.
+            s.strip_suffix("\n...")
+                .map_or(program(source) == program(s), |start| {
+                    verdict == "accepted" && source.starts_with(start)
+                })
+        });
+        let (verdict, source) = new.map_or((verdict, source), |n| {
+            used[n] += 1;
+            let (verdict, same) = changed[n];
+            // The messages too, unless the rest of the program is left out.
+            (
+                verdict,
+                if same.trim_end().ends_with("\n...") {
+                    source
+                } else {
+                    same
+                },
+            )
+        });
         let file = dir.join(format!("case_{i}.dart"));
         let library = format!("case_{i}_lib.dart");
         let main = match source.split_once("// lib.dart\n") {
@@ -118,7 +163,11 @@ fn check(cases: &str) -> usize {
         verdicts.push((verdict, source));
     }
     let mut found: HashMap<String, Vec<CompileError>> = HashMap::new();
-    let (errors, warnings) = errors_and_warnings(&files, true, Some(&packages));
+    assert!(
+        used.iter().all(|&n| n == 1),
+        "changed cases found: {used:?}"
+    );
+    let (errors, warnings) = errors_and_warnings(&files, sdk_lib, true, Some(&packages));
     for e in errors {
         found.entry(e.file.clone()).or_default().push(e);
     }
@@ -178,35 +227,61 @@ fn check(cases: &str) -> usize {
     verdicts.len()
 }
 
-#[test]
-fn what_the_specification_forbids_is_refused() {
-    with_a_large_stack(|| assert!(check(include_str!("rejection/specification.txt")) >= 6));
-}
+const CFE_3_6_2: &str = include_str!("rejection/cfe_3_6_2.txt");
 
-#[test]
-fn the_verdicts_are_the_cfes() {
-    with_a_large_stack(|| {
-        let cases = check(include_str!("rejection/cfe_3_6_2.txt"));
-        assert!(cases > 400, "only {cases} cases");
-    });
+/// The library of the SDK of the environment.
+fn default_sdk() -> PathBuf {
+    SdkLayout::discover().expect("an SDK")
 }
 
 #[test]
 fn the_rules_of_interop_are_those_of_dart2js() {
-    with_a_large_stack(|| {
-        let cases = check(include_str!("rejection/interop_3_6_2.txt"));
-        assert!(cases > 380, "only {cases} cases");
-    });
+    let text = include_str!("rejection/interop_3_6_2.txt");
+    let cases = with_a_large_stack(move || check(text, &default_sdk(), ""));
+    assert!(cases > 380, "only {cases} cases");
 }
 
-fn with_a_large_stack(test: fn()) {
+fn with_a_large_stack<T: Send + 'static>(test: impl FnOnce() -> T + Send + 'static) -> T {
     // The inference of the batch recurses more than a test thread's stack holds.
     std::thread::Builder::new()
         .stack_size(1 << 29)
         .spawn(test)
         .unwrap()
         .join()
-        .unwrap();
+        .unwrap()
+}
+
+#[test]
+fn what_the_specification_forbids_is_refused() {
+    let text = include_str!("rejection/specification.txt");
+    assert!(with_a_large_stack(move || check(text, &default_sdk(), "")) >= 6);
+}
+
+#[test]
+fn the_verdicts_are_the_cfes() {
+    let cases = with_a_large_stack(|| check(CFE_3_6_2, &default_sdk(), ""));
+    assert!(cases > 400, "only {cases} cases");
+}
+
+#[test]
+fn the_verdicts_of_3_14_are_the_cfes() {
+    let Some(lib) = std::env::var_os("DARTFORGE_SDK_LIB_3_14") else {
+        eprintln!("DARTFORGE_SDK_LIB_3_14 not set; test skipped");
+        return;
+    };
+    let changed = include_str!("rejection/cfe_3_14_5.txt");
+    with_a_large_stack(move || check(CFE_3_6_2, Path::new(&lib), changed));
+}
+
+#[test]
+fn the_rules_of_interop_of_3_14_are_those_of_dart2js() {
+    let Some(lib) = std::env::var_os("DARTFORGE_SDK_LIB_3_14") else {
+        eprintln!("DARTFORGE_SDK_LIB_3_14 not set; test skipped");
+        return;
+    };
+    let text = include_str!("rejection/interop_3_6_2.txt");
+    let changed = include_str!("rejection/interop_3_14_5.txt");
+    with_a_large_stack(move || check(text, Path::new(&lib), changed));
 }
 
 #[test]
@@ -232,7 +307,7 @@ fn prefixed_enum_constants_in_constructor_initializers() {
     )
     .unwrap();
     for web in [true, false] {
-        let found = errors(std::slice::from_ref(&main), web);
+        let found = errors(std::slice::from_ref(&main), &default_sdk(), web);
         assert!(found.is_empty(), "{found:?}");
     }
 }
@@ -260,7 +335,7 @@ fn a_part_sees_the_deferred_prefixes_of_its_library() {
             "part.dart",
             "part of 'main.dart';\n@d.c\n@p.c\nvoid g([Object? x = d.c, Object? y = const d.C(1)]) {\n  const z = d.C.k;\n  print(const [d.C(1), p.C(2)]);\n  print([x, y, z, d.C(1), d.c]);\n}\nclass H {\n  const H() : f = d.c, g = p.c;\n  final Object f, g;\n}\n",
         );
-        let found = errors(&[main], true);
+        let found = errors(&[main], &default_sdk(), true);
         let mut lines: Vec<usize> = found.iter().map(|e| e.line).collect();
         lines.sort_unstable();
         assert!(

@@ -3824,8 +3824,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
             };
         }
-        let cls = self.class_ref(c);
-        let js = format!("{cls}{}", js::prop_access(&static_member_name(n)));
+        let js = self.static_member_ref(c, n);
         match mk {
             // SDK mode: inside `JS()` and in the runtime, the *tearoff* is raw.
             MemberKind::Method(fid)
@@ -4224,8 +4223,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             FunctionKind::Function | FunctionKind::Operator => Some(self.extension_tearoff(
                 recv,
-                &lib_var,
-                &format!("{ext_name}|{name}"),
+                &format!(
+                    "{lib_var}[{}]",
+                    js::string_literal(&format!("{ext_name}|{name}"))
+                ),
                 args,
                 fid,
                 &subst,

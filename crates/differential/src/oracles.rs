@@ -1049,21 +1049,21 @@ fn wasm_executor() -> String {
 /// Same 1 GiB stack as [`dartforge_native`]. A panic during emission becomes
 /// an `Err` with its message (without the thread id, which would change from
 /// run to run), to be compared like any other result.
-pub fn dartforge_native_ir(program: &Program) -> Result<String, String> {
-    emit_program_ir(program, false)
+pub fn dartforge_native_ir(env: &Environment, program: &Program) -> Result<String, String> {
+    emit_program_ir(env, program, false)
 }
 
 /// The IR the JIT runs: without static objects (the JIT does not have them,
 /// a generation's memory is freed; docs/NATIVO-ESPACO-UNIFICADO.md §2.11), like
 /// `dartforge run --enable-asserts` (`emit_reloadable_ir_with_flags`). `--jit-aot`
 /// links this same IR.
-pub fn dartforge_native_ir_jit(program: &Program) -> Result<String, String> {
-    emit_program_ir(program, true)
+pub fn dartforge_native_ir_jit(env: &Environment, program: &Program) -> Result<String, String> {
+    emit_program_ir(env, program, true)
 }
 
-fn emit_program_ir(program: &Program, jit: bool) -> Result<String, String> {
+fn emit_program_ir(env: &Environment, program: &Program, jit: bool) -> Result<String, String> {
     let entry = program.entry.clone();
-    let version = required_version(program);
+    let version = program_version(env, program);
     let defines = program.defines.clone();
     std::thread::Builder::new()
         .stack_size(1 << 30)
@@ -1327,7 +1327,7 @@ pub fn dartforge_jit(
 ) -> (Output, crate::report::JitRun) {
     use crate::report::{AotFromSameIr, JitRun};
     let _ = std::fs::create_dir_all(dir);
-    let ir = match dartforge_native_ir_jit(program) {
+    let ir = match dartforge_native_ir_jit(env, program) {
         Ok(ir) => ir,
         Err(e) => {
             // Without the prefix, which hides the `error` the diagnostics start

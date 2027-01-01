@@ -3,6 +3,7 @@
   "comment:1": "The target starts from a section of the SDK's libraries.json (base) and swaps whole files: the key is the path relative to the SDK's lib/, the value the file of this folder that replaces it.",
   "comment:2": "The logical path is still the SDK's: a 'part' of a replaced file resolves next to the original, and may itself be replaced.",
   "comment:3": "Only what depends on the VM's internal machinery is ours: _SuspendState (async), Timer and microtasks tied to dart:isolate/dart:io, and the weak-GC Finalizer.",
+  "comment:versions": "versions: what is not the same for a later SDK. For a file of `replaces`, `take` names the declarations of ours that go into its text, `remove` those left out of it and `leave` those that we change and it keeps, each with the reason; `whole` has the files of ours that serve it as they are. crates/elements/tests/overlay_versions.rs checks that no change is forgotten.",
   "dartforge_native": {
     "base": "vm",
     "replaces": {
@@ -44,6 +45,800 @@
         "patches": [
           "overlay:http/http_patch.dart"
         ]
+      }
+    },
+    "versions": {
+      "3.14": {
+        "whole": {
+          "_internal/vm/lib/timer_patch.dart": "the SDK's file only lost the `new`s",
+          "_internal/vm/lib/finalizer_patch.dart": "the SDK's file is the same in both",
+          "_internal/vm/lib/print_patch.dart": "the SDK's file only changed the form of a typedef and marked `_printClosure` as shared",
+          "_internal/vm_shared/lib/string_buffer_patch.dart": "ours joins no parts: what 3.14 changed is how `clear` restarts the count of them",
+          "_internal/vm/lib/identical_patch.dart": "the SDK's file is the same in both",
+          "_internal/vm/lib/record_patch.dart": "the SDK's file is the same in both",
+          "_internal/vm/lib/profiler.dart": "the SDK's file only changed the recognizer of two externals that are ours",
+          "html/dartium/nativewrappers.dart": "the SDK's file is the same in both",
+          "_internal/vm/lib/ffi_allocation_patch.dart": "the SDK's file is the same in both",
+          "_internal/vm/lib/mirrors_patch.dart": "the SDK's file only lost the `new`s"
+        },
+        "replaces": {
+          "_internal/vm/bin/common_patch.dart": {
+            "from": "io/common_patch.dart",
+            "imports": [
+              "import \"dart:typed_data\" show ByteData, Endian, Int64List;"
+            ],
+            "take": [
+              "FileSystemEntity",
+              "_Directory",
+              "_File",
+              "_Link",
+              "_StdSink",
+              "_dartforgeDatagram",
+              "_dartforgeListingEntry",
+              "_dartforgeListingError",
+              "_dartforgeMessageResources",
+              "_dartforgeOSError",
+              "_dartforgeResourceDescriptor",
+              "_dartforgeResourceFile",
+              "_dartforgeResourcesMessage",
+              "_dartforgeStartFailure",
+              "_dartforgeStartIo"
+            ]
+          },
+          "_internal/vm/bin/io_service_patch.dart": {
+            "from": "3.14/io/io_service_patch.dart",
+            "take": [
+              "_IOService._dispatch"
+            ]
+          },
+          "_internal/vm/bin/secure_socket_patch.dart": {
+            "from": "io/secure_socket_patch.dart",
+            "take": [
+              "_SecureFilterImpl._",
+              "_SecureFilterImpl._connect",
+              "_SecureFilterImpl._create",
+              "_SecureFilterImpl._decide",
+              "_SecureFilterImpl._destroy",
+              "_SecureFilterImpl._dumpKeys",
+              "_SecureFilterImpl._errorNative",
+              "_SecureFilterImpl._filters",
+              "_SecureFilterImpl._handshake",
+              "_SecureFilterImpl._id",
+              "_SecureFilterImpl._keyPort",
+              "_SecureFilterImpl._nextId",
+              "_SecureFilterImpl._onHandshakeComplete",
+              "_SecureFilterImpl._peerCertificate",
+              "_SecureFilterImpl._pendingCertificate",
+              "_SecureFilterImpl._pendingKeys",
+              "_SecureFilterImpl._pointer",
+              "_SecureFilterImpl._process",
+              "_SecureFilterImpl._processNow",
+              "_SecureFilterImpl._processRequest",
+              "_SecureFilterImpl._protocolNative",
+              "_SecureFilterImpl._registerKeys",
+              "_SecureFilterImpl._server",
+              "_SecureFilterImpl.connect",
+              "_SecureFilterImpl.destroy",
+              "_SecureFilterImpl.handshake",
+              "_SecureFilterImpl.init",
+              "_SecureFilterImpl.peerCertificate",
+              "_SecureFilterImpl.registerBadCertificateCallback",
+              "_SecureFilterImpl.registerHandshakeCompleteCallback",
+              "_SecureFilterImpl.registerKeyLogPort",
+              "_SecureFilterImpl.selectedProtocol",
+              "_SecurityContext._bytes",
+              "_SecurityContext._createNativeContext",
+              "_SecurityContext._getMinimumProtocolVersion",
+              "_SecurityContext._setAlpnProtocols",
+              "_SecurityContext._setMinimumProtocolVersion",
+              "_SecurityContext._trust",
+              "_SecurityContext._trustBuiltinRoots",
+              "_SecurityContext._useAuthorities",
+              "_SecurityContext._useChain",
+              "_SecurityContext._useKey",
+              "_SecurityContext._verify",
+              "_SecurityContext.allowLegacyUnsafeRenegotiation=",
+              "_SecurityContext.setClientAuthoritiesBytes",
+              "_SecurityContext.setTrustedCertificatesBytes",
+              "_SecurityContext.useCertificateChainBytes",
+              "_SecurityContext.usePrivateKeyBytes",
+              "_X509CertificateImpl._adopt",
+              "_X509CertificateImpl._der",
+              "_X509CertificateImpl._end",
+              "_X509CertificateImpl._issuer",
+              "_X509CertificateImpl._pem",
+              "_X509CertificateImpl._pin",
+              "_X509CertificateImpl._sha1",
+              "_X509CertificateImpl._start",
+              "_X509CertificateImpl._subject",
+              "_X509CertificateImpl.der",
+              "_X509CertificateImpl.endValidity",
+              "_X509CertificateImpl.issuer",
+              "_X509CertificateImpl.pem",
+              "_X509CertificateImpl.sha1",
+              "_X509CertificateImpl.startValidity",
+              "_X509CertificateImpl.subject"
+            ],
+            "remove": [
+              "_SecureFilterImpl._markAsTrusted",
+              "_SecureFilterImpl._newX509CertificateWrapper",
+              "_SecureFilterImpl._registerBadCertificateCallback",
+              "_SecurityContext._setAllowTlsRenegotiation",
+              "_X509CertificateImpl._endValidity",
+              "_X509CertificateImpl._startValidity"
+            ]
+          },
+          "_internal/vm/lib/array.dart": {
+            "from": "core/array.dart",
+            "take": [
+              "_List._ofArray",
+              "_List._ofGrowableList",
+              "_List.filled",
+              "_copyElements",
+              "_fillList"
+            ]
+          },
+          "_internal/vm/lib/async_patch.dart": [
+            {
+              "from": "async/async_patch.dart",
+              "take": [
+                "_AsyncAwaitCompleter",
+                "_AwaitState",
+                "_DeferredNotLoadedError",
+                "_DfAsyncError",
+                "_ERROR",
+                "_SUCCESS",
+                "_SyncStarBody",
+                "_SyncStarIterable._newBody",
+                "_SyncStarIterable.iterator",
+                "_SyncStarIterable.new",
+                "_SyncStarIterator._current",
+                "_SyncStarIterator._handleSyncStarMethodCompletion",
+                "_SyncStarIterator._stack",
+                "_SyncStarIterator._state",
+                "_SyncStarIterator._yieldStarIterable",
+                "_SyncStarIterator.moveNext",
+                "_SyncStarIterator.new",
+                "_WrappedAsyncBody",
+                "_asyncAwaitCheckedIn",
+                "_asyncAwaitIn",
+                "_asyncRethrow",
+                "_asyncReturn",
+                "_asyncStarAdd",
+                "_asyncStarAddStream",
+                "_asyncStarError",
+                "_asyncStarReturn",
+                "_asyncStarStart",
+                "_asyncStartSync",
+                "_awaitForActive",
+                "_awaitForIterator",
+                "_checkFutureValue",
+                "_dartforgeDeferredNotLoaded",
+                "_dartforgeLoadLibrary",
+                "_makeAsyncAwaitCompleter",
+                "_makeAsyncStarController",
+                "_makeSyncStarIterable",
+                "_syncStarYield",
+                "_syncStarYieldStar",
+                "_wrapBody"
+              ],
+              "remove": [
+                "_StreamImpl",
+                "_SuspendState",
+                "_SyncStarIterable._stateAtStart",
+                "_asyncStarMoveNextHelper",
+                "_fatal",
+                "_moveNextDebuggerStepCheck"
+              ]
+            },
+            {
+              "from": "3.14/async/async_patch.dart",
+              "take": [
+                "_AsyncStarStreamController"
+              ]
+            }
+          ],
+          "_internal/vm/lib/convert_patch.dart": {
+            "from": "convert/convert_patch.dart",
+            "imports": [
+              "import \"dart:_compact_hash\" show createMapFromKeyValueRangeUnsafe;",
+              "import \"dart:_internal\" show textBufferAppend, textBufferToString;"
+            ],
+            "take": [
+              "_ChunkedJsonParser.parse",
+              "_JsonListener._dfCloseList",
+              "_JsonListener._dfMark",
+              "_JsonListener._dfPush",
+              "_JsonListener._dfTruncate",
+              "_JsonListener._open",
+              "_JsonListener._push",
+              "_JsonListener._restore",
+              "_JsonListener._stack",
+              "_JsonListener._start",
+              "_JsonListener._template",
+              "_JsonListener._truncateSlow",
+              "_JsonListener.arrayElement",
+              "_JsonListener.beginArray",
+              "_JsonListener.beginObject",
+              "_JsonListener.endArray",
+              "_JsonListener.endObject",
+              "_JsonListener.propertyName",
+              "_JsonListener.propertyValue",
+              "_JsonListener.result",
+              "_JsonStringParser.getString",
+              "_JsonStringParser.parse",
+              "_JsonStringParser.parseNumber",
+              "_JsonStringParser.parseString",
+              "_JsonUtf8Parser.getString",
+              "_JsonUtf8Parser.parse",
+              "_JsonUtf8Parser.parseNumber",
+              "_JsonUtf8Parser.parseString",
+              "_textBufferAppend",
+              "_textBufferToString"
+            ],
+            "remove": [
+              "_JsonListener.beginContainer",
+              "_JsonListener.currentContainer",
+              "_JsonListener.popContainer",
+              "_JsonListener.stack"
+            ]
+          },
+          "_internal/vm/lib/double.dart": {
+            "from": "core/double.dart",
+            "take": [
+              "_Double.CACHE_LENGTH",
+              "_Double.CACHE_MASK",
+              "_Double.CACHE_SIZE_LOG2",
+              "_Double.==",
+              "_Double.>",
+              "_Double._bitsOf",
+              "_Double._cacheBits",
+              "_Double._cacheEvictIndex",
+              "_Double._cacheStrings",
+              "_Double._greaterThanInteger",
+              "_Double.toString"
+            ],
+            "remove": [
+              "_Double._cacheThreadLocal",
+              "_DoubleToStringCache"
+            ]
+          },
+          "_internal/vm/lib/ffi_dynamic_library_patch.dart": [
+            {
+              "from": "ffi/ffi_dynamic_library_patch.dart",
+              "take": [
+                "DynamicLibrary._handle",
+                "DynamicLibrary._withHandle",
+                "DynamicLibrary.close",
+                "DynamicLibrary.executable",
+                "DynamicLibrary.getHandle",
+                "DynamicLibrary.lookup",
+                "DynamicLibrary.open",
+                "DynamicLibrary.process",
+                "DynamicLibrary.providesSymbol",
+                "DynamicLibraryExtension.lookupFunction",
+                "_close",
+                "_executableLibrary",
+                "_lookup",
+                "_open",
+                "_processLibrary",
+                "_providesSymbol"
+              ]
+            },
+            {
+              "from": "3.14/ffi/ffi_dynamic_library_patch.dart",
+              "take": [
+                "_codeAsset"
+              ]
+            }
+          ],
+          "_internal/vm/lib/ffi_patch.dart": [
+            {
+              "from": "ffi/ffi_patch.dart",
+              "take": [
+                "AbiSpecificIntegerArray.[]",
+                "AbiSpecificIntegerArray.[]=",
+                "AbiSpecificIntegerPointer.+",
+                "AbiSpecificIntegerPointer.-",
+                "AbiSpecificIntegerPointer.[]",
+                "AbiSpecificIntegerPointer.[]=",
+                "AbiSpecificIntegerPointer.elementAt",
+                "AbiSpecificIntegerPointer.value",
+                "AbiSpecificIntegerPointer.value=",
+                "ArrayArray.[]=",
+                "NativeFunctionPointer.asFunction",
+                "Pointer._address",
+                "Pointer._withAddress",
+                "Pointer.address",
+                "StructArray.[]",
+                "StructPointer.+",
+                "StructPointer.-",
+                "StructPointer.[]",
+                "StructPointer.[]=",
+                "StructPointer.elementAt",
+                "StructPointer.ref",
+                "StructPointer.ref=",
+                "UnionArray.[]",
+                "UnionPointer.+",
+                "UnionPointer.-",
+                "UnionPointer.[]",
+                "UnionPointer.[]=",
+                "UnionPointer.elementAt",
+                "UnionPointer.ref",
+                "UnionPointer.ref=",
+                "_NativeCallableSync",
+                "_callbackArgs",
+                "_callbackDelete",
+                "_callbackKeep",
+                "_callbackNew",
+                "_callbackSyncClaim",
+                "_callbackSyncComplete",
+                "_callbackSyncNew",
+                "_compoundOfType",
+                "_copyCompound",
+                "_dartforgeCallableListener",
+                "_dartforgeCallableLocal",
+                "_dartforgeCallableSync",
+                "_dartforgeCompoundCreated",
+                "_dartforgeFromFunction",
+                "_dartforgePointer",
+                "_deleteNativeCallable",
+                "_fromAddress",
+                "_listenerMode",
+                "_loadAbi",
+                "_loadAbiSpecificInt",
+                "_loadAbiSpecificIntAtIndex",
+                "_loadDouble",
+                "_loadDoubleUnaligned",
+                "_loadFloat",
+                "_loadFloatUnaligned",
+                "_loadInt16",
+                "_loadInt32",
+                "_loadInt64",
+                "_loadInt8",
+                "_loadPointer",
+                "_loadUint16",
+                "_loadUint32",
+                "_loadUint64",
+                "_loadUint8",
+                "_localMode",
+                "_memCopy",
+                "_nativeFunction",
+                "_persistentMode",
+                "_sizeOfNative",
+                "_storeAbi",
+                "_storeAbiSpecificInt",
+                "_storeAbiSpecificIntAtIndex",
+                "_storeDouble",
+                "_storeDoubleUnaligned",
+                "_storeFloat",
+                "_storeFloatUnaligned",
+                "_storeInt16",
+                "_storeInt32",
+                "_storeInt64",
+                "_storeInt8",
+                "_storePointer",
+                "_storeUint16",
+                "_storeUint32",
+                "_storeUint64",
+                "_storeUint8",
+                "_updateNativeCallableKeepIsolateAliveCounter",
+                "sizeOf"
+              ]
+            },
+            {
+              "from": "3.14/ffi/ffi_patch.dart",
+              "take": [
+                "Array._",
+                "Array._elementBytes",
+                "_dartforgeArray",
+                "_abi",
+                "_runtimeAbi",
+                "_dartforgeCallableGroupBound",
+                "ArrayArray.[]",
+                "ArrayArray.elements",
+                "_ArrayArrayList.[]",
+                "StructArray.elements",
+                "UnionArray.elements",
+                "AbiSpecificIntegerArray.elements",
+                "StructPointer.refWithFinalizer",
+                "UnionPointer.refWithFinalizer",
+                "_finalizedBytes"
+              ]
+            }
+          ],
+          "_internal/vm/lib/function.dart": {
+            "from": "core/function.dart",
+            "take": [
+              "_Closure._abi",
+              "_Closure._code",
+              "_Closure._context",
+              "_Closure._typed",
+              "_Closure.hashCode"
+            ],
+            "remove": [
+              "_Closure._hash"
+            ]
+          },
+          "_internal/vm/lib/growable_array.dart": {
+            "from": "core/growable_array.dart",
+            "take": [
+              "_GrowableList._emptyList",
+              "_GrowableList._grow",
+              "_GrowableList._ofArray",
+              "_GrowableList._ofGrowableList",
+              "_GrowableList._reserve",
+              "_GrowableList._settled",
+              "_GrowableList.addAll",
+              "_GrowableList.filled",
+              "_GrowableList.insertAll",
+              "_GrowableList.toList"
+            ]
+          },
+          "_internal/vm/lib/integers.dart": {
+            "from": "core/integers.dart",
+            "take": [
+              "_Smi._fromInt",
+              "_Smi._vmToString",
+              "_Smi.toString"
+            ],
+            "leave": {
+              "_Smi._negativeBase10Length": "only the form of a parameter differs from 3.6.2, and 3.14 writes it as we do",
+              "_Smi._positiveBase10Length": "only the form of a parameter differs from 3.6.2, and 3.14 writes it as we do"
+            }
+          },
+          "_internal/vm/lib/isolate_patch.dart": {
+            "from": "isolate/isolate_patch.dart",
+            "imports": [
+              "import \"dart:convert\" show jsonDecode;"
+            ],
+            "take": [
+              "Isolate._packageMap",
+              "Isolate._processPackageConfig",
+              "Isolate._processPackages",
+              "Isolate._readText",
+              "Isolate._resolvePackage",
+              "Isolate.packageConfigSync",
+              "Isolate.resolvePackageUriSync",
+              "Isolate.spawn",
+              "_Capability.==",
+              "_Capability._id",
+              "_Capability._newPort",
+              "_Capability._withId",
+              "_Capability.hashCode",
+              "_Capability.new",
+              "_RawReceivePort.==",
+              "_RawReceivePort._",
+              "_RawReceivePort._closeNative",
+              "_RawReceivePort._currentMessage",
+              "_RawReceivePort._currentPort",
+              "_RawReceivePort._dispatch",
+              "_RawReceivePort._handleMessage",
+              "_RawReceivePort._handler",
+              "_RawReceivePort._id",
+              "_RawReceivePort._keepsAlive",
+              "_RawReceivePort._open",
+              "_RawReceivePort._registerDispatcher",
+              "_RawReceivePort._registeredDispatcher",
+              "_RawReceivePort._setKeepAlive",
+              "_RawReceivePort.close",
+              "_RawReceivePort.keepIsolateAlive",
+              "_RawReceivePort.keepIsolateAlive=",
+              "_RawReceivePort.new",
+              "_RawReceivePort.sendPort",
+              "_ReceivePortImpl.fromRawReceivePort",
+              "_SendPort.==",
+              "_SendPort._",
+              "_SendPort._id",
+              "_SendPort._refusal",
+              "_SendPort._sendNative",
+              "_SendPort.hashCode",
+              "_SendPort.send",
+              "_SendPort.toString",
+              "_TransferableTypedDataImpl._data",
+              "_TransferableTypedDataImpl._transferable",
+              "_TransferableTypedDataImpl.materialize",
+              "_TransferableTypedDataImpl.new",
+              "_dartforgeDescribeError",
+              "_dartforgePortAndCapabilities",
+              "_dartforgeReadyMessage",
+              "_dartforgeSendPort",
+              "_dartforgeStartIsolate"
+            ],
+            "leave": {
+              "Isolate._spawnFunction": "only the form of a parameter differs from 3.6.2, and 3.14 writes it as we do",
+              "Isolate._spawnUri": "only the form of a parameter differs from 3.6.2, and 3.14 writes it as we do",
+              "Isolate.spawnUri": "only the form of a parameter differs from 3.6.2, and 3.14 writes it as we do",
+              "_ReceivePortImpl.listen": "only the form of a parameter differs from 3.6.2, and 3.14 writes it as we do"
+            },
+            "remove": [
+              "_Capability._equals",
+              "_Capability._get_hashcode",
+              "_ImmediateCallback",
+              "_RawReceivePort._closeInternal",
+              "_RawReceivePort._getActive",
+              "_RawReceivePort._get_id",
+              "_RawReceivePort._handler=",
+              "_RawReceivePort._lookupHandler",
+              "_RawReceivePort._lookupOpenPorts",
+              "_RawReceivePort._setActive",
+              "_SendPort._get_hashcode",
+              "_SendPort._get_id",
+              "_SendPort._sendInternal",
+              "_SendPort._uninstantiable",
+              "_TransferableTypedDataImpl._materializeIntoUint8List",
+              "_getIsolateScheduleImmediateClosure",
+              "_isolateScheduleImmediate",
+              "_pendingImmediateCallback",
+              "_runPendingImmediateCallback"
+            ]
+          },
+          "_internal/vm/lib/regexp_patch.dart": [
+            {
+              "from": "core/regexp_patch.dart",
+              "take": [
+                "_AllMatchesIterator.moveNext",
+                "_RegExp.==",
+                "_RegExp._",
+                "_RegExp._capture",
+                "_RegExp._errorNative",
+                "_RegExp._exec",
+                "_RegExp._flags",
+                "_RegExp._groupCount",
+                "_RegExp._groups",
+                "_RegExp._match",
+                "_RegExp._nameCount",
+                "_RegExp._nameIndex",
+                "_RegExp._nameNative",
+                "_RegExp._program",
+                "_RegExp.allMatches",
+                "_RegExp.firstMatch",
+                "_RegExp.hasMatch",
+                "_RegExp.hashCode",
+                "_RegExp.isCaseSensitive",
+                "_RegExp.isDotAll",
+                "_RegExp.isMultiLine",
+                "_RegExp.isUnicode",
+                "_RegExp.matchAsPrefix",
+                "_RegExp.pattern",
+                "_RegExp.stringMatch",
+                "_RegExp.toString",
+                "_RegExpMatch._",
+                "_RegExpMatch._groups",
+                "_RegExpMatch.end",
+                "_RegExpMatch.start",
+                "_Uri"
+              ],
+              "leave": {
+                "_RegExp._groupNameIndex": "3.14 looks the names up in `_groupNameList`, which is ours",
+                "_RegExp._groupNames": "3.14 looks the names up in `_groupNameList`, which is ours",
+                "_RegExpMatch.group": "3.14 calls `[]`, which reads the positions by `_start` and `_end`, ours"
+              },
+              "remove": [
+                "_RegExp._ExecuteMatch",
+                "_RegExp._ExecuteMatchSticky",
+                "_RegExpMatch._MATCH_PAIR",
+                "_RegExpMatch._match"
+              ]
+            },
+            {
+              "from": "3.14/core/regexp_patch.dart",
+              "take": [
+                "_RegExp._compile",
+                "_RegExp._groupNameList",
+                "_RegExp.new",
+                "_RegExpMatch._end",
+                "_RegExpMatch._start"
+              ]
+            }
+          ],
+          "_internal/vm/lib/schedule_microtask_patch.dart": [
+            {
+              "from": "async/schedule_microtask_patch.dart",
+              "take": [
+                "_AsyncRun._scheduleImmediate",
+                "_AsyncRun._scheduleImmediateNative"
+              ],
+              "remove": [
+                "_ScheduleImmediate",
+                "_ScheduleImmediateClosure",
+                "_ensureScheduleImmediate",
+                "_setScheduleImmediateClosure"
+              ]
+            },
+            {
+              "from": "3.14/async/schedule_microtask_patch.dart",
+              "take": [
+                "_beforeScheduleMicrotaskCallback",
+                "_beforeSchedulePriorityCallback",
+                "_microtaskEntryCallback"
+              ],
+              "remove": [
+                "_MicrotaskMirrorQueue"
+              ]
+            }
+          ],
+          "_internal/vm/lib/string_patch.dart": {
+            "from": "core/string_patch.dart",
+            "take": [
+              "_OneByteString.==",
+              "_OneByteString._splitByCode",
+              "_OneByteString._splitWithCharCode",
+              "_OneByteString.contains",
+              "_OneByteString.indexOf",
+              "_OneByteString.padLeft",
+              "_OneByteString.padRight",
+              "_StringBase.==",
+              "_StringBase._copyUnits",
+              "_StringBase._equalStrings",
+              "_StringBase._equalsObject",
+              "_StringBase._fillLatin1",
+              "_StringBase._fromCharCodes",
+              "_StringBase._indexOfNative",
+              "_StringBase._inlineLatin1Units",
+              "_StringBase._lastIndexOfNative",
+              "_StringBase._substringMatches",
+              "_StringBase._substringUnchecked",
+              "_StringBase.createFromCharCodes",
+              "_StringBase.indexOf",
+              "_StringBase.lastIndexOf",
+              "_TwoByteString.==",
+              "_paddedLength"
+            ],
+            "leave": {
+              "_StringBase._interpolate": "only the form of a parameter differs from 3.6.2, and 3.14 writes it as we do"
+            }
+          },
+          "_internal/vm_shared/lib/compact_hash.dart": [
+            {
+              "from": "collection/compact_hash.dart",
+              "take": [
+                "_ConstMap._fromSource",
+                "_ConstSet._fromSource",
+                "_Map.[]",
+                "_Map.[]=",
+                "_Map._dfFillFromRange",
+                "_Map._init",
+                "_Map._populateUnsafe",
+                "_Map.containsKey",
+                "_OperatorEqualsAndCanonicalHashCode._hashCode",
+                "_Set._init",
+                "_Set.add",
+                "_Set.contains",
+                "_Set.lookup",
+                "_dartforgeFillList",
+                "_dartforgeFillMap",
+                "_dartforgeFillNested",
+                "_dartforgeFillNode",
+                "_dartforgeFillSet",
+                "_dartforgeNextNode",
+                "_dartforgeRebuildCopiedIndex",
+                "_dfMapFill",
+                "_dfMapLookup",
+                "_dfMapStore",
+                "_dfNewData",
+                "_dfSetAdd",
+                "_dfSetFill",
+                "_dfSetLookup",
+                "_uninitializedData",
+                "_uninitializedIndex",
+                "createMapFromKeyValueRangeUnsafe"
+              ],
+              "leave": {
+                "_HashVMImmutableBase._indexNullable": "3.14 does not have the class"
+              }
+            },
+            {
+              "from": "3.14/collection/compact_hash.dart",
+              "take": [
+                "_HashVMBase",
+                "_LinkedHashBase",
+                "_LinkedHashImmutableBase",
+                "createConstMapFromMapOfDeeplyImmutables"
+              ]
+            }
+          ],
+          "collection/list.dart": {
+            "from": "collection/list.dart",
+            "take": [
+              "ListBase.sort"
+            ]
+          },
+          "convert/json.dart": {
+            "from": "convert/json.dart",
+            "take": [
+              "_JsonStringStringifier._owned",
+              "_JsonStringStringifier._partialResult",
+              "_JsonStringStringifier._sink",
+              "_JsonStringStringifier._text",
+              "_JsonStringStringifier._textUnits",
+              "_JsonStringStringifier.stringify",
+              "_JsonStringStringifier.writeCharCode",
+              "_JsonStringStringifier.writeNumber",
+              "_JsonStringStringifier.writeString",
+              "_JsonStringStringifier.writeStringSlice",
+              "_JsonStringStringifierPretty._owned",
+              "_JsonUtf8Stringifier.writeAsciiString",
+              "_JsonUtf8Stringifier.writeStringSlice",
+              "_copyStringUnits",
+              "_textBufferAppend",
+              "_textBufferToString"
+            ]
+          },
+          "internal/sort.dart": {
+            "from": "internal/sort.dart",
+            "take": [
+              "Sort._compareInt",
+              "Sort._doSortInt",
+              "Sort._doSortIntWith",
+              "Sort._dualPivotQuicksortInt",
+              "Sort._dualPivotQuicksortIntWith",
+              "Sort._insertionSortInt",
+              "Sort._insertionSortIntWith",
+              "Sort.sortInts",
+              "Sort.sortIntsWith"
+            ]
+          },
+          "_vm/_vm.dart": {
+            "from": "3.14/vm/_vm.dart",
+            "take": [
+              "ThreadLocal._slots",
+              "ThreadLocal._unset",
+              "ThreadLocal._allocateId",
+              "ThreadLocal._hasValue",
+              "ThreadLocal._getValue",
+              "ThreadLocal._setValue",
+              "ThreadLocal._clearValue",
+              "_Unset"
+            ]
+          },
+          "_internal/vm/lib/ffi_native_finalizer_patch.dart": [
+            {
+              "from": "ffi/ffi_native_finalizer_patch.dart",
+              "take": [
+                "_NativeFinalizer",
+                "_asTypedListFinalizer",
+                "_attachAsTypedListFinalizer",
+                "_attachNativeFinalizer",
+                "_detachNativeFinalizer"
+              ],
+              "leave": {
+                "Finalizable": "3.14 keeps the mark of what no message carries"
+              },
+              "remove": [
+                "_AsTypedListFinalizerData",
+                "_allocateData",
+                "_asTypedListFinalizerCallback",
+                "_asTypedListFinalizerCallbackPointer",
+                "_checkNotDeeplyImmutable"
+              ]
+            },
+            {
+              "from": "3.14/ffi/ffi_native_finalizer_patch.dart",
+              "take": [
+                "_NativeFinalizer.callback"
+              ]
+            }
+          ],
+          "_internal/vm/bin/file_patch.dart": {
+            "from": "3.14/io/file_patch.dart",
+            "take": [
+              "_FSEventStreamFileSystemWatcher",
+              "_FileSystemWatcher._closeWatcher",
+              "_FileSystemWatcher._destroyWatch",
+              "_FileSystemWatcher._readEvents"
+            ]
+          }
+        },
+        "libraries": {
+          "_http": {
+            "uri": "_http/http.dart",
+            "patches": [
+              "_internal/vm/lib/http_patch.dart",
+              "overlay:http/http_patch.dart"
+            ]
+          }
+        }
       }
     }
   },
