@@ -76,6 +76,32 @@ pub struct ExtensionTypeData {
 }
 
 impl OutlineTypes {
+    /// The default types of the type parameters declared after `from`
+    /// ([`crate::ops::record_default_types`]).
+    fn record_default_types(
+        &self,
+        from: dartforge_elements::frozen::Checkpoint,
+        table: &mut TypeTable,
+        core: &CoreTypes,
+    ) {
+        let aliases = |td: TypedefId| {
+            let d = self.typedefs.get(td.0 as usize)?;
+            Some((d.type_params.to_vec(), d.target_type))
+        };
+        let mut record = |params: &[TypeParamId], target: Option<TypeId>| {
+            crate::ops::record_default_types(params, target, &aliases, table, core);
+        };
+        for class in self.classes.iter().skip(from.classes) {
+            record(&class.type_params, None);
+        }
+        for typedef in self.typedefs.iter().skip(from.typedefs) {
+            record(&typedef.type_params, Some(typedef.target_type));
+        }
+        for function in self.functions.iter().skip(from.functions) {
+            record(&function.type_params, None);
+        }
+    }
+
     /// Whether any class declaration explicitly specifies parameter variance.
     ///
     /// Production backends may omit variance-aware RTI only when this is false.
@@ -841,6 +867,7 @@ impl<'a> OutlineResolver<'a> {
             overrides_from,
             overrides_again: Default::default(),
         };
+        outline.record_default_types(self.from, self.table, self.core);
 
         (outline, self.diagnostics, self.warning_units)
     }
@@ -887,6 +914,7 @@ impl<'a> OutlineResolver<'a> {
             written_types: std::mem::take(&mut this.written_types),
             ..this.prefix.take().expect("set by `onto`")
         };
+        outline.record_default_types(this.from, this.table, this.core);
         (outline, this.diagnostics, this.warning_units)
     }
 

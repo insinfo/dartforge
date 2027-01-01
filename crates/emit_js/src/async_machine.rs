@@ -1421,7 +1421,8 @@ impl Lower<'_> {
                         return Err("callee with yield");
                     }
                     _ => {
-                        let mut items = vec![callee];
+                        // As written: `(0, o.f)(…)` stays in parentheses.
+                        let mut items = vec![&c.callee];
                         items.extend(args.iter().copied());
                         let mut v = self.in_order(&items)?;
                         let f = v.remove(0);
