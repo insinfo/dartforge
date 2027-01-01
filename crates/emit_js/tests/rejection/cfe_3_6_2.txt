@@ -911,6 +911,59 @@ mixin Mx { bool operator ==(Object? other) => true; }
 abstract class S extends Object with Mx implements Same {}
 abstract class X extends S implements Enum {}
 void main() { print(X); }
+=== refused 3
+abstract class Same { bool operator ==(covariant Object? other); int get hashCode; }
+mixin M implements Same {}
+enum E with M { a }
+void main() {}
+=== refused 3
+abstract class Same { bool operator ==(covariant Object other); int get hashCode; }
+mixin M implements Same {}
+enum E with M { a }
+void main() {}
+=== refused 4
+abstract class Same { bool operator ==(covariant Object? other); int get hashCode; }
+mixin M implements Same {}
+mixin N {}
+enum E with M, N { a }
+void main() {}
+=== refused 2
+mixin M { bool operator ==(covariant Object? other); int get hashCode; }
+enum E with M { a }
+void main() {}
+=== refused 4
+abstract class Same { bool operator ==(covariant Object? other); int get hashCode; }
+abstract class Again implements Same { bool operator ==(Object? other); }
+mixin M implements Again {}
+enum E with M { a }
+void main() {}
+=== refused 4
+abstract class Same { bool operator ==(covariant Object other); int get hashCode; }
+abstract class Again implements Same {}
+mixin M implements Again {}
+enum E with M { a }
+void main() {}
+=== refused 4
+abstract class Same { bool operator ==(covariant Object other); int get hashCode; }
+abstract class Again implements Same {}
+mixin class Mc implements Again {}
+enum E with Mc { a }
+void main() {}
+=== refused 3
+abstract class Same { bool operator ==(covariant Object? other); int get hashCode; }
+mixin class Mc implements Same {}
+enum E with Mc { a }
+void main() {}
+=== accepted
+abstract class Same { bool operator ==(covariant Object other); int get hashCode; }
+abstract class Again implements Same {}
+enum E implements Again { a }
+void main() {}
+=== accepted
+abstract class Same { bool operator ==(covariant Object? other); int get hashCode; }
+mixin M {}
+enum E with M implements Same { a }
+void main() {}
 === refused 2
 mixin M on Object { int hashCode = 0; }
 enum E with M { a }

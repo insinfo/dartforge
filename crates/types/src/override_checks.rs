@@ -160,6 +160,20 @@ impl Ctx<'_> {
         ))
     }
 
+    /// `c`, or a supertype of it, declares the member `key` with a covariant parameter.
+    /// The combined interface does not tell: it keeps one of the members of the same type,
+    /// with its own parameters.
+    fn covariant_in_interface(&mut self, c: ClassId, key: SymbolId) -> bool {
+        let name = crate::inheritance::MemberName::new(self.interner, self.library, key);
+        let above = self.outline.hierarchy.get(c).map(|d| &d.supertypes);
+        let above = above.into_iter().flat_map(|s| s.keys().copied());
+        let classes: Vec<ClassId> = std::iter::once(c).chain(above).collect();
+        classes.into_iter().any(|k| {
+            let interface = self.interface(k);
+            (interface.declared.get(&name)).is_some_and(|m| !m.the_covariant.is_empty())
+        })
+    }
+
     /// The class that declares `a`. The owner is another one for the copy of an inherited
     /// member that an interface gives covariant parameters (`inherit_covariance`).
     fn declaring_class(&self, a: Finding) -> ClassId {
@@ -2894,6 +2908,24 @@ pub fn enum_members(
                 let Some(key) = interner.lookup(n) else {
                     continue;
                 };
+                // The CFE: the application of the mixin to the enum gets a concrete `==`,
+                // which checks the argument, and an enum inherits none but `Object`'s.
+                if cx.table.for_compile && is_enum && n == "==" {
+                    let applied = (cls.mixin_classes.iter().copied()).find(|&m| {
+                        !cx.outside_hierarchy(cid, m) && cx.covariant_in_interface(m, key)
+                    });
+                    if let Some(m) = applied {
+                        output.push((
+                            decl.unit,
+                            Diagnostic::with_code(
+                                c::ILLEGAL_CONCRETE_ENUM_MEMBER_INHERITANCE,
+                                class_name.span,
+                                [n, interner.resolve(program.class(m).name)],
+                            ),
+                        ));
+                        continue;
+                    }
+                }
                 let mut inherited = None;
                 for &m in cls.mixin_classes.iter().rev() {
                     if cx.outside_hierarchy(cid, m) {
