@@ -3319,6 +3319,11 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     let key = format!("[{}]", m.private_sym(ctx, library, name));
                     (key.clone(), key)
                 }
+                // A class of the browser or of typed data has a symbol for each member.
+                None if native_class => {
+                    let key = crate::own_sdk::native_key(m, name);
+                    (key.clone(), key)
+                }
                 None => {
                     let name = crate::body::js_member_name(name);
                     (js::prop_key(&name), js::prop_access(&name))
