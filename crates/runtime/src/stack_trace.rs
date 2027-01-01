@@ -233,7 +233,7 @@ pub extern "C" fn dartforge_unregister_stack_trace(start: *const u8) {
     }
 }
 
-/// The position of a `dart:async` field that the awaiter chain reads
+/// The position of an error trace or an awaiter field
 /// (`"Class.field"`, `n` bytes at `name`). Idempotent; neither allocates on the
 /// collector's heap nor throws.
 ///
@@ -248,6 +248,10 @@ pub unsafe extern "C" fn dartforge_register_stack_trace_field(class: i64, name: 
     // SAFETY: the function's contract.
     let bytes = unsafe { std::slice::from_raw_parts(name, n) };
     let Ok(name) = std::str::from_utf8(bytes) else { return };
+    if name == "Error._stackTrace" {
+        ERROR_TRACE_FIELDS.with(|fields| fields.borrow_mut().insert(class, cur_position));
+        return;
+    }
     let mut fields = TRACE_FIELDS.lock().unwrap_or_else(|e| e.into_inner());
     if !fields.iter().any(|(c, x, _)| *c == class && x == name) {
         fields.push((class, name.to_string(), cur_position));

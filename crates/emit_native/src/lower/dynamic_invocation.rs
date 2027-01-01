@@ -88,7 +88,7 @@ pub fn guarded_helper(ctx: &Context, name: &str) -> Option<&'static [&'static st
         }
         "_dartforgeNoSuchMethod" => Some(NO_SUCH_METHOD_PRODUCERS),
         "_dartforgeCallError" => Some(CALL_ERROR_PRODUCERS),
-        "_dartforgeRebuildCopiedIndex" => Some(PORT_PRODUCERS),
+        "_dartforgeRebuildCopiedIndex" | "_dartforgeRehashExpando" => Some(PORT_PRODUCERS),
         _ => None,
     }
 }
