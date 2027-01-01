@@ -62,6 +62,12 @@ struct Events {
     start: Option<crate::clock::Instant>,
     /// Application-owned native event dispatcher and its persistent heap root.
     native_dispatcher: Option<(i64, i64)>,
+    /// The microtasks wait for the next event that ends well. In the VM it is the event
+    /// that runs them, in `_RawReceivePort._handleMessage` and `_Timer._runTimers`: one
+    /// that throws does not get there ([`drains_after_error`]), nor does a message that
+    /// nobody hears, whose reading may have scheduled some. A finalizer does not release
+    /// them.
+    held: bool,
 }
 
 /// The message for the first timer of the queue: sent at its deadline, or at once
@@ -359,7 +365,10 @@ fn event_ready_without_timers() -> bool {
     if MICROTASK_DRAIN_ACTIVE.with(|active| active.get()) {
         return true;
     }
-    if EVENTS.with(|events| !events.borrow().immediates.is_empty()) {
+    if EVENTS.with(|events| {
+        let events = events.borrow();
+        !events.held && !events.immediates.is_empty()
+    }) {
         return true;
     }
     if HEAP.with(|heap| !heap.borrow().ready_finalizations.is_empty()) {
@@ -444,6 +453,23 @@ fn call_event(call: extern "C" fn(i64) -> i64, closure: i64, root: Option<i64>) 
     HEAP.with(|h| h.borrow_mut().pop_frame(frame));
 }
 
+fn hold_microtasks(hold: bool) {
+    EVENTS.with(|e| e.borrow_mut().held = hold);
+}
+
+/// The next message of the isolate's queue, an event of the loop. Returns whether there
+/// was one.
+fn message_event(call: extern "C" fn(i64) -> i64) -> bool {
+    // To who hears it, what waits is ready work: it runs after the message.
+    let held = EVENTS.with(|e| std::mem::take(&mut e.borrow_mut().held));
+    let heard = in_native_scope_if_arc(|| dispatch_next(call));
+    EVENTS.with(|e| {
+        let mut e = e.borrow_mut();
+        e.held = heard != Some(true) && (held || heard.is_some() && !e.immediates.is_empty());
+    });
+    heard.is_some()
+}
+
 fn replace_native_event_dispatcher(closure: Option<i64>) {
     let previous = EVENTS.with(|events| {
         let mut events = events.borrow_mut();
@@ -468,6 +494,7 @@ fn dispatch_native_events(call: extern "C" fn(i64) -> i64) -> bool {
     };
     // The active owning frame is independent of the persistent registration:
     // clearing/replacing the callback, or disabling the pump, cannot free it.
+    hold_microtasks(false);
     in_native_scope_if_arc(|| call_event(call, closure, None));
     true
 }
@@ -577,10 +604,9 @@ pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
     // In the loop, the isolate serves requests at the safepoint (`ports.rs`).
     register_live_isolate();
     let mut native_poll_budget = 0u8;
-    // The last event threw: `_RawReceivePort._handleMessage` and
-    // `_Timer._runTimers` did not reach `_runPendingImmediateCallback`, so the
-    // microtasks wait for the next event that ends well ([`drains_after_error`]).
+    // The last event threw, which ends the message of the timers being served.
     let mut threw = false;
+    hold_microtasks(false);
     let drains_after_error = drains_after_error();
     // Whether the message of the timers being served has others to run.
     let mut in_batch = EVENTS.with(|e| e.borrow().batch.is_some());
@@ -590,6 +616,9 @@ pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
                 return;
             }
             threw = true;
+            if !drains_after_error {
+                hold_microtasks(true);
+            }
         }
         // Bound ready Dart work between nonblocking native pump passages.
         // This cannot preempt a long callback or the SDK's own microtask drain.
@@ -605,9 +634,14 @@ pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
         }
         // 1. Microtasks, all of them, before any timer; then the other timers of the
         //    same message.
-        if (!threw || drains_after_error)
-            && let Some((root, closure)) = EVENTS.with(|e| e.borrow_mut().immediates.pop_front())
-        {
+        if let Some((root, closure)) = EVENTS.with(|e| {
+            let mut e = e.borrow_mut();
+            if e.held {
+                None
+            } else {
+                e.immediates.pop_front()
+            }
+        }) {
             // Each event in its own native scope: the owners that the Dart ports
             // return die at the end of the event, not of the loop.
             let _drain = MicrotaskDrainGuard::enter();
@@ -640,7 +674,6 @@ pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
         // 2b. The ready finalizations (`Finalizer`, `finalizers.rs`): in the
         //     VM they arrive as a message to the isolate; here, between events.
         if let Some((frame, action)) = start_finalization() {
-            threw = false;
             in_native_scope_if_arc(|| dart_r1(call as usize, action));
             finish_finalization(frame);
             continue;
@@ -653,7 +686,6 @@ pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
         // Native event work runs only after CF has returned, after microtasks
         // and controls. Never dispatch it inside a CF/foreign callback frame.
         if dispatch_native_events(call) {
-            threw = false;
             continue;
         }
         // 3. The next event: the oldest message, of the timers or in the isolate's
@@ -664,14 +696,12 @@ pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
             if let Some(arrival) = next_arrival()
                 && next.is_none_or(|(sent, _)| sent.is_none_or(|sent| arrival < sent))
             {
-                threw = false;
-                in_native_scope_if_arc(|| dispatch_next(call));
+                message_event(call);
                 continue;
             }
             next
         } else {
-            if !cfg!(target_arch = "wasm32") && in_native_scope_if_arc(|| dispatch_next(call)) {
-                threw = false;
+            if !cfg!(target_arch = "wasm32") && message_event(call) {
                 continue;
             }
             None
@@ -730,6 +760,7 @@ pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
         threw = false;
         let timer = EVENTS.with(|e| {
             let e = &mut *e.borrow_mut();
+            e.held = false;
             e.begin_batch(now, with_zero);
             e.next_in_batch(false)
         });
@@ -1057,6 +1088,11 @@ mod tests_event_errors {
 
     thread_local! {
         static LOG: RefCell<Vec<i64>> = const { RefCell::new(Vec::new()) };
+        static PORT: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+    }
+
+    extern "C" fn describe_without_a_collection(_error: i64, _trace: i64) -> i64 {
+        materialize(&Portable::List(vec![]).to_graph())
     }
 
     extern "C" fn describe(error: i64, trace: i64) -> i64 {
@@ -1093,6 +1129,7 @@ mod tests_event_errors {
                 with_state(|e| e.errors_fatal = true);
                 dartforge_exception_throw(event, 3);
             }
+            9 => dartforge_native_DartForge_port_close(PORT.with(|port| port.get())),
             _ => {}
         }
         0
@@ -1159,6 +1196,50 @@ mod tests_event_errors {
             .join()
             .unwrap();
         }
+    }
+
+    /// Microtasks that wait are not ready work. With them and a live port alone, the loop
+    /// waits, and the collection that was asked for happens: here its finalizer, which
+    /// runs none of them either, closes the port.
+    #[test]
+    fn microtasks_that_wait_do_not_keep_an_idle_collection_from_happening() {
+        let (send, receive) = std::sync::mpsc::channel();
+        // Not joined: a loop that turns without waiting never ends.
+        std::thread::spawn(move || {
+            HEAP.with(|h| h.replace(Heap::new(false)));
+            HELPERS.with(|h| {
+                h.borrow_mut().insert(
+                    "_dartforgeDescribeError".into(),
+                    describe_without_a_collection as usize,
+                )
+            });
+            with_state(|e| e.errors_fatal = false);
+            PORT.with(|port| port.set(dartforge_native_DartForge_port_open(0)));
+            HEAP.with(|h| {
+                let mut h = h.borrow_mut();
+                let owner = h.new_object(1234, &[]);
+                h.set_global_root(42, owner);
+                let value = h.new_object(1235, &[]);
+                let action = h.new_closure(9, (0, false), 0, 0);
+                h.add_attachment(crate::heap::FinalizerAttachment {
+                    owner,
+                    value,
+                    detach: 0,
+                    action: crate::heap::FinalizerAction::Dart(action),
+                });
+                assert_eq!(
+                    h.gc_policy_defer(std::time::Duration::from_millis(5), 1024),
+                    1
+                );
+                h.gc_policy_request_idle();
+            });
+            dartforge_native_DartForge_Timer_new(0, closure(1), 0);
+            dartforge_event_loop(run);
+            send.send(LOG.with(|log| log.borrow().clone())).unwrap();
+            shut_down_isolate();
+        });
+        let log = receive.recv_timeout(std::time::Duration::from_secs(30));
+        assert_eq!(log.expect("the loop ends"), [1, 9]);
     }
 
     #[test]

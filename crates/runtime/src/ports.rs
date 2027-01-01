@@ -1246,7 +1246,7 @@ mod tests_owners_materialization {
             h.collect();
             assert!(!h.is_live_object(list) && h.is_live_object(text));
         });
-        assert!(dispatch_next(verify_message));
+        assert_eq!(dispatch_next(verify_message), Some(true));
         dartforge_native_DartForge_port_close(port);
         dartforge_native_DartForge_ports_dispatcher(0);
         HEAP.with(|h| {
@@ -1286,7 +1286,7 @@ mod tests_owners_materialization {
         extern "C" fn ignore(_: i64) -> i64 {
             0
         }
-        assert!(dispatch_next(ignore));
+        assert_eq!(dispatch_next(ignore), Some(false));
         HEAP.with(|h| {
             let mut h = h.borrow_mut();
             h.collect();
@@ -1590,7 +1590,8 @@ thread_local! {
     static INTERRUPT_GUARD: RefCell<Option<InterruptGuard>> = const { RefCell::new(None) };
     /// Open ports of this isolate → whether they keep the isolate alive.
     static OPEN_PORTS: RefCell<crate::hash::HashMap<i64, bool>> = RefCell::new(crate::hash::HashMap::default());
-    /// The message being dispatched: (port, value), the value rooted.
+    /// The message being dispatched: (port, value), the value rooted. The port is 0
+    /// without a message and once somebody asked for the value.
     static CURRENT: RefCell<(i64, i64)> = const { RefCell::new((0, 0)) };
     /// The Dart dispatcher (`_RawReceivePort._dispatch`), rooted.
     static DISPATCHER: RefCell<i64> = const { RefCell::new(0) };
@@ -1607,7 +1608,8 @@ fn isolate_id() -> u64 {
 
 /// Posts `graph` to the port `port`: in the owner isolate's queue, or in the
 /// native service. Closed or nonexistent port: the message is discarded,
-/// as in the VM.
+/// as in the VM. An ordinary message to a control port asks for nothing, and waits in
+/// the queue of the events as any other: the requests arrive through [`post_control`].
 pub fn post(port: i64, graph: Graph) {
     let owner = {
         let r = rec().lock().unwrap_or_else(|e| e.into_inner());
@@ -1619,16 +1621,8 @@ pub fn post(port: i64, graph: Graph) {
         }
     };
     match owner {
-        Some(Owner::Isolate(f)) => {
+        Some(Owner::Isolate(f) | Owner::Control(f)) => {
             post_to_queue(&f, port, graph);
-        }
-        Some(Owner::Control(f)) => {
-            let mut m = f.messages.lock().unwrap_or_else(|e| e.into_inner());
-            if m.closed {
-                return;
-            }
-            m.control.push_back(graph);
-            f.notify();
         }
         Some(Owner::Native(s)) => s(port, graph),
         None => {}
@@ -2116,35 +2110,47 @@ fn release_message_owners(owners: &[u64]) {
 }
 
 /// Takes the next message, materializes it and dispatches it through the generated
-/// code's `call`. Returns whether there was a message.
-fn dispatch_next(call: extern "C" fn(i64) -> i64) -> bool {
-    let Some(m) = QUEUE.with(|f| {
+/// code's `call`. `None` without a message; otherwise, whether somebody heard it.
+///
+/// As in the VM (`IsolateMessageHandler::HandleMessage`), the message is read before the
+/// search for who hears it, and reading a map may call the `hashCode` of its keys: that
+/// happens also for a port that closed meanwhile and for a control port, which are not
+/// in `OPEN_PORTS`. Nobody hears a message that threw while it was read, or whose port
+/// has no handler: the Dart dispatcher then does not ask for it.
+fn dispatch_next(call: extern "C" fn(i64) -> i64) -> Option<bool> {
+    let m = QUEUE.with(|f| {
         f.messages
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .normal
             .pop_front()
-    }) else {
-        return false;
+    })?;
+    let open = || OPEN_PORTS.with(|p| p.borrow().contains_key(&m.port));
+    // Only the copy of an object can run code of the program ([`redo_copied_indices`]),
+    // and not that of these, which most messages have.
+    let inert = |cid: i32| {
+        use crate::layout::cid::{CAPABILITY, GROWABLE_LIST, SEND_PORT};
+        matches!(cid, CAPABILITY | GROWABLE_LIST | SEND_PORT)
     };
-    // Message for an already closed port: discarded, as in the VM.
-    if !OPEN_PORTS.with(|p| p.borrow().contains_key(&m.port)) {
+    if !open()
+        && !(m.graph.nodes.iter())
+            .any(|(n, _)| matches!(n, GNode::Instance { cid, .. } if !inert(*cid)))
+    {
         release_message_owners(&m.owners);
-        return true;
-    }
-    let dispatcher = DISPATCHER.with(|d| *d.borrow());
-    if dispatcher == 0 {
-        release_message_owners(&m.owners);
-        return true;
+        return Some(false);
     }
     let value = materialize(&m.graph);
     HEAP.with(|h| h.borrow_mut().set_global_root(MESSAGE_ROOT, value));
     release_message_owners(&m.owners);
-    CURRENT.with(|a| *a.borrow_mut() = (m.port, value));
-    dart_r1(call as usize, dispatcher);
-    CURRENT.with(|a| *a.borrow_mut() = (0, 0));
+    let dispatcher = DISPATCHER.with(|d| *d.borrow());
+    let mut heard = false;
+    if dispatcher != 0 && dartforge_exception_pending() == 0 && open() {
+        CURRENT.with(|a| *a.borrow_mut() = (m.port, value));
+        dart_r1(call as usize, dispatcher);
+        heard = CURRENT.with(|a| a.replace((0, 0))).0 == 0;
+    }
     HEAP.with(|h| h.borrow_mut().set_global_root(MESSAGE_ROOT, 0));
-    true
+    Some(heard)
 }
 
 // ---------------------------------------------------------------------------
@@ -2165,7 +2171,7 @@ pub extern "C" fn dartforge_native_DartForge_port_open(_object: i64) -> i64 {
 }
 
 /// `DartForge_port_close(id)`: closes the port; pending messages for
-/// it are discarded at dispatch.
+/// it are discarded at dispatch ([`dispatch_next`]).
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_port_close(id: i64) {
     rec().lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
@@ -2225,7 +2231,8 @@ pub extern "C" fn dartforge_native_DartForge_ports_dispatcher(f: i64) {
     DISPATCHER.with(|d| *d.borrow_mut() = f);
 }
 
-/// `DartForge_port_current()`: the port of the message being dispatched.
+/// `DartForge_port_current()`: the port of the message being dispatched, until somebody
+/// asks for the message.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_port_current() -> i64 {
     CURRENT.with(|a| a.borrow().0)
@@ -2234,7 +2241,11 @@ pub extern "C" fn dartforge_native_DartForge_port_current() -> i64 {
 /// `DartForge_current_message()`: the message being dispatched.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_current_message() -> i64 {
-    CURRENT.with(|a| a.borrow().1)
+    CURRENT.with(|a| {
+        let mut a = a.borrow_mut();
+        a.0 = 0;
+        a.1
+    })
 }
 
 /// `DartForge_class_transferable(object)`: the class of `object` has its

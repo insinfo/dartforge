@@ -167,15 +167,16 @@ final class _RawReceivePort implements RawReceivePort {
 
   /// The current message of the runtime's event loop.
   static void _dispatch() {
-    _handleMessage(_currentPort(), _currentMessage());
+    _handleMessage(_currentPort());
   }
 
-  static _handleMessage(int id, message) {
+  static _handleMessage(int id) {
     final Function? handler = _portMap[id]?._handler;
     if (handler == null) {
       return null;
     }
-    handler(message);
+    // The runtime takes this request as the sign that somebody hears the message.
+    handler(_currentMessage());
     return handler;
   }
 
