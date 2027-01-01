@@ -7640,3 +7640,130 @@ class C { final String s; const C(this.s); const C.of(num d) : s = "$d"; } const
 class C { final String s; const C(this.s); const C.of(num d) : s = "$d"; } const same = identical(C.of(7), C("8")); int f(bool b) => switch (b) { same => 1, false => 2 }; void main() => print([f(true), f(false)]);
 === accepted
 class C { final String s; const C(this.s); const C.of(num d) : s = "$d"; } const same = identical(C.of(7), C("7")); int f(bool b) => switch (b) { same => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== refused 1
+sealed class S {} class A extends S { A(this.r); final double r; } class B extends S {} int f(S s) => switch (s) { A(r: double.infinity) => 1, A() => 2 }; void main() => f(B());
+//! is not exhaustively matched by the switch cases
+=== refused 1
+int f(double d) => switch (d) { double.infinity => 1, double.nan => 2, 0 => 3 }; void main() => f(1);
+//! is not exhaustively matched by the switch cases
+=== refused 1
+int f((bool, double) r) => switch (r) { (true, double.maxFinite) => 1, (false, _) => 2 }; void main() => f((true, 1));
+//! is not exhaustively matched by the switch cases
+=== refused 1
+enum E { a, b } int f((E, double) r) => switch (r) { (E.a, _) => 1, (E.b, double.infinity) => 2 }; void main() => f((E.b, 1));
+//! is not exhaustively matched by the switch cases
+=== refused 1
+int f(Duration d) => switch (d) { Duration.zero => 1 }; void main() => f(Duration.zero);
+//! is not exhaustively matched by the switch cases
+=== refused 1
+sealed class S {} class A extends S { A(this.r); final double r; } class B extends S {} void f(S s) { switch (s) { case A(r: double.infinity): print(1); case A(): print(2); } } void main() => f(B());
+//! is not exhaustively matched by the switch cases
+=== refused 1
+import 'dart:convert'; int f(Object o) => switch (o) { json => 1, utf8 => 2 }; void main() => f(json);
+//! is not exhaustively matched by the switch cases
+=== refused 1
+int f(List<double> l) => switch (l) { [] => 0, [double.infinity] => 1, [_, _, ...] => 2 }; void main() => f([1]);
+//! is not exhaustively matched by the switch cases
+=== refused 1
+int f(double? d) => switch (d) { null => 0, double.infinity => 1 }; void main() => f(1);
+//! is not exhaustively matched by the switch cases
+=== accepted
+sealed class S {} class A extends S { A(this.r); final double r; } class B extends S {} int f(S s) => switch (s) { A(r: double.infinity) => 1, A() => 2, B() => 3 }; void main() => f(B());
+=== accepted
+int f(double d) => switch (d) { double.infinity => 1, double.infinity => 2, _ => 3 }; void main() => f(1);
+=== accepted
+int f((bool, double) r) => switch (r) { (true, double.maxFinite) => 1, (false, _) => 2, (true, _) => 3 }; void main() => f((true, 1));
+=== accepted
+import 'dart:convert'; int f(Object o) => switch (o) { json => 1, utf8 => 2, Duration.zero => 3, _ => 4 }; void main() => f(json);
+=== accepted
+int f(List<double> l) => switch (l) { [] => 0, [double.infinity] => 1, [_] => 3, [_, _, ...] => 2 }; void main() => f([1]);
+=== accepted
+int f(double? d) => switch (d) { null => 0, double.infinity => 1, double() => 2 }; void main() => f(1);
+=== accepted
+int f(Map<double, int> m) => switch (m) { {double.infinity: 1} => 1, {double.nan: _} => 2, _ => 3 }; void main() => f({});
+=== accepted
+const on = bool.fromEnvironment('on'); int f(bool b) { switch (b) { case on: return 1; case _: return 2; } } void main() => f(true);
+=== refused 1
+sealed class S {} class A extends S { A(this.r); final double r; } class B extends S {} int f(S s) { const inf = double.infinity; return switch (s) { A(r: inf) => 1, A() => 2 }; } void main() => print(f(B()));
+//! is not exhaustively matched by the switch cases
+=== accepted
+const u = identical(Duration.zero, const Duration()); class Tag { const Tag(); } enum E implements Tag { a, b } const Tag first = u ? E.a : Tag(); int f(E e) => switch (e) { first => 1, E.b => 2 }; void main() => print(f(E.a));
+=== accepted
+const u = identical(Duration.zero, const Duration()); enum E implements List<int> { a, b; @override dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i); } const List<int> first = u ? E.a : <int>[]; int f(E e) => switch (e) { first => 1, E.b => 2 }; void main() => print(f(E.a));
+=== accepted
+const u = identical(Duration.zero, const Duration()); const double? d = u ? null : 1.0; int f(double? x) => switch (x) { d => 1, double() => 2 }; void main() => print(f(null));
+=== accepted
+const u = identical(Duration.zero, const Duration()); const Object d = u ? true : 1.0; int f(bool x) => switch (x) { d => 1, false => 2 }; void main() => print(f(true));
+=== accepted
+const u = identical(Duration.zero, const Duration()); const Record d = u ? (true,) : (); int f((bool,) x) => switch (x) { d => 1, (false,) => 2 }; void main() => print(f((true,)));
+=== refused 1
+int f(Object x) => switch (x) { override => 1 }; void main() => print(f(42));
+//! is not exhaustively matched by the switch cases
+=== refused 1
+int f(Symbol s) => switch (s) { Symbol.empty => 1 }; void main() => print(f(#other));
+//! is not exhaustively matched by the switch cases
+=== refused 1
+int f(StackTrace s) => switch (s) { StackTrace.empty => 1 }; void main() => print(f(StackTrace.current));
+//! is not exhaustively matched by the switch cases
+=== refused 1
+sealed class S {} class A extends S { A(this.r); final Duration r; } class B extends S {} int f(S s) => switch (s) { A(r: const Duration(seconds: 1)) => 1, A() => 2 }; void main() => print(f(B()));
+//! is not exhaustively matched by the switch cases
+=== refused 1
+import 'dart:async'; sealed class S {} class A extends S { A(this.r); final Zone r; } class B extends S {} void f(S s) { switch (s) { case A(r: Zone.root): print(1); case A(): print(2); } } void main() => f(B());
+//! is not exhaustively matched by the switch cases
+=== accepted
+import 'dart:async'; sealed class S {} class A extends S { A(this.r); final Zone r; } class B extends S {} void f(S s) { switch (s) { case A(r: Zone.root): print(1); case A(): print(2); case B(): print(3); } } void main() => f(B());
+=== refused 1
+const yes = (true,); int f((bool,) r) => switch (r) { yes => 1 }; void main() => print(f((false,)));
+//! is not exhaustively matched by the switch cases
+=== refused 1
+const big = (double.infinity,); int f((double,) r) => switch (r) { big => 1 }; void main() => print(f((1,)));
+//! is not exhaustively matched by the switch cases
+=== accepted
+class Tag { const Tag(); } const tag = Tag(); int f(Tag t) => switch (t) { tag => 1, Tag() => 2 }; void main() => print(f(const Tag()));
+=== refused 1
+class Tag { const Tag(); } const tag = Tag(); int f(Tag t) => switch (t) { tag => 1 }; void main() => print(f(tag));
+//! is not exhaustively matched by the switch cases
+=== refused 1
+class Tag { const Tag(); } enum E implements Tag { a } int f(Tag t) => switch (t) { const Tag() => 1, E.a => 2 }; void main() => print(f(Tag()));
+//! is not exhaustively matched by the switch cases
+=== accepted
+import 'dart:math'; enum E implements Random { a, b; @override dynamic noSuchMethod(Invocation i) => 0; } const Object z = E.a; int f(E e) => switch (e) { z => 1, E.b => 2 }; void main() => print(f(E.a));
+=== refused 1
+sealed class S {} class A extends S { A(this.r); final Comparable r; } class B extends S {} const Comparable c = double.maxFinite; int f(S s) => switch (s) { A(r: c) => 1, A() => 2 }; void main() => print(f(B()));
+//! is not exhaustively matched by the switch cases
+=== refused 1
+const sentinel = Object(); String f(Object? x) => switch (x) { sentinel => 's', null => 'n' }; void main() => print(f(42));
+//! is not exhaustively matched by the switch cases
+=== refused 1
+String f(Object x) => switch (x) { const Object() => 's', int() => 'n' }; void main() => print(f('a'));
+//! is not exhaustively matched by the switch cases
+=== accepted
+const u = identical(Duration.zero, const Duration()); const r = (u ? true : null,); const yes = r is (bool,); int f((bool, double) x) => switch (x) { (_, double.infinity) => 0, (yes, _) => 1, (false, _) => 2 }; void main() => print(f((true, 1.0)));
+=== accepted
+const yes = Duration.secondsPerMinute == 60.0; int f((bool, int) x) => switch (x) { (_, Duration.secondsPerMinute) => 0, (yes, _) => 1, (false, _) => 2 }; void main() => print(f((true, 1)));
+=== accepted
+const yes = (1.0 is! int) || (9007199254740992 + 1 == 9007199254740992); int f((bool, double) x) => switch (x) { (_, double.infinity) => 0, (yes, _) => 1, (false, _) => 2 }; void main() => print(f((true, 1.0)));
+=== accepted
+int f((bool, bool, bool, double) x) => switch (x) { (_, _, _, double.infinity) => 0, (true || false, true || false, true || false, _) => 1 }; void main() => print(f((true, false, true, 1.0)));
+=== missed 1
+const u = identical(Duration.zero, const Duration()); class Tag { const Tag(); } const Tag t = u ? Tag() : Tag(); int f(Tag x) => switch (x) { t => 1 }; void main() => print(f(const Tag()));
+=== refused 1
+int f(List<Duration> l) => switch (l) { [] => 0, [Duration.zero] || [_] => 1, [_, _, ...] => 2 }; void main() => print(f([Duration.zero]));
+//! is not exhaustively matched by the switch cases
+=== accepted
+int f(List<Duration> l) => switch (l) { [] => 0, [_] || [Duration.zero] => 1, [_, _, ...] => 2 }; void main() => print(f([Duration.zero]));
+=== accepted
+int f(List<Duration> l) => switch (l) { [] => 0, [Duration.zero] && [_] => 1, [_, _, ...] => 2 }; void main() => print(f([Duration.zero]));
+=== accepted
+int f(List<Duration> l) => switch (l) { [Duration.zero] && [_] => 1, [_] => 2, _ => 3 }; void main() => print(f([const Duration(seconds: 1)]));
+=== refused 1
+int f(((bool,), Duration) x) => switch (x) { (_, Duration.zero) => 0, ((true,), _) => 1 }; void main() => print(f(((true,), Duration.zero)));
+//! is not exhaustively matched by the switch cases
+=== accepted
+abstract class A { const factory A() = B<int>; } class B<T> implements A { const B(); } const yes = A() is B<int>; int f((bool, Duration) x) => switch (x) { (_, Duration.zero) => 0, (yes, _) => 1, (false, _) => 2 }; void main() => print(f((true, const Duration(seconds: 1))));
+=== accepted
+const yes = 1.0 / (-4.0 % 2.0) > 0.0; int f((bool, Duration) x) => switch (x) { (_, Duration.zero) => 0, (yes, _) => 1, (false, _) => 2 }; void main() => print(f((true, const Duration(seconds: 1))));
+=== refused 1
+int f((bool, bool, Duration) x) => switch (x) { (_, _, Duration.zero) => 0, (true || false, true, _) => 1 }; void main() => print(f((true, true, Duration.zero)));
+//! is not exhaustively matched by the switch cases

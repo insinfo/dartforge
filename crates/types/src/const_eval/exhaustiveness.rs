@@ -2140,12 +2140,43 @@ impl<'m, 'a> Exhaustiveness<'m, 'a> {
         }
     }
 
+    /// Whether the opaque constant `v` may be one of the values that complete a type
+    /// together: `null`, a `bool`, a value of an enum or a record of these. Any other
+    /// covers only itself. A value that the SDK made is none of them unless its type
+    /// says so; one of the program may be behind any type of it, as an enum
+    /// implements interfaces.
+    fn may_complete_a_type(&self, v: &Value) -> bool {
+        let core = self.m.core;
+        match self.m.table.get(v.ty) {
+            Type::Interface {
+                class,
+                nullable: false,
+                ..
+            } => {
+                Some(*class) == core.bool_class
+                    || self.m.program.class(*class).kind == ClassKind::Enum
+                    || !v.of_sdk
+                        && ![
+                            core.int_class,
+                            core.double_class,
+                            core.num_class,
+                            core.string_class,
+                        ]
+                        .contains(&Some(*class))
+            }
+            Type::Function { nullable, .. } => *nullable,
+            Type::Dynamic => !v.of_sdk,
+            _ => true,
+        }
+    }
+
     fn constant_value(&mut self, v: &Value, path: Path) -> Space {
         // A type literal is an unknown space in any case (below).
         if v.state.unknown() && !matches!(v.state, InstanceState::Type(_)) {
             // An opaque value (from a library that was not inferred): the analyzer
-            // knows it; without it, the whole check is skipped.
-            self.invalid = true;
+            // knows it. Here it covers nothing, and the whole check is skipped when
+            // other cases could need what it covers.
+            self.invalid |= self.may_complete_a_type(v);
             let d = self.unknown();
             return Space::new(path, d);
         }
