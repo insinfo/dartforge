@@ -667,7 +667,7 @@ pub fn emit_with_cache(
         "_interceptors, dart, dart_rti"
     };
     let entry = format!(
-        "if (typeof process !== 'undefined') process.on('uncaughtException', (e) => {{\n  console.error('Unhandled exception:\\n' + e);\n  process.exit(255);\n}});\nimport './preambulo.js';\nimport {{ {sdk_imports} }} from './dart_sdk.js';\nimport {{ {entry_ident} as m }} from './{entry_path}';\nm.main({main_args});\n"
+        "import './preambulo.js';\nimport {{ {sdk_imports} }} from './dart_sdk.js';\nimport {{ {entry_ident} as m }} from './{entry_path}';\nm.main({main_args});\n"
     );
     Ok(Emitted {
         modules,

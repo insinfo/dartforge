@@ -1,11 +1,12 @@
-//! The Node bootstrap keeps its host properties when Dart members use the
-//! same names, and reports uncaught synchronous and asynchronous errors once.
+//! An error that the program does not catch, synchronous or asynchronous, ends
+//! it as in dart2js: the file installs no handler, and Node writes the text of
+//! the error with its stack trace, once, and exits with 1.
 
 use std::process::Command;
 
 #[test]
 #[ignore = "requires the Dart SDK sources and Node on PATH"]
-fn uncaught_exceptions_keep_the_host_protocol() {
+fn uncaught_exceptions_reach_the_host() {
     let directory = std::env::temp_dir().join(format!(
         "dartforge-uncaught-exceptions-{}-{}",
         std::process::id(),
@@ -59,18 +60,18 @@ fn uncaught_exceptions_keep_the_host_protocol() {
             );
             let run = Command::new("node").arg(&artifact).output().unwrap();
             let stderr = String::from_utf8_lossy(&run.stderr).replace("\r\n", "\n");
-            assert_eq!(run.status.code(), Some(255), "{name} {level}: {stderr}");
+            assert_eq!(run.status.code(), Some(1), "{name} {level}: {stderr}");
             assert_eq!(
                 String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
                 "[1, 2, 3, 4]\n",
                 "{name} {level}"
             );
-            // The error that carries the Dart object has an empty name, as
-            // in dart2js (JS195): the text is the Dart one, as in the VM.
             assert_eq!(
-                stderr, "Unhandled exception:\nproduction failure\n",
-                "{name} {level}"
+                stderr.matches("production failure\n    at ").count(),
+                1,
+                "{name} {level}: {stderr}"
             );
+            assert!(!stderr.contains("Unhandled"), "{name} {level}: {stderr}");
         }
     }
     std::fs::remove_dir_all(directory).unwrap();

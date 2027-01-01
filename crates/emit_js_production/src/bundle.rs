@@ -231,7 +231,7 @@ fn entry_namespace(mjs: &str, modules: &[Module]) -> Option<String> {
 /// member the closed world said was dead was called. It writes the name to
 /// stderr and exits with 97 — never a `throw`, which the program could catch
 /// and go on with different behavior.
-pub const STUB_PREAMBLE: &str = "function dart_podado(nome) {\n  const m = 'DARTFORGE-PODADO: ' + nome;\n  if (typeof process !== 'undefined') { process.stderr.write(m + '\\n'); process.exit(97); }\n  throw new Error(m);\n}\n";
+pub const STUB_PREAMBLE: &str = "function dart_podado(nome) {\n  const m = 'DARTFORGE-PODADO: ' + nome;\n  if (typeof process === 'object' && process && process.versions && process.versions.node) { process.stderr.write(m + '\\n'); process.exit(97); }\n  throw new Error(m);\n}\n";
 
 /// `--legacy-browsers`: the first statement of the file. A browser without
 /// `globalThis` (Chrome before 71, Firefox before 65, Safari before 12.1)
@@ -254,7 +254,6 @@ pub fn assemble(sdk: &str, modules: &[Module], entry: &str, preamble: &str) -> S
     out.push_str(preamble);
     // DDC's `dart_sdk.js` is the browser one: `self` is the global object.
     out.push_str("if (typeof self === 'undefined') globalThis.self = globalThis;\n");
-    out.push_str("if (typeof process !== 'undefined') process.on('uncaughtException', (e) => {\n  console.error('Unhandled exception:\\n' + e);\n  process.exit(255);\n});\n");
     out.push_str(sdk);
     if !sdk.ends_with('\n') {
         out.push('\n');
