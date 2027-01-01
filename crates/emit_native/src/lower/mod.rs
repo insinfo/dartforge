@@ -1017,10 +1017,7 @@ fn lower_one_function(ctx: &Context, module: &mut Module, f_idx: usize, applicat
                             ast_func.parameters.as_deref().unwrap_or(&[]),
                             &ast_func.body,
                             ast_func.span,
-                            ctx.outline
-                                .functions
-                                .get(f_idx)
-                                .map(|d| async_sm::AsyncReturn::Typed(d.return_type)),
+                            ctx.outline.functions.get(f_idx).map(|d| d.return_type),
                             async_sm::body_type(modifier),
                         );
                     }
