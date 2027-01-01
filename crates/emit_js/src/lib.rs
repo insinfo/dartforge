@@ -1431,6 +1431,11 @@ pub fn require_supported_sdk(sdk: &dartforge_elements::sdk::SdkLayout) -> Result
 ///   `dart.constants`, since a `Map` does not separate it from `0`
 ///   (`docs/PENDENCIAS.md`, JS45; the production profile patches
 ///   `operations.dart`, `sdk_patches`);
+/// * the runtime of a 3.14 SDK gets back `bind`, which the emitter calls: the
+///   method bound to its object, where `tearoff` resolves the member at each
+///   call for DDC's hot reload. Its own tear-offs become the same thing, so
+///   that both kinds are equal by object and method (the production profile
+///   patches `operations.dart` and `interceptors.dart`, `sdk_patches::v3_14`).
 /// * a `null` that is `undefined` in JavaScript (a hole of a list, a group of a
 ///   regular expression that did not match, the result of a function without a
 ///   `return`) is the key `null` of the identity maps and sets, which are a
@@ -1500,6 +1505,55 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         (
             "dart._lookupNonTerminal = function _lookupNonTerminal(map, key) {\n  let result = map.get(key);",
             "dart._lookupNonTerminal = function _lookupNonTerminal(map, key) {\n  if (key === 0 && 1 / key < 0) key = dart.constants;\n  let result = map.get(key);",
+        ),
+        (
+            "dart.tearoff = function tearoff(context, immediateMethodTargetOrLabel, property) {\n  if (context == null) context = _interceptors.jsNull;\n",
+            r#"dart._checkModuleNullSafetyMode = function _checkModuleNullSafetyMode(isModuleSound) {};
+dart.bind = function bind(obj, name, method) {
+  if (obj == null) obj = _interceptors.jsNull;
+  if (method == null) method = obj[name];
+  if (typeof method != "function") return dart._lateTearoff(obj, null, name);
+  let f = method.bind(obj);
+  f._boundObject = obj;
+  f._boundMethod = method;
+  let methodType = dart.getMethodType(obj, name);
+  if (methodType != null) {
+    if (dart_rti.isGenericFunctionType(methodType)) {
+      f._defaultTypeArgs = dart.getMethodDefaultTypeArgs(obj, name);
+    }
+    f[dart._functionRti] = methodType;
+  }
+  return f;
+};
+dart.tearoff = function tearoff(context, immediateMethodTargetOrLabel, property) {
+  if (context == null) context = _interceptors.jsNull;
+  return dart.bind(context, dart._canonicalMember(context, property));
+};
+dart._lateTearoff = function _lateTearoff(context, immediateMethodTargetOrLabel, property) {
+"#,
+        ),
+        (
+            "if (f == null || dart.test(f._boundObject[f._boundName] == null)) {",
+            "if (f == null || f._boundMethod == null) {",
+        ),
+        (
+            "return boundObj === otherFn._boundObject && originalFn._boundName === otherFn._boundName && originalFn._boundMethodTarget === otherFn._boundMethodTarget;",
+            "return boundObj === otherFn._boundObject && originalFn._boundMethod === otherFn._boundMethod;",
+        ),
+        (
+            r#"    let boundName = this._boundName;
+    let boundMethodTarget = this._boundMethodTarget;
+    let hash = 17 * 31 + core.identityHashCode(boundName) & 536870911;
+    hash = hash * 31 + core.identityHashCode(boundMethodTarget) & 536870911;
+    if (!this._isStaticTearoff) {
+      hash = hash * 31 + dart.hashCode(boundObj) & 536870911;
+    }
+    return hash;
+"#,
+            r#"    let boundMethod = this._boundMethod;
+    let hash = 17 * 31 + dart.hashCode(boundObj) & 536870911;
+    return hash * 31 + core.identityHashCode(boundMethod) & 536870911;
+"#,
         ),
         (
             "  if (typeof obj == \"function\" && name == \"call\") {\n    return dart.dgcall(obj, typeArgs, args, named);",
