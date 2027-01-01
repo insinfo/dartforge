@@ -1931,7 +1931,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.pop_scope();
                 let ty = self.ctx.lub(&at, &bt);
                 (
-                    Js::new(format!("{c} ? {} : {}", a.at(P_COND), b.at(P_COND)), P_COND),
+                    Js::new(
+                        format!("{} ? {} : {}", c.at(P_COND + 1), a.at(P_COND), b.at(P_COND)),
+                        P_COND,
+                    ),
                     ty,
                 )
             }
@@ -2712,7 +2715,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                     return;
                 }
-                let (c, _) = self.emit_cond(*condition);
+                let c = self.emit_cond(*condition).0.code;
                 crate::open_block!(self.w, "if ({c}) {{");
                 self.emit_collection_element(then, elem_ty, value_ty, add);
                 self.w.close("}");
@@ -2775,7 +2778,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     None => String::new(),
                 };
                 let cond_js = match condition {
-                    Some(c) => self.emit_cond(*c).0,
+                    Some(c) => self.emit_cond(*c).0.code,
                     None => String::new(),
                 };
                 let upd: Vec<String> = updates
@@ -3731,13 +3734,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             // its parameters instantiated to bounds.
             Element::Typedef(td) => {
                 let data = &self.ctx.outline.typedefs[td.0 as usize];
-                let params: Vec<(u32, Ty)> = data
-                    .type_params
-                    .iter()
-                    .map(|p| (p.0, self.ctx.ty_of(self.ctx.table.param(*p).bound)))
-                    .collect();
-                let args = self.ctx.bounds_instantiation(&params);
-                let map: HashMap<u32, Ty> = params.iter().map(|(id, _)| *id).zip(args).collect();
+                let ids = data.type_params.iter().map(|p| p.0);
+                let map: HashMap<u32, Ty> = ids.zip(self.ctx.typedef_defaults(td)).collect();
                 let ty = self.ctx.ty_of(data.target_type).subst_prop(&map);
                 let rti = self.rti(&ty);
                 if self.in_foreign_js {
@@ -3788,9 +3786,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         match ty {
             Ty::Fn { type_params, .. } if !type_params.is_empty() => {
                 let rti = self.rti(ty);
-                let defaults: Vec<String> = type_params
+                let defaults: Vec<String> = (self.ctx.default_arguments(type_params, |_| false))
                     .iter()
-                    .map(|p| self.rti(&self.default_type_arg(&p.bound)))
+                    .map(|d| self.rti(d))
                     .collect();
                 Js::prim(format!(
                     "dart.gFn({js}, {rti}, dart.constList(dart_rti._Universe.eval(dart_rti._theUniverse(), \"@\", true), [{}]))",
@@ -3802,24 +3800,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 Js::prim(format!("dart.fn({js}, {rti})"))
             }
             _ => Js::prim(js.to_string()),
-        }
-    }
-
-    pub fn default_type_arg(&self, bound: &Ty) -> Ty {
-        if bound.mentions_params() {
-            Ty::Dynamic
-        } else if let Ty::Iface {
-            class,
-            nullable: true,
-            ..
-        } = bound
-        {
-            if Some(*class) == self.ctx.object {
-                return Ty::Dynamic;
-            }
-            bound.clone()
-        } else {
-            bound.clone()
         }
     }
 
@@ -5518,7 +5498,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let class_params = self.ctx.class_params[c.0 as usize].clone();
         let fresh: Vec<crate::ty::TyParam> = params
             .iter()
-            .map(|p| self.ctx.fresh_param(&p.name, (*p.bound).clone()))
+            .map(|p| {
+                let copy = self.ctx.fresh_param(&p.name, (*p.bound).clone());
+                self.ctx.copy_of_param(copy.id, p.id);
+                copy
+            })
             .collect();
         let map: HashMap<u32, Ty> = params
             .iter()
@@ -5614,12 +5598,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let call = format!("{callee}({})", args.join(", "));
         let mut all_params = type_js;
         all_params.extend(value_js);
-        let defaults: Vec<String> = fresh
+        let defaults: Vec<String> = (self.ctx.default_arguments(&fresh, |_| false))
             .iter()
-            .map(|f| {
-                let d = self.default_type_arg(&f.bound);
-                self.rti(&if d.mentions_params() { Ty::Dynamic } else { d })
-            })
+            .map(|d| self.rti(d))
             .collect();
         let code = format!(
             "dart.gFn(({}) => {call}, {}, dart.constList({}, [{}]))",
@@ -5972,9 +5953,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.pending_promotions = n;
                 self.negated_promotions = p;
                 (
-                    // Conditions are returned as text, without precedence.
-                    // An optimized call may have become a comparison.
-                    Js::new(format!("!({c})"), P_UNARY),
+                    Js::new(format!("!({})", c.code), P_UNARY),
                     self.ctx.t_bool(),
                 )
             }
@@ -6604,14 +6583,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.pending_promotions.extend(right_promos);
                 self.negated_promotions.clear();
                 return (
-                    Js::new(
-                        format!(
-                            "{} && {}",
-                            Js::new(l, P_PRIMARY).at(P_AND),
-                            Js::new(r, P_PRIMARY).at(P_AND + 1)
-                        ),
-                        P_AND,
-                    ),
+                    // `&&` is associative: `a && (b && c)` is `a && b && c`.
+                    Js::new(format!("{} && {}", l.at(P_AND), r.at(P_AND)), P_AND),
                     self.ctx.t_bool(),
                 );
             }
@@ -6621,14 +6594,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let (r, _) = self.emit_cond(right);
                 self.pending_promotions.clear();
                 return (
-                    Js::new(
-                        format!(
-                            "{} || {}",
-                            Js::new(l, P_PRIMARY).at(P_OR),
-                            Js::new(r, P_PRIMARY).at(P_OR + 1)
-                        ),
-                        P_OR,
-                    ),
+                    Js::new(format!("{} || {}", l.at(P_OR), r.at(P_OR)), P_OR),
                     self.ctx.t_bool(),
                 );
             }
@@ -8955,11 +8921,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 .emit_args_with_keys(&ctor_fn, arguments, &free, &mut subst, expected, anonymous);
             self.interop_args = saved_interop;
             self.constrain_by_bounds(params, &free, &mut subst);
-            for p in params {
-                let t = subst
-                    .get(&p.id)
-                    .cloned()
-                    .unwrap_or_else(|| self.default_type_arg(&p.bound));
+            let defaults = self.ctx.default_arguments(params, |_| false);
+            for (p, default) in params.iter().zip(defaults) {
+                let t = subst.get(&p.id).cloned().unwrap_or(default);
                 targs.push(t.clone());
                 subst.insert(p.id, t);
             }

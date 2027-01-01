@@ -2815,6 +2815,7 @@ fn function_literal(
             inf.table.set_type_param_bound(p, bt);
         }
     }
+    inf.record_default_types(&tps);
     // Function context with the type parameters renamed to ours.
     // `_matchTypeParameters` (3.6.2 `function_expression_resolver.dart:132-151`):
     // a context with another number of type parameters gives nothing (a

@@ -458,6 +458,35 @@ pub fn default_types(
     bounds
 }
 
+/// Records in the table the default types of `params` ([`default_types`]), for
+/// the compilers ([`crate::table::TypeParameterData::default_type`]), when they
+/// are not the instantiation to bounds. One that differs records them all: the
+/// others may depend on it (`C<X extends void Function(Y), Y extends X
+/// Function()>` is `C<void Function(Never), dynamic Function()>`).
+pub fn record_default_types(
+    params: &[TypeParamId],
+    alias_target: Option<TypeId>,
+    aliases: AliasLookup<'_>,
+    table: &mut TypeTable,
+    core: &CoreTypes,
+) {
+    // The two differ only where a bound mentions a parameter.
+    if !params.iter().any(|&p| {
+        let d = table.param(p);
+        d.explicit && mentions_parameters(d.bound, params, table)
+    }) {
+        return;
+    }
+    let defaults = default_types(params, alias_target, aliases, table, core);
+    let bounds = instantiate_to_bounds(params, &[], table, core);
+    if (defaults.iter().zip(&bounds)).all(|(&t, &b)| table.canonical(t) == table.canonical(b)) {
+        return;
+    }
+    for (&p, default) in params.iter().zip(defaults) {
+        table.param_mut(p).default_type = Some(default);
+    }
+}
+
 /// Replaces the parameters of `subs` in `t` by their upper type, or by their
 /// lower type in a contravariant position. When no lower type is chosen, the
 /// result is the ordinary substitution by the upper types, which keeps the

@@ -192,7 +192,35 @@ jobs:
             --features dartforge-cli/native,dartforge-cli/jit,dartforge-differential/embedded-llvm
       - save
       - run:
+          name: The getters of package:js (JS187, JS198, JS205, JS212)
+          no_output_timeout: 40m
+          command: >-
+            cargo test --locked --release -p dartforge-emit-js-production
+            --test legacy_interop_names --test ssa -- --include-ignored
+      - run:
+          name: The changed files of the SDK have no new diagnostic
+          no_output_timeout: 30m
+          command: |
+            curl -sSfL -o /tmp/dart314.zip https://storage.googleapis.com/dart-archive/channels/stable/release/3.14.5/sdk/dartsdk-linux-x64-release.zip
+            mkdir -p /tmp/dart314 && unzip -q /tmp/dart314.zip -d /tmp/dart314
+            t() { DARTFORGE_DART_SDK=$1 DART_SDK=$1 DARTFORGE_SDK_LIB=$1/lib cargo test --locked --release -p dartforge-emit-js --test changed_sdk -- --include-ignored; }
+            echo "== SDK 3.6.2"; t /opt/dart-sdk || exit 1
+            # With 3.14.5: what the change says that its parent does not.
+            new=/tmp/dart314/dart-sdk; list() { { grep "^$new.*\.dart: " $1 || true; } | sort; }
+            echo "== SDK 3.14.5, the change"; c=0; t $new > /tmp/with.txt 2>&1 || c=$?
+            git checkout --quiet HEAD^ -- crates native_sdk
+            echo "== SDK 3.14.5, its parent"; b=0; t $new > /tmp/without.txt 2>&1 || b=$?
+            git checkout --quiet HEAD -- crates native_sdk
+            grep "^test " /tmp/with.txt /tmp/without.txt
+            list /tmp/with.txt > /tmp/a; list /tmp/without.txt > /tmp/b; wc -l /tmp/a /tmp/b
+            echo "new:"; comm -23 /tmp/a /tmp/b; echo "gone:"; comm -13 /tmp/a /tmp/b
+            # Both must have judged the files, and the change may add nothing.
+            grep -q "^test the_changed.*\(ok\|FAILED\)" /tmp/with.txt && grep -q "^test the_changed.*\(ok\|FAILED\)" /tmp/without.txt || { tail -30 /tmp/with.txt /tmp/without.txt; exit 1; }
+            [ $c = 0 ] || [ -s /tmp/a ] || { tail -30 /tmp/with.txt; exit 1; }
+            [ -z "$(comm -23 /tmp/a /tmp/b)" ]
+      - run:
           name: The programs of the change against the VM
+          when: always
           no_output_timeout: 30m
           command: bash scripts/short-corpus.sh
       - store_artifacts:

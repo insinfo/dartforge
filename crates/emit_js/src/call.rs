@@ -286,18 +286,30 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 (r, rt, guards)
             }
             _ => {
-                let (fjs, fty) = self.emit_expr(target, None);
+                let (mut fjs, fty) = self.emit_expr(target, None);
+                // `(o.f)(x)` calls the value of the getter, not a method of `o`.
+                // The parentheses alone do not separate the two in JavaScript.
+                let (mut inner, mut code) = (target, fjs.code.as_str());
+                while let ExprKind::Parenthesized(i) = self.expr(inner).kind
+                    && let Some(c) = code.strip_prefix('(').and_then(|c| c.strip_suffix(')'))
+                {
+                    (inner, code) = (i, c);
+                }
+                if matches!(self.expr(inner).kind, ExprKind::Property { .. }) && inner != target {
+                    let read = Js::prim(code.to_string());
+                    fjs = self.without_receiver(read);
+                }
                 let (r, rt) = self.emit_fn_value_call(&fjs, &fty, arguments, expected);
                 (r, rt, vec![])
             }
         }
     }
 
-    /// Production: the function that a member of JavaScript holds, to be called
-    /// without the object it was read from, as in dart2js. The checks of the
-    /// value, where the level has them, already separate the two.
+    /// The function that a member of JavaScript holds, to be called without the
+    /// object it was read from, as in dart2js and in the DDC. The checks of the
+    /// value, where there are any, already separate the two.
     pub(crate) fn without_receiver(&self, read: Js) -> Js {
-        if self.ctx.production() && !read.code.ends_with(')') {
+        if !read.code.ends_with(')') && !crate::expr::is_simple(&read.code) {
             Js::prim(format!("(0, {})", read.code))
         } else {
             read
@@ -319,16 +331,23 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let (args, ret, targs) = self.emit_args_for(fty, arguments, expected);
                 let mut all = targs;
                 all.extend(args);
-                // A static or a top level of JavaScript.
-                let f = if f.code.starts_with("dart.global.") {
-                    self.without_receiver(f.clone())
+                let args = all.join(", ");
+                // A static or a top level of JavaScript is called without its
+                // object. `o.f(await x)`: the function is the one of before the
+                // `await`. In a state machine, `o.f(…)` is the call of a
+                // method, which is read after it; `(0, o.f)(…)` is the call of
+                // a value.
+                let callee = if f.code.starts_with("dart.global.") {
+                    self.without_receiver(f.clone()).at(P_PRIMARY).into_owned()
+                } else if self.ctx.production()
+                    && args.contains("yield")
+                    && !crate::expr::is_simple(&f.code)
+                {
+                    format!("(0, {})", f.at(P_ASSIGN))
                 } else {
-                    f.clone()
+                    f.at(P_PRIMARY).into_owned()
                 };
-                (
-                    Js::prim(format!("{}({})", f.at(P_PRIMARY), all.join(", "))),
-                    ret,
-                )
+                (Js::prim(format!("{callee}({args})")), ret)
             }
             // Object with a `call` method (callable class): `o(args)` is
             // `o.call(args)`, dispatched on the receiver type like any other
@@ -1138,19 +1157,50 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             let call = format!("{}{access}()", recv.at(P_PRIMARY));
                             return (Js::prim(call), Ty::Dynamic);
                         }
+                        // An object of a class with a `call` method: the text
+                        // that reads the method, and its type.
+                        let callable = match &mty {
+                            Ty::Iface {
+                                class,
+                                nullable: false,
+                                ..
+                            } if Some(*class) != self.ctx.function_ => self
+                                .ctx
+                                .lookup_member(&mty, "call", false, self.lib)
+                                .filter(|m| {
+                                    matches!(m.kind, MemberKind::Method(_))
+                                        && !self.ctx.is_js_member_kind(&m.kind)
+                                })
+                                .map(|m| {
+                                    let access = self.member_access(&mty, "call", false);
+                                    (access, self.ctx.member_ty(&m))
+                                }),
+                            _ => None,
+                        };
                         if explicit
                             && !arguments.args.is_empty()
-                            && (typed_call
-                                || on_receiver
-                                || dynamic_call && arguments.type_args.is_empty())
+                            && (typed_call || dynamic_call || callable.is_some())
                         {
-                            let (targs, args, named, ret) = if typed_call {
+                            let signature = match &callable {
+                                Some((_, call)) => Some(call),
+                                None => typed_call.then_some(&mty),
+                            };
+                            let (targs, args, named, ret) = if let Some(signature) = signature {
                                 let (args, ret, targs) =
-                                    self.emit_args_for(&mty, arguments, expected);
+                                    self.emit_args_for(signature, arguments, expected);
                                 (targs, args, None, ret)
                             } else {
+                                let written: &[_] = if on_receiver {
+                                    &[]
+                                } else {
+                                    &arguments.type_args
+                                };
+                                let targs = written
+                                    .iter()
+                                    .map(|t| self.rti(&self.resolve_type(*t)))
+                                    .collect();
                                 let (args, named, _) = self.emit_args_plain(arguments);
-                                (Vec::new(), args, named, Ty::Dynamic)
+                                (targs, args, named, Ty::Dynamic)
                             };
                             let reorder = args
                                 .iter()
@@ -1186,17 +1236,23 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                         getter, *r, recv_ty, name, &mty, false,
                                     );
                                 }
-                                let call = if typed_call || on_receiver {
+                                let call = if signature.is_some() || on_receiver {
                                     let mut all = targs;
                                     all.extend(args);
-                                    format!("{}({})", getter.at(P_PRIMARY), all.join(", "))
+                                    let access = callable.as_ref().map_or("", |(a, _)| a);
+                                    format!("{}{access}({})", getter.at(P_PRIMARY), all.join(", "))
                                 } else {
-                                    format!(
-                                        "dart.dcall({}, [{}]{})",
-                                        getter.code,
-                                        args.join(", "),
-                                        named.map(|n| format!(", {n}")).unwrap_or_default()
-                                    )
+                                    let named = named.map(|n| format!(", {n}")).unwrap_or_default();
+                                    let args = args.join(", ");
+                                    if targs.is_empty() {
+                                        format!("dart.dcall({}, [{args}]{named})", getter.code)
+                                    } else {
+                                        format!(
+                                            "dart.dgcall({}, [{}], [{args}]{named})",
+                                            getter.code,
+                                            targs.join(", ")
+                                        )
+                                    }
                                 };
                                 if seq.is_empty() {
                                     return (Js::prim(call), ret);
@@ -2048,6 +2104,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         {
             if from_table.len() == tps.len() {
                 for (t, p) in from_table.iter().zip(tps.iter()) {
+                    self.ctx.copy_of_param(p.id, t.0);
                     self.shared_params.insert(
                         t.0,
                         Ty::Param {
@@ -2200,7 +2257,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let head = format!("({}) => {{", all_params.join(", "));
         let text = self.wrap_async_head(kind, &head, &prologue, &written, &body, &ret_ty);
         self.fn_type_params = saved_tps;
-        self.shared_params = saved_common_params;
+        let enclosing = std::mem::replace(&mut self.shared_params, saved_common_params);
         // SDK mode: `@ReifyFunctionTypes(false)` (the runtime) — a raw JS function.
         if crate::own_sdk::no_reify(self.ctx, self.lib) {
             return (Js::prim(format!("({text})")), fn_ty);
@@ -2212,22 +2269,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             // Instantiate to bounds; enclosing parameters are in scope where
             // the closure is created, its own unsolved ones are `dynamic`.
             let own: Vec<u32> = tps.iter().map(|p| p.id).collect();
-            let mut solved: HashMap<u32, Ty> = HashMap::default();
-            let mut defaults: Vec<String> = Vec::new();
-            for p in tps.iter() {
-                let bound = p.bound.subst(&solved);
-                let mut params = Vec::new();
-                bound.collect_params(&mut params);
-                let d = if params.iter().any(|id| own.contains(id))
-                    || crate::own_sdk::is_top(self.ctx, &bound)
-                {
-                    Ty::Dynamic
-                } else {
-                    bound
-                };
-                defaults.push(self.rti(&d));
-                solved.insert(p.id, d);
-            }
+            let defaults: Vec<String> = (self.ctx.default_arguments(&tps, |id| !own.contains(&id)))
+                .iter()
+                .map(|d| self.rti(&d.subst(&enclosing)))
+                .collect();
             (
                 Js::prim(format!(
                     "dart.gFn({text}, {rti}, dart.constList(dart_rti._Universe.eval(dart_rti._theUniverse(), \"@\", true), [{}]))",
