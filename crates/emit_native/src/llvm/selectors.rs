@@ -941,6 +941,10 @@ impl LlvmEmitter<'_> {
         self.emit_owned_thunks();
         self.emit_scope_thunks();
         self.emit_stack_trace_names();
+        if self.zeroes_runs && !self.declares_memset {
+            self.out
+                .push_str("declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)\n");
+        }
         // `DARTFORGE_EFFECTS=check`: the names of the checked externs.
         for (k, s) in std::mem::take(&mut self.checked_externs).iter().enumerate() {
             writeln!(

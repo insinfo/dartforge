@@ -224,6 +224,12 @@ fn duplicate_modules_and_hidden_inline_calls_never_gain_empty_closure() {
     let intrinsic =
         "define i64 @body() {\n %x = call i64 @llvm.expect.i1(i64 1, i64 1)\n ret i64 %x\n}\n";
     assert_eq!(state(&audit(&[("sdk", intrinsic)]), "body"), None);
+    for (at, known) in [("%gcs4", Some(vec![])), ("%sret", None)] {
+        let zeroed = format!(
+            "define void @body() {{\n call void @llvm.memset.p0.i64(ptr {at}, i8 0, i64 160, i1 false)\n ret void\n}}\n"
+        );
+        assert_eq!(state(&audit(&[("sdk", &zeroed)]), "body"), known, "{at}");
+    }
 }
 
 #[test]

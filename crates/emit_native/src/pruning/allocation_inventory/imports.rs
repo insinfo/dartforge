@@ -127,6 +127,14 @@ impl Abi {
     }
 }
 fn intrinsic(call: &Call) -> bool {
+    if super::closure::zeroes_frame(
+        &call.symbol,
+        &call.abi.result,
+        &call.abi.parameters,
+        &call.arguments,
+    ) {
+        return true;
+    }
     let ty = match call.symbol.as_str() {
         "llvm.expect.i1" => "i1",
         "llvm.expect.i64" => "i64",

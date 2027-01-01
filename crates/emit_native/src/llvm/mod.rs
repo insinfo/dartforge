@@ -365,6 +365,10 @@ pub struct LlvmEmitter<'a> {
     optimize_size: bool,
     /// The shape of the large program's roots frame ([`LlvmEmitter::with_lean_roots`]).
     lean_roots: LeanRoots,
+    /// Some function zeroes many dead slots at once ([`LlvmEmitter::clear_dead_slots`]).
+    zeroes_runs: bool,
+    /// The module declares `llvm.memset` already, for the structs of native calls.
+    declares_memset: bool,
     /// The objects freshly allocated in this HIR block, with no collection point
     /// since the allocation (`emit_field_addresses`): the body is in the
     /// block (never outside, never null or a `Smi`) and the object is young (the
@@ -593,6 +597,8 @@ impl<'a> LlvmEmitter<'a> {
             outlined_helpers: Vec::new(),
             optimize_size: false,
             lean_roots: LeanRoots::default(),
+            zeroes_runs: false,
+            declares_memset: false,
             fresh_set: std::collections::HashSet::new(),
             owned_classes: std::collections::BTreeSet::new(),
             first_fresh_write: false,
@@ -1366,6 +1372,7 @@ impl<'a> LlvmEmitter<'a> {
             self.out.push_str(SELECTOR_BY_DESCRIPTOR);
         }
         if composites || !self.module.ffi_callbacks.is_empty() {
+            self.declares_memset = true;
             self.out.push_str(
                 "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n\
                  declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)\n\
@@ -2127,8 +2134,10 @@ impl<'a> LlvmEmitter<'a> {
                 }
             }
             // `phi` must be the first instruction of the block: the roots of the
-            // `phi`s all come out after the last of them.
+            // `phi`s all come out after the last of them, and the dead slots that are
+            // zeroed where paths meet after those.
             let mut phi_roots: Vec<(usize, u32)> = Vec::new();
+            let mut dead_at_entry = self.function_roots.clear_at_entry.remove(&block.id);
             self.fresh_set.clear();
             self.fresh_maps.clear();
             self.fresh_written.clear();
@@ -2171,9 +2180,12 @@ impl<'a> LlvmEmitter<'a> {
                     written_position = Some(*p);
                     written_embedded = None;
                 }
-                if !matches!(inst, Instruction::Phi { .. }) && !phi_roots.is_empty() {
+                if !matches!(inst, Instruction::Phi { .. }) {
                     for (slot, pv) in std::mem::take(&mut phi_roots) {
                         self.phi_root(slot, pv);
+                    }
+                    if let Some(dead) = dead_at_entry.take() {
+                        self.clear_dead_slots(&dead);
                     }
                 }
                 // The checking build: the values live at this collection point,
@@ -3731,6 +3743,9 @@ impl<'a> LlvmEmitter<'a> {
             for (slot, pv) in std::mem::take(&mut phi_roots) {
                 self.phi_root(slot, pv);
             }
+            if let Some(dead) = dead_at_entry.take() {
+                self.clear_dead_slots(&dead);
+            }
             self.out.push_str(&pins);
 
             // The checking build: the collection point at the end of the block.
@@ -4229,12 +4244,25 @@ impl<'a> LlvmEmitter<'a> {
     /// Zeroes the shadow-stack slots `dead` (values that died since they were
     /// written, [`roots::Roots::clear_at`]). Not with roots by maps (the SSA
     /// values are not in the frame) nor under ARC (whose slots own their values).
-    fn clear_dead_slots(&mut self, dead: &[usize]) {
+    fn clear_dead_slots(&mut self, dead: &[std::ops::Range<usize>]) {
         if !self.rooted_set.is_empty() || self.module.arc_memory {
             return;
         }
-        for &slot in dead {
-            writeln!(self.out, "  store i64 0, ptr %gcs{slot}").unwrap();
+        for run in dead {
+            let first = run.start;
+            if run.len() == 1 {
+                writeln!(self.out, "  store i64 0, ptr %gcs{first}").unwrap();
+                continue;
+            }
+            // The slots are neighbors in the frame. The placement of the frame looks
+            // for `ptr %gcs`: no attribute between the two.
+            self.zeroes_runs = true;
+            writeln!(
+                self.out,
+                "  call void @llvm.memset.p0.i64(ptr %gcs{first}, i8 0, i64 {}, i1 false)",
+                8 * run.len()
+            )
+            .unwrap();
         }
     }
 

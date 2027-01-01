@@ -253,6 +253,19 @@ fn signature(text: &str) -> Option<(String, Abi, Vec<String>)> {
         values,
     ))
 }
+/// The zeroing of many slots of the roots frame (`LlvmEmitter::clear_dead_slots`), like the
+/// stores of zero it stands for: the frame is of the function itself.
+pub(super) fn zeroes_frame(
+    symbol: &str,
+    result: &str,
+    parameters: &[String],
+    arguments: &[String],
+) -> bool {
+    symbol == "llvm.memset.p0.i64"
+        && result == "void"
+        && parameters == ["ptr", "i8", "i64", "i1"]
+        && matches!(arguments, [slots, zero, _, _] if slots.starts_with("ptr %gcs") && zero == "i8 0")
+}
 /// Check observational operands against their published ABI, without granting
 /// allocation or registry capabilities to the call.
 pub(super) fn arguments_match(result: &str, parameters: &[String], values: &[String]) -> bool {
@@ -714,6 +727,14 @@ fn close(
             if intrinsic.is_some_and(|ty| {
                 call.abi.result == ty && call.abi.parameters == vec![ty.to_string(), ty.to_string()]
             }) {
+                continue;
+            }
+            if zeroes_frame(
+                &call.symbol,
+                &call.abi.result,
+                &call.abi.parameters,
+                &call.arguments,
+            ) {
                 continue;
             }
             let effects = crate::llvm::externs::effects_of(&call.symbol);
