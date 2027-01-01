@@ -121,6 +121,31 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// [`Self::pattern_cond`] for one of several patterns that match the
     /// same value (the cases of a `switch`), sharing the reads of `scope`
     /// (from [`Self::pattern_scope`] over all of them).
+    /// The class that the object pattern at the root of `p` tests the value
+    /// against, when it is one (through parentheses) of a class type, not an
+    /// extension type, that `vty` does not already prove: the test that a run
+    /// of `switch` cases on that class can make once.
+    pub fn root_object_test(&mut self, p: ast::PatternId, vty: &Ty) -> Option<Ty> {
+        match &self.ast().pattern(p).kind {
+            PatternKind::Parenthesized(inner) => self.root_object_test(*inner, vty),
+            PatternKind::Object { ty, .. } => {
+                let (t, nominal) = self.object_pattern_type(p, *ty);
+                (nominal.is_none()
+                    && !vty.is_dynamic()
+                    && !self.ctx.proves_subtype(vty, &t)
+                    && matches!(
+                        t,
+                        Ty::Iface {
+                            nullable: false,
+                            ..
+                        }
+                    ))
+                .then_some(t)
+            }
+            _ => None,
+        }
+    }
+
     pub fn pattern_cond_in(
         &mut self,
         scope: &mut PatternScope,
