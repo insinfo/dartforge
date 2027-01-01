@@ -3551,6 +3551,16 @@ pub(crate) fn instantiation(
     } else {
         inf.program.lookup_in_unit(cx.unit, name[0].sym)
     };
+    // `new Amb()`, `new p.Amb()`, `new Amb.the_name()`.
+    if expr::ambiguous_written_type(inf, cx.unit, name) {
+        for &x in targs.iter() {
+            inf.type_argument_type(cx, x);
+        }
+        for x in args.args.iter() {
+            infer_free(inf, cx, x.value);
+        }
+        return inf.table.invalid(inf.core.dynamic_);
+    }
     // `new C.the_name()` arrives as a two-part type when `C` is not a prefix;
     // `C` may be an alias of a class.
     let names_class = |el: Option<Element>| match el {
@@ -3681,9 +3691,7 @@ pub(crate) fn instantiation(
             }
         }
         _ => {
-            if !binding.is_some_and(|b| b.ambiguous) {
-                creation_without_class(inf, cx, name);
-            }
+            creation_without_class(inf, cx, name);
             for x in args.args.iter() {
                 infer_free(inf, cx, x.value);
             }

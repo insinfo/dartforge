@@ -224,9 +224,14 @@ pub fn format_resolution(r: &Resolved, prog: &Program, i: &Interner) -> String {
 pub fn display_string(t: &TypeTable, ty: TypeId, i: &Interner, p: &Program) -> String {
     let q = |n: bool| if n { "?" } else { "" };
     match t.get(ty) {
-        Type::Intersection { param, bound } => format!(
-            "{} & {}",
+        Type::Intersection {
+            param,
+            bound,
+            nullable,
+        } => format!(
+            "{}{} & {}",
             i.resolve(t.param(*param).name),
+            q(*nullable),
             display_string(t, *bound, i, p)
         ),
         Type::Dynamic => "dynamic".into(),

@@ -152,32 +152,36 @@ impl GenericInferrer {
         }
         let tp = env.table.get(p).clone();
         let tq = env.table.get(q).clone();
-        // Q is FutureOr<Q0>.
-        if let Type::FutureOr {
-            arg: q0,
-            nullable: false,
-        } = tq
+        if matches!(tp, Type::Function { .. }) && crate::ops::same_type(p, q, env.table) {
+            return true;
+        }
+        // Q is FutureOr<Q0>. The CFE does not look at the `?` of a `FutureOr`
+        // here (`enableDiscrepantObliviousnessOfNullabilitySuffixOfFutureOr`,
+        // `type_analyzer_operations.dart:875-889`): `f<T>(FutureOr<T>? x)` called
+        // with an `int?` is `f<int?>`, and `f<int>` for the analyzer.
+        let oblivious = env.table.for_compile;
+        if let Type::FutureOr { arg: q0, nullable } = tq
+            && (oblivious || !nullable)
         {
-            if let Type::FutureOr {
-                arg: p0,
-                nullable: false,
-            } = tp
+            if let Type::FutureOr { arg: p0, nullable } = tp
+                && (oblivious || !nullable)
                 && self.sub(p0, q0, left, env)
             {
                 return true;
             }
-            if let Some(fq0) = future_of(q0, env) {
+            let matched = if let Some(fq0) = future_of(q0, env) {
                 let mark = self.constraints.len();
                 if self.try_match(p, fq0, left, env) && self.constraints.len() > mark {
                     return true;
                 }
                 self.constraints.truncate(mark);
-                if self.sub(p, q0, left, env) {
-                    return true;
-                }
-                return self.sub(p, fq0, left, env);
+                self.sub(p, q0, left, env) || self.sub(p, fq0, left, env)
+            } else {
+                self.sub(p, q0, left, env)
+            };
+            if matched || !nullable {
+                return matched;
             }
-            return self.sub(p, q0, left, env);
         }
         // Q is Q0?.
         if tq.is_declared_nullable() {
@@ -363,10 +367,24 @@ impl GenericInferrer {
             if tp0.len() != tp1.len() {
                 return false;
             }
-            // Generics: renames the parameters of Q to those of P.
-            let map: HashMap<TypeParamId, TypeId> = tp1
+            // Generics: the bounds match in both directions (`f<T>(void
+            // Function<X extends T>() g)` called with a `void Function<X extends
+            // num>()` is `f<num>`), and then the parameters of the side with
+            // those of `L` are renamed to the ones of the other side, whose
+            // bounds mention none of `L`.
+            let start = self.constraints.len();
+            for (a, b) in tp0.iter().zip(tp1.iter()) {
+                let b0 = env.table.param(*a).bound;
+                let b1 = env.table.param(*b).bound;
+                if !self.try_match(b0, b1, left, env) || !self.try_match(b1, b0, !left, env) {
+                    self.constraints.truncate(start);
+                    return false;
+                }
+            }
+            let (from, to) = if left { (tp0, tp1) } else { (tp1, tp0) };
+            let map: HashMap<TypeParamId, TypeId> = from
                 .iter()
-                .zip(tp0.iter())
+                .zip(to.iter())
                 .map(|(b, a)| {
                     (
                         *b,
@@ -377,14 +395,24 @@ impl GenericInferrer {
                     )
                 })
                 .collect();
+            // Neither side mentions the parameters of the other: renaming both is
+            // renaming the one.
             let s = |t: TypeId, env: &mut SubtypeEnv| substitute(t, &map, env.table);
-            let r1 = s(*r1, env);
-            let p1: Vec<TypeId> = p1.iter().map(|t| s(*t, env)).collect();
-            let o1: Vec<TypeId> = o1.iter().map(|t| s(*t, env)).collect();
-            let n1: Vec<_> = n1.iter().map(|(n, t, r)| (*n, s(*t, env), *r)).collect();
+            let all = |ts: &[TypeId], env: &mut SubtypeEnv| {
+                ts.iter().map(|t| s(*t, env)).collect::<Vec<TypeId>>()
+            };
+            let (r0, r1) = (s(*r0, env), s(*r1, env));
+            let (p0, p1) = (all(p0, env), all(p1, env));
+            let (o0, o1) = (all(o0, env), all(o1, env));
+            let mut by_name = |ns: &[(dartforge_intern::SymbolId, TypeId, bool)]| {
+                ns.iter()
+                    .map(|(n, t, r)| (*n, s(*t, env), *r))
+                    .collect::<Vec<_>>()
+            };
+            let (n0, n1) = (by_name(n0), by_name(n1));
             let mark = self.constraints.len();
             let ok = (|| {
-                if !self.try_match(*r0, r1, left, env) {
+                if !self.try_match(r0, r1, left, env) {
                     return false;
                 }
                 if n0.is_empty() && n1.is_empty() {
@@ -428,7 +456,18 @@ impl GenericInferrer {
                 true
             })();
             if !ok {
-                self.constraints.truncate(mark);
+                self.constraints.truncate(start);
+            } else if env.table.for_compile && !to.is_empty() {
+                // The closure of the constraints with respect to the bound
+                // variables, which mean nothing outside the type (the analyzer
+                // 6.11 leaves them in: "TODO(scheglov): do closure").
+                for i in mark..self.constraints.len() {
+                    let Constraint { lower, upper, .. } = self.constraints[i];
+                    let lower = crate::bounds::greatest_closure(lower, to, env);
+                    let upper = crate::bounds::least_closure(upper, to, env);
+                    self.constraints[i].lower = lower;
+                    self.constraints[i].upper = upper;
+                }
             }
             return ok;
         }
