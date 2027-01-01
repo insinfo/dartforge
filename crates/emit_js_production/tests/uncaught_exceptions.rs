@@ -281,3 +281,45 @@ fn the_trace_of_an_uncaught_error_is_its_stack() {
     }
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+/// The constructor of each error that a page gets is `Error`: monitors group
+/// errors by its name, and the one of the class of the runtime is minified.
+#[test]
+#[ignore = "requires the Dart SDK sources and Node on PATH"]
+fn uncaught_exceptions_have_the_constructor_error() {
+    let name = format!("dartforge-uncaught-constructor-{}", std::process::id());
+    let directory = std::env::temp_dir().join(name);
+    std::fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("main.dart");
+    let text = "import 'dart:async';
+void main() {
+  scheduleMicrotask(() => throw StateError('state'));
+  Future<void>.error('given', StackTrace.fromString('the trace'));
+  throw 'sync';
+}
+";
+    std::fs::write(&source, text).unwrap();
+    let handlers = directory.join("handlers.cjs");
+    let text = "globalThis.self = globalThis;
+process.on('uncaughtException', (e) =>
+    console.log(e.constructor === Error, e instanceof Error,
+        Reflect.set(e, 'constructor', Error), e.message));
+";
+    std::fs::write(&handlers, text).unwrap();
+    for level in ["-O1", "-O2", "-O4"] {
+        let artifact = directory.join(format!("main{level}.js"));
+        let mut compiler = Command::new(env!("CARGO_BIN_EXE_dartforge-jsprod"));
+        let output = compiler.arg(&source).arg("-o").arg(&artifact).arg(level);
+        let output = output.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{level}: {stderr}");
+        let mut node = Command::new("node");
+        let output = node.arg("-r").arg(&handlers).arg(&artifact).output();
+        assert_eq!(
+            String::from_utf8_lossy(&output.unwrap().stdout).replace("\r\n", "\n"),
+            "true true true sync\ntrue true true state\ntrue true true given\n",
+            "{level}"
+        );
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}

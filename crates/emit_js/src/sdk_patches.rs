@@ -623,6 +623,33 @@ final bool _hasUserTiming = JS<bool>(
         "      constructor(error) {\n        super();\n        if (error == null) error = #;",
         "      constructor(error) {\n        super();\n        this.name = \"\";\n        if (error == null) error = #;",
     ),
+    // Its `constructor` is `Error` too, and not a class of the runtime with a
+    // minified name: error monitors group what the page reports by that name.
+    // The property stays a value that the page may write, as in every `Error`.
+    (
+        Some("DARTFORGE_JSPROD_ERROR_CONSTRUCTOR"),
+        "_internal/js_dev_runtime/private/ddc_runtime/errors.dart",
+        "'''class DartError extends Error {\n",
+        "'''((c) => (c.prototype.constructor = Error, c))(class DartError extends Error {\n",
+    ),
+    (
+        Some("DARTFORGE_JSPROD_ERROR_CONSTRUCTOR"),
+        "_internal/js_dev_runtime/private/ddc_runtime/errors.dart",
+        "        return #(this[#]);\n      }\n    }''',\n",
+        "        return #(this[#]);\n      }\n    })''',\n",
+    ),
+    (
+        Some("DARTFORGE_JSPROD_ERROR_CONSTRUCTOR"),
+        "_internal/js_dev_runtime/private/ddc_runtime/errors.dart",
+        "'''class RethrownDartError extends # {\n",
+        "'''((c) => (c.prototype.constructor = Error, c))(class RethrownDartError extends # {\n",
+    ),
+    (
+        Some("DARTFORGE_JSPROD_ERROR_CONSTRUCTOR"),
+        "_internal/js_dev_runtime/private/ddc_runtime/errors.dart",
+        "#(this[#]) + \"\\\\n\";\n      }\n    }''',\n",
+        "#(this[#]) + \"\\\\n\";\n      }\n    })''',\n",
+    ),
     // `getThrown` (live in every program with a `catch`) recognizes a stack
     // overflow by `message.contains('call stack')`: `String.contains` takes a
     // `Pattern`, and its generic path kept `allMatches` with the match
@@ -3637,9 +3664,9 @@ fn normalize(p: &Path) -> PathBuf {
 mod tests {
     use super::PATCHES;
 
-    /// The patches of `dart:developer`, of `Uri.base`, of the iterator of a `sync*`
-    /// and of the errors that an `await` receives find their text in both SDKs, one
-    /// `log` body in each.
+    /// The patches of `dart:developer`, of `Uri.base`, of the JavaScript errors and
+    /// of the iterator of a `sync*` find their text in both SDKs, one `log` body in
+    /// each.
     #[test]
     fn the_runtime_patches_apply_to_the_installed_sdk() {
         let Some(lib) = dartforge_elements::sdk::SdkLayout::discover() else {
@@ -3650,7 +3677,8 @@ mod tests {
                 || old.contains("rimitives.currentUri();")
                 || (file.ends_with("async_patch.dart") && old.contains(" _yieldStar("))
                 || old.starts_with("  bool moveNext() {\n    Object? errorValue;")
-                || *switch == Some("DARTFORGE_JSPROD_AWAITED_ERRORS");
+                || *switch == Some("DARTFORGE_JSPROD_AWAITED_ERRORS")
+                || *switch == Some("DARTFORGE_JSPROD_ERROR_CONSTRUCTOR");
             if !runtime || [super::LOG_3_6, super::LOG_3_14].contains(old) {
                 continue;
             }
