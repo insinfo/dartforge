@@ -6,7 +6,8 @@
 //!   (`generated/super_context.dart`, reported in
 //!   `element_resolver.dart:404-424`);
 //! * `async_for_in_wrong_context` — `await for` outside an `async` function;
-//! * `await_in_late_local_variable_initializer`;
+//! * `await_in_late_local_variable_initializer` — an `await`, or an `await for`
+//!   in a collection;
 //! * `expected_one_list_type_arguments`, `expected_one_set_type_arguments`,
 //!   `expected_two_map_type_arguments` (`type_arguments_verifier.dart:160-221`);
 //! * `extension_type_constructor_with_super_invocation` and
@@ -526,19 +527,21 @@ impl<'a> Visitor<'a> {
                 iterable,
                 body,
             } => {
-                if *await_ {
+                let code = match self.modifier {
+                    AsyncModifier::Async | AsyncModifier::AsyncStar => self
+                        .in_late_local
+                        .then_some(c::AWAIT_IN_LATE_LOCAL_VARIABLE_INITIALIZER),
+                    _ => Some(c::ASYNC_FOR_IN_WRONG_CONTEXT),
+                };
+                if *await_ && let Some(code) = code {
                     // The element does not keep its own range: the `await` is
                     // the last one before the iterable.
                     let end = self.a.expr(*iterable).span.start;
                     let fragment = self.source.get(collection_start..end).unwrap_or("");
-                    if !matches!(
-                        self.modifier,
-                        AsyncModifier::Async | AsyncModifier::AsyncStar
-                    ) && let Some(i) = fragment.rfind("await")
-                    {
+                    if let Some(i) = fragment.rfind("await") {
                         let start = collection_start + i;
                         self.report(
-                            c::ASYNC_FOR_IN_WRONG_CONTEXT,
+                            code,
                             Span {
                                 start,
                                 end: start + 5,
@@ -801,6 +804,65 @@ mod tests {
         );
         // The function literal in between does not count.
         assert!(codes("void f(g) async { late var x = () async => await g; }").is_empty());
+    }
+
+    /// An `await for` of a collection waits as an `await` does.
+    #[test]
+    fn await_for_in_late_local() {
+        const LATE: &str = "await_in_late_local_variable_initializer";
+        // void f(s) async { late var x = [await for (var y in s) y]; }
+        let r = codes("void f(s) async { late var x = [await for (var y in s) y]; }");
+        assert_eq!(r, vec![(LATE, 32, 37)]);
+        for initializer in [
+            "{await for (var y in s) y}",
+            "{await for (var y in s) y: y}",
+            "[if (true) await for (var y in s) y]",
+            "[if (false) 1 else await for (var y in s) y]",
+            "[for (var z in [1]) await for (var y in s) y + z]",
+            "[...[await for (var y in s) y]]",
+            "g([await for (var y in s) y])",
+            "[await for (var (y, _) in s) y]",
+        ] {
+            for (modifier, late) in [
+                ("async", "late var"),
+                ("async", "late final"),
+                ("async*", "late final"),
+                ("async", "late List<int>"),
+            ] {
+                let source = format!("void f(s) {modifier} {{ {late} x = {initializer}; }}");
+                let at = source.find("await").unwrap();
+                assert_eq!(codes(&source), vec![(LATE, at, at + 5)], "{source}");
+            }
+        }
+        // Each one is reported, and so is an `await` inside it.
+        let source = "void f(s) async { late var x = [await for (var y in await s) await y]; }";
+        let at: Vec<_> = source.match_indices("await").map(|(i, _)| i).collect();
+        let expected: Vec<_> = at.iter().map(|i| (LATE, *i, *i + 5)).collect();
+        assert_eq!(codes(source), expected);
+    }
+
+    /// Only the initializer of a `late` local is evaluated where it is read.
+    #[test]
+    fn await_for_that_may_wait() {
+        for source in [
+            "void f(s) async { var x = [await for (var y in s) y]; }",
+            "void f(s) async { late var x; x = [await for (var y in s) y]; }",
+            "void f(s) async { late var x = [for (var y in s) y]; }",
+            "void f(s) async { late var x = () async => [await for (var y in s) y]; }",
+            "void f(s) async { late var x = [() async { return [await for (var y in s) y]; }]; }",
+            "void f(s) async { late var x = 1; var z = [await for (var y in s) y]; }",
+        ] {
+            assert!(codes(source).is_empty(), "{source}");
+        }
+        // Outside an `async` function there is one error, that of the context.
+        for source in [
+            "void f(s) { late var x = [await for (var y in s) y]; }",
+            "void f(s) async { late var x = () => [await for (var y in s) y]; }",
+        ] {
+            let at = source.find("await").unwrap();
+            let expected = vec![("async_for_in_wrong_context", at, at + 5)];
+            assert_eq!(codes(source), expected, "{source}");
+        }
     }
 
     #[test]
