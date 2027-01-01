@@ -150,12 +150,12 @@ class SubIface extends ViaIface {
   num get raw => sv;
 }
 
-mixin AbstractInt on SupMix {
+abstract class AbstractInt extends SupMix {
   @override
   set sx(covariant int v);
 }
 
-class SubAbstract extends SupMix with AbstractInt {
+class SubAbstract extends AbstractInt {
   @override
   final int sx = 4;
   num get raw => sv;

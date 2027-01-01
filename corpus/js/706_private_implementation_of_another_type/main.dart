@@ -1,4 +1,5 @@
 // sdk-wrong: UP77, language specification, "The Method noSuchMethod" (forced by privacy) and "Fully Implementing an Interface", which asks only for the members accessible to the library of the class: a class that inherits, for a private member of another library, an implementation without the type of its interface is valid, and the member throws NoSuchMethodError. The front end of 3.6.2 refuses the class ("The implementation of '_m' in the non-abstract class 'F' does not conform to its interface"); 3.14.5 is right.
+// sdk-3.14: vm-right
 import 'lib.dart';
 
 class G extends Getter implements IntGetter {}
