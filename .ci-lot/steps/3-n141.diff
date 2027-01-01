@@ -1,0 +1,974 @@
+diff --git a/corpus/native/648_weak_references_in_a_message.dart b/corpus/native/648_weak_references_in_a_message.dart
+new file mode 100644
+index 00000000..fbe15b49
+--- /dev/null
++++ b/corpus/native/648_weak_references_in_a_message.dart
+@@ -0,0 +1,60 @@
++// A weak reference, or the key of an expando, in a message to another isolate:
++// the copy keeps the link when the target is copied too.
++import 'dart:isolate';
++import 'dart:typed_data';
++
++final keep = <Object>[];
++
++List<Object> make() {
++  final a = Object(), b = Object(), c = Uint8List(3);
++  final loose = Uint8List(1), strong = Uint8List(2);
++  final x = Expando<Object>(), y = Expando<Object>(), z = Expando<Object>();
++  x[a] = b;
++  y[b] = c;
++  z[c] = a;
++  final d = Object(), e = Object();
++  x[d] = e;
++  y[e] = d;
++  keep.addAll([loose, d, e]);
++  return [
++    WeakReference(loose), WeakReference(strong), strong,
++    x, y, z, a, WeakReference(b), WeakReference(c), WeakReference(d),
++  ];
++}
++
++List<bool> inspect(List m) {
++  final key = m[6] as Object;
++  final b = (m[3] as Expando)[key];
++  final c = b == null ? null : (m[4] as Expando)[b];
++  final loose = (m[0] as WeakReference<Uint8List>).target;
++  final d = (m[9] as WeakReference).target;
++  return [
++    loose != null,
++    identical((m[1] as WeakReference<Uint8List>).target, m[2]),
++    b != null && identical((m[7] as WeakReference).target, b),
++    c != null && identical((m[8] as WeakReference).target, c),
++    c != null && identical((m[5] as Expando)[c], key),
++    d != null && (m[3] as Expando)[d] != null,
++  ];
++}
++
++void send(SendPort p) => p.send(make());
++void exit(SendPort p) => Isolate.exit(p, make());
++void argument(List m) => (m.last as SendPort).send(inspect(m));
++
++Future<void> main() async {
++  final local = ReceivePort();
++  final message = make();
++  local.sendPort.send(message);
++  final m = await local.first as List;
++  print('self ${inspect(m)} ${identical(message[6], m[6])}');
++  final remote = ReceivePort();
++  await Isolate.spawn(send, remote.sendPort);
++  print('send ${inspect(await remote.first as List)}');
++  final spawn = ReceivePort();
++  await Isolate.spawn(argument, [...message, spawn.sendPort]);
++  print('spawn ${await spawn.first}');
++  final last = ReceivePort();
++  await Isolate.spawn(exit, last.sendPort);
++  print('exit ${inspect(await last.first as List)}');
++}
+diff --git a/corpus/native/649_weak_links_to_shared_objects.dart b/corpus/native/649_weak_links_to_shared_objects.dart
+new file mode 100644
+index 00000000..39004abd
+--- /dev/null
++++ b/corpus/native/649_weak_links_to_shared_objects.dart
+@@ -0,0 +1,72 @@
++// What does not count as copied for a weak link of a message: constants and the
++// objects that the isolates share; and the lookups of an expando after the copy.
++import 'dart:isolate';
++import 'dart:typed_data';
++
++class Key {
++  const Key();
++}
++
++List<Object> make() {
++  final map = Expando<Object>();
++  const key = Key();
++  map[key] = 'constant';
++  final live = Object();
++  map[live] = String.fromCharCodes([111, 107]);
++  return [map, key, live, WeakReference(key), WeakReference(const Object())];
++}
++
++List<Object?> read(List m) {
++  final map = m.first as Expando;
++  return [
++    map[m[1]], map[m[2]], identical((m[3] as WeakReference).target, m[1]),
++    (m[4] as WeakReference).target != null,
++  ];
++}
++
++void send(SendPort p) => p.send(make());
++void exit(SendPort p) => Isolate.exit(p, make());
++
++Future<void> main() async {
++  for (final key in <Object>['abc', 42, 1.5]) {
++    final expando = Expando<int>();
++    bool weak = false, set = false, get = false;
++    try { WeakReference(key); } on ArgumentError { weak = true; }
++    try { expando[key] = 1; } on ArgumentError { set = true; }
++    try { expando[key]; } on ArgumentError { get = true; }
++    print('rejected $key $weak $set $get');
++  }
++  final local = ReceivePort();
++  local.sendPort.send(make());
++  print('self ${read(await local.first as List)}');
++  final remote = ReceivePort();
++  await Isolate.spawn(send, remote.sendPort);
++  print('send ${read(await remote.first as List)}');
++  final last = ReceivePort();
++  await Isolate.spawn(exit, last.sendPort);
++  print('exit ${read(await last.first as List)}');
++  final shared = ReceivePort();
++  final values = <Object>[
++    shared.sendPort, Capability(), Float32x4.splat(1), RegExp('x'),
++    StackTrace.current, StackTrace.fromString('text'), int,
++  ];
++  shared.sendPort.send([values, [for (final value in values) WeakReference(value)]]);
++  final pair = await shared.first as List;
++  final links = pair.last as List;
++  print('forwarded ${[for (final w in links) (w as WeakReference).target != null]}');
++  final many = ReceivePort();
++  final map = Expando<int>();
++  final keys = List.generate(50, (_) => Object());
++  for (int i = 0; i < keys.length; i++) {
++    map[keys[i]] = i;
++  }
++  many.sendPort.send([map, keys]);
++  final m = await many.first as List;
++  final copy = m.first as Expando;
++  final copiedKeys = m.last as List;
++  int found = 0;
++  for (int i = 0; i < copiedKeys.length; i++) {
++    if (copy[copiedKeys[i]] == i) found++;
++  }
++  print('rehash $found');
++}
+diff --git a/corpus/native/651_weak_targets_of_every_kind.dart b/corpus/native/651_weak_targets_of_every_kind.dart
+new file mode 100644
+index 00000000..fdb5ec53
+--- /dev/null
++++ b/corpus/native/651_weak_targets_of_every_kind.dart
+@@ -0,0 +1,183 @@
++// The target of a weak reference in a message, for each kind of object, alone and
++// also sent, to the same isolate, to another one and at the exit of one.
++import 'dart:async';
++import 'dart:isolate';
++import 'dart:typed_data';
++
++enum Color { red, green }
++
++class Node {
++  final Object? value;
++  WeakReference<Node>? back;
++  Node(this.value);
++  static int count() => 0;
++  int method() => 1;
++}
++
++class Const {
++  final int n;
++  const Const(this.n);
++}
++
++int top() => 1;
++
++final keep = <Object>[];
++
++Map<String, Object> targets() {
++  final n = Node('n');
++  var captured = 1;
++  return {
++    'node': n,
++    'constant': const Const(1),
++    'created constant class': Const(2),
++    'enum': Color.green,
++    'function': top,
++    'static': Node.count,
++    'type': Node,
++    'list': <int>[1],
++    'fixed list': List<int>.filled(2, 0),
++    'constant list': const [1, 2],
++    'unmodifiable list': List<int>.unmodifiable([1]),
++    'map': {'a': 1},
++    'constant map': const {'a': 1},
++    'set': {1},
++    'bytes': Uint8List(2),
++    'view': Uint8List.sublistView(Uint8List(4), 1),
++    'byte data': ByteData(2),
++    'unmodifiable view': Uint8List(2).asUnmodifiableView(),
++    'date': DateTime.utc(2020),
++    'duration': Duration(seconds: captured),
++    'constant duration': Duration.zero,
++    'buffer': StringBuffer('x'),
++    'symbol': #x,
++    'weak': WeakReference(n),
++    'expando': Expando<int>(),
++    'big': BigInt.from(captured),
++  };
++}
++
++List<Object> message() {
++  final all = targets();
++  keep.add(all);
++  return [
++    {for (final e in all.entries) e.key: WeakReference(e.value)},
++    [for (final o in all.values) WeakReference(o)],
++    all,
++  ];
++}
++
++String show(Object? m) {
++  final [alone as Map, inOrder as List, strong as Map] = m as List;
++  final same = <String>[];
++  var i = 0;
++  for (final MapEntry(:key, :value) in strong.entries) {
++    final a = (alone[key] as WeakReference).target;
++    final b = (inOrder[i++] as WeakReference).target;
++    same.add('$key ${a == null ? null : identical(a, value)} ${identical(a, b)}');
++  }
++  return same.join('\n');
++}
++
++List<Object> weakOnly() {
++  final all = targets();
++  keep.add(all);
++  return [for (final MapEntry(:key, :value) in all.entries) (key, WeakReference(value))];
++}
++
++String showWeakOnly(Object? m) => [
++      for (final (String key, WeakReference<Object> w) in (m as List).cast<(String, WeakReference<Object>)>())
++        '$key ${w.target != null}'
++    ].join(', ');
++
++void sends(SendPort p) {
++  p.send(message());
++  p.send(weakOnly());
++}
++
++void exits(SendPort p) => Isolate.exit(p, message());
++
++void refused(SendPort p) {
++  final port = ReceivePort();
++  keep.add(port);
++  for (final m in [
++    WeakReference(port),
++    () {
++      final e = Expando<Object>();
++      e[keep] = port;
++      return [e];
++    }(),
++    () {
++      final e = Expando<Object>();
++      e[keep] = port;
++      return [e, keep];
++    }(),
++  ]) {
++    try {
++      p.send(m);
++      p.send('sent');
++    } on ArgumentError {
++      p.send('refused');
++    }
++  }
++  port.close();
++  final other = RawReceivePort();
++  try {
++    Isolate.exit(p, [WeakReference(other)]);
++  } on ArgumentError {
++    p.send('exit refused');
++  }
++  other.close();
++}
++
++Future<void> main() async {
++  final self = ReceivePort();
++  final it = StreamIterator(self);
++  self.sendPort.send(message());
++  await it.moveNext();
++  print(show(it.current));
++  self.sendPort.send(weakOnly());
++  await it.moveNext();
++  print(showWeakOnly(it.current));
++  await Isolate.spawn(sends, self.sendPort);
++  await it.moveNext();
++  print(show(it.current));
++  await it.moveNext();
++  print(showWeakOnly(it.current));
++  await Isolate.spawn(exits, self.sendPort);
++  await it.moveNext();
++  print(show(it.current));
++  final done = ReceivePort();
++  await Isolate.spawn(refused, self.sendPort, onExit: done.sendPort);
++  await done.first;
++  self.sendPort.send('end');
++  while (await it.moveNext() && it.current != 'end') {
++    print(it.current is String ? it.current : 'weak');
++  }
++  // A chain of objects that point back weakly, and one that is its own target.
++  final a = Node('a'), b = Node(a);
++  a.back = WeakReference(b);
++  b.back = WeakReference(b);
++  self.sendPort.send(b);
++  await it.moveNext();
++  final c = it.current as Node;
++  print([identical(c.back!.target, c), identical((c.value as Node).back!.target, c), identical(c, b)]);
++  self.sendPort.send(a);
++  await it.moveNext();
++  print((it.current as Node).back!.target == null);
++  // The port is closed: nobody receives it.
++  final closed = ReceivePort();
++  closed.close();
++  closed.sendPort.send(message());
++  await Isolate.spawn(exits, closed.sendPort);
++  final big = Expando<int>('big');
++  final keys = [for (var i = 0; i < 2000; i++) Object()];
++  for (var i = 0; i < keys.length; i++) big[keys[i]] = i;
++  self.sendPort.send([big, keys.sublist(0, 1000)]);
++  await it.moveNext();
++  final [Expando<int> copy, List<Object> some] = it.current as List;
++  print([for (var i = 0; i < some.length; i += 97) copy[some[i]]]);
++  copy[some[0]] = null;
++  copy[some[1]] = 7;
++  print([copy[some[0]], copy[some[1]], big[keys[1]], copy.name]);
++  self.close();
++}
+diff --git a/crates/emit_native/src/lower/double_identity/selected_sdk_manifest.json b/crates/emit_native/src/lower/double_identity/selected_sdk_manifest.json
+index 8f9d3a78..fe7ad741 100644
+--- a/crates/emit_native/src/lower/double_identity/selected_sdk_manifest.json
++++ b/crates/emit_native/src/lower/double_identity/selected_sdk_manifest.json
+@@ -1,6 +1,6 @@
+ {
+   "baseline": "Reviewed SDK3.6.2 selected sources with DartForge native overlays; no version/path check substitutes these content hashes.",
+-  "core_fingerprint": "f24362bdd694ef0157ec08d192da1e7fb7cf6a682763bd2c53546b78563592e4",
++  "core_fingerprint": "04571536cf4fb4d02a23050fd7cd2fbfce8607808a03348a8995efce1a7f6046",
+   "schema": 1,
+   "units": [
+     {
+@@ -598,11 +598,6 @@
+       "role": 3,
+       "source_blake3": "1519d0b2643040cc6cdbf0acc66bd23888751029fa4198cf5b0cc643583d6a3c"
+     },
+-    {
+-      "library": "dart:core",
+-      "role": 3,
+-      "source_blake3": "151f259a94f97550b551fe2404c16f9f5e71112c4680f93b8f24668f488b3f7a"
+-    },
+     {
+       "library": "dart:core",
+       "role": 3,
+@@ -658,6 +653,11 @@
+       "role": 3,
+       "source_blake3": "7a187d91b56d05a49eb21e75475b7971e6c11017ff9f9211325e9343dcf72ae6"
+     },
++    {
++      "library": "dart:core",
++      "role": 3,
++      "source_blake3": "7d07e6f8d5158068915c4bf086e74ee4b63ca383adc160148e4442e71b0190d3"
++    },
+     {
+       "library": "dart:core",
+       "role": 3,
+diff --git a/crates/emit_native/src/lower/dynamic_invocation.rs b/crates/emit_native/src/lower/dynamic_invocation.rs
+index 2f6e7215..05524d26 100644
+--- a/crates/emit_native/src/lower/dynamic_invocation.rs
++++ b/crates/emit_native/src/lower/dynamic_invocation.rs
+@@ -88,7 +88,7 @@ pub fn guarded_helper(ctx: &Context, name: &str) -> Option<&'static [&'static st
+         }
+         "_dartforgeNoSuchMethod" => Some(NO_SUCH_METHOD_PRODUCERS),
+         "_dartforgeCallError" => Some(CALL_ERROR_PRODUCERS),
+-        "_dartforgeRebuildCopiedIndex" => Some(PORT_PRODUCERS),
++        "_dartforgeRebuildCopiedIndex" | "_dartforgeRehashExpando" => Some(PORT_PRODUCERS),
+         _ => None,
+     }
+ }
+diff --git a/crates/emit_native/src/lower/sdk_source.rs b/crates/emit_native/src/lower/sdk_source.rs
+index 0d24f12a..05bb6ed9 100644
+--- a/crates/emit_native/src/lower/sdk_source.rs
++++ b/crates/emit_native/src/lower/sdk_source.rs
+@@ -3133,6 +3133,7 @@ pub const RUNTIME_HELPERS: &[&str] = &[
+     "_dartforgeRangeError",
+     "_dartforgeReadyMessage",
+     "_dartforgeRebuildCopiedIndex",
++    "_dartforgeRehashExpando",
+     "_dartforgeResourceDescriptor",
+     "_dartforgeResourceFile",
+     "_dartforgeResourcesMessage",
+diff --git a/crates/runtime/src/heap.rs b/crates/runtime/src/heap.rs
+index ab386ce4..afa2078f 100644
+--- a/crates/runtime/src/heap.rs
++++ b/crates/runtime/src/heap.rs
+@@ -8296,6 +8296,13 @@ impl Heap {
+         self.arc_observe(target, arc_word::WEAK);
+     }
+ 
++    /// The key and holder both participate in ARC ephemeron processing.
++    pub(crate) fn set_ephemeron(&mut self, holder: Ref, key: Ref, value: Ref) {
++        self.ephemerons.insert(holder, (key, value));
++        self.arc_observe(holder, arc_word::EPHEMERON);
++        self.arc_observe(key, arc_word::EPHEMERON);
++    }
++
+     /// Binds `pair` to `object`: when it dies, `finalizer(pair)` (`finalizable`).
+     #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // `dart:io` only (`io_files.rs`)
+     pub(crate) fn attach_finalizable(&mut self, object: Ref, finalizer: fn(usize), pair: usize) {
+diff --git a/crates/runtime/src/isolates.rs b/crates/runtime/src/isolates.rs
+index 22306c50..55d8c5c8 100644
+--- a/crates/runtime/src/isolates.rs
++++ b/crates/runtime/src/isolates.rs
+@@ -158,7 +158,11 @@ fn isolate_helper(name: &str) -> usize {
+ /// Copies `value` to another isolate; `None` if it is not sendable (with the
+ /// description in `DartForge_port_refusal`).
+ fn copy_to_other_isolate(value: i64) -> Option<Graph> {
+-    match copy_to_graph(value, false) {
++    checked_message(copy_to_graph(value, false))
++}
++
++fn checked_message(graph: Result<Graph, IllegalMessage>) -> Option<Graph> {
++    match graph {
+         Ok(g) => Some(g),
+         Err(IllegalMessage(d)) => {
+             throw_argument_error(&format!("Illegal argument in isolate message: {d}"));
+@@ -862,7 +866,7 @@ pub extern "C" fn dartforge_native_Isolate_exit_(port: i64, message: i64) -> i64
+             throw_argument_error("finalMessagePort is not a SendPort");
+             return 0;
+         };
+-        let Some(g) = copy_to_other_isolate(message) else { return 0 };
++        let Some(g) = checked_message(message_graph(message, MessageMode::Exit)) else { return 0 };
+         post(id, g);
+     }
+     begin_unwind();
+diff --git a/crates/runtime/src/natives_system.rs b/crates/runtime/src/natives_system.rs
+index 3a04b89d..7959ff67 100644
+--- a/crates/runtime/src/natives_system.rs
++++ b/crates/runtime/src/natives_system.rs
+@@ -177,9 +177,8 @@ pub extern "C" fn dartforge_native_WeakProperty_getKey(this: i64) -> i64 {
+ pub extern "C" fn dartforge_native_WeakProperty_setKey(this: i64, key: i64) {
+     HEAP.with(|h| {
+         let mut h = h.borrow_mut();
+-        h.ephemerons.entry(this).or_insert((0, 0)).0 = key;
+-        h.arc_observe(this, crate::layout::arc_word::EPHEMERON);
+-        h.arc_observe(key, crate::layout::arc_word::EPHEMERON);
++        let value = h.ephemerons.get(&this).map_or(0, |p| p.1);
++        h.set_ephemeron(this, key, value);
+     });
+ }
+ 
+diff --git a/crates/runtime/src/ports.rs b/crates/runtime/src/ports.rs
+index 53ccbfcf..2f820b3f 100644
+--- a/crates/runtime/src/ports.rs
++++ b/crates/runtime/src/ports.rs
+@@ -56,6 +56,14 @@ enum GValue {
+     TearOff { code: i64, typed_one: i64, abi: i64, metadata: u32 },
+ }
+ 
++/// The heap side entry of a copied weak holder. A property also has a value.
++#[derive(Clone, Debug)]
++struct WeakLink {
++    target: GValue,
++    value: Option<GValue>,
++    transferred: bool,
++}
++
+ /// A graph node: a block of the object space copied by format, with the
+ /// references replaced by `GValue`.
+ #[derive(Clone, Debug)]
+@@ -63,7 +71,7 @@ enum GNode {
+     /// An `INSTANCE` object (of the program, or of the runtime: `_GrowableList`,
+     /// `_Closure`, `_Contexto`, `_Celula`, `_SendPort`…): the class and the fields,
+     /// with the reference bit of each.
+-    Instance { cid: i32, fields: Vec<(GValue, bool)> },
++    Instance { cid: i32, fields: Vec<(GValue, bool)>, weak: Option<Box<WeakLink>> },
+     /// A `REFS` body (general `_List`/`_ImmutableList`, `_Record`): word 0
+     /// (the length or the shape) and the references.
+     Refs { cid: i32, word0: i64, refs: Vec<GValue> },
+@@ -253,7 +261,7 @@ fn block_node(heap: &Heap, h: i64, v: &mut dyn FnMut(i64) -> GValue, transferred
+             transferred.push(h);
+         }
+         let fields = fields.iter().map(|&(bits, is_ref_kind)| (if is_ref_kind { v(bits) } else { GValue::Word(bits) }, is_ref_kind)).collect();
+-        return Ok(GNode::Instance { cid: class, fields });
++        return Ok(GNode::Instance { cid: class, fields, weak: None });
+     }
+     if shape == flags::REFS {
+         if cid::is_fixed_list(class) {
+@@ -291,14 +299,52 @@ fn block_node(heap: &Heap, h: i64, v: &mut dyn FnMut(i64) -> GValue, transferred
+     Ok(GNode::RawHandle { cid: class, flags: c.flags, words: heap.words(h).into() })
+ }
+ 
++/// Only objects forwarded by the VM can resolve a weak link. Some shared
++/// VM values still need a local representation in the receiving heap.
++fn shared_weak_target(heap: &Heap, target: i64) -> bool {
++    use crate::layout::cid;
++    if heap.is_permanent(target) {
++        return true;
++    }
++    let class = heap.class(target);
++    if matches!(class, cid::SEND_PORT | cid::CAPABILITY) || cid::is_simd(class)
++        || i64::from(class) == TYPE_CLASS
++    {
++        return true;
++    }
++    CLASS_LIBRARIES.with(|classes| {
++        classes.borrow().get(&i64::from(class)).is_some_and(|(uri, name)| {
++            uri == "dart:core" && matches!(name.as_str(), "_RegExp" | "_StackTrace")
++        })
++    })
++}
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum MessageMode {
++    Local,
++    Remote,
++    Exit,
++}
++
+ /// Copies the value `root` (a value in a `Ref` position) into a graph.
+ /// `share`: the destination is this same isolate.
+ fn copy_to_graph(root: i64, share: bool) -> Result<Graph, IllegalMessage> {
++    message_graph(root, if share { MessageMode::Local } else { MessageMode::Remote })
++}
++
++/// Ordinary sends resolve only forwarded targets. Isolate.exit hands over
++/// the live graph, including links that have not been cleared by the GC.
++fn message_graph(root: i64, mode: MessageMode) -> Result<Graph, IllegalMessage> {
++    let share = mode == MessageMode::Local;
++    let transfer = mode == MessageMode::Exit;
+     let mut map = crate::hash::HashMap::default();
+     let mut stack = Vec::new();
+     let mut nodes: Vec<(GNode, i64)> = Vec::new();
+     let mut types = (!share).then(MessageTypes::default);
+     let mut transferred: Vec<i64> = Vec::new();
++    // A value can make another key reachable. Wake its waiting holders when
++    // the key is copied, without rescanning chains or seeding weak cycles.
++    let mut waiting: HashMap<i64, Vec<(usize, Option<i64>)>> = HashMap::default();
+     let r = HEAP.with(|heap| ref_of_handle(&heap.borrow(), root, &mut map, &mut stack, &mut nodes, share));
+     while let Some(h) = stack.pop() {
+         let i = map[&h];
+@@ -306,7 +352,36 @@ fn copy_to_graph(root: i64, share: bool) -> Result<Graph, IllegalMessage> {
+             let heap = heap.borrow();
+             let meta = i64::from(heap.header(h).metadata);
+             let mut v = |x: i64| ref_of_handle(&heap, x, &mut map, &mut stack, &mut nodes, share);
+-            let no = block_node(&heap, h, &mut v, &mut transferred)?;
++            let mut no = block_node(&heap, h, &mut v, &mut transferred)?;
++            if !waiting.is_empty() && let Some(holders) = waiting.remove(&h) {
++                for (holder, value) in holders {
++                    let value = value.map(|x| ref_of_handle(&heap, x, &mut map, &mut stack, &mut nodes, share));
++                    if let GNode::Instance { weak, .. } = &mut nodes[holder].0 {
++                        *weak = Some(Box::new(WeakLink { target: GValue::No(i), value, transferred: false }));
++                    }
++                }
++            }
++            if let GNode::Instance { weak, .. } = &mut no
++                && (!heap.weak_refs.is_empty() || !heap.ephemerons.is_empty())
++                && let Some((key, value)) = heap.weak_refs.get(&h).map(|&k| (k, None))
++                    .or_else(|| heap.ephemerons.get(&h).map(|&(k, v)| (k, Some(v))))
++                && key != 0
++            {
++                let target = if transfer {
++                    Some(ref_of_handle(&heap, key, &mut map, &mut stack, &mut nodes, share))
++                } else if shared_weak_target(&heap, key) {
++                    None
++                } else if let Some(&index) = map.get(&key) {
++                    Some(GValue::No(index))
++                } else {
++                    waiting.entry(key).or_default().push((i, value));
++                    None
++                };
++                if let Some(target) = target {
++                    let value = value.map(|x| ref_of_handle(&heap, x, &mut map, &mut stack, &mut nodes, share));
++                    *weak = Some(Box::new(WeakLink { target, value, transferred: transfer }));
++                }
++            }
+             Ok((no, meta))
+         });
+         let (mut no, meta) = r?;
+@@ -316,7 +391,7 @@ fn copy_to_graph(root: i64, share: bool) -> Result<Graph, IllegalMessage> {
+             _ => meta,
+         };
+         // A `Type` object carries the type through the message table.
+-        if let (Some(t), GNode::Instance { cid, fields }) = (types.as_mut(), &mut no)
++        if let (Some(t), GNode::Instance { cid, fields, .. }) = (types.as_mut(), &mut no)
+             && i64::from(*cid) == TYPE_CLASS
+             && let Some((GValue::Word(id), _)) = fields.first().copied()
+         {
+@@ -359,7 +434,13 @@ impl Graph {
+         f(&self.root);
+         for (no, _) in &self.nodes {
+             match no {
+-                GNode::Instance { fields, .. } => fields.iter().for_each(|(v, _)| f(v)),
++                GNode::Instance { fields, weak, .. } => {
++                    fields.iter().for_each(|(v, _)| f(v));
++                    if let Some(link) = weak {
++                        f(&link.target);
++                        if let Some(value) = &link.value { f(value); }
++                    }
++                }
+                 GNode::Refs { refs, .. } => refs.iter().for_each(&mut f),
+                 GNode::View { base, .. } => f(base),
+                 GNode::Compact { .. }
+@@ -517,7 +598,7 @@ impl Graph {
+                         })
+                         .collect(),
+                 ),
+-                GNode::Instance { cid: cid::GROWABLE_LIST, fields } => {
++                GNode::Instance { cid: cid::GROWABLE_LIST, fields, .. } => {
+                     // The length (field 0, raw) and the storage (field 1).
+                     let n = match fields.first() {
+                         Some((GValue::Word(n), false)) => usize::try_from(*n).unwrap_or(0),
+@@ -594,7 +675,7 @@ impl Portable {
+ fn allocate_node(heap: &mut Heap, no: &GNode) -> Option<i64> {
+     use crate::layout::{cid, flags};
+     Some(match no {
+-        GNode::Instance { cid: c, fields } => {
++        GNode::Instance { cid: c, fields, .. } => {
+             let empties: Vec<crate::heap::Field> = fields.iter().map(|&(_, is_ref_kind)| (0, is_ref_kind)).collect();
+             heap.new_object(i64::from(*c), &empties)
+         }
+@@ -650,6 +731,19 @@ fn allocate_attachment(no: &GNode) -> Option<i64> {
+ /// `Ref` position). All nodes are allocated first, rooted, and the edges
+ /// linked afterwards — the graph may have cycles.
+ fn materialize(g: &Graph) -> i64 {
++    with_materialized(g, |value| value)
++}
++
++fn with_materialized<R>(g: &Graph, deliver: impl FnOnce(i64) -> R) -> R {
++    let (value, exit_frame) = materialize_message(g);
++    let delivered = deliver(value);
++    if let Some(frame) = exit_frame {
++        HEAP.with(|heap| heap.borrow_mut().pop_frame(frame));
++    }
++    delivered
++}
++
++fn materialize_message(g: &Graph) -> (i64, Option<i64>) {
+     let same = g.origin == isolate_id();
+     // The method tables of the classes this isolate has not seen yet.
+     if !g.tables.is_empty() {
+@@ -666,7 +760,7 @@ fn materialize(g: &Graph) -> i64 {
+     let mut type_objects: crate::hash::HashMap<usize, i64> = crate::hash::HashMap::default();
+     if let Some(ids) = &type_ids {
+         for (i, (no, _)) in g.nodes.iter().enumerate() {
+-            if let GNode::Instance { cid, fields } = no
++            if let GNode::Instance { cid, fields, .. } = no
+                 && i64::from(*cid) == TYPE_CLASS
+                 && let Some((GValue::Word(k), _)) = fields.first()
+             {
+@@ -717,6 +811,8 @@ fn materialize(g: &Graph) -> i64 {
+             handles[i] = h;
+         }
+     }
++    let mut rehash_expandos = false;
++    let mut transferred = false;
+     let result = HEAP.with(|heap| {
+         let mut heap = heap.borrow_mut();
+         for (i, (no, _)) in g.nodes.iter().enumerate() {
+@@ -780,11 +876,21 @@ fn materialize(g: &Graph) -> i64 {
+                 continue;
+             }
+             match no {
+-                GNode::Instance { fields, .. } => {
++                GNode::Instance { fields, weak, .. } => {
+                     for (k, (v, is_ref_kind)) in fields.iter().enumerate() {
+                         let bits = word(v, &handles);
+                         heap.set_field(h, k, bits, *is_ref_kind);
+                     }
++                    if let Some(link) = weak {
++                        transferred |= link.transferred;
++                        let key = word(&link.target, &handles);
++                        if let Some(value) = &link.value {
++                            heap.set_ephemeron(h, key, word(value, &handles));
++                            rehash_expandos = true;
++                        } else {
++                            heap.set_weak_target(h, key);
++                        }
++                    }
+                 }
+                 GNode::Refs { refs, .. } if !refs.is_empty() => {
+                     let new_ones: Vec<i64> = refs.iter().map(|v| word(v, &handles)).collect();
+@@ -802,24 +908,35 @@ fn materialize(g: &Graph) -> i64 {
+         }
+         word(&g.root, &handles)
+     });
+-    redo_copied_indices(g, &handles);
++    if rehash_expandos {
++        // A map key's hashCode can itself consult an Expando.
++        redo_copied_indices(g, &handles, "_dartforgeRehashExpando");
++    }
++    if !rehash_expandos || dartforge_exception_pending() == 0 {
++        redo_copied_indices(g, &handles, "_dartforgeRebuildCopiedIndex");
++    }
++    // On exit even a weak-only target must survive until the receiving
++    // handler can see it. After delivery normal weak lifetime rules apply.
++    if transferred {
++        return (result, Some(frame));
++    }
+     HEAP.with(|heap| heap.borrow_mut().pop_frame(frame));
+-    result
++    (result, None)
+ }
+ 
+-/// Copied `_Map`/`_Set` arrive with the source's `_index`, computed with
++/// Copied expandos, maps and sets arrive with indices computed with
+ /// the identity hashes there (here the hash is the address, `heap.rs`
+ /// `identity_hash`): like the VM (`runtime/vm/object_graph_copy.cc`,
+ /// `CopyLinkedHashBase` + `_rehashObjects`), the index is rebuilt at the destination
+ /// when some key may have another hash. The decision and the rebuild belong to
+-/// Dart (`_dartforgeRebuildCopiedIndex`, `native_sdk/collection/
+-/// compact_hash.dart`): -1 for an object that is not a `_Map`/`_Set` (the whole class
++/// Dart (`_dartforgeRehashExpando` and `_dartforgeRebuildCopiedIndex`):
++/// -1 for an object outside the helper's classes (the whole class
+ /// is left out from then on). The nodes stay rooted in the
+ /// frame of [`materialize`].
+ ///
+ /// The helper is looked up only for a copied object: a module without ports
+ /// leaves it out (`lower/dynamic_invocation.rs`).
+-fn redo_copied_indices(g: &Graph, handles: &[i64]) {
++fn redo_copied_indices(g: &Graph, handles: &[i64], name: &str) {
+     let mut others: crate::hash::HashSet<i32> = crate::hash::HashSet::default();
+     let mut redo: Option<usize> = None;
+     for (i, (no, _)) in g.nodes.iter().enumerate() {
+@@ -828,10 +945,10 @@ fn redo_copied_indices(g: &Graph, handles: &[i64]) {
+             continue;
+         }
+         if redo.is_none() {
+-            let Some(f) = helper("_dartforgeRebuildCopiedIndex") else { return };
++            let Some(f) = helper(name) else { return };
+             redo = Some(f);
+         }
+-        // SAFETY: registered by `dart:_compact_hash` with the signature
++        // SAFETY: registered by `dart:core` or `dart:_compact_hash` with the signature
+         // `(Object) -> int`.
+         let dart_target = redo.unwrap_or_default();
+         if dart_r1(dart_target, handles[i]) < 0 {
+@@ -846,6 +963,180 @@ fn redo_copied_indices(g: &Graph, handles: &[i64]) {
+ // ---------------------------------------------------------------------------
+ // The port registry and the isolate queue.
+ 
++#[cfg(test)]
++mod tests_weak_messages {
++    use super::*;
++
++    fn with_heap(arc: bool, test: impl FnOnce()) {
++        let previous = HEAP.with(|h| h.replace(Heap::new(true)));
++        if arc { HEAP.with(|h| h.borrow_mut().enable_arc_prompt()); }
++        test();
++        HEAP.with(|h| { h.replace(previous); });
++    }
++
++    #[test]
++    fn only_a_forwarded_key_starts_the_chain_and_back_edge() {
++        for arc in [false, true] {
++            for share in [false, true] {
++                with_heap(arc, || {
++                    let (frame, source, key) = HEAP.with(|h| {
++                        let mut h = h.borrow_mut();
++                        let frame = h.push_owning_frame(8);
++                        let [a, b, c, x, y, z, weak] = std::array::from_fn(|i| {
++                            let v = h.new_object(9100 + i as i64, &[]);
++                            h.set_root(frame, i, v);
++                            v
++                        });
++                        h.set_ephemeron(x, a, b);
++                        h.set_ephemeron(y, b, c);
++                        h.set_ephemeron(z, c, a);
++                        h.set_weak_target(weak, c);
++                        let list = h.new_list(crate::layout::cid::LIST, 5, crate::lists::Element::General);
++                        h.set_root(frame, 7, list);
++                        h.write_refs(list, 1, &[a, x, y, z, weak]);
++                        (frame, list, a)
++                    });
++                    let graph = copy_to_graph(source, share).ok().unwrap();
++                    HEAP.with(|h| h.borrow_mut().write_refs(source, 1, &[0]));
++                    let cycle = copy_to_graph(source, share).ok().unwrap();
++                    assert_eq!(cycle.nodes.len(), 5);
++                    let copy = materialize(&graph);
++                    HEAP.with(|h| {
++                        let mut h = h.borrow_mut();
++                        h.set_root(frame, 7, copy);
++                        h.collect();
++                        let [a, x, y, z, weak] = <[i64; 5]>::try_from(&h.words(copy)[1..6]).unwrap();
++                        assert_ne!(a, key);
++                        let b = h.ephemerons[&x].1;
++                        let c = h.weak_refs[&weak];
++                        assert_ne!(c, 0);
++                        assert_eq!(h.ephemerons[&x], (a, b));
++                        assert_eq!(h.ephemerons[&y], (b, c));
++                        assert_eq!(h.ephemerons[&z], (c, a));
++                        h.write_refs(copy, 1, &[0]);
++                        h.collect();
++                        assert_eq!(h.weak_refs[&weak], 0);
++                        h.pop_frame(frame);
++                    });
++                });
++            }
++        }
++    }
++
++    #[test]
++    fn a_shared_key_has_no_forwarding_address_even_as_a_list_element() {
++        with_heap(false, || {
++            let (frame, source) = HEAP.with(|h| {
++                let mut h = h.borrow_mut();
++                let frame = h.push_owning_frame(4);
++                let key = h.new_object(9400, &[]);
++                h.set_root(frame, 0, key);
++                h.mark_permanent(key);
++                let weak = h.new_object(9401, &[]);
++                h.set_root(frame, 1, weak);
++                h.set_weak_target(weak, key);
++                let holder = h.new_object(9402, &[]);
++                h.set_root(frame, 2, holder);
++                h.set_ephemeron(holder, key, weak);
++                let list = h.new_list(crate::layout::cid::LIST, 3, crate::lists::Element::General);
++                h.set_root(frame, 3, list);
++                h.write_refs(list, 1, &[key, weak, holder]);
++                (frame, list)
++            });
++            for share in [false, true] {
++                let graph = copy_to_graph(source, share).ok().unwrap();
++                let copy = materialize(&graph);
++                HEAP.with(|h| {
++                    let h = h.borrow();
++                    assert!(!h.weak_refs.contains_key(&h.words(copy)[2]));
++                    assert!(!h.ephemerons.contains_key(&h.words(copy)[3]));
++                });
++            }
++            HEAP.with(|h| h.borrow_mut().pop_frame(frame));
++        });
++    }
++
++    #[test]
++    fn exit_delivers_weak_only_targets_then_releases_them() {
++        for arc in [false, true] {
++            with_heap(arc, || {
++                let (frame, weak) = HEAP.with(|h| {
++                    let mut h = h.borrow_mut();
++                    let frame = h.push_owning_frame(2);
++                    let target = h.new_object(9200, &[]);
++                    h.set_root(frame, 0, target);
++                    let weak = h.new_object(9201, &[]);
++                    h.set_root(frame, 1, weak);
++                    h.set_weak_target(weak, target);
++                    (frame, weak)
++                });
++                let send = copy_to_graph(weak, false).ok().unwrap();
++                let exit = message_graph(weak, MessageMode::Exit).ok().unwrap();
++                assert_eq!(send.nodes.len(), 1);
++                assert_eq!(exit.nodes.len(), 2);
++                let copy = with_materialized(&exit, |copy| {
++                    HEAP.with(|h| {
++                        let mut h = h.borrow_mut();
++                        h.set_root(frame, 1, copy);
++                        h.collect();
++                        assert_eq!(h.object_class(h.weak_refs[&copy]), Some(9200));
++                    });
++                    copy
++                });
++                HEAP.with(|h| {
++                    let mut h = h.borrow_mut();
++                    h.collect();
++                    assert_eq!(h.weak_refs[&copy], 0);
++                    h.pop_frame(frame);
++                });
++            });
++        }
++    }
++
++    #[test]
++    fn shared_property_value_is_owned_while_queued() {
++        with_heap(true, || {
++            let (frame, source, text) = HEAP.with(|h| {
++                let mut h = h.borrow_mut();
++                let frame = h.push_owning_frame(3);
++                let key = h.new_object(9300, &[]);
++                h.set_root(frame, 0, key);
++                let holder = h.new_object(9301, &[]);
++                h.set_root(frame, 1, holder);
++                let text = h.allocate_str("shared");
++                h.set_root(frame, 2, text);
++                h.set_ephemeron(holder, key, text);
++                let list = h.new_list(crate::layout::cid::LIST, 2, crate::lists::Element::General);
++                h.write_refs(list, 1, &[key, holder]);
++                h.set_root(frame, 2, list);
++                (frame, list, text)
++            });
++            let graph = copy_to_graph(source, true).ok().unwrap();
++            let queue = QUEUE.with(|q| q.clone());
++            post_to_queue(&queue, 123, graph);
++            HEAP.with(|h| {
++                let mut h = h.borrow_mut();
++                h.pop_frame(frame);
++                h.collect();
++                assert!(h.is_live_object(text));
++            });
++            let msg = queue.messages.lock().unwrap().normal.pop_front().unwrap();
++            let copy = materialize(&msg.graph);
++            HEAP.with(|h| {
++                let mut h = h.borrow_mut();
++                let frame = h.push_owning_frame(1);
++                h.set_root(frame, 0, copy);
++                for id in msg.owners { h.release_message_owner(id); }
++                h.collect();
++                assert_eq!(h.ephemerons[&h.words(copy)[2]], (h.words(copy)[1], text));
++                h.pop_frame(frame);
++                h.collect();
++                assert!(!h.is_live_object(text));
++            });
++        });
++    }
++}
++
+ #[cfg(test)]
+ mod tests_owners_materialization {
+     use super::*;
+@@ -1705,13 +1996,14 @@ fn dispatch_next(call: extern "C" fn(i64) -> i64) -> bool {
+         release_message_owners(&m.owners);
+         return true;
+     }
+-    let value = materialize(&m.graph);
+-    HEAP.with(|h| h.borrow_mut().set_global_root(MESSAGE_ROOT, value));
+-    release_message_owners(&m.owners);
+-    CURRENT.with(|a| *a.borrow_mut() = (m.port, value));
+-    dart_r1(call as usize, dispatcher);
+-    CURRENT.with(|a| *a.borrow_mut() = (0, 0));
+-    HEAP.with(|h| h.borrow_mut().set_global_root(MESSAGE_ROOT, 0));
++    with_materialized(&m.graph, |value| {
++        HEAP.with(|h| h.borrow_mut().set_global_root(MESSAGE_ROOT, value));
++        release_message_owners(&m.owners);
++        CURRENT.with(|a| *a.borrow_mut() = (m.port, value));
++        dart_r1(call as usize, dispatcher);
++        CURRENT.with(|a| *a.borrow_mut() = (0, 0));
++        HEAP.with(|h| h.borrow_mut().set_global_root(MESSAGE_ROOT, 0));
++    });
+     true
+ }
+ 
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index f0c4dd46..623efcb4 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -97,6 +97,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N132 `Timeline.now` começava em zero | feito | O `Timeline` e o `Stopwatch` leem agora o relógio monotônico do sistema, como a VM, e as tarefas e os fluxos têm números distintos. Caso `corpus/native/793`. |
+ | N134 `registerExtension` com nome repetido | feito | Em desenvolvimento, o segundo registro do mesmo nome lança `ArgumentError`, como no `dart run`. Com `--optimize` é aceito, como no `dart compile exe`. O caso `794` cobre a versão do serviço (4.16, a da 3.6.2) e o número do *isolate*. Caso `corpus/native/791`. |
+ | N137 argumentos de um valor de `enum` | feito | Resultado errado sem aviso: com `enum E { list([1, 2]) }`, a lista podia ser alterada e não era idêntica a `const [1, 2]`. Os argumentos são agora avaliados como constantes. Caso `corpus/js/791`. |
++| N141 `WeakReference` e `Expando` numa mensagem | feito | Enviados por `SendPort`, chegavam sem o alvo. A cópia mantém agora a ligação fraca quando o alvo também foi copiado na mesma mensagem, e `Isolate.exit` leva o alvo vivo, conferindo antes se ele pode ser enviado, como a VM. O alvo que não foi na mensagem chega `null`. Corpus `native/648`, `649` e `651`. |
+ | N143 pilha de um erro assíncrono | feito | `Future.error`, `completeError` e `addError` não preenchiam `error.stackTrace`, que ficava `null` até alguém lançar o erro. A pilha entra só no campo que a classe herda de `Error`: quem apenas implementa `Error` continua sem ela, como na VM. Corpus `native/647` e `650`. |
+ | N144 número não tratado sem raiz do coletor | feito | Um `double` ou um inteiro grande lançado e não tratado podia ser recolhido enquanto o rastro era criado, e a mensagem lia memória já liberada. O erro ganha a raiz antes da primeira alocação (`with_unhandled_error`). Caso: `corpus/native/528`, e um teste no *runtime*. |
+ | N145 ordem entre temporizadores e mensagens | feito | `Timer.run` passava à frente de mensagens de porta já enviadas, e mensagens ou `kill` entravam entre temporizadores vencidos juntos. A ordem é a da VM: uma mensagem por temporizador sem espera, no instante da criação, e uma só para todos os que venceram, com apenas as microtarefas entre eles. Caso: `corpus/native/534`. |
+diff --git a/native_sdk/core/identical_patch.dart b/native_sdk/core/identical_patch.dart
+index cfaf5123..d0984ad7 100644
+--- a/native_sdk/core/identical_patch.dart
++++ b/native_sdk/core/identical_patch.dart
+@@ -17,6 +17,14 @@ external bool identical(Object? a, Object? b);
+ @pragma("vm:entry-point", "call")
+ int identityHashCode(Object? object) => object._identityHashCode;
+ 
++// A copied key can have a different identity hash in the receiving heap.
++@pragma("vm:entry-point")
++int _dartforgeRehashExpando(Object object) {
++  if (object is! Expando) return -1;
++  object._rehash();
++  return 1;
++}
++
+ @pragma("vm:entry-point")
+ Object _dartforgeTypeError(String message) =>
+     new _TypeError._create("", 0, 0, message);
