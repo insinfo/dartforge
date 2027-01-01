@@ -383,13 +383,15 @@ pub fn mentions_params(ctx: &Context, t: TypeId, params: &[TypeParamId]) -> bool
         T::Interface { args, .. } | T::ExtensionType { args, .. } => args.iter().any(m),
         T::FutureOr { arg, .. } => m(arg),
         T::Function {
+            type_params,
             ret,
             positional,
             optional,
             named,
             ..
         } => {
-            m(ret)
+            type_params.iter().any(|p| m(&ctx.table.param(*p).bound))
+                || m(ret)
                 || positional.iter().chain(optional.iter()).any(m)
                 || named.iter().any(|(_, x, _)| m(x))
         }

@@ -135,7 +135,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     ast::ExprKind::Unary { operand, .. } => Some(*operand),
                     _ => None,
                 });
-                let receiver = read.and_then(|t| self.ctx.get_type_raw(self.unit_id, t));
+                let unit = &self.ctx.bodies.units[self.unit_id.0 as usize];
+                let receiver = self
+                    .active_compound
+                    .and_then(|e| unit.compound_receivers.get(&e).copied())
+                    .or_else(|| read.and_then(|t| self.ctx.get_type_raw(self.unit_id, t)));
                 self.extension_access = self.active_compound.map(ExtensionSite::Expression);
                 let v = self.call_extension(
                     cur,

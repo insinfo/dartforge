@@ -1,5 +1,6 @@
 //! The code generation engine on the command line: `dartforge build` and the
 //! hookup of the engine in `compile-js` (`crates/build`, `docs/BUILD-MOTOR.md`).
+use dartforge_build::on_disk::WithoutEngine;
 use dartforge_build::query::NoDb;
 use dartforge_build::{Demand, Engine, EngineOptions, UpdateContext};
 use dartforge_elements::config::PackageConfig;
@@ -66,22 +67,36 @@ pub fn detect(input: &Path, packages: Option<&Path>) -> Option<(PathBuf, Package
 }
 
 /// One pass of the engine (`compile-js`): the program loaded without the
-/// generated files plays the role of `BuildStep.resolver`.
+/// generated files plays the role of `BuildStep.resolver`. With the generated
+/// sources comes the engine's report, if it ran.
+///
+/// Without a complete package list there is no engine, and the Dart compiler
+/// does not need one: the generation is empty, the loader reads the generated
+/// files that are on the disk, and a warning says so when the program reads
+/// one of them (DF-BUILD-005). Any other error is an error.
 pub fn generate_once(
     root: &Path,
     cfg: &PackageConfig,
     cfg_path: &Path,
     program: &dartforge_elements::model::Program,
     names: &dartforge_intern::Interner,
-) -> Result<(Arc<Generation>, String), String> {
-    let mut m = Engine::new(
-        root,
-        cfg,
-        EngineOptions {
-            persist: dartforge_build::persistence::requested_in_env(),
-            ..EngineOptions::default()
-        },
-    )?;
+) -> Result<(Arc<Generation>, Option<String>), String> {
+    let options = EngineOptions {
+        persist: dartforge_build::persistence::requested_in_env(),
+        ..EngineOptions::default()
+    };
+    let mut m = match Engine::new(root, cfg, options.clone()) {
+        Ok(m) => m,
+        Err(error) => {
+            let Some(without) = WithoutEngine::new(root, cfg, &options)? else {
+                return Err(error);
+            };
+            if let Some(text) = without.warning(program) {
+                eprintln!("{text}");
+            }
+            return Ok((Arc::default(), None));
+        }
+    };
     // Dart builders: through the VM when asked (DARTFORGE_BUILD_DART),
     // otherwise through the native executor.
     attach_executor(
@@ -115,7 +130,7 @@ pub fn generate_once(
             up.rel.failures.len()
         ));
     }
-    Ok((up.generation, text))
+    Ok((up.generation, Some(text)))
 }
 
 /// The compilation of `input` with the project's build engine, if it uses
@@ -136,7 +151,7 @@ pub fn with_generator<R>(
                     names: &dartforge_intern::Interner| {
         let (g, t) = generate_once(&root, &cfg, &cfg_path, program, names)?;
         if let Ok(mut x) = text.lock() {
-            *x = Some(t);
+            *x = t;
         }
         Ok(g)
     };

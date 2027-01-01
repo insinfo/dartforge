@@ -196,6 +196,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.nominal_extension_type(t)
     }
 
+    /// The extension type read from the target of the compound assignment,
+    /// `++` or `--` `e`, the receiver of its operator.
+    pub(crate) fn compound_receiver_type(&self, e: ExprId) -> Option<Ty> {
+        let unit = self.ctx.bodies.units.get(self.unit.0 as usize)?;
+        self.nominal_extension_type(*unit.compound_receivers.get(&e)?)
+    }
+
     pub(crate) fn nominal_extension_type(&self, mut t: TypeId) -> Option<Ty> {
         // A type parameter has the members of its bound.
         let (decl, args) = loop {
@@ -743,10 +750,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         .iter()
                         .map(|p| explicit.get(&p.id).cloned().unwrap_or(Ty::Dynamic))
                         .collect(),
-                    None => params
-                        .iter()
-                        .map(|p| self.default_type_arg(&p.bound))
-                        .collect(),
+                    None => self.ctx.default_type_args(&params),
                 };
                 value_ty(self.ctx, c, args)
             } else {
@@ -935,7 +939,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             )
         };
         forwarded.push("...t$args".into());
-        Some(format!("return {callee}({});", forwarded.join(", ")))
+        let check = self.redirect_check(redir);
+        Some(format!("{check}return {callee}({});", forwarded.join(", ")))
     }
 
     /// The signature before substituting the type arguments of the extension type.

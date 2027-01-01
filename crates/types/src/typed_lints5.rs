@@ -1003,9 +1003,14 @@ impl Js<'_> {
                 table.intern(Type::Intersection {
                     param,
                     bound: the_new_,
+                    nullable: false,
                 })
             }
-            Type::Intersection { param, bound } => {
+            Type::Intersection {
+                param,
+                bound,
+                nullable,
+            } => {
                 if !seen.insert(param) {
                     return t;
                 }
@@ -1013,6 +1018,7 @@ impl Js<'_> {
                 table.intern(Type::Intersection {
                     param,
                     bound: the_new_,
+                    nullable,
                 })
             }
             Type::FutureOr { arg, nullable } => {

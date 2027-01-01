@@ -87,6 +87,7 @@ conflicting_method_and_field
 conflicting_type_variable_and_container
 conflicting_type_variable_and_member
 const_eval_extension_method
+const_eval_extension_type_method
 const_eval_for_element
 const_eval_throws_idbze
 const_eval_type_bool_int
@@ -529,3 +530,10 @@ variable_type_mismatch
 # checks over 1,497 ordinary, application and hosted-library Dart files also
 # match this code exactly (10 diagnostics); unrelated codes remain gated.
 invalid_assignment
+
+# 2026-12-31: the errors of a `part` whose file is a part of another library,
+# and of one written twice, match `dart analyze` 3.6.2 and 3.14.5 (code, place
+# and text) in the 17 forms of address of a part (FE81).
+duplicate_part
+part_of_different_library
+part_of_unnamed_library

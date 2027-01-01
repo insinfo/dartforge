@@ -8,7 +8,7 @@
 //! and reverted (the file goes back to its original text at the end of each
 //! one): the clock runs from detection to the written modules, which is the
 //! session's `compile`.
-use dartforge_dev::generation::{GenerationStage, build_stage};
+use dartforge_dev::generation::{BuildSupport, GenerationStage, build_stage};
 use dartforge_dev::{Report, Session};
 use std::path::{Path, PathBuf};
 
@@ -91,15 +91,16 @@ fn main() {
         None
     } else {
         match build_stage(&input, Some(&packages)) {
-            Some(Ok(e)) => Some(e),
-            Some(Err(e)) => panic!("engine: {e}"),
-            None => panic!("the project uses no builders"),
+            Ok(BuildSupport::Stage(e)) => Some(e),
+            Ok(BuildSupport::Without(_)) => panic!("the package list is not complete"),
+            Ok(BuildSupport::Unused) => panic!("the project uses no builders"),
+            Err(e) => panic!("engine: {e}"),
         }
     };
     let engine = stage.as_ref().map(|e| e.engine());
     let stages: Vec<Box<dyn GenerationStage>> = stage
         .into_iter()
-        .map(|e| Box::new(e) as Box<dyn GenerationStage>)
+        .map(|e| e as Box<dyn GenerationStage>)
         .collect();
     let mut session =
         Session::with_stages(&input, None, Some(&packages), &output, stages).expect("session");
