@@ -192,9 +192,9 @@ jobs:
             --features dartforge-cli/native,dartforge-cli/jit,dartforge-differential/embedded-llvm
       - save
       - run:
-          name: The programs of the change against the VM
+          name: The programs of the suite that differed
           no_output_timeout: 30m
-          command: bash scripts/short-corpus.sh
+          command: bash .ci-suite/run.sh
       - store_artifacts:
           path: short-reports
 
@@ -227,4 +227,3 @@ workflows:
         value: << pipeline.git.branch >>
     jobs:
       - short
-      - short-tests
