@@ -156,6 +156,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
 | N199 continuações do `await` registradas na zona | feito | Resultado errado: a VM registra na zona, no primeiro `await` de cada execução de uma função `async` ou `async*`, um `registerUnaryCallback` e um `registerBinaryCallback`; aqui só o segundo era chamado, também sem nenhum `await`. O estado do `await` é agora um só para `async` e `async*`. Caso: `corpus/native` 836. |
 | N187 chamada de um campo de registro `dynamic` | feito | Queda em programa válido: `r.$1(10)`, com `r` do tipo `dynamic` e um registro como valor, lançava `NoSuchMethodError`. Caso: `corpus/js` 829. |
 | N189 função instanciada com um tipo de função genérico | feito | Resultado errado sem aviso: em `make<U Function<U>(U)>`, as variáveis do argumento ficavam ligadas à função em volta do parâmetro trocado, e o tipo da função obtida saía outro. Caso: `corpus/js` 832. |
+| N188 tipo genérico sem argumentos dentro de um tipo | feito | Resultado errado sem aviso: `Box`, com `class Box<T extends num>`, valia `Box<dynamic>` dentro de um tipo de função, e um tipo de extensão sem argumentos em `is`, `as` e padrões também, em vez de usar o limite do parâmetro. Caso: `corpus/js` 840. |
 
 ## JIT
 

@@ -574,18 +574,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                                 variables: false,
                             };
                             let mut strings = Vec::new();
-                            for i in 0..params.len() {
+                            for x in args.iter() {
                                 sub.text.clear();
-                                match args.get(i) {
-                                    Some(x) => self.write_annotation(
-                                        unit_ast.ty(*x),
-                                        linked_set,
-                                        &mut sub,
-                                    )?,
-                                    None => sub.text.push('D'),
-                                }
-                                r.variables |= sub.variables;
+                                self.write_annotation(unit_ast.ty(*x), linked_set, &mut sub)?;
                                 strings.push(sub.text.clone());
+                            }
+                            r.variables |= sub.variables;
+                            if args.is_empty() {
+                                for b in self.raw_arguments(&params, linked_set.len()) {
+                                    r.variables |= b.variables;
+                                    strings.push(b.text);
+                                }
                             }
                             let mut target = self.type_recipe_under(
                                 self.ctx.erase(this),
@@ -602,23 +601,26 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         }
                         Element::Class(c) => {
                             r.text.push_str(&format!("C{}", self.ctx.id_rti(c)));
-                            let n = self
-                                .ctx
-                                .outline
-                                .classes
+                            let params: &[TypeParamId] = (self.ctx.outline.classes)
                                 .get(c.0 as usize)
-                                .map_or(0, |d| d.type_params.len());
-                            if n > 0 {
+                                .map_or(&[], |d| &d.type_params);
+                            if !params.is_empty() {
                                 r.text.push('<');
-                                for i in 0..n {
+                                for (i, x) in args.iter().enumerate() {
                                     if i > 0 {
                                         r.text.push(',');
                                     }
-                                    match args.get(i) {
-                                        Some(x) => {
-                                            self.write_annotation(unit_ast.ty(*x), linked_set, r)?
+                                    self.write_annotation(unit_ast.ty(*x), linked_set, r)?;
+                                }
+                                // `C` for `C<num>`, with `C<T extends num>`.
+                                if args.is_empty() {
+                                    let raw = self.raw_arguments(params, linked_set.len());
+                                    for (i, b) in raw.iter().enumerate() {
+                                        if i > 0 {
+                                            r.text.push(',');
                                         }
-                                        None => r.text.push('D'),
+                                        r.text.push_str(&b.text);
+                                        r.variables |= b.variables;
                                     }
                                 }
                                 r.text.push('>');
