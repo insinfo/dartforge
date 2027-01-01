@@ -119,7 +119,9 @@ fn event_loop_suspended() -> bool {
 #[cfg(target_arch = "wasm32")]
 fn event_loop_delay_micros() -> f64 {
     match SUSPENDED.with(|s| s.get()) {
-        Some(Some(due)) => due.saturating_duration_since(crate::clock::Instant::now()).as_micros() as f64,
+        Some(Some(due)) => due
+            .saturating_duration_since(crate::clock::Instant::now())
+            .as_micros() as f64,
         Some(None) => f64::INFINITY,
         None => 0.0,
     }
@@ -218,7 +220,10 @@ impl Events {
     fn clock(&mut self) -> (crate::clock::Instant, i64) {
         let now = crate::clock::Instant::now();
         let start = *self.start.get_or_insert(now);
-        (now, i64::try_from(now.duration_since(start).as_millis()).unwrap_or(i64::MAX))
+        (
+            now,
+            i64::try_from(now.duration_since(start).as_millis()).unwrap_or(i64::MAX),
+        )
     }
 
     /// `_Timer._enqueue`: `sent` is the instant of a timer without a delay.
@@ -289,14 +294,28 @@ impl Events {
         if !with_zero && self.timeouts.pop_front().is_none() {
             self.wakeup = None;
         }
-        self.batch = Some(TimerBatch { now, last_seq: self.next_seq, with_zero, ended: false });
+        self.batch = Some(TimerBatch {
+            now,
+            last_seq: self.next_seq,
+            with_zero,
+            ended: false,
+        });
     }
 
     /// The next timer of the batch, whose end it also deals with. After an error the
     /// other timers wait for another message.
     fn next_in_batch(&mut self, threw: bool) -> Option<(i64, i64, i64)> {
-        let &TimerBatch { now, last_seq, with_zero, ended } = self.batch.as_ref()?;
-        let zero = self.zeros.front().map(|(zero, _)| *zero).filter(|zero| zero.1 <= last_seq);
+        let &TimerBatch {
+            now,
+            last_seq,
+            with_zero,
+            ended,
+        } = self.batch.as_ref()?;
+        let zero = self
+            .zeros
+            .front()
+            .map(|(zero, _)| *zero)
+            .filter(|zero| zero.1 <= last_seq);
         if !threw && !ended {
             let expired = self.next_active_timer().filter(|timer| {
                 timer.1 <= last_seq
@@ -313,7 +332,11 @@ impl Events {
                 return zero;
             }
         }
-        if threw && with_zero && !ended && let Some((zero, _)) = self.zeros.pop_front() {
+        if threw
+            && with_zero
+            && !ended
+            && let Some((zero, _)) = self.zeros.pop_front()
+        {
             self.zeros.push_back((zero, crate::clock::Instant::now()));
         }
         self.batch = None;
@@ -519,7 +542,10 @@ pub extern "C" fn dartforge_native_DartForge_Timer_cancel(id: i64) {
     let root = EVENTS.with(|e| {
         let e = &mut *e.borrow_mut();
         let root = e.active.remove(&id)?.root;
-        if e.queue.first_key_value().is_some_and(|(_, first)| *first == id) {
+        if e.queue
+            .first_key_value()
+            .is_some_and(|(_, first)| *first == id)
+        {
             e.notify_event_handler(|| true);
         }
         Some(root)
@@ -550,8 +576,9 @@ pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
     let mut native_poll_budget = 0u8;
     // The last event threw: `_RawReceivePort._handleMessage` and
     // `_Timer._runTimers` did not reach `_runPendingImmediateCallback`, so the
-    // microtasks wait for the next event that ends well.
+    // microtasks wait for the next event that ends well ([`drains_after_error`]).
     let mut threw = false;
+    let drains_after_error = drains_after_error();
     // Whether the message of the timers being served has others to run.
     let mut in_batch = EVENTS.with(|e| e.borrow().batch.is_some());
     loop {
@@ -575,7 +602,7 @@ pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
         }
         // 1. Microtasks, all of them, before any timer; then the other timers of the
         //    same message.
-        if !threw
+        if (!threw || drains_after_error)
             && let Some((root, closure)) = EVENTS.with(|e| e.borrow_mut().immediates.pop_front())
         {
             // Each event in its own native scope: the owners that the Dart ports
@@ -674,7 +701,11 @@ pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
             }
         };
         // The message of a timer without a delay is already there.
-        let now = if with_zero { due } else { crate::clock::Instant::now() };
+        let now = if with_zero {
+            due
+        } else {
+            crate::clock::Instant::now()
+        };
         if now < due {
             // Waits for the deadline, waking earlier if a message arrives.
             if collect_at_event_idle_boundary() {
@@ -787,7 +818,10 @@ mod tests_event_loop_reentry {
         HEAP.with(|heap| {
             let mut heap = heap.borrow_mut();
             heap.collect();
-            assert!(heap.is_live_object(closure), "active callback lost its root");
+            assert!(
+                heap.is_live_object(closure),
+                "active callback lost its root"
+            );
         });
         0
     }
@@ -799,7 +833,9 @@ mod tests_event_loop_reentry {
         let previous_current = CURRENT.with(|current| current.replace((17, 0)));
         let closure = HEAP.with(|heap| heap.borrow_mut().new_closure(123, (0, false), 0, 0));
         HEAP.with(|heap| heap.borrow_mut().set_global_root(MESSAGE_ROOT, closure));
-        CURRENT.with(|current| { current.replace((17, closure)); });
+        CURRENT.with(|current| {
+            current.replace((17, closure));
+        });
         dartforge_native_DartForge_scheduleImmediate(closure);
         let timer = dartforge_native_DartForge_Timer_new(100, closure, 0);
         let was_registered = LIVE_REGISTERED.with(|live| live.get());
@@ -809,7 +845,11 @@ mod tests_event_loop_reentry {
         let error = dartforge_exception_peek_ref();
         HEAP.with(|heap| assert_eq!(heap.borrow().object(error).unwrap().class_id, 1002));
         dartforge_event_loop(never_run);
-        assert_eq!(dartforge_exception_peek_ref(), error, "existing exception was overwritten");
+        assert_eq!(
+            dartforge_exception_peek_ref(),
+            error,
+            "existing exception was overwritten"
+        );
         assert_eq!(CURRENT.with(|current| *current.borrow()), (17, closure));
         assert_eq!(LIVE_REGISTERED.with(|live| live.get()), was_registered);
         EVENTS.with(|events| {
@@ -824,14 +864,17 @@ mod tests_event_loop_reentry {
         });
         dartforge_exception_clear();
         let original_error = allocate_state_error("Original outer exception");
-        with_roots(&[original_error], || dartforge_exception_throw(original_error, 3));
+        with_roots(&[original_error], || {
+            dartforge_exception_throw(original_error, 3)
+        });
         dartforge_event_loop(never_run);
         assert_eq!(dartforge_exception_peek_ref(), original_error);
         dartforge_exception_clear();
         // Leave only the message root. Its lifetime must not have been erased
         // by a refused nested dispatch, even after the queued roots are gone.
         dartforge_native_DartForge_Timer_cancel(timer);
-        let queued_root = EVENTS.with(|events| events.borrow_mut().immediates.pop_front().unwrap().0);
+        let queued_root =
+            EVENTS.with(|events| events.borrow_mut().immediates.pop_front().unwrap().0);
         release_root(queued_root);
         HEAP.with(|heap| {
             let mut heap = heap.borrow_mut();
@@ -842,10 +885,19 @@ mod tests_event_loop_reentry {
             assert!(!heap.is_live_object(closure));
         });
         drop(guard);
-        assert!(EventLoopGuard::enter().is_some(), "refusal corrupted the outer guard");
-        CURRENT.with(|current| { current.replace(previous_current); });
-        EVENTS.with(|events| { events.replace(previous_events); });
-        HEAP.with(|heap| { heap.replace(previous_heap); });
+        assert!(
+            EventLoopGuard::enter().is_some(),
+            "refusal corrupted the outer guard"
+        );
+        CURRENT.with(|current| {
+            current.replace(previous_current);
+        });
+        EVENTS.with(|events| {
+            events.replace(previous_events);
+        });
+        HEAP.with(|heap| {
+            heap.replace(previous_heap);
+        });
     }
 
     #[test]
@@ -854,10 +906,13 @@ mod tests_event_loop_reentry {
             let previous_heap = HEAP.with(|heap| heap.replace(Heap::new(true)));
             let previous_events = EVENTS.with(|events| events.replace(Events::default()));
             EXECUTED.with(|executed| executed.borrow_mut().clear());
-            if arc { HEAP.with(|heap| heap.borrow_mut().enable_arc()); }
+            if arc {
+                HEAP.with(|heap| heap.borrow_mut().enable_arc());
+            }
             let mut closures = Vec::new();
             for code in [123, 456] {
-                let closure = HEAP.with(|heap| heap.borrow_mut().new_closure(code, (0, false), 0, 0));
+                let closure =
+                    HEAP.with(|heap| heap.borrow_mut().new_closure(code, (0, false), 0, 0));
                 dartforge_native_DartForge_scheduleImmediate(closure);
                 closures.push(closure);
             }
@@ -866,8 +921,12 @@ mod tests_event_loop_reentry {
             assert_eq!(dartforge_exception_pending(), 0);
             assert!(!EVENT_LOOP_ACTIVE.with(|active| active.get()));
             EVENTS.with(|events| assert!(events.borrow().immediates.is_empty()));
-            EVENTS.with(|events| { events.replace(previous_events); });
-            HEAP.with(|heap| { heap.replace(previous_heap); });
+            EVENTS.with(|events| {
+                events.replace(previous_events);
+            });
+            HEAP.with(|heap| {
+                heap.replace(previous_heap);
+            });
         }
     }
 }
@@ -1002,7 +1061,13 @@ mod tests_event_errors {
             assert!(h.is_live_object(trace));
             assert!(h.is_live_object(error));
         });
-        materialize(&Portable::List(vec![Portable::Str("error".into()), Portable::Str("trace".into())]).to_graph())
+        materialize(
+            &Portable::List(vec![
+                Portable::Str("error".into()),
+                Portable::Str("trace".into()),
+            ])
+            .to_graph(),
+        )
     }
 
     fn closure(code: i64) -> i64 {
@@ -1030,7 +1095,8 @@ mod tests_event_errors {
 
     fn expire_timers() {
         EVENTS.with(|e| {
-            e.borrow_mut().start = crate::clock::Instant::now().checked_sub(std::time::Duration::from_secs(1));
+            e.borrow_mut().start =
+                crate::clock::Instant::now().checked_sub(std::time::Duration::from_secs(1));
         });
     }
 
@@ -1040,9 +1106,14 @@ mod tests_event_errors {
             std::thread::spawn(move || {
                 HEAP.with(|h| {
                     h.replace(Heap::new(true));
-                    if arc { h.borrow_mut().enable_arc(); }
+                    if arc {
+                        h.borrow_mut().enable_arc();
+                    }
                 });
-                HELPERS.with(|h| h.borrow_mut().insert("_dartforgeDescribeError".into(), describe as usize));
+                HELPERS.with(|h| {
+                    h.borrow_mut()
+                        .insert("_dartforgeDescribeError".into(), describe as usize)
+                });
                 let (send, receive) = std::sync::mpsc::channel();
                 let listener = open_native_port(std::sync::Arc::new(move |_, g| {
                     send.send(g.to_portable()).unwrap();
@@ -1059,16 +1130,29 @@ mod tests_event_errors {
                 LOG.with(|log| assert_eq!(*log.borrow(), [1, 2, 3, 4, 6, 5, 7]));
                 assert_eq!(dartforge_exception_pending(), 0);
                 // The periodic one stays active without being scheduled.
-                EVENTS.with(|e| assert_eq!((e.borrow().active.len(), e.borrow().queue.len() + e.borrow().zeros.len()), (2, 1)));
+                EVENTS.with(|e| {
+                    assert_eq!(
+                        (
+                            e.borrow().active.len(),
+                            e.borrow().queue.len() + e.borrow().zeros.len()
+                        ),
+                        (2, 1)
+                    )
+                });
                 let reports: Vec<_> = receive.try_iter().collect();
                 assert_eq!(reports.len(), 4);
                 for report in reports {
                     let items = report.list().unwrap();
-                    assert_eq!((items[0].str(), items[1].str()), (Some("error"), Some("trace")));
+                    assert_eq!(
+                        (items[0].str(), items[1].str()),
+                        (Some("error"), Some("trace"))
+                    );
                 }
                 close_native_port(listener);
                 shut_down_isolate();
-            }).join().unwrap();
+            })
+            .join()
+            .unwrap();
         }
     }
 
@@ -1083,7 +1167,9 @@ mod tests_event_errors {
             LOG.with(|log| assert_eq!(*log.borrow(), [7]));
             dartforge_exception_clear();
             shut_down_isolate();
-        }).join().unwrap();
+        })
+        .join()
+        .unwrap();
     }
 }
 

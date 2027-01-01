@@ -890,7 +890,7 @@ fn emit_ir_internal(
     let t_hir = Instant::now();
     let mut hir_module = lower::lower_program(&ctx);
     hir_module.program_ids = ctx.program_ids();
-    hir_module.program_shapes = ctx.record_shapes.clone();
+    hir_module.program_shapes = ctx.record_shapes[ctx.sdk_shapes..].to_vec();
     if !prune {
         hir_module.constant_slots = lower::constants::slots(&ctx, &hir_module);
         llvm::refresh::add_deleted_values(&mut hir_module.constant_slots, previous_enum_values);

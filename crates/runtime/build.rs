@@ -67,6 +67,7 @@ const FRAGMENTS: &[&str] = &[
     "regexp",
     // The Unicode data of those expressions, measured on the VM.
     "regexp_tables",
+    "regexp_tables_es2025",
     // P2 (α): operators on dynamic/num (a stopgap until P5).
     "dispatch",
     // δ (P5c): method tables and lookup by selector for the SDK from source.

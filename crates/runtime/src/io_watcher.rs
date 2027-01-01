@@ -34,7 +34,12 @@
 // link does not ask for it.
 
 /// The `FileSystemEvent` bits (and the internal ones of `_FileSystemWatcher`).
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", windows))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    windows
+))]
 #[allow(dead_code)]
 mod fs_event {
     pub const CREATE: i64 = 1 << 0;
@@ -44,6 +49,8 @@ mod fs_event {
     pub const MODIFY_ATTRIBUTES: i64 = 1 << 4;
     pub const DELETE_SELF: i64 = 1 << 5;
     pub const IS_DIRECTORY: i64 = 1 << 6;
+    /// The path is the target of a move (3.14).
+    pub const MOVED_TO: i64 = 1 << 7;
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -90,7 +97,12 @@ mod notification {
 /// `FileSystemWatcher::IsSupported`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_FileSystemWatcher_IsSupported() -> u8 {
-    u8::from(cfg!(any(target_os = "linux", target_os = "android", target_os = "macos", windows)))
+    u8::from(cfg!(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    )))
 }
 
 /// `FileSystemWatcher::Init`: the inotify descriptor, non-blocking; throws the
@@ -123,7 +135,12 @@ pub extern "C" fn dartforge_native_FileSystemWatcher_InitWatcher() -> i64 {
             }
         }
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    )))]
     {
         throw_os_error(&OsError::invalid_argument());
         0
@@ -149,7 +166,13 @@ pub extern "C" fn dartforge_native_FileSystemWatcher_CloseWatcher(id: i64) {
 /// always `IN_DELETE_SELF | IN_MOVE_SELF`); throws the `OSError`. inotify does not
 /// watch subdirectories: `recursive` is ignored, as in the VM.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_FileSystemWatcher_WatchPath(id: i64, _ns: i64, file_path: i64, events: i64, recursive: u8) -> i64 {
+pub extern "C" fn dartforge_native_FileSystemWatcher_WatchPath(
+    id: i64,
+    _ns: i64,
+    file_path: i64,
+    events: i64,
+    recursive: u8,
+) -> i64 {
     let name = utf8_of_string(file_path);
     if let Err(e) = checked_name(&name) {
         throw_os_error(&e);
@@ -218,7 +241,12 @@ pub extern "C" fn dartforge_native_FileSystemWatcher_WatchPath(id: i64, _ns: i64
             }
         }
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    )))]
     {
         let _ = (id, name, events, recursive);
         throw_os_error(&OsError::invalid_argument());
@@ -244,7 +272,12 @@ pub extern "C" fn dartforge_native_FileSystemWatcher_UnwatchPath(id: i64, file_p
         let _ = id;
         fsevents::stop(file_path);
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    )))]
     let _ = (id, file_path);
 }
 
@@ -299,6 +332,65 @@ const EVENT_READ_SIZE: usize = 4096;
 /// none, which ends the `_listenOnSocket` read loop); throws the `OSError`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_FileSystemWatcher_ReadEvents(id: i64, file_path: i64) -> i64 {
+    ready_events(id, file_path, Layout::V36)
+}
+
+/// The same events for the libraries of Dart 3.14 (`native_sdk/3.14/io/file_patch.dart`).
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_native_DartForge_FileSystemWatcher_events(
+    id: i64,
+    file_path: i64,
+) -> i64 {
+    ready_events(id, file_path, Layout::V314)
+}
+
+/// The finalizer of `_WatchedPath` (`FileSystemWatcher::DestroyWatch` of Dart 3.14): an
+/// isolate that ends with the path still watched. A path already released is ignored.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_file_watch_destroy(file_path: i64) {
+    if cfg!(any(windows, target_os = "macos")) {
+        dartforge_native_FileSystemWatcher_UnwatchPath(0, file_path);
+    }
+}
+
+/// How the library of the program reads an event.
+#[derive(Clone, Copy, PartialEq)]
+enum Layout {
+    /// `[flags, cookie, path, is the target of a move, path id]`.
+    V36,
+    /// `[flags, cookie, path, path id]`: the target of a move is a flag, a write to
+    /// an open file counts as a modification on Linux, and macOS has no cookie.
+    V314,
+}
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    windows
+))]
+fn event_of(layout: Layout, flags: i64, cookie: i64, text: i64, target: bool, path_id: i64) -> i64 {
+    match layout {
+        Layout::V36 => dart_fixed_list(&[
+            dart_int(flags),
+            dart_int(cookie),
+            text,
+            dart_bool(target),
+            dart_int(path_id),
+        ]),
+        Layout::V314 => {
+            let moved = flags & fs_event::MOVER != 0 && target;
+            let flags = if moved {
+                flags | fs_event::MOVED_TO
+            } else {
+                flags
+            };
+            dart_fixed_list(&[dart_int(flags), dart_int(cookie), text, dart_int(path_id)])
+        }
+    }
+}
+
+fn ready_events(id: i64, file_path: i64, layout: Layout) -> i64 {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         use inotify::*;
@@ -315,7 +407,8 @@ pub extern "C" fn dartforge_native_FileSystemWatcher_ReadEvents(id: i64, file_pa
         let mut p = 0;
         while p + EVENT_SIZE <= read_list {
             let field = |i: usize| u32::from_ne_bytes(buf[p + i..p + i + 4].try_into().unwrap());
-            let (wd, mask, cookie, size) = (field(0) as i32, field(4), field(8), field(12) as usize);
+            let (wd, mask, cookie, size) =
+                (field(0) as i32, field(4), field(8), field(12) as usize);
             let name = &buf[p + EVENT_SIZE..(p + EVENT_SIZE + size).min(read_list)];
             p += EVENT_SIZE + size;
             if mask & IN_IGNORED != 0 {
@@ -323,15 +416,24 @@ pub extern "C" fn dartforge_native_FileSystemWatcher_ReadEvents(id: i64, file_pa
             }
             let name = &name[..name.iter().position(|&c| c == 0).unwrap_or(name.len())];
             let event = with_roots(&events, || {
-                let text = if size > 0 { allocate_str(&String::from_utf8_lossy(name)) } else { 0 };
+                let text = if size > 0 {
+                    allocate_str(&String::from_utf8_lossy(name))
+                } else {
+                    0
+                };
                 with_roots(&[text], || {
-                    dart_fixed_list(&[
-                        dart_int(inotify_mask(mask)),
-                        dart_int(i64::from(cookie)),
+                    let mut flags = inotify_mask(mask);
+                    if layout == Layout::V314 && mask & IN_MODIFY != 0 {
+                        flags |= fs_event::MODIFY_CONTENT;
+                    }
+                    event_of(
+                        layout,
+                        flags,
+                        i64::from(cookie),
                         text,
-                        dart_bool(mask & IN_MOVED_TO != 0),
-                        dart_int(i64::from(wd)),
-                    ])
+                        mask & IN_MOVED_TO != 0,
+                        i64::from(wd),
+                    )
                 })
             });
             events.push(event);
@@ -353,9 +455,13 @@ pub extern "C" fn dartforge_native_FileSystemWatcher_ReadEvents(id: i64, file_pa
         let mut events: Vec<i64> = Vec::new();
         let mut p = 0;
         while p + HEADER <= buf.len() {
-            let (next_offset, action, size) = (field(p) as usize, field(p + 4), field(p + 8) as usize);
+            let (next_offset, action, size) =
+                (field(p) as usize, field(p + 4), field(p + 8) as usize);
             let end = (p + HEADER + size).min(buf.len());
-            let name: Vec<u16> = buf[p + HEADER..end].chunks_exact(2).map(|b| u16::from_ne_bytes([b[0], b[1]])).collect();
+            let name: Vec<u16> = buf[p + HEADER..end]
+                .chunks_exact(2)
+                .map(|b| u16::from_ne_bytes([b[0], b[1]]))
+                .collect();
             let mask = match action {
                 FILE_ACTION_ADDED => fs_event::CREATE,
                 FILE_ACTION_REMOVED => fs_event::DELETE,
@@ -366,9 +472,10 @@ pub extern "C" fn dartforge_native_FileSystemWatcher_ReadEvents(id: i64, file_pa
             let event = with_roots(&events, || {
                 let text = allocate_str(&String::from_utf16_lossy(&name));
                 with_roots(&[text], || {
-                    // Cookie 1 and "is target" true for all, like the VM: Dart
-                    // pairs the renames.
-                    dart_fixed_list(&[dart_int(mask), dart_int(1), text, dart_bool(true), dart_int(file_path)])
+                    // Cookie 1 for all, like the VM: Dart pairs the renames. "Is
+                    // target" is true for all in 3.6 and right in 3.14.
+                    let target = layout == Layout::V36 || action == FILE_ACTION_RENAMED_NEW_NAME;
+                    event_of(layout, mask, 1, text, target, file_path)
                 })
             });
             events.push(event);
@@ -409,17 +516,29 @@ pub extern "C" fn dartforge_native_FileSystemWatcher_ReadEvents(id: i64, file_pa
             let event = with_roots(&events, || {
                 let text = allocate_str(&String::from_utf8_lossy(name));
                 with_roots(&[text], || {
-                    // Cookie 1 and "is target" true, like the VM.
-                    dart_fixed_list(&[dart_int(mask), dart_int(1), text, dart_bool(true), dart_int(file_path)])
+                    // Cookie 1 and "is target" true, like the VM of 3.6.
+                    event_of(
+                        layout,
+                        mask,
+                        i64::from(layout == Layout::V36),
+                        text,
+                        true,
+                        file_path,
+                    )
                 })
             });
             events.push(event);
         }
         with_roots(&events, || dart_fixed_list(&events))
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    )))]
     {
-        let _ = (id, file_path);
+        let _ = (id, file_path, layout == Layout::V314);
         dart_fixed_list(&[])
     }
 }
@@ -516,7 +635,10 @@ mod fsevents {
             // SAFETY: valid C path; each symbol has FSEvents' documented
             // signature.
             unsafe {
-                let h = dlopen(c"/System/Library/Frameworks/CoreServices.framework/CoreServices".as_ptr(), 1);
+                let h = dlopen(
+                    c"/System/Library/Frameworks/CoreServices.framework/CoreServices".as_ptr(),
+                    1,
+                );
                 if h.is_null() {
                     return None;
                 }
@@ -526,11 +648,15 @@ mod fsevents {
                 };
                 Some(Functions {
                     create: std::mem::transmute::<*mut c_void, _>(s(c"FSEventStreamCreate")?),
-                    schedule: std::mem::transmute::<*mut c_void, _>(s(c"FSEventStreamScheduleWithRunLoop")?),
+                    schedule: std::mem::transmute::<*mut c_void, _>(s(
+                        c"FSEventStreamScheduleWithRunLoop",
+                    )?),
                     start: std::mem::transmute::<*mut c_void, _>(s(c"FSEventStreamStart")?),
                     drain: std::mem::transmute::<*mut c_void, _>(s(c"FSEventStreamFlushSync")?),
                     stop: std::mem::transmute::<*mut c_void, _>(s(c"FSEventStreamStop")?),
-                    invalidate: std::mem::transmute::<*mut c_void, _>(s(c"FSEventStreamInvalidate")?),
+                    invalidate: std::mem::transmute::<*mut c_void, _>(s(
+                        c"FSEventStreamInvalidate",
+                    )?),
                     free: std::mem::transmute::<*mut c_void, _>(s(c"FSEventStreamRelease")?),
                 })
             }
@@ -581,7 +707,10 @@ mod fsevents {
                 })
                 .map_err(|e| super::OsError::of(&e))?;
             let run_loop = rx.recv().map_err(|_| super::OsError::invalid_argument())?;
-            Ok(Box::new(Watcher { run_loop, thread_handle: Some(thread_handle) }))
+            Ok(Box::new(Watcher {
+                run_loop,
+                thread_handle: Some(thread_handle),
+            }))
         }
 
         /// `AddPath`: the pipe, the real path and the stream; returns the path id
@@ -594,14 +723,34 @@ mod fsevents {
             // The real path (`realpath`): FSEvents delivers already resolved paths
             // (`/private/var/…` for `/var/…`).
             let raw = std::ffi::OsStr::from_bytes(file_path);
-            let real = std::fs::canonicalize(raw).map(|p| p.as_os_str().as_bytes().to_vec()).unwrap_or_else(|_| file_path.to_vec());
-            let c = std::ffi::CString::new(real.clone()).map_err(|_| super::OsError::invalid_argument())?;
+            let real = std::fs::canonicalize(raw)
+                .map(|p| p.as_os_str().as_bytes().to_vec())
+                .unwrap_or_else(|_| file_path.to_vec());
+            let c = std::ffi::CString::new(real.clone())
+                .map_err(|_| super::OsError::invalid_argument())?;
             // SAFETY: `c` is a valid C string.
-            let text = unsafe { CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), K_CF_STRING_ENCODING_UTF8) };
-            let no = Box::into_raw(Box::new(No { base: real.len(), text, read_side, write_side, recursive, stream: std::ptr::null() }));
-            DESCRIPTORS.lock().unwrap_or_else(|e| e.into_inner()).insert(no as i64, read_side);
-            let mut context =
-                StreamContext { version: 0, info: no.cast(), retain: std::ptr::null(), release: Some(free_node), description: std::ptr::null() };
+            let text = unsafe {
+                CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), K_CF_STRING_ENCODING_UTF8)
+            };
+            let no = Box::into_raw(Box::new(No {
+                base: real.len(),
+                text,
+                read_side,
+                write_side,
+                recursive,
+                stream: std::ptr::null(),
+            }));
+            DESCRIPTORS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(no as i64, read_side);
+            let mut context = StreamContext {
+                version: 0,
+                info: no.cast(),
+                retain: std::ptr::null(),
+                release: Some(free_node),
+                description: std::ptr::null(),
+            };
             // SAFETY: the FSEvents functions with the documented types; the node
             // lives until the context's `release` (the stream freed).
             unsafe {
@@ -629,12 +778,18 @@ mod fsevents {
         /// `Stop`: schedules the stop on the loop itself and waits for the thread.
         fn drop(&mut self) {
             let run_loop = self.run_loop as Ref;
-            let mut context =
-                TimerContext { version: 0, info: run_loop as *mut c_void, retain: std::ptr::null(), release: std::ptr::null(), description: std::ptr::null() };
+            let mut context = TimerContext {
+                version: 0,
+                info: run_loop as *mut c_void,
+                retain: std::ptr::null(),
+                release: std::ptr::null(),
+                description: std::ptr::null(),
+            };
             // SAFETY: the loop is retained until here; the timer copies the
             // context.
             unsafe {
-                let t = CFRunLoopTimerCreate(std::ptr::null(), 0.0, 0.0, 0, 0, stop_loop, &mut context);
+                let t =
+                    CFRunLoopTimerCreate(std::ptr::null(), 0.0, 0.0, 0, 0, stop_loop, &mut context);
                 CFRunLoopAddTimer(run_loop, t, kCFRunLoopCommonModes);
                 CFRelease(t);
                 CFRunLoopWakeUp(run_loop);
@@ -665,13 +820,22 @@ mod fsevents {
 
     /// The read descriptor of path `id`, if it is still watched.
     pub fn read_descriptor(id: i64) -> Option<i32> {
-        DESCRIPTORS.lock().unwrap_or_else(|e| e.into_inner()).get(&id).copied()
+        DESCRIPTORS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+            .copied()
     }
 
     /// `UnwatchPath`: stops and frees the stream (the context's `release` frees
     /// the node and closes the pipe's write end).
     pub fn stop(id: i64) {
-        if DESCRIPTORS.lock().unwrap_or_else(|e| e.into_inner()).remove(&id).is_none() {
+        if DESCRIPTORS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id)
+            .is_none()
+        {
             return;
         }
         let Ok(f) = functions() else { return };
@@ -698,7 +862,14 @@ mod fsevents {
     /// The stream's *callback*, on the watcher thread: each event becomes a record
     /// in the pipe (the path relative to the watched one; outside recursive mode,
     /// only those of the directory itself).
-    extern "C" fn on_event(_stream: Ref, info: *mut c_void, n: usize, paths: *mut c_void, flag_bits: *const u32, _ids: *const u64) {
+    extern "C" fn on_event(
+        _stream: Ref,
+        info: *mut c_void,
+        n: usize,
+        paths: *mut c_void,
+        flag_bits: *const u32,
+        _ids: *const u64,
+    ) {
         use std::os::unix::ffi::OsStrExt;
         // SAFETY: `info` is the live node (the stream keeps it); `paths` and
         // `flag_bits` have `n` items.
@@ -706,7 +877,12 @@ mod fsevents {
         let paths = paths as *const *const c_char;
         for i in 0..n {
             // SAFETY: see above.
-            let (c, flags) = unsafe { (std::ffi::CStr::from_ptr(*paths.add(i)).to_bytes(), *flag_bits.add(i)) };
+            let (c, flags) = unsafe {
+                (
+                    std::ffi::CStr::from_ptr(*paths.add(i)).to_bytes(),
+                    *flag_bits.add(i),
+                )
+            };
             let exists = std::fs::symlink_metadata(std::ffi::OsStr::from_bytes(c)).is_ok();
             let mut rest = &c[no.base.min(c.len())..];
             if !rest.is_empty() {
@@ -731,7 +907,10 @@ mod fsevents {
         let exists = u32::from_ne_bytes(r[..4].try_into().unwrap()) != 0;
         let flags = u32::from_ne_bytes(r[4..8].try_into().unwrap());
         let file_path = &r[8..];
-        let name = &file_path[..file_path.iter().position(|&b| b == 0).unwrap_or(file_path.len())];
+        let name = &file_path[..file_path
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(file_path.len())];
         let mut mask = 0;
         if flags & ITEM_RENAMED != 0 {
             mask |= if name.is_empty() {

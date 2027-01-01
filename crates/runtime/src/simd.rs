@@ -31,12 +31,16 @@ fn simd_bytes(h: i64) -> [u8; 16] {
 
 fn f32x4_of(h: i64) -> [f32; 4] {
     let b = simd_bytes(h);
-    std::array::from_fn(|i| f32::from_ne_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]))
+    std::array::from_fn(|i| {
+        f32::from_ne_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]])
+    })
 }
 
 fn i32x4_of(h: i64) -> [i32; 4] {
     let b = simd_bytes(h);
-    std::array::from_fn(|i| i32::from_ne_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]))
+    std::array::from_fn(|i| {
+        i32::from_ne_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]])
+    })
 }
 
 fn f64x2_of(h: i64) -> [f64; 2] {
@@ -78,6 +82,30 @@ fn simd_min<T: PartialOrd>(a: T, b: T) -> T {
 }
 fn simd_max<T: PartialOrd>(a: T, b: T) -> T {
     if a > b { a } else { b }
+}
+
+/// Whether the SIMD classes are those of Dart 3.14.
+fn simd_of_3_14() -> bool {
+    library_since(3, 14)
+}
+
+/// `min` and `max` of one lane since 3.14, those of IEEE 754: a NaN wins, `-0.0` is
+/// below `0.0`. Before it they are the ternaries.
+fn ieee_min<T: PartialOrd + Copy + Into<f64>>(a: T, b: T) -> T {
+    let (x, y): (f64, f64) = (a.into(), b.into());
+    if x.is_nan() || !y.is_nan() && (x < y || x == y && x.is_sign_negative()) {
+        a
+    } else {
+        b
+    }
+}
+fn ieee_max<T: PartialOrd + Copy + Into<f64>>(a: T, b: T) -> T {
+    let (x, y): (f64, f64) = (a.into(), b.into());
+    if x.is_nan() || !y.is_nan() && (x > y || x == y && x.is_sign_positive()) {
+        a
+    } else {
+        b
+    }
 }
 
 /// The `clamp` of one lane, `max(min(v, upper), lower)`, like the VM's
@@ -184,11 +212,19 @@ pub extern "C" fn dartforge_native_Float32x4_div(a: i64, b: i64) -> i64 {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Float32x4_min(a: i64, b: i64) -> i64 {
-    f32x4_binary(a, b, simd_min)
+    if simd_of_3_14() {
+        f32x4_binary(a, b, ieee_min)
+    } else {
+        f32x4_binary(a, b, simd_min)
+    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Float32x4_max(a: i64, b: i64) -> i64 {
-    f32x4_binary(a, b, simd_max)
+    if simd_of_3_14() {
+        f32x4_binary(a, b, ieee_max)
+    } else {
+        f32x4_binary(a, b, simd_max)
+    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Float32x4_negate(a: i64) -> i64 {
@@ -218,7 +254,9 @@ pub extern "C" fn dartforge_native_Float32x4_scale(a: i64, s: f64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Float32x4_clamp(a: i64, lo: i64, hi: i64) -> i64 {
     let (a, lo, hi) = (f32x4_of(a), f32x4_of(lo), f32x4_of(hi));
-    new_f32x4(std::array::from_fn(|i| clamp_hint(a[i], lo[i], hi[i], f32::is_sign_negative)))
+    new_f32x4(std::array::from_fn(|i| {
+        clamp_hint(a[i], lo[i], hi[i], f32::is_sign_negative)
+    }))
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Float32x4_cmpequal(a: i64, b: i64) -> i64 {
@@ -283,7 +321,11 @@ pub extern "C" fn dartforge_native_Float32x4_setW(a: i64, v: f64) -> i64 {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Float32x4_getSignMask(a: i64) -> i64 {
-    f32x4_of(a).iter().enumerate().map(|(i, x)| i64::from(x.to_bits() >> 31) << i).sum()
+    f32x4_of(a)
+        .iter()
+        .enumerate()
+        .map(|(i, x)| i64::from(x.to_bits() >> 31) << i)
+        .sum()
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Float32x4_shuffle(a: i64, m: i64) -> i64 {
@@ -411,7 +453,11 @@ pub extern "C" fn dartforge_native_Int32x4_setFlagW(a: i64, b: u8) -> i64 {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Int32x4_getSignMask(a: i64) -> i64 {
-    i32x4_of(a).iter().enumerate().map(|(i, x)| i64::from((*x as u32) >> 31) << i).sum()
+    i32x4_of(a)
+        .iter()
+        .enumerate()
+        .map(|(i, x)| i64::from((*x as u32) >> 31) << i)
+        .sum()
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Int32x4_shuffle(a: i64, m: i64) -> i64 {
@@ -480,11 +526,19 @@ pub extern "C" fn dartforge_native_Float64x2_div(a: i64, b: i64) -> i64 {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Float64x2_min(a: i64, b: i64) -> i64 {
-    f64x2_binary(a, b, simd_min)
+    if simd_of_3_14() {
+        f64x2_binary(a, b, ieee_min)
+    } else {
+        f64x2_binary(a, b, simd_min)
+    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Float64x2_max(a: i64, b: i64) -> i64 {
-    f64x2_binary(a, b, simd_max)
+    if simd_of_3_14() {
+        f64x2_binary(a, b, ieee_max)
+    } else {
+        f64x2_binary(a, b, simd_max)
+    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Float64x2_negate(a: i64) -> i64 {
@@ -505,7 +559,9 @@ pub extern "C" fn dartforge_native_Float64x2_scale(a: i64, s: f64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Float64x2_clamp(a: i64, lo: i64, hi: i64) -> i64 {
     let (a, lo, hi) = (f64x2_of(a), f64x2_of(lo), f64x2_of(hi));
-    new_f64x2(std::array::from_fn(|i| clamp_hint(a[i], lo[i], hi[i], f64::is_sign_negative)))
+    new_f64x2(std::array::from_fn(|i| {
+        clamp_hint(a[i], lo[i], hi[i], f64::is_sign_negative)
+    }))
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Float64x2_getX(a: i64) -> f64 {
@@ -569,7 +625,9 @@ pub extern "C" fn dartforge_native_TypedData_SetFloat64x2(this: i64, off: i64, v
 /// recognized `[]`).
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_typed_index_simd(this: i64, i: i64) -> i64 {
-    let Some((t, p)) = element(this, i) else { return 0 };
+    let Some((t, p)) = element(this, i) else {
+        return 0;
+    };
     let mut b = [0u8; 16];
     // SAFETY: `p` is element `i < len` (16 bytes) of the live list.
     unsafe { std::ptr::copy_nonoverlapping(p, b.as_mut_ptr(), 16) };
@@ -585,15 +643,19 @@ fn percent_f(x: f64) -> String {
     if x.is_nan() {
         "nan".to_string()
     } else if x.is_infinite() {
-        if x > 0.0 { "inf".to_string() } else { "-inf".to_string() }
+        if x > 0.0 {
+            "inf".to_string()
+        } else {
+            "-inf".to_string()
+        }
     } else {
         format!("{x:.6}")
     }
 }
 
 /// The text of a SIMD value (the VM's `Object.toString`): `[x, y, z, w]` with
-/// `%f` for `Float32x4`/`Float64x2` and `%08x` for `Int32x4`; `None` for other
-/// values.
+/// `%f` for `Float32x4`/`Float64x2` and `%08x` for `Int32x4`, or `V128` since 3.14;
+/// `None` for other values.
 fn simd_string(h: i64) -> Option<String> {
     if !crate::layout::is_object(h) {
         return None;
@@ -603,11 +665,19 @@ fn simd_string(h: i64) -> Option<String> {
         x.is_live_object(h).then(|| x.header(h).class_id)
     })?;
     let e = |c: i32| c == cid;
-    if e(CID_FLOAT32X4) {
-        let v: Vec<String> = f32x4_of(h).iter().map(|x| percent_f(f64::from(*x))).collect();
+    if crate::layout::cid::is_simd(cid) && simd_of_3_14() {
+        Some("V128".to_string())
+    } else if e(CID_FLOAT32X4) {
+        let v: Vec<String> = f32x4_of(h)
+            .iter()
+            .map(|x| percent_f(f64::from(*x)))
+            .collect();
         Some(format!("[{}]", v.join(", ")))
     } else if e(CID_INT32X4) {
-        let v: Vec<String> = i32x4_of(h).iter().map(|x| format!("{:08x}", *x as u32)).collect();
+        let v: Vec<String> = i32x4_of(h)
+            .iter()
+            .map(|x| format!("{:08x}", *x as u32))
+            .collect();
         Some(format!("[{}]", v.join(", ")))
     } else if e(CID_FLOAT64X2) {
         let v: Vec<String> = f64x2_of(h).iter().map(|x| percent_f(*x)).collect();

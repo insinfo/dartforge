@@ -20,7 +20,7 @@
 // Layout of `Dart_CObject` (C, 64 bits): `type` (int32) at 0 and the union at 8,
 // with 40 bytes; the fields of each variant follow the header.
 
-use std::ffi::{c_char, CStr, CString};
+use std::ffi::{CStr, CString, c_char};
 
 const KNULL: i32 = 0;
 const KBOOL: i32 = 1;
@@ -91,7 +91,11 @@ type HandleFinalizer = extern "C" fn(usize, usize);
 ///
 /// # Safety
 /// `p` points to a valid `Dart_CObject` of the caller.
-unsafe fn read_cobject(p: *const u8, external: &mut Vec<(usize, usize)>, depth: usize) -> Option<Portable> {
+unsafe fn read_cobject(
+    p: *const u8,
+    external: &mut Vec<(usize, usize)>,
+    depth: usize,
+) -> Option<Portable> {
     if p.is_null() || depth > 10_000 {
         return None;
     }
@@ -133,7 +137,11 @@ unsafe fn read_cobject(p: *const u8, external: &mut Vec<(usize, usize)>, depth: 
                     return None;
                 }
                 let bytes = n as usize * element_size(t);
-                let copy = if bytes == 0 { Vec::new() } else { std::slice::from_raw_parts(data, bytes).to_vec() };
+                let copy = if bytes == 0 {
+                    Vec::new()
+                } else {
+                    std::slice::from_raw_parts(data, bytes).to_vec()
+                };
                 if ty != KTYPED_DATA {
                     let pair = *(v.add(24) as *const usize);
                     let finalizer = *(v.add(32) as *const usize);
@@ -143,8 +151,14 @@ unsafe fn read_cobject(p: *const u8, external: &mut Vec<(usize, usize)>, depth: 
                 }
                 Portable::Typed(t, copy)
             }
-            KSEND_PORT => Portable::FromRuntime { cid: crate::layout::cid::SEND_PORT, id: *(v as *const i64) },
-            KCAPABILITY => Portable::FromRuntime { cid: crate::layout::cid::CAPABILITY, id: *(v as *const i64) },
+            KSEND_PORT => Portable::FromRuntime {
+                cid: crate::layout::cid::SEND_PORT,
+                id: *(v as *const i64),
+            },
+            KCAPABILITY => Portable::FromRuntime {
+                cid: crate::layout::cid::CAPABILITY,
+                id: *(v as *const i64),
+            },
             // The address arrives as an `int`; the finalizer stays with C (the VM
             // only calls it if the message is not delivered).
             KNATIVE_POINTER => Portable::Int(*(v as *const i64)),
@@ -155,7 +169,10 @@ unsafe fn read_cobject(p: *const u8, external: &mut Vec<(usize, usize)>, depth: 
 
 /// Whether `port` exists (open in some isolate or service).
 fn port_exists(port: i64) -> bool {
-    rec().lock().unwrap_or_else(|e| e.into_inner()).contains_key(&port)
+    rec()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(&port)
 }
 
 /// `Dart_PostCObject(port_id, message)`.
@@ -247,7 +264,11 @@ impl CObjectArena {
                     p
                 }
                 Portable::Bytes(b) | Portable::Typed(_, b) => {
-                    let t = if let Portable::Typed(t, _) = v { *t } else { TYPE_UINT8 };
+                    let t = if let Portable::Typed(t, _) = v {
+                        *t
+                    } else {
+                        TYPE_UINT8
+                    };
                     let p = self.new(KTYPED_DATA);
                     *(p.add(8) as *mut i32) = typed_data_of_type(t);
                     *(p.add(16) as *mut isize) = (b.len() / element_size(t).max(1)) as isize;
@@ -257,7 +278,11 @@ impl CObjectArena {
                     p
                 }
                 Portable::FromRuntime { cid, id } => {
-                    let p = self.new(if *cid == crate::layout::cid::CAPABILITY { KCAPABILITY } else { KSEND_PORT });
+                    let p = self.new(if *cid == crate::layout::cid::CAPABILITY {
+                        KCAPABILITY
+                    } else {
+                        KSEND_PORT
+                    });
                     *(p.add(8) as *mut i64) = *id;
                     p
                 }
@@ -269,9 +294,11 @@ impl CObjectArena {
 type NativePortHandler = extern "C" fn(i64, *mut u8);
 
 /// The open native ports: id → queue of the thread that serves them.
-fn native_ports() -> &'static std::sync::Mutex<crate::hash::HashMap<i64, std::sync::mpsc::Sender<(i64, Graph)>>> {
-    static T: std::sync::OnceLock<std::sync::Mutex<crate::hash::HashMap<i64, std::sync::mpsc::Sender<(i64, Graph)>>>> =
-        std::sync::OnceLock::new();
+fn native_ports()
+-> &'static std::sync::Mutex<crate::hash::HashMap<i64, std::sync::mpsc::Sender<(i64, Graph)>>> {
+    static T: std::sync::OnceLock<
+        std::sync::Mutex<crate::hash::HashMap<i64, std::sync::mpsc::Sender<(i64, Graph)>>>,
+    > = std::sync::OnceLock::new();
     T.get_or_init(Default::default)
 }
 
@@ -281,7 +308,11 @@ fn native_ports() -> &'static std::sync::Mutex<crate::hash::HashMap<i64, std::sy
 /// # Safety
 /// `name` is null or a C string; `handler` is `void(Dart_Port, Dart_CObject*)`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dartforge_api_new_native_port(name: *const c_char, handler: usize, _concurrent: bool) -> i64 {
+pub unsafe extern "C" fn dartforge_api_new_native_port(
+    name: *const c_char,
+    handler: usize,
+    _concurrent: bool,
+) -> i64 {
     if handler == 0 {
         return 0;
     }
@@ -289,14 +320,19 @@ pub unsafe extern "C" fn dartforge_api_new_native_port(name: *const c_char, hand
         "native port".to_owned()
     } else {
         // SAFETY: guaranteed by the caller.
-        unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned()
+        unsafe { CStr::from_ptr(name) }
+            .to_string_lossy()
+            .into_owned()
     };
     // SAFETY: the signature of `Dart_NativeMessageHandler`.
     let handler: NativePortHandler = unsafe { std::mem::transmute(handler) };
     let (tx, rx) = std::sync::mpsc::channel::<(i64, Graph)>();
     let queue = std::sync::Mutex::new(tx.clone());
     let port = open_native_port(std::sync::Arc::new(move |port, graph| {
-        let _ = queue.lock().unwrap_or_else(|e| e.into_inner()).send((port, graph));
+        let _ = queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send((port, graph));
     }));
     let created = std::thread::Builder::new().name(name).spawn(move || {
         for (port, graph) in rx {
@@ -309,14 +345,21 @@ pub unsafe extern "C" fn dartforge_api_new_native_port(name: *const c_char, hand
         close_native_port(port);
         return 0;
     }
-    native_ports().lock().unwrap_or_else(|e| e.into_inner()).insert(port, tx);
+    native_ports()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(port, tx);
     port
 }
 
 /// `Dart_CloseNativePort(native_port_id)`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_api_close_native_port(port: i64) -> bool {
-    let Some(tx) = native_ports().lock().unwrap_or_else(|e| e.into_inner()).remove(&port) else {
+    let Some(tx) = native_ports()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&port)
+    else {
         return false;
     };
     close_native_port(port);
@@ -332,14 +375,22 @@ fn native_api_functions() -> [(&'static str, usize); 4] {
         ("Dart_PostCObject", dartforge_api_post_cobject as usize),
         ("Dart_PostInteger", dartforge_api_post_integer as usize),
         ("Dart_NewNativePort", dartforge_api_new_native_port as usize),
-        ("Dart_CloseNativePort", dartforge_api_close_native_port as usize),
+        (
+            "Dart_CloseNativePort",
+            dartforge_api_close_native_port as usize,
+        ),
     ]
 }
 
 /// `DartNativeApiFunctionPointer(name)`: the address of the native API function.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartNativeApiFunctionPointer(name: i64) -> i64 {
-    let name = HEAP.with(|h| h.borrow().text(name).map(|t| t.to_dart_string()).unwrap_or_default());
+    let name = HEAP.with(|h| {
+        h.borrow()
+            .text(name)
+            .map(|t| t.to_dart_string())
+            .unwrap_or_default()
+    });
     match native_api_functions().iter().find(|(n, _)| *n == name) {
         Some((_, f)) => *f as i64,
         None => {
@@ -350,17 +401,19 @@ pub extern "C" fn dartforge_native_DartNativeApiFunctionPointer(name: i64) -> i6
 }
 
 /// The version of the DL API (`DART_API_DL_MAJOR_VERSION`/`MINOR`) of the
-/// reference VM.
-const DL_API_VERSION: (i32, i32) = (2, 5);
+/// reference VM: 2.5 in 3.6.2 and 2.7 in 3.14.5.
+fn dl_api_version() -> (i32, i32) {
+    (2, if library_since(3, 14) { 7 } else { 5 })
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartApiDLMajorVersion() -> i64 {
-    i64::from(DL_API_VERSION.0)
+    i64::from(dl_api_version().0)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartApiDLMinorVersion() -> i64 {
-    i64::from(DL_API_VERSION.1)
+    i64::from(dl_api_version().1)
 }
 
 /// `DartApiEntry { const char* name; void (*function)(void); }`.
@@ -384,11 +437,22 @@ fn api_data() -> usize {
     *DATA.get_or_init(|| {
         let mut entries: Vec<ApiEntry> = native_api_functions()
             .iter()
-            .map(|(n, f)| ApiEntry { name: CString::new(*n).expect("C name").into_raw(), function: *f })
+            .map(|(n, f)| ApiEntry {
+                name: CString::new(*n).expect("C name").into_raw(),
+                function: *f,
+            })
             .collect();
-        entries.push(ApiEntry { name: std::ptr::null(), function: 0 });
+        entries.push(ApiEntry {
+            name: std::ptr::null(),
+            function: 0,
+        });
         let functions = Box::leak(entries.into_boxed_slice()).as_ptr();
-        let data = Box::leak(Box::new(ApiData { larger: DL_API_VERSION.0, minor: DL_API_VERSION.1, functions }));
+        let (larger, minor) = dl_api_version();
+        let data = Box::leak(Box::new(ApiData {
+            larger,
+            minor,
+            functions,
+        }));
         data as *const ApiData as usize
     })
 }

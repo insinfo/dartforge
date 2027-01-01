@@ -61,8 +61,12 @@ pub struct Context<'a> {
     pub fixed_sdk_ids: Option<std::sync::Arc<IdTable>>,
     /// The record shapes with a named field of the program (P3): number of
     /// positionals and the names, sorted — each one is a record "class"
-    /// with id `SHAPE_BASE_ID + index`.
+    /// with id `SHAPE_BASE_ID + index`. Those of the compiled SDK come first, in
+    /// the order of its table ([`IdTable::shapes`]): the program and the SDK
+    /// module give the same id to the same shape.
     pub record_shapes: Vec<(usize, Vec<String>)>,
+    /// How many of `record_shapes` belong to the compiled SDK.
+    pub sdk_shapes: usize,
     /// Directory of the entry library: the `file:` libraries are
     /// named by the path relative to it (stable across machines).
     root: Option<std::path::PathBuf>,
@@ -84,6 +88,8 @@ pub struct Context<'a> {
     /// `dart.library.<name>` of the destination's SDK layout: present libraries,
     /// each with its `supported` flag (`sdk_module::library_support`).
     pub library_support: std::collections::HashMap<String, bool>,
+    /// The libraries are those of Dart 3.14 or newer, whose SIMD classes changed.
+    pub since_3_14: bool,
     /// Production AOT (`--optimize`, or the production profile of the SDK):
     /// the platform constants of the target fold (`lower/platform.rs`).
     /// Development and the JIT read them at run time.
@@ -445,6 +451,7 @@ impl<'a> Context<'a> {
             class_ids: Vec::new(),
             fixed_sdk_ids: None,
             record_shapes: Vec::new(),
+            sdk_shapes: 0,
             root,
             sdk_library: false,
             enum_pattern_identity_enabled: std::env::var("DARTFORGE_NO_ENUM_PATTERN_IDENTITY")
@@ -455,6 +462,7 @@ impl<'a> Context<'a> {
             enable_asserts: true,
             product: false,
             library_support: std::collections::HashMap::new(),
+            since_3_14: false,
             production: false,
             compiled: program.libraries.iter().map(|l| !l.is_sdk).collect(),
             in_module: program.libraries.iter().map(|l| !l.is_sdk).collect(),
@@ -483,68 +491,9 @@ impl<'a> Context<'a> {
             dwarf: false,
             stack_trace: false,
         };
-        // Record shapes with a named field: literals, patterns and types of
-        // all the units of the program (the whole set, before the
-        // lowering — an untyped access `r.x` tests all those that have `x`).
-        let mut shapes = std::collections::BTreeSet::new();
-        for u in &program.units {
-            if program.library(u.library).is_sdk {
-                continue;
-            }
-            for e in &u.ast.exprs {
-                if let dartforge_frontend::ast::ExprKind::Record {
-                    positional, named, ..
-                } = &e.kind
-                    && !named.is_empty()
-                {
-                    let mut n: Vec<String> = named
-                        .iter()
-                        .map(|(k, _)| interner.resolve(k.sym).to_string())
-                        .collect();
-                    n.sort();
-                    shapes.insert((positional.len(), n));
-                }
-            }
-            for p in &u.ast.patterns {
-                if let dartforge_frontend::ast::PatternKind::Record { fields } = &p.kind {
-                    let mut npos = 0;
-                    let mut n = Vec::new();
-                    for f in fields.iter() {
-                        match f.name {
-                            Some(k) => n.push(interner.resolve(k.sym).to_string()),
-                            None => {
-                                // `:x` — the name is that of the variable inside the field.
-                                let text = &u.source[f.span.start..f.span.end];
-                                if text.trim_start().starts_with(':')
-                                    && let Some(s) = pattern_variable_name(&u.ast, f.pattern)
-                                {
-                                    n.push(interner.resolve(s).to_string());
-                                } else {
-                                    npos += 1;
-                                }
-                            }
-                        }
-                    }
-                    if !n.is_empty() {
-                        n.sort();
-                        shapes.insert((npos, n));
-                    }
-                }
-            }
-            for t in &u.ast.types {
-                if let dartforge_frontend::ast::TypeKind::Record { positional, named } = &t.kind
-                    && !named.is_empty()
-                {
-                    let mut n: Vec<String> = named
-                        .iter()
-                        .map(|(k, _)| interner.resolve(k.sym).to_string())
-                        .collect();
-                    n.sort();
-                    shapes.insert((positional.len(), n));
-                }
-            }
-        }
-        ctx.record_shapes = shapes.into_iter().collect();
+        ctx.record_shapes = record_shapes_of(program, interner, |_| true)
+            .into_iter()
+            .collect();
         ctx.number_classes();
         ctx
     }
@@ -552,9 +501,10 @@ impl<'a> Context<'a> {
     /// Turns on the source SDK (P5c): the libraries of the destination's
     /// `source_libraries` get a compiled body and classes with ids.
     pub fn with_source_sdk(mut self) -> Self {
+        let sources = crate::sdk_module::source_libraries_of(self.program);
         for (i, l) in self.program.libraries.iter().enumerate() {
             if let Some(name) = l.uri.strip_prefix("dart:")
-                && crate::sdk_module::source_libraries().contains(&name)
+                && sources.contains(&name)
             {
                 self.compiled[i] = true;
             }
@@ -591,7 +541,8 @@ impl<'a> Context<'a> {
         self.number_classes();
         // The new shapes come after the live ones; one that vanished from the
         // program stays, because a record of it may be alive.
-        let mut own = std::mem::replace(&mut self.record_shapes, shapes);
+        let mut own = self.record_shapes.split_off(self.sdk_shapes);
+        self.record_shapes.extend(shapes);
         own.retain(|shape| !self.record_shapes.contains(shape));
         self.record_shapes.append(&mut own);
         self
@@ -784,6 +735,7 @@ impl<'a> Context<'a> {
                     }
                 }
                 next = table.next_item;
+                self.shapes_of_the_sdk_first(&table.shapes);
             }
             None => {
                 let sdk = sdk_class_ids(program, self.interner, &self.compiled);
@@ -808,6 +760,7 @@ impl<'a> Context<'a> {
                     }
                 }
                 next = next.max(sdk.next_item);
+                self.shapes_of_the_sdk_first(&sdk.shapes);
             }
         }
         keys.sort();
@@ -895,6 +848,48 @@ impl<'a> Context<'a> {
             return relative_library_name(rel);
         }
         l.uri.clone()
+    }
+
+    /// Puts the shapes of the compiled SDK at the start of `record_shapes`.
+    fn shapes_of_the_sdk_first(&mut self, sdk: &[(usize, Vec<String>)]) {
+        if sdk.is_empty() {
+            return;
+        }
+        self.record_shapes.retain(|shape| !sdk.contains(shape));
+        self.record_shapes.splice(0..0, sdk.iter().cloned());
+        self.sdk_shapes = sdk.len();
+    }
+
+    /// The positions in `record_shapes` of the shapes that this module defines
+    /// (class, method table, `toString`, `==` and `hashCode`): in the compiled
+    /// SDK, the module of `dart:core` has all of its own; the program has the
+    /// ones that the SDK lacks.
+    pub fn defined_shapes(&self) -> std::ops::Range<usize> {
+        if !self.sdk_library {
+            self.sdk_shapes..self.record_shapes.len()
+        } else if self
+            .library_of("dart:core")
+            .is_some_and(|core| self.library_in_module(core))
+        {
+            0..self.sdk_shapes
+        } else {
+            0..0
+        }
+    }
+
+    /// The unit where the functions of the shapes are lowered.
+    pub fn shape_unit(&self) -> Option<UnitId> {
+        let library = if self.sdk_library {
+            self.library_of("dart:core")
+        } else {
+            self.entry_lib
+        };
+        self.program.library(library?).units.first().copied()
+    }
+
+    fn library_of(&self, uri: &str) -> Option<LibraryId> {
+        let at = self.program.libraries.iter().position(|l| l.uri == uri)?;
+        Some(LibraryId(at as u32))
     }
 
     /// Class id of the record shape `(npos, names)`, if the program has it.
@@ -1203,17 +1198,24 @@ impl<'a> Context<'a> {
 pub struct IdTable {
     pub ids: std::collections::HashMap<(String, String), u32>,
     pub next_item: u32,
+    /// The record shapes with a named field of the SDK, in the order of their ids
+    /// ([`Context::record_shapes`]).
+    pub shapes: Vec<(usize, Vec<String>)>,
 }
 
 impl IdTable {
-    /// The table as text: one `id\tlibrary\tclass` line per class and
-    /// a last `proximo\t<n>` line.
+    /// The table as text: one `id\tlibrary\tclass` line per class, one
+    /// `shape\tpositionals\tnames` line per record shape and a last
+    /// `proximo\t<n>` line.
     pub fn to_text(&self) -> String {
         let mut v: Vec<_> = self.ids.iter().collect();
         v.sort_by_key(|(_, id)| **id);
         let mut t = String::new();
         for ((lib, name), id) in v {
             t.push_str(&format!("{id}\t{lib}\t{name}\n"));
+        }
+        for (positional, names) in &self.shapes {
+            t.push_str(&format!("shape\t{positional}\t{}\n", names.join(",")));
         }
         t.push_str(&format!("proximo\t{}\n", self.next_item));
         t
@@ -1229,6 +1231,12 @@ impl IdTable {
                 table.next_item = parts.next()?.parse().ok()?;
                 continue;
             }
+            if a == "shape" {
+                let positional = parts.next()?.parse().ok()?;
+                let names = parts.next()?.split(',').map(str::to_string).collect();
+                table.shapes.push((positional, names));
+                continue;
+            }
             let id: u32 = a.parse().ok()?;
             let lib = parts.next()?.to_string();
             let name = parts.next()?.to_string();
@@ -1236,6 +1244,80 @@ impl IdTable {
         }
         (table.next_item > 0).then_some(table)
     }
+}
+
+/// The record shapes with a named field in the libraries that `wanted` accepts:
+/// literals, patterns and types of all their units (the whole set, before the
+/// lowering — an untyped access `r.x` tests all those that have `x`).
+fn record_shapes_of(
+    program: &Program,
+    interner: &Interner,
+    wanted: impl Fn(LibraryId) -> bool,
+) -> std::collections::BTreeSet<(usize, Vec<String>)> {
+    let mut shapes = std::collections::BTreeSet::new();
+    for u in &program.units {
+        // The libraries of Dart 3.6 have no such record.
+        let library = program.library(u.library);
+        if !wanted(u.library)
+            || library.is_sdk
+                && library.features.version() == dartforge_frontend::LanguageVersion::FLOOR
+        {
+            continue;
+        }
+        for e in &u.ast.exprs {
+            if let dartforge_frontend::ast::ExprKind::Record {
+                positional, named, ..
+            } = &e.kind
+                && !named.is_empty()
+            {
+                let mut n: Vec<String> = named
+                    .iter()
+                    .map(|(k, _)| interner.resolve(k.sym).to_string())
+                    .collect();
+                n.sort();
+                shapes.insert((positional.len(), n));
+            }
+        }
+        for p in &u.ast.patterns {
+            if let dartforge_frontend::ast::PatternKind::Record { fields } = &p.kind {
+                let mut npos = 0;
+                let mut n = Vec::new();
+                for f in fields.iter() {
+                    match f.name {
+                        Some(k) => n.push(interner.resolve(k.sym).to_string()),
+                        None => {
+                            // `:x` — the name is that of the variable inside the field.
+                            let text = &u.source[f.span.start..f.span.end];
+                            if text.trim_start().starts_with(':')
+                                && let Some(s) = pattern_variable_name(&u.ast, f.pattern)
+                            {
+                                n.push(interner.resolve(s).to_string());
+                            } else {
+                                npos += 1;
+                            }
+                        }
+                    }
+                }
+                if !n.is_empty() {
+                    n.sort();
+                    shapes.insert((npos, n));
+                }
+            }
+        }
+        for t in &u.ast.types {
+            if let dartforge_frontend::ast::TypeKind::Record { positional, named } = &t.kind
+                && !named.is_empty()
+            {
+                let mut n: Vec<String> = named
+                    .iter()
+                    .map(|(k, _)| interner.resolve(k.sym).to_string())
+                    .collect();
+                n.sort();
+                shapes.insert((positional.len(), n));
+            }
+        }
+    }
+    shapes
 }
 
 /// Numbers the classes of the SDK libraries that `compiled` marks, in
@@ -1278,6 +1360,11 @@ pub fn sdk_class_ids(program: &Program, interner: &Interner, compiled: &[bool]) 
         next += 1;
     }
     table.next_item = next;
+    table.shapes = record_shapes_of(program, interner, |lib| {
+        compiled[lib.0 as usize] && program.library(lib).is_sdk
+    })
+    .into_iter()
+    .collect();
     table
 }
 
@@ -1389,5 +1476,22 @@ mod tests {
     fn a_backslash_is_part_of_the_name_of_a_file() {
         assert_eq!(relative_library_name("a\\b.dart"), "a\\b.dart");
         assert_eq!(relative_library_name(".\\foo"), ".\\foo");
+    }
+
+    /// The cache on disk keeps the order of the shapes: it is their id.
+    #[test]
+    fn the_id_table_comes_back_from_its_text() {
+        let mut table = IdTable::default();
+        table.ids.insert(("dart:core".into(), "Uri".into()), 128);
+        table.next_item = 129;
+        assert!(!table.to_text().contains("shape"));
+        table.shapes = vec![
+            (0, vec!["parameters".into(), "value".into()]),
+            (2, vec!["x".into()]),
+        ];
+        let again = IdTable::from_string(&table.to_text()).expect("table");
+        assert_eq!(again.shapes, table.shapes);
+        assert_eq!(again.ids, table.ids);
+        assert_eq!(again.next_item, 129);
     }
 }

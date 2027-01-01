@@ -53,20 +53,27 @@ struct IsolateEntrypoints {
     call: extern "C" fn(i64) -> i64,
 }
 
-static ISOLATE_ENTRYPOINTS: std::sync::Mutex<Option<IsolateEntrypoints>> = std::sync::Mutex::new(None);
+static ISOLATE_ENTRYPOINTS: std::sync::Mutex<Option<IsolateEntrypoints>> =
+    std::sync::Mutex::new(None);
 
 fn isolate_entrypoints() -> Option<IsolateEntrypoints> {
-    *ISOLATE_ENTRYPOINTS.lock().unwrap_or_else(|e| e.into_inner())
+    *ISOLATE_ENTRYPOINTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// `dartforge_register_isolates(prepare, call)`: the program entry hands over the
 /// isolate preparation and the closure call.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_register_isolates(prepare: extern "C" fn(), call: Option<extern "C" fn(i64) -> i64>) {
+pub extern "C" fn dartforge_register_isolates(
+    prepare: extern "C" fn(),
+    call: Option<extern "C" fn(i64) -> i64>,
+) {
     // Without a closure-call capability no preparation pointer is retained.
     // Executable registrations must remain mapped while a worker uses its copy.
-    *ISOLATE_ENTRYPOINTS.lock().unwrap_or_else(|e| e.into_inner()) =
-        call.map(|call| IsolateEntrypoints { prepare, call });
+    *ISOLATE_ENTRYPOINTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = call.map(|call| IsolateEntrypoints { prepare, call });
 }
 
 /// The control state of an isolate.
@@ -93,8 +100,11 @@ thread_local! {
 
 /// Control port → debug name (`Isolate.debugName`), of all live isolates.
 fn isolate_names() -> std::sync::MutexGuard<'static, crate::hash::HashMap<i64, String>> {
-    static N: std::sync::OnceLock<std::sync::Mutex<crate::hash::HashMap<i64, String>>> = std::sync::OnceLock::new();
-    N.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+    static N: std::sync::OnceLock<std::sync::Mutex<crate::hash::HashMap<i64, String>>> =
+        std::sync::OnceLock::new();
+    N.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// The state of this isolate, created the first time (the main one is born this
@@ -147,12 +157,17 @@ fn object_id(h: i64) -> Option<i64> {
         return None;
     }
     let (bits, is_ref_kind) = HEAP.with(|heap| heap.borrow().object(h).and_then(|o| o.first()))?;
-    if is_ref_kind { int_from(crate::heap::Value::Ref(bits)) } else { Some(bits) }
+    if is_ref_kind {
+        int_from(crate::heap::Value::Ref(bits))
+    } else {
+        Some(bits)
+    }
 }
 
 /// Calls function `name` of the `dart:isolate` overlay.
 fn isolate_helper(name: &str) -> usize {
-    helper(name).unwrap_or_else(|| panic!("compiler bug: dart:isolate without a registered `{name}`"))
+    helper(name)
+        .unwrap_or_else(|| panic!("compiler bug: dart:isolate without a registered `{name}`"))
 }
 
 /// Copies `value` to another isolate; `None` if it is not sendable (with the
@@ -211,12 +226,28 @@ mod tests_control_owner {
     use super::*;
 
     fn send_kill(cap: Option<i64>, priority: i64) {
-        let cap = cap.map_or(Portable::Null, |id| Portable::FromRuntime { cid: crate::layout::cid::CAPABILITY, id });
-        let kill = Portable::List(vec![Portable::Int(0), Portable::Int(OOB_KILL), cap, Portable::Int(priority)]);
+        let cap = cap.map_or(Portable::Null, |id| Portable::FromRuntime {
+            cid: crate::layout::cid::CAPABILITY,
+            id,
+        });
+        let kill = Portable::List(vec![
+            Portable::Int(0),
+            Portable::Int(OOB_KILL),
+            cap,
+            Portable::Int(priority),
+        ]);
         let id = with_state(|e| e.control);
-        let port = materialize(&Portable::FromRuntime { cid: crate::layout::cid::SEND_PORT, id }.to_graph());
+        let port = materialize(
+            &Portable::FromRuntime {
+                cid: crate::layout::cid::SEND_PORT,
+                id,
+            }
+            .to_graph(),
+        );
         with_roots(&[port], || {
-            with_control_message(&kill.to_graph(), |msg| dartforge_native_Isolate_sendOOB(port, msg));
+            with_control_message(&kill.to_graph(), |msg| {
+                dartforge_native_Isolate_sendOOB(port, msg)
+            });
         });
     }
 
@@ -238,7 +269,9 @@ mod tests_control_owner {
             assert_eq!(dartforge_exception_pending(), 1);
             assert_eq!(dartforge_exception_catchable(), 0);
             shut_down_isolate();
-        }).join().unwrap();
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
@@ -246,17 +279,23 @@ mod tests_control_owner {
         for arc in [false, true] {
             // Stress: a collection before each allocation.
             let previous = HEAP.with(|h| h.replace(Heap::new(true)));
-            if arc { HEAP.with(|h| h.borrow_mut().enable_arc()); }
+            if arc {
+                HEAP.with(|h| h.borrow_mut().enable_arc());
+            }
             for (bits, tag) in [(1.5_f64.to_bits() as i64, 4), (i64::MAX, 1)] {
                 dartforge_exception_throw(bits, tag);
-                with_unhandled_error(|error, trace, _| HEAP.with(|h| {
-                    let mut h = h.borrow_mut();
-                    h.collect();
-                    assert!(h.is_live_object(error));
-                    assert!(h.is_live_object(trace));
-                }));
+                with_unhandled_error(|error, trace, _| {
+                    HEAP.with(|h| {
+                        let mut h = h.borrow_mut();
+                        h.collect();
+                        assert!(h.is_live_object(error));
+                        assert!(h.is_live_object(trace));
+                    })
+                });
             }
-            HEAP.with(|h| { h.replace(previous); });
+            HEAP.with(|h| {
+                h.replace(previous);
+            });
         }
     }
 
@@ -283,7 +322,9 @@ mod tests_control_owner {
             h.collect();
             assert!(!h.is_live_object(input));
         });
-        HEAP.with(|h| { h.replace(previous); });
+        HEAP.with(|h| {
+            h.replace(previous);
+        });
     }
 
     #[test]
@@ -292,20 +333,21 @@ mod tests_control_owner {
         HEAP.with(|h| h.borrow_mut().enable_arc());
         let input = Portable::Str("input".into()).to_graph();
         let message = Portable::Str("argumento".into()).to_graph();
-        let (input, message, ready_flag) = with_isolate_entry(&input, &message, |input, message, frame| {
-            let ready_flag = HEAP.with(|h| {
-                let mut h = h.borrow_mut();
-                h.collect();
-                assert_eq!(h.text(input).unwrap().to_dart_string(), "input");
-                assert_eq!(h.text(message).unwrap().to_dart_string(), "argumento");
-                let ready_flag = h.allocate_str("pronto");
-                h.set_root(frame, 2, ready_flag);
-                h.collect();
-                assert_eq!(h.text(ready_flag).unwrap().to_dart_string(), "pronto");
-                ready_flag
+        let (input, message, ready_flag) =
+            with_isolate_entry(&input, &message, |input, message, frame| {
+                let ready_flag = HEAP.with(|h| {
+                    let mut h = h.borrow_mut();
+                    h.collect();
+                    assert_eq!(h.text(input).unwrap().to_dart_string(), "input");
+                    assert_eq!(h.text(message).unwrap().to_dart_string(), "argumento");
+                    let ready_flag = h.allocate_str("pronto");
+                    h.set_root(frame, 2, ready_flag);
+                    h.collect();
+                    assert_eq!(h.text(ready_flag).unwrap().to_dart_string(), "pronto");
+                    ready_flag
+                });
+                (input, message, ready_flag)
             });
-            (input, message, ready_flag)
-        });
         HEAP.with(|h| {
             let mut h = h.borrow_mut();
             h.collect();
@@ -313,7 +355,9 @@ mod tests_control_owner {
                 assert!(!h.is_live_object(value));
             }
         });
-        HEAP.with(|h| { h.replace(previous); });
+        HEAP.with(|h| {
+            h.replace(previous);
+        });
     }
 
     #[test]
@@ -346,7 +390,9 @@ mod tests_control_owner {
             assert!(!h.is_live_object(error));
             assert!(!h.is_live_object(trace));
         });
-        HEAP.with(|h| { h.replace(previous); });
+        HEAP.with(|h| {
+            h.replace(previous);
+        });
     }
 
     #[test]
@@ -385,7 +431,9 @@ mod tests_control_owner {
             assert!(!h.is_live_object(received));
         });
         close_isolate_ports();
-        HEAP.with(|h| { h.replace(previous); });
+        HEAP.with(|h| {
+            h.replace(previous);
+        });
     }
 }
 
@@ -401,17 +449,25 @@ fn handle_control_message(msg: i64) {
         }
         (0..h.list_len(msg)).map(|i| h.list_get(msg, i)).collect()
     });
-    let Some(ty) = items.get(1).and_then(|v| int_from(*v)) else { return };
+    let Some(ty) = items.get(1).and_then(|v| int_from(*v)) else {
+        return;
+    };
     let object = |i: usize| match items.get(i) {
         Some(Value::Ref(r)) => *r,
         _ => 0,
     };
     let id = |i: usize| object_id(object(i));
     // The element in a `Ref` position (boxes the scalar of a compact list).
-    let value = |i: usize| items.get(i).map_or(0, |v| HEAP.with(|h| h.borrow_mut().to_ref(*v)));
+    let value = |i: usize| {
+        items
+            .get(i)
+            .map_or(0, |v| HEAP.with(|h| h.borrow_mut().to_ref(*v)))
+    };
     match ty {
         OOB_PAUSE | OOB_RESUME => {
-            let (Some(cap), Some(resume)) = (id(2), id(3)) else { return };
+            let (Some(cap), Some(resume)) = (id(2), id(3)) else {
+                return;
+            };
             with_state(|e| {
                 if cap != e.pause {
                     return;
@@ -444,7 +500,9 @@ fn handle_control_message(msg: i64) {
         }
         OOB_LISTEN_EXIT => {
             let Some(port) = id(2) else { return };
-            let Ok(response) = copy_to_graph(value(3), false) else { return };
+            let Ok(response) = copy_to_graph(value(3), false) else {
+                return;
+            };
             with_state(|e| {
                 e.exit_listeners.retain(|(p, _)| *p != port);
                 e.exit_listeners.push((port, response));
@@ -519,7 +577,10 @@ fn report_error_guarded(error: i64, trace: i64, frame: i64) -> bool {
     let (fatal, listeners) = with_state(|e| (e.errors_fatal, e.error_listeners.clone()));
     // SAFETY: registered by the `dart:isolate` overlay with the signature
     // (`Object?`, `Object?`) → `List<String>`.
-    let describe = { let dart_target: usize = isolate_helper("_dartforgeDescribeError"); move |a0: i64, a1: i64| -> i64 { dart_r2(dart_target, a0, a1) } };
+    let describe = {
+        let dart_target: usize = isolate_helper("_dartforgeDescribeError");
+        move |a0: i64, a1: i64| -> i64 { dart_r2(dart_target, a0, a1) }
+    };
     let description = describe(error, trace);
     if dartforge_exception_pending() != 0 {
         if unwinding_now() {
@@ -530,7 +591,10 @@ fn report_error_guarded(error: i64, trace: i64, frame: i64) -> bool {
         let text = HEAP.with(|h| describe_handle(&h.borrow(), error));
         if !listeners.is_empty() {
             let trace = trace_text(trace).unwrap_or_default();
-            notify_error_listeners(&listeners, Portable::List(vec![Portable::Str(text), Portable::Str(trace)]).to_graph());
+            notify_error_listeners(
+                &listeners,
+                Portable::List(vec![Portable::Str(text), Portable::Str(trace)]).to_graph(),
+            );
         } else if fatal {
             eprintln!("Unhandled exception:\n{text}");
         }
@@ -546,13 +610,19 @@ fn report_error_guarded(error: i64, trace: i64, frame: i64) -> bool {
                 }
                 (0..h.list_len(description))
                     .map(|i| match h.list_get(description, i) {
-                        crate::heap::Value::Ref(r) => h.text(r).map(|t| t.to_dart_string()).unwrap_or_default(),
+                        crate::heap::Value::Ref(r) => {
+                            h.text(r).map(|t| t.to_dart_string()).unwrap_or_default()
+                        }
                         _ => String::new(),
                     })
                     .collect()
             });
             let trace = text.get(1).map(String::as_str).unwrap_or("");
-            eprintln!("Unhandled exception:\n{}\n{}", text.first().map(String::as_str).unwrap_or(""), trace.trim_end());
+            eprintln!(
+                "Unhandled exception:\n{}\n{}",
+                text.first().map(String::as_str).unwrap_or(""),
+                trace.trim_end()
+            );
         }
     } else if let Ok(g) = copy_to_graph(description, false) {
         notify_error_listeners(&listeners, g);
@@ -561,7 +631,9 @@ fn report_error_guarded(error: i64, trace: i64, frame: i64) -> bool {
 }
 
 fn notify_error_listeners(listeners: &[i64], report: Graph) {
-    let Some((last, others)) = listeners.split_last() else { return };
+    let Some((last, others)) = listeners.split_last() else {
+        return;
+    };
     for port in others {
         post(*port, report.clone());
     }
@@ -584,6 +656,20 @@ fn shut_down_isolate() {
     }
 }
 
+/// Whether the microtasks run right after an event that threw, as in the VM of
+/// Dart 3.14 (`IsolateMessageHandler::HandleMessage`): in that of 3.6 they wait for
+/// the next event that ends well.
+#[cfg(not(target_arch = "wasm32"))]
+fn drains_after_error() -> bool {
+    library_since(3, 14)
+}
+
+/// The WebAssembly target only compiles the libraries of Dart 3.6.
+#[cfg(target_arch = "wasm32")]
+fn drains_after_error() -> bool {
+    false
+}
+
 /// Whether the event loop goes on after an event that threw: the error is
 /// reported here when it is not fatal or has a listener. A fatal one without a
 /// listener stays pending for whoever started the loop, and so does the unwinding.
@@ -595,7 +681,9 @@ fn goes_on_after_error() -> bool {
     }
     let reports = !unwinding_now()
         && ISOLATE.with(|i| {
-            i.borrow().as_ref().is_some_and(|e| !e.errors_fatal || !e.error_listeners.is_empty())
+            i.borrow()
+                .as_ref()
+                .is_some_and(|e| !e.errors_fatal || !e.error_listeners.is_empty())
         });
     reports && !in_native_scope_if_arc(report_unhandled_error)
 }
@@ -642,7 +730,11 @@ struct IsolateRequest {
 
 /// Materializes the entry and the argument keeping owners until the call returns.
 /// The third slot belongs to the ready message produced by the handling.
-fn with_isolate_entry<R>(input: &Graph, message: &Graph, handle_it: impl FnOnce(i64, i64, i64) -> R) -> R {
+fn with_isolate_entry<R>(
+    input: &Graph,
+    message: &Graph,
+    handle_it: impl FnOnce(i64, i64, i64) -> R,
+) -> R {
     let frame = HEAP.with(|h| h.borrow_mut().push_owning_frame(3));
     let input = materialize(input);
     HEAP.with(|h| h.borrow_mut().set_root(frame, 0, input));
@@ -685,14 +777,28 @@ fn run_isolate(p: IsolateRequest) {
     shut_down_isolate();
 }
 
-fn run_entry_and_loop(p: &IsolateRequest, call: extern "C" fn(i64) -> i64, control: i64, pause: i64, termination: i64) {
+fn run_entry_and_loop(
+    p: &IsolateRequest,
+    call: extern "C" fn(i64) -> i64,
+    control: i64,
+    pause: i64,
+    termination: i64,
+) {
     with_isolate_entry(&p.input, &p.message, |input, message, frame| {
         // SAFETY: registered by the `dart:isolate` overlay with the signatures
         // (`int`, `int`, `int`) → `List` and (`Function`, `Object?`) → `void`.
-        let ready_flag = { let dart_target: usize = isolate_helper("_dartforgeReadyMessage"); move |a0: i64, a1: i64, a2: i64| -> i64 { dart_r3(dart_target, a0, a1, a2) } };
-        let start = { let dart_target: usize = isolate_helper("_dartforgeStartIsolate"); move |a0: i64, a1: i64| { dart_v2(dart_target, a0, a1) } };
+        let ready_flag = {
+            let dart_target: usize = isolate_helper("_dartforgeReadyMessage");
+            move |a0: i64, a1: i64, a2: i64| -> i64 { dart_r3(dart_target, a0, a1, a2) }
+        };
+        let start = {
+            let dart_target: usize = isolate_helper("_dartforgeStartIsolate");
+            move |a0: i64, a1: i64| dart_v2(dart_target, a0, a1)
+        };
         let m = ready_flag(control, pause, termination);
-        if dartforge_exception_pending() != 0 { return; }
+        if dartforge_exception_pending() != 0 {
+            return;
+        }
         HEAP.with(|h| h.borrow_mut().set_root(frame, 2, m));
         if let Ok(g) = copy_to_graph(m, false) {
             post(p.ready_flag, g);
@@ -729,8 +835,12 @@ pub extern "C" fn dartforge_native_Isolate_spawnFunction(
         throw_internal_error("Isolate.spawn without the program entry registered");
         return;
     };
-    let Some(g_input) = copy_to_other_isolate(input) else { return };
-    let Some(g_message) = copy_to_other_isolate(message) else { return };
+    let Some(g_input) = copy_to_other_isolate(input) else {
+        return;
+    };
+    let Some(g_message) = copy_to_other_isolate(message) else {
+        return;
+    };
     let text = |h: i64| HEAP.with(|heap| heap.borrow().text(h).map(|t| t.to_dart_string()));
     let name = text(name).unwrap_or_else(|| format!("{}:spawn()", text(uri).unwrap_or_default()));
     let request = IsolateRequest {
@@ -740,20 +850,30 @@ pub extern "C" fn dartforge_native_Isolate_spawnFunction(
         message: g_message,
         paused: paused != 0,
         errors_fatal: errors_fatal != 0,
-        exit_listener: (exit_listener != 0).then(|| object_id(exit_listener)).flatten(),
-        error_listener: (error_listener != 0).then(|| object_id(error_listener)).flatten(),
+        exit_listener: (exit_listener != 0)
+            .then(|| object_id(exit_listener))
+            .flatten(),
+        error_listener: (error_listener != 0)
+            .then(|| object_id(error_listener))
+            .flatten(),
         name: name.clone(),
     };
-    let created = std::thread::Builder::new().name(name).stack_size(ISOLATE_STACK).spawn(move || {
-        // The allocator's free lists are valid while the isolate runs
-        // (`allocator.rs`); the end of the thread returns them to the system.
-        enable_allocation_cache();
-        run_isolate(request);
-        flush_allocation_cache();
-    });
+    let created = std::thread::Builder::new()
+        .name(name)
+        .stack_size(ISOLATE_STACK)
+        .spawn(move || {
+            // The allocator's free lists are valid while the isolate runs
+            // (`allocator.rs`); the end of the thread returns them to the system.
+            enable_allocation_cache();
+            run_isolate(request);
+            flush_allocation_cache();
+        });
     if let Err(e) = created {
         // The VM answers on the ready port with the error text.
-        post(ready_flag, Portable::Str(format!("Unable to create the isolate thread: {e}")).to_graph());
+        post(
+            ready_flag,
+            Portable::Str(format!("Unable to create the isolate thread: {e}")).to_graph(),
+        );
     }
 }
 
@@ -776,13 +896,25 @@ pub extern "C" fn dartforge_native_Isolate_spawnUri(
     _packages: i64,
     _name: i64,
 ) {
-    let Some(ready_flag) = object_id(ready_flag) else { return };
-    let uri = HEAP.with(|h| h.borrow().text(uri).map(|t| t.to_dart_string()).unwrap_or_default());
+    let Some(ready_flag) = object_id(ready_flag) else {
+        return;
+    };
+    let uri = HEAP.with(|h| {
+        h.borrow()
+            .text(uri)
+            .map(|t| t.to_dart_string())
+            .unwrap_or_default()
+    });
     // The JIT (the host set the script) runs one program per process: the class
     // tables and the RTI belong to the process. See docs/JIT.md.
-    let jit = program_script().lock().unwrap_or_else(|e| e.into_inner()).is_some();
+    let jit = program_script()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some();
     let text = if jit {
-        format!("Isolate.spawnUri({uri}) is not supported by the DartForge JIT: a process runs a single program")
+        format!(
+            "Isolate.spawnUri({uri}) is not supported by the DartForge JIT: a process runs a single program"
+        )
     } else {
         format!("Isolate.spawnUri({uri}) is not supported in a program compiled ahead of time")
     };
@@ -796,7 +928,10 @@ pub extern "C" fn dartforge_native_Isolate_getPortAndCapabilitiesOfCurrentIsolat
     let (c, p, t) = with_state(|e| (e.control, e.pause, e.termination));
     // SAFETY: registered by the `dart:isolate` overlay with the signature (`int`,
     // `int`, `int`) → `List`.
-    let f = { let dart_target: usize = isolate_helper("_dartforgePortAndCapabilities"); move |a0: i64, a1: i64, a2: i64| -> i64 { dart_r3(dart_target, a0, a1, a2) } };
+    let f = {
+        let dart_target: usize = isolate_helper("_dartforgePortAndCapabilities");
+        move |a0: i64, a1: i64, a2: i64| -> i64 { dart_r3(dart_target, a0, a1, a2) }
+    };
     f(c, p, t)
 }
 
@@ -812,12 +947,22 @@ pub extern "C" fn dartforge_native_Isolate_getDebugName(port: i64) -> i64 {
 /// JIT runs, as in `dart run`; in AOT, the executable, as in the VM).
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Isolate_getCurrentRootUriStr() -> i64 {
-    let defined = program_script().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let defined = program_script()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let file_path = match defined {
         Some(b) => path_from_bytes(&b),
-        None => std::env::current_exe().ok().or_else(|| std::env::args_os().next().map(std::path::PathBuf::from)).unwrap_or_default(),
+        None => std::env::current_exe()
+            .ok()
+            .or_else(|| std::env::args_os().next().map(std::path::PathBuf::from))
+            .unwrap_or_default(),
     };
-    let absolute_path = if file_path.is_absolute() { file_path } else { std::env::current_dir().unwrap_or_default().join(file_path) };
+    let absolute_path = if file_path.is_absolute() {
+        file_path
+    } else {
+        std::env::current_dir().unwrap_or_default().join(file_path)
+    };
     HEAP.with(|h| h.borrow_mut().allocate_str(&file_uri(&absolute_path)))
 }
 
@@ -825,7 +970,11 @@ pub extern "C" fn dartforge_native_Isolate_getCurrentRootUriStr() -> i64 {
 /// unreserved set percent-encoded.
 fn file_uri(file_path: &std::path::Path) -> String {
     let text = file_path.to_string_lossy().replace('\\', "/");
-    let mut uri = String::from(if text.starts_with('/') { "file://" } else { "file:///" });
+    let mut uri = String::from(if text.starts_with('/') {
+        "file://"
+    } else {
+        "file:///"
+    });
     for b in text.bytes() {
         if b.is_ascii_alphanumeric() || b"-._~/:".contains(&b) {
             uri.push(char::from(b));
@@ -844,7 +993,9 @@ pub extern "C" fn dartforge_native_Isolate_sendOOB(port: i64, message: i64) {
         throw_argument_error("port is not a SendPort");
         return;
     };
-    let Some(g) = copy_to_other_isolate(message) else { return };
+    let Some(g) = copy_to_other_isolate(message) else {
+        return;
+    };
     post_control(id, g);
     // As the VM's native, which handles the interrupts before it returns: a
     // message to this isolate is served now, and an immediate `kill` unwinds here.
@@ -862,7 +1013,9 @@ pub extern "C" fn dartforge_native_Isolate_exit_(port: i64, message: i64) -> i64
             throw_argument_error("finalMessagePort is not a SendPort");
             return 0;
         };
-        let Some(g) = copy_to_other_isolate(message) else { return 0 };
+        let Some(g) = copy_to_other_isolate(message) else {
+            return 0;
+        };
         post(id, g);
     }
     begin_unwind();
@@ -880,10 +1033,18 @@ mod isolate_registration_tests {
         static PREPARED: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     }
 
-    extern "C" fn prepare_first() { PREPARED.set(1) }
-    extern "C" fn prepare_second() { PREPARED.set(2) }
-    extern "C" fn call_first(value: i64) -> i64 { value + 1 }
-    extern "C" fn call_second(value: i64) -> i64 { value + 1000 }
+    extern "C" fn prepare_first() {
+        PREPARED.set(1)
+    }
+    extern "C" fn prepare_second() {
+        PREPARED.set(2)
+    }
+    extern "C" fn call_first(value: i64) -> i64 {
+        value + 1
+    }
+    extern "C" fn call_second(value: i64) -> i64 {
+        value + 1000
+    }
 
     #[test]
     fn delayed_worker_keeps_validated_registration_after_replacement_and_disable() {

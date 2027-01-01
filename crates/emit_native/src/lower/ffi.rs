@@ -571,6 +571,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             ("NativeCallable", "listener", true) => {
                 ("_dartforgeCallableListener", Redirection::ClassTuple)
             }
+            // Dart 3.14, not implemented: the helper throws, with the name.
+            ("NativeCallable", "isolateGroupBound", true) => {
+                ("_dartforgeCallableGroupBound", Redirection::ClassTuple)
+            }
             ("Struct" | "Union", "create", false) if f.static_ => {
                 ("_dartforgeCompoundCreated", Redirection::DirectOnly)
             }

@@ -1,6 +1,6 @@
 {
   "baseline": "Reviewed SDK3.6.2 selected sources with DartForge native overlays; no version/path check substitutes these content hashes.",
-  "core_fingerprint": "b62b624e7af09f3ff1dfa00fb6facb87ede8da698431779dad0c8e8420a96372",
+  "core_fingerprint": "eb2250479a925e6db47adb6729f9f1b46e6deabceaab83da7e4a3fa7fa7e8b65",
   "schema": 1,
   "units": [
     {
@@ -591,11 +591,6 @@
     {
       "library": "dart:core",
       "role": 3,
-      "source_blake3": "0f98f4965be6acccc6d3a2db7b5b757ff4074ae7116bb727ab5884362ea9fe37"
-    },
-    {
-      "library": "dart:core",
-      "role": 3,
       "source_blake3": "14c37fefd5c738063c6fe4cdc50c715a84ce7b349d22bab9dcc468fc665cbc2c"
     },
     {
@@ -676,6 +671,11 @@
     {
       "library": "dart:core",
       "role": 3,
+      "source_blake3": "9b3d088959e916c1ec7a350c8f3374ab5dfb46ebe1d666c2d3acb93d55eeb5c6"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
       "source_blake3": "a1eaa1562080a89add26249bf1b9af9b65ce6a89882c20bf2e58749bec913d9d"
     },
     {
@@ -711,6 +711,11 @@
     {
       "library": "dart:core",
       "role": 3,
+      "source_blake3": "ce9bc360565f0dd109892f8571f0e9b87b7a66585a02e73e070dbca4b362d95c"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
       "source_blake3": "d030494ff0dd6ea053443b0ce784306640cf22edac2e39ff2b20a00f4a1dcbf6"
     },
     {
@@ -722,11 +727,6 @@
       "library": "dart:core",
       "role": 3,
       "source_blake3": "d844cda02c6617f18de75ad6f036b2bfa5f7ba288dcb9c7eaec26e0c64339e3c"
-    },
-    {
-      "library": "dart:core",
-      "role": 3,
-      "source_blake3": "e25d22da27244168d0bbb851eea66dd433884bbb94ef0f13be6a06d3e3119173"
     },
     {
       "library": "dart:core",
@@ -1096,7 +1096,7 @@
     {
       "library": "dart:isolate",
       "role": 3,
-      "source_blake3": "2544a2c09f3bbbb12e30f758c712f5bf4fea81cd30ff8dfc3a3f4091abbb3f7c"
+      "source_blake3": "37321be3207958935dbaab9c3f8c13ae2106617b64955d0c214fbf86a07e62a8"
     },
     {
       "library": "dart:math",

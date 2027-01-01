@@ -3305,6 +3305,19 @@ pub fn lower_adapters_and_tables(ctx: &Context, module: &mut Module) {
             module.table_functions.insert(id, table_symbol(ctx, cid));
         }
     }
+    // The same for the record shapes of the compiled SDK: nothing registers
+    // them at startup, unlike those of the program.
+    for k in 0..ctx.sdk_shapes {
+        module.table_functions.insert(
+            crate::context::SHAPE_BASE_ID + k as u32,
+            shape_table_symbol(k),
+        );
+    }
+}
+
+/// The function that returns the method table of the record shape `k`.
+fn shape_table_symbol(k: usize) -> String {
+    format!("df.mt.$record.{k}")
 }
 
 /// The function that returns the method table of a class:
@@ -4155,14 +4168,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 }
-/// The record shapes with a named field of the program (`records.rs`) with the
-/// source SDK: each one gets the method table — `toString` and `==`
+/// The record shapes with a named field that this module defines (`records.rs`,
+/// [`Context::defined_shapes`]) with the source SDK: each one gets the method table — `toString` and `==`
 /// (the generated ones), and the members of `Object` — with the adapters.
 pub fn record_shape_tables(ctx: &Context, module: &mut Module) {
-    let Some(u) = ctx
-        .entry_lib
-        .and_then(|l| ctx.program.library(l).units.first().copied())
-    else {
+    let Some(u) = ctx.shape_unit() else {
         return;
     };
     let object = ctx
@@ -4170,7 +4180,7 @@ pub fn record_shape_tables(ctx: &Context, module: &mut Module) {
         .object_class
         .map(|c| method_table(ctx, c))
         .unwrap_or_default();
-    for k in 0..ctx.record_shapes.len() {
+    for k in ctx.defined_shapes() {
         let id = crate::context::SHAPE_BASE_ID + k as u32;
         let base = format!("df.$record.{k}");
         // toString$c
@@ -4216,7 +4226,7 @@ pub fn record_shape_tables(ctx: &Context, module: &mut Module) {
         );
         let r = b.emit_call_with_check(
             Instruction::CallStatic {
-                symbol: super::records::EQUAL_SYMBOL.to_string(),
+                symbol: super::records::equal_symbol(ctx).to_string(),
                 args: vec![recv, other],
                 ret_ty: Type::I1,
             },
@@ -4297,7 +4307,7 @@ pub fn record_shape_tables(ctx: &Context, module: &mut Module) {
         }
         module
             .method_tables
-            .push((id, format!("df.mt.$record.{k}"), table));
+            .push((id, shape_table_symbol(k), table));
     }
 }
 
