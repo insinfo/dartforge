@@ -29,15 +29,18 @@
 
 use crate::body::FnEmitter;
 use dartforge_diagnostics::Span;
+use dartforge_elements::model::UnitId;
 use dartforge_frontend::ast::{
     AssignOp, BinaryOp, CollectionElement, ExprId, ExprKind, ForInTarget, ForInit, StmtKind,
     UnaryOp, VariableList,
 };
 use dartforge_intern::SymbolId;
+use dartforge_types::resolved::Resolved;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 /// The body being emitted and, once asked, its never-negative locals.
 pub(crate) struct NonNegative {
+    unit: UnitId,
     span: Span,
     /// Locals visible when the body starts (parameters, the enclosing
     /// function's locals): never candidates.
@@ -46,8 +49,9 @@ pub(crate) struct NonNegative {
 }
 
 impl NonNegative {
-    pub(crate) fn new(span: Span, outer: HashSet<SymbolId>) -> Self {
+    pub(crate) fn new(unit: UnitId, span: Span, outer: HashSet<SymbolId>) -> Self {
         NonNegative {
+            unit,
             span,
             outer,
             locals: None,
@@ -139,13 +143,16 @@ impl FnEmitter<'_, '_> {
         self.nonnegative_operand(left)
     }
 
-    /// Is `e` never negative in the current body? Every name it reads must
-    /// resolve to a local here: a top-level of the same name used in a
-    /// sibling block of the declaration is not the candidate.
+    /// Is `e` never negative in the current body? The expression of a function
+    /// written in place of its call is in another one, with its own names.
     pub(crate) fn nonnegative_operand(&mut self, e: ExprId) -> bool {
         let Some(state) = self.nonnegative.as_ref() else {
             return false;
         };
+        let at = self.expr(e).span;
+        if self.unit != state.unit || at.start < state.span.start || at.end > state.span.end {
+            return false;
+        }
         if state.locals.is_none() {
             let locals = self.nonnegative_locals(state.span, &state.outer);
             if let Some(s) = self.nonnegative.as_mut() {
@@ -155,22 +162,12 @@ impl FnEmitter<'_, '_> {
         let Some(set) = self.nonnegative.as_ref().and_then(|s| s.locals.as_ref()) else {
             return false;
         };
-        self.never_negative(e, set) && self.names_are_locals(e)
+        self.never_negative(e, set)
     }
 
-    /// Every identifier of `e` resolves to a local of the current scope.
-    fn names_are_locals(&self, e: ExprId) -> bool {
-        match &self.expr(e).kind {
-            ExprKind::Identifier(n) => self.lookup_local(n.sym).is_some(),
-            ExprKind::Parenthesized(x) => self.names_are_locals(*x),
-            ExprKind::Binary { left, right, .. } => {
-                self.names_are_locals(*left) && self.names_are_locals(*right)
-            }
-            ExprKind::Conditional { then, else_, .. } => {
-                self.names_are_locals(*then) && self.names_are_locals(*else_)
-            }
-            _ => true,
-        }
+    /// The identifier `e` resolved to a local of the function.
+    fn names_a_local(&self, e: ExprId) -> bool {
+        matches!(self.common_resolution(e), Some(Resolved::Local(_)))
     }
 
     fn nonnegative_locals(&self, span: Span, outer: &HashSet<SymbolId>) -> HashSet<SymbolId> {
@@ -329,7 +326,9 @@ impl FnEmitter<'_, '_> {
         match &self.expr(e).kind {
             ExprKind::Int(_) => self.int_literal(e).is_some(),
             ExprKind::Parenthesized(x) => self.never_negative(*x, set),
-            ExprKind::Identifier(n) => set.contains(&n.sym),
+            // A candidate is the only local of its name in the body; outside its
+            // scope the name may be a getter.
+            ExprKind::Identifier(n) => set.contains(&n.sym) && self.names_a_local(e),
             ExprKind::Binary { op, left, right } => match op {
                 BinaryOp::Add | BinaryOp::Mul | BinaryOp::TruncDiv => {
                     self.never_negative(*left, set) && self.never_negative(*right, set)
