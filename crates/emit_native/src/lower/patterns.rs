@@ -36,7 +36,7 @@ pub enum Linkage {
     Assign,
 }
 
-/// A `switch` statement driven by the index of an enum value
+/// A `switch` driven by the index of an enum value
 /// (`FnBuilder::enum_switch_plan`): the `(index, case)` pairs, the position of
 /// the `default` clause, and whether the value may be null.
 struct EnumSwitchPlan {
@@ -286,10 +286,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         }
                     },
                 };
-                let (constant, of) = self.named_constant(name.sym).unzip();
-                let step = self.comparison_step(BinaryOp::Eq, |_| constant, of, true);
-                let key = self.match_path(key, step);
-                let ok = self.read_once(key, |b| b.operate(BinaryOp::Eq, c, val_ref, false, span));
+                let identity = self.named_enum_constant(name.sym).and_then(|(class, _)| {
+                    self.enum_identity_with_constant(class, c.clone(), val_ref.clone())
+                });
+                let ok = match identity {
+                    Some(ok) => ok,
+                    None => {
+                        let (constant, of) = self.named_constant(name.sym).unzip();
+                        let step = self.comparison_step(BinaryOp::Eq, |_| constant, of, true);
+                        let key = self.match_path(key, step);
+                        self.read_once(key, |b| b.operate(BinaryOp::Eq, c, val_ref, false, span))
+                    }
+                };
                 self.require(ok, failure);
             }
             PatternKind::Variable { ty, name, .. } => {
@@ -516,23 +524,27 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     return;
                 };
                 let v = self.coerce(val_ref, Type::Ref);
-                let cls = self.emit(
-                    Instruction::CallRuntime {
-                        name: "dartforge_value_class".to_string(),
-                        args: vec![(v.clone(), Type::Ref)],
-                        ret_ty: Type::I64,
-                    },
-                    Type::I64,
-                );
-                let ok = self.emit(
-                    Instruction::ICmp(
-                        ICmpOp::Eq,
-                        cls,
-                        Operand::Constant(Constant::Int(i64::from(id))),
-                    ),
-                    Type::I1,
-                );
-                self.require(ok, failure);
+                // A value whose static type is this very shape needs no test.
+                let shape = self.static_record_shape(self.matched_type(p));
+                if shape.as_ref() != Some(&(npos, sorted.clone())) {
+                    let cls = self.emit(
+                        Instruction::CallRuntime {
+                            name: "dartforge_value_class".to_string(),
+                            args: vec![(v.clone(), Type::Ref)],
+                            ret_ty: Type::I64,
+                        },
+                        Type::I64,
+                    );
+                    let ok = self.emit(
+                        Instruction::ICmp(
+                            ICmpOp::Eq,
+                            cls,
+                            Operand::Constant(Constant::Int(i64::from(id))),
+                        ),
+                        Type::I1,
+                    );
+                    self.require(ok, failure);
+                }
                 let mut k_pos = 0usize;
                 for (name_str, sp, implicit) in field_list {
                     let idx = match name_str {
@@ -565,58 +577,46 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             PatternKind::Record { fields } => {
                 let v = self.coerce(val_ref, Type::Ref);
-                let cls = self.emit(
-                    Instruction::CallRuntime {
-                        name: "dartforge_value_class".to_string(),
-                        args: vec![(v.clone(), Type::Ref)],
-                        ret_ty: Type::I64,
-                    },
-                    Type::I64,
-                );
-                // Positional-only record: the `_Record` class (fixed cid,
-                // `REFS`); a record with names is of another class (that of its shape).
-                let record_cid = i64::from(dartforge_runtime::layout::cid::RECORD);
-                let is_rec = self.emit(
-                    Instruction::ICmp(
-                        ICmpOp::Eq,
-                        cls,
-                        Operand::Constant(Constant::Int(record_cid)),
-                    ),
-                    Type::I1,
-                );
-                self.require(is_rec, failure);
-                let n = self.emit(
-                    Instruction::CallRuntime {
-                        name: "dartforge_native_DartForge_record_numFields".to_string(),
-                        args: vec![(v.clone(), Type::Ref)],
-                        ret_ty: Type::I64,
-                    },
-                    Type::I64,
-                );
-                let ok = self.emit(
-                    Instruction::ICmp(
-                        ICmpOp::Eq,
-                        n,
-                        Operand::Constant(Constant::Int(fields.len() as i64)),
-                    ),
-                    Type::I1,
-                );
-                self.require(ok, failure);
+                let shape = self.static_record_shape(self.matched_type(p));
+                if shape != Some((fields.len(), Vec::new())) {
+                    let cls = self.emit(
+                        Instruction::CallRuntime {
+                            name: "dartforge_value_class".to_string(),
+                            args: vec![(v.clone(), Type::Ref)],
+                            ret_ty: Type::I64,
+                        },
+                        Type::I64,
+                    );
+                    // Positional-only record: the `_Record` class (fixed cid,
+                    // `REFS`); a record with names is of another class (that of its shape).
+                    let record_cid = i64::from(dartforge_runtime::layout::cid::RECORD);
+                    let is_rec = self.emit(
+                        Instruction::ICmp(
+                            ICmpOp::Eq,
+                            cls,
+                            Operand::Constant(Constant::Int(record_cid)),
+                        ),
+                        Type::I1,
+                    );
+                    self.require(is_rec, failure);
+                    // The words of a `_Record`: the number of fields, then the fields
+                    // (`records.rs`).
+                    let n = self.object_word(v.clone(), 0, Type::I64);
+                    let ok = self.emit(
+                        Instruction::ICmp(
+                            ICmpOp::Eq,
+                            n,
+                            Operand::Constant(Constant::Int(fields.len() as i64)),
+                        ),
+                        Type::I1,
+                    );
+                    self.require(ok, failure);
+                }
                 for (i, f) in fields.iter().enumerate() {
                     if !Self::pattern_reads(ast, f.pattern) {
                         continue;
                     }
-                    let x = self.emit(
-                        Instruction::CallRuntime {
-                            name: "dartforge_native_DartForge_record_fieldAt".to_string(),
-                            args: vec![
-                                (v.clone(), Type::Ref),
-                                (Operand::Constant(Constant::Int(i as i64)), Type::I64),
-                            ],
-                            ret_ty: Type::Ref,
-                        },
-                        Type::Ref,
-                    );
+                    let x = self.object_word(v.clone(), i as i64 + 1, Type::Ref);
                     let key = self.match_path(key, Some(format!(".${}", i + 1)));
                     let x = Matched {
                         value: x,
@@ -790,39 +790,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // Tests, in order; the variables of each case live in its scope.
         let mut case_scopes = Vec::with_capacity(cases.len());
         let mut successes = Vec::with_capacity(cases.len());
-        if let Some(plan) = self.enum_switch_plan(ast, value, cases) {
-            // The `switch` over an enum with constant cases: the index of the
-            // value selects the body (`Terminator::Switch`), instead of one
-            // identity test per case, each one reading the constant.
-            let v = self.coerce(v, Type::Ref);
-            let default_target = plan.default_case.map_or(exit, |i| bodies[i]);
-            if plan.nullable {
-                // `null` matches no constant: the `default`, or the exit.
-                let is_null = self.emit(
-                    Instruction::ICmp(ICmpOp::Eq, v.clone(), Operand::Constant(Constant::Int(0))),
-                    Type::I1,
-                );
-                let b_value = self.new_block();
-                self.terminate(Terminator::CondBranch {
-                    cond: is_null,
-                    then_block: default_target,
-                    else_block: b_value,
-                });
-                self.set_block(b_value);
-            }
-            let index = self.emit(
-                Instruction::GetField {
-                    object: v,
-                    index: 0,
-                },
-                Type::I64,
-            );
-            let switch_cases = plan.cases.iter().map(|&(k, i)| (k, bodies[i])).collect();
-            self.terminate(Terminator::Switch {
-                val: index,
-                default: default_target,
-                cases: switch_cases,
-            });
+        let clauses: Vec<_> = cases
+            .iter()
+            .map(|c| (c.pattern, c.guard.is_some()))
+            .collect();
+        if let Some(plan) = self.enum_switch_plan(ast, value, &clauses) {
+            self.emit_enum_switch(&plan, v, &bodies, exit);
             for _ in cases {
                 self.open_scope();
                 successes.push(None);
@@ -974,11 +947,101 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.set_block(exit);
     }
 
-    /// The shape of a `switch` statement that the index of an enum value can
+    /// The `switch` over an enum with constant cases: the index of the value `v`
+    /// selects the body (`Terminator::Switch`), instead of one identity test per
+    /// case, each one reading the constant. A value that no case names goes to
+    /// the `default`, or to `miss`.
+    fn emit_enum_switch(
+        &mut self,
+        plan: &EnumSwitchPlan,
+        v: Operand,
+        bodies: &[BlockId],
+        miss: BlockId,
+    ) {
+        let v = self.coerce(v, Type::Ref);
+        let default_target = plan.default_case.map_or(miss, |i| bodies[i]);
+        if plan.nullable {
+            // `null` matches no constant: the `default`, or the exit.
+            let is_null = self.emit(
+                Instruction::ICmp(ICmpOp::Eq, v.clone(), Operand::Constant(Constant::Int(0))),
+                Type::I1,
+            );
+            let b_value = self.new_block();
+            self.terminate(Terminator::CondBranch {
+                cond: is_null,
+                then_block: default_target,
+                else_block: b_value,
+            });
+            self.set_block(b_value);
+        }
+        let index = self.emit(
+            Instruction::GetField {
+                object: v,
+                index: 0,
+            },
+            Type::I64,
+        );
+        let cases = plan.cases.iter().map(|&(k, i)| (k, bodies[i])).collect();
+        self.terminate(Terminator::Switch {
+            val: index,
+            default: default_target,
+            cases,
+        });
+    }
+
+    /// The indices of the constants of the enum `class` that pattern `p` names
+    /// (`E.a`, `a`, `E.a || E.b`), into `indices`; `None` when it is any other
+    /// pattern.
+    fn enum_pattern_indices(
+        &self,
+        ast: &ast::Ast,
+        p: PatternId,
+        class: ClassId,
+        indices: &mut Vec<i64>,
+    ) -> Option<()> {
+        let (constant_class, index) = match &ast.pattern(p).kind {
+            PatternKind::Parenthesized(x) => {
+                return self.enum_pattern_indices(ast, *x, class, indices);
+            }
+            PatternKind::Or(a, b) => {
+                self.enum_pattern_indices(ast, *a, class, indices)?;
+                return self.enum_pattern_indices(ast, *b, class, indices);
+            }
+            // The parenthesized constant (`const (e)`) is read as a record by
+            // the parser: the general path knows that spelling.
+            PatternKind::Constant(e) if !matches!(ast.expr(*e).kind, ExprKind::Record { .. }) => {
+                super::enums::certified_enum_constant(self.ctx, self.unit_id, *e)?
+            }
+            PatternKind::Variable {
+                ty: None,
+                name,
+                var_: false,
+                final_: false,
+            } if self.ctx.symbol_name(name.sym) != "_" => self.named_enum_constant(name.sym)?,
+            _ => return None,
+        };
+        if constant_class != class {
+            return None;
+        }
+        indices.push(i64::try_from(index).ok()?);
+        Some(())
+    }
+
+    /// Pattern `p` is the bare wildcard `_`, which matches every value.
+    fn is_wildcard(&self, ast: &ast::Ast, p: PatternId) -> bool {
+        match &ast.pattern(p).kind {
+            PatternKind::Wildcard { ty } => ty.is_none(),
+            PatternKind::Variable { ty: None, name, .. } => self.ctx.symbol_name(name.sym) == "_",
+            _ => false,
+        }
+    }
+
+    /// The shape of a `switch` that the index of an enum value can
     /// drive ([`EnumSwitchPlan`]): the value is statically a certified enum
-    /// (`enums::enum_identity_operator`: its `==` is identity) and every case
-    /// is a direct constant of that same enum, without a guard — except a
-    /// `default`, which must be the last clause so that its position in the
+    /// (`enums::enum_identity_operator`: its `==` is identity) and every clause
+    /// (its pattern, and whether it has a guard) names direct constants of that
+    /// same enum, without a guard — except a
+    /// `default` or `_`, which must be the last clause so that its position in the
     /// sequential matching does not matter. A repeated constant keeps its
     /// first case, as the sequential tests would. Under ARC, and with
     /// `DARTFORGE_NO_ENUM_PATTERN_IDENTITY=1`, the general path.
@@ -986,7 +1049,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         &mut self,
         ast: &ast::Ast,
         value: ExprId,
-        cases: &[ast::SwitchCase],
+        cases: &[(Option<PatternId>, bool)],
     ) -> Option<EnumSwitchPlan> {
         if cases.is_empty() || self.ctx.arc_memory || !self.ctx.enum_pattern_identity_enabled {
             return None;
@@ -1006,33 +1069,23 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             default_case: None,
             nullable,
         };
-        for (i, c) in cases.iter().enumerate() {
-            if c.guard.is_some() {
+        for (i, &(pattern, guarded)) in cases.iter().enumerate() {
+            if guarded {
                 return None;
             }
-            let Some(p) = c.pattern else {
+            let Some(p) = pattern.filter(|&p| !self.is_wildcard(ast, p)) else {
                 if i + 1 != cases.len() {
                     return None;
                 }
                 plan.default_case = Some(i);
                 continue;
             };
-            let PatternKind::Constant(e) = &ast.pattern(p).kind else {
-                return None;
-            };
-            // The parenthesized constant (`const (e)`) is read as a record by
-            // the parser: the general path knows that spelling.
-            if matches!(ast.expr(*e).kind, ExprKind::Record { .. }) {
-                return None;
-            }
-            let (constant_class, index) =
-                super::enums::certified_enum_constant(self.ctx, self.unit_id, *e)?;
-            if constant_class != class {
-                return None;
-            }
-            let index = i64::try_from(index).ok()?;
-            if !plan.cases.iter().any(|(k, _)| *k == index) {
-                plan.cases.push((index, i));
+            let mut indices = Vec::new();
+            self.enum_pattern_indices(ast, p, class, &mut indices)?;
+            for index in indices {
+                if !plan.cases.iter().any(|(k, _)| *k == index) {
+                    plan.cases.push((index, i));
+                }
             }
         }
         Some(plan)
@@ -1052,6 +1105,22 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let ty = self.expression_repr(expr_id).unwrap_or(Type::Ref);
         let join = self.new_block();
         let mut entries = Vec::new();
+        let clauses: Vec<_> = (cases.iter())
+            .map(|c| (Some(c.pattern), c.guard.is_some()))
+            .collect();
+        if let Some(plan) = self.enum_switch_plan(ast, value, &clauses) {
+            let bodies: Vec<BlockId> = cases.iter().map(|_| self.new_block()).collect();
+            let miss = self.new_block();
+            self.emit_enum_switch(&plan, v, &bodies, miss);
+            for (c, &body) in cases.iter().zip(&bodies) {
+                self.set_block(body);
+                self.open_scope();
+                self.switch_case_value(ast, c.body, ty, join, &mut entries);
+                self.close_scope();
+            }
+            self.set_block(miss);
+            return self.finish_switch_expression(ty, join, entries);
+        }
         let (v, outer) = self.open_match(v, value);
         for c in cases.iter() {
             let next_item = self.new_block();
@@ -1071,22 +1140,47 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let ok = self.lower_expr(ast, g);
                 self.require(ok, next_item);
             }
-            let r = self.lower_expr(ast, c.body);
-            if !self.is_terminated() {
-                let r = if matches!(self.operand_type(&r), Type::Void) {
-                    Operand::Constant(Constant::Null)
-                } else {
-                    self.coerce(r, ty)
-                };
-                if !self.is_terminated() {
-                    entries.push((self.current_block, r));
-                    self.terminate(Terminator::Branch(join));
-                }
-            }
+            self.switch_case_value(ast, c.body, ty, join, &mut entries);
             self.close_scope();
             self.set_block(next_item);
         }
         self.close_match(outer);
+        self.finish_switch_expression(ty, join, entries)
+    }
+
+    /// The value of the case of a `switch` expression with this `body`, which goes to
+    /// `join` in representation `ty`.
+    fn switch_case_value(
+        &mut self,
+        ast: &ast::Ast,
+        body: ExprId,
+        ty: Type,
+        join: BlockId,
+        entries: &mut Vec<(BlockId, Operand)>,
+    ) {
+        let r = self.lower_expr(ast, body);
+        if self.is_terminated() {
+            return;
+        }
+        let r = if matches!(self.operand_type(&r), Type::Void) {
+            Operand::Constant(Constant::Null)
+        } else {
+            self.coerce(r, ty)
+        };
+        if !self.is_terminated() {
+            entries.push((self.current_block, r));
+            self.terminate(Terminator::Branch(join));
+        }
+    }
+
+    /// The end of a `switch` expression: the current block, where no case matched,
+    /// throws, and `join` has the value.
+    fn finish_switch_expression(
+        &mut self,
+        ty: Type,
+        join: BlockId,
+        entries: Vec<(BlockId, Operand)>,
+    ) -> Operand {
         let msg = self.emit(
             Instruction::Const(Constant::String(
                 "switch sem caso correspondente".to_string(),

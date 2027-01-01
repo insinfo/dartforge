@@ -28,6 +28,7 @@ pub(crate) const CORE_STORAGE: &str = "df.core_storage";
 pub(crate) const SOURCES: &[&str] = &[
     "df.typed_data",
     CORE_STORAGE,
+    "df.core_storage_of",
     "df.list_storage",
     "df.list_grow",
     "dartforge_ffi_compound_address",

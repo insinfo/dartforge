@@ -173,8 +173,15 @@ fim:
   ret i64 %r
 }
 define internal i64 @df.core_storage(i64 %l) alwaysinline {
+  %cp = inttoptr i64 %l to ptr
+  %cq = getelementptr inbounds i8, ptr %cp, i64 2
+  %c = load i32, ptr %cq, align 4, !invariant.load !{}
+  %cw = sext i32 %c to i64
+  %r = call i64 @df.core_storage_of(i64 %l, i64 %cw)
+  ret i64 %r
+}
+define internal i64 @df.core_storage_of(i64 %l, i64 %c) alwaysinline {
 entrada:
-  %c = call i64 @df.class(i64 %l)
   %e = icmp eq i64 %c, 10
   br i1 %e, label %expansivel, label %fim
 expansivel:
@@ -302,6 +309,7 @@ pub const HELPER_EFFECTS: &[(&str, bool, bool)] = &[
     ("df.typed_offset", false, false),
     ("df.core_len", false, false),
     ("df.core_storage", false, false),
+    ("df.core_storage_of", false, false),
     ("df.core_shape", false, false),
     ("df.core_len_writable", false, false),
     ("df.word_ref", false, false),
