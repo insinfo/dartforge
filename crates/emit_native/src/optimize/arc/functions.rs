@@ -2601,7 +2601,15 @@ mod publication_tests {
                 Type::Ref,
             ));
             m.dart_ref_returns.insert("nativa".into());
-            let mut plans = HashMap::from([("nativa".into(), DartFunctionPlan::default())]);
+            // The lowering says where an `I64` comes from; these are numbers.
+            let mut plan = DartFunctionPlan::default();
+            for (i, t) in types.iter().enumerate() {
+                if *t == Type::I64 {
+                    plan.classes
+                        .insert(ValueId(4 + i as u32), Ownership::Trivial);
+                }
+            }
+            let mut plans = HashMap::from([("nativa".into(), plan)]);
             prepare_arc_dart_module(&mut m, &mut plans).unwrap();
             let ir = crate::llvm::LlvmEmitter::new(&m).emit_all();
             let thunk = format!(

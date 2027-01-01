@@ -1142,7 +1142,10 @@ mod tests {
                     zero(&mut frame, roots.clear_at_entry.get(&block.id));
                     for (v, _, _) in &block.instructions {
                         zero(&mut frame, roots.clear_at.get(v));
-                        let live = roots.live_at[v].iter().map(|x| (roots.slots[x], *x));
+                        // A function that makes no `Ref` has no collection points.
+                        let live = roots.live_at.get(v);
+                        assert!(live.is_some() || roots.slots.is_empty());
+                        let live = live.into_iter().flatten().map(|x| (roots.slots[x], *x));
                         let live: BTreeMap<usize, ValueId> = live.collect();
                         assert_eq!(frame, live, "round {round}, {v:?} of {func:?}");
                         if let Some(slot) = roots.slots.get(v) {
