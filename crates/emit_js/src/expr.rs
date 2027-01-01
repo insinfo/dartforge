@@ -3746,6 +3746,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// Tear-off of a method of a JavaScript object: the function itself in
+    /// production, as in dart2js, which checks neither its arguments nor its
+    /// result; the DDC's wrapper, which does, in development.
+    fn js_method_tearoff(&self, read: String, kind: &MemberKind) -> Js {
+        if self.ctx.production() {
+            return Js::prim(read);
+        }
+        let check = self.ctx.js_null_checkable(kind);
+        Js::prim(format!("dart.tearoffInterop({read}, {check})"))
+    }
+
     /// Calling through the path preserves the JS receiver and the actual arity.
     fn js_static_tearoff(
         &self,
@@ -3754,7 +3765,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     ) -> Js {
         let check = self.ctx.js_null_checkable(&MemberKind::Method(fid));
         let f = self.ctx.program.function(fid);
-        if f.class.is_none()
+        let production = self.ctx.production();
+        if !production
+            && f.class.is_none()
             && !self
                 .ctx
                 .js_libs
@@ -3771,8 +3784,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
         self.m.note_const_record(self.lib);
         let lib = self.lib_var(self.lib);
+        let call = format!("(...args) => {path}(...args)");
+        let value = if production {
+            call
+        } else {
+            format!("dart.tearoffInterop({call}, {check})")
+        };
         Js::prim(format!(
-            "{lib}.$C({}, () => dart.tearoffInterop((...args) => {path}(...args), {check}))",
+            "{lib}.$C({}, () => {value})",
             js::string_literal(&format!("interop:{path}"))
         ))
     }
@@ -4067,13 +4086,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if self.ctx.is_js_member_kind(&m.kind) {
             // Interop: direct property; `tearoffInterop` for methods.
             return match m.kind {
-                MemberKind::Method(_) => (
-                    Js::prim(format!(
-                        "dart.tearoffInterop({js}, {})",
-                        self.ctx.js_null_checkable(&m.kind)
-                    )),
-                    ty,
-                ),
+                MemberKind::Method(_) => (self.js_method_tearoff(js, &m.kind), ty),
                 _ => (self.js_null_check(Js::prim(js), &m.kind, &ty), ty),
             };
         }
@@ -4207,11 +4220,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     ))
                 }
                 FunctionKind::Function => {
-                    let checkable = self.ctx.js_null_checkable(&MemberKind::Method(fid));
-                    Some((
-                        Js::prim(format!("dart.tearoffInterop({read}, {checkable})")),
-                        ty,
-                    ))
+                    Some((self.js_method_tearoff(read, &MemberKind::Method(fid)), ty))
                 }
                 _ => None,
             };

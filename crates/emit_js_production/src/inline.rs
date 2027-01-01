@@ -965,6 +965,13 @@ impl Sites<'_> {
             out.push_str(&d.text[pos as usize..s as usize]);
             let a = args[k].span();
             out.push('(');
+            // `f(1)` of the parameter `f` has no receiver, and `(o.m)(1)` has.
+            if is_callee(&d.text, s as usize, e as usize)
+                && matches!(args[k].get_inner_expression(), a if a.is_member_expression()
+                    || matches!(a, Expression::ChainExpression(_)))
+            {
+                out.push_str("0, ");
+            }
             out.push_str(&self.source[a.start as usize..a.end as usize]);
             out.push(')');
             pos = e;
@@ -1010,6 +1017,16 @@ impl Sites<'_> {
         out.push(')');
         Some(out)
     }
+}
+
+/// Whether the expression at `start..end` of `text`, in parentheses or not, is
+/// what a call calls (or the argument of a call whose result is called).
+fn is_callee(text: &str, start: usize, end: usize) -> bool {
+    let (mut before, mut after) = (text[..start].trim_end(), text[end..].trim_start());
+    while let (Some(b), Some(a)) = (before.strip_suffix('('), after.strip_prefix(')')) {
+        (before, after) = (b.trim_end(), a.trim_start());
+    }
+    after.starts_with('(')
 }
 
 /// Applies `edits` (sorted, not overlapping) to `source`.
@@ -1336,6 +1353,14 @@ mod tests {
         let src = wrap("f = function(a, b = 1) { return a + b; };\nh(f(x));");
         let out = apply(&src).unwrap();
         assert!(out.contains("h(f(x))"), "{out}");
+    }
+
+    #[test]
+    fn a_called_parameter_has_no_receiver() {
+        let src = wrap("f = function(a, b) { return a(b); };\nh(f(x.m, 1));\nh(f(x, 1));");
+        let out = apply(&src).unwrap();
+        assert!(out.contains("h(((0, x.m)((1))))"), "{out}");
+        assert!(out.contains("h(((x)((1))))"), "{out}");
     }
 
     #[test]

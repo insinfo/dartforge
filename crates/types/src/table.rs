@@ -400,6 +400,33 @@ impl Default for TypeTable {
     }
 }
 
+/// How [`TypeTable::format_with`] writes a type.
+#[derive(Clone, Copy)]
+struct Style {
+    /// The alias, when the type was written with one.
+    alias: bool,
+    /// `(int,)`, and not `(int)`.
+    comma: bool,
+    /// Whether a named parameter that is `required` says it.
+    required: bool,
+    /// `x: int` in the parameters of a function, and not `int x`.
+    name_first: bool,
+}
+
+impl Style {
+    const ANALYZER: Style = Style {
+        alias: true,
+        comma: true,
+        required: true,
+        name_first: false,
+    };
+    const CFE: Style = Style {
+        alias: false,
+        comma: false,
+        ..Style::ANALYZER
+    };
+}
+
 impl TypeTable {
     /// Creates a new empty table.
     pub fn new() -> Self {
@@ -1035,7 +1062,7 @@ impl TypeTable {
     /// messages: the `getDisplayString(preferTypeAlias: true)` with which the
     /// analyzer's `ErrorReporter` converts the argument types.
     pub fn format(&self, ty: TypeId, interner: &Interner, program: &Program) -> String {
-        self.format_with(ty, interner, program, true, &[])
+        self.format_with(ty, interner, program, Style::ANALYZER, &[])
     }
 
     /// `getDisplayString()` without the alias (`DartType.toString`).
@@ -1045,7 +1072,38 @@ impl TypeTable {
         interner: &Interner,
         program: &Program,
     ) -> String {
-        self.format_with(ty, interner, program, false, &[])
+        let style = Style {
+            alias: false,
+            ..Style::ANALYZER
+        };
+        self.format_with(ty, interner, program, style, &[])
+    }
+
+    /// The type as the messages of the CFE show it (`TypeLabeler`): no alias and
+    /// no comma in a record of one field. The one of SDK 3.6.2 does not say which
+    /// named parameters are `required`.
+    pub fn format_in_cfe_message(
+        &self,
+        ty: TypeId,
+        interner: &Interner,
+        program: &Program,
+        required: bool,
+    ) -> String {
+        let style = Style {
+            required,
+            ..Style::CFE
+        };
+        self.format_with(ty, interner, program, style, &[])
+    }
+
+    /// The type as the nodes of Kernel show it (`toText`): in a function type,
+    /// `{required x: int}`.
+    pub fn format_in_kernel(&self, ty: TypeId, interner: &Interner, program: &Program) -> String {
+        let style = Style {
+            name_first: true,
+            ..Style::CFE
+        };
+        self.format_with(ty, interner, program, style, &[])
     }
 
     fn format_with(
@@ -1053,13 +1111,13 @@ impl TypeTable {
         ty: TypeId,
         interner: &Interner,
         program: &Program,
-        alias: bool,
+        style: Style,
         ren: &[(TypeParamId, String)],
     ) -> String {
         match self.decoration(ty) {
             Some(DisplayDecoration::NeverNullable) => return "Never?".to_string(),
             Some(DisplayDecoration::Invalid) => return "InvalidType".to_string(),
-            Some(DisplayDecoration::Alias { typedef, args }) if alias => {
+            Some(DisplayDecoration::Alias { typedef, args }) if style.alias => {
                 let the_name = interner.resolve(program.typedefs[typedef.0 as usize].name);
                 let q = if self.get(ty).is_declared_nullable() {
                     "?"
@@ -1071,7 +1129,7 @@ impl TypeTable {
                 }
                 let a: Vec<String> = args
                     .iter()
-                    .map(|&x| self.format_with(x, interner, program, alias, ren))
+                    .map(|&x| self.format_with(x, interner, program, style, ren))
                     .collect();
                 return format!("{the_name}<{}>{q}", a.join(", "));
             }
@@ -1095,7 +1153,7 @@ impl TypeTable {
                 } else {
                     let formatted_args: Vec<String> = args
                         .iter()
-                        .map(|&a| self.format_with(a, interner, program, alias, ren))
+                        .map(|&a| self.format_with(a, interner, program, style, ren))
                         .collect();
                     format!("{name}<{}>{q}", formatted_args.join(", "))
                 }
@@ -1116,12 +1174,12 @@ impl TypeTable {
                 let ren: &[(TypeParamId, String)] = &ren2;
                 let mut p_strs = Vec::new();
                 for &p in positional.iter() {
-                    p_strs.push(self.format_with(p, interner, program, alias, ren));
+                    p_strs.push(self.format_with(p, interner, program, style, ren));
                 }
                 if !optional.is_empty() {
                     let opt_strs: Vec<String> = optional
                         .iter()
-                        .map(|&p| self.format_with(p, interner, program, alias, ren))
+                        .map(|&p| self.format_with(p, interner, program, style, ren))
                         .collect();
                     p_strs.push(format!("[{}]", opt_strs.join(", ")));
                 }
@@ -1134,17 +1192,23 @@ impl TypeTable {
                     let named_strs: Vec<String> = order
                         .into_iter()
                         .map(|(n, t, req)| {
-                            let r = if *req { "required " } else { "" };
-                            format!(
-                                "{r}{} {}",
-                                self.format_with(*t, interner, program, alias, ren),
-                                interner.resolve(*n)
-                            )
+                            let r = if *req && style.required {
+                                "required "
+                            } else {
+                                ""
+                            };
+                            let t = self.format_with(*t, interner, program, style, ren);
+                            let n = interner.resolve(*n);
+                            if style.name_first {
+                                format!("{r}{n}: {t}")
+                            } else {
+                                format!("{r}{t} {n}")
+                            }
                         })
                         .collect();
                     p_strs.push(format!("{{{}}}", named_strs.join(", ")));
                 }
-                let ret_str = self.format_with(*ret, interner, program, alias, ren);
+                let ret_str = self.format_with(*ret, interner, program, style, ren);
                 // Generic: `T Function<T>(T)`, with the bound when it is not `Object?`.
                 let tps = match t {
                     Type::Function { type_params, .. } if !type_params.is_empty() => {
@@ -1173,7 +1237,7 @@ impl TypeTable {
                                     Type::Dynamic => the_name.to_string(),
                                     _ => format!(
                                         "{the_name} extends {}",
-                                        self.format_with(d.bound, interner, program, alias, ren)
+                                        self.format_with(d.bound, interner, program, style, ren)
                                     ),
                                 }
                             })
@@ -1192,7 +1256,7 @@ impl TypeTable {
                 let q = if *nullable { "?" } else { "" };
                 let mut parts = Vec::new();
                 for &p in positional.iter() {
-                    parts.push(self.format_with(p, interner, program, alias, ren));
+                    parts.push(self.format_with(p, interner, program, style, ren));
                 }
                 // Like the analyzer: named ones between braces, and `(int,)` with a
                 // single positional one.
@@ -1205,13 +1269,13 @@ impl TypeTable {
                         .map(|(n, t)| {
                             format!(
                                 "{} {}",
-                                self.format_with(*t, interner, program, alias, ren),
+                                self.format_with(*t, interner, program, style, ren),
                                 interner.resolve(*n)
                             )
                         })
                         .collect();
                     parts.push(format!("{{{}}}", named_args.join(", ")));
-                } else if positional.len() == 1 {
+                } else if positional.len() == 1 && style.comma {
                     return format!("({},){q}", parts[0]);
                 }
                 format!("({}){q}", parts.join(", "))
@@ -1220,7 +1284,7 @@ impl TypeTable {
                 let q = if *nullable { "?" } else { "" };
                 format!(
                     "FutureOr<{}>{q}",
-                    self.format_with(*arg, interner, program, alias, ren)
+                    self.format_with(*arg, interner, program, style, ren)
                 )
             }
             Type::TypeParameter { param, nullable } => {
@@ -1244,7 +1308,7 @@ impl TypeTable {
                     .unwrap_or(interner.resolve(self.param(*param).name));
                 format!(
                     "{the_name} & {}",
-                    self.format_with(*bound, interner, program, alias, ren)
+                    self.format_with(*bound, interner, program, style, ren)
                 )
             }
             Type::ExtensionType {
@@ -1259,7 +1323,7 @@ impl TypeTable {
                 } else {
                     let formatted_args: Vec<String> = args
                         .iter()
-                        .map(|&a| self.format_with(a, interner, program, alias, ren))
+                        .map(|&a| self.format_with(a, interner, program, style, ren))
                         .collect();
                     format!("{name}<{}>{q}", formatted_args.join(", "))
                 }

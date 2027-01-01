@@ -1,0 +1,2246 @@
+# Programs of JavaScript interop and what dart2js 3.6.2 says of them, for
+# `tests/rejection.rs`, in the format of `cfe_3_6_2.txt`. The lines `//!` are the
+# messages of the official compiler: each one is among the errors of DartForge, or
+# is exactly one of them when it begins with its place.
+=== refused 1
+import 'package:js/js.dart'; @JS() class A { external A(); } class B extends A {} void main() {}
+//! Dart class 'B' cannot extend JS interop class 'A'.
+=== accepted
+import 'package:js/js.dart'; @JS() class A {} class B implements A {} void main() {}
+=== refused 1
+import 'package:js/js.dart'; class A {} @JS() class B extends A {} void main() {}
+//! JS interop class 'B' cannot extend Dart class 'A'.
+=== accepted
+import 'package:js/js.dart'; class A {} @JS() class B implements A {} void main() {}
+=== accepted
+import 'package:js/js.dart'; @JS() class A {} @JS() class B extends A {} void main() {}
+=== accepted
+import 'package:js/js.dart'; @JS() class _A {} @JS() abstract class B implements _A {} void main() {}
+=== refused 1
+import 'package:js/js.dart'; @JS() class A {} @JS() @staticInterop class B extends A {} void main() {}
+//! JS interop class 'B' has an `@staticInterop` annotation, but has supertype 'A', which does not.
+=== refused 1
+import 'package:js/js.dart'; @JS() class A {} @JS() @staticInterop class B implements A {} void main() {}
+//! JS interop class 'B' has an `@staticInterop` annotation, but has supertype 'A', which does not.
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop class A {} @JS() class B extends A {} void main() {}
+//! Class 'B' does not have an `@staticInterop` annotation, but has supertype 'A', which does.
+=== accepted
+import 'package:js/js.dart'; @JS() @staticInterop class A {} @JS() @staticInterop class B extends A {} void main() {}
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop class A {} class B implements A {} void main() {}
+//! Class 'B' does not have an `@staticInterop` annotation, but has supertype 'A', which does.
+=== refused 1
+import 'package:js/js.dart'; @staticInterop class A {} void main() {}
+//! `@staticInterop` classes should also have the `@JS` annotation.
+=== refused 1
+import 'dart:js_interop'; @staticInterop class A {} void main() {}
+//! `@staticInterop` classes should also have the `@JS` annotation.
+=== accepted
+import 'package:js/js.dart'; @anonymous class A {} void main() {}
+=== refused 1
+import 'package:js/js.dart'; @JS('Window') class W {} void main() {}
+//! Non-static JS interop class 'W' conflicts with natively supported class 'Window' in 'dart:html'.
+=== refused 1
+import 'package:js/js.dart'; import 'dart:html'; @JS() class HTMLDivElement {} void main() {}
+//! Non-static JS interop class 'HTMLDivElement' conflicts with natively supported class 'DivElement' in 'dart:html'.
+=== refused 1
+import 'package:js/js.dart'; import 'dart:html'; @JS('Window') class W {} void main() {}
+//! Non-static JS interop class 'W' conflicts with natively supported class 'Window' in 'dart:html'.
+=== accepted
+import 'package:js/js.dart'; import 'dart:html'; @JS('Window') @staticInterop class W {} void main() {}
+=== accepted
+import 'package:js/js.dart'; import 'dart:html'; @JS('Window') @anonymous class W {} void main() {}
+=== refused 1
+import 'dart:js_interop'; @JS() class A {} void main() {}
+//! The '@JS' annotation from 'dart:js_interop' can only be used for static interop, either through extension types or '@staticInterop' classes.
+=== refused 1
+import 'dart:js_interop'; @JS() @anonymous class A {} void main() {}
+//! The '@JS' annotation from 'dart:js_interop' can only be used for static interop, either through extension types or '@staticInterop' classes.
+=== accepted
+import 'dart:js_interop'; import 'package:js/js.dart' as p; @p.JS() class A {} void main() {}
+=== accepted
+import 'package:js/js.dart'; @JS() mixin M {} void main() {}
+=== refused 1
+import 'package:js/js.dart'; @JS() enum M { a } void main() {}
+//! JS interop class 'M' cannot extend Dart class '_Enum'.
+//! This JS interop member must be annotated with `external`. Only factories and static methods can be non-external.
+=== accepted
+import 'package:js/js.dart'; @JS() extension M on int { } void main() {}
+=== accepted
+import 'package:js/js.dart'; @JS() typedef M = int; void main() {}
+=== refused 1
+import 'package:js/js.dart'; class A { @JS() external int f(); } void main() {}
+//! Member has a JS interop annotation but the enclosing class does not.
+=== refused 1
+import 'package:js/js.dart'; class A { @JS() int f() => 1; } void main() {}
+//! Member has a JS interop annotation but the enclosing class does not.
+=== refused 1
+import 'package:js/js.dart'; class A { @JS('b') int f = 1; } void main() {}
+//! Member has a JS interop annotation but the enclosing class does not.
+=== refused 1
+import 'package:js/js.dart'; @JS() class A { A(); } void main() {}
+//! JS interop classes do not support non-external constructors.
+=== refused 1
+import 'package:js/js.dart'; @JS() class A { external A(); A.b() : this(); } void main() {}
+//! JS interop classes do not support non-external constructors.
+=== accepted
+import 'package:js/js.dart'; @JS() class A { external A(); factory A.b() => A(); } void main() {}
+=== accepted
+import 'package:js/js.dart'; @JS() class A { } void m() { A(); } void main() {}
+=== refused 1
+import 'package:js/js.dart'; @JS() class A { int f() => 1; } void main() {}
+//! This JS interop member must be annotated with `external`. Only factories and static methods can be non-external.
+=== refused 1
+import 'package:js/js.dart'; @JS() class A { int get f => 1; } void main() {}
+//! This JS interop member must be annotated with `external`. Only factories and static methods can be non-external.
+=== accepted
+import 'package:js/js.dart'; @JS() class A { static int f() => 1; static int g = 1; } void main() {}
+=== accepted
+import 'package:js/js.dart'; @JS() class A { int? f; } void main() {}
+=== accepted
+import 'package:js/js.dart'; @JS() class A { external A(); final int? f = 1; } void main() {}
+=== accepted
+import 'package:js/js.dart'; @JS() abstract class A { int f(); int get g; } void main() {}
+=== refused 1
+import 'package:js/js.dart'; @JS() class A { external int operator +(int b); } void main() {}
+//! JS interop types do not support overloading external operator methods, with the exception of '[]' and '[]=' using static interop.
+=== refused 1
+import 'package:js/js.dart'; @JS() class A { external int operator [](int b); external void operator []=(int a, int b); } void main() {}
+//! JS interop types do not support overloading external operator methods, with the exception of '[]' and '[]=' using static interop.
+=== refused 1
+import 'package:js/js.dart'; @JS() class A { external bool operator ==(Object b); } void main() {}
+//! JS interop types do not support overloading external operator methods, with the exception of '[]' and '[]=' using static interop.
+=== refused 1
+import 'package:js/js.dart'; @JS() class A { external int f({int? a}); } void main() {}
+//! Named parameters for JS interop functions are only allowed in object literal constructors or @anonymous factories.
+=== refused 1
+import 'package:js/js.dart'; @JS() class A { external A({int? a}); } void main() {}
+//! Named parameters for JS interop functions are only allowed in object literal constructors or @anonymous factories.
+=== refused 1
+import 'package:js/js.dart'; @JS() class A { external factory A({int? a}); } void main() {}
+//! Named parameters for JS interop functions are only allowed in object literal constructors or @anonymous factories.
+=== accepted
+import 'package:js/js.dart'; @JS() @anonymous class A { external factory A({int? a}); } void main() {}
+=== refused 1
+import 'package:js/js.dart'; @JS() @anonymous class A { external factory A(int a); } void main() {}
+//! @anonymous factories should not contain any positional parameters.
+=== refused 1
+import 'package:js/js.dart'; @JS() @anonymous class A { external factory A(int a, {int? b}); } void main() {}
+//! @anonymous factories should not contain any positional parameters.
+=== accepted
+import 'package:js/js.dart'; @JS() @anonymous class A { external A(); } void main() {}
+=== refused 1
+import 'package:js/js.dart'; @JS() @anonymous class A { external A({int? a}); } void main() {}
+//! Named parameters for JS interop functions are only allowed in object literal constructors or @anonymous factories.
+=== refused 1
+import 'package:js/js.dart'; @JS() external int f({int? a}); void main() {}
+//! Named parameters for JS interop functions are only allowed in object literal constructors or @anonymous factories.
+=== refused 1
+import 'dart:js_interop'; @JS() external int f({int? a}); void main() {}
+//! Named parameters for JS interop functions are only allowed in object literal constructors or @anonymous factories.
+=== refused 1
+import 'package:js/js.dart'; @JS() class A { @JS('a.b') external static int f(); } void main() {}
+//! JS interop static class members cannot have '.' in their JS name.
+=== accepted
+import 'dart:js_interop'; extension type A(JSObject _) { @JS('a.b') external static int f(); } void main() {}
+=== accepted
+import 'package:js/js.dart'; @JS() class A { @JS('a.b') external int f(); } void main() {}
+=== accepted
+import 'dart:js_interop'; extension type A(JSObject _) { @JS('a.b') external int f(); } void main() {}
+=== accepted
+import 'package:js/js.dart'; @JS() class A { external int _f(); } void main() {}
+=== accepted
+import 'package:js/js.dart'; @JS() class A { @JS('g') external int f(); @JS('x') external factory A.k(); } void main() {}
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop class A { external A(); } void main() {}
+//! `@staticInterop` classes should not contain any generative constructors.
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop class A { } void m() { A(); } void main() {}
+//! Synthetic constructors on `@staticInterop` classes can not be used.
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop class A { } void m() { A.new; } void main() {}
+//! Synthetic constructors on `@staticInterop` classes can not be used.
+=== accepted
+import 'package:js/js.dart'; @JS() @staticInterop class A { external factory A(); } void main() {}
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop class A { external int f(); } void main() {}
+//! JS interop class 'A' with `@staticInterop` annotation cannot declare instance members.
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop class A { int f() => 1; } void main() {}
+//! JS interop class 'A' with `@staticInterop` annotation cannot declare instance members.
+//! This JS interop member must be annotated with `external`. Only factories and static methods can be non-external.
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop class A { external int f; } void main() {}
+//! JS interop class 'A' with `@staticInterop` annotation cannot declare instance members.
+=== accepted
+import 'package:js/js.dart'; @JS() @staticInterop class A { external static int f(); static int g() => 1; } void main() {}
+=== refused 1
+import 'package:js/js.dart'; extension E on int { external int f(); } void main() {}
+//! JS interop type or @Native type from an SDK web library required for 'external' extension members.
+=== refused 1
+import 'dart:js_interop'; extension E on String { external int f(); } void main() {}
+//! JS interop type or @Native type from an SDK web library required for 'external' extension members.
+=== refused 1
+import 'dart:js_interop'; extension E on Object { external int f(); } void main() {}
+//! JS interop type or @Native type from an SDK web library required for 'external' extension members.
+=== refused 1
+@JS() library a; import 'package:js/js.dart'; extension E on num { external int f(); } void main() {}
+//! JS interop type or @Native type from an SDK web library required for 'external' extension members.
+=== accepted
+import 'package:js/js.dart'; @JS() class A {} extension E on A { external int f(); } void main() {}
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop class A {} extension E on A { external static int f(); } void main() {}
+//! External extension members with the keyword 'static' on JS interop and @Native types are disallowed.
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop class A {} extension E on A { @JS() external static int f(); } void main() {}
+//! External extension members with the keyword 'static' on JS interop and @Native types are disallowed.
+=== accepted
+import 'dart:js_interop'; extension type A(JSObject _) {} extension E on A { external int operator [](int i); external void operator []=(int i, int j); } void main() {}
+=== refused 1
+import 'dart:js_interop'; extension type A(JSObject _) {} extension E on A { external int operator +(int i); } void main() {}
+//! JS interop types do not support overloading external operator methods, with the exception of '[]' and '[]=' using static interop.
+=== accepted
+import 'dart:js_interop'; extension type A<T>(JSObject _) {} extension E<T extends JSAny> on A<T> { external T f(); } void main() {}
+=== refused 1
+import 'dart:js_interop'; extension E<T extends JSObject> on T { external int f(); } void main() {}
+//! JS interop type or @Native type from an SDK web library required for 'external' extension members.
+=== accepted
+import 'dart:js_interop'; extension E on JSObject? { external int f(); } void main() {}
+=== refused 1
+import 'dart:js_interop'; extension E on JSObject { external int f({int? a}); } void main() {}
+//! Named parameters for JS interop functions are only allowed in object literal constructors or @anonymous factories.
+=== refused 1
+import 'dart:js_interop'; extension type A(int _) { external int f(); } void main() {}
+//! Extension type member is marked 'external', but the representation type of its extension type is not a valid JS interop type.
+=== refused 1
+import 'dart:js_interop'; extension type A(Object _) { external int f(); } void main() {}
+//! Extension type member is marked 'external', but the representation type of its extension type is not a valid JS interop type.
+=== refused 1
+extension type A(int _) { external int f(); } void main() {}
+//! Extension type member is marked 'external', but the representation type of its extension type is not a valid JS interop type.
+=== refused 1
+import 'package:js/js.dart'; @JS() class B {} extension type A(B _) { external int f(); } void main() {}
+//! Extension type member is marked 'external', but the representation type of its extension type is not a valid JS interop type.
+=== refused 1
+import 'package:js/js.dart'; import 'dart:js_interop' as i; @JS('B') extension type A(i.JSObject _) { external int f(); } void main() {}
+//! Extension types should use the '@JS' annotation from 'dart:js_interop' and not from 'package:js'.
+=== refused 1
+import 'package:js/js.dart'; @JS('B') class B {} @JS('B') extension type A(B _) { external int f(); } void main() {}
+//! Extension type member is marked 'external', but the representation type of its extension type is not a valid JS interop type.
+//! Extension types should use the '@JS' annotation from 'dart:js_interop' and not from 'package:js'.
+=== refused 1
+import 'dart:js_interop'; @JS('B') extension type A(int _) { } void main() {}
+//! Extension type 'A' is marked with a '@JS' annotation, but its representation type is not a valid JS interop type: 'int'.
+=== refused 1
+import 'dart:js_interop'; import 'package:js/js.dart' as p; @p.JS() class B {} @JS('B') extension type A(B _) { external int f(); } void main() {}
+//! Extension type 'A' is marked with a '@JS' annotation, but its representation type is not a valid JS interop type: 'B'.
+//! Extension type member is marked 'external', but the representation type of its extension type is not a valid JS interop type.
+=== refused 1
+import 'dart:js_interop'; extension type A._(JSObject _) { external A(int a, {int b}); } void main() {}
+//! Object literal constructors should not contain any positional parameters.
+=== accepted
+import 'dart:js_interop'; extension type A._(JSObject _) { external A.b([int a]); external factory A.c({int a}); } void main() {}
+=== refused 1
+import 'dart:js_interop'; extension type A._(JSObject _) { external int f({int? a}); } void main() {}
+//! Named parameters for JS interop functions are only allowed in object literal constructors or @anonymous factories.
+=== accepted
+import 'dart:js_interop'; extension type A._(JSObject _) { external int operator [](int i); external void operator []=(int i, int b); } void main() {}
+=== refused 1
+import 'dart:js_interop'; extension type A._(JSObject _) { external int operator +(int i); } void main() {}
+//! JS interop types do not support overloading external operator methods, with the exception of '[]' and '[]=' using static interop.
+=== refused 1
+import 'dart:js_interop'; extension type A._(JSObject _) { @JS('at') external int operator [](int i); } void main() {}
+//! JS interop operator methods cannot be renamed using the '@JS' annotation.
+=== refused 1
+import 'dart:js_interop'; extension type A._(JSObject _) { external int operator -(); external bool operator <(int a); external int operator ~(); } void main() {}
+//! JS interop types do not support overloading external operator methods, with the exception of '[]' and '[]=' using static interop.
+=== accepted
+import 'dart:js_interop'; extension type A._(JSObject _) { @JS('at') int f() => 1; } void main() {}
+=== accepted
+import 'dart:js_interop'; extension type A(int _) { @JS('at') int f() => 1; } void main() {}
+=== accepted
+import 'dart:js_interop'; extension type A(JSObject _) { external int a; external static int b; external final int c; } void main() {}
+=== refused 1
+import 'dart:js_interop'; external int f(); void main() {}
+//! Only JS interop members may be 'external'.
+=== refused 1
+external int get f; void main() {}
+//! Only JS interop members may be 'external'.
+=== accepted
+import 'dart:js_interop'; @JS() int f() => 1; void main() {}
+=== accepted
+import 'dart:js_interop'; @JS() int f = 1; void main() {}
+=== accepted
+import 'dart:js_interop'; @JS() external int f; @JS() external final int g; void main() {}
+=== refused 1
+class A { external A(); external factory A.b(); external static int c(); external int d; } void main() {}
+//! Only JS interop members may be 'external'.
+=== refused 1
+@JS() library l; import 'package:js/js.dart'; class A { external int f(); } void main() {}
+//! Only JS interop members may be 'external'.
+=== refused 1
+import 'dart:js_interop'; void m() { (({int? a}) {}).toJS; } void main() {}
+//! Functions converted via `toJS` cannot declare named parameters.
+=== refused 1
+import 'dart:js_interop'; void m() { (<T extends JSAny>(T a) {}).toJS; } void main() {}
+//! Functions converted via `toJS` cannot declare type parameters.
+=== refused 1
+import 'dart:js_interop'; void m(Function f) { f.toJS; } void main() {}
+//! `Function.toJS` requires a statically known function type, but Type 'Function' is not a precise function type, e.g., `void Function()`.
+=== refused 1
+import 'dart:js_interop'; void m<T extends void Function()>(T f) { f.toJS; } void main() {}
+//! `Function.toJS` requires a statically known function type, but Type 'T' is not a precise function type, e.g., `void Function()`.
+=== accepted
+import 'dart:js_interop'; void m(void Function(JSAny?, int, String?) f) { f.toJS; f.toJSCaptureThis; } void main() {}
+=== refused 1
+import 'dart:js_interop'; void m(void Function(List<int>) f) { f.toJS; } void main() {}
+//! Function converted via 'toJS' contains invalid types in its function signature: 'void Function(*List<int>*)'.
+=== accepted
+import 'dart:js_interop'; void m(void Function(Object) f) { f.toJSCaptureThis; } void main() {}
+=== accepted
+import 'dart:js_interop'; void m(void Function() f) { f.toJSCaptureThis; } void main() {}
+=== accepted
+import 'dart:js_interop'; void m(void Function({int a}) f) { f.toJSCaptureThis; } void main() {}
+=== refused 1
+import 'dart:js_interop'; void m(void Function(Object) f) { FunctionToJSExportedDartFunction(f).toJS; } void main() {}
+//! Function converted via 'toJS' contains invalid types in its function signature: 'void Function(*Object*)'.
+=== refused 1
+import 'dart:js_interop'; void m(dynamic Function() f, Object Function() g) { f.toJS; g.toJS; } void main() {}
+//! Function converted via 'toJS' contains invalid types in its function signature: '*Object* Function()'.
+//! Function converted via 'toJS' contains invalid types in its function signature: '*dynamic* Function()'.
+=== refused 1
+import 'dart:js_interop'; void m(void Function(Object)? f) { f?.toJS; } void main() {}
+//! Function converted via 'toJS' contains invalid types in its function signature: 'void Function(*Object*)'.
+=== refused 1
+import 'dart:js_interop'; void m() { (() async {}).toJS; } void main() {}
+//! Function converted via 'toJS' contains invalid types in its function signature: '*Future<Null>* Function()'.
+=== refused 1
+import 'dart:js_interop'; void m<T, U extends JSAny>(void Function(T) f, U Function() g) { f.toJS; g.toJS; } void main() {}
+//! Function converted via 'toJS' contains invalid types in its function signature: 'void Function(*T*)'.
+=== accepted
+import 'dart:js_interop'; extension type A(JSObject _) {} void m(JSAny? a) { a.isA<A>(); a.isA<JSString>(); a.isA<JSAny?>(); } void main() {}
+=== refused 1
+import 'dart:js_interop'; void m<T extends JSAny?>(JSAny? a) { a.isA<T>(); } void main() {}
+//! Type argument 'T' provided to 'isA' cannot be a type variable and must be an interop extension type that can be determined at compile-time.
+=== refused 1
+import 'dart:js_interop'; void m(JSAny? a) { a.isA(); } void main() {}
+//! Type argument 'dynamic' provided to 'isA' cannot be a type variable and must be an interop extension type that can be determined at compile-time.
+=== refused 1
+import 'dart:js_interop'; extension type A._(JSObject _) { external A({int a}); } void m(JSAny? a) { a.isA<A>(); } void main() {}
+//! Type argument 'A' has an object literal constructor. Because 'isA' uses the type's name or '@JS()' rename, this may result in an incorrect type check.
+=== refused 1
+import 'dart:js_interop'; @JS('B') extension type A._(JSObject _) { external A({int a}); } void m(JSAny? a) { a.isA<A>(); } void main() {}
+//! Type argument 'A' has an object literal constructor. Because 'isA' uses the type's name or '@JS()' rename, this may result in an incorrect type check.
+=== refused 1
+import 'dart:js_interop'; @JS() @staticInterop class A {} void m(JSAny? a) { a.isA<A>(); } void main() {}
+//! Type argument 'A' provided to 'isA' cannot be a type variable and must be an interop extension type that can be determined at compile-time.
+=== accepted
+import 'dart:js_interop'; extension type A(JSArray<JSAny> _) {} extension type B(JSObject _) {} extension type C(B _) {} void m(JSAny? a) { a.isA<A>(); a.isA<C>(); a.isA<JSObject>(); a.isA<JSTypedArray>(); a.isA<JSExportedDartFunction>(); a.isA<JSBoxedDartObject>(); } void main() {}
+=== refused 1
+import 'dart:js_interop'; void m(JSAny a) { a.isA; } void main() {}
+//! 'isA' can't be torn off.
+=== refused 1
+import 'dart:js_interop'; void m(JSAny a) { a.isA<JSString>; } void main() {}
+//! 'isA' can't be torn off.
+=== accepted
+import 'dart:js_interop'; @JSExport() class A { int f() => 1; int g = 1; } void m() { createJSInteropWrapper(A()); } void main() {}
+=== refused 1
+import 'dart:js_interop'; class A { int f() => 1; } void m() { createJSInteropWrapper(A()); } void main() {}
+//! Class 'A' does not have a `@JSExport` on it or any of its members.
+=== refused 1
+import 'dart:js_interop'; @JSExport() class A { static int f() => 1; A(); } void m() { } void main() {}
+//! Class 'A' has no exportable members in the class or the inheritance chain.
+=== accepted
+import 'dart:js_interop'; class A { @JSExport('x') int f() => 1; int g() => 1; } void m() { createJSInteropWrapper(A()); } void main() {}
+=== accepted
+import 'dart:js_interop'; @JSExport() class A { int operator +(int a) => 1; int f() => 1; } void main() {}
+=== refused 1
+import 'dart:js_interop'; class A { @JSExport() int operator +(int a) => 1; } void main() {}
+//! Member '+' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+=== refused 1
+import 'dart:js_interop'; class A { @JSExport() static int f() => 1; int g() => 1; } void main() {}
+//! Member 'f' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+=== accepted
+import 'dart:js_interop'; class A { @JSExport() A(); } void main() {}
+=== refused 1
+import 'dart:js_interop'; @JSExport() class A { T f<T>(T a) => a; } void main() {}
+//! Class 'A' has no exportable members in the class or the inheritance chain.
+=== refused 1
+import 'dart:js_interop'; class A { @JSExport() T f<T>(T a) => a; } void main() {}
+//! Member 'f' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+=== refused 1
+import 'dart:js_interop'; @JSExport() class A { @JSExport('x') int f() => 1; @JSExport('x') int g() => 1; } void main() {}
+//! The following class members collide with the same export 'x': A.f, A.g.
+=== accepted
+import 'dart:js_interop'; @JSExport() class A { @JSExport('x') int get f => 1; @JSExport('x') set g(int a) {} } void main() {}
+=== refused 1
+import 'dart:js_interop'; @JSExport() class A { int f() => 1; } @JSExport() class B extends A { @JSExport('f') int g() => 1; } void main() {}
+//! The following class members collide with the same export 'f': A.f, B.g.
+=== accepted
+import 'dart:js_interop'; @JSExport('B') class A { int f() => 1; } void main() {}
+=== refused 1
+import 'package:js/js.dart'; import 'dart:js_interop' show JSExport; @JS() @JSExport() class A { external int f(); } void main() {}
+//! Class 'A' has no exportable members in the class or the inheritance chain.
+=== refused 1
+import 'dart:js_interop'; @JSExport() abstract class A { int f(); } class B implements A { int f() => 1; } void m(A a) { createJSInteropWrapper(a); } void main() {}
+//! Class 'A' has no exportable members in the class or the inheritance chain.
+=== accepted
+import 'dart:js_interop'; @JSExport() class A { int f({int? a}) => 1; } void main() {}
+=== refused 1
+import 'dart:js_interop'; @JSExport() mixin M { int f() => 1; } class A with M {} void m() { createJSInteropWrapper(A()); } void main() {}
+//! Class 'A' does not have a `@JSExport` on it or any of its members.
+=== accepted
+import 'dart:js_interop'; @JSExport() extension type A(int a) { int f() => 1; } void main() {}
+=== refused 1
+import 'dart:js_interop'; void m<T extends Object>(T a) { createJSInteropWrapper(a); } void main() {}
+//! Type argument 'T' needs to be an interface type.
+=== refused 1
+import 'dart:js_interop'; void m() { createJSInteropWrapper(3); createJSInteropWrapper([]); } void main() {}
+//! Class 'List' does not have a `@JSExport` on it or any of its members.
+//! Class 'int' does not have a `@JSExport` on it or any of its members.
+=== accepted
+import 'dart:js_interop'; @JSExport() class A { int _f() => 1; } void main() {}
+=== refused 1
+import 'dart:js_interop'; @JSExport() int f() => 1; void main() {}
+//! Member 'f' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+=== accepted
+import 'dart:js_interop'; @JSExport() enum E { a; int f() => 1; } void main() {}
+=== accepted
+import 'dart:js_interop'; @JSExport() class A { List<int> f(Object a) => []; } void main() {}
+=== refused 1
+import 'dart:js_interop'; extension type A._(JSObject _) { external A(int a); external factory A.f(); external A.l({int a}); external int m(); external static int s(); external int get g; external int c; int d() => 1; } void m(A a) { A.new; } void main() {}
+//! Tear-offs of external extension type interop member 'new' are disallowed.
+=== refused 1
+import 'dart:js_interop'; extension type A._(JSObject _) { external A(int a); external factory A.f(); external A.l({int a}); external int m(); external static int s(); external int get g; external int c; int d() => 1; } void m(A a) { A.f; } void main() {}
+//! Tear-offs of external extension type interop member 'f' are disallowed.
+=== refused 1
+import 'dart:js_interop'; extension type A._(JSObject _) { external A(int a); external factory A.f(); external A.l({int a}); external int m(); external static int s(); external int get g; external int c; int d() => 1; } void m(A a) { A.l; } void main() {}
+//! Tear-offs of external extension type interop member 'l' are disallowed.
+=== refused 1
+import 'dart:js_interop'; extension type A._(JSObject _) { external A(int a); external factory A.f(); external A.l({int a}); external int m(); external static int s(); external int get g; external int c; int d() => 1; } void m(A a) { a.m; } void main() {}
+//! Tear-offs of external extension type interop member 'm' are disallowed.
+=== refused 1
+import 'dart:js_interop'; extension type A._(JSObject _) { external A(int a); external factory A.f(); external A.l({int a}); external int m(); external static int s(); external int get g; external int c; int d() => 1; } void m(A a) { A.s; } void main() {}
+//! Tear-offs of external extension type interop member 's' are disallowed.
+=== accepted
+import 'dart:js_interop'; extension type A._(JSObject _) { external A(int a); external factory A.f(); external A.l({int a}); external int m(); external static int s(); external int get g; external int c; int d() => 1; } void m(A a) { a.g; } void main() {}
+=== accepted
+import 'dart:js_interop'; extension type A._(JSObject _) { external A(int a); external factory A.f(); external A.l({int a}); external int m(); external static int s(); external int get g; external int c; int d() => 1; } void m(A a) { a.c; } void main() {}
+=== accepted
+import 'dart:js_interop'; extension type A._(JSObject _) { external A(int a); external factory A.f(); external A.l({int a}); external int m(); external static int s(); external int get g; external int c; int d() => 1; } void m(A a) { a.d; } void main() {}
+=== accepted
+import 'dart:js_interop'; extension type A._(JSObject _) { external A(int a); external factory A.f(); external A.l({int a}); external int m(); external static int s(); external int get g; external int c; int d() => 1; } void m(A a) { a.m(); } void main() {}
+=== accepted
+import 'dart:js_interop'; extension type A._(JSObject _) { external A(int a); external factory A.f(); external A.l({int a}); external int m(); external static int s(); external int get g; external int c; int d() => 1; } void m(A a) { a..m(); } void main() {}
+=== refused 1
+import 'dart:js_interop'; extension type A._(JSObject _) { external A(int a); external factory A.f(); external A.l({int a}); external int m(); external static int s(); external int get g; external int c; int d() => 1; } void m(A a) { (A.f); } void main() {}
+//! Tear-offs of external extension type interop member 'f' are disallowed.
+=== refused 1
+import 'dart:js_interop'; extension type A._(JSObject _) { external A(int a); external factory A.f(); external A.l({int a}); external int m(); external static int s(); external int get g; external int c; int d() => 1; } void m(A a) { (a as A?)?.m; } void main() {}
+//! Tear-offs of external extension type interop member 'm' are disallowed.
+=== refused 1
+import 'dart:js_interop'; extension type A._(JSObject _) { external A(int a); external factory A.f(); external A.l({int a}); external int m(); external static int s(); external int get g; external int c; int d() => 1; } void m(A a) { [a.m]; } void main() {}
+//! Tear-offs of external extension type interop member 'm' are disallowed.
+=== refused 1
+import 'dart:js_interop'; extension type A._(JSObject _) { external A(int a); external factory A.f(); external A.l({int a}); external int m(); external static int s(); external int get g; external int c; int d() => 1; } void m(A a) { (a.m)(); } void main() {}
+//! Tear-offs of external extension type interop member 'm' are disallowed.
+=== refused 1
+import 'dart:js_interop'; extension type A._(JSObject _) { external A(int a); external factory A.f(); external A.l({int a}); external int m(); external static int s(); external int get g; external int c; int d() => 1; } void n(int Function() f) {} void m(A a) { n(a.m); } void main() {}
+//! Tear-offs of external extension type interop member 'm' are disallowed.
+=== refused 1
+import 'dart:js_interop'; extension type A._(JSObject _) { external A(int a); external factory A.f(); external A.l({int a}); external int m(); external static int s(); external int get g; external int c; int d() => 1; } const x = A.s; void m(A a) { const y = A.f; y; } void main() {}
+//! Tear-offs of external extension type interop member 'f' are disallowed.
+//! Tear-offs of external extension type interop member 's' are disallowed.
+=== refused 1
+import 'dart:js_interop'; extension type A._(JSObject _) { external int m(); int Function() n() => m; int Function() o() => this.m; int p() => m(); } void main() {}
+//! Tear-offs of external extension type interop member 'm' are disallowed.
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop class A { external factory A(); external factory A.f(); external static int s(); external static int get g; } extension E on A { external int m(); external int get h; int d() => 1; } void m(A a) { A.new; } void main() {}
+//! Tear-offs of external @staticInterop member 'new' are disallowed.
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop class A { external factory A(); external factory A.f(); external static int s(); external static int get g; } extension E on A { external int m(); external int get h; int d() => 1; } void m(A a) { A.f; } void main() {}
+//! Tear-offs of external @staticInterop member 'f' are disallowed.
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop class A { external factory A(); external factory A.f(); external static int s(); external static int get g; } extension E on A { external int m(); external int get h; int d() => 1; } void m(A a) { A.s; } void main() {}
+//! Tear-offs of external @staticInterop member 's' are disallowed.
+=== accepted
+import 'package:js/js.dart'; @JS() @staticInterop class A { external factory A(); external factory A.f(); external static int s(); external static int get g; } extension E on A { external int m(); external int get h; int d() => 1; } void m(A a) { A.g; } void main() {}
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop class A { external factory A(); external factory A.f(); external static int s(); external static int get g; } extension E on A { external int m(); external int get h; int d() => 1; } void m(A a) { a.m; } void main() {}
+//! Tear-offs of external extension interop member 'm' are disallowed.
+=== accepted
+import 'package:js/js.dart'; @JS() @staticInterop class A { external factory A(); external factory A.f(); external static int s(); external static int get g; } extension E on A { external int m(); external int get h; int d() => 1; } void m(A a) { a.h; } void main() {}
+=== accepted
+import 'package:js/js.dart'; @JS() @staticInterop class A { external factory A(); external factory A.f(); external static int s(); external static int get g; } extension E on A { external int m(); external int get h; int d() => 1; } void m(A a) { a.d; } void main() {}
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop class A { external factory A(); external factory A.f(); external static int s(); external static int get g; } extension E on A { external int m(); external int get h; int d() => 1; } void m(A a) { E(a).m; } void main() {}
+//! Tear-offs of external extension interop member 'm' are disallowed.
+=== accepted
+import 'package:js/js.dart'; @JS() class A { external A(); external int m(); external static int s(); } void m(A a) { A.new; a.m; A.s; } void main() {}
+=== refused 1
+import 'package:js/js.dart'; @JS() class A {} extension E on A { external int m(); } void m(A a) { a.m; } void main() {}
+//! Tear-offs of external extension interop member 'm' are disallowed.
+=== refused 1
+import 'dart:js_interop'; @JS() external int f(); void m() { f; [f]; f(); } void main() {}
+//! Tear-offs of external top-level member 'f' are disallowed.
+=== accepted
+import 'package:js/js.dart'; @JS() external int f(); void m() { f; } void main() {}
+=== refused 1
+@JS() library x; import 'dart:js_interop'; @JS() external int f(); void m() { f; } void main() {}
+//! Tear-offs of external top-level member 'f' are disallowed.
+=== refused 1
+import 'dart:js_interop'; @JS() external int f(); const g = f; @JS() external int h(); class Q { final Object o; const Q(this.o); } const q = Q(h); void m([Object a = h]) {} void main() {}
+//! Tear-offs of external top-level member 'f' are disallowed.
+//! Tear-offs of external top-level member 'h' are disallowed.
+=== refused 1
+import 'dart:js_interop'; void m(JSObject o, JSFunction f, JSArray a) { a.toDart; f.callAsFunction; "".toJS; JSArray.withLength; JSArray.from; JSObject.new; } void main() {}
+//! Tear-offs of external extension interop member 'callAsFunction' are disallowed.
+//! Tear-offs of external extension type interop member 'from' are disallowed.
+//! Tear-offs of external extension type interop member 'withLength' are disallowed.
+=== accepted
+import 'dart:js_interop'; import 'dart:js_interop_unsafe'; void m(JSObject o) { o.has; o.getProperty; o.callMethod; } void main() {}
+=== refused 1
+import 'dart:html'; import 'dart:js_interop'; extension E on Element { external int zz(); @JS('id') external String get idd; } void m(Element e) { e.zz; } void main() {}
+//! Tear-offs of external extension interop member 'zz' are disallowed.
+=== refused 1
+import 'dart:js_interop'; @JS() external int f(); class Q { final Object o; const Q(this.o); } @Q(f) void m() {} void main() {}
+//! Tear-offs of external top-level member 'f' are disallowed.
+=== refused 1
+import 'dart:js_interop'; @JS() external int f(); void _unused() { f; } void main() {}
+//! Tear-offs of external top-level member 'f' are disallowed.
+=== refused 1
+import 'dart:js_interop'; @JS() external int f(); class _U { var x = f; static final y = f; _U() : z = f; Object z; } void main() {}
+//! Tear-offs of external top-level member 'f' are disallowed.
+=== refused 1
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<S>(); } void main() {}
+//! Type argument 'S' wraps primitive JS type 'JSString', which is specially handled using 'typeof'.
+=== refused 1
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<S2>(); } void main() {}
+//! Type argument 'S2' wraps primitive JS type 'JSString', which is specially handled using 'typeof'.
+=== refused 1
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<N>(); } void main() {}
+//! Type argument 'N' wraps primitive JS type 'JSNumber', which is specially handled using 'typeof'.
+=== accepted
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<AR>(); } void main() {}
+=== accepted
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<TA>(); } void main() {}
+=== accepted
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<BX>(); } void main() {}
+=== accepted
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<O>(); } void main() {}
+=== accepted
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<AN>(); } void main() {}
+=== accepted
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<FN>(); } void main() {}
+=== accepted
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<U8>(); } void main() {}
+=== accepted
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<PR>(); } void main() {}
+=== accepted
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<EF>(); } void main() {}
+=== accepted
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<JSSymbol>(); } void main() {}
+=== accepted
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<JSBigInt>(); } void main() {}
+=== accepted
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<JSBoolean>(); } void main() {}
+=== accepted
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<JSArray>(); } void main() {}
+=== accepted
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<JSPromise>(); } void main() {}
+=== accepted
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<JSUint8Array>(); } void main() {}
+=== accepted
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<JSObject?>(); } void main() {}
+=== refused 1
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<S?>(); } void main() {}
+//! Type argument 'S?' wraps primitive JS type 'JSString', which is specially handled using 'typeof'.
+=== refused 1
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<dynamic>(); } void main() {}
+//! Type argument 'dynamic' provided to 'isA' cannot be a type variable and must be an interop extension type that can be determined at compile-time.
+=== refused 1
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<Object>(); } void main() {}
+//! Type argument 'Object' provided to 'isA' cannot be a type variable and must be an interop extension type that can be determined at compile-time.
+=== refused 1
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<int>(); } void main() {}
+//! Type argument 'int' provided to 'isA' cannot be a type variable and must be an interop extension type that can be determined at compile-time.
+=== refused 1
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<Null>(); } void main() {}
+//! Type argument 'Null' provided to 'isA' cannot be a type variable and must be an interop extension type that can be determined at compile-time.
+=== refused 1
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<void>(); } void main() {}
+//! Type argument 'void' provided to 'isA' cannot be a type variable and must be an interop extension type that can be determined at compile-time.
+=== refused 1
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<Never>(); } void main() {}
+//! Type argument 'Never' provided to 'isA' cannot be a type variable and must be an interop extension type that can be determined at compile-time.
+=== refused 1
+import 'dart:js_interop'; extension type S(JSString _) {} extension type S2(S _) {} extension type N(JSNumber _) implements JSNumber {} extension type AR(JSArray<JSAny?> _) {} extension type TA(JSTypedArray _) {} extension type BX(JSBoxedDartObject _) {} extension type O(JSObject _) {} extension type AN(JSAny _) {} extension type FN(JSFunction _) {} extension type U8(JSUint8Array _) {} extension type PR(JSPromise<JSAny?> _) {} extension type EF(JSExportedDartFunction _) {} void m(JSAny? a) { a.isA<String>(); } void main() {}
+//! Type argument 'String' provided to 'isA' cannot be a type variable and must be an interop extension type that can be determined at compile-time.
+=== refused 1
+import 'dart:js_interop'; void m<T extends JSObject>(JSAny? a) { a.isA<T>(); } void main() {}
+//! Type argument 'T' provided to 'isA' cannot be a type variable and must be an interop extension type that can be determined at compile-time.
+=== accepted
+import 'dart:js_interop'; void m<T extends JSAny?>(JSAny? a) { a.isA<JSArray<T>>(); } void main() {}
+=== refused 1
+import 'dart:html'; import 'dart:js_interop'; extension type A(Element _) {} void m(JSAny? a) { a.isA<A>(); } void main() {}
+//! Type argument 'A' provided to 'isA' cannot be a type variable and must be an interop extension type that can be determined at compile-time.
+=== refused 1
+import 'dart:html'; import 'dart:js_interop'; void m(JSAny? a) { a.isA<Element>(); } void main() {}
+//! Type argument 'Element' provided to 'isA' cannot be a type variable and must be an interop extension type that can be determined at compile-time.
+=== accepted
+import 'dart:js_interop'; extension type A._(JSObject _) { external A({int a}); } extension type B(A _) {} void m(JSAny? a) { a.isA<B>(); } void main() {}
+=== refused 1
+import 'dart:js_interop'; extension type A._(JSObject _) { external factory A.k({int a}); external A(int b); } void m(JSAny? a) { a.isA<A>(); } void main() {}
+//! Type argument 'A' has an object literal constructor. Because 'isA' uses the type's name or '@JS()' rename, this may result in an incorrect type check.
+=== refused 1
+import 'dart:js_interop'; void m(JSAny? a) { bool b = a.isA(); } void main() {}
+//! Type argument 'dynamic' provided to 'isA' cannot be a type variable and must be an interop extension type that can be determined at compile-time.
+=== accepted
+import 'package:js/js.dart'; import 'dart:js_util'; @JSExport() class D { int f() => 1; int get g => 1; } void m() { createDartExport(D()); } void main() {}
+=== refused 1
+import 'package:js/js.dart'; import 'dart:js_util'; class D { int f() => 1; int get g => 1; } void m() { createDartExport(D()); } void main() {}
+//! Class 'D' does not have a `@JSExport` on it or any of its members.
+=== accepted
+import 'package:js/js.dart'; import 'dart:js_util'; @JS() @staticInterop class A {} extension E on A { external int f(); external int get g; } @JSExport() class D { int f() => 1; int get g => 1; } void m() { createStaticInteropMock<A, D>(D()); } void main() {}
+=== refused 1
+import 'package:js/js.dart'; import 'dart:js_util'; @JS() @staticInterop class A {} extension E on A { external int f(); external int get g; } class D { int f() => 1; int get g => 1; } void m() { createStaticInteropMock<A, D>(D()); } void main() {}
+//! Class 'D' does not have a `@JSExport` on it or any of its members.
+=== refused 1
+import 'package:js/js.dart'; import 'dart:js_util'; @JS() class A {} @JSExport() class D { int f() => 1; int get g => 1; } void m() { createStaticInteropMock<A, D>(D()); } void main() {}
+//! Type argument 'A' needs to be a `@staticInterop` type.
+=== refused 1
+import 'package:js/js.dart'; import 'dart:js_util'; class A {} @JSExport() class D { int f() => 1; int get g => 1; } void m() { createStaticInteropMock<A, D>(D()); } void main() {}
+//! Type argument 'A' needs to be a `@staticInterop` type.
+=== refused 1
+import 'package:js/js.dart'; import 'dart:js_util'; @JS() @staticInterop class A {} extension E on A { external int f(); external int get g; } @JSExport() class D { int f() => 1; } void m() { createStaticInteropMock<A, D>(D()); } void main() {}
+//! Dart class 'D' does not have any members that implement any of the following extension member(s) with export name 'g': E.g (FunctionType(int Function())).
+=== refused 1
+import 'package:js/js.dart'; import 'dart:js_util'; @JS() @staticInterop class A {} extension E on A { external int f(); external int get g; } @JSExport() class D { String f() => ""; int get g => 1; } void m() { createStaticInteropMock<A, D>(D()); } void main() {}
+//! Dart class 'D' does not have any members that implement any of the following extension member(s) with export name 'f': E.f (FunctionType(int Function())).
+=== refused 1
+import 'package:js/js.dart'; import 'dart:js_util'; @JS() @staticInterop class A {} extension E on A { external int f; } @JSExport() class D { final int f = 1; } void m() { createStaticInteropMock<A, D>(D()); } void main() {}
+//! Dart class 'D' has a getter, but does not have a setter to implement any of the following extension member(s) with export name 'f': E.f= (FunctionType(void Function(int))).
+=== refused 1
+import 'package:js/js.dart'; import 'dart:js_util'; @JS() @staticInterop class A {} extension E on A { external set f(int a); external int get f; } @JSExport() class D { set f(int a) {} } void m() { createStaticInteropMock<A, D>(D()); } void main() {}
+//! Dart class 'D' has a setter, but does not have a getter to implement any of the following extension member(s) with export name 'f': E.f (FunctionType(int Function())).
+=== accepted
+import 'package:js/js.dart'; import 'dart:js_util'; @JS() @staticInterop class A {} extension E on A { @JS('x') external int f(); } @JSExport() class D { @JSExport('x') int g() => 1; } void m() { createStaticInteropMock<A, D>(D()); } void main() {}
+=== accepted
+import 'package:js/js.dart'; import 'dart:js_util'; @JS() @staticInterop class A {} extension E on A { @JS('x') external int f(); @JS('x') external int g(int a); } @JSExport() class D { int x([int? a]) => 1; } void m() { createStaticInteropMock<A, D>(D()); } void main() {}
+=== accepted
+import 'package:js/js.dart'; import 'dart:js_util'; @JS() @staticInterop class A {} extension E on A { @JS('x') external int f(); @JS('x') external String g(int a); } @JSExport() class D { int x() => 1; } void m() { createStaticInteropMock<A, D>(D()); } void main() {}
+=== refused 1
+import 'package:js/js.dart'; import 'dart:js_util'; @JS() @staticInterop class B {} extension F on B { external int h(); } @JS() @staticInterop class A implements B {} extension E on A { external int f(); } @JSExport() class D { int f() => 1; } void m() { createStaticInteropMock<A, D>(D()); } void main() {}
+//! Dart class 'D' does not have any members that implement any of the following extension member(s) with export name 'h': F.h (FunctionType(int Function())).
+=== refused 1
+import 'package:js/js.dart'; import 'dart:js_util'; @JS() @staticInterop class B {} extension F on B { external int h(); } @JS() @staticInterop class A extends B {} extension E on A { external int f(); external int k(); } @JSExport() class D { int f() => 1; } void m() { createStaticInteropMock<A, D>(D()); } void main() {}
+//! Dart class 'D' does not have any members that implement any of the following extension member(s) with export name 'h': F.h (FunctionType(int Function())).
+//! Dart class 'D' does not have any members that implement any of the following extension member(s) with export name 'k': E.k (FunctionType(int Function())).
+=== refused 1
+import 'package:js/js.dart'; import 'dart:js_util'; @JS() @staticInterop class A<T> {} extension E<T> on A<T> { external int f(); } @JSExport() class D { int f() => 1; } void m() { createStaticInteropMock<A<int>, D>(D()); } void main() {}
+//! Type argument 'A<int>' has type parameters that do not match their bound. createStaticInteropMock requires instantiating all type parameters to their bound to ensure mocking conformance.
+=== refused 1
+import 'package:js/js.dart'; import 'dart:js_util'; @JS() @staticInterop class A {} extension E on A { external int f(); } @JSExport() class D<T> { int f() => 1; } void m() { createStaticInteropMock<A, D<int>>(D<int>()); } void main() {}
+//! Type argument 'D<int>' has type parameters that do not match their bound. createStaticInteropMock requires instantiating all type parameters to their bound to ensure mocking conformance.
+=== accepted
+import 'package:js/js.dart'; import 'dart:js_util'; @JS() @staticInterop class A<T extends num> {} extension E<T extends num> on A<T> { external T f(); } @JSExport() class D<T extends num> { T f() => throw 1; } void m() { createStaticInteropMock<A<num>, D<num>>(D<num>()); } void main() {}
+=== accepted
+import 'package:js/js.dart'; import 'dart:js_util'; @JS() @staticInterop class A {} extension E on A { external T f<T extends num>(T a); } @JSExport() class D { num f(num a) => 1; } void m() { createStaticInteropMock<A, D>(D()); } void main() {}
+=== accepted
+import 'package:js/js.dart'; import 'dart:js_util'; @JS() @staticInterop class A {} @JSExport() class D { int f() => 1; int get g => 1; } void m() { createStaticInteropMock<A, D>(D()); } void main() {}
+=== accepted
+import 'package:js/js.dart'; import 'dart:js_util'; @JS() @staticInterop class A {} extension E on A { int f() => 1; } @JSExport() class D { int g() => 1; } void m() { createStaticInteropMock<A, D>(D()); } void main() {}
+=== refused 1
+import 'package:js/js.dart'; import 'dart:js_util'; @JS() @staticInterop class A {} extension E on A { external int f([int a]); } @JSExport() class D { int f(int a) => 1; } void m() { createStaticInteropMock<A, D>(D()); } void main() {}
+//! Dart class 'D' does not have any members that implement any of the following extension member(s) with export name 'f': E.f (FunctionType(int Function([int]))).
+=== accepted
+import 'package:js/js.dart'; import 'dart:js_util'; @JS() @staticInterop class A {} @JS() @staticInterop class R {} extension E on A { external R f(); } @JSExport() class D { R f() => throw 1; } void m() { createStaticInteropMock<A, D>(D()); } void main() {}
+=== refused 1
+import 'package:js/js.dart'; import 'dart:js_util'; @JS() @staticInterop class A {} extension E on A { external int f(); external int get g; } @JSExport() class D { int f() => 1; int get g => 1; } void m<T extends A, U extends D>(U u) { createStaticInteropMock<T, U>(u); } void main() {}
+//! Type argument 'T' needs to be a `@staticInterop` type.
+//! Type argument 'U' needs to be an interface type.
+=== accepted
+import 'package:js/js.dart'; import 'dart:js_util'; void m() { createStaticInteropMock; createDartExport; } void main() {}
+=== accepted
+import 'dart:js_interop'; void m() { createJSInteropWrapper; } void main() {}
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop @trustTypes class A {} extension E on A { external int f(); } void main() {}
+//! JS interop class 'A' has an `@trustTypes` annotation, but `@trustTypes` is only supported within the sdk.
+=== refused 1
+import 'package:js/js.dart'; @JS() @trustTypes class A { external int f(); } void main() {}
+//! JS interop class 'A' has an `@trustTypes` annotation, but `@trustTypes` is only supported within the sdk.
+//! JS interop class 'A' has an `@trustTypes` annotation, but no `@staticInterop` annotation.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external dynamic f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+//! External JS interop member contains invalid types in its function signature: '*dynamic* Function()'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(dynamic a); void main() {}
+//! External JS interop member contains invalid types in its function signature: 'void Function(*dynamic*)'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external Object f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+//! External JS interop member contains invalid types in its function signature: '*Object* Function()'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(Object a); void main() {}
+//! External JS interop member contains invalid types in its function signature: 'void Function(*Object*)'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external Object? f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+//! External JS interop member contains invalid types in its function signature: '*Object?* Function()'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(Object? a); void main() {}
+//! External JS interop member contains invalid types in its function signature: 'void Function(*Object?*)'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external Function f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+//! External JS interop member contains invalid types in its function signature: '*Function* Function()'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(Function a); void main() {}
+//! External JS interop member contains invalid types in its function signature: 'void Function(*Function*)'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void Function() f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+//! External JS interop member contains invalid types in its function signature: '*void Function()* Function()'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(void Function() a); void main() {}
+//! External JS interop member contains invalid types in its function signature: 'void Function(*void Function()*)'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external List<int> f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+//! External JS interop member contains invalid types in its function signature: '*List<int>* Function()'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(List<int> a); void main() {}
+//! External JS interop member contains invalid types in its function signature: 'void Function(*List<int>*)'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external Uint8List f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+//! External JS interop member contains invalid types in its function signature: '*Uint8List* Function()'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(Uint8List a); void main() {}
+//! External JS interop member contains invalid types in its function signature: 'void Function(*Uint8List*)'.
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external JSArray<JSAny> f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(JSArray<JSAny> a); void main() {}
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external T f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+//! External JS interop member contains invalid types in its function signature: '*T* Function()'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(T a); void main() {}
+//! External JS interop member contains invalid types in its function signature: 'void Function(*T*)'.
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external int? f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(int? a); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external ExternalDartReference f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(ExternalDartReference a); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external XI f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(XI a); void main() {}
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external XD f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+//! External JS interop member contains invalid types in its function signature: '*XD* Function()'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(XD a); void main() {}
+//! External JS interop member contains invalid types in its function signature: 'void Function(*XD*)'.
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external XT<int> f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(XT<int> a); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external XT<JSString> f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(XT<JSString> a); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external Element f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(Element a); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external Null f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(Null a); void main() {}
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external Never f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+//! External JS interop member contains invalid types in its function signature: '*Never* Function()'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(Never a); void main() {}
+//! External JS interop member contains invalid types in its function signature: 'void Function(*Never*)'.
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(void a); void main() {}
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external Iterable<JSAny> f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+//! External JS interop member contains invalid types in its function signature: '*Iterable<JSAny>* Function()'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(Iterable<JSAny> a); void main() {}
+//! External JS interop member contains invalid types in its function signature: 'void Function(*Iterable<JSAny>*)'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external (int, int) f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+//! External JS interop member contains invalid types in its function signature: '*(int, int)* Function()'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>((int, int) a); void main() {}
+//! External JS interop member contains invalid types in its function signature: 'void Function(*(int, int)*)'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external FutureOr<JSAny> f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+//! External JS interop member contains invalid types in its function signature: '*FutureOr<JSAny>* Function()'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(FutureOr<JSAny> a); void main() {}
+//! External JS interop member contains invalid types in its function signature: 'void Function(*FutureOr<JSAny>*)'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external Future<JSAny> f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+//! External JS interop member contains invalid types in its function signature: '*Future<JSAny>* Function()'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(Future<JSAny> a); void main() {}
+//! External JS interop member contains invalid types in its function signature: 'void Function(*Future<JSAny>*)'.
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external TD f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(TD a); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external num f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(num a); void main() {}
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external PK f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+//! External JS interop member contains invalid types in its function signature: '*PK* Function()'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(PK a); void main() {}
+//! External JS interop member contains invalid types in its function signature: 'void Function(*PK*)'.
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external SC f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(SC a); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external U f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(U a); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external U? f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(U? a); void main() {}
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external V f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+//! External JS interop member contains invalid types in its function signature: '*V* Function()'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(V a); void main() {}
+//! External JS interop member contains invalid types in its function signature: 'void Function(*V*)'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external W f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+//! External JS interop member contains invalid types in its function signature: '*W* Function()'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(W a); void main() {}
+//! External JS interop member contains invalid types in its function signature: 'void Function(*W*)'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external List<Blob> f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+//! External JS interop member contains invalid types in its function signature: '*List<Blob>* Function()'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(List<Blob> a); void main() {}
+//! External JS interop member contains invalid types in its function signature: 'void Function(*List<Blob>*)'.
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external NodeList f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(NodeList a); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external CssStyleDeclaration f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(CssStyleDeclaration a); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external Storage f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(Storage a); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external Event f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+=== accepted
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(Event a); void main() {}
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external ByteBuffer f<T, U extends JSAny?, V extends XI, W extends int>(); void main() {}
+//! External JS interop member contains invalid types in its function signature: '*ByteBuffer* Function()'.
+=== refused 1
+import 'dart:html'; import 'dart:async'; import 'dart:typed_data'; import 'package:js/js.dart' as p; import 'dart:js_interop'; @p.JS() class PK {} @JS() @staticInterop class SC {} typedef TD = JSString; extension type XI(int _) {} extension type XD(dynamic _) {} extension type XT<T>(T _) {} @JS() external void f<T, U extends JSAny?, V extends XI, W extends int>(ByteBuffer a); void main() {}
+//! External JS interop member contains invalid types in its function signature: 'void Function(*ByteBuffer*)'.
+=== refused 1
+import 'dart:js_interop'; @JS() external Object get a; @JS() external set b(Object a); @JS() external List<int> c; @JS() external final Object? d; @JS() external int e; void main() {}
+//! External JS interop member contains an invalid type: 'List<int>'.
+//! External JS interop member contains an invalid type: 'Object'.
+//! External JS interop member contains an invalid type: 'Object?'.
+=== refused 1
+import 'dart:js_interop'; @JS() external f(a, b); @JS() external get g; @JS() external set h(a); @JS() external var i; void main() {}
+//! External JS interop member contains an invalid type: 'dynamic'.
+//! External JS interop member contains invalid types in its function signature: '*dynamic* Function(*dynamic*, *dynamic*)'.
+=== refused 1
+import 'dart:js_interop'; extension type A._(JSObject _) { external A(Object a); external factory A.b(List a); external A.l({Object a}); external Object m(List<int> a, [Object? b]); external static Object s(dynamic a); external Object get g; external set g2(Object a); external Object fl; external static Object fs; external Object operator [](Object i); external void operator []=(int i, Object v); } void main() {}
+//! External JS interop member contains an invalid type: 'Object'.
+//! External JS interop member contains invalid types in its function signature: '*Object* Function(*List<int>*, *Object?*)'.
+//! External JS interop member contains invalid types in its function signature: '*Object* Function(*Object*)'.
+//! External JS interop member contains invalid types in its function signature: '*Object* Function(*dynamic*)'.
+//! External JS interop member contains invalid types in its function signature: 'A Function(*List<dynamic>*)'.
+//! External JS interop member contains invalid types in its function signature: 'A Function(*Object*)'.
+//! External JS interop member contains invalid types in its function signature: 'A Function({*a: Object*})'.
+//! External JS interop member contains invalid types in its function signature: 'void Function(int, *Object*)'.
+=== refused 1
+import 'dart:js_interop'; extension E on JSObject { external Object m(List<int> a); external Object get g; external Object f; } void main() {}
+//! External JS interop member contains an invalid type: 'Object'.
+//! External JS interop member contains invalid types in its function signature: '*Object* Function(*List<int>*)'.
+=== accepted
+import 'dart:html'; import 'dart:js_interop'; extension E on Element { external Object m(List<int> a); external Object get g; } void main() {}
+=== accepted
+import 'package:js/js.dart'; @JS() @staticInterop class A { external factory A(Object a); external static Object s(); } extension E on A { external Object m(List<int> a); external Object get g; } void main() {}
+=== refused 1
+import 'dart:js_interop'; @JS() @staticInterop class A { external factory A(Object a); external static Object s(); external static Object get t; external static Object u; } extension E on A { external Object m(List<int> a); external Object get g; } void main() {}
+//! External JS interop member contains an invalid type: 'Object'.
+//! External JS interop member contains invalid types in its function signature: '*Object* Function()'.
+//! External JS interop member contains invalid types in its function signature: '*Object* Function(*List<int>*)'.
+//! External JS interop member contains invalid types in its function signature: 'A Function(*Object*)'.
+=== refused 1
+import 'dart:js_interop'; @JS() @staticInterop @anonymous class A { external factory A({Object a, int b}); } void main() {}
+//! External JS interop member contains invalid types in its function signature: 'A Function({*a: Object*, b: int})'.
+=== refused 1
+@JS() library x; import 'dart:js_interop'; @JS() external Object f(Object a); external Object g(); external int h(); void main() {}
+//! External JS interop member contains invalid types in its function signature: '*Object* Function(*Object*)'.
+//! Only JS interop members may be 'external'.
+=== refused 1
+@JS() library x; import 'package:js/js.dart'; import 'dart:js_interop' as i; @i.JS() external Object f(Object a); external Object g(); void main() {}
+//! External JS interop member contains invalid types in its function signature: '*Object* Function(*Object*)'.
+=== refused 1
+import 'dart:js_interop'; extension type A<T extends JSAny?, S>._(JSObject _) { external T a(); external S b(); external A<T, S> c(); external JSArray<T> d(S s); external A(S s); } void main() {}
+//! External JS interop member contains invalid types in its function signature: '*S* Function()'.
+//! External JS interop member contains invalid types in its function signature: 'A<T, S> Function(*S*)'.
+//! External JS interop member contains invalid types in its function signature: 'JSArray<T> Function(*S*)'.
+=== refused 1
+import 'dart:js_interop'; extension type A._(JSObject _) { external void Function(int) get g; external void Function(void Function(int)) get h; } void main() {}
+//! External JS interop member contains an invalid type: 'void Function(int)'.
+//! External JS interop member contains an invalid type: 'void Function(void Function(int))'.
+=== accepted
+import 'dart:js_interop'; @JS() external int f([int a = 3]); void main() {}
+=== accepted
+import 'dart:js_interop'; extension type A._(JSObject _) { @JS('x') external A(); @JS() external factory A.b(); @JS('y') external A.l({int a}); } void main() {}
+=== accepted
+import 'dart:js_interop'; extension on JSObject { @JS('q') external int get q; } void main() {}
+=== refused 1
+class A { external int a; external static int b; external final c; } external int d; mixin M { external int e; } enum F { a; external int g; } extension E on int { external int h; } extension type X(int i) { external int j; } void main() {}
+//! Extension type member is marked 'external', but the representation type of its extension type is not a valid JS interop type.
+//! JS interop type or @Native type from an SDK web library required for 'external' extension members.
+//! Only JS interop members may be 'external'.
+=== refused 1
+@pragma('vm:external-name', 'x') external int f(); void main() {}
+//! Only JS interop members may be 'external'.
+=== refused 1
+@JS() library x; import 'package:js/js.dart'; external int f(); external int get g; external int h; class A { external int f(); } void main() {}
+//! Only JS interop members may be 'external'.
+=== accepted
+// @dart=2.12 import 'package:js/js.dart'; @JS('Window') class W {} void main() {}
+=== refused 1
+import 'package:js/js.dart'; @JS('window.self.Window') class W {} void main() {}
+//! Non-static JS interop class 'W' conflicts with natively supported class 'Window' in 'dart:html'.
+=== accepted
+@JS('foo') library x; import 'package:js/js.dart'; @JS('Window') class W {} void main() {}
+=== refused 1
+@JS('window') library x; import 'package:js/js.dart'; @JS('Window') class W {} void main() {}
+//! Non-static JS interop class 'W' conflicts with natively supported class 'Window' in 'dart:html'.
+=== accepted
+import 'package:js/js.dart'; @JS('Array') class W {} void main() {}
+=== refused 1
+import 'package:js/js.dart'; @JS('ArrayBuffer') class W {} void main() {}
+//! Non-static JS interop class 'W' conflicts with natively supported class 'NativeByteBuffer' in 'dart:_native_typed_data'.
+=== refused 1
+import 'package:js/js.dart'; @JS('Uint8Array') class W {} void main() {}
+//! Non-static JS interop class 'W' conflicts with natively supported class 'NativeUint8List' in 'dart:_native_typed_data'.
+=== accepted
+import 'package:js/js.dart'; @JS('Promise') class W {} @JS('Date') class DD {} @JS('Error') class EE {} @JS('Object') class OO {} @JS('Function') class FF {} @JS('Map') class MM {} @JS('RegExp') class RR {} @JS('String') class SS {} void main() {}
+=== refused 1
+import 'package:js/js.dart'; @JS('KeyboardEvent') class W {} @JS('ApplicationCache') class A {} @JS('DOMApplicationCache') class B {} @JS('OfflineResourceList') class CC {} void main() {}
+//! Non-static JS interop class 'A' conflicts with natively supported class 'ApplicationCache' in 'dart:html'.
+//! Non-static JS interop class 'B' conflicts with natively supported class 'ApplicationCache' in 'dart:html'.
+//! Non-static JS interop class 'CC' conflicts with natively supported class 'ApplicationCache' in 'dart:html'.
+//! Non-static JS interop class 'W' conflicts with natively supported class 'KeyboardEvent' in 'dart:html'.
+=== refused 1
+import 'package:js/js.dart'; @JS('SVGElement') class W {} @JS('WebGLRenderingContext') class A {} @JS('IDBDatabase') class B {} @JS('AudioContext') class CC {} void main() {}
+//! Non-static JS interop class 'A' conflicts with natively supported class 'RenderingContext' in 'dart:web_gl'.
+//! Non-static JS interop class 'B' conflicts with natively supported class 'Database' in 'dart:indexed_db'.
+//! Non-static JS interop class 'CC' conflicts with natively supported class 'AudioContext' in 'dart:web_audio'.
+//! Non-static JS interop class 'W' conflicts with natively supported class 'SvgElement' in 'dart:svg'.
+=== accepted
+import 'package:js/js.dart'; @JS() abstract class A { external factory A(); int get a; set a(int v); } void main() {}
+=== refused 1
+import 'package:js/js.dart'; mixin M {} @JS() class A {} class B = A with M; class CC extends Object with M {} void main() {}
+//! Dart class 'B' cannot extend JS interop class 'A'.
+=== refused 1
+import 'package:js/js.dart'; @JS() class A {} mixin M {} @JS() class B extends A with M {} void main() {}
+//! Dart class 'A with M' cannot extend JS interop class 'A'.
+//! JS interop class 'B' cannot extend Dart class 'A with M'.
+=== refused 1
+import 'package:js/js.dart'; @JS() class A {} mixin M on A {} mixin N implements A {} void main() {}
+//! Dart class 'M' cannot extend JS interop class 'A'.
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop class A {} mixin M implements A {} mixin N on A {} enum Z implements A { a } void main() {}
+//! Class 'M' does not have an `@staticInterop` annotation, but has supertype 'A', which does.
+//! Class 'N' does not have an `@staticInterop` annotation, but has supertype 'A', which does.
+//! Class 'Z' does not have an `@staticInterop` annotation, but has supertype 'A', which does.
+//! Dart class 'N' cannot extend JS interop class 'A'.
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop abstract class A { int f(); int get g; } void main() {}
+//! JS interop class 'A' with `@staticInterop` annotation cannot declare instance members.
+=== accepted
+import 'package:js/js.dart'; @JS() class A { external int a; static int b = 1; late int c; } void main() {}
+=== accepted
+import 'package:js/js.dart'; @JS() @staticInterop class A { factory A() => throw 1; factory A.k() = B; static int g() => 1; static int h = 1; } @JS() @staticInterop class B implements A { external factory B(); } void main() {}
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop class A { const A(); } void main() {}
+//! JS interop classes do not support non-external constructors.
+//! `@staticInterop` classes should not contain any generative constructors.
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop class A {} @JS() @staticInterop class B extends A {} void m() { B(); new B(); const Object(); } void main() {}
+//! Synthetic constructors on `@staticInterop` classes can not be used.
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop class A {} const f = A.new; void m() { const g = A.new; } void main() {}
+//! Synthetic constructors on `@staticInterop` classes can not be used.
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop @anonymous class A { external factory A({int? a}); external factory A.p(int a); external factory A.z(); } void main() {}
+//! @anonymous factories should not contain any positional parameters.
+=== refused 1
+import 'dart:js_interop'; void m() { (() async {}).toJS; (() async => 1.toJS).toJS; (() async => 1).toJS; ((int a) async => 1.toJS).toJS; (([int? a]) async {}).toJS; } void main() {}
+//! Function converted via 'toJS' contains invalid types in its function signature: '*Future<JSNumber>* Function()'.
+//! Function converted via 'toJS' contains invalid types in its function signature: '*Future<JSNumber>* Function(int)'.
+//! Function converted via 'toJS' contains invalid types in its function signature: '*Future<Null>* Function()'.
+//! Function converted via 'toJS' contains invalid types in its function signature: '*Future<Null>* Function(int?)'.
+//! Function converted via 'toJS' contains invalid types in its function signature: '*Future<int>* Function()'.
+=== refused 1
+import 'dart:js_interop'; import 'dart:async'; void m(FutureOr<void> Function() f, Future<JSAny?>? Function() g, Future<Null> Function() h, Future<dynamic> Function() i) { f.toJS; g.toJS; h.toJS; i.toJS; } void main() {}
+//! Function converted via 'toJS' contains invalid types in its function signature: '*Future<JSAny?>?* Function()'.
+//! Function converted via 'toJS' contains invalid types in its function signature: '*Future<Null>* Function()'.
+//! Function converted via 'toJS' contains invalid types in its function signature: '*Future<dynamic>* Function()'.
+//! Function converted via 'toJS' contains invalid types in its function signature: '*FutureOr<void>* Function()'.
+=== accepted
+import 'dart:js_interop'; void m() { ((JSObject t) async {}).toJSCaptureThis; ((JSObject t) async => 1).toJSCaptureThis; } void main() {}
+=== refused 1
+import 'dart:js_interop'; void f(List a) {} void m() { f.toJS; void g(List a) {} g.toJS; } void main() {}
+//! Function converted via 'toJS' contains invalid types in its function signature: 'void Function(*List<dynamic>*)'.
+=== refused 1
+import 'dart:js_interop'; class A { void f(List a) {} static void g(List a) {} void h() { f.toJS; this.f.toJS; } } void m(A a) { a.f.toJS; A.g.toJS; print.toJS; } void main() {}
+//! Function converted via 'toJS' contains invalid types in its function signature: 'void Function(*List<dynamic>*)'.
+//! Function converted via 'toJS' contains invalid types in its function signature: 'void Function(*Object?*)'.
+=== refused 1
+import 'dart:js_interop'; void m(void Function([List a]) f, void Function([int a]) g) { f.toJS; g.toJS; } void main() {}
+//! Function converted via 'toJS' contains invalid types in its function signature: 'void Function(*List<dynamic>*)'.
+=== refused 1
+import 'dart:js_interop'; import 'dart:typed_data'; void m(void Function(Uint8List) f, ByteBuffer Function() g, void Function(ExternalDartReference) h, void Function(void Function()) i) { f.toJS; g.toJS; h.toJS; i.toJS; } void main() {}
+//! Function converted via 'toJS' contains invalid types in its function signature: '*ByteBuffer* Function()'.
+//! Function converted via 'toJS' contains invalid types in its function signature: 'void Function(*Uint8List*)'.
+//! Function converted via 'toJS' contains invalid types in its function signature: 'void Function(*void Function()*)'.
+=== refused 1
+import 'dart:js_interop'; @JS() external void f(int a); void m() { f.toJS; } void main() {}
+//! Tear-offs of external top-level member 'f' are disallowed.
+=== refused 1
+import 'dart:js_interop'; void m(Object f, void Function(int)? g) { if (f is void Function(int)) f.toJS; if (f is void Function(List)) f.toJS; if (g != null) g.toJS; g!.toJS; } void main() {}
+//! Function converted via 'toJS' contains invalid types in its function signature: 'void Function(*List<dynamic>*)'.
+=== refused 1
+import 'dart:js_interop'; var a = (List b) {}.toJS; class A { final x = ((List b) {}).toJS; } void main() {}
+//! Function converted via 'toJS' contains invalid types in its function signature: 'Null Function(*List<dynamic>*)'.
+=== refused 1
+import 'dart:js_interop' as j; void m(void Function(List a) f) { j.FunctionToJSExportedDartFunction(f).toJS; } void main() {}
+//! Function converted via 'toJS' contains invalid types in its function signature: 'void Function(*List<dynamic>*)'.
+=== refused 1
+import 'dart:js_interop' as j; @j.JSExport() class A { external int f(); int _g() => 1; } void main() {}
+//! Only JS interop members may be 'external'.
+=== refused 1
+import 'dart:js_interop'; @JSExport() class A { final int a = 1; static int b = 1; } class B { @JSExport() int a = 1; @JSExport() static int b = 1; @JSExport() late int c; } void main() {}
+//! Member 'b' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+=== refused 1
+import 'dart:js_interop'; abstract class A { @JSExport() int f(); } class B { @JSExport() external int g(); } void main() {}
+//! Member 'f' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+//! Member 'g' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+//! Only JS interop members may be 'external'.
+=== accepted
+import 'dart:js_interop'; @JSExport() class A { int a = 1; } @JSExport() class B extends A { int get a => 2; } void main() {}
+=== refused 1
+import 'dart:js_interop'; @JSExport() class A { @JSExport('x') int a = 1; int get x => 2; } void main() {}
+//! The following class members collide with the same export 'x': A.a, A.x.
+=== refused 1
+import 'dart:js_interop'; @JSExport() class A { int get x => 1; set x(int v) {} @JSExport('x') int f() => 1; } void main() {}
+//! The following class members collide with the same export 'x': A.f, A.x, A.x.
+=== refused 1
+import 'dart:js_interop'; @JSExport() class A { int f() => 1; } class B extends A {} void m() { createJSInteropWrapper(B()); } void main() {}
+//! Class 'B' does not have a `@JSExport` on it or any of its members.
+=== refused 1
+import 'dart:js_interop'; class A { int f() => 1; } @JSExport() class B extends A {} void main() {}
+//! Class 'B' has no exportable members in the class or the inheritance chain.
+=== refused 1
+import 'dart:js_interop'; class A { @JSExport() int f() => 1; } class B extends A {} @JSExport() class CC extends A {} void m() { createJSInteropWrapper(B()); } void main() {}
+//! Class 'B' does not have a `@JSExport` on it or any of its members.
+=== accepted
+import 'dart:js_interop'; @JSExport() mixin M { int f() => 1; } @JSExport() class A with M {} void m() { createJSInteropWrapper(A()); } void main() {}
+=== refused 1
+import 'dart:js_interop'; @JSExport() class A = Object with M; mixin M { int f() => 1; } void main() {}
+//! Class 'A' has no exportable members in the class or the inheritance chain.
+=== refused 1
+import 'dart:js_interop'; @JSExport() class A { int f() => 1; } void m(A? a) { createJSInteropWrapper(a!); if (a != null) createJSInteropWrapper(a); Object o = A(); createJSInteropWrapper(o); if (o is A) createJSInteropWrapper(o); } void main() {}
+//! Class 'Object' does not have a `@JSExport` on it or any of its members.
+=== refused 1
+import 'dart:js_interop'; @JSExport() typedef F = int; @JSExport() extension E on int { int f() => 1; } extension G on int { @JSExport() int g() => 1; } extension type H(int i) { @JSExport() int g() => 1; } @JSExport() var v = 1; void main() {}
+//! Member 'G|g' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+//! Member 'H|g' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+//! Member 'v' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+=== refused 1
+class D {} extension E on D { external static int a; external static final int b; external static int c(); } void main() {}
+//! JS interop type or @Native type from an SDK web library required for 'external' extension members.
+=== refused 1
+import 'package:js/js.dart'; @JS() class A {} extension E on A { external static int a; external static final int b; } void main() {}
+//! External extension members with the keyword 'static' on JS interop and @Native types are disallowed.
+=== refused 1
+import 'package:js/js.dart'; @JS() @staticInterop class A {} extension E on A { external static int a; external int b; } void main() {}
+//! External extension members with the keyword 'static' on JS interop and @Native types are disallowed.
+=== refused 1
+import 'dart:js_interop'; extension type A(JSObject _) {} extension E on A { external static int a; external static List<int> b; external List<int> c; } void main() {}
+//! External JS interop member contains an invalid type: 'List<int>'.
+//! External extension members with the keyword 'static' on JS interop and @Native types are disallowed.
+=== accepted
+import 'dart:js_interop'; extension type A(JSObject _) {} extension E on A { static int a = 1; static List<int> b = []; } void main() {}
+// From here on with the place of each message, and no other error.
+=== refused 1
+import 'dart:js_interop';
+import 'lib.dart' as p;
+extension type E(JSObject _) implements JSObject {
+  external E.make(int a);
+  external E.new2();
+  external factory E.fac();
+  external static void st();
+  external void run();
+}
+extension type N._(JSObject _) implements JSObject { external N(); }
+typedef T = E;
+typedef G = p.P<JSString>;
+extension X on E { external void go(); external static void sg(); }
+@JS() @staticInterop class S { external factory S(); external factory S.n(); external static void st(); }
+@JS() @staticInterop class Y {}
+typedef YY = Y;
+void use(Object? o) {}
+void main() {
+  use(E.make);
+  use(N.new);
+  use( T . make);
+  use(E.fac);
+  use(E.st);
+  use(p.P.make);
+  use(p.P<JSString>.make);
+  use(p.P.st);
+  use(p.top);
+  use(S.new);
+  use(S.n);
+  use(S.st);
+  use(Y.new);
+  use(YY.new);
+  use(new Y());
+  use((E.make));
+  final E e = E.make(1);
+  use(e.run);
+  use(X.sg);
+  final void Function() f = e.go;
+  const c = E.make;
+  use(f); use(c);
+}
+//! 13:61: External extension members with the keyword 'static' on JS interop and @Native types are disallowed.
+//! 19:7: Tear-offs of external extension type interop member 'make' are disallowed.
+//! 20:7: Tear-offs of external extension type interop member 'new' are disallowed.
+//! 21:8: Tear-offs of external extension type interop member 'make' are disallowed.
+//! 22:7: Tear-offs of external extension type interop member 'fac' are disallowed.
+//! 23:9: Tear-offs of external extension type interop member 'st' are disallowed.
+//! 24:9: Tear-offs of external extension type interop member 'make' are disallowed.
+//! 25:9: Tear-offs of external extension type interop member 'make' are disallowed.
+//! 26:11: Tear-offs of external extension type interop member 'st' are disallowed.
+//! 27:9: Tear-offs of external top-level member 'top' are disallowed.
+//! 28:7: Tear-offs of external @staticInterop member 'new' are disallowed.
+//! 29:7: Tear-offs of external @staticInterop member 'n' are disallowed.
+//! 30:9: Tear-offs of external @staticInterop member 'st' are disallowed.
+//! 31:7: Synthetic constructors on `@staticInterop` classes can not be used.
+//! 32:7: Synthetic constructors on `@staticInterop` classes can not be used.
+//! 33:11: Synthetic constructors on `@staticInterop` classes can not be used.
+//! 34:8: Tear-offs of external extension type interop member 'make' are disallowed.
+//! 36:9: Tear-offs of external extension type interop member 'run' are disallowed.
+//! 37:9: Tear-offs of external extension interop member 'sg' are disallowed.
+//! 38:31: Tear-offs of external extension interop member 'go' are disallowed.
+//! 40:15: Tear-offs of external extension type interop member 'make' are disallowed.
+// lib.dart
+import 'dart:js_interop';
+extension type P<T extends JSAny?>(JSObject _) implements JSObject {
+  external P.make(int a);
+  external static void st();
+}
+@JS() external void top();
+=== refused 1
+import 'dart:js_interop';
+import 'dart:js_interop' as j;
+void f(Function g, Object Function() h, void Function(int) ok) {
+  FunctionToJSExportedDartFunction(g).toJS;
+  FunctionToJSExportedDartFunction(h).toJS;
+  j.FunctionToJSExportedDartFunction(h).toJS;
+  FunctionToJSExportedDartFunction(ok).toJS;
+}
+void main() {}
+//! 4:39: `Function.toJS` requires a statically known function type, but Type 'Function' is not a precise function type, e.g., `void Function()`.
+//! 5:39: Function converted via 'toJS' contains invalid types in its function signature: '*Object* Function()'.
+//! 6:41: Function converted via 'toJS' contains invalid types in its function signature: '*Object* Function()'.
+=== refused 1
+import 'dart:js_interop';
+class A { @JSExport() int ok() => 1; @JSExport() static void no() {} }
+class B { @JSExport() static void no() {} @JSExport() int ok() => 1; }
+class C { @JSExport() static int no = 1; @JSExport() int ok() => 1; }
+class D { @JSExport() int ok = 1; @JSExport() static void no() {} }
+class E2 { @JSExport() static int no = 1; @JSExport() int ok = 2; }
+class F { @JSExport() int ok = 2; @JSExport() static int no = 1; }
+@JSExport() class G { @JSExport() static int no = 1; }
+@JSExport() class H { int a = 1; void g<T>() {} @JSExport() void h<T>() {} }
+@JSExport() class I { void g<T>() {} @JSExport('x') void h() {} @JSExport('x') void i() {} @JSExport() static void j() {} }
+class J { @JSExport('x') void h() {} @JSExport('x') void i() {} @JSExport() static void j() {} }
+class K { @JSExport() static void j() {} @JSExport('x') void h() {} @JSExport('x') void i() {} }
+class Q extends A {}
+class R extends G {}
+void main() {
+  createJSInteropWrapper(A());
+  createJSInteropWrapper(B());
+  createJSInteropWrapper(C());
+  createJSInteropWrapper(D());
+  createJSInteropWrapper(E2());
+  createJSInteropWrapper(F());
+  createJSInteropWrapper(G());
+  createJSInteropWrapper(H());
+  createJSInteropWrapper(I());
+  createJSInteropWrapper(J());
+  createJSInteropWrapper(K());
+  createJSInteropWrapper(Q());
+  createJSInteropWrapper(R());
+}
+//! 2:62: Member 'no' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+//! 3:35: Member 'no' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+//! 4:34: Member 'no' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+//! 5:59: Member 'no' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+//! 6:35: Member 'no' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+//! 7:58: Member 'no' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+//! 8:19: Class 'G' has no exportable members in the class or the inheritance chain.
+//! 8:46: Member 'no' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+//! 9:66: Member 'h' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+//! 10:19: The following class members collide with the same export 'x': I.h, I.i.
+//! 10:116: Member 'j' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+//! 11:89: Member 'j' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+//! 12:7: The following class members collide with the same export 'x': K.h, K.i.
+//! 12:35: Member 'j' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+//! 16:3: Class 'A' does not have a `@JSExport` on it or any of its members.
+//! 18:3: Class 'C' does not have a `@JSExport` on it or any of its members.
+//! 21:3: Class 'F' does not have a `@JSExport` on it or any of its members.
+//! 25:3: Class 'J' does not have a `@JSExport` on it or any of its members.
+//! 27:3: Class 'Q' does not have a `@JSExport` on it or any of its members.
+//! 28:3: Class 'R' does not have a `@JSExport` on it or any of its members.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject {
+  external E.lit({required Object b, Object? a, required int c});
+  external E.ok({required int b, int? a});
+  external void cb(void Function({required int x}) f);
+  external void opt(int a, [Object? b]);
+}
+@JS() @staticInterop @anonymous class S { external factory S({required Object b, int? a, required List<int> c}); }
+void u(void Function({required int x}) f, int Function(int, {required Object y}) g) { f.toJS; g.toJS; }
+void main() {}
+//! 3:12: External JS interop member contains invalid types in its function signature: 'E Function({*a: Object?*, *required b: Object*, required c: int})'.
+//! 5:17: External JS interop member contains invalid types in its function signature: 'void Function(*void Function({required x: int})*)'.
+//! 6:17: External JS interop member contains invalid types in its function signature: 'void Function(int, *Object?*)'.
+//! 8:60: External JS interop member contains invalid types in its function signature: 'S Function({a: int?, *required b: Object*, *required c: List<int>*})'.
+//! 9:89: Functions converted via `toJS` cannot declare named parameters.
+//! 9:97: Function converted via 'toJS' contains invalid types in its function signature: 'int Function(int, {*required y: Object*})'.
+//! 9:97: Functions converted via `toJS` cannot declare named parameters.
+=== refused 1
+import 'dart:js_interop';
+import 'dart:async';
+typedef Cb = void Function(Object);
+typedef L = List<int>;
+@JS() external void a(Cb c);
+@JS() external void b(L l);
+@JS() external void c(List<void Function({int x, required String y})> l);
+@JS() external void d((int, {String b, int a}) r);
+@JS() external void e((int,) r);
+@JS() external void f(T Function<T extends num>(T) g);
+@JS() external void g(void Function([int, String?])? h);
+@JS() external (int, int) get rec;
+@JS() external FutureOr<int> h();
+@JS() external void i(Cb? c);
+@JS() external void j(Map<String, L> m);
+@JS() external void k<T extends Object>(T a, List<T?> b);
+@JS() external void l(S<Never> f, Null n, Type t);
+@JS() external void m(dynamic Function<A, B extends List<A>>(A, {B b}) g);
+class S<T> {}
+void u(void Function(Cb) x, L Function(Cb, {required L l}) y, void Function<T extends L>(T) z) { x.toJS; y.toJS; z.toJS; }
+void main() {}
+//! 5:21: External JS interop member contains invalid types in its function signature: 'void Function(*void Function(Object)*)'.
+//! 6:21: External JS interop member contains invalid types in its function signature: 'void Function(*List<int>*)'.
+//! 7:21: External JS interop member contains invalid types in its function signature: 'void Function(*List<void Function({x: int, required y: String})>*)'.
+//! 8:21: External JS interop member contains invalid types in its function signature: 'void Function(*(int, {int a, String b})*)'.
+//! 9:21: External JS interop member contains invalid types in its function signature: 'void Function(*(int)*)'.
+//! 10:21: External JS interop member contains invalid types in its function signature: 'void Function(*T Function<T extends num>(T)*)'.
+//! 11:21: External JS interop member contains invalid types in its function signature: 'void Function(*void Function([int, String?])?*)'.
+//! 12:31: External JS interop member contains an invalid type: '(int, int)'.
+//! 13:30: External JS interop member contains invalid types in its function signature: '*FutureOr<int>* Function()'.
+//! 14:21: External JS interop member contains invalid types in its function signature: 'void Function(*void Function(Object)?*)'.
+//! 15:21: External JS interop member contains invalid types in its function signature: 'void Function(*Map<String, List<int>>*)'.
+//! 16:21: External JS interop member contains invalid types in its function signature: 'void Function(*T*, *List<T?>*)'.
+//! 17:21: External JS interop member contains invalid types in its function signature: 'void Function(*S<Never>*, Null, *Type*)'.
+//! 18:21: External JS interop member contains invalid types in its function signature: 'void Function(*dynamic Function<A, B extends List<A>>(A, {b: B})*)'.
+//! 20:100: Function converted via 'toJS' contains invalid types in its function signature: 'void Function(*void Function(Object)*)'.
+//! 20:108: Function converted via 'toJS' contains invalid types in its function signature: '*List<int>* Function(*void Function(Object)*, {*required l: List<int>*})'.
+//! 20:108: Functions converted via `toJS` cannot declare named parameters.
+//! 20:116: Function converted via 'toJS' contains invalid types in its function signature: 'void Function(*T*)'.
+//! 20:116: Functions converted via `toJS` cannot declare type parameters.
+=== refused 1
+import 'dart:js_interop';
+typedef Cb = void Function(Object);
+typedef L = List<int>;
+class W<T> {}
+@JS() external L get a;
+@JS() external Cb get b;
+@JS() external void Function({int x, required String y}) get c;
+@JS() external (int,) get d;
+@JS() external ({int b, String a}) get e;
+@JS() external T Function<T extends num>(T)? get f;
+@JS() external set g(L? v);
+@JS() external void Function([int]) h;
+void z<T>(T t, JSAny? v) { createJSInteropWrapper<W<L>>(W()); createJSInteropWrapper<L>([]); v.isA<List<int>>(); }
+void y(JSAny? v) { createJSInteropWrapper<Cb>((_) {}); createJSInteropWrapper<(int,)>((1,)); createJSInteropWrapper<void Function({int x})>(({int x = 1}) {}); }
+void main() {}
+//! 5:22: External JS interop member contains an invalid type: 'List<int>'.
+//! 6:23: External JS interop member contains an invalid type: 'void Function(Object)'.
+//! 7:62: External JS interop member contains an invalid type: 'void Function({int x, String y})'.
+//! 8:27: External JS interop member contains an invalid type: '(int)'.
+//! 9:40: External JS interop member contains an invalid type: '({String a, int b})'.
+//! 10:50: External JS interop member contains an invalid type: 'T Function<T extends num>(T)?'.
+//! 11:20: External JS interop member contains an invalid type: 'List<int>?'.
+//! 12:37: External JS interop member contains an invalid type: 'void Function([int])'.
+//! 13:28: Class 'W' does not have a `@JSExport` on it or any of its members.
+//! 13:63: Class 'List' does not have a `@JSExport` on it or any of its members.
+//! 13:96: Type argument 'List<int>' provided to 'isA' cannot be a type variable and must be an interop extension type that can be determined at compile-time.
+//! 14:20: Type argument 'void Function(Object)' needs to be an interface type.
+//! 14:56: Type argument '(int)' needs to be an interface type.
+//! 14:94: Type argument 'void Function({int x})' needs to be an interface type.
+=== accepted
+import 'dart:js_interop';
+extension type E<T extends JSAny?>(JSObject _) implements JSObject {
+  external E.make(int a);
+  external void run();
+}
+extension type F<A extends JSAny?, B extends JSAny?>(JSObject _) implements JSObject { external F.make(); }
+typedef Same<T extends JSAny?> = E<T>;
+typedef Bare<T> = E<JSAny?>;
+typedef Narrow<T extends JSObject> = E<T>;
+typedef Given = E<JSObject>;
+typedef Any = E;
+typedef AnyBound = E<JSAny?>;
+typedef Swap<A extends JSAny?, B extends JSAny?> = F<B, A>;
+typedef Dup<A extends JSAny?> = F<A, A>;
+extension X on E { external void go(); void dart() {} external void two(); }
+extension XG<T extends JSAny?> on E<T> { external void gg(); }
+@JS() @staticInterop class S<T> { external factory S.n(); }
+@JS() @staticInterop class Y<T> {}
+typedef SN = S<int>;
+typedef SS<T> = S<T>;
+typedef YN = Y<int>;
+void use(Object? o) {}
+void main() { use(Bare.make); }
+=== accepted
+import 'dart:js_interop';
+extension type E<T extends JSAny?>(JSObject _) implements JSObject {
+  external E.make(int a);
+  external void run();
+}
+extension type F<A extends JSAny?, B extends JSAny?>(JSObject _) implements JSObject { external F.make(); }
+typedef Same<T extends JSAny?> = E<T>;
+typedef Bare<T> = E<JSAny?>;
+typedef Narrow<T extends JSObject> = E<T>;
+typedef Given = E<JSObject>;
+typedef Any = E;
+typedef AnyBound = E<JSAny?>;
+typedef Swap<A extends JSAny?, B extends JSAny?> = F<B, A>;
+typedef Dup<A extends JSAny?> = F<A, A>;
+extension X on E { external void go(); void dart() {} external void two(); }
+extension XG<T extends JSAny?> on E<T> { external void gg(); }
+@JS() @staticInterop class S<T> { external factory S.n(); }
+@JS() @staticInterop class Y<T> {}
+typedef SN = S<int>;
+typedef SS<T> = S<T>;
+typedef YN = Y<int>;
+void use(Object? o) {}
+void main() { use(Narrow.make); }
+=== refused 1
+import 'dart:js_interop';
+extension type E<T extends JSAny?>(JSObject _) implements JSObject {
+  external E.make(int a);
+  external void run();
+}
+extension type F<A extends JSAny?, B extends JSAny?>(JSObject _) implements JSObject { external F.make(); }
+typedef Same<T extends JSAny?> = E<T>;
+typedef Bare<T> = E<JSAny?>;
+typedef Narrow<T extends JSObject> = E<T>;
+typedef Given = E<JSObject>;
+typedef Any = E;
+typedef AnyBound = E<JSAny?>;
+typedef Swap<A extends JSAny?, B extends JSAny?> = F<B, A>;
+typedef Dup<A extends JSAny?> = F<A, A>;
+extension X on E { external void go(); void dart() {} external void two(); }
+extension XG<T extends JSAny?> on E<T> { external void gg(); }
+@JS() @staticInterop class S<T> { external factory S.n(); }
+@JS() @staticInterop class Y<T> {}
+typedef SN = S<int>;
+typedef SS<T> = S<T>;
+typedef YN = Y<int>;
+void use(Object? o) {}
+void main() { use(AnyBound.make); }
+//! 23:19: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E<T extends JSAny?>(JSObject _) implements JSObject {
+  external E.make(int a);
+  external void run();
+}
+extension type F<A extends JSAny?, B extends JSAny?>(JSObject _) implements JSObject { external F.make(); }
+typedef Same<T extends JSAny?> = E<T>;
+typedef Bare<T> = E<JSAny?>;
+typedef Narrow<T extends JSObject> = E<T>;
+typedef Given = E<JSObject>;
+typedef Any = E;
+typedef AnyBound = E<JSAny?>;
+typedef Swap<A extends JSAny?, B extends JSAny?> = F<B, A>;
+typedef Dup<A extends JSAny?> = F<A, A>;
+extension X on E { external void go(); void dart() {} external void two(); }
+extension XG<T extends JSAny?> on E<T> { external void gg(); }
+@JS() @staticInterop class S<T> { external factory S.n(); }
+@JS() @staticInterop class Y<T> {}
+typedef SN = S<int>;
+typedef SS<T> = S<T>;
+typedef YN = Y<int>;
+void use(Object? o) {}
+void main() { use(Given.make); }
+//! 23:19: Tear-offs of external extension type interop member 'make' are disallowed.
+=== accepted
+import 'dart:js_interop';
+extension type E<T extends JSAny?>(JSObject _) implements JSObject {
+  external E.make(int a);
+  external void run();
+}
+extension type F<A extends JSAny?, B extends JSAny?>(JSObject _) implements JSObject { external F.make(); }
+typedef Same<T extends JSAny?> = E<T>;
+typedef Bare<T> = E<JSAny?>;
+typedef Narrow<T extends JSObject> = E<T>;
+typedef Given = E<JSObject>;
+typedef Any = E;
+typedef AnyBound = E<JSAny?>;
+typedef Swap<A extends JSAny?, B extends JSAny?> = F<B, A>;
+typedef Dup<A extends JSAny?> = F<A, A>;
+extension X on E { external void go(); void dart() {} external void two(); }
+extension XG<T extends JSAny?> on E<T> { external void gg(); }
+@JS() @staticInterop class S<T> { external factory S.n(); }
+@JS() @staticInterop class Y<T> {}
+typedef SN = S<int>;
+typedef SS<T> = S<T>;
+typedef YN = Y<int>;
+void use(Object? o) {}
+void main() { use(Swap.make); }
+=== accepted
+import 'dart:js_interop';
+extension type E<T extends JSAny?>(JSObject _) implements JSObject {
+  external E.make(int a);
+  external void run();
+}
+extension type F<A extends JSAny?, B extends JSAny?>(JSObject _) implements JSObject { external F.make(); }
+typedef Same<T extends JSAny?> = E<T>;
+typedef Bare<T> = E<JSAny?>;
+typedef Narrow<T extends JSObject> = E<T>;
+typedef Given = E<JSObject>;
+typedef Any = E;
+typedef AnyBound = E<JSAny?>;
+typedef Swap<A extends JSAny?, B extends JSAny?> = F<B, A>;
+typedef Dup<A extends JSAny?> = F<A, A>;
+extension X on E { external void go(); void dart() {} external void two(); }
+extension XG<T extends JSAny?> on E<T> { external void gg(); }
+@JS() @staticInterop class S<T> { external factory S.n(); }
+@JS() @staticInterop class Y<T> {}
+typedef SN = S<int>;
+typedef SS<T> = S<T>;
+typedef YN = Y<int>;
+void use(Object? o) {}
+void main() { use(Dup.make); }
+=== refused 1
+import 'dart:js_interop';
+extension type E<T extends JSAny?>(JSObject _) implements JSObject {
+  external E.make(int a);
+  external void run();
+}
+extension type F<A extends JSAny?, B extends JSAny?>(JSObject _) implements JSObject { external F.make(); }
+typedef Same<T extends JSAny?> = E<T>;
+typedef Bare<T> = E<JSAny?>;
+typedef Narrow<T extends JSObject> = E<T>;
+typedef Given = E<JSObject>;
+typedef Any = E;
+typedef AnyBound = E<JSAny?>;
+typedef Swap<A extends JSAny?, B extends JSAny?> = F<B, A>;
+typedef Dup<A extends JSAny?> = F<A, A>;
+extension X on E { external void go(); void dart() {} external void two(); }
+extension XG<T extends JSAny?> on E<T> { external void gg(); }
+@JS() @staticInterop class S<T> { external factory S.n(); }
+@JS() @staticInterop class Y<T> {}
+typedef SN = S<int>;
+typedef SS<T> = S<T>;
+typedef YN = Y<int>;
+void use(Object? o) {}
+void main() { use(Same<JSObject>.make); }
+//! 23:19: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E<T extends JSAny?>(JSObject _) implements JSObject {
+  external E.make(int a);
+  external void run();
+}
+extension type F<A extends JSAny?, B extends JSAny?>(JSObject _) implements JSObject { external F.make(); }
+typedef Same<T extends JSAny?> = E<T>;
+typedef Bare<T> = E<JSAny?>;
+typedef Narrow<T extends JSObject> = E<T>;
+typedef Given = E<JSObject>;
+typedef Any = E;
+typedef AnyBound = E<JSAny?>;
+typedef Swap<A extends JSAny?, B extends JSAny?> = F<B, A>;
+typedef Dup<A extends JSAny?> = F<A, A>;
+extension X on E { external void go(); void dart() {} external void two(); }
+extension XG<T extends JSAny?> on E<T> { external void gg(); }
+@JS() @staticInterop class S<T> { external factory S.n(); }
+@JS() @staticInterop class Y<T> {}
+typedef SN = S<int>;
+typedef SS<T> = S<T>;
+typedef YN = Y<int>;
+void use(Object? o) {}
+void main() { use(Narrow<JSObject>.make); }
+//! 23:19: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E<T extends JSAny?>(JSObject _) implements JSObject {
+  external E.make(int a);
+  external void run();
+}
+extension type F<A extends JSAny?, B extends JSAny?>(JSObject _) implements JSObject { external F.make(); }
+typedef Same<T extends JSAny?> = E<T>;
+typedef Bare<T> = E<JSAny?>;
+typedef Narrow<T extends JSObject> = E<T>;
+typedef Given = E<JSObject>;
+typedef Any = E;
+typedef AnyBound = E<JSAny?>;
+typedef Swap<A extends JSAny?, B extends JSAny?> = F<B, A>;
+typedef Dup<A extends JSAny?> = F<A, A>;
+extension X on E { external void go(); void dart() {} external void two(); }
+extension XG<T extends JSAny?> on E<T> { external void gg(); }
+@JS() @staticInterop class S<T> { external factory S.n(); }
+@JS() @staticInterop class Y<T> {}
+typedef SN = S<int>;
+typedef SS<T> = S<T>;
+typedef YN = Y<int>;
+void use(Object? o) {}
+void main() { use(SS<int>.n); }
+//! 23:19: Tear-offs of external @staticInterop member 'n' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E<T extends JSAny?>(JSObject _) implements JSObject {
+  external E.make(int a);
+  external void run();
+}
+extension type F<A extends JSAny?, B extends JSAny?>(JSObject _) implements JSObject { external F.make(); }
+typedef Same<T extends JSAny?> = E<T>;
+typedef Bare<T> = E<JSAny?>;
+typedef Narrow<T extends JSObject> = E<T>;
+typedef Given = E<JSObject>;
+typedef Any = E;
+typedef AnyBound = E<JSAny?>;
+typedef Swap<A extends JSAny?, B extends JSAny?> = F<B, A>;
+typedef Dup<A extends JSAny?> = F<A, A>;
+extension X on E { external void go(); void dart() {} external void two(); }
+extension XG<T extends JSAny?> on E<T> { external void gg(); }
+@JS() @staticInterop class S<T> { external factory S.n(); }
+@JS() @staticInterop class Y<T> {}
+typedef SN = S<int>;
+typedef SS<T> = S<T>;
+typedef YN = Y<int>;
+void use(Object? o) {}
+void main() { use(Y<int>.new); }
+//! 23:19: Synthetic constructors on `@staticInterop` classes can not be used.
+=== refused 1
+import 'dart:js_interop';
+extension type E<T extends JSAny?>(JSObject _) implements JSObject {
+  external E.make(int a);
+  external void run();
+}
+extension type F<A extends JSAny?, B extends JSAny?>(JSObject _) implements JSObject { external F.make(); }
+typedef Same<T extends JSAny?> = E<T>;
+typedef Bare<T> = E<JSAny?>;
+typedef Narrow<T extends JSObject> = E<T>;
+typedef Given = E<JSObject>;
+typedef Any = E;
+typedef AnyBound = E<JSAny?>;
+typedef Swap<A extends JSAny?, B extends JSAny?> = F<B, A>;
+typedef Dup<A extends JSAny?> = F<A, A>;
+extension X on E { external void go(); void dart() {} external void two(); }
+extension XG<T extends JSAny?> on E<T> { external void gg(); }
+@JS() @staticInterop class S<T> { external factory S.n(); }
+@JS() @staticInterop class Y<T> {}
+typedef SN = S<int>;
+typedef SS<T> = S<T>;
+typedef YN = Y<int>;
+void use(Object? o) {}
+void main() { use(Bare<int>.make); }
+//! 23:19: Tear-offs of external extension type interop member 'make' are disallowed.
+=== accepted
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); }
+void use(Object? o) {}
+void main() { const a = E.make; }
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); }
+void use(Object? o) {}
+void main() { const a = E.make; use(a); use(a); }
+//! 5:37: Tear-offs of external extension type interop member 'make' are disallowed.
+//! 5:45: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); }
+void use(Object? o) {}
+void main() { const c = [E.make, 1]; use(c); }
+//! 5:42: Tear-offs of external extension type interop member 'make' are disallowed.
+=== accepted
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); }
+void use(Object? o) {}
+void main() { const c = [E.make, 1]; }
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); }
+void use(Object? o) {}
+const t = E.make; void main() {}
+//! 5:11: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); }
+void use(Object? o) {}
+class K { static const t = E.make; } void main() {}
+//! 5:28: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); }
+void use(Object? o) {}
+void f([Object? f = E.make]) {} void main() { f(); }
+//! 5:21: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); }
+void use(Object? o) {}
+@A(E.make) void main() {}
+//! 5:2: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); }
+void use(Object? o) {}
+void main() { const a = E.make; const b = a; use(b); }
+//! 5:50: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); }
+void use(Object? o) {}
+void main() { const a = E.st; void g() { use(a); } g(); }
+//! 5:46: Tear-offs of external extension type interop member 'st' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); }
+void use(Object? o) {}
+void main() { use(const [E.make]); use(const A(E.make)); final x = true ? E.make : E.st; }
+//! 5:19: Tear-offs of external extension type interop member 'make' are disallowed.
+//! 5:46: Tear-offs of external extension type interop member 'make' are disallowed.
+//! 5:75: Tear-offs of external extension type interop member 'make' are disallowed.
+//! 5:86: Tear-offs of external extension type interop member 'st' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); }
+void use(Object? o) {}
+void main() { const a = E.make; a(1); print(a(1)); }
+//! 5:33: Tear-offs of external extension type interop member 'make' are disallowed.
+//! 5:45: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); }
+void use(Object? o) {}
+const t = E.make; void main() { use(t); use(t); }
+//! Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); const A.named({this.o}); }
+void use(Object? o) {}
+const a = [E.make]; void main() {}
+//! 5:11: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); const A.named({this.o}); }
+void use(Object? o) {}
+const a = <Object>[1, E.make]; void main() {}
+//! 5:19: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); const A.named({this.o}); }
+void use(Object? o) {}
+const a = A(E.make); void main() {}
+//! 5:11: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); const A.named({this.o}); }
+void use(Object? o) {}
+const a = const A.named(o: E.make); void main() {}
+//! 5:17: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); const A.named({this.o}); }
+void use(Object? o) {}
+const a = true ? E.make : null; void main() {}
+//! 5:16: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); const A.named({this.o}); }
+void use(Object? o) {}
+const a = (E.make); void main() {}
+//! 5:12: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); const A.named({this.o}); }
+void use(Object? o) {}
+const a = {1: E.make}; void main() {}
+//! 5:11: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); const A.named({this.o}); }
+void use(Object? o) {}
+const a = const {E.make}; void main() {}
+//! 5:11: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); const A.named({this.o}); }
+void use(Object? o) {}
+class K { static const a = [E.make]; final b = const [E.st]; } void main() {}
+//! 5:28: Tear-offs of external extension type interop member 'make' are disallowed.
+//! 5:48: Tear-offs of external extension type interop member 'st' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); const A.named({this.o}); }
+void use(Object? o) {}
+void main() { final a = const <Object>[[E.make]]; final b = const <int, Object>{1: E.st}; use(a); use(b); }
+//! 5:25: Tear-offs of external extension type interop member 'make' are disallowed.
+//! 5:61: Tear-offs of external extension type interop member 'st' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); const A.named({this.o}); }
+void use(Object? o) {}
+void f([Object? o = const [E.make]]) {} void g({Object? o = const A(E.make)}) {} void main() { f(); g(); }
+//! 5:21: Tear-offs of external extension type interop member 'make' are disallowed.
+//! 5:67: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); const A.named({this.o}); }
+void use(Object? o) {}
+class K { @A([E.make]) void m() {} @A.named(o: E.make) int x = 1; } void main() {}
+//! 5:12: Tear-offs of external extension type interop member 'make' are disallowed.
+//! 5:37: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); const A.named({this.o}); }
+void use(Object? o) {}
+void main() { use(const A(const [E.make])); const l = [E.st]; use(const A(l)); use([E.make]); use(A(E.make)); }
+//! 5:25: Tear-offs of external extension type interop member 'make' are disallowed.
+//! 5:73: Tear-offs of external extension type interop member 'st' are disallowed.
+//! 5:85: Tear-offs of external extension type interop member 'make' are disallowed.
+//! 5:101: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); const A.named({this.o}); }
+void use(Object? o) {}
+void main() { const A a = A(E.make); use(a); use(a.o); }
+//! 5:42: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); const A.named({this.o}); }
+void use(Object? o) {}
+const a = E.make == null; const b = E.make; const c = identical(E.make, b); void main() {}
+//! 5:37: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+class A { final Object? o; const A(this.o); const A.named({this.o}); }
+void use(Object? o) {}
+void main() { switch (1 as Object?) { case const A(E.make): use(1); case E.st: use(2); } }
+//! 5:50: Tear-offs of external extension type interop member 'make' are disallowed.
+//! 5:76: Tear-offs of external extension type interop member 'st' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+@JSExport() class O { int a = 1; @JSExport() O operator +(O b) => this; }
+void main() { createJSInteropWrapper(O()); }
+//! 2:57: Member '+' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+=== refused 1
+import 'dart:js_interop';
+@JSExport() class O { O operator +(O b) => this; }
+void main() { createJSInteropWrapper(O()); }
+//! 2:19: Class 'O' has no exportable members in the class or the inheritance chain.
+=== refused 1
+import 'dart:js_interop';
+class O { @JSExport() O operator +(O b) => this; int operator [](int i) => 1; }
+void main() { createJSInteropWrapper(O()); }
+//! 2:34: Member '+' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+//! 3:15: Class 'O' does not have a `@JSExport` on it or any of its members.
+=== refused 1
+import 'dart:js_interop';
+class O { @JSExport() O operator +(O b) => this; }
+void main() { O(); }
+//! 2:34: Member '+' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+=== refused 1
+import 'dart:js_interop';
+void callbacks(Future<JSString> Function() f, Future<void> Function(JSAny?) g) {
+  f.toJS;
+  g.toJSCaptureThis;
+}
+void main() { print("ok"); }
+//! 3:5: Function converted via 'toJS' contains invalid types in its function signature: '*Future<JSString>* Function()'.
+=== refused 1
+import 'dart:js_interop';
+
+extension type Wrap(JSString s) implements JSString {}
+extension type Literal(JSObject o) implements JSObject {
+  external Literal.make({int? x});
+}
+void check<T extends JSAny>(JSAny? v, Function f, void Function({int? x}) named, void Function<T>() generic, Object Function(Object) bad) {
+  print(v.isA<T>());
+  print(v.isA<Wrap>());
+  print(v.isA<Literal>());
+  print(v.isA);
+  print(f.toJS);
+  print(f.toJSCaptureThis);
+  print(named.toJS);
+  print(generic.toJS);
+  print(bad.toJS);
+}
+void main() {}
+//! 8:11: Type argument 'T' provided to 'isA' cannot be a type variable and must be an interop extension type that can be determined at compile-time.
+//! 9:11: Type argument 'Wrap' wraps primitive JS type 'JSString', which is specially handled using 'typeof'.
+//! 10:11: Type argument 'Literal' has an object literal constructor. Because 'isA' uses the type's name or '@JS()' rename, this may result in an incorrect type check.
+//! 11:11: 'isA' can't be torn off.
+//! 12:11: `Function.toJS` requires a statically known function type, but Type 'Function' is not a precise function type, e.g., `void Function()`.
+//! 14:15: Functions converted via `toJS` cannot declare named parameters.
+//! 15:17: Functions converted via `toJS` cannot declare type parameters.
+//! 16:13: Function converted via 'toJS' contains invalid types in its function signature: '*Object* Function(*Object*)'.
+=== refused 1
+import 'dart:js_interop';
+@JS() class Bad {}
+@JS() @staticInterop class A {
+  external A.named();
+  external int get x;
+  int i = 0;
+}
+@staticInterop class B {}
+@JS() extension type C(int i) { external void run(); }
+class D { @JS() external static int x(); }
+@JS() @staticInterop class E {}
+void main() {
+  E();
+  print(E.new);
+}
+//! 2:13: The '@JS' annotation from 'dart:js_interop' can only be used for static interop, either through extension types or '@staticInterop' classes.
+//! 4:12: `@staticInterop` classes should not contain any generative constructors.
+//! 5:20: JS interop class 'A' with `@staticInterop` annotation cannot declare instance members.
+//! 6:7: JS interop class 'A' with `@staticInterop` annotation cannot declare instance members.
+//! 8:22: `@staticInterop` classes should also have the `@JS` annotation.
+//! 9:22: Extension type 'C' is marked with a '@JS' annotation, but its representation type is not a valid JS interop type: 'int'.
+//! 9:47: Extension type member is marked 'external', but the representation type of its extension type is not a valid JS interop type.
+//! 10:37: Member has a JS interop annotation but the enclosing class does not.
+//! 13:3: Synthetic constructors on `@staticInterop` classes can not be used.
+//! 14:9: Synthetic constructors on `@staticInterop` classes can not be used.
+=== accepted
+import 'dart:js_interop';
+const mode = JS();
+const export = JSExport();
+const rename = JSExport('named');
+@mode external int top();
+@export class Model {
+  @rename int value = 1;
+}
+void main() {
+  createJSInteropWrapper(Model());
+  print('ok');
+}
+=== refused 1
+import 'dart:js_interop';
+@JSExport() class Empty { static int a = 1; }
+@JSExport() class Bad {
+  @JSExport('a') int x = 0;
+  @JSExport('a') int get y => 1;
+  @JSExport('a') void run() {}
+  @JSExport() static void test() {}
+  @JSExport() void generic<T>() {}
+}
+class Plain {}
+void wrap<T extends Object>(T obj) { createJSInteropWrapper<T>(obj); }
+void main() { createJSInteropWrapper(Plain()); }
+//! 2:19: Class 'Empty' has no exportable members in the class or the inheritance chain.
+//! 3:19: The following class members collide with the same export 'a': Bad.run, Bad.x, Bad.y.
+//! 7:27: Member 'test' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+//! 8:20: Member 'generic' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+//! 11:38: Type argument 'T' needs to be an interface type.
+//! 12:15: Class 'Plain' does not have a `@JSExport` on it or any of its members.
+=== refused 1
+import 'dart:js_interop';
+import 'dart:js_util' as u;
+@JS() @staticInterop class Native {}
+extension Ext on Native { external int get absent; }
+@JSExport() class Empty {}
+class OnlyGeneric { @JSExport() void f<T>() {} }
+@JSExport() class Collision {
+  @JSExport('same') void f() {}
+  @JSExport('same') void g() {}
+}
+void main() {
+  u.createStaticInteropMock<Native,Empty>(Empty());
+  u.createStaticInteropMock<Native,Collision>(Collision());
+  createJSInteropWrapper(OnlyGeneric());
+}
+//! 5:19: Class 'Empty' has no exportable members in the class or the inheritance chain.
+//! 6:38: Member 'f' is not a concrete instance member or declares type parameters, and therefore can't be exported.
+//! 7:19: The following class members collide with the same export 'same': Collision.f, Collision.g.
+//! 14:3: Class 'OnlyGeneric' does not have a `@JSExport` on it or any of its members.
+=== refused 1
+external int x;
+void main() {}
+//! 1:14: Only JS interop members may be 'external'.
+=== refused 1
+external void f();
+void main() {}
+//! 1:15: Only JS interop members may be 'external'.
+=== refused 1
+class A { external void f(); }
+void main() {}
+//! 1:25: Only JS interop members may be 'external'.
+=== refused 1
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+external l.Random f();
+void main() {}
+//! 3:19: Only JS interop members may be 'external'.
+=== refused 1
+import 'dart:js_interop';
+extension type A._(JSObject _) implements JSObject {
+  external A.named(Object x);
+  external factory A.other(List<int> x);
+}
+void main() {}
+//! 3:12: External JS interop member contains invalid types in its function signature: 'A Function(*Object*)'.
+//! 4:20: External JS interop member contains invalid types in its function signature: 'A Function(*List<int>*)'.
+=== refused 1
+@JS()
+library;
+import 'dart:js_interop';
+external int unmarked();
+@JS() external int top();
+@JS() extension type X(JSObject _) implements JSObject {
+  @JS('renamed') external X.named();
+}
+void main() { print(top()); }
+//! 4:14: Only JS interop members may be 'external'.
+=== refused 1
+import 'dart:js_interop';
+
+external void outside();
+@JS() external void named({int? x, String? b});
+@JS() external int top(int a);
+extension type E(JSObject _) implements JSObject {
+  external E.make(int x, {int? n});
+  external int operator +(int x);
+  @JS('x') external int operator [](int x);
+  external void run();
+  external static int test();
+  external int get prop;
+}
+extension X on E {
+  external void callMe();
+  external static void bad();
+}
+extension Bad on int { external int get value; }
+void test(E e) {
+  print(top);
+  print(e.run);
+  print(E.test);
+  print(E.make);
+  print(e.callMe);
+  print(e.prop);
+}
+void main() {}
+//! 3:15: Only JS interop members may be 'external'.
+//! 4:33: Named parameters for JS interop functions are only allowed in object literal constructors or @anonymous factories.
+//! 7:23: Object literal constructors should not contain any positional parameters.
+//! 8:25: JS interop types do not support overloading external operator methods, with the exception of '[]' and '[]=' using static interop.
+//! 9:34: JS interop operator methods cannot be renamed using the '@JS' annotation.
+//! 16:24: External extension members with the keyword 'static' on JS interop and @Native types are disallowed.
+//! 18:41: JS interop type or @Native type from an SDK web library required for 'external' extension members.
+//! 20:9: Tear-offs of external top-level member 'top' are disallowed.
+//! 21:11: Tear-offs of external extension type interop member 'run' are disallowed.
+//! 22:11: Tear-offs of external extension type interop member 'test' are disallowed.
+//! 23:9: Tear-offs of external extension type interop member 'make' are disallowed.
+//! 24:11: Tear-offs of external extension interop member 'callMe' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+import 'dart:js_util' show createStaticInteropMock;
+@JS() @staticInterop class A<T extends num> {}
+extension Ext on A {
+  external int get x;
+  external set x(int value);
+  external String method(int x);
+}
+@JSExport() class B<T extends num> { final int x = 1; }
+void main() {
+  createStaticInteropMock<A<int>, B<int>>(B<int>());
+  createStaticInteropMock<A, B>(B());
+  createStaticInteropMock<Object, B>(B());
+}
+//! 11:3: Type argument 'A<int>' has type parameters that do not match their bound. createStaticInteropMock requires instantiating all type parameters to their bound to ensure mocking conformance.
+//! 11:3: Type argument 'B<int>' has type parameters that do not match their bound. createStaticInteropMock requires instantiating all type parameters to their bound to ensure mocking conformance.
+//! 12:3: Dart class 'B' does not have any members that implement any of the following extension member(s) with export name 'method': Ext.method (FunctionType(String Function(int))).
+//! 12:3: Dart class 'B' has a getter, but does not have a setter to implement any of the following extension member(s) with export name 'x': Ext.x= (FunctionType(void Function(int))).
+//! 13:3: Type argument 'Object' needs to be a `@staticInterop` type.
+=== accepted
+import 'dart:js_interop';
+import 'dart:js_util' show createStaticInteropMock;
+@JS() @staticInterop class A<T> { external factory A(); }
+extension Ext<T> on A<T> { external JSAny? get v; }
+@JSExport() class B<T> { JSAny? get v => null; }
+class JSLookalike { void isA<T>() {} int get toJS => 1; }
+class Base { @JSExport('x') int a() => 0; }
+@JSExport() class Derived extends Base {
+  int a() => 1;
+  int x() => 2;
+}
+@JSExport() mixin M { int i = 0; }
+@JSExport() class Mixed with M {}
+extension type Bounded<T extends JSObject>(JSObject o) implements JSObject {
+  external T fn(T x);
+  external Bounded.from(int a, [String? b]);
+}
+@JS() external ExternalDartReference<Object> ref(ExternalDartReference<Object> r);
+void valid(JSLookalike obj, JSAny? x) {
+  obj.isA<int>();
+  print(obj.toJS);
+  print(x.isA<JSAny?>());
+  final f = (int i) => i;
+  f.toJS;
+  createStaticInteropMock<A<dynamic>, B<dynamic>>(B());
+  createJSInteropWrapper(Derived());
+  createJSInteropWrapper(Mixed());
+}
+void main() { print('ok'); }
+=== refused 1
+import 'dart:js_interop';
+@JS() external void bad({required Object x, Object? y});
+@JS() external Object field;
+@JS() @staticInterop class T {
+  external factory T.named({int? n});
+}
+class Example {
+  @JSExport('x') void a() {}
+  @JSExport('x') set y(int i) {}
+}
+void main() {
+  print(T.named);
+}
+//! 2:21: External JS interop member contains invalid types in its function signature: 'void Function({*required x: Object*, *y: Object?*})'.
+//! 2:42: Named parameters for JS interop functions are only allowed in object literal constructors or @anonymous factories.
+//! 3:23: External JS interop member contains an invalid type: 'Object'.
+//! 5:34: Named parameters for JS interop functions are only allowed in object literal constructors or @anonymous factories.
+//! 7:7: The following class members collide with the same export 'x': Example.a, Example.y.
+//! 12:9: Tear-offs of external @staticInterop member 'named' are disallowed.
+=== accepted
+import 'dart:js_interop';
+@JS() extension type Value(JSObject _) implements JSObject {
+  @JS('renamed') external Value.named();
+}
+void main() { print("ok"); }
+=== refused 1
+import 'dart:js_interop';
+@JS() external Object bad(List<int> x, [dynamic y]);
+@JS() external Object get value;
+@JS() external void setter(Object? value);
+extension type E(JSObject _) implements JSObject {
+  external int f(String a, Object b);
+}
+void main() {}
+//! 2:23: External JS interop member contains invalid types in its function signature: '*Object* Function(*List<int>*, *dynamic*)'.
+//! 3:27: External JS interop member contains an invalid type: 'Object'.
+//! 4:21: External JS interop member contains invalid types in its function signature: 'void Function(*Object?*)'.
+//! 6:16: External JS interop member contains invalid types in its function signature: 'int Function(String, *Object*)'.
+=== accepted
+import 'dart:js_interop' as js;
+import 'dart:js_util' show createStaticInteropMock;
+@js.JS() external void top(js.JSAny? a, [int? n]);
+@js.JS() @js.staticInterop class A<T extends num> {}
+extension Ext on A {
+  external int get x;
+  external set x(int value);
+  @js.JS('doIt') external String method(int x);
+}
+@js.JSExport() class B<T extends num> {
+  int x = 1;
+  @js.JSExport('doIt') String m(num i) => 'ok';
+  void ignored<T>() {}
+  static void skip() {}
+}
+@js.JSExport() class Child extends B<num> {
+  int get x => 2;
+}
+class Pair {
+  @js.JSExport('same') int get a => 1;
+  @js.JSExport('same') set b(int v) {}
+}
+extension type E(js.JSObject _) implements js.JSObject {
+  external E.make({required int x, String? s});
+  external int operator [](int i);
+  external void operator []=(int i, int v);
+  external void run();
+  external int get value;
+}
+extension X on E { external void go(); }
+extension type ID(int i) {}
+@js.JS() external ID convert(ID x);
+@js.JS() external T identity<T extends js.JSAny>(T x);
+extension type View(js.JSObject _) implements js.JSObject {}
+typedef Alias = View;
+void valid(E e, js.JSAny? x, void Function(int, [String?]) cb) {
+  cb.toJS;
+  e.go();
+  top(x);
+  E.make(x: 1).run();
+  print(e.value);
+  e[0] = e[1];
+  print(x.isA<Alias>());
+  print(x.isA<js.JSString>());
+  js.createJSInteropWrapper(Pair());
+  js.createJSInteropWrapper(Child());
+  createStaticInteropMock<A<num>, B<num>>(B<num>());
+}
+void main() { print('ok'); }
+=== accepted
+import 'dart:js_interop';
+@JS() external void callIt(JSFunction fn);
+@JS() external JSAny? read();
+@JS() external void store([int? id]);
+extension type JSLabel(JSString label) implements JSString {}
+extension type Items(JSArray<JSAny?> items) implements JSArray<JSAny?> {}
+typedef Callback = int Function(int);
+void use(Callback cb, void Function(JSAny?) capture, JSAny? any) {
+  callIt(cb.toJS);
+  callIt(((int x) => x).toJS);
+  callIt(capture.toJSCaptureThis);
+  callIt(FunctionToJSExportedDartFunction(cb).toJS);
+  store();
+  read();
+  print(any.isA<Items>());
+  print(any.isA<JSString?>());
+}
+void main() { print("ok"); }
+=== accepted
+import 'dart:js_interop';
+import 'dart:js_util' as util;
+@staticInterop @JS() class Parent {}
+@staticInterop @JS() class Child implements Parent {}
+extension Methods on Parent {
+  @JS('f') external num call(int x);
+  external int get value;
+  external set value(int v);
+}
+extension More on Child {
+  @JS('f') external num other(String s);
+}
+@JSExport() class Dart {
+  int value = 1;
+  int f(num x) => 1;
+}
+void make() { util.createStaticInteropMock<Child,Dart>(Dart()); }
+void main() { print('ok'); }
+=== accepted
+import 'dart:js_interop' as js;
+import 'dart:js_util' as util;
+class JSExport { const JSExport([String? key]); }
+@JSExport() class NoExports {}
+class Other {
+  int get toJS => 1;
+  void isA<T>() {}
+}
+@js.JS() @js.staticInterop @js.anonymous
+class Bag {
+  external factory Bag({int? x});
+}
+extension E on Bag {
+  external int? get x;
+  external int operator [](int i);
+  external void operator []=(int i, int n);
+}
+const key = 'result';
+class Base {
+  @js.JSExport(key) int get answer => 1;
+}
+@js.JSExport() class Inherited extends Base {
+  @js.JSExport(key) set other(int v) {}
+}
+@js.JS() external js.JSObject get global;
+void valid(Other o, Bag b, js.JSAny? x) {
+  o.isA<void>();
+  print(o.toJS);
+  print(Bag(x: 1).x);
+  b[1] = b[2];
+  util.createDartExport(Inherited());
+  js.createJSInteropWrapper(Inherited());
+  print(global);
+}
+void main() { print('ok'); }
+=== refused 1
+import 'dart:js_interop';
+@JSExport('X') class X { int i = 2; }
+@JS() external void a([int i = 0]);
+void test(Future<JSAny?> Function() f, Future<void> Function() g, Future<int> Function() h, Future<void> Function([int?]) i) {
+  f.toJS;
+  g.toJS;
+  h.toJS;
+  i.toJS;
+}
+void main() {}
+//! 2:22: Warning: The value in the `@JSExport` annotation on the class or mixin 'X' will be ignored.
+//! 3:28: Warning: Initializers for parameters are ignored on static interop external functions.
+//! 5:5: Function converted via 'toJS' contains invalid types in its function signature: '*Future<JSAny?>* Function()'.
+//! 6:5: Function converted via 'toJS' contains invalid types in its function signature: '*Future<void>* Function()'.
+//! 7:5: Function converted via 'toJS' contains invalid types in its function signature: '*Future<int>* Function()'.
+//! 8:5: Function converted via 'toJS' contains invalid types in its function signature: '*Future<void>* Function(int?)'.
