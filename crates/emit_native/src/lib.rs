@@ -403,6 +403,10 @@ pub fn emit_ir(entry: &Path, options: &CompileOptions) -> Result<EmittedIr, Stri
     emit_ir_with(entry, options)
 }
 
+/// What the error of a program without `main` says: `dart run` has an exit code
+/// of its own for it.
+pub const NO_MAIN: &str = "the program does not define a `main` function";
+
 /// The `lib/` of the Dart SDK: what [`SdkLayout::discover`] finds (the environment
 /// variable, the distribution, the `dart` on `PATH`), or the error that says how
 /// to point to it.
@@ -865,11 +869,9 @@ fn emit_ir_internal(
     // function defined"). On reload, it is the file read in the middle of a
     // write (empty), which cannot become a generation.
     if ctx.entry_main.is_none() {
-        return Err(
-            "compile error: the program does not define a `main` function \
-                    (Invoked Dart programs must have a 'main' function defined)"
-                .to_string(),
-        );
+        return Err(format!(
+            "compile error: {NO_MAIN} (Invoked Dart programs must have a 'main' function defined)"
+        ));
     }
     // The ids of the SDK classes are those of the compiled SDK, not those of what this
     // program loaded (`context::IdTable`).

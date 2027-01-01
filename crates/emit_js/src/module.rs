@@ -37,6 +37,9 @@ pub struct ModState {
     /// Libraries whose emitted text canonicalizes a constant instantiation
     /// ([`INSTANTIATION_HELPER`]).
     pub instantiation_libraries: RefCell<BTreeSet<u32>>,
+    /// Libraries whose emitted text has a constant object of a class of the
+    /// prebuilt SDK ([`SDK_OBJECT_HELPER`]).
+    pub sdk_object_libraries: RefCell<BTreeSet<u32>>,
     /// Production slots of closed constants (`const_slots`) and their uses in
     /// the text; those still used are declared in the prelude.
     pub const_slots: RefCell<BTreeMap<String, u32>>,
@@ -58,6 +61,7 @@ impl ModState {
             record_constant_libraries: RefCell::new(BTreeSet::new()),
             tear_off_libraries: RefCell::new(BTreeSet::new()),
             instantiation_libraries: RefCell::new(BTreeSet::new()),
+            sdk_object_libraries: RefCell::new(BTreeSet::new()),
             const_slots: RefCell::new(BTreeMap::new()),
             typed_read_guard_libraries: RefCell::new(BTreeSet::new()),
         }
@@ -130,6 +134,9 @@ impl ModState {
     pub(crate) fn note_instantiation(&self, lib: LibraryId) {
         self.instantiation_libraries.borrow_mut().insert(lib.0);
     }
+    pub(crate) fn note_sdk_object(&self, lib: LibraryId) {
+        self.sdk_object_libraries.borrow_mut().insert(lib.0);
+    }
     pub(crate) fn note_const_slot(&self, slot: &str) {
         *self
             .const_slots
@@ -200,6 +207,9 @@ impl ModState {
         self.instantiation_libraries
             .borrow_mut()
             .extend(other.instantiation_libraries.borrow().iter().copied());
+        self.sdk_object_libraries
+            .borrow_mut()
+            .extend(other.sdk_object_libraries.borrow().iter().copied());
         merge_counts(&self.const_slots, &other.const_slots.borrow());
         self.typed_read_guard_libraries
             .borrow_mut()
@@ -221,6 +231,7 @@ pub struct Fragment {
     pub record_constant_libraries: BTreeSet<u32>,
     pub tear_off_libraries: BTreeSet<u32>,
     pub instantiation_libraries: BTreeSet<u32>,
+    pub sdk_object_libraries: BTreeSet<u32>,
     pub const_slots: BTreeMap<String, u32>,
     pub typed_read_guard_libraries: BTreeSet<u32>,
 }
@@ -238,6 +249,7 @@ impl Fragment {
             record_constant_libraries: m.record_constant_libraries.into_inner(),
             tear_off_libraries: m.tear_off_libraries.into_inner(),
             instantiation_libraries: m.instantiation_libraries.into_inner(),
+            sdk_object_libraries: m.sdk_object_libraries.into_inner(),
             const_slots: m.const_slots.into_inner(),
             typed_read_guard_libraries: m.typed_read_guard_libraries.into_inner(),
         }
@@ -272,6 +284,9 @@ impl Fragment {
         m.instantiation_libraries
             .borrow_mut()
             .extend(self.instantiation_libraries.iter().copied());
+        m.sdk_object_libraries
+            .borrow_mut()
+            .extend(self.sdk_object_libraries.iter().copied());
         merge_counts(&m.const_slots, &self.const_slots);
         m.typed_read_guard_libraries
             .borrow_mut()
@@ -904,6 +919,9 @@ pub(crate) fn emit_const_caches(
             "var {INSTANTIATION_NAME} = {INSTANTIATION_HELPER};\n"
         ));
     }
+    if !m.sdk_object_libraries.borrow().is_empty() {
+        out.push_str(&format!("var {SDK_OBJECT_NAME} = {SDK_OBJECT_HELPER};\n"));
+    }
     let used = m.const_record_libraries.borrow();
     for &lib in libraries {
         let lvar = &ctx.libs[lib.0 as usize].js_var;
@@ -970,6 +988,18 @@ pub(crate) const INSTANTIATION_HELPER: &str = "function(r) { let f = r._original
 
 /// The module variable that holds [`INSTANTIATION_HELPER`].
 pub const INSTANTIATION_NAME: &str = "t$constInstance";
+
+/// The canonical constant object equal to `o`, just built by a constructor of a
+/// class of the prebuilt SDK (development). `dart.const` finds an object by the
+/// names of its fields in the order in which it has them, and the constants
+/// inside the SDK come from an object literal of DDC (`visitInstanceConstant`):
+/// the fields in the reverse of the order in which the constructors write them,
+/// and the type arguments first, only when the class itself has some (`g`).
+/// Without the same form `const Utf8Codec()` would not be `utf8`.
+pub(crate) const SDK_OBJECT_HELPER: &str = "function(o, g) { let r = {}, n = dart.getOwnNamesAndSymbols(o); if (g) r.$ti = o.$ti; for (let i = n.length - 1; i >= 0; i--) if (n[i] !== \"$ti\") r[n[i]] = o[n[i]]; return dart.const(Object.setPrototypeOf(r, Object.getPrototypeOf(o))); }";
+
+/// The module variable that holds [`SDK_OBJECT_HELPER`].
+pub(crate) const SDK_OBJECT_NAME: &str = "t$constObject";
 
 /// Defines `halves`, accessors, on the library object.
 fn push_properties(body: &mut Writer, lvar: &str, halves: &[&str]) {
@@ -6606,6 +6636,7 @@ mod const_record_cache_tests {
         fragment_state.note_record_constant(LibraryId(1));
         fragment_state.note_tear_off(LibraryId(2));
         fragment_state.note_instantiation(LibraryId(1));
+        fragment_state.note_sdk_object(LibraryId(2));
         module.merge(&fragment_state);
         assert_eq!(*module.const_record_libraries.borrow(), BTreeSet::from([2]));
         assert_eq!(
@@ -6617,6 +6648,7 @@ mod const_record_cache_tests {
             *module.instantiation_libraries.borrow(),
             BTreeSet::from([1])
         );
+        assert_eq!(*module.sdk_object_libraries.borrow(), BTreeSet::from([2]));
         let fragment = Fragment::new("cached record body".into(), fragment_state);
         let fresh_module = module.derived();
         fragment.apply_to(&fresh_module);
@@ -6636,6 +6668,10 @@ mod const_record_cache_tests {
         assert_eq!(
             *fresh_module.instantiation_libraries.borrow(),
             BTreeSet::from([1])
+        );
+        assert_eq!(
+            *fresh_module.sdk_object_libraries.borrow(),
+            BTreeSet::from([2])
         );
         let second = fresh_module.derived();
         second.note_const_record(LibraryId(1));
