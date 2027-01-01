@@ -124,6 +124,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP112 | dartdevc | programa válido que não roda | num `for` com rótulo e um *closure* no inicializador, `continue` com o rótulo dá erro de sintaxe no JavaScript | continua no 3.14.5 | não buscado |
 | UP113 | VM e dart2js | resultado errado sem aviso | um registro comparado com ele mesmo responde `true` sem comparar os campos; com um campo `double.nan`, ou com um `==` que responde `false`, a documentação de `Record.==` pede `false` | continua no 3.14.5 | não buscado |
 | UP114 | Compilador comum (CFE) | programa válido recusado | por prefixo `deferred`, recusa `p.C<int>.named` e aceita `p.C.named<int>`, que é inválido | continua no 3.14.5 | — |
+| UP120 | VM | resultado errado sem aviso | um `int` comparado com um `double` é arredondado antes: `9007199254740993 == 9007199254740992.0` responde `true` e `>` responde `false`; a documentação de `num` pede o valor numérico | continua no 3.14.5 | não buscado |
 | UP125 | dart2js | programa válido derruba o compilador | `continue` para o rótulo de um `case`, de dentro de um `try` do mesmo `switch`, com `finally` ou com `catch` | continua no 3.14.5 | — |
 | UP126 | dart2js | programa válido derruba o compilador | chamada dinâmica de um método genérico cujo limite é o parâmetro de tipo da classe, quando o método também é lido como valor | continua no 3.14.5 | — |
 | UP127 | VM | resultado errado sem aviso | `Map.identity`, `Set.identity` e `HashMap` recebidos numa mensagem de isolate não acham as próprias chaves | continua no 3.14.5 | — |
@@ -2206,6 +2207,27 @@ class G<T> { G.named(); }
 - **Actual:** `dart run` 3.6.2 and 3.14.5 refuse the program: `The static type of the explicit instantiation operand must be a generic function type but is 'Type'.`
 - **Notes:** The reverse also happens. `print(p.G.named<int>);` is accepted through the deferred prefix and prints the same closure. Without `deferred` the front end refuses it (`A constructor tear-off can't have type arguments after the constructor name.`), and `dart analyze` refuses it in both cases.
 - *Origem:* programa sobre a identidade das instanciações por prefixo `deferred` (N83), 31/12/2026.
+
+### UP120
+
+**VM: an `int` is rounded to a `double` before the two are compared, so `==` is not transitive and `<` and `>` are wrong.**
+
+```dart
+void main() {
+  num a = 9007199254740993, b = 9007199254740992.0, c = 9007199254740992;
+  print('${a == b} ${b == c} ${a == c}');
+  print('${a < b} ${a > b} ${a <= b} ${a >= b} ${a.compareTo(b)}');
+  print('${<num>{a}.contains(b)} ${<num, int>{a: 1}[b]} ${<num>[a].contains(b)}');
+  num m = 9223372036854775807, d = 9223372036854775808.0;
+  print('${m == d} ${m < d} ${m.compareTo(d)}');
+  print('${<num>{m}.contains(d)} ${<num, int>{m: 1}[d]} ${<num>[m].contains(d)}');
+}
+```
+
+- **Expected:** `false true false`, `false true false true 1`, `false null false`, `false true -1`, `false null false`. The documentation of `num.==` says that an `int` and a `double` "are equal if the double has an integer value (finite with no fractional part) and the numbers have the same numerical value", and `num.<` and `num.>` are "numerically smaller" and "numerically greater".
+- **Actual:** the VM (JIT and AOT), 3.6.2 and 3.14.5, prints `true true false`, `false false true true 1`, `false null true`, `true false -1`, `true 1 true`. `compareTo` is exact and disagrees with the operators.
+- **Notes:** A `Set` and a `Map` find the other number only when the two have the same `hashCode`, so they agree with the documentation for the first pair, and `List.contains` does not. In the VM, `_IntegerImplementation` calls `_equalToInteger` and `_greaterThanFromInteger` of `_Double`, which convert the `int`. Constants have the same answers. On the web every number is a `double`, and the program does not apply.
+- *Origem:* N225, revisão da igualdade dos números do nativo, 31/12/2026.
 
 ### UP125
 
