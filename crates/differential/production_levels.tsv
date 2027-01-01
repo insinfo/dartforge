@@ -85,3 +85,4 @@
 3	587_checked_conversion_of_a_constant	implicit downcast	the implicit conversion of a constant of type `dynamic` is no longer checked
 3	590_default_types_by_position	parameter check	default type arguments that break a bound no longer throw `TypeError` in dynamic calls
 3	713_default_types_through_aliases	parameter check	default type arguments that break a bound no longer throw `TypeError` in dynamic calls
+3	699_checks_of_inlined_members	implicit downcast	a `dynamic` value read or written as another type by a getter, a setter, a method, a closure or an index is no longer checked

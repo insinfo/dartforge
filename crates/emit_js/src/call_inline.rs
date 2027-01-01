@@ -399,14 +399,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             let Some(at) = self.common_type(a.value) else {
                 return why("a-type", self.ctx, fid);
             };
-            if at.is_dynamic() || !self.ctx.is_subtype(&at, t) {
+            if at.is_dynamic() || !self.ctx.proves_subtype(&at, t) {
                 return why("a4", self.ctx, fid);
             }
         }
         let mut emitted = Vec::new();
         for (a, t) in arguments.args.iter().zip(&declared) {
             let (js, at) = self.emit_expr(a.value, Some(t));
-            let ty = if !at.is_dynamic() && self.ctx.is_subtype(&at, t) {
+            let ty = if !at.is_dynamic() && self.ctx.proves_subtype(&at, t) {
                 at
             } else {
                 t.clone()
@@ -539,7 +539,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let bool_ty = self.ctx.t_bool();
         let fits = |e: &Self, x: ExprId, t: &Ty| {
             e.common_type(x)
-                .is_some_and(|xt| !xt.is_dynamic() && e.ctx.is_subtype(&xt, t))
+                .is_some_and(|xt| !xt.is_dynamic() && e.ctx.proves_subtype(&xt, t))
         };
         let typed =
             body.guards.iter().all(|g| fits(self, g.0, &bool_ty)) && fits(self, body.result, &ret);
@@ -554,8 +554,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
         // Every `None` of `plain_arguments` comes before it emits anything.
         let (mut effects, values) = self.plain_arguments(fid, params, arguments, &late)?;
-        // The body is the function's: its library, no class, no extension.
-        let saved = (self.unit, self.lib);
+        // The body is the function's: its library, its checks, no class, no extension.
+        let saved = (self.unit, self.lib, self.checks);
         let saved_scope = (
             self.class.take(),
             self.extension_this.take(),
@@ -563,6 +563,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         );
         self.unit = body.unit;
         self.lib = self.ctx.program.function(fid).library;
+        self.checks = crate::checks::Checks::of_function(self.ctx, fid);
         self.inline_depth += 1;
         self.push_scope();
         // Every value is a literal, a temporary or a read without effect.
@@ -601,7 +602,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.pop_scope();
         self.inline_pure.truncate(pure_mark);
         self.inline_depth -= 1;
-        (self.unit, self.lib) = saved;
+        (self.unit, self.lib, self.checks) = saved;
         (self.class, self.extension_this, self.current_extension) = saved_scope;
         if !guarded {
             if effects.is_empty() {

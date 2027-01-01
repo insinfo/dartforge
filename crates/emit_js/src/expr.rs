@@ -5742,9 +5742,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if !self.checks.downcasts || !self.common_type(index)?.is_dynamic() {
             return None;
         }
-        // `is_subtype` says yes of `dynamic`.
-        let fits =
-            |write: &Ty| read.is_some_and(|r| !r.is_dynamic() && self.ctx.is_subtype(&r, write));
+        let fits = |write: &Ty| read.is_some_and(|r| self.ctx.proves_subtype(&r, write));
         write.filter(|w| !fits(w))
     }
 

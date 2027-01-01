@@ -712,6 +712,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         Some(Js::prim(format!("({}[{store}] ?? {js})", recv.code)))
     }
 
+    /// The body of `fid` gives a value of type `got` where it needs a `want`
+    /// with no check: the type proves it, or the function trusts its implicit
+    /// casts. `dynamic`, alone or inside a type, proves nothing (JS141).
+    fn fits_unchecked(&self, fid: FunctionElementId, got: &Ty, want: &Ty) -> bool {
+        self.ctx.proves_subtype(got, want)
+            || (!crate::checks::Checks::of_function(self.ctx, fid).downcasts
+                && self.ctx.is_subtype(got, want))
+    }
+
     /// `recv.name` through the getter of `m` (of type `ty`), written in place
     /// when it is trivial and the only target.
     pub(crate) fn inline_getter(
@@ -741,9 +750,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             return None;
         }
         let this_ty = self.ctx.as_super(&recv_ty.non_null(), m.class)?;
-        let (js, got) =
-            self.in_body_of(g.unit, m.class, |s| s.inline_expr(g.expr, recv, &this_ty))?;
-        self.ctx.is_subtype(&got, ty).then(|| (js, ty.clone()))
+        let (js, got) = self.in_body_of(g.unit, fid, m.class, |s| {
+            s.inline_expr(g.expr, recv, &this_ty)
+        })?;
+        self.fits_unchecked(fid, &got, ty).then(|| (js, ty.clone()))
     }
 
     /// `recv.name = v` through a setter, written in place when it is trivial
@@ -787,7 +797,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
         let this_ty = self.ctx.as_super(&recv_ty.non_null(), m.class)?;
         let param_ty = self.ctx.member_ty(&m);
-        self.in_body_of(s.unit, m.class, |e| {
+        self.in_body_of(s.unit, fid, m.class, |e| {
             let ast = &e.ctx.program.unit(e.unit).ast;
             let (chain, chain_ty, field) = match &ast.expr(s.target).kind {
                 ExprKind::Identifier(n) => (recv.clone(), this_ty.clone(), n.sym),
@@ -822,7 +832,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             if !same_declaration(e.ctx, target.kind, *member) {
                 return why("another field declaration", name);
             }
-            if !e.ctx.is_subtype(&param_ty, &e.ctx.member_ty(&target)) {
+            if !e.fits_unchecked(fid, &param_ty, &e.ctx.member_ty(&target)) {
                 return why("value type", name);
             }
             if let Some(js) = e.inline_setter(&chain, &chain_ty, &field, v) {
@@ -855,21 +865,23 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         single_target(self.ctx, recv_ty, m.class, &[name]).then(|| Js::prim("void 0"))
     }
 
-    /// Runs `f` with the body of a member of `class` in `unit` as the source of
-    /// names: private names are that library's.
+    /// Runs `f` with the body of the member `fid` of `class` in `unit` as the source
+    /// of names, where private names are that library's, and with the checks of `fid`.
     fn in_body_of<R>(
         &mut self,
         unit: UnitId,
+        fid: FunctionElementId,
         class: ClassId,
         f: impl FnOnce(&mut Self) -> Option<R>,
     ) -> Option<R> {
-        let saved = (self.unit, self.lib);
+        let saved = (self.unit, self.lib, self.checks);
         self.unit = unit;
         self.lib = self.ctx.lib_of_class(class);
+        self.checks = crate::checks::Checks::of_function(self.ctx, fid);
         self.inline_depth += 1;
         let r = f(self);
         self.inline_depth -= 1;
-        (self.unit, self.lib) = saved;
+        (self.unit, self.lib, self.checks) = saved;
         r
     }
 
