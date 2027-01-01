@@ -654,6 +654,21 @@ final bool _hasUserTiming = JS<bool>(
         "    var globalState = (typeof window != \"undefined\") ? window\n      : (typeof global != \"undefined\") ? global\n      : (typeof self != \"undefined\") ? self : null;\n    if (!globalState) {\n      // Some platforms (e.g., d8) do not define any of the above.  The\n      // following is a non-CSP safe way to access the global object:\n      globalState = new Function('return this;')();\n    }\n",
         "    var globalState = self; // Production: the file defines it first.\n",
     ),
+    // DDC asks V8 for whole stack traces. dart2js leaves the limit of the page
+    // (10 frames in V8): each error captures its stack when it is made, in a
+    // time that grows with the frames.
+    (
+        Some("DARTFORGE_JSPROD_STACK_LIMIT"),
+        "_internal/js_dev_runtime/private/ddc_runtime/runtime.dart",
+        r#"    // By default, stack traces cutoff at 10.  Set the limit to Infinity for
+    // better debugging.
+    if (globalState.Error) {
+      globalState.Error.stackTraceLimit = Infinity;
+    }
+"#,
+        r#"    // Production: the stack trace limit is the one of the page.
+"#,
+    ),
     // `Error.safeToString` tests the primitives and strings and then calls
     // `_objectToString`, `Primitives.safeToString`, which runs the same
     // tests with the same results (`toString` of a number, `bool` or
@@ -1282,6 +1297,99 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
         "_internal/js_dev_runtime/patch/async_patch.dart",
         "    } else if (value is Future<T>) {\n      assert(!_future._isComplete);\n      _future._chainFuture(value);\n    } else {\n      _future._completeWithValue(value);\n    }\n",
         "    } else if (value is Future && value is Future<T>) {\n      assert(!_future._isComplete);\n      _future._chainFuture(value);\n    } else {\n      _future._completeWithValue(unsafeCast<T>(value));\n    }\n",
+    ),
+    // The JavaScript error of an exception that has a trace of its own: DDC
+    // writes the trace in `message`. As in dart2js, the message is the text of
+    // the exception and `stack` is the trace, from where the error leaves Dart.
+    (
+        Some("DARTFORGE_JSPROD_TRACE_IN_STACK"),
+        "_internal/js_dev_runtime/private/ddc_runtime/errors.dart",
+        r#"      get message() {
+        return super.message + "\\n    " + #(this[#]) + "\\n";
+      }
+"#,
+        r#"      traceText() {
+        return #(this[#]);
+      }
+"#,
+    ),
+    (
+        Some("DARTFORGE_JSPROD_TRACE_IN_STACK"),
+        "_internal/js_dev_runtime/patch/core_patch.dart",
+        r#"    JS("", "throw #", dart.createErrorWithStack(error, stackTrace));
+"#,
+        r#"    final Object? thrown = dart.createErrorWithStack(error, stackTrace);
+    JS('', '#["traceText"] && (#["stack"] = #["traceText"]())', thrown, thrown, thrown);
+    JS("", "throw #", thrown);
+"#,
+    ),
+    // The turn of the microtasks of Dart: a promise catches the error that the
+    // program does not, and the page gets `unhandledrejection`. Here the error
+    // goes to `window.onerror` before the next turn, as in dart2js. Of a page,
+    // `reportError` does it, because the turn of a promise costs a tenth of the
+    // one of `queueMicrotask` in Chrome; Node only has the latter. The choice
+    // and the function of the turn are made once, as the callback is always
+    // `_startMicrotaskLoop`. When the page takes `reportError` away later, the
+    // next turn is already in the queue: it lets the error go first.
+    (
+        Some("DARTFORGE_JSPROD_QUEUE_MICROTASK"),
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        r#"    return _scheduleImmediateWithPromise;
+"#,
+        r#"    return unsafeCast(JS('', '''((host, loop) => {
+      if (!host.reportError && host.queueMicrotask) {
+        return () => { host.queueMicrotask(loop); };
+      }
+      const resolved = host.Promise.resolve(null);
+      let turn = loop;
+      const run = () => {
+        try {
+          turn();
+        } catch (e) {
+          if (host.reportError) {
+            host.reportError(e);
+          } else if (host.queueMicrotask) {
+            turn = () => { turn = loop; resolved.then(run); };
+            host.queueMicrotask(() => { turn = loop; throw e; });
+          } else {
+            host.setTimeout(() => { throw e; });
+          }
+        }
+      };
+      return () => { resolved.then(run); };
+    })(#, #)''', dart.global_, _startMicrotaskLoop));
+"#,
+    ),
+    // The loop is one function value, not one for each turn.
+    (
+        Some("DARTFORGE_JSPROD_QUEUE_MICROTASK"),
+        "async/schedule_microtask.dart",
+        r#"void _startMicrotaskLoop() {
+"#,
+        r#"void Function()? _loop;
+
+void _startMicrotaskLoop() {
+"#,
+    ),
+    (
+        Some("DARTFORGE_JSPROD_QUEUE_MICROTASK"),
+        "async/schedule_microtask.dart",
+        r#"    if (_nextCallback != null) {
+      _AsyncRun._scheduleImmediate(_startMicrotaskLoop);
+"#,
+        r#"    if (_nextCallback != null) {
+      _AsyncRun._scheduleImmediate(_loop ??= _startMicrotaskLoop);
+"#,
+    ),
+    (
+        Some("DARTFORGE_JSPROD_QUEUE_MICROTASK"),
+        "async/schedule_microtask.dart",
+        r#"    if (!_isInCallbackLoop) {
+      _AsyncRun._scheduleImmediate(_startMicrotaskLoop);
+"#,
+        r#"    if (!_isInCallbackLoop) {
+      _AsyncRun._scheduleImmediate(_loop ??= _startMicrotaskLoop);
+"#,
     ),
     // The two callbacks of an `await` depend only on the body of the
     // `async` invocation: they are made on its first `await` and kept on the
