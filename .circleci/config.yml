@@ -194,9 +194,50 @@ jobs:
       - run:
           name: The programs of the change against the VM
           no_output_timeout: 30m
-          command: bash scripts/short-corpus.sh
+          command: |
+            curl -sSfL -o /tmp/d.zip https://storage.googleapis.com/dart-archive/channels/stable/release/3.14.5/sdk/dartsdk-linux-x64-release.zip
+            mkdir /tmp/d && unzip -q /tmp/d.zip -d /tmp/d && export DARTFORGE_DART_SDK_3_13=/tmp/d/dart-sdk
+            bash scripts/short-corpus.sh
       - store_artifacts:
           path: short-reports
+
+  # Proof only: the tests of the crates the lot changes.
+  lot-emit:
+    executor: rust
+    steps:
+      - prepare
+      - restore_cache:
+          keys:
+            - cargo-short-{{ checksum "Cargo.lock" }}-
+      - llvm
+      - run:
+          name: types, runtime and emit_native tests (with the ignored ones of the last)
+          no_output_timeout: 40m
+          command: |
+            export DARTFORGE_TEST_SDK_LIB=$DARTFORGE_SDK_LIB
+            bad=0
+            cargo test --locked --release --no-fail-fast -p dartforge-types -p dartforge-elements -p dartforge-analysis -p dartforge-world || bad=1
+            cargo test --locked --release --no-fail-fast -p dartforge-runtime || bad=1
+            cargo test --locked --release --no-fail-fast -p dartforge-emit-native --features embedded-llvm -- --include-ignored || bad=1
+            exit $bad
+
+  lot-cli:
+    executor: rust
+    steps:
+      - prepare
+      - restore_cache:
+          keys:
+            - cargo-short-{{ checksum "Cargo.lock" }}-
+      - llvm
+      - run:
+          name: JIT and command line tests (with the ignored ones)
+          no_output_timeout: 40m
+          command: |
+            sudo apt-get install -y -qq gdb
+            bad=0
+            cargo test --locked --release --no-fail-fast -p dartforge-jit -- --include-ignored || bad=1
+            cargo test --locked --release --no-fail-fast -p dartforge-cli --features native,jit --test memory_cli --test io_regression --test reload_state --test jit_program --test size_budget --test debugging --test symbolic_stack_trace -- --include-ignored || bad=1
+            exit $bad
 
 workflows:
   tests:
@@ -228,3 +269,5 @@ workflows:
     jobs:
       - short
       - short-tests
+      - lot-emit
+      - lot-cli

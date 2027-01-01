@@ -834,7 +834,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         use dartforge_types::resolved::{MemberRef, Resolved};
         if !matches!(
             ast.expr(e).kind,
-            ast::ExprKind::Identifier(_) | ast::ExprKind::Property { .. }
+            ast::ExprKind::Identifier(_)
+                | ast::ExprKind::Property { .. }
+                | ast::ExprKind::DotShorthand { .. }
         ) {
             return None;
         }

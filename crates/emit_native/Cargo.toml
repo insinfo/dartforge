@@ -23,6 +23,7 @@ dartforge-runtime = { path = "../runtime" }
 dartforge-wasm-gate = { path = "../wasm_gate" }
 dartforge-instrument = { path = "../instrument" }
 blake3 = "1"
+rustc-hash = "2"
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
