@@ -1302,6 +1302,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if let Some(r) = self.call_annotated_native(fid, args, span) {
                     return Some(r);
                 }
+                if let Some(r) = self.ffi_field_accessor(fid, this.as_ref(), args) {
+                    return Some(r);
+                }
                 // An `external` of the program that nothing implements (no
                 // native, no interop): the VM throws `NoSuchMethodError` at the
                 // call (`external const A.foo(dynamic arg);`).
@@ -4344,6 +4347,38 @@ pub fn record_shape_tables(ctx: &Context, module: &mut Module) {
             ("g:hashCode".to_string(), format!("{base}.hashCode$g")),
             ("c:hashCode".to_string(), format!("{base}.hashCode$g")),
         ];
+        // The program reads a field by the shapes that have it (`records.rs`).
+        // The compiled SDK knows none of the shapes of the program: an untyped
+        // access in it (`object.toJson()` in `jsonEncode`) asks the table.
+        let (positional, names) = &ctx.record_shapes[k];
+        for (i, name) in names.iter().enumerate() {
+            let field = format!("{base}.{}", crate::context::escape_str(name));
+            for a in [Adapter::Read, Adapter::Call] {
+                let symbol = format!("{field}{}", a.suffix());
+                let mut b = FnBuilder::new(ctx, u, symbol.clone(), name.clone(), Type::Ref);
+                b.in_adapter = true;
+                let recv = Operand::Val(b.add_param("this".to_string(), Type::Ref));
+                let args = Operand::Val(b.add_param_vector(DartEntryVector::Arguments));
+                let desc = Operand::Val(b.add_param_vector(DartEntryVector::Descriptor));
+                b.declare_arc_uniform_return();
+                let mut r = b.shape_field(recv, positional + i);
+                if a == Adapter::Call {
+                    r = b.emit_call_with_check(
+                        Instruction::CallClosureForward {
+                            arc_owned: false,
+                            closure: r,
+                            args,
+                            desc,
+                        },
+                        Type::Ref,
+                    );
+                }
+                b.terminate(Terminator::Return(Some(r)));
+                b.finish(module);
+                let access = if a == Adapter::Call { "c" } else { "g" };
+                table.push((format!("{access}:{name}"), symbol));
+            }
+        }
         for (s, f) in &object {
             if !table.iter().any(|(x, _)| x == s) {
                 table.push((s.clone(), f.clone()));
