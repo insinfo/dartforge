@@ -659,18 +659,32 @@ pub fn exported_name(js: &str) -> Option<String> {
     Some(name.to_string())
 }
 
-/// A `main.mjs` that runs the module's `main()` and mimics the VM on an
-/// uncaught error (exit code 255) and in the list of arguments, which is empty
-/// for a `main` that takes one.
+/// What Node runs before a program: an uncaught error ends it as in the VM
+/// (`Unhandled exception:`, exit code 255). The generated files have nothing of
+/// this, as those of dartdevc and dart2js.
+const UNCAUGHT: &str = "process.on('uncaughtException', (e) => {\n  console.error('Unhandled exception:\\n' + e);\n  process.exit(255);\n});\n";
+
+/// A `main.mjs` that runs the module's `main()` with the arguments of the VM:
+/// an empty list for a `main` that takes one.
 pub fn main_mjs(module: &str, exported: &str) -> String {
     format!(
-        "process.on('uncaughtException', (e) => {{\n  console.error('Unhandled exception:\\n' + e);\n  process.exit(255);\n}});\nimport {{ {exported} as m }} from './{module}.js';\nm.main(...(m.main.length ? [[]] : []));\n"
+        "import {{ {exported} as m }} from './{module}.js';\nm.main(...(m.main.length ? [[]] : []));\n"
     )
 }
 
 /// Runs `node main.mjs` in `dir`.
 pub fn run_node(env: &Environment, dir: &Path) -> Output {
-    run("node", &["main.mjs".into()], dir, env.timeout)
+    run_script(env, dir, "main.mjs")
+}
+
+/// Runs `node script` in `dir` after [`UNCAUGHT`].
+fn run_script(env: &Environment, dir: &Path, script: &str) -> Output {
+    let before = dir.join("uncaught.cjs");
+    if let Err(e) = std::fs::write(&before, UNCAUGHT) {
+        return Output::error(format!("writing {}: {e}", before.display()));
+    }
+    let args = ["-r", "./uncaught.cjs", script].map(String::from);
+    run("node", &args, dir, env.timeout)
 }
 
 /// `dart compile js -O2` + Node: the executor that supports the expected
@@ -741,7 +755,7 @@ fn dart2js_at(env: &Environment, program: &Program, dir: &Path, level: &str) -> 
     if let Err(e) = std::fs::write(&main, format!("var self = globalThis;\n{text}")) {
         return Output::error(format!("writing {}: {e}", main.display()));
     }
-    run("node", &["dart2js_main.js".into()], dir, env.timeout)
+    run_script(env, dir, "dart2js_main.js")
 }
 
 /// Contract oracle: `dartdevc` + Node. Cached by content hash.
@@ -1222,7 +1236,7 @@ pub fn dartforge_production(env: &Environment, program: &Program, dir: &Path) ->
             check.first_stderr_line()
         ));
     }
-    run("node", &["output.js".into()], dir, env.timeout)
+    run_script(env, dir, "output.js")
 }
 
 // ---------------------------------------------------------------- JIT
