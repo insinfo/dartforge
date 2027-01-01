@@ -1548,6 +1548,10 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
             "  dart._applyExtension(jsType, dartExtType);\n  dart._nativeClassByTag.registered(jsType, dartExtType);\n};\ndart.applyExtensionForTesting",
         ),
         (
+            "        window.FontFaceSet = Object.getPrototypeOf(window.document.fonts).constructor;\n",
+            "        let fonts = Object.getPrototypeOf(window.document.fonts), type = fonts.constructor;\n        if (type.prototype !== fonts) {\n          (type = function() {}).prototype = fonts;\n          Object.defineProperty(fonts, \"constructor\", {value: type, writable: true, configurable: true});\n        }\n        window.FontFaceSet = type;\n",
+        ),
+        (
             "$filesystem]() {\n    return this.filesystem;",
             "$filesystem]() {\n    let value = this.filesystem;\n    if (value != null) dart._nativeClassByTag(value);\n    return value;",
         ),

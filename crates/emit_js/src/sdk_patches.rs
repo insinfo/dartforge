@@ -223,6 +223,22 @@ const PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
   DirectoryEntry? get _root native;
 "##,
     ),
+    // A browser whose `FontFaceSet` is not global gives its prototype no
+    // constructor of its own either: the inherited one is `EventTarget`, and
+    // every object below it became a `FontFaceSet`.
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/runtime.dart",
+        r##"        $window.FontFaceSet = Object.getPrototypeOf($window.document.fonts).constructor;
+"##,
+        r##"        let fonts = Object.getPrototypeOf($window.document.fonts), type = fonts.constructor;
+        if (type.prototype !== fonts) {
+          (type = function() {}).prototype = fonts;
+          Object.defineProperty(fonts, "constructor", {value: type, writable: true, configurable: true});
+        }
+        $window.FontFaceSet = type;
+"##,
+    ),
     (
         None,
         "_internal/js_dev_runtime/private/ddc_runtime/rtti.dart",
