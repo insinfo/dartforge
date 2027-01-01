@@ -399,6 +399,8 @@ pub fn omit_late_names(text: &str) -> Option<String> {
 const COLUMN_WIDTH: usize = 38;
 const LINES_BEFORE: usize = 2;
 const LINES_AFTER: usize = 6;
+const WHOLE_LINES: usize = 8;
+const WHOLE_WIDTH: usize = 600;
 
 fn truncate(s: &str, n: usize) -> String {
     let mut t: String = s.chars().take(n).collect();
@@ -437,6 +439,21 @@ pub fn side_by_side(columns: &[(&str, &str)], focus: usize) -> String {
     }
     if end < max {
         let _ = writeln!(out, "         … ({} lines in total)", max);
+    }
+    // The columns cut long lines, and a later difference may be outside the window: the
+    // first different lines come whole too, so that a proof in the cloud says the cause.
+    let cell = |l: &[&'_ str], i: usize| l.get(i).copied().unwrap_or("∅").to_string();
+    let different: Vec<usize> = (0..max)
+        .filter(|&i| lines.iter().any(|l| cell(l, i) != cell(&lines[0], i)))
+        .collect();
+    for &i in different.iter().take(WHOLE_LINES) {
+        for ((name, _), l) in columns.iter().zip(&lines) {
+            let text = truncate(&cell(l, i), WHOLE_WIDTH);
+            let _ = writeln!(out, "       {:>4} {name}: {text}", i + 1);
+        }
+    }
+    if different.len() > WHOLE_LINES {
+        let _ = writeln!(out, "         … ({} different lines)", different.len());
     }
     out
 }
@@ -1176,6 +1193,23 @@ mod tests {
             None
         );
         assert_eq!(omit_late_names("nothing\n"), None);
+    }
+
+    #[test]
+    fn the_lines_that_differ_come_whole() {
+        let long = "x".repeat(60);
+        let vm = format!("same\n{long} true\n{}last\n", "same\n".repeat(20));
+        let ours = format!("same\n{long} false\n{}", "same\n".repeat(20));
+        let text = side_by_side(&[("vm", &vm), ("native", &ours)], 2);
+        for line in [
+            format!("          2 vm: {long} true\n"),
+            format!("          2 native: {long} false\n"),
+            "         23 vm: last\n".to_string(),
+            "         23 native: ∅\n".to_string(),
+        ] {
+            assert!(text.contains(&line), "{line}{text}");
+        }
+        assert!(!text.contains(" 3 vm"), "{text}");
     }
 
     fn s(stdout: &str, code: i32) -> Output {
