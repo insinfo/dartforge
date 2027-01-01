@@ -129,6 +129,48 @@ impl Ast {
     pub fn function(&self, id: FunctionId) -> &Function {
         &self.functions[id.0 as usize]
     }
+    /// The lists of variables that declare local constants: those of a statement and
+    /// of the header of a `for`, also of one inside a list, a set or a map.
+    pub fn local_constants(&self) -> Vec<&VariableList> {
+        let mut lists: Vec<&VariableList> = Vec::new();
+        for s in &self.stmts {
+            if let StmtKind::Variables(l)
+            | StmtKind::For {
+                init: Some(ForInit::Variables(l)),
+                ..
+            } = &s.kind
+            {
+                lists.push(l);
+            }
+        }
+        // An element inside another one is no expression of its own.
+        let mut elements: Vec<&CollectionElement> = Vec::new();
+        for e in &self.exprs {
+            if let ExprKind::List { elements: l, .. } | ExprKind::SetOrMap { elements: l, .. } =
+                &e.kind
+            {
+                elements.extend(l.iter());
+            }
+            while let Some(element) = elements.pop() {
+                match element {
+                    CollectionElement::For { init, body, .. } => {
+                        if let Some(ForInit::Variables(l)) = init {
+                            lists.push(l);
+                        }
+                        elements.push(body);
+                    }
+                    CollectionElement::ForIn { body, .. } => elements.push(body),
+                    CollectionElement::If { then, else_, .. } => {
+                        elements.push(then);
+                        elements.extend(else_.as_deref());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        lists.retain(|l| l.const_);
+        lists
+    }
     pub fn push_expr(&mut self, expr: Expr) -> ExprId {
         self.exprs.push(expr);
         ExprId(self.exprs.len() as u32 - 1)

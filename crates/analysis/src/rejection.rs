@@ -693,7 +693,9 @@ fn library_errors(
         here.extend(crate::a_context::check(*u));
         here.extend(crate::c2_syntactic::check(*u, interner));
         here.extend(crate::records::check(u, interner, library.features));
-        here.extend(crate::initialization::uninitialized_constants(u, interner));
+        here.extend(crate::initialization::uninitialized_constants(
+            u, interner, true,
+        ));
         here.extend(crate::phases::colon_for_default_value(
             *u,
             library.features.version().major < 3,

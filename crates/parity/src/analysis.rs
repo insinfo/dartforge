@@ -2701,7 +2701,7 @@ impl Engine {
                 ));
                 found.extend(with_phase(
                     phase::ERROR_VERIFIER,
-                    dartforge_analysis::initialization::uninitialized_constants(u, interner)
+                    dartforge_analysis::initialization::uninitialized_constants(u, interner, false)
                         .into_iter()
                         .map(|d| (i, d)),
                 ));

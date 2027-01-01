@@ -2815,26 +2815,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
                 let mut copied = false;
                 let init_js = match init {
-                    Some(ast::ForInit::Variables(list)) => {
-                        let mut parts = Vec::new();
-                        let declared = list.ty.map(|t| self.resolve_type(t));
-                        for v in list.variables.iter() {
-                            let (ijs, ity) = match v.initializer {
-                                Some(e) => {
-                                    let (j, t) = self.emit_expr(e, declared.as_ref());
-                                    (Some(j), t)
-                                }
-                                None => (None, Ty::Null),
-                            };
-                            let ty = declared.clone().unwrap_or(ity);
-                            let jsn = self.declare(v.name.sym, ty);
-                            match ijs {
-                                Some(j) => parts.push(format!("{jsn} = {}", j.at(P_ASSIGN + 1))),
-                                None => parts.push(jsn),
-                            }
-                        }
-                        format!("let {}", parts.join(", "))
-                    }
+                    Some(ast::ForInit::Variables(list)) => self.emit_header_variables(list),
                     Some(ast::ForInit::Expression(e)) => self.emit_expr(*e, None).0.code,
                     Some(ast::ForInit::Pattern { pattern, value, .. }) => {
                         self.w.open("{");

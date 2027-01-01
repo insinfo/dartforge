@@ -178,85 +178,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     );
                 }
             }
-            StmtKind::Variables(var_list) => {
-                let var_ty_opt = var_list.ty;
-                for var in &var_list.variables {
-                    let sym = var.name.sym;
-                    // R6: the local keeps the representation of the declared type
-                    // (or the one inferred from the initializer), not that of the value.
-                    let mut ty = self.local_repr_of(var.name.span.start);
-                    if var_list.late && ty.is_vector() {
-                        // A `late` keeps the state next to the value: the box.
-                        ty = Type::Ref;
-                    }
-                    // A captured one keeps its state in the cell, and the
-                    // initializer runs on the first read, wherever it is.
-                    let late_local = var_list.late;
-                    let const_key = var
-                        .initializer
-                        .filter(|_| var_list.const_)
-                        .map(|i| (i, self.constant_key(ast, i, true)));
-                    let elided = var.initializer.is_some_and(|expr| {
-                        self.ctx
-                            .world
-                            .as_ref()
-                            .is_some_and(|world| world.elided_const_initializer(self.unit_id, expr))
-                    });
-                    let init_op = if elided && ty.is_vector() {
-                        self.emit(
-                            Instruction::Simd {
-                                op: OpSimd::Zero,
-                                args: Vec::new(),
-                            },
-                            ty,
-                        )
-                    } else if late_local || elided {
-                        Self::zero_value(ty)
-                    } else if ty.is_vector() {
-                        // Unboxed SIMD: the initializer as a vector, or zero
-                        // (a read before the assignment does not compile).
-                        match var.initializer {
-                            Some(init_id) => self.lower_simd(ast, init_id, ty),
-                            None => self.emit(
-                                Instruction::Simd {
-                                    op: OpSimd::Zero,
-                                    args: Vec::new(),
-                                },
-                                ty,
-                            ),
-                        }
-                    } else if let Some(init_id) = var.initializer {
-                        let op = if var_list.const_ {
-                            self.lower_in_const_context(ast, init_id)
-                        } else {
-                            self.lower_expr(ast, init_id)
-                        };
-                        // A check at the declaration only when the static type does not
-                        // guarantee it: a `dynamic` initializer for a declared type.
-                        // Before it always ran, and `Foo? x = null` called
-                        // `dartforge_value_class(0)` (H6).
-                        let dynamic_init = self.ctx.get_type(self.unit_id, init_id)
-                            == Some(self.ctx.core.dynamic_);
-                        if let Some(tid) = var_ty_opt.filter(|_| dynamic_init) {
-                            self.check_type_or_throw(
-                                ast.ty(tid),
-                                op.clone(),
-                                super::rti::CastContext::Implicit,
-                            );
-                        }
-                        op
-                    } else {
-                        Self::zero_value(ty)
-                    };
-                    self.declare_variable(sym, var.name.span.start, ty, init_op);
-                    if let Some((init, key)) = const_key {
-                        self.declare_local_const(sym, init, key);
-                    }
-                    if late_local {
-                        self.configure_late_local(sym, var_list.final_, var.initializer);
-                    }
-                }
-            }
+            StmtKind::Variables(list) => self.declare_variables(ast, list),
             StmtKind::If {
                 condition,
                 case_pattern: Some(p),
@@ -397,53 +319,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.open_scope();
                 if let Some(init) = init {
                     match init {
-                        ast::ForInit::Variables(var_list) => {
-                            for var in &var_list.variables {
-                                let sym = var.name.sym;
-                                let ty = self.local_repr_of(var.name.span.start);
-                                let late_local = var_list.late;
-                                let elided = var.initializer.is_some_and(|expr| {
-                                    self.ctx.world.as_ref().is_some_and(|world| {
-                                        world.elided_const_initializer(self.unit_id, expr)
-                                    })
-                                });
-                                let init_op = if elided && ty.is_vector() {
-                                    self.emit(
-                                        Instruction::Simd {
-                                            op: OpSimd::Zero,
-                                            args: Vec::new(),
-                                        },
-                                        ty,
-                                    )
-                                } else if late_local || elided {
-                                    Self::zero_value(ty)
-                                } else if let Some(init_id) = var.initializer {
-                                    let op = self.lower_expr(ast, init_id);
-                                    // A `dynamic` initializer of a declared type: the
-                                    // implicit cast, as in a declaration statement.
-                                    if let Some(tid) =
-                                        var_list.ty.filter(|_| self.dynamic_expression(init_id))
-                                    {
-                                        self.check_type_or_throw(
-                                            ast.ty(tid),
-                                            op.clone(),
-                                            super::rti::CastContext::Implicit,
-                                        );
-                                    }
-                                    op
-                                } else {
-                                    Self::zero_value(ty)
-                                };
-                                self.declare_variable(sym, var.name.span.start, ty, init_op);
-                                if late_local {
-                                    self.configure_late_local(
-                                        sym,
-                                        var_list.final_,
-                                        var.initializer,
-                                    );
-                                }
-                            }
-                        }
+                        ast::ForInit::Variables(list) => self.declare_variables(ast, list),
                         ast::ForInit::Expression(e) => {
                             self.lower_expr_discarded(ast, *e);
                         }
@@ -1295,6 +1171,86 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 target_ok && self.scalar(ty(*value)) && sub(*value)
             }
             _ => false,
+        }
+    }
+
+    /// Declares in the current scope the variables of `var_list`, each with its initial
+    /// value: a declaration, or the header of a `for`, statement or element.
+    pub(super) fn declare_variables(&mut self, ast: &ast::Ast, var_list: &ast::VariableList) {
+        let var_ty_opt = var_list.ty;
+        for var in &var_list.variables {
+            let sym = var.name.sym;
+            // R6: the local keeps the representation of the declared type
+            // (or the one inferred from the initializer), not that of the value.
+            let mut ty = self.local_repr_of(var.name.span.start);
+            if var_list.late && ty.is_vector() {
+                // A `late` keeps the state next to the value: the box.
+                ty = Type::Ref;
+            }
+            // A captured one keeps its state in the cell, and the
+            // initializer runs on the first read, wherever it is.
+            let late_local = var_list.late;
+            let const_key = var
+                .initializer
+                .filter(|_| var_list.const_)
+                .map(|i| (i, self.constant_key(ast, i, true)));
+            let elided = var.initializer.is_some_and(|expr| {
+                self.ctx
+                    .world
+                    .as_ref()
+                    .is_some_and(|world| world.elided_const_initializer(self.unit_id, expr))
+            });
+            let init_op = if elided && ty.is_vector() {
+                self.emit(
+                    Instruction::Simd {
+                        op: OpSimd::Zero,
+                        args: Vec::new(),
+                    },
+                    ty,
+                )
+            } else if late_local || elided {
+                Self::zero_value(ty)
+            } else if ty.is_vector() {
+                // Unboxed SIMD: the initializer as a vector, or zero
+                // (a read before the assignment does not compile).
+                match var.initializer {
+                    Some(init_id) => self.lower_simd(ast, init_id, ty),
+                    None => self.emit(
+                        Instruction::Simd {
+                            op: OpSimd::Zero,
+                            args: Vec::new(),
+                        },
+                        ty,
+                    ),
+                }
+            } else if let Some(init_id) = var.initializer {
+                let op = if var_list.const_ {
+                    self.lower_in_const_context(ast, init_id)
+                } else {
+                    self.lower_expr(ast, init_id)
+                };
+                // A check at the declaration only when the static type does not
+                // guarantee it: a `dynamic` initializer for a declared type.
+                // Before it always ran, and `Foo? x = null` called
+                // `dartforge_value_class(0)` (H6).
+                if let Some(tid) = var_ty_opt.filter(|_| self.dynamic_expression(init_id)) {
+                    self.check_type_or_throw(
+                        ast.ty(tid),
+                        op.clone(),
+                        super::rti::CastContext::Implicit,
+                    );
+                }
+                op
+            } else {
+                Self::zero_value(ty)
+            };
+            self.declare_variable(sym, var.name.span.start, ty, init_op);
+            if let Some((init, key)) = const_key {
+                self.declare_local_const(sym, init, key);
+            }
+            if late_local {
+                self.configure_late_local(sym, var_list.final_, var.initializer);
+            }
         }
     }
 

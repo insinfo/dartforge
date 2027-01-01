@@ -142,9 +142,10 @@ type Key = (bool, SymbolId, usize, usize);
 /// `parser_impl.dart:3942-3947`, and the `ErrorVerifier`'s
 /// `_checkForFinalNotInitialized`, `error_verifier.dart:3576-3617`): each
 /// variable without an initializer in a top-level, field (any declaration) or
-/// local `const` list — not the one in a `for` header. On the name. Written
-/// without compiling or running (2026-10-05).
-pub fn uninitialized_constants(u: &Unit<'_>, names: &Interner) -> Vec<Diagnostic> {
+/// local `const` list. On the name. `headers`: also in the header of a `for`,
+/// which the CFE reports (`handleNoVariableInitializer`, `body_builder.dart`) and
+/// the analyzer does not.
+pub fn uninitialized_constants(u: &Unit<'_>, names: &Interner, headers: bool) -> Vec<Diagnostic> {
     let a = u.ast;
     let mut out = Vec::new();
     let mut list = |l: &VariableList| {
@@ -169,9 +170,13 @@ pub fn uninitialized_constants(u: &Unit<'_>, names: &Interner) -> Vec<Diagnostic
             list(l);
         }
     }
-    for s in &a.stmts {
-        if let dartforge_frontend::ast::StmtKind::Variables(l) = &s.kind {
-            list(l);
+    if headers {
+        a.local_constants().into_iter().for_each(list);
+    } else {
+        for s in &a.stmts {
+            if let dartforge_frontend::ast::StmtKind::Variables(l) = &s.kind {
+                list(l);
+            }
         }
     }
     out

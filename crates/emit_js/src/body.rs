@@ -2380,26 +2380,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 }
                 let mut copied = false;
                 let init_js = match init {
-                    Some(ast::ForInit::Variables(list)) => {
-                        let mut parts = Vec::new();
-                        let declared = list.ty.map(|t| self.resolve_type(t));
-                        for v in list.variables.iter() {
-                            let (ijs, ity) = match v.initializer {
-                                Some(e) => {
-                                    let (j, t) = self.emit_expr(e, declared.as_ref());
-                                    (Some(j), t)
-                                }
-                                None => (None, Ty::Null),
-                            };
-                            let ty = declared.clone().unwrap_or(ity);
-                            let jsn = self.declare(v.name.sym, ty);
-                            match ijs {
-                                Some(j) => parts.push(format!("{jsn} = {}", j.at(P_ASSIGN + 1))),
-                                None => parts.push(jsn),
-                            }
-                        }
-                        format!("let {}", parts.join(", "))
-                    }
+                    Some(ast::ForInit::Variables(list)) => self.emit_header_variables(list),
                     Some(ast::ForInit::Expression(e)) => self.emit_discarded(*e).code,
                     // The pattern declaration comes out before the loop, in a
                     // block of its own.
@@ -2771,27 +2752,15 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
             }
             match v.initializer {
                 Some(e) => {
-                    let saved_const = self.in_const;
-                    if list.const_ {
-                        self.in_const = true;
-                    }
-                    let (js, ty) = self.emit_expr(e, declared.as_ref());
-                    self.in_const = saved_const;
+                    let (js, ty) = self.emit_initializer(list, e, declared.as_ref());
                     let ty = match &declared {
                         Some(d) => d.clone(),
                         None => ty,
                     };
                     let jsn = self.declare(v.name.sym, ty);
                     crate::emit_line!(self.w, "let {jsn} = {};", js.code);
-                    let value = list
-                        .const_
-                        .then(|| self.closed_constant(&js.code))
-                        .flatten();
-                    if list.const_
-                        && let Some(l) = self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
-                    {
-                        l.constant = true;
-                        l.value = value;
+                    if list.const_ {
+                        self.declare_constant(v.name.sym, &js.code);
                     }
                     // A fresh list literal, or (without a declared type,
                     // so the same element type) a read already proven an
@@ -2833,6 +2802,53 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 }
             }
         }
+    }
+
+    /// The initial value `e` of a variable of `list`: a constant expression if the
+    /// list is `const`.
+    fn emit_initializer(
+        &mut self,
+        list: &ast::VariableList,
+        e: ExprId,
+        declared: Option<&Ty>,
+    ) -> (Js, Ty) {
+        let saved = self.in_const;
+        self.in_const |= list.const_;
+        let initial = self.emit_expr(e, declared);
+        self.in_const = saved;
+        initial
+    }
+
+    /// The `const` local `sym`, just declared, holds the constant that `code` gives.
+    fn declare_constant(&mut self, sym: SymbolId, code: &str) {
+        let value = self.closed_constant(code);
+        if let Some(l) = self.scopes.last_mut().and_then(|s| s.get_mut(&sym)) {
+            l.constant = true;
+            l.value = value;
+        }
+    }
+
+    /// Declares the variables `list` of the header of a `for`, statement or element,
+    /// and returns the declaration. None of them is `late`: the parser refuses it.
+    pub(crate) fn emit_header_variables(&mut self, list: &ast::VariableList) -> String {
+        let declared = list.ty.map(|t| self.resolve_type(t));
+        let mut parts = Vec::with_capacity(list.variables.len());
+        for v in list.variables.iter() {
+            let initial =
+                (v.initializer).map(|e| self.emit_initializer(list, e, declared.as_ref()));
+            let (js, ty) = initial.map_or((None, Ty::Null), |(js, ty)| (Some(js), ty));
+            let name = self.declare(v.name.sym, declared.clone().unwrap_or(ty));
+            parts.push(match js {
+                Some(js) => {
+                    if list.const_ {
+                        self.declare_constant(v.name.sym, &js.code);
+                    }
+                    format!("{name} = {}", js.at(P_ASSIGN + 1))
+                }
+                None => name,
+            });
+        }
+        format!("let {}", parts.join(", "))
     }
 
     fn emit_local_function(&mut self, fid: ast::FunctionId) {

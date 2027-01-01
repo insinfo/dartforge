@@ -1113,30 +1113,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             } => {
                 self.open_scope();
                 match init {
-                    Some(ForInit::Variables(list)) => {
-                        for var in list.variables.iter() {
-                            let ty = self.local_repr_of(var.name.span.start);
-                            let v = match var.initializer {
-                                Some(i) => {
-                                    let v = self.lower_expr(ast, i);
-                                    // A `dynamic` initializer of a declared type: the
-                                    // implicit cast, as in a `for` statement.
-                                    if let Some(tid) =
-                                        list.ty.filter(|_| self.dynamic_expression(i))
-                                    {
-                                        self.check_type_or_throw(
-                                            ast.ty(tid),
-                                            v.clone(),
-                                            super::rti::CastContext::Implicit,
-                                        );
-                                    }
-                                    v
-                                }
-                                None => Self::zero_value(ty),
-                            };
-                            self.declare_variable(var.name.sym, var.name.span.start, ty, v);
-                        }
-                    }
+                    Some(ForInit::Variables(list)) => self.declare_variables(ast, list),
                     Some(ForInit::Expression(e)) => {
                         self.lower_expr(ast, *e);
                     }

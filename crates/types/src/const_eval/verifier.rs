@@ -1297,6 +1297,35 @@ impl Verifier<'_, '_> {
 
     // -- Comandos --------------------------------------------------------------
 
+    /// `visitVariableDeclaration` of the variables of a list.
+    fn local_variables(&mut self, a: &ast::Ast, list: &ast::VariableList) {
+        for var in list.variables.iter() {
+            let Some(init) = var.initializer else {
+                continue;
+            };
+            self.expr(a, init, list.const_);
+            if list.const_
+                && let Constant::Invalid(x) =
+                    (self.m).declared_local_value(self.unit, self.lib, var.into())
+            {
+                self.report_invalid(&x, Some(c::CONST_INITIALIZED_WITH_NON_CONSTANT_VALUE));
+            }
+        }
+    }
+
+    /// The first part of the header of a `for`.
+    fn for_start(&mut self, a: &ast::Ast, init: &Option<ast::ForInit>) {
+        match init {
+            Some(ast::ForInit::Variables(l)) => self.local_variables(a, l),
+            Some(ast::ForInit::Expression(e)) => self.expr(a, *e, false),
+            Some(ast::ForInit::Pattern { pattern, value, .. }) => {
+                self.expr(a, *value, false);
+                self.pattern(a, *pattern);
+            }
+            None => {}
+        }
+    }
+
     fn stmt(&mut self, a: &ast::Ast, s: StmtId) {
         match &a.stmt(s).kind {
             StmtKind::Block(xs) => {
@@ -1304,22 +1333,7 @@ impl Verifier<'_, '_> {
                     self.stmt(a, *x);
                 }
             }
-            StmtKind::Variables(l) => {
-                for (i, var) in l.variables.iter().enumerate() {
-                    if let Some(init) = var.initializer {
-                        self.expr(a, init, l.const_);
-                        if l.const_ {
-                            let r = self.m.declared_local_value(self.unit, self.lib, s, i);
-                            if let Constant::Invalid(x) = r {
-                                self.report_invalid(
-                                    &x,
-                                    Some(c::CONST_INITIALIZED_WITH_NON_CONSTANT_VALUE),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
+            StmtKind::Variables(l) => self.local_variables(a, l),
             StmtKind::PatternVariables { pattern, value, .. } => {
                 self.expr(a, *value, false);
                 self.pattern(a, *pattern);
@@ -1352,21 +1366,7 @@ impl Verifier<'_, '_> {
                 body,
                 ..
             } => {
-                match init {
-                    Some(ast::ForInit::Variables(l)) => {
-                        for var in l.variables.iter() {
-                            if let Some(i) = var.initializer {
-                                self.expr(a, i, l.const_);
-                            }
-                        }
-                    }
-                    Some(ast::ForInit::Expression(e)) => self.expr(a, *e, false),
-                    Some(ast::ForInit::Pattern { pattern, value, .. }) => {
-                        self.expr(a, *value, false);
-                        self.pattern(a, *pattern);
-                    }
-                    None => {}
-                }
+                self.for_start(a, init);
                 if let Some(c) = condition {
                     self.expr(a, *c, false);
                 }
@@ -2337,11 +2337,13 @@ impl Verifier<'_, '_> {
                 }
             }
             CollectionElement::For {
+                init,
                 condition,
                 updates,
                 body,
                 ..
             } => {
+                self.for_start(a, init);
                 if let Some(c) = condition {
                     self.expr(a, *c, in_const);
                 }

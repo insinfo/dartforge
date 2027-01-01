@@ -364,25 +364,13 @@ pub fn normalize_for(
             }
             let mut candidates = HashMap::new();
             let cx = Ctx::simple(id, unit.library);
-            for statement in &unit.ast.stmts {
-                let list = match &statement.kind {
-                    ast::StmtKind::Variables(list) => Some(list),
-                    ast::StmtKind::For {
-                        init: Some(ast::ForInit::Variables(list)),
-                        ..
-                    } => Some(list),
-                    _ => None,
-                };
-                if let Some(list) = list.filter(|list| list.const_) {
-                    for variable in &list.variables {
-                        if let Some(initializer) = variable.initializer
-                            && let Constant::Value(value) = engine.evaluate(&cx, initializer, true)
-                            && !value.state.unknown()
-                            && !matches!(value.state, InstanceState::Null { invalid: true })
-                        {
-                            candidates.insert(variable.name.span.start, initializer);
-                        }
-                    }
+            for variable in (unit.ast.local_constants().into_iter()).flat_map(|l| &l.variables) {
+                if let Some(initializer) = variable.initializer
+                    && let Constant::Value(value) = engine.evaluate(&cx, initializer, true)
+                    && !value.state.unknown()
+                    && !matches!(value.state, InstanceState::Null { invalid: true })
+                {
+                    candidates.insert(variable.name.span.start, initializer);
                 }
             }
             if candidates.is_empty() {

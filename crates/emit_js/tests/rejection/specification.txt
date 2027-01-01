@@ -76,3 +76,6 @@ class C extends A {}
 void main() => print(C().m());
 // From 3.7 a type parameter `_` binds nothing: `_` in the body is the class,
 // and the nullable argument is unused (3.14.5 and its `dart analyze` accept).
+=== accepted
+// Two constants in one header: the CFE of 3.6.2 stops with an internal error, that of 3.14.5 accepts them.
+void main() { for (const k = 1, l = k + 1; ;) { print(switch (2) { l => "l", _ => "-" }); break; } }

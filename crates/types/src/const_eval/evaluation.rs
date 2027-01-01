@@ -220,8 +220,9 @@ pub struct Engine<'a> {
     cyclic: HashSet<VariableId>,
     /// Default values already evaluated, by expression.
     patterns: HashMap<(UnitId, ExprId), Constant>,
-    /// Local constants: by the name's offset, the list and the index.
-    unit_locals: HashMap<UnitId, HashMap<usize, (ast::StmtId, usize)>>,
+    /// The local constants of each unit, by the name's offset, computed once
+    /// ([`Self::declared_constant`]).
+    unit_locals: std::cell::RefCell<HashMap<UnitId, HashMap<usize, LocalConstant>>>,
     locals: HashMap<(UnitId, usize), Option<Constant>>,
     /// Constructors being evaluated (cycle: `isCycleFree` false).
     constructors_in_progress: Vec<FunctionElementId>,
@@ -281,7 +282,7 @@ impl<'a> Engine<'a> {
             vars_stack: Vec::new(),
             cyclic: HashSet::new(),
             patterns: HashMap::new(),
-            unit_locals: HashMap::new(),
+            unit_locals: std::cell::RefCell::new(HashMap::new()),
             locals: HashMap::new(),
             constructors_in_progress: Vec::new(),
             graph: super::cycles::State::default(),
@@ -3599,11 +3600,8 @@ impl<'a> Engine<'a> {
             if m.name.len() != 1 || m.arguments.is_some() {
                 return None;
             }
-            if !self.unit_locals.contains_key(&u) {
-                self.unit_locals.insert(u, constant_locals(self.ast(u)));
-            }
-            let &(stmt, index) = self.unit_locals.get(&u)?.get(&offset)?;
-            return match self.declared_local_value(u, lib, stmt, index) {
+            let declared = self.declared_constant(u, offset)?;
+            return match self.declared_local_value(u, lib, declared) {
                 Constant::Value(value) => Some(value),
                 Constant::Invalid(_) => None,
             };
@@ -4080,14 +4078,8 @@ impl<'a> Engine<'a> {
     fn local_value(&mut self, cx: &Ctx, e: ExprId, error_at: ExprId) -> Option<R> {
         let u = cx.unit;
         let offset = self.body.units.get(u.0 as usize)?.local_declaration(e)?;
-        if !self.unit_locals.contains_key(&u) {
-            let map = constant_locals(self.ast(u));
-            self.unit_locals.insert(u, map);
-        }
-        let Some(&(stmt, i)) = self.unit_locals[&u].get(&offset) else {
-            // A local that is not `const`: the generic error.
-            return None;
-        };
+        // A local that is not `const`: the generic error.
+        let declared = self.declared_constant(u, offset)?;
         if let Some(r) = self.locals.get(&(u, offset)) {
             return Some(match r {
                 Some(Constant::Value(v)) => Constant::Value(v.clone()),
@@ -4100,7 +4092,7 @@ impl<'a> Engine<'a> {
                 None => self.generic(u, error_at, true),
             });
         }
-        let r = self.declared_local_value(u, cx.lib, stmt, i);
+        let r = self.declared_local_value(u, cx.lib, declared);
         Some(match r {
             Constant::Value(v) => Constant::Value(v),
             Constant::Invalid(_) => {
@@ -4112,42 +4104,27 @@ impl<'a> Engine<'a> {
         })
     }
 
-    /// The value of local constant `i` of the list in `stmt` (cached).
+    /// The value of a local constant (cached).
     pub fn declared_local_value(
         &mut self,
         u: UnitId,
         lib: LibraryId,
-        stmt: ast::StmtId,
-        i: usize,
+        declared: LocalConstant,
     ) -> Constant {
-        let list = match &self.ast(u).stmt(stmt).kind {
-            ast::StmtKind::Variables(l) => l,
-            ast::StmtKind::For {
-                init: Some(ast::ForInit::Variables(l)),
-                ..
-            } => l,
-            _ => {
-                return Constant::Value(Value::new(
-                    self.core.dynamic_,
-                    InstanceState::Null { invalid: true },
-                ));
-            }
-        };
-        let var = &list.variables[i];
-        let offset = var.name.span.start;
+        let offset = declared.name.start;
         if let Some(Some(r)) = self.locals.get(&(u, offset)) {
             return r.clone();
         }
         if self.graph.locals_in_cycle.contains(&(u, offset)) {
             let r = Constant::Invalid(Box::new(self.error(
                 u,
-                var.name.span,
+                declared.name,
                 c::RECURSIVE_COMPILE_TIME_CONSTANT,
             )));
             self.locals.insert((u, offset), Some(r.clone()));
             return r;
         }
-        let Some(init) = var.initializer else {
+        let Some(init) = declared.initializer else {
             return Constant::Value(Value::null(self.core));
         };
         self.locals.insert((u, offset), None);
@@ -4205,10 +4182,16 @@ impl<'a> Engine<'a> {
         else {
             return false;
         };
-        match self.unit_locals.get(&u) {
-            Some(m) => m.contains_key(&offset),
-            None => constant_locals(self.ast(u)).contains_key(&offset),
-        }
+        self.declared_constant(u, offset).is_some()
+    }
+
+    /// The local constant of unit `u` whose name is at `offset`.
+    pub(super) fn declared_constant(&self, u: UnitId, offset: usize) -> Option<LocalConstant> {
+        let mut cache = self.unit_locals.borrow_mut();
+        let unit = cache
+            .entry(u)
+            .or_insert_with(|| constant_locals(self.ast(u)));
+        unit.get(&offset).copied()
     }
 
     // -- Potencialmente constante ---------------------------------------------
@@ -5638,27 +5621,28 @@ fn for_start(source: &[u8], i: usize) -> usize {
     i
 }
 
-/// The local constants of a unit: by the name's offset, the statement
-/// (`Variables` or `for`) and the index in the list.
-pub(super) fn constant_locals(a: &ast::Ast) -> HashMap<usize, (ast::StmtId, usize)> {
-    let mut m = HashMap::new();
-    for (i, s) in a.stmts.iter().enumerate() {
-        let list = match &s.kind {
-            ast::StmtKind::Variables(l) => l,
-            ast::StmtKind::For {
-                init: Some(ast::ForInit::Variables(l)),
-                ..
-            } => l,
-            _ => continue,
-        };
-        if !list.const_ {
-            continue;
-        }
-        for (j, v) in list.variables.iter().enumerate() {
-            m.insert(v.name.span.start, (ast::StmtId(i as u32), j));
+/// The declaration of a local constant.
+#[derive(Debug, Clone, Copy)]
+pub struct LocalConstant {
+    name: Span,
+    pub(super) initializer: Option<ExprId>,
+}
+
+impl From<&ast::Variable> for LocalConstant {
+    fn from(v: &ast::Variable) -> Self {
+        LocalConstant {
+            name: v.name.span,
+            initializer: v.initializer,
         }
     }
-    m
+}
+
+/// The local constants of a unit, by the name's offset.
+fn constant_locals(a: &ast::Ast) -> HashMap<usize, LocalConstant> {
+    (a.local_constants().into_iter())
+        .flat_map(|list| &list.variables)
+        .map(|v| (v.name.span.start, LocalConstant::from(v)))
+        .collect()
 }
 
 /// The name offsets of all formal parameters of a unit (functions,

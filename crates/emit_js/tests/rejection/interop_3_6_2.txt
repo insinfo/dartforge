@@ -1660,6 +1660,28 @@ void main() { const a = E.st; void g() { use(a); } g(); }
 === refused 1
 import 'dart:js_interop';
 extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+void use(Object? o) {}
+void main() { for (const a = E.make; ;) { use(a); break; } }
+//! 4:47: Tear-offs of external extension type interop member 'make' are disallowed.
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+void use(Object? o) {}
+void main() { var i = 0; print([for (const a = E.st; i < 1; i++) a]); }
+//! 4:66: Tear-offs of external extension type interop member 'st' are disallowed.
+=== accepted
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+void use(Object? o) {}
+void main() { for (const a = E.make; ;) { break; } }
+=== accepted
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
+void use(Object? o) {}
+void main() { var i = 0; print([for (const a = E.st; i < 1; i++) 1]); }
+=== refused 1
+import 'dart:js_interop';
+extension type E(JSObject _) implements JSObject { external E.make(int a); external static void st(); }
 class A { final Object? o; const A(this.o); }
 void use(Object? o) {}
 void main() { use(const [E.make]); use(const A(E.make)); final x = true ? E.make : E.st; }

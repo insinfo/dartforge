@@ -1932,16 +1932,10 @@ impl Constants {
                 _ => {}
             }
         }
-        for s in &ast.stmts {
-            if let ast::StmtKind::Variables(l) = &s.kind
-                && l.const_
-            {
-                for v in &l.variables {
-                    if let Some(e) = v.initializer {
-                        let uses = Shown::AtTheUsesOf(v.name.span.start);
-                        values.push((ast.expr(e).span, uses));
-                    }
-                }
+        for v in (ast.local_constants().into_iter()).flat_map(|l| &l.variables) {
+            if let Some(e) = v.initializer {
+                let uses = Shown::AtTheUsesOf(v.name.span.start);
+                values.push((ast.expr(e).span, uses));
             }
         }
         // Outside a constant a comparison has its operands.

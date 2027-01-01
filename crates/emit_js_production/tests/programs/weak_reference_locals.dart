@@ -10,6 +10,8 @@ int liveTarget() => 7;
 int staticConstTarget() => 8;
 int conditionalTarget() => 9;
 int otherTarget() => 10;
+int listTarget() => 11;
+int listLiveTarget() => 12;
 class AliasHolder { static const alias = staticConstTarget; }
 void check(bool value, String message) { if (!value) throw StateError(message); }
 void main() {
@@ -22,6 +24,12 @@ void main() {
     check(weak(loop) == null, 'constant loop initializer');
     break;
   }
+  var i = 0;
+  check([for (const loop = listTarget; i < 1; i++) weak(loop) == null].single,
+      'constant initializer of a loop in a list');
+  i = 0;
+  check([for (const loop = listLiveTarget; i < 1; i++) weak(loop) != null && loop() == 12].single,
+      'strong constant initializer of a loop in a list');
   const unused = unusedInitTarget;
   check(weak(unusedInitTarget) == null, 'unused constant initializer');
   const dead = multiTarget, live = liveTarget;

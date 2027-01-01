@@ -22,7 +22,7 @@
 //! Elements of libraries whose bodies were not inferred count as already
 //! evaluated: they do not become nodes.
 
-use super::evaluation::{Engine, constant_locals};
+use super::evaluation::Engine;
 use super::graph::{Graph, Walker};
 use crate::resolved::{MemberRef, Resolved};
 use crate::table::Type;
@@ -133,8 +133,6 @@ pub struct State {
     /// The dependencies of each annotation, computed when it is found (nothing
     /// depends on an annotation: it only starts walks).
     annotations: Vec<Vec<Target>>,
-    /// The local constants of each unit, by the name's offset.
-    locals: HashMap<UnitId, HashMap<usize, (StmtId, usize)>>,
     indices: Indices,
     /// Constructors with `isCycleFree == false`.
     pub constructors_in_cycle: HashSet<FunctionElementId>,
@@ -154,27 +152,6 @@ impl State {
     ) -> Option<FunctionElementId> {
         self.indices
             .with(program, u, |x| x.constructors.get(&mid).copied())
-    }
-
-    /// The initializer of the local constant declared at `offset`.
-    fn local_initializer(
-        &mut self,
-        m: &Engine<'_>,
-        u: UnitId,
-        offset: usize,
-    ) -> Option<Option<ExprId>> {
-        let a = m.ast(u);
-        let map = self.locals.entry(u).or_insert_with(|| constant_locals(a));
-        let &(stmt, i) = map.get(&offset)?;
-        let list = match &a.stmt(stmt).kind {
-            StmtKind::Variables(l) => l,
-            StmtKind::For {
-                init: Some(ast::ForInit::Variables(l)),
-                ..
-            } => l,
-            _ => return None,
-        };
-        Some(list.variables.get(i).and_then(|x| x.initializer))
     }
 }
 
@@ -510,6 +487,11 @@ fn redirection_target(
     program.class(tgt).constructors.get(&the_key).copied()
 }
 
+/// The initializer of the local constant declared at `offset`.
+fn local_initializer(m: &Engine<'_>, u: UnitId, offset: usize) -> Option<ExprId> {
+    m.declared_constant(u, offset)?.initializer
+}
+
 impl Graph for G<'_, '_> {
     fn dependencies(&mut self, no: usize) -> Vec<usize> {
         let tgt = self.st.nodes[no];
@@ -518,9 +500,9 @@ impl Graph for G<'_, '_> {
             Target::Ctor(f) => self.of_constructor(f),
             Target::Param(u, _, Some(d)) => self.references(u, |p| p.expr(d, false)),
             Target::Param(_, _, None) => Vec::new(),
-            Target::Local(u, offset) => match self.st.local_initializer(self.m, u, offset) {
-                Some(Some(init)) => self.references(u, |p| p.expr(init, true)),
-                _ => Vec::new(),
+            Target::Local(u, offset) => match local_initializer(self.m, u, offset) {
+                Some(init) => self.references(u, |p| p.expr(init, true)),
+                None => Vec::new(),
             },
             Target::Annot(i) => self.st.annotations[i as usize].clone(),
             Target::Values(k) => self
@@ -552,9 +534,7 @@ impl Graph for G<'_, '_> {
             // Only a `const` constructor becomes computed.
             Target::Ctor(f) => m.program.function(m.program.public(f)).const_,
             Target::Param(..) | Target::Annot(_) | Target::Values(_) => true,
-            Target::Local(u, offset) => {
-                matches!(self.st.local_initializer(m, u, offset), Some(Some(_)))
-            }
+            Target::Local(u, offset) => local_initializer(m, u, offset).is_some(),
         };
         if ready {
             self.st.evaluated[no] = true;
@@ -1195,7 +1175,7 @@ impl<'p, 'a> Walk<'p, 'a> {
                     .get(self.u.0 as usize)
                     .and_then(|b| b.local_declaration(e));
                 if let Some(offset) = offset
-                    && self.est.local_initializer(m, self.u, offset).is_some()
+                    && m.declared_constant(self.u, offset).is_some()
                 {
                     self.output.push(Target::Local(self.u, offset));
                 }

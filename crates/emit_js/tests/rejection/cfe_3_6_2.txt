@@ -7186,3 +7186,53 @@ typedef Pick<_> = _;
 typedef A = Pick<Other>;
 class C extends A {}
 void main() => print(C().m());
+=== refused 1
+int g() => 1; void main() { var i = 0; print([for (const t = g(); i < 1; i++) t]); }
+=== refused 1
+void main() { var i = 0; print([for (const a = b, b = a; i < 1; i++) a]); }
+=== refused 1
+void main() { var i = 0; print([for (const a = 1; i < 1; i++) const {a: 1, 1: 2}]); }
+=== refused 1
+void main() { var i = 0; print([for (const a = i; i < 1; i++) a]); }
+=== refused 1
+void main() { var i = 0; print([for (const a = [i]; i < 1; i++) a]); }
+=== refused 1
+void main() { var i = 0; print([for (const a = a; i < 1; i++) a]); }
+=== refused 1
+int g() => 1; void main() { for (const t = g(); ;) { print(t); break; } }
+=== refused 1
+void main() { var i = 0; print([for (const String a = 1 as dynamic; i < 1; i++) a]); }
+=== refused 1
+void main() { for (const String a = 1 as dynamic; ;) { print(a); break; } }
+=== refused 1
+void main() { print([for (const a = 1; a < 1; a++) a]); }
+=== refused 1
+void main() { var i = 0; print([for (var n = const [i]; i < 1; i++) n]); }
+=== refused 1
+void main() { var i = 0; print([for (var (a, b) = const (i, 1); i < 1; i++) a + b]); }
+=== refused 1
+void main() { var i = 3; print([for (i = const [1, i].length; i < 4; i++) i]); }
+=== refused 1
+void main() { var i = 0; print([for (final n = switch (i == 0) { true => 1 }; i < 1; i++) n]); }
+=== accepted
+void main() { var i = 0; print([for (const k = 1; i < 3; i++) if (i case k) i]); }
+=== accepted
+const k = 7; void main() { var i = 0; print([for (const k = 1; i < 3; i++) switch (i) { k => "in", _ => "-" }]); }
+=== accepted
+void main() { var i = 0; print({for (const a = "x"; i < 1; i++) a: const [a, a]}); }
+=== accepted
+void main() { var i = 0; print({for (const a = 1; i < 1; i++) for (const b = a + 1; i < 1; i++) if (i < 0) -1 else for (const d = b * 2; i < 1; i++) switch (4) { d => b, _ => 0 }}); }
+=== accepted
+void main() { var i = 0; print([...[for (const a = 1; i < 1; i++) const <int, int>{a: a + 1}]]); }
+=== accepted
+void main() { for (const k = 1; ;) { const l = k + 1; print(switch (2) { l => "l", _ => "-" }); break; } }
+=== accepted
+void main() { var i = 0; print([for (const a = 1; i < 1; i++) () { int g([int x = a]) => x; return g(); }()]); }
+=== refused 1
+void main() { var i = 1; for (const a = 1; ;) { int g([int x = a]) => x; int h([int x = i]) => x; print([g(), h()]); break; } }
+=== refused 1
+void main() { for (const x; ;) { break; } }
+=== refused 1
+void main() { for (const int x; ;) { break; } }
+=== refused 1
+void main() { var i = 0; print([for (const x; i < 1; i++) 1]); }
