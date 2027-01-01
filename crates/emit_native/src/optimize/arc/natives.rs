@@ -282,22 +282,40 @@ pub(super) fn prepare(f: &mut Function) -> Result<(), String> {
 
 /// Each call to a runtime function that may run Dart, with its own contract,
 /// now runs in a native scope (`NATIVE_SCOPE_PREFIX`). Runs
-/// after the preparations that create calls (`boxes`, `fields`…). The
-/// `dartforge_arc_*` ABIs already scope internally (`em_escopo_nativo`), and so do
-/// the natives that only run Dart to build their error
-/// (`dartforge_runtime::arc::NATIVES_SCOPING_THEIR_DART`).
+/// after the preparations that create calls (`boxes`, `fields`…), except for what
+/// already scopes its Dart ([`scopes_its_dart`]) and the `@df.*` helpers, which are
+/// not runtime functions.
 pub(super) fn scope(f: &mut Function) {
     for (_, inst, _) in f.blocks.iter_mut().flat_map(|b| &mut b.instructions) {
         if let Instruction::CallRuntime { name, .. } = inst
-            && !name.starts_with("dartforge_arc_")
             && !name.starts_with("df.")
+            && !scopes_its_dart(name)
             && crate::llvm::externs::effects_of(name).calls_dart
-            && !dartforge_runtime::arc::NATIVES_SCOPING_THEIR_DART.contains(&name.as_str())
             && super::contract(name).is_ok()
         {
             *name = format!("{}{name}", super::NATIVE_SCOPE_PREFIX);
         }
     }
+}
+
+/// The `@df.*` helpers that may run Dart: only through a runtime function that
+/// builds its error in a native scope of its own.
+const SCOPING_HELPERS: &[&str] = &[
+    "df.num_to_double",
+    "df.unbox_bool",
+    "df.unbox_double",
+    "df.unbox_int",
+];
+
+/// Whether a call to `name` needs no native scope around it although it may run
+/// Dart, because it opens one itself: the `dartforge_arc_*` ABIs
+/// (`em_escopo_nativo`/`owner_em_escopo_nativo`), the natives that only run Dart in a
+/// throw helper (`dartforge_runtime::arc::NATIVES_SCOPING_THEIR_DART`) and the
+/// helpers that call those ([`SCOPING_HELPERS`]).
+pub(crate) fn scopes_its_dart(name: &str) -> bool {
+    name.starts_with("dartforge_arc_")
+        || SCOPING_HELPERS.contains(&name)
+        || dartforge_runtime::arc::NATIVES_SCOPING_THEIR_DART.contains(&name)
 }
 
 /// The runtime error constructors with an Owned variant (the name without the

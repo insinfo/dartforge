@@ -654,7 +654,6 @@ já são `--all --summary --map` e `--section --groups --symbols`).
 
 | antes | depois |
 |---|---|
-| `analisar-efeitos-runtime.py` | `analyze-runtime-effects.py` |
 | `caminho_dos_casos.py` | `cases_path.py` |
 | `ci-placar.ps1` | `ci-scoreboard.ps1` |
 | `comparar-desempenho.py` | `compare-performance.py` |
@@ -669,7 +668,6 @@ já são `--all --summary --map` e `--section --groups --symbols`).
 | `custo-zero.ps1` | `zero-cost.ps1` |
 | `fluxo.mjs` | `flow.mjs` |
 | `gerar-dart-sdk.ps1` | `generate-dart-sdk.ps1` |
-| `gerar-efeitos.py` | `generate-effects.py` |
 | `gerar-especies-de-acao.py` | `generate-action-kinds.py` |
 | `gerar-regexp-unicode.py` | `generate-regexp-unicode.py` |
 | `gerar-tabelas-analise.py` | `generate-analysis-tables.py` |
@@ -713,7 +711,6 @@ já são `--all --summary --map` e `--section --groups --symbols`).
 | `testar-macros-builder.ps1` | `test-macros-builder.ps1` |
 | `verificar-poda-js.ps1` | `verify-js-pruning.ps1` |
 | `verificar-recarga.mjs` | `verify-reload.mjs` |
-| `dados/efeitos-runtime/efeitos.tsv` | `data/runtime-effects/effects.tsv` |
 
 ## Pacotes Dart, SDK nativo, ferramentas e bench (fase 4)
 

@@ -496,16 +496,16 @@ fn pure(inst: &Instruction) -> bool {
 /// §3.5) with no effect beyond its result: it is in one of the four effect
 /// tables (`llvm/ir_strings.rs`, `ir_boxes.rs`, `ir_lists.rs`,
 /// `ir_typed.rs`, read by `externs::effects_of`), does not throw and does not write
-/// to the heap (the `*_write*` ones write, even those that return a value). Those that
+/// to the heap (the `*_write*` ones write, even those that return a value, and
+/// `@df.list_grow` changes the storage of its list). `@df.keep_alive` has no effect
+/// either, but its place is its meaning: the object lives up to there. Those that
 /// allocate (boxes, strings, SIMD) are removable like an object allocation;
 /// `@df.string_hash` only fills the hash cache.
 fn pure_helper(name: &str) -> bool {
-    use crate::llvm::externs::{CONSERVATIVE, effects_of};
-    if !name.starts_with("df.") || name.contains("write") {
-        return false;
-    }
-    let e = effects_of(name);
-    e != CONSERVATIVE && !e.throws
+    name.starts_with("df.")
+        && !name.contains("write")
+        && !matches!(name, "df.list_grow" | "df.keep_alive")
+        && !crate::llvm::externs::effects_of(name).throws
 }
 
 /// Removes the pure values that nobody uses.

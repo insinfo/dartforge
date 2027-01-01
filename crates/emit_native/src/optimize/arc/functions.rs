@@ -2551,22 +2551,51 @@ mod publication_tests {
 
     /// A native whose result gets an owner but that never runs Dart (`effects.tsv`)
     /// goes through the generic Owned thunk without a native scope: no Dart port can
-    /// return an owner into it. One that may run Dart keeps the scope.
+    /// return an owner into it. So does one that scopes its own Dart. Any other that
+    /// may run Dart keeps the scope.
     #[test]
-    fn owned_thunk_of_a_native_that_never_runs_dart_opens_no_scope() {
-        for (native, scoped) in [
-            ("dartforge_native_List_allocate", false),
-            ("dartforge_native_String_charAt", true),
+    fn owned_thunk_opens_a_scope_only_for_dart_that_has_none() {
+        for (native, types, runs_dart, scoped) in [
+            (
+                "dartforge_native_Double_toString",
+                &[Type::F64][..],
+                false,
+                false,
+            ),
+            (
+                "dartforge_native_String_charAt",
+                &[Type::Ref, Type::I64][..],
+                true,
+                false,
+            ),
+            // A negative length throws, and the error is built by Dart code.
+            (
+                "dartforge_native_List_allocate",
+                &[Type::Ref, Type::I64][..],
+                true,
+                true,
+            ),
         ] {
-            assert_eq!(crate::llvm::externs::effects_of(native).calls_dart, scoped);
+            assert_eq!(
+                crate::llvm::externs::effects_of(native).calls_dart,
+                runs_dart
+            );
             let mut m = Module::new();
             m.arc_memory = true;
             m.functions.push(saved(
                 "nativa",
-                vec![(ValueId(0), "x".into(), Type::Ref)],
+                types
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| (ValueId(4 + i as u32), format!("x{i}"), *t))
+                    .collect(),
                 Instruction::CallRuntime {
                     name: native.into(),
-                    args: vec![(val(0), Type::Ref)],
+                    args: types
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| (val(4 + i as u32), *t))
+                        .collect(),
                     ret_ty: Type::Ref,
                 },
                 Type::Ref,

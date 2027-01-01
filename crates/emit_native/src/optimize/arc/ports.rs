@@ -470,14 +470,9 @@ pub(super) fn certify(
             }
             if let Instruction::CallRuntime { name, .. } = i
                 && crate::llvm::externs::effects_of(name).calls_dart
-                // The `dartforge_arc_*` ABIs that run Dart open the native
-                // scope internally (`em_escopo_nativo`/`owner_em_escopo_nativo`).
-                && !name.starts_with("dartforge_arc_")
+                && !super::scopes_its_dart(name)
                 && !name.starts_with(super::NATIVE_SCOPE_PREFIX)
                 && !name.starts_with(super::GENERIC_OWNED_PREFIX)
-                // The natives that only run Dart in a throw helper with its own
-                // scope (`dartforge_runtime::arc::NATIVES_SCOPING_THEIR_DART`).
-                && !dartforge_runtime::arc::NATIVES_SCOPING_THEIR_DART.contains(&name.as_str())
             {
                 return Err(format!(
                     "ARC ports: {} has an unscoped runtime boundary {name}",

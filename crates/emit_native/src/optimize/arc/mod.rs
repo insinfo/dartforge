@@ -18,7 +18,7 @@ pub const GENERIC_OWNED_PREFIX: &str = "df.arc.owned.";
 /// result and the contract of the base, inside a native scope (the tokens that
 /// Dart ports return die at the close), defined by the emitter.
 pub const NATIVE_SCOPE_PREFIX: &str = "df.arc.scope.";
-pub(crate) use natives::ERRORS_WITH_ARC_VARIANT;
+pub(crate) use natives::{ERRORS_WITH_ARC_VARIANT, scopes_its_dart};
 
 pub mod analysis;
 mod boxes;

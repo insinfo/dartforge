@@ -731,10 +731,11 @@ impl LlvmEmitter<'_> {
                 .collect();
             let params = params.join(", ");
             // A base that never runs Dart has no Dart port to return an owner into
-            // the scope: the scope would only cost two runtime calls. One that
-            // never throws needs no pending test either.
+            // the scope, and one that scopes its own Dart needs no second one: the
+            // scope would only cost two runtime calls. One that never throws needs no
+            // pending test either.
             let effects = super::externs::effects_of(&base);
-            if !effects.calls_dart {
+            if !effects.calls_dart || crate::optimize::arc::scopes_its_dart(&base) {
                 if effects.throws {
                     let _ = write!(
                         self.out,

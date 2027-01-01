@@ -33,11 +33,18 @@ pub const ALLOCATES_WITHOUT_THROWING: Effects = Effects {
     calls_dart: false,
 };
 
-/// Conservative mark: allocates and throws.
+/// Allocates and throws, without running Dart.
 pub const CONSERVATIVE: Effects = Effects {
     allocates: true,
     throws: true,
     calls_dart: false,
+};
+
+/// What is assumed of a name that no table has: it may do everything.
+pub const UNKNOWN: Effects = Effects {
+    allocates: true,
+    throws: true,
+    calls_dart: true,
 };
 
 /// A runtime extern: the LLVM declaration and the effects.
@@ -1871,7 +1878,6 @@ pub const EXTERNS: &[Extern] = &[
 /// (docs/NATIVO-ESPACO-UNIFICADO.md §4.10, item 9).
 pub const GLOBALS: &[(&str, &str)] = &[];
 
-/// Effects of extern `name`; an unknown one is conservative.
 /// The externs of the runtime fragments only WebAssembly has (`js_interop`,
 /// `WASM_ONLY` in `runtime/build.rs`): a native module does not declare them. An
 /// unused declaration costs the AOT nothing, but the JIT's reload checks every
@@ -1883,6 +1889,8 @@ pub const WASM_ONLY: &[&str] = &[
     "dartforge_js_throw",
 ];
 
+/// The effects of the function called `name`; one that no table has may do everything
+/// ([`UNKNOWN`]).
 pub fn effects_of(name: &str) -> Effects {
     // The generic Owned thunk has the effects of the base, plus the retain.
     if let Some(base) = name.strip_prefix(crate::optimize::arc::GENERIC_OWNED_PREFIX) {
@@ -1897,11 +1905,7 @@ pub fn effects_of(name: &str) -> Effects {
     }
     // A JavaScript snippet may call back into Dart (`Function.toJS`).
     if name.starts_with(crate::js_interop::SNIPPET_PREFIX) {
-        return Effects {
-            allocates: true,
-            throws: true,
-            calls_dart: true,
-        };
+        return UNKNOWN;
     }
     // The `@df.*` helpers of each unified-space package called through
     // `CallRuntime` (docs/NATIVO-ESPACO-UNIFICADO.md §3.5).
@@ -1915,7 +1919,9 @@ pub fn effects_of(name: &str) -> Effects {
             return Effects {
                 allocates,
                 throws,
-                calls_dart: false,
+                // They only throw through the runtime, and the constructor of the error
+                // is Dart code.
+                calls_dart: throws,
             };
         }
     }
@@ -1944,7 +1950,7 @@ pub fn effects_of(name: &str) -> Effects {
         })
         .get(name)
         .copied()
-        .unwrap_or(CONSERVATIVE)
+        .unwrap_or(UNKNOWN)
 }
 
 /// The compilation checks the effects table (`DARTFORGE_EFFECTS=check`):
@@ -2096,8 +2102,8 @@ mod tests {
     }
 
     #[test]
-    fn conservative_effects_by_default() {
-        assert_eq!(effects_of("dartforge_list_push"), CONSERVATIVE);
-        assert_eq!(effects_of("nao_existe"), CONSERVATIVE);
+    fn an_unknown_name_may_do_everything() {
+        assert_eq!(effects_of("dartforge_list_push"), UNKNOWN);
+        assert_eq!(effects_of("nao_existe"), UNKNOWN);
     }
 }
