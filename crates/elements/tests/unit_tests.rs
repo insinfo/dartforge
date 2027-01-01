@@ -795,6 +795,68 @@ fn part_of_in_a_file_with_two_package_names() {
     }
 }
 
+/// A directive names a file with a `file:` address or with escapes, as in the
+/// VM and in dart2js, and every spelling is one library (FE64).
+#[test]
+fn directives_with_file_addresses_and_escapes() {
+    let tmp = tempdir().unwrap();
+    let sdk = empty_sdk(tmp.path());
+    let mut interner = Interner::new();
+    let proj = tmp.path().canonicalize().unwrap().join("proj");
+    fs::create_dir_all(proj.join("lib/x y")).unwrap();
+    fs::create_dir_all(proj.join(".dart_tool")).unwrap();
+    fs::create_dir_all(proj.join("bin/a b")).unwrap();
+    let root = url::Url::from_directory_path(proj.join("bin")).unwrap();
+    fs::write(
+        proj.join(".dart_tool/package_config.json"),
+        r#"{"configVersion":2,"packages":[{"name":"p","rootUri":"../","packageUri":"lib/","languageVersion":"3.6"}]}"#,
+    )
+    .unwrap();
+    fs::write(proj.join("lib/x y/c.dart"), "class C {}\n").unwrap();
+    fs::write(
+        proj.join("lib/d.dart"),
+        "import 'x%20y/c.dart';\nimport 'x y/c.dart';\nC d() => C();\n",
+    )
+    .unwrap();
+    fs::write(proj.join("bin/a b/l.dart"), "class L {}\n").unwrap();
+    fs::write(
+        proj.join("bin/a b/part.dart"),
+        "part of '../main.dart';\nint p() => 1;\n",
+    )
+    .unwrap();
+    fs::write(
+        proj.join("bin/other.dart"),
+        format!("part of '{root}main.dart';\nint q() => 1;\n"),
+    )
+    .unwrap();
+    fs::write(
+        proj.join("bin/main.dart"),
+        format!(
+            "import 'a b/l.dart' as a;\nimport 'a%20b/l.dart' as b;\n\
+             import '{root}a%20b/l.dart' as c;\nimport '{root}a%20b/../a%20b/l.dart' as d;\n\
+             import 'package:p/x%20y/c.dart' as e;\nimport 'package:p/x y/c.dart' as f;\n\
+             import 'package:p/d.dart' as g;\n\
+             part '{root}a%20b/part.dart';\npart 'other.dart';\n\
+             void main() {{ p(); q(); }}\n"
+        ),
+    )
+    .unwrap();
+    let config = proj.join(".dart_tool/package_config.json");
+    let entry = proj.join("bin/main.dart");
+    let prog = load(&entry, &sdk, Some(&config), &mut interner).expect("loading failed");
+    let with = |name: &str| {
+        let libraries = prog.libraries.iter();
+        libraries.filter(|l| l.uri.ends_with(name)).count()
+    };
+    assert_eq!((with("l.dart"), with("c.dart")), (1, 1));
+    let main = prog
+        .libraries
+        .iter()
+        .find(|l| l.uri.ends_with("main.dart"))
+        .expect("the entry");
+    assert_eq!(main.units.len(), 3, "the parts entered the library");
+}
+
 /// `part 'package:p/x.dart'` (`diff_match_patch`,
 /// docs/NATIVO-PROJETOS-REAIS.md C5): the part's absolute URI goes to the
 /// `package_config`, like an `import`'s; before, it was joined to the
