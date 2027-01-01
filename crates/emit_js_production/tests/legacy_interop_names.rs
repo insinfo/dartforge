@@ -1,6 +1,6 @@
 //! The JavaScript names of `package:js` members, static and dynamic. The
-//! expected output is dart2js's (3.6.2 and 3.14.5, -O1 to -O4), with
-//! `package:js` in the place of `annotations.dart`; DDC escapes differently.
+//! expected output is dart2js's (3.6.2 and 3.14.5, -O1 to -O4); DDC escapes
+//! differently.
 use std::path::Path;
 use std::process::Command;
 

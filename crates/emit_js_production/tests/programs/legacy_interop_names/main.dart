@@ -4,7 +4,7 @@
 @JS()
 library names;
 
-import 'annotations.dart';
+import 'package:js/js.dart';
 import 'other.dart' as other;
 
 @JS()

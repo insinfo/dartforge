@@ -27,6 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 mod analyzer_only;
+mod interop;
 
 pub use analyzer_only::NOT_IN_THE_CFE;
 
@@ -264,6 +265,8 @@ pub fn errors(a: &mut Analyzed<'_>, typed: Vec<Found>) -> Vec<CompileError> {
 /// Type diagnostics to report only when compilation succeeds.
 #[derive(Default)]
 pub struct Warnings {
+    /// The warnings of dart2js that are not about types, with no limit.
+    of_the_checks: Vec<(UnitId, Diagnostic)>,
     entries: Vec<Found>,
     outline: usize,
 }
@@ -276,6 +279,9 @@ impl Warnings {
     /// assert_eq!(Warnings::default().print(&Default::default()), (0, 0));
     /// ```
     pub fn print(&self, program: &Program) -> (usize, usize) {
+        for line in self.of_the_checks(program) {
+            eprintln!("{line}");
+        }
         let total = self.entries.len();
         if total == 0 {
             return (0, 0);
@@ -300,6 +306,19 @@ impl Warnings {
             }
         }
         (self.outline, total - self.outline)
+    }
+
+    /// The warnings that dart2js gives with its own checks of JavaScript interop,
+    /// as `path:line:column: Warning: message`.
+    ///
+    /// ```
+    /// use dartforge_analysis::rejection::Warnings;
+    /// assert_eq!(Warnings::default().of_the_checks(&Default::default()).count(), 0);
+    /// ```
+    pub fn of_the_checks(&self, program: &Program) -> impl Iterator<Item = String> {
+        self.of_the_checks
+            .iter()
+            .map(|(unit, d)| located(program, *unit, d).headline_with("Warning"))
     }
 
     fn lines(&self, program: &Program, limit: usize) -> impl Iterator<Item = String> {
@@ -368,7 +387,7 @@ pub fn check(
     for l in libraries {
         judged[l.0 as usize] = !program.library(*l).is_sdk;
     }
-    let (mut found, warnings) = typed_diagnostics(program, libraries, typed, outline_count);
+    let (mut found, mut warnings) = typed_diagnostics(program, libraries, typed, outline_count);
     let libraries: Vec<LibraryId> = libraries
         .iter()
         .copied()
@@ -380,6 +399,7 @@ pub fn check(
     ));
 
     if a.table.web_target {
+        interop::errors(a, &libraries, &mut found);
         // A literal over 64 bits has that error on every target, and only it.
         let too_large: HashSet<(UnitId, usize)> = (found.iter())
             .filter(|(_, d)| named(d, "integer_literal_out_of_range"))
@@ -436,6 +456,8 @@ pub fn check(
         (u, d.span.start, d.span.end).cmp(&(v, e.span.start, e.span.end))
     });
     kept.dedup_by(|(u, d), (v, e)| u == v && d.span == e.span && d.message == e.message);
+    (warnings.of_the_checks, kept) =
+        (kept.into_iter()).partition(|(_, d)| d.code.is_none() && d.severity == Severity::Warning);
     let errors = kept
         .iter()
         .map(|(unit, d)| located(program, *unit, d))
