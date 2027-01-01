@@ -198,6 +198,47 @@ jobs:
       - store_artifacts:
           path: short-reports
 
+  # Proof only: corpus/js with --optimize on Linux, in parts.
+  optimized-js:
+    parameters:
+      part:
+        type: string
+      mode:
+        type: string
+    executor: rust
+    steps:
+      - prepare
+      - restore_cache:
+          keys:
+            - cargo-short-{{ checksum "Cargo.lock" }}
+            - cargo-short-
+      - llvm
+      - run:
+          name: Build dartforge and the harness
+          no_output_timeout: 40m
+          command: >-
+            cargo build --locked --release -p dartforge-cli -p dartforge-differential
+            -p dartforge-jit -p dartforge-emit-js-production
+            --features dartforge-cli/native,dartforge-cli/jit,dartforge-differential/embedded-llvm
+      - run:
+          name: corpus/js of the change (<< parameters.part >>)
+          no_output_timeout: 90m
+          command: |
+            set -uo pipefail
+            export DARTFORGE_BIN=$PWD/target/release/dartforge
+            mkdir -p short-reports; bad=0
+            for s in js; do
+              c=0; r=short-reports/<< parameters.part >>-$s.txt
+              ./target/release/dartforge-differential << parameters.mode >> --corpus corpus/$s --jobs 4 --quiet > $r 2> $r.progress || c=$?
+              echo "== << parameters.part >> corpus/$s: exit $c"
+              grep -E '^(DartForge |JIT × AOT|FAIL|DART!)' $r | cut -c1-300
+              [ "$c" -le 1 ] && grep -q '^DartForge ' $r || { tail -40 $r $r.progress; bad=1; }
+              sh scripts/check-native-report.sh $r || bad=1
+            done
+            exit $bad
+      - store_artifacts:
+          path: short-reports
+
 workflows:
   tests:
     # Not on the proof/** branches: the credits of the month are few, and
@@ -228,3 +269,15 @@ workflows:
     jobs:
       - short
       - short-tests
+      - optimized-js:
+          name: optimized-js-1
+          part: optimized-1
+          mode: --native --optimize --exec-limit 120 --shard 1/3
+      - optimized-js:
+          name: optimized-js-2
+          part: optimized-2
+          mode: --native --optimize --exec-limit 120 --shard 2/3
+      - optimized-js:
+          name: optimized-js-3
+          part: optimized-3
+          mode: --native --optimize --exec-limit 120 --shard 3/3

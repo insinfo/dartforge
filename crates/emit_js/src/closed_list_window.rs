@@ -329,11 +329,23 @@ impl FnEmitter<'_, '_> {
                 .iter()
                 .all(|s| self.window_unique_bindings(*s, names)),
             StmtKind::Variables(v) => variables(v, names),
-            StmtKind::For { init, body, .. } => {
+            StmtKind::For {
+                await_: false,
+                init,
+                condition: _,
+                updates: _,
+                body,
+            } => {
                 !matches!(init, Some(ast::ForInit::Variables(v)) if !variables(v, names))
                     && self.window_unique_bindings(*body, names)
             }
-            StmtKind::If { then, else_, .. } => {
+            StmtKind::If {
+                condition: _,
+                case_pattern: None,
+                guard: None,
+                then,
+                else_,
+            } => {
                 self.window_unique_bindings(*then, names)
                     && else_.is_none_or(|s| self.window_unique_bindings(s, names))
             }
