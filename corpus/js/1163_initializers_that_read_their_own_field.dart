@@ -1,5 +1,5 @@
 // ddc-wrong: UP179, dartdevc throws at the inner read of a final static; the VM and dart2js run its initializer again.
-// JS297. The initializer of a static field reads the field: the read runs it
+// JS297, JS299. The initializer of a static field reads the field: the read runs it
 // again. A recursion that does not end is a `StackOverflowError`; one that ends
 // sets the field, and a final field cannot be set again by the outer run.
 int runs = 0;
@@ -38,6 +38,8 @@ class C {
   static final int fixed = again(() => C.fixed);
   static int open = again(() => C.open);
   static late final int lateFixed = again(() => C.lateFixed);
+  static late int lateOpen = again(() => C.lateOpen);
+  static late int? lateEmpty = ++runs == 1 ? throw StateError('first') : null;
   static final int? empty = _nothing();
   static int? _nothing() {
     if (++runs > 1) return null;
@@ -61,6 +63,8 @@ class C {
 
 final int top = again(() => top);
 int topOpen = again(() => topOpen);
+late final int lateTop = again(() => lateTop);
+late int lateTopLiteral = 7;
 final int topLeft = topRight + 1;
 final int topRight = topLeft + 1;
 
@@ -81,12 +85,18 @@ void main() {
   read('C.fixed', () => C.fixed);
   read('C.open', () => C.open);
   read('C.lateFixed', () => C.lateFixed);
+  read('C.lateOpen', () => C.lateOpen);
+  read('C.lateEmpty', () => C.lateEmpty);
+  C.lateEmpty = 4;
+  read('C.lateEmpty', () => C.lateEmpty);
   read('C.empty', () => C.empty);
   read('C.hollow', () => C.hollow);
   read('C.left', () => C.left);
   read('C.self', () => C.self);
   read('top', () => top);
   read('topOpen', () => topOpen);
+  read('lateTop', () => lateTop);
+  read('lateTopLiteral', () => lateTopLiteral++);
   read('topLeft', () => topLeft);
   read('C.plain', () => C.plain);
   read('C.caughtFixed', () => C.caughtFixed);

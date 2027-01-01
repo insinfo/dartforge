@@ -22,14 +22,16 @@
 //! else has it. The names depend only on the declarations, so every round and
 //! every module of an emission writes the same ones.
 //!
-//! What stays on the class: a `late` field (its accessors test a storage
-//! property), a field beside a setter that the program declares with its name
-//! (one property defines the pair) and an `external` field.
+//! What stays on the class: a `late` field without an initializer (its
+//! accessors test a storage property), a field beside a setter that the program
+//! declares with its name (one property defines the pair) and an `external`
+//! field.
 
 use crate::ctx::{Ctx, MemberKind};
 use dartforge_elements::model::{
-    ClassId, ClassKind, FunctionElementId, FunctionRef, LibraryId, Program, VariableId,
+    ClassId, ClassKind, FunctionElementId, FunctionRef, LibraryId, Program, VariableId, VariableRef,
 };
+use dartforge_frontend::ast;
 use dartforge_intern::Interner;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -90,7 +92,7 @@ impl StaticSlots {
             for &field in class.enum_constants.iter().chain(&class.fields) {
                 let variable = program.variable(field);
                 if !variable.static_
-                    || variable.late
+                    || written_first(program, field)
                     || variable.external
                     || setter_beside(program, interner, ClassId(i as u32), field)
                 {
@@ -115,6 +117,25 @@ impl StaticSlots {
             .chain(self.values.values())
             .map(String::as_str)
     }
+}
+
+/// Whether the accessors of the static field `vid` test that it was written: a
+/// `late` one without an initializer. With one, `late` changes nothing, since
+/// every static field runs its initializer at the first read.
+fn written_first(program: &Program, vid: VariableId) -> bool {
+    let v = program.variable(vid);
+    let VariableRef::Field {
+        unit,
+        member,
+        index,
+    } = v.node
+    else {
+        return v.late;
+    };
+    let ast::MemberKind::Field(list) = &program.unit(unit).ast.member(member).kind else {
+        return v.late;
+    };
+    v.late && list.variables[index].initializer.is_none()
 }
 
 /// Whether `c` declares a static setter with the name of its final (or const)

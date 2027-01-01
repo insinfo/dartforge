@@ -2050,7 +2050,8 @@ pub(crate) fn emit_top_variables(
             }
             None => "return null;".to_string(),
         };
-        if v.late || setter.is_some() {
+        // With an initializer, `late` changes nothing: it runs at the first read.
+        if v.late && var.initializer.is_none() || setter.is_some() {
             m.use_sdk("_internal");
             let store = format!("{lvar}[{}]", js::string_literal(&format!("_#{name}")));
             let is_set = ctx
@@ -4295,7 +4296,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         };
         if beside_setter {
             accessors.push(getter_beside_setter(&cref, &name, &init));
-        } else if v.late {
+        } else if v.late && var.initializer.is_none() {
             m.use_sdk("_internal");
             let store = format!("{cref}[{}]", js::string_literal(&format!("_#{name}")));
             let is_set = ctx
@@ -4304,7 +4305,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             let (get, set) = late_accessors(
                 &store,
                 is_set.as_deref(),
-                var.initializer.is_some().then_some(init.as_str()),
+                None,
                 v.final_,
                 ctx.late_name(&name),
                 "",
