@@ -1919,7 +1919,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             let (args, ret, _) = self.emit_args_for(&fty, arguments, expected);
             return (Js::prim(format!("{js}({})", args.join(", "))), ret);
         }
-        let js = self.static_ref(c, name, mk);
+        let js = self.static_member_ref(c, name, mk);
         match mk {
             MemberKind::Method(fid) => {
                 let fty = self.ctx.fn_ty(fid);

@@ -890,6 +890,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// The static member `name` (read or called) of the class `c`.
+    pub(crate) fn static_member_ref(&self, c: ClassId, name: &str, mk: MemberKind) -> String {
+        self.ddc_ext_type_function(c, name)
+            .unwrap_or_else(|| self.static_ref(c, name, mk))
+    }
+
     /// Reference to a top-level element.
     pub fn element_ref(&self, e: Element) -> Option<(String, Ty)> {
         match e {
