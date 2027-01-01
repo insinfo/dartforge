@@ -109,6 +109,9 @@ pub struct Graph {
     /// of the objects (registered in the isolate when the first object of the
     /// class is created; an object that arrives in a message does not go through there).
     tables: Vec<(i64, MethodTable)>,
+    /// The `late` fields and captured variables already written, which the heap
+    /// keeps outside the objects (`Heap::late_initialized`): the node and the index.
+    lates: Vec<(usize, i64)>,
 }
 
 /// Why a message cannot be sent.
@@ -291,6 +294,23 @@ fn block_node(heap: &Heap, h: i64, v: &mut dyn FnMut(i64) -> GValue, transferred
     Ok(GNode::RawHandle { cid: class, flags: c.flags, words: heap.words(h).into() })
 }
 
+/// The marks of the `late` fields of the copied objects (`map`: object to node). The
+/// ones of an initializer that is running (index below -1) stay: it does not run in the
+/// copy. Goes through the smaller side: the marks of the heap or the fields copied.
+fn written_lates(heap: &Heap, map: &crate::hash::HashMap<i64, usize>, nodes: &[(GNode, i64)]) -> Vec<(usize, i64)> {
+    let marks = heap.late_marks();
+    if marks.len() <= map.len() {
+        return marks.iter().filter(|m| m.1 >= -1).filter_map(|&(h, k)| Some((*map.get(&h)?, k))).collect();
+    }
+    let mut found = Vec::new();
+    for (&h, &i) in map {
+        if let GNode::Instance { fields, .. } = &nodes[i].0 {
+            found.extend((-1..fields.len() as i64).filter(|&k| marks.contains(&(h, k))).map(|k| (i, k)));
+        }
+    }
+    found
+}
+
 /// Copies the value `root` (a value in a `Ref` position) into a graph.
 /// `share`: the destination is this same isolate.
 fn copy_to_graph(root: i64, share: bool) -> Result<Graph, IllegalMessage> {
@@ -350,7 +370,8 @@ fn copy_to_graph(root: i64, share: bool) -> Result<Graph, IllegalMessage> {
             classes.into_iter().filter_map(|c| m.get(&c).map(|t| (c, t.clone()))).collect()
         })
     };
-    Ok(Graph { nodes, root: r, origin: isolate_id(), types, tables })
+    let lates = HEAP.with(|heap| written_lates(&heap.borrow(), &map, &nodes));
+    Ok(Graph { nodes, root: r, origin: isolate_id(), types, tables, lates })
 }
 
 impl Graph {
@@ -376,7 +397,7 @@ impl Graph {
     /// A single-value graph, without nodes (runtime answers): `null` or
     /// a `Smi`.
     fn immediate(r: i64) -> Graph {
-        Graph { nodes: Vec::new(), root: GValue::Word(r), origin: 0, types: None, tables: Vec::new() }
+        Graph { nodes: Vec::new(), root: GValue::Word(r), origin: 0, types: None, tables: Vec::new(), lates: Vec::new() }
     }
 
     /// The graph of `null`.
@@ -582,7 +603,7 @@ impl Portable {
         }
         let mut nodes = Vec::new();
         let root = val(self, &mut nodes);
-        Graph { nodes, root, origin: 0, types: None, tables: Vec::new() }
+        Graph { nodes, root, origin: 0, types: None, tables: Vec::new(), lates: Vec::new() }
     }
 }
 
@@ -800,6 +821,9 @@ fn materialize(g: &Graph) -> i64 {
                 heap.set_metadata(h, meta);
             }
         }
+        for &(i, k) in &g.lates {
+            heap.mark_late((handles[i], k));
+        }
         word(&g.root, &handles)
     });
     redo_copied_indices(g, &handles);
@@ -885,7 +909,7 @@ mod tests_owners_materialization {
             free.wait();
             post_to_queue(&dest, 123, Graph {
                 nodes: Vec::new(), root: GValue::Word(0), origin: 0,
-                types: None, tables: Vec::new(),
+                types: None, tables: Vec::new(), lates: Vec::new(),
             });
         });
         close_isolate_ports();
@@ -1022,6 +1046,7 @@ mod tests_owners_materialization {
             origin: isolate_id(),
             types: None,
             tables: Vec::new(),
+            lates: Vec::new(),
         };
         let root = materialize(&graph);
         HEAP.with(|h| {

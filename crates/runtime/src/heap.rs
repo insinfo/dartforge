@@ -3405,6 +3405,10 @@ impl Heap {
     pub fn late_initialized(&self, key: (i64, i64)) -> bool {
         !self.late_fields_initialized.is_empty() && self.late_fields_initialized.contains(&key)
     }
+    /// Every mark of a `late` field or variable: the object and the index.
+    pub fn late_marks(&self) -> &crate::hash::HashSet<(i64, i64)> {
+        &self.late_fields_initialized
+    }
     /// Marks the `late` field `key` as written.
     pub fn mark_late(&mut self, key: (i64, i64)) {
         if self.late_fields_initialized.insert(key) {

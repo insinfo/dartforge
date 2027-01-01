@@ -408,6 +408,10 @@ jobs:
           --ignored --skip pub_corpus --skip new_sali_type_checks --skip corpus_runs_under_dart_run
           --skip ddc_matches_dart_run --skip microbenchmark
           --skip ng_dart_edit_in_each_file --skip matches_a_corpus_of_the_vm
+      # The functions of `dart:io` have other bodies here.
+      - name: The effects table against the call graph of the runtime
+        if: (success() || failure()) && matrix.part == 'native'
+        run: python scripts/check-effects.py --seeded
 
   # The native backend and the JIT on Linux and macOS: build with both
   # features, the emit_native and JIT tests (with the ignored ones) and the
@@ -696,6 +700,8 @@ jobs:
         run: cargo test --locked --release -p dartforge-emit-native --features embedded-llvm -- --include-ignored
       - name: JIT tests (with the ignored ones)
         run: cargo test --locked --release -p dartforge-jit -- --include-ignored
+      - name: The effects table against the call graph of the runtime
+        run: python3 scripts/check-effects.py --target wasm32-unknown-unknown --seeded
       - name: CLI JIT reload (with and without the SDK from source)
         run: cargo test --locked --release -p dartforge-cli --features native,jit --test reload_state --test jit_program -- --include-ignored
       - name: Native dart:io regressions (shared listening, signal burst)
