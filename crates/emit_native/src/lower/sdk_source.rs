@@ -691,8 +691,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// Hook of the field write by assignment (source SDK): the field of
     /// an SDK class that a setter may override goes through the selector
-    /// `s:x`. `false`: the usual direct write holds.
-    pub fn store_source_field(&mut self, obj: Operand, vid: VariableId, value: Operand) -> bool {
+    /// `s:x`, whose entry checks the value against the parameter of the setter that
+    /// the object has (an override may take more than the field). `false`: the usual
+    /// direct write holds, and `setter`, the one of the field to check against, is
+    /// left to the caller.
+    pub fn store_source_field(
+        &mut self,
+        obj: Operand,
+        vid: VariableId,
+        value: Operand,
+        setter: Option<usize>,
+    ) -> bool {
         if self.in_adapter {
             return false;
         }
@@ -712,21 +721,25 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if only_this_field && (!is_sdk || closed_member(self.ctx, cid, &name_str)) {
             return false;
         }
-        if is_sdk
-            && closed_member(self.ctx, cid, &name_str)
-            && self
-                .class_dispatch(
-                    &obj,
-                    cid,
-                    &format!("{name_str}_="),
-                    AccessKind::Write,
-                    v.library,
-                    &[(None, value.clone())],
-                    Type::Ref,
-                )
-                .is_some()
-        {
-            return true;
+        if is_sdk && closed_member(self.ctx, cid, &name_str) {
+            if let Some(setter) = setter {
+                self.check_target_covariants(setter, &obj, &[(None, value.clone())]);
+                if self.is_terminated() {
+                    return true;
+                }
+            }
+            let written = self.class_dispatch(
+                &obj,
+                cid,
+                &format!("{name_str}_="),
+                AccessKind::Write,
+                v.library,
+                &[(None, value.clone())],
+                Type::Ref,
+            );
+            if written.is_some() {
+                return true;
+            }
         }
         let s = selector_string(self.ctx, AccessKind::Write, &name_str, v.library);
         self.call_by_selector(obj, s, &[(None, value)]);

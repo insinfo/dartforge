@@ -1138,17 +1138,22 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 None
             };
             let v = self.combine(ast, op, cur, value);
-            // Through another receiver than `this`, the implicit setter of a
-            // covariant field checks the value against the receiver's type
-            // arguments (`Fields<Object> c = Fields<int>(); c.x = 's'`).
-            if explicit_receiver && let Some(setter) = self.implicit_setter(vid) {
-                self.check_target_covariants(setter, &obj, &[(None, v.clone())]);
-            }
             if self.is_terminated() {
                 return v;
             }
-            if !self.store_source_field(obj.clone(), vid, v.clone()) {
-                self.store_field(obj, vid, v.clone(), span);
+            // Through another receiver than `this`, the implicit setter of a
+            // covariant field checks the value against the receiver's type
+            // arguments (`Fields<Object> c = Fields<int>(); c.x = 's'`).
+            let setter = explicit_receiver
+                .then(|| self.implicit_setter(vid))
+                .flatten();
+            if !self.store_source_field(obj.clone(), vid, v.clone(), setter) {
+                if let Some(setter) = setter {
+                    self.check_target_covariants(setter, &obj, &[(None, v.clone())]);
+                }
+                if !self.is_terminated() {
+                    self.store_field(obj, vid, v.clone(), span);
+                }
             }
             return v;
         }
