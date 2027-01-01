@@ -128,10 +128,11 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP113 | VM e dart2js | resultado errado sem aviso | um registro comparado com ele mesmo responde `true` sem comparar os campos; com um campo `double.nan`, ou com um `==` que responde `false`, a documentação de `Record.==` pede `false` | continua no 3.14.5 | não buscado |
 | UP114 | Compilador comum (CFE) | programa válido recusado | por prefixo `deferred`, recusa `p.C<int>.named` e aceita `p.C.named<int>`, que é inválido | continua no 3.14.5 | — |
 | UP120 | VM | resultado errado sem aviso | um `int` comparado com um `double` é arredondado antes: `9007199254740993 == 9007199254740992.0` responde `true` e `>` responde `false`; a documentação de `num` pede o valor numérico | continua no 3.14.5 | não buscado |
-| UP125 | dart2js | programa válido derruba o compilador | `continue` para o rótulo de um `case`, de dentro de um `try` do mesmo `switch`, com `finally` ou com `catch` | continua no 3.14.5 | — |
+| UP125 | dart2js | programa válido derruba o compilador | `continue` para o rótulo de um `case`, de dentro de um `try` do mesmo `switch`, com `finally` ou com `catch`, ou do próprio bloco `finally` ou `catch` | continua no 3.14.5 | — |
 | UP126 | dart2js | programa válido derruba o compilador | chamada dinâmica de um método genérico cujo limite é o parâmetro de tipo da classe, quando o método também é lido como valor | continua no 3.14.5 | — |
 | UP127 | VM | resultado errado sem aviso | `Map.identity`, `Set.identity` e `HashMap` recebidos numa mensagem de isolate não acham as próprias chaves | continua no 3.14.5 | — |
 | UP131 | VM | erro diferente por modo | `l[i] = v` numa lista comum, com `i` que não cabe em 63 bits com sinal (`1 << 62`), lança `ArgumentError` em `dart run` e `RangeError` no executável e na leitura `l[i]` | continua no 3.14.5 | não buscado |
+| UP135 | dart2js | programa válido derruba o compilador | um método genérico de extensão ou de tipo de extensão guardado como valor, com um limite que cita o parâmetro da extensão e um parâmetro declarado depois | continua no 3.14.5 | não buscado |
 | UP128 | dartdevc | laço sem fim | `continue` sem rótulo dentro de um `switch` que tem rótulo num `case`: o `switch` roda de novo, sem fim, em vez de o laço seguir | corrigido no 3.14.5 | — |
 | UP129 | dartdevc | resultado errado sem aviso | `continue` para o rótulo de um `case` cuja constante repete a de um `case` anterior vai para o anterior | continua no 3.14.5 | — |
 | UP130 | dartdevc | parada de programa válido | um `late` local anulável usado como variável de um `for-in` (`for (name in …)`) é lido como não inicializado | corrigido no 3.14.5 | — |
@@ -2329,7 +2330,7 @@ void main() {
 
 - **Expected:** Prints `finally` and `next`, as the VM 3.6.2 and 3.14.5 do.
 - **Actual:** `dart compile js` 3.6.2 and 3.14.5 stop with "The compiler crashed: Null check operator used on a null value", in `KernelSsaGraphBuilder.visitContinueSwitchStatement`, called from `visitTryFinally`.
-- **Notes:** A `try` with a `catch` and no `finally` crashes the same way. `continue` with the label of a loop compiles.
+- **Notes:** A `try` with a `catch` and no `finally` crashes the same way, and so does a `continue next` in the `finally` or `catch` block itself. `continue` with the label of a loop compiles.
 - *Origem:* 31/12/2026, um programa da rodada 3 (r52). O dartforge compila. Caso: `corpus/js/934`.
 
 ### UP126
@@ -2457,6 +2458,26 @@ void main() {
 - **Actual:** `dart run` of 3.6.2 and 3.14.5 throws `ArgumentError` ("Invalid argument(s): 4611686018427387904"), so `on RangeError` does not catch it.
 - **Notes:** The same happens with a list of fixed length and with any index that is not a Smi, negative ones included. `GrowableList_setIndexed` (`runtime/lib/growable_array.cc`) takes the index as a Smi argument and rejects any other integer before it compares the bounds. Typed lists are right.
 - *Origem:* 01/01/2027, caso da N235 (`corpus/native/948`).
+
+### UP135
+
+**dart2js: the compiler crashes on an extension member used as a value when a bound names the extension's type parameter and a later one.**
+
+```dart
+extension type T<Z>(int i) {
+  void r<Y extends Map<Z, W>, W>() => print('$Y $W');
+}
+
+void main() {
+  final f = T<int>(1).r;
+  f<Map<int, int>, int>();
+}
+```
+
+- **Expected:** `Map<int, int> int`, as on the VM 3.6.2 and 3.14.5.
+- **Actual:** `dart compile js` 3.6.2 and 3.14.5 stop with "The compiler crashed: Null check operator used on a null value", in `DartTypeConverter.visitStructuralParameterType`.
+- **Notes:** The members of an extension crash too. It compiles with `W` declared before `Y`, or with a bound that names only one of the two.
+- *Origem:* 01/01/2027, um vizinho da N257. O dartforge compila.
 
 ### UP130
 
