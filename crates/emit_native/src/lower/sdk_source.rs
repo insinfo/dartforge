@@ -2400,7 +2400,7 @@ fn generate_nsm_forwarder(
                 b.with_member_type_context(fid, Some(this.clone()), Some(tuple.clone()), |b| {
                     b.check_passed_type_argument_bounds(own, &params);
                 });
-                b.check_method_type_arguments(fid, &vals, Some(this.clone()), tuple.clone());
+                b.check_method_type_arguments(fid, &vals, Some(this.clone()), tuple.clone(), false);
                 tuple
             } else {
                 Operand::Constant(Constant::Int(0))
@@ -2705,16 +2705,14 @@ fn lower_function_adapters_at(ctx: &Context, module: &mut Module, fid: usize, ap
                     b.tuple_or_bounds_of(fid, own, &recv)
                 });
                 b.check_entry_arguments_with(fid, &vals, typed);
-                if let Some(t) = &tuple
-                    && !typed
-                {
+                if let Some(t) = &tuple {
                     let own = ctx.outline.functions[fid].type_params.to_vec();
-                    if let Some(passed) = passed.clone() {
+                    if let Some(passed) = passed.clone().filter(|_| !typed) {
                         b.with_member_type_context(fid, Some(recv.clone()), Some(t.clone()), |b| {
                             b.check_passed_type_argument_bounds(passed, &own);
                         });
                     }
-                    b.check_method_type_arguments(fid, &vals, Some(recv.clone()), t.clone());
+                    b.check_method_type_arguments(fid, &vals, Some(recv.clone()), t.clone(), typed);
                 }
                 // A method without type parameters called with type arguments
                 // (`(c as dynamic).m2<int>(…)`): the receiver's

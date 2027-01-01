@@ -1565,7 +1565,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     e.with_member_type_context(fid, None, Some(t.clone()), |e| {
                         e.check_passed_type_argument_bounds(own, &params);
                     });
-                    e.check_method_type_arguments(fid, &vals, None, t.clone());
+                    e.check_method_type_arguments(fid, &vals, None, t.clone(), false);
                     e.armed_tuple = Some(t);
                 }
                 let reprs: Vec<Type> = self.ctx.outline.functions[fid]
@@ -1985,6 +1985,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         &vals,
                         Some(receiver.clone()),
                         t.clone(),
+                        false,
                     );
                     e.armed_tuple = Some(t);
                 }
@@ -2224,7 +2225,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // mentions the function's type parameters, with the fixed
                 // type arguments.
                 e.check_entry_arguments(fid, &vals);
-                e.check_method_type_arguments(fid, &vals, None, t.clone());
+                e.check_method_type_arguments(fid, &vals, None, t.clone(), false);
                 let reprs: Vec<Type> = self.ctx.outline.functions[fid]
                     .parameters
                     .iter()
