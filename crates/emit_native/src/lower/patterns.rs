@@ -912,12 +912,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 },
                 Type::I64,
             );
-            let switch_cases = plan.cases.iter().map(|&(k, i)| (k, bodies[i])).collect();
+            let mut switch_cases: Vec<_> = (plan.cases.iter())
+                .map(|&(k, i)| (k, bodies[i]))
+                .filter(|&(_, body)| body != default_target)
+                .collect();
+            let ways = self.join_shared_cases(&mut switch_cases);
             self.terminate(Terminator::Switch {
                 val: index,
                 default: default_target,
                 cases: switch_cases,
             });
+            for (way, body) in ways {
+                self.set_block(way);
+                self.terminate(Terminator::Branch(body));
+            }
             for _ in cases {
                 self.open_scope();
                 successes.push(None);
@@ -1053,6 +1061,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.labeled_break_targets.remove(&l);
         }
         self.set_block(exit);
+    }
+
+    /// Gives the `cases` of a `switch` that share a body one block that goes to it, and
+    /// returns those blocks, each with its body, for the caller to end. A `phi` has one
+    /// entry for each block before it, and a body with a label has `phi`s: a
+    /// `continue` enters it with other values. So no two edges go from one block to
+    /// a block that others also go to. The cases that share a body come one
+    /// after the other.
+    fn join_shared_cases(&mut self, cases: &mut [(i64, BlockId)]) -> Vec<(BlockId, BlockId)> {
+        let mut ways = Vec::new();
+        for group in cases.chunk_by_mut(|a, b| a.1 == b.1) {
+            if let [(_, body), _, ..] = group {
+                let (body, way) = (*body, self.new_block());
+                ways.push((way, body));
+                group.iter_mut().for_each(|(_, to)| *to = way);
+            }
+        }
+        ways
     }
 
     /// The shape of a `switch` statement that the index of an enum value can
