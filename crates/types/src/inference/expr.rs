@@ -5198,12 +5198,19 @@ fn record_index_write(inf: &mut BodyInferrer<'_>, cx: &Body, index: ExprId, take
     }
 }
 
+/// `m` is a member of `int`, `double` or `num`, the ones with special types
+/// (`isSpecialCasedBinaryOperator` of the kernel): not of an extension, nor what
+/// an extension type that implements one of them declares again.
+fn is_member_of_number(inf: &BodyInferrer<'_>, m: &InterfaceMember) -> bool {
+    use dartforge_elements::model::ClassKind::ExtensionType;
+    !m.of_extension
+        && (m.function.and_then(|f| inf.program.function(f).class))
+            .is_none_or(|c| inf.program.class(c).kind != ExtensionType)
+}
+
 fn is_refinable_numeric(inf: &BodyInferrer<'_>, m: &InterfaceMember, op: SymbolId) -> bool {
-    if m.of_extension {
-        return false;
-    }
     let s = inf.interner.resolve(op);
-    matches!(s, "+" | "-" | "*" | "%" | "remainder")
+    matches!(s, "+" | "-" | "*" | "%" | "remainder") && is_member_of_number(inf, m)
 }
 
 /// Context of the argument of a numeric `e1 op e2` (`_refineNumericInvocationContext`).
@@ -5215,7 +5222,8 @@ pub(crate) fn numeric_context(
     ctx: TypeId,
     current: TypeId,
 ) -> TypeId {
-    if !is_refinable_numeric(inf, m, op) && Some(op) != inf.sym.clamp {
+    let clamp = Some(op) == inf.sym.clamp;
+    if !(is_refinable_numeric(inf, m, op) || clamp && is_member_of_number(inf, m)) {
         return current;
     }
     let num_q = inf.nullable(inf.core.num);
@@ -5229,7 +5237,6 @@ pub(crate) fn numeric_context(
     if inf.sub(int, c) && !inf.sub(num, c) && inf.sub(t, int_q) {
         return int;
     }
-    let clamp = Some(op) == inf.sym.clamp;
     if inf.sub(double, c)
         && !inf.sub(num, c)
         && (if clamp {
@@ -5270,7 +5277,11 @@ pub(crate) fn refine_numeric(
         }
         return num;
     }
-    if Some(op) == inf.sym.clamp && !m.of_extension && args.len() == 2 && inf.sub(t, num_q) {
+    if Some(op) == inf.sym.clamp
+        && is_member_of_number(inf, m)
+        && args.len() == 2
+        && inf.sub(t, num_q)
+    {
         let (t2, t3) = (args[0], args[1]);
         if inf.is_bottom(t2) || inf.is_bottom(t3) {
             return current;
@@ -5680,6 +5691,7 @@ fn unary(
             let res = match sym.map(|s| inf.lookup_member(cx.lib, read, s, false)) {
                 Some(Search::Finding(m)) => {
                     resolve_member(inf, cx, e, &m);
+                    record_compound_receiver(inf, cx, e, read);
                     let (ret, param) = match inf.table.get(m.ty) {
                         Type::Function {
                             ret, positional, ..
@@ -5701,10 +5713,11 @@ fn unary(
                     // (`_checkForInvalidAssignmentIncDec`,
                     // an611:src/dart/resolver/prefix_expression_resolver.dart:96-110).
                     if !inf.is_dynamic(read) && !matches!(inf.table.get(read), Type::Void) {
-                        // In the CFE the `1` is a literal in the parameter's
-                        // context, so it can be a `double`.
+                        // The `1` is a literal in the parameter's context, so it
+                        // can be a `double`: the compilers and the analyzer of
+                        // 3.14.5 accept it. Only the analyzer of 3.6.2 does not.
                         if let Some(p) = param
-                            && !(inf.table.for_compile && inf.sub(double, p))
+                            && !inf.sub(double, p)
                         {
                             let sp = inf.span_expr(cx.unit, without_parentheses(inf, cx, operand));
                             inf.verify_assignable(
@@ -5912,6 +5925,20 @@ fn save_compound_extension(
         .unwrap_or_default();
     unit.compound_extension_members
         .insert(target, (resolved.clone(), args));
+}
+
+/// Keeps the type read from the target of the compound assignment, `++` or
+/// `--` `e` when its operator is declared in an extension type
+/// (`UnitBodyTypes::compound_receivers`).
+fn record_compound_receiver(inf: &mut BodyInferrer<'_>, cx: &Body, e: ExprId, read: TypeId) {
+    let unit = &mut inf.body_types.units[cx.unit.0 as usize];
+    let of_extension_type = matches!(unit.get_resolved(e), Some(r @ Resolved::Member { .. })
+        if r.is_extension_member(inf.program));
+    if of_extension_type {
+        unit.compound_receivers.insert(e, read);
+    } else if !unit.compound_receivers.is_empty() {
+        unit.compound_receivers.remove(&e);
+    }
 }
 
 /// For `x op= e` / `x++`: reads the target, returning `(typ lido, typ of write, local)`.
@@ -6692,6 +6719,7 @@ fn assignment(
             };
             let (t, _) =
                 binary_operator(inf, cx, read, sym, (the_value, write), positions, Some(e));
+            record_compound_receiver(inf, cx, e, read);
             let t = convert_written(inf, cx, e, t, write);
             // `x op= e`: the operator's return against the write type, at the right
             // side (`_resolveTypes` + `_checkForInvalidAssignment`,
