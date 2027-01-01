@@ -421,9 +421,6 @@ String _functionRtiToString(
       bodyFunction(async_status_codes.SUCCESS, result);
 
   Function errorCallback = (dynamic error, StackTrace stackTrace) {
-    final wrappedException = dart.createErrorWithStack(error, stackTrace);
-    bodyFunction(async_status_codes.ERROR, wrappedException);
-  };
 "#,
         r#"  FutureOr<dynamic> Function(dynamic)? thenCallback =
       unsafeCast(JS('', '#.\$awaitThen', bodyFunction));
@@ -432,8 +429,15 @@ String _functionRtiToString(
     thenCallback =
         (result) => bodyFunction(async_status_codes.SUCCESS, result);
     errorCallback = (dynamic error, StackTrace stackTrace) {
-      final wrappedException = dart.createErrorWithStack(error, stackTrace);
-      bodyFunction(async_status_codes.ERROR, wrappedException);
+"#,
+    ),
+    // The line between the two is the one that `DARTFORGE_JSPROD_AWAITED_ERRORS`
+    // changes, before these.
+    (
+        Some("DARTFORGE_JSPROD_AWAIT_CALLBACKS"),
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "    bodyFunction(async_status_codes.ERROR, wrappedException);\n  };\n",
+        r#"      bodyFunction(async_status_codes.ERROR, wrappedException);
     };
     JS('', '#.\$awaitThen = #', bodyFunction, thenCallback);
     JS('', '#.\$awaitError = #', bodyFunction, errorCallback);
