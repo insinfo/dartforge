@@ -80,18 +80,21 @@ pub struct CompileOptions<'a> {
 
 /// What the compiled Dart assumes about asserts and `dart.vm.product`,
 /// independently of `optimize` (which decides the shape of the code) — the
-/// two profiles of Dart itself:
+/// profiles of Dart itself:
 ///
 /// * [`DartFlags::DEVELOPMENT`]: asserts on, `dart.vm.product` false — the
-///   `dart run --enable-asserts` oracle of the differential harness, the JIT
-///   and `run`; also what the API entry points without flags assume;
+///   `dart run --enable-asserts` oracle of the differential harness,
+///   `aot`/`compile-native` without `--optimize` and `dartforge run
+///   --enable-asserts`; also what the API entry points without flags assume;
+/// * [`DartFlags::RUN`]: asserts off, `dart.vm.product` false — `dart run`, and
+///   the default of `dartforge run` and `dartforge reload`;
 /// * [`DartFlags::PRODUCTION`]: asserts off, `dart.vm.product` true — what
 ///   `dart compile exe` produces; `aot --optimize` and `compile-native
 ///   --optimize` use it (`--enable-asserts` turns the asserts back on).
 ///
 /// With the asserts off, `assert(c, m)` emits nothing: neither `c` nor `m` is
 /// evaluated (`lower/statements.rs`). `bool.hasEnvironment("dart.vm.product")`
-/// is true in both profiles, as in the VM. The flags are part of the key of
+/// is true in every profile, as in the VM. The flags are part of the key of
 /// the compiled SDK (`sdk_module::sdk_key`): a program links only with an SDK
 /// compiled with the same ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -106,6 +109,11 @@ impl DartFlags {
     /// Asserts on, `dart.vm.product` false (`dart run --enable-asserts`).
     pub const DEVELOPMENT: DartFlags = DartFlags {
         enable_asserts: true,
+        product: false,
+    };
+    /// Asserts off, `dart.vm.product` false (`dart run`).
+    pub const RUN: DartFlags = DartFlags {
+        enable_asserts: false,
         product: false,
     };
     /// Asserts off, `dart.vm.product` true (`dart compile exe`).
@@ -433,10 +441,24 @@ pub fn emit_ir_with_flags(
 /// [`emit_ir`] of a new generation of a running program (the JIT hot
 /// reload): `previous_ir` is the IR of the live generation, from which the layout
 /// of the global area that the new generation extends comes ([`ir_area`]).
+/// With [`DartFlags::DEVELOPMENT`], the oracle's; the CLI chooses its flags
+/// through [`emit_reloadable_ir_with_flags`].
 pub fn emit_reloadable_ir(
     entry: &Path,
     options: &CompileOptions,
     previous_ir: Option<&str>,
+) -> Result<EmittedIr, String> {
+    emit_reloadable_ir_with_flags(entry, options, previous_ir, DartFlags::DEVELOPMENT)
+}
+
+/// [`emit_reloadable_ir`] with explicit [`DartFlags`]. The IR records them:
+/// the JIT loads the SDK compiled with the same ones, and a new generation
+/// with other flags is refused.
+pub fn emit_reloadable_ir_with_flags(
+    entry: &Path,
+    options: &CompileOptions,
+    previous_ir: Option<&str>,
+    flags: DartFlags,
 ) -> Result<EmittedIr, String> {
     let previous = previous_ir
         .map(|ir| -> Result<PreviousGeneration, String> {
@@ -450,14 +472,7 @@ pub fn emit_reloadable_ir(
         .transpose()?;
     // The JIT frees the memory of a generation (J02): no static objects in the
     // program modules (docs/NATIVO-ESPACO-UNIFICADO.md §2.11).
-    emit_ir_internal(
-        entry,
-        options,
-        previous,
-        false,
-        false,
-        DartFlags::DEVELOPMENT,
-    )
+    emit_ir_internal(entry, options, previous, false, false, flags)
 }
 
 /// The names (hashes) of the slots of the global area of the program in IR `ir`:
