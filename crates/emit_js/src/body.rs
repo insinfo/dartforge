@@ -181,11 +181,12 @@ pub struct FnEmitter<'m, 'a> {
     /// `case` labels reachable by `continue`: (Dart name, JS label of the
     /// loop, the assignment of the state variable that selects the case).
     pub case_labels: Vec<(String, String, String)>,
-    /// What an unlabeled `continue` leaves, innermost last: a loop (`None`)
-    /// or the `while (true)` of a `switch` with case labels (`Some((label,
-    /// state variable))`), which the `continue` must leave to reach the
-    /// enclosing loop; the flag says such a `continue` was emitted.
-    pub continue_scopes: Vec<Option<(String, String, bool)>>,
+    /// What an unlabeled `continue` would continue in JavaScript, innermost
+    /// last: a loop (false) or the `while (true)` of a `switch` with case
+    /// labels (true), where it needs the label of the enclosing loop.
+    pub continue_scopes: Vec<bool>,
+    /// The JavaScript label of each enclosing loop, if it has one.
+    loops: Vec<Option<String>>,
     /// The body is not a method of a JavaScript class (a constructor, emitted
     /// as `C.new = function() {…}`): `super` is not valid there, and
     /// `super.x` goes through the superclass's prototype with `this` as the
@@ -372,6 +373,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             interop_args: false,
             case_labels: Vec::new(),
             continue_scopes: Vec::new(),
+            loops: Vec::new(),
             explicit_super: false,
             wildcard: ctx
                 .program
@@ -1989,6 +1991,35 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
 
     pub fn emit_stmt(&mut self, s: StmtId) {
         let stmt = self.ast().stmt(s);
+        let label_inside = match stmt.kind {
+            StmtKind::While { .. } | StmtKind::DoWhile { .. } => false,
+            // The variables of a pattern, the test of a loop emitted twice and
+            // the iterator of an `await for` come before the JavaScript loop.
+            StmtKind::For { .. } => true,
+            StmtKind::ForIn { await_, .. } => await_,
+            _ => return self.emit_stmt_inner(s),
+        };
+        let mut label = self.loop_label.take();
+        if label.is_none()
+            && self
+                .ctx
+                .unit_facts(self.unit)
+                .continued_switch_in(stmt.span)
+        {
+            label = Some(self.fresh_label());
+        }
+        self.loops.push(label.clone());
+        if label_inside {
+            self.loop_label = label;
+        } else {
+            self.emit_loop_label(label.as_deref());
+        }
+        self.emit_stmt_inner(s);
+        self.loops.pop();
+    }
+
+    fn emit_stmt_inner(&mut self, s: StmtId) {
+        let stmt = self.ast().stmt(s);
         match &stmt.kind {
             StmtKind::Block(stmts) => {
                 self.w.open("{");
@@ -2138,7 +2169,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 let (cjs, _) = self.emit_cond(*condition);
                 crate::open_block!(self.w, "while ({cjs}) {{");
                 self.push_scope();
-                self.continue_scopes.push(None);
+                self.continue_scopes.push(false);
                 self.emit_stmt(*body);
                 self.continue_scopes.pop();
                 self.pop_scope();
@@ -2147,7 +2178,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
             StmtKind::DoWhile { body, condition } => {
                 self.w.open("do {");
                 self.push_scope();
-                self.continue_scopes.push(None);
+                self.continue_scopes.push(false);
                 self.emit_stmt(*body);
                 self.continue_scopes.pop();
                 self.pop_scope();
@@ -2232,7 +2263,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                         upd.join(", ")
                     ));
                     self.push_scope();
-                    self.continue_scopes.push(None);
+                    self.continue_scopes.push(false);
                     self.emit_stmt(*body);
                     self.continue_scopes.pop();
                     self.pop_scope();
@@ -2251,7 +2282,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                     upd.join(", ")
                 ));
                 self.push_scope();
-                self.continue_scopes.push(None);
+                self.continue_scopes.push(false);
                 self.emit_stmt(*body);
                 self.continue_scopes.pop();
                 self.pop_scope();
@@ -2274,7 +2305,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 iterable,
                 body,
             } => {
-                self.continue_scopes.push(None);
+                self.continue_scopes.push(false);
                 self.emit_for_in(*await_, target, *iterable, *body);
                 self.continue_scopes.pop();
             }
@@ -2421,17 +2452,8 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 if declaration {
                     self.emit_stmt(*body);
                 } else if is_loop {
-                    // The label of a loop marks the JavaScript loop itself: the
-                    // variables of a pattern, the test of a loop emitted twice
-                    // and the iterator of an `await for` come before it.
-                    if matches!(
-                        body_stmt.kind,
-                        StmtKind::For { .. } | StmtKind::ForIn { await_: true, .. }
-                    ) {
-                        self.loop_label = Some(first);
-                    } else {
-                        crate::emit_line!(self.w, "{first}:");
-                    }
+                    // The label of a loop marks the JavaScript loop itself.
+                    self.loop_label = Some(first);
                     self.emit_stmt(*body);
                 } else {
                     // A `switch` too: its emission may start with the
@@ -2734,7 +2756,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
             crate::emit_line!(self.w, "if (!({cjs})) break;");
         }
         self.push_scope();
-        self.continue_scopes.push(None);
+        self.continue_scopes.push(false);
         body(self);
         self.continue_scopes.pop();
         self.pop_scope();
@@ -3032,34 +3054,53 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
         }
     }
 
-    /// An unlabeled `continue`: inside the `while (true)` of a `switch` with
-    /// case labels, it leaves that loop (state -2), and the code after the
-    /// `switch` continues the enclosing loop
-    /// ([`Self::continue_after_switch`]); elsewhere, the JavaScript one.
+    /// An unlabeled `continue`. The `while (true)` of a `switch` with case
+    /// labels is no loop of the program: inside it, `continue` names the
+    /// enclosing loop, as dart2js does. A mark left for the code after the
+    /// `switch` would be a value the `switch` can have, and would stay when a
+    /// `finally` takes the jump elsewhere.
     fn emit_unlabeled_continue(&mut self) {
-        match self.continue_scopes.last_mut() {
-            Some(Some((label, state, used))) => {
-                *used = true;
-                let (label, state) = (label.clone(), state.clone());
-                crate::emit_line!(self.w, "{state} = -2;");
-                crate::emit_line!(self.w, "break {label};");
+        match (self.continue_scopes.last(), self.loops.last()) {
+            (Some(true), Some(Some(label))) => {
+                crate::emit_line!(self.w, "continue {label};");
             }
             _ => self.w.line("continue;"),
         }
     }
 
-    /// After a `switch` with case labels whose `while (true)` an unlabeled
-    /// `continue` left (`state` is -2): that `continue` again, from where the
-    /// `switch` is, which may be the `while (true)` of an enclosing
-    /// `switch` with case labels, left the same way.
-    fn continue_after_switch(&mut self, state: &str) {
-        if !matches!(self.continue_scopes.last(), Some(Some(_))) {
-            crate::emit_line!(self.w, "if ({state} === -2) continue;");
-            return;
+    /// For each case of a `switch` with case labels, what else selects it
+    /// besides its constants: a value that the `switch` cannot have. `None`
+    /// when the first constant selects it, which takes constants that are seen
+    /// to differ: a case can repeat an earlier one, by the same or by another
+    /// name, and `NaN` selects nothing.
+    fn case_keys(&mut self, cases: &[ast::SwitchCase], value: &Ty) -> Vec<Option<String>> {
+        let mut seen = HashSet::default();
+        let mut different = true;
+        for p in cases.iter().filter_map(|c| c.pattern) {
+            for code in self.const_pattern_values(p) {
+                let value = match code.parse::<f64>() {
+                    Ok(n) if !n.is_nan() => Some(format!("{}", n + 0.0)),
+                    _ if matches!(code.as_str(), "true" | "false" | "null") => Some(code),
+                    _ => crate::expr::is_plain_string(&code).then_some(code),
+                };
+                different &= value.is_some_and(|v| seen.insert(v));
+            }
         }
-        crate::open_block!(self.w, "if ({state} === -2) {{");
-        self.emit_unlabeled_continue();
-        self.w.close("}");
+        let text = self.ctx.is_string(&value.non_null());
+        cases
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let keyed = !different && !c.labels.is_empty() && c.pattern.is_some();
+                keyed.then(|| {
+                    if text {
+                        i.to_string()
+                    } else {
+                        format!("\"#{i}\"")
+                    }
+                })
+            })
+            .collect()
     }
 
     fn emit_switch(&mut self, value: ExprId, cases: &[ast::SwitchCase]) {
@@ -3103,16 +3144,18 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 crate::emit_line!(self.w, "{label}:");
                 self.w.open("while (true) {");
                 self.w.open(&format!("switch ({state}) {{"));
-                self.continue_scopes
-                    .push(Some((label.clone(), state.clone(), false)));
+                self.continue_scopes.push(true);
                 // `break` leaves the `while (true)`.
                 self.switch_labels
                     .push((Some(label.clone()), self.continue_scopes.len()));
                 let mut n_pushed = 0;
-                for c in cases {
-                    // The value that selects the case: its first constant, or
-                    // for `default:` a new object, equal to no constant.
+                let keys = self.case_keys(cases, &vty);
+                for (c, key) in cases.iter().zip(&keys) {
+                    // The value that selects the case: its key, its first
+                    // constant, or for `default:` a new object, equal to no
+                    // constant.
                     let selector = match c.pattern {
+                        Some(_) if key.is_some() => key.clone(),
                         Some(p) => self.const_pattern_values(p).first().cloned(),
                         None => Some("{}".to_string()),
                     };
@@ -3127,10 +3170,13 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                         }
                     }
                 }
-                for c in cases {
+                for (c, key) in cases.iter().zip(&keys) {
                     match c.pattern {
                         None => self.w.line("default:"),
                         Some(p) => {
+                            if let Some(key) = key {
+                                crate::emit_line!(self.w, "case {key}:");
+                            }
                             for cv in self.const_pattern_values(p) {
                                 crate::emit_line!(self.w, "case {}:", cv);
                             }
@@ -3158,9 +3204,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                     self.case_labels.pop();
                 }
                 self.switch_labels.pop();
-                if let Some(Some((_, _, true))) = self.continue_scopes.pop() {
-                    self.continue_after_switch(&state);
-                }
+                self.continue_scopes.pop();
                 return;
             }
             crate::emit_line!(self.w, "{label}:");
@@ -3229,8 +3273,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
         if let Some(state) = &state {
             crate::emit_line!(self.w, "{state} = -1;");
             crate::open_block!(self.w, "{label}: while (true) {{");
-            self.continue_scopes
-                .push(Some((label.clone(), state.clone(), false)));
+            self.continue_scopes.push(true);
             let mut i = 0;
             let mut k = 0;
             while i < cases.len() {
@@ -3372,16 +3415,14 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
             self.w.close("}");
             i = j + 1;
         }
-        if let Some(state) = &state {
+        if state.is_some() {
             // No case matched: leave the loop.
             crate::emit_line!(self.w, "break {label};");
             self.w.close("}");
             for _ in 0..n_pushed {
                 self.case_labels.pop();
             }
-            if let Some(Some((_, _, true))) = self.continue_scopes.pop() {
-                self.continue_after_switch(state);
-            }
+            self.continue_scopes.pop();
         } else {
             self.w.close("}");
         }
@@ -3634,6 +3675,40 @@ fn is_reserved_property(name: &str) -> bool {
                 .bytes()
                 .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
     })
+}
+
+/// What the emission of a body asks about its whole unit.
+pub(crate) struct UnitFacts {
+    /// The `switch` statements with case labels and an unlabeled `continue`.
+    pub continued_switches: Vec<dartforge_diagnostics::Span>,
+}
+
+impl UnitFacts {
+    pub(crate) fn new(ast: &Ast) -> Self {
+        let inside = |s: dartforge_diagnostics::Span, out: dartforge_diagnostics::Span| {
+            out.start <= s.start && s.end <= out.end
+        };
+        let labeled = ast.stmts.iter().filter(|s| {
+            matches!(&s.kind, StmtKind::Switch { cases, .. }
+                if cases.iter().any(|c| !c.labels.is_empty()))
+        });
+        let continued_switches = labeled
+            .map(|s| s.span)
+            .filter(|span| {
+                ast.stmts
+                    .iter()
+                    .any(|s| matches!(s.kind, StmtKind::Continue(None)) && inside(s.span, *span))
+            })
+            .collect();
+        UnitFacts { continued_switches }
+    }
+
+    /// The loop `span` has one of those `switch` statements inside.
+    fn continued_switch_in(&self, span: dartforge_diagnostics::Span) -> bool {
+        self.continued_switches
+            .iter()
+            .any(|s| span.start <= s.start && s.end <= span.end)
+    }
 }
 
 /// The names that some node inside `span` writes: assignments, `++` and `--`,
