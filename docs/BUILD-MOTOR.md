@@ -371,11 +371,12 @@ executor Dart, como o `build_runner_core` 8.0.0 os executa.
 * `compile-js` usa o motor numa passada; `DARTFORGE_GENERATED` fica um ciclo
   como sinônimo (`build_runner` = só apoio; `ng` = padrão com motor).
 * Sem a lista de pacotes completa não há motor (`PackageGraph::build` recusa,
-  como o `build_runner`), e o `compile-js`, o `compile-native` e o `run`
-  compilam mesmo assim, porque o Dart também compila: a geração fica vazia e a
+  como o `build_runner`), e o `compile-js`, o `compile-native`, o `run`, o `dev`
+  e o `serve` compilam mesmo assim, porque o Dart também compila: a geração fica vazia e a
   carga lê do disco. `on_disk.rs` monta o plano com os pacotes que existem só
   para saber quais arquivos lidos um builder teria gerado; havendo algum, sai um
-  aviso no `stderr`. O `analyze` nunca usa o motor, como o `dart analyze`.
+  aviso no `stderr`, uma vez por compilação ou por sessão. Configuração inválida
+  é erro em todos. O `analyze` nunca usa o motor, como o `dart analyze`.
 * `dartforge build [--release] [--plan] [--compare] [--write-cache
   <dir>] [--workers N] [--strict] [--dart <exe>] [--state]
   [--define ...] [--config <nome>] [--build-filter <glob>]` (§2.1);

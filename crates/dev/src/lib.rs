@@ -235,6 +235,10 @@ pub struct Session {
     stages: Vec<Box<dyn generation::GenerationStage>>,
     /// Current generation of the stages (in-memory sources).
     generated: Option<std::sync::Arc<dartforge_elements::generated::Generation>>,
+    /// The project uses builders and its package list is not complete. `None`
+    /// once the session said so, which it does when the program reads a
+    /// generated file.
+    without_engine: Option<Box<dartforge_build::on_disk::WithoutEngine>>,
 }
 
 impl Session {
@@ -269,7 +273,8 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// When the SDK cannot be loaded or a definition is invalid.
+    /// When the SDK cannot be loaded, a definition is invalid or the build
+    /// configuration of a project that uses builders is.
     pub fn with_language(
         input: &Path,
         sdk_lib: Option<&Path>,
@@ -286,12 +291,15 @@ impl Session {
             .map_err(|e| format!("--packages: {e}"))?;
         let packages = packages.as_deref();
         let mut stages: Vec<Box<dyn generation::GenerationStage>> = Vec::new();
-        match generation::build_stage(input, packages) {
-            None => {}
-            Some(Ok(e)) => stages.push(Box::new(e)),
-            Some(Err(e)) => eprintln!("warning: build engine disabled: {e}"),
+        let mut without_engine = None;
+        match generation::build_stage(input, packages).map_err(|e| format!("build engine: {e}"))? {
+            generation::BuildSupport::Unused => {}
+            generation::BuildSupport::Stage(stage) => stages.push(stage),
+            generation::BuildSupport::Without(without) => without_engine = Some(without),
         }
-        Self::open(input, sdk_lib, packages, output, stages, language)
+        let mut session = Self::open(input, sdk_lib, packages, output, stages, language)?;
+        session.without_engine = without_engine;
+        Ok(session)
     }
 
     /// Like [`Session::new`], with the given stages (no detection).
@@ -359,6 +367,7 @@ impl Session {
             first: true,
             stages,
             generated: None,
+            without_engine: None,
         })
     }
 
@@ -606,6 +615,10 @@ impl Session {
             }
             rel.generation_reload = t_reload.elapsed();
             rel.stages = t_stages.elapsed();
+        }
+        if let Some(text) = (self.without_engine.as_ref()).and_then(|w| w.warning(&program)) {
+            eprintln!("{text}");
+            self.without_engine = None;
         }
         rel.load = t.elapsed();
         rel.load_detail = program.times.clone();

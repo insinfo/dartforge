@@ -272,29 +272,50 @@ fn an_invalid_build_configuration_is_still_an_error() {
             std::fs::remove_file(project.path("p/pubspec.lock")).unwrap();
         }
         project.write("p/build.yaml", "targets:\n  $default:\n    unknown: 1\n");
-        let output = project.compile_js();
-        assert!(!output.status.success(), "{}", text(&output.stdout));
-        let errors = text(&output.stderr);
-        assert!(errors.contains("unknown"), "{errors}");
+        let session = project.run(&["dev", "bin/main.dart", "-o", "out", "--once"]);
+        for output in [project.compile_js(), session] {
+            assert!(!output.status.success(), "{}", text(&output.stdout));
+            let errors = text(&output.stderr);
+            assert!(errors.contains("unknown"), "{errors}");
+        }
     }
 }
 
-/// `dev` and `serve` have their own rule, which did not change: the session
-/// opens and always says that it has no engine. `build`, which only runs the
-/// engine, fails.
+/// The session of `dev` and `serve` follows the compile commands (CLI10): it
+/// opens without the engine, with the same warning.
 #[test]
-fn the_development_session_warns_and_the_build_fails() {
+fn the_development_session_opens_with_the_same_warning() {
+    let once = ["dev", "bin/main.dart", "-o", "out", "--once"];
     let project = Project::new();
-    let output = project.run(&["dev", "bin/main.dart", "-o", "out", "--once"]);
+    let output = project.run(&once);
     assert_accepted("dev", &output);
-    let missing = "Dependency lints of p not present";
+    assert!(!text(&output.stderr).contains("warning"));
+
+    let project = project.with_generated_part();
+    project.at("p/lib/a.dart", 10);
+    let warning = |output: &Output| {
+        let errors = text(&output.stderr);
+        let start = errors.find("warning").expect("a warning");
+        let end = "and compile again";
+        let length = errors[start..].find(end).expect("the command to run") + end.len();
+        assert_eq!(errors.matches("warning").count(), 1, "{errors}");
+        errors[start..start + length].to_string()
+    };
+    let output = project.run(&once);
+    assert_accepted("dev", &output);
+    let shown = warning(&output);
+    assert!(shown.contains("(older than its source, "), "{shown}");
+    assert_eq!(shown, warning(&project.compile_js()));
+}
+
+/// `build` only runs the engine: without one there is nothing to do.
+#[test]
+fn the_build_command_still_needs_the_complete_package_list() {
+    let output = Project::new().run(&["build", "bin/main.dart"]);
+    assert!(!output.status.success());
     let errors = text(&output.stderr);
-    assert_eq!(errors.matches("warning").count(), 1, "{errors}");
     assert!(
-        errors.contains(&format!("build engine disabled: {missing}")),
+        errors.contains("Dependency lints of p not present"),
         "{errors}"
     );
-    let output = project.run(&["build", "bin/main.dart"]);
-    assert!(!output.status.success());
-    assert!(text(&output.stderr).contains(missing));
 }

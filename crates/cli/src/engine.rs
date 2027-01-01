@@ -1,5 +1,6 @@
 //! The code generation engine on the command line: `dartforge build` and the
 //! hookup of the engine in `compile-js` (`crates/build`, `docs/BUILD-MOTOR.md`).
+use dartforge_build::on_disk::WithoutEngine;
 use dartforge_build::query::NoDb;
 use dartforge_build::{Demand, Engine, EngineOptions, UpdateContext};
 use dartforge_elements::config::PackageConfig;
@@ -87,13 +88,11 @@ pub fn generate_once(
     let mut m = match Engine::new(root, cfg, options.clone()) {
         Ok(m) => m,
         Err(error) => {
-            let Some(reason) = dartforge_build::on_disk::incomplete_package_list(root, cfg) else {
+            let Some(without) = WithoutEngine::new(root, cfg, &options)? else {
                 return Err(error);
             };
-            let files =
-                dartforge_build::on_disk::generated_files_read(root, cfg, &options, program)?;
-            if !files.is_empty() {
-                eprintln!("{}", not_generated(&reason, root, cfg_path, &files));
+            if let Some(text) = without.warning(program) {
+                eprintln!("{text}");
             }
             return Ok((Arc::default(), None));
         }
@@ -132,56 +131,6 @@ pub fn generate_once(
         ));
     }
     Ok((up.generation, Some(text)))
-}
-
-/// The warning of a compilation without the engine: why, which generated files
-/// the program reads as they are, and what to do.
-fn not_generated(
-    reason: &str,
-    root: &Path,
-    cfg_path: &Path,
-    files: &[dartforge_build::on_disk::GeneratedFile],
-) -> String {
-    use dartforge_build::on_disk::Standing;
-    let shown = |p: &Path| {
-        let base = dartforge_elements::config::canonicalize(root);
-        let base = base.as_deref().unwrap_or(root);
-        p.strip_prefix(base).unwrap_or(p).display().to_string()
-    };
-    let mut text = format!(
-        "warning: the builders did not run and nothing was generated: {reason}\n  \
-         the program reads {} generated file(s) as they are on the disk:",
-        files.len()
-    );
-    // The ones with something wrong first: they are the ones to look at.
-    let (good, bad): (Vec<_>, Vec<_>) = files.iter().partition(|f| f.standing == Standing::Present);
-    for f in bad.iter().chain(&good).take(10) {
-        text.push_str(&format!("\n    {}", shown(&f.path)));
-        match (f.standing, &f.source) {
-            (Standing::OlderThanSource, Some(s)) => {
-                text.push_str(&format!(" (older than its source, {})", shown(s)));
-            }
-            (Standing::Missing, _) => text.push_str(" (missing)"),
-            _ => {}
-        }
-    }
-    if files.len() > 10 {
-        text.push_str(&format!("\n    and {} more", files.len() - 10));
-    }
-    let own_list = cfg_path
-        .parent()
-        .and_then(Path::parent)
-        .and_then(|d| dartforge_elements::config::canonicalize(d).ok())
-        .zip(dartforge_elements::config::canonicalize(root).ok())
-        .is_some_and(|(list, root)| root.starts_with(list));
-    text.push_str(&format!(
-        "\n  to generate them, run `dart pub get` in {} and compile again",
-        root.display()
-    ));
-    if !own_list {
-        text.push_str(" without the package list of another project");
-    }
-    text
 }
 
 /// The compilation of `input` with the project's build engine, if it uses
