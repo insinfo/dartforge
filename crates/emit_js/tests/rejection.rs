@@ -125,7 +125,7 @@ fn check(cases: &str) -> usize {
 }
 
 #[test]
-fn the_overrides_that_the_specification_forbids_are_refused() {
+fn what_the_specification_forbids_is_refused() {
     with_a_large_stack(|| assert!(check(include_str!("rejection/specification.txt")) >= 6));
 }
 
