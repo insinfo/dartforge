@@ -212,6 +212,10 @@ pub struct LateInitializer {
     pub expression: ExprId,
     /// The locals its free names denote.
     pub names: Rc<Vec<(SymbolId, Local)>>,
+    /// The locals that running it may write, itself or through what it reads and
+    /// calls ([`FnBuilder::written_through`]), as the function of the declaration
+    /// sees them: from inside a closure they are in cells.
+    pub writes: Rc<Vec<Local>>,
     /// The local constants visible at the declaration.
     pub consts: LocalConsts,
     /// How many entries of `local_params` are visible at the declaration: those
@@ -505,7 +509,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// and the constants its names denote at this point.
     fn late_initializer(&self, sym: SymbolId, expression: ExprId) -> LateInitializer {
         let ast = &self.ctx.program.unit(self.unit_id).ast;
-        let names = super::capture::expression_free_set(self.ctx, self.unit_id, ast, expression)
+        let free = super::capture::expression_free_set(self.ctx, self.unit_id, ast, expression);
+        let mut writes = self.written_through(free.read.iter().filter(|&&s| s != sym));
+        writes.extend(
+            (free.stored.iter().filter(|&&s| s != sym)).filter_map(|&s| self.lookup_local(s)),
+        );
+        let names = free
+            .names
             .into_iter()
             .filter(|&s| s != sym)
             .filter_map(|s| self.lookup_local(s).map(|l| (s, l)))
@@ -514,9 +524,30 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             unit: self.unit_id,
             expression,
             names: Rc::new(names),
+            writes: Rc::new(writes),
             consts: self.local_consts.clone(),
             type_params: self.local_params.len(),
         }
+    }
+
+    /// The locals that reading or calling `names` may write: the captures that a
+    /// direct local function writes by address (`direct_functions.rs`) and what the
+    /// initializer of a `late` local writes, which runs at the first read.
+    pub(super) fn written_through<'s>(
+        &self,
+        names: impl Iterator<Item = &'s SymbolId>,
+    ) -> Vec<Local> {
+        let mut writes = Vec::new();
+        for local in names.filter_map(|&s| self.lookup_local(s)) {
+            if let Some(d) = self.local_direct(&local) {
+                let written = d.captures.into_iter().filter(|c| c.written);
+                writes.extend(written.map(|c| c.local));
+            }
+            if let Some(init) = local.late.and_then(|l| l.initializer) {
+                writes.extend(init.writes.iter().cloned());
+            }
+        }
+        writes
     }
 
     /// Runs the initializer of a `late` local, at its first read, in the scope

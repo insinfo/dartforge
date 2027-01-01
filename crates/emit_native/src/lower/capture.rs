@@ -60,6 +60,8 @@ struct Walk<'x, 'a> {
     /// Names read or written without a declaration in the walk (the free
     /// variables, in order of first reference).
     free_set: Vec<SymbolId>,
+    /// Those whose value it reads, or that it calls.
+    read_free: HashSet<SymbolId>,
     /// Names without a declaration in the walk that it writes.
     stored_free: HashSet<SymbolId>,
     // --- direct local functions (`direct_functions.rs`) ---
@@ -134,6 +136,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             captured: HashSet::new(),
             assigned: HashSet::new(),
             free_set: Vec::new(),
+            read_free: HashSet::new(),
             stored_free: HashSet::new(),
             stack: Vec::new(),
             local_functions: HashMap::new(),
@@ -237,6 +240,8 @@ impl<'x, 'a> Walk<'x, 'a> {
                 }
                 if writes {
                     self.stored_free.insert(sym);
+                } else {
+                    self.read_free.insert(sym);
                 }
             }
         }
@@ -492,15 +497,19 @@ impl<'x, 'a> Walk<'x, 'a> {
         match target {
             ForInTarget::Declared { name, .. } => self.declare(*name),
             ForInTarget::Pattern { pattern, .. } => self.pattern(*pattern, Names::Declared),
-            ForInTarget::Expression(e) => self.assignment_target(*e),
+            ForInTarget::Expression(e) => self.assignment_target(*e, false),
         }
     }
 
-    /// The target of an assignment: an identifier is a write; the rest,
-    /// reads of the subexpressions.
-    fn assignment_target(&mut self, e: ExprId) {
+    /// The target of an assignment: an identifier is a write, and also a read where
+    /// the new value depends on the old one (`reads`); the rest, reads of the
+    /// subexpressions.
+    fn assignment_target(&mut self, e: ExprId, reads: bool) {
         if let ExprKind::Identifier(n) = &self.ast.expr(e).kind {
             self.reference(e, n.sym, true);
+            if reads && self.lookup(n.sym).is_none() && self.free_set.contains(&n.sym) {
+                self.read_free.insert(n.sym);
+            }
         } else {
             self.expr(e);
         }
@@ -700,7 +709,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             ExprKind::TypeArguments { target, .. } => self.expr(*target),
             ExprKind::Unary { op, operand } => match op {
                 UnaryOp::PrefixInc | UnaryOp::PrefixDec | UnaryOp::PostfixInc | UnaryOp::PostfixDec => {
-                    self.assignment_target(*operand)
+                    self.assignment_target(*operand, true)
                 }
                 _ => self.expr(*operand),
             },
@@ -718,8 +727,8 @@ impl<'x, 'a> Walk<'x, 'a> {
                 self.expr(*else_);
             }
             ExprKind::Is { value, .. } | ExprKind::As { value, .. } => self.expr(*value),
-            ExprKind::Assign { target, value, .. } => {
-                self.assignment_target(*target);
+            ExprKind::Assign { op, target, value } => {
+                self.assignment_target(*target, !matches!(op, ast::AssignOp::Assign));
                 self.expr(*value);
             }
             ExprKind::PatternAssign { pattern, value } => {
@@ -865,6 +874,8 @@ impl Walk<'_, '_> {
 pub struct Free {
     /// In order of first reference.
     pub names: Vec<SymbolId>,
+    /// Those whose value it reads, or that it calls.
+    pub read: HashSet<SymbolId>,
     /// Those it writes (assignment, `++`/`--`, compound assignment, pattern;
     /// also from inside nested closures).
     pub stored: HashSet<SymbolId>,
@@ -880,21 +891,21 @@ pub fn free_set(ctx: &Context, unit: UnitId, ast: &ast::Ast, fid: FunctionId) ->
     p.body(&f.body);
     Free {
         names: p.free_set,
+        read: p.read_free,
         stored: p.stored_free,
     }
 }
 
 /// The free variables of the expression `e` (the initializer of a `late`
-/// local that a closure may run), in order of first reference.
-pub fn expression_free_set(
-    ctx: &Context,
-    unit: UnitId,
-    ast: &ast::Ast,
-    e: ExprId,
-) -> Vec<SymbolId> {
+/// local that a closure may run).
+pub fn expression_free_set(ctx: &Context, unit: UnitId, ast: &ast::Ast, e: ExprId) -> Free {
     let mut p = Walk::new(ctx, unit, ast);
     p.expr(e);
-    p.free_set
+    Free {
+        names: p.free_set,
+        read: p.read_free,
+        stored: p.stored_free,
+    }
 }
 
 /// The names declared outside a loop that its `body` and its `condition` use:
@@ -911,6 +922,7 @@ pub fn free_of_loop(
     p.expr(condition);
     Free {
         names: p.free_set,
+        read: p.read_free,
         stored: p.stored_free,
     }
 }

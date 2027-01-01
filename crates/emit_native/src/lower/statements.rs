@@ -8,14 +8,17 @@ use dartforge_intern::SymbolId;
 
 /// The locals from outside a loop that its iterations may write.
 struct StoredInLoop {
+    /// Those that the loop itself writes, by the name it gives them.
     names: std::collections::HashSet<SymbolId>,
-    by_functions: Vec<super::locals::Local>,
+    /// Those that the direct local functions it calls write, and the initializers of
+    /// the `late` locals it reads.
+    elsewhere: Vec<super::locals::Local>,
 }
 
 impl StoredInLoop {
     /// Local `l`, which `name` denotes before the loop, is one of them.
     fn stores(&self, name: SymbolId, l: &super::locals::Local) -> bool {
-        self.names.contains(&name) || self.by_functions.iter().any(|x| x.same_variable(l))
+        self.names.contains(&name) || self.elsewhere.iter().any(|x| x.same_variable(l))
     }
 }
 
@@ -1476,7 +1479,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if step <= 0 {
             return None;
         }
-        let stored_set = self.stored_in_loop(ast, body, cond);
+        let stored_set = self.stored_in_loop(ast, body, cond, i);
         if stored_set.names.contains(&i) {
             return None;
         }
@@ -1586,20 +1589,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// The locals declared outside a loop that its body or its condition write,
     /// also through the direct local functions they call, which write the
-    /// variable by address (`direct_functions.rs`).
-    fn stored_in_loop(&self, ast: &ast::Ast, body: StmtId, condition: ExprId) -> StoredInLoop {
+    /// variable by address (`direct_functions.rs`), and through the initializers of
+    /// the `late` locals they read, which run at the first read.
+    /// The counter `i` is not declared yet: here its name denotes another variable.
+    fn stored_in_loop(
+        &self,
+        ast: &ast::Ast,
+        body: StmtId,
+        condition: ExprId,
+        i: SymbolId,
+    ) -> StoredInLoop {
         let free = super::capture::free_of_loop(self.ctx, self.unit_id, ast, body, condition);
-        let by_functions = free
-            .names
-            .iter()
-            .filter_map(|&s| self.local_direct(&self.lookup_local(s)?))
-            .flat_map(|d| d.captures)
-            .filter(|c| c.written)
-            .map(|c| c.local)
-            .collect();
         StoredInLoop {
+            elsewhere: self.written_through(free.read.iter().filter(|&&s| s != i)),
             names: free.stored,
-            by_functions,
         }
     }
 
@@ -2026,6 +2029,9 @@ class K { int own = 0; K(List<int> xs) { var s = 0; for (var i = 0; i < xs.lengt
 int keepsRelation(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case > 2 && < limit || == -1) { s += v; } s += 987654; } return s; }
 int keepsConstants(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] case 3 || limit || null || 'x') { s += xs[i]; } else if (i case int()) { s -= 987654; } } return s; }
 int keepsVariable(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] case final size when size > 2) { s += size; } else if (xs[i] case int v && > 1) { s += v + 987654; } } return s; }
+int keepsLateThatIsAssigned(Uint8List t) { late int k = (t = Uint8List(1)).length; var s = 0; for (var i = 0; i < t.length; i++) { k = i; s += t[i] + 987654; } return s + k; }
+int keepsLateThatIsHidden(Uint8List t) { late final int i = (t = Uint8List(1)).length; var s = 0; for (var i = 0; i < t.length; i++) { s += t[i] + 987654; } return s + i; }
+int keepsLateThatReads(Uint8List t) { var f = 3; late final k = 2 * f; var s = 0; for (var i = 0; i < t.length; i++) { s += t[i] + k + 987654; } return s; }
 int Function(List<int>) keepsClosure() => (xs) { var s = 0; for (var i = 0; i < xs.length; i++) { s += xs[i] + 987654; } return s; };
 
 // The body calls `size`, `half` or an operator of the program, or the initializer of a `late` variable.
@@ -2040,6 +2046,8 @@ int callsEqualityOfName(List<int> xs) { var s = 0; for (var i = 0; i < xs.length
 int callsOperator(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final b = xs[i] > 3; if (b case < true) { s += 1; } s += 987654; } return s; }
 int callsAfterVariable(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] case final size when size > 2) { s += size; } else { s += size + 987654; } } return s; }
 int callsInCase(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case > 0) { s += size + 987654; } } return s; }
+int callsLateThatWrites(Uint8List t) { var n = 3; late final k = (n = 9); var s = 0; for (var i = 0; i < n; i++) { s += t[i] + k + 987654; } return s; }
+int callsLateThatReplaces(Uint8List t) { late final k = (t = Uint8List(2)).length; var s = 0; for (var i = 0; i < 4; i++) { s += t[i] + k + 987654; } return s; }
 int callsInitializer(List<int> xs) { var s = 0; late int k = size; for (var i = 0; i < xs.length; i++) { s += k + 987654; } return s; }
 
 void main() {
@@ -2047,6 +2055,8 @@ void main() {
   sink = [keepsRelation([1]), keepsConstants([1]), keepsVariable([1])];
   sink = [keepsGeneric([1], 2), K([1]).keepsMethod([1]), K([1]).callsMember([1]), keepsClosure()([1])];
   sink = [callsGetter([1]), callsAfterBlock([1]), callsInElse([1]), callsSetter([1]), callsInitializer([1])];
+  sink = [keepsLateThatReads(Uint8List(3)), keepsLateThatIsAssigned(Uint8List(3)), keepsLateThatIsHidden(Uint8List(3))];
+  sink = [callsLateThatWrites(Uint8List(9)), callsLateThatReplaces(Uint8List(4))];
   sink = [callsGuard([1]), callsPatternGetter([1]), callsInCase([1])];
   sink = [callsEquality([1]), callsEqualityOfName([1]), callsOperator([1]), callsAfterVariable([1])];
 }
@@ -2087,6 +2097,15 @@ void main() {
             assert!(m.errors.is_empty(), "{:?}", m.errors);
             let mut seen = Vec::new();
             for f in &m.functions {
+                // Only a loop whose bound moves has a safepoint in its iterations.
+                if f.symbol.contains("LateThat") {
+                    let polls = (f.blocks.iter())
+                        .flat_map(|b| &b.instructions)
+                        .filter(|i| format!("{i:?}").contains("dartforge_pending_interrupt"))
+                        .count();
+                    let moves = f.symbol.contains("LateThatWrites");
+                    assert_eq!(polls, usize::from(moves), "{}", f.symbol);
+                }
                 let bodies = f
                     .blocks
                     .iter()
@@ -2098,7 +2117,7 @@ void main() {
                     seen.push((f.symbol.clone(), bodies, if keeps { 2 } else { 1 }));
                 }
             }
-            assert_eq!(seen.len(), 26, "{seen:?}");
+            assert_eq!(seen.len(), 31, "{seen:?}");
             let wrong: Vec<_> = seen.iter().filter(|(_, n, want)| n != want).collect();
             assert!(wrong.is_empty(), "{wrong:?}");
         };
