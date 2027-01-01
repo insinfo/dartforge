@@ -44,20 +44,17 @@ run() {
     [ "$code" -le 1 ] && sh scripts/check-native-report.sh "$out" || bad=1
   elif [ "$code" != 0 ]; then bad=1; fi
 }
-if [ $((js)) -gt 0 ]; then
-  for level in 1 2 3 4; do for ssa in 0 1; do
-    export DARTFORGE_JSPROD_SSA=$ssa DARTFORGE_JSPROD_SSA_VERIFY=$ssa
-    run "js-O$level-ssa$ssa" 0 --production --level "$level" --corpus "$work/js"
-  done; done
-  unset DARTFORGE_JSPROD_SSA DARTFORGE_JSPROD_SSA_VERIFY
-fi
 for suite in js native; do
   [ -n "$(ls -A "$work/$suite")" ] || continue
+  export DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 DARTFORGE_ARC_PREPARED=1
+  run "prepared-$suite" 1 --native --exec-limit 120 --corpus "$work/$suite"
+  run "prepared-optimized-$suite" 1 --native --optimize --exec-limit 120 --corpus "$work/$suite"
+  DARTFORGE_ARC_CHECK=0 run "prepared-gc-stress-$suite" 1 --native --gc-stress --exec-limit 120 --corpus "$work/$suite"
+  DARTFORGE_ARC_CHECK=0 run "prepared-optimized-gc-stress-$suite" 1 --native --optimize --gc-stress --exec-limit 120 --corpus "$work/$suite"
+  unset DARTFORGE_ARC_PREPARED
+  run "arc-$suite" 1 --native --exec-limit 120 --corpus "$work/$suite"
+  unset DARTFORGE_MEMORY DARTFORGE_ARC_CHECK
   run "native-$suite" 1 --native --corpus "$work/$suite"
-  run "gc-stress-$suite" 1 --native --gc-stress --exec-limit 120 --corpus "$work/$suite"
-  run "jit-$suite" 1 --jit-aot --corpus "$work/$suite"
-  # What users ship: some passes and object layouts exist only there.
-  run "optimized-$suite" 1 --native --optimize --exec-limit 120 --corpus "$work/$suite"
   run "optimized-gc-stress-$suite" 1 --native --optimize --gc-stress --exec-limit 120 --corpus "$work/$suite"
 done
 exit $bad

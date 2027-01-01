@@ -2555,8 +2555,8 @@ mod publication_tests {
     #[test]
     fn owned_thunk_of_a_native_that_never_runs_dart_opens_no_scope() {
         for (native, scoped) in [
-            ("dartforge_native_List_allocate", false),
-            ("dartforge_native_String_charAt", true),
+            ("dartforge_native_String_toUpperCase", false),
+            ("dartforge_native_DartForge_ffi_callback_args", true),
         ] {
             assert_eq!(crate::llvm::externs::effects_of(native).calls_dart, scoped);
             let mut m = Module::new();

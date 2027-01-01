@@ -208,12 +208,14 @@ pub struct ArcStats {
 /// The natives that may run Dart (`runs_dart` in `effects.tsv`) only to build the
 /// error they throw, through a throw helper that opens its own native scope
 /// (`throw_index`, `throw_range`, `throw_range_err`, `throw_type_error`, the failure
-/// of `dartforge_rti_as_with_context`): the Owned error of the Dart
+/// of `dartforge_rti_as_with_context`, `throw_out_of_memory`): the Owned error of the Dart
 /// helper lives in that scope until the pending exception holds it. The prepared ARC
 /// calls them without a native scope of its own (`optimize::arc::natives::scope`).
 /// A native goes here only when every path of its body into Dart is one of those
 /// throws; `natives_scoping_their_dart_run_dart` keeps the names in the table.
 pub const NATIVES_SCOPING_THEIR_DART: &[&str] = &[
+    "dartforge_native_DartForge_GrowableList_reserve",
+    "dartforge_native_DartForge_check_future_value",
     "dartforge_native_DartForge_list_get",
     "dartforge_native_DartForge_string_codeUnitAt",
     "dartforge_native_DartForge_typed_getInt8",
@@ -235,6 +237,7 @@ pub const NATIVES_SCOPING_THEIR_DART: &[&str] = &[
     "dartforge_native_DartForge_typed_setUint32",
     "dartforge_native_DartForge_typed_setUint64",
     "dartforge_native_GrowableList_setIndexed",
+    "dartforge_native_GrowableList_setLength",
     "dartforge_native_List_setIndexed",
     "dartforge_native_String_charAt",
     "dartforge_native_TypedData_GetFloat32",

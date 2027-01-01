@@ -1858,7 +1858,15 @@ pub fn runtime_call_contract(inst: &Instruction) -> Result<RuntimeCallContract, 
                 }
             },
         ),
-        ResultMode::ScalarI64 => (Type::I64, Ownership::Trivial),
+        ResultMode::Unowned => {
+            return Err(format!(
+                "{name}: unowned result requires an ARC port or retaining thunk"
+            ));
+        }
+        ResultMode::Tagged | ResultMode::ScalarI32 | ResultMode::Native | ResultMode::Never => {
+            return Err(format!("{name}: result requires specialized lowering"));
+        }
+        ResultMode::ScalarI64 | ResultMode::NativeI64 => (Type::I64, Ownership::Trivial),
         ResultMode::ScalarF64 => (Type::F64, Ownership::Trivial),
         ResultMode::ScalarI8 => (Type::I8, Ownership::Trivial),
         ResultMode::ScalarI1 => (Type::I1, Ownership::Trivial),
@@ -1874,6 +1882,17 @@ pub fn runtime_call_contract(inst: &Instruction) -> Result<RuntimeCallContract, 
         ..Default::default()
     };
     for (n, (mode, (op, ty))) in c.parameters.iter().zip(args).enumerate() {
+        if matches!(
+            mode,
+            ParamMode::Tagged
+                | ParamMode::NativeFunction
+                | ParamMode::ScalarI32
+                | ParamMode::ScalarI1
+        ) {
+            return Err(format!(
+                "{name}: argument {n} requires specialized lowering"
+            ));
+        }
         if *mode == ParamMode::StaticTable {
             // The LLVM selection uses only the registered thunk of the module. The
             // generic producer does not have that provenance: an arbitrary Ptr or function
@@ -1952,6 +1971,22 @@ pub fn runtime_call_contract(inst: &Instruction) -> Result<RuntimeCallContract, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn future_value_check_borrows_both_inputs_and_can_reenter_on_failure() {
+        let check = Instruction::CallRuntime {
+            name: "dartforge_native_DartForge_check_future_value".into(),
+            args: vec![
+                (Operand::Val(ValueId(0)), Type::Ref),
+                (Operand::Val(ValueId(1)), Type::Ref),
+            ],
+            ret_ty: Type::Void,
+        };
+        let c = runtime_call_contract(&check).unwrap();
+        assert_eq!(c.result, Ownership::Trivial);
+        assert!(c.effect.always.is_empty() && !c.persistent_retention);
+        assert!(c.effect.may_fail && c.calls_dart && c.invalidates_borrows);
+    }
 
     #[test]
     fn helpers_agree_with_effects() {

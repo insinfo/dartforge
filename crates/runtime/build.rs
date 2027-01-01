@@ -317,7 +317,7 @@ fn main() {
     std::fs::write(out.join("abi.rs"), abi).expect("write abi.rs");
 }
 
-/// Audited ARC contracts; does not invent contracts for the externs still missing.
+/// Explicit ARC contracts for all runtime exports, including non-HIR entry points.
 /// The coercion of the generated pointers checks arity and representation against Rust,
 /// for the externs this target compiles (`present`); `names` are those of every target.
 fn ownership_table(manifest: &std::path::Path, names: &[String], present: &[String]) -> String {
@@ -357,6 +357,52 @@ fn ownership_table(manifest: &std::path::Path, names: &[String], present: &[Stri
             ("table:native", false) => {
                 ("extern \"C\" fn() -> *const i64", "ParamMode::StaticTable")
             }
+            // Native-only entry points have exact C signatures but cannot
+            // be called directly with the HIR's scalar/Ref convention.
+            ("i64:tagged", false) => ("i64", "ParamMode::Tagged"),
+            ("i32:scalar", false) => ("i32", "ParamMode::ScalarI32"),
+            ("u64:scalar", false) => ("u64", "ParamMode::Scalar"),
+            ("i1:scalar", false) => ("bool", "ParamMode::ScalarI1"),
+            ("words:native", false) => ("*const usize", "ParamMode::NativeAddress"),
+            ("stats:native", false) => ("*mut u64", "ParamMode::NativeAddress"),
+            ("atomic:native", false) => (
+                "*const std::sync::atomic::AtomicI64",
+                "ParamMode::NativeAddress",
+            ),
+            ("cstr:native", false) => ("*const std::ffi::c_char", "ParamMode::NativeAddress"),
+            ("callback:native", false) => (
+                "*mut crate::abi::CallbackContext",
+                "ParamMode::NativeAddress",
+            ),
+            ("callback-ref:native", false) => (
+                "*const crate::abi::CallbackContext",
+                "ParamMode::NativeAddress",
+            ),
+            ("init:native", false) => ("extern \"C\" fn()", "ParamMode::NativeFunction"),
+            ("optional-init:native", false) => {
+                ("Option<extern \"C\" fn()>", "ParamMode::NativeFunction")
+            }
+            ("unary:native", false) => ("extern \"C\" fn(i64) -> i64", "ParamMode::NativeFunction"),
+            ("optional-unary:native", false) => (
+                "Option<extern \"C\" fn(i64) -> i64>",
+                "ParamMode::NativeFunction",
+            ),
+            ("request:native", false) => {
+                ("extern \"C\" fn(usize, i32)", "ParamMode::NativeFunction")
+            }
+            ("getters:native", false) => (
+                "*const extern \"C\" fn() -> i64",
+                "ParamMode::NativeAddress",
+            ),
+            ("ref:unowned", true) => ("i64", "ResultMode::Unowned"),
+            ("i64:tagged", true) => ("i64", "ResultMode::Tagged"),
+            ("i64:native", true) => ("i64", "ResultMode::NativeI64"),
+            ("i32:scalar", true) => ("i32", "ResultMode::ScalarI32"),
+            ("usize:native", true) => ("usize", "ResultMode::Native"),
+            ("never:native", true) => ("!", "ResultMode::Never"),
+            ("context:native", true) => ("*const crate::heap::Context", "ResultMode::Native"),
+            ("mut:native", true) => ("*mut i64", "ResultMode::Native"),
+            ("mutbytes:native", true) => ("*mut u8", "ResultMode::Native"),
             ("ref:owned", true) => ("i64", "ResultMode::Owned"),
             ("i64:scalar", true) => ("i64", "ResultMode::ScalarI64"),
             ("f64:scalar", true) => ("f64", "ResultMode::ScalarF64"),
@@ -451,24 +497,7 @@ fn ownership_table(manifest: &std::path::Path, names: &[String], present: &[Stri
             c[0]
         );
     }
-    for name in names.iter().filter(|n| {
-        n.starts_with("dartforge_arc_")
-            || matches!(
-                n.as_str(),
-                "dartforge_gc_global_root"
-                    | "dartforge_mark_constant"
-                    | "dartforge_gc_collect"
-                    | "dartforge_mark_permanent"
-                    | "dartforge_native_DartForge_record_fieldAt"
-                    | "dartforge_native_DartForge_record_numFields"
-                    | "dartforge_native_DartForge_record_shape"
-                    | "dartforge_print_handle"
-                    | "dartforge_exception_pending"
-                    | "dartforge_unbox_int"
-                    | "dartforge_unbox_double"
-                    | "dartforge_unbox_bool"
-            )
-    }) {
+    for name in names {
         assert!(
             line_list.contains_key(name.as_str()),
             "ownership.tsv: audited extern without a contract {name}"
@@ -483,7 +512,7 @@ fn ownership_table(manifest: &std::path::Path, names: &[String], present: &[Stri
 /// assert_ne!(ParamMode::Borrow, ParamMode::Consume);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ParamMode { Borrow, Consume, ConsumeSuccess, ConsumeError, Scalar, ScalarF64, ScalarI8, Native, NativeAddress, StaticTable, StaticVector }
+pub enum ParamMode { Borrow, Consume, ConsumeSuccess, ConsumeError, Scalar, ScalarF64, ScalarI8, ScalarI1, ScalarI32, Native, NativeAddress, NativeFunction, StaticTable, StaticVector, Tagged }
 /// Result of the audited externs, with no implicit convention.
 ///
 /// ```
@@ -491,7 +520,14 @@ pub enum ParamMode { Borrow, Consume, ConsumeSuccess, ConsumeError, Scalar, Scal
 /// assert_ne!(ResultMode::Owned, ResultMode::Void);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResultMode { Owned, BorrowArg(usize), ScalarI64, ScalarF64, ScalarI8, ScalarI1, Void }
+pub enum ResultMode {
+    Owned, BorrowArg(usize), ScalarI64, ScalarF64, ScalarI8, ScalarI1, Void,
+    /// No caller token. ARC must first use an owned port or retaining thunk.
+    Unowned,
+    /// Reference or scalar, determined by a separate tag or field layout.
+    Tagged,
+    NativeI64, ScalarI32, Native, Never,
+}
 /// Audited contract, with the result available only on success.
 ///
 /// ```
@@ -516,7 +552,7 @@ pub struct Contract {
     /// May reenter Dart code; requires borrow invalidation.
     pub calls_dart: bool,
 }
-/// Partial audited catalog; absent names still have no contract.
+/// Audited catalog for every target, sorted by symbol.
 pub const CONTRACTS: &[Contract] = &[
 "#,
     );
@@ -526,12 +562,23 @@ pub const CONTRACTS: &[Contract] = &[
             .map(|(_, mode)| mode.as_str())
             .collect::<Vec<_>>()
             .join(", ");
+        // The system exception dispatcher uses a different ABI on SEH.
+        if *name == "dartforge_personality" {
+            output.push_str(&format!("#[cfg(not(unix))] Contract {{ name: {name:?}, parameters: &[ParamMode::NativeAddress; 4], result: {result}, persistent_retention: {retention}, invalidates_borrows: {invalid}, may_fail: {may_fail}, calls_dart: {calls_dart} }},\n#[cfg(unix)]\n"));
+        }
         output.push_str(&format!("Contract {{ name: {name:?}, parameters: &[{modes}], result: {result}, persistent_retention: {retention}, invalidates_borrows: {invalid}, may_fail: {may_fail}, calls_dart: {calls_dart} }},\n"));
     }
     output.push_str("];\n");
     for (name, (params, (ret, _), _, _, _, _)) in &line_list {
         if !present.iter().any(|p| p == name) {
             continue;
+        }
+        match *name {
+            "dartforge_personality" => output.push_str(
+                "#[cfg(not(unix))] const _: unsafe extern \"C\" fn(*mut u8, *mut u8, *mut u8, *mut u8) -> i32 = crate::abi::dartforge_personality;\n#[cfg(unix)]\n",
+            ),
+            "dartforge_unwind_object" | "dartforge_unwind_failed" | "dartforge_personality_cleanup_itanium" => output.push_str("#[cfg(unix)]\n"),
+            _ => {}
         }
         let types = params
             .iter()
@@ -704,6 +751,22 @@ fn exported_names(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod ownership_tests {
     use super::*;
+
+    #[test]
+    fn rejects_a_missing_non_arc_export_even_on_another_target() {
+        let root = std::env::temp_dir().join(format!("dartforge-uncovered-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let names = vec!["dartforge_native_new_export".to_owned()];
+        std::fs::write(
+            root.join("effects.tsv"),
+            "dartforge_native_new_export\t0\t0\t0\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("ownership.tsv"), "").unwrap();
+        let missing = std::panic::catch_unwind(|| ownership_table(&root, &names, &[]));
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(missing.is_err());
+    }
 
     #[test]
     fn table_rejects_incomplete_duplicate_and_invalid_contracts() {
