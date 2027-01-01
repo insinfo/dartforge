@@ -8085,6 +8085,7 @@ impl<'a> LlvmEmitter<'a> {
                     || name == "dartforge_arc_object_owned_v1"
                     || name == "dartforge_arc_object_owned_t_v1"
                     || ((name == "dartforge_object_get"
+                        || name == "dartforge_arc_env_ref_v1"
                         || (name == "dartforge_object_set" && args.len() == 4)
                         || (name.starts_with("dartforge_arc_read_field_")
                             || name.starts_with("dartforge_arc_write_field_")))

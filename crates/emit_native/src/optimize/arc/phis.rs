@@ -232,9 +232,41 @@ fn copy(
             b = cfg.idom[b];
         }
     };
+    // A loop that carries a field of the value it carried before (`c = c.next`): the
+    // entry borrows from the Phi, or from another Phi of the same circle, and then
+    // nothing outside would keep the object alive.
+    let owner_of = |v: ValueId| {
+        let class = match roots.get(&v).map(Vec::as_slice) {
+            Some([(class, _)]) => Some(class),
+            Some(_) => None,
+            None => classes.get(&v),
+        };
+        match class {
+            Some(Ownership::Borrowed {
+                owner: OwnerOrigin::Value(owner),
+                ..
+            }) => Some(*owner),
+            _ => None,
+        }
+    };
+    let sustains_itself = |v: ValueId| {
+        let mut seen = HashSet::new();
+        let mut current = v;
+        while let Some(owner) = owner_of(current) {
+            if owner == v {
+                return true;
+            }
+            if !seen.insert(owner) {
+                return false;
+            }
+            current = owner;
+        }
+        false
+    };
     let mut need: HashSet<ValueId> = phis
         .iter()
-        .filter(|(v, (_, entries))| (returned_set.contains(v) && !entries.iter().any(|(_, op)| borrowed(op)))
+        .filter(|(v, (_, entries))| sustains_itself(**v)
+            || (returned_set.contains(v) && !entries.iter().any(|(_, op)| borrowed(op)))
             || roots.get(v).is_some_and(|r| r.len() > 1)
             || roots.get(v).into_iter().flatten().any(|(c, _)| matches!(c,
                 Ownership::Borrowed { owner: OwnerOrigin::Value(o), .. } if !dominates(*o, phis[v].0)

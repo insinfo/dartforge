@@ -1200,6 +1200,28 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.recipe_rti(&r)
     }
 
+    /// `v` under one definition after the arguments of a call. A suspended body reads
+    /// from its frame again at each use what was live at an `await`
+    /// (`async_sm::save_live`), and the real ARC must see that the body and the
+    /// context come from the same closure (`optimize::arc::typed_set`). After a
+    /// terminator nothing branches to a new block, and `v` stays as it is.
+    fn same_value_in_suspended_body(&mut self, v: Operand) -> Operand {
+        if !self.ctx.arc_memory || self.async_state.is_none() || self.is_terminated() {
+            return v;
+        }
+        let from = self.current_block;
+        let to = self.new_block();
+        self.terminate(Terminator::Branch(to));
+        self.set_block(to);
+        self.emit(
+            Instruction::Phi {
+                incoming: vec![(from, v)],
+                ty: Type::Ref,
+            },
+            Type::Ref,
+        )
+    }
+
     /// The call through the typed body when the closure has the ABI `abi`, checked
     /// at runtime (another closure, a callable class or a subtype
     /// with another representation go through the uniform entry): without a vector of
@@ -1218,6 +1240,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // block has the four fields; whatever is not a closure goes through the
         // uniform entry.
         debug_assert_ne!(abi, 0);
+        let callee = self.same_value_in_suspended_body(callee);
         let fast = self.new_block();
         let slow = self.new_block();
         let join = self.new_block();

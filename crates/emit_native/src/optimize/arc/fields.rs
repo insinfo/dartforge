@@ -707,7 +707,7 @@ pub(super) fn prepare_with_ancestry(
             | Instruction::GetField { .. }
             | Instruction::EnvGet { .. }
             | Instruction::CellGet { .. }
-            | Instruction::Const(Constant::Null)
+            | Instruction::Const(Constant::Null | Constant::String(_) | Constant::StringWtf8(_))
             | Instruction::CallStatic {
                 ret_ty: Type::Ref, ..
             }
@@ -897,7 +897,15 @@ pub(super) fn prepare_with_ancestry(
             // require the additional check of the declared layouts of the image.
             let open_entry = o.unknown
                 && o.sites.is_empty()
-                && matches!(object, Operand::Val(v) if ref_entries.contains(v));
+                && match object {
+                    Operand::Val(v) => ref_entries.contains(v),
+                    // No instance: the cast or null check in front of the access
+                    // always throws, and the access never runs.
+                    Operand::Constant(c) => matches!(
+                        c,
+                        Constant::Null | Constant::String(_) | Constant::StringWtf8(_)
+                    ),
+                };
             // The exposure loses the static proof, not the owner. Checking the
             // nominal representation before opting for the physical guard avoids
             // accepting contradictions of class, size or type in the HIR itself.
