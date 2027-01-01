@@ -900,7 +900,13 @@ impl Verifier<'_> {
             TypeKind::Void => self.core.void_,
             TypeKind::Named { name, args } => {
                 let (name, args) = (name.clone(), args.clone());
-                if let [n] = &name[..] {
+                // The names of `dart:core` without an element; a declaration of the
+                // program with the name comes first (`class Never {}`).
+                if let [n] = &name[..]
+                    && (self.program.lookup_in_unit(self.unit, n.sym))
+                        .and_then(|b| b.getter)
+                        .is_none()
+                {
                     match self.interner.resolve(n.sym) {
                         "dynamic" if args.is_empty() => return Some(self.core.dynamic_),
                         "Never" if args.is_empty() => {

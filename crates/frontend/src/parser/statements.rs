@@ -842,6 +842,14 @@ impl<'s, 'i> Parser<'s, 'i> {
     /// `for` header and body, with `for` (and `await`) already consumed.
     fn parse_for_rest(&mut self, start: Span, await_: bool) -> PResult<StmtId> {
         let header = self.parse_for_header()?;
+        if await_ && matches!(header, ForHeader::Classic { .. }) {
+            // The statement starts at its `await`.
+            let word = Span {
+                start: start.start,
+                end: start.start + "await".len(),
+            };
+            self.error_at(codes::parser::INVALID_AWAIT_IN_FOR, word, &[]);
+        }
         let body = self.parse_statement()?;
         let kind = match header {
             ForHeader::Classic {
@@ -1085,7 +1093,7 @@ impl<'s, 'i> Parser<'s, 'i> {
             let on_type;
             let (exception, stack_trace);
             if self.eat_ident("on") {
-                on_type = Some(self.parse_type()?);
+                on_type = Some(self.parse_type_not_void()?);
                 (exception, stack_trace) = if self.eat_kw(Keyword::Catch) {
                     self.parse_catch_parameters()?
                 } else {
@@ -1608,8 +1616,11 @@ mod tests {
     fn empty_classic_for_and_await_for() {
         let out = ok("for (;;) ;");
         assert!(matches!(out.kind(), StmtKind::For { await_: false, .. }));
-        let out = ok("await for (;;) {}");
+        let out = stmt("await for (;;) {}");
         assert!(matches!(out.kind(), StmtKind::For { await_: true, .. }));
+        assert_eq!(out.diagnostics.len(), 1);
+        let code = dartforge_diagnostics::codes::parser::INVALID_AWAIT_IN_FOR;
+        assert_eq!(out.diagnostics[0].code, Some(code));
     }
 
     #[test]

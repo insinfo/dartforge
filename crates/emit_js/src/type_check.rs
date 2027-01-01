@@ -512,7 +512,9 @@ pub fn ty_from_table(ctx: &Ctx, id: TypeId) -> Ty {
             nullable: *nullable,
         },
         // `X & B` exists only in inference; at run time (and in the emitter) it is `X`.
-        Type::Intersection { param, .. } => {
+        Type::Intersection {
+            param, nullable, ..
+        } => {
             let name = ctx
                 .interner
                 .resolve(ctx.table.param(*param).name)
@@ -520,7 +522,7 @@ pub fn ty_from_table(ctx: &Ctx, id: TypeId) -> Ty {
             Ty::Param {
                 id: param.0,
                 name,
-                nullable: false,
+                nullable: *nullable,
             }
         }
         Type::ExtensionType {

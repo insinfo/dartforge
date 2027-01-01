@@ -10,6 +10,7 @@
 
 use dartforge_elements::model::{ClassId, Element, Program, UnitId};
 use dartforge_frontend::ast;
+use dartforge_intern::SymbolId;
 
 use crate::resolve::OutlineTypes;
 use crate::table::{Type, TypeTable};
@@ -48,6 +49,29 @@ pub fn aliased_class_and_constructor(
         }
         _ => None,
     }
+}
+
+/// The prefix, when the target is written through an `import … deferred as p`
+/// of the library (`factory C() = p.D;`): the constructor may only run with the
+/// library of `p` loaded.
+pub fn deferred_prefix(
+    program: &Program,
+    unit: UnitId,
+    r: &ast::RedirectTarget,
+) -> Option<SymbolId> {
+    let ast::TypeKind::Named { name, .. } = &program.unit(unit).ast.ty(r.ty).kind else {
+        return None;
+    };
+    let [p, n, ..] = &name[..] else {
+        return None;
+    };
+    let library = program.library(program.unit(unit).library);
+    let deferred = (library.imports.iter()).any(|i| i.deferred && i.prefix == Some(p.sym));
+    (deferred
+        && program
+            .lookup_prefixed_in_unit(unit, p.sym, n.sym)
+            .is_some())
+    .then_some(p.sym)
 }
 
 fn element_and_constructor(

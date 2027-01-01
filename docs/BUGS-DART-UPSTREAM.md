@@ -836,7 +836,26 @@ void main() {
 - **Expected:** Prints `N<double>` twice: `Alias` is `N<double>`.
 - **Actual:** `dart run`, dart2js and dartdevc 3.6.2 and 3.14.5 print `N<num>` and then `N<double>`.
 - **Notes:** The class is instantiated to its bound, as if the alias were the class itself. `dart analyze` finds no error. In the second program (`cfe6.dart`), the arguments written on the alias go to the class in the order they were written: it prints `W<int, String>` and then `W<String, int>`, and should print the latter twice.
-- *Origem:* suíte oficial de linguagem, 24/12/2026.
+- **Raw generic alias:** in the program below the arguments of the alias are not written. 3.6.2 and 3.14.5 give the same results.
+
+```dart
+typedef Alias<X> = Target<X, List<X>>;
+class Source<T> {
+  Source();
+  factory Source.redirect() = Alias.make;
+  factory Source.call() {
+    return Alias.make();
+  }
+}
+class Target<A, B> implements Source<A> { Target.make(); }
+void main() {
+  print(Source<double>.redirect().runtimeType);
+  print(Source<double>.call().runtimeType);
+}
+```
+
+  `dart run`, dart2js and dartdevc print `Target<double, dynamic>` and then `Target<double, List<double>>`. The call infers `X` and expands the alias; the redirection infers the parameters of the class, so nothing gives a value to `B`. The expected output is the second line twice. `dart analyze` infers nothing in the redirection: it reads `Alias` as `Alias<dynamic>` and reports `redirect_to_invalid_return_type` ("The return type 'Target<dynamic, List<dynamic>>' of the redirected constructor isn't a subtype of 'Source<T>'"). So the analyzer and the front end also disagree on whether the program is valid. The specification puts both uses in one list ("Type Aliases", an alias used as a class: an instance creation and the redirectee of a redirecting factory), but neither it nor `inference.md` says how the missing arguments of a redirection are inferred; the expected output follows the one of the call.
+- *Origem:* suíte oficial de linguagem, 24/12/2026; o alias sem argumentos, prova longa de 01/01/2027.
 
 ### UP31
 

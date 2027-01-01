@@ -212,15 +212,14 @@ impl<'a> BodyInferrer<'a> {
     fn flatten_and_future(&mut self, t: TypeId) -> (TypeId, Option<TypeId>) {
         // `X & S`: through the future type of `S`, else `flatten(X)`.
         let f = match *self.table.get(t) {
-            Type::Intersection { param, bound } => {
-                self.derived_future_type(bound, 0).or_else(|| {
-                    let x = self.table.intern(Type::TypeParameter {
-                        param,
-                        nullable: false,
-                    });
-                    self.derived_future_type(x, 0)
-                })
-            }
+            Type::Intersection {
+                param,
+                bound,
+                nullable,
+            } => self.derived_future_type(bound, 0).or_else(|| {
+                let x = self.table.intern(Type::TypeParameter { param, nullable });
+                self.derived_future_type(x, 0)
+            }),
             _ => self.derived_future_type(t, 0),
         };
         let (arg, nullable) = match f.map(|f| self.table.get(f)) {
@@ -228,10 +227,9 @@ impl<'a> BodyInferrer<'a> {
             Some(Type::Interface { args, nullable, .. }) => (args[0], *nullable),
             _ => {
                 let t = match *self.table.get(t) {
-                    Type::Intersection { param, .. } => self.table.intern(Type::TypeParameter {
-                        param,
-                        nullable: false,
-                    }),
+                    Type::Intersection {
+                        param, nullable, ..
+                    } => self.table.intern(Type::TypeParameter { param, nullable }),
                     _ => t,
                 };
                 return (t, None);
@@ -794,6 +792,10 @@ impl<'a> BodyInferrer<'a> {
                         self.resolve_annotation(unit, lib, a, scope)
                     })
                     .collect();
+                if binding.is_some_and(|b| b.ambiguous) {
+                    super::expr::ambiguous_written_type(self, unit, name);
+                    return self.table.invalid(self.core.dynamic_);
+                }
                 // How many parameters the named type declares (for the number of
                 // written arguments).
                 let n_params = match binding.and_then(|b| b.getter) {
@@ -860,10 +862,8 @@ impl<'a> BodyInferrer<'a> {
                     }
                     _ => {
                         // A name that does not resolve to a type (`NamedTypeResolver`); a
-                        // synthetic recovery name (without width) and an ambiguous reference
-                        // (reported separately) are left out.
-                        let ambiguous = binding.is_some_and(|b| b.ambiguous);
-                        if range.start != range.end && !ambiguous {
+                        // synthetic recovery name (without width) is left out.
+                        if range.start != range.end {
                             let found = binding.is_some_and(|b| b.getter.is_some());
                             self.report_type_name(context, found, &text, range);
                         }

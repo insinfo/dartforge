@@ -1093,7 +1093,7 @@ impl<'a> OutlineResolver<'a> {
     ) {
         if !self.table.for_compile
             || self.table.preserve_decoration
-            || !self.names_generic_alias(unit, written)
+            || !names_generic_alias(self.program, unit, written)
         {
             return;
         }
@@ -1106,38 +1106,6 @@ impl<'a> OutlineResolver<'a> {
         self.diagnostics.truncate(n_diag);
         self.warning_units.truncate(n_units);
         self.table.alias_bounds.insert(pid, decorated);
-    }
-
-    /// Does the annotation `t`, or a part of it, name an alias with type
-    /// arguments?
-    fn names_generic_alias(&self, unit: UnitId, t: ast::TypeId) -> bool {
-        let of = |t: &ast::TypeId| self.names_generic_alias(unit, *t);
-        match &self.program.unit(unit).ast.ty(t).kind {
-            ast::TypeKind::Named { name, args } => {
-                let binding = match &name[..] {
-                    [n] => self.program.lookup_in_unit(unit, n.sym),
-                    [p, n] => self.program.lookup_prefixed_in_unit(unit, p.sym, n.sym),
-                    _ => None,
-                };
-                let alias = matches!(
-                    binding.and_then(|b| b.getter),
-                    Some(dartforge_elements::model::Element::Typedef(_))
-                );
-                (alias && !args.is_empty()) || args.iter().any(of)
-            }
-            ast::TypeKind::Void => false,
-            ast::TypeKind::Function {
-                return_type,
-                parameters,
-                ..
-            } => {
-                return_type.iter().any(of)
-                    || parameters.iter().filter_map(|p| p.ty.as_ref()).any(of)
-            }
-            ast::TypeKind::Record { positional, named } => {
-                positional.iter().any(of) || named.iter().any(|(_, t)| of(t))
-            }
-        }
     }
 
     /// The bound of parameter `j` of declaration `d` becomes `dynamic`
@@ -1371,8 +1339,9 @@ impl<'a> OutlineResolver<'a> {
         // `InterfacesMerger`), through `matchSupertypeConstraints`
         // (`type_system.dart:1448-1487`). Without a match, the raw type stays.
         // When something changes, the hierarchy is rebuilt and the pass repeats
-        // (the superclass may have inferred mixins).
-        for _ in 0..4 {
+        // (the superclass may have inferred mixins): once per class at most, where
+        // each class takes its mixin from the class before it.
+        for _ in from..self.program.classes.len() {
             let mut changed = false;
             for i in from..self.program.classes.len() {
                 for j in 0..self.program.classes[i].mixins.len() {
@@ -1468,8 +1437,11 @@ impl<'a> OutlineResolver<'a> {
         j: usize,
     ) -> Option<TypeId> {
         let (unit, ast_id) = self.program.classes[i].mixins[j];
-        let without_args = matches!(&self.program.unit(unit).ast.ty(ast_id).kind, ast::TypeKind::Named { args, .. } if args.is_empty());
-        if !without_args {
+        let ast::TypeKind::Named { name, args } = &self.program.unit(unit).ast.ty(ast_id).kind
+        else {
+            return None;
+        };
+        if !args.is_empty() {
             return None;
         }
         let mt = *the_data[i].mixins.get(j)?;
@@ -1479,7 +1451,30 @@ impl<'a> OutlineResolver<'a> {
         else {
             return None;
         };
-        let params = the_data[m.0 as usize].type_params.clone();
+        let of_mixin = the_data[m.0 as usize].type_params.clone();
+        // `with N`, where `N` is an alias: the parameters are those of the alias (none in
+        // `typedef N = M<int>`, whose arguments are written), and the constraints are
+        // those of the type it names.
+        let binding = match &name[..] {
+            [n] => self.program.lookup_in_unit(unit, n.sym),
+            [p, n] => self.program.lookup_prefixed_in_unit(unit, p.sym, n.sym),
+            _ => None,
+        };
+        let alias = match binding.and_then(|b| b.getter) {
+            Some(dartforge_elements::model::Element::Typedef(d)) => Some(d.0 as usize),
+            _ => None,
+        };
+        let (params, named) = match alias {
+            None => (of_mixin.clone(), None),
+            Some(d) => {
+                let Type::Interface { args, .. } = self.table.get(self.typedef_targets[d]?) else {
+                    return None;
+                };
+                let of_alias: HashMap<TypeParamId, TypeId> =
+                    of_mixin.iter().copied().zip(args.iter().copied()).collect();
+                (self.typedef_type_params[d].clone(), Some(of_alias))
+            }
+        };
         if params.is_empty() {
             return None;
         }
@@ -1510,6 +1505,13 @@ impl<'a> OutlineResolver<'a> {
                 _ => None,
             })
             .collect();
+        let constraints: Vec<(TypeId, ClassId)> = match &named {
+            None => constraints,
+            Some(of_alias) => constraints
+                .into_iter()
+                .map(|(r, class)| (substitute(r, of_alias, self.table), class))
+                .collect(),
+        };
         // `InterfacesMerger.typeList` of the superclass and the previous mixins,
         // per element like `_ClassInterfaceType.update`
         // (`class_hierarchy.dart:170-196`): the first type; a different one
@@ -1554,8 +1556,36 @@ impl<'a> OutlineResolver<'a> {
             }
             targets.push(current.or(unique)?);
         }
+        // The CFE never infers through an alias: the raw one has its default types, which
+        // stay where they satisfy the constraints.
+        if named.is_some() && self.table.for_compile {
+            let raw: HashMap<TypeParamId, TypeId> = match self.table.get(mt) {
+                Type::Interface { args, .. } => {
+                    of_mixin.iter().copied().zip(args.iter().copied()).collect()
+                }
+                _ => return None,
+            };
+            let on = match mk.kind {
+                dartforge_elements::model::ClassKind::Mixin => the_data[m.0 as usize].on.to_vec(),
+                _ => Vec::new(),
+            };
+            let on = on.into_iter().filter(
+                |&r| matches!(self.table.get(r), Type::Interface { args, .. } if !args.is_empty()),
+            );
+            let on: Vec<TypeId> = on.collect();
+            if on.len() == targets.len()
+                && on.iter().zip(&targets).all(|(&r, &target)| {
+                    let r = substitute(r, &raw, self.table);
+                    let r = crate::ops::normalize(r, self.table, self.core);
+                    let target = crate::ops::normalize(target, self.table, self.core);
+                    crate::ops::top_merge(self.table, self.core, r, target).is_some()
+                })
+            {
+                return None;
+            }
+        }
         let mut gi = crate::constraints::GenericInferrer::new(&params);
-        let types = {
+        let mut types = {
             let mut env = crate::subtyping::SubtypeEnv::new(self.table, the_hierarchy, self.core);
             for (k, &(src, _)) in constraints.iter().enumerate() {
                 gi.constrain_return(src, targets[k], &mut env);
@@ -1566,16 +1596,84 @@ impl<'a> OutlineResolver<'a> {
         let map: HashMap<TypeParamId, TypeId> =
             params.iter().copied().zip(types.iter().copied()).collect();
         for (k, &(src, _)) in constraints.iter().enumerate() {
-            if substitute(src, &map, self.table) != targets[k] {
+            let applied = substitute(src, &map, self.table);
+            if !crate::ops::same_type(applied, targets[k], self.table) {
                 return None;
             }
         }
+        if self.table.for_compile && named.is_none() {
+            self.default_of_top_solutions(&params, &constraints, &mut types);
+        }
+        let args = match named {
+            None => types.into_boxed_slice(),
+            Some(of_alias) => {
+                let map: HashMap<TypeParamId, TypeId> = params.iter().copied().zip(types).collect();
+                of_mixin
+                    .iter()
+                    .map(|p| of_alias.get(p).copied().unwrap_or(self.core.dynamic_))
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .map(|t| substitute(t, &map, self.table))
+                    .collect()
+            }
+        };
         let the_new_ = self.table.intern(Type::Interface {
             class: m,
-            args: types.into_boxed_slice(),
+            args,
             nullable,
         });
         (the_new_ != mt).then_some(the_new_)
+    }
+
+    /// The CFE turns the solution of the mixin inference into the bounds of new
+    /// parameters and instantiates those to bounds (`BuilderMixinInferrer.infer`,
+    /// `calculateBounds`): `Object?` for a parameter without a written bound counts as
+    /// the missing one and gives `dynamic`, also inside the bounds of the parameters that
+    /// no constraint mentions.
+    fn default_of_top_solutions(
+        &mut self,
+        params: &[TypeParamId],
+        constraints: &[(TypeId, ClassId)],
+        types: &mut [TypeId],
+    ) {
+        let solved = |p: TypeParamId, table: &TypeTable| {
+            constraints
+                .iter()
+                .any(|&(r, _)| crate::ops::mentions_parameters(r, &[p], table))
+        };
+        let mut changed = false;
+        for (&p, t) in params.iter().zip(types.iter_mut()) {
+            if *t == self.core.object_nullable && !self.table.param(p).explicit {
+                *t = self.core.dynamic_;
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        let mut map: HashMap<TypeParamId, TypeId> = HashMap::new();
+        let mut open: Vec<TypeParamId> = Vec::new();
+        for (&p, &t) in params.iter().zip(types.iter()) {
+            if solved(p, self.table) || !self.table.param(p).explicit {
+                map.insert(p, t);
+            } else {
+                open.push(p);
+            }
+        }
+        // Bounds that name only known parameters; those in a cycle keep what the
+        // inference chose.
+        while let Some(k) = open.iter().position(|&p| {
+            !crate::ops::mentions_parameters(self.table.param(p).bound, &open, self.table)
+        }) {
+            let p = open.swap_remove(k);
+            let t = substitute(self.table.param(p).bound, &map, self.table);
+            map.insert(p, t);
+        }
+        for (p, t) in params.iter().zip(types.iter_mut()) {
+            if let Some(&new) = map.get(p) {
+                *t = new;
+            }
+        }
     }
 
     fn resolve_extensions(&mut self) -> Vec<ExtensionTypeData> {
@@ -1952,6 +2050,7 @@ impl<'a> OutlineResolver<'a> {
                 // Bounds of the type parameters
                 for (tp, &pid) in ast_func.type_params.iter().zip(func_type_params.iter()) {
                     if let Some(ast_bound) = tp.bound {
+                        self.keep_alias_bound(pid, unit, ast_bound, func.library, &scope);
                         let b = self.resolve_annotation(unit, ast_bound, func.library, &scope);
                         self.table.set_type_param_bound(pid, b);
                     }
@@ -2398,7 +2497,7 @@ impl<'a> OutlineResolver<'a> {
         hierarchy: &ClassHierarchy,
         prof: u32,
     ) -> Option<TypeId> {
-        if prof > 16 {
+        if prof > crate::table::MAX_NESTING {
             return None;
         }
         let (sup, sf) = self.overlapping_member(func, hierarchy)?;
@@ -2442,7 +2541,7 @@ impl<'a> OutlineResolver<'a> {
         hierarchy: &ClassHierarchy,
         prof: u32,
     ) -> Option<TypeId> {
-        if prof > 16 {
+        if prof > crate::table::MAX_NESTING {
             return None;
         }
         let (sup, sf) = self.overlapping_member(func, hierarchy)?;
@@ -2540,6 +2639,24 @@ impl<'a> OutlineResolver<'a> {
             }
         }
         t
+    }
+
+    /// The type written with a name that two imports bring in with different
+    /// elements: `AMBIGUOUS_IMPORT` at the name, without the prefix.
+    fn ambiguous_type(
+        &mut self,
+        unit: UnitId,
+        prefix: Option<SymbolId>,
+        name: ast::Name,
+    ) -> TypeId {
+        let list = crate::scope::ambiguous_libraries(self.program, unit, prefix, name.sym);
+        let text = self.interner.resolve(name.sym);
+        let code = dartforge_diagnostics::codes::compile_time_error::AMBIGUOUS_IMPORT;
+        self.warn(
+            unit,
+            Diagnostic::with_code(code, name.span, [text, list.as_str()]),
+        );
+        self.table.invalid(self.core.dynamic_)
     }
 
     fn resolve_written_annotation(
@@ -2704,17 +2821,7 @@ impl<'a> OutlineResolver<'a> {
                     match binding {
                         Some(b) => {
                             if b.ambiguous {
-                                let the_list = crate::scope::ambiguous_libraries(
-                                    self.program,
-                                    unit_id,
-                                    None,
-                                    sym,
-                                );
-                                self.warn(
-                                    unit_id,
-                                    Diagnostic::with_code(dartforge_diagnostics::codes::compile_time_error::AMBIGUOUS_IMPORT, name[0].span, [text.as_str(), the_list.as_str()]),
-                                );
-                                return self.table.invalid(self.core.dynamic_);
+                                return self.ambiguous_type(unit_id, None, name[0]);
                             }
                             match b.getter {
                                 Some(Element::Class(cid)) => {
@@ -2909,6 +3016,9 @@ impl<'a> OutlineResolver<'a> {
                         .program
                         .lookup_prefixed_in_unit(unit_id, prefix, member);
                     match binding {
+                        Some(b) if b.ambiguous => {
+                            self.ambiguous_type(unit_id, Some(prefix), name[1])
+                        }
                         Some(b) => match b.getter {
                             Some(Element::Class(cid)) => {
                                 let resolved_args: Vec<TypeId> = args
@@ -3339,5 +3449,34 @@ fn container_of(the_class: Option<ClassId>, extension: Option<ExtensionId>) -> O
         (Some(c), _) => Some(Container::Class(c)),
         (None, Some(e)) => Some(Container::Extension(e)),
         _ => None,
+    }
+}
+
+/// Does the annotation `t`, or a part of it, name an alias with type
+/// arguments?
+pub(crate) fn names_generic_alias(program: &Program, unit: UnitId, t: ast::TypeId) -> bool {
+    let of = |t: &ast::TypeId| names_generic_alias(program, unit, *t);
+    match &program.unit(unit).ast.ty(t).kind {
+        ast::TypeKind::Named { name, args } => {
+            let binding = match &name[..] {
+                [n] => program.lookup_in_unit(unit, n.sym),
+                [p, n] => program.lookup_prefixed_in_unit(unit, p.sym, n.sym),
+                _ => None,
+            };
+            let alias = matches!(
+                binding.and_then(|b| b.getter),
+                Some(dartforge_elements::model::Element::Typedef(_))
+            );
+            (alias && !args.is_empty()) || args.iter().any(of)
+        }
+        ast::TypeKind::Void => false,
+        ast::TypeKind::Function {
+            return_type,
+            parameters,
+            ..
+        } => return_type.iter().any(of) || parameters.iter().filter_map(|p| p.ty.as_ref()).any(of),
+        ast::TypeKind::Record { positional, named } => {
+            positional.iter().any(of) || named.iter().any(|(_, t)| of(t))
+        }
     }
 }

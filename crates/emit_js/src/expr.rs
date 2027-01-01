@@ -842,6 +842,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
         match expected {
             Some(exp) => {
+                let (js, ty) = self.implicit_call_of_bound(e, js, ty, exp);
                 let whole = !self.uncoerced.remove(&e);
                 let inferred = self.common_implicit_instantiation(e);
                 // `FutureOr<int Function(int)> f = callable;` tears off too.
@@ -895,6 +896,34 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.coerce_inferred(js, ty, exp, whole, inferred.as_deref(), node)
             }
             None => (js, ty),
+        }
+    }
+
+    /// The tear-off of `call` that the common inference put around `e`, where the type
+    /// of the value or of the context does not tell it to [`Self::coerce_to`]: a type
+    /// variable bounded by a callable class (`Function g = x`, with `T extends C`), and
+    /// a `FutureOr` of a function type.
+    fn implicit_call_of_bound(&mut self, e: ExprId, js: Js, ty: Ty, expected: &Ty) -> (Js, Ty) {
+        if !matches!(ty, Ty::Param { .. }) && !matches!(expected, Ty::FutureOr { .. }) {
+            return (js, ty);
+        }
+        if !self
+            .ctx
+            .bodies
+            .units
+            .get(self.unit.0 as usize)
+            .is_some_and(|unit| unit.implicit_calls.contains(&e))
+        {
+            return (js, ty);
+        }
+        let ty = self.receiver_ty(e, ty);
+        match self.ctx.lookup_member(&ty, "call", false, self.lib) {
+            Some(m) if matches!(m.kind, MemberKind::Method(_)) => {
+                let method = self.ctx.member_ty(&m);
+                let key = self.member_key_string(&ty, "call");
+                (Js::prim(format!("dart.bind({}, {key})", js.code)), method)
+            }
+            _ => (js, ty),
         }
     }
 
@@ -9188,10 +9217,29 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// [`Self::factory_redirect_target`] with the effective target's type, in
     /// terms of the redirecting constructor class's type parameters (`C() =
-    /// D<int>` and `D<T>() = E<double, T>` give `E<double, int>`).
+    /// D<int>` and `D<T>() = E<double, T>` give `E<double, int>`). A factory
+    /// that redirects to a deferred library is its own target: its body checks
+    /// that the library is loaded.
     pub fn factory_redirect_target_type(
         &self,
         fid: dartforge_elements::model::FunctionElementId,
+    ) -> Option<(ClassId, String, bool, Ty)> {
+        self.redirect_target_from(fid, false)
+    }
+
+    /// [`Self::factory_redirect_target_type`] for the body of the factory `fid`
+    /// itself, which redirects to a deferred library too.
+    pub(crate) fn factory_body_target(
+        &self,
+        fid: dartforge_elements::model::FunctionElementId,
+    ) -> Option<(ClassId, String, bool, Ty)> {
+        self.redirect_target_from(fid, true)
+    }
+
+    fn redirect_target_from(
+        &self,
+        fid: dartforge_elements::model::FunctionElementId,
+        in_body: bool,
     ) -> Option<(ClassId, String, bool, Ty)> {
         let fid = self.ctx.program.function(fid).patched_by.unwrap_or(fid);
         let f = self.ctx.program.function(fid);
@@ -9203,6 +9251,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             return None;
         };
         let redirect = ctor.redirect.as_ref()?;
+        if !in_body
+            && dartforge_types::redirection::deferred_prefix(self.ctx.program, unit, redirect)
+                .is_some()
+        {
+            return None;
+        }
         let (class, name) = dartforge_types::redirection::aliased_class_and_constructor(
             self.ctx.program,
             self.ctx.outline,

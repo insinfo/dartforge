@@ -2126,13 +2126,16 @@ impl<'a> Ctx<'a> {
             },
             // `X & B` (type variable promotion, only in inference): at runtime
             // it is the variable `X` itself.
-            Type::Intersection { param, .. } => {
+            Type::Intersection {
+                param, nullable, ..
+            } => {
                 let p = *param;
                 let t = self.table.intern_lookup(Type::TypeParameter {
                     param: p,
                     nullable: false,
                 });
                 match t {
+                    Some(t) if *nullable => self.ty_of(t).with_nullable(true),
                     Some(t) => self.ty_of(t),
                     None => Ty::Dynamic,
                 }

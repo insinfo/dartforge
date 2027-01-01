@@ -106,18 +106,22 @@ fn is_subtype_inner(t0_id: TypeId, t1_id: TypeId, env: &mut SubtypeEnv) -> bool 
     }
 
     // Promoted variables `X & S` (subtyping.md, "Right/Left Promoted Variable").
-    if let Type::Intersection { param, bound } = t1 {
-        let x1 = env.table.intern(Type::TypeParameter {
-            param,
-            nullable: false,
-        });
+    if let Type::Intersection {
+        param,
+        bound,
+        nullable,
+    } = t1
+    {
+        let x1 = env.table.intern(Type::TypeParameter { param, nullable });
         return is_subtype(t0_id, x1, env) && is_subtype(t0_id, bound, env);
     }
-    if let Type::Intersection { param, bound } = t0 {
-        let x0 = env.table.intern(Type::TypeParameter {
-            param,
-            nullable: false,
-        });
+    if let Type::Intersection {
+        param,
+        bound,
+        nullable,
+    } = t0
+    {
+        let x0 = env.table.intern(Type::TypeParameter { param, nullable });
         return is_subtype(x0, t1_id, env) || is_subtype(bound, t1_id, env);
     }
 

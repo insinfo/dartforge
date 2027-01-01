@@ -255,7 +255,7 @@ pub(crate) fn build_outline_from_reordered(
 
         // 1. Resolves extends
         let resolved_super = if let Some((unit_id, type_id)) = supertype_ref {
-            resolve_type_to_class(program, lib_id, unit_id, type_id, diagnostics)
+            resolve_type_to_class(program, lib_id, unit_id, type_id)
         } else if class_kind == ClassKind::Class || class_kind == ClassKind::MixinApplication {
             // If omitted and not the Object class: the default is dart:core's Object
             if class_name != object_sym {
@@ -271,8 +271,7 @@ pub(crate) fn build_outline_from_reordered(
         // 2. Resolve with (mixins)
         let mut resolved_mixins = Vec::new();
         for (unit_id, type_id) in mixin_refs {
-            if let Some(cid) = resolve_type_to_class(program, lib_id, unit_id, type_id, diagnostics)
-            {
+            if let Some(cid) = resolve_type_to_class(program, lib_id, unit_id, type_id) {
                 resolved_mixins.push(cid);
             }
         }
@@ -281,8 +280,7 @@ pub(crate) fn build_outline_from_reordered(
         // 3. Resolves implements (interfaces)
         let mut resolved_interfaces = Vec::new();
         for (unit_id, type_id) in interface_refs {
-            if let Some(cid) = resolve_type_to_class(program, lib_id, unit_id, type_id, diagnostics)
-            {
+            if let Some(cid) = resolve_type_to_class(program, lib_id, unit_id, type_id) {
                 resolved_interfaces.push(cid);
             }
         }
@@ -291,8 +289,7 @@ pub(crate) fn build_outline_from_reordered(
         // 4. Resolves on (for mixins)
         let mut resolved_on = Vec::new();
         for (unit_id, type_id) in on_refs {
-            if let Some(cid) = resolve_type_to_class(program, lib_id, unit_id, type_id, diagnostics)
-            {
+            if let Some(cid) = resolve_type_to_class(program, lib_id, unit_id, type_id) {
                 resolved_on.push(cid);
             }
         }
@@ -348,13 +345,10 @@ fn forget_function_supertypes(program: &mut Program, interner: &mut Interner, fr
             continue;
         }
         let kept = |&(unit, ast_id): &(UnitId, ast::TypeId)| {
-            // A type that does not resolve gives its diagnostic in the resolution below.
-            resolve_type_to_class(program, class.library, unit, ast_id, &mut Vec::new()).is_none_or(
-                |c| {
-                    let c = program.class(c);
-                    c.name != function_sym || Some(c.library) != core
-                },
-            )
+            resolve_type_to_class(program, class.library, unit, ast_id).is_none_or(|c| {
+                let c = program.class(c);
+                c.name != function_sym || Some(c.library) != core
+            })
         };
         let supertype = class.supertype.filter(kept);
         let [mixins, interfaces, on] = [&class.mixins, &class.interfaces, &class.on]
@@ -2223,6 +2217,10 @@ fn sdk_element(program: &Program, el: Element) -> bool {
 /// "Imports"): if one comes from a system library (`dart:`) and the other
 /// does not, the system one is hidden — there is no ambiguity.
 fn merge_binding_with(entry: &mut Binding, incoming: Binding, from_sdk: &dyn Fn(Element) -> bool) {
+    // An import prefix hides the imported names, whatever the order of the imports.
+    if matches!(entry.getter, Some(Element::Prefix(..))) {
+        return;
+    }
     let join = |current: &mut Option<Element>, new_: Option<Element>, ambiguous: &mut bool| match (
         *current, new_,
     ) {
@@ -2253,7 +2251,6 @@ fn resolve_type_to_class(
     lib_id: LibraryId,
     unit_id: UnitId,
     type_id: ast::TypeId,
-    diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<ClassId> {
     let ast_ty = program.units[unit_id.0 as usize].ast.ty(type_id);
     match &ast_ty.kind {
@@ -2268,24 +2265,12 @@ fn resolve_type_to_class(
                 let target_sym = name[1].sym;
                 program
                     .lookup_prefixed_in_unit(unit_id, prefix_sym, target_sym)
-                    .and_then(|b| {
-                        if b.ambiguous {
-                            let d = Diagnostic::new(
-                                "ambiguous reference in a prefixed supertype",
-                                name[1].span,
-                            );
-                            diagnostics.push(match &program.units[unit_id.0 as usize].path {
-                                Some(p) => d.at(p.to_string_lossy(), name[1].span),
-                                None => d,
-                            });
-                            None
-                        } else {
-                            match b.getter {
-                                Some(Element::Class(cid)) => Some(cid),
-                                Some(Element::Typedef(tid)) => typedef_class(program, tid, 0),
-                                _ => None,
-                            }
-                        }
+                    // An ambiguous name is reported with the types, as without a prefix.
+                    .filter(|b| !b.ambiguous)
+                    .and_then(|b| match b.getter {
+                        Some(Element::Class(cid)) => Some(cid),
+                        Some(Element::Typedef(tid)) => typedef_class(program, tid, 0),
+                        _ => None,
                     })
             } else {
                 None

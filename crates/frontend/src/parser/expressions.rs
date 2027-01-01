@@ -795,6 +795,7 @@ impl<'s, 'i> Parser<'s, 'i> {
             self.kind(),
             Kind::Ident | Kind::Keyword(Keyword::Void) | Kind::Op(Op::LParen)
         ) {
+            self.check_type_not_void();
             return self.parse_type_after_is_or_as();
         }
         let here = self.span();
@@ -1884,9 +1885,13 @@ impl<'s, 'i> Parser<'s, 'i> {
             });
         }
         if self.at_kw(Keyword::For) || (self.at_ident("await") && self.at_kw_at(1, Keyword::For)) {
+            let await_span = self.span();
             let await_ = self.eat_ident("await");
             self.expect_kw(Keyword::For)?;
             let header = self.parse_for_header()?;
+            if await_ && matches!(header, ForHeader::Classic { .. }) {
+                self.error_at(codes::parser::INVALID_AWAIT_IN_FOR, await_span, &[]);
+            }
             let body = Box::new(self.parse_collection_element()?);
             return Ok(match header {
                 ForHeader::Classic {
@@ -3424,6 +3429,21 @@ mod tests {
                     ExprKind::Parenthesized(inner) => cur = *inner,
                     other => panic!("{src}: {other:?}"),
                 }
+            }
+        }
+        for src in ["'${x is int?}'", "'${x as int?} ${x is int?}.'"] {
+            let (p, id) = parse(src);
+            let ExprKind::String(lit) = kind(&p, id) else {
+                panic!("{src}: {:?}", kind(&p, id))
+            };
+            for part in &lit.parts {
+                let StringPart::Interpolation(e) = part else {
+                    continue;
+                };
+                let (ExprKind::Is { ty, .. } | ExprKind::As { ty, .. }) = kind(&p, *e) else {
+                    panic!("{src}: {:?}", kind(&p, *e))
+                };
+                assert!(p.ast.ty(*ty).nullable, "{src}");
             }
         }
     }

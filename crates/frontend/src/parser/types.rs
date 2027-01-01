@@ -97,14 +97,20 @@ impl<'s, 'i> Parser<'s, 'i> {
     }
 
     /// A type where fasta calls `ensureTypeNotVoid` (`extends`, `implements`,
-    /// `on`, the superclass of a named mixin application): a lone `void` is
+    /// `on`, the superclass of a named mixin application, the bound of a type
+    /// parameter, the type of a `catch`): a lone `void` is
     /// `EXPECTED_TYPE_NAME` (`messageInvalidVoid`) at it, and is then read as the
     /// type name it stands for (the `ResolutionVisitor` reports the clause).
     pub(crate) fn parse_type_not_void(&mut self) -> PResult<TypeId> {
+        self.check_type_not_void();
+        self.parse_type()
+    }
+
+    /// The error of [`Parser::parse_type_not_void`] at the cursor.
+    pub(crate) fn check_type_not_void(&mut self) {
         if self.at_kw(Keyword::Void) && !self.at_ident_at(1, "Function") {
             self.error(codes::parser::EXPECTED_TYPE_NAME, &[]);
         }
-        self.parse_type()
     }
 
     /// Type after `is`/`as` in an expression: like [`Parser::parse_type`], but a
@@ -345,8 +351,6 @@ impl<'s, 'i> Parser<'s, 'i> {
                 }))
     }
 
-    /// After `is`/`as`, the token at `pos` (the one after the `?`) lets the `?`
-    /// be part of the type. The list of `computeTypeAfterIsOrAs` in the SDK.
     /// After `is T` / `as T`, the `?` is a suffix of the type only when the next
     /// token cannot start a conditional's true branch. It is the list of the
     /// SDK parser's `computeTypeAfterIsOrAs` (`parser_impl.dart`): closers,
@@ -534,7 +538,7 @@ impl<'s, 'i> Parser<'s, 'i> {
             synthetic = s;
             let bound = if self.eat_kw(Keyword::Extends) {
                 synthetic = false;
-                Some(self.parse_type()?)
+                Some(self.parse_type_not_void()?)
             } else {
                 None
             };

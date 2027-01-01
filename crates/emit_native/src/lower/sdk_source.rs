@@ -1057,6 +1057,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if name.len() == 1 && self.type_variable_recipe(last_one.sym).is_some() {
             return without_class(self);
         }
+        // `FutureOr<Object?>` accepts every value; the class of that name in the SDK, none.
+        if name_str == "FutureOr" && (!arguments || self.cast_by_class_only) {
+            return Some(Operand::Constant(Constant::Bool(true)));
+        }
         let mut op = op;
         let repr = self.operand_type(&op);
         if repr != Type::Ref {

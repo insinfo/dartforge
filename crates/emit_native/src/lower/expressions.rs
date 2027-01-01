@@ -132,7 +132,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         )
     }
 
-    /// A link of an access chain: `a.b`, `a[i]`, `a.m()`.
+    /// A link of an access chain: `a.b`, `a[i]`, `a.m()`, `a.m()(x)`.
     fn is_link(ast: &ast::Ast, e: ExprId) -> bool {
         match &ast.expr(e).kind {
             // `a?.b!.c`: the `!` is a selector of the chain (§17.23), it does not end
