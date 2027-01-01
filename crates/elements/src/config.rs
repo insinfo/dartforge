@@ -439,6 +439,20 @@ impl PackageConfig {
         let remainder = uri
             .strip_prefix("package:")
             .ok_or_else(|| format!("expected the 'package:' prefix, got '{uri}'"))?;
+        // No file has an address with a fragment. One with a query has no file for the
+        // official compiler, and for `dart analyze` it is the file without the query, as
+        // `package:/p/a.dart` and `package:p/a.dart/` are `package:p/a.dart`.
+        let (path, tail) = crate::load::split_tail(remainder);
+        let plain = tail.is_empty() && !path.ends_with('/');
+        if tail.contains('#') || (self.libraries_by_uri && !plain) {
+            return Err(crate::load::no_file_at(uri));
+        }
+        let remainder = if self.libraries_by_uri {
+            remainder
+        } else {
+            let path = path.strip_prefix('/').unwrap_or(path);
+            path.strip_suffix('/').unwrap_or(path)
+        };
         let slash = remainder
             .find('/')
             .ok_or_else(|| format!("invalid package URI (no '/'): '{uri}'"))?;

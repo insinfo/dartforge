@@ -2113,13 +2113,16 @@ impl<'a> Ctx<'a> {
             },
             // `X & B` (type variable promotion, only in inference): at runtime
             // it is the variable `X` itself.
-            Type::Intersection { param, .. } => {
+            Type::Intersection {
+                param, nullable, ..
+            } => {
                 let p = *param;
                 let t = self.table.intern_lookup(Type::TypeParameter {
                     param: p,
                     nullable: false,
                 });
                 match t {
+                    Some(t) if *nullable => self.ty_of(t).with_nullable(true),
                     Some(t) => self.ty_of(t),
                     None => Ty::Dynamic,
                 }
@@ -2320,7 +2323,7 @@ impl<'a> Ctx<'a> {
             let n = *nullable;
             t = if n { b.with_nullable(true) } else { b };
             guard += 1;
-            if guard > 8 {
+            if guard > 100 {
                 break;
             }
         }
@@ -3771,12 +3774,13 @@ impl<'a> Ctx<'a> {
     // Approximate subtyping and LUB
     // -----------------------------------------------------------------------
 
-    /// Whether `a` may be used where `b` is expected: a `dynamic` is accepted as
-    /// any type, also inside another one (`List<dynamic>` as `List<int>`). It
-    /// chooses types; it does not prove that a value has the type `b`
-    /// ([`Self::proves_subtype`]).
-    pub fn is_subtype(&self, a: &Ty, b: &Ty) -> bool {
-        self.is_subtype_depth(a, b, 0, false)
+    /// Whether an `a` may be used where a `b` is expected, perhaps after a check
+    /// at run time: a `dynamic` fits any type, also inside another one
+    /// (`List<dynamic>` where a `List<int>` is). It only chooses between types.
+    /// Before leaving out a check, or writing a body where it is called, the
+    /// question is [`Self::proves_subtype`] (JS124, JS141).
+    pub fn fits_with_check(&self, a: &Ty, b: &Ty) -> bool {
+        self.subtype_depth(a, b, 0, false)
     }
 
     /// Whether every value of the static type `a` has the type `b`, by the
@@ -3785,12 +3789,14 @@ impl<'a> Ctx<'a> {
     /// type test, the test of a pattern. "No" may also mean "not known": the
     /// test then stays.
     pub fn proves_subtype(&self, a: &Ty, b: &Ty) -> bool {
-        self.is_subtype_depth(a, b, 0, true)
+        self.subtype_depth(a, b, 0, true)
     }
 
-    fn is_subtype_depth(&self, a: &Ty, b: &Ty, depth: u32, proof: bool) -> bool {
-        if depth > 16 {
-            return !proof;
+    fn subtype_depth(&self, a: &Ty, b: &Ty, depth: u32, proof: bool) -> bool {
+        // A cycle of bounds (`X extends FutureOr<X>`) derives nothing, as in
+        // `dartforge_types::subtyping`: the value is tested at run time.
+        if depth > 24 {
+            return false;
         }
         if a == b {
             return true;
@@ -3801,7 +3807,7 @@ impl<'a> Ctx<'a> {
                 Ty::Iface {
                     class, nullable, ..
                 } => *nullable && Some(*class) == self.object,
-                Ty::FutureOr { arg, .. } => self.is_subtype_depth(a, arg, depth + 1, proof),
+                Ty::FutureOr { arg, .. } => self.subtype_depth(a, arg, depth + 1, proof),
                 _ => false,
             },
             (Ty::Dynamic, _) => true,
@@ -3818,15 +3824,15 @@ impl<'a> Ctx<'a> {
                     return false;
                 }
                 let an = a.non_null();
-                self.is_subtype_depth(&an, arg, depth + 1, proof)
-                    || self.is_subtype_depth(&an, &self.t_future((**arg).clone()), depth + 1, proof)
+                self.subtype_depth(&an, arg, depth + 1, proof)
+                    || self.subtype_depth(&an, &self.t_future((**arg).clone()), depth + 1, proof)
             }
             (Ty::FutureOr { arg, nullable }, b) => {
                 if *nullable && !b.is_nullable() {
                     return false;
                 }
-                self.is_subtype_depth(arg, b, depth + 1, proof)
-                    && self.is_subtype_depth(&self.t_future((**arg).clone()), b, depth + 1, proof)
+                self.subtype_depth(arg, b, depth + 1, proof)
+                    && self.subtype_depth(&self.t_future((**arg).clone()), b, depth + 1, proof)
             }
             (Ty::Param { id, nullable, .. }, b) => {
                 if let Ty::Param {
@@ -3843,7 +3849,7 @@ impl<'a> Ctx<'a> {
                     return false;
                 }
                 let bound = self.bound_of(*id);
-                self.is_subtype_depth(&bound, b, depth + 1, proof)
+                self.subtype_depth(&bound, b, depth + 1, proof)
             }
             (_, Ty::Param { .. }) => false,
             (
@@ -3870,7 +3876,7 @@ impl<'a> Ctx<'a> {
                 sargs
                     .iter()
                     .zip(args2.iter())
-                    .all(|(x, y)| self.is_subtype_depth(x, y, depth + 1, proof))
+                    .all(|(x, y)| self.subtype_depth(x, y, depth + 1, proof))
             }
             (
                 Ty::Iface {
@@ -3922,7 +3928,7 @@ impl<'a> Ctx<'a> {
                 {
                     return false;
                 }
-                if !self.is_subtype_depth(ret, r2, depth + 1, proof) {
+                if !self.subtype_depth(ret, r2, depth + 1, proof) {
                     return false;
                 }
                 if pos.len() > p2.len() || pos.len() + opt.len() < p2.len() + o2.len() {
@@ -3934,14 +3940,14 @@ impl<'a> Ctx<'a> {
                     } else {
                         &opt[i - pos.len()]
                     };
-                    if !self.is_subtype_depth(t2, t1, depth + 1, proof) {
+                    if !self.subtype_depth(t2, t1, depth + 1, proof) {
                         return false;
                     }
                 }
                 for (n, t2, _) in n2 {
                     match named.iter().find(|(m, _, _)| m == n) {
                         Some((_, t1, _)) => {
-                            if !self.is_subtype_depth(t2, t1, depth + 1, proof) {
+                            if !self.subtype_depth(t2, t1, depth + 1, proof) {
                                 return false;
                             }
                         }
@@ -3968,9 +3974,9 @@ impl<'a> Ctx<'a> {
                     && pos
                         .iter()
                         .zip(p2)
-                        .all(|(x, y)| self.is_subtype_depth(x, y, depth + 1, proof))
+                        .all(|(x, y)| self.subtype_depth(x, y, depth + 1, proof))
                     && named.iter().zip(n2).all(|((a, x), (b, y))| {
-                        a == b && self.is_subtype_depth(x, y, depth + 1, proof)
+                        a == b && self.subtype_depth(x, y, depth + 1, proof)
                     })
             }
             (
