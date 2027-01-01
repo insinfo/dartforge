@@ -1700,6 +1700,43 @@ final class _IdentitySetIterator<E> implements Iterator<E> {
         "  bool get isEmpty => length == 0;\n\n  @notNull\n  bool get isNotEmpty => !isEmpty;",
         "  bool get isEmpty => JS<bool>('!', '#.length === 0', this);\n\n  @notNull\n  bool get isNotEmpty => JS<bool>('!', '#.length !== 0', this);",
     ),
+    // `JSArray.setRange` started `otherList` as a new `<E>[]` (the rti of
+    // `JSArray<E>` evaluated and an array allocated on every call) that both
+    // branches then overwrite. As in the `JSArray` of dart2js, the variable
+    // has no initial value: each branch assigns it before any read.
+    (
+        Some("DARTFORGE_JSPROD_ARRAY_PATCHES"),
+        "_internal/js_dev_runtime/private/js_array.dart",
+        "    var otherList = <E>[];\n    int otherStart = 0;\n",
+        "    List<E> otherList;\n    int otherStart;\n",
+    ),
+    // `JSArray.insertAll` opened the gap with `setRange(end, length, this,
+    // index)`: the covariance check of `this`, `checkMutable`, the range
+    // checks and `this is List<E>`, all true by then (the list is growable,
+    // `index` is in range, `end <= length`), and a backward copy of `this`
+    // onto itself. `copyWithin` moves the same elements, overlap included,
+    // with no store check needed: they already are elements of the list.
+    // The elements of a JavaScript array source are then copied in place,
+    // which is what `setRange(index, end, iterable)` does with it:
+    // - a source that passed the covariance check of the entry is a
+    //   `List<E>`, so `setRange` copies its elements as they are; one that
+    //   did not (checks omitted, `-O3`) goes through `skip(0).toList()`,
+    //   which copies the same elements;
+    // - the copy is backward, as `setRange` copies `this` onto itself when
+    //   the source is the list (`otherStart` 0 below `start`); with `index`
+    //   0 the copy is the identity in either direction;
+    // - the length read before the gap opened is still the source's (no
+    //   code ran since), or, for the list itself, below its new length:
+    //   the too-few check of `setRange` cannot fail.
+    // Any other source still goes through `setRange`. A JavaScript array is
+    // an `EfficientLengthIterable`, so the array test also answers the
+    // first type test.
+    (
+        Some("DARTFORGE_JSPROD_ARRAY_PATCHES"),
+        "_internal/js_dev_runtime/private/js_array.dart",
+        "    if (iterable is! EfficientLengthIterable) {\n      iterable = iterable.toList();\n    }\n    @nullCheck\n    int insertionLength = iterable.length;\n    this._setLengthUnsafe(this.length + insertionLength);\n    int end = index + insertionLength;\n    this.setRange(end, this.length, this, index);\n    this.setRange(index, end, iterable);\n",
+        "    if (!JS<bool>('!', 'Array.isArray(#)', iterable) &&\n        iterable is! EfficientLengthIterable) {\n      iterable = iterable.toList();\n    }\n    @nullCheck\n    int insertionLength = iterable.length;\n    this._setLengthUnsafe(this.length + insertionLength);\n    int end = index + insertionLength;\n    JS('', '#.copyWithin(#, #, #)', this, end, index,\n        this.length - insertionLength);\n    if (JS<bool>('!', 'Array.isArray(#)', iterable)) {\n      for (int i = insertionLength - 1; i >= 0; i--) {\n        JS('', '#[#] = #[#]', this, index + i, iterable, i);\n      }\n    } else {\n      this.setRange(index, end, iterable);\n    }\n",
+    ),
     // A constant holding `-0.0` is not the one holding `0.0`
     // (`docs/PENDENCIAS.md`, JS45). `dart.const`, `dart.constList`,
     // `dart.constMap` and `dart.constSet` canonicalize through a tree of

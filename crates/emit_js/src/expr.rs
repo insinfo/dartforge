@@ -8343,16 +8343,37 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let (mut scope, reset) = self.pattern_scope(&patterns, &vty, false, guarded);
         head.extend(reset);
         let mut result_ty: Option<Ty> = None;
+        // Runs of consecutive cases whose patterns test the same class at the
+        // root (`Circle(…) when …`, `Circle(…)`): the class is tested once for
+        // the run, as dart2js does, and each case matches the value as an
+        // instance of it. `group[i]` is the class of case `i`'s run.
+        let tests: Vec<Option<Ty>> = if shared {
+            vec![None; cases.len()]
+        } else {
+            cases
+                .iter()
+                .map(|c| self.root_object_test(c.pattern, &vty))
+                .collect()
+        };
+        let mut group: Vec<Option<Ty>> = vec![None; cases.len()];
+        for i in 0..cases.len() {
+            let same = |j: usize| j < cases.len() && tests[j].is_some() && tests[j] == tests[i];
+            if tests[i].is_some() && ((i > 0 && same(i - 1)) || same(i + 1)) {
+                group[i] = tests[i].clone();
+            }
+        }
         // Each case: its condition, its body, the variables its pattern
         // declares and the statements its emission wrote (none, so far).
         let mut arms = Vec::new();
-        for (c, (copied, _)) in cases.iter().zip(&captured) {
+        for ((c, (copied, _)), class) in cases.iter().zip(&captured).zip(&group) {
             // The statements that the case writes go in its block.
             self.w.indent = 1;
             self.push_scope();
             let mut binds = Vec::new();
             self.hoist_pattern_vars = !shared;
-            let mut full = self.pattern_cond_in(&mut scope, c.pattern, &t, &vty, &mut binds, false);
+            let case_ty = class.as_ref().unwrap_or(&vty).clone();
+            let mut full =
+                self.pattern_cond_in(&mut scope, c.pattern, &t, &case_ty, &mut binds, false);
             self.hoist_pattern_vars = false;
             let outer_copies = self.closure_copies.len();
             if !shared {
@@ -8380,9 +8401,56 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.m.use_sdk("core");
         let error = "dart.throw(new core.StateError.new(\"Pattern matching error\"))";
         let result_ty = result_ty.unwrap_or(Ty::Dynamic);
-        if !shared && arms.iter().all(|(.., lines)| lines.is_empty()) {
+        let chain_form = !shared && arms.iter().all(|(.., lines)| lines.is_empty());
+        // A run tests its class once only when its last case matches every
+        // instance of it (no guard, no refutable subpattern): nothing then
+        // falls out of the run. Any other run, and every run outside the
+        // chain, puts the test back into each of its cases.
+        let mut i = 0;
+        let mut runs: Vec<(usize, usize, Js)> = Vec::new();
+        while i < arms.len() {
+            let Some(class) = group[i].clone() else {
+                i += 1;
+                continue;
+            };
+            let mut j = i;
+            while j + 1 < arms.len() && group[j + 1].as_ref() == Some(&class) {
+                j += 1;
+            }
+            let test = self.is_test(&Js::new(t.clone(), P_PRIMARY), &class);
+            if chain_form && arms[j].0 == "true" {
+                runs.push((i, j, test));
+            } else {
+                for arm in &mut arms[i..=j] {
+                    arm.0 = if arm.0 == "true" {
+                        test.at(P_AND).into_owned()
+                    } else {
+                        format!("{} && ({})", test.at(P_AND), arm.0)
+                    };
+                }
+            }
+            i = j + 1;
+        }
+        if chain_form {
             let mut chain = error.to_string();
-            for (full, bjs, ..) in arms.iter().rev() {
+            let mut k = arms.len();
+            while k > 0 {
+                k -= 1;
+                if let Some((start, _, test)) = runs.iter().find(|(_, end, _)| *end == k) {
+                    // The run's own chain ends in its last body.
+                    let mut inner = arms[k].1.at(crate::js::P_ASSIGN).into_owned();
+                    for (full, bjs, ..) in arms[*start..k].iter().rev() {
+                        inner = if full == "true" {
+                            bjs.at(crate::js::P_ASSIGN).into_owned()
+                        } else {
+                            format!("({full}) ? {} : {inner}", bjs.at(crate::js::P_ASSIGN))
+                        };
+                    }
+                    chain = format!("{} ? {inner} : {chain}", test.at(P_AND));
+                    k = *start;
+                    continue;
+                }
+                let (full, bjs, ..) = &arms[k];
                 chain = if full == "true" {
                     bjs.at(crate::js::P_ASSIGN).into_owned()
                 } else {
