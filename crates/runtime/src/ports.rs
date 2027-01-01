@@ -1130,6 +1130,7 @@ fn materialize(g: &Graph) -> i64 {
             metadata,
         } => {
             tearoffs.entry(code).or_insert_with(|| {
+                adopt_tearoff(code);
                 HEAP.with(|h| {
                     let mut heap = h.borrow_mut();
                     if let Some(t) = heap.registered_tearoff(code) {
@@ -1290,6 +1291,26 @@ fn materialize(g: &Graph) -> i64 {
         }
         (word(&g.root, &handles), same_hashes)
     });
+    if !same {
+        // Before anything asks which function a closure is.
+        let codes: Vec<i64> = HEAP.with(|heap| {
+            let heap = heap.borrow();
+            let closures = g.nodes.iter().zip(&handles);
+            let closures = closures.filter(|((no, _), _)| {
+                matches!(
+                    no,
+                    GNode::Instance {
+                        cid: crate::layout::cid::CLOSURE,
+                        ..
+                    }
+                )
+            });
+            closures
+                .filter_map(|(_, &h)| Some(heap.closure(h)?.code))
+                .collect()
+        });
+        codes.into_iter().for_each(adopt_tearoff);
+    }
     // The instantiations that this isolate did not have are its constants now.
     for &(i, _) in &g.instantiations {
         dartforge_canonical_tearoff(handles[i]);

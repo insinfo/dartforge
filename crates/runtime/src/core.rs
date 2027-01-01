@@ -492,6 +492,43 @@ pub unsafe extern "C" fn dartforge_note_tearoff(
     // SAFETY: guaranteed by the caller.
     unsafe { dartforge_register_tearoff(code, ptr, len, is_static) };
     dartforge_register_tearoff_key(code, key);
+    let code = code as usize as i64;
+    if let Some((name, is_static)) = TEAROFF_NAMES.with(|m| m.borrow().get(&code).cloned()) {
+        let mut noted = noted_tearoffs().write().unwrap_or_else(|e| e.into_inner());
+        noted.names.entry(code).or_insert((name, is_static, key));
+    }
+}
+
+/// What the isolates noted of the tear-off entries of the SDK, which each one registers only
+/// where it creates the closure: an isolate that receives the closure in a message creates
+/// none.
+#[derive(Default)]
+struct TearoffMaps {
+    /// The name, whether it is static, and the key.
+    names: HashMap<i64, (String, bool, i64)>,
+    instantiations: HashSet<i64>,
+}
+
+fn noted_tearoffs() -> &'static std::sync::RwLock<TearoffMaps> {
+    static T: std::sync::OnceLock<std::sync::RwLock<TearoffMaps>> = std::sync::OnceLock::new();
+    T.get_or_init(Default::default)
+}
+
+/// Registers in this isolate the entry `code` of a closure that arrived in a message, as
+/// another isolate noted it.
+fn adopt_tearoff(code: i64) {
+    let named = TEAROFF_NAMES.with(|m| m.borrow().contains_key(&code));
+    if named && INSTANTIATIONS.with(|s| s.borrow().contains(&code)) {
+        return;
+    }
+    let noted = noted_tearoffs().read().unwrap_or_else(|e| e.into_inner());
+    if !named && let Some((name, is_static, key)) = noted.names.get(&code) {
+        TEAROFF_NAMES.with(|m| m.borrow_mut().insert(code, (name.clone(), *is_static)));
+        TEAROFF_KEYS.with(|m| m.borrow_mut().insert(code, *key));
+    }
+    if noted.instantiations.contains(&code) {
+        INSTANTIATIONS.with(|s| s.borrow_mut().insert(code));
+    }
 }
 
 /// Registers the identity `key` of the tear-off entry `code` (a hash of the
@@ -514,7 +551,11 @@ fn tearoff_key(code: i64) -> i64 {
 /// generic function type): `==`, `hashCode` and `toString` see through it.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_register_instantiation(code: *const u8) {
-    INSTANTIATIONS.with(|s| s.borrow_mut().insert(code as usize as i64));
+    let code = code as usize as i64;
+    if INSTANTIATIONS.with(|s| s.borrow_mut().insert(code)) {
+        let mut noted = noted_tearoffs().write().unwrap_or_else(|e| e.into_inner());
+        noted.instantiations.insert(code);
+    }
 }
 
 /// The entry of an instantiation closure: the type argument tuple goes into
