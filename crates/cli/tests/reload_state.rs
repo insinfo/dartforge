@@ -602,6 +602,92 @@ fn cli_reloads_with_changed_fields() {
     );
 }
 
+/// A new version published at the end of an event, with finalizations ready (N280):
+/// they come after it and run its code, one with an argument of a class that gained a
+/// field before the one that it reads. `None` if the version arrived between an
+/// event and its finalizations, when nothing was ready.
+fn finalizations_across_a_reload(attempt: u32) -> Option<()> {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../target/tmp-reload-finalizers-{}-{attempt}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("fixture directory");
+    let input = dir.join("main.dart");
+    edit(&fixtures.join("reload_finalizers_v1.dart"), &input);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dartforge"))
+        .args(["reload", "--enable-asserts"])
+        .arg(&input)
+        .arg("--interval")
+        .arg("50")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("CLI");
+    let (tx, rx) = mpsc::channel();
+    let stdout = child.stdout.take().expect("stdout");
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let _ = tx.send(line.expect("line"));
+        }
+    });
+
+    // Until the second event of the new version.
+    let mut lines = Vec::new();
+    let mut new_events = 0;
+    while let Ok(line) = rx.recv_timeout(DEADLINE) {
+        if line.starts_with("event 3 v1") {
+            edit(&fixtures.join("reload_finalizers_v2.dart"), &input);
+        }
+        new_events += u32::from(line.starts_with("event ") && line.contains(" v2 "));
+        lines.push(line);
+        if new_events == 2 {
+            break;
+        }
+    }
+    let stderr = shut_down(
+        &mut child,
+        Some("generation 2: published into the running program"),
+    );
+    reader.join().expect("reader");
+    std::fs::remove_dir_all(&dir).expect("fixture cleanup");
+
+    assert_eq!(new_events, 2, "{lines:?}\n{stderr}");
+    let last_old = lines
+        .iter()
+        .rposition(|l| l.starts_with("event ") && l.contains(" v1 "))
+        .expect("an event of the first version");
+    let n: u32 = lines[last_old]
+        .split(' ')
+        .nth(1)
+        .and_then(|n| n.parse().ok())
+        .expect("number of the event");
+    let mut ready: Vec<&str> = lines[last_old + 1..]
+        .iter()
+        .take_while(|l| !l.starts_with("event "))
+        .map(String::as_str)
+        .collect();
+    ready.sort_unstable();
+    if ready.iter().any(|l| l.contains(" v1")) {
+        return None;
+    }
+    assert_eq!(
+        ready,
+        [format!("field {n} v2 null"), format!("text {n} v2")],
+        "{lines:?}\n{stderr}"
+    );
+    Some(())
+}
+
+#[test]
+fn cli_reloads_before_the_ready_finalizations() {
+    assert!(
+        (0..4).any(|attempt| finalizations_across_a_reload(attempt).is_some()),
+        "the finalizations ran before every publication"
+    );
+}
+
 /// Structural reload (J03): the signature of a top-level function and of a
 /// method changes (optional, named parameter). The functions get new stable
 /// entries and the new code calls them; the live object carries on.
