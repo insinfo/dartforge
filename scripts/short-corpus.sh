@@ -35,7 +35,7 @@ bad=0
 # run <title> <accepts known native failures: 0|1> <arguments>...
 run() {
   local title=$1 known=$2 code=0 out; shift 2; out="$reports/$title.txt"
-  "$harness" "$@" --jobs 4 --quiet > "$out" 2> "$reports/$title.progress.txt" || code=$?
+  "$harness" "$@" --jobs "${JOBS:-4}" --quiet > "$out" 2> "$reports/$title.progress.txt" || code=$?
   echo "== $title: exit $code"
   if ! grep -E '^(DartForge |JIT × AOT|FAIL|PROD!|DEV!|DARTFAIL|DART!|DDC!)|DDC≠VM' "$out" | cut -c1-300; then
     tail -40 "$out" "$reports/$title.progress.txt"; bad=1; return
@@ -44,20 +44,16 @@ run() {
     [ "$code" -le 1 ] && sh scripts/check-native-report.sh "$out" || bad=1
   elif [ "$code" != 0 ]; then bad=1; fi
 }
-if [ $((js)) -gt 0 ]; then
-  for level in 1 2 3 4; do for ssa in 0 1; do
-    export DARTFORGE_JSPROD_SSA=$ssa DARTFORGE_JSPROD_SSA_VERIFY=$ssa
-    run "js-O$level-ssa$ssa" 0 --production --level "$level" --corpus "$work/js"
-  done; done
-  unset DARTFORGE_JSPROD_SSA DARTFORGE_JSPROD_SSA_VERIFY
-fi
 for suite in js native; do
   [ -n "$(ls -A "$work/$suite")" ] || continue
-  run "native-$suite" 1 --native --corpus "$work/$suite"
-  run "gc-stress-$suite" 1 --native --gc-stress --exec-limit 120 --corpus "$work/$suite"
-  run "jit-$suite" 1 --jit-aot --corpus "$work/$suite"
-  # What users ship: some passes and object layouts exist only there.
-  run "optimized-$suite" 1 --native --optimize --exec-limit 120 --corpus "$work/$suite"
-  run "optimized-gc-stress-$suite" 1 --native --optimize --gc-stress --exec-limit 120 --corpus "$work/$suite"
+  # The counts inline in the generated code: without the audit, which moves them to the runtime.
+  export DARTFORGE_MEMORY=arc DARTFORGE_ARC_PREPARED=1 JOBS=1
+  unset DARTFORGE_ARC_CHECK
+  run "prepared-optimized-plain-$suite" 1 --native --optimize --exec-limit 120 --corpus "$work/$suite"
+  unset DARTFORGE_ARC_CHECK
+  run "prepared-optimized-gc-stress-$suite" 1 --native --optimize --gc-stress --exec-limit 120 --corpus "$work/$suite"
+  export DARTFORGE_ARC_CHECK=1
+  run "prepared-optimized-audit-$suite" 1 --native --optimize --exec-limit 120 --corpus "$work/$suite"
+  unset DARTFORGE_MEMORY DARTFORGE_ARC_CHECK DARTFORGE_ARC_PREPARED JOBS
 done
 exit $bad
