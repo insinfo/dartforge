@@ -1,6 +1,8 @@
 //! An error that the program does not catch, synchronous or asynchronous, ends
 //! it as in dart2js: the file installs no handler, and Node writes the text of
 //! the error with its stack trace, once, and exits with 1.
+//! The asynchronous ones reach the host as errors, and not as rejected
+//! promises, and the microtasks after them run.
 
 use std::process::Command;
 
@@ -72,6 +74,109 @@ fn uncaught_exceptions_reach_the_host() {
                 "{name} {level}: {stderr}"
             );
             assert!(!stderr.contains("Unhandled"), "{name} {level}: {stderr}");
+        }
+    }
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// The handlers of the host, before the program: what comes as an error, as
+/// `window.onerror` gets it, and what comes as a rejected promise.
+const HANDLERS: &str = "process.on('uncaughtException', (e, origin) => console.log(origin + ': ' + e.message.split('\\n')[0]));
+process.on('unhandledRejection', (e) => console.log('rejection: ' + e.message.split('\\n')[0]));
+";
+
+/// The same of a page, which has `reportError`.
+const PAGE: &str = "globalThis.reportError = (e) => console.log('uncaughtException: ' + e.message.split('\\n')[0]);
+";
+
+/// A page that takes `reportError` away after the first error.
+const TAKEN: &str = "globalThis.reportError = (e) => { delete globalThis.reportError; console.log('uncaughtException: ' + e.message.split('\\n')[0]); };
+";
+
+/// A page that gets `reportError` only after the first error.
+const GIVEN: &str = "process.once('uncaughtException', () => { globalThis.reportError = (e) => console.log('reported: ' + e.message); });
+";
+
+const ASYNCHRONOUS: &str = "import 'dart:async';
+
+Future<void> late(String text) async {
+  await null;
+  throw text;
+}
+
+void main() {
+  scheduleMicrotask(() => throw 'microtask');
+  scheduleMicrotask(() => print('the next microtask'));
+  late('body');
+  Future<void>.error(StateError('future'));
+  Future<int>(() => 1).then((_) => throw ArgumentError('then'));
+  Completer<void>().completeError('completer');
+  Stream<int>.error('stream').listen(print);
+  Timer(Duration.zero, () => throw 'timer');
+  runZonedGuarded(() {
+    scheduleMicrotask(() => throw 'zone');
+  }, (error, _) => print('caught: $error'));
+  Timer(const Duration(milliseconds: 20), () => print('end'));
+}
+";
+
+/// The lines of the page compiled by dart2js, in this order.
+const EXPECTED: &str = "uncaughtException: microtask
+the next microtask
+uncaughtException: body
+uncaughtException: Bad state: future
+uncaughtException: completer
+uncaughtException: stream
+caught: zone
+uncaughtException: Invalid argument(s): then
+uncaughtException: timer
+end
+";
+
+#[test]
+#[ignore = "requires the Dart SDK sources and Node on PATH"]
+fn asynchronous_errors_are_no_rejected_promises() {
+    let directory = std::env::temp_dir().join(format!(
+        "dartforge-asynchronous-errors-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("asynchronous.dart");
+    std::fs::write(&source, ASYNCHRONOUS).unwrap();
+    std::fs::write(directory.join("handlers.cjs"), HANDLERS).unwrap();
+    for (name, page) in [("page", PAGE), ("taken", TAKEN), ("given", GIVEN)] {
+        let file = directory.join(format!("{name}.cjs"));
+        std::fs::write(file, format!("{HANDLERS}{page}")).unwrap();
+    }
+    for level in ["-O1", "-O2", "-O3", "-O4"] {
+        let compile = Command::new(env!("CARGO_BIN_EXE_dartforge-jsprod"))
+            .arg(&source)
+            .arg("-o")
+            .arg(directory.join("out.js"))
+            .arg(level)
+            .output()
+            .unwrap();
+        assert!(
+            compile.status.success(),
+            "{level}: {}",
+            String::from_utf8_lossy(&compile.stderr)
+        );
+        for handlers in ["handlers", "page", "taken", "given"] {
+            let run = Command::new("node")
+                .args(["-r", &format!("./{handlers}.cjs"), "out.js"])
+                .current_dir(&directory)
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
+                EXPECTED,
+                "{level} {handlers}: {}",
+                String::from_utf8_lossy(&run.stderr)
+            );
         }
     }
     std::fs::remove_dir_all(directory).unwrap();

@@ -1298,6 +1298,74 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
         "    } else if (value is Future<T>) {\n      assert(!_future._isComplete);\n      _future._chainFuture(value);\n    } else {\n      _future._completeWithValue(value);\n    }\n",
         "    } else if (value is Future && value is Future<T>) {\n      assert(!_future._isComplete);\n      _future._chainFuture(value);\n    } else {\n      _future._completeWithValue(unsafeCast<T>(value));\n    }\n",
     ),
+    // The turn of the microtasks of Dart: a promise catches the error that the
+    // program does not, and the page gets `unhandledrejection`. Here the error
+    // goes to `window.onerror` before the next turn, as in dart2js. Of a page,
+    // `reportError` does it, because the turn of a promise costs a tenth of the
+    // one of `queueMicrotask` in Chrome; Node only has the latter. The choice
+    // and the function of the turn are made once, as the callback is always
+    // `_startMicrotaskLoop`. When the page takes `reportError` away later, the
+    // next turn is already in the queue: it lets the error go first.
+    (
+        Some("DARTFORGE_JSPROD_QUEUE_MICROTASK"),
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        r#"    return _scheduleImmediateWithPromise;
+"#,
+        r#"    return unsafeCast(JS('', '''((host, loop) => {
+      if (!host.reportError && host.queueMicrotask) {
+        return () => { host.queueMicrotask(loop); };
+      }
+      const resolved = host.Promise.resolve(null);
+      let turn = loop;
+      const run = () => {
+        try {
+          turn();
+        } catch (e) {
+          if (host.reportError) {
+            host.reportError(e);
+          } else if (host.queueMicrotask) {
+            turn = () => { turn = loop; resolved.then(run); };
+            host.queueMicrotask(() => { turn = loop; throw e; });
+          } else {
+            host.setTimeout(() => { throw e; });
+          }
+        }
+      };
+      return () => { resolved.then(run); };
+    })(#, #)''', dart.global_, _startMicrotaskLoop));
+"#,
+    ),
+    // The loop is one function value, not one for each turn.
+    (
+        Some("DARTFORGE_JSPROD_QUEUE_MICROTASK"),
+        "async/schedule_microtask.dart",
+        r#"void _startMicrotaskLoop() {
+"#,
+        r#"void Function()? _loop;
+
+void _startMicrotaskLoop() {
+"#,
+    ),
+    (
+        Some("DARTFORGE_JSPROD_QUEUE_MICROTASK"),
+        "async/schedule_microtask.dart",
+        r#"    if (_nextCallback != null) {
+      _AsyncRun._scheduleImmediate(_startMicrotaskLoop);
+"#,
+        r#"    if (_nextCallback != null) {
+      _AsyncRun._scheduleImmediate(_loop ??= _startMicrotaskLoop);
+"#,
+    ),
+    (
+        Some("DARTFORGE_JSPROD_QUEUE_MICROTASK"),
+        "async/schedule_microtask.dart",
+        r#"    if (!_isInCallbackLoop) {
+      _AsyncRun._scheduleImmediate(_startMicrotaskLoop);
+"#,
+        r#"    if (!_isInCallbackLoop) {
+      _AsyncRun._scheduleImmediate(_loop ??= _startMicrotaskLoop);
+"#,
+    ),
     // The two callbacks of an `await` depend only on the body of the
     // `async` invocation: they are made on its first `await` and kept on the
     // body function, instead of two closures (with their rti) per `await`
