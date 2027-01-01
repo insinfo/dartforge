@@ -30,7 +30,8 @@
 use crate::body::FnEmitter;
 use dartforge_diagnostics::Span;
 use dartforge_frontend::ast::{
-    AssignOp, BinaryOp, ExprId, ExprKind, ForInTarget, ForInit, StmtKind, UnaryOp,
+    AssignOp, BinaryOp, CollectionElement, ExprId, ExprKind, ForInTarget, ForInit, StmtKind,
+    UnaryOp, VariableList,
 };
 use dartforge_intern::SymbolId;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -68,6 +69,57 @@ enum Write {
     Keeps(Option<ExprId>),
     /// Can be negative.
     Doubtful,
+}
+
+/// The variables of a declaration statement or of the header of a `for`.
+fn declare_list(
+    list: &VariableList,
+    declared: &mut HashMap<SymbolId, usize>,
+    writes: &mut Vec<(SymbolId, Write)>,
+) {
+    for v in list.variables.iter() {
+        *declared.entry(v.name.sym).or_default() += 1;
+        if list.late {
+            writes.push((v.name.sym, Write::Doubtful));
+        } else if let Some(i) = v.initializer {
+            writes.push((v.name.sym, Write::Value(i)));
+        }
+    }
+}
+
+/// The loops of the collection element `el`, which are not statements: what
+/// they declare and write, as [`StmtKind::For`] and [`StmtKind::ForIn`] do.
+/// False when a loop writes something other than a variable of its own.
+fn element_loops(
+    el: &CollectionElement,
+    declared: &mut HashMap<SymbolId, usize>,
+    writes: &mut Vec<(SymbolId, Write)>,
+) -> bool {
+    match el {
+        CollectionElement::If { then, else_, .. } => {
+            element_loops(then, declared, writes)
+                && else_
+                    .as_ref()
+                    .is_none_or(|e| element_loops(e, declared, writes))
+        }
+        CollectionElement::For { init, body, .. } => {
+            match init {
+                Some(ForInit::Variables(list)) => declare_list(list, declared, writes),
+                Some(ForInit::Pattern { .. }) => return false,
+                Some(ForInit::Expression(_)) | None => {}
+            }
+            element_loops(body, declared, writes)
+        }
+        CollectionElement::ForIn { target, body, .. } => {
+            let ForInTarget::Declared { name, .. } = target else {
+                return false;
+            };
+            *declared.entry(name.sym).or_default() += 1;
+            writes.push((name.sym, Write::Doubtful));
+            element_loops(body, declared, writes)
+        }
+        _ => true,
+    }
 }
 
 impl FnEmitter<'_, '_> {
@@ -157,14 +209,7 @@ impl FnEmitter<'_, '_> {
                 _ => None,
             };
             if let Some(list) = list {
-                for v in list.variables.iter() {
-                    *declared.entry(v.name.sym).or_default() += 1;
-                    if list.late {
-                        writes.push((v.name.sym, Write::Doubtful));
-                    } else if let Some(i) = v.initializer {
-                        writes.push((v.name.sym, Write::Value(i)));
-                    }
-                }
+                declare_list(list, &mut declared, &mut writes);
             }
         }
         for e in ast.exprs.iter().filter(|e| inside(e.span)) {
@@ -172,6 +217,13 @@ impl FnEmitter<'_, '_> {
                 ExprKind::FunctionExpression(_)
                 | ExprKind::PatternAssign { .. }
                 | ExprKind::Switch { .. } => return HashSet::default(),
+                ExprKind::List { elements, .. } | ExprKind::SetOrMap { elements, .. } => {
+                    for el in elements.iter() {
+                        if !element_loops(el, &mut declared, &mut writes) {
+                            return HashSet::default();
+                        }
+                    }
+                }
                 // A foreign intrinsic (`JS('', '# = …', x)`) can write a local
                 // the AST does not show as written.
                 ExprKind::Call { target, .. }

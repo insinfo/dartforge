@@ -13,7 +13,7 @@ use crate::hir::*;
 use dartforge_frontend::ast::BinaryOp;
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
-    fn is_numeric_scalar(t: Type) -> bool {
+    pub(super) fn is_numeric_scalar(t: Type) -> bool {
         matches!(t, Type::I64 | Type::F64)
     }
 

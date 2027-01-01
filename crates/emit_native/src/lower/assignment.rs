@@ -732,29 +732,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                             let v = self.combine(ast, op, cur, value);
                             return self.store_global(vid, v, span);
                         }
-                        Some(Resolved::ExtensionMember { member, .. })
-                            if self.ctx.program.functions[member.0 as usize].kind
-                                == FunctionKind::Setter =>
-                        {
-                            let e = self.ctx.program.functions[member.0 as usize]
-                                .extension
-                                .expect("extension");
-                            let getter = self.ctx.program.extensions[e.0 as usize]
-                                .static_members
-                                .get(&name.sym)
-                                .copied();
-                            let cur = match (composite, getter) {
-                                (true, Some(g)) => {
-                                    Some(self.call_direct(g.0 as usize, None, Vec::new()))
-                                }
-                                (true, None) => {
-                                    return self.unsupported("read without a static getter", span);
-                                }
-                                _ => None,
-                            };
-                            let v = self.combine(ast, op, cur, value);
-                            self.call_direct(member.0 as usize, None, vec![v.clone()]);
-                            return v;
+                        Some(Resolved::ExtensionMember { member, .. }) => {
+                            return self
+                                .assign_extension_static(member, name.sym, ast, op, value, span);
                         }
                         _ => {
                             let n = self.ctx.symbol_name(name.sym).to_string();

@@ -278,6 +278,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                 }
             }
+            // `a?[0](x)`, `a?.f(x)(y)`, `a?.f!(x)`: the call is a selector of
+            // the chain, which skips it (and its arguments) when `a` is null.
+            _ if crate::expr::null_shorted(self.ast(), target) => {
+                let (fjs, fty, guards) = self.emit_target(target);
+                let (r, rt) = self.emit_fn_value_call(&fjs, &fty.non_null(), arguments, expected);
+                (r, rt, guards)
+            }
             _ => {
                 let (fjs, fty) = self.emit_expr(target, None);
                 let (r, rt) = self.emit_fn_value_call(&fjs, &fty, arguments, expected);
