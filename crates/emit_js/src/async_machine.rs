@@ -537,61 +537,62 @@ impl Lower<'_> {
             _ => loops,
         };
         let in_exprs = self.plan_exprs(&exprs, loops_in)?;
-        Ok(in_exprs
-            || match s {
-                Statement::BlockStatement(b) => self.plan(&b.body, loops)?,
-                Statement::IfStatement(i) => {
-                    let a = self.plan_stmt(&i.consequent, loops)?;
-                    let b = match &i.alternate {
-                        Some(e) => self.plan_stmt(e, loops)?,
-                        None => false,
-                    };
-                    a || b
+        // Both are visited whatever the other finds.
+        let in_body = match s {
+            Statement::BlockStatement(b) => self.plan(&b.body, loops)?,
+            Statement::IfStatement(i) => {
+                let a = self.plan_stmt(&i.consequent, loops)?;
+                let b = match &i.alternate {
+                    Some(e) => self.plan_stmt(e, loops)?,
+                    None => false,
+                };
+                a || b
+            }
+            Statement::WhileStatement(w) => self.plan_stmt(&w.body, loops + 1)?,
+            Statement::DoWhileStatement(w) => self.plan_stmt(&w.body, loops + 1)?,
+            Statement::ForStatement(f) => {
+                if let Some(ForStatementInit::VariableDeclaration(d)) = &f.init {
+                    self.plan_decl(d, loops + 1)?;
                 }
-                Statement::WhileStatement(w) => self.plan_stmt(&w.body, loops + 1)?,
-                Statement::DoWhileStatement(w) => self.plan_stmt(&w.body, loops + 1)?,
-                Statement::ForStatement(f) => {
-                    if let Some(ForStatementInit::VariableDeclaration(d)) = &f.init {
-                        self.plan_decl(d, loops + 1)?;
-                    }
-                    self.plan_stmt(&f.body, loops + 1)?
+                self.plan_stmt(&f.body, loops + 1)?
+            }
+            Statement::ForOfStatement(f) => {
+                if f.r#await {
+                    return Err("for await");
                 }
-                Statement::ForOfStatement(f) => {
-                    if f.r#await {
-                        return Err("for await");
-                    }
-                    if let ForStatementLeft::VariableDeclaration(d) = &f.left {
-                        self.plan_decl(d, loops + 1)?;
-                    }
-                    self.plan_stmt(&f.body, loops + 1)?
+                if let ForStatementLeft::VariableDeclaration(d) = &f.left {
+                    self.plan_decl(d, loops + 1)?;
                 }
-                Statement::LabeledStatement(l) => self.plan_stmt(&l.body, loops)?,
-                Statement::SwitchStatement(sw) => {
-                    let mut t = false;
-                    for c in &sw.cases {
-                        t |= self.plan(&c.consequent, loops)?;
-                    }
-                    t
+                self.plan_stmt(&f.body, loops + 1)?
+            }
+            Statement::LabeledStatement(l) => self.plan_stmt(&l.body, loops)?,
+            Statement::SwitchStatement(sw) => {
+                let mut t = false;
+                for c in &sw.cases {
+                    t |= self.plan(&c.consequent, loops)?;
                 }
-                Statement::TryStatement(t) => {
-                    self.try_starts.push(t.span.start);
-                    self.plan(&t.block.body, loops)?;
-                    if let Some(h) = &t.handler {
-                        if let Some(p) = &h.param {
-                            self.hoist(&p.pattern, loops)?;
-                        }
-                        self.plan(&h.body.body, loops)?;
+                t
+            }
+            Statement::TryStatement(t) => {
+                self.try_starts.push(t.span.start);
+                self.plan(&t.block.body, loops)?;
+                if let Some(h) = &t.handler {
+                    if let Some(p) = &h.param {
+                        self.hoist(&p.pattern, loops)?;
                     }
-                    if let Some(f) = &t.finalizer {
-                        self.plan(&f.body, loops)?;
-                    }
-                    true
+                    self.plan(&h.body.body, loops)?;
                 }
-                Statement::ExpressionStatement(_)
-                | Statement::ReturnStatement(_)
-                | Statement::ThrowStatement(_) => false,
-                _ => return Err("statement kind"),
-            })
+                if let Some(f) = &t.finalizer {
+                    self.plan(&f.body, loops)?;
+                }
+                true
+            }
+            Statement::ExpressionStatement(_)
+            | Statement::ReturnStatement(_)
+            | Statement::ThrowStatement(_) => false,
+            _ => return Err("statement kind"),
+        };
+        Ok(in_exprs || in_body)
     }
 
     // ------------------------------------------------------------ emission
@@ -1979,6 +1980,16 @@ mod tests {
         assert!(!out.contains("function*"), "{out}");
         assert!(out.contains("t$t$2.push(t$res);"), "{out}");
         assert!(out.contains("f(t$t$1);"), "{out}");
+    }
+
+    #[test]
+    fn a_try_in_the_test_does_not_hide_the_body() {
+        let out = lower(
+            "if ((yield* (function*() {\ntry {\n  return (yield f());\n} finally {\n  g();\n}\n}).call(this))) {\n  let y = (yield h());\n  try {\n    (yield y);\n  } catch (e) {\n    k(e);\n  }\n}\n",
+        )
+        .unwrap();
+        assert!(out.contains(", y"), "{out}");
+        assert!(out.contains("t$handler = "), "{out}");
     }
 
     #[test]
