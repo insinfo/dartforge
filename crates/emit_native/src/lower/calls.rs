@@ -141,12 +141,31 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             // Top-level function, implicit member (`m()` = `this.m()`) or
             // static: through the resolved element of the target.
             if let Some(Resolved::ExtensionMember { member, .. }) = resolved {
-                let evaluated = self.evaluate_args(ast, &arguments.args);
+                let f = &self.ctx.program.functions[member.0 as usize];
+                let static_ = f.static_;
+                let method = f.kind == dartforge_elements::model::FunctionKind::Function
+                    && f.variable.is_none();
+                // A static getter or field of the extension: its value is read
+                // before the arguments, then called.
+                if static_ && !method {
+                    let v = self.read_static_member(MemberRef::Function(member), expr.span);
+                    let evaluated = self.evaluate_args(ast, &arguments.args);
+                    return self.call_function_value(v, &evaluated);
+                }
                 let this = self
                     .this_param
                     .clone()
                     .unwrap_or(Operand::Constant(Constant::Null));
                 let receiver = self.implicit_receiver();
+                // An instance getter, as in `this.g(…)` ([`Self::call_extension_member`]).
+                if !method {
+                    self.extension_access = Some(ExtensionSite::Expression(*target));
+                    let v = self.read_extension(this, member.0 as usize, receiver, expr.span);
+                    self.extension_access = None;
+                    let evaluated = self.evaluate_args(ast, &arguments.args);
+                    return self.call_function_value(v, &evaluated);
+                }
+                let evaluated = self.evaluate_args(ast, &arguments.args);
                 self.extension_access = Some(ExtensionSite::Expression(*target));
                 return self.call_extension(
                     this,
