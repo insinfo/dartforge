@@ -826,7 +826,8 @@
               "_FSEventStreamFileSystemWatcher",
               "_FileSystemWatcher._closeWatcher",
               "_FileSystemWatcher._destroyWatch",
-              "_FileSystemWatcher._readEvents"
+              "_FileSystemWatcher._readEvents",
+              "_MultiplexingFileSystemWatcher._startWatching"
             ]
           }
         },

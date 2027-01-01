@@ -1106,6 +1106,11 @@
     {
       "library": "dart:io",
       "role": 3,
+      "source_blake3": "66c36fbd130ce6b6e2f39ffe2bb6827793d041e0d0f591b9cb6ca3614ef02475"
+    },
+    {
+      "library": "dart:io",
+      "role": 3,
       "source_blake3": "81dffbffa9dd66cac95523e9056e5a41adf1158b9a206e32854c4452c5d1fe5e"
     },
     {
@@ -1122,11 +1127,6 @@
       "library": "dart:io",
       "role": 3,
       "source_blake3": "d47a83ad430a92881f82268d8f14b3bf829ee86d9adea8f5a0540ea80809943d"
-    },
-    {
-      "library": "dart:io",
-      "role": 3,
-      "source_blake3": "d790313602315cfbeac971d0ebe7549b228135ea820aff5c1ccca673bdea7b8d"
     },
     {
       "library": "dart:io",

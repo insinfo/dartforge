@@ -46,7 +46,9 @@
 //! * `// sdk-3.14: <header>` — that header, for a reference SDK of 3.14 or
 //!   later only ([`read_header_for`]); its `erro-de-compilacao` is a program
 //!   that the earlier compilers accept, and `vm-right` says that the VM is the
-//!   reference again: the defect of the `vm-wrong` or `sdk-wrong` was fixed;
+//!   reference again: the defect of the `vm-wrong` or `sdk-wrong` was fixed.
+//!   `// sdk-3.14 linux: <header>` is that header on Linux only (`windows` and
+//!   `macos` too), for a defect that the VM of the other systems does not have;
 //! * `// diverge-hosts: reason` — the WebAssembly hosts (the browser and the
 //!   executor) print, by definition of the host ABI, different things: the
 //!   browser cross-check (`DARTFORGE_BROWSER`) does not apply.
@@ -195,8 +197,13 @@ pub fn read_header(source: &str) -> Header {
 /// Reads the harness headers for the reference SDK `sdk`. `// sdk-3.14: <header>`
 /// is a header that only an SDK of that version or later reads; one about the
 /// reference (`diverge-ddc`, `ddc-wrong`, `vm-wrong`, `sdk-wrong`, `vm-right`) then
-/// takes the place of those without a version.
+/// takes the place of those without a version. With a system after the version
+/// (`// sdk-3.14 linux:`), only on that one.
 pub fn read_header_for(source: &str, sdk: LanguageVersion) -> Header {
+    read_header_on(source, sdk, std::env::consts::OS)
+}
+
+fn read_header_on(source: &str, sdk: LanguageVersion, system: &str) -> Header {
     let mut c = Header::default();
     let mut lines: Vec<&str> = Vec::new();
     let mut later: Vec<&str> = Vec::new();
@@ -208,9 +215,13 @@ pub fn read_header_for(source: &str, sdk: LanguageVersion) -> Header {
         let rest = rest.trim_start();
         let versioned = (rest.strip_prefix("sdk-"))
             .and_then(|r| r.split_once(':'))
-            .and_then(|(v, header)| Some((LanguageVersion::parse(v)?, header.trim_start())));
+            .and_then(|(when, header)| {
+                let (v, on) = when.split_once(' ').unwrap_or((when, system));
+                let v = LanguageVersion::parse(v)?;
+                Some((v <= sdk && on.trim() == system, header.trim_start()))
+            });
         match versioned {
-            Some((v, header)) if v <= sdk => later.push(header),
+            Some((true, header)) => later.push(header),
             Some((_, header)) => {
                 c.expected_later |=
                     header.starts_with("vm-wrong:") || header.starts_with("sdk-wrong:");
@@ -709,6 +720,24 @@ mod tests {
             assert_eq!(new.ddc_wrong, None);
             assert_eq!(new.vm_wrong, Some("no check".into()));
             assert!(new.compile_error && !new.expected_later);
+        }
+    }
+
+    /// A defect of one system: elsewhere the VM is the reference, and the expected
+    /// output next to the program is not an orphan.
+    #[test]
+    fn a_header_of_a_later_sdk_on_one_system() {
+        let source = "// sdk-3.14 linux: vm-wrong: never ends\nvoid main() {}";
+        let (old, new) = (LanguageVersion::FLOOR, LanguageVersion::new(3, 14));
+        let here = read_header_on(source, new, "linux");
+        assert_eq!(here.vm_wrong, Some("never ends".into()));
+        assert!(!here.expected_later);
+        for other in [
+            read_header_on(source, new, "macos"),
+            read_header_on(source, old, "linux"),
+        ] {
+            assert_eq!(other.vm_wrong, None);
+            assert!(other.expected_later);
         }
     }
 

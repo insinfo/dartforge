@@ -18,6 +18,23 @@ abstract class _FileSystemWatcher {
   external static void _destroyWatch(ffi.Pointer<ffi.Void> pathId);
 }
 
+abstract class _MultiplexingFileSystemWatcher extends _FileSystemWatcher {
+  /// A path that cannot be watched does not leave the watcher running without one
+  /// (UP137): the program would never end.
+  @override
+  _WatchedPath _startWatching(String path, int events, bool recursive) {
+    _ensureWatcherIsRunning();
+    final int pathId;
+    try {
+      pathId = super._watchPath(path, events, recursive);
+    } catch (_) {
+      if (_watchedPaths.isEmpty) _stopWatcher();
+      rethrow;
+    }
+    return _watchedPaths[pathId] ??= _WatchedPath(pathId, path, events);
+  }
+}
+
 /// macOS: the VM of 3.14 posts the events to a port. Here the runtime writes those
 /// of each path to a pipe, read like the handle of a path on Windows.
 class _FSEventStreamFileSystemWatcher extends _MultiplexingFileSystemWatcher {
