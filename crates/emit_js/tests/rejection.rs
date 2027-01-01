@@ -489,7 +489,7 @@ fn ambiguous_names() {
         expected.push((file.to_string_lossy().into_owned(), refused, snippet));
         files.push(file);
     }
-    let found = errors(&files, true);
+    let found = errors(&files, &default_sdk(), true);
     for (file, refused, snippet) in expected {
         let ours: Vec<&CompileError> = found.iter().filter(|e| e.file == file).collect();
         let headlines: Vec<String> = ours.iter().map(|e| e.headline()).collect();
