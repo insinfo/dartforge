@@ -1541,7 +1541,19 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         ),
         (
             "dart.applyExtension = function applyExtension(name, nativeObject) {\n",
-            "dart.applyExtension = function applyExtension(name, nativeObject) {\n  if (nativeObject[dart._extensionType] != null || dart._nativeClassByTag(nativeObject) != null) return;\n",
+            "dart.applyExtension = function applyExtension(name, nativeObject) {\n  if (dart._nativeClassByTag(nativeObject) != null || nativeObject[dart._extensionType] != null) return;\n",
+        ),
+        (
+            "  dart._applyExtension(jsType, dartExtType);\n};\ndart.applyExtensionForTesting",
+            "  dart._applyExtension(jsType, dartExtType);\n  dart._nativeClassByTag.registered(jsType, dartExtType);\n};\ndart.applyExtensionForTesting",
+        ),
+        (
+            "$filesystem]() {\n    return this.filesystem;",
+            "$filesystem]() {\n    let value = this.filesystem;\n    if (value != null) dart._nativeClassByTag(value);\n    return value;",
+        ),
+        (
+            "    return this.root;\n  }\n};\ndart.addRtiResources(html$.FileSystem,",
+            "    let value = this.root;\n    if (value != null) dart._nativeClassByTag(value);\n    return value;\n  }\n};\ndart.addRtiResources(html$.FileSystem,",
         ),
         (
             "          if (classRef == null) classRef = _interceptors.LegacyJavaScriptObject;",
