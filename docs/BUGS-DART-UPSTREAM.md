@@ -128,7 +128,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP113 | VM e dart2js | resultado errado sem aviso | um registro comparado com ele mesmo responde `true` sem comparar os campos; com um campo `double.nan`, ou com um `==` que responde `false`, a documentação de `Record.==` pede `false` | continua no 3.14.5 | não buscado |
 | UP114 | Compilador comum (CFE) | programa válido recusado | por prefixo `deferred`, recusa `p.C<int>.named` e aceita `p.C.named<int>`, que é inválido | continua no 3.14.5 | — |
 | UP120 | VM | resultado errado sem aviso | um `int` comparado com um `double` é arredondado antes: `9007199254740993 == 9007199254740992.0` responde `true` e `>` responde `false`; a documentação de `num` pede o valor numérico | continua no 3.14.5 | não buscado |
-| UP125 | dart2js | programa válido derruba o compilador | `continue` para o rótulo de um `case`, de dentro de um `try` do mesmo `switch`, com `finally` ou com `catch` | continua no 3.14.5 | — |
+| UP125 | dart2js | programa válido derruba o compilador | `continue` para o rótulo de um `case`, de dentro de um `try` do mesmo `switch`, com `finally` ou com `catch`, ou do próprio bloco `finally` ou `catch` | continua no 3.14.5 | — |
 | UP126 | dart2js | programa válido derruba o compilador | chamada dinâmica de um método genérico cujo limite é o parâmetro de tipo da classe, quando o método também é lido como valor | continua no 3.14.5 | — |
 | UP127 | VM | resultado errado sem aviso | `Map.identity`, `Set.identity` e `HashMap` recebidos numa mensagem de isolate não acham as próprias chaves | continua no 3.14.5 | — |
 | UP131 | VM | erro diferente por modo | `l[i] = v` numa lista comum, com `i` que não cabe em 63 bits com sinal (`1 << 62`), lança `ArgumentError` em `dart run` e `RangeError` no executável e na leitura `l[i]` | continua no 3.14.5 | não buscado |
@@ -2330,7 +2330,7 @@ void main() {
 
 - **Expected:** Prints `finally` and `next`, as the VM 3.6.2 and 3.14.5 do.
 - **Actual:** `dart compile js` 3.6.2 and 3.14.5 stop with "The compiler crashed: Null check operator used on a null value", in `KernelSsaGraphBuilder.visitContinueSwitchStatement`, called from `visitTryFinally`.
-- **Notes:** A `try` with a `catch` and no `finally` crashes the same way. `continue` with the label of a loop compiles.
+- **Notes:** A `try` with a `catch` and no `finally` crashes the same way, and so does a `continue next` in the `finally` or `catch` block itself. `continue` with the label of a loop compiles.
 - *Origem:* 31/12/2026, um programa da rodada 3 (r52). O dartforge compila. Caso: `corpus/js/934`.
 
 ### UP126
