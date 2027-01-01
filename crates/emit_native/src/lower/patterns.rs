@@ -1042,7 +1042,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// is a direct constant of that same enum, without a guard — except a
     /// `default`, which must be the last clause so that its position in the
     /// sequential matching does not matter. A repeated constant keeps its
-    /// first case, as the sequential tests would. Under ARC, and with
+    /// first case, as the sequential tests would. Under ARC, in a program that
+    /// can be reloaded (`Context::reloadable`), and with
     /// `DARTFORGE_NO_ENUM_PATTERN_IDENTITY=1`, the general path.
     fn enum_switch_plan(
         &mut self,
@@ -1050,7 +1051,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         value: ExprId,
         cases: &[ast::SwitchCase],
     ) -> Option<EnumSwitchPlan> {
-        if cases.is_empty() || self.ctx.arc_memory || !self.ctx.enum_pattern_identity_enabled {
+        if cases.is_empty()
+            || self.ctx.arc_memory
+            || !self.ctx.enum_pattern_identity_enabled
+            || self.ctx.reloadable
+        {
             return None;
         }
         let dartforge_types::table::Type::Interface {

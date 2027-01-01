@@ -94,6 +94,10 @@ pub struct Context<'a> {
     /// the platform constants of the target fold (`lower/platform.rs`).
     /// Development and the JIT read them at run time.
     pub production: bool,
+    /// The program of the JIT, whose code may outlive a reload: a function that the
+    /// new text removed keeps its old body, and an enum value keeps its identity
+    /// but takes the index of the new text.
+    pub reloadable: bool,
     /// Per library: the body of its functions is compiled (the program's;
     /// with [`Context::with_source_sdk`], also those of the source SDK).
     pub compiled: Vec<bool>,
@@ -464,6 +468,7 @@ impl<'a> Context<'a> {
             library_support: std::collections::HashMap::new(),
             since_3_14: false,
             production: false,
+            reloadable: false,
             compiled: program.libraries.iter().map(|l| !l.is_sdk).collect(),
             in_module: program.libraries.iter().map(|l| !l.is_sdk).collect(),
             from_source: std::collections::HashSet::new(),

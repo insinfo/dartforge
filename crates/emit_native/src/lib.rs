@@ -822,6 +822,7 @@ fn emit_ir_internal(
     // Production (`--optimize`): the platform constants of the target fold
     // (`lower/platform.rs`); development and the JIT read them at run time.
     ctx.production = options.optimize;
+    ctx.reloadable = !prune;
     ctx.te = te;
     if options.debug {
         ctx.link_debug();

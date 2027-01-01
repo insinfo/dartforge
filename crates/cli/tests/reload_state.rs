@@ -521,6 +521,13 @@ fn cli_constants_follow_the_edit() {
     );
 }
 
+/// A function that left the program chooses by the value of the enum, not by the
+/// index that the new text gives to it.
+#[test]
+fn cli_a_removed_function_still_chooses_by_the_enum_value() {
+    check_live_versions("enums", &["v1 [LRT, LRT] 0", "v2 [LRT, LRT] 2"]);
+}
+
 /// Structural reload (J03): a removed field, a new nullable field (before an
 /// existing one) and a new `late` field with an initializer. The live object
 /// migrates by name: `valor` carries on, `rotulo` is `null` and `dobro` runs
