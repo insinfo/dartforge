@@ -32,10 +32,10 @@
 use super::operands::operands;
 use crate::hir::*;
 use dartforge_runtime::layout::STACK_SLACK;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The most that a chain of calls without a check may take, in bytes.
-const UNCHECKED_CHAIN: usize = 48 * 1024;
+pub(super) const UNCHECKED_CHAIN: usize = 48 * 1024;
 /// The largest frame that a check may leave out, in bytes.
 pub(crate) const OWN_FRAME: usize = 48 * 1024;
 /// The most that LLVM adds to a frame with the bodies it copies into it, in bytes.
@@ -54,19 +54,26 @@ const _: () = assert!(UNCHECKED_CHAIN + OWN_FRAME + INLINED + 88 * 1024 <= STACK
 /// measured take less than a third of it. The ones that take more than all of it
 /// have [`INLINED`] bodies.
 pub(crate) fn frame(func: &Function) -> usize {
-    let value = |ty: &Type| match ty {
+    let parameters: usize = func.params.iter().map(|(_, _, ty)| value(ty)).sum();
+    256 + parameters + values(func.blocks.iter().flat_map(|b| &b.instructions))
+}
+
+/// What a value of the type takes in a frame.
+fn value(ty: &Type) -> usize {
+    match ty {
         Type::Void => 0,
         Type::Ref => 24,
         t if t.is_vector() => 32,
         _ => 16,
-    };
-    let mut bytes = 256
-        + func
-            .params
-            .iter()
-            .map(|(_, _, ty)| value(ty))
-            .sum::<usize>();
-    for (_, inst, ty) in func.blocks.iter().flat_map(|b| &b.instructions) {
+    }
+}
+
+/// What the values of these instructions take in the frame of a function ([`frame`]).
+pub(super) fn values<'a>(
+    instructions: impl Iterator<Item = &'a (ValueId, Instruction, Type)>,
+) -> usize {
+    let mut bytes = 0;
+    for (_, inst, ty) in instructions {
         bytes += value(ty);
         let mut arguments = 0;
         operands(inst, &mut |_| arguments += 1);
@@ -80,6 +87,33 @@ pub(crate) fn frame(func: &Function) -> usize {
 /// Marks the functions (`Module::checks_deep_stack`) that need too much stack to
 /// be called without a check, themselves and what they call directly.
 pub(super) fn mark(module: &mut Module) {
+    let (marked, _) = measure(module, None);
+    if std::env::var_os("DARTFORGE_STACK_REPORT").is_some() {
+        for f in &module.functions {
+            let mark = if marked.contains(&f.symbol) {
+                "deep"
+            } else {
+                ""
+            };
+            eprintln!("dartforge: stack {} {} {mark}", f.symbol, frame(f));
+        }
+    }
+    module.checks_deep_stack = marked;
+}
+
+/// The stack that each function takes, with what it calls, down to the next check,
+/// after the passes that follow [`mark`]. The bodies copied into a function may take
+/// its estimate over the limit, and it checks nothing for that: what counts is the
+/// mark it has, and without one it takes no more than it did then, the limit.
+pub(super) fn chains(module: &Module) -> HashMap<String, usize> {
+    let (_, chain) = measure(module, Some(&module.checks_deep_stack));
+    let symbols = module.functions.iter().map(|f| f.symbol.clone());
+    symbols.zip(chain).collect()
+}
+
+/// The functions to mark, and the chain without a check from each one down. With
+/// `marks`, those are the functions marked.
+fn measure(module: &Module, marks: Option<&HashSet<String>>) -> (HashSet<String>, Vec<usize>) {
     let index: HashMap<&str, usize> = (module.functions.iter().enumerate())
         .map(|(k, f)| (f.symbol.as_str(), k))
         .collect();
@@ -97,14 +131,20 @@ pub(super) fn mark(module: &mut Module) {
     // those it calls; its functions, in a cycle now, are one after the other in
     // the chain that is left if a pass removes the cycle.
     let mut chain = vec![0usize; edges.len()];
-    let mut marked = std::collections::HashSet::new();
+    let mut marked = HashSet::new();
     for component in super::scc::components(&edges) {
         let own: usize = component.iter().map(|&k| frame(&module.functions[k])).sum();
         let below = (component.iter().flat_map(|&k| &edges[k]))
             .map(|&k| chain[k])
             .max()
             .unwrap_or(0);
-        if own + below > UNCHECKED_CHAIN {
+        if let Some(marks) = marks {
+            for k in component {
+                if !marks.contains(&module.functions[k].symbol) {
+                    chain[k] = (own + below).min(UNCHECKED_CHAIN);
+                }
+            }
+        } else if own + below > UNCHECKED_CHAIN {
             // They check the stack: nothing is left for the callers to hold.
             marked.extend(
                 component
@@ -117,17 +157,7 @@ pub(super) fn mark(module: &mut Module) {
             }
         }
     }
-    if std::env::var_os("DARTFORGE_STACK_REPORT").is_some() {
-        for f in &module.functions {
-            let mark = if marked.contains(&f.symbol) {
-                "deep"
-            } else {
-                ""
-            };
-            eprintln!("dartforge: stack {} {} {mark}", f.symbol, frame(f));
-        }
-    }
-    module.checks_deep_stack = marked;
+    (marked, chain)
 }
 
 #[cfg(test)]
@@ -213,6 +243,24 @@ mod tests {
         let names: Vec<&str> = callees.iter().map(String::as_str).collect();
         functions.push(function("caller", 10, &names));
         assert_eq!(marked(functions), [""; 0]);
+    }
+
+    #[test]
+    fn a_function_that_grew_after_the_marks_still_checks_nothing() {
+        let mut m = Module::new();
+        m.functions = vec![
+            function("large", 5000, &[]),
+            function("copies", 10, &["large"]),
+            function("caller", 10, &["copies"]),
+        ];
+        mark(&mut m);
+        let before = chains(&m);
+        assert_eq!(before["large"], 0);
+        assert!(before["copies"] < before["caller"] && before["caller"] < 2048);
+        // The inliner copies bodies into `copies`, side by side.
+        m.functions[1] = function("copies", 5000, &["large"]);
+        let after = chains(&m);
+        assert_eq!([after["copies"], after["caller"]], [UNCHECKED_CHAIN; 2]);
     }
 
     #[test]

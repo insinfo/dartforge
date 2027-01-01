@@ -27,6 +27,7 @@ pub(crate) mod operands;
 mod representation_constants;
 pub(crate) mod scc;
 mod simplify;
+pub(crate) mod split;
 pub(crate) mod stack_need;
 mod tables;
 

@@ -18,6 +18,7 @@ use crate::llvm::roots::Roots;
 use crate::optimize::cfg::{Cfg, dominators, step};
 use crate::optimize::operands::{operands, terminator_operands};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -327,7 +328,8 @@ impl Tree {
 /// that changes them), the object is there and the load may move.
 pub(crate) struct Lasting {
     cfg: Cfg,
-    /// The position of each block in [`Cfg::rpo`].
+    /// The position of each block in [`Cfg::rpo`], which has the blocks of each
+    /// loop [`together`].
     order: Vec<usize>,
     tree: Tree,
     /// Where each value is defined. In a block, the instructions are numbered
@@ -365,9 +367,8 @@ pub(crate) struct Lasting {
     walked: FxHashMap<Rc<[u32]>, usize>,
     regions: FxHashMap<Rc<[u32]>, Rc<Regions>>,
     patience: usize,
-    /// The blocks under which a collection point finds the object without a root,
-    /// with the place in the order of one of them, or without any.
-    gone: FxHashMap<Asked, FxHashMap<usize, Option<usize>>>,
+    /// What is known about the collection points, for each question.
+    gone: FxHashMap<Asked, Gone>,
     /// What each value reaches in the whole function ([`Self::fate`]), by the
     /// objects of the read; without objects, with every one of them rooted.
     fates: FxHashMap<Option<Vec<ValueId>>, FxHashMap<Node, Option<bool>>>,
@@ -411,9 +412,19 @@ struct Regions {
     onward: Vec<Vec<usize>>,
     back: Vec<Vec<usize>>,
     under: Vec<Under>,
+    /// The blocks that a path comes from to each block and goes to, forwards.
+    from: Vec<Vec<usize>>,
+    to: Vec<Vec<usize>>,
+    /// Whether the paths that enter each block leave it.
+    open: Vec<bool>,
+    /// What the paths find from each block to the end of the function.
+    rest: Vec<Under>,
+    /// The blocks after a loop header with a path that goes back to it, once asked.
+    returning: RefCell<FxHashMap<usize, Rc<FxHashSet<usize>>>>,
 }
 
-/// What the paths find in a block and in those it dominates.
+/// What the paths find in some blocks: one and those it dominates, or one and
+/// all that come after it.
 #[derive(Clone)]
 struct Under {
     /// The effects where they stop, in order.
@@ -490,10 +501,28 @@ struct Decided {
 struct Parts {
     regions: Rc<Regions>,
     shared: Rc<[u32]>,
-    /// Each block, and whether those it dominates count too.
-    blocks: Vec<(usize, bool)>,
+    blocks: Vec<(usize, Covers)>,
     /// The place in the order of the last block that counts.
     limit: usize,
+}
+
+/// What a block of [`Parts`] stands for.
+#[derive(Clone, Copy, PartialEq)]
+enum Covers {
+    Itself,
+    /// It and the blocks it dominates.
+    Under,
+    /// It and every block that a path from it goes to, forwards.
+    Rest,
+}
+
+/// The blocks under which, and the ones after which, a collection point finds the
+/// object without a root, with the place in the order of one of them, or without
+/// any.
+#[derive(Default)]
+struct Gone {
+    under: FxHashMap<usize, Option<usize>>,
+    after: FxHashMap<usize, Option<usize>>,
 }
 
 /// What a number of a loop reaches: the values defined in the largest loop around
@@ -534,7 +563,7 @@ impl Lasting {
         may_collect: &dyn Fn(&Instruction) -> bool,
         collects_at_end: &dyn Fn(BlockId) -> bool,
     ) -> Lasting {
-        let cfg = Cfg::new(f);
+        let mut cfg = Cfg::new(f);
         let mut order = vec![usize::MAX; f.blocks.len()];
         for (k, &b) in cfg.rpo.iter().enumerate() {
             order[b] = k;
@@ -601,10 +630,24 @@ impl Lasting {
             collections.push(points);
             stops.push(stopping);
         }
-        let (loops, irreducible) = loops(f, &cfg, &order, &tree);
+        let (mut loops, irreducible) = loops(f, &cfg, &order, &tree);
         let mut around = vec![Vec::new(); f.blocks.len()];
         for (l, blocks) in loops.iter().map(|l| &l.blocks).enumerate() {
             blocks.iter().for_each(|b| around[*b].push(l));
+        }
+        let apart = |l: &Loop| l.span.1 - l.span.0 >= l.blocks.len();
+        if !irreducible && loops.iter().any(apart) {
+            let blocks = together(&cfg, &order, &loops, &around);
+            debug_assert_eq!(blocks.len(), cfg.rpo.len());
+            if blocks.len() == cfg.rpo.len() {
+                cfg.rpo = blocks;
+                for (k, &b) in cfg.rpo.iter().enumerate() {
+                    order[b] = k;
+                }
+                for l in &mut loops {
+                    l.span = span(&l.blocks, &order);
+                }
+            }
         }
         let mut ahead = vec![false; f.blocks.len()];
         for &b in cfg.rpo.iter().rev() {
@@ -1378,12 +1421,24 @@ impl Lasting {
                 under[p].add(&of_b);
             }
         }
+        let mut rest: Vec<Under> = (0..n).map(|b| self.alone(f, b, stop[b])).collect();
+        for &b in rpo.iter().rev() {
+            for &s in &to[b] {
+                let after = rest[s].clone();
+                rest[b].add(&after);
+            }
+        }
         Regions {
             tree,
             children,
             onward,
             back,
             under,
+            from,
+            to,
+            open: stop.iter().map(Option::is_none).collect(),
+            rest,
+            returning: RefCell::default(),
         }
     }
 
@@ -1422,8 +1477,8 @@ impl Lasting {
             Some(_) => waiting.keys().map(|at| self.cfg.rpo[*at]).collect(),
             None => Vec::new(),
         };
-        // Each block with its arm, and whether it stands for those it dominates.
-        let mut parts: Vec<(usize, usize, bool)> = Vec::new();
+        // Each block with its arm.
+        let mut parts: Vec<(usize, usize, Covers)> = Vec::new();
         while let Some((at, arms)) = waiting.pop_first() {
             let x = self.cfg.rpo[at];
             let arm = if arms.len() > 1 {
@@ -1432,9 +1487,20 @@ impl Lasting {
             } else {
                 *arms.first().expect("a block is reached from an arm")
             };
-            let whole = (first.iter()).all(|s| *s == x || !regions.tree.dominates(x, *s));
-            parts.push((x, arm, whole));
             step(1);
+            // With no other way open, all that comes after is of this arm, and no
+            // `phi` there depends on the branch.
+            if waiting.is_empty()
+                && let Some(headers) = self.headers_back(&regions, x, arm, &behind)
+            {
+                for s in headers {
+                    behind.entry(s).or_default().insert(arm);
+                }
+                parts.push((x, arm, Covers::Rest));
+                break;
+            }
+            let whole = (first.iter()).all(|s| *s == x || !regions.tree.dominates(x, *s));
+            parts.push((x, arm, if whole { Covers::Under } else { Covers::Itself }));
             if whole {
                 for &s in &regions.onward[x] {
                     waiting.entry(self.order[s]).or_default().insert(arm);
@@ -1454,9 +1520,10 @@ impl Lasting {
             }
         }
         let alone: Vec<Under> = (parts.iter())
-            .map(|&(x, _, whole)| match whole {
-                true => regions.under[x].clone(),
-                false => self.alone(f, x, self.stop(x, shared)),
+            .map(|&(x, _, covers)| match covers {
+                Covers::Itself => self.alone(f, x, self.stop(x, shared)),
+                Covers::Under => regions.under[x].clone(),
+                Covers::Rest => regions.rest[x].clone(),
             })
             .collect();
         // The walk ends where only the last arm goes on, if no other stopped,
@@ -1484,10 +1551,56 @@ impl Lasting {
         found.parts = Some(Parts {
             regions,
             shared: shared.clone(),
-            blocks: parts.into_iter().map(|(x, _, whole)| (x, whole)).collect(),
+            blocks: parts.into_iter().map(|(x, _, c)| (x, c)).collect(),
             limit,
         });
         (found, stops)
+    }
+
+    /// The headers, by their places in the order, where a path from block `x` of
+    /// `arm` meets another arm that went back there (`behind`); `None` when one of
+    /// them comes after `x`. No other header says anything about the branch.
+    fn headers_back(
+        &self,
+        regions: &Regions,
+        x: usize,
+        arm: usize,
+        behind: &Arms,
+    ) -> Option<Vec<usize>> {
+        let mut found = Vec::new();
+        for (&at, _) in (behind.iter()).filter(|(_, arms)| arms.iter().any(|a| *a != arm)) {
+            if at >= self.order[x] {
+                return None;
+            }
+            let header = self.cfg.rpo[at];
+            let known = regions.returning.borrow().get(&header).cloned();
+            let returning = known.unwrap_or_else(|| {
+                let blocks = Rc::new(self.returning(regions, header));
+                (regions.returning.borrow_mut()).insert(header, blocks.clone());
+                blocks
+            });
+            step(1);
+            if returning.contains(&x) {
+                found.push(at);
+            }
+        }
+        Some(found)
+    }
+
+    /// The blocks after `header` in the order with a path that goes back to it.
+    fn returning(&self, regions: &Regions, header: usize) -> FxHashSet<usize> {
+        let at = self.order[header];
+        let mut found = FxHashSet::default();
+        let mut pending: Vec<usize> = (self.cfg.predecessors[header].iter().copied())
+            .filter(|b| self.cfg.reachable(*b) && regions.open[*b])
+            .collect();
+        while let Some(b) = pending.pop() {
+            step(1);
+            if self.order[b] > at && found.insert(b) {
+                pending.extend(&regions.from[b]);
+            }
+        }
+        found
     }
 
     /// Whether some collection point of `decided.parts` is `gone`, for the read of
@@ -1506,9 +1619,10 @@ impl Lasting {
         let asked = (objects.to_vec(), old, within, parts.shared.clone());
         let mut known = self.gone.remove(&asked).unwrap_or_default();
         let inside = within.map_or((0, NONE), |l| self.loops[l].span);
-        let found = parts.blocks.iter().any(|&(x, whole)| match whole {
-            true => self.gone_from(parts, x, inside, gone, &mut known),
-            false => self.order[x] <= parts.limit && self.gone_in(x, &parts.shared, gone),
+        let found = parts.blocks.iter().any(|&(x, covers)| match covers {
+            Covers::Itself => self.order[x] <= parts.limit && self.gone_in(x, &parts.shared, gone),
+            Covers::Under => self.gone_from(parts, x, inside, gone, &mut known.under),
+            Covers::Rest => self.gone_after(parts, x, inside, gone, &mut known.after),
         });
         self.gone.insert(asked, known);
         found
@@ -1565,6 +1679,56 @@ impl Lasting {
                     .points
                     .is_some_and(|(_, last)| last <= parts.limit)
                 {
+                    known.insert(*b, None);
+                }
+                path.pop();
+            }
+        }
+    }
+
+    /// [`Self::gone_from`] for block `x` and every one that a path from it goes to.
+    fn gone_after(
+        &self,
+        parts: &Parts,
+        x: usize,
+        inside: (usize, usize),
+        gone: &dyn Fn(&Point) -> bool,
+        known: &mut FxHashMap<usize, Option<usize>>,
+    ) -> bool {
+        let Regions { rest, to, .. } = &*parts.regions;
+        // The way to the block in hand, each with the number of successors left.
+        let mut path: Vec<(usize, usize)> = Vec::new();
+        let mut seen = FxHashSet::default();
+        let mut next = Some(x);
+        loop {
+            step(1);
+            if let Some(b) = next.take()
+                && let Some((first, last)) = rest[b].points
+                && first <= parts.limit.min(inside.1)
+                && last >= inside.0
+                && known.get(&b) != Some(&None)
+                && seen.insert(b)
+            {
+                let at = match known.get(&b) {
+                    Some(Some(at)) if *at <= parts.limit => Some(*at),
+                    _ if self.gone_in(b, &parts.shared, gone) => Some(self.order[b]),
+                    _ => None,
+                };
+                path.push((b, to[b].len()));
+                if at.is_some() {
+                    known.extend(path.iter().map(|(b, _)| (*b, at)));
+                    return true;
+                }
+            }
+            let Some((b, left)) = path.last_mut() else {
+                return false;
+            };
+            if *left > 0 {
+                *left -= 1;
+                next = Some(to[*b][*left]);
+            } else {
+                // Blocks after the limit were not looked at.
+                if (rest[*b].points).is_some_and(|(_, last)| last <= parts.limit) {
                     known.insert(*b, None);
                 }
                 path.pop();
@@ -1654,6 +1818,65 @@ fn differ<'f>(mut returned: impl Iterator<Item = (usize, &'f Operand)>) -> bool 
     same_arm && same_value
 }
 
+/// The first and the last place of the `blocks` in the order.
+fn span(blocks: &FxHashSet<usize>, order: &[usize]) -> (usize, usize) {
+    (blocks.iter().map(|b| order[*b])).fold((NONE, 0), |(a, b), at| (a.min(at), b.max(at)))
+}
+
+/// The blocks in an order where each one still comes after those that go to it
+/// forwards, and the ones of a loop come one after the other. In a reverse
+/// post-order, the code after a loop may come before the body: the arm that leaves
+/// the loop and the one that stays would go side by side to the end of the
+/// function, when nothing of one meets the other. `around` has the loops of each
+/// block, which all have one way in.
+fn together(cfg: &Cfg, order: &[usize], loops: &[Loop], around: &[Vec<usize>]) -> Vec<usize> {
+    let n = around.len();
+    let smallest = |b: usize, but: usize| {
+        (around[b].iter().copied())
+            .filter(|l| *l != but)
+            .min_by_key(|l| loops[*l].blocks.len())
+            .unwrap_or(loops.len())
+    };
+    let mut headed = vec![NONE; n];
+    for (l, of) in loops.iter().enumerate() {
+        headed[of.header] = l;
+    }
+    // How many blocks still have to come before each one.
+    let mut left = vec![0_usize; n];
+    for &b in &cfg.rpo {
+        for &s in (cfg.successors[b].iter()).filter(|s| order[**s] > order[b]) {
+            left[s] += 1;
+        }
+    }
+    // The blocks that may come next, in each loop and out of all of them; the
+    // header of a loop is one of the loop around it.
+    let mut ready: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); loops.len() + 1];
+    let mut inside = vec![loops.len()];
+    let mut found = Vec::with_capacity(cfg.rpo.len());
+    if let Some(entry) = cfg.rpo.first() {
+        ready[smallest(*entry, headed[*entry])].insert(0);
+    }
+    while let Some(&l) = inside.last() {
+        let Some(at) = ready[l].pop_first() else {
+            inside.pop();
+            continue;
+        };
+        step(1);
+        let b = cfg.rpo[at];
+        found.push(b);
+        if headed[b] != NONE {
+            inside.push(headed[b]);
+        }
+        for &s in (cfg.successors[b].iter()).filter(|s| order[**s] > at) {
+            left[s] -= 1;
+            if left[s] == 0 {
+                ready[smallest(s, headed[s])].insert(order[s]);
+            }
+        }
+    }
+    found
+}
+
 /// The natural loops of `f`, those with the same header joined, and whether it
 /// has another kind of cycle.
 fn loops(f: &Function, cfg: &Cfg, order: &[usize], tree: &Tree) -> (Vec<Loop>, bool) {
@@ -1700,8 +1923,7 @@ fn loops(f: &Function, cfg: &Cfg, order: &[usize], tree: &Tree) -> (Vec<Loop>, b
             }
             Loop {
                 header,
-                span: (blocks.iter().map(|b| order[*b]))
-                    .fold((NONE, 0), |(a, b), at| (a.min(at), b.max(at))),
+                span: span(&blocks, order),
                 blocks: Rc::new(blocks),
                 stays: !turn,
             }
@@ -2526,16 +2748,24 @@ mod tests {
     /// The same for reads inside loops, where the pin may go after the loop.
     #[test]
     fn the_regions_answer_as_the_walk_of_every_path_in_loops() {
-        let mut state = 0xd1b5_4a32_d192_ed03_u64;
+        /// Where a region that was not looked at to its end was taken for one
+        /// without a collection.
+        const WRONG_ONCE: &[u64] = &[0x3792_532e_e8bb_f269];
+        let state = std::cell::Cell::new(0);
         let mut random = |n: usize| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state >> 33) as usize % n
+            let mut next: u64 = state.get();
+            next ^= next << 13;
+            next ^= next >> 7;
+            next ^= next << 17;
+            state.set(next);
+            (next >> 33) as usize % n
         };
         let frees = |i: &Instruction| collects(i) || matches!(i, Instruction::CallStatic { .. });
         let mut kinds = [0; 4];
-        for _ in 0..20_000 {
+        for round in 0..WRONG_ONCE.len() + 20_000 {
+            if round <= WRONG_ONCE.len() {
+                state.set(*WRONG_ONCE.get(round).unwrap_or(&0xd1b5_4a32_d192_ed03));
+            }
             let (f, reads) = random_loops(&mut random);
             let types = crate::optimize::operands::function_types(&f);
             let roots = crate::llvm::roots::analyze(&f, &types, &frees, &|_| false);
@@ -2814,6 +3044,9 @@ mod tests {
         Loops(u32, bool, bool, bool),
         /// The same loops, of depth 1, inside another one.
         Inside,
+        /// Loops one after the other, each with an effect in one arm and a way to
+        /// return.
+        Guards,
     }
 
     fn shape(kind: Kind, size: u32) -> Shape {
@@ -2874,6 +3107,34 @@ mod tests {
                     sum = s.nest(depth, from, leaves, collects);
                 }
             }
+            Kind::Guards => {
+                while s.next() < size {
+                    let (at, v) = (s.next(), s.last + 1);
+                    let to = |k: u32| Terminator::Branch(BlockId(at + k));
+                    // The length comes from a call in one arm.
+                    let count = phi(vec![(at - 1, int(0)), (at + 6, val(v + 7))]);
+                    s.block(
+                        vec![count, read(), below(v + 1)],
+                        branch(v + 2, at + 1, at + 3),
+                    );
+                    s.block(vec![effect()], to(2));
+                    s.block(vec![nothing()], to(3));
+                    let length = phi(vec![(at, val(v + 1)), (at + 2, val(v + 4))]);
+                    let test = Instruction::ICmp(ICmpOp::Slt, val(v), val(v + 5));
+                    s.block(
+                        vec![length, (test, Type::I1)],
+                        branch(v + 6, at + 4, at + 7),
+                    );
+                    let next = (Instruction::Add(val(v), int(1)), Type::I64);
+                    s.block(
+                        vec![next, read(), below(v + 8)],
+                        branch(v + 9, at + 5, at + 6),
+                    );
+                    s.block(vec![nothing()], Terminator::Return(Some(int(0))));
+                    s.block(vec![gc()], to(0));
+                    s.block(vec![nothing()], to(8));
+                }
+            }
             Kind::Inside => {
                 s.block(vec![nothing(), read(), below(3)], end());
                 while s.next() < size {
@@ -2918,6 +3179,7 @@ mod tests {
             (Kind::Breaks, 48.0),
             (Kind::Sum, 48.0),
             (Kind::Inside, 48.0),
+            (Kind::Guards, 64.0),
         ];
         for other in 0..3 {
             kinds.extend([false, true].map(|second| (Kind::Branches(other, second), 48.0)));

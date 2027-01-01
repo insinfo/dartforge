@@ -338,9 +338,13 @@ pub fn fold_constants(func: &mut Function) -> bool {
                 changed_here = true;
             }
         }
+        let index: HashMap<BlockId, usize> = match removed_edges.is_empty() {
+            true => HashMap::new(),
+            false => ids.iter().enumerate().map(|(i, id)| (*id, i)).collect(),
+        };
         for (origin, dest) in removed_edges {
-            if let Some(b) = func.blocks.iter_mut().find(|b| b.id == dest) {
-                remove_entries(b, origin);
+            if let Some(&i) = index.get(&dest) {
+                remove_entries(&mut func.blocks[i], origin);
             }
         }
         if !changed_here {
@@ -385,65 +389,99 @@ pub fn remove_unreachable(func: &mut Function) -> bool {
 /// Merges `a -> b` when `b` has only `a` as predecessor and `a` only goes to
 /// `b` (with no `phi` in `b`, or with single-entry `phi`s resolved).
 pub fn join_blocks(func: &mut Function) -> bool {
-    let mut changed = false;
-    loop {
-        let mut preds: HashMap<BlockId, usize> = HashMap::new();
-        for b in &func.blocks {
-            for s in successors(&b.terminator) {
-                *preds.entry(s).or_default() += 1;
-            }
+    let mut preds: HashMap<BlockId, usize> = HashMap::new();
+    for b in &func.blocks {
+        for s in successors(&b.terminator) {
+            *preds.entry(s).or_default() += 1;
         }
-        let target = func
-            .blocks
-            .iter()
-            .enumerate()
-            .find_map(|(i, b)| match b.terminator {
-                Terminator::Branch(s) if s != b.id && s.0 != 0 && preds.get(&s) == Some(&1) => {
-                    Some((i, s))
-                }
-                _ => None,
-            });
-        let Some((i, s)) = target else { return changed };
-        let j = func
-            .blocks
-            .iter()
-            .position(|b| b.id == s)
-            .expect("sucessor existe");
-        let mut child = func.blocks.remove(j);
-        let i = if j < i { i - 1 } else { i };
-        let parent = func.blocks[i].id;
-        // Single-entry `phi`s become their value.
-        let mut swap: HashMap<ValueId, Operand> = HashMap::new();
-        child.instructions.retain(|(v, inst, _)| match inst {
-            Instruction::Phi { incoming, .. } => {
-                let value = incoming
-                    .first()
-                    .map(|(_, o)| o.clone())
-                    .unwrap_or(Operand::Constant(Constant::Null));
-                swap.insert(*v, value);
-                false
-            }
-            _ => true,
-        });
-        func.blocks[i].instructions.extend(child.instructions);
-        func.blocks[i].terminator = child.terminator;
-        // The successors of the child now come from the parent.
-        for b in &mut func.blocks {
-            for (_, inst, _) in &mut b.instructions {
-                if let Instruction::Phi { incoming, .. } = inst {
-                    for (o, _) in incoming.iter_mut() {
-                        if *o == s {
-                            *o = parent;
-                        }
-                    }
-                }
-            }
-        }
-        if !swap.is_empty() {
-            replace(func, &|v| swap.get(&v).cloned());
-        }
-        changed = true;
     }
+    // The block that each one takes in. A merge moves the branches of `b` to `a` and
+    // drops the one between them, so these pairs are all there is from the start.
+    let index: HashMap<BlockId, usize> = (func.blocks.iter().enumerate())
+        .map(|(i, b)| (b.id, i))
+        .collect();
+    let next: Vec<Option<usize>> = (func.blocks.iter())
+        .map(|b| match b.terminator {
+            Terminator::Branch(s) if s != b.id && s.0 != 0 && preds.get(&s) == Some(&1) => {
+                Some(index[&s])
+            }
+            _ => None,
+        })
+        .collect();
+    let mut taken = vec![false; next.len()];
+    for &j in next.iter().flatten() {
+        taken[j] = true;
+    }
+    if !taken.contains(&true) {
+        return false;
+    }
+    let mut blocks: Vec<Option<BasicBlock>> = std::mem::take(&mut func.blocks)
+        .into_iter()
+        .map(Some)
+        .collect();
+    // Single-entry `phi`s become their value, and the successors of a merged block
+    // come from the first one of its chain.
+    let mut swap: HashMap<ValueId, Operand> = HashMap::new();
+    let mut origins: HashMap<BlockId, BlockId> = HashMap::new();
+    let mut take_chain = |first: usize, blocks: &mut [Option<BasicBlock>]| {
+        let mut parent = blocks[first].take().expect("no chain took it");
+        let mut at = first;
+        while let Some(j) = next[at]
+            && let Some(child) = blocks[j].take()
+        {
+            origins.insert(child.id, parent.id);
+            for (v, inst, ty) in child.instructions {
+                if let Instruction::Phi { incoming, .. } = inst {
+                    let value = (incoming.into_iter().next())
+                        .map_or(Operand::Constant(Constant::Null), |(_, o)| o);
+                    // That of a block before it in the chain is known.
+                    let value = match &value {
+                        Operand::Val(o) => swap.get(o).cloned().unwrap_or(value),
+                        _ => value,
+                    };
+                    swap.insert(v, value);
+                } else {
+                    parent.instructions.push((v, inst, ty));
+                }
+            }
+            parent.terminator = child.terminator;
+            at = j;
+        }
+        blocks[first] = Some(parent);
+    };
+    for first in (0..next.len()).filter(|&i| next[i].is_some() && !taken[i]) {
+        take_chain(first, &mut blocks);
+    }
+    // What is left is a loop of such blocks, which nothing enters: its first one stays.
+    for first in 0..next.len() {
+        if next[first].is_some() && taken[first] && blocks[first].is_some() {
+            take_chain(first, &mut blocks);
+        }
+    }
+    func.blocks = blocks.into_iter().flatten().collect();
+    for (_, inst, _) in func.blocks.iter_mut().flat_map(|b| &mut b.instructions) {
+        if let Instruction::Phi { incoming, .. } = inst {
+            for (o, _) in incoming {
+                *o = origins.get(o).copied().unwrap_or(*o);
+            }
+        }
+    }
+    if !swap.is_empty() {
+        // The value of a `phi` may be another one. In a loop that nothing enters
+        // they may lead back to the first.
+        let value = |v: ValueId| {
+            let mut found = swap.get(&v)?;
+            for _ in 0..swap.len() {
+                match found {
+                    Operand::Val(o) if swap.contains_key(o) => found = &swap[o],
+                    _ => break,
+                }
+            }
+            Some(found.clone())
+        };
+        replace(func, &value);
+    }
+    true
 }
 
 /// Does the instruction have no effect beyond its result (removable if nobody uses it)?
@@ -543,5 +581,7 @@ pub fn remove_dead(func: &mut Function) -> bool {
     }
 }
 
+#[cfg(test)]
+mod join_tests;
 #[cfg(test)]
 mod narrow_zero_tests;

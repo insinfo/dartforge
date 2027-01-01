@@ -2159,19 +2159,47 @@ pub fn read_summaries(files: &[PathBuf]) -> Result<Vec<std::sync::Arc<Summary>>,
     use std::sync::{Arc, Mutex, OnceLock};
     static MEMO: OnceLock<Mutex<HashMap<PathBuf, Arc<Summary>>>> = OnceLock::new();
     let memo = MEMO.get_or_init(Default::default);
-    files
-        .iter()
-        .map(|a| {
-            if let Some(r) = memo.lock().unwrap_or_else(|e| e.into_inner()).get(a) {
-                return Ok(r.clone());
-            }
-            let text = std::fs::read_to_string(a).map_err(|e| {
-                format!("the pruning summary {} cannot be read ({e}); delete the cached production SDK to recompile it", a.display())
-            })?;
-            let r = Arc::new(Summary::from_string(&text).map_err(|e| format!("{}: {e}", a.display()))?);
-            memo.lock().unwrap_or_else(|e| e.into_inner()).insert(a.clone(), r.clone());
-            Ok(r)
-        })
+    let read = |file: &PathBuf| -> Result<Arc<Summary>, String> {
+        if let Some(r) = memo.lock().unwrap_or_else(|e| e.into_inner()).get(file) {
+            return Ok(r.clone());
+        }
+        let text = std::fs::read_to_string(file).map_err(|e| {
+            format!("the pruning summary {} cannot be read ({e}); delete the cached production SDK to recompile it", file.display())
+        })?;
+        let r =
+            Arc::new(Summary::from_string(&text).map_err(|e| format!("{}: {e}", file.display()))?);
+        memo.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(file.clone(), r.clone());
+        Ok(r)
+    };
+    // Each thread takes the next file: the SDK has a dozen summaries of very
+    // different sizes, and their reading is a fixed cost of every compilation.
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(files.len())
+        .min(8);
+    if workers < 2 {
+        return files.iter().map(read).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results: Vec<OnceLock<Result<Arc<Summary>, String>>> =
+        files.iter().map(|_| OnceLock::new()).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(file) = files.get(i) else { break };
+                    let _ = results[i].set(read(file));
+                }
+            });
+        }
+    });
+    // In the order of `files`, so the first error is the same of a serial reading.
+    results
+        .into_iter()
+        .map(|r| r.into_inner().expect("every summary was read"))
         .collect()
 }
 
@@ -2666,6 +2694,45 @@ mod tests {
 
     fn h(s: &str) -> i64 {
         selector_hash(s)
+    }
+
+    /// The summaries come in the order of the files, whatever thread read each one,
+    /// and the error is that of the first file with one.
+    #[test]
+    fn summaries_are_read_in_the_order_of_the_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut files = Vec::new();
+        for k in 0..40 {
+            let file = directory.path().join(format!("m{k}.poda"));
+            let mut summary = Summary::new(&format!("m{k}"));
+            // The first ones are the longest to read.
+            for name in 0..(40 - k) * 200 {
+                summary.id(&format!("f{name}"));
+            }
+            std::fs::write(&file, summary.to_text()).unwrap();
+            files.push(file);
+        }
+        let read = read_summaries(&files).unwrap();
+        for (k, summary) in read.iter().enumerate() {
+            assert_eq!(summary.module, format!("m{k}"));
+            assert_eq!(summary.names.len(), (40 - k) * 200);
+            assert_eq!(summary.index.len(), summary.names.len());
+        }
+        // Read once for each process.
+        let again = read_summaries(&files).unwrap();
+        assert!(
+            read.iter()
+                .zip(&again)
+                .all(|(a, b)| std::sync::Arc::ptr_eq(a, b))
+        );
+        files[7] = directory.path().join("absent.poda");
+        files[31] = directory.path().join("broken.poda");
+        std::fs::write(&files[31], "broken").unwrap();
+        let error = read_summaries(&files).err().unwrap();
+        assert!(error.contains("absent.poda"), "{error}");
+        files.remove(7);
+        let error = read_summaries(&files).err().unwrap();
+        assert!(error.contains("broken.poda"), "{error}");
     }
 
     /// A toy SDK: class `C` has `used` and `dead`; the table is

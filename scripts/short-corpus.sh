@@ -60,4 +60,19 @@ for suite in js native; do
   run "optimized-$suite" 1 --native --optimize --exec-limit 120 --corpus "$work/$suite"
   run "optimized-gc-stress-$suite" 1 --native --optimize --gc-stress --exec-limit 120 --corpus "$work/$suite"
 done
+for suite in js native; do
+  [ -n "$(ls -A "$work/$suite")" ] || continue
+  DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 run "arc-$suite" 1 --native --exec-limit 120 --corpus "$work/$suite"
+  DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 run "optimized-arc-$suite" 1 --native --optimize --exec-limit 120 --corpus "$work/$suite"
+done
+# Every function, those of the SDK too, in parts of two blocks.
+export DARTFORGE_LONG_LIVES=2 DARTFORGE_NATIVE_CACHE=$work/parts
+printf 'void main() => print(1);\n' > "$work/h.dart"
+DARTFORGE_KEEP_IR=1 "$DARTFORGE_BIN" compile-native --optimize "$work/h.dart" -o "$work/h" && "$work/h" || bad=1
+echo "places in the frame of the SDK: $(grep -rch 'df.long = alloca' "$work/parts" --include='*.ll' 2>/dev/null | paste -sd+ - | bc)"
+for suite in js native; do
+  run "parts-$suite" 1 --native --optimize --exec-limit 120 --corpus "$work/$suite"
+  DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 run "parts-arc-$suite" 1 --native --optimize --exec-limit 120 --corpus "$work/$suite"
+done
+run "parts-all" 1 --native --optimize --exec-limit 120 --corpus corpus/native
 exit $bad

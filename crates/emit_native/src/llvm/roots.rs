@@ -31,34 +31,85 @@ use crate::hir::*;
 use crate::lower::async_sm::{successors, terminator_uses, uses_of};
 use std::collections::HashMap;
 
-/// A set of `Ref` values (dense indices).
-#[derive(Clone, PartialEq, Eq)]
-struct Set(Vec<u64>);
-
-/// Observation of one instruction's definition and liveness before/after it.
-type RootVisitor<'a> =
-    dyn FnMut(Option<&Instruction>, Option<ValueId>, Option<usize>, &Set, &Set) + 'a;
+/// A set of `Ref` values (dense indices), or of slots. In a long function it holds a few
+/// of thousands (the elements of a literal live one by one), and there is one of these
+/// per block: the elements in order, until the bits of all take no more than they do.
+#[derive(Clone)]
+struct Set {
+    /// How many indices there are.
+    n: usize,
+    /// The elements, in ascending order, while there are no `bits`.
+    few: Vec<u32>,
+    bits: Vec<u64>,
+}
 
 impl Set {
     fn empty(n: usize) -> Self {
-        Set(vec![0; n.div_ceil(64)])
+        Set {
+            n,
+            few: Vec::new(),
+            bits: Vec::new(),
+        }
     }
     fn has(&self, i: usize) -> bool {
-        self.0[i / 64] >> (i % 64) & 1 == 1
+        match self.bits.get(i / 64) {
+            Some(word) => word >> (i % 64) & 1 == 1,
+            None => self.few.binary_search(&(i as u32)).is_ok(),
+        }
     }
     fn by(&mut self, i: usize) {
-        self.0[i / 64] |= 1 << (i % 64);
+        if let Some(word) = self.bits.get_mut(i / 64) {
+            *word |= 1 << (i % 64);
+        } else if let Err(at) = self.few.binary_search(&(i as u32)) {
+            self.few.insert(at, i as u32);
+            self.limit();
+        }
     }
     fn take_out(&mut self, i: usize) {
-        self.0[i / 64] &= !(1 << (i % 64));
+        if let Some(word) = self.bits.get_mut(i / 64) {
+            *word &= !(1 << (i % 64));
+        } else if let Ok(at) = self.few.binary_search(&(i as u32)) {
+            self.few.remove(at);
+        }
+    }
+    /// Goes to the bits when the elements take as much as they would.
+    fn limit(&mut self) {
+        if self.few.len() > self.n / 32 {
+            self.bits = bits(self.n, &std::mem::take(&mut self.few));
+        }
     }
     fn join_set(&mut self, o: &Set) {
-        for (a, b) in self.0.iter_mut().zip(&o.0) {
+        if o.bits.is_empty() && (!self.bits.is_empty() || o.few.len() <= 4) {
+            o.few.iter().for_each(|&i| self.by(i as usize));
+            return;
+        }
+        if self.bits.is_empty() && o.bits.is_empty() {
+            let mine = std::mem::take(&mut self.few);
+            let mut theirs = o.few.iter().copied().peekable();
+            self.few.reserve(mine.len() + o.few.len());
+            for i in mine {
+                while let Some(before) = theirs.next_if(|&t| t < i) {
+                    self.few.push(before);
+                }
+                theirs.next_if_eq(&i);
+                self.few.push(i);
+            }
+            self.few.extend(theirs);
+            self.limit();
+            return;
+        }
+        if self.bits.is_empty() {
+            self.bits = bits(self.n, &std::mem::take(&mut self.few));
+        }
+        for (a, b) in self.bits.iter_mut().zip(&o.bits) {
             *a |= b;
         }
     }
+    /// The elements in ascending order, which keeps the coloring of the slots
+    /// deterministic.
     fn elements(&self) -> impl Iterator<Item = usize> + '_ {
-        self.0.iter().enumerate().flat_map(|(k, &w)| {
+        let few = self.few.iter().map(|&i| i as usize);
+        few.chain(self.bits.iter().enumerate().flat_map(|(k, &w)| {
             let mut remaining = w;
             std::iter::from_fn(move || {
                 if remaining == 0 {
@@ -66,10 +117,59 @@ impl Set {
                 }
                 let bit = remaining.trailing_zeros() as usize;
                 remaining &= remaining - 1;
-                // Ascending indices preserve deterministic slot coloring.
                 Some(k * 64 + bit)
             })
-        })
+        }))
+    }
+}
+
+impl PartialEq for Set {
+    fn eq(&self, o: &Self) -> bool {
+        if self.bits.is_empty() == o.bits.is_empty() {
+            self.few == o.few && self.bits == o.bits
+        } else {
+            self.elements().eq(o.elements())
+        }
+    }
+}
+
+/// The elements as the bits of `n`, one word at least.
+fn bits(n: usize, elements: &[u32]) -> Vec<u64> {
+    let mut bits = vec![0; n.div_ceil(64).max(1)];
+    for &i in elements {
+        bits[i as usize / 64] |= 1 << (i % 64);
+    }
+    bits
+}
+
+/// The values that one value interferes with, which come in any order and once or twice
+/// each: a list of them, until the bits of all take no more than it.
+#[derive(Clone, Default)]
+struct Neighbors {
+    few: Vec<u32>,
+    bits: Vec<u64>,
+}
+
+impl Neighbors {
+    fn add(&mut self, i: usize, n: usize) {
+        if let Some(word) = self.bits.get_mut(i / 64) {
+            *word |= 1 << (i % 64);
+            return;
+        }
+        self.few.push(i as u32);
+        if self.few.len() > n / 32 {
+            self.bits = bits(n, &std::mem::take(&mut self.few));
+        }
+    }
+    fn for_each(&self, mut f: impl FnMut(usize)) {
+        self.few.iter().for_each(|&i| f(i as usize));
+        for (k, &word) in self.bits.iter().enumerate() {
+            let mut remaining = word;
+            while remaining != 0 {
+                f(k * 64 + remaining.trailing_zeros() as usize);
+                remaining &= remaining - 1;
+            }
+        }
     }
 }
 
@@ -249,11 +349,17 @@ pub fn analyze_with_options(
             let Some(&p) = position.get(&succ) else {
                 continue;
             };
-            let mut e = entry[p].clone();
-            for &d in &phi_defs[p] {
-                e.take_out(d);
+            // What the `phi`s of the successor define is not live here, unless
+            // something else reads it.
+            if phi_defs[p].is_empty() {
+                s.join_set(&entry[p]);
+            } else {
+                let mut e = entry[p].clone();
+                for &d in &phi_defs[p] {
+                    e.take_out(d);
+                }
+                s.join_set(&e);
             }
-            s.join_set(&e);
             if let Some(u) = phi_uses.get(&(block.id, succ)) {
                 for &i in u {
                     s.by(i);
@@ -262,67 +368,34 @@ pub fn analyze_with_options(
         }
         s
     };
-    // The pass over a block: starting from what is live at the exit, visits each
-    // instruction (what is live after it, the definition, the uses) and returns what is
-    // live at the entry of the block (after the `phi`s, which are not uses).
-    let walk_block = |b: usize, exit: Set, visit: &mut RootVisitor<'_>| -> Set {
-        let block = &func.blocks[b];
-        let mut live_set = exit;
-        // The terminator: uses; `throw` and the `phi` conversions at the end of the
-        // block are collection points.
-        let mut before = live_set.clone();
-        for v in terminator_uses(&block.terminator) {
+    // What is live before the instruction, from what is live after it.
+    let step_back = |live_set: &mut Set, vid: &ValueId, inst: &Instruction| {
+        if let Some(d) = idx(vid) {
+            live_set.take_out(d);
+        }
+        for v in uses_of(inst) {
             if let Some(i) = used(&v) {
-                before.by(i);
+                live_set.by(i);
             }
         }
-        if matches!(block.terminator, Terminator::Throw(_)) || phi_converting_blocks(block.id) {
-            visit(None, None, None, &live_set, &before);
-        }
-        live_set = before;
-        for (vid, inst, _) in block.instructions.iter().rev() {
-            if matches!(inst, Instruction::Phi { .. }) {
-                continue;
-            }
-            let d = idx(vid);
-            let mut before = live_set.clone();
-            if let Some(d) = d {
-                before.take_out(d);
-            }
-            for v in uses_of(inst) {
-                if let Some(i) = used(&v) {
-                    before.by(i);
-                }
-            }
-            visit(Some(inst), Some(*vid), d, &live_set, &before);
-            live_set = before;
-        }
-        live_set
     };
-
-    // The fixpoint only needs what is live at the entry of each block: the
-    // same walk as `walk_block`, in place, without the copies of the live set
-    // that the visitor needs (one per instruction: quadratic in a function
-    // with tens of thousands of `Ref` values, `regress/regress41983`).
-    let live_at_entry = |b: usize, exit: Set| -> Set {
-        let block = &func.blocks[b];
-        let mut live_set = exit;
+    let before_terminator = |live_set: &mut Set, block: &BasicBlock| {
         for v in terminator_uses(&block.terminator) {
             if let Some(i) = used(&v) {
                 live_set.by(i);
             }
         }
+    };
+    // What is live at the entry of the block (after the `phi`s, which are not uses).
+    // The set changes in place, here and in the walk below: a copy per instruction was
+    // quadratic in a function with tens of thousands of `Ref` values
+    // (`regress/regress41983`, `corpus/native/122`).
+    let live_at_entry = |b: usize, mut live_set: Set| -> Set {
+        let block = &func.blocks[b];
+        before_terminator(&mut live_set, block);
         for (vid, inst, _) in block.instructions.iter().rev() {
-            if matches!(inst, Instruction::Phi { .. }) {
-                continue;
-            }
-            if let Some(d) = idx(vid) {
-                live_set.take_out(d);
-            }
-            for v in uses_of(inst) {
-                if let Some(i) = used(&v) {
-                    live_set.by(i);
-                }
+            if !matches!(inst, Instruction::Phi { .. }) {
+                step_back(&mut live_set, vid, inst);
             }
         }
         live_set
@@ -346,42 +419,52 @@ pub fn analyze_with_options(
 
     // The rooted values and the interferences.
     let mut rooted = Set::empty(n);
-    let mut interfere: Vec<Set> = vec![Set::empty(n); n];
-    let mark = |a: usize, live_set: &Set, interfere: &mut Vec<Set>| {
+    let mut interfere = vec![Neighbors::default(); n];
+    let mark = |a: usize, live_set: &Set, interfere: &mut Vec<Neighbors>| {
         for b in live_set.elements() {
             if b != a {
-                interfere[a].by(b);
-                interfere[b].by(a);
+                interfere[a].add(b, n);
+                interfere[b].add(a, n);
             }
         }
     };
-    // The collection points, with what is live at the entry of each one:
-    // (the instruction, or `None` at the end of the block; the block; the live values).
-    let mut points: Vec<(Option<ValueId>, usize, Set)> = Vec::new();
+    // Each collection point, with the values live at its entry: all of them are rooted.
+    let mut r = Roots::default();
+    let root = |live_set: &Set, rooted: &mut Set| -> Vec<ValueId> {
+        rooted.join_set(live_set);
+        live_set.elements().map(|i| candidates[i]).collect()
+    };
     for (b, definitions) in phi_defs.iter().enumerate() {
-        let exit = live_at_exit_set(b, &entry);
-        let e = walk_block(b, exit, &mut |inst, who, d, after, before| {
-            let collection = inst.is_none_or(may_collect);
-            if collection {
-                let roots = match inst {
-                    Some(i) if callee_roots(i) => {
-                        let mut r = after.clone();
-                        if let Some(d) = d {
-                            r.take_out(d);
-                        }
-                        r
-                    }
-                    _ => before.clone(),
-                };
-                rooted.join_set(&roots);
-                points.push((who, b, roots));
+        let block = &func.blocks[b];
+        let mut live_set = live_at_exit_set(b, &entry);
+        before_terminator(&mut live_set, block);
+        // The `throw` and the `phi` conversions at the end of the block.
+        if matches!(block.terminator, Terminator::Throw(_)) || phi_converting_blocks(block.id) {
+            r.live_at_end.insert(block.id, root(&live_set, &mut rooted));
+        }
+        for (vid, inst, _) in block.instructions.iter().rev() {
+            if matches!(inst, Instruction::Phi { .. }) {
+                continue;
             }
+            let d = idx(vid);
+            let collects = may_collect(inst);
+            let by_callee = collects && callee_roots(inst);
             if let Some(d) = d {
-                mark(d, after, &mut interfere);
+                mark(d, &live_set, &mut interfere);
             }
-        });
+            if by_callee {
+                let mut after = live_set.clone();
+                if let Some(d) = d {
+                    after.take_out(d);
+                }
+                r.live_at.insert(*vid, root(&after, &mut rooted));
+            }
+            step_back(&mut live_set, vid, inst);
+            if collects && !by_callee {
+                r.live_at.insert(*vid, root(&live_set, &mut rooted));
+            }
+        }
         // The `phi`s of the block: defined together at its start.
-        let mut live_set = e;
         for &d in definitions {
             live_set.by(d);
         }
@@ -390,8 +473,7 @@ pub fn analyze_with_options(
         }
     }
     // The parameters: defined together at the entry.
-    if let Some(first_one) = func.blocks.first() {
-        let _ = first_one;
+    if !func.blocks.is_empty() {
         let mut live_set = entry[0].clone();
         let params: Vec<usize> = func.params.iter().filter_map(|(v, _, _)| idx(v)).collect();
         for &p in &params {
@@ -409,14 +491,14 @@ pub fn analyze_with_options(
             continue;
         }
         let mut occupied: Vec<bool> = Vec::new();
-        for b in interfere[a].elements() {
+        interfere[a].for_each(|b| {
             if let Some(c) = color[b] {
                 if occupied.len() <= c {
                     occupied.resize(c + 1, false);
                 }
                 occupied[c] = true;
             }
-        }
+        });
         let c = occupied.iter().position(|&o| !o).unwrap_or(occupied.len());
         color[a] = Some(c);
         slots.insert(candidates[a], base + c);
@@ -427,22 +509,8 @@ pub fn analyze_with_options(
             .map(|i| candidates[i])
             .collect()
     };
-    let mut r = Roots {
-        slots,
-        rooted_set: values(&rooted),
-        ..Roots::default()
-    };
-    for (who, b, live_set) in &points {
-        let v = values(live_set);
-        match who {
-            Some(inst) => {
-                r.live_at.insert(*inst, v);
-            }
-            None => {
-                r.live_at_end.insert(func.blocks[*b].id, v);
-            }
-        }
-    }
+    r.slots = slots;
+    r.rooted_set = values(&rooted);
     for (b, e) in entry.iter().enumerate() {
         let v = values(e);
         if !v.is_empty() {
@@ -687,36 +755,63 @@ fn dead_slots(
 
 #[cfg(test)]
 mod tests {
-    use super::Set;
+    use super::{Neighbors, Set};
+    use std::collections::BTreeSet;
 
+    /// Every operation against a set of the library, with few elements and with many.
     #[test]
-    fn set_bit_iteration_matches_membership_in_ascending_order() {
-        let patterns = [
-            0,
-            u64::MAX,
-            1,
-            1 << 63,
-            0x5555_5555_5555_5555,
-            0xaaaa_aaaa_aaaa_aaaa,
-        ];
-        let check = |words: Vec<u64>| {
-            let set = Set(words);
-            let expected: Vec<_> = (0..set.0.len() * 64).filter(|&bit| set.has(bit)).collect();
-            assert_eq!(set.elements().collect::<Vec<_>>(), expected);
-        };
-        check(Vec::new());
-        for pattern in patterns {
-            check(vec![0, pattern, 0, pattern.rotate_left(17), u64::MAX]);
-        }
-        for bit in 0..64 {
-            check(vec![1 << bit, 0, 1 << (63 - bit)]);
-        }
+    fn a_set_gives_the_same_in_both_forms() {
         let mut seed = 0x6a09_e667_f3bc_c909u64;
-        for _ in 0..256 {
+        let mut next = |limit: usize| {
             seed ^= seed << 13;
             seed ^= seed >> 7;
             seed ^= seed << 17;
-            check(vec![seed, 0, seed.reverse_bits(), !seed]);
+            (seed >> 20) as usize % limit
+        };
+        let mut forms = [0, 0];
+        for n in [1, 31, 32, 63, 64, 65, 200, 1000] {
+            let mut sets = vec![(Set::empty(n), BTreeSet::new()); 4];
+            for _ in 0..4000 {
+                let (a, b, i) = (next(4), next(4), next(n));
+                match next(12) {
+                    0 => sets[a] = (Set::empty(n), BTreeSet::new()),
+                    1 => {
+                        let (other, model) = sets[b].clone();
+                        sets[a].0.join_set(&other);
+                        sets[a].1.extend(model);
+                    }
+                    2..6 => {
+                        sets[a].0.take_out(i);
+                        sets[a].1.remove(&i);
+                    }
+                    _ => {
+                        sets[a].0.by(i);
+                        sets[a].1.insert(i);
+                    }
+                }
+                let (set, model) = &sets[a];
+                assert!(set.elements().eq(model.iter().copied()));
+                assert_eq!(set.has(i), model.contains(&i));
+                assert_eq!(*set == sets[b].0, *model == sets[b].1);
+                forms[usize::from(set.bits.is_empty())] += 1;
+            }
+        }
+        assert!(forms.iter().all(|&f| f > 1000), "{forms:?}");
+    }
+
+    #[test]
+    fn the_neighbors_are_those_added() {
+        for (n, added) in [(40, 3), (1000, 20), (1000, 400)] {
+            let mut neighbors = Neighbors::default();
+            let all: Vec<usize> = (0..added).map(|k| k * 7919 % n).collect();
+            for &i in all.iter().chain(&all) {
+                neighbors.add(i, n);
+            }
+            let mut found = BTreeSet::new();
+            neighbors.for_each(|i| {
+                found.insert(i);
+            });
+            assert_eq!(found, all.into_iter().collect());
         }
     }
 }
