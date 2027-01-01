@@ -32,6 +32,8 @@ js=$(find "$work/js" -mindepth 1 -maxdepth 1 | wc -l); native=$(find "$work/nati
 echo "programs: $((js)) files of corpus/js, $((native)) of corpus/native"
 [ $((js + native)) -gt 0 ] || { echo "nothing to run"; exit 2; }
 bad=0
+echo "== effects table"; python3 scripts/check-effects.py --target wasm32-unknown-unknown --seeded > effects.txt 2>&1 || bad=1; grep -v "Compiling\|Download" effects.txt | cut -c1-400 | tail -60
+echo "== helpers"; cargo test --locked --release -p dartforge-emit-native --features embedded-llvm --lib -- helper_effects runtime_table_agrees 2>&1 | tail -30; [ "${PIPESTATUS[0]}" = 0 ] || bad=1
 # run <title> <accepts known native failures: 0|1> <arguments>...
 run() {
   local title=$1 known=$2 code=0 out; shift 2; out="$reports/$title.txt"
@@ -59,5 +61,13 @@ for suite in js native; do
   # What users ship: some passes and object layouts exist only there.
   run "optimized-$suite" 1 --native --optimize --exec-limit 120 --corpus "$work/$suite"
   run "optimized-gc-stress-$suite" 1 --native --optimize --gc-stress --exec-limit 120 --corpus "$work/$suite"
+done
+for suite in js native; do
+  [ -n "$(ls -A "$work/$suite")" ] || continue
+  for check in 0 1; do
+    if [ $check = 1 ]; then export DARTFORGE_ARC_CHECK=1; fi
+    DARTFORGE_MEMORY=arc run "arc$check-$suite" 1 --native --corpus "$work/$suite"
+    DARTFORGE_MEMORY=arc run "optimized-arc$check-$suite" 1 --native --optimize --exec-limit 120 --corpus "$work/$suite"
+  done; unset DARTFORGE_ARC_CHECK
 done
 exit $bad

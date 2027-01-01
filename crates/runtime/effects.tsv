@@ -5,7 +5,8 @@
 #   runs_dart  may call generated Dart code (implies collects = 1 and throws = 1)
 # The runtime's `build.rs` checks the list against the fragments and generates the table that the
 # emitter reads (`dartforge_runtime::effects`). A mark only goes from 1 to 0 together with the
-# run that checks it (`DARTFORGE_EFFECTS=check`).
+# run that checks it (`DARTFORGE_EFFECTS=check`), and `scripts/check-effects.py` proves every 0
+# over the call graph of the runtime.
 # name	collects	throws	runs_dart
 dartforge_abi_version	0	0	0
 dartforge_allocate	1	0	0
@@ -107,7 +108,7 @@ dartforge_args_match	0	0	0
 dartforge_args_set_tuple	0	0	0
 dartforge_argument_error_new	1	1	1
 dartforge_argument_error_not_null	1	1	0
-dartforge_argument_error_value	1	1	0
+dartforge_argument_error_value	1	1	1
 dartforge_assertion_error_new	1	1	1
 dartforge_box_int	1	1	0
 dartforge_call_trace_entry	1	1	0
@@ -216,14 +217,14 @@ dartforge_native_Crypto_GetRandomBytes	1	1	1
 dartforge_native_DartApiDLInitializeData	1	1	0
 dartforge_native_DartApiDLMajorVersion	1	1	0
 dartforge_native_DartApiDLMinorVersion	1	1	0
-dartforge_native_DartForge_GrowableList_reserve	1	1	0
+dartforge_native_DartForge_GrowableList_reserve	1	1	1
 dartforge_native_DartForge_List_copy	1	1	0
 dartforge_native_DartForge_List_fill	1	1	0
 dartforge_native_DartForge_Timer_cancel	1	1	0
 dartforge_native_DartForge_Timer_new	1	1	0
 dartforge_native_DartForge_Timer_tick	1	1	0
 dartforge_native_DartForge_capability_new	1	1	0
-dartforge_native_DartForge_check_future_value	1	1	0
+dartforge_native_DartForge_check_future_value	1	1	1
 dartforge_native_DartForge_class_transferable	1	1	0
 dartforge_native_DartForge_current_message	1	1	0
 dartforge_native_DartForge_double_bits	1	1	0
@@ -579,7 +580,7 @@ dartforge_native_GrowableList_getCapacity	1	1	0
 dartforge_native_GrowableList_getLength	1	1	0
 dartforge_native_GrowableList_setData	1	1	0
 dartforge_native_GrowableList_setIndexed	1	1	1
-dartforge_native_GrowableList_setLength	1	1	0
+dartforge_native_GrowableList_setLength	1	1	1
 dartforge_native_IOService_NewServicePort	1	1	1
 dartforge_native_Identical_comparison	1	1	0
 dartforge_native_ImmutableList_from	1	1	0
@@ -619,11 +620,11 @@ dartforge_native_Integer_equalToInteger	1	1	0
 dartforge_native_Integer_greaterThanFromInteger	1	1	0
 dartforge_native_Integer_moduloFromInteger	1	1	0
 dartforge_native_Integer_mulFromInteger	1	1	0
-dartforge_native_Integer_shlFromInteger	1	1	0
-dartforge_native_Integer_shrFromInteger	1	1	0
+dartforge_native_Integer_shlFromInteger	1	1	1
+dartforge_native_Integer_shrFromInteger	1	1	1
 dartforge_native_Integer_subFromInteger	1	1	0
 dartforge_native_Integer_truncDivFromInteger	1	1	0
-dartforge_native_Integer_ushrFromInteger	1	1	0
+dartforge_native_Integer_ushrFromInteger	1	1	1
 dartforge_native_Internal_allocateOneByteString	1	1	0
 dartforge_native_Internal_allocateTwoByteString	1	1	0
 dartforge_native_Internal_makeFixedListUnmodifiable	1	1	0
@@ -641,7 +642,7 @@ dartforge_native_Isolate_getPortAndCapabilitiesOfCurrentIsolate	1	1	1
 dartforge_native_Isolate_sendOOB	1	1	1
 dartforge_native_Isolate_spawnFunction	1	1	1
 dartforge_native_Isolate_spawnUri	1	1	0
-dartforge_native_List_allocate	1	1	0
+dartforge_native_List_allocate	1	1	1
 dartforge_native_List_getLength	1	1	0
 dartforge_native_List_setIndexed	1	1	1
 dartforge_native_List_slice	1	1	0
@@ -845,14 +846,14 @@ dartforge_request_at_safepoint	1	1	0
 dartforge_resume	1	1	1
 dartforge_rti_as	1	1	1
 dartforge_rti_as_with_context	1	1	1
-dartforge_rti_bound	1	1	0
+dartforge_rti_bound	1	1	1
 dartforge_rti_e	0	0	0
 dartforge_rti_e_cache	0	0	0
 dartforge_rti_eval	0	0	0
 dartforge_rti_eval_cache	0	0	0
 dartforge_rti_init_table	0	0	0
 dartforge_rti_init_table_compressed	0	0	0
-dartforge_rti_instantiated_type	1	1	0
+dartforge_rti_instantiated_type	1	1	1
 dartforge_rti_named_record	1	0	0
 dartforge_rti_object_type	1	1	0
 dartforge_rti_of_value	1	1	0
@@ -870,7 +871,7 @@ dartforge_rti_tuple_len	0	0	0
 dartforge_rti_type_equal	0	0	0
 dartforge_rti_type_hash	0	0	0
 dartforge_safepoint	1	1	1
-dartforge_selector	1	1	0
+dartforge_selector	1	1	1
 dartforge_set_main_arguments	1	1	0
 dartforge_set_migration	1	1	0
 dartforge_set_program_package_config	1	1	0
@@ -892,7 +893,7 @@ dartforge_string_hash	0	0	0
 dartforge_string_index_of	1	1	1
 dartforge_string_join_typed	1	0	0
 dartforge_string_new	1	0	0
-dartforge_string_repeat	1	1	0
+dartforge_string_repeat	1	1	1
 dartforge_tagged_to_string	1	1	0
 dartforge_tearoff	1	0	0
 dartforge_tearoff_typed	1	0	0
@@ -920,5 +921,5 @@ dartforge_unsupported_error_new	1	1	1
 dartforge_unwind_failed	0	0	0
 dartforge_unwind_object	0	0	0
 dartforge_value_class	0	0	0
-dartforge_view_new	1	1	0
-dartforge_view_new_t	1	1	0
+dartforge_view_new	1	1	1
+dartforge_view_new_t	1	1	1
