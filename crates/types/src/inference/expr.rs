@@ -17,7 +17,9 @@ use super::shorthands;
 use crate::codes::*;
 use crate::resolved::{LocalId, MemberRef, Resolved};
 use crate::table::{Type, TypeId};
-use dartforge_elements::model::{ClassId, Element, ExtensionId, FunctionElementId, FunctionKind};
+use dartforge_elements::model::{
+    ClassId, Element, ExtensionId, FunctionElementId, FunctionKind, UnitId,
+};
 use dartforge_frontend::ast::{self, AssignOp, BinaryOp, ExprId, ExprKind, UnaryOp};
 use dartforge_intern::SymbolId;
 
@@ -268,6 +270,9 @@ pub(crate) enum NameRef {
     ImplicitThis,
     /// A block local declared after this use (the name in the declaration).
     Forward(dartforge_diagnostics::Span),
+    /// Two imports bring the name in with different elements
+    /// ([`ambiguous_import`] reports it).
+    Ambiguous,
     None_,
 }
 
@@ -334,6 +339,9 @@ pub(crate) fn resolve_name(
         }
     }
     if let Some(b) = inf.program.lookup_in_unit(cx.unit, the_name) {
+        if b.ambiguous {
+            return NameRef::Ambiguous;
+        }
         let el = if setter {
             b.setter.or(b.getter)
         } else {
@@ -353,7 +361,9 @@ pub(crate) fn resolve_name(
     {
         return NameRef::Prefix;
     }
-    if matches!(inf.interner.resolve(the_name), "dynamic" | "Never") {
+    if matches!(inf.interner.resolve(the_name), "dynamic" | "Never")
+        && inf.program.core_type_visible(cx.unit, None, the_name)
+    {
         return NameRef::BuiltinType;
     }
     if cx.this_type.is_some() && !cx.the_static {
@@ -863,7 +873,8 @@ pub(crate) fn type_reference(inf: &mut BodyInferrer<'_>, cx: &Body, e: ExprId) -
                 return None;
             }
             inf.program
-                .lookup_prefixed_in_unit(cx.unit, p.sym, name.sym)?
+                .lookup_prefixed_in_unit(cx.unit, p.sym, name.sym)
+                .filter(|b| !b.ambiguous)?
                 .getter?
         }
         ExprKind::TypeArguments { target, type_args } => {
@@ -1389,7 +1400,8 @@ fn identifier(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, n: ast::Name
             inf.core.type_
         }
         NameRef::BuiltinType => inf.core.type_,
-        NameRef::Element(_) if ambiguous_import(inf, cx, None, n) => {
+        NameRef::Ambiguous => {
+            ambiguous_import(inf, cx.unit, None, n);
             inf.table.invalid(inf.core.dynamic_)
         }
         NameRef::Element(el) => {
@@ -1583,12 +1595,6 @@ fn identifier(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, n: ast::Name
                 }
                 None => inf.core.dynamic_,
             }
-        }
-        // Only wildcards declare `_` here (3.7): using `_` is an error
-        // (`Undefined name '_'` in the CFE).
-        NameRef::None_ if cx.wildcard == Some(n.sym) => {
-            inf.language_error(cx.unit, n.span, WILDCARD_DOES_NOT_BIND.template.to_string());
-            inf.core.dynamic_
         }
         NameRef::None_ => {
             undefined_read_name(inf, cx, n, Lexical::Nothing);
@@ -2906,7 +2912,9 @@ pub(crate) fn infer_at(
                     &[],
                 );
             }
-            let t = inf.flatten(t1);
+            let (t, tested) = inf.await_type(t1);
+            let recorded = &mut inf.body_types.units[cx.unit.0 as usize].awaits;
+            recorded.insert(e, (t, tested));
             instantiate_in_context(inf, cx, e, t, ctx)
         }
         ExprKind::Throw(i) => {
@@ -3688,7 +3696,7 @@ fn property(
             prefix_without_dot(inf, *p);
         }
         resolver(inf, cx, target, Resolved::Prefix(cx.lib));
-        if ambiguous_import(inf, cx, Some(p.sym), name) {
+        if ambiguous_import(inf, cx.unit, Some(p.sym), name) {
             return (inf.table.invalid(inf.core.dynamic_), false);
         }
         match inf
@@ -3709,6 +3717,13 @@ fn property(
             None => {
                 if let Some(t) = load_library(inf, cx, p.sym, name.sym) {
                     return (t, false);
+                }
+                // The type literals `p.dynamic` and `p.Never`: without an element, like
+                // the ones without a prefix (`BodyTypes::prefixed_core_type`).
+                if matches!(inf.interner.resolve(name.sym), "dynamic" | "Never")
+                    && (inf.program).core_type_visible(cx.unit, Some(p.sym), name.sym)
+                {
+                    return (inf.core.type_, false);
                 }
                 warn_undefined_prefixed_name(inf, cx, p.sym, name);
                 return (inf.core.dynamic_, false);
@@ -5198,12 +5213,19 @@ fn record_index_write(inf: &mut BodyInferrer<'_>, cx: &Body, index: ExprId, take
     }
 }
 
+/// `m` is a member of `int`, `double` or `num`, the ones with special types
+/// (`isSpecialCasedBinaryOperator` of the kernel): not of an extension, nor what
+/// an extension type that implements one of them declares again.
+fn is_member_of_number(inf: &BodyInferrer<'_>, m: &InterfaceMember) -> bool {
+    use dartforge_elements::model::ClassKind::ExtensionType;
+    !m.of_extension
+        && (m.function.and_then(|f| inf.program.function(f).class))
+            .is_none_or(|c| inf.program.class(c).kind != ExtensionType)
+}
+
 fn is_refinable_numeric(inf: &BodyInferrer<'_>, m: &InterfaceMember, op: SymbolId) -> bool {
-    if m.of_extension {
-        return false;
-    }
     let s = inf.interner.resolve(op);
-    matches!(s, "+" | "-" | "*" | "%" | "remainder")
+    matches!(s, "+" | "-" | "*" | "%" | "remainder") && is_member_of_number(inf, m)
 }
 
 /// Context of the argument of a numeric `e1 op e2` (`_refineNumericInvocationContext`).
@@ -5215,7 +5237,8 @@ pub(crate) fn numeric_context(
     ctx: TypeId,
     current: TypeId,
 ) -> TypeId {
-    if !is_refinable_numeric(inf, m, op) && Some(op) != inf.sym.clamp {
+    let clamp = Some(op) == inf.sym.clamp;
+    if !(is_refinable_numeric(inf, m, op) || clamp && is_member_of_number(inf, m)) {
         return current;
     }
     let num_q = inf.nullable(inf.core.num);
@@ -5229,7 +5252,6 @@ pub(crate) fn numeric_context(
     if inf.sub(int, c) && !inf.sub(num, c) && inf.sub(t, int_q) {
         return int;
     }
-    let clamp = Some(op) == inf.sym.clamp;
     if inf.sub(double, c)
         && !inf.sub(num, c)
         && (if clamp {
@@ -5270,7 +5292,11 @@ pub(crate) fn refine_numeric(
         }
         return num;
     }
-    if Some(op) == inf.sym.clamp && !m.of_extension && args.len() == 2 && inf.sub(t, num_q) {
+    if Some(op) == inf.sym.clamp
+        && is_member_of_number(inf, m)
+        && args.len() == 2
+        && inf.sub(t, num_q)
+    {
         let (t2, t3) = (args[0], args[1]);
         if inf.is_bottom(t2) || inf.is_bottom(t3) {
             return current;
@@ -5680,6 +5706,7 @@ fn unary(
             let res = match sym.map(|s| inf.lookup_member(cx.lib, read, s, false)) {
                 Some(Search::Finding(m)) => {
                     resolve_member(inf, cx, e, &m);
+                    record_compound_receiver(inf, cx, e, read);
                     let (ret, param) = match inf.table.get(m.ty) {
                         Type::Function {
                             ret, positional, ..
@@ -5701,10 +5728,11 @@ fn unary(
                     // (`_checkForInvalidAssignmentIncDec`,
                     // an611:src/dart/resolver/prefix_expression_resolver.dart:96-110).
                     if !inf.is_dynamic(read) && !matches!(inf.table.get(read), Type::Void) {
-                        // In the CFE the `1` is a literal in the parameter's
-                        // context, so it can be a `double`.
+                        // The `1` is a literal in the parameter's context, so it
+                        // can be a `double`: the compilers and the analyzer of
+                        // 3.14.5 accept it. Only the analyzer of 3.6.2 does not.
                         if let Some(p) = param
-                            && !(inf.table.for_compile && inf.sub(double, p))
+                            && !inf.sub(double, p)
                         {
                             let sp = inf.span_expr(cx.unit, without_parentheses(inf, cx, operand));
                             inf.verify_assignable(
@@ -5914,6 +5942,20 @@ fn save_compound_extension(
         .insert(target, (resolved.clone(), args));
 }
 
+/// Keeps the type read from the target of the compound assignment, `++` or
+/// `--` `e` when its operator is declared in an extension type
+/// (`UnitBodyTypes::compound_receivers`).
+fn record_compound_receiver(inf: &mut BodyInferrer<'_>, cx: &Body, e: ExprId, read: TypeId) {
+    let unit = &mut inf.body_types.units[cx.unit.0 as usize];
+    let of_extension_type = matches!(unit.get_resolved(e), Some(r @ Resolved::Member { .. })
+        if r.is_extension_member(inf.program));
+    if of_extension_type {
+        unit.compound_receivers.insert(e, read);
+    } else if !unit.compound_receivers.is_empty() {
+        unit.compound_receivers.remove(&e);
+    }
+}
+
 /// For `x op= e` / `x++`: reads the target, returning `(typ lido, typ of write, local)`.
 /// `short_circuit` becomes true when the target is in a `?.`/`?[` chain (the
 /// expression's result is then nullable: `a?.x += 1` is null with `a`
@@ -6101,20 +6143,18 @@ fn read_for_write(
 /// reported.
 pub(crate) fn ambiguous_import(
     inf: &mut BodyInferrer<'_>,
-    cx: &Body,
+    unit: UnitId,
     prefix: Option<SymbolId>,
     the_name: ast::Name,
 ) -> bool {
     let b = match prefix {
-        Some(p) => inf
-            .program
-            .lookup_prefixed_in_unit(cx.unit, p, the_name.sym),
-        None => inf.program.lookup_in_unit(cx.unit, the_name.sym),
+        Some(p) => inf.program.lookup_prefixed_in_unit(unit, p, the_name.sym),
+        None => inf.program.lookup_in_unit(unit, the_name.sym),
     };
     if !b.is_some_and(|b| b.ambiguous) {
         return false;
     }
-    let list = crate::scope::ambiguous_libraries(inf.program, cx.unit, prefix, the_name.sym);
+    let list = crate::scope::ambiguous_libraries(inf.program, unit, prefix, the_name.sym);
     let text = inf.interner.resolve(the_name.sym).to_string();
     inf.warning_with_code(
         dartforge_diagnostics::codes::compile_time_error::AMBIGUOUS_IMPORT,
@@ -6122,6 +6162,22 @@ pub(crate) fn ambiguous_import(
         &[&text, &list],
     );
     true
+}
+
+/// [`ambiguous_import`] of the type that a written `T`, `T.name`, `p.T` or
+/// `p.T.name` names.
+pub(crate) fn ambiguous_written_type(
+    inf: &mut BodyInferrer<'_>,
+    unit: UnitId,
+    written: &[ast::Name],
+) -> bool {
+    match *written {
+        [p, n, ..] if inf.program.prefixes_in_unit(unit).contains_key(&p.sym) => {
+            ambiguous_import(inf, unit, Some(p.sym), n)
+        }
+        [n, ..] => ambiguous_import(inf, unit, None, n),
+        [] => false,
+    }
 }
 
 /// Write type (setter) of a non-local name.
@@ -6133,7 +6189,8 @@ pub(crate) fn name_write_type(
 ) -> TypeId {
     match resolve_name(inf, cx, n.sym, true) {
         NameRef::Local(id) => cx.local(id).ty,
-        NameRef::Element(_) if ambiguous_import(inf, cx, None, n) => {
+        NameRef::Ambiguous => {
+            ambiguous_import(inf, cx.unit, None, n);
             inf.table.invalid(inf.core.dynamic_)
         }
         NameRef::Element(el) => {
@@ -6336,12 +6393,6 @@ pub(crate) fn name_write_type(
             }
         }
         NameRef::ConstantEnum(v) => inf.variable_type(v),
-        // Only wildcards declare `_` here (3.7): using `_` is an error
-        // (`Undefined name '_'` in the CFE).
-        NameRef::None_ if cx.wildcard == Some(n.sym) => {
-            inf.language_error(cx.unit, n.span, WILDCARD_DOES_NOT_BIND.template.to_string());
-            inf.core.dynamic_
-        }
         NameRef::None_ => {
             undefined_written_name(inf, cx, n);
             inf.core.dynamic_
@@ -6692,6 +6743,7 @@ fn assignment(
             };
             let (t, _) =
                 binary_operator(inf, cx, read, sym, (the_value, write), positions, Some(e));
+            record_compound_receiver(inf, cx, e, read);
             let t = convert_written(inf, cx, e, t, write);
             // `x op= e`: the operator's return against the write type, at the right
             // side (`_resolveTypes` + `_checkForInvalidAssignment`,
@@ -6749,7 +6801,7 @@ fn property_write(
             prefix_without_dot(inf, *p);
         }
         resolver(inf, cx, target, Resolved::Prefix(cx.lib));
-        if ambiguous_import(inf, cx, Some(p.sym), name) {
+        if ambiguous_import(inf, cx.unit, Some(p.sym), name) {
             return inf.table.invalid(inf.core.dynamic_);
         }
         if let Some(el) = inf
@@ -7345,23 +7397,7 @@ pub(crate) fn the_condition(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId
         // `identical(a, b)` of `dart:core` is an equality for flow analysis
         // (`InvocationInferrer._recordIdenticalInfo`, `_isIdentical`):
         // `!identical(x, null)` promotes `x`.
-        ExprKind::Call { target, arguments }
-            if arguments.args.len() == 2
-                && arguments.args.iter().all(|x| x.name.is_none())
-                && match &a.expr(*target).kind {
-                    ExprKind::Identifier(n) => inf.interner.resolve(n.sym) == "identical",
-                    // `core.identical(…)` through an import prefix.
-                    ExprKind::Property {
-                        target: p,
-                        name,
-                        null_aware: false,
-                    } => {
-                        matches!(a.expr(*p).kind, ExprKind::Identifier(_))
-                            && inf.interner.resolve(name.sym) == "identical"
-                    }
-                    _ => false,
-                } =>
-        {
+        ExprKind::Call { target, arguments } if is_identical_form(inf, a, *target, arguments) => {
             let (target, left, right) = (*target, arguments.args[0].value, arguments.args[1].value);
             let b = inf.core.bool_;
             infer(inf, cx, e, b);
@@ -7411,8 +7447,32 @@ pub(crate) fn the_condition(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId
     }
 }
 
+/// A call written `identical(a, b)` or `p.identical(a, b)`, `p` a name.
+fn is_identical_form(
+    inf: &BodyInferrer<'_>,
+    a: &ast::Ast,
+    target: ExprId,
+    arguments: &ast::Arguments,
+) -> bool {
+    arguments.args.len() == 2
+        && arguments.args.iter().all(|x| x.name.is_none())
+        && match &a.expr(target).kind {
+            ExprKind::Identifier(n) => inf.interner.resolve(n.sym) == "identical",
+            // `core.identical(…)` through an import prefix.
+            ExprKind::Property {
+                target: p,
+                name,
+                null_aware: false,
+            } => {
+                matches!(a.expr(*p).kind, ExprKind::Identifier(_))
+                    && inf.interner.resolve(name.sym) == "identical"
+            }
+            _ => false,
+        }
+}
+
 /// An expression whose condition information is not trivial (`==`, `!=`,
-/// `&&`, `||`, `!`, `is`), for storing in a condition variable.
+/// `&&`, `||`, `!`, `is`, `identical`), for storing in a condition variable.
 pub(crate) fn is_condition_form(inf: &BodyInferrer<'_>, cx: &Body, e: ExprId) -> bool {
     match &ast(inf, cx).expr(e).kind {
         ExprKind::Parenthesized(i) => is_condition_form(inf, cx, *i),
@@ -7427,6 +7487,9 @@ pub(crate) fn is_condition_form(inf: &BodyInferrer<'_>, cx: &Body, e: ExprId) ->
             op,
             BinaryOp::And | BinaryOp::Or | BinaryOp::Eq | BinaryOp::NotEq
         ),
+        ExprKind::Call { target, arguments } => {
+            is_identical_form(inf, ast(inf, cx), *target, arguments)
+        }
         // `booleanLiteral`: the opposite branch is unreachable (non-trivial
         // information, stored in the condition variable: `bool c = true; c ? a
         // : b` has a dead `b`).
@@ -8221,8 +8284,14 @@ pub(crate) fn factor(inf: &mut BodyInferrer<'_>, t: TypeId, s: TypeId) -> TypeId
     }
     let n = inf.core.null;
     match inf.table.get(t).clone() {
-        ty if ty.is_declared_nullable() && !matches!(ty, Type::FutureOr { .. }) => {
-            let r = inf.non_null(t);
+        ty if ty.is_declared_nullable() => {
+            let r = match ty {
+                Type::FutureOr { arg, .. } => inf.table.intern(Type::FutureOr {
+                    arg,
+                    nullable: false,
+                }),
+                _ => inf.non_null(t),
+            };
             let f = factor(inf, r, s);
             if inf.sub(n, s) { f } else { inf.nullable(f) }
         }
@@ -8323,9 +8392,12 @@ impl<'a> BodyInferrer<'a> {
             let fe = self.program.function(f);
             match (fe.kind, fe.variable) {
                 (FunctionKind::ImplicitAccessor, Some(v)) => var_const(v),
-                (FunctionKind::Getter | FunctionKind::Setter, _) => false,
+                (FunctionKind::Getter, _) => {
+                    crate::const_eval::enum_values_owner(self.program, fe).is_some()
+                }
+                (FunctionKind::Setter, _) => false,
                 // A tear-off of a top-level or static function is constant.
-                _ => fe.static_ || fe.class.is_none(),
+                _ => fe.static_ || (fe.class.is_none() && fe.extension.is_none()),
             }
         };
         let ref_const = |r: Option<&Resolved>| match r {
@@ -8340,7 +8412,8 @@ impl<'a> BodyInferrer<'a> {
             Some(Resolved::Member {
                 member: MemberRef::Function(f),
                 ..
-            }) => fun_const(*f),
+            })
+            | Some(Resolved::ExtensionMember { member: f, .. }) => fun_const(*f),
             Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. }) => true,
             _ => false,
         };

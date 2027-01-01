@@ -452,10 +452,9 @@ pub struct BodyInferrer<'a> {
     pub warning_units: Vec<Option<UnitId>>,
     /// Unit of the body being inferred.
     pub(crate) current_unit: Option<UnitId>,
-    /// Types of the spreads of a spreads-only `{…}`, already inferred without a
-    /// context to decide between set and map (the visit of the elements reuses
-    /// them instead of inferring again).
-    pub(crate) inferred_spreads: HashMap<dartforge_frontend::ast::ExprId, TypeId>,
+    /// Spreads of a `{…}` that their types decide (set or map): the visit infers
+    /// them without a context.
+    pub(crate) free_spreads: HashSet<dartforge_frontend::ast::ExprId>,
     /// The type of each spread after the literal's visit, for the shape from the
     /// elements (`collections::literal`).
     pub(crate) visited_spreads: HashMap<dartforge_frontend::ast::ExprId, TypeId>,
@@ -750,7 +749,7 @@ impl<'a> BodyInferrer<'a> {
             parents: HashMap::new(),
             variable_stack: Vec::new(),
             in_cycle: HashSet::new(),
-            inferred_spreads: HashMap::new(),
+            free_spreads: HashSet::new(),
             visited_spreads: HashMap::new(),
             record_locals: false,
             scope_probe: None,
@@ -1461,26 +1460,6 @@ impl<'a> BodyInferrer<'a> {
         d.context.extend(context);
         self.diagnostics.push(d);
         self.warning_units.push(self.current_unit);
-    }
-
-    /// Records a language error (`codes::LANGUAGE_ERROR`,
-    /// docs/VERSOES-LINGUAGEM.md §3): aborts compilation, with the file and the
-    /// offset in the message, like load errors.
-    pub(crate) fn language_error(&mut self, unit: UnitId, span: Span, msg: String) {
-        let file = self
-            .program
-            .unit(unit)
-            .path
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default();
-        let text = format!(
-            "{}{file}:{}: {msg}",
-            crate::codes::LANGUAGE_ERROR,
-            span.start
-        );
-        self.diagnostics.push(Diagnostic::new(text, span));
-        self.warning_units.push(Some(unit));
     }
 
     pub(crate) fn span_expr(&self, unit: UnitId, e: ast::ExprId) -> Span {

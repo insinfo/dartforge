@@ -257,11 +257,19 @@ pub struct UnitBodyTypes {
     /// The `x++`/`--x` whose implicit `1` is a `double`: the CFE infers it as a
     /// literal in the context of the operator's parameter (`operator +(double)`).
     pub double_increments: std::collections::HashSet<ast::ExprId>,
+    /// By compound assignment, `++` or `--` whose operator is declared in an
+    /// extension type: the type read from the target, which is the receiver of
+    /// the operator. The target itself has no recorded type when it is a local.
+    pub compound_receivers: std::collections::HashMap<ast::ExprId, TypeId>,
     /// The type that the target of a redirecting factory creates (`B<int>` for
     /// `factory A(int x) = B;`), by the written type: the class with the
     /// written type arguments or the inferred ones. For a backend, those that
     /// the CFE gives.
     pub redirect_types: std::collections::HashMap<ast::TypeId, TypeId>,
+    /// Of each `await e`: `flatten(S)`, with `S` the type of `e`, and whether a backend
+    /// tests that the value is a `Future` of that before awaiting it (the CFE's
+    /// `AwaitExpression.runtimeCheckType`); a value that is not is the result itself.
+    pub awaits: std::collections::HashMap<ast::ExprId, (TypeId, bool)>,
 }
 
 impl UnitBodyTypes {
@@ -314,7 +322,9 @@ impl UnitBodyTypes {
             field_elements: std::collections::HashMap::new(),
             relational_operators: std::collections::HashMap::new(),
             double_increments: std::collections::HashSet::new(),
+            compound_receivers: std::collections::HashMap::new(),
             redirect_types: std::collections::HashMap::new(),
+            awaits: std::collections::HashMap::new(),
         }
     }
 
@@ -354,7 +364,9 @@ impl UnitBodyTypes {
             && self.field_elements.is_empty()
             && self.relational_operators.is_empty()
             && self.double_increments.is_empty()
+            && self.compound_receivers.is_empty()
             && self.redirect_types.is_empty()
+            && self.awaits.is_empty()
     }
 
     /// Allocates the vectors of tables created lazily (see [`Self::new`]).
@@ -464,6 +476,26 @@ impl UnitBodyTypes {
     /// Gets the resolved semantic target of an expression.
     pub fn get_resolved(&self, expr: ast::ExprId) -> Option<&Resolved> {
         self.resolved.get(expr.0 as usize).and_then(|r| r.as_ref())
+    }
+}
+
+impl UnitBodyTypes {
+    /// The name in the type literal `p.dynamic` or `p.Never`, with `p` an import prefix:
+    /// `dart:core`'s two names without an element, so `e` has no resolution.
+    pub fn prefixed_core_type<'n>(
+        &self,
+        ast: &ast::Ast,
+        interner: &'n dartforge_intern::Interner,
+        e: ast::ExprId,
+    ) -> Option<&'n str> {
+        let ast::ExprKind::Property { target, name, .. } = &ast.expr(e).kind else {
+            return None;
+        };
+        let name = interner.resolve(name.sym);
+        (matches!(name, "dynamic" | "Never")
+            && matches!(self.get_resolved(*target), Some(Resolved::Prefix(_)))
+            && self.get_resolved(e).is_none())
+        .then_some(name)
     }
 }
 

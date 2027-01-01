@@ -500,6 +500,7 @@ fn load_lenient_(
     };
     package_config.generated_sources = generated_sources;
     package_config.hidden = hidden;
+    package_config.libraries_by_uri = sdk.libraries_by_uri;
 
     let (mut program, frozen, onto, reorder, previous) = match layout {
         Layout::Plain => (Program::default(), None, None, None, None),
@@ -929,19 +930,26 @@ fn load_lenient_(
                         };
                         // `part 'package:p/x.dart'` (`diff_match_patch`): the URI is already
                         // absolute; the rest is relative to the library's.
-                        let absolute = uri.starts_with("package:").then(|| uri.clone());
+                        let absolute = Some(package_address(&uri))
+                            .filter(|u| u.starts_with("package:"))
+                            .map(std::borrow::Cow::into_owned);
                         let by_uri = absolute
                             .or_else(|| resolve_relative_to_package(&unit_uri, &uri))
                             .and_then(|u| {
-                                package_config.resolve_package_uri(&u).ok().map(|p| (p, u))
+                                let (u, file) = package_target(u, &package_config).ok()?;
+                                let file = match file {
+                                    Some(file) => file,
+                                    None => package_config.resolve_package_uri(&u).ok()?,
+                                };
+                                Some((file, u))
                             });
                         let (canonical_part, part_uri) = match by_uri {
                             Some(x) => x,
                             None => {
-                                let p = normalize(
-                                    &base_path.parent().unwrap_or(Path::new(".")).join(&uri),
-                                );
-                                let u = canonical_file_uri(&p, &package_config);
+                                let dir = base_path.parent().unwrap_or(Path::new("."));
+                                let p =
+                                    file_of_directive(dir, &uri, package_config.libraries_by_uri);
+                                let u = file_uri(&p, &package_config);
                                 (p, u)
                             }
                         };
@@ -978,7 +986,12 @@ fn load_lenient_(
                             };
                             Some((Some(code), part_uri.clone()))
                         } else {
-                            let other = part_files.insert(canonical_part.clone(), lib_id);
+                            let file = if package_config.libraries_by_uri {
+                                PathBuf::from(&part_uri)
+                            } else {
+                                canonical_part.clone()
+                            };
+                            let other = part_files.insert(file, lib_id);
                             other.filter(|&l| l != lib_id).map(|_| {
                                 (
                                     None,
@@ -1438,6 +1451,134 @@ pub(crate) fn normalize(p: &Path) -> PathBuf {
     out
 }
 
+/// `uri` is an absolute `file:` address (`file:///p/a.dart`).
+fn names_a_file(uri: &str) -> bool {
+    uri.get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
+}
+
+/// The error of an address that no file can have.
+pub(crate) fn no_file_at(uri: &str) -> String {
+    format!("no file has the address '{uri}'")
+}
+
+/// An address without its query and fragment, and these two with their marks.
+pub(crate) fn split_tail(uri: &str) -> (&str, &str) {
+    uri.split_at(uri.find(['?', '#']).unwrap_or(uri.len()))
+}
+
+/// [`file_of_uri`] for a directive. An empty query or fragment (`a.dart?`) is none.
+/// With `by_uri` (a compilation), no file has an address with a query or with a `/`
+/// at the end, as in the official compiler; without it, `a.dart?q` and `a.dart/` are
+/// `a.dart`, as in `dart analyze`. A fragment never names a file.
+pub fn file_of_directive(dir: &Path, uri: &str, by_uri: bool) -> PathBuf {
+    let (path, tail) = split_tail(uri);
+    let (query, fragment) = tail.split_once('#').unwrap_or((tail, ""));
+    let plain = fragment.is_empty() && (query.len() < 2 || !by_uri);
+    let file = file_of_uri(dir, if plain { path } else { uri });
+    if by_uri && path.ends_with('/') {
+        file.join("")
+    } else {
+        file
+    }
+}
+
+/// `uri` as `Uri.parse` writes it when it is a `package:` address, in any case of
+/// letters: the scheme in lower case, the escapes of plain characters replaced
+/// (`%70` is `p`) and the `.` and `..` resolved from the start, where the name
+/// of the package is a folder like the others. Another address stays as it is.
+///
+/// ```
+/// use dartforge_elements::load::package_address;
+/// assert_eq!(package_address("Package:%70/src/../a.dart"), "package:p/a.dart");
+/// assert_eq!(package_address("package:p/../lib/a.dart"), "package:/lib/a.dart");
+/// assert_eq!(package_address("package:p/a%20b%2fc.dart"), "package:p/a%20b%2Fc.dart");
+/// assert_eq!(package_address("../a.dart"), "../a.dart");
+/// ```
+pub fn package_address(uri: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    const SCHEME: &str = "package:";
+    let Some((scheme, path)) = uri.split_at_checked(SCHEME.len()) else {
+        return Cow::Borrowed(uri);
+    };
+    if !scheme.eq_ignore_ascii_case(SCHEME) {
+        return Cow::Borrowed(uri);
+    }
+    let dots = |path: &str| path.split('/').any(|s| matches!(s, "." | ".."));
+    if scheme == SCHEME && !path.contains('%') && !dots(path) {
+        return Cow::Borrowed(uri);
+    }
+    let (path, rest) = split_tail(path);
+    let mut plain = String::with_capacity(path.len());
+    let mut from = 0;
+    for (at, _) in path.match_indices('%') {
+        let code = path.get(at + 1..at + 3);
+        let Some(byte) = code.and_then(|c| u8::from_str_radix(c, 16).ok()) else {
+            continue;
+        };
+        plain.push_str(&path[from..at]);
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            plain.push(char::from(byte));
+        } else {
+            plain.push_str(&format!("%{byte:02X}"));
+        }
+        from = at + 3;
+    }
+    plain.push_str(&path[from..]);
+    if dots(&plain) {
+        // `_removeDotSegments` of `dart:core`.
+        let mut kept: Vec<&str> = Vec::new();
+        let mut folder = false;
+        for segment in plain.split('/') {
+            folder = matches!(segment, "." | "..");
+            match segment {
+                "." => {}
+                ".." => {
+                    if kept.pop().is_some() && kept.is_empty() {
+                        kept.push("");
+                    }
+                }
+                _ => kept.push(segment),
+            }
+        }
+        if folder {
+            kept.push("");
+        }
+        plain = kept.join("/");
+    }
+    Cow::Owned(format!("{SCHEME}{plain}{rest}"))
+}
+
+/// The file that `uri`, a relative address or a `file:` one, names in a
+/// directive of a file of the directory `dir`, as `Uri.resolve` finds it,
+/// without a look at the disk: `%20` is a space. An address that no file can
+/// have (a host, a query) stays as it is written, and the read fails.
+///
+/// ```
+/// use dartforge_elements::load::file_of_uri;
+/// use std::path::Path;
+/// let dir = Path::new("/p/lib");
+/// assert_eq!(file_of_uri(dir, "../a.dart"), Path::new("/p/a.dart"));
+/// assert_eq!(file_of_uri(dir, "a%20b.dart"), dir.join("a b.dart"));
+/// # #[cfg(unix)]
+/// assert_eq!(file_of_uri(dir, "file:///q/./a.dart"), Path::new("/q/a.dart"));
+/// ```
+pub fn file_of_uri(dir: &Path, uri: &str) -> PathBuf {
+    let url = if names_a_file(uri) {
+        Url::parse(uri).ok()
+    } else if uri.contains('%') {
+        Url::from_directory_path(dir)
+            .ok()
+            .and_then(|base| base.join(uri).ok())
+    } else {
+        None
+    };
+    let path = url
+        .filter(|url| url.query().is_none() && url.fragment().is_none())
+        .and_then(|url| url.to_file_path().ok());
+    normalize(&path.unwrap_or_else(|| dir.join(uri)))
+}
+
 /// Where a unit's language version comes from (`docs/VERSOES-LINGUAGEM.md`
 /// §2). Resolved once per unit, before parsing, from the source already read
 /// (the marker) and the `package_config`.
@@ -1723,7 +1864,10 @@ fn uri_on_disk(uri: &str, package_config: &PackageConfig) -> Option<String> {
     let path = normalize(&library_path(uri, package_config)?);
     match crate::file_name::on_disk(&path) {
         std::borrow::Cow::Borrowed(_) => None,
-        std::borrow::Cow::Owned(listed) => Some(canonical_file_uri(&listed, package_config)),
+        std::borrow::Cow::Owned(listed) if uri.starts_with("package:") => {
+            Some(canonical_file_uri(&listed, package_config))
+        }
+        std::borrow::Cow::Owned(listed) => Some(file_uri(&listed, package_config)),
     }
 }
 
@@ -1804,19 +1948,39 @@ fn canonical_file_uri(canonical: &Path, package_config: &PackageConfig) -> Strin
         let rel_str = rel.to_string_lossy().replace('\\', "/");
         return format!("package:{name}/{rel_str}");
     }
-    Url::from_file_path(&canonical)
+    plain_file_uri(&canonical)
+}
+
+/// `file:///…`, whatever package the file is in.
+fn plain_file_uri(path: &Path) -> String {
+    Url::from_file_path(path)
         .map(|u| u.to_string())
-        .unwrap_or_else(|_| canonical.to_string_lossy().to_string())
+        .unwrap_or_else(|_| path.to_string_lossy().to_string())
+}
+
+/// The URI of the library or part at `canonical`, asked for by its path, not by
+/// a `package:` URI ([`SdkLayout::libraries_by_uri`]).
+fn file_uri(canonical: &Path, package_config: &PackageConfig) -> String {
+    if package_config.libraries_by_uri {
+        plain_file_uri(&crate::config::without_verbatim(canonical.to_path_buf()))
+    } else {
+        canonical_file_uri(canonical, package_config)
+    }
 }
 
 /// Resolves `rel` (without a scheme) against `base` (`package:x/a/b.dart`)
-/// with text only, like `Uri.resolve`: `None` if `..` leaves the package
-/// (then the caller resolves through the path) or if `rel` has a scheme.
-fn resolve_relative_to_package(base: &str, rel: &str) -> Option<String> {
+/// with text only, like `Uri.resolve`: `..` stops at the package's root (`../b.dart`
+/// in `package:x/a.dart` is `package:x/b.dart`), so that no path reaches a file
+/// outside `lib/`. `None` if `rel` has a scheme.
+pub fn resolve_relative_to_package(base: &str, rel: &str) -> Option<String> {
     if rel.contains(':') || rel.starts_with("//") {
         return None;
     }
     let body_node = base.strip_prefix("package:")?;
+    let (rel, tail) = split_tail(rel);
+    if rel.is_empty() {
+        return Some(format!("{}{tail}", split_tail(base).0));
+    }
     let (package, rest) = body_node.split_once('/')?;
     let mut segs: Vec<&str> = rest.split('/').collect();
     segs.pop(); // the base file
@@ -1830,7 +1994,7 @@ fn resolve_relative_to_package(base: &str, rel: &str) -> Option<String> {
         match s {
             "" | "." => {}
             ".." => {
-                segs.pop()?;
+                segs.pop();
             }
             s => segs.push(s),
         }
@@ -1842,7 +2006,40 @@ fn resolve_relative_to_package(base: &str, rel: &str) -> Option<String> {
         out.push('/');
         out.push_str(s);
     }
+    // `a.dart/` asks for a folder.
+    if rel.ends_with('/') {
+        out.push('/');
+    }
+    out.push_str(tail);
     Some(out)
+}
+
+/// The library or part at the `package:` address `uri`, with the file when it is known.
+/// Only the package is checked, and the path is computed once, when the library leaves
+/// the queue ([`library_path`]), unless the address has another spelling (`%20`, and in
+/// the analysis `a.dart?q`), which has to give the same library.
+fn package_target(
+    uri: String,
+    package_config: &PackageConfig,
+) -> Result<(String, Option<PathBuf>), String> {
+    let path = uri.strip_prefix("package:").unwrap_or(&uri);
+    let odd = path.contains(['?', '#']) || path.starts_with('/') || path.ends_with('/');
+    let name = path.split('/').next().unwrap_or("");
+    if odd || !package_config.packages.contains_key(name) {
+        let file = package_config.resolve_package_uri(&uri)?;
+        let uri = if odd && !package_config.libraries_by_uri {
+            canonical_file_uri(&file, package_config)
+        } else {
+            uri
+        };
+        return Ok((uri, Some(file)));
+    }
+    if uri.contains('%')
+        && let Ok(file) = package_config.resolve_package_uri(&uri)
+    {
+        return Ok((canonical_file_uri(&file, package_config), Some(file)));
+    }
+    Ok((uri, None))
 }
 
 fn resolve_directive_target(
@@ -1859,6 +2056,7 @@ fn resolve_directive_target(
     if uri_str.is_empty() {
         return Ok((base_uri.to_string(), base_path.map(Path::to_path_buf)));
     }
+    let uri_str = &*package_address(uri_str);
     if let Some(sdk_name) = uri_str.strip_prefix("dart:") {
         // Check access before availability, as the CFE does on the VM.
         if sdk.refuses_private_imports
@@ -1881,29 +2079,24 @@ fn resolve_directive_target(
                 "the Dart library 'dart:{sdk_name}' is not available on this platform"
             ))
         }
-    } else if let Some(package_path) = uri_str.strip_prefix("package:") {
-        // Only validates the package; the path is computed once, when the library
-        // leaves the queue (`library_path`), not per directive.
-        let name_ = package_path.split('/').next().unwrap_or("");
-        if package_config.packages.contains_key(name_) {
-            Ok((uri_str.to_string(), None))
-        } else {
-            let file_path = package_config.resolve_package_uri(uri_str)?;
-            Ok((uri_str.to_string(), Some(file_path)))
-        }
+    } else if uri_str.starts_with("package:") {
+        package_target(uri_str.to_string(), package_config)
     } else if let Some(uri) = resolve_relative_to_package(base_uri, uri_str) {
-        Ok((uri, None))
+        package_target(uri, package_config)
     } else {
         // Relative to the base file. If the base is in a package (real or
         // generated), resolves through the `package:` URI so that generated and
         // original files find each other.
-        if let Some(bp) = base_path {
+        if let Some(bp) = base_path
+            && !names_a_file(uri_str)
+            && !package_config.libraries_by_uri
+        {
             let base_uri = canonical_file_uri(bp, package_config);
             if let Some(rest) = base_uri.strip_prefix("package:") {
                 // `package:` is not hierarchical for `url`: joined by hand.
                 let mut segs: Vec<&str> = rest.split('/').collect();
                 segs.pop();
-                for part in uri_str.split('/') {
+                for part in split_tail(uri_str).0.split('/') {
                     match part {
                         "." | "" => {}
                         ".." => {
@@ -1930,10 +2123,13 @@ fn resolve_directive_target(
             .or(base_path)
             .and_then(|p| p.parent())
             .unwrap_or(Path::new("."));
-        let target_path = base.join(uri_str);
         // Lexical, like `Uri.resolve`; a nonexistent file fails when read.
-        let canonical = normalize(&target_path);
-        let canonical_uri = canonical_file_uri(&canonical, package_config);
+        let by_uri = package_config.libraries_by_uri;
+        if by_uri && split_tail(uri_str).0.ends_with('/') {
+            return Err(no_file_at(uri_str));
+        }
+        let canonical = file_of_directive(base, uri_str, by_uri);
+        let canonical_uri = file_uri(&canonical, package_config);
         // Outside `lib/` (`test/`, `web/`), the `build_runner` generated file takes
         // the place of the missing file, with the place's URI.
         if !crate::fs_cache::is_file(&canonical)
@@ -2110,7 +2306,7 @@ fn verify_augment_library(
     else {
         return;
     };
-    let expected = normalize(&path.parent().unwrap_or(Path::new(".")).join(&target));
+    let expected = file_of_uri(path.parent().unwrap_or(Path::new(".")), &target);
     if !same_file(&expected, &normalize(importer)) {
         diagnostics.push(Diagnostic::new(
             format!(
@@ -2128,7 +2324,7 @@ fn verify_augment_library(
 fn part_of_names(uri: &str, part: &Unit, including: &Unit, config: &PackageConfig) -> bool {
     let named = match resolve_relative_to_package(&part.uri, uri) {
         Some(named) => named,
-        None => uri.to_string(),
+        None => package_address(uri).into_owned(),
     };
     if named == including.uri {
         return true;
@@ -2143,12 +2339,9 @@ fn part_of_names(uri: &str, part: &Unit, including: &Unit, config: &PackageConfi
     }
     let path = if named.starts_with("package:") {
         config.resolve_package_uri(&named).ok()
-    } else if named.starts_with("file:") {
-        Url::parse(&named).ok().and_then(|u| u.to_file_path().ok())
     } else {
-        part.path
-            .as_deref()
-            .map(|p| p.parent().unwrap_or(Path::new(".")).join(&named))
+        let dir = part.path.as_deref().and_then(Path::parent);
+        Some(file_of_uri(dir.unwrap_or(Path::new(".")), &named))
     };
     let is_including = |path: &Path| {
         including
@@ -2157,12 +2350,6 @@ fn part_of_names(uri: &str, part: &Unit, including: &Unit, config: &PackageConfi
             .is_some_and(|p| same_file(&normalize(p), &normalize(path)))
     };
     path.is_some_and(|p| is_including(&p))
-        || (!uri.contains(':')
-            && !uri.starts_with('/')
-            && part
-                .path
-                .as_deref()
-                .is_some_and(|p| is_including(&p.parent().unwrap_or(Path::new(".")).join(uri))))
 }
 
 /// The error of the `part` directive that names `part_unit_id`, when that file does not

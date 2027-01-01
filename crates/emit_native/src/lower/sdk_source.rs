@@ -1016,10 +1016,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let unit_ast = &self.ctx.program.unit(self.unit_id).ast;
         let trivial = |t: &dartforge_frontend::ast::TypeAnnotation| match &t.kind {
             dartforge_frontend::ast::TypeKind::Named { name, args } if args.is_empty() => {
-                name.last().is_some_and(|n| {
-                    let s = self.ctx.symbol_name(n.sym);
-                    s == "dynamic" || (s == "Object" && t.nullable)
-                })
+                let s = self.core_type_name(name);
+                s == "dynamic" || (s == "Object" && t.nullable)
             }
             _ => false,
         };
@@ -1040,7 +1038,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return Some(self.test_rti(op, ty));
         }
         let last_one = name.last()?;
-        let name_str = self.ctx.symbol_name(last_one.sym).to_string();
+        // Empty for a type of the program, even if named `num`.
+        let name_str = self.core_type_name(name);
         // Class parameters come from the RTI of `this` (`P<i>`). Those of a method
         // come from the hidden tuple passed on by the selector adapter (`M<i>`).
         if in_sdk
@@ -1054,6 +1053,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let ty = self.recipe_rti(&recipe);
             return Some(self.test_rti(op, ty));
         }
+        // A type variable is no class, whatever class has its name (N193).
+        if name.len() == 1 && self.type_variable_recipe(last_one.sym).is_some() {
+            return without_class(self);
+        }
+        // `FutureOr<Object?>` accepts every value; the class of that name in the SDK, none.
+        if name_str == "FutureOr" && (!arguments || self.cast_by_class_only) {
+            return Some(Operand::Constant(Constant::Bool(true)));
+        }
         let mut op = op;
         let repr = self.operand_type(&op);
         if repr != Type::Ref {
@@ -1061,7 +1068,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             // the rest (`_Smi`, `_IntegerImplementation`, `Pattern`…) by the
             // class of the box — an `int` is a `_Smi` or a `_Mint` depending on the value.
             let correct = matches!(
-                (name_str.as_str(), repr),
+                (name_str, repr),
                 ("int", Type::I64)
                     | ("double", Type::F64)
                     | ("bool", Type::I1 | Type::I8)
@@ -1099,15 +1106,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Instruction::ICmp(ICmpOp::Eq, op.clone(), zero.clone()),
             Type::I1,
         );
-        if name_str == "Null"
-            && cid.is_some_and(|c| {
-                self.ctx
-                    .program
-                    .library(self.ctx.program.classes[c.0 as usize].library)
-                    .uri
-                    == "dart:core"
-            })
-        {
+        if name_str == "Null" {
             return Some(null);
         }
         let cls = self.emit(
@@ -2396,7 +2395,7 @@ fn generate_nsm_forwarder(
                 b.with_member_type_context(fid, Some(this.clone()), Some(tuple.clone()), |b| {
                     b.check_passed_type_argument_bounds(own, &params);
                 });
-                b.check_method_type_arguments(fid, &vals, Some(this.clone()), tuple.clone());
+                b.check_method_type_arguments(fid, &vals, Some(this.clone()), tuple.clone(), false);
                 tuple
             } else {
                 Operand::Constant(Constant::Int(0))
@@ -2701,16 +2700,14 @@ fn lower_function_adapters_at(ctx: &Context, module: &mut Module, fid: usize, ap
                     b.tuple_or_bounds_of(fid, own, &recv)
                 });
                 b.check_entry_arguments_with(fid, &vals, typed);
-                if let Some(t) = &tuple
-                    && !typed
-                {
+                if let Some(t) = &tuple {
                     let own = ctx.outline.functions[fid].type_params.to_vec();
-                    if let Some(passed) = passed.clone() {
+                    if let Some(passed) = passed.clone().filter(|_| !typed) {
                         b.with_member_type_context(fid, Some(recv.clone()), Some(t.clone()), |b| {
                             b.check_passed_type_argument_bounds(passed, &own);
                         });
                     }
-                    b.check_method_type_arguments(fid, &vals, Some(recv.clone()), t.clone());
+                    b.check_method_type_arguments(fid, &vals, Some(recv.clone()), t.clone(), typed);
                 }
                 // A method without type parameters called with type arguments
                 // (`(c as dynamic).m2<int>(…)`): the receiver's

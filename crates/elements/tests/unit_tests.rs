@@ -795,6 +795,240 @@ fn part_of_in_a_file_with_two_package_names() {
     }
 }
 
+/// `package:p/a.dart` and the file `lib/a.dart` asked for by its path are one
+/// library for the analysis and two in a compilation (FE66);
+/// in a library of a package, `..` stops at the root of the package (FE67).
+#[test]
+fn a_file_of_a_package_by_two_addresses() {
+    let tmp = tempdir().unwrap();
+    let mut sdk = empty_sdk(tmp.path());
+    let proj = tmp.path().canonicalize().unwrap().join("proj");
+    fs::create_dir_all(proj.join("lib/src")).unwrap();
+    fs::create_dir_all(proj.join("bin")).unwrap();
+    fs::create_dir_all(proj.join(".dart_tool")).unwrap();
+    let config = proj.join(".dart_tool/package_config.json");
+    let write = |path: &str, text: &str| fs::write(proj.join(path), text).unwrap();
+    write(
+        ".dart_tool/package_config.json",
+        r#"{"configVersion":2,"packages":[{"name":"p","rootUri":"../","packageUri":"lib/","languageVersion":"3.6"}]}"#,
+    );
+    write("lib/a.dart", "import 'src/b.dart';\npart 'src/p.dart';\n");
+    write("lib/src/p.dart", "part of '../a.dart';\nclass P {}\n");
+    write("lib/src/b.dart", "class B {}\n");
+    write("lib/src/c.dart", "import '../../src/b.dart';\n");
+    write(
+        "bin/main.dart",
+        "import 'package:p/a.dart';\nimport '../lib/a.dart' as a;\nimport 'package:p/src/c.dart';\n",
+    );
+    let mut names = Interner::new();
+    let mut uris = |entry: &str, sdk: &SdkLayout| {
+        let entry = proj.join(entry);
+        let (program, errors) =
+            dartforge_elements::load::load_lenient(&entry, sdk, Some(&config), &mut names);
+        let root = url::Url::from_directory_path(&proj).unwrap().to_string();
+        let uris = program.libraries.iter().skip(1);
+        let mut uris: Vec<_> = uris.map(|l| l.uri.replace(&root, "/")).collect();
+        uris.sort();
+        (uris, errors.len())
+    };
+    let one = [
+        "/bin/main.dart",
+        "package:p/a.dart",
+        "package:p/src/b.dart",
+        "package:p/src/c.dart",
+    ];
+    let two = [
+        &["/bin/main.dart", "/lib/a.dart", "/lib/src/b.dart"],
+        &one[1..],
+    ]
+    .concat();
+    assert_eq!(
+        uris("bin/main.dart", &sdk),
+        (one.map(str::to_string).to_vec(), 0)
+    );
+    sdk.libraries_by_uri = true;
+    let two: Vec<_> = two.into_iter().map(str::to_string).collect();
+    assert_eq!(uris("bin/main.dart", &sdk), (two, 0));
+    // The entry inside `lib/` is the library of the package.
+    let entry = ["package:p/a.dart", "package:p/src/b.dart"].map(str::to_string);
+    assert_eq!(uris("lib/a.dart", &sdk), (entry.to_vec(), 0));
+    // The generated files too, and what they import beside them.
+    let generated = ".dart_tool/build/generated/p";
+    fs::create_dir_all(proj.join(generated).join("lib")).unwrap();
+    write(&format!("{generated}/lib/g.dart"), "import 'src/b.dart';\n");
+    write(
+        "bin/main.dart",
+        "import 'package:p/g.dart';\nimport '../lib/g.dart' as g;\n",
+    );
+    let expected = [
+        "/bin/main.dart",
+        "/lib/g.dart",
+        "/lib/src/b.dart",
+        "package:p/g.dart",
+        "package:p/src/b.dart",
+    ];
+    assert_eq!(
+        uris("bin/main.dart", &sdk),
+        (expected.map(str::to_string).to_vec(), 0)
+    );
+    // `package:p/src/d.dart` with `../lib/a.dart` asks for `lib/lib/a.dart`.
+    write("lib/src/d.dart", "import '../../lib/a.dart';\n");
+    write("bin/main.dart", "import 'package:p/src/d.dart';\n");
+    assert_eq!(uris("bin/main.dart", &sdk).1, 1);
+}
+
+/// A `package:` address is read as `Uri.parse` does, and the files found are
+/// those of the official compiler and of `dart analyze`, 3.6.2 and 3.14.5 (FE80).
+#[test]
+fn package_addresses_as_the_official_tools_read_them() {
+    let tmp = tempdir().unwrap();
+    let mut sdk = empty_sdk(tmp.path());
+    let proj = tmp.path().canonicalize().unwrap().join("proj");
+    fs::create_dir_all(proj.join("lib/src")).unwrap();
+    fs::create_dir_all(proj.join("test")).unwrap();
+    fs::create_dir_all(proj.join(".dart_tool")).unwrap();
+    let config = proj.join(".dart_tool/package_config.json");
+    fs::write(
+        &config,
+        r#"{"configVersion":2,"packages":[{"name":"p3","rootUri":"../","packageUri":"lib/","languageVersion":"3.6"}]}"#,
+    )
+    .unwrap();
+    fs::write(proj.join("lib/c.dart"), "int c = 1;\n").unwrap();
+    for by_uri in [false, true] {
+        sdk.libraries_by_uri = by_uri;
+        for folder in ["lib/src", "test"] {
+            let found = |directive: &str| {
+                let entry = proj.join(folder).join("m.dart");
+                fs::write(&entry, directive).unwrap();
+                let mut names = Interner::new();
+                let (program, errors) =
+                    dartforge_elements::load::load_lenient(&entry, &sdk, Some(&config), &mut names);
+                let c = program
+                    .libraries
+                    .iter()
+                    .any(|l| l.uri == "package:p3/c.dart");
+                assert_eq!(c, errors.is_empty(), "{directive}: {errors:?}");
+                c
+            };
+            for address in [
+                "package:p3/c.dart",
+                "Package:p3/c.dart",
+                "PACKAGE:p3/c.dart",
+                "package:%703/c.dart",
+                "package:p3/%63.dart",
+                "package:./p3/c.dart",
+                "package:p3/src/../c.dart",
+                "package:p3/src/%2e%2E/c.dart",
+            ] {
+                assert!(found(&format!("import '{address}';\n")), "{address}");
+                assert!(found(&format!("export '{address}';\n")), "{address}");
+            }
+            for address in [
+                "package:P3/c.dart",
+                "package:p3/c.dart#f",
+                "package:p3/../c.dart",
+                "package:p3/../lib/c.dart",
+                "package:p3/../../p3/lib/c.dart",
+                "package:/c.dart",
+                "package:p3//c.dart",
+            ] {
+                assert!(!found(&format!("import '{address}';\n")), "{address}");
+                assert!(!found(&format!("export '{address}';\n")), "{address}");
+            }
+            // The official compiler finds no file here, and `dart analyze` does.
+            let relative = if folder == "test" { "../lib" } else { ".." };
+            for address in [
+                "package:p3/c.dart?q",
+                "package:p3/c.dart/",
+                "package:/p3/c.dart",
+                "package:p3/../p3/c.dart",
+                &format!("{relative}/c.dart?q"),
+                &format!("{relative}/c.dart?q/../x"),
+                &format!("{relative}/c.dart/"),
+            ] {
+                let directive = format!("import '{address}';\n");
+                assert_eq!(found(&directive), !by_uri, "{address}");
+            }
+        }
+    }
+    // The part, its `part of` and a relative address with a fragment.
+    fs::write(proj.join("lib/l.dart"), "part 'Package:p3/q.dart';\n").unwrap();
+    fs::write(proj.join("lib/q.dart"), "part of 'PACKAGE:%703/l.dart';\n").unwrap();
+    fs::write(proj.join("lib/r.dart"), "import 'c.dart#f';\n").unwrap();
+    for (entry, errors) in [("lib/l.dart", 0), ("lib/r.dart", 1)] {
+        let mut names = Interner::new();
+        let (_, found) = dartforge_elements::load::load_lenient(
+            &proj.join(entry),
+            &sdk,
+            Some(&config),
+            &mut names,
+        );
+        assert_eq!(found.len(), errors, "{entry}: {found:?}");
+    }
+}
+
+/// A directive names a file with a `file:` address or with escapes, as in the
+/// VM and in dart2js, and every spelling is one library (FE64).
+#[test]
+fn directives_with_file_addresses_and_escapes() {
+    let tmp = tempdir().unwrap();
+    let sdk = empty_sdk(tmp.path());
+    let mut interner = Interner::new();
+    let proj = tmp.path().canonicalize().unwrap().join("proj");
+    fs::create_dir_all(proj.join("lib/x y")).unwrap();
+    fs::create_dir_all(proj.join(".dart_tool")).unwrap();
+    fs::create_dir_all(proj.join("bin/a b")).unwrap();
+    let root = url::Url::from_directory_path(proj.join("bin")).unwrap();
+    fs::write(
+        proj.join(".dart_tool/package_config.json"),
+        r#"{"configVersion":2,"packages":[{"name":"p","rootUri":"../","packageUri":"lib/","languageVersion":"3.6"}]}"#,
+    )
+    .unwrap();
+    fs::write(proj.join("lib/x y/c.dart"), "class C {}\n").unwrap();
+    fs::write(
+        proj.join("lib/d.dart"),
+        "import 'x%20y/c.dart';\nimport 'x y/c.dart';\nC d() => C();\n",
+    )
+    .unwrap();
+    fs::write(proj.join("bin/a b/l.dart"), "class L {}\n").unwrap();
+    fs::write(
+        proj.join("bin/a b/part.dart"),
+        "part of '../main.dart';\nint p() => 1;\n",
+    )
+    .unwrap();
+    fs::write(
+        proj.join("bin/other.dart"),
+        format!("part of '{root}main.dart';\nint q() => 1;\n"),
+    )
+    .unwrap();
+    fs::write(
+        proj.join("bin/main.dart"),
+        format!(
+            "import 'a b/l.dart' as a;\nimport 'a%20b/l.dart' as b;\n\
+             import '{root}a%20b/l.dart' as c;\nimport '{root}a%20b/../a%20b/l.dart' as d;\n\
+             import 'package:p/x%20y/c.dart' as e;\nimport 'package:p/x y/c.dart' as f;\n\
+             import 'package:p/d.dart' as g;\n\
+             part '{root}a%20b/part.dart';\npart 'other.dart';\n\
+             void main() {{ p(); q(); }}\n"
+        ),
+    )
+    .unwrap();
+    let config = proj.join(".dart_tool/package_config.json");
+    let entry = proj.join("bin/main.dart");
+    let prog = load(&entry, &sdk, Some(&config), &mut interner).expect("loading failed");
+    let with = |name: &str| {
+        let libraries = prog.libraries.iter();
+        libraries.filter(|l| l.uri.ends_with(name)).count()
+    };
+    assert_eq!((with("l.dart"), with("c.dart")), (1, 1));
+    let main = prog
+        .libraries
+        .iter()
+        .find(|l| l.uri.ends_with("main.dart"))
+        .expect("the entry");
+    assert_eq!(main.units.len(), 3, "the parts entered the library");
+}
+
 /// `part 'package:p/x.dart'` (`diff_match_patch`,
 /// docs/NATIVO-PROJETOS-REAIS.md C5): the part's absolute URI goes to the
 /// `package_config`, like an `import`'s; before, it was joined to the

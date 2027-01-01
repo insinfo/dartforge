@@ -146,6 +146,106 @@ impl PackageGraph {
         })
     }
 
+    /// The graph of what there is when [`PackageGraph::build`] refuses the
+    /// package list: without a `pubspec.lock`, without the dependencies that
+    /// the list does not have, and with the package of `dir` even if the list
+    /// is another project's. No builder runs on it; it only says which files
+    /// the declared builders produce ([`crate::on_disk`]).
+    pub fn from_what_exists(dir: &Path, cfg: &PackageConfig) -> PackageGraph {
+        let directory = |p: &dartforge_elements::config::PackageInfo| {
+            let d = p.root_uri.to_file_path().ok()?;
+            Some(dartforge_elements::config::without_verbatim(d))
+        };
+        let pubspec = Pubspec::read(dir).unwrap_or_default();
+        let root_name = pubspec
+            .name
+            .clone()
+            .or_else(|| {
+                let (name, _) = cfg.root_dirs.iter().find(|(_, d)| d == dir)?;
+                Some(name.clone())
+            })
+            .or_else(|| Some(dir.file_name()?.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        let root_dir = cfg
+            .origin
+            .as_ref()
+            .and_then(|o| o.parent()?.parent())
+            .unwrap_or(dir)
+            .to_path_buf();
+        let lock_path = root_dir.join("pubspec.lock");
+        let lock = std::fs::read_to_string(&lock_path)
+            .ok()
+            .and_then(|t| read_lock(&t, &lock_path.display().to_string()).ok());
+        // Without the versions, the profile that accepts the most: a key that
+        // only newer versions know is not an error of this project.
+        let lock: HashMap<String, LockedPackage> = match lock {
+            Some(l) => l.into_iter().collect(),
+            None => [("build_config", "1.3.1"), ("build_runner", "2.7.0")]
+                .into_iter()
+                .map(|(name, version)| {
+                    let package = LockedPackage {
+                        kind: DependencyType::Hosted,
+                        version: version.to_string(),
+                        server: None,
+                    };
+                    (name.to_string(), package)
+                })
+                .collect(),
+        };
+        let mut roots: std::collections::BTreeMap<String, PathBuf> = cfg
+            .packages
+            .iter()
+            .filter_map(|(name, p)| Some((name.clone(), directory(p)?)))
+            .collect();
+        roots.insert(root_name.clone(), dir.to_path_buf());
+        let mut nodes: Vec<PackageNode> = roots
+            .into_iter()
+            .map(|(name, root)| PackageNode {
+                kind: lock
+                    .get(&name)
+                    .map_or(DependencyType::Path, |locked| locked.kind),
+                is_root: name == root_name,
+                name,
+                root,
+                deps: Vec::new(),
+            })
+            .collect();
+        let mut by_name: HashMap<String, usize> = nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.name.clone(), i))
+            .collect();
+        for node in &mut nodes {
+            let p = Pubspec::read(&node.root).unwrap_or_default();
+            let mut names = p.dependencies;
+            if node.is_root {
+                names.extend(p.dev_dependencies);
+            }
+            names.sort();
+            names.dedup();
+            node.deps = names
+                .iter()
+                .filter_map(|n| by_name.get(n).copied())
+                .collect();
+        }
+        let root = by_name[&root_name];
+        by_name.insert(SDK.to_string(), nodes.len());
+        nodes.push(PackageNode {
+            name: SDK.to_string(),
+            root: PathBuf::new(),
+            kind: DependencyType::Hosted,
+            is_root: false,
+            deps: Vec::new(),
+        });
+        PackageGraph {
+            nodes,
+            root,
+            by_name,
+            lock,
+            root_dir,
+        }
+    }
+
     /// Package order for the build script: SCCs from the root, dependencies
     /// first (`build_script_generate.dart:86-92`).
     pub fn script_order(&self) -> Vec<usize> {

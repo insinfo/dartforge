@@ -2697,9 +2697,9 @@ impl<'s, 'i> Parser<'s, 'i> {
             // reserved word is the name (`int new() => 1;`).
             || (!mods.final_
                 && !mods.const_
-                && self.skip_type(self.pos).is_some_and(|end_offset| matches!(self.kind_of(end_offset), Kind::Keyword(_)) && self.indicates_method_or_field(end_offset + 1)))
+                && self.skip_type_before_name(self.pos).is_some_and(|end_offset| matches!(self.kind_of(end_offset), Kind::Keyword(_)) && self.indicates_method_or_field(end_offset + 1)))
         {
-            Some(self.parse_type()?)
+            Some(self.parse_type_before_name()?)
         } else {
             None
         };
@@ -3060,7 +3060,9 @@ impl<'s, 'i> Parser<'s, 'i> {
     /// `FINAL_AND_COVARIANT_LATE_WITH_INITIALIZER`; `abstract external`,
     /// `ABSTRACT_EXTERNAL_FIELD`; in an extension, without `static` or
     /// `external`, `EXTENSION_DECLARES_INSTANCE_FIELD` at the first name
-    /// (`parser_impl.dart:3809`).
+    /// (`parser_impl.dart:3809`). `external late` is `EXTERNAL_LATE_FIELD` and, in
+    /// a member, `abstract late` is `ABSTRACT_LATE_FIELD` (`endTopLevelFields` and
+    /// `endFields` of the `AstBuilder`).
     /// Called with the cursor right after the first name.
     fn report_field_modifiers(&mut self, mods: Modifiers, top_level: bool, name: Span) {
         let f = mods.modifier_tokens;
@@ -3073,6 +3075,14 @@ impl<'s, 'i> Parser<'s, 'i> {
         }
         if let (Some(a), Some(_)) = (f.abstract_, f.external) {
             self.error_at_token(a, codes::parser::ABSTRACT_EXTERNAL_FIELD);
+        }
+        if f.late.is_some() {
+            if let Some(a) = f.abstract_.filter(|_| !top_level) {
+                self.error_at_token(a, codes::parser::ABSTRACT_LATE_FIELD);
+            }
+            if let Some(x) = f.external {
+                self.error_at_token(x, codes::parser::EXTERNAL_LATE_FIELD);
+            }
         }
         if !top_level
             && self.owner == super::MemberOwner::Extension

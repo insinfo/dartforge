@@ -82,7 +82,7 @@ fn cli_preserves_static_after_editing_the_same_dart_file() {
 
     let mut command = cli_with_sdk();
     command
-        .arg("reload")
+        .args(["reload", "--enable-asserts"])
         .arg(&input)
         .arg("--preserve-state")
         .arg("--interval")
@@ -147,7 +147,7 @@ fn cli_preserves_unified_space_state_across_three_reloads() {
 
     let mut command = cli_with_sdk();
     command
-        .arg("reload")
+        .args(["reload", "--enable-asserts"])
         .arg(&input)
         .arg("--preserve-state")
         .arg("--interval")
@@ -216,7 +216,7 @@ fn cli_reloads_the_running_program() {
     edit(&fixtures.join("reload_live_v1.dart"), &input);
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_dartforge"))
-        .arg("reload")
+        .args(["reload", "--enable-asserts"])
         .arg(&input)
         .arg("--interval")
         .arg("50")
@@ -292,7 +292,7 @@ fn cli_reloads_with_an_inserted_class() {
     edit(&fixtures.join("reload_class_v1.dart"), &input);
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_dartforge"))
-        .arg("reload")
+        .args(["reload", "--enable-asserts"])
         .arg(&input)
         .arg("--interval")
         .arg("50")
@@ -372,7 +372,7 @@ fn cli_class_that_disappears_and_returns_keeps_its_id() {
     edit(&fixtures.join("reload_class_v1.dart"), &input);
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_dartforge"))
-        .arg("reload")
+        .args(["reload", "--enable-asserts"])
         .arg(&input)
         .arg("--interval")
         .arg("50")
@@ -437,7 +437,7 @@ fn cli_reloads_with_changed_fields() {
     edit(&fixtures.join("reload_fields_v1.dart"), &input);
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_dartforge"))
-        .arg("reload")
+        .args(["reload", "--enable-asserts"])
         .arg(&input)
         .arg("--interval")
         .arg("50")
@@ -517,7 +517,7 @@ fn cli_reloads_with_a_changed_signature() {
     edit(&fixtures.join("reload_signature_v1.dart"), &input);
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_dartforge"))
-        .arg("reload")
+        .args(["reload", "--enable-asserts"])
         .arg(&input)
         .arg("--interval")
         .arg("50")

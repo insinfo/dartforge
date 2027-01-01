@@ -125,7 +125,7 @@ fn check(cases: &str) -> usize {
 }
 
 #[test]
-fn the_overrides_that_the_specification_forbids_are_refused() {
+fn what_the_specification_forbids_is_refused() {
     with_a_large_stack(|| assert!(check(include_str!("rejection/specification.txt")) >= 6));
 }
 
@@ -142,6 +142,222 @@ fn with_a_large_stack(test: fn()) {
     std::thread::Builder::new()
         .stack_size(1 << 29)
         .spawn(test)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn prefixed_enum_constants_in_constructor_initializers() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.dart");
+    std::fs::write(
+        dir.path().join("flag.dart"),
+        "enum Flag { off, on }
+         typedef State = Flag;
+         extension Ext on Flag { static Flag first() => Flag.off; }",
+    )
+    .unwrap();
+    std::fs::write(
+        &main,
+        "import 'flag.dart' as p;
+         class Holder {
+           final List<p.Flag> flags;
+           final p.Flag Function() first;
+           const Holder() : flags = p.State.values, first = p.Ext.first;
+         }
+         void main() { const h = Holder(); print(h.flags); }",
+    )
+    .unwrap();
+    for web in [true, false] {
+        let found = errors(std::slice::from_ref(&main), web);
+        assert!(found.is_empty(), "{found:?}");
+    }
+}
+
+/// A part has the import prefixes of its library, the deferred ones too (the
+/// lines are those of the CFE and of `dart analyze` 3.6.2).
+#[test]
+fn a_part_sees_the_deferred_prefixes_of_its_library() {
+    with_a_large_stack(|| {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = dartforge_elements::config::canonicalize(tmp.path()).unwrap();
+        let write = |name: &str, text: &str| {
+            std::fs::write(dir.join(name), text).unwrap();
+            dir.join(name)
+        };
+        write(
+            "lib.dart",
+            "class C { final int a; const C(this.a); static const k = 4; }\nconst c = C(0);\n",
+        );
+        let main = write(
+            "main.dart",
+            "import 'lib.dart' deferred as d;\nimport 'lib.dart' as p;\npart 'part.dart';\nvoid main() => g();\n",
+        );
+        let part = write(
+            "part.dart",
+            "part of 'main.dart';\n@d.c\n@p.c\nvoid g([Object? x = d.c, Object? y = const d.C(1)]) {\n  const z = d.C.k;\n  print(const [d.C(1), p.C(2)]);\n  print([x, y, z, d.C(1), d.c]);\n}\nclass H {\n  const H() : f = d.c, g = p.c;\n  final Object f, g;\n}\n",
+        );
+        let found = errors(&[main], true);
+        let mut lines: Vec<usize> = found.iter().map(|e| e.line).collect();
+        lines.sort_unstable();
+        assert!(
+            found.iter().all(|e| e.file == part.to_string_lossy()) && lines == [2, 4, 4, 5, 6, 10],
+            "{:#?}",
+            found.iter().map(CompileError::headline).collect::<Vec<_>>()
+        );
+    });
+}
+
+/// A name that two imports bring in with different elements is an error
+/// wherever it is written, and none where it is not used or means another one.
+/// The verdicts are those of the CFE 3.6.2.
+fn ambiguous_names() {
+    const FIRST: &str = "class Amb {}\nclass AmbG<T> {}\ntypedef AmbT = int;\n\
+        int ambF() => 1;\nint ambV = 1;\nmixin AmbM {}\n\
+        extension AmbE on int { int get q => 1; }\n\
+        class AmbK { const AmbK(); static int s = 1; static void m() {} }\n\
+        enum AmbN { a }\nclass Error {}\n";
+    const REFUSED: &[&str] = &[
+        "typedef X = Amb;",
+        "class X<T extends Amb> {}",
+        "class X { X(Amb a); }",
+        "class X { Amb? a; }",
+        "class X { factory X() = Amb; }",
+        "class X extends Amb {}",
+        "class X implements Amb {}",
+        "class X with AmbM {}",
+        "mixin X on Amb {}",
+        "extension X on Amb {}",
+        "extension type X(Amb a) {}",
+        "Amb? x;",
+        "Amb? x() => null;",
+        "void x(Amb a) {}",
+        "@AmbK() class X {}",
+        "@ambV class X {}",
+        "@AmbK.s class X {}",
+        "class X<T> { @AmbK() void m(@AmbK() int a) {} }",
+        "void x() { @AmbK() int a = 1; print(a); }",
+        "x() { print(1 as Amb); }",
+        "x() { print(1 is Amb); }",
+        "x() { print(1 is! Amb?); }",
+        "x() { print([] is List<Amb>); }",
+        "x(Object o) { if (o is Amb) print(o); }",
+        "x(o) { try { o(); } on Amb catch (_) {} }",
+        "x() => (Amb a) => a;",
+        "x(o) { for (Amb a in o) { print(a); } }",
+        "x() { void Function(Amb)? a; print(a); }",
+        "x() { (Amb, int)? a; print(a); }",
+        "x() { late Amb a; }",
+        "x() => <Amb>[];",
+        "x() => <Amb, int>{};",
+        "x() { List<Amb> a = []; print(a); }",
+        "x() { Amb a() => throw 1; print(a); }",
+        "x() { void a(Amb b) {} print(a); }",
+        "x() { void a<T extends Amb>() {} print(a); }",
+        "x(f) => f<Amb>();",
+        "x(o) { if (o case Amb()) {} }",
+        "x(o) { if (o case Amb a) { print(a); } }",
+        "x(o) { if (o case _ as Amb) {} }",
+        "x(o) { switch (o) { case ambV: } }",
+        "x(o) => switch (o) { AmbN.a => 1, _ => 2 };",
+        "x(o) { if (o case AmbK.s) {} }",
+        "x() => Amb;",
+        "x() => AmbT;",
+        "x() => Amb();",
+        "x() => new Amb();",
+        "x() => const AmbK();",
+        "x() => AmbG<int>();",
+        "x() => new AmbG<int>();",
+        "x() => AmbK.new;",
+        "x() => AmbK.s;",
+        "x() { AmbK.s = 1; }",
+        "x() { AmbK.m(); }",
+        "x() => AmbN.a;",
+        "x() => AmbE(1).q;",
+        "x() => ambF();",
+        "x() => ambF;",
+        "x() => ambV;",
+        "x() { ambV = 1; }",
+        "x() { ambV++; }",
+        "x() { ambV += 1; }",
+        "x() => '$ambV';",
+        "x() => p.Amb();",
+        "x() => 1 is p.Amb;",
+        "x() => p.AmbK.s;",
+        "x() { p.ambV = 1; }",
+        "x() => p.ambF();",
+        "@p.AmbK() class X {}",
+        "class X { factory X() = p.Amb; }",
+        "p.Amb? x;",
+        "typedef X = List<p.Amb>;",
+        "class X<T extends p.Amb> {}",
+        "class X { p.Amb? x(p.Amb a) => null; }",
+        "class X extends p.Amb {}",
+        "class X = Object with p.AmbM;",
+        "extension X on p.Amb {}",
+        "(p.Amb, int)? x;",
+    ];
+    const ACCEPTED: &[&str] = &[
+        "x() => 1;",
+        "class Amb {} x(Amb a) => Amb() is Amb ? <Amb>[a] : [AmbS()]; class AmbS {}",
+        "class X<Amb> { Amb? a; bool m(o) => o is Amb; }",
+        "x() { int Amb = 1; print(Amb); }",
+        "x(o) => o.Amb;",
+        "x() { Amb: while (true) { break Amb; } }",
+        "x({int? Amb}) => Amb; y() => x(Amb: 1);",
+        "class X { static int ambV = 1; int m() => ambV; int ambF() => ambF(); }",
+        "enum X { ambV; x() => ambV; }",
+        "x() { try {} on Error {} }",
+        "x() => p.Error();",
+        "x() => ArgumentError() is Error;",
+    ];
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = dartforge_elements::config::canonicalize(tmp.path()).unwrap();
+    std::fs::write(
+        dir.join("first.dart"),
+        FIRST.replace("class Error {}\n", ""),
+    )
+    .unwrap();
+    std::fs::write(dir.join("second.dart"), FIRST).unwrap();
+    let snippets = (REFUSED.iter().map(|s| (true, s))).chain(ACCEPTED.iter().map(|s| (false, s)));
+    let mut files = Vec::new();
+    let mut expected = Vec::new();
+    for (i, (refused, snippet)) in snippets.enumerate() {
+        let file = dir.join(format!("case_{i}.dart"));
+        let prefixed = if snippet.contains("p.") {
+            "import 'first.dart' as p;\nimport 'second.dart' as p;\n"
+        } else {
+            ""
+        };
+        let source = format!(
+            "import 'first.dart';\nimport 'second.dart' hide Error;\n{prefixed}{snippet}\nvoid main() {{}}\n"
+        );
+        std::fs::write(&file, source).unwrap();
+        expected.push((file.to_string_lossy().into_owned(), refused, snippet));
+        files.push(file);
+    }
+    let found = errors(&files, true);
+    for (file, refused, snippet) in expected {
+        let ours: Vec<&CompileError> = found.iter().filter(|e| e.file == file).collect();
+        let headlines: Vec<String> = ours.iter().map(|e| e.headline()).collect();
+        assert_eq!(!ours.is_empty(), refused, "{snippet}: {headlines:#?}");
+        if refused {
+            assert!(
+                headlines
+                    .iter()
+                    .any(|h| h.contains("is defined in the libraries") || h.contains("ambiguous")),
+                "{snippet}: {headlines:#?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ambiguous_names_are_errors_where_they_are_used() {
+    std::thread::Builder::new()
+        .stack_size(1 << 29)
+        .spawn(ambiguous_names)
         .unwrap()
         .join()
         .unwrap();

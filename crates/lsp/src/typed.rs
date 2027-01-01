@@ -2366,10 +2366,10 @@ fn facts(path: &Path, text: &str, packages: Option<&dartforge_elements::PackageC
                 continue;
             };
             dir.join(rel)
-        } else if uri.contains(':') {
+        } else if uri.contains(':') && !uri.starts_with("file:") {
             continue;
         } else {
-            base.join(&*uri)
+            dartforge_elements::load::file_of_uri(&base, &uri)
         };
         targets.push((key(&target), part));
     }

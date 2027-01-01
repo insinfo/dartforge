@@ -47,3 +47,6 @@ jit = ["native", "dep:dartforge-jit", "dartforge-emit-native/embedded-llvm"]
 [[bin]]
 name = "dartforge"
 path = "src/main.rs"
+
+[dev-dependencies]
+tempfile = "3"

@@ -8,6 +8,16 @@ Tracing é o padrão da CLI. Para compilar e executar fonte com ARC, use
 `DARTFORGE_MEMORY=arc` herdado não ativa ARC na CLI. Em `run`, opções depois
 do arquivo são argumentos de `main`; a opção de memória deve vir antes dele.
 
+Os asserts seguem o `dart run`: desligados por padrão, ligados com
+`--enable-asserts` antes do arquivo (`run`, `reload` e `reload --restart`);
+`--no-enable-asserts` também é aceito. Desligado, o `assert` não avalia a
+condição nem a mensagem. `dart.vm.product` é `false` nos dois casos. São duas
+combinações de `DartFlags` (`RUN` e `DEVELOPMENT`), gravadas no IR e na chave do
+SDK compilado: cada uma tem a sua biblioteca no cache, compilada no primeiro
+uso, e uma não serve à outra. Em `run --ir` valem os asserts com que o IR foi
+compilado; pedir o contrário é erro. O harness (`--jit`, `--jit-aot`) compara com
+`dart run --enable-asserts` e pede os asserts explicitamente.
+
 Em 07/11, a integração v19 estende as declarações `-Dnome=valor` ao JIT
 e ao AOT. A qualificação dessa integração ainda está em andamento.
 Em `run`, passe as opções de compilação antes do arquivo; depois dele,

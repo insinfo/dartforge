@@ -350,7 +350,7 @@ fn cache_rejects_external_writers_arc_stores_duplicates_and_runtime_homonyms() {
 }
 
 #[test]
-fn certified_receiver_limits_both_typed_and_untyped_selector_domains() {
+fn certified_receiver_limits_the_domain_of_typed_and_untyped_selectors() {
     fn method(symbol: &str) -> Function {
         Function {
             symbol: symbol.into(),
@@ -365,7 +365,12 @@ fn certified_receiver_limits_both_typed_and_untyped_selector_domains() {
             }],
         }
     }
-    for unknown in [false, true] {
+    for (unknown, called, other) in [
+        (false, "tc", "c"),
+        (true, "tc", "c"),
+        (false, "c", "tc"),
+        (true, "c", "tc"),
+    ] {
         let mut module = fixture();
         module.entry_symbol = Some("caller".into());
         let caller = &mut module.functions[1];
@@ -380,7 +385,7 @@ fn certified_receiver_limits_both_typed_and_untyped_selector_domains() {
         caller.blocks[0].instructions.push((
             ValueId(1),
             I::CallSelector {
-                selector: "tc:convert".into(),
+                selector: format!("{called}:convert"),
                 recv: receiver,
                 args: vec![],
                 names: vec![],
@@ -416,20 +421,11 @@ fn certified_receiver_limits_both_typed_and_untyped_selector_domains() {
             ),
         ];
         crate::pruning::prune_hir(&mut module, &[]);
-        assert!(
-            module
-                .functions
-                .iter()
-                .any(|f| f.symbol == "Encoder.convert$c")
-        );
-        assert!(
-            module
-                .functions
-                .iter()
-                .any(|f| f.symbol == "Encoder.convert$tc")
-        );
-        for name in ["Pixel.convert$c", "Pixel.convert$tc"] {
-            assert_eq!(module.functions.iter().any(|f| f.symbol == name), unknown);
-        }
+        // Each class has both entries: the one that is not called leaves.
+        let kept = |entry: &str| module.functions.iter().any(|f| f.symbol == entry);
+        assert!(kept(&format!("Encoder.convert${called}")));
+        assert_eq!(kept(&format!("Pixel.convert${called}")), unknown);
+        assert!(!kept(&format!("Encoder.convert${other}")));
+        assert!(!kept(&format!("Pixel.convert${other}")));
     }
 }

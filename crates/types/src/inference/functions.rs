@@ -653,7 +653,9 @@ fn name_in_constructor_scope(
     if inf.program.prefixes_in_unit(unit).contains_key(&the_name) {
         return InScope::Prefix;
     }
-    if matches!(inf.interner.resolve(the_name), "dynamic" | "Never") {
+    if matches!(inf.interner.resolve(the_name), "dynamic" | "Never")
+        && inf.program.core_type_visible(unit, None, the_name)
+    {
         return InScope::Builtin;
     }
     InScope::None_
@@ -1082,6 +1084,17 @@ fn redirecting_factory_target(
     use dartforge_diagnostics::codes::compile_time_error as ce;
     let fe = inf.program.function(f_current);
     let (owner, lib, current_const) = (fe.class, fe.library, fe.const_);
+    if let ast::TypeKind::Named { name, .. } = &inf.program.unit(cx.unit).ast.ty(red.ty).kind
+        && name.first().is_some_and(|n| {
+            matches!(
+                name_in_constructor_scope(inf, cx.unit, owner, &ctor.parameters, n.sym),
+                InScope::Element(_) | InScope::Prefix
+            )
+        })
+        && super::expr::ambiguous_written_type(inf, cx.unit, name)
+    {
+        return;
+    }
     let Some(tgt) = resolve_written_target(inf, cx.unit, owner, &ctor.parameters, red) else {
         return;
     };
@@ -1131,12 +1144,42 @@ fn redirecting_factory_target(
         .iter()
         .map(|&x| inf.type_argument_type(cx, x))
         .collect();
-    let n_params = inf.outline.classes[cls.0 as usize].type_params.len();
+    // The alias, and whether it comes with the constructor in the same name
+    // (`Alias.the_name`, which is no annotation of a type).
+    let written_via_alias = match &inf.program.unit(cx.unit).ast.ty(red.ty).kind {
+        ast::TypeKind::Named { name, .. } => {
+            let typedef = |b: Option<dartforge_elements::model::Binding>| match b?.getter {
+                Some(Element::Typedef(td)) => Some(td),
+                _ => None,
+            };
+            let first = name
+                .first()
+                .and_then(|n| inf.program.lookup_in_unit(cx.unit, n.sym));
+            match &name[..] {
+                [p, n] => typedef(first).map(|td| (td, true)).or_else(|| {
+                    let b = inf.program.lookup_prefixed_in_unit(cx.unit, p.sym, n.sym);
+                    typedef(b).map(|td| (td, false))
+                }),
+                _ => typedef(first).map(|td| (td, false)),
+            }
+        }
+        _ => None,
+    };
+    // `= Alias<S…>`: the arguments are those of the alias (`dartLangSpec.tex`,
+    // "Type Aliases": "It is a compile-time error if l != s"). The CFE 3.6.2 and
+    // 3.14.5 count the parameters of the class.
+    let (n_params, name) = match written_via_alias {
+        Some((td, _)) => (
+            inf.outline.typedefs[td.0 as usize].type_params.len(),
+            inf.program.typedef(td).name,
+        ),
+        None => (
+            inf.outline.classes[cls.0 as usize].type_params.len(),
+            inf.program.class(cls).name,
+        ),
+    };
     if !written_ones.is_empty() && written_ones.len() != n_params {
-        let text = inf
-            .interner
-            .resolve(inf.program.class(cls).name)
-            .to_string();
+        let text = inf.interner.resolve(name).to_string();
         let sp = inf.program.unit(cx.unit).ast.ty(red.ty).span;
         inf.report_type_arguments(&text, n_params, written_ones.len(), sp);
     }
@@ -1211,29 +1254,9 @@ fn redirecting_factory_target(
     // the type of the annotation itself (its reports already came out when
     // resolving the target).
     let target_params = inf.outline.classes[cls.0 as usize].type_params.clone();
-    // The alias, and whether it comes with the constructor in the same name
-    // (`Alias.the_name`, which is no annotation of a type).
-    let written_via_alias = match &inf.program.unit(cx.unit).ast.ty(red.ty).kind {
-        ast::TypeKind::Named { name, .. } => {
-            let typedef = |b: Option<dartforge_elements::model::Binding>| match b?.getter {
-                Some(Element::Typedef(td)) => Some(td),
-                _ => None,
-            };
-            let first = name
-                .first()
-                .and_then(|n| inf.program.lookup_in_unit(cx.unit, n.sym));
-            match &name[..] {
-                [p, n] => typedef(first).map(|td| (td, true)).or_else(|| {
-                    let b = inf.program.lookup_prefixed_in_unit(cx.unit, p.sym, n.sym);
-                    typedef(b).map(|td| (td, false))
-                }),
-                _ => typedef(first).map(|td| (td, false)),
-            }
-        }
-        _ => None,
-    };
     let the_target_args: Vec<TypeId> = if inf.table.for_compile {
-        cfe_redirect_arguments(inf, owner, f_current, (cls, c), &written_args)
+        let alias = written_via_alias.map(|(td, _)| td);
+        redirect_arguments(inf, owner, f_current, (cls, c), alias, &written_args)
     } else if let Some((td, with_constructor)) =
         written_via_alias.filter(|_| !target_params.is_empty())
     {
@@ -1283,6 +1306,20 @@ fn redirecting_factory_target(
         drop(env);
         r
     };
+    // The inferred arguments against the bounds, at the type's name
+    // (`TypeArgumentsVerifier.checkNamedType`; the written ones are checked with
+    // every written type).
+    if written_ones.is_empty() && cls != owner {
+        super::calls::check_explicit_bounds(
+            inf,
+            cx.unit,
+            &target_params,
+            &the_target_args,
+            &[],
+            tgt.type_range,
+            None,
+        );
+    }
     let target_map = inf.map(&target_params, &the_target_args);
     if matches!(
         inf.program.class(cls).kind,
@@ -1317,42 +1354,66 @@ fn redirecting_factory_target(
     }
 }
 
-/// The type arguments that the 3.6.2 CFE gives the target `(cls, c)` of the
-/// redirecting factory `f` of `owner`: those written, which it hands to the
-/// class even when they come after an alias (`= Swap<int, String>` with
-/// `typedef Swap<X, Y> = W<Y, X>` creates a `W<int, String>`); without them,
-/// those of the call `C(p…)` with the factory's own parameters in the context
-/// of its return type (`inferRedirectingFactoryTypeArguments`).
-fn cfe_redirect_arguments(
+/// The type arguments that a compiled program gives the target `(cls, c)` of
+/// the redirecting factory `f` of `owner`: those written, or those of the call
+/// `C(p…)` with the factory's own parameters in the context of its return type
+/// (`inferRedirectingFactoryTypeArguments` of the CFE 3.6.2).
+///
+/// Through an alias, they are those of the type it expands to: `F<U…>` "alias
+/// expands in one step to" `[U…/X…]T` (`dartLangSpec.tex`, "Type Aliases"), and
+/// evaluating the factory is "equivalent to evaluating `new c(…)`", `c` the
+/// written target ("New", "Redirecting factory constructors"). The arguments
+/// left out of a generic alias are inferred like those of a class. The CFE
+/// 3.6.2 and 3.14.5 only take the class from the alias: `= A` with
+/// `typedef A = N<double>` creates a `N<num>`, and `= Swap<int, String>` with
+/// `typedef Swap<X, Y> = W<Y, X>` a `W<int, String>`.
+fn redirect_arguments(
     inf: &mut BodyInferrer<'_>,
     owner: ClassId,
     f: FunctionElementId,
     (cls, c): (ClassId, Constructor),
+    alias: Option<dartforge_elements::model::TypedefId>,
     written: &[TypeId],
 ) -> Vec<TypeId> {
-    let params = inf.outline.classes[cls.0 as usize].type_params.clone();
-    if params.is_empty() {
+    let class_params = inf.outline.classes[cls.0 as usize].type_params.clone();
+    if class_params.is_empty() {
         return Vec::new();
     }
-    if !written.is_empty() {
-        return if written.len() == params.len() {
+    let arguments_of = |inf: &BodyInferrer<'_>, t: TypeId| match inf.table.get(t) {
+        Type::Interface { args, .. } | Type::ExtensionType { args, .. } => args.to_vec(),
+        _ => Vec::new(),
+    };
+    // The parameters to fill, and the target's type in their terms.
+    let (params, this_target) = match alias {
+        Some(td) => {
+            let data = &inf.outline.typedefs[td.0 as usize];
+            (data.type_params.clone(), data.target_type)
+        }
+        None => (class_params.clone(), inf.class_this_type(cls)),
+    };
+    if !written.is_empty() || params.is_empty() {
+        let written = if written.len() == params.len() {
             written.to_vec()
         } else {
             vec![inf.core.dynamic_; params.len()]
         };
+        let map = inf.map(&params, &written);
+        let target = inf.subst(this_target, &map);
+        return arguments_of(inf, target);
     }
-    let this_target = inf.class_this_type(cls);
-    if cls == owner {
-        let (Type::Interface { args, .. } | Type::ExtensionType { args, .. }) =
-            inf.table.get(this_target)
-        else {
-            return Vec::new();
-        };
-        return args.to_vec();
+    if cls == owner && alias.is_none() {
+        return arguments_of(inf, this_target);
     }
     let owner_this = inf.class_this_type(owner);
     let given = constructor_type(inf, owner, Constructor::Declared(f));
     let taken = constructor_type(inf, cls, c);
+    let taken = if alias.is_some() {
+        let of_class = arguments_of(inf, this_target);
+        let map = inf.map(&class_params, &of_class);
+        inf.subst(taken, &map)
+    } else {
+        taken
+    };
     let mut pairs = parameter_pairs(inf, given, taken);
     if inf.program.class(cls).kind == ClassKind::MixinApplication
         && let Constructor::Declared(g) = c
@@ -1366,7 +1427,14 @@ fn cfe_redirect_arguments(
     for (_, argument, parameter) in pairs {
         gi.constrain_argument(argument, parameter, &mut env);
     }
-    gi.choose_final(&mut env)
+    let inferred = gi.choose_final(&mut env);
+    drop(env);
+    if alias.is_none() {
+        return inferred;
+    }
+    let map = inf.map(&params, &inferred);
+    let target = inf.subst(this_target, &map);
+    arguments_of(inf, target)
 }
 
 /// A parameter: its position, or its name.
@@ -2572,6 +2640,16 @@ fn enum_has_synthetic(inf: &BodyInferrer<'_>, c: ClassId) -> bool {
     })
 }
 
+/// The arguments of the enum value `k`, which has none.
+fn no_arguments(k: &ast::EnumConstant) -> ast::Arguments {
+    let start = k.arguments_start();
+    ast::Arguments {
+        span: dartforge_diagnostics::Span { start, end: start },
+        type_args: Box::new([]),
+        args: Box::new([]),
+    }
+}
+
 /// The implicit type of a generic enum constant without written type
 /// arguments: that of the creation `E.the_name(args)` inferred without a context
 /// (the synthetic initialization of `ElementBuilder`, typed like an untyped
@@ -2590,18 +2668,30 @@ fn enum_constant_type(
         return None;
     };
     let k = en.constants.get(index)?;
-    let args = k.arguments.as_ref()?;
+    let implicit;
+    let args = match &k.arguments {
+        Some(args) => args,
+        // A value without arguments is the creation `E()`.
+        None if !inf.outline.classes[c.0 as usize].type_params.is_empty() => {
+            implicit = no_arguments(k);
+            &implicit
+        }
+        None => return None,
+    };
     let key = match k.constructor.map(|n| n.sym) {
         Some(x) if Some(x) == inf.sym.new_ => inf.sym.empty,
         Some(x) => Some(x),
         None => inf.sym.empty,
     };
-    let f = key.and_then(|ch| program.class(c).constructors.get(&ch).copied())?;
+    let f = key.and_then(|ch| program.class(c).constructors.get(&ch).copied());
+    if f.is_none() && !(key == inf.sym.empty && enum_has_synthetic(inf, c)) {
+        return None;
+    }
     let before = inf.diagnostics.len();
     let saved_target = inf.arity_target.take();
     let mut cx = Body::new(inf, unit, Some(c), None, true);
     let u = inf.core.unknown;
-    let t = super::calls::build(inf, &mut cx, None, c, Some(f), None, args, u);
+    let t = super::calls::build(inf, &mut cx, None, c, f, None, args, u);
     inf.arity_target = saved_target;
     inf.diagnostics.truncate(before);
     inf.warning_units.truncate(before);
@@ -2789,9 +2879,26 @@ fn function_literal(
     }
     for (tp, &p) in af.type_params.iter().zip(tps.iter()) {
         if let Some(b) = tp.bound {
+            // With the alias it is written with, as `keep_alias_bound` of the outline.
+            if inf.table.for_compile
+                && !inf.table.preserve_decoration
+                && crate::resolve::names_generic_alias(inf.program, cx.unit, b)
+            {
+                let (nd, nu) = (inf.diagnostics.len(), inf.warning_units.len());
+                inf.table.preserve_decoration = true;
+                let decorated = inf.type_from_annotation(cx, b);
+                inf.table.preserve_decoration = false;
+                inf.diagnostics.truncate(nd);
+                inf.warning_units.truncate(nu);
+                inf.table.alias_bounds.insert(p, decorated);
+            }
             let bt = inf.type_from_annotation(cx, b);
             inf.table.set_type_param_bound(p, bt);
         }
+    }
+    if tps.iter().any(|p| inf.table.alias_bounds.contains_key(p)) {
+        let defaults = inf.default_types(&tps, None);
+        (inf.table.default_types).extend(tps.iter().copied().zip(defaults));
     }
     // Function context with the type parameters renamed to ours.
     // `_matchTypeParameters` (3.6.2 `function_expression_resolver.dart:132-151`):
@@ -3483,10 +3590,13 @@ pub(crate) fn infer_unit_metadata(inf: &mut BodyInferrer<'_>, unit: UnitId) {
                         );
                     }
                 }
+                let f = key.and_then(|ch| inf.program.class(c).constructors.get(&ch).copied());
+                let exists = f.is_some() || (key == inf.sym.empty && enum_has_synthetic(inf, c));
+                let params = inf.outline.classes[c.0 as usize].type_params.to_vec();
+                let enum_name = inf.interner.resolve(en.name.sym).to_string();
                 if let Some(args) = &k.arguments {
                     let mut cx = Body::new(inf, unit, Some(c), None, true);
-                    let f = key.and_then(|ch| inf.program.class(c).constructors.get(&ch).copied());
-                    if let Some(f) = f {
+                    if exists {
                         let explicit = if k.type_args.is_empty() {
                             None
                         } else {
@@ -3498,78 +3608,49 @@ pub(crate) fn infer_unit_metadata(inf: &mut BodyInferrer<'_>, unit: UnitId) {
                             )
                         };
                         let u = inf.core.unknown;
-                        let enum_name = inf.interner.resolve(en.name.sym).to_string();
                         super::calls::define_target(inf, Some(enum_name), k.name.span);
-                        super::calls::build(inf, &mut cx, None, c, Some(f), explicit, args, u);
+                        super::calls::build(inf, &mut cx, None, c, f, explicit, args, u);
                         inf.arity_target = None;
-                        // `TypeArgumentsVerifier`'s `checkEnumConstantDeclaration`: the
-                        // constructor's type arguments (written or inferred), at the written
-                        // argument or at the name.
-                        let params = inf.outline.classes[c.0 as usize].type_params.to_vec();
-                        if let Some(types) = inf.body_types.units[unit.0 as usize]
-                            .instantiation(args.span.start)
-                            .map(|x| x.to_vec())
-                            && types.len() == params.len()
-                        {
-                            let nodes = k.type_args.to_vec();
-                            super::calls::check_explicit_bounds(
-                                inf,
-                                unit,
-                                &params,
-                                &types,
-                                &nodes,
-                                k.name.span,
-                                None,
-                            );
-                        }
-                    } else if key == inf.sym.empty && enum_has_synthetic(inf, c) {
-                        // Implicit unnamed constructor `const E()`: the arguments go through its
-                        // arity (no parameters).
-                        let ret = inf.class_this_type(c);
-                        let sig = inf.table.intern(Type::Function {
-                            type_params: Box::new([]),
-                            ret,
-                            positional: Box::new([]),
-                            optional: Box::new([]),
-                            named: Box::new([]),
-                            nullable: false,
-                        });
-                        let enum_name = inf.interner.resolve(en.name.sym).to_string();
-                        super::calls::define_target(inf, Some(enum_name), k.name.span);
-                        let u = inf.core.unknown;
-                        super::calls::invoke(inf, &mut cx, sig, args, u, None);
-                        inf.arity_target = None;
-                        // `checkEnumConstantDeclaration`: the written arguments of the implicit
-                        // constructor.
-                        let params = inf.outline.classes[c.0 as usize].type_params.to_vec();
-                        if !k.type_args.is_empty() && k.type_args.len() == params.len() {
-                            let nodes = k.type_args.to_vec();
-                            let types: Vec<TypeId> = nodes
-                                .iter()
-                                .map(|&t| inf.type_argument_type(&cx, t))
-                                .collect();
-                            super::calls::check_explicit_bounds(
-                                inf,
-                                unit,
-                                &params,
-                                &types,
-                                &nodes,
-                                k.name.span,
-                                None,
-                            );
-                        }
                     } else {
                         for x in args.args.iter() {
                             infer_free(inf, &mut cx, x.value);
                         }
                     }
-                } else if let Some(f) = inf
-                    .sym
-                    .empty
-                    .and_then(|v| inf.program.class(c).constructors.get(&v).copied())
+                } else if exists {
+                    if let Some(f) = f {
+                        super::calls::arity_without_arguments(inf, f, enum_name, k.name.span);
+                    }
+                    // The type arguments of the implicit creation `E()`; the arity is
+                    // already checked.
+                    if !params.is_empty() {
+                        let mut cx = Body::new(inf, unit, Some(c), None, true);
+                        let u = inf.core.unknown;
+                        let before = inf.diagnostics.len();
+                        super::calls::build(inf, &mut cx, None, c, f, None, &no_arguments(k), u);
+                        inf.diagnostics.truncate(before);
+                        inf.warning_units.truncate(before);
+                    }
+                }
+                // `TypeArgumentsVerifier.checkEnumConstantDeclaration`: the type
+                // arguments of the constructor (written or inferred), at the written
+                // argument or at the name.
+                if exists
+                    && !params.is_empty()
+                    && let Some(types) = inf.body_types.units[unit.0 as usize]
+                        .instantiation(k.arguments_start())
+                        .map(<[TypeId]>::to_vec)
+                    && types.len() == params.len()
                 {
-                    let enum_name = inf.interner.resolve(en.name.sym).to_string();
-                    super::calls::arity_without_arguments(inf, f, enum_name, k.name.span);
+                    let nodes = k.type_args.to_vec();
+                    super::calls::check_explicit_bounds(
+                        inf,
+                        unit,
+                        &params,
+                        &types,
+                        &nodes,
+                        k.name.span,
+                        None,
+                    );
                 }
             }
         }
@@ -3829,11 +3910,6 @@ fn static_getter(
             {
                 return Some(Some(true));
             }
-            if k.kind == dartforge_elements::model::ClassKind::Enum
-                && inf.interner.resolve(the_name) == "values"
-            {
-                return Some(Some(true));
-            }
             (&k.static_members, k.fields.clone())
         }
         (None, Some(x)) => {
@@ -3846,6 +3922,9 @@ fn static_getter(
         let fe = inf.program.function(f);
         return match (fe.kind, fe.variable) {
             (K::ImplicitAccessor, Some(v)) => Some(Some(inf.program.variable(v).const_)),
+            (K::Getter, _) if crate::const_eval::enum_values_owner(inf.program, fe).is_some() => {
+                Some(Some(true))
+            }
             (K::Getter, _) => Some(None),
             _ => None,
         };
@@ -3905,6 +3984,12 @@ pub(crate) fn validate_annotation_at(
             }
             return;
         }
+    }
+    // `_checkForAmbiguousImport`; the name's `MultiplyDefinedElement` is no
+    // constant either.
+    if super::expr::ambiguous_written_type(inf, unit, &m.name) {
+        inf.warning_with_code(c::INVALID_ANNOTATION, span, &[]);
+        return;
     }
     let b1 = inf.program.lookup_in_unit(unit, n1.sym);
     let mut e1 = classify_in_annotation(inf, b1);
@@ -4118,25 +4203,21 @@ pub(crate) fn annotation_arguments_in(
     let Some(args) = &m.arguments else { return };
     let unit = cx.unit;
     let names: Vec<dartforge_intern::SymbolId> = m.name.iter().map(|n| n.sym).collect();
-    // Class and constructor.
+    // Class and constructor (an ambiguous import names neither).
+    let element = |b: Option<dartforge_elements::model::Binding>| {
+        b.filter(|b| !b.ambiguous).and_then(|b| b.getter)
+    };
     let (c, ctor) = match names.as_slice() {
-        [c] => (
-            inf.program.lookup_in_unit(unit, *c).and_then(|b| b.getter),
-            None,
-        ),
-        [a, b] => match inf.program.lookup_in_unit(unit, *a).and_then(|x| x.getter) {
+        [c] => (element(inf.program.lookup_in_unit(unit, *c)), None),
+        [a, b] => match element(inf.program.lookup_in_unit(unit, *a)) {
             Some(el @ (Element::Class(_) | Element::Typedef(_))) => (Some(el), Some(*b)),
             _ => (
-                inf.program
-                    .lookup_prefixed_in_unit(unit, *a, *b)
-                    .and_then(|x| x.getter),
+                element(inf.program.lookup_prefixed_in_unit(unit, *a, *b)),
                 None,
             ),
         },
         [p, c, n] => (
-            inf.program
-                .lookup_prefixed_in_unit(unit, *p, *c)
-                .and_then(|x| x.getter),
+            element(inf.program.lookup_prefixed_in_unit(unit, *p, *c)),
             Some(*n),
         ),
         _ => (None, None),
@@ -4282,7 +4363,12 @@ pub(crate) fn annotation_arguments_in(
                 _ => m.span,
             };
             super::calls::define_target(inf, Some(cited_name), entity);
+            if explicit.is_none() {
+                // The `errorEntity` of an annotation is the annotation.
+                super::calls::prepare_entity(inf, m.span, f);
+            }
             super::calls::build_with(inf, cx, None, c, f, explicit, args, u, inferred_alias);
+            inf.inference_entity = None;
             inf.arity_target = None;
             return;
         }
@@ -4308,7 +4394,9 @@ fn closure_returns(
     for &(e, s) in &fc.returned_expressions {
         let error = match fc.modifier {
             AsyncModifier::None => {
-                if matches!(inf.table.get(s), Type::Void) {
+                if matches!(inf.table.get(r), Type::Void) {
+                    !matches!(inf.table.get(s), Type::Void | Type::Dynamic | Type::Null)
+                } else if matches!(inf.table.get(s), Type::Void) {
                     !is_void_dyn(inf, r)
                 } else {
                     !inf.assignable(s, r)

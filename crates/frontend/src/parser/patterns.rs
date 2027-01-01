@@ -503,7 +503,8 @@ impl<'s, 'i> Parser<'s, 'i> {
     /// arguments without `(`).
     fn send_chain(&self, mut pos: usize) -> SendKind {
         loop {
-            if self.kind_of(pos) != Kind::Ident {
+            // The caller starts at an identifier: a `new` is after a `.` (`C.new`).
+            if !matches!(self.kind_of(pos), Kind::Ident | Kind::Keyword(Keyword::New)) {
                 return SendKind::Open;
             }
             let next_ = pos + 1;
@@ -692,6 +693,15 @@ impl<'s, 'i> Parser<'s, 'i> {
             self.check_variable_pattern(None, false, true, name);
             return Ok(self.finish_variable(start, false, false, Some(ty), name));
         }
+        // Object pattern lookahead requires an identifier after the first dot.
+        // Later selectors such as the `.new` in `p.G.new` belong to the expression.
+        if next == Kind::Op(Op::Dot) && self.at_kw_at(2, Keyword::New) {
+            self.error_at(
+                codes::parser::EXPECTED_IDENTIFIER_BUT_GOT_KEYWORD,
+                self.peek_at(2).span,
+                &["new"],
+            );
+        }
         if self.object_pattern_paren(pos).is_some() {
             return self.parse_object_pattern(start);
         }
@@ -721,7 +731,7 @@ impl<'s, 'i> Parser<'s, 'i> {
                 return self.parse_constant_pattern(start);
             }
         }
-        let name = self.identifier();
+        let name = self.expect_identifier()?;
         self.check_variable_pattern(None, false, false, name);
         Ok(self.finish_variable(start, false, false, None, name))
     }
@@ -1062,7 +1072,39 @@ mod tests {
         assert_eq!(case_("const a"), e("invalid_constant_const_prefix", "a"));
         assert_eq!(case_("const A.b"), e("invalid_constant_const_prefix", "b"));
         assert_eq!(case_("const A.n()"), vec![]);
+        assert_eq!(case_("const A.new()"), vec![]);
+        assert_eq!(case_("const p.A.new()"), vec![]);
+        for p in ["const A.new", "const p.A.new", "[const A.new, _]"] {
+            assert_eq!(case_(p), e("invalid_constant_const_prefix", "new"), "{p}");
+        }
+        assert_eq!(
+            case_("const A.new.x"),
+            e("invalid_constant_const_prefix", "x")
+        );
         assert_eq!(case_("const A<int>.new()"), vec![]);
+        for p in [
+            "G.new",
+            "H(f: G.new)",
+            "[G.new]",
+            "(G.new)",
+            "1 || G.new",
+            "{1: G.new}",
+        ] {
+            assert_eq!(
+                case_(p),
+                e("expected_identifier_but_got_keyword", "new"),
+                "{p}"
+            );
+        }
+        for p in [
+            "const (G.new)",
+            "== G.new",
+            "p.G.new",
+            "{G.new: 1}",
+            "G.when",
+        ] {
+            assert_eq!(case_(p), vec![], "{p}");
+        }
         assert_eq!(case_("const -1"), e("invalid_constant_const_prefix", "-"));
         assert_eq!(case_("-a"), e("invalid_constant_pattern_negation", "a"));
         assert_eq!(

@@ -198,7 +198,7 @@ void main() {}
 === refused 1
 var f = (@nope int p) {};
 void main() {}
-=== missed 1
+=== refused 1
 void f() { for (@nope var i in []) { i; } }
 void main() {}
 === refused 1
@@ -1671,6 +1671,105 @@ import 'dart:math' deferred as l;
 class A<T> { A(); A.n(); static void m<T>() {} }
 class B { l.Random get f => throw 0; }
 void main() {}
+=== every 31 32 33 34 35 36 37 38 39 40 41 42 43 44 48 50 51 53 54 55 56 58 59 61 62 63 68 69 70 71 72 73 74 78 79 84 86 88 91 92 94
+extension type const Meter(int v) implements int {
+  Meter operator +(Meter o) => Meter(v + o.v);
+  Meter operator -(int o) => Meter(v - o);
+  Meter operator *(num o) => Meter(1);
+  bool operator <(num o) => true;
+  Meter operator -() => Meter(v);
+  Meter operator ~() => Meter(v);
+  Meter operator &(int o) => Meter(v);
+  Meter remainder(num o) => Meter(v);
+  Meter clamp(num a, num b) => Meter(v);
+  Meter abs() => this;
+}
+extension type const Some(int v) implements int {
+  Some operator *(Some o) => Some(v * o.v);
+}
+extension type const Scale(double v) implements double {
+  Scale operator +(double o) => Scale(v + o);
+  Scale operator -(int o) => Scale(v - o);
+}
+extension type const Word(String v) implements String {
+  Word operator +(String o) => Word(v + o);
+  int get length => 1;
+}
+extension type const Name(String v) implements String {}
+void main() {
+  var m = Meter(1);
+  var s = Some(1);
+  var d = Scale(1.0);
+  var w = Word('a');
+  var n = Name('a');
+  m = m + 1;
+  m += 1;
+  m++;
+  m = s + 1;
+  s = s + 1;
+  s += 1;
+  s++;
+  ++s;
+  s = s * 2;
+  s *= 2;
+  s = s.remainder(2);
+  s = s.clamp(1, 2);
+  s = -s;
+  d = d * 2;
+  d++;
+  d--;
+  d = d + 1;
+  d = d - 1.0;
+  d = d - 1;
+  m = m - 1.0;
+  m = m.remainder('a');
+  m = m.clamp(1, 2);
+  w = w * 2;
+  w = w + 1;
+  n = n + 'b';
+  n += 'b';
+  w += 'b';
+  final int i = m / 2;
+  final double x = m + m;
+  final String y = w + 'a';
+  final List<Some> l = [s + s];
+  m = m ~/ 2;
+  m <<= 1;
+  m &= 1;
+  print([m, s, d, w, n, i, x, y, l]);
+}
+
+const a1 = Meter(1) + Meter(2);
+const a2 = Meter(1) - 2;
+const a3 = Meter(1) * 2;
+const a4 = Meter(1) < 2;
+const a5 = -Meter(1);
+const a6 = ~Meter(1);
+const a7 = Meter(1) & 1;
+const a8 = Meter(1) | 1;
+const a9 = Meter(1) / 2;
+const b1 = Some(1) + 1;
+const b2 = Some(2) * Some(3);
+const b3 = Some(2) * 3;
+const b4 = -Some(2);
+const b5 = 1 + Some(2);
+const b6 = Some(1) == Some(1);
+const b7 = Meter(1) == 1;
+const c1 = Scale(1.0) + 1.0;
+const c2 = Scale(1.0) * 2;
+const e1 = Word('a') + 'b';
+const e2 = 'b' + Word('a');
+const e3 = Word('a').length;
+const e4 = Name('a').length;
+const e5 = Name('a') + 'b';
+const e6 = Name('a') * 2;
+const Some b8 = Some(1) + 1;
+const int b9 = Some(1) + 1;
+const Meter a0 = Meter(1) | 1;
+const z1 = identical(Meter(1), 1);
+const z2 = Meter(1) is int;
+const z3 = '${Meter(1)}${Word('a')}';
+const z4 = true ? Meter(1) : 2;
 === accepted
 import 'dart:math' deferred as l;
 class A<T> { A(); A.n(); static void m<T>() {} }
@@ -4527,3 +4626,2320 @@ mixin M { late final String _m; }
 === refused 1
 void f(dynamic xs) { for (const x in xs) {} }
 void main() {}
+=== refused 2
+enum E { a, b; static List<E> get mine => values; static int f() => 1; }
+const x = E.mine;
+void main() {}
+=== refused 2
+enum E { a, b; static List<E> get mine => values; static int f() => 1; }
+const x = [E.mine];
+void main() {}
+=== refused 2
+enum E { a, b; static List<E> get mine => values; static int f() => 1; }
+const x = E.zz;
+void main() {}
+=== refused 2
+enum E { a } typedef S = E;
+const x = S.zz;
+void main() {}
+=== refused 2
+enum E { a }
+const x = E.values.length;
+void main() {}
+=== refused 2
+enum E { a }
+const x = E.values[0];
+void main() {}
+=== refused 2
+class C { static List<int> get values => [1]; }
+const x = C.values;
+void main() {}
+=== refused 2
+class C { static List<int> get values => [1]; }
+const x = {...C.values};
+void main() {}
+=== refused 2
+class C { static List<int> get values => [1]; }
+void q([Object o = C.values]) {}
+void main() {}
+=== refused 2
+extension X on int { static List<int> get values => []; }
+const x = X.values;
+void main() {}
+=== refused 2
+extension type T(int i) { static List<int> get values => []; }
+const x = T.values;
+void main() {}
+=== refused 2
+enum E { a; int g() => 1; }
+void q() { const x = E.a.g; print(x); }
+void main() {}
+=== refused 2
+enum E { a, b; static List<E> get mine => values; static int f() => 1; }
+const x = E.f();
+void main() {}
+=== refused 2
+enum E { a }
+const List<int> x = E.values;
+void main() {}
+=== refused 2
+import 'lib.dart' as p;
+const x = p.Tint.zz;
+void main() {}
+// lib.dart
+enum Shade { pale, dark }
+typedef Tint = Shade;
+=== refused 2
+import 'lib.dart' deferred as p;
+const x = p.Shade.values;
+void main() {}
+// lib.dart
+enum Shade { pale, dark }
+typedef Tint = Shade;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object o; const Z() : o = p.Tint.values; }
+void main() {}
+// lib.dart
+enum Shade { pale, dark }
+typedef Tint = Shade;
+=== accepted
+import 'lib.dart' as p;
+class Z { final Object o; const Z() : o = p.Shade.values; } const z = Z(); const f = p.Tint.values;
+void main() {}
+// lib.dart
+enum Shade { pale, dark }
+typedef Tint = Shade;
+=== refused 1
+enum H<T extends num, U extends Map<T, U>?> { raw; const H(); }
+void main() { print(H.raw); }
+=== refused 1
+enum H<T extends num, U extends Map<T, U>?> { raw }
+void main() { print(H.raw); }
+=== refused 1
+enum F<T extends F<T>> { raw }
+void main() { print(F.raw); }
+=== refused 1
+enum F<T extends Comparable<T>> { raw }
+void main() { print(F.raw); }
+=== refused 2
+enum G<T extends num> { x(1); const G(this.v); final T v; }
+void main() { List<G<int>> l = G.values; print(l); }
+=== refused 1
+enum G<T extends num> { x(1); const G(this.v); final T v; List<G<T>> get l => values; }
+void main() { print(G.x.l); }
+=== refused 2
+enum G<T extends num> { x(1); const G(this.v); final T v; }
+void main() { for (final g in G.values) { int i = g.v; print(i); } }
+=== refused 2
+enum G<T> { x, y(); T? get t => null; List<T> get l => []; }
+void main() { List<int> l = G.x.l; print([l, G.y.t]); }
+=== refused 1
+enum E<T extends num> { a<String>() }
+void main() { print(E.a); }
+=== refused 1
+enum E<T> { a(1) }
+void main() { print(E.a); }
+=== refused 1
+enum E<T> { a<int, int>() }
+void main() { print(E.a); }
+=== refused 1
+enum E<T extends Object> { a, b(); static List<E<int>> l = values; }
+void main() { print(E.l); }
+=== accepted
+enum G<T> { x(1); const G(this.v); final T v; } void main() { for (final g in G.values) { int i = g.v; print(i); } }
+=== accepted
+enum G<T extends num> {
+          x(1), y<double>(2.5), z;
+          const G([this.v]);
+          final T? v;
+          static const all = values;
+          static final inferred = values;
+          static List<G<num>> get mine => values;
+          void look() { var l = values; l = [G.x]; }
+        }
+        enum U<T> { a, b(); const U(); }
+        enum D<T, S extends List<T>> { raw }
+        class K {
+          final G<int> one;
+          final List<G<num>> all;
+          const K(this.one, [this.all = G.values]);
+        }
+        const c = G.values;
+        const List<G<num>> typed = [G.x, G.y, G.z];
+        const Map<G<int>, int> keys = {G.x: 1};
+        const k = K(G.x);
+        void main() {
+          var l = G.values;
+          l = [G.y];
+          final num? v = l.first.v;
+          List<U<dynamic>> u = U.values;
+          D<dynamic, List<Object?>> d = D.raw;
+          print([v, u, d]);
+        }
+=== refused 3
+import 'lib.dart' deferred as p;
+class N { const N(Object? o); }
+@N(const p.K())
+void main() {}
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((p.Shade.pale) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((p.Shade.first) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((p.K.c) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((const p.K()) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((p.K) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((p.Tint) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((p.top) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((p.fn) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert(((p.K.c, 1)) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((p.K.c + 1) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((p.fn as p.K Function()) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((p.gen<int>) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { const Z() : assert((identical(p.K.c, 1)) != 5); }
+void main() { Z(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void main() { switch (1 as Object) { case const (const p.K()): print(1); default: print(2); } }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void f([Object? o = const p.K()]) => print(o);
+void main() { f(); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o = const p.K(); const Z(); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = p.Shade.pale; }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = p.Shade.first; }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = p.K.c; }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = const p.K(); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = p.K; }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = p.Tint; }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = p.top; }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = p.fn; }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = (p.K.c, 1); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = p.K.c + 1; }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = p.fn as p.K Function(); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = p.gen<int>; }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+class Z { final Object? o; const Z() : o = identical(p.K.c, 1); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void main() { const x = [const p.K()]; print(x); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(p.Shade.pale); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(p.Shade.first); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(p.K.c); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(const p.K()); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(p.K); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(p.Tint); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(p.top); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(p.fn); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super((p.K.c, 1)); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(p.K.c + 1); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(p.fn as p.K Function()); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(p.gen<int>); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 3
+import 'lib.dart' deferred as p;
+class A { final Object? o; const A(this.o); }
+class Z extends A { const Z() : super(identical(p.K.c, 1)); }
+void main() { print(Z().o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+const x = const p.K();
+void main() { print(x); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void main() async { await p.loadLibrary(); print(const [p.K()]); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void main() async { await p.loadLibrary(); print(const [p.K.n()]); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void main() async { await p.loadLibrary(); print(const p.K.n()); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void main() async { await p.loadLibrary(); print([const p.K()]); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void main() async { await p.loadLibrary(); print(const p.G<int>()); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void main() async { await p.loadLibrary(); print(const [p.G<int>()]); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void main() async { await p.loadLibrary(); print(const p.TK()); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void main() async { await p.loadLibrary(); print(const {1: p.TK.n()}); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== refused 2
+import 'lib.dart' deferred as p;
+void main() async { await p.loadLibrary(); print(const p.G()); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== accepted
+import 'lib.dart' deferred as p;
+void main() async { await p.loadLibrary(); print(p.K()); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== accepted
+import 'lib.dart' deferred as p;
+void main() async { await p.loadLibrary(); print([p.K.n()]); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== accepted
+import 'lib.dart' deferred as p;
+import 'lib.dart' as q;
+class p2 {}
+class Z { final Object? o; const Z(q.K p) : o = p; const Z.a(Object p) : o = q.K.c; const Z.b() : o = const q.K(); const Z.c(p) : o = p == 1; }
+Object f(q.K p) => [p.runtimeType, p.hashCode];
+void main() { print(const Z.b().o is q.K); print(Z.a(1).o); }
+// lib.dart
+enum Shade { pale, dark; static const first = pale; static int f() => 1; }
+typedef Tint = Shade;
+class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
+const top = 5;
+int fn() => 1;
+T gen<T>(T t) => t;
+class G<T> { const G(); }
+typedef TK = K;
+=== every 2 4
+class C<X extends L<int>> {}
+typedef L<T> = List<Undefined1>;
+class D<X extends M> {}
+typedef M<T> = List<Undefined2>;
+void main() => print([C, D]);
+=== every 2 4 6
+class C<X extends A> {}
+class A<X extends Undefined1> {}
+class D<X extends L> {}
+typedef L<T extends Undefined2> = List<T>;
+typedef M<T extends N> = List<T>;
+typedef N<T> = Map<T, Undefined3>;
+void main() => print([C, D, M]);
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case G.new: print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case H(f: G.new): print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case H(:G.new): print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case [G.new]: print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case [...G.new]: print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case (G.new): print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case (G.new,): print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case (a: G.new): print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case 1 || G.new: print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case G.new || 1: print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case G.new && 1: print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case {1: G.new}: print(1); } }
+=== accepted
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case {G.new: 1}: print(1); } }
+=== accepted
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case const (G.new): print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case const G.new: print(1); } }
+=== accepted
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case const G.new(): print(1); } }
+=== accepted
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case const G(): print(1); } }
+=== accepted
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case const G.named(): print(1); } }
+=== accepted
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case == G.new: print(1); } }
+=== accepted
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case != G.new: print(1); } }
+=== accepted
+import 'lib.dart' as p;
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case p.G.new: print(1); } }
+// lib.dart
+class G { const G(); static const x = 1; }
+=== refused 5
+import 'lib.dart' as p;
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case p.new: print(1); } }
+// lib.dart
+class G { const G(); static const x = 1; }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case G.new(): print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case G.named(): print(1); } }
+=== accepted
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case G.named: print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case G.when: print(1); } }
+=== accepted
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case G.x: print(1); } }
+=== accepted
+import 'lib.dart' as p;
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case p.G.x: print(1); } }
+// lib.dart
+class G { const G(); static const x = 1; }
+=== refused 5
+import 'lib.dart' as p;
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case p.G.x.y: print(1); } }
+// lib.dart
+class G { const G(); static const x = 1; }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case G.new.x: print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case G.new?: print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case G.new!: print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case G.new as Object: print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case E<int>.new: print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case E.new: print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case const E<int>.new: print(1); } }
+=== accepted
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case const (E<int>.new): print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case G.: print(1); } }
+=== refused 5
+import 'lib.dart' as p;
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case p.G.: print(1); } }
+// lib.dart
+class G { const G(); static const x = 1; }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case G.async: print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case G.await: print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case G.class: print(1); } }
+=== refused 5
+import 'lib.dart' as p;
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case p.G.class: print(1); } }
+// lib.dart
+class G { const G(); static const x = 1; }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case G.this: print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case G.new.new: print(1); } }
+=== refused 5
+import 'lib.dart' as p;
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case p.new.new: print(1); } }
+// lib.dart
+class G { const G(); static const x = 1; }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case new: print(1); } }
+=== refused 4
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; switch (v) { case G.new when true: print(1); } }
+=== refused 5
+import 'lib.dart' as p;
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; if (v case G.new) print(switch (v) { G.new => 1, _ => 2 }); }
+// lib.dart
+class G { const G(); static const x = 1; }
+=== accepted
+import 'lib.dart' as p;
+class G { const G(); const G.named(); static const x = 2; }
+class E<T> { const E(); }
+class H { Object? f; int g = 0; H([this.f]); }
+void main() { Object? v = 1; if (v case p.G.new) print(switch (v) { p.G.new => 1, _ => 2 }); }
+// lib.dart
+class G { const G(); static const x = 1; }
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (h.f in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (h.g in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (this.x in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (super.x in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for ((x) in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for ((h.f) in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (x = 0 in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (x += 1 in [1, 2]) {}
+}
+=== accepted
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (x in [1, 2]) {}
+}
+=== accepted
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (get in [1, 2]) {}
+}
+=== accepted
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (set in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (await in [1, 2]) {}
+}
+=== accepted
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (async in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (yield in [1, 2]) {}
+}
+=== accepted
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (of in [1, 2]) {}
+}
+=== accepted
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (on in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (dynamic in [1, 2]) {}
+}
+=== accepted
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (abstract in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (Function in [1, 2]) {}
+}
+=== accepted
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (late in [1, 2]) {}
+}
+=== accepted
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (required in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (x! in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (x++ in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (++x in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (-x in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (1 in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for ('s' in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (null in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (true in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (new H() in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (H() in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (h..f in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (x as int in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (x is int in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (x == 1 in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (x ? 1 : 2 in [1, 2]) {}
+}
+=== refused 4
+import 'lib.dart' as p;
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (p.G in [1, 2]) {}
+}
+// lib.dart
+class G { const G(); static const x = 1; }
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for ((x, y) in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for ([x] in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for ({x} in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (throw 1 in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (() => 1 in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (x.y.z in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (x<int> in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (await x in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (this in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (super in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (in in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (is in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (switch in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (const H() in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (#x in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (x h in [1, 2]) {}
+}
+=== accepted
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (int x in [1, 2]) {}
+}
+=== accepted
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (var x in [1, 2]) {}
+}
+=== accepted
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (final x in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (int x = 0 in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (var x = 0 in [1, 2]) {}
+}
+=== accepted
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (final int x in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (late int x in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (covariant int x in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (x,y in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (h. in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (..x in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (@a x in [1, 2]) {}
+}
+=== accepted
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (@deprecated int x in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (var (a, b) in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (final (a, b) in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (int in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (var in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (final in [1, 2]) {}
+}
+=== accepted
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (when in [1, 2]) {}
+}
+=== accepted
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (sync in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (_ in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (external x in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (static x in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (H? x in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (List<int> x in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for ((int, int) x in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (int Function() x in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (G() in [1, 2]) {}
+}
+=== refused 3
+class H { Object? f; H([this.f]); }
+void main() { var x = 0, y = 0, get = 0, set = 0, of = 0, on = 0, async = 0, abstract = 0, when = 0, sync = 0; dynamic late, required, h = H(); final a = [0]; Object xs = [1, 2];
+  for (H(:g) in [1, 2]) {}
+}
+=== refused 2
+void main() async { var x = 0; dynamic h;
+  await for (h.f in Stream.value(1)) {}
+}
+=== refused 2
+void main() { var x = 0; dynamic h;
+  print([for (h.f in [1, 2]) 1]);
+}
+=== refused 2
+void main() async { var x = 0; dynamic h;
+  await for (x = 0 in Stream.value(1)) {}
+}
+=== refused 2
+void main() { var x = 0; dynamic h;
+  print([for (x = 0 in [1, 2]) 1]);
+}
+=== refused 2
+void main() async { var x = 0; dynamic h;
+  await for ((x) in Stream.value(1)) {}
+}
+=== refused 2
+void main() { var x = 0; dynamic h;
+  print([for ((x) in [1, 2]) 1]);
+}
+=== refused 2
+void main() async { var x = 0; dynamic h;
+  await for (await in Stream.value(1)) {}
+}
+=== refused 2
+void main() { var x = 0; dynamic h;
+  print([for (await in [1, 2]) 1]);
+}
+=== accepted
+void main() async { var x = 0; dynamic h;
+  await for (x in Stream.value(1)) {}
+}
+=== accepted
+void main() { var x = 0; dynamic h;
+  print([for (x in [1, 2]) 1]);
+}
+=== every 3 4 5 6 7 8 9 10 11 12 15 16 19 21 22 23 24 27 28 32 33
+import 'lib.dart' deferred as d;
+import 'lib.dart' as p;
+@d.C(1)
+@d.C.other(1)
+@d.X(1)
+@d.X.two()
+@d.TC(1)
+@d.G<int>(1)
+@d.G<int>.named(1)
+@d.En.a
+@d.X.k
+@d.c
+@p.C(1)
+class A<
+  @d.c T> {
+  @d.C(1)
+  int f = 0;
+  void m(
+    @d.C.k int p) {}
+}
+void f([Object x = const d.C(3),
+  Object y = d.C(1),
+  Object z = d.C.k]) {
+  @d.c
+  var v = 1;
+  switch (x) {
+    case const d.C(4): print(v);
+    case d.C.k: print(v);
+  }
+}
+void main() {
+  print(const d.X(1));
+  print(const [d.TC(1)]);
+  f();
+}
+// lib.dart
+class C {
+  final int a;
+  const C(this.a);
+  const C.other(this.a);
+  static const k = 4;
+}
+const c = C(0);
+class G<T> {
+  const G(T x);
+  const G.named(T x);
+}
+extension type const X(int i) { const X.two() : i = 2; static const k = 1; }
+enum En { a }
+typedef TC = C;
+=== accepted
+import 'lib.dart' deferred as d;
+import 'lib.dart' as p;
+@p.C(1) @p.c @p.C.k @p.X.two()
+void main() async { await d.loadLibrary(); print(d.C(1).a); print(d.c); g(1); }
+class e { final int d; const e(this.d); static const c = 1; }
+@e(1) @e.c
+void g(int d) { @e(2) var x = d; print(x); }
+// lib.dart
+class C {
+  final int a;
+  const C(this.a);
+  const C.other(this.a);
+  static const k = 4;
+}
+const c = C(0);
+class G<T> {
+  const G(T x);
+  const G.named(T x);
+}
+extension type const X(int i) { const X.two() : i = 2; static const k = 1; }
+enum En { a }
+typedef TC = C;
+=== refused 1
+abstract class X { abstract covariant late int a; }
+void main() {}
+=== refused 1
+abstract class X { abstract late int a; }
+void main() {}
+=== refused 1
+abstract class X { abstract late final int a; }
+void main() {}
+=== refused 1
+abstract class X { abstract static late int a; }
+void main() {}
+=== refused 1
+abstract class X { abstract external late int a; }
+void main() {}
+=== refused 1
+class X { external late final int a; }
+void main() {}
+=== refused 1
+external late var a;
+void main() {}
+=== refused 1
+class X { external static late int a; }
+void main() {}
+=== refused 1
+external late int a;
+void main() {}
+=== refused 1
+class X { external late var a; }
+void main() {}
+=== refused 1
+extension type X(int i) { external static late int a; }
+void main() {}
+=== refused 1
+extension X on int { external late int a; }
+void main() {}
+=== refused 1
+external late int a = 1;
+void main() {}
+=== refused 1
+mixin X { abstract late int a; }
+void main() {}
+=== accepted
+abstract class X { abstract int a; }
+void main() {}
+=== refused 1
+class X { late external int a; }
+void main() {}
+=== refused 1
+abstract class X { late abstract int a; }
+void main() {}
+=== refused 1
+abstract late int a;
+void main() {}
+=== refused 1
+void main() { print(<>[]); }
+=== refused 1
+void main() { print(<int, int>[]); }
+=== refused 1
+void main() { print(<int, /* c */ int, int>[1]); }
+=== refused 1
+void main() { print(const <int, int>[]); }
+=== refused 1
+void main() { if ([1] case <int, int>[_, _]) {} }
+=== refused 1
+void main() { print(<int, int>[...[1]]); }
+=== refused 1
+void main() { print(<int>{1: 2}); }
+=== refused 1
+void main() { if ({1: 1} case <int>{1: _}) {} }
+=== refused 1
+void main() { if ({1: 1} case <int, int, int>{1: _}) {} }
+=== accepted
+void main() { print(<int, int>{}); }
+=== refused 1
+void main() { print(<int, int>{1}); }
+=== refused 1
+void main() { print(<int, int, int>{}); }
+=== refused 1
+void main() { print(<int, int, int>{1: 2}); }
+=== refused 1
+void main() async { print([await for (;;) 1]); }
+=== accepted
+void main() async { print([await for (var x in Stream.value(1)) x]); }
+=== refused 1
+void main() async { await for (;;) {} }
+=== refused 1
+void main() async { await for () {} }
+=== refused 1
+void main() async { var i; await for (i = 0; i < 1; i++) {} }
+=== refused 1
+void main() async { await for (int i = 0; i < 1; i++) {} }
+=== accepted
+void main() async { await for (var x in Stream.value(1)) print(x); }
+=== refused 1
+void main() async { g() { await for (var x in Stream.value(1)) {} } g(); }
+=== refused 4 5
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+typedef Q = A;
+void main() { print(Q); Q(); }
+=== accepted
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+typedef Q<T extends B<T>> = A<T>;
+void main() { Q? q; print(q); }
+=== refused 5
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+typedef Q<T extends B<T>> = A<T>;
+void main() { Q(); }
+=== refused 4
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+@A() class Z {}
+void main() {  }
+=== refused 4
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+class C<T extends A> {}
+void main() {  }
+=== refused 4
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+void main() { const A(); }
+=== accepted
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+void main() { A<Object?>? x; print(x); }
+=== refused 4
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+class C extends A {}
+void main() {  }
+=== refused 5
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+void g<T extends B<T>>() {}
+void main() { g(); }
+=== accepted
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+void main() { void Function(A)? f; print(f); }
+=== refused 4
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+class C implements A {}
+void main() {  }
+=== accepted
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+void main() { print(1 is A); }
+=== accepted
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+void main() { print(<A>[]); }
+=== accepted
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+void main() { print(A); }
+=== accepted
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+void main() { A? a; print(a); }
+=== accepted
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+class C implements A<Never> {}
+void main() {  }
+=== refused 4
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+void main() { A.n(); }
+=== accepted
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+void main() { List<A>? x; print(x); }
+=== refused 4
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+void main() { A(); }
+=== refused 4
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+void main() { A<B>(); }
+=== accepted
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+extension E on A {}
+void main() {  }
+=== accepted
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+void main() { if (1 case A()) {} }
+=== refused 3
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base(); factory Base.test() = A; }
+void main() {  }
+=== refused 3
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base(); factory Base.test() = A.n; }
+void main() {  }
+=== accepted
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+void main() { print(A.s); }
+=== refused 4
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+class C extends A { C() : super(); }
+void main() {  }
+=== accepted
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+void main() { print(A.new); }
+=== refused 4
+class A<T extends B<T>> extends Base { const A(); A.n(); factory A.r() = A<T>; static int s = 1; }
+class B<T> {}
+class Base { const Base();  }
+void main() { A Function() f = A.new; print(f); }
+=== accepted
+typedef X = void;
+void main() {}
+=== refused 1
+void main() { Object? x = 1 as void;  }
+=== refused 1
+void main() { 1 as void; }
+=== refused 1
+class X<T extends void> {}
+void main() {}
+=== refused 1
+void main() { try {} on void {} }
+=== accepted
+extension type X(void a) {}
+void main() {}
+=== refused 1
+class X extends void {}
+void main() {}
+=== accepted
+class X { void a; }
+void main() {}
+=== accepted
+void main() { final void x = 1; }
+=== accepted
+void main() { for (void x in [1]) {} }
+=== accepted
+void main() { for (final void x in [1]) {} }
+=== refused 1
+class X implements void {}
+void main() {}
+=== refused 1
+void main() { print(null is void); }
+=== accepted
+void main() { print(main is void Function()); }
+=== accepted
+void main() { print([] is List<void>); }
+=== refused 1
+void main() { print(1 is! void); }
+=== refused 1
+void main() { print((1 is void) && true); }
+=== refused 1
+void main() { print(1 is void?); }
+=== accepted
+void main() { late void x; }
+=== refused 1
+void main() { print(void); }
+=== accepted
+void main() { void x;  }
+=== accepted
+void main() { print(<void>[1]); }
+=== accepted
+extension X on void {}
+void main() {}
+=== accepted
+void main() { void g(void x) {} g(1); }
+=== accepted
+void main() { if (1 case void x) {} }
+=== refused 1
+void main() { if (1 case _ as void) {} }
+=== accepted
+void main() { (void, int)? x; print(x); }
+=== accepted
+void main() { List<void> x = []; print(x); }
+=== accepted
+void a;
+void main() {}
+=== refused 2
+import 'dart:core' hide dynamic;
+void main() { dynamic x = 1; print(x); }
+=== refused 2
+import 'dart:core' show print;
+void main() { dynamic x = 1; print(x); }
+=== refused 2
+import 'dart:core' hide Never;
+Never f() => throw 1;
+void main() { print(1); }
+=== refused 2
+import 'dart:core' hide dynamic;
+void main() { print(dynamic); }
+=== refused 2
+import 'dart:core' hide Never;
+void main() { print(Never); }
+=== refused 2
+import 'dart:core' as p;
+void main() { dynamic x = 1; p.print(x); }
+=== refused 2
+import 'dart:core' as p;
+void main() { p.print(dynamic); p.print(1 as Never); }
+=== accepted
+import 'dart:core' as core;
+core.dynamic f(core.dynamic x) => x;
+core.Never g() => throw 1;
+const t = core.dynamic;
+void main() { f(1); }
+=== refused 2
+import 'dart:core' as p;
+p.void f() {}
+void main() {}
+=== accepted
+class A<T extends num> { const A(T? x); }
+typedef B = A<int>;
+typedef C<T extends int> = A<T>;
+@B(1) @C(1) @C<int>(1) class Z {}
+void main() {}
+=== refused 3
+class A<T extends num> { const A(T? x); }
+typedef B = A<int>;
+@B(1.5) class Z {}
+void main() {}
+=== refused 3
+class A<T extends num> { const A(T? x); }
+typedef C<T extends int> = A<T>;
+@C<int>(1.5) class Z {}
+void main() {}
+=== refused 3
+class A<T extends num> { const A(T? x); const A.n(T x); }
+typedef B = A<int>;
+@B.n(1.5) class Z {}
+void main() {}
+=== refused 2
+class A<T extends num> { const A(T? x); }
+void main() { @A('') int x = 1; print(x); }
+=== refused 2
+void main() async { print(<int /* > */, int // <
+ >[]); }
+=== accepted
+void main() { print(<void Function()>[]); print(1 is void Function()); try {} on void Function() {} }
+=== accepted
+class A<T extends void Function()> {}
+void main() { if (main case _ as void Function()) {} }
+=== refused 1
+void main() { f() async { int await = 1; } f(); }
+=== accepted
+void main() { await() => 1; print(await()); int await2 = 1; }
+=== refused 1
+class A { external static int a; static late int b; abstract int c; }
+void main() {}
+=== refused 2
+void t(Object? v) {
+  if (v case int x || double x) print(x);
+}
+void main() => t(1);
+=== refused 2
+void t(Object? v) {
+  if (v case final int x || int x) print(x);
+}
+void main() => t(1);
+=== every 2 3
+void t(Object? v) {
+  if (v case (int x || int x) || String x) print(x);
+  if (v case [int x] || {'a': num x}) print(x);
+}
+void main() => t(1);
+=== refused 1
+void f<T>(T? x) { if (x is int) { var y = x; y = null; print(y); } }
+void main() => f<Object>(1);
+=== refused 4
+class A<T> {}
+mixin MA<T> on A<T> { Type get t => T; }
+typedef NC = MA;
+class C6 extends A<int> with NC {}
+void main() { print(C6().t); }
+=== refused 3
+class G { const G(); }
+void t(Object? x) {
+  if (x case G.new) print(1);
+}
+void main() => t(1);
+=== accepted
+class G { const G(); }
+void t(Object? x) {
+  if (x case const (G.new)) print(1);
+  if (x case == G.new) print(2);
+  if (x case {G.new: 1}) print(3);
+}
+void main() => t(1);
+=== every 9 10 11 12 14 15 16 17 18 19 20 21 22 23 24
+typedef F<T extends num> = T Function(T);
+typedef G<T extends num> = T Function();
+typedef H<T extends num> = void Function();
+typedef K<T extends num> = void Function(T);
+typedef M<T extends List<T>> = T Function();
+class A<T extends num> {}
+typedef B<T extends num> = A<T>;
+typedef O<X extends num, Y extends List<X>> = X Function(Y);
+void a(F<String>? x) {}
+void b(G<String>? x) {}
+void c(List<H<String>>? x) {}
+B<String>? d() => null;
+void e(F<Object?>? x) {}
+void f(K<Object?>? x) {}
+void g(M<int>? x) {}
+void h(O<int, List<String>>? x) {}
+void i() { G<List<num>>? x; print(x); }
+void j(Object? x) { if (x is G<String>) print(1); }
+void k(Object? x) { print(x as H<bool>?); }
+void l() { try {} on G<String> {} }
+void m() { print(<F<String>>[]); }
+void n(G<G<num>>? x) {}
+void o(H<F<num>>? x) {}
+void p(M<M<num>>? x) {}
+void main() {}
+=== accepted
+typedef F<T extends num> = T Function(T);
+typedef G<T extends num> = T Function();
+typedef H<T extends num> = void Function();
+typedef K<T extends num> = void Function(T);
+typedef M<T extends List<T>> = T Function();
+class A<T extends num> {}
+typedef B<T extends num> = A<T>;
+void a(G<Object?>? x) {}
+void b(G<dynamic>? x) {}
+void c(G<void>? x) {}
+void d(F<Never>? x) {}
+void e(K<Never>? x) {}
+void f(B<dynamic>? x) {}
+void g(M<dynamic>? x) {}
+void h(M? x) {}
+void i(M<List<dynamic>>? x) {}
+void j(H<int>? x) {}
+void k(F<int>? x) {}
+void l<X extends int>(F<X>? x) {}
+typedef I<T extends List<T>> = T Function(T);
+void m1(H<Object?>? x) {}
+void m2(H<dynamic>? x) {}
+void m3(F<dynamic>? x) {}
+void m4(I? x) {}
+void m5(I<dynamic>? x) {}
+void m6(I<List<dynamic>>? x) {}
+void main() {}
+=== every 4 5 6
+typedef F<T extends num> = T Function(T);
+typedef G<T extends num> = T Function();
+typedef K<T extends num> = void Function(T);
+typedef N<T extends List<G<T>>> = T Function();
+void a(K<Null>? x) {}
+void b(F<Null>? x) {}
+void main() {}
+=== every 3 4 5
+void main() {
+  final x = [1];
+  for (var x = x; ;) break;
+  for (int a = b, b = 1; a < b; a++) {}
+  print([for (var x = x.length; x < 1; x++) x]);
+  for (var a = 1, b = a; a < b; a++) print(b);
+  for (var y = x; y.isEmpty;) print(y);
+}
+=== every 6 7 8 9 10 11 12 14 15 16 17 18 19
+int g() => 1;
+T id<T>(T t) => t;
+void take(void Function() f) => f();
+typedef V = void Function();
+void main() {
+  take(() { return g(); });
+  take(() { return throw 1; });
+  take(() { if (g() > 0) return; return 'a'; });
+  take(() { try { return g(); } finally {} });
+  void Function()? f = () { return g(); };
+  V v = () { return g() == 0 ? null : 1; };
+  final l = <V>[() { return g(); }];
+  final m = {'a': () { return g(); }} as Map<String, V>;
+  final Map<String, V> n = {'a': () { return g(); }};
+  final (V, {V x}) r = (() { return 1; }, x: () { return 2; });
+  void Function<T>(T) h = <T>(t) { return t; };
+  [1].forEach((e) { return l.length; });
+  take(() async { return g(); });
+  V k() => () { return g(); };
+}
+=== accepted
+int g() => 1;
+T id<T>(T t) => t;
+void n() {}
+void take(void Function() f) => f();
+void main() {
+  final dynamic d = 1;
+  take(() { return; });
+  take(() { return n(); });
+  take(() { return null; });
+  take(() { return d; });
+  take(() { return id(null); });
+  take(() => g());
+  take(() async => g());
+  take(() async { return; });
+  take(() async { return n(); });
+  take(() sync* { yield 1; });
+  Future.value(1).then<void>((_) { return 5; });
+  Future.value(1).whenComplete(() { return 5; });
+  Object? Function() o = () { return g(); };
+  dynamic Function() y = () { return g(); };
+  final free = () { return g(); };
+  take(free);
+  [1].map((e) { return e; });
+  [1].forEach((e) { return <int>[].add(e); });
+}
+=== every 5 6 7 8
+class G { const G(); const G.named(); }
+void main() {
+  Object? v = 1;
+  switch (v) {
+    case const G.new: print(1);
+    case [const G.new, _]: print(2);
+  } if (v case const G.new) print(3);
+  print(switch (v) { const G.new || 1 => 1, _ => 2 });
+}
+=== every 5 6 7 8
+const k = 1;
+void main() {
+  var x = 0;
+  final l = [1];
+  for (@k x in l) {}
+  for (@k x = 0; x < 1; x++) {}
+  print([for (@k x in l) x]);
+  for (@k l.first in l) {}
+}
+=== refused 2
+const k = 1;
+void main() { var x = 0; for (@k ; x < 1; x++) {} }
+=== every 6 7 8 9 10 11 12 13 14
+class C { const C(int x); }
+final g = 1;
+void main() {
+  var a = 0;
+  final l = [1];
+  for (@a var y in l) print(y);
+  for (@a int y = 0; y < 1; y++) {}
+  for (@g var y in l) print(y);
+  for (@zz int y = 0; y < 1; y++) {}
+  for (@a var (y, z) in [(1, 2)]) print(y + z);
+  for (@g var (y, z) = (1, 2); y < z; y++) {}
+  print([for (@a var y in l) y]);
+  print({for (@C('') int y = 0; y < 1; y++) y});
+  for (@C(a) int y = 0; y < 1; y++) {}
+}
+=== accepted
+class C { const C([int? x]); static const s = 1; }
+const k = 1;
+void main() async {
+  const c = 2;
+  final l = [1];
+  for (@k var y in l) print(y);
+  for (@c final y in l) print(y);
+  for (@C(c) int y = 0; y < 1; y++) print(y);
+  for (@C.s @C() var (y, z) in [(1, 2)]) print(y + z);
+  for (@Deprecated('x') var (y, z) = (1, 2); y < z; y++) print(y);
+  print([for (@k int y in l) y]);
+  print({for (@c var y = 0; y < 1; y++) y: 1});
+  await for (@k var y in Stream.value(1)) print(y);
+  switch (c as Object) { case const (C.new): print(1); case const C(): print(2); }
+}
+=== every 2 3 4 5
+void main() {
+  print(_);
+  _ = 1;
+  _();
+  for (_ in [1]) {}
+}

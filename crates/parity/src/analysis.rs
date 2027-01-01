@@ -1522,39 +1522,52 @@ pub fn is_part(text: &str) -> bool {
     false
 }
 
-/// The path of a directive URI written in `base` (relative, or `package:`
-/// through `package_config.json`); `dart:` and other schemes have none.
+/// The `package:` address of `uri`, a relative one in a directive of a file of
+/// the directory `base`, when that directory is in the `lib/` of a package.
+fn uri_in_package(
+    uri: &str,
+    base: &Path,
+    config: Option<&dartforge_elements::PackageConfig>,
+) -> Option<String> {
+    // The package needs no search for the other addresses.
+    if uri.contains(':') || uri.starts_with("//") {
+        return None;
+    }
+    let file = base.join("x.dart");
+    let (package, rel) = config?.package_of_file(&file)?;
+    let rel = rel.to_string_lossy().replace('\\', "/");
+    dartforge_elements::load::resolve_relative_to_package(&format!("package:{package}/{rel}"), uri)
+}
+
+/// The path of a directive URI written in a file of the directory `base`, found
+/// as the loading does; `dart:` and the other schemes have none.
 fn resolve_directive_uri(
     uri: &str,
     base: &Path,
     config: Option<&dartforge_elements::PackageConfig>,
 ) -> Option<PathBuf> {
-    if let Some(rest) = uri.strip_prefix("package:") {
-        let (package, rel) = rest.split_once('/')?;
-        let dir = config?
-            .package_dirs
-            .iter()
-            .find(|(n, _)| n == package)
-            .map(|(_, d)| d.clone())?;
-        return Some(dir.join(rel));
+    let uri = &*dartforge_elements::load::package_address(uri);
+    if uri.starts_with("package:") {
+        return config?.resolve_package_uri(uri).ok();
     }
     if uri.contains(':') {
         return None;
     }
-    // `/x.dart` in a `lib/` library (a `package:` URI): the package's root,
-    // like `resolver_relativo_a_package` while loading.
-    if uri.starts_with('/')
-        && !uri.starts_with("//")
-        && let Some(dir) = config.and_then(|c| {
-            c.package_dirs
-                .iter()
-                .find(|(_, d)| base.starts_with(d))
-                .map(|(_, d)| d.clone())
-        })
-    {
-        return Some(dir.join(uri.trim_start_matches('/')));
+    if let Some(named) = uri_in_package(uri, base, config) {
+        return config?.resolve_package_uri(&named).ok();
     }
-    Some(base.join(uri))
+    Some(dartforge_elements::load::file_of_directive(
+        base, uri, false,
+    ))
+}
+
+/// [`resolve_directive_uri`] as a key of the open texts.
+fn directive_key(
+    uri: &str,
+    base: &Path,
+    config: Option<&dartforge_elements::PackageConfig>,
+) -> PathBuf {
+    key(&resolve_directive_uri(uri, base, config).unwrap_or_else(|| base.join(uri)))
 }
 
 /// Does part `a` have a known library (`PartOfUriKnownFileKind.library` /
@@ -2494,7 +2507,7 @@ impl Engine {
                     analysis.report(k, d, phase::DIRECTIVES);
                     continue;
                 }
-                if texts.contains_key(&key(&base.join(&uri))) {
+                if texts.contains_key(&directive_key(&uri, &base, config.as_ref())) {
                     continue;
                 }
                 if self
@@ -2531,7 +2544,7 @@ impl Engine {
                     analysis.report(k, d, phase::DIRECTIVES);
                     continue;
                 }
-                if texts.contains_key(&key(&base.join(&text))) {
+                if texts.contains_key(&directive_key(&text, &base, config.as_ref())) {
                     // An open document not saved yet: it exists for the editor.
                     continue;
                 }
@@ -3835,12 +3848,8 @@ impl Engine {
                 Some((lib, rest)) => self.sdk.libraries.get(lib)?.path.parent()?.join(rest),
                 None => self.sdk.libraries.get(name)?.path.clone(),
             }
-        } else if uri.starts_with("package:") {
-            config?.resolve_package_uri(uri).ok()?
-        } else if uri.contains(':') {
-            return None;
         } else {
-            base.join(uri)
+            resolve_directive_uri(uri, base, config)?
         };
         let k = key(&path);
         let loaded = program
@@ -3915,17 +3924,14 @@ impl Engine {
                     .is_some_and(|d| dartforge_elements::fs_cache::is_file(&d.join(rest))),
                 None => self.sdk_libraries.contains(name),
             }
-        } else if uri.starts_with("package:") {
-            match config.map(|c| c.resolve_package_uri(uri)) {
-                Some(Ok(p)) => dartforge_elements::fs_cache::is_file(&p),
-                _ => false,
-            }
+        } else if dartforge_elements::load::package_address(uri).starts_with("package:") {
+            resolve_directive_uri(uri, base, config)
+                .is_some_and(|p| dartforge_elements::fs_cache::is_file(&p))
         } else if uri.contains(':') {
             // Other schemes (`dart-ext:`, `http:`): out of scope.
             return None;
         } else {
-            let target =
-                key(&resolve_directive_uri(uri, base, config).unwrap_or_else(|| base.join(uri)));
+            let target = directive_key(uri, base, config);
             dartforge_elements::fs_cache::is_file(&target)
                 || config.is_some_and(|c| generated_by_build(c, &target))
         };
@@ -3938,9 +3944,15 @@ impl Engine {
             codes::compile_time_error::URI_DOES_NOT_EXIST
         };
         // In a `part` with a relative URI, the analyzer shows the resolved URI
-        // (`file:///…/a.dart`); in `import`/`export`, the directive's text.
+        // (`package:p/a.dart` in a package, `file:///…/a.dart` outside one); in
+        // `import`/`export`, the directive's text.
         if part && !uri.contains(':') {
-            let abs = key(&base.join(uri)).to_string_lossy().replace('\\', "/");
+            if let Some(named) = uri_in_package(uri, base, config) {
+                return Some(Diagnostic::with_code(code, span, [named.as_str()]));
+            }
+            let abs = directive_key(uri, base, config)
+                .to_string_lossy()
+                .replace('\\', "/");
             let file_uri = format!(
                 "file://{}{abs}",
                 if abs.starts_with('/') { "" } else { "/" }

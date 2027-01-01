@@ -957,6 +957,7 @@ pub fn compile_with_options<R>(
     };
     let mut sdk = SdkLayout::load(&sdk_dir, "dartdevc")?;
     language.apply(&mut sdk);
+    sdk.libraries_by_uri = true;
     dartforge_elements::environment::CompilationEnvironment::new(
         dartforge_elements::environment::EnvironmentTarget::JavaScript,
         &sdk,
@@ -1228,11 +1229,14 @@ pub fn compile_with_options<R>(
     // opaque; their public declarations still determine constructor legality.
     let t = Instant::now();
     let inferred = user_libraries.iter().copied().collect();
-    let typed = (outline_units.iter().map(|u| Some(*u)).zip(&outline_diags))
-        .chain(body_units.iter().copied().zip(&body_diags))
-        .map(|(u, d)| (u, d.clone()))
+    let outline_count = outline_diags.len();
+    let typed = outline_units
+        .into_iter()
+        .map(Some)
+        .zip(outline_diags)
+        .chain(body_units.into_iter().zip(body_diags))
         .collect();
-    let mut errors = rejection::errors(
+    let (mut errors, warnings) = rejection::check(
         &mut rejection::Analyzed {
             program: &program,
             interner: &interner,
@@ -1245,6 +1249,7 @@ pub fn compile_with_options<R>(
             bounds: None,
         },
         typed,
+        outline_count,
     );
     if language.internal_libraries {
         errors.retain(|e| !rejection::is_internal_library(e));
@@ -1256,32 +1261,7 @@ pub fn compile_with_options<R>(
         }
         return Err(rejection::summary(&errors));
     }
-    rel.outline_warnings = outline_diags.len();
-    rel.body_warnings = body_diags.len();
-    let warnings = outline_diags.len() + body_diags.len();
-    if warnings > 0 {
-        let limit = std::env::var("DARTFORGE_WARNINGS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(20usize);
-        for d in outline_diags.iter().chain(body_diags.iter()).take(limit) {
-            eprintln!("warning: {d}");
-        }
-        eprintln!("({warnings} type warning(s); DARTFORGE_WARNINGS=N shows more)");
-        if std::env::var("DARTFORGE_WARNINGS_SUMMARY").is_ok() {
-            // Most frequent messages (without the position).
-            let mut counts: rustc_hash::FxHashMap<String, usize> = rustc_hash::FxHashMap::default();
-            for d in outline_diags.iter().chain(body_diags.iter()) {
-                *counts.entry(d.message.clone()).or_default() += 1;
-            }
-            let mut v: Vec<(String, usize)> = counts.into_iter().collect();
-            // Ties in the count are broken by the message (the `HashMap` has no order).
-            v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            for (m, n) in v.iter().take(30) {
-                eprintln!("{n:6}  {m}");
-            }
-        }
-    }
+    (rel.outline_warnings, rel.body_warnings) = warnings.print(&program);
     let t = Instant::now();
     let emitted = finish(&Analysis {
         program: &program,
@@ -1433,7 +1413,10 @@ pub fn write_with_options(
 ///   `operations.dart`, `sdk_patches`);
 /// * `Uri.base` throws where there is no `location`, as in the production profile;
 /// * an object of a host interface whose constructor is not a global, or of
-///   another frame, gets its native class by its tag, as in dart2js (JS183).
+///   another frame, gets its native class by its tag, as in dart2js (JS183);
+/// * `await` on a future written by the user hands its `then` a function of
+///   the type of that future, and an error thrown there completes the function
+///   at once (JS116; the production profile patches `async_patch.dart`).
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
@@ -1558,6 +1541,26 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         (
             "    if (!!dart.global.location) {\n      return dart.global.location.href;\n    }\n    return \"\";",
             "    return dart.global.location?.href ?? null;",
+        ),
+        // JS116: the continuation of an `await` on a future written by the
+        // user takes the type argument of that future, and the error that its
+        // `then` throws completes the function at once (see `sdk_patches`).
+        // The development output calls these helpers, those of dart2js, and
+        // not the `async.async` of DDC.
+        (
+            r#"    object.then(dart_rti._Universe.eval(dart_rti._theUniverse(), "@", true), thenCallback, {onError: errorCallback});
+"#,
+            r#"    try {
+      object.then(dart_rti._Universe.eval(dart_rti._theUniverse(), "@", true), dart.fn(value => thenCallback(value), dart_rti.evalInInstance(object, "@(Future.T)")), {onError: errorCallback});
+    } catch (e) {
+      Object(e).$fromThen = true;
+      throw e;
+    }
+"#,
+        ),
+        (
+            "async._asyncRethrow = function _asyncRethrow(object, completer) {\n",
+            "async._asyncRethrow = function _asyncRethrow(object, completer) {\n  if (Object(object).$fromThen === true) completer.isSync = true;\n",
         ),
     ];
     let mut out = std::borrow::Cow::Borrowed(text);

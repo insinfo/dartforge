@@ -117,6 +117,12 @@ impl FnBuilder<'_, '_> {
         if let Some(inner) = inner {
             self.deferred_checked.insert(inner);
         }
+        self.check_deferred_prefix(p, ast.expr(e).span);
+    }
+
+    /// Throws `_DeferredNotLoadedError` when the deferred prefix `p` of the
+    /// current library has not loaded yet.
+    pub(super) fn check_deferred_prefix(&mut self, p: SymbolId, span: Span) {
         let flag = self.deferred_flag(p);
         let loaded = self.emit(
             Instruction::LoadGlobal {
@@ -141,7 +147,6 @@ impl FnBuilder<'_, '_> {
             Instruction::Const(Constant::String(self.ctx.symbol_name(p).to_string())),
             Type::Ref,
         );
-        let span = ast.expr(e).span;
         self.call_support("_dartforgeDeferredNotLoaded", vec![name], span);
         if !self.is_terminated() {
             self.terminate(Terminator::Branch(b_ok));

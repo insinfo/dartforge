@@ -501,7 +501,8 @@ fn redirection_target(
 ) -> Option<FunctionElementId> {
     let program = m.program;
     let r = k.redirect.as_ref()?;
-    let (tgt, ctor) = crate::redirection::class_and_constructor(program, unit, r)?;
+    let (tgt, ctor) =
+        crate::redirection::aliased_class_and_constructor(program, m.outline, m.table, unit, r)?;
     let the_key = match ctor {
         Some(n) => n.sym,
         None => m.interner.lookup("")?,
@@ -1179,14 +1180,7 @@ impl<'p, 'a> Walk<'p, 'a> {
                 if fe.kind == FunctionKind::ImplicitAccessor {
                     fe.variable
                 } else {
-                    // The enum's synthetic `values` getter.
-                    if fe.node == FunctionRef::None
-                        && fe.variable.is_none()
-                        && fe.static_
-                        && let Some(k) = fe.class
-                        && program.class(k).kind == ClassKind::Enum
-                        && m.interner.resolve(fe.name) == "values"
-                    {
+                    if let Some(k) = super::enum_values_owner(program, fe) {
                         self.output.push(Target::Values(k));
                     }
                     None

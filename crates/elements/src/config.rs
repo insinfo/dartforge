@@ -52,6 +52,8 @@ pub struct PackageConfig {
     /// phases before its own). Importing one of them stays unresolved, as in the
     /// official `BuildStep.resolver`.
     pub hidden: Option<Arc<std::collections::HashSet<PathBuf>>>,
+    /// [`crate::sdk::SdkLayout::libraries_by_uri`] of this load.
+    pub libraries_by_uri: bool,
     /// [`PackageConfig::package_dirs`] by directory (the first one of each,
     /// in their order), built on the first [`PackageConfig::package_of_file`].
     dir_index: std::sync::OnceLock<HashMap<PathBuf, usize>>,
@@ -427,6 +429,7 @@ impl PackageConfig {
             generated_root,
             generated_sources: None,
             hidden: None,
+            libraries_by_uri: false,
             dir_index: std::sync::OnceLock::new(),
         })
     }
@@ -436,6 +439,20 @@ impl PackageConfig {
         let remainder = uri
             .strip_prefix("package:")
             .ok_or_else(|| format!("expected the 'package:' prefix, got '{uri}'"))?;
+        // No file has an address with a fragment. One with a query has no file for the
+        // official compiler, and for `dart analyze` it is the file without the query, as
+        // `package:/p/a.dart` and `package:p/a.dart/` are `package:p/a.dart`.
+        let (path, tail) = crate::load::split_tail(remainder);
+        let plain = tail.is_empty() && !path.ends_with('/');
+        if tail.contains('#') || (self.libraries_by_uri && !plain) {
+            return Err(crate::load::no_file_at(uri));
+        }
+        let remainder = if self.libraries_by_uri {
+            remainder
+        } else {
+            let path = path.strip_prefix('/').unwrap_or(path);
+            path.strip_suffix('/').unwrap_or(path)
+        };
         let slash = remainder
             .find('/')
             .ok_or_else(|| format!("invalid package URI (no '/'): '{uri}'"))?;

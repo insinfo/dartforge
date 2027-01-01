@@ -132,7 +132,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         )
     }
 
-    /// A link of an access chain: `a.b`, `a[i]`, `a.m()`.
+    /// A link of an access chain: `a.b`, `a[i]`, `a.m()`, `a.m()(x)`.
     fn is_link(ast: &ast::Ast, e: ExprId) -> bool {
         match &ast.expr(e).kind {
             // `a?.b!.c`: the `!` is a selector of the chain (§17.23), it does not end
@@ -923,40 +923,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     }
                 }
                 // No resolution (closure body, which inference does not
-                // visit yet): the name through the lexical scope — member of the enclosing
-                // class, then the library scope.
-                if let Some(op) = self.read_unresolved_name(sym, span) {
-                    return op;
-                }
-                // A type variable as an expression (`T`): the `Type` object
-                // of the current type argument.
+                // visit yet): the name through the lexical scope — type variable,
+                // member of the enclosing class, then the library scope.
                 if let Some(r) = self.type_variable_recipe(sym) {
                     return self.type_object(&r);
+                }
+                if let Some(op) = self.read_unresolved_name(sym, span) {
+                    return op;
                 }
                 let name_str = self.ctx.symbol_name(sym).to_string();
                 // `dynamic`, `Never` and `Null` are also expressions that
                 // denote `Type` objects. The last two may come through the
                 // normal resolution; this path covers the special names without an
                 // element in the outline, as the JS emitter already does.
-                let recipe = match name_str.as_str() {
-                    "dynamic" => Some("D"),
-                    "Never" => Some("N"),
-                    "Null" => Some("U"),
-                    _ => None,
-                };
-                if let Some(text_str) = recipe {
-                    let typ = self.recipe_rti(&super::rti::Recipe {
-                        text: text_str.to_string(),
-                        variables: false,
-                    });
-                    return self.emit(
-                        Instruction::CallRuntime {
-                            name: "dartforge_rti_object_type".to_string(),
-                            args: vec![(typ, Type::I64)],
-                            ret_ty: Type::Ref,
-                        },
-                        Type::Ref,
-                    );
+                if let Some(typ) = self.core_type_literal(&name_str) {
+                    return typ;
                 }
                 // Nothing in the lexical scope, the imports or the outline has the
                 // name: the program is invalid (the VM's `Undefined name`). In
@@ -1316,6 +1297,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
                 let span = expr.span;
                 let resolved = self.ctx.get_resolved(self.unit_id, expr_id).cloned();
+
+                // `p.dynamic`, `p.Never`: the literals of the types without an element.
+                if let Some(typ) = (self.ctx.bodies.units.get(self.unit_id.0 as usize))
+                    .and_then(|b| b.prefixed_core_type(ast, self.ctx.interner, expr_id))
+                    .and_then(|name| self.core_type_literal(name))
+                {
+                    return typ;
+                }
 
                 // `E.x`: a static field or getter of an extension.
                 if matches!(
@@ -1868,7 +1857,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 );
                 v
             }
-            ExprKind::Await(inner) => self.lower_await(ast, *inner, expr.span),
+            ExprKind::Await(inner) => self.lower_await(ast, expr_id, *inner, expr.span),
             ExprKind::This => match self.this_param.clone() {
                 Some(t) => t,
                 None => self.unsupported("`this` outside an instance member", expr.span),

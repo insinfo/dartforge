@@ -245,7 +245,7 @@ mod transport_tests {
             );
         }
         assert!(
-            Summary::from_string(&text.replace("dartforge-poda\t11", "dartforge-poda\t10"))
+            Summary::from_string(&text.replace("dartforge-poda\t12", "dartforge-poda\t11"))
                 .is_err()
         );
         let mut summary = summary;

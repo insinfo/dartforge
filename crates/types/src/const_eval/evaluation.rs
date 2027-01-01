@@ -17,8 +17,8 @@ use crate::subtyping::{SubtypeEnv, is_subtype};
 use crate::table::{CoreTypes, Type, TypeId, TypeParamId, TypeTable};
 use dartforge_diagnostics::{Code, Span, codes::compile_time_error as c};
 use dartforge_elements::model::{
-    ClassId, ClassKind, Element, FunctionElement, FunctionElementId, FunctionKind, FunctionRef,
-    LibraryId, Program, TypedefId, UnitId, VariableId, VariableRef,
+    ClassId, ClassKind, Element, FunctionElementId, FunctionKind, FunctionRef, LibraryId, Program,
+    TypedefId, UnitId, VariableId, VariableRef,
 };
 use dartforge_frontend::ast::{self, BinaryOp, CollectionElement, ExprId, ExprKind, UnaryOp};
 use dartforge_intern::{Interner, SymbolId};
@@ -2127,6 +2127,18 @@ impl<'a> Engine<'a> {
         if !can {
             return Err(Exception::new(c::CONST_EVAL_TYPE_BOOL_NUM_STRING));
         }
+        // `C<int>() == C<String>()` and `<int>[] == <num>[]`: the CFE compares the
+        // constants, types included; the analyzer 6.11 only their contents.
+        let of_a_class = matches!(
+            l.state,
+            InstanceState::Generic { .. }
+                | InstanceState::List { .. }
+                | InstanceState::Set { .. }
+                | InstanceState::Map { .. }
+        );
+        if self.table.for_compile && !unknown && of_a_class && !self.same_type(l.ty, r.ty) {
+            return Ok(Some(false));
+        }
         if unknown {
             // The same constant is equal to itself unless it is a NaN.
             let same = self.compare_unknown(l, r);
@@ -2145,18 +2157,10 @@ impl<'a> Engine<'a> {
         if l.state.unknown() || r.state.unknown() {
             return self.compare_unknown(l, r);
         }
-        if !self.same_type(l, r) && !self.both_functions(l, r) {
+        if !self.both_functions(l, r) && !self.same_type(l.ty, r.ty) {
             return Some(false);
         }
         self.identical_state(&l.state, &r.state)
-    }
-
-    /// Whether two known values have the same type: for a compiler, one type
-    /// can be written in more than one way.
-    fn same_type(&mut self, a: &Value, b: &Value) -> bool {
-        a.ty == b.ty
-            || (self.table.for_compile
-                && crate::ops::runtime_types_equal(a.ty, b.ty, self.table, self.core))
     }
 
     /// Whether two values are the same one when at least one of them is not
@@ -2206,6 +2210,30 @@ impl<'a> Engine<'a> {
             (None, None) => true,
             _ => false,
         }
+    }
+
+    /// The arguments of a raw class (`alias_target` `None`) or alias.
+    fn default_types(
+        &mut self,
+        params: &[TypeParamId],
+        alias_target: Option<TypeId>,
+    ) -> Vec<TypeId> {
+        let typedefs = &self.outline.typedefs;
+        let aliases = |td: dartforge_elements::model::TypedefId| {
+            let d = typedefs.get(td.0 as usize)?;
+            Some((d.type_params.to_vec(), d.target_type))
+        };
+        crate::ops::default_types(params, alias_target, &aliases, self.table, self.core)
+    }
+
+    /// Whether two types are the same as constants: `void Function<X>()` and
+    /// `void Function<Y>()` are, and so are the types that normalize to one.
+    fn same_type(&mut self, a: TypeId, b: TypeId) -> bool {
+        if self.table.for_compile {
+            return a == b || crate::ops::runtime_types_equal(a, b, self.table, self.core);
+        }
+        let (a, b) = (self.table.canonical(a), self.table.canonical(b));
+        crate::ops::same_type(a, b, self.table)
     }
 
     /// `InstanceState.isIdentical` (and `equalEqual`, which is the same here).
@@ -2261,12 +2289,7 @@ impl<'a> Engine<'a> {
             (InstanceState::Type(a), b) => {
                 let a = (*a)?;
                 match b {
-                    InstanceState::Type(b) => Some(crate::ops::runtime_types_equal(
-                        a,
-                        (*b)?,
-                        self.table,
-                        self.core,
-                    )),
+                    InstanceState::Type(b) => Some(self.same_type(a, (*b)?)),
                     _ => Some(false),
                 }
             }
@@ -2320,8 +2343,8 @@ impl<'a> Engine<'a> {
         let numbers =
             |v: &Value| matches!(v.state, InstanceState::Int(_) | InstanceState::Double(_));
         let records = |v: &Value| matches!(v.state, InstanceState::Record { .. });
-        let comparable = self.same_type(a, b)
-            || self.both_functions(a, b)
+        let comparable = self.both_functions(a, b)
+            || self.same_type(a.ty, b.ty)
             || (web && ((numbers(a) && numbers(b)) || (records(a) && records(b))));
         if !comparable {
             return Some(false);
@@ -2364,14 +2387,8 @@ impl<'a> Engine<'a> {
             (InstanceState::Str(x), InstanceState::Str(y)) => Some(x == y),
             (InstanceState::Null { .. }, InstanceState::Null { .. }) => Some(true),
             (InstanceState::Symbol(x), InstanceState::Symbol(y)) => Some(x == y),
-            // The analyzer compares two types as written, whatever the names
-            // of the type parameters; the CFE normalizes a constant type.
             (InstanceState::Type(Some(x)), InstanceState::Type(Some(y))) => {
-                Some(if self.table.for_compile {
-                    crate::ops::runtime_types_equal(*x, *y, self.table, self.core)
-                } else {
-                    crate::ops::written_types_equal(*x, *y, self.table)
-                })
+                Some(self.same_type(*x, *y))
             }
             (
                 InstanceState::Function {
@@ -2391,6 +2408,17 @@ impl<'a> Engine<'a> {
                     return Some(false);
                 }
                 self.compare_all(x.iter().zip(y.iter()), web)
+            }
+            // Two constant maps are the same with the same entries in the same order
+            // (`MapConstant` of the CFE); the analyzer 6.11 ignores the order.
+            (InstanceState::Map { entries: x, .. }, InstanceState::Map { entries: y, .. })
+                if self.table.for_compile =>
+            {
+                if x.len() != y.len() {
+                    return Some(false);
+                }
+                let pairs = (x.iter().zip(y.iter())).flat_map(|((k, v), (l, w))| [(k, l), (v, w)]);
+                self.compare_all(pairs, web)
             }
             (InstanceState::Map { entries: x, .. }, InstanceState::Map { entries: y, .. }) => {
                 if x.len() != y.len() {
@@ -2553,6 +2581,21 @@ impl<'a> Engine<'a> {
 
     // -- Names -----------------------------------------------------------------
 
+    /// The type of the literal `dynamic` or `Never`, with or without a prefix, for an
+    /// expression without a resolution.
+    pub(super) fn core_type_literal(&self, u: UnitId, e: ExprId) -> Option<TypeId> {
+        let a = self.ast(u);
+        let name = match &a.expr(e).kind {
+            ExprKind::Identifier(n) => self.interner.resolve(n.sym),
+            _ => (self.body.units.get(u.0 as usize)?).prefixed_core_type(a, self.interner, e)?,
+        };
+        match name {
+            "dynamic" => Some(self.core.dynamic_),
+            "Never" => Some(self.core.never),
+            _ => None,
+        }
+    }
+
     fn property(
         &mut self,
         cx: &Ctx,
@@ -2689,9 +2732,9 @@ impl<'a> Engine<'a> {
 
     /// Is `e` a constant that a declaration has without a `const` variable: the
     /// `values` of an enum or the tear-off of a static method, with or without
-    /// an import prefix? The analyzer refuses the static method of an extension
-    /// and the one that has both a prefix and a declaration in front of its
-    /// name; the CFE has one rule for all.
+    /// an import prefix? The analyzer of 3.6 refuses the static method of an
+    /// extension and the one that has both a prefix and a declaration in front
+    /// of its name; the CFE and the later analyzers have one rule for all.
     pub fn is_constant_of_declaration(&self, u: UnitId, e: ExprId) -> bool {
         let function = match self.resolved(u, e) {
             Some(
@@ -2704,21 +2747,33 @@ impl<'a> Engine<'a> {
             ) => self.program.function(*f),
             _ => return false,
         };
-        self.is_enum_values(function)
-            || self.table.for_compile && function.static_ && function.kind == FunctionKind::Function
+        if super::enum_values_owner(self.program, function).is_some() {
+            return true;
+        }
+        (self.table.for_compile || self.later_analyzer(u))
+            && function.static_
+            && function.kind == FunctionKind::Function
     }
 
-    /// The `values` of an enum: the synthetic `const` field whose initializer is
-    /// the list of the constants (`LibraryBuilder.buildEnumChildren`); in the
-    /// model, a static getter without a node.
-    fn is_enum_values(&self, function: &FunctionElement) -> bool {
-        function.node == FunctionRef::None
-            && function.static_
-            && function.kind == FunctionKind::Getter
-            && function
-                .class
-                .is_some_and(|k| self.program.class(k).kind == ClassKind::Enum)
-            && self.interner.resolve(function.name) == "values"
+    /// Whether the rules of the analyzer are those of a version after 3.6.
+    fn later_analyzer(&self, u: UnitId) -> bool {
+        !self.table.for_compile
+            && self.program.library_reference(self.program.unit(u).library)
+                != dartforge_diagnostics::AnalyzerReference::V3_6
+    }
+
+    /// Does the analyzer accept `e` as a constant without looking at its
+    /// deferred prefix? A constructor, and a type for the later analyzers.
+    pub fn analyzer_ignores_prefix(&self, u: UnitId, e: ExprId) -> bool {
+        match self.resolved(u, e) {
+            Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. }) => {
+                !self.table.for_compile
+            }
+            Some(Resolved::Element(Element::Class(_) | Element::Typedef(_))) => {
+                self.later_analyzer(u)
+            }
+            _ => false,
+        }
     }
 
     /// Does the path `e` (`p.a`, `p.C.a`, `p.C<int>.new`) start with a deferred
@@ -2763,17 +2818,25 @@ impl<'a> Engine<'a> {
         let ExprKind::Identifier(n) = &self.ast(u).expr(p).kind else {
             return false;
         };
-        let lib = self.program.unit(u).library;
-        let mut imports = self
-            .program
-            .library(lib)
-            .imports
-            .iter()
-            .filter(|i| i.unit == u && i.prefix == Some(n.sym));
-        match (imports.next(), imports.next()) {
-            (Some(i), None) => i.deferred,
-            _ => false,
+        self.deferred_prefix_name(u, n.sym)
+    }
+
+    /// [`Self::deferred_prefix`] by the name of the prefix. A part sees the
+    /// prefixes of the file that includes it, unless it has an import with the
+    /// same one.
+    pub(super) fn deferred_prefix_name(&self, u: UnitId, prefix: SymbolId) -> bool {
+        let lib = self.program.library(self.program.unit(u).library);
+        let mut file = Some(u);
+        for _ in 0..lib.units.len() {
+            let Some(unit) = file else { break };
+            let mut imports =
+                (lib.imports.iter()).filter(|i| i.unit == unit && i.prefix == Some(prefix));
+            if let Some(i) = imports.next() {
+                return i.deferred && imports.next().is_none();
+            }
+            file = lib.unit_parents.get(&unit).copied();
         }
+        false
     }
 
     /// `_getDeferredLibraryError` (3.6.2 `evaluation.dart:1873-1933`): the code
@@ -3224,7 +3287,7 @@ impl<'a> Engine<'a> {
             })
             | Some(Resolved::ExtensionMember { member: f, .. }) => {
                 let fe = self.program.function(f);
-                if let Some(k) = fe.class.filter(|_| self.is_enum_values(fe)) {
+                if let Some(k) = super::enum_values_owner(self.program, fe) {
                     return self.enum_values(u, error_at, k);
                 }
                 if fe.kind == FunctionKind::ImplicitAccessor
@@ -3284,33 +3347,40 @@ impl<'a> Engine<'a> {
                 return Constant::Value(self.constructor_reference(cx, e, element));
             }
             Some(Resolved::Element(Element::Class(k))) => {
-                let params = &self.outline.classes[k.0 as usize].type_params;
-                let args = crate::ops::instantiate_to_bounds(params, &[], self.table, self.core);
+                // A raw class takes the default types, as for the CFE and the analyzer 3.14;
+                // the analyzer 3.6.2 took `dynamic` and refused `{N: 1, M: 2}` of two
+                // extension types over lists.
+                let params = self.outline.classes[k.0 as usize].type_params.to_vec();
+                let args = self.default_types(&params, None);
                 let t = self.type_of_class(k, args);
                 return Constant::Value(Value::new(self.core.type_, InstanceState::Type(Some(t))));
             }
-            // The aliased type, with each type parameter replaced by its written
-            // bound or `dynamic` (3.6.2 `evaluation.dart:1826-1837`): `Cint` of
+            // The aliased type, with each type parameter replaced by its default
+            // type; the analyzer takes the written bound as it is, or `dynamic`
+            // (3.6.2 `evaluation.dart:1826-1837`): `Cint` of
             // `typedef Cint = C<int>` is `C<int>`, a key distinct from `F` of
             // `typedef F = T Function<T>()`.
             Some(Resolved::Element(Element::Typedef(td))) => {
                 let data = &self.outline.typedefs[td.0 as usize];
                 let target = data.target_type;
-                let map: HashMap<TypeParamId, TypeId> = data
-                    .type_params
-                    .iter()
-                    .map(|&p| {
-                        let d = self.table.param(p);
-                        (
-                            p,
-                            if d.explicit {
+                let params = data.type_params.to_vec();
+                let map: HashMap<TypeParamId, TypeId> = if self.table.for_compile {
+                    let args = self.default_types(&params, Some(target));
+                    params.into_iter().zip(args).collect()
+                } else {
+                    params
+                        .into_iter()
+                        .map(|p| {
+                            let d = self.table.param(p);
+                            let arg = if d.explicit {
                                 d.bound
                             } else {
                                 self.core.dynamic_
-                            },
-                        )
-                    })
-                    .collect();
+                            };
+                            (p, arg)
+                        })
+                        .collect()
+                };
                 let t = crate::ops::substitute(target, &map, self.table);
                 let t = self.erase(t);
                 return Constant::Value(Value::new(self.core.type_, InstanceState::Type(Some(t))));
@@ -3347,22 +3417,10 @@ impl<'a> Engine<'a> {
             _ => {}
         }
         // `dynamic`/`Never`/`void` as type literals.
-        if let ExprKind::Identifier(n) = &self.ast(u).expr(e).kind {
-            match self.interner.resolve(n.sym) {
-                "dynamic" if res.is_none() => {
-                    return Constant::Value(Value::new(
-                        self.core.type_,
-                        InstanceState::Type(Some(self.core.dynamic_)),
-                    ));
-                }
-                "Never" if res.is_none() => {
-                    return Constant::Value(Value::new(
-                        self.core.type_,
-                        InstanceState::Type(Some(self.core.never)),
-                    ));
-                }
-                _ => {}
-            }
+        if res.is_none()
+            && let Some(t) = self.core_type_literal(u, e)
+        {
+            return Constant::Value(Value::new(self.core.type_, InstanceState::Type(Some(t))));
         }
         if !self.inferred_(u) {
             let t = self.the_static(u, e);
@@ -3374,16 +3432,24 @@ impl<'a> Engine<'a> {
         self.generic(u, error_at, false)
     }
 
+    /// The enum `k` as `k.values` has it, `List<k>`: instantiated to bounds.
+    fn raw_enum(&mut self, k: ClassId) -> TypeId {
+        let list = self
+            .interner
+            .lookup("values")
+            .and_then(|s| self.program.class(k).static_members.get(&s))
+            .map(|f| self.outline.functions[f.0 as usize].return_type);
+        match list.map(|t| self.table.get(t)) {
+            Some(Type::Interface { args, .. }) if args.len() == 1 => args[0],
+            _ => self.core.dynamic_,
+        }
+    }
+
     /// The value of `E.values`: `List<E>` with the value of each constant, in
     /// order; an invalid constant invalidates the list (without its own
     /// report).
     fn enum_values(&mut self, u: UnitId, error_at: ExprId, k: ClassId) -> R {
-        let n = self.program.class(k).type_params.len();
-        let element = self.table.intern(Type::Interface {
-            class: k,
-            args: vec![self.core.dynamic_; n].into_boxed_slice(),
-            nullable: false,
-        });
+        let element = self.raw_enum(k);
         let element = self.erase(element);
         let typ = self.interface(self.core.list_class, vec![element]);
         let mut list = Vec::new();
@@ -3805,7 +3871,6 @@ impl<'a> Engine<'a> {
         decl: ast::DeclId,
         index: usize,
     ) -> Constant {
-        let _ = (unit, decl);
         let Some(k) = self.program.variable(v).class else {
             return Constant::Value(Value::new(
                 self.core.dynamic_,
@@ -3815,18 +3880,30 @@ impl<'a> Engine<'a> {
                 },
             ));
         };
-        // The constant's type (the written instantiation, `a<int>()`, or the one
-        // from the bounds), like the analyzer's `DartObject`.
+        // The constant's type (the written instantiation, `a<int>()`, the inferred
+        // one, or the bounds), like the analyzer's `DartObject`.
         let vd = &self.outline.variables[v.0 as usize];
         let typ = match vd.declared_type.or(vd.inferred) {
             Some(t) => t,
             None => {
-                let n = self.program.class(k).type_params.len();
-                self.table.intern(Type::Interface {
-                    class: k,
-                    args: vec![self.core.dynamic_; n].into_boxed_slice(),
-                    nullable: false,
-                })
+                let inferred = match &self.ast(unit).decl(decl).kind {
+                    ast::DeclKind::Enum(en) => en.constants.get(index),
+                    _ => None,
+                }
+                .and_then(|value| {
+                    self.body
+                        .units
+                        .get(unit.0 as usize)?
+                        .instantiation(value.arguments_start())
+                });
+                match inferred {
+                    Some(args) => self.table.intern(Type::Interface {
+                        class: k,
+                        args: args.into(),
+                        nullable: false,
+                    }),
+                    None => self.raw_enum(k),
+                }
             }
         };
         let the_name = self.interner.resolve(self.program.variable(v).name);
@@ -4407,6 +4484,37 @@ impl<'a> Engine<'a> {
             return None;
         };
         let r = k.redirect.as_ref()?;
+        // The type that the inference gave the target, in the type parameters of
+        // the factory's class.
+        if let Some(&target) = self
+            .body
+            .units
+            .get(unit.0 as usize)
+            .and_then(|b| b.redirect_types.get(&r.ty))
+            .filter(|_| self.table.for_compile)
+        {
+            let (tgt, name) = crate::redirection::aliased_class_and_constructor(
+                self.program,
+                self.outline,
+                self.table,
+                unit,
+                r,
+            )?;
+            let key = match name.filter(|n| self.interner.resolve(n.sym) != "new") {
+                Some(n) => n.sym,
+                None => self.interner.lookup("")?,
+            };
+            let (g, _) = self.program.constructor_or_forwarded(tgt, key)?;
+            let owner = self.program.function(f).class?;
+            let params = &self.outline.classes[owner.0 as usize].type_params;
+            let map = match self.table.get(typ) {
+                Type::Interface { class, args, .. } if *class == owner => {
+                    params.iter().copied().zip(args.iter().copied()).collect()
+                }
+                _ => HashMap::new(),
+            };
+            return Some((g, crate::ops::substitute(target, &map, self.table)));
+        }
         let ast::TypeKind::Named { name, .. } = &self.ast(unit).ty(r.ty).kind else {
             return None;
         };
