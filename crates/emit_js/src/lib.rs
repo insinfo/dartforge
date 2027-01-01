@@ -33,6 +33,7 @@ pub mod pattern;
 mod proven_array;
 pub use dartforge_analysis::rejection;
 pub mod sdk_patches;
+mod settled;
 mod ssa;
 pub mod static_slots;
 mod super_parameters;

@@ -2064,7 +2064,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     && !self.ctx.interop_ext_types.contains(class)
                 {
                     let result = if *negated { "true" } else { "false" };
-                    return if is_pure_operand(&v.code) {
+                    let quiet = crate::settled::reads_no_property(&v.code)
+                        || (is_pure_operand(&v.code) && self.reads_plain_data(*value));
+                    return if quiet {
                         (Js::prim(result), self.ctx.t_bool())
                     } else {
                         (
@@ -3558,7 +3560,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                     _ => ty,
                 };
-                if let Some(l) = self.lookup_local(sym).cloned() {
+                if let Some(l) = self.lookup_local(sym).cloned()
+                    && let Some(empty) = l.late
+                {
                     if let Some(init) = &l.lazy_init
                         && l.late_final
                     {
@@ -3570,7 +3574,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         return (
                             Js::new(
                                 format!(
-                                    "{js} === void 0 ? ({t} = {init}, {js} === void 0 ? {js} = {t} : dart.throw(new _internal.LateError.localADI({name}))) : {js}"
+                                    "{js} === {empty} ? ({t} = {init}, {js} === {empty} ? {js} = {t} : dart.throw(new _internal.LateError.localADI({name}))) : {js}"
                                 ),
                                 P_COND,
                             )
@@ -3580,14 +3584,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                     if let Some(init) = &l.lazy_init {
                         return (
-                            Js::new(format!("{js} === void 0 ? {js} = {init} : {js}",), P_COND)
+                            Js::new(format!("{js} === {empty} ? {js} = {init} : {js}",), P_COND)
                                 .paren(),
                             ty,
                         );
                     }
                     if l.late_check {
                         self.m.use_sdk("_internal");
-                        return (Js::new(format!("{js} === void 0 ? dart.throw(new _internal.LateError.localNI({})) : {js}", js::string_literal(self.ctx.late_name(&n))), P_COND).paren(), ty);
+                        return (Js::new(format!("{js} === {empty} ? dart.throw(new _internal.LateError.localNI({})) : {js}", js::string_literal(self.ctx.late_name(&n))), P_COND).paren(), ty);
                     }
                 }
                 (Js::prim(js), ty)
@@ -5985,11 +5989,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
                 let access = self.member_access(recv_ty, "[]", false);
                 // Checked bounds (`-O1` to `-O3`) on the same receivers, with a
-                // receiver and an index without effects: the JavaScript
+                // receiver and an index without calls: the JavaScript
                 // element, and the checked `[]` only when that is `undefined`
                 // or `null` — out of range, where it throws the `RangeError`,
                 // or a `null` element, which it returns again
-                // (`DARTFORGE_JSPROD_CHECKED_READS=0` keeps the call).
+                // (`DARTFORGE_JSPROD_CHECKED_READS=0` keeps the call). Both are
+                // used twice, so what reads a property, maybe a getter, goes
+                // through a temporary.
                 if self.checks.index_bounds
                     && self.indexable_receiver(recv_ty).is_some()
                     && recv.code != "super"
@@ -5998,27 +6004,35 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     && dartforge_elements::env_switch!("DARTFORGE_JSPROD_CHECKED_READS")
                         .is_none_or(|v| v != "0")
                 {
-                    let r = recv.at(P_PRIMARY);
-                    // Neither operand has effects: the older form of `??`
-                    // reads the element twice and needs no temporary.
-                    if self.ctx.legacy_browsers() {
-                        let i = idx.at(P_ASSIGN);
-                        return (
+                    let quiet = crate::settled::reads_no_property(&idx.code);
+                    let fixed = crate::settled::reads_no_property(&recv.code)
+                        && (quiet || self.settled(&recv.code));
+                    // The receiver and the index as first read, and again.
+                    let (r0, r) = if fixed {
+                        let r = recv.at(P_PRIMARY).into_owned();
+                        (r.clone(), r)
+                    } else {
+                        let t = self.temp();
+                        (format!("({t} = {})", recv.at(P_ASSIGN)), t)
+                    };
+                    let (i0, i) = if quiet {
+                        let i = idx.at(P_ASSIGN).into_owned();
+                        (i.clone(), i)
+                    } else {
+                        let t = self.temp();
+                        (format!("{t} = {}", idx.at(P_ASSIGN)), t)
+                    };
+                    // The older form of `??` reads the element twice.
+                    return if self.ctx.legacy_browsers() {
+                        (
                             Js::prim(format!(
-                                "({r}[{i}] == null ? {r}{access}({}) : {r}[{i}])",
-                                idx.code
+                                "({r0}[{i0}] == null ? {r}{access}({i}) : {r}[{i}])"
                             )),
                             ty,
-                        );
-                    }
-                    return (
-                        Js::prim(format!(
-                            "({r}[{}] ?? {r}{access}({}))",
-                            idx.at(P_ASSIGN),
-                            idx.code
-                        )),
-                        ty,
-                    );
+                        )
+                    } else {
+                        (Js::prim(format!("({r0}[{i0}] ?? {r}{access}({i}))")), ty)
+                    };
                 }
                 (
                     Js::prim(format!("{}{access}({})", recv.at(P_PRIMARY), idx.code)),
@@ -7129,6 +7143,30 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         Some(self.ctx.ty_of(p.ty).subst(&subst))
     }
 
+    /// Writes `v` to the local `sym`, the JavaScript variable `js`. A `late final`
+    /// one takes a single value, and looks after the evaluation of `v`, which may
+    /// be what gives it one.
+    pub(crate) fn local_write(&mut self, sym: dartforge_intern::SymbolId, js: &str, v: &Js) -> Js {
+        let empty = self
+            .lookup_local(sym)
+            .and_then(|l| l.late.filter(|_| l.late_final));
+        let Some(empty) = empty else {
+            return Js::new(format!("{js} = {}", v.at(P_ASSIGN)), P_ASSIGN);
+        };
+        self.m.use_sdk("_internal");
+        let name = js::string_literal(self.ctx.late_name(self.name(sym)));
+        let write = |v: &str| {
+            format!(
+                "{js} === {empty} ? {js} = {v} : dart.throw(new _internal.LateError.localAI({name}))"
+            )
+        };
+        if crate::settled::inert(&v.code) {
+            return Js::new(write(&v.code), P_COND).paren();
+        }
+        let t = self.temp();
+        Js::new(format!("{t} = {}, {}", v.at(P_ASSIGN), write(&t)), P_COMMA).paren()
+    }
+
     /// Assigns `v` to the target. Returns the expression (whose value is `v`).
     pub fn emit_assign_to(&mut self, target: ExprId, v: &Js, vty: &Ty) -> (Js, Ty) {
         if let Some(r) = self.assign_to_extension_type(target, v, vty) {
@@ -7140,12 +7178,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let name = self.name(n.sym).to_string();
                 match self.ident_target(n.sym, target) {
                     IdentTarget::Local(js, lty) => {
-                        if let Some(l) = self.lookup_local(n.sym).cloned() {
-                            if l.late_final {
-                                self.m.use_sdk("_internal");
-                                return (Js::new(format!("{js} === void 0 ? {js} = {} : dart.throw(new _internal.LateError.localAI({}))", v.at(P_ASSIGN), js::string_literal(self.ctx.late_name(&name))), P_COND).paren(), lty);
-                            }
-                        }
                         // Promotion by assignment: a `dynamic`/nullable local takes the value's type when compatible.
                         if lty.is_nullable()
                             && !lty.is_dynamic()
@@ -7157,7 +7189,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         } else if matches!(vty, Ty::Null) && lty.is_nullable() {
                             // keep it
                         }
-                        (Js::new(format!("{js} = {}", v.at(P_ASSIGN)), P_ASSIGN), lty)
+                        (self.local_write(n.sym, &js, v), lty)
                     }
                     IdentTarget::ThisMember(m) => {
                         let this_ty = self.ctx.this_ty(m.class);
@@ -7834,7 +7866,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// lists carry), through its own `checkMutable` when it is set. The
     /// receiver is read twice only when it is a name or `this`; the check
     /// runs before the index and the value, so they must have no effects
-    /// (otherwise everything goes through temporaries, in order).
+    /// (otherwise everything goes through temporaries, in order). A value that
+    /// reads a property, maybe a getter, is evaluated before the check.
     /// `DARTFORGE_JSPROD_INDEX_SET=0` keeps the call.
     fn trusted_index_set(&mut self, recv: &Js, recv_ty: &Ty, idx: &Js, v: &Js) -> Option<Js> {
         if self.checks.index_bounds
@@ -7864,16 +7897,33 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 me.dartx("checkMutable")
             )
         };
-        if is_simple(&recv.code) && is_pure_operand(&idx.code) && is_pure_operand(&v.code) {
+        if is_simple(&recv.code) && crate::settled::reads_no_property(&idx.code) {
             let r = recv.code.clone();
-            let c = check(&r, self);
-            return Some(
-                Js::new(
-                    format!("{c}, {r}[{}] = {}", idx.at(P_ASSIGN), v.at(P_ASSIGN)),
-                    P_COMMA,
-                )
-                .paren(),
-            );
+            if crate::settled::reads_no_property(&v.code) {
+                let c = check(&r, self);
+                return Some(
+                    Js::new(
+                        format!("{c}, {r}[{}] = {}", idx.at(P_ASSIGN), v.at(P_ASSIGN)),
+                        P_COMMA,
+                    )
+                    .paren(),
+                );
+            }
+            if is_pure_operand(&v.code) && self.settled(&recv.code) && self.settled(&idx.code) {
+                let x = self.temp();
+                let c = check(&r, self);
+                return Some(
+                    Js::new(
+                        format!(
+                            "{x} = {}, {c}, {r}[{}] = {x}",
+                            v.at(P_ASSIGN),
+                            idx.at(P_ASSIGN)
+                        ),
+                        P_COMMA,
+                    )
+                    .paren(),
+                );
+            }
         }
         let (r, i, x) = (self.temp(), self.temp(), self.temp());
         let c = check(&r, self);

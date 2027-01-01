@@ -370,7 +370,7 @@ struct Body {
 impl<'m, 'a> FnEmitter<'m, 'a> {
     /// `e` reads a plain field ([`crate::accessor_inline::plain_field`]) of
     /// `this` (`f` or `this.f`): a read without effect, never of `null`.
-    fn this_field_read_expr(&self, e: ExprId) -> bool {
+    pub(crate) fn this_field_read_expr(&self, e: ExprId) -> bool {
         let ast = &self.ctx.program.unit(self.unit).ast;
         let receiver_ok = match &ast.expr(e).kind {
             ExprKind::Identifier(_) => true,

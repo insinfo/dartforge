@@ -56,6 +56,7 @@ pub(crate) fn lower_async(
     outer_text: &str,
     mutable_free: &HashSet<String>,
     user_futures: bool,
+    is_class: &dyn Fn(&str, &str) -> bool,
 ) -> Result<String, Refusal> {
     let src = format!("(function*() {{\n{body}}})");
     let allocator = oxc_allocator::Allocator::default();
@@ -108,6 +109,7 @@ pub(crate) fn lower_async(
         captured: facts.captured,
         free_written: facts.free_written,
         mutable_free,
+        is_class,
         renames: HashMap::default(),
         hoisted: Vec::new(),
         hoisted_syms: HashSet::default(),
@@ -324,6 +326,8 @@ struct Lower<'s> {
     captured: HashSet<SymbolId>,
     free_written: HashSet<String>,
     mutable_free: &'s HashSet<String>,
+    /// Whether a member of a library, by the names of the two, is a class.
+    is_class: &'s dyn Fn(&str, &str) -> bool,
     renames: HashMap<SymbolId, String>,
     /// Hoisted names (bindings and temporaries), in order.
     hoisted: Vec<String>,
@@ -1212,6 +1216,14 @@ impl Lower<'_> {
                     }
                 }
             }
+            // The class of a static call: it does not change, and the production
+            // profile keeps the static members that the text cites through it
+            // (`verify.rs`, `own_sdk.rs`).
+            Expression::StaticMemberExpression(m) if !m.optional => {
+                matches!(&m.object, Expression::Identifier(id)
+                    if self.is_stable(&m.object)
+                        && (self.is_class)(id.name.as_str(), m.property.name.as_str()))
+            }
             _ => false,
         }
     }
@@ -1885,7 +1897,14 @@ mod tests {
     use super::*;
 
     fn lower(body: &str) -> Result<String, Refusal> {
-        lower_async(body, "|n", "function f(i) {", &HashSet::default(), false)
+        lower_async(
+            body,
+            "|n",
+            "function f(i) {",
+            &HashSet::default(),
+            false,
+            &|library, name| library == "L$m" && name == "C",
+        )
     }
 
     #[test]
@@ -1896,12 +1915,21 @@ mod tests {
             "function f(i) {",
             &HashSet::default(),
             true,
+            &|_, _| false,
         )
         .unwrap();
         assert!(
             out.contains("return async._asyncAwait(L$m.leaf(i), t$body, t$completer);"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn the_class_of_a_static_call_stays_in_the_call() {
+        let out = lower("L$m.C.from(i, (yield 1));\n").unwrap();
+        assert!(out.contains("L$m.C.from("), "{out}");
+        let out = lower("L$m.c.from(i, (yield 1));\n").unwrap();
+        assert!(out.contains("t$t$1 = L$m.c;"), "{out}");
     }
 
     #[test]

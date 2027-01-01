@@ -2430,6 +2430,22 @@ impl<'a> Ctx<'a> {
     // Hierarchy and members
     // -----------------------------------------------------------------------
 
+    /// Whether `library.name`, in the emitted code, is a class.
+    pub(crate) fn is_class_path(&self, library: &str, name: &str) -> bool {
+        let Some(sym) = self.interner.lookup(name) else {
+            return false;
+        };
+        self.libs.iter().enumerate().any(|(i, l)| {
+            l.js_var == library
+                && self
+                    .program
+                    .library(LibraryId(i as u32))
+                    .declared
+                    .get(&sym)
+                    .is_some_and(|b| matches!(b.getter, Some(Element::Class(_))))
+        })
+    }
+
     pub fn class_name(&self, c: ClassId) -> &str {
         self.interner.resolve(self.program.class(c).name)
     }

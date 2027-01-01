@@ -33,10 +33,13 @@ pub struct Local {
     pub ty: Ty,
     /// `late x = init`: initializer evaluated on the first read.
     pub lazy_init: Option<String>,
-    /// Non-nullable `late x;`: a read checks initialization.
+    /// `late x;`: a read checks initialization, also of a nullable type.
     pub late_check: bool,
     /// `late final x;`: a single assignment only.
     pub late_final: bool,
+    /// Declared `late`: the text that its variable holds until it has a value
+    /// ([`FnEmitter::declare_late`]).
+    pub late: Option<&'static str>,
     /// A final local initialized by a non-`const` list literal: always a
     /// growable JavaScript array (`crate::proven_array`).
     pub array: bool,
@@ -455,6 +458,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 lazy_init: None,
                 late_check: false,
                 late_final: false,
+                late: None,
                 array: false,
                 exact: false,
                 constant: false,
@@ -530,6 +534,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 lazy_init: None,
                 late_check: false,
                 late_final: false,
+                late: None,
                 array: false,
                 exact: false,
                 constant: false,
@@ -537,18 +542,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             },
         );
     }
-    /// The local `loc` again, under the promoted type `ty`: still a proven
-    /// array (`crate::proven_array`) if it was one.
+    /// The local `loc` again, under the promoted type `ty`. The rest stays: a
+    /// `late` local may be promoted on a path that did not read it
+    /// (`c ? true : x is T`).
     pub fn declare_promoted(&mut self, sym: SymbolId, loc: Local, ty: Ty) {
-        let (array, exact, constant) = (loc.array, loc.exact, loc.constant);
-        let value = loc.value;
-        self.declare_js(sym, loc.js, ty);
-        if let Some(l) = self.scopes.last_mut().and_then(|s| s.get_mut(&sym)) {
-            l.array = array;
-            l.exact = exact;
-            l.constant = constant;
-            l.value = value;
-        }
+        self.scopes
+            .last_mut()
+            .expect("scope")
+            .insert(sym, Local { ty, ..loc });
     }
     pub fn lookup_local(&self, sym: SymbolId) -> Option<&Local> {
         for s in self.scopes.iter().rev() {
@@ -1667,6 +1668,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         lazy_init: None,
                         late_check: false,
                         late_final: false,
+                        late: None,
                         array: false,
                         exact: false,
                         constant: false,
@@ -1943,6 +1945,7 @@ return async._asyncStartSync(t$body, t$completer);\n}}"
                         &outer,
                         &mutable_free,
                         user_futures,
+                        &|library, name| self.ctx.is_class_path(library, name),
                     ) {
                         Ok(lowered) => return format!("{head}\n{prologue}{lowered}}}"),
                         Err(why) => {
@@ -2539,6 +2542,61 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
         (js, ty)
     }
 
+    /// Declares the variable `v` of the `late` declaration `list`, of type
+    /// `declared` if it is written: its JavaScript name, and the text that it holds
+    /// until it has a value. That is `void 0` for a type without `null`. A `null`
+    /// may be `undefined` in JavaScript (the result of a function without a
+    /// `return`, a value of interop), so the variable of a type that takes it holds
+    /// the class `LateError`, which is no value of Dart (its `Type` is another
+    /// object).
+    fn declare_late(
+        &mut self,
+        list: &ast::VariableList,
+        v: &ast::Variable,
+        declared: Option<&Ty>,
+    ) -> (String, &'static str) {
+        let mut ty = Ty::Dynamic;
+        let init = v.initializer.map(|e| {
+            let temps_before = self.temps.len();
+            let (mut js, t) = self.emit_expr(e, declared);
+            ty = t;
+            // The initializer is written again at each read, and a read may run
+            // while another is still evaluating it (a closure called from the
+            // initializer). Its temporaries are then its own, one set per
+            // evaluation: the temporary of a `switch` expression's value, the
+            // variables of its patterns.
+            if self.temps.len() > temps_before {
+                let own: Vec<String> = self.temps.drain(temps_before..).collect();
+                js = Js::prim(format!(
+                    "(() => {{\nlet {};\nreturn {};\n}})()",
+                    own.join(", "),
+                    js.code
+                ));
+            }
+            js.into_at(crate::js::P_ASSIGN + 1)
+        });
+        let ty = declared.cloned().unwrap_or(ty);
+        let empty = if ty.is_dynamic() || self.ctx.is_potentially_nullable(&ty) {
+            self.m.use_sdk("_internal");
+            "_internal.LateError"
+        } else {
+            "void 0"
+        };
+        let js = self.declare(v.name.sym, ty);
+        if let Some(l) = self
+            .scopes
+            .last_mut()
+            .and_then(|s| s.get_mut(&v.name.sym))
+            .filter(|l| l.js == js)
+        {
+            l.late_check = init.is_none();
+            l.lazy_init = init;
+            l.late_final = list.final_;
+            l.late = Some(empty);
+        }
+        (js, empty)
+    }
+
     fn emit_var_list(&mut self, list: &ast::VariableList) {
         let declared = list.ty.map(|t| self.resolve_type(t));
         for v in list.variables.iter() {
@@ -2556,92 +2614,61 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                     format!("'{name}' is already declared in this scope."),
                 );
             }
+            if list.late {
+                let (jsn, empty) = self.declare_late(list, v, declared.as_ref());
+                crate::emit_line!(self.w, "let {jsn} = {empty};");
+                continue;
+            }
             match v.initializer {
                 Some(e) => {
                     let saved_const = self.in_const;
                     if list.const_ {
                         self.in_const = true;
                     }
-                    let temps_before = self.temps.len();
-                    let (mut js, ty) = self.emit_expr(e, declared.as_ref());
+                    let (js, ty) = self.emit_expr(e, declared.as_ref());
                     self.in_const = saved_const;
-                    // The initializer of a `late` local is written again at
-                    // each read, and a read may run while another is still
-                    // evaluating it (a closure called from the initializer).
-                    // Its temporaries are then its own, one set per
-                    // evaluation: the temporary of a `switch` expression's
-                    // value, the variables of its patterns.
-                    if list.late && self.temps.len() > temps_before {
-                        let own: Vec<String> = self.temps.drain(temps_before..).collect();
-                        js = Js::prim(format!(
-                            "(() => {{\nlet {};\nreturn {};\n}})()",
-                            own.join(", "),
-                            js.code
-                        ));
-                    }
                     let ty = match &declared {
                         Some(d) => d.clone(),
                         None => ty,
                     };
                     let jsn = self.declare(v.name.sym, ty);
-                    if list.late {
-                        crate::emit_line!(self.w, "let {jsn} = void 0;");
-                        if let Some(l) = self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
-                        {
-                            l.lazy_init = Some(js.into_at(crate::js::P_ASSIGN + 1));
-                            l.late_final = list.final_;
-                        }
-                    } else {
-                        crate::emit_line!(self.w, "let {jsn} = {};", js.code);
-                        let value = list
-                            .const_
-                            .then(|| self.closed_constant(&js.code))
-                            .flatten();
-                        if list.const_
-                            && let Some(l) =
-                                self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
-                        {
-                            l.constant = true;
-                            l.value = value;
-                        }
-                        // A fresh list literal, or (without a declared type,
-                        // so the same element type) a read already proven an
-                        // array (`final views = containers[i].views;`).
-                        if list.final_
-                            && !list.const_
-                            && (crate::proven_array::fresh_list_literal(
-                                self.ast(),
-                                e,
-                                declared.is_some(),
-                            ) || (declared.is_none() && self.proven_array_element(e).is_some()))
-                            && let Some(l) =
-                                self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
-                        {
-                            l.array = true;
-                        }
-                        if list.final_
-                            && declared.is_none()
-                            && self.generative_construction(e)
-                            && let Some(l) =
-                                self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
-                        {
-                            l.exact = true;
-                        }
+                    crate::emit_line!(self.w, "let {jsn} = {};", js.code);
+                    let value = list
+                        .const_
+                        .then(|| self.closed_constant(&js.code))
+                        .flatten();
+                    if list.const_
+                        && let Some(l) = self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
+                    {
+                        l.constant = true;
+                        l.value = value;
+                    }
+                    // A fresh list literal, or (without a declared type,
+                    // so the same element type) a read already proven an
+                    // array (`final views = containers[i].views;`).
+                    if list.final_
+                        && !list.const_
+                        && (crate::proven_array::fresh_list_literal(
+                            self.ast(),
+                            e,
+                            declared.is_some(),
+                        ) || (declared.is_none() && self.proven_array_element(e).is_some()))
+                        && let Some(l) = self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
+                    {
+                        l.array = true;
+                    }
+                    if list.final_
+                        && declared.is_none()
+                        && self.generative_construction(e)
+                        && let Some(l) = self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
+                    {
+                        l.exact = true;
                     }
                 }
                 None => {
                     let ty = declared.clone().unwrap_or(Ty::Dynamic);
-                    let jsn = self.declare(v.name.sym, ty.clone());
-                    if list.late {
-                        crate::emit_line!(self.w, "let {jsn} = void 0;");
-                        if let Some(l) = self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
-                        {
-                            l.late_check = !ty.is_nullable();
-                            l.late_final = list.final_;
-                        }
-                    } else {
-                        crate::emit_line!(self.w, "let {jsn} = null;");
-                    }
+                    let jsn = self.declare(v.name.sym, ty);
+                    crate::emit_line!(self.w, "let {jsn} = null;");
                 }
             }
         }
@@ -3822,6 +3849,12 @@ impl UnitFacts {
         }
     }
 
+    /// Something in the unit writes a variable called `name` after its declaration.
+    pub(crate) fn writes_name(&self, ast: &Ast, name: SymbolId) -> bool {
+        let writes = self.writes.get_or_init(|| Writes::new(ast));
+        writes.places.contains_key(&name)
+    }
+
     /// The local variable called `name` that is read at the start of `later` may
     /// have another value at its end, and after a getter called there: an
     /// expression in `later` writes it, or a function or the value of a `late`
@@ -3886,8 +3919,11 @@ fn each_name_written_in(
     out: &mut dyn FnMut(SymbolId, usize),
 ) {
     fn target(ast: &Ast, e: ExprId, out: &mut dyn FnMut(SymbolId, usize)) {
-        if let ExprKind::Identifier(n) = &ast.expr(e).kind {
-            out(n.sym, ast.expr(e).span.start);
+        match &ast.expr(e).kind {
+            ExprKind::Identifier(n) => out(n.sym, ast.expr(e).span.start),
+            // `(x) = v` before Dart 3.0.
+            ExprKind::Parenthesized(x) => target(ast, *x, out),
+            _ => {}
         }
     }
     fn element(ast: &Ast, e: &CollectionElement, out: &mut dyn FnMut(SymbolId, usize)) {

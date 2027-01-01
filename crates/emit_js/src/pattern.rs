@@ -329,7 +329,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// it has no effect, and whether the field is also `final`: then no
     /// code can change it once the object exists, and reading it again always
     /// gives the same value.
-    fn effect_free_field(&self, t: &Ty, n: &str) -> Option<(Ty, bool)> {
+    pub(crate) fn effect_free_field(&self, t: &Ty, n: &str) -> Option<(Ty, bool)> {
         let m = self.ctx.lookup_member(t, n, false, self.lib)?;
         let crate::ctx::MemberKind::Field(v) = m.kind else {
             return None;
@@ -830,12 +830,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 // conversions have passed: the value waits in a temporary.
                 // Elsewhere each is written when matched, as the CFE does
                 // (`hasObservableEffect`, `DelayedAssignment`).
+                let write = |me: &mut Self, value: String| {
+                    if me.pattern_assign {
+                        me.local_write(name.sym, &jsn, &Js::new(value, P_ASSIGN))
+                            .code
+                    } else {
+                        format!("{jsn} = {value}")
+                    }
+                };
                 let assign = if self.pattern_assign && (self.try_depth > 0 || self.fn_depth > 0) {
                     let t = self.temp();
-                    scope.writes.push(format!("{jsn} = {t}"));
+                    let delayed = write(self, t.clone());
+                    scope.writes.push(delayed);
                     Js::prim(format!("({t} = {value}, true)"))
                 } else {
-                    Js::prim(format!("({jsn} = {value}, true)"))
+                    Js::prim(format!("({}, true)", write(self, value)))
                 };
                 match test {
                     Some(t) => and(t, assign),

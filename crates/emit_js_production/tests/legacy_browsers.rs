@@ -300,6 +300,23 @@ fn rounding_and_trimming() {
     check("rounding", "corpus/js/483_rounding_and_trimming.dart", true);
 }
 
+/// The mark of a `late` local that takes `null`, and a list read whose index runs
+/// a getter: neither needs `??`.
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn late_locals_and_checked_reads() {
+    check(
+        "late",
+        "corpus/js/1017_late_locals_that_hold_an_undefined_null.dart",
+        true,
+    );
+    check(
+        "getter",
+        "corpus/js/1021_a_getter_runs_once_and_in_its_place.dart",
+        true,
+    );
+}
+
 #[test]
 #[ignore = "requires Dart 3.6.2 and Node on PATH"]
 fn regular_expressions_the_browser_refuses() {
