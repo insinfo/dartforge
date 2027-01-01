@@ -1,4 +1,5 @@
 // requer-dart: 3.13
+// prod-follows-dart2js: the class of a list is `JSArray`, which is not `List`.
 // Inferência usando bounds (3.7): a restrição do bound declarado entra na
 // solução. `f(C())` infere `X = B`, porque `C <: B <: A<B>`; antes da 3.7
 // era erro.

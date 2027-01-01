@@ -1,3 +1,4 @@
+// prod-follows-dart2js: the class of a list is `JSArray` in its text.
 // Names that two declarations share: a getter and a local that is never negative, labels, type parameters and lists.
 import 'dart:typed_data';
 

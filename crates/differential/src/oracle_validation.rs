@@ -210,25 +210,23 @@ impl ProgramResult {
 
 impl ProgramResult {
     /// Why the `// prod-follows-dart2js:` marker of the program does not hold,
-    /// if it does not: a header that excludes it, a `dart2js -O1` (`dart2js`)
+    /// if it does not: another marker that excludes it, a `dart2js -O1` (`dart2js`)
     /// that failed, or one that prints what DDC or the VM prints. `None` for a
     /// program without the marker.
     pub fn prod_follows_dart2js_failure(&self, dart2js: &Output) -> Option<String> {
         self.program.prod_follows_dart2js.as_ref()?;
-        let why = if self.program.diverge_ddc.is_none() {
-            "the header has no diverge-ddc".to_string()
-        } else if self.program.prod_follows_vm.is_some() || self.program.expected_marker().is_some()
-        {
-            "another marker gives the reference of the production profile".to_string()
-        } else if dart2js.code != 0 {
-            failure("dart2js -O1", dart2js)
-        } else if crate::report::compare(&self.ddc, dart2js).is_none() {
-            "dart2js -O1 prints what DDC prints: remove the marker".to_string()
-        } else if crate::report::compare(&self.dart, dart2js).is_none() {
-            "dart2js -O1 prints what the VM prints: the marker is prod-follows-vm".to_string()
-        } else {
-            return None;
-        };
+        let why =
+            if self.program.prod_follows_vm.is_some() || self.program.expected_marker().is_some() {
+                "another marker gives the reference of the production profile".to_string()
+            } else if dart2js.code != 0 {
+                failure("dart2js -O1", dart2js)
+            } else if crate::report::compare(&self.ddc, dart2js).is_none() {
+                "dart2js -O1 prints what DDC prints: remove the marker".to_string()
+            } else if crate::report::compare(&self.dart, dart2js).is_none() {
+                "dart2js -O1 prints what the VM prints: remove it, or prod-follows-vm".to_string()
+            } else {
+                return None;
+            };
         Some(format!("declares prod-follows-dart2js but {why}"))
     }
 }
@@ -380,8 +378,37 @@ mod tests {
         r.production = Some(out("dart2js\n"));
         r.forge = Some(out("ddc\n"));
         assert!(r.ok());
+        // The VM and DDC may agree: the development profile answers to both.
         r.program.diverge_ddc = None;
+        r.ddc = out("vm\n");
+        assert_eq!(r.prod_follows_dart2js_failure(&out("dart2js\n")), None);
+        assert!(!r.ok());
+        r.forge = Some(out("vm\n"));
+        assert!(r.ok());
+        r.program.prod_follows_vm = Some("the VM".into());
         assert!(r.prod_follows_dart2js_failure(&out("dart2js\n")).is_some());
+    }
+
+    #[test]
+    fn prod_list_class_changes_only_the_declared_lines() {
+        let text = "List<int>\nof 'JSArray<int>': 'List<int>' is not 'List<num>'\nList<int>\n";
+        let mut r = result(out(text), out(text), false, false);
+        r.forge = Some(out(text));
+        r.program.prod_list_class = vec![1, 2];
+        for (production, equal) in [
+            (text, false),
+            (
+                "JSArray<int>\nof 'JSArray<int>': 'JSArray<int>' is not 'List<num>'\nList<int>\n",
+                true,
+            ),
+            (
+                "JSArray<int>\nof 'JSArray<int>': 'JSArray<int>' is not 'List<num>'\nJSArray<int>\n",
+                false,
+            ),
+        ] {
+            r.production = Some(out(production));
+            assert_eq!(r.ok(), equal, "{production}");
+        }
     }
 
     #[test]

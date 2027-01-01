@@ -1,3 +1,4 @@
+// prod-follows-dart2js: the class of a list is `JSArray` in its text.
 // `E.values` of a generic enum is a `List` of the enum instantiated to bounds, inside the
 // enum and outside it: the enum's own parameters mean nothing in a static member.
 enum Unbounded<T> {

@@ -1,3 +1,4 @@
+// prod-follows-dart2js: the class of a list is `JSArray` in its text.
 // Checks raw extension types in object patterns. The omitted arguments come
 // from the matched type (`downwardInferObjectPatternRequiredType`); here they
 // are `dynamic`, or the bound, because the raw pattern type is also the context

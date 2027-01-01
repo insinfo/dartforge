@@ -1,3 +1,4 @@
+// prod-follows-dart2js: the class of a list is `JSArray` in its text.
 // The type variables in scope are not in the type arguments that a constant
 // context gives, at any depth; outside of it they are, also right after.
 import 'dart:async';

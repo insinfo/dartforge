@@ -1,3 +1,4 @@
+// prod-follows-dart2js: the class of a list is `JSArray` in its text.
 // Tipo de retorno inferido de funções literais e locais geradoras
 // (`sync*`/`async*`): o elemento é o limite superior do que `yield` produz
 // (`Null` sem nenhum `yield`); com tipo de contexto, a regra do CFE compara o
