@@ -130,6 +130,11 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP128 | dartdevc | laço sem fim | `continue` sem rótulo dentro de um `switch` que tem rótulo num `case`: o `switch` roda de novo, sem fim, em vez de o laço seguir | corrigido no 3.14.5 | — |
 | UP129 | dartdevc | resultado errado sem aviso | `continue` para o rótulo de um `case` cuja constante repete a de um `case` anterior vai para o anterior | continua no 3.14.5 | — |
 | UP130 | dartdevc | parada de programa válido | um `late` local anulável usado como variável de um `for-in` (`for (name in …)`) é lido como não inicializado | corrigido no 3.14.5 | — |
+| UP97 | CFE | queda do compilador | `for (a[0] in xs)` e `for (h?.f in xs)`, programas inválidos, derrubam o compilador em vez de dar o erro de sintaxe | corrigido no 3.14.5 | não buscada |
+| UP108 | CFE | programa inválido aceito | `case E<int>.new():` e `case p.C.new():` compilam e rodam; a gramática só permite uma criação num padrão com `const`, e o `dart analyze` recusa | continua no 3.14.5 | não buscado |
+| UP117 | CFE | queda do compilador | `import 'lib/src%2Fs.dart'`, com a barra escrita como `%2F`, derruba o compilador em vez de achar o arquivo ou dar um erro; o `dart analyze` aceita | continua no 3.14.5 | não buscado |
+| UP119 | CFE | queda do compilador | `import 'dart:core?q'` ou `import 'dart:core#f'`, programas inválidos, derrubam o compilador em vez de dar o erro de biblioteca que não existe | continua no 3.14.5 | não buscado |
+| UP123 | analyzer | programa inválido aceito | argumentos de tipo escritos num valor de função que pode ser nulo (`f<int>` com `T Function<T>(T)? f`): os compiladores recusam, o `dart analyze` não | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -2349,6 +2354,89 @@ void main() {
 - **Expected:** `a` and `b`, as the VM and `dart2js` print.
 - **Actual:** the program compiled by dartdevc 3.6.2 throws `LateInitializationError: Local 'name' has not been initialized.` The loop writes the variable without marking it as initialized. 3.14.5 prints `a` and `b`, and so does 3.6.2 with the type `String`.
 - *Origem:* 01/01/2027, caso da JS226 (`corpus/js/935`).
+
+### UP97
+
+**CFE: crash on an index or null-aware property as the variable of a `for`-`in` loop**
+
+```dart
+void main() {
+  final a = [0];
+  for (a[0] in [1, 2]) {}
+}
+```
+
+- **Expected:** a compile-time error, as in 3.14.5 ("Unexpected token '['."): the loop variable must be an identifier.
+- **Actual:** `dart run` of 3.6.2 stops with "Internal problem: Unhandled IndexSet in handleForInStatementWithoutVariable". `for (h?.f in xs)` stops with "Unhandled NullAwarePropertySet". `dart compile js` gives the error and then stops with "The compiler crashed when compiling this element". `dart analyze` reports `unexpected_token`.
+- **Notes:** Fixed in 3.14.5. The other wrong targets (`h.f`, `(x)`, `x++`) give the error in both versions.
+- *Origem:* JS28, 31/12/2026.
+
+### UP108
+
+**CFE: a constructor call without `const` is accepted as a constant pattern**
+
+```dart
+class E<T> { const E(); }
+void main() {
+  Object? v = 1;
+  switch (v) {
+    case E<int>.new(): print(1);
+    default: print(2);
+  }
+}
+```
+
+- **Expected:** a compile-time error. A constant pattern takes an object creation only after `const` (`'const' constObjectExpression`), and an object pattern has no name after the type arguments.
+- **Actual:** `dart run` of 3.6.2 and 3.14.5 compiles and prints `2`. `case p.E.new():`, with an import prefix, is accepted too; `case E.new():` is refused.
+- **Notes:** `dart analyze` reports `constant_pattern_with_non_constant_expression` in both versions.
+- *Origem:* FE28, 31/12/2026.
+
+### UP117
+
+**CFE: crash on a directive whose address has `%2F`**
+
+```dart
+// main.dart, beside lib/src/s.dart, which has `int c = 1;`
+import 'lib/src%2Fs.dart';
+void main() => print(c);
+```
+
+- **Expected:** an error at the directive, or the file found. `dart analyze` finds it and reports nothing.
+- **Actual:** `dart run` of 3.6.2 and 3.14.5 stops with "Crash when compiling file:///…/lib/src%2Fs.dart: Unsupported operation: Illegal path character src/s.dart" and an internal stack trace (exit code 252); `dart compile kernel` stops the same way. `import 'package:p/src%2Fs.dart'` does the same.
+- **Notes:** `dart compile js` gives an error at the import, "Error when reading 'lib/src%2Fs.dart': Unsupported operation: Illegal path character src/s.dart". An escaped backslash, `%5C`, gives the usual error of a missing file. `import 'lib/src/s.dart?q'` and `import 'lib/src/s.dart#f'` stop `dart run` in the same way. The exception comes from `Uri.toFilePath`, which the file system of the front end does not catch.
+- *Origem:* matriz de endereços de diretivas do FE66, 31/12/2026.
+
+### UP119
+
+**CFE: crash on `import 'dart:core?q'`**
+
+```dart
+import 'dart:core?q';
+void main() => print(1);
+```
+
+- **Expected:** a compile-time error at the import, as for `import 'dart:async?q'` ("Dart library 'dart:async?q' is not available on this platform.").
+- **Actual:** `dart run` of 3.6.2 and 3.14.5 stops with "Crash when compiling: Internal problem: Couldn't find 'Object' in '<library 'dart:core?q'>'." and an internal stack trace. In 3.6.2 `dart compile js` says "The compiler crashed when compiling this element"; in 3.14.5 it gives errors about the parts of `dart:core`. `import 'dart:core#f'` does the same in `dart run`.
+- **Notes:** `dart analyze` reports `uri_does_not_exist` in both versions.
+- *Origem:* matriz de endereços de diretivas da FE80, 31/12/2026.
+
+### UP123
+
+**Analyzer: no error for type arguments written on a nullable function value**
+
+```dart
+T same<T>(T x) => x;
+void main() {
+  T Function<T>(T)? f = DateTime.now().year > 0 ? same : null;
+  final a = f<int>;
+  print(a);
+}
+```
+
+- **Expected:** a compile-time error at `f<int>`, because `f` can be null and there is nothing to instantiate then. `dart run` of 3.6.2 and 3.14.5 gives it: "The static type of the explicit instantiation operand must be a non-null generic function type but is 'T Function<T>(T)?'."
+- **Actual:** `dart analyze` of 3.6.2 and 3.14.5 says "No issues found!".
+- **Notes:** The same happens with a null-aware tear-off, `m?.make<int>`, in 3.14.5; 3.6.2 reports `unchecked_use_of_nullable_value` there.
+- *Origem:* caso de junção da N193 com a N170, 31/12/2026.
 
 ## Como repetir
 
