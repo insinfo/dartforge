@@ -135,15 +135,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// A link of an access chain: `a.b`, `a[i]`, `a.m()`.
     fn is_link(ast: &ast::Ast, e: ExprId) -> bool {
         match &ast.expr(e).kind {
-            ExprKind::Property { .. } | ExprKind::Index { .. } => true,
-            // `a?.b!.c`: the `!` is a selector of the chain (§17.23), it does not end it.
-            ExprKind::Unary {
+            // `a?.b!.c`: the `!` is a selector of the chain (§17.23), it does not end
+            // it; neither do `a?.b[0](x)`, `a?.m()(x)` and `a?.m<T>`.
+            ExprKind::Property { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::TypeArguments { .. }
+            | ExprKind::Unary {
                 op: UnaryOp::NullAssert,
                 ..
             } => true,
-            ExprKind::Call { target, .. } => {
-                matches!(ast.expr(*target).kind, ExprKind::Property { .. })
-            }
             _ => false,
         }
     }
@@ -164,9 +165,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     }
                     current = *target;
                 }
-                ExprKind::Call { target, .. }
-                    if matches!(ast.expr(*target).kind, ExprKind::Property { .. }) =>
-                {
+                ExprKind::Call { target, .. } | ExprKind::TypeArguments { target, .. } => {
                     current = *target;
                 }
                 ExprKind::Unary {
@@ -1959,7 +1958,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         )
                     }) =>
             {
-                let value = self.lower_expr(ast, *target);
+                let value = self.lower_target(ast, *target);
                 let args = self.type_argument_recipes(type_args);
                 let tuple = super::rti::Recipe {
                     text: format!("L<{}>", args.text),
@@ -1975,7 +1974,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if self.generic_call_member(*target).is_some() =>
             {
                 let call = self.generic_call_member(*target).expect("checked above");
-                let value = self.lower_expr(ast, *target);
+                let value = self.lower_target(ast, *target);
                 if self.is_terminated() {
                     return value;
                 }
