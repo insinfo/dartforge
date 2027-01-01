@@ -97,7 +97,7 @@ pub mod effects {
 }
 
 /// Audited ownership contracts, generated from `ownership.tsv`.
-/// The catalog is being migrated: absence does not authorize an implicit borrow.
+/// Every exported runtime symbol has an explicit contract. Unknown names fail closed.
 pub mod ownership {
     include!(concat!(env!("OUT_DIR"), "/ownership.rs"));
 
@@ -109,13 +109,13 @@ pub mod ownership {
     /// ```
     /// use dartforge_runtime::ownership::{contract, ResultMode};
     /// assert_eq!(contract("dartforge_arc_frame_load_v1").unwrap().result, ResultMode::Owned);
-    /// assert!(contract("dartforge_allocate").is_err());
+    /// assert!(contract("unknown_symbol").is_err());
     /// ```
     pub fn contract(name: &str) -> Result<&'static Contract, &'static str> {
         CONTRACTS
-            .iter()
-            .find(|c| c.name == name)
-            .ok_or("extern without an explicit ownership contract")
+            .binary_search_by_key(&name, |c| c.name)
+            .map(|i| &CONTRACTS[i])
+            .map_err(|_| "extern without an explicit ownership contract")
     }
 }
 

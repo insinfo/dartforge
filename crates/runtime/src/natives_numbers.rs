@@ -88,10 +88,13 @@ pub extern "C" fn dartforge_native_Integer_bitXorFromInteger(this: i64, other_on
 /// the sign (`>>`).
 fn shift(value: i64, amount: i64, ty: u8) -> i64 {
     if amount < 0 {
-        // The VM's `ArgumentError(count)`: "Invalid argument(s): -1".
-        let value = HEAP.with(|h| h.borrow_mut().box_int(amount));
-        let err = dartforge_argument_error_new(value, 0);
-        dartforge_exception_throw(err, 3);
+        // The VM's `ArgumentError(count)`: "Invalid argument(s): -1". In a native
+        // scope of its own: the Dart constructor returns an owner.
+        in_native_scope_if_arc(|| {
+            let value = HEAP.with(|h| h.borrow_mut().box_int(amount));
+            let err = dartforge_argument_error_new(value, 0);
+            dartforge_exception_throw(err, 3);
+        });
         return 0;
     }
     let large = amount >= 64;
@@ -194,10 +197,23 @@ pub extern "C" fn dartforge_native_Double_equal(this: f64, other_one: f64) -> u8
     u8::from(this == other_one)
 }
 
-/// `Double_equalToInteger`: `this == other.toDouble()`.
+/// The order of an `int` and a `double` by their numerical values, as the
+/// documentation of `num` asks: the `int` may have no equal `double`, so it is
+/// not enough to compare it converted. `None`: NaN.
+fn order_int_double(i: i64, d: f64) -> Option<std::cmp::Ordering> {
+    match (i as f64).partial_cmp(&d)? {
+        // The ints that round to 2^63 are all below it.
+        std::cmp::Ordering::Equal if d >= 9.223_372_036_854_775_808e18 => Some(std::cmp::Ordering::Less),
+        // An integral value in the range of `int`: the conversion is exact.
+        std::cmp::Ordering::Equal => Some(i.cmp(&(d as i64))),
+        order => Some(order),
+    }
+}
+
+/// `Double_equalToInteger`: `this == other`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Double_equalToInteger(this: f64, other_one: i64) -> u8 {
-    u8::from(this == other_one as f64)
+    u8::from(order_int_double(other_one, this) == Some(std::cmp::Ordering::Equal))
 }
 
 /// `Double_greaterThan`: `this > other`.
@@ -210,7 +226,13 @@ pub extern "C" fn dartforge_native_Double_greaterThan(this: f64, other_one: f64)
 /// `*FromInteger`).
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Double_greaterThanFromInteger(this: f64, other_one: i64) -> u8 {
-    u8::from((other_one as f64) > this)
+    u8::from(order_int_double(other_one, this) == Some(std::cmp::Ordering::Greater))
+}
+
+/// `Double_greaterThanInteger`, which the overlay adds (`double.dart`): `this > other`.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_native_Double_greaterThanInteger(this: f64, other_one: i64) -> u8 {
+    u8::from(order_int_double(other_one, this) == Some(std::cmp::Ordering::Less))
 }
 
 /// `Double_flipSignBit`: `-this` (including for 0.0 and NaN).

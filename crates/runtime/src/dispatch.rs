@@ -207,6 +207,12 @@ pub extern "C" fn dartforge_dyn_op(op: i64, a: i64, b: i64) -> i64 {
             _ => nsm_operator(op),
         },
         (x, y) => {
+            let order = match (&x, &y) {
+                (&Num::I(i), &Num::D(d)) => order_int_double(i, d),
+                (&Num::D(d), &Num::I(i)) => order_int_double(i, d).map(std::cmp::Ordering::reverse),
+                (&Num::D(a), &Num::D(b)) => a.partial_cmp(&b),
+                (&Num::I(a), &Num::I(b)) => Some(a.cmp(&b)),
+            };
             let f = |n: Num| match n {
                 Num::I(i) => i as f64,
                 Num::D(d) => d,
@@ -226,10 +232,10 @@ pub extern "C" fn dartforge_dyn_op(op: i64, a: i64, b: i64) -> i64 {
                     }
                 }
                 OP_REM => box_double(double_remainder(x, y)),
-                OP_LT => box_bool(x < y),
-                OP_LE => box_bool(x <= y),
-                OP_GT => box_bool(x > y),
-                OP_GE => box_bool(x >= y),
+                OP_LT => box_bool(order.is_some_and(std::cmp::Ordering::is_lt)),
+                OP_LE => box_bool(order.is_some_and(std::cmp::Ordering::is_le)),
+                OP_GT => box_bool(order.is_some_and(std::cmp::Ordering::is_gt)),
+                OP_GE => box_bool(order.is_some_and(std::cmp::Ordering::is_ge)),
                 _ => nsm_operator(op),
             }
         }
