@@ -88,9 +88,14 @@ fn the_format(
 ) -> String {
     let q = |n: bool| if n { "?" } else { "" };
     match t.get(ty) {
-        Type::Intersection { param, bound } => format!(
-            "{} & {}",
+        Type::Intersection {
+            param,
+            bound,
+            nullable,
+        } => format!(
+            "{}{} & {}",
             i.resolve(t.param(*param).name),
+            q(*nullable),
             the_format(t, *bound, i, p)
         ),
         Type::Dynamic => "dynamic".into(),

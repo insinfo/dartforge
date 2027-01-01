@@ -191,3 +191,37 @@ fn cannot_ignore_keeps_the_published_assignment_error() {
         );
     }
 }
+
+/// The errors of a `part` that belongs to another library, as `dart analyze` 3.6.2 and
+/// 3.14.5 give them (FE81).
+#[test]
+fn a_part_of_another_library_is_reported() {
+    let named = Fixture::new("library one;\npart 'a.dart';\npart 'b.dart';\npart 'b.dart';\n");
+    std::fs::write(named.root.join("a.dart"), "part of two;\n").unwrap();
+    std::fs::write(named.root.join("b.dart"), "part of 'main.dart';\n").unwrap();
+    let unnamed = Fixture::new("part 'a.dart';\npart 'b.dart';\n");
+    std::fs::write(unnamed.root.join("a.dart"), "part of two;\n").unwrap();
+    std::fs::write(unnamed.root.join("b.dart"), "part of 'other.dart';\n").unwrap();
+    for (fixture, expected) in [
+        (
+            named,
+            [("part_of_different_library", 2), ("duplicate_part", 4)],
+        ),
+        (
+            unnamed,
+            [
+                ("part_of_unnamed_library", 1),
+                ("part_of_different_library", 2),
+            ],
+        ),
+    ] {
+        let found = report(&fixture.analyze(false));
+        let found: Vec<(&str, u64)> = (found["diagnostics"].as_array().unwrap().iter())
+            .map(|d| {
+                let line = &d["location"]["range"]["start"]["line"];
+                (d["code"].as_str().unwrap(), line.as_u64().unwrap())
+            })
+            .collect();
+        assert_eq!(found, expected);
+    }
+}

@@ -805,6 +805,27 @@ impl<'s, 'i> Parser<'s, 'i> {
     /// Consumes the current identifier (precondition:
     /// [`Parser::at_identifier`]).
     pub(crate) fn identifier(&mut self) -> Name {
+        let name = self.word();
+        self.check_await_yield_as_name(name.span);
+        name
+    }
+
+    /// `checkAsyncAwaitYieldAsIdentifier` (`identifier_context_impl.dart`): in
+    /// the body of an `async` function or of a generator, `await` and `yield`
+    /// name nothing, neither what is declared nor what is read, and not a
+    /// member, a named argument or a label
+    /// (`ASYNC_KEYWORD_USED_AS_IDENTIFIER`).
+    fn check_await_yield_as_name(&mut self, name: Span) {
+        if (self.in_async || self.in_generator)
+            && matches!(&self.source[name.start..name.end], "await" | "yield")
+        {
+            self.error_at(codes::parser::ASYNC_KEYWORD_USED_AS_IDENTIFIER, name, &[]);
+        }
+    }
+
+    /// [`Parser::identifier`] where `await` and `yield` are words as any other:
+    /// a symbol (`#yield`), and the name of a type, which has its own errors.
+    pub(crate) fn word(&mut self) -> Name {
         let token = self.advance();
         let sym = self
             .interner
