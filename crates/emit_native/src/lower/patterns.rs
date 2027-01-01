@@ -263,8 +263,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         match &pat.kind {
             PatternKind::Wildcard { ty } => {
                 if let Some(t) = ty {
-                    let v = self.coerce(val_ref, Type::Ref);
-                    let ok = self.test_type(ast.ty(*t), v);
+                    let ok = self.test_type(ast.ty(*t), val_ref);
                     self.require(ok, failure);
                 }
             }
@@ -298,8 +297,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             PatternKind::Variable { ty, name, .. } => {
                 if let Some(t) = ty {
-                    let v = self.coerce(val_ref.clone(), Type::Ref);
-                    let ok = self.test_type(ast.ty(*t), v);
+                    let ok = self.test_type(ast.ty(*t), val_ref.clone());
                     self.require(ok, failure);
                 }
                 if linkage == Linkage::Assign {
@@ -378,7 +376,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         }
                         return b.to_bool(ok);
                     }
-                    if op == BinaryOp::Eq {
+                    // Two numbers as scalars are compared in place, without a box.
+                    let scalars = [&val_ref, &c]
+                        .into_iter()
+                        .all(|v| Self::is_numeric_scalar(b.operand_type(v)));
+                    if op == BinaryOp::Eq || scalars {
                         return b.operate(op, val_ref, c, false, span);
                     }
                     // The operator of the matched value, which may be
