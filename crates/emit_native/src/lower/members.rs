@@ -1625,7 +1625,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// Parameters as written in the declaration (for default values).
-    fn ast_parameters(&self, fid: usize) -> Option<(UnitId, &'a [ast::Parameter])> {
+    pub(super) fn ast_parameters(&self, fid: usize) -> Option<(UnitId, &'a [ast::Parameter])> {
         let program = self.ctx.program;
         match program.functions[fid].node {
             FunctionRef::Function { unit, function } => program

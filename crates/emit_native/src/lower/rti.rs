@@ -1210,9 +1210,33 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             if !super::typed_entry::checked_at_entry(self.ctx, fid, ty) {
                 continue;
             }
-            let ty = self.type_rti(ty);
+            let ty = self.parameter_rti(fid, i, ty);
             self.cast_rti_in(v.clone(), ty, CastContext::Parameter(name));
         }
+    }
+
+    /// The runtime type that the argument of the parameter `i` of `fid`, of type
+    /// `ty`, is checked against.
+    fn parameter_rti(&mut self, fid: usize, i: usize, ty: TypeId) -> Operand {
+        let mut recipe = self.type_recipe(ty);
+        if self.omitted_is_null(fid, i) {
+            recipe = recipe.or_null();
+        }
+        self.recipe_rti(&recipe)
+    }
+
+    /// The parameter `i` of the abstract method `fid` takes `null` whatever its type
+    /// is, in the forwarder to `noSuchMethod`: an optional one without a default is
+    /// `null` when it is omitted. Not a covariant one, whose type is checked
+    /// (`_createNoSuchMethodForwarder` of the CFE).
+    fn omitted_is_null(&self, fid: usize, i: usize) -> bool {
+        let p = &self.ctx.outline.functions[fid].parameters[i];
+        self.ctx.program.functions[fid].abstract_
+            && p.kind != ast::ParameterKind::Required
+            && !p.required
+            && (self.ast_parameters(fid).and_then(|(_, p)| p.get(i)))
+                .is_some_and(|p| p.default_value.is_none())
+            && !super::typed_entry::covariant_parameter(self.ctx, fid, i)
     }
 
     /// The type of the parameter `i` of `fid`, and its name in the message.
@@ -1323,7 +1347,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             for i in checks {
                 if let Some(v) = vals.get(i) {
                     let (ty, name) = b.parameter_check(fid, i);
-                    let rti = b.type_rti(ty);
+                    let rti = b.parameter_rti(fid, i, ty);
                     b.cast_rti_in(v.clone(), rti, CastContext::Parameter(name));
                 }
             }
@@ -2578,7 +2602,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         named.sort_by_key(|n| named_index(n.0));
         let alphabetical = named.is_sorted_by_key(|n| self.ctx.symbol_name(n.0))
             || named.iter().any(|n| named_index(n.0).is_none());
-        if covariant.is_empty() && alphabetical {
+        let omitted: Vec<usize> = (0..params.len())
+            .filter(|&i| self.omitted_is_null(fid, i))
+            .collect();
+        if covariant.is_empty() && omitted.is_empty() && alphabetical {
             return self.type_recipe(sig);
         }
         let top = self.type_recipe(self.ctx.core.object_nullable).text;
@@ -2592,18 +2619,27 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         r.text.push(';');
         self.write_type(ret, &mut linked_set, &subst, &mut r);
         r.text.push_str(&format!(";{};", positional.len()));
+        // The parameter `k` of the declaration, whose type is `p`.
+        let mut write_parameter = |k: Option<usize>, p: TypeId, r: &mut Recipe| {
+            if k.is_some_and(|k| covariant.contains(&k)) {
+                r.text.push_str(&top);
+                return;
+            }
+            let start = r.text.len();
+            self.write_type(p, &mut linked_set, &subst, r);
+            if k.is_some_and(|k| omitted.contains(&k)) {
+                let written = Recipe {
+                    text: r.text.split_off(start),
+                    variables: false,
+                };
+                r.text.push_str(&written.or_null().text);
+            }
+        };
         for (i, p) in positional.iter().chain(optional.iter()).enumerate() {
             if i > 0 {
                 r.text.push(',');
             }
-            if positional_index
-                .get(i)
-                .is_some_and(|k| covariant.contains(k))
-            {
-                r.text.push_str(&top);
-            } else {
-                self.write_type(*p, &mut linked_set, &subst, &mut r);
-            }
+            write_parameter(positional_index.get(i).copied(), *p, &mut r);
         }
         r.text.push_str(if alphabetical { ";" } else { ";=" });
         for (i, (name, p, required)) in named.iter().enumerate() {
@@ -2612,11 +2648,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             r.text.push_str(self.ctx.symbol_name(*name));
             r.text.push(':');
-            if named_index(*name).is_some_and(|k| covariant.contains(&k)) {
-                r.text.push_str(&top);
-            } else {
-                self.write_type(*p, &mut linked_set, &subst, &mut r);
-            }
+            write_parameter(named_index(*name), *p, &mut r);
             if *required {
                 r.text.push('!');
             }
