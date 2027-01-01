@@ -1,0 +1,21 @@
+base static 1.5
+1.5
+base dynamic 2.5
+2.5
+base method static take 3.5
+base method dynamic take 4.5
+base wrong type TypeError
+mixin static 1.5
+1.5
+mixin dynamic 2.5
+2.5
+mixin method static take 3.5
+mixin method dynamic take 4.5
+mixin wrong type TypeError
+class static 1.5
+1.5
+class dynamic 2.5
+2.5
+class method static take 3.5
+class method dynamic take 4.5
+class wrong type TypeError

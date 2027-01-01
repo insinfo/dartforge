@@ -60,7 +60,10 @@ fn delegation_never_enables_static_storage_or_registration() {
 fn program_keeps_its_own_image_and_calls_sdk_owner_before_later_startups() {
     let mut module = Module::new();
     module.sdk_mode = true;
-    module.sdk_records = crate::sdk_module::sdk_records();
+    module.sdk_records = crate::sdk_module::source_libraries(crate::sdk_tests())
+        .iter()
+        .map(|library| crate::sdk_module::registration_symbol(&format!("dart:{library}")))
+        .collect();
     let ir = LlvmEmitter::new(&module)
         .with_static_objects(true)
         .emit_all();

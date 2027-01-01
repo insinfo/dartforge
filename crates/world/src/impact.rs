@@ -524,6 +524,34 @@ fn enum_constant(m: &mut Engine<'_>, v: VariableId) {
     }
 }
 
+/// Uses the functions of `dart:js_interop` 3.14 that the emitter calls for
+/// `x.isA<T>()`, by the same resolved `T`. An earlier library does not have them.
+fn is_a_helpers(m: &mut Engine<'_>, ctx: &Context, arguments: &ast::Arguments) {
+    use dartforge_elements::js_interop::{IS_JS_ANY, is_a_helper};
+    let program = m.e.program;
+    let Some(interop) = program
+        .libraries
+        .iter()
+        .position(|l| l.uri == "dart:js_interop")
+    else {
+        return;
+    };
+    let of_type = (m.e.bodies.units.get(ctx.unit.0 as usize))
+        .and_then(|unit| unit.is_a_type(m.e.table, arguments))
+        .and_then(|(_, class, nullable)| {
+            let class = program.class(class);
+            (class.library.0 as usize == interop)
+                .then(|| is_a_helper(m.e.interner.resolve(class.name), nullable))?
+        });
+    for name in of_type.into_iter().chain([IS_JS_ANY]) {
+        let binding = (m.e.interner.lookup(name))
+            .and_then(|n| program.libraries[interop].declared.get(&n));
+        if let Some(Element::Function(f)) = binding.and_then(|b| b.getter) {
+            m.use_function_directly(f);
+        }
+    }
+}
+
 /// Records the `JS_CLASS_REF(C)` arguments of a `JS(type, template, …)`
 /// call whose placeholder the template only compares: right after
 /// `instanceof`, or next to `===`/`!==`. Such a use tests the class and
@@ -2704,7 +2732,8 @@ fn expr(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
                 }
             }
             // `x.isA<T>()` from `dart:js_interop` is lowered by the emitter to
-            // `JSAnyUtilityExtension|instanceOfString(x, "T")`.
+            // `JSAnyUtilityExtension|instanceOfString(x, "T")`, or in Dart 3.14
+            // to the functions of the library that check it.
             if m.include_sdk {
                 let target_ast = &m.e.program.unit(ctx.unit).ast;
                 let real_target = match &target_ast.expr(*target).kind {
@@ -2715,6 +2744,7 @@ fn expr(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
                     && m.e.interner.resolve(name.sym) == "isA"
                 {
                     m.new_external_selector("instanceOfString");
+                    is_a_helpers(m, ctx, arguments);
                 }
             }
             if m.e.program.library(ctx.library).is_sdk {

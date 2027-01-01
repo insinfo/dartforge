@@ -37,6 +37,8 @@ impl LanguageVersion {
     /// are those of SDK 3.6.2 (`docs/VERSOES-LINGUAGEM.md`, D1) and are always
     /// analyzed at this version.
     pub const FLOOR: LanguageVersion = LanguageVersion::new(3, 6);
+    /// The newest SDK whose libraries are compiled.
+    pub const DART_3_14: LanguageVersion = LanguageVersion::new(3, 14);
 
     /// The tool's current version (D2): that of a file without a marker and
     /// outside any package, and the ceiling of the accepted markers.

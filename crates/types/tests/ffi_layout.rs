@@ -123,6 +123,16 @@ fn a_field_without_a_layout_is_refused() {
             "Field 'a' requires exactly one annotation to declare its native type, which cannot \
              be Void. dart:ffi Structs and Unions cannot have regular Dart fields.",
         ),
+        ("@Array(0) external Array<Uint8> get a;", positive),
+        (
+            "@Array.variable() external Array<Uint8> get a; @Int8() external int get b;",
+            "Variable length 'Array's must only occur as the last field of Structs.",
+        ),
+        (
+            "external int get a; external set a(int v);",
+            "Field 'a' requires exactly one annotation to declare its native type, which cannot \
+             be Void. dart:ffi Structs and Unions cannot have regular Dart fields.",
+        ),
     ] {
         let source = format!(
             "import 'dart:ffi'; final class S extends Struct {{ {field} }} void main() {{}}"

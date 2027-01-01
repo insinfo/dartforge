@@ -1,4 +1,5 @@
 // sdk-wrong: UP54, feature specification of constructor tear-offs, "Tearing off constructors from type aliases": instantiated by the context, the alias gives the tear-off of the class
+// sdk-3.14: vm-right
 //
 // A class without type parameters torn off through a generic type alias. With
 // the type arguments, written or taken from the context, the alias is the

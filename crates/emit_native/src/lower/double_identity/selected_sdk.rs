@@ -134,19 +134,25 @@ pub(super) fn core_fingerprint(ctx: &Context) -> Option<String> {
     Some(hash.finalize().to_hex().to_string())
 }
 
-/// Every loaded SDK source must match its reviewed semantic library and role.
+/// The reviewed sources: those of 3.6.2 and those of 3.14.5.
+const REVIEWED: [&str; 2] = [
+    include_str!("selected_sdk_manifest.json"),
+    include_str!("selected_sdk_manifest_3_14.json"),
+];
+
+/// Every loaded SDK source must match its reviewed semantic library and role,
+/// all of them in the list of one SDK.
 pub(super) fn trusted_sources(ctx: &Context) -> bool {
-    let Ok(manifest) =
-        serde_json::from_str::<serde_json::Value>(include_str!("selected_sdk_manifest.json"))
+    let Some(core) = core_fingerprint(ctx) else {
+        return false;
+    };
+    let Some(manifest) = REVIEWED
+        .iter()
+        .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .find(|m| m["core_fingerprint"].as_str() == Some(&core))
     else {
         return false;
     };
-    let Some(expected_core) = manifest["core_fingerprint"].as_str() else {
-        return false;
-    };
-    if core_fingerprint(ctx).as_deref() != Some(expected_core) {
-        return false;
-    }
     let Some(entries) = manifest["units"].as_array() else {
         return false;
     };
@@ -180,6 +186,32 @@ pub(super) fn trusted_sources(ctx: &Context) -> bool {
         }
     }
     true
+}
+
+/// The reviewed text of `file`, one of the files of `dart:core`: `ours` with
+/// 3.6.2; with a later SDK, its own file with our members in it. Only after
+/// [`trusted_sources`], which checks the hash of both.
+pub(in crate::lower) fn selected_text<'a>(
+    ctx: &Context<'a>,
+    file: &str,
+    ours: &'static str,
+) -> &'a str {
+    let units = || {
+        ctx.program
+            .units
+            .iter()
+            .filter(|u| Some(u.library) == ctx.program.core)
+    };
+    if units().any(|u| u.source == ours) {
+        return ours;
+    }
+    units()
+        .find(|u| {
+            u.path
+                .as_deref()
+                .is_some_and(|p| p.ends_with(std::path::Path::new("_internal/vm/lib").join(file)))
+        })
+        .map_or(ours, |u| &u.source)
 }
 
 /// Reject aliases of the header identity primitive outside its canonical helper.

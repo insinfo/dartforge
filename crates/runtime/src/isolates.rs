@@ -584,6 +584,20 @@ fn shut_down_isolate() {
     }
 }
 
+/// Whether the microtasks run right after an event that threw, as in the VM of
+/// Dart 3.14 (`IsolateMessageHandler::HandleMessage`): in that of 3.6 they wait for
+/// the next event that ends well.
+#[cfg(not(target_arch = "wasm32"))]
+fn drains_after_error() -> bool {
+    library_since(3, 14)
+}
+
+/// The WebAssembly target only compiles the libraries of Dart 3.6.
+#[cfg(target_arch = "wasm32")]
+fn drains_after_error() -> bool {
+    false
+}
+
 /// Whether the event loop goes on after an event that threw: the error is
 /// reported here when it is not fatal or has a listener. A fatal one without a
 /// listener stays pending for whoever started the loop, and so does the unwinding.

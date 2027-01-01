@@ -17,6 +17,12 @@ pub const DECLARATIONS: &str = "declare <4 x float> @llvm.fabs.v4f32(<4 x float>
     declare <2 x double> @llvm.sqrt.v2f64(<2 x double>)\n\
     declare <4 x i32> @llvm.abs.v4i32(<4 x i32>, i1)\n";
 
+/// Those of the libraries of Dart 3.14 or newer.
+pub const DECLARATIONS_3_14: &str = "declare <4 x float> @llvm.minimum.v4f32(<4 x float>, <4 x float>)\n\
+    declare <2 x double> @llvm.minimum.v2f64(<2 x double>, <2 x double>)\n\
+    declare <4 x float> @llvm.maximum.v4f32(<4 x float>, <4 x float>)\n\
+    declare <2 x double> @llvm.maximum.v2f64(<2 x double>, <2 x double>)\n";
+
 /// Lanes, lane type and intrinsic suffix of a vector.
 fn shape(k: Type) -> (u32, &'static str, &'static str) {
     match k {
@@ -82,6 +88,42 @@ impl LlvmEmitter<'_> {
                 let p = if op == OpSimd::Min { "olt" } else { "ogt" };
                 writeln!(w, "  %sc{v} = fcmp {p} {kt} {x}, {y}").unwrap();
                 writeln!(w, "  {r} = select <{n} x i1> %sc{v}, {kt} {x}, {kt} {y}").unwrap();
+            }
+            OpSimd::MinIeee | OpSimd::MaxIeee
+                if crate::target::is_aarch64() || crate::target::is_wasm() =>
+            {
+                let (x, y) = (a(self, 0), a(self, 1));
+                let f = if op == OpSimd::MinIeee {
+                    "minimum"
+                } else {
+                    "maximum"
+                };
+                writeln!(w, "  {r} = call {kt} @llvm.{f}.{suf}({kt} {x}, {kt} {y})").unwrap();
+            }
+            // The VM's sequence on x64 (`il_x64.cc`, `Float32x4Min`): `minps` gives the
+            // second operand on a NaN and on zeros, so both orders are joined, by the OR
+            // of the bits (`-0.0` and NaN stay); in `max`, `(t | u) - (t ^ u)` turns
+            // the two zeros into `0.0`.
+            OpSimd::MinIeee | OpSimd::MaxIeee => {
+                let (x, y) = (a(self, 0), a(self, 1));
+                let least = op == OpSimd::MinIeee;
+                let p = if least { "olt" } else { "ogt" };
+                let it = format!("<{n} x i{}>", if k == Type::V2F64 { 64 } else { 32 });
+                writeln!(w, "  %sc{v} = fcmp {p} {kt} {x}, {y}").unwrap();
+                writeln!(w, "  %st{v} = select <{n} x i1> %sc{v}, {kt} {x}, {kt} {y}").unwrap();
+                writeln!(w, "  %sd{v} = fcmp {p} {kt} {y}, {x}").unwrap();
+                writeln!(w, "  %su{v} = select <{n} x i1> %sd{v}, {kt} {y}, {kt} {x}").unwrap();
+                writeln!(w, "  %sti{v} = bitcast {kt} %st{v} to {it}").unwrap();
+                writeln!(w, "  %sui{v} = bitcast {kt} %su{v} to {it}").unwrap();
+                writeln!(w, "  %so{v} = or {it} %sti{v}, %sui{v}").unwrap();
+                if least {
+                    writeln!(w, "  {r} = bitcast {it} %so{v} to {kt}").unwrap();
+                } else {
+                    writeln!(w, "  %sof{v} = bitcast {it} %so{v} to {kt}").unwrap();
+                    writeln!(w, "  %sx{v} = xor {it} %sti{v}, %sui{v}").unwrap();
+                    writeln!(w, "  %sxf{v} = bitcast {it} %sx{v} to {kt}").unwrap();
+                    writeln!(w, "  {r} = fsub {kt} %sof{v}, %sxf{v}").unwrap();
+                }
             }
             OpSimd::Clamp if crate::target::is_aarch64() => {
                 // The VM's `vminf`/`vmaxf` on arm64 (`simd128.cc`, and the

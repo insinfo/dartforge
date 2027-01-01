@@ -229,6 +229,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     ("sqrt", V4F32 | V2F64) => none(OpSimd::Sqrt),
                     ("reciprocal", V4F32) => none(OpSimd::Recip),
                     ("reciprocalSqrt", V4F32) => none(OpSimd::RecipSqrt),
+                    ("min", V4F32 | V2F64) if self.ctx.since_3_14 => {
+                        one(OpSimd::MinIeee, Arg::Vector(k), k)
+                    }
+                    ("max", V4F32 | V2F64) if self.ctx.since_3_14 => {
+                        one(OpSimd::MaxIeee, Arg::Vector(k), k)
+                    }
                     ("min", V4F32 | V2F64) => one(OpSimd::Min, Arg::Vector(k), k),
                     ("max", V4F32 | V2F64) => one(OpSimd::Max, Arg::Vector(k), k),
                     ("clamp", V4F32 | V2F64) if args.len() == 2 => Some(Recipe {
@@ -292,12 +298,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// `@pragma('dartforge:simd-api', '3.14')` — the `Int32x4` API of Dart
     /// 3.14 written in Dart 3.6 (`docs/SIMD-NATIVO.md` §6). The body of the
     /// members is that of the VM's `typed_data_patch.dart` (it runs on VM 3.6.2, which is
-    /// the oracle); here the call becomes the vector instruction.
-    fn api_314(&self, e: ExprId) -> bool {
+    /// the oracle); here the call becomes the vector instruction. With the libraries of
+    /// 3.14 the members are those of the class itself, with the same bodies.
+    fn api_314(&self, ast: &ast::Ast, e: ExprId) -> bool {
         let Some(Resolved::ExtensionMember { extension, .. }) =
             self.ctx.get_resolved(self.unit_id, e)
         else {
-            return false;
+            return self.ctx.since_3_14 && !self.accesses_extension(ast, e);
         };
         let decl = self.ctx.program.extension(*extension).decl;
         let unit = self.ctx.program.unit(decl.unit);
@@ -337,7 +344,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         use Type::V4I32;
         let int4 = |x: ExprId| self.expr_simd(x) == Some(V4I32);
         match &ast.expr(e).kind {
-            ExprKind::Binary { op, left, right } if self.api_314(e) && int4(*left) => {
+            ExprKind::Binary { op, left, right } if self.api_314(ast, e) && int4(*left) => {
                 let receiver = Some((*left, V4I32));
                 match op {
                     BinaryOp::Mul if int4(*right) => Some(Recipe {
@@ -358,7 +365,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             ExprKind::Unary {
                 op: op @ (UnaryOp::Neg | UnaryOp::BitNot),
                 operand,
-            } if self.api_314(e) && int4(*operand) => {
+            } if self.api_314(ast, e) && int4(*operand) => {
                 let op = if *op == UnaryOp::Neg {
                     OpSimd::Neg
                 } else {
@@ -375,7 +382,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 target,
                 name,
                 null_aware: false,
-            } if self.api_314(e) && int4(*target) => {
+            } if self.api_314(ast, e) && int4(*target) => {
                 let op = match self.ctx.symbol_name(name.sym) {
                     "anyTrue" => OpSimd::Any,
                     "allTrue" => OpSimd::All,
@@ -402,7 +409,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 else {
                     return None;
                 };
-                if !(self.api_314(e) || self.api_314(*target)) || !int4(*recv) {
+                if !(self.api_314(ast, e) || self.api_314(ast, *target)) || !int4(*recv) {
                     return None;
                 }
                 let args: Vec<ExprId> = arguments.args.iter().map(|a| a.value).collect();
@@ -471,6 +478,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             ("bool", V4I32) => recipe(OpSimd::BuildsFlags, vec![Arg::Scalar(Type::I1); 4]),
             ("splat", V4F32 | V2F64) => recipe(OpSimd::Splat, vec![Arg::Scalar(Type::F64)]),
             ("zero", V4F32 | V2F64) => recipe(OpSimd::Zero, Vec::new()),
+            ("zero", V4I32) if self.ctx.since_3_14 => recipe(OpSimd::Zero, Vec::new()),
             ("fromInt32x4Bits", V4F32) => recipe(OpSimd::Bits, vec![Arg::Vector(V4I32)]),
             ("fromFloat32x4Bits", V4I32) => recipe(OpSimd::Bits, vec![Arg::Vector(V4F32)]),
             ("fromFloat64x2", V4F32) => recipe(OpSimd::Converts, vec![Arg::Vector(V2F64)]),

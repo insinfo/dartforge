@@ -17,6 +17,7 @@ pub mod frozen;
 pub mod fs_cache;
 pub mod generated;
 pub mod incremental;
+pub mod js_interop;
 pub mod load;
 pub mod model;
 mod order;
@@ -26,6 +27,7 @@ pub mod redeclare;
 pub mod sdk;
 pub mod sdk_cache;
 pub mod sdk_discovery;
+pub mod sdk_symbols;
 pub mod switches;
 pub mod unit_cache;
 

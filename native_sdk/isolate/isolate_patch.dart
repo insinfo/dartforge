@@ -91,7 +91,7 @@ final class _ReceivePortImpl extends Stream implements ReceivePort {
     return _rawPort.sendPort;
   }
 
-  StreamSubscription listen(void onData(var message)?,
+  StreamSubscription listen(void onData(message)?,
       {Function? onError, void onDone()?, bool? cancelOnError}) {
     return _controller.stream.listen(onData,
         onError: onError, onDone: onDone, cancelOnError: cancelOnError);
@@ -157,7 +157,7 @@ final class _RawReceivePort implements RawReceivePort {
     _portMap.remove(_id);
   }
 
-  bool operator ==(var other) {
+  bool operator ==(other) {
     return (other is _RawReceivePort) && (this._id == other._id);
   }
 
@@ -170,7 +170,7 @@ final class _RawReceivePort implements RawReceivePort {
     _handleMessage(_currentPort(), _currentMessage());
   }
 
-  static _handleMessage(int id, var message) {
+  static _handleMessage(int id, message) {
     final Function? handler = _portMap[id]?._handler;
     if (handler == null) {
       return null;
@@ -248,14 +248,14 @@ final class _SendPort implements SendPort {
 
   /*--- public interface ---*/
   @pragma("vm:entry-point", "call")
-  void send(var message) {
+  void send(message) {
     if (_sendNative(_id, message)) {
       throw new ArgumentError(
           "Illegal argument in isolate message: ${_refusal()}");
     }
   }
 
-  bool operator ==(var other) {
+  bool operator ==(other) {
     return (other is _SendPort) && (this._id == other._id);
   }
 
@@ -466,7 +466,7 @@ final class Isolate {
       SendPort readyPort,
       String uri,
       Function topLevelFunction,
-      var message,
+      message,
       bool paused,
       bool errorsAreFatal,
       SendPort? onExit,
@@ -475,7 +475,7 @@ final class Isolate {
       String? debugName);
 
   @patch
-  static Future<Isolate> spawnUri(Uri uri, List<String> args, var message,
+  static Future<Isolate> spawnUri(Uri uri, List<String> args, message,
       {bool paused = false,
       SendPort? onExit,
       SendPort? onError,
@@ -599,7 +599,7 @@ final class Isolate {
       SendPort readyPort,
       String uri,
       List<String> args,
-      var message,
+      message,
       bool paused,
       SendPort? onExit,
       SendPort? onError,
