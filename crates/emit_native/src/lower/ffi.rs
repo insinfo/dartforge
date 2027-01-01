@@ -34,10 +34,10 @@ use super::closures::{DefaultValue, EntryParam};
 use super::fn_builder::FnBuilder;
 use crate::context::Context;
 use crate::hir::*;
-use dartforge_elements::model::ClassId;
+use dartforge_elements::model::{ClassId, FunctionElementId};
 use dartforge_frontend::ast::{self, ParameterKind};
 use dartforge_types::TypeId;
-use dartforge_types::phase_ffi::LayoutAnnotation;
+use dartforge_types::phase_ffi::{CompoundMember, LayoutAnnotation, compound_members};
 use dartforge_types::table::Type as T;
 
 /// The name of the target ABI in the `Abi` enum of `dart:ffi` (the key of the
@@ -849,8 +849,11 @@ pub enum FieldType {
 pub struct Composite {
     pub size: usize,
     pub alignment: usize,
-    pub fields:
-        std::collections::HashMap<dartforge_elements::model::VariableId, (usize, FieldType)>,
+    /// Offset and type of each field, by its getter: the implicit one of an
+    /// `external` variable or a written `external` one.
+    pub fields: std::collections::HashMap<FunctionElementId, (usize, FieldType)>,
+    /// The getter of each written `external` setter.
+    pub setters: std::collections::HashMap<FunctionElementId, FunctionElementId>,
 }
 
 /// The compounds of the program and the `_Compound` fields that the accesses use.
@@ -959,12 +962,9 @@ impl Computation<'_, '_> {
         let mut largest_alignment = 1usize;
         let mut max_size = 0usize;
         let mut fields = std::collections::HashMap::new();
-        for &vid in &ctx.program.classes[c.0 as usize].fields {
-            let v = &ctx.program.variables[vid.0 as usize];
-            if v.static_ || !v.external {
-                continue;
-            }
-            let typ = self.field_type(vid)?;
+        let mut setters = std::collections::HashMap::new();
+        for member in compound_members(ctx.program, c) {
+            let typ = self.field_type(c, &member)?;
             let (t, mut a) = self.measure(&typ)?;
             if let Some(p) = packed {
                 a = a.min(p.max(1) as usize);
@@ -972,7 +972,8 @@ impl Computation<'_, '_> {
             let a = a.max(1);
             largest_alignment = largest_alignment.max(a);
             let off = if union_ { 0 } else { offset.div_ceil(a) * a };
-            fields.insert(vid, (off, typ));
+            fields.insert(member.getter, (off, typ));
+            setters.extend(member.setter.map(|s| (s, member.getter)));
             offset = off + t;
             max_size = max_size.max(t);
         }
@@ -982,21 +983,26 @@ impl Computation<'_, '_> {
             size,
             alignment: largest_alignment,
             fields,
+            setters,
         })
     }
 
     /// The native type of a field: by the annotation (`@Int32()`, `@Long()`,
     /// `@Array(…)`) or by the declared type (`Pointer<…>`, another struct).
-    fn field_type(&mut self, vid: dartforge_elements::model::VariableId) -> Option<FieldType> {
+    fn field_type(&mut self, c: ClassId, member: &CompoundMember) -> Option<FieldType> {
         let ctx = self.ctx;
-        let declared = super::members::variable_type(ctx, vid);
-        let dartforge_elements::model::VariableRef::Field { unit, member, .. } =
-            ctx.program.variables[vid.0 as usize].node
-        else {
-            return None;
+        let declared = match member.variable {
+            Some(v) => super::members::variable_type(ctx, v),
+            None => {
+                ctx.outline
+                    .functions
+                    .get(member.getter.0 as usize)?
+                    .return_type
+            }
         };
+        let unit = ctx.program.classes[c.0 as usize].decl?.unit;
         let u = ctx.program.unit(unit);
-        for an in u.ast.members[member.0 as usize].metadata.iter() {
+        for an in u.ast.member(member.node).metadata.iter() {
             // The value of the annotation, however it is written: an alias
             // (`typedef DWORD = Uint32;` and `@DWORD()`, the Win32 structures of
             // package:prometheus_client), a prefix (`@ffi.Int32()`), a
@@ -1129,8 +1135,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if !v.external || v.static_ {
             return None;
         }
+        self.ffi_member_address(obj, v.class?, v.getter?)
+    }
+
+    /// [`FnBuilder::ffi_field_address`] of the field of `class` with `getter`.
+    fn ffi_member_address(
+        &mut self,
+        obj: Operand,
+        class: ClassId,
+        getter: FunctionElementId,
+    ) -> Option<(Operand, Operand, FieldType)> {
         let comp = composites(self.ctx)?;
-        let (off, typ) = comp.classes.get(&v.class?)?.fields.get(&vid)?.clone();
+        let (off, typ) = comp.classes.get(&class)?.fields.get(&getter)?.clone();
         let (vbase, vdesl) = (comp.base, comp.offset);
         let span = dartforge_diagnostics::Span { start: 0, end: 0 };
         let base = self.read_field(obj.clone(), vbase, span);
@@ -1141,6 +1157,31 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Type::I64,
         );
         Some((base, d, typ))
+    }
+
+    /// The body of a written `external` getter or setter that is a field of a
+    /// struct/union (`None`: it is not one).
+    pub fn ffi_field_accessor(
+        &mut self,
+        fid: usize,
+        obj: Option<&Operand>,
+        args: &[Operand],
+    ) -> Option<Operand> {
+        let class = self.ctx.program.functions[fid].class?;
+        let f = FunctionElementId(fid as u32);
+        let setter = composites(self.ctx)?
+            .classes
+            .get(&class)?
+            .setters
+            .get(&f)
+            .copied();
+        let (base, d, typ) = self.ffi_member_address(obj?.clone(), class, setter.unwrap_or(f))?;
+        if setter.is_some() {
+            self.store_ffi_memory(base, d, typ, args.first()?.clone());
+            return Some(Operand::Constant(Constant::Null));
+        }
+        let value = self.read_ffi_memory(base, d, typ);
+        Some(self.coerce(value, self.return_repr(fid)))
     }
 
     /// Read of an `external` field of a struct/union (`None`: it is not one).

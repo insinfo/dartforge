@@ -312,6 +312,91 @@ pub struct LayoutAnnotations {
     pub errors: Vec<(UnitId, Span, String)>,
 }
 
+/// A field of a `Struct`/`Union`: an `external` variable, or a written
+/// `external` getter, with the setter of the same name that comes after it.
+#[derive(Debug, Clone, Copy)]
+pub struct CompoundMember {
+    /// The member with the annotations.
+    pub node: ast::MemberId,
+    pub variable: Option<VariableId>,
+    /// The written getter, or the implicit one of the variable.
+    pub getter: FunctionElementId,
+    /// Only the written one.
+    pub setter: Option<FunctionElementId>,
+}
+
+/// The fields of the compound `c` in source order (`_compoundFieldMembers` and
+/// `_findFields` of the VM's front end).
+pub fn compound_members(program: &Program, c: ClassId) -> Vec<CompoundMember> {
+    let class = program.class(c);
+    let Some(decl) = class.decl else {
+        return Vec::new();
+    };
+    let ast = &program.unit(decl.unit).ast;
+    let DeclKind::Class(k) = &ast.decls[decl.decl.0 as usize].kind else {
+        return Vec::new();
+    };
+    // The `external` elements, by their node.
+    let mut variables: HashMap<(ast::MemberId, usize), VariableId> = HashMap::new();
+    for &v in &class.fields {
+        let variable = program.variable(v);
+        if variable.external
+            && !variable.static_
+            && let VariableRef::Field { member, index, .. } = variable.node
+        {
+            variables.insert((member, index), v);
+        }
+    }
+    let mut accessors: HashMap<ast::FunctionId, FunctionElementId> = HashMap::new();
+    for &f in class.instance_members.values() {
+        let function = program.function(f);
+        if function.external
+            && function.variable.is_none()
+            && matches!(function.kind, FunctionKind::Getter | FunctionKind::Setter)
+            && let FunctionRef::Function { function, .. } = function.node
+        {
+            accessors.insert(function, f);
+        }
+    }
+    let mut members: Vec<CompoundMember> = Vec::new();
+    for &node in &k.members {
+        match &ast.member(node).kind {
+            MemberKind::Field(list) => {
+                for index in 0..list.variables.len() {
+                    if let Some(&v) = variables.get(&(node, index))
+                        && let Some(getter) = program.variable(v).getter
+                    {
+                        members.push(CompoundMember {
+                            node,
+                            variable: Some(v),
+                            getter,
+                            setter: None,
+                        });
+                    }
+                }
+            }
+            MemberKind::Method(f) => {
+                let Some(&f) = accessors.get(f) else { continue };
+                if program.function(f).kind == FunctionKind::Getter {
+                    members.push(CompoundMember {
+                        node,
+                        variable: None,
+                        getter: f,
+                        setter: None,
+                    });
+                } else if let Some(last) = members.last_mut()
+                    && last.variable.is_none()
+                    && program.function(last.getter).name == program.function(f).name
+                {
+                    last.setter = Some(f);
+                }
+            }
+            _ => {}
+        }
+    }
+    members
+}
+
 /// The layout annotations of `libraries`: of their compounds, of the fields of
 /// these and of their native variables. The value is what counts, not the way it
 /// is written (`_checkFieldAnnotations` and `ensureArraySizeAnnotation` of the
@@ -511,37 +596,35 @@ impl<'a> V<'a> {
                 ));
             }
         }
-        let fields: Vec<VariableId> = class
-            .fields
-            .iter()
-            .copied()
-            .filter(|v| {
-                let v = self.program.variable(*v);
-                v.external && !v.static_
-            })
-            .collect();
-        for &v in &fields {
-            let VariableRef::Field {
-                unit,
-                member,
-                index,
-            } = self.program.variable(v).node
-            else {
-                continue;
-            };
-            if unit != self.u {
-                continue;
-            }
-            let member = self.a.member(member);
-            let MemberKind::Field(list) = &member.kind else {
-                continue;
-            };
-            let Some(name) = list.variables.get(index).map(|v| v.name) else {
-                continue;
-            };
+        let members = compound_members(self.program, c);
+        for (i, m) in members.iter().enumerate() {
+            let member = self.a.member(m.node);
             let values = self.layout_values(&member.metadata, found);
-            let last = fields.last() == Some(&v);
-            self.field_layout(v, name.span, &values, last, found);
+            let (name, declared) = match (m.variable, &member.kind) {
+                (Some(v), MemberKind::Field(list)) => {
+                    let VariableRef::Field { index, .. } = self.program.variable(v).node else {
+                        continue;
+                    };
+                    let Some(variable) = list.variables.get(index) else {
+                        continue;
+                    };
+                    (variable.name, self.variable_type(v))
+                }
+                (None, &MemberKind::Method(f)) => {
+                    let Some(name) = self.a.function(f).name else {
+                        continue;
+                    };
+                    let declared = self
+                        .outline
+                        .functions
+                        .get(m.getter.0 as usize)
+                        .map_or(self.core.dynamic_, |d| d.return_type);
+                    (name, declared)
+                }
+                _ => continue,
+            };
+            let last = i + 1 == members.len();
+            self.field_layout(name, declared, &values, last, found);
         }
     }
 
@@ -558,23 +641,24 @@ impl<'a> V<'a> {
         };
         let values = self.layout_values(&decl.metadata, found);
         let native = values.iter().any(|v| self.ffi_class(v.class, "Native"));
-        if native && self.is_ffi_t(self.variable_type(v), "Array") {
-            self.field_layout(v, name.span, &values, false, found);
+        let declared = self.variable_type(v);
+        if native && self.is_ffi_t(declared, "Array") {
+            self.field_layout(name, declared, &values, false, found);
         }
     }
 
-    /// The annotations `values` of the field or native variable `v`, against its
-    /// type.
+    /// The annotations `values` of the field or native variable `name`, against
+    /// its type.
     fn field_layout(
         &mut self,
-        v: VariableId,
-        span: Span,
+        name: ast::Name,
+        declared: TypeId,
         values: &[LayoutAnnotation],
         last: bool,
         found: &mut LayoutAnnotations,
     ) {
-        let name = self.name(self.program.variable(v).name);
-        let declared = self.variable_type(v);
+        let span = name.span;
+        let name = self.name(name.sym);
         let mut refuse = |message: String| found.errors.push((self.u, span, message));
         if self.is_ffi_t(declared, "Array") {
             let sizes: Vec<&LayoutAnnotation> = values
