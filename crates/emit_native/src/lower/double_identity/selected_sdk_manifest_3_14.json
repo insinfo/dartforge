@@ -1,0 +1,1212 @@
+{
+  "baseline": "Reviewed SDK3.14.5 selected sources with DartForge native overlays; no version/path check substitutes these content hashes.",
+  "core_fingerprint": "6ad725c1e862f4cd92524d2cb2fee6d0ee6177357e64fffb402655f37c64fe73",
+  "schema": 1,
+  "units": [
+    {
+      "library": "dart:_compact_hash",
+      "role": 1,
+      "source_blake3": "4a3a40bcf717175bf7381bab5af97cbe2eb024d961e09fce396bbfd9f2b62431"
+    },
+    {
+      "library": "dart:_http",
+      "role": 1,
+      "source_blake3": "66a47dc75088b9b05ada000972d4e61b9dacfddfcdd62041cc8a6e903bb75991"
+    },
+    {
+      "library": "dart:_http",
+      "role": 2,
+      "source_blake3": "086c2228f1b386cd23c86125fe2e1d8cbd6c200f65fac8d2de83b8758ade9e5c"
+    },
+    {
+      "library": "dart:_http",
+      "role": 2,
+      "source_blake3": "1a32a74a551f0acd150634c7f86f615c1d8268ee1b5c84c6317e2bc41c8d13d6"
+    },
+    {
+      "library": "dart:_http",
+      "role": 2,
+      "source_blake3": "2cb320aabbb64b1bd6cb70db5c382fb034ec1fa5b0c1cbb438484dff45cae5d1"
+    },
+    {
+      "library": "dart:_http",
+      "role": 2,
+      "source_blake3": "6429f667ed9f33396af516eaf69adb5db9c3484f4d3d5b57abfdc4c5e2c48f79"
+    },
+    {
+      "library": "dart:_http",
+      "role": 2,
+      "source_blake3": "689ed11b098920e50fabdefbd280df85845f1d40b458cf7173ef70ba44e5718a"
+    },
+    {
+      "library": "dart:_http",
+      "role": 2,
+      "source_blake3": "6948afa28da2f52661d55f9374ac9f965ad8f87e2e7a0f72af70ace46b96b126"
+    },
+    {
+      "library": "dart:_http",
+      "role": 2,
+      "source_blake3": "a727ee72011b0aa24bb9627fe2690da5b6d3dc3d8f487b8b90372e03c20c4c06"
+    },
+    {
+      "library": "dart:_http",
+      "role": 2,
+      "source_blake3": "a9ffe4ef69d0aada650b9039f3a53e681a2b8cd97470cb269de3de86706308ae"
+    },
+    {
+      "library": "dart:_http",
+      "role": 2,
+      "source_blake3": "dd001f66d894e7dd822a7ebf63cda873dcddbe9775b2cca8236361f3e8a8dfc8"
+    },
+    {
+      "library": "dart:_http",
+      "role": 2,
+      "source_blake3": "dff5f9f40783d2cbd9426727e18ca938d4b162c124d02bf271d647d5ac87a66f"
+    },
+    {
+      "library": "dart:_http",
+      "role": 2,
+      "source_blake3": "f18932ea54a65d679837df595168048f6e27a8e674146ebad3fd92140a61e765"
+    },
+    {
+      "library": "dart:_http",
+      "role": 2,
+      "source_blake3": "fa48f132ed20eeb4ba78b866802b91d6122393fc1f0c168cd92a2f75a8638968"
+    },
+    {
+      "library": "dart:_http",
+      "role": 3,
+      "source_blake3": "caf325f175990555504ebfa1d3ff935dec09411f5fd4d8e2b4ae98bc8e87a97e"
+    },
+    {
+      "library": "dart:_http",
+      "role": 3,
+      "source_blake3": "d203806dcdfadff8d5caddb37567c6fae7bf1b4520f7bfe206d203932a70b568"
+    },
+    {
+      "library": "dart:_internal",
+      "role": 1,
+      "source_blake3": "245104dad3199813e50cfc154d87c1da21dc704030089b441e16bc1883ac8586"
+    },
+    {
+      "library": "dart:_internal",
+      "role": 2,
+      "source_blake3": "1cd728aaecbce1a91b39790ddea3b61fc4585841608222d9138de7c1a459ff98"
+    },
+    {
+      "library": "dart:_internal",
+      "role": 2,
+      "source_blake3": "26241008ff5d5ae014ecc4b8a25a70df6ff63cfb2d2924d45f6443bb3c6b643a"
+    },
+    {
+      "library": "dart:_internal",
+      "role": 2,
+      "source_blake3": "453c8c4f1562183c7389c424615f8347e4f8c1a58c8298ed270d8788fc50421c"
+    },
+    {
+      "library": "dart:_internal",
+      "role": 2,
+      "source_blake3": "54d31a7daea44f23a939240262c0231bb78ba6725109030c878422394c296f78"
+    },
+    {
+      "library": "dart:_internal",
+      "role": 2,
+      "source_blake3": "6a302fbddcd0f8be0ace21dfbae41a0febdde578871bbfdbcc24b06ead517fce"
+    },
+    {
+      "library": "dart:_internal",
+      "role": 2,
+      "source_blake3": "a2b6a80adc3738fe089d3bdc8d7243dfa7a0c2aeea6c3213b68257ee3e942d21"
+    },
+    {
+      "library": "dart:_internal",
+      "role": 2,
+      "source_blake3": "bb43512ae308834318cc02940900c612404d4dbb0dcbda931ec9093cc954e707"
+    },
+    {
+      "library": "dart:_internal",
+      "role": 2,
+      "source_blake3": "c127f9569603e297ec98f1b9e2afce4a7b5c2bb456be14bee80c440983a3171a"
+    },
+    {
+      "library": "dart:_internal",
+      "role": 2,
+      "source_blake3": "c86aecc7d4cfdcfc89b1848f56d0e1254fddfceaa9065d0ba82bc2c393ca76cd"
+    },
+    {
+      "library": "dart:_internal",
+      "role": 2,
+      "source_blake3": "e119d7b3c21e9c22c2cf7385a04c8e8767035149f173757aedf2ef14a665afa4"
+    },
+    {
+      "library": "dart:_internal",
+      "role": 2,
+      "source_blake3": "e922f2fd62a41721669188ac4f34dc84e2b1150243853e87d5f7b2bbb42021b2"
+    },
+    {
+      "library": "dart:_internal",
+      "role": 2,
+      "source_blake3": "f476bd7fe40e02060f16310587f57e3ae368ea13ef03decb2730c89604c57aaa"
+    },
+    {
+      "library": "dart:_internal",
+      "role": 3,
+      "source_blake3": "090fdcbfb371eb8db9cc24c0d230cb12ce29278d5b448082a3392843619c6cdf"
+    },
+    {
+      "library": "dart:_internal",
+      "role": 3,
+      "source_blake3": "35a934a991a01a99996bff7cc62ceceb833731fcc77659bd9fa657c005abaeba"
+    },
+    {
+      "library": "dart:_internal",
+      "role": 3,
+      "source_blake3": "981d0b8e046545569d6c940947efc624c18e5f5353eb39c6e84241f310c3abd9"
+    },
+    {
+      "library": "dart:_internal",
+      "role": 3,
+      "source_blake3": "d7ac1273506589d01d107b75d623e160ae3d782f50b212f6563c9ecc97baf995"
+    },
+    {
+      "library": "dart:_internal",
+      "role": 3,
+      "source_blake3": "f2dab730429c3ebc77ec88fc8256daceaeacff4751248f8a1db4ae3933d7e025"
+    },
+    {
+      "library": "dart:_vm",
+      "role": 1,
+      "source_blake3": "34176e16d8c9e4f45066c86f0c3dc785059b7b01eb2b4538419c6221ee72d634"
+    },
+    {
+      "library": "dart:async",
+      "role": 1,
+      "source_blake3": "c6d3c7856da1bce91bc34e6ec78b1b7f70c048ba5272bd88027a78958fb23d49"
+    },
+    {
+      "library": "dart:async",
+      "role": 2,
+      "source_blake3": "38b414578f3f0efb110a8daa298b8a474ac5ba0fd4634ee8fe55e132ae0217a0"
+    },
+    {
+      "library": "dart:async",
+      "role": 2,
+      "source_blake3": "3fa4e76d55b2f997ab591cfbf9e5a00e7fd7b15d249df8957ec09b7bdf2067a9"
+    },
+    {
+      "library": "dart:async",
+      "role": 2,
+      "source_blake3": "5e5fc91eab3dc50de3bcce7718e6e9e52e3ed6f5e3f93b9dad6423809190ad4e"
+    },
+    {
+      "library": "dart:async",
+      "role": 2,
+      "source_blake3": "77f597ab13d8eda962841573d7b05a0d44c52aeffbcd8f7007c3bd146163ab0a"
+    },
+    {
+      "library": "dart:async",
+      "role": 2,
+      "source_blake3": "8ebdd7d5639c526fe9b66bd8e0c87cfab7c9c5184016b4af13dfeda8e7a75a06"
+    },
+    {
+      "library": "dart:async",
+      "role": 2,
+      "source_blake3": "91946d8637ca4703bf9cbde91a04d891d14659c19f75c8f2e58fa4731407095b"
+    },
+    {
+      "library": "dart:async",
+      "role": 2,
+      "source_blake3": "92683f7a3c66a483493e022724654e94a16fe59c6f75e871fbb14179925b1e1b"
+    },
+    {
+      "library": "dart:async",
+      "role": 2,
+      "source_blake3": "93f57215d9695265d6bbb1ddd12914b061c86a583392148d2b68f6a419327a96"
+    },
+    {
+      "library": "dart:async",
+      "role": 2,
+      "source_blake3": "97244f99440b238568f6d1dc78f0a5926c1a7a1e4dcba627d2baa652fbfb1239"
+    },
+    {
+      "library": "dart:async",
+      "role": 2,
+      "source_blake3": "a0169aac31bd053fc0fcd03ad4ad0bd770fcd6f88221f77258b96d02bcd5decf"
+    },
+    {
+      "library": "dart:async",
+      "role": 2,
+      "source_blake3": "d9d90275cf835f528c43e72d14ee29dd0a9bd952a79eebed518199c9f42ea4f1"
+    },
+    {
+      "library": "dart:async",
+      "role": 2,
+      "source_blake3": "db3a460a95ec784dcd6de7882edccb4a00106aacbcacae2371ec86e2a139606c"
+    },
+    {
+      "library": "dart:async",
+      "role": 2,
+      "source_blake3": "dc1eb91b3516a65817863e122ec791a613bd8101cead1277b955227869d4e503"
+    },
+    {
+      "library": "dart:async",
+      "role": 2,
+      "source_blake3": "dd83ba0f15653504dea7b465b3f153b88b9d3cf94084f8991223672f884a12fb"
+    },
+    {
+      "library": "dart:async",
+      "role": 2,
+      "source_blake3": "e6aed79a9aa174757bbb6dfbf188986faf2d472fc8e765bd4bd9ea233d528ba7"
+    },
+    {
+      "library": "dart:async",
+      "role": 2,
+      "source_blake3": "eaff92d410ba3bcd2afde75a789d5f1375f3e508d27f6d58fbb1fa713b219750"
+    },
+    {
+      "library": "dart:async",
+      "role": 2,
+      "source_blake3": "f94d23617c467fcfe11477c29c49e0e73ae777e37c48d8a7aff79c8c87ec8eb1"
+    },
+    {
+      "library": "dart:async",
+      "role": 2,
+      "source_blake3": "fc5dc3f5b3242b954629a75643cec9c5ac39529802a9372a9511f1043ca46df3"
+    },
+    {
+      "library": "dart:async",
+      "role": 3,
+      "source_blake3": "400800bb6fd439197c465abbd66f8bc73718f129b443d219f0c3c367f4f38e04"
+    },
+    {
+      "library": "dart:async",
+      "role": 3,
+      "source_blake3": "78a5d190a2bf09c8a410eec40b722f3d68625cc7f5a6bc6d840be2aa913e58ee"
+    },
+    {
+      "library": "dart:async",
+      "role": 3,
+      "source_blake3": "7e0e1ba7088fa65589cb596077211618dd9c88b15231a6ecc814938d7863d4a6"
+    },
+    {
+      "library": "dart:collection",
+      "role": 1,
+      "source_blake3": "4273721eac4b56374b15812784634216594ada04d7179391786687ff12db381e"
+    },
+    {
+      "library": "dart:collection",
+      "role": 2,
+      "source_blake3": "0142919966fd0a92261f0cc4269f3589706d5e9ddec7601913d5758a65be81d1"
+    },
+    {
+      "library": "dart:collection",
+      "role": 2,
+      "source_blake3": "36e74626f115c0ce0a7f2ef353134f6154878cbf24c3e509fa68957b15aa39bc"
+    },
+    {
+      "library": "dart:collection",
+      "role": 2,
+      "source_blake3": "3ca0d209e30c040523c0414119e4af00b68b89d679f067d87005fe36833e7efb"
+    },
+    {
+      "library": "dart:collection",
+      "role": 2,
+      "source_blake3": "4077299fa6187096be721f723a258e4694a600472fbbed60a00906f6a6966647"
+    },
+    {
+      "library": "dart:collection",
+      "role": 2,
+      "source_blake3": "41dc2f6b0969c60edf1866db158efca5de7f897aff0f09b1d3f7b2d9aaef6ce5"
+    },
+    {
+      "library": "dart:collection",
+      "role": 2,
+      "source_blake3": "48b1e5a6165ed7d826f6a109dab59cd5fcb1cce81c3b4b4450818184f737f604"
+    },
+    {
+      "library": "dart:collection",
+      "role": 2,
+      "source_blake3": "752250f9b3b54b3b494a181cfc173e84072467c5e21abe3d10be2c61b0d441e7"
+    },
+    {
+      "library": "dart:collection",
+      "role": 2,
+      "source_blake3": "78139ffcecad1863fa3cb440ea7c1460a0ec87b2c0781a04c4024ae1026b6df7"
+    },
+    {
+      "library": "dart:collection",
+      "role": 2,
+      "source_blake3": "88a481994a14f798cf29124b2f0d02cd0106fa9b725fe9891bc9a8b227bcc4da"
+    },
+    {
+      "library": "dart:collection",
+      "role": 2,
+      "source_blake3": "b6dd1930eb93f18000540d40cba64ee961f945596119af7aae5b845d336c6faa"
+    },
+    {
+      "library": "dart:collection",
+      "role": 2,
+      "source_blake3": "d4ddddee5c157cf2b6d896d0fb0d7b1e499605b326502ae1d1a6cbca4695d88e"
+    },
+    {
+      "library": "dart:collection",
+      "role": 2,
+      "source_blake3": "dfd046c0fe839ded5ce0ff8ecd7758e48899f51ab5b4384124ae49280f7e6739"
+    },
+    {
+      "library": "dart:collection",
+      "role": 2,
+      "source_blake3": "e0f8ac60faf2ad53e2a2f61ea18d10ac14e0d9f6bcf48e37a55dd1568016c5a9"
+    },
+    {
+      "library": "dart:collection",
+      "role": 3,
+      "source_blake3": "71384bcff4f344a14206a425c0ce0d2ded0ad8c5aa83b78900129f9eb1d453a2"
+    },
+    {
+      "library": "dart:collection",
+      "role": 3,
+      "source_blake3": "f873a288816fb37fa79358af3fba02bd31fea744003c8689c2a608364c55debb"
+    },
+    {
+      "library": "dart:convert",
+      "role": 1,
+      "source_blake3": "0fc61f3abb45cf705f003a7a609c4e8e6ec0575fadc6a406fc8a89e26d0f948d"
+    },
+    {
+      "library": "dart:convert",
+      "role": 2,
+      "source_blake3": "0f43ac0e0ba61e7892eb0513b9fec03ab5d36372f03a4615c49f494e3beaac82"
+    },
+    {
+      "library": "dart:convert",
+      "role": 2,
+      "source_blake3": "20fb19de55d251b69ad54aabc6cf1349a5945d26f4e1f403d2d3064ef2dcd11d"
+    },
+    {
+      "library": "dart:convert",
+      "role": 2,
+      "source_blake3": "2b890d39d2cc1c258b188bbfae4a0ecbdfd5fc1ce2dc67611a27a5a6c77bda9d"
+    },
+    {
+      "library": "dart:convert",
+      "role": 2,
+      "source_blake3": "68b567ddd401e5a98070f58dfd89c609d41208ca9c8a7d256ed8841371ff847a"
+    },
+    {
+      "library": "dart:convert",
+      "role": 2,
+      "source_blake3": "7ae2304fbaec0f6254e58119da76230b527915153c2b0f2b883b9908136aeef5"
+    },
+    {
+      "library": "dart:convert",
+      "role": 2,
+      "source_blake3": "7cd6addbd8f09c8fc114adceca71486c3a0c23ff3b78f8be04419b4e03f8dc41"
+    },
+    {
+      "library": "dart:convert",
+      "role": 2,
+      "source_blake3": "9424c2db22ace72d90e77428b2e586a2372a6c89e560e58c8a444e1b453c01f9"
+    },
+    {
+      "library": "dart:convert",
+      "role": 2,
+      "source_blake3": "985dac167cafaca09194972011fdc9207b90e5d45bf4251b8fa2b9a640b1fa0e"
+    },
+    {
+      "library": "dart:convert",
+      "role": 2,
+      "source_blake3": "9df074d94d64c07df47a3a3cb82e1b242f9b4821344860e590cf1c764c6d1cf5"
+    },
+    {
+      "library": "dart:convert",
+      "role": 2,
+      "source_blake3": "ae8151f9c52f1e59a4d54dccfab50db9f8dd8cf13b71c6e4207df241346e97cd"
+    },
+    {
+      "library": "dart:convert",
+      "role": 2,
+      "source_blake3": "bb54ea009537a61b9f68a9cca484a3a33442058ce167625cbee164d98a7f00e3"
+    },
+    {
+      "library": "dart:convert",
+      "role": 2,
+      "source_blake3": "cd5b45705991d2a5a6aa07b9cca46172b57c17a17156a14525d839204e229805"
+    },
+    {
+      "library": "dart:convert",
+      "role": 2,
+      "source_blake3": "fd70a6f09972b873845a66ebe1c8c3a58b0914a3aebcf6260f0a3fda40366f5b"
+    },
+    {
+      "library": "dart:convert",
+      "role": 3,
+      "source_blake3": "c4308b2a9c79e85b87c62c9ab67dba64e19a70bc26615f864c4f8874d2499f62"
+    },
+    {
+      "library": "dart:core",
+      "role": 1,
+      "source_blake3": "d6c39bfeac646d80fd8c42e639dce47b6079cf89cd3253110cad11de7fe048dd"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "0f3e9a9e936a2c9e3d5e6dbfc5da60ef967d58640ee8b3ff253acfab1d48e06a"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "1286fd491333cc21f39d626dfa06fc05915c6f7b6b7b767d788648cb5f0d5de8"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "1531427bbfe800f9d183f39080b2d5c9f2ab8101a61b42093754187acafac3d5"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "1603eb72bd1c2c60764c50ce20cc876f76f2ed033345de688eee1350110bb906"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "1806008bfa6e3a0e17601ebe7dae42e2024aadcc0ea03134f0a0a6634653d483"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "350c2b0db0641b1db2384f8810eebbe060d8e7fc02bb57a39bd749ea911c470f"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "3604925196555cad998ccf43b038af76b62b3684d9c43a90496204beb464f73a"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "372bbe7d27c4a8e5804aa5608ddd81b4c1cedf16448b9409faeea79ebc749bc0"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "3cc1bcceec8f8187b341219cc54f4b36468f5f3ec231ab822fa3b84235c63e8b"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "60256c90404d3b1f7bed960d6caf379ec24135e4206c29245fe61e9a32ed1cf8"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "6669889b7358644bbad53e2d95b5886cb399c8e340c478a6e673cc706de64685"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "6774b2eace5582461df7b003e5517609b79fcd278bcb60756bde8e9bf564a3dc"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "6ad214dc283e01b957684415bbcfc6c91439ed54c582ba5df7bc37d7e53edcab"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "73e1a9e7d626d6e90faf1ff3b5899cfc95cc0f2a117d40cd47c59532cd023743"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "8c43e9339ec2028aaddb835e10cb6a2c2332a7855e53623e451ad0d5bf8336b7"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "90667609bd6ce7f20268c2130a0c0689b51f09f2784355af1dd904e0f72e86ed"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "91f5fc6e76f5802ed256bed9f3a252ff475e464b0b0333e588528f63eccaf7e4"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "9c5b1cf8b3c0ffa912eb258762930e88d8bd47314518c95b9a3071581e9fcb8d"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "9eb0e6a3e76d753490f4c76763872989961ed7eaec03d21fcb3fbc2828d54098"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "a9e1a71cbf279280603b5a731ec15c3eecbf12081c63cec09331f34f59cbf642"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "b695ede1bfff770b5950978679bb145a98e8e34c8818821ac23674bc2a5c75bd"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "bd1d2d0c1031f3656d09ace0e306e36c137d0f967591858a200ec83ce3690408"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "beec0227a6f125dbbd456ec21c97ccff46e23c597c5e4bcb752e952ad94b364f"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "cc8d9a2d7c8df04402c89e8832730f2596b271009146e20e7859596f0faa6559"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "d2d41ccc8a44e1d29d7a4edf6f08ffef75a42b7fb0c04b17c3c888a3fa597755"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "d4438a144f19c16e6094dc862714361361699044751d1c24e66e960576c18584"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "d56b6aa893b23da9b5bafb461e6c9dd1122b764c89c5bb61489f13fd7f6372e0"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "e1ef9c7e4b7cfdb52efbed629e1d81058169bb45267c0eb971375392c925147e"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "e84c40ea89c25580b134010b3d086e351bbc7386dd9be4480c795c379f478e98"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "ebd1b29d6deade16a2d2f9a82a93829a4279a6926c3046cdf077b5e7e2e05d5a"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "eef4bf23d376c2b2389f05300c3dca74ee75961bd6d0835d4f30d491548baaba"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "efa9438ca5327c677b357840b1fc1cafd21bebfee76da7c28cb2a81bffb1cf1d"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "f1a99c8dd738eb0adb9a09e50a4ffa4a220e244a83a33dcfc909d73b6d5fdd6d"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "f8609583d4fc852025a9429c30d1f9fa6599ec196f715ffafa256445f52b268e"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "fd3a94ee04fdd3d9f02b2eee4ea3640022de78436c1e7f26e43dd4269db6d75e"
+    },
+    {
+      "library": "dart:core",
+      "role": 2,
+      "source_blake3": "fe459bea68e34ade1fb88b834733768f480e6bb6d218493d410e80a474efbc74"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "0ae236a9fa7e83938ce82cdf558bf3ff50f9e424667d5f2b80e9c4b156a31d99"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "0ee62867fcd38e9f371786081c646338e2ba4d177bf5724b4639e9a9c0690432"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "14c37fefd5c738063c6fe4cdc50c715a84ce7b349d22bab9dcc468fc665cbc2c"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "1519d0b2643040cc6cdbf0acc66bd23888751029fa4198cf5b0cc643583d6a3c"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "151f259a94f97550b551fe2404c16f9f5e71112c4680f93b8f24668f488b3f7a"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "1a529eb63c23e8107a25d53fa0667d8eb4c7342bfdd2d6ee9d2760d24046d67f"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "358d833cbb6c35c3a5997ea09d1a3dc0971ebc5415c3410d63c5d0cda8e80341"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "3dd57e4c980cc31213815fe5068a88d3313335971a4f48bfc31f3f4d3e267d27"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "45fc0d02acb351df280ca95256e3c907eead60351b021b1041cb097eb7fa88a9"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "4cf0bd26161e1b06317b1d2b3d68470fb6419514e8a20e71ee66bd2ef2f03841"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "4fd1438b95d8a3007129c27f9de60b64659c08869745d49feb0c83ed1b2bbdb8"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "535c8921be2f6b90db983fb28c83c42669b06de8aa547c4ab76e42e2a81d8d71"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "55331d8d3006eadb9f4f50f76a9cdc3b12fbe43b48d5040be747304210b32cd4"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "594aef6d6733a8b2384e99d952d5d6b6a22a479a897a5f96131dce5314f89b3d"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "6365f0390b9d8bfcc12abd28dba457516ca8dc4f814ed0d32f69d3d71abca1c2"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "6657704d1ea7b26f1c2c94bf3abe5904003ab0d8c36ac65c01fe5ef851baf4df"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "674b3e095f305769a089738a4cd8354e3a279d9c9d3cae8cc09a77c9841f01d5"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "6968658504d5d968c06605219768fcc085972fabd2b3e6986bce03a00a48d732"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "71e3aa9b7213f38fb34c7affa9cf76487b99acc954b1f8a59dca58741513b075"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "760df4788d0d979b5ac8c021f45b568069714584b82a9c3f9aab62fc83e4abea"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "7f267047050bf68a90733e8fa56c95cf1a67d51fcea10e0c333ff481dd8ad787"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "86e472cd2771193931f423efdcb7c7f286003510d0ac7b3bc41686f63fc43227"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "8bc7e3e10c199d6b07dc67d0053161202d5fd059865f2d7ba1e17f9d4d529d98"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "91a2df0f13d4eb2370edfc0350bf2bca69bfd2549af3e2890eb863021529b518"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "93f343fbe020d7869189a74bf924a12b4dbcb1eb17e04c63608b01ad137d47f5"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "a2d8e096d28f2b5b6b57a34bb2ad0e2da0e44a3c4f38e11195cfef3726063431"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "b00ab7fb2108ceccc14bcfe72b053cbe7ef44c792d9859c6b72dc56dc00d8349"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "c1a67c3ccf9922bc24872bb306bf01195bb0adee3d0ddb9b82b717a866f41882"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "c8a525b7092fff0e91d133cc86fd5391c60744770071bd9cb813438815833133"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "dae9cae80ece146f109f99dd51823affcaef620cdbd49002f0da5e1f5397773d"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "de243e2624a58fb7c18d47cc7b5bc028b444ff8d0eab6686aa666ccc66a08d31"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "e2ed330a0fac26308b6d1fb52a7812f009213334cfaaac12cb2769bffa79e665"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
+      "source_blake3": "f59b49eaac73567c17d4e81ab772a6e18304ed60c38a5ea8a0af1956c7dc7923"
+    },
+    {
+      "library": "dart:developer",
+      "role": 1,
+      "source_blake3": "30a271b1e8eb50ec196a2e8003f356f106889dfc6a153d36a4c9a39d7ef968f2"
+    },
+    {
+      "library": "dart:developer",
+      "role": 2,
+      "source_blake3": "3bd32537944db91d663e145c7d5613af6cd50c0a84e948b3ad5ce1172979d4fb"
+    },
+    {
+      "library": "dart:developer",
+      "role": 2,
+      "source_blake3": "4308784bb6eadd309612f50dc7d66c33046420a2d426bbbcfea1b3b0b73c8213"
+    },
+    {
+      "library": "dart:developer",
+      "role": 2,
+      "source_blake3": "5b60b3810eb0c2ae80689a8f7577b6444c6fef7dd8762c215d5a6212f85149d0"
+    },
+    {
+      "library": "dart:developer",
+      "role": 2,
+      "source_blake3": "664a6f91f12bfa106b60b12f0838c8bf8ebe202cfdfab521b6930d9aadb908a6"
+    },
+    {
+      "library": "dart:developer",
+      "role": 2,
+      "source_blake3": "b18ce5d8a785e38df1a59f2291eb4a69a00bdffa49362e8a0baff22fdaf79b5b"
+    },
+    {
+      "library": "dart:developer",
+      "role": 2,
+      "source_blake3": "bdf6997b2f94fe087b89a3e3100869e1a267e6131b53a39fc8ca3472f111b783"
+    },
+    {
+      "library": "dart:developer",
+      "role": 3,
+      "source_blake3": "48f146964b00453f575dfed65d901f695d280e344bd6309a1099954d0511eaae"
+    },
+    {
+      "library": "dart:developer",
+      "role": 3,
+      "source_blake3": "49defd408e9ea0ad7ca734e9292bb3e827de18bba6b22b0c09c7b01ec3225d77"
+    },
+    {
+      "library": "dart:developer",
+      "role": 3,
+      "source_blake3": "c9a81c523572891c4b6db68dea2adb0f263cfeec535011de1ffebda0656a7d89"
+    },
+    {
+      "library": "dart:ffi",
+      "role": 1,
+      "source_blake3": "3e0139e18f0907f624f77c52a37dd90770c8dacbf74c70dae15524cab9373974"
+    },
+    {
+      "library": "dart:ffi",
+      "role": 2,
+      "source_blake3": "1d32c02f59f3cbde97fc3a7b257cb8526ced61a65b2024aeb7fdb02e5f41dfb9"
+    },
+    {
+      "library": "dart:ffi",
+      "role": 2,
+      "source_blake3": "4b9db355fcc4ddcfea35d7a2db407e051a528ad37b892b77e0f73a7aaeb0a1fd"
+    },
+    {
+      "library": "dart:ffi",
+      "role": 2,
+      "source_blake3": "5d3146740ebcd354073a3dacecc7da5a5c765c1c955ff5c330607f441402ed9c"
+    },
+    {
+      "library": "dart:ffi",
+      "role": 2,
+      "source_blake3": "896611ef5dfae1837e9b5e45cb17799c6ca2f86a34c40939ec359ebb3874feb2"
+    },
+    {
+      "library": "dart:ffi",
+      "role": 2,
+      "source_blake3": "b0ee86f9c7d908415f59512674e0672a5a718f8830f184ab451d929702b36f8b"
+    },
+    {
+      "library": "dart:ffi",
+      "role": 2,
+      "source_blake3": "b767c7cfd317e2fbfc7612560fa249208c5f32d474f1b5ca3e9ff48348674e92"
+    },
+    {
+      "library": "dart:ffi",
+      "role": 2,
+      "source_blake3": "ce3020669c371b163ba68e4b17ec76a9d4ede40d5271b5b31cc21da28788ef33"
+    },
+    {
+      "library": "dart:ffi",
+      "role": 2,
+      "source_blake3": "e88247471f846280b833196400a735a73b19f21e54d924f4c8d6fbcbd5b2b5ed"
+    },
+    {
+      "library": "dart:ffi",
+      "role": 2,
+      "source_blake3": "ed1ba6b6949aebb1e6643f6564d8cf4c694a8c76a5cdeb459b8915ec49a6012f"
+    },
+    {
+      "library": "dart:ffi",
+      "role": 2,
+      "source_blake3": "fad81fd3c833d124bf13a17914ed82991c0576ef85e6db150292139b1db2a48d"
+    },
+    {
+      "library": "dart:ffi",
+      "role": 3,
+      "source_blake3": "95a38c75c2260bb7a26916b118c1adccbd407a2f45e54e69cee74cf757e68649"
+    },
+    {
+      "library": "dart:ffi",
+      "role": 3,
+      "source_blake3": "a3a59624963b641d90b51f809598a3dbc30af5dc1be8cda6c9bac84823d3d506"
+    },
+    {
+      "library": "dart:ffi",
+      "role": 3,
+      "source_blake3": "a54b3a9a829578f25bb6c08d96437dd7697202cb5bac412ce8e4d37a93df40c4"
+    },
+    {
+      "library": "dart:ffi",
+      "role": 3,
+      "source_blake3": "a78b5e8cc1c77daad20bdc6e3e275c40fcef40a99736a83efd33d731cb443cd5"
+    },
+    {
+      "library": "dart:ffi",
+      "role": 3,
+      "source_blake3": "accbf2ea4abf8611d2f4e48b5cc643026d168051828b3d979da3b4ad10e30a0f"
+    },
+    {
+      "library": "dart:ffi",
+      "role": 3,
+      "source_blake3": "ae88fae6dce1e61e12ef11fac665b97754a805264feab4ad0acf4e03994a1637"
+    },
+    {
+      "library": "dart:io",
+      "role": 1,
+      "source_blake3": "f51f74308a2b24c9923dceb69a739510201b39796af0b10112ad106de7bf657e"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "00ff7c8ee0b7ae92441f8bc8661781378c5f19a6822798cd5aa2b060dd730fb9"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "0282c75f57de3410f33ad87c84fbcac68a6acc1523a457d348fc1b724a3d9bd4"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "0714d51f950e0fef816cb0f163cd33b3c9b4eab9f79971704cc11477ce4d0452"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "0a3e8ede6b6f1917d77b4e0cd10a82f9dd9f3cd23327422e49aff2a05dcc4e27"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "2b9b838d44f60bb8c2eed344371b21d9dd300909ab5c92b097fb271515007b9c"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "2d9fa41ea2bbeedfbe98b9f7f2b41453c0be6d045030c3ada7e642d00fb58624"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "30b23798d2b0418a73b6c2c7d54a3aad1f806b24436bd34c4f68ebd2f3c000a5"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "3fa8cb9c489e0b4663e623fcac50b8bfe04f6fa41bd48eae30ff2f6dd90c7a1c"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "41e4076369b1c921dc6e2577314ac0fbce7ab3923f06a86d2c74ce861a791838"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "49d08410ecbfcf8b0eba21b799aa7bfe638450a143a0de23ce01c9013d1b051f"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "4f18cbb10d96acf5dc63e3d38a2c95d7c3bcbf53cff4d06ab8d181791002886b"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "54bb0a3ac1b15a0fa1ed27d5194c9eda03db6e48f2ec29cdf027a3cd80c98696"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "572c6ac7968a93345011b4e576bc1871042272de4439bcfd5a402ad1c62d77a1"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "5b9877cb49223272b8d9cbc85c1e67be54c8c28bbeee39a9ae405f8ead607e5c"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "63abafdf10e088609740610c0676530b3ddb7fed47a74a673d09386c52212211"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "799fcee89e279b1ca01cca5d269264514f75fa0869c2536c4041d174f6ac352f"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "87e8ce370cb74834de43051fb199c5a728c4e6641ac523ae9303fe19e77c05c9"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "8be3aa9bc2083e38efb3867ce0c02f963a9750d1c98abcc391e08d3845e5a39e"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "8e300cd29d7c8f55f00cc98d9324745e2338366e835b01cdad016990751fdd3f"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "a4f4e66137f72d12cd243ccd0c32caef1664b8469de77e69a7e23a4b8c912bd7"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "a9fa3821103e0e78838d732064dc277c2e6830094381b4769aa7bb4cbe81e6ef"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "e1324b009af6aa26d4df314215f79ae822cfa8bf1ab120edbe9334dc86a6e94d"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "e5a61ccb1ee36fc2586c03ec64da48683221a4518c79e296a945bdc80b527a08"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "e847af11a6a74839bdc014b0d512ab1709f9b11f31fa13e6d5c50e3b988c080a"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "f9096928a0e14d82460d3860c26f7f2fc522393b9a2541bf78d4b0b25047378c"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "fa703f3ecf458b2dda0ab5b10ae7ebf33feffcc1757b5386f1bb714e9f5bbc57"
+    },
+    {
+      "library": "dart:io",
+      "role": 2,
+      "source_blake3": "fc48affdaa8a23bf158a9f195afb5f0097502b6c2d462d21a6ab2cfd4577aef6"
+    },
+    {
+      "library": "dart:io",
+      "role": 3,
+      "source_blake3": "0771e7966234c4667df5402a2b1f4665d19c34defae4dbb759d35f05b630d6d9"
+    },
+    {
+      "library": "dart:io",
+      "role": 3,
+      "source_blake3": "1384a39bad9765a3ed5ed780928f4739804e246acbd5fcaab003cbb91d5a4e42"
+    },
+    {
+      "library": "dart:io",
+      "role": 3,
+      "source_blake3": "1ddb997eb3c8e18786f71433ca1f5aa8d2453561d16d3bc6cd8df7b512e4469e"
+    },
+    {
+      "library": "dart:io",
+      "role": 3,
+      "source_blake3": "3183caef6aec0028c7acc743d3a57979fb4906af7ca47ae619ae752bd3263d31"
+    },
+    {
+      "library": "dart:io",
+      "role": 3,
+      "source_blake3": "36670208fd7697a3e4c2f5d37e256802e2dc689eb116f3da2dd2127077772381"
+    },
+    {
+      "library": "dart:io",
+      "role": 3,
+      "source_blake3": "4b61273163d62b50b1926236b3ac39ef8404f6c7c93d8f73848d27d6670c5845"
+    },
+    {
+      "library": "dart:io",
+      "role": 3,
+      "source_blake3": "628e85115173d7a3b943302ab6f174cce44a4b71bd0255dc03e70b161ddb5a74"
+    },
+    {
+      "library": "dart:io",
+      "role": 3,
+      "source_blake3": "81dffbffa9dd66cac95523e9056e5a41adf1158b9a206e32854c4452c5d1fe5e"
+    },
+    {
+      "library": "dart:io",
+      "role": 3,
+      "source_blake3": "8443bc05102c633d883dc2ad9c00caca73318a32a0e3e642e891ccb0f64e1581"
+    },
+    {
+      "library": "dart:io",
+      "role": 3,
+      "source_blake3": "91f5c5852af40226213471d6c9b33f420b6c67c61ad8be9157ae98d99c0ea705"
+    },
+    {
+      "library": "dart:io",
+      "role": 3,
+      "source_blake3": "d47a83ad430a92881f82268d8f14b3bf829ee86d9adea8f5a0540ea80809943d"
+    },
+    {
+      "library": "dart:io",
+      "role": 3,
+      "source_blake3": "d790313602315cfbeac971d0ebe7549b228135ea820aff5c1ccca673bdea7b8d"
+    },
+    {
+      "library": "dart:io",
+      "role": 3,
+      "source_blake3": "ea36a44f693c56317532fa553dd1a14b288cfda297f9927b2c4456213251105c"
+    },
+    {
+      "library": "dart:io",
+      "role": 3,
+      "source_blake3": "fbf368f1ab32fc5fb5f88b7fae91f6fb8cabcf214e23509c6dda4dd9dc8afb5a"
+    },
+    {
+      "library": "dart:isolate",
+      "role": 1,
+      "source_blake3": "8d65399bc7101ff37dbd151ea44eb996c2d227a053dabf8784686cd06cca1dd4"
+    },
+    {
+      "library": "dart:isolate",
+      "role": 2,
+      "source_blake3": "ac19ecf29e176419e0fc599584b3869a53fd0a2a7691d9716058fdff93d3ba7f"
+    },
+    {
+      "library": "dart:isolate",
+      "role": 3,
+      "source_blake3": "473cf2566aafaac4af85e91d37283a475f3c0fccba4fae23d30d1bd37a622a86"
+    },
+    {
+      "library": "dart:isolate",
+      "role": 3,
+      "source_blake3": "607d8e5a293d69439c6d0056fd2b27877e8b8d94d7611def4a26f6c93c6410fd"
+    },
+    {
+      "library": "dart:math",
+      "role": 1,
+      "source_blake3": "fb206325e3e0d879e9f1be91c4cfa7846983073a512ec224e6c2b4b56731ccbd"
+    },
+    {
+      "library": "dart:math",
+      "role": 2,
+      "source_blake3": "bbc22e3dcc12cd8fadedfde8101fb70b0b44071808416bfee18f1757f22cafb9"
+    },
+    {
+      "library": "dart:math",
+      "role": 2,
+      "source_blake3": "c4c3cada52d6d28c5bdc8d25d6b32792116ff0895c4a5afe4c6619f4a57addcb"
+    },
+    {
+      "library": "dart:math",
+      "role": 2,
+      "source_blake3": "e6f92f827fffaaf4411f61159c40912f4420b8d8fe39d75bcbf259d4fbf1f7bd"
+    },
+    {
+      "library": "dart:math",
+      "role": 3,
+      "source_blake3": "0be28a58e6287d1afc4dd9086d386bb651ceb5e973543ed3002e7d807aa5a56b"
+    },
+    {
+      "library": "dart:mirrors",
+      "role": 1,
+      "source_blake3": "ddfc33a34f8c782f73313bec0a675ac32a9babc049133fd320ae202022b38284"
+    },
+    {
+      "library": "dart:mirrors",
+      "role": 3,
+      "source_blake3": "68e3b1f2719bfc3496d411e8d2bf8fa0a8663d098fda2777b8ed90e87da478e7"
+    },
+    {
+      "library": "dart:nativewrappers",
+      "role": 1,
+      "source_blake3": "f02fbbb86130723f69498ac54c1d19341b31eb2842636653dac33d86976e502d"
+    },
+    {
+      "library": "dart:typed_data",
+      "role": 1,
+      "source_blake3": "5be1ec672b9e402fa9605b2c6977bcba752a573369c05952d2587d93c1b274ad"
+    },
+    {
+      "library": "dart:typed_data",
+      "role": 3,
+      "source_blake3": "9cfa85654517ea8102f109c5ea157ea0def2de0b78e444feb0572f8a5ecf6fa6"
+    }
+  ]
+}

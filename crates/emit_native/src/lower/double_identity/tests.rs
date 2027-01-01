@@ -11,10 +11,17 @@ fn with_entry_context(
     edit: Option<(&str, &str, &str)>,
     action: impl FnOnce(&mut Context),
 ) {
+    let sdk = crate::sdk_module::load_native_sdk(crate::sdk_tests()).unwrap();
+    with_sdk_context(sdk, entry, edit, action);
+}
+fn with_sdk_context(
+    sdk: dartforge_elements::sdk::SdkLayout,
+    entry: &Path,
+    edit: Option<(&str, &str, &str)>,
+    action: impl FnOnce(&mut Context),
+) {
     let temporary = tempfile::tempdir().unwrap();
-    let mut sdk = crate::sdk_module::sdk_sources_layout(
-        crate::sdk_module::load_native_sdk(crate::sdk_tests()).unwrap(),
-    );
+    let mut sdk = crate::sdk_module::sdk_sources_layout(sdk);
     if let Some((file, old, new)) = edit {
         let original = sdk.root.join(file);
         let selected = sdk.replacements.get(&original).unwrap_or(&original);
@@ -256,45 +263,113 @@ fn actual_format_widened_booleans_preserve_all_eight_checked_return_rewrites() {
     }).unwrap().join().unwrap();
 }
 
+/// The list of the selected SDK sources of a program that imports every library.
+fn selected_manifest(ctx: &Context, baseline: &str) -> serde_json::Value {
+    let core = selected_sdk::core_fingerprint(ctx).expect("canonical core relation proof");
+    let mut units = Vec::new();
+    for unit in &ctx.program.units {
+        let library = ctx.program.library(unit.library);
+        if !library.is_sdk {
+            continue;
+        }
+        let role = match unit.role {
+            dartforge_elements::model::UnitRole::Library => 1,
+            dartforge_elements::model::UnitRole::Part => 2,
+            dartforge_elements::model::UnitRole::Patch => 3,
+            _ => panic!("baseline must not contain augmentation"),
+        };
+        assert!(unit.skipped.is_empty());
+        units.push(serde_json::json!({
+            "library": library.uri,
+            "role": role,
+            "source_blake3": blake3::hash(unit.source.as_bytes()).to_hex().to_string(),
+        }));
+    }
+    units.sort_by_cached_key(|u| u.to_string());
+    serde_json::json!({"schema": 1, "baseline": baseline, "core_fingerprint": core, "units": units})
+}
+
+/// The selected sources of `sdk` are those of the list `reviewed`, or the list
+/// goes to the file of `DARTFORGE_SELECTED_SDK_REVIEW_OUTPUT`.
+fn check_selected_sources(sdk: dartforge_elements::sdk::SdkLayout, baseline: &str, reviewed: &str) {
+    let temporary = tempfile::tempdir().unwrap();
+    let entry = temporary.path().join("main.dart");
+    let mut source = String::new();
+    for name in crate::sdk_module::SOURCE_LIBRARIES {
+        source.push_str(&format!("import 'dart:{name}';\n"));
+    }
+    source.push_str("void main() {}\n");
+    std::fs::write(&entry, source).unwrap();
+    with_sdk_context(sdk, &entry, None, |ctx| {
+        let manifest = selected_manifest(ctx, baseline);
+        if let Some(output) = std::env::var_os("DARTFORGE_SELECTED_SDK_REVIEW_OUTPUT") {
+            let output = PathBuf::from(output);
+            assert!(output.starts_with("/Volumes/ssd_dock/"));
+            let text = serde_json::to_string_pretty(&manifest).unwrap() + "\n";
+            std::fs::write(output, text).unwrap();
+        } else {
+            let reviewed: serde_json::Value = serde_json::from_str(reviewed).unwrap();
+            assert_eq!(
+                manifest, reviewed,
+                "full gate validates the reviewed baseline without writing any source"
+            );
+            assert!(selected_sdk::trusted_sources(ctx));
+            assert!(selected_sdk::canonical_hash_binding(ctx));
+        }
+    });
+}
+
 #[test]
 #[ignore = "Writes a reviewable selected SDK baseline manifest to an explicit SSD output"]
 fn dump_selected_sdk_baseline_for_review() {
-    std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
-        let temporary = tempfile::tempdir().unwrap();
-        let entry = temporary.path().join("main.dart");
-        let mut source = String::new();
-        for name in crate::sdk_module::SOURCE_LIBRARIES { source.push_str(&format!("import 'dart:{name}';\n")); }
-        source.push_str("void main() {}\n");
-        std::fs::write(&entry, source).unwrap();
-        with_entry_context(&entry, None, |ctx| {
-            let core = selected_sdk::core_fingerprint(ctx).expect("canonical core relation proof");
-            let mut units = Vec::new();
-            for unit in &ctx.program.units {
-                let library = ctx.program.library(unit.library);
-                if !library.is_sdk { continue; }
-                let role = match unit.role {
-                    dartforge_elements::model::UnitRole::Library => 1,
-                    dartforge_elements::model::UnitRole::Part => 2,
-                    dartforge_elements::model::UnitRole::Patch => 3,
-                    _ => panic!("baseline must not contain augmentation"),
-                };
-                assert!(unit.skipped.is_empty());
-                units.push(serde_json::json!({"library":library.uri,"role":role,"source_blake3":blake3::hash(unit.source.as_bytes()).to_hex().to_string()}));
-            }
-            units.sort_by_cached_key(|u| u.to_string());
-            let manifest = serde_json::json!({"schema":1,"baseline":"Reviewed SDK3.6.2 selected sources with DartForge native overlays; no version/path check substitutes these content hashes.","core_fingerprint":core,"units":units});
-            if let Some(output) = std::env::var_os("DARTFORGE_SELECTED_SDK_REVIEW_OUTPUT") {
-                let output = PathBuf::from(output);
-                assert!(output.starts_with("/Volumes/ssd_dock/"));
-                std::fs::write(output, serde_json::to_string_pretty(&manifest).unwrap() + "\n").unwrap();
-            } else {
-                let reviewed: serde_json::Value = serde_json::from_str(include_str!("selected_sdk_manifest.json")).unwrap();
-                assert_eq!(manifest, reviewed, "full gate validates the reviewed baseline without writing any source");
-                assert!(selected_sdk::trusted_sources(ctx));
-                assert!(selected_sdk::canonical_hash_binding(ctx));
-            }
-        });
-    }).unwrap().join().unwrap();
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            check_selected_sources(
+                crate::sdk_module::load_native_sdk(crate::sdk_tests()).unwrap(),
+                "Reviewed SDK3.6.2 selected sources with DartForge native overlays; no version/path check substitutes these content hashes.",
+                include_str!("selected_sdk_manifest.json"),
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// The same for 3.14.5, and the premises of the optimizations hold with it.
+#[test]
+fn the_sources_of_3_14_are_the_reviewed_ones() {
+    let Some(lib) = std::env::var_os("DARTFORGE_SDK_LIB_3_14") else {
+        eprintln!("DARTFORGE_SDK_LIB_3_14 not set; test skipped");
+        return;
+    };
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let sdk = || crate::sdk_module::load_overlaid_sdk(Path::new(&lib)).unwrap();
+            check_selected_sources(
+                sdk(),
+                "Reviewed SDK3.14.5 selected sources with DartForge native overlays; no version/path check substitutes these content hashes.",
+                include_str!("selected_sdk_manifest_3_14.json"),
+            );
+            with_sdk_context(sdk(), &fixture(), None, |ctx| {
+                assert!(certified(ctx));
+                assert!(crate::lower::primitive_clamp::certify(ctx));
+                assert!(crate::lower::primitive_multiply::certify(ctx));
+            });
+            let edit = (
+                "_internal/vm/lib/double.dart",
+                "external int get hashCode;",
+                "int get hashCode => 1;",
+            );
+            with_sdk_context(sdk(), &fixture(), Some(edit), |ctx| {
+                assert!(!selected_sdk::trusted_sources(ctx));
+                assert!(!certified(ctx));
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]

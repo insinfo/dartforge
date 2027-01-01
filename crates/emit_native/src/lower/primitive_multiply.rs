@@ -8,35 +8,37 @@ use dartforge_frontend::ast::BinaryOp;
 const INTEGER: &str = include_str!("../../../../native_sdk/core/integers.dart");
 const DOUBLE: &str = include_str!("../../../../native_sdk/core/double.dart");
 
-fn certify(ctx: &Context) -> bool {
+pub(super) fn certify(ctx: &Context) -> bool {
     if !super::double_identity::reviewed_selected_sources(ctx) {
         return false;
     }
     let Some(core) = ctx.program.core else {
         return false;
     };
+    let integer = super::double_identity::selected_text(ctx, "integers.dart", INTEGER);
+    let double = super::double_identity::selected_text(ctx, "double.dart", DOUBLE);
     for (owner, source, physical, methods) in [
         (
             "_IntegerImplementation",
-            INTEGER,
+            integer,
             None,
             &["*", "_mulFromInteger", "toDouble"][..],
         ),
         (
             "_Smi",
-            INTEGER,
+            integer,
             Some(dartforge_runtime::layout::cid::SMI),
             &[][..],
         ),
         (
             "_Mint",
-            INTEGER,
+            integer,
             Some(dartforge_runtime::layout::cid::MINT),
             &[][..],
         ),
         (
             "_Double",
-            DOUBLE,
+            double,
             Some(dartforge_runtime::layout::cid::DOUBLE),
             &["*", "_mul", "_mulFromInteger", "toDouble"][..],
         ),
@@ -88,9 +90,9 @@ fn certify(ctx: &Context) -> bool {
         }
     }
     for (native, owner, source) in [
-        ("Integer_mulFromInteger", "_IntegerImplementation", INTEGER),
-        ("Double_mul", "_Double", DOUBLE),
-        ("Double_doubleFromInteger", "_Double", DOUBLE),
+        ("Integer_mulFromInteger", "_IntegerImplementation", integer),
+        ("Double_mul", "_Double", double),
+        ("Double_doubleFromInteger", "_Double", double),
     ] {
         let mut count = 0;
         for function in &ctx.program.functions {

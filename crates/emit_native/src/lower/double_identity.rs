@@ -4,6 +4,7 @@ use dartforge_elements::model::{Element, FunctionElementId, FunctionKind, Functi
 use std::collections::HashSet;
 
 mod selected_sdk;
+pub(super) use selected_sdk::selected_text;
 
 const DOUBLE: &str = include_str!("../../../../native_sdk/core/double.dart");
 const IDENTICAL: &str = include_str!("../../../../native_sdk/core/identical_patch.dart");
@@ -23,6 +24,7 @@ pub(super) fn certified(ctx: &Context) -> bool {
     if library.uri != "dart:core" || !library.is_sdk {
         return false;
     }
+    let double = selected_text(ctx, "double.dart", DOUBLE);
     let selected = |id: FunctionElementId, owner, name, kind, expected: &str| {
         let mut id = id;
         let mut seen = HashSet::new();
@@ -61,7 +63,7 @@ pub(super) fn certified(ctx: &Context) -> bool {
         return false;
     };
     if class.library != core
-        || ctx.program.unit(decl.unit).source != DOUBLE
+        || ctx.program.unit(decl.unit).source != double
         || !class.mixins.is_empty()
         || !class.mixin_classes.is_empty()
         || !class.shadowed_instance_members.is_empty()
@@ -75,7 +77,7 @@ pub(super) fn certified(ctx: &Context) -> bool {
         let Some(&f) = class.instance_members.get(&symbol) else {
             return false;
         };
-        if !selected(f, Some(cid), symbol, FunctionKind::Getter, DOUBLE) {
+        if !selected(f, Some(cid), symbol, FunctionKind::Getter, double) {
             return false;
         }
     }
