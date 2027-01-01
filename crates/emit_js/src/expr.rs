@@ -7792,7 +7792,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         // `a?.b op= v`, `a?.b[i]++`: the null-aware receivers short-circuit
         // the whole read-modify-write.
         let saved = std::mem::take(&mut self.compound_guards);
+        // The receiver that an outer `x[i] op= v` has emitted waits for its index,
+        // and is not of the `i++` inside, which may not run.
+        let outer = std::mem::take(&mut self.pending_prefix);
         let (js, ty) = self.emit_compound_inner(target, bop, value, literal, prefix, node);
+        self.pending_prefix = outer;
         let guards = std::mem::replace(&mut self.compound_guards, saved);
         if guards.is_empty() {
             return (js, ty);
