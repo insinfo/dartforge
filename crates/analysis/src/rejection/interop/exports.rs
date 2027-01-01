@@ -25,8 +25,9 @@ enum Status {
 #[derive(Default)]
 pub(super) struct Exports {
     status: HashMap<ClassId, Rc<Status>>,
-    /// The classes with an exportable member that has the annotation.
-    marked: HashSet<ClassId>,
+    /// The classes with an annotated member, and whether the last one may be
+    /// exported: it decides, as in the SDK.
+    marked: HashMap<ClassId, bool>,
     /// The extensions of each `@staticInterop` class of the program.
     extensions: Option<HashMap<ClassId, Vec<ExtensionId>>>,
 }
@@ -58,7 +59,9 @@ impl Checks<'_> {
             };
             let of_type = class.filter(|c| self.program.class(*c).kind == ClassKind::ExtensionType);
             if self.is_exportable(m) && extension.is_none() && of_type.is_none() {
-                self.exports.marked.extend(class);
+                if let Some(c) = class {
+                    self.exports.marked.insert(c, true);
+                }
                 continue;
             }
             // `new C()` has no name, and SDK 3.6.2 accepts it.
@@ -88,7 +91,7 @@ impl Checks<'_> {
                 self.report(unit, span, format!("Member '{name}' is not a concrete instance member or declares type parameters, and therefore can't be exported."));
             }
             if let Some(c) = class {
-                self.exports.status.insert(c, Rc::new(Status::Wrong));
+                self.exports.marked.insert(c, false);
             }
         }
         for &c in &index.library_classes[l] {
@@ -214,10 +217,14 @@ impl Checks<'_> {
             return s.clone();
         }
         let of_class = self.class_marks(c).has(EXPORT);
-        let status = if of_class || self.exports.marked.contains(&c) {
-            self.exported(c)
-        } else {
+        let marked = self.exports.marked.get(&c).copied();
+        let status = if !of_class && marked != Some(true) {
             Status::NotMarked
+        } else {
+            match self.exported(c) {
+                Status::Exportable(_) if marked == Some(false) => Status::Wrong,
+                s => s,
+            }
         };
         let status = Rc::new(status);
         self.exports.status.insert(c, status.clone());
@@ -245,6 +252,9 @@ impl Checks<'_> {
         }
         let class = self.name(self.program.class(c).name).to_string();
         let (unit, span) = self.class_place(c);
+        if !self.class_marks(c).export.is_empty() {
+            self.warn(unit, span, &format!("The value in the `@JSExport` annotation on the class or mixin '{class}' will be ignored."));
+        }
         let mut wrong = false;
         for (name, members) in &exports {
             let fine = match members[..] {

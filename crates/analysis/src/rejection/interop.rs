@@ -11,7 +11,7 @@
 //! ([`Checks::newer`]).
 
 use super::Analyzed;
-use dartforge_diagnostics::{Diagnostic, Span};
+use dartforge_diagnostics::{Diagnostic, Severity, Span};
 use dartforge_elements::model::{
     ClassId, ClassKind, Element, ExtensionId, FunctionElementId, FunctionKind, FunctionRef,
     LibraryId, Program, UnitId, UnitRole, VariableId, VariableRef,
@@ -171,6 +171,9 @@ fn is_interop(uri: &str) -> bool {
     )
 }
 
+/// A named parameter: its name, its type and whether it is `required`.
+type Named = (String, TypeId, bool);
+
 impl Checks<'_> {
     fn name(&self, s: dartforge_intern::SymbolId) -> &str {
         self.engine.interner.resolve(s)
@@ -184,14 +187,25 @@ impl Checks<'_> {
         &self.program.library(l).uri
     }
 
+    /// `t` in a message.
     fn text(&self, t: TypeId) -> String {
-        self.table().format(t, self.engine.interner, self.program)
+        let (interner, program) = (self.engine.interner, self.program);
+        self.table()
+            .format_in_cfe_message(t, interner, program, self.newer)
     }
 
     fn report(&mut self, unit: UnitId, span: Span, message: impl std::fmt::Display) {
         let error = dartforge_types::codes::LANGUAGE_ERROR;
         self.found
             .push((unit, Diagnostic::new(format!("{error}{message}"), span)));
+    }
+
+    /// What the SDK says of a program that it accepts.
+    fn warn(&mut self, unit: UnitId, span: Span, message: &str) {
+        self.report(unit, span, message);
+        if let Some((_, d)) = self.found.last_mut() {
+            d.severity = Severity::Warning;
+        }
     }
 
     /// `createJSInteropWrapper` of SDK 3.14 has a second parameter, of the
@@ -428,6 +442,26 @@ impl Checks<'_> {
                 let MemberKind::Constructor(k) = &node.kind else {
                     return Some((unit, node.span));
                 };
+                let source = &self.program.unit(unit).source;
+                let Span { start, end } = k.class_name.span;
+                // In `factory C(`, the class name of the node is the keyword.
+                if source.get(start..end) == Some("factory") {
+                    let rest = &source[end..];
+                    let at = end + rest.len() - rest.trim_start().len();
+                    let name = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+                    let after = source[at..]
+                        .find(|c| !name(c))
+                        .map_or(source.len(), |n| at + n);
+                    if after > at {
+                        return Some((
+                            unit,
+                            Span {
+                                start: at,
+                                end: after,
+                            },
+                        ));
+                    }
+                }
                 Some((unit, k.class_name.span))
             }
             FunctionRef::None => None,
@@ -594,11 +628,12 @@ impl Checks<'_> {
         &mut self,
         ret: TypeId,
         positional: &[TypeId],
-        named: &[(String, TypeId)],
+        named: &[Named],
     ) -> Option<String> {
         let mut wrong = false;
         let mut show = |c: &mut Self, prefix: String, t: TypeId| {
-            let text = prefix + &c.text(t);
+            let (interner, program) = (c.engine.interner, c.program);
+            let text = prefix + &c.table().format_in_kernel(t, interner, program);
             if c.allowed(t) {
                 text
             } else {
@@ -611,9 +646,14 @@ impl Checks<'_> {
             .map(|t| show(self, String::new(), *t))
             .collect();
         if !named.is_empty() {
+            let mut named: Vec<&Named> = named.iter().collect();
+            named.sort_by(|a, b| a.0.cmp(&b.0));
             let named: Vec<String> = named
-                .iter()
-                .map(|(n, t)| show(self, format!("{n}: "), *t))
+                .into_iter()
+                .map(|(n, t, required)| {
+                    let required = if *required { "required " } else { "" };
+                    show(self, format!("{required}{n}: "), *t)
+                })
                 .collect();
             parameters.push(format!("{{{}}}", named.join(", ")));
         }
@@ -920,14 +960,12 @@ impl Checks<'_> {
             .filter(|p| p.kind != ParameterKind::Named)
             .map(|p| p.ty)
             .collect();
-        let named: Vec<(String, TypeId)> = (data.parameters.iter())
+        let named: Vec<Named> = (data.parameters.iter())
             .filter(|p| p.kind == ParameterKind::Named)
             .map(|p| {
                 let n = p.external_name.or(p.name);
-                (
-                    n.map_or_else(String::new, |n| self.name(n).to_string()),
-                    p.ty,
-                )
+                let n = n.map_or_else(String::new, |n| self.name(n).to_string());
+                (n, p.ty, p.required)
             })
             .collect();
         if in_class && constructor {
@@ -988,6 +1026,18 @@ impl Checks<'_> {
         }
         if !self.is_typed((f.extension, f.class), &marks, &class, library) {
             return;
+        }
+        // `_checkNoParamInitializersForStaticInterop`.
+        let defaults: Vec<Span> = (self.parameters(id).unwrap_or(&[]).iter())
+            .filter(|p| p.default_value.is_some())
+            .map(|p| p.name.map_or(p.span, |n| n.span))
+            .collect();
+        for p in defaults {
+            self.warn(
+                unit,
+                p,
+                "Initializers for parameters are ignored on static interop external functions.",
+            );
         }
         let returned = data.return_type;
         match f.kind {
@@ -1144,25 +1194,26 @@ impl Checks<'_> {
         }
     }
 
-    /// The name of the first parameter of `f`, named or positional.
-    fn parameter_span(&self, f: FunctionElementId, named: bool) -> Option<Span> {
-        let parameters: &[ast::Parameter] = match self.program.function(f).node {
-            FunctionRef::Function { unit, function } => self
-                .program
-                .unit(unit)
-                .ast
-                .function(function)
-                .parameters
-                .as_deref()?,
+    /// The written parameters of `f`.
+    fn parameters(&self, f: FunctionElementId) -> Option<&[ast::Parameter]> {
+        let program = self.program;
+        match program.function(f).node {
+            FunctionRef::Function { unit, function } => {
+                (program.unit(unit).ast.function(function).parameters).as_deref()
+            }
             FunctionRef::Constructor { unit, member } => {
-                match &self.program.unit(unit).ast.member(member).kind {
-                    MemberKind::Constructor(k) => &k.parameters,
-                    _ => return None,
+                match &program.unit(unit).ast.member(member).kind {
+                    MemberKind::Constructor(k) => Some(&k.parameters),
+                    _ => None,
                 }
             }
-            FunctionRef::None => return None,
-        };
-        (parameters.iter())
+            FunctionRef::None => None,
+        }
+    }
+
+    /// The name of the first parameter of `f`, named or positional.
+    fn parameter_span(&self, f: FunctionElementId, named: bool) -> Option<Span> {
+        (self.parameters(f)?.iter())
             .find(|p| (p.kind == ParameterKind::Named) == named)
             .map(|p| p.name.map_or(p.span, |n| n.span))
     }
@@ -1189,14 +1240,15 @@ impl Checks<'_> {
         // The names that refer to a member of interop, and whether each one is
         // what a call calls.
         let mut torn: Vec<(ExprId, FunctionElementId)> = Vec::new();
+        let constants = Constants::new(self, unit);
         for (i, e) in u.ast.exprs.iter().enumerate() {
             let id = ExprId(i as u32);
-            if matches!(e.kind, ExprKind::InstanceCreation { .. }) {
+            if let ExprKind::InstanceCreation { ty, .. } = e.kind {
                 if let Some(t) = body.get_type(id)
                     && let Type::Interface { class, .. } = *self.table().get(t)
                     && let Some(Resolved::Constructor(f)) = body.get_resolved(id)
                 {
-                    self.synthetic(*f, class, unit, e.span);
+                    self.synthetic(*f, class, unit, created_class(program, unit, ty));
                 }
                 continue;
             }
@@ -1218,7 +1270,9 @@ impl Checks<'_> {
                 _ => continue,
             };
             if let Some(c) = class {
-                self.synthetic(f, c, unit, self.name_span(unit, id));
+                for span in self.reference_spans(unit, id, f, &constants) {
+                    self.synthetic(f, c, unit, span);
+                }
             }
             if program.function(f).external || self.is_special(f) {
                 torn.push((id, f));
@@ -1261,10 +1315,15 @@ impl Checks<'_> {
             ) {
                 continue;
             }
-            let span = self.name_span(unit, id);
             match (self.is_special(f), called.get(&id)) {
-                (true, call) => self.special(f, id, call.copied(), unit, span),
-                (false, None) => self.tear_off(f, unit, span),
+                (true, call) => {
+                    self.special(f, id, call.copied(), unit, self.name_span(unit, id));
+                }
+                (false, None) => {
+                    for span in self.reference_spans(unit, id, f, &constants) {
+                        self.tear_off(f, unit, span);
+                    }
+                }
                 (false, Some(_)) => {}
             }
         }
@@ -1276,6 +1335,159 @@ impl Checks<'_> {
             ExprKind::Property { name, .. } | ExprKind::DotShorthand { name, .. } => name.span,
             _ => e.span,
         }
+    }
+
+    /// Where the SDK reports the reference `e` to `f`: a constructor at its class
+    /// and anything else at its name; in the value of a local constant, which
+    /// Kernel does not keep, at each use of the constant. Nowhere for a
+    /// constructor through a generic alias that is more than another name of the
+    /// class: its tear-off is a function of the alias.
+    fn reference_spans(
+        &self,
+        unit: UnitId,
+        e: ExprId,
+        f: FunctionElementId,
+        constants: &Constants,
+    ) -> Vec<Span> {
+        let ast = &self.program.unit(unit).ast;
+        let Some(body) = self.engine.body.units.get(unit.0 as usize) else {
+            return Vec::new();
+        };
+        let constructor = matches!(
+            self.program.function(f).kind,
+            FunctionKind::Constructor | FunctionKind::SyntheticConstructor
+        );
+        let mut span = self.name_span(unit, e);
+        if constructor && let ExprKind::Property { target, .. } = ast.expr(e).kind {
+            if let Some(Resolved::Element(Element::Typedef(t))) = body.get_resolved(target) {
+                let alias = &self.outline.typedefs[t.0 as usize];
+                if !alias.type_params.is_empty() && !alias.proper_rename {
+                    return Vec::new();
+                }
+            }
+            let mut class = target;
+            while let ExprKind::TypeArguments { target, .. } = ast.expr(class).kind {
+                class = target;
+            }
+            span = self.name_span(unit, class);
+        }
+        if (constants.compared.iter()).any(|c| contains(*c, span)) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut left = vec![span];
+        while let Some(span) = left.pop() {
+            let value = (constants.values.iter())
+                .filter(|(value, _)| contains(*value, span))
+                .max_by_key(|(value, _)| value.end - value.start);
+            match value {
+                None => out.push(span),
+                // The value itself, and not a part of it, has its own place.
+                Some((_, Shown::At(place))) => out.push(*place),
+                Some((value, Shown::AtTheUsesOf(name))) => {
+                    // A use comes after the value, so that this ends.
+                    let mut uses: Vec<Span> = (body.local_declarations.iter())
+                        .filter(|(_, declaration)| *declaration == name)
+                        .map(|(use_, _)| ast.expr(*use_).span)
+                        .filter(|use_| use_.start >= value.end)
+                        .collect();
+                    // An object or a collection is only looked into once.
+                    let whole = self.program.unit(unit).source.get(value.start..value.end);
+                    if whole.is_some_and(|text| text.trim_end().ends_with([')', ']', '}'])) {
+                        uses.sort_by_key(|u| u.start);
+                        uses.truncate(1);
+                    }
+                    left.extend(uses);
+                }
+            }
+        }
+        out
+    }
+
+    /// The place of the constant expression `e` in Kernel.
+    fn constant_place(&self, unit: UnitId, e: ExprId) -> Span {
+        let u = self.program.unit(unit);
+        let (ast, source) = (&u.ast, &u.source);
+        let node = ast.expr(e);
+        // The first `token` from `from` on.
+        let token = |from: usize, token: char| {
+            let start = source[from..].find(token).map_or(from, |n| from + n);
+            Span {
+                start,
+                end: start + token.len_utf8(),
+            }
+        };
+        match &node.kind {
+            ExprKind::Parenthesized(inner) => self.constant_place(unit, *inner),
+            ExprKind::Conditional { condition, .. } => token(ast.expr(*condition).span.end, '?'),
+            ExprKind::List {
+                const_: false,
+                type_args,
+                ..
+            } => token(
+                (type_args.last()).map_or(node.span.start, |t| ast.ty(*t).span.end),
+                '[',
+            ),
+            ExprKind::SetOrMap {
+                const_: false,
+                type_args,
+                ..
+            } => token(
+                (type_args.last()).map_or(node.span.start, |t| ast.ty(*t).span.end),
+                '{',
+            ),
+            ExprKind::InstanceCreation { ty, .. } => created_class(self.program, unit, *ty),
+            ExprKind::Call { target, .. } => self.constant_place(unit, *target),
+            ExprKind::TypeArguments { target, .. } => self.constant_place(unit, *target),
+            ExprKind::Property { target, .. } => {
+                let body = self.engine.body.units.get(unit.0 as usize);
+                let constructor = match body.and_then(|b| b.get_resolved(e)) {
+                    Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. }) => true,
+                    Some(Resolved::Element(Element::Function(f))) => matches!(
+                        self.program.function(*f).kind,
+                        FunctionKind::Constructor | FunctionKind::SyntheticConstructor
+                    ),
+                    _ => false,
+                };
+                if constructor {
+                    self.constant_place(unit, *target)
+                } else {
+                    self.name_span(unit, e)
+                }
+            }
+            _ => node.span,
+        }
+    }
+
+    /// The `x` of `Extension(x)`, when `e` is the application of `extension`.
+    /// Inference resolves the member, and not the name of the extension.
+    fn extension_argument(
+        &self,
+        unit: UnitId,
+        mut e: ExprId,
+        extension: ExtensionId,
+    ) -> Option<ExprId> {
+        let ast = &self.program.unit(unit).ast;
+        while let ExprKind::Parenthesized(inner) = ast.expr(e).kind {
+            e = inner;
+        }
+        let ExprKind::Call { target, arguments } = &ast.expr(e).kind else {
+            return None;
+        };
+        let mut name = *target;
+        while let ExprKind::TypeArguments { target, .. } = ast.expr(name).kind {
+            name = target;
+        }
+        let body = self.engine.body.units.get(unit.0 as usize)?;
+        let Span { start, end } = self.name_span(unit, name);
+        let written = self.program.unit(unit).source.get(start..end)?;
+        let same =
+            (self.program.extension(extension).name).is_some_and(|n| self.name(n) == written);
+        let free = matches!(
+            body.get_resolved(name),
+            None | Some(Resolved::Element(Element::Extension(_)))
+        );
+        (same && free).then(|| arguments.args.first().map(|a| a.value))?
     }
 
     /// The default constructor of a `@staticInterop` class creates nothing.
@@ -1400,7 +1612,7 @@ impl Checks<'_> {
             let ExprKind::Property { target, .. } = ast.expr(name).kind else {
                 return;
             };
-            if let Some(t) = self.receiver_type(unit, target) {
+            if let Some(t) = self.receiver_type(unit, target, f.extension) {
                 self.to_js(id, t, unit, span);
             }
             return;
@@ -1433,24 +1645,16 @@ impl Checks<'_> {
         }
     }
 
-    /// The type of the receiver of an extension member: of `e`, or of the
+    /// The type of the receiver of a member of `extension`: of `e`, or of the
     /// argument of `Extension(e)`. After `?.` it is not null.
-    fn receiver_type(&mut self, unit: UnitId, target: ExprId) -> Option<TypeId> {
-        let body = self.engine.body.units.get(unit.0 as usize)?;
-        let ast = &self.program.unit(unit).ast;
-        let mut e = target;
-        while let ExprKind::Parenthesized(inner) = ast.expr(e).kind {
-            e = inner;
-        }
-        if let ExprKind::Call { target, arguments } = &ast.expr(e).kind
-            && matches!(
-                body.get_resolved(*target),
-                Some(Resolved::Element(Element::Extension(_)))
-            )
-        {
-            e = arguments.args.first()?.value;
-        }
-        let t = body.get_type(e)?;
+    fn receiver_type(
+        &mut self,
+        unit: UnitId,
+        e: ExprId,
+        extension: Option<ExtensionId>,
+    ) -> Option<TypeId> {
+        let e = (extension.and_then(|x| self.extension_argument(unit, e, x))).unwrap_or(e);
+        let t = self.engine.body.units.get(unit.0 as usize)?.get_type(e)?;
         Some(dartforge_types::non_nullable(t, self.engine.table))
     }
 
@@ -1510,8 +1714,8 @@ impl Checks<'_> {
             returned = self.engine.core.void_;
         }
         let all: Vec<TypeId> = positional.iter().chain(&optional[..]).copied().collect();
-        let named: Vec<(String, TypeId)> = (named.iter())
-            .map(|(n, t, _)| (self.name(*n).to_string(), *t))
+        let named: Vec<Named> = (named.iter())
+            .map(|(n, t, required)| (self.name(*n).to_string(), *t, *required))
             .collect();
         if let Some(text) = self.wrong_function(returned, &all, &named) {
             // The text shows the future, which is right.
@@ -1654,6 +1858,127 @@ fn native_classes(sdk: &Path) -> Arc<NativeClasses> {
     let out = Arc::new(out);
     *last = Some((sdk.to_path_buf(), out.clone()));
     out
+}
+
+/// Where Kernel, which keeps only the value of a constant, shows what is in it.
+enum Shown {
+    At(Span),
+    /// A local constant, by the place of its name in the declaration.
+    AtTheUsesOf(usize),
+}
+
+/// The constant expressions of a unit that nothing else constant contains, and
+/// some that others contain.
+struct Constants {
+    values: Vec<(Span, Shown)>,
+    /// Comparisons, whose value has nothing of what they compare.
+    compared: Vec<Span>,
+}
+
+impl Constants {
+    fn new(checks: &Checks<'_>, unit: UnitId) -> Constants {
+        let u = checks.program.unit(unit);
+        let (ast, source) = (&u.ast, &u.source);
+        let mut values = Vec::new();
+        let mut compared = Vec::new();
+        let mut value = |e: ExprId| {
+            values.push((ast.expr(e).span, Shown::At(checks.constant_place(unit, e))));
+        };
+        for d in &ast.decls {
+            if let DeclKind::Variables(l) = &d.kind
+                && l.const_
+            {
+                (l.variables.iter())
+                    .filter_map(|v| v.initializer)
+                    .for_each(&mut value);
+            }
+        }
+        for m in &ast.members {
+            match &m.kind {
+                MemberKind::Field(l) if l.const_ => (l.variables.iter())
+                    .filter_map(|v| v.initializer)
+                    .for_each(&mut value),
+                MemberKind::Constructor(k) => (k.parameters.iter())
+                    .filter_map(|p| p.default_value)
+                    .for_each(&mut value),
+                _ => {}
+            }
+        }
+        for f in &ast.functions {
+            (f.parameters.iter().flatten())
+                .filter_map(|p| p.default_value)
+                .for_each(&mut value);
+        }
+        for (i, e) in ast.exprs.iter().enumerate() {
+            match &e.kind {
+                ExprKind::List { const_: true, .. }
+                | ExprKind::SetOrMap { const_: true, .. }
+                | ExprKind::Record { const_: true, .. }
+                | ExprKind::InstanceCreation {
+                    keyword: Some(ast::CreationKeyword::Const),
+                    ..
+                } => value(ExprId(i as u32)),
+                ExprKind::Binary {
+                    op: ast::BinaryOp::Eq | ast::BinaryOp::NotEq,
+                    ..
+                }
+                | ExprKind::Is { .. } => compared.push(e.span),
+                ExprKind::Call { target, .. }
+                    if (source.get(ast.expr(*target).span.start..ast.expr(*target).span.end))
+                        == Some("identical") =>
+                {
+                    compared.push(e.span);
+                }
+                _ => {}
+            }
+        }
+        for s in &ast.stmts {
+            if let ast::StmtKind::Variables(l) = &s.kind
+                && l.const_
+            {
+                for v in &l.variables {
+                    if let Some(e) = v.initializer {
+                        let uses = Shown::AtTheUsesOf(v.name.span.start);
+                        values.push((ast.expr(e).span, uses));
+                    }
+                }
+            }
+        }
+        // Outside a constant a comparison has its operands.
+        compared.retain(|c| values.iter().any(|(value, _)| contains(*value, *c)));
+        for a in dartforge_frontend::parents::all_annotations(ast, &u.unit) {
+            let Some(arguments) = &a.arguments else {
+                continue;
+            };
+            // The class comes after the prefix and before the constructor.
+            let prefixed = a.name.len() > 1
+                && checks
+                    .program
+                    .prefixes_in_unit(unit)
+                    .contains_key(&a.name[0].sym);
+            if let Some(class) = a.name.get(usize::from(prefixed)) {
+                values.push((arguments.span, Shown::At(class.span)));
+            }
+        }
+        Constants { values, compared }
+    }
+}
+
+/// Is `inner` a part of `outer`?
+fn contains(outer: Span, inner: Span) -> bool {
+    outer.start <= inner.start && inner.end <= outer.end
+}
+
+/// The name of the class that a creation of `t` creates: without prefix, and
+/// without the constructor, which may be a part of the type as written.
+fn created_class(program: &Program, unit: UnitId, t: ast::TypeId) -> Span {
+    let node = program.unit(unit).ast.ty(t);
+    let ast::TypeKind::Named { name, .. } = &node.kind else {
+        return node.span;
+    };
+    let constructor = program.written_constructor(unit, t, None).is_some();
+    let class = name.len() - usize::from(constructor && name.len() > 1);
+    name[..class].last().map_or(node.span, |n| n.span)
 }
 
 #[cfg(test)]
