@@ -1666,8 +1666,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         .library(self.ctx.program.classes[cid.0 as usize].library)
                         .is_sdk
                     && let Some(fid) = self.member_in_class(cid, "[]", self.library())
-                    && let Some(r) =
-                        self.call_source_member(target_op.clone(), fid, &[(None, idx_op.clone())])
+                    && let Some(r) = self.call_source_member(
+                        target_op.clone(),
+                        None,
+                        fid,
+                        &[(None, idx_op.clone())],
+                    )
                 {
                     let repr = self.expression_repr(expr_id).unwrap_or(Type::Ref);
                     return self.coerce(r, repr);

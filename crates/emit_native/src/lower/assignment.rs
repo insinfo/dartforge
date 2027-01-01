@@ -933,7 +933,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 {
                     return self.assign_member(None, member, ast, op, value, span);
                 }
-                let class = self.user_class_of(*recv);
+                let class = self.user_class_of_values(*recv);
                 let recv_op = self.lower_expr(ast, *recv);
                 self.assign_member(Some((recv_op, class)), member, ast, op, value, span)
             }
@@ -1340,8 +1340,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         None => self.call_member(receiver, getter_fid, &[], span),
                     })
                 }
-                // No class to look it up in (a receiver whose type is a type
-                // parameter): what the object has.
+                // No class to look it up in: what the object has.
                 (None, Some(receiver)) => Some(self.call_by_name(
                     receiver,
                     super::sdk_source::AccessKind::Read,
@@ -1364,7 +1363,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let Some(obj) = obj else {
             return self.unsupported("setter outside an instance member", span);
         };
-        self.call_member(obj, fid, &[(None, v.clone())], span);
+        self.call_member_on(obj, receiver_class, fid, &[(None, v.clone())], span);
         v
     }
 }

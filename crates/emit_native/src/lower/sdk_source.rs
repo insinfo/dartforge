@@ -377,12 +377,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// Hook of `call_member` (source SDK): the instance member of an
     /// SDK class goes through the selector, unless only its library
     /// can override it and it has **one** implementation, which is a method
-    /// (a direct call). An interface getter of the program also uses the
+    /// (a direct call). A getter or setter of the program also uses the
     /// selector when some concrete implementation is a field: the dispatch
-    /// through functions of `members.rs` cannot represent that implicit getter.
+    /// through functions of `members.rs` cannot represent that implicit accessor,
+    /// and would go to the one it overrides. `receiver`: see
+    /// [`Self::call_member_on`].
     pub fn call_source_member(
         &mut self,
         recv: Operand,
+        receiver: Option<ClassId>,
         decl_fid: usize,
         evaluated: &[Evaluated],
     ) -> Option<Operand> {
@@ -413,11 +416,22 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             .program
             .library(self.ctx.program.classes[cid.0 as usize].library)
             .is_sdk;
+        // `this` of an extension type is not of a class below it, and a private name
+        // may be, seen from another class, a member of another library.
+        let seen = receiver
+            .filter(|&c| {
+                !self.ctx.is_extension_type(c)
+                    && super::members::subclass_of(self.ctx, c, cid)
+                    && (self.ctx.interner.lookup(&key)).is_some_and(|sym| {
+                        private_origin(self.ctx, c, sym) == private_origin(self.ctx, cid, sym)
+                    })
+            })
+            .unwrap_or(cid);
         if !is_sdk
             && (!matches!(
                 f.kind,
-                FunctionKind::Getter | FunctionKind::ImplicitAccessor
-            ) || !implementations(self.ctx, cid, &key)
+                FunctionKind::Getter | FunctionKind::Setter | FunctionKind::ImplicitAccessor
+            ) || !implementations(self.ctx, seen, &key)
                 .iter()
                 .any(|i| matches!(i, Implementation::Field(_))))
         {
@@ -957,7 +971,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // The conditions of `call_source_member` already hold (an instance
         // member of an SDK class, outside an adapter); the selector stays only
         // as a safeguard, without leaving half-built blocks.
-        let r = match self.call_source_member(a.clone(), fid, &[(None, b.clone())]) {
+        let r = match self.call_source_member(a.clone(), None, fid, &[(None, b.clone())]) {
             Some(r) => r,
             None => self.call_by_selector(a, "c:==".to_string(), &[(None, b)]),
         };

@@ -861,7 +861,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// User class of the static type of an expression, if it is one.
     pub fn user_class_of(&self, e: ExprId) -> Option<ClassId> {
-        let ty = self.ctx.get_type(self.unit_id, e)?;
+        self.user_class(self.ctx.get_type(self.unit_id, e)?)
+    }
+
+    /// [`Self::user_class_of`], from the bound when the type is a type variable: every
+    /// value of it is of that class.
+    pub fn user_class_of_values(&self, e: ExprId) -> Option<ClassId> {
+        let bound = self.bound_of(self.ctx.get_type(self.unit_id, e)?);
+        self.user_class(self.ctx.erase(bound))
+    }
+
+    fn user_class(&self, ty: TypeId) -> Option<ClassId> {
         match self.ctx.table.get(ty) {
             dartforge_types::table::Type::Interface { class, .. } => {
                 let class_ref = &self.ctx.program.classes[class.0 as usize];
@@ -2047,9 +2057,22 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         recv: Operand,
         decl_fid: usize,
         evaluated: &[Evaluated],
+        span: Span,
+    ) -> Operand {
+        self.call_member_on(recv, None, decl_fid, evaluated, span)
+    }
+
+    /// [`Self::call_member`], with the class of the static type of `recv` when it is
+    /// known: a field of a class that the receiver cannot be does not count.
+    pub fn call_member_on(
+        &mut self,
+        recv: Operand,
+        receiver: Option<ClassId>,
+        decl_fid: usize,
+        evaluated: &[Evaluated],
         _span: Span,
     ) -> Operand {
-        if let Some(r) = self.call_source_member(recv.clone(), decl_fid, evaluated) {
+        if let Some(r) = self.call_source_member(recv.clone(), receiver, decl_fid, evaluated) {
             return r;
         }
         let (impls, open) = self.implementations(decl_fid);
