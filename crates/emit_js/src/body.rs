@@ -33,10 +33,14 @@ pub struct Local {
     pub ty: Ty,
     /// `late x = init`: initializer evaluated on the first read.
     pub lazy_init: Option<String>,
-    /// Non-nullable `late x;`: a read checks initialization.
+    /// `late x;`: a read checks initialization, also of a nullable type.
     pub late_check: bool,
     /// `late final x;`: a single assignment only.
     pub late_final: bool,
+    /// Declared `late`: `void 0` until it has a value.
+    pub late: bool,
+    /// Declared `late` with a type that may hold `null`.
+    pub late_nullable: bool,
     /// A final local initialized by a non-`const` list literal: always a
     /// growable JavaScript array (`crate::proven_array`).
     pub array: bool,
@@ -155,6 +159,11 @@ pub struct FnEmitter<'m, 'a> {
     /// JS names of the parameters declared in this function
     /// ([`FnEmitter::declare`] does not reuse them).
     pub param_names: Vec<String>,
+    /// The expression of the value that [`Self::emit_assign_to`] writes.
+    pub(crate) assigned_value: Option<ExprId>,
+    /// The index and the value of the `[]=` being written read nothing with an
+    /// effect ([`crate::settled`]).
+    pub(crate) plain_index_set: bool,
     /// Null-aware receivers of the compound assignment being emitted
     /// (`FnEmitter::emit_compound`).
     pub compound_guards: Vec<crate::expr::Guard>,
@@ -363,6 +372,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             declared_context_closure: None,
             match_never: std::cell::Cell::new(false),
             param_names: Vec::new(),
+            assigned_value: None,
+            plain_index_set: false,
             compound_guards: Vec::new(),
             pattern_assign: false,
             hoist_pattern_vars: false,
@@ -451,6 +462,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 lazy_init: None,
                 late_check: false,
                 late_final: false,
+                late: false,
+                late_nullable: false,
                 array: false,
                 exact: false,
                 constant: false,
@@ -526,6 +539,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 lazy_init: None,
                 late_check: false,
                 late_final: false,
+                late: false,
+                late_nullable: false,
                 array: false,
                 exact: false,
                 constant: false,
@@ -538,12 +553,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     pub fn declare_promoted(&mut self, sym: SymbolId, loc: Local, ty: Ty) {
         let (array, exact, constant) = (loc.array, loc.exact, loc.constant);
         let value = loc.value;
+        let (late, late_final, late_nullable) = (loc.late, loc.late_final, loc.late_nullable);
         self.declare_js(sym, loc.js, ty);
         if let Some(l) = self.scopes.last_mut().and_then(|s| s.get_mut(&sym)) {
             l.array = array;
             l.exact = exact;
             l.constant = constant;
             l.value = value;
+            l.late = late;
+            l.late_final = late_final;
+            l.late_nullable = late_nullable;
         }
     }
     pub fn lookup_local(&self, sym: SymbolId) -> Option<&Local> {
@@ -1625,6 +1644,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         lazy_init: None,
                         late_check: false,
                         late_final: false,
+                        late: false,
+                        late_nullable: false,
                         array: false,
                         exact: false,
                         constant: false,
@@ -1875,34 +1896,17 @@ return async._asyncStartSync(t$body, t$completer);\n}}"
                 // (`crate::async_machine`); what it does not handle keeps
                 // the generator. `DARTFORGE_JSPROD_ASYNC_MACHINE=0` keeps
                 // them all.
-                if self.ctx.production()
-                    && !mentions_js_arguments(body)
-                    && dartforge_elements::env_switch!("DARTFORGE_JSPROD_ASYNC_MACHINE")
-                        .is_none_or(|v| v != "0")
-                {
-                    // Locals of the enclosing functions a closure here may
-                    // share: a value read from one before an `await` is kept.
-                    // Its own parameters change only in its body.
-                    let own = head_parameters(head);
-                    let mutable_free: HashSet<String> = self
-                        .scopes
-                        .iter()
-                        .flat_map(|s| s.values().map(|l| l.js.clone()))
-                        .filter(|n| !own.contains(&n.as_str()))
-                        .collect();
+                if let Some(lowered) = self.state_machine(head, body, |mutable_free| {
                     let outer = format!("{head}\n{prologue}");
-                    match crate::async_machine::lower_async(body, &rti, &outer, &mutable_free) {
-                        Ok(lowered) => return format!("{head}\n{prologue}{lowered}}}"),
-                        Err(why) => {
-                            if dartforge_elements::env_switch!(
-                                "DARTFORGE_JSPROD_ASYNC_MACHINE_DEBUG"
-                            )
-                            .is_some()
-                            {
-                                eprintln!("async machine: generator kept ({why}): {head}");
-                            }
-                        }
-                    }
+                    crate::async_machine::lower_async(
+                        body,
+                        &rti,
+                        &outer,
+                        mutable_free,
+                        &|library, name| self.ctx.is_class_path(library, name),
+                    )
+                }) {
+                    return format!("{head}\n{prologue}{lowered}}}");
                 }
                 format!(
                     "{head}\n{prologue}let t$completer = async._makeAsyncAwaitCompleter({rti});\n\
@@ -1937,6 +1941,35 @@ return async._streamOfController(t$controller);\n}}"
             AsyncKind::SyncStar => {
                 self.m.use_sdk("async");
                 let rti = self.rti(&inner_ty);
+                // Production: the same state machine. The arrows keep `this`,
+                // and the block gives each iterator its own copy of the
+                // parameters that the body writes.
+                if let Some(lowered) = self.state_machine(head, body, |mutable_free| {
+                    let outer = format!("{head}\n{prologue}");
+                    crate::async_machine::lower_sync_star(
+                        body,
+                        &outer,
+                        mutable_free,
+                        &|library, name| self.ctx.is_class_path(library, name),
+                    )
+                }) {
+                    let steps = if written.is_empty() {
+                        lowered
+                    } else {
+                        let copies: String = (1..)
+                            .zip(written)
+                            .map(|(i, js)| format!("let t$own${i} = {js};\n"))
+                            .collect();
+                        let own: String = (1..)
+                            .zip(written)
+                            .map(|(i, js)| format!("let {js} = t$own${i};\n"))
+                            .collect();
+                        format!("{copies}{{\n{own}{lowered}}}\n")
+                    };
+                    return format!(
+                        "{head}\n{prologue}return async._makeSyncStarIterable({rti}, () => {{\n{steps}}});\n}}"
+                    );
+                }
                 // They go as arguments of the generator, a copy for each
                 // iterator (JS118).
                 let copies: String = written.iter().map(|js| format!(", {js}")).collect();
@@ -1956,6 +1989,44 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
   }};\n\
 }});\n}}"
                 )
+            }
+        }
+    }
+
+    /// Production: what `lower` makes of the generator `body` of the function
+    /// `head`, a state machine (`crate::async_machine`); `None` keeps the
+    /// generator. `lower` takes the names that code outside the body may write.
+    fn state_machine(
+        &self,
+        head: &str,
+        body: &str,
+        lower: impl FnOnce(&HashSet<String>) -> Result<String, &'static str>,
+    ) -> Option<String> {
+        if !self.ctx.production()
+            || mentions_js_arguments(body)
+            || dartforge_elements::env_switch!("DARTFORGE_JSPROD_ASYNC_MACHINE")
+                .is_some_and(|v| v == "0")
+        {
+            return None;
+        }
+        // Locals of the enclosing functions a closure here may share: a value
+        // read from one before an `await` is kept. Its own parameters change
+        // only in its body.
+        let own = head_parameters(head);
+        let mutable_free: HashSet<String> = self
+            .scopes
+            .iter()
+            .flat_map(|s| s.values().map(|l| l.js.clone()))
+            .filter(|n| !own.contains(&n.as_str()))
+            .collect();
+        match lower(&mutable_free) {
+            Ok(text) => Some(text),
+            Err(why) => {
+                if dartforge_elements::env_switch!("DARTFORGE_JSPROD_ASYNC_MACHINE_DEBUG").is_some()
+                {
+                    eprintln!("async machine: generator kept ({why}): {head}");
+                }
+                None
             }
         }
     }
@@ -2527,17 +2598,25 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                             js.code
                         ));
                     }
+                    let value_ty = list.late.then(|| ty.clone());
                     let ty = match &declared {
                         Some(d) => d.clone(),
                         None => ty,
                     };
+                    let nullable =
+                        list.late && (ty.is_dynamic() || self.ctx.is_potentially_nullable(&ty));
                     let jsn = self.declare(v.name.sym, ty);
                     if list.late {
                         crate::emit_line!(self.w, "let {jsn} = void 0;");
+                        let init = self
+                            .late_value(&js, value_ty.as_ref())
+                            .into_at(crate::js::P_ASSIGN + 1);
                         if let Some(l) = self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
                         {
-                            l.lazy_init = Some(js.into_at(crate::js::P_ASSIGN + 1));
+                            l.lazy_init = Some(init);
                             l.late_final = list.final_;
+                            l.late = true;
+                            l.late_nullable = nullable;
                         }
                     } else {
                         crate::emit_line!(self.w, "let {jsn} = {};", js.code);
@@ -2581,11 +2660,14 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                     let ty = declared.clone().unwrap_or(Ty::Dynamic);
                     let jsn = self.declare(v.name.sym, ty.clone());
                     if list.late {
+                        let nullable = ty.is_dynamic() || self.ctx.is_potentially_nullable(&ty);
                         crate::emit_line!(self.w, "let {jsn} = void 0;");
                         if let Some(l) = self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
                         {
-                            l.late_check = !ty.is_nullable();
+                            l.late_check = true;
                             l.late_final = list.final_;
+                            l.late = true;
+                            l.late_nullable = nullable;
                         }
                     } else {
                         crate::emit_line!(self.w, "let {jsn} = null;");

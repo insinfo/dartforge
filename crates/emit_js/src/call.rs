@@ -424,19 +424,24 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         // through temporaries (as in `emit_args_infer`).
         let last_positional = arguments.args.iter().rposition(|a| a.name.is_none());
         let mut pending: Vec<String> = Vec::new();
-        for (i, a) in arguments.args.iter().enumerate() {
+        let mut out = Vec::new();
+        for a in arguments.args.iter() {
             let (js, ty) = self.emit_expr(a.value, None);
             tys.push(ty);
+            out.push(js.into_at(P_ASSIGN));
+        }
+        for (i, a) in arguments.args.iter().enumerate() {
+            let js = out[i].clone();
             match a.name {
                 Some(n) => {
-                    let value = if last_positional.is_some_and(|l| i < l)
-                        && !crate::expr::is_simple(&js.code)
-                    {
+                    let moved = last_positional
+                        .is_some_and(|l| i < l && !self.settled(&js, &out[i + 1..=l]));
+                    let value = if moved {
                         let t = self.temp();
-                        pending.push(format!("{t} = {}", js.at(P_ASSIGN)));
+                        pending.push(format!("{t} = {js}"));
                         t
                     } else {
-                        js.into_at(P_ASSIGN)
+                        js
                     };
                     named.push(format!(
                         "{}: {}",
@@ -444,9 +449,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         value
                     ))
                 }
-                None if pending.is_empty() => pos.push(js.into_at(P_ASSIGN)),
+                None if pending.is_empty() => pos.push(js),
                 None => {
-                    pending.push(js.into_at(P_ASSIGN));
+                    pending.push(js);
                     pos.push(format!("({})", pending.join(", ")));
                     pending.clear();
                 }
@@ -775,14 +780,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             let js = out[i].clone().unwrap_or_else(|| "null".into());
             match a.name {
                 Some(nm) => {
-                    let value =
-                        if last_positional.is_some_and(|l| i < l) && !crate::expr::is_simple(&js) {
-                            let t = self.temp();
-                            pending.push(format!("{t} = {js}"));
-                            t
-                        } else {
-                            js
-                        };
+                    let moved = last_positional.is_some_and(|l| {
+                        i < l && !self.settled(&js, out[i + 1..=l].iter().flatten())
+                    });
+                    let value = if moved {
+                        let t = self.temp();
+                        pending.push(format!("{t} = {js}"));
+                        t
+                    } else {
+                        js
+                    };
                     let name = self.name(nm.sym);
                     let key = if anonymous {
                         js::legacy_literal_key(name)
@@ -1208,15 +1215,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                 .any(|a| !crate::expr::is_simple(a));
                             {
                                 let mut seq = Vec::new();
-                                let receiver = if !reorder || crate::expr::is_simple(&recv.code) {
+                                let all: Vec<String> =
+                                    args.iter().chain(named.iter()).cloned().collect();
+                                let receiver = if !reorder || self.settled(&recv.code, &all) {
                                     recv.code.clone()
                                 } else {
                                     let r = self.temp();
                                     seq.push(format!("{r} = {}", recv.at(P_ASSIGN)));
                                     r
                                 };
+                                let mut rest = all.iter();
                                 let mut late = |seq: &mut Vec<String>, a: String| {
-                                    if !reorder || crate::expr::is_simple(&a) {
+                                    rest.next();
+                                    if !reorder || self.settled(&a, rest.clone()) {
                                         a
                                     } else {
                                         let t = self.temp();

@@ -329,6 +329,24 @@ struct Body {
 }
 
 impl<'m, 'a> FnEmitter<'m, 'a> {
+    /// `e` reads an instance field without an effect
+    /// ([`crate::accessor_inline::plain_field`]), whatever its receiver.
+    pub(crate) fn reads_plain_field(&self, e: ExprId) -> bool {
+        let Some(Resolved::Member {
+            class,
+            member,
+            via_super: false,
+        }) = self.common_resolution(e)
+        else {
+            return false;
+        };
+        let v = match member {
+            MemberRef::Variable(v) => Some(*v),
+            MemberRef::Function(f) => self.ctx.program.function(*f).variable,
+        };
+        v.is_some_and(|v| crate::accessor_inline::plain_field(self.ctx, *class, v))
+    }
+
     /// `e` reads a plain field ([`crate::accessor_inline::plain_field`]) of
     /// `this` (`f` or `this.f`): a read without effect, never of `null`.
     fn this_field_read_expr(&self, e: ExprId) -> bool {
@@ -346,25 +364,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if !receiver_ok || self.class.is_none() || self.extension_this.is_some() {
             return false;
         }
-        let Some(Resolved::Member {
-            class,
-            member,
-            via_super: false,
-        }) = self
-            .ctx
-            .bodies
-            .units
-            .get(self.unit.0 as usize)
-            .and_then(|u| u.get_resolved(e))
-        else {
-            return false;
-        };
-        // The implicit getter of the field, or the field itself.
-        let v = match member {
-            MemberRef::Variable(v) => Some(*v),
-            MemberRef::Function(f) => self.ctx.program.function(*f).variable,
-        };
-        v.is_some_and(|v| crate::accessor_inline::plain_field(self.ctx, *class, v))
+        self.reads_plain_field(e)
     }
 
     /// The arguments of a call of `fid` evaluated once, in order, as plain

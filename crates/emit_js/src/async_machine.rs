@@ -24,7 +24,13 @@
 //!   the state of the innermost handler, as in `dart2js` (`t$handler`), and
 //!   `finally` continues to the states stacked in `t$next`.
 //!
-//! Whatever falls outside what this handles (`yield*`, patterns in hoisted
+//! A `sync*` body becomes the same machine ([`lower_sync_star`]), which the
+//! `_SyncStarIterator` of the runtime steps, as in `dart2js`: `yield` leaves the
+//! value in the iterator and returns 1, `yield*` returns what `_yieldStar`
+//! returns, the end of the body returns 0, and an error that leaves it goes to
+//! `_datum` and returns 3.
+//!
+//! Whatever falls outside what this handles (another `yield*`, patterns in hoisted
 //! declarations, a `yield` in a template, a captured loop variable that would
 //! lose its per-iteration binding, …) keeps the generator: the lowering
 //! refuses, it never guesses.
@@ -45,6 +51,33 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 /// Why the generator stays (diagnostics: `DARTFORGE_JSPROD_ASYNC_MACHINE_DEBUG=1`).
 type Refusal = &'static str;
 
+/// The function that the machine steps for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// `yield` is an `await`; the completer takes the result.
+    Async,
+    /// The iterator `t$it` takes the values.
+    SyncStar,
+}
+
+impl Mode {
+    /// The end of the body with the result `value` (a `sync*` has none).
+    fn complete(self, value: &str) -> String {
+        match self {
+            Mode::Async => format!("return async._asyncReturn({value}, t$completer);"),
+            Mode::SyncStar => "return 0;".into(),
+        }
+    }
+
+    /// The end of the body with an error that nothing in it catches.
+    fn fail(self, error: &str) -> String {
+        match self {
+            Mode::Async => format!("return async._asyncRethrow({error}, t$completer);"),
+            Mode::SyncStar => format!("return t$it[_datum] = {error}, 3;"),
+        }
+    }
+}
+
 /// The text that replaces the generator, from the completer to the
 /// `_asyncStartSync` (the caller writes the head and the prologue).
 pub(crate) fn lower_async(
@@ -52,7 +85,40 @@ pub(crate) fn lower_async(
     rti: &str,
     outer_text: &str,
     mutable_free: &HashSet<String>,
+    is_class: &dyn Fn(&str, &str) -> bool,
 ) -> Result<String, Refusal> {
+    let (vars, steps) = lower(Mode::Async, body, outer_text, mutable_free, is_class)?;
+    Ok(format!(
+        "let t$completer = async._makeAsyncAwaitCompleter({rti}), {vars};\n\
+let t$body = async._wrapJsFunctionForAsync((t$code, t$res) => {{\n{steps}}});\n\
+return async._asyncStartSync(t$body, t$completer);\n"
+    ))
+}
+
+/// The text that replaces the generator of a `sync*` body: the variables of an
+/// iterator and the function that the iterator steps. The caller runs it once
+/// for each iterator.
+pub(crate) fn lower_sync_star(
+    body: &str,
+    outer_text: &str,
+    mutable_free: &HashSet<String>,
+    is_class: &dyn Fn(&str, &str) -> bool,
+) -> Result<String, Refusal> {
+    let (vars, steps) = lower(Mode::SyncStar, body, outer_text, mutable_free, is_class)?;
+    Ok(format!(
+        "let {vars};\nreturn (t$it, t$code, t$res) => {{\n{steps}}};\n"
+    ))
+}
+
+/// The machine of a generator body: its variables, and the statements of the
+/// function that runs a step (`t$code` is 1 when `t$res` is an error).
+fn lower(
+    mode: Mode,
+    body: &str,
+    outer_text: &str,
+    mutable_free: &HashSet<String>,
+    is_class: &dyn Fn(&str, &str) -> bool,
+) -> Result<(String, String), Refusal> {
     let src = format!("(function*() {{\n{body}}})");
     let allocator = oxc_allocator::Allocator::default();
     let parsed = oxc_parser::Parser::new(&allocator, &src, oxc_span::SourceType::cjs()).parse();
@@ -98,12 +164,14 @@ pub(crate) fn lower_async(
     used_names.extend(outer_words.iter().cloned());
 
     let mut lw = Lower {
+        mode,
         src: &src,
         scoping,
         yields: facts.yields,
         captured: facts.captured,
         free_written: facts.free_written,
         mutable_free,
+        is_class,
         renames: HashMap::default(),
         hoisted: Vec::new(),
         hoisted_syms: HashSet::default(),
@@ -145,51 +213,68 @@ pub(crate) fn lower_async(
         lw.release_temps();
     }
     if lw.reachable {
-        lw.emit("return async._asyncReturn(void 0, t$completer);");
+        lw.emit(&mode.complete("void 0"));
         lw.reachable = false;
     }
     lw.flush();
     if let Some(r) = lw.ret_state {
-        lw.out.push_str(&format!(
-            "case {r}:\nreturn async._asyncReturn(t$ret, t$completer);\n"
-        ));
+        lw.out
+            .push_str(&format!("case {r}:\n{}\n", mode.complete("t$ret")));
     }
     if lw.has_try {
         lw.out.push_str(&format!(
-            "case {}:\nreturn async._asyncRethrow(t$err, t$completer);\n",
-            lw.top_handler
+            "case {}:\n{}\n",
+            lw.top_handler,
+            mode.fail("t$err")
         ));
     }
 
-    let mut vars = format!("let t$completer = async._makeAsyncAwaitCompleter({rti}), t$goto = 0");
+    let mut vars = String::from("t$goto = 0");
     if lw.has_try {
         vars.push_str(&format!(", t$handler = {}, t$err", lw.top_handler));
     }
     if lw.uses_next {
         vars.push_str(", t$next = []");
     }
-    if lw.ret_state.is_some() {
+    if lw.ret_state.is_some() && mode == Mode::Async {
         vars.push_str(", t$ret");
     }
     for h in &lw.hoisted {
         vars.push_str(", ");
         vars.push_str(h);
     }
-    vars.push_str(";\n");
     let on_error = if lw.has_try {
-        "if (t$code === 1) { t$err = t$res; t$goto = t$handler; }\n"
+        "if (t$code === 1) { t$err = t$res; t$goto = t$handler; }\n".to_string()
     } else {
-        "if (t$code === 1) return async._asyncRethrow(t$res, t$completer);\n"
+        format!("if (t$code === 1) {}\n", mode.fail("t$res"))
     };
     let dispatch = match (lw.uses_label, lw.uses_loop) {
         (true, _) => "t$sm: while (true) switch (t$goto) {\n",
         (false, true) => "while (true) switch (t$goto) {\n",
         (false, false) => "switch (t$goto) {\n",
     };
-    Ok(format!(
-        "{vars}let t$body = async._wrapJsFunctionForAsync((t$code, t$res) => {{\n{on_error}{dispatch}{}}}\n}});\nreturn async._asyncStartSync(t$body, t$completer);\n",
-        lw.out
-    ))
+    Ok((vars, format!("{on_error}{dispatch}{}}}\n", lw.out)))
+}
+
+/// The iterable of `yield async._IterationMarker.yieldStar(iterable)`, which is
+/// how the emitter writes the `yield*` of a `sync*`.
+fn yield_star<'b, 'a>(e: &'b Expression<'a>) -> Option<&'b Expression<'a>> {
+    let Expression::CallExpression(c) = e else {
+        return None;
+    };
+    let Expression::StaticMemberExpression(m) = &c.callee else {
+        return None;
+    };
+    let Expression::StaticMemberExpression(marker) = &m.object else {
+        return None;
+    };
+    if m.property.name != "yieldStar" || marker.property.name != "_IterationMarker" {
+        return None;
+    }
+    match c.arguments.as_slice() {
+        [a] => a.as_expression(),
+        _ => None,
+    }
 }
 
 /// The body of the emitter's IIFE in a generator,
@@ -313,12 +398,15 @@ struct Target {
 }
 
 struct Lower<'s> {
+    mode: Mode,
     src: &'s str,
     scoping: &'s Scoping,
     yields: Vec<u32>,
     captured: HashSet<SymbolId>,
     free_written: HashSet<String>,
     mutable_free: &'s HashSet<String>,
+    /// Whether a member of a library, by the names of the two, is a class.
+    is_class: &'s dyn Fn(&str, &str) -> bool,
     renames: HashMap<SymbolId, String>,
     /// Hoisted names (bindings and temporaries), in order.
     hoisted: Vec<String>,
@@ -705,11 +793,18 @@ impl Lower<'_> {
                 if self.in_finally_body > 0 {
                     return Err("return in finally");
                 }
-                if self.finallies.is_empty() && !local_finally {
-                    return Ok(format!("return async._asyncReturn({value}, t$completer);"));
+                // Without a completer to call, a JavaScript `finally` around
+                // it already runs first.
+                let sync = self.mode == Mode::SyncStar;
+                if self.finallies.is_empty() && (sync || !local_finally) {
+                    return Ok(self.mode.complete(value));
                 }
-                let r = self.ret_state();
-                (r, 0, format!("t$ret = {value};"))
+                let assign = if sync {
+                    String::new()
+                } else {
+                    format!("t$ret = {value};")
+                };
+                (self.ret_state(), 0, assign)
             }
         };
         if local_finally && self.finallies.len() > fdepth {
@@ -1205,6 +1300,13 @@ impl Lower<'_> {
                     }
                 }
             }
+            // The receiver of a static call: it does not change, and the production
+            // profile keeps the static members that the text cites through it.
+            Expression::StaticMemberExpression(m) if !m.optional => {
+                matches!(&m.object, Expression::Identifier(id)
+                    if self.is_stable(&m.object)
+                        && (self.is_class)(id.name.as_str(), m.property.name.as_str()))
+            }
             _ => false,
         }
     }
@@ -1260,6 +1362,18 @@ impl Lower<'_> {
                     return Err("yield*");
                 };
                 self.inline(body)?
+            }
+            Expression::YieldExpression(y) if self.mode == Mode::SyncStar => {
+                let value = y.argument.as_ref().ok_or("yield without a value")?;
+                let step = match yield_star(value) {
+                    Some(iterable) => format!("t$it[_yieldStar]({})", self.expr(iterable)?),
+                    None => format!("t$it[_current] = {}, 1", self.expr(value)?),
+                };
+                let k = self.state();
+                self.emit(&format!("t$goto = {k}; return {step};"));
+                self.reachable = false;
+                self.label(k);
+                "void 0".into()
             }
             Expression::YieldExpression(y) => {
                 let v = match &y.argument {
@@ -1867,7 +1981,27 @@ mod tests {
     use super::*;
 
     fn lower(body: &str) -> Result<String, Refusal> {
-        lower_async(body, "|n", "function f(i) {", &HashSet::default())
+        lower_async(
+            body,
+            "|n",
+            "function f(i) {",
+            &HashSet::default(),
+            &|library, name| library == "L$m" && name == "C",
+        )
+    }
+
+    #[test]
+    fn the_class_of_a_static_call_stays_in_the_call() {
+        let out = lower("L$m.C.from(i, (yield 1));\n").unwrap();
+        assert!(out.contains("L$m.C.from(i, t$res);"), "{out}");
+        let out = lower("L$m.v.from(i, (yield 1));\n").unwrap();
+        assert!(out.contains("t$t$1 = L$m.v;"), "{out}");
+    }
+
+    #[test]
+    fn a_function_value_is_read_before_the_arguments_that_wait() {
+        let out = lower("(0, L$m.C.f)(i, (yield 1));\n").unwrap();
+        assert!(out.contains("t$t$1 = (0, L$m.C.f);"), "{out}");
     }
 
     #[test]
@@ -1917,6 +2051,43 @@ mod tests {
         assert!(!out.contains("function*"), "{out}");
         assert!(out.contains("t$t$2.push(t$res);"), "{out}");
         assert!(out.contains("f(t$t$1);"), "{out}");
+    }
+
+    #[test]
+    fn a_sync_star_body_steps_an_iterator() {
+        let out = lower_sync_star(
+            "for (let i = 0; i < n; i = i + 1) {\n  yield i;\n}\nyield async._IterationMarker.yieldStar(rest);\n",
+            "function f(n, rest) {",
+            &HashSet::default(),
+            &|_, _| false,
+        )
+        .unwrap();
+        assert!(
+            out.starts_with("let t$goto = 0, i;\nreturn (t$it, "),
+            "{out}"
+        );
+        assert!(out.contains("return t$it[_current] = i, 1;"), "{out}");
+        assert!(out.contains("return t$it[_yieldStar](rest);"), "{out}");
+        assert!(
+            out.contains("if (t$code === 1) return t$it[_datum] = t$res, 3;"),
+            "{out}"
+        );
+        assert!(out.contains("return 0;"), "{out}");
+        assert!(!out.contains("t$completer"), "{out}");
+    }
+
+    #[test]
+    fn a_sync_star_return_runs_the_finally() {
+        let out = lower_sync_star(
+            "try {\n  yield 1;\n  return;\n} finally {\n  g();\n}\n",
+            "function f() {",
+            &HashSet::default(),
+            &|_, _| false,
+        )
+        .unwrap();
+        assert!(out.contains("t$next.push("), "{out}");
+        assert!(out.contains("return t$it[_datum] = t$err, 3;"), "{out}");
+        assert!(!out.contains("t$ret"), "{out}");
     }
 
     #[test]

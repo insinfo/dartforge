@@ -262,6 +262,8 @@ pub struct Ctx<'a> {
     /// Per unit, the nodes that are the target of a compound assignment or of
     /// `++`/`--` ([`Ctx::is_write_target`]).
     write_targets: RefCell<HashMap<u32, std::rc::Rc<HashSet<u32>>>>,
+    /// Per unit, the simple names that it assigns ([`Ctx::reassigned`]).
+    reassigned_names: RefCell<HashMap<u32, HashSet<dartforge_intern::SymbolId>>>,
     /// Memo of `as_super`: `(class, target)` → the target written in terms of
     /// the class's parameters. 78 thousand calls, 525 thousand allocations.
     super_memo: RefCell<HashMap<(ClassId, ClassId), Option<Ty>>>,
@@ -437,6 +439,7 @@ impl<'a> Ctx<'a> {
             short_recipe: dartforge_elements::env_switch!("DARTFORGE_JSPROD_SHORT_RECIPE")
                 .is_none_or(|v| v != "0"),
             write_targets: RefCell::new(HashMap::default()),
+            reassigned_names: RefCell::new(HashMap::default()),
             super_memo: RefCell::new(HashMap::default()),
             filter: None,
             errors: RefCell::new(Vec::new()),
@@ -2359,6 +2362,22 @@ impl<'a> Ctx<'a> {
     // Hierarchy and members
     // -----------------------------------------------------------------------
 
+    /// Whether `library.name`, in the emitted code, is a class.
+    pub(crate) fn is_class_path(&self, library: &str, name: &str) -> bool {
+        let Some(sym) = self.interner.lookup(name) else {
+            return false;
+        };
+        self.libs.iter().enumerate().any(|(i, l)| {
+            l.js_var == library
+                && self
+                    .program
+                    .library(LibraryId(i as u32))
+                    .declared
+                    .get(&sym)
+                    .is_some_and(|b| matches!(b.getter, Some(Element::Class(_))))
+        })
+    }
+
     pub fn class_name(&self, c: ClassId) -> &str {
         self.interner.resolve(self.program.class(c).name)
     }
@@ -4257,6 +4276,20 @@ impl<'a> Ctx<'a> {
             })
             .clone();
         targets.contains(&e.0)
+    }
+
+    /// Whether the unit `unit` assigns a variable named `name` outside its
+    /// declaration ([`crate::settled::reassigned_names`]). Computed once per unit.
+    pub(crate) fn reassigned(
+        &self,
+        unit: dartforge_elements::model::UnitId,
+        name: dartforge_intern::SymbolId,
+    ) -> bool {
+        self.reassigned_names
+            .borrow_mut()
+            .entry(unit.0)
+            .or_insert_with(|| crate::settled::reassigned_names(&self.program.unit(unit).ast))
+            .contains(&name)
     }
 
     /// Arguments of an interface at the declared arity: a **raw** type

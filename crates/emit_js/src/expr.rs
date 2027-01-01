@@ -3459,7 +3459,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         (Js::prim("this"), ty)
     }
 
-    fn emit_identifier(&mut self, sym: dartforge_intern::SymbolId, e: ExprId) -> (Js, Ty) {
+    pub(crate) fn emit_identifier(
+        &mut self,
+        sym: dartforge_intern::SymbolId,
+        e: ExprId,
+    ) -> (Js, Ty) {
         let n = self.name(sym).to_string();
         // `$this` in a simple interpolation arrives as an identifier.
         if n == "this" {
@@ -6757,7 +6761,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let (v, vty) = self.emit_expr(value, tty.as_ref());
                 self.declared_context_closure = None;
                 // Update the type of an unannotated local with a known value type (promotion by assignment).
+                self.assigned_value = Some(value);
                 let (js, _) = self.emit_assign_to(target, &v, &vty);
+                self.assigned_value = None;
                 (js, vty)
             }
             AssignOp::Compound(BinaryOp::IfNull) => {
@@ -6973,6 +6979,52 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         Some(self.ctx.ty_of(p.ty).subst(&subst))
     }
 
+    /// The value `v`, of type `vty`, as a `late` local keeps it: `void 0` is the
+    /// local without a value, and JavaScript code may give it for `null`.
+    pub(crate) fn late_value(&self, v: &Js, vty: Option<&Ty>) -> Js {
+        if vty.is_some_and(|t| !t.is_dynamic() && !self.ctx.is_potentially_nullable(t))
+            || v.code == "null"
+            || v.code.starts_with(|c: char| c == '"' || c.is_ascii_digit())
+                && crate::settled::inert(&v.code)
+        {
+            return v.clone();
+        }
+        Js::new(format!("{} ?? null", v.at(P_PRIMARY)), P_COND)
+    }
+
+    /// Writes `v` to the `late` local `l`. A `late final` one takes a single value,
+    /// checked after the evaluation of `v`, which may be what gives it one.
+    pub(crate) fn late_write(
+        &mut self,
+        l: &crate::body::Local,
+        name: &str,
+        v: &Js,
+        vty: &Ty,
+    ) -> Js {
+        let js = &l.js;
+        let quiet = crate::settled::inert(&v.code);
+        let v = if l.late_nullable {
+            self.late_value(v, Some(vty))
+        } else {
+            v.clone()
+        };
+        if !l.late_final {
+            return Js::new(format!("{js} = {}", v.at(P_ASSIGN)), P_ASSIGN);
+        }
+        self.m.use_sdk("_internal");
+        let name = js::string_literal(self.ctx.late_name(name));
+        let write = |v: &str| {
+            format!(
+                "{js} === void 0 ? {js} = {v} : dart.throw(new _internal.LateError.localAI({name}))"
+            )
+        };
+        if quiet {
+            return Js::new(write(&v.at(P_ASSIGN)), P_COND).paren();
+        }
+        let t = self.temp();
+        Js::new(format!("{t} = {}, {}", v.at(P_ASSIGN), write(&t)), P_COMMA).paren()
+    }
+
     /// Assigns `v` to the target. Returns the expression (whose value is `v`).
     pub fn emit_assign_to(&mut self, target: ExprId, v: &Js, vty: &Ty) -> (Js, Ty) {
         if let Some(r) = self.assign_to_extension_type(target, v, vty) {
@@ -6984,12 +7036,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let name = self.name(n.sym).to_string();
                 match self.ident_target(n.sym, target) {
                     IdentTarget::Local(js, lty) => {
-                        if let Some(l) = self.lookup_local(n.sym).cloned() {
-                            if l.late_final {
-                                self.m.use_sdk("_internal");
-                                return (Js::new(format!("{js} === void 0 ? {js} = {} : dart.throw(new _internal.LateError.localAI({}))", v.at(P_ASSIGN), js::string_literal(self.ctx.late_name(&name))), P_COND).paren(), lty);
-                            }
-                        }
                         // Promotion by assignment: a `dynamic`/nullable local takes the value's type when compatible.
                         if lty.is_nullable()
                             && !lty.is_dynamic()
@@ -7001,7 +7047,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         } else if matches!(vty, Ty::Null) && lty.is_nullable() {
                             // keep it
                         }
-                        (Js::new(format!("{js} = {}", v.at(P_ASSIGN)), P_ASSIGN), lty)
+                        match self.lookup_local(n.sym).filter(|l| l.late).cloned() {
+                            Some(l) => (self.late_write(&l, &name, v, vty), lty),
+                            None => (Js::new(format!("{js} = {}", v.at(P_ASSIGN)), P_ASSIGN), lty),
+                        }
                     }
                     IdentTarget::ThisMember(m) => {
                         let this_ty = self.ctx.this_ty(m.class);
@@ -7371,8 +7420,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 };
                 self.choose_extension(Some(target), "[]=");
                 let ijs = self.emit_index_operand(*index, &recv_ty, "[]=");
+                self.plain_index_set = self
+                    .assigned_value
+                    .is_some_and(|e| self.reads_only_plain_fields(e))
+                    && self.reads_only_plain_fields(*index);
                 let discarded = self.discarded_index_target == Some(target);
                 let js = self.emit_index_set_with(&recv_js, &recv_ty, &ijs, v, discarded);
+                self.plain_index_set = false;
                 (self.wrap_guards(js, guards), vty.clone())
             }
             ExprKind::Parenthesized(inner) => self.emit_assign_to(*inner, v, vty),
@@ -7691,8 +7745,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// keeps the unmodifiable-list check (`immutable$list`, which the const
     /// lists carry), through its own `checkMutable` when it is set. The
     /// receiver is read twice only when it is a name or `this`; the check
-    /// runs before the index and the value, so they must have no effects
-    /// (otherwise everything goes through temporaries, in order).
+    /// runs before the index and the value, so they must have no effects, not even
+    /// those of a getter (otherwise everything goes through temporaries, in order).
     /// `DARTFORGE_JSPROD_INDEX_SET=0` keeps the call.
     fn trusted_index_set(&mut self, recv: &Js, recv_ty: &Ty, idx: &Js, v: &Js) -> Option<Js> {
         if self.checks.index_bounds
@@ -7722,7 +7776,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 me.dartx("checkMutable")
             )
         };
-        if is_simple(&recv.code) && is_pure_operand(&idx.code) && is_pure_operand(&v.code) {
+        let quiet =
+            |j: &Js| is_pure_operand(&j.code) && (self.plain_index_set || !j.code.contains('.'));
+        if is_simple(&recv.code) && quiet(idx) && quiet(v) {
             let r = recv.code.clone();
             let c = check(&r, self);
             return Some(

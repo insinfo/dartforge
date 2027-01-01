@@ -301,3 +301,31 @@ fn locals_named_like_the_names_of_the_emitter() {
     }
     std::fs::remove_dir_all(&out).unwrap();
 }
+
+/// The function of a call is evaluated before the arguments, also when a named one
+/// is written before a positional one. The Dart front end evaluates that argument
+/// first, so the VM is not the reference here (`docs/BUGS-DART-UPSTREAM.md`, UP40).
+#[test]
+fn a_function_is_evaluated_before_its_named_arguments() {
+    let program = programs_dir().join("function_before_its_named_arguments.dart");
+    let expected = [
+        "getter",
+        "a",
+        "x",
+        "3",
+        "static getter",
+        "a",
+        "x",
+        "3",
+        "make",
+        "a",
+        "x",
+        "3",
+        "getter",
+        "x",
+        "a",
+        "3",
+    ];
+    let actual = compile_and_run(&program);
+    assert_eq!(actual.lines().collect::<Vec<_>>(), expected);
+}

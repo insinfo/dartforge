@@ -1,0 +1,3826 @@
+diff --git a/corpus/js/550_late_locals.dart b/corpus/js/550_late_locals.dart
+new file mode 100644
+index 000000000..edcf5ab26
+--- /dev/null
++++ b/corpus/js/550_late_locals.dart
+@@ -0,0 +1,456 @@
++// A `late` local: a read of any type is checked, a call of it initializes it, and a second write to a `late final` one fails after its value is computed.
++int n = 0;
++T log<T>(String s, T v) {
++  print(s);
++  return v;
++}
++
++void t(String name, Object? Function() f) {
++  try {
++    print('$name: ${f()}');
++  } catch (e) {
++    print('$name: threw ${e.runtimeType}');
++  }
++}
++
++int Function() mk() {
++  print('init');
++  return () => 7;
++}
++
++class C {
++  late int? a;
++  late final int? b;
++  late final int c = log('c', 3);
++  static late int? s;
++  static late final int sf;
++  late int Function() fn = mk();
++  late final int d;
++  void setD() {
++    d = log('rhs d', ++n);
++  }
++
++  void setB() {
++    b = log('rhs b', null);
++  }
++
++  static void setSf() {
++    sf = log('rhs sf', ++n);
++  }
++
++  int call(int x) => x;
++}
++
++late int? topN;
++late final int topF;
++late int Function() topFn = mk();
++late final int topInit = log('topInit', 5);
++void main() {
++  t('call init', () {
++    late int Function() f = mk();
++    return f();
++  });
++  t('call final init', () {
++    late final int Function() f = mk();
++    return f() + f();
++  });
++  t('call unset', () {
++    late int Function() f;
++    if (n > 100) f = mk();
++    return f();
++  });
++  t('call nullable-ish', () {
++    late Function f;
++    f = mk();
++    return f();
++  });
++  t('call?.', () {
++    late int Function()? f = mk();
++    return f?.call();
++  });
++  t('call arg', () {
++    late int Function(int) f = log('fi', (int x) => x + 1);
++    return f(log('arg', 1));
++  });
++  t('generic call', () {
++    late T Function<T>(T) f = log('gi', <T>(T x) => x);
++    return f<int>(4) + f(5);
++  });
++  t('callable obj', () {
++    late C c = log('obj', C());
++    return c(9);
++  });
++  t('captured', () {
++    late int Function() f = mk();
++    int g() => f();
++    return g() + g();
++  });
++  t('nullable read', () {
++    late int? x;
++    if (n > 100) x = 1;
++    int? r() => x;
++    return r();
++  });
++  t('nullable read direct if', () {
++    late int? x;
++    if (n > 100) x = 1;
++    return (() => x)();
++  });
++  t('nullable set null', () {
++    late int? x;
++    int? r() => x;
++    x = null;
++    return r();
++  });
++  t('dynamic', () {
++    late dynamic x;
++    if (n > 100) x = 1;
++    dynamic r() => x;
++    return r();
++  });
++  t('var', () {
++    late var x;
++    if (n > 100) x = 1;
++    dynamic r() => x;
++    return r();
++  });
++  t('Object?', () {
++    late Object? x;
++    if (n > 100) x = 1;
++    Object? r() => x;
++    return r();
++  });
++  t('generic T', () {
++    Object? f<T>() {
++      late T x;
++      if (n > 100) x = null as T;
++      T r() => x;
++      return r();
++    }
++
++    return f<int?>();
++  });
++  t('generic T set', () {
++    Object? f<T>(T v) {
++      late T x;
++      T r() => x;
++      x = v;
++      return r();
++    }
++
++    return f<int?>(null);
++  });
++  t('nullable init null', () {
++    late int? x = log('in', null);
++    int? r() => x;
++    return '${r()} ${r()}';
++  });
++  t('nullable final init null', () {
++    late final int? x = log('in', null);
++    return '$x $x';
++  });
++  t('nullable +=', () {
++    late int? x;
++    if (n > 100) x = 1;
++    void s() {
++      x = x! + 1;
++    }
++
++    s();
++    return x;
++  });
++  t('nullable ??=', () {
++    late int? x;
++    if (n > 100) x = 1;
++    int? s() => x ??= 3;
++    return s();
++  });
++  t('nullable ??= init', () {
++    late int? x = log('in', null);
++    return x ??= 3;
++  });
++  t('++ unset', () {
++    late int x;
++    if (n > 100) x = 1;
++    int s() => x++;
++    return s();
++  });
++  t('++ init', () {
++    late int x = log('in', 3);
++    return '${x++} $x ${++x} ${x += 2}';
++  });
++  t('write before read init', () {
++    late int x = log('never', 3);
++    x = 5;
++    return x;
++  });
++  t('final twice', () {
++    late final int x;
++    void w() {
++      x = log('rhs', ++n);
++    }
++
++    w();
++    try {
++      w();
++    } catch (e) {
++      print('caught ${e.runtimeType}');
++    }
++    return x > 0;
++  });
++  t('final nullable twice', () {
++    late final int? x;
++    void w() {
++      x = log('rhs', null);
++    }
++
++    w();
++    w();
++    return x;
++  });
++  t('final rhs sets it', () {
++    late final int x;
++    void w() {
++      x = 1;
++    }
++
++    x = (() {
++      w();
++      return 2;
++    })();
++    return x;
++  });
++  t('final rhs throws', () {
++    late final int x;
++    void w(bool b) {
++      x = b ? throw 'e' : 4;
++    }
++
++    try {
++      w(true);
++    } catch (e) {
++      print(e);
++    }
++    w(false);
++    return x;
++  });
++  t('final assign value', () {
++    late final int x;
++    int w() => x = log('rhs', 6);
++    return w();
++  });
++  t('final destruct', () {
++    late final int x;
++    late int? y;
++    void w() {
++      (x, y) = log('rec', (1, null));
++    }
++
++    w();
++    print('$x $y');
++    w();
++    return 0;
++  });
++  t('final unset read', () {
++    late final int? x;
++    if (n > 100) x = 1;
++    int? r() => x;
++    return r();
++  });
++  t('init throws then ok', () {
++    var k = 0;
++    late final int x = k++ == 0 ? throw 'first' : 8;
++    try {
++      x;
++    } catch (e) {
++      print(e);
++    }
++    return x;
++  });
++  t('init recursive', () {
++    var k = 0;
++    late int Function() r;
++    late int y = k++ == 0 ? r() + 1 : 5;
++    r = () => y;
++    return '$y $y $k';
++  });
++  t('final init self assigned', () {
++    late final int y;
++    int f() {
++      y = 1;
++      return 2;
++    }
++
++    late final int z = f();
++    return '$z $y';
++  });
++  t('loop fresh', () {
++    var s = '';
++    for (var i = 0; i < 3; i++) {
++      late int x = log('L$i', i);
++      int? r() => x;
++      if (i != 1) s += '${r()}';
++    }
++    return s;
++  });
++  t('loop unset', () {
++    var s = '';
++    for (var i = 0; i < 2; i++) {
++      late int? x;
++      int? r() => x;
++      if (i == 0) x = 1;
++      s += '${r()}';
++    }
++    return s;
++  });
++  t('loop final', () {
++    var s = '';
++    for (var i = 0; i < 2; i++) {
++      late final int x;
++      void w() {
++        x = i;
++      }
++
++      w();
++      s += '$x';
++    }
++    return s;
++  });
++  t('while unset', () {
++    var i = 0;
++    while (i < 2) {
++      late Object? x;
++      Object? r() => x;
++      if (i == 0) x = 1;
++      print(r());
++      i++;
++    }
++    return 0;
++  });
++  t('switch', () {
++    late int x = log('sw', 2);
++    switch (x) {
++      case 2:
++        return 'two';
++      default:
++        return 'other';
++    }
++  });
++  t('is/as', () {
++    late Object? x;
++    if (n > 100) x = 1;
++    Object? r() => x is int;
++    return r();
++  });
++  t('interp', () {
++    late Object? x;
++    if (n > 100) x = 1;
++    String r() => '$x';
++    return r();
++  });
++  t('index', () {
++    late List<int> l = log('li', [1, 2]);
++    l[0] = 5;
++    l[1] += 3;
++    return l;
++  });
++  t('cascade', () {
++    late List<int> l = log('li', []);
++    return l
++      ..add(1)
++      ..add(2);
++  });
++  t('cascade unset', () {
++    late List<int> l;
++    if (n > 100) l = [];
++    List<int> r() => l..add(1);
++    return r();
++  });
++  t('prop', () {
++    late String l = log('st', 'abc');
++    return l.length;
++  });
++  t('nullaware', () {
++    late String? l = log('st', null);
++    return l?.length;
++  });
++  t('tearoff', () {
++    late String l = log('st', 'abc');
++    final f = l.toString;
++    return f();
++  });
++  t('spread', () {
++    late List<int> l = log('li', [1]);
++    return [...l, ...l];
++  });
++  t('for in', () {
++    late List<int> l = log('li', [1, 2]);
++    var s = 0;
++    for (final x in l) s += x;
++    return s;
++  });
++  t('for in var', () {
++    late int v;
++    for (v in [1, 2]) {}
++    return v;
++  });
++  t('throw', () {
++    late Object l = log('ex', 'boom');
++    try {
++      throw l;
++    } catch (e) {
++      return e;
++    }
++  });
++  t('field a', () => C().a);
++  t('field a set', () => (C()..a = null).a);
++  t('field b', () => C().b);
++  t('field b twice', () {
++    final c = C();
++    c.setB();
++    c.setB();
++    return 0;
++  });
++  t('field c', () {
++    final c = C();
++    return c.c + c.c;
++  });
++  t('field d twice', () {
++    final c = C();
++    c.setD();
++    try {
++      c.setD();
++    } catch (e) {
++      print('caught');
++    }
++    return c.d > 0;
++  });
++  t('field fn', () => C().fn());
++  t('static s', () => C.s);
++  t('static s2', () {
++    C.s = null;
++    return C.s;
++  });
++  t('static sf', () {
++    C.setSf();
++    try {
++      C.setSf();
++    } catch (e) {
++      print('caught');
++    }
++    return C.sf > 0;
++  });
++  t('topN', () => topN);
++  t('topN set', () {
++    topN = null;
++    return topN;
++  });
++  t('topFn', () => topFn() + topFn());
++  t('topInit', () => topInit + topInit);
++  t('topF', () {
++    topF = log('rhs', 1);
++    topF = log('rhs2', 2);
++    return 0;
++  });
++  t('topF v', () => topF);
++}
+diff --git a/corpus/js/551_late_locals_across_an_await.dart b/corpus/js/551_late_locals_across_an_await.dart
+new file mode 100644
+index 000000000..a1db6c850
+--- /dev/null
++++ b/corpus/js/551_late_locals_across_an_await.dart
+@@ -0,0 +1,90 @@
++// `late` locals of `async` functions and generators, read and written around an `await`.
++T log<T>(String s, T v) {
++  print(s);
++  return v;
++}
++
++Future<T> al<T>(String s, T v) async {
++  print(s);
++  return v;
++}
++
++Future<void> t(String name, Future<Object?> Function() f) async {
++  try {
++    print('$name: ${await f()}');
++  } catch (e) {
++    print('$name: threw ${e.runtimeType}');
++  }
++}
++
++int s0 = 1;
++Future<void> main() async {
++  await t('call init', () async {
++    late int Function(int) f = log('in', (int x) => x);
++    return f(await al('a', 3));
++  });
++  await t('await init', () async {
++    late int x = log('in', 3);
++    return await al('b', x) + x;
++  });
++  await t('unset', () async {
++    late int? x;
++    int? r() => x;
++    if (s0 > 5) x = 1;
++    await al('a', 1);
++    return r();
++  });
++  await t('unset2', () async {
++    late int x;
++    void w() {
++      x = 1;
++    }
++
++    w();
++    await al('a', 1);
++    return x;
++  });
++  await t('final rhs', () async {
++    late final int x;
++    Future<void> w() async {
++      x = await al('rhs', 1);
++    }
++
++    await w();
++    try {
++      await w();
++    } catch (e) {
++      print('caught');
++    }
++    return x;
++  });
++  await t('loop', () async {
++    var s = '';
++    for (var i = 0; i < 2; i++) {
++      late int? x;
++      int? r() => x;
++      if (i == 0) x = await al('v', 5);
++      s += '${r()}';
++    }
++    return s;
++  });
++  await t('gen', () async {
++    Iterable<int> g() sync* {
++      late int x = log('gi', 4);
++      yield x;
++      yield x;
++    }
++
++    return g().toList();
++  });
++  await t('gen unset', () async {
++    Iterable<int?> g() sync* {
++      late int? x;
++      int? r() => x;
++      if (s0 > 5) x = 1;
++      yield r();
++    }
++
++    return g().toList();
++  });
++}
+diff --git a/corpus/js/552_parameters_of_a_sync_star_body.dart b/corpus/js/552_parameters_of_a_sync_star_body.dart
+new file mode 100644
+index 000000000..a1e7de7ab
+--- /dev/null
++++ b/corpus/js/552_parameters_of_a_sync_star_body.dart
+@@ -0,0 +1,147 @@
++// Each iterator of a `sync*` function starts from the arguments, whatever another one assigned to the parameters.
++Iterable<int> a(int n) sync* {
++  yield n++;
++  yield n++;
++}
++
++Iterable<int> b([int n = 3]) sync* {
++  n += 1;
++  yield n;
++}
++
++Iterable<int> c({int n = 3}) sync* {
++  while (n > 0) yield n--;
++}
++
++Iterable<int> d(int n) sync* {
++  void inc() {
++    n++;
++  }
++
++  inc();
++  yield n;
++  inc();
++  yield n;
++}
++
++Iterable<int> e(int n) sync* {
++  var k = n;
++  yield k++;
++  yield k;
++}
++
++Iterable<T> f<T>(T x, T y) sync* {
++  yield x;
++  x = y;
++  yield x;
++}
++
++Iterable<int> g(int n) sync* {
++  if (n > 0) {
++    yield n;
++    n--;
++    yield* g(n);
++    yield n;
++  }
++}
++
++Iterable<int> h(int? n) sync* {
++  n ??= 5;
++  yield n;
++  n = null;
++}
++
++Iterable<int> p((int, int) r) sync* {
++  var (x, y) = r;
++  r = (y, x);
++  yield x;
++  yield r.$1;
++}
++
++Iterable<int Function()> cl(int n) sync* {
++  yield () => n;
++  n++;
++  yield () => n;
++}
++
++class K {
++  int f;
++  K(this.f);
++  Iterable<int> m(int n) sync* {
++    yield n + f;
++    n++;
++    f++;
++    yield n;
++  }
++
++  Iterable<int> operator +(int n) sync* {
++    yield n++;
++    yield n;
++  }
++
++  static Iterable<int> s(int n) sync* {
++    yield n++;
++    yield n;
++  }
++}
++
++extension X on int {
++  Iterable<int> up(int n) sync* {
++    yield this + n++;
++    yield n;
++  }
++}
++
++void main() {
++  void two<T>(String s, Iterable<T> it) {
++    print('$s ${it.toList()} ${it.toList()} ${it.length} ${it.first}');
++    final i = it.iterator, j = it.iterator;
++    final z =
++        '${i.moveNext() ? i.current : '-'} ${i.moveNext() ? i.current : '-'} ${j.moveNext() ? j.current : '-'}';
++    print(z);
++  }
++
++  two('a', a(3));
++  two('b', b());
++  two('b2', b(7));
++  two('c', c());
++  two('d', d(1));
++  two('e', e(1));
++  two('f', f(1, 2));
++  two('g', g(3));
++  two('h', h(null));
++  two('p', p((1, 2)));
++  final q = cl(1);
++  print([for (final x in q) x()]);
++  print(q.toList().map((x) => x()).toList());
++  print(q.toList().map((x) => x()).toList());
++  final k = K(1);
++  final m = k.m(1);
++  print(m.toList());
++  print(m.toList());
++  two('op', k + 4);
++  two('st', K.s(4));
++  two('ext', 5.up(1));
++  Iterable<int> loc(int n) sync* {
++    yield n++;
++    yield n;
++  }
++
++  two('loc', loc(1));
++  final an = (int n) sync* {
++    yield n++;
++    yield n;
++  };
++  two('an', an(1));
++  var o = 1;
++  Iterable<int> cap() sync* {
++    yield o++;
++  }
++
++  final cc = cap();
++  print('${cc.toList()} ${cc.toList()}');
++  for (var i = 0; i < 2; i++) {
++    final it = a(i);
++    print('${it.toList()} ${it.toList()}');
++  }
++}
+diff --git a/corpus/js/553_values_read_before_a_later_operand.dart b/corpus/js/553_values_read_before_a_later_operand.dart
+new file mode 100644
+index 000000000..0735f0d4f
+--- /dev/null
++++ b/corpus/js/553_values_read_before_a_later_operand.dart
+@@ -0,0 +1,272 @@
++// An operand keeps the value that it had in its turn: named arguments written before a positional one, operators, indexes, literals.
++int g = 1;
++int cnt = 0;
++T log<T>(String s, T v) {
++  print(s);
++  return v;
++}
++
++String show(Object? p, [Object? q]) => '$p $q';
++String sh(Object? p, {Object? a, Object? b}) => '$p a=$a b=$b';
++String s2(Object? p, Object? r, {Object? a, Object? b}) => '$p $r a=$a b=$b';
++
++class K {
++  final String v;
++  int f = 1;
++  K(Object? p, {Object? a, Object? b}) : v = '$p a=$a b=$b';
++  K.n(Object? p, {Object? a}) : v = 'n$p a=$a';
++  factory K.fac(Object? p, {Object? a}) => K(p, a: a);
++  String m(Object? p, {Object? a}) => '$p a=$a';
++  static String st(Object? p, {Object? a}) => '$p a=$a';
++  String self() {
++    int ch() {
++      f = 9;
++      return 0;
++    }
++
++    return m(a: f, ch());
++  }
++
++  String thisArg() => m(a: this, 0).length > 3 ? 'y' : 'n';
++}
++
++class L extends K {
++  L(int x) : super(a: x, x = 5);
++  L.b(super.p, {super.a}) : super();
++}
++
++extension X on int {
++  String ex(Object? p, {Object? a}) => '$this $p a=$a';
++}
++
++void main() {
++  var x = 1;
++  int ch() {
++    x = 2;
++    return 20;
++  }
++
++  void re() {
++    x = 1;
++    g = 1;
++  }
++
++  int cg() {
++    g = 2;
++    return 30;
++  }
++
++  print(sh(a: x, ch()));
++  re();
++  print(sh(a: x, b: x, ch()));
++  re();
++  print(sh(a: x, x = 7));
++  re();
++  print(sh(a: x, x++));
++  re();
++  print(sh(a: g, cg()));
++  re();
++  print(sh(ch(), a: x));
++  re();
++  print(s2(a: x, ch(), b: x, x));
++  re();
++  print(s2(x, a: x, ch()));
++  re();
++  print(s2(a: ch(), x, b: x, x));
++  re();
++  print(s2(x, ch()));
++  re();
++  print(s2(g, cg()));
++  re();
++  print(s2(x, x++, a: x));
++  re();
++  print(K(a: x, ch()).v);
++  re();
++  print(K.n(a: x, ch()).v);
++  re();
++  print(K.fac(a: x, ch()).v);
++  re();
++  print(K.st(a: x, ch()));
++  re();
++  final k = K(0);
++  print(k.m(a: x, ch()));
++  re();
++  print(k.self());
++  print(k.thisArg());
++  print(L(1).v);
++  print(x.ex(ch()));
++  re();
++  Function f = sh;
++  print(f(a: x, ch()));
++  re();
++  dynamic d = k;
++  print(d.m(a: x, ch()));
++  re();
++  final fn = sh;
++  print(fn(a: x, ch()));
++  re();
++  final fin = 3;
++  print(sh(a: fin, ch()));
++  re();
++  const c = 4;
++  print(sh(a: c, ch()));
++  re();
++  print(sh(a: 'lit', ch()));
++  re();
++  print(sh(a: null, ch()));
++  re();
++  final box = [1];
++  print(sh(a: box[0], box[0] = 5));
++  final kk = K(0);
++  print(sh(a: kk.f, kk.f = 5));
++  print(x + ch());
++  re();
++  print(x + x++ + x);
++  re();
++  print([x, ch(), x]);
++  re();
++  print({x: ch(), x: x});
++  re();
++  print((x, ch(), x));
++  re();
++  print((a: x, ch(), b: x));
++  re();
++  print('$x ${ch()} $x');
++  re();
++  print(x < ch());
++  re();
++  print(x == ch());
++  re();
++  print(x & ch());
++  re();
++  print(x ~/ ch());
++  re();
++  print(x << ch() ~/ 20);
++  re();
++  print(x == 1 && ch() == 20 && x == 2);
++  re();
++  var l = [10, 11, 12, 13];
++  var i = 0;
++  l[i] = i = 2;
++  print(l);
++  i = 0;
++  l[i++] = i;
++  print(l);
++  i = 0;
++  l[i] += ++i;
++  print(l);
++  i = 1;
++  print(l[i] + l[i = 3]);
++  i = 0;
++  print(l[i] = i = 3);
++  var a = [1, 2], b = a;
++  a[0] = (a = [7, 8])[1];
++  print('$a $b');
++  a = [1, 2];
++  b = a;
++  a[1] += (a = [7, 8])[0];
++  print('$a $b');
++  a = [1];
++  b = a;
++  a[0] ??= 3;
++  a
++    ..add(x)
++    ..add(ch())
++    ..add(x);
++  print(a);
++  re();
++  var kx = K(0), ky = kx;
++  kx.f = (kx = K(1)).f + 5;
++  print('${kx.f} ${ky.f}');
++  kx = K(0);
++  ky = kx;
++  kx.f += (kx = K(1)).f + 5;
++  print('${kx.f} ${ky.f}');
++  x += ch();
++  print(x);
++  re();
++  x = x + ch();
++  print(x);
++  re();
++  x -= x = 5;
++  print(x);
++  re();
++  g += cg();
++  print(g);
++  re();
++  String s = 'a';
++  String cs() {
++    s = 'b';
++    return 'c';
++  }
++
++  s += cs();
++  print(s);
++  String? ns;
++  ns ??= (ns = 'q') + 'r';
++  print(ns);
++  bool bo = true;
++  bool cb() {
++    bo = false;
++    return true;
++  }
++
++  print(bo & cb());
++  bo = true;
++  print(bo | cb());
++  bo = true;
++  print(bo ^ cb());
++  bo = true;
++  bo &= cb();
++  print(bo);
++  print(identical(x, ch()));
++  re();
++  print(x.compareTo(ch()));
++  re();
++  print('abc'.substring(x, (x = 2) + 1));
++  re();
++  int Function(int) fv = (v) => v;
++  int cf() {
++    fv = (v) => v * 100;
++    return 3;
++  }
++
++  print(fv(cf()));
++  print(fv.call(cf()));
++  double dd = 1.5;
++  double cd() {
++    dd = 2.5;
++    return 1;
++  }
++
++  print(dd + cd());
++  print(dd * cd());
++  print(-x + ch());
++  re();
++  print(x.toString() + ch().toString());
++  re();
++  print([
++    x,
++    ...[ch()],
++    x
++  ]);
++  re();
++  print([if (x == 1) x, ch(), if (x == 2) x]);
++  re();
++  print(switch ((x, ch(), x)) { (final p, _, final q) => '$p $q' });
++  re();
++  print(x > 0 ? x + ch() : 0);
++  re();
++  print({x, ch(), x});
++  re();
++  final (p, q, r) = (x, ch(), x);
++  print('$p $q $r');
++  re();
++  print(List.filled(x, ch()));
++  re();
++  print(Duration(seconds: x, minutes: ch(), hours: x));
++  re();
++  print(x.clamp(x = 3, 5));
++  re();
++  assert(x == 1);
++}
+diff --git a/corpus/js/554_receivers_changed_by_an_argument.dart b/corpus/js/554_receivers_changed_by_an_argument.dart
+new file mode 100644
+index 000000000..6630b1981
+--- /dev/null
++++ b/corpus/js/554_receivers_changed_by_an_argument.dart
+@@ -0,0 +1,408 @@
++// The receiver of a call, of a write or of an index is read before the arguments, and so is each argument before the next.
++int gcount = 0;
++
++class O {
++  final int id;
++  int a = 0, b = 0;
++  int _n = 0;
++  O? next;
++  int Function(Object?, Object?)? nf;
++  List<int> l = [1, 2, 3];
++  late int lz = id * 100;
++  late final int lf;
++  late int lu;
++  O(this.id);
++  set s(int v) {
++    a = v;
++    b = v;
++  }
++
++  set t(int v) => a = v;
++  set u(int v) {
++    if (v > 0) a = v;
++    b = a + v;
++  }
++
++  int get g => a + id;
++  int get h => a > 0 ? a : b;
++  int get eff {
++    gcount++;
++    onEff?.call();
++    return 0;
++  }
++
++  void nop() {}
++  void nop1(int x) {}
++  int sum(int x) => a + x + id;
++  int twice(int x) => x + x + id;
++  int swap(int x, int y) => y * 10 + x + id;
++  void setAll(int x) {
++    a = x;
++    b = x;
++  }
++
++  O self(int x) {
++    a = x;
++    return this;
++  }
++
++  void Function()? onEff;
++  late int Function(int, int) cb = (x, y) => id * 1000 + x * 10 + y;
++  int Function(int, int) get gcb {
++    print('gcb$id');
++    return cb;
++  }
++
++  dynamic dcb;
++  Function fcb = (x, y) => 'f$x$y';
++  int operator [](int i) => id * 10 + i;
++  void operator []=(int i, int v) {
++    print('[$id $i]=$v');
++    a = v;
++  }
++
++  int operator +(int o) => id + o;
++  bool operator <(int o) => id < o;
++  int operator ~() => id;
++  int _p(int x) => _n = x + id;
++  String toString() => 'O$id($a,$b)';
++}
++
++@pragma('vm:prefer-inline')
++@pragma('dart2js:prefer-inline')
++int inl(int x, int y) => y * 10 + x + x;
++@pragma('dart2js:prefer-inline')
++int inl2(int x, int y) {
++  return x - y;
++}
++
++void main() {
++  O p = O(1), q = O(2), r = p;
++  void back() {
++    r = p;
++  }
++
++  O sw() {
++    r = q;
++    return q;
++  }
++
++  int iv() {
++    r = q;
++    return 3;
++  }
++
++  void st(String n) {
++    print('$n $p $q ${identical(r, p)}');
++    r = p;
++    p.a = p.b = q.a = q.b = 0;
++  }
++
++  r.s = iv();
++  st('s');
++  r.t = iv();
++  st('t');
++  r.u = iv();
++  st('u');
++  r.a = iv();
++  st('a');
++  r.a += iv();
++  st('a+=');
++  r.s = (r = q).a + 5;
++  st('s=');
++  r.a = r.b = iv();
++  st('ab');
++  r.setAll(iv());
++  st('setAll');
++  print(r.sum(iv()));
++  st('sum');
++  print(r.twice(iv()));
++  st('twice');
++  print(r.swap(iv(), r.id));
++  st('swap');
++  print(r.swap(r.id, iv()));
++  st('swap2');
++  r.nop1(iv());
++  st('nop1');
++  print(r.self(iv()));
++  st('self');
++  print(r._p(iv()));
++  st('_p');
++  print(r[iv()]);
++  st('[]');
++  r[iv()] = 4;
++  st('[]=');
++  r[r.id] = iv();
++  st('[]=2');
++  r[iv()] += r.id;
++  st('[]+=');
++  print(r + iv());
++  st('+');
++  print(r < iv());
++  st('<');
++  print(r.g + iv() + r.g);
++  st('g');
++  print(r.h + iv() + r.h);
++  st('h');
++  print(r.cb(iv(), 5));
++  st('cb');
++  print(r.gcb(iv(), 5));
++  st('gcb');
++  r.nf = (a, b) => 7;
++  print(r.nf!(iv(), 5));
++  st('nf');
++  int x = 1;
++  int ch() {
++    x = 2;
++    return 20;
++  }
++
++  r.dcb = (a, b) => '$a $b';
++  print(r.cb(x, ch()));
++  x = 1;
++  print(r.gcb(x, ch()));
++  x = 1;
++  print(r.dcb(x, ch()));
++  x = 1;
++  print(r.fcb(x, ch()));
++  x = 1;
++  print((r.cb)(x, ch()));
++  x = 1;
++  print(r.cb.call(x, ch()));
++  x = 1;
++  print(r.fcb(x, iv()));
++  st('fcb');
++  print(inl(x, ch()));
++  x = 1;
++  print(inl(ch(), x));
++  x = 1;
++  print(inl2(x, ch()));
++  x = 1;
++  print(inl2(x, x = 9));
++  x = 1;
++  print(r.swap(x, ch()));
++  x = 1;
++  print(r.twice(x) + ch() + r.twice(x));
++  x = 1;
++  O? n = p;
++  O? m() {
++    n = null;
++    return null;
++  }
++
++  int nn() {
++    n = null;
++    return 4;
++  }
++
++  n?.a = nn();
++  print('$p $n');
++  n = p;
++  print(n?.sum(nn()));
++  n = p;
++  n?.s = nn();
++  print('$p $n');
++  n = p;
++  print(n?.swap(1, nn()));
++  n = p;
++  n?.a += nn();
++  print('$p $n');
++  n = p;
++  n?.next ??= m();
++  print('$p $n');
++  n = p;
++  n
++    ?..a = nn()
++    ..b = 8;
++  print('$p $n');
++  p.a = 0;
++  p.onEff = () {
++    r = q;
++    x = 50;
++  };
++  r.l = [1, 2, 3];
++  q.l = [7, 8, 9];
++  var l = p.l;
++  p.onEff = () {
++    l = q.l;
++    x = 50;
++  };
++  l[p.eff] = 5;
++  print('$l ${p.l}');
++  l = p.l;
++  print(l[p.eff] + l[0]);
++  l = p.l;
++  print(l[0] + l[p.eff]);
++  l = p.l;
++  l[0] = p.eff;
++  print('$l ${p.l}');
++  l = p.l;
++  l[p.eff] += 5;
++  print('$l ${p.l}');
++  l = p.l;
++  x = 1;
++  print(x + p.eff);
++  x = 1;
++  print([x, p.eff, x]);
++  x = 1;
++  print(inl(x, p.eff));
++  x = 1;
++  print(r.swap(x, p.eff));
++  x = 1;
++  print(r.cb(x, p.eff));
++  x = 1;
++  print(x == p.eff + 1);
++  x = 1;
++  print(x << p.eff);
++  x = 1;
++  print(x % (p.eff + 7));
++  x = 1;
++  print(x ~/ (p.eff + 1));
++  x = 1;
++  print(x.remainder(p.eff + 7));
++  x = 1;
++  gcount = 0;
++  const cl = [1, 2];
++  try {
++    cl[p.eff] = p.eff;
++  } on UnsupportedError {
++    print('immutable $gcount');
++  }
++  x = 1;
++  l = [1, 2, 3];
++  l = p.l;
++  l.length = l.length - 1 + p.eff;
++  print('$l ${p.l}');
++  l = p.l;
++  l.add(p.eff);
++  print('$l ${p.l}');
++  l = p.l;
++  l
++    ..add(x)
++    ..add(p.eff)
++    ..add(1);
++  print('$l ${p.l}');
++  l = p.l;
++  l.first = p.eff;
++  print('$l ${p.l}');
++  r = p;
++  r.lf = iv();
++  print(p.lf);
++  r = p;
++  r.lu = iv();
++  print(p.lu);
++  r = p;
++  print(r.lz + iv() + r.lz);
++  r = p;
++  print(r.lz = iv());
++  print('${p.lz} ${q.lz}');
++  String s = 'abc';
++  int sc() {
++    s = 'xyz';
++    return 1;
++  }
++
++  print(s[sc()]);
++  s = 'abc';
++  print(s.substring(sc()));
++  s = 'abc';
++  print(s.codeUnitAt(sc()));
++  s = 'abc';
++  print(s.startsWith(s = 'a'));
++  s = 'abc';
++  print(s * (sc() + 1));
++  s = 'abc';
++  print(s.indexOf(s = 'c'));
++  s = 'abc';
++  print(s == (s = 'abd'));
++  s = 'abc';
++  print(s.compareTo(s = 'abd'));
++  s = 'abc';
++  print(s.padLeft(sc() + 4));
++  s = 'a';
++  print(s + (s = 'b') + s);
++  bool bb = true;
++  bool bc() {
++    bb = false;
++    return true;
++  }
++
++  print([bb, bc(), bb]);
++  bb = true;
++  print(bb && bc() && bb);
++  bb = true;
++  print(bb == bc());
++  bb = true;
++  print(bb != bc());
++  Object ob = 1;
++  int oc() {
++    ob = 'z';
++    return 1;
++  }
++
++  print(ob == oc());
++  ob = 1;
++  print(identical(ob, oc()));
++  ob = 1;
++  print([ob is int, oc(), ob is int]);
++  ob = 1;
++  print((ob as int) + oc());
++  ob = 1;
++  print(ob.toString() + oc().toString() + ob.toString());
++  ob = 1;
++  print(Object.hash(ob, oc()) == Object.hash(1, 1));
++  Map<int, String> mp = {1: 'a'};
++  int mc() {
++    mp = {1: 'z'};
++    return 1;
++  }
++
++  print(mp[mc()]);
++  mp = {1: 'a'};
++  var om = mp;
++  mp[mc()] = 'k';
++  print('$om $mp');
++  mp = om;
++  mp[1] = mp.length.toString() + mc().toString() + mp[1]!;
++  print('$om $mp');
++  mp = om;
++  print(mp.putIfAbsent(mc() + 1, () => mp[1]!));
++  print('$om $mp');
++  int? ni = 1;
++  int? nc() {
++    ni = null;
++    return 2;
++  }
++
++  print(ni == nc());
++  ni = 1;
++  print((ni ?? 0) + (nc() ?? 0) + (ni ?? 0));
++  ni = null;
++  int? ns() {
++    ni = 5;
++    return null;
++  }
++
++  print(ni ?? ns() ?? ni);
++  double d = 2.25;
++  int dc() {
++    d = 3.25;
++    return 2;
++  }
++
++  print(d * dc());
++  d = 2.25;
++  print(d / dc());
++  d = 2.25;
++  print(d % dc());
++  d = 7.25;
++  print(d ~/ dc());
++  d = 2.25;
++  print(-d + dc() * d);
++  d = 2.7;
++  print([d.toInt(), dc(), d.floor()]);
++  d = 2.25;
++  print(d.clamp(dc(), d));
++  d = 2.25;
++  print(d > dc() ? d : -d);
++}
+diff --git a/corpus/js/555_function_values_called_after_an_await.dart b/corpus/js/555_function_values_called_after_an_await.dart
+new file mode 100644
+index 000000000..77d18bbeb
+--- /dev/null
++++ b/corpus/js/555_function_values_called_after_an_await.dart
+@@ -0,0 +1,295 @@
++// The function that a getter, a field or a variable gives is read before the arguments, also when one of them waits.
++T log<T>(String s, T v) {
++  print(s);
++  return v;
++}
++
++Future<T> al<T>(String s, T v) async {
++  print(s);
++  return v;
++}
++
++int Function(int) get cb {
++  print('get');
++  return (int x) => x;
++}
++
++int Function(int, {int a}) get cbn {
++  print('getn');
++  return (int x, {int a = 0}) => x + a;
++}
++
++int Function(int) fv = (x) => x;
++int g = 1;
++List<int> gl = [1, 2, 3];
++
++class K {
++  int f = 1;
++  int Function(int) get c {
++    print('K.c');
++    return (x) => x + 100;
++  }
++
++  int Function(int) h = (x) => x;
++  int m(int x) => x;
++  int operator [](int i) {
++    print('[]$i');
++    return i;
++  }
++
++  void operator []=(int i, int v) {
++    print('[]=$i $v');
++  }
++
++  int operator +(int x) => x;
++  static int Function(int) get sc {
++    print('sc');
++    return (x) => x;
++  }
++
++  static int Function(int) sf = (x) => x;
++  K call2(int x) => this;
++  Future<int> self() async => c(await al('arg', 1));
++  Future<int> selfH() async =>
++      h(await al('arg', h = (x) => 55 as dynamic) is Function ? 1 : 2);
++  int get gg {
++    print('gg');
++    return f;
++  }
++
++  set gg(int v) {
++    print('gg= $v');
++    f = v;
++  }
++}
++
++class D extends K {
++  Future<int> sup() async => super.c(await al('arg', 1));
++}
++
++K get kk {
++  print('kk');
++  return K();
++}
++
++extension X on K {
++  int Function(int) get xc {
++    print('xc');
++    return (x) => x;
++  }
++}
++
++Future<void> main() async {
++  print(cb(await al('arg', 7)));
++  print(cbn(await al('arg', 7), a: await al('a', 1)));
++  print(fv(await al('arg', () {
++    fv = (x) => 99;
++    return 1;
++  }())));
++  print(K().c(await al('arg', 1)));
++  print(kk.c(await al('arg', 1)));
++  print(K.sc(await al('arg', 1)));
++  print(K.sf(await al('arg', () {
++    K.sf = (x) => 88;
++    return 1;
++  }())));
++  print(await K().self());
++  print(await D().sup());
++  print(K().xc(await al('arg', 1)));
++  final k = K();
++  print(k.h(await al('arg', () {
++    k.h = (x) => 77;
++    return 1;
++  }())));
++  k.h = (x) => x;
++  dynamic d = k;
++  print(d.c(await al('arg', 1)));
++  print(d.h(await al('arg', () {
++    k.h = (x) => 66;
++    return 1;
++  }())));
++  int Function(int) lf = (x) => x;
++  print(lf(await al('arg', () {
++    lf = (x) => 44;
++    return 1;
++  }())));
++  print(lf.call(await al('arg', 2)));
++  print(cb.call(await al('arg', 2)));
++  var x = 1;
++  Future<int> cx() async {
++    x = 2;
++    return 10;
++  }
++
++  print(x + await cx());
++  x = 1;
++  print([x, await cx(), x]);
++  x = 1;
++  print({x: await cx(), 5: x});
++  x = 1;
++  print((x, await cx(), x));
++  x = 1;
++  print('$x ${await cx()} $x');
++  x = 1;
++  x += await cx();
++  print(x);
++  x = 1;
++  print(x == await cx());
++  x = 1;
++  print(x < await cx());
++  x = 1;
++  final e = [for (var i = 0; i < 2; i++) i + await al('i$i', x)];
++  print(e);
++  Future<int> cg() async {
++    g = 2;
++    return 10;
++  }
++
++  print(g + await cg());
++  g = 1;
++  g += await cg();
++  print(g);
++  g = 1;
++  print([g, await cg()]);
++  g = 1;
++  print(Function.apply((a, b) => '$a $b', [g, await cg()]));
++  final k2 = K();
++  Future<int> cf() async {
++    k2.f = 5;
++    return 10;
++  }
++
++  print(k2.f + await cf());
++  k2.f = 1;
++  k2.f += await cf();
++  print(k2.f);
++  print(k2.gg + await cf());
++  k2.gg += await cf();
++  k2.gg = await al('v', 3);
++  kk.gg = await al('v', 3);
++  kk.gg += await al('v', 3);
++  k2[await al('i', 1)] = await al('v', 2);
++  k2[await al('i', 1)] += await al('v', 2);
++  kk[1] = await al('v', 2);
++  kk[1] += await al('v', 2);
++  print(k2[1] + await al('v', 2));
++  var l = [1, 2, 3], l0 = l;
++  Future<int> cl() async {
++    l = [7, 8, 9];
++    return 1;
++  }
++
++  l[0] = await cl();
++  print('$l $l0');
++  l = [1, 2, 3];
++  l0 = l;
++  l[0] += await cl();
++  print('$l $l0');
++  l = [1, 2, 3];
++  print(l[await cl()]);
++  l = [1, 2, 3];
++  l0 = l;
++  l
++    ..add(await cl())
++    ..add(5);
++  print('$l $l0');
++  var i = 0;
++  Future<int> ci() async {
++    i = 2;
++    return 50;
++  }
++
++  l = [1, 2, 3];
++  l[i] = await ci();
++  print(l);
++  i = 0;
++  l[i] += await ci();
++  print(l);
++  i = 0;
++  l[i++] = await ci();
++  print(l);
++  gl[0] = await al('v', () {
++    gl = [4, 5, 6];
++    return 1;
++  }());
++  print(gl);
++  var kv = K(), kv0 = kv;
++  Future<int> ck() async {
++    kv = K();
++    return 9;
++  }
++
++  kv.f = await ck();
++  print('${kv.f} ${kv0.f}');
++  kv = kv0;
++  kv.f += await ck();
++  print('${kv.f} ${kv0.f}');
++  print(kv.m(await ck()));
++  K? nk = K();
++  print(nk?.c(await al('arg', 1)));
++  nk = null;
++  print(nk?.c(await al('never', 1)));
++  bool b = true;
++  Future<bool> bb() async {
++    b = false;
++    return true;
++  }
++
++  print(b & await bb());
++  b = true;
++  print(b && await bb() && !b);
++  b = true;
++  print(b ? await bb() : b);
++  String s = 'a';
++  Future<String> cs() async {
++    s = 'z';
++    return 'b';
++  }
++
++  print(s + await cs());
++  s = 'a';
++  s += await cs();
++  print(s);
++  int? nn;
++  nn ??= await al('nn', 3);
++  print(nn);
++  print(nn ?? await al('no', 4));
++  print(await al('p', 1) + await al('q', 2));
++  print(List.generate(x = 1, (q) => q));
++  final r = K()
++    ..f = await al('f', 4)
++    ..gg = await al('g', 5);
++  print(r.f);
++  print(Function.apply(cb, [await al('arg', 1)]));
++  print(switch ((x, await cx(), x)) { (final p, _, final q) => '$p $q' });
++  print(K().call2(await al('a', 1)).m(await al('b', 2)));
++  print([
++    ...[x],
++    ...await al('sp', [1]),
++    x
++  ]);
++  print(max3(x, await cx(), x));
++  x = 1;
++  print({x, await cx(), x});
++  print(await (await al('ff', () async => 3))());
++  assert(await al('as', true), 'm');
++  try {
++    throw await al('th', 'E');
++  } catch (e) {
++    print(e);
++  }
++  print(x is int && (await cx()) is int);
++  for (final z in await al('it', [1])) {
++    print(z);
++  }
++  print(kk.m(await al('arg', 1)));
++  print(new Pt(x, await cx(), z: x));
++}
++
++String max3(a, b, c) => '$a $b $c';
++
++class Pt {
++  final a, b, z;
++  Pt(this.a, this.b, {this.z});
++  toString() => '$a $b $z';
++}
+diff --git a/corpus/js/556_variables_of_a_loop_and_closures.dart b/corpus/js/556_variables_of_a_loop_and_closures.dart
+new file mode 100644
+index 000000000..947ddc680
+--- /dev/null
++++ b/corpus/js/556_variables_of_a_loop_and_closures.dart
+@@ -0,0 +1,117 @@
++// Each iteration of a `for` has its own variables, those of a pattern too, and the closures of the initializer capture those of the first.
++void elements() {
++  print([
++    for (var i = 0, first = () => i; i < 3; i++)
++      if (++i > 0) first()
++  ]);
++  print([for (var i = 0, first = () => i; i < 3; i++) first()]);
++  print([for (var i = 0, inc = () => i++; i < 3; i++) inc()]);
++  print({
++    for (var i = 0, first = () => i; i < 3; i++)
++      if (++i > 0) first()
++  });
++  print({
++    for (var i = 0, first = () => i; i < 3; i++)
++      if (++i > 0) i: first()
++  });
++  print([
++    for (var i = 0, first = () => i; i < 4; i++)
++      for (var j = 0, sj = () => j; j < 2; j++)
++        if (++i > 0 && ++j > 0) '${first()}${sj()}'
++  ]);
++  print(
++      [for (var i = 0, k = (() => i, () => i++); i < 3; i++) k.$2() + k.$1()]);
++  final fs = [for (var i = 0; i < 3; i++) () => i];
++  print(fs.map((f) => f()).toList());
++  final fs2 = [for (var i = 0, g = () => i; i < 3; i++) (() => i, g)];
++  print(fs2.map((f) => '${f.$1()}${f.$2()}').toList());
++  int i = 0;
++  print([for (i = 0; i < 3; i++) i]);
++  final f3 = [for (i = 0; i < 3; i++) () => i];
++  print(f3.map((f) => f()).toList());
++  print([for (var i = 0, first = () => i; first() < 2 && i < 3; i++) i]);
++  var log = [];
++  for (var i = 0, first = () => i; i < 3; i++) {
++    ++i;
++    log.add(first());
++  }
++  print(log);
++  print(
++      [for (var (a, b) = (0, 3); a < b; a++) () => a].map((f) => f()).toList());
++  print([
++    for (final x in [1, 2]) () => x
++  ].map((f) => f()).toList());
++}
++
++void patterns() {
++  final a = <int Function()>[];
++  for (var (i, j) = (0, 3); i < j; i++) a.add(() => i);
++  print(a.map((f) => f()).toList());
++  final b = <int Function()>[];
++  for (var (i, g) = (0, 3); i < g; i++) {
++    b.add(() => i);
++    if (i == 1) continue;
++  }
++  print(b.map((f) => f()).toList());
++  print(
++      [for (var (i, j) = (0, 3); i < j; i++) () => i].map((f) => f()).toList());
++  print(
++      {for (var (i, j) = (0, 3); i < j; i++) () => i}.map((f) => f()).toList());
++  print({for (var (i, j) = (0, 3); i < j; i++) i: () => i}
++      .values
++      .map((f) => f())
++      .toList());
++  print([
++    for (var [i, j] = [0, 3]; i < j; i++) () => i * j
++  ].map((f) => f()).toList());
++}
++
++Future<int> al(int v) async => v;
++Future<void> waiting() async {
++  print([
++    for (var i = 0, first = () => i; i < 3; i++)
++      if (++i > 0) await al(first())
++  ]);
++  print([
++    for (var i = 0, first = () => i; i < await al(3); i++)
++      if (++i > 0) first()
++  ]);
++  final fs = [for (var i = 0; i < 3; i++) (await al(i), () => i)];
++  print(fs.map((f) => '${f.$1}${f.$2()}').toList());
++  print({
++    for (var i = 0, first = () => i; i < 3; i++)
++      if (++i > 0) await al(i): first()
++  });
++  var log = [];
++  for (var i = 0, first = () => i; i < 3; i++) {
++    ++i;
++    log.add(await al(first()));
++  }
++  print(log);
++  Stream<int> st() async* {
++    yield* Stream.fromIterable([
++      for (var i = 0, f = () => i; i < 3; i++)
++        if (++i > 0) f()
++    ]);
++  }
++
++  print(await st().toList());
++  Iterable<int> g() sync* {
++    for (var i = 0, f = () => i; i < 3; i++) {
++      ++i;
++      yield f();
++    }
++    yield* [
++      for (var i = 0, f = () => i; i < 3; i++)
++        if (++i > 0) f()
++    ];
++  }
++
++  print(g().toList());
++}
++
++Future<void> main() async {
++  elements();
++  patterns();
++  await waiting();
++}
+diff --git a/corpus/js/557_static_calls_with_an_await/later.dart b/corpus/js/557_static_calls_with_an_await/later.dart
+new file mode 100644
+index 000000000..b50dd6de8
+--- /dev/null
++++ b/corpus/js/557_static_calls_with_an_await/later.dart
+@@ -0,0 +1,9 @@
++class Later {
++  final int side;
++  Later.named(this.side);
++  factory Later.made(int side) => Later.named(side * 2);
++  static String method(int i) => 'later $i';
++  static String early(int i) => 'early $i';
++}
++
++String top(int i) => 'later top $i';
+diff --git a/corpus/js/557_static_calls_with_an_await/main.dart b/corpus/js/557_static_calls_with_an_await/main.dart
+new file mode 100644
+index 000000000..0f70c52cb
+--- /dev/null
++++ b/corpus/js/557_static_calls_with_an_await/main.dart
+@@ -0,0 +1,164 @@
++// A static call, a constructor or a literal whose arguments wait. No other line names the same member: the production text keeps only the static members that it cites.
++import 'dart:collection';
++import 'dart:typed_data';
++
++import 'later.dart' deferred as later;
++import 'shapes.dart' as shapes;
++
++Future<T> wait<T>(T value) async => value;
++
++class Own {
++  final Object value;
++  Own.named(this.value);
++  factory Own.made(Object value) => Own.named('made $value');
++  static String method(Object a, [Object? b]) => 'method $a $b';
++  static String inTry(Object a) => 'inTry $a';
++  static String inLoop(Object a) => 'inLoop $a';
++  static String Function(Object) field = (x) => 'field $x';
++  @override
++  String toString() => 'Own($value)';
++}
++
++class Generic<T> {
++  final T value;
++  Generic.of(this.value);
++  static List<S> twice<S>(S a) => [a, a];
++  @override
++  String toString() => 'Generic<$T>($value)';
++}
++
++enum Kind {
++  one,
++  two;
++
++  static Kind pick(int i) => values[i];
++}
++
++mixin Mixed {
++  static String shared(Object a) => 'shared $a';
++}
++
++extension Text on String {
++  String joined(String other) => '$this+$other';
++  static String made(Object a) => 'made $a';
++}
++
++extension type Id(int value) {
++  Id.next(int value) : this(value + 1);
++  static String label(int i) => 'id $i';
++}
++
++Future<void> own() async {
++  print(Own.method(await wait(1)));
++  print(Own.method(1, await wait(2)));
++  print(Own.named(await wait(3)));
++  print(Own.made(await wait(4)));
++  print(Own.field(await wait(5)));
++  print(Generic<num>.of(await wait(6)));
++  print(Generic.twice(await wait('7')));
++  print(Kind.pick(await wait(1)));
++  print(Mixed.shared(await wait(8)));
++  print(Text('a').joined(await wait('b')));
++  print(Text(await wait('c')).joined(await wait('d')));
++  print(Text.made(await wait(9)));
++  print(Id.next(await wait(10)).value);
++  print(Id.label(await wait(11)));
++}
++
++Future<void> sdk() async {
++  print(int.parse(await wait('12')));
++  print(double.tryParse(await wait('1.5')));
++  print(num.parse(await wait('2.5')));
++  print(List.filled(await wait(2), await wait('x')));
++  print(List.generate(await wait(3), (i) => i * i));
++  print(List.of(await wait([1, 2])));
++  print(List<int>.unmodifiable(await wait([3])));
++  print(Map.fromIterables(await wait([1]), await wait(['a'])));
++  print(Map.fromEntries(await wait([const MapEntry(1, 2)])));
++  print(SplayTreeMap.of(await wait({2: 'b', 1: 'a'})));
++  print(LinkedHashSet.of(await wait([1, 1, 2])).length);
++  print(HashSet.of(await wait([1])));
++  print(Queue.of(await wait([1, 2])));
++  print(String.fromCharCodes(await wait([65, 66])));
++  print(String.fromCharCode(await wait(67)));
++  print(Uint8List.fromList(await wait([1, 2])));
++  print(Uint16List.sublistView(await wait(Uint8List(4))).length);
++  print(DateTime.utc(await wait(2024), 2, await wait(3)));
++  print(Duration(minutes: await wait(2)));
++  print(Uri.https(await wait('a.b'), await wait('/c')));
++  print(Uri.encodeComponent(await wait('a b')));
++  print(BigInt.from(await wait(5)));
++  print(RegExp(await wait('b+')).stringMatch('abbc'));
++  print(Function.apply(Own.method, await wait([1])));
++  print(Object.hash(1, await wait(2)) == Object.hash(await wait(1), 2));
++  print(await Future.value(await wait(13)));
++  print(StackTrace.fromString(await wait('trace')));
++  print(ArgumentError.value(await wait(1), 'n').name);
++  print(await Stream.fromIterable(await wait([1, 2])).toList());
++  print(Symbol(await wait('s')) == const Symbol('s'));
++}
++
++Future<void> literals() async {
++  print({await wait(1), 2});
++  print({await wait('a'): 1, 'b': await wait(2)});
++  print({1.5: await wait(1)});
++  print({const Duration(seconds: 1): await wait(1)}.length);
++  print([await wait(1), 2]);
++  print({
++    0,
++    ...await wait([1, 2])
++  });
++  print({if (await wait(true)) 1: 2});
++  print((await wait(1), b: await wait(2)));
++  print('${await wait(1)} ${await wait(2)}');
++}
++
++Future<void> guarded() async {
++  try {
++    print(Own.inTry(await wait(1)));
++    print({await wait(1), await wait(2)});
++    print(Generic<int>.of(await wait(throw 'thrown')));
++  } catch (e) {
++    print(await wait(e));
++  } finally {
++    print(HashMap.of(await wait({1: 2})));
++  }
++  for (var i = 0; i < await wait(2); i++) {
++    print(Own.inLoop(await wait(i)));
++    print({i, await wait(i + 1)});
++    print({i: await wait(i + 1)});
++  }
++  await for (final x in Stream.fromIterable(await wait([1, 2]))) {
++    print(ListQueue.of(await wait([x])));
++  }
++}
++
++Future<void> prefixed() async {
++  print(shapes.Shape.method(await wait(1)));
++  print(shapes.Shape.named(await wait(2)).side);
++  print(shapes.Shape.made(await wait(3)).side);
++  print(shapes.top(await wait(4)));
++  print(shapes.getter(await wait(5)));
++}
++
++Future<void> loadedLater() async {
++  try {
++    print(later.Later.early(await wait(1)));
++  } on Error {
++    print('not loaded');
++  }
++  await later.loadLibrary();
++  print(later.Later.method(await wait(1)));
++  print(later.Later.named(await wait(2)).side);
++  print(later.Later.made(await wait(3)).side);
++  print(later.top(await wait(4)));
++}
++
++Future<void> main() async {
++  await own();
++  await sdk();
++  await literals();
++  await guarded();
++  await prefixed();
++  await loadedLater();
++}
+diff --git a/corpus/js/557_static_calls_with_an_await/shapes.dart b/corpus/js/557_static_calls_with_an_await/shapes.dart
+new file mode 100644
+index 000000000..ab65591d6
+--- /dev/null
++++ b/corpus/js/557_static_calls_with_an_await/shapes.dart
+@@ -0,0 +1,9 @@
++class Shape {
++  final int side;
++  Shape.named(this.side);
++  factory Shape.made(int side) => Shape.named(side * 2);
++  static String method(int i) => 'shape $i';
++}
++
++String top(int i) => 'top $i';
++String Function(int) get getter => (i) => 'getter $i';
+diff --git a/corpus/js/559_late_variables_with_an_empty_value.dart b/corpus/js/559_late_variables_with_an_empty_value.dart
+new file mode 100644
+index 000000000..070b7214c
+--- /dev/null
++++ b/corpus/js/559_late_variables_with_an_empty_value.dart
+@@ -0,0 +1,252 @@
++// A `late` variable whose value is `null`, or the result of a `void` function, has a value: the initializer runs once, and again only after it threw.
++int runs = 0;
++void nothing() {
++  runs++;
++  print('nothing $runs');
++}
++
++void early(bool b) {
++  print('early');
++  if (b) return;
++  print('late');
++}
++
++Null none() {
++  print('none');
++  return null;
++}
++
++dynamic any() {
++  print('any');
++  return null;
++}
++
++Object? maybe() {
++  print('maybe');
++  return null;
++}
++
++T as<T>(Object? v) {
++  print('as');
++  return v as T;
++}
++
++int count = 0;
++Object? fails(String s) {
++  print('fails $s');
++  if (count++ < 2) throw 'thrown';
++  return null;
++}
++
++void failsVoid(String s) {
++  print('fails $s');
++  if (count++ < 2) throw 'thrown';
++}
++
++late void topVoid = nothing();
++late Null topNull = none();
++late dynamic topAny = any();
++late Object? topMaybe = maybe();
++late var topVar = any();
++late final void topFinalVoid = nothing();
++late final topFinal = none();
++late final Object? topFinalMaybe = maybe();
++late Object? topFails = fails('top');
++late final void topFinalFails = failsVoid('topFinal');
++late final Object? topUnset;
++late void topUnsetVoid;
++void lazyPlain = nothing();
++final void finalPlain = nothing();
++Object? plainMaybe = maybe();
++
++class S {
++  static late void v = nothing();
++  static late Null n = none();
++  static late dynamic a = any();
++  static late Object? m = maybe();
++  static late final void fv = nothing();
++  static late final f = none();
++  static late Object? e = fails('static');
++  static late final void fe = failsVoid('staticFinal');
++  static void p = nothing();
++  static late void u;
++  static late final void fu;
++}
++
++class I<T> {
++  late void v = nothing();
++  late Null n = none();
++  late dynamic a = any();
++  late Object? m = maybe();
++  late T t = as<T>(null);
++  late final void fv = nothing();
++  late final f = none();
++  late final T ft = as<T>(null);
++  late Object? e = fails('instance');
++  late final void fe = failsVoid('instanceFinal');
++  late void u;
++  late final void fu;
++  late final Object? fo;
++  late T ut;
++  late void _pv = nothing();
++  late final void _pf = nothing();
++  late final void _pu;
++}
++
++void t(String n, void Function() f) {
++  try {
++    f();
++    print('$n ok');
++  } catch (e) {
++    print('$n threw ${e is Error ? e.runtimeType : e}');
++  }
++}
++
++void twice(String n, Object? Function() f) {
++  t(n, () {
++    f();
++    f();
++  });
++}
++
++Object? o(void x) => x as dynamic == null;
++void main() {
++  twice('topVoid', () => o(topVoid));
++  twice('topNull', () => topNull);
++  twice('topAny', () => topAny);
++  twice('topMaybe', () => topMaybe);
++  twice('topVar', () => topVar);
++  twice('topFinalVoid', () => o(topFinalVoid));
++  twice('topFinal', () => topFinal);
++  twice('topFinalMaybe', () => topFinalMaybe);
++  twice('lazyPlain', () => o(lazyPlain));
++  twice('finalPlain', () => o(finalPlain));
++  twice('plainMaybe', () => plainMaybe);
++  for (var k = 0; k < 4; k++) t('topFails', () => topFails);
++  count = 0;
++  for (var k = 0; k < 4; k++) t('topFinalFails', () => o(topFinalFails));
++  count = 0;
++  t('topUnset', () => topUnset);
++  t('topUnsetVoid', () => o(topUnsetVoid));
++  topUnset = maybe();
++  topUnsetVoid = nothing();
++  twice('topUnset', () => topUnset);
++  twice('topUnsetVoid', () => o(topUnsetVoid));
++  t('topUnset again', () => topUnset = 1);
++  twice('S.v', () => o(S.v));
++  twice('S.n', () => S.n);
++  twice('S.a', () => S.a);
++  twice('S.m', () => S.m);
++  twice('S.fv', () => o(S.fv));
++  twice('S.f', () => S.f);
++  twice('S.p', () => o(S.p));
++  for (var k = 0; k < 4; k++) t('S.e', () => S.e);
++  count = 0;
++  for (var k = 0; k < 4; k++) t('S.fe', () => o(S.fe));
++  count = 0;
++  t('S.u', () => o(S.u));
++  S.u = nothing();
++  t('S.u', () => o(S.u));
++  t('S.fu', () => o(S.fu));
++  S.fu = early(true);
++  t('S.fu', () => o(S.fu));
++  t('S.fu again', () => S.fu = early(false));
++  final i = I<Object?>();
++  twice('v', () => o(i.v));
++  twice('n', () => i.n);
++  twice('a', () => i.a);
++  twice('m', () => i.m);
++  twice('t', () => i.t);
++  twice('fv', () => o(i.fv));
++  twice('f', () => i.f);
++  twice('ft', () => i.ft);
++  twice('_pv', () => o(i._pv));
++  twice('_pf', () => o(i._pf));
++  for (var k = 0; k < 4; k++) t('e', () => i.e);
++  count = 0;
++  for (var k = 0; k < 4; k++) t('fe', () => o(i.fe));
++  count = 0;
++  t('u', () => o(i.u));
++  i.u = nothing();
++  t('u', () => o(i.u));
++  t('fu', () => o(i.fu));
++  i.fu = nothing();
++  t('fu', () => o(i.fu));
++  t('fu again', () => i.fu = early(true));
++  t('fo', () => i.fo);
++  i.fo = null;
++  t('fo', () => i.fo);
++  t('fo again', () => i.fo = null);
++  t('ut', () => i.ut);
++  i.ut = null;
++  t('ut', () => i.ut);
++  t('_pu', () => o(i._pu));
++  i._pu = nothing();
++  t('_pu', () => o(i._pu));
++  t('_pu again', () => i._pu = nothing());
++  late void lv = nothing();
++  late Null ln = none();
++  late dynamic la = any();
++  late Object? lm = maybe();
++  late var lx = none();
++  late final void lfv = nothing();
++  late final lf = none();
++  late final Object? lfm = maybe();
++  late Object? le = fails('local');
++  late final void lfe = failsVoid('localFinal');
++  twice('lv', () => o(lv));
++  twice('ln', () => ln);
++  twice('la', () => la);
++  twice('lm', () => lm);
++  twice('lx', () => lx);
++  twice('lfv', () => o(lfv));
++  twice('lf', () => lf);
++  twice('lfm', () => lfm);
++  for (var k = 0; k < 4; k++) t('le', () => le);
++  count = 0;
++  for (var k = 0; k < 4; k++) t('lfe', () => o(lfe));
++  late void lu;
++  late final void lfu;
++  void set() {
++    lu = nothing();
++    lfu = early(true);
++  }
++
++  t('lu', () {
++    if (count > 99) lu = 1;
++    o(lu);
++  });
++  set();
++  twice('lu', () => o(lu));
++  twice('lfu', () => o(lfu));
++  t('set', set);
++  G<void>(nothing()).show();
++  G<void>.late(() => nothing()).show2();
++}
++
++class G<T> {
++  late T a;
++  late final T b;
++  late T c = f!();
++  T Function()? f;
++  G(T v) {
++    a = v;
++    b = v;
++  }
++  G.late(this.f);
++  void show() {
++    t('G', () {
++      a;
++      b;
++      print('$a $b');
++    });
++  }
++
++  void show2() {
++    t('G2', () {
++      c;
++      c;
++      print('$c');
++    });
++  }
++}
+diff --git a/corpus/js/566_late_variables_with_the_undefined_of_javascript.dart b/corpus/js/566_late_variables_with_the_undefined_of_javascript.dart
+new file mode 100644
+index 000000000..fbc888f66
+--- /dev/null
++++ b/corpus/js/566_late_variables_with_the_undefined_of_javascript.dart
+@@ -0,0 +1,71 @@
++// diverge-ddc: `dart:js_interop` only exists on the web; the reference is the DDC.
++// A `late` variable that receives the `undefined` of JavaScript has a value,
++// `null`: it is read without an error, its initializer does not run again and a
++// second write of a `late final` one throws.
++import 'dart:js_interop';
++
++@JS('globalThis.nothingHere')
++external JSAny? get nothing;
++@JS('globalThis.nothingHere')
++external String? get noText;
++@JS('Array')
++extension type A._(JSObject _) implements JSObject {
++  external A();
++  external String? get missing;
++}
++String look(String name, Object? Function() f) {
++  try {
++    return '$name ${f()}';
++  } catch (e) {
++    return '$name ${e.runtimeType}';
++  }
++}
++
++late String? top = noText;
++
++class K {
++  static late String? s = noText;
++  late String? i = noText;
++  late final String? f;
++  late String? w;
++}
++
++int runs = 0;
++String? count() {
++  runs++;
++  return noText;
++}
++
++void main() {
++  late String? a = noText;
++  print(look('init', () => a));
++  late JSAny? b;
++  b = nothing;
++  print(look('assigned', () => b == null));
++  late String? c = count();
++  c;
++  c;
++  print(look('once', () => c));
++  print(runs);
++  late final String? d;
++  if (runs == 1) d = noText;
++  print(look('final', () => d));
++  print(look('final twice', () => d = 'x'));
++  late String? m;
++  m = A().missing;
++  print(look('missing', () => m));
++  print(look('top', () => top));
++  print(look('static', () => K.s));
++  final k = K();
++  print(look('field', () => k.i));
++  k.f = noText;
++  print(look('final field', () => k.f));
++  print(look('final field twice', () => k.f = 'x'));
++  k.w = noText;
++  print(look('plain field', () => k.w));
++  late dynamic y = noText;
++  print(look('dynamic', () => y));
++  late String? u;
++  if (runs > 5) u = 'x';
++  print(look('unset', () => u));
++}
+diff --git a/corpus/js/933_plain_names_changed_by_a_later_operand.dart b/corpus/js/933_plain_names_changed_by_a_later_operand.dart
+new file mode 100644
+index 000000000..78f4a3ca6
+--- /dev/null
++++ b/corpus/js/933_plain_names_changed_by_a_later_operand.dart
+@@ -0,0 +1,426 @@
++// forms where a plain variable is read after a later operand changes it
++class V {
++  final int v;
++  const V(this.v);
++  V operator +(Object? o) => V(v + (o is V ? o.v : o as int));
++  V operator -(Object? o) => V(v - (o is V ? o.v : o as int));
++  V operator <<(Object? o) => V(v * 10 + (o is V ? o.v : o as int));
++  V operator >>(Object? o) => V(v * 100 + (o is V ? o.v : o as int));
++  bool operator <(Object? o) => v < (o as V).v;
++  @override
++  bool operator ==(Object o) => o is V && o.v == v;
++  @override
++  int get hashCode => v;
++  int call(int a, [int b = 0, int c = 0]) => v * 100 + a * 10 + b;
++  int m(int a, {int b = 0, int c = 0}) => v * 1000 + a * 100 + b * 10 + c;
++  int get g => v;
++  @override
++  String toString() => 'V$v';
++}
++
++class Box {
++  Box(this.name);
++  String name;
++  int f = 1;
++  V w = V(1);
++  List<int> list = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
++  List<String> log = [];
++  int operator [](int i) => list[i];
++  void operator []=(int i, int v) {
++    list[i] = v;
++    log.add('$name[$i]=$v');
++  }
++
++  void add(Object? a, [Object? b]) => log.add('$name.add $a $b');
++  Function get fn => (a, [b]) => '$name fn $a $b';
++  String Function(Object?, [Object?]) get typed => (a, [b]) => '$name typed $a $b';
++  V get callable => V(3);
++  @override
++  String toString() => '$name$log$f$w';
++}
++
++extension E on Box {
++  String ext(Object? a, [Object? b]) => '$name ext $a $b';
++  int get half => f;
++  set half(int x) => f = x;
++}
++
++int sub(int a, int b) => b - a;
++int second(int a, int b) => b * 10 + a;
++int twice(int a, int b) => b + a + a;
++String rec((int, int) r) => '$r';
++T id<T>(T x) => x;
++int seen = 0;
++
++void main() {
++  var x = 1;
++  var b = Box('b');
++  final e = Box('e');
++  var v = V(1);
++  int set(int n) => x = n;
++  void t(String n, Object? Function() f) {
++    Object? r;
++    x = 1;
++    b = Box('b');
++    v = V(1);
++    try {
++      r = f();
++    } catch (err) {
++      r = 'threw ${err.runtimeType}';
++    }
++    print('$n: $r | $x $b ${e.log} $v');
++    e.log.clear();
++    e.f = 1;
++  }
++
++  // Calls: receiver, positional and named.
++  t('static', () => sub(x, x = 5));
++  t('static2', () => second(x, set(5)));
++  t('static3', () => twice(x, x = 5));
++  t('method', () => v.m(x, b: x = 2, c: x));
++  t('method named', () => v.m(b: x, c: x = 3, x = 7));
++  t('method named2', () => v.m(b: x, set(4)));
++  t('receiver', () => v.m((v = V(5)).v, b: v.v));
++  t('callable', () => v(x, x = 4));
++  t('callable recv', () => v((v = V(9)).v));
++  t('getter', () => b.typed(x, x = 4));
++  t('getter recv', () => b.typed((b = e).f));
++  t('getter fn', () => b.fn(x, x = 4));
++  t('getter fn recv', () => b.fn((b = e).f));
++  t('getter callable', () => b.callable(x, x = 4));
++  t('ext', () => b.ext(x, x = 4));
++  t('ext recv', () => b.ext((b = e).f));
++  dynamic d = b;
++  t('dyn', () {
++    d = b;
++    return d.typed(x, x = 4);
++  });
++  t('dyn recv', () {
++    d = b;
++    return d.typed((d = e).f);
++  });
++  t('dyn named', () {
++    d = v;
++    return d.m(b: x, c: x = 3, x = 7);
++  });
++  t('generic', () => id<Object?>((x, x = 3, x)));
++
++  // Operators.
++  t('plus', () => x + (x = 5) * x);
++  t('user plus', () => v + (v = V(7)));
++  t('user minus', () => v - (v = V(7)));
++  t('shl', () => x << (x = 3));
++  t('shr', () {
++    x = 1024;
++    return x >> (x = 3);
++  });
++  t('ushr', () {
++    x = 1024;
++    return x >>> (x = 3);
++  });
++  t('mod', () {
++    x = -7;
++    return x % (x = 4);
++  });
++  t('mod2', () {
++    x = 7;
++    return x % (x = -4);
++  });
++  t('div', () {
++    x = 17;
++    return x ~/ (x = 4);
++  });
++  t('mul', () => x * (x = 4));
++  t('and', () {
++    x = 6;
++    return x & (x = 3);
++  });
++  t('or', () => x | (x = 4));
++  t('xor', () => x ^ (x = 5));
++  t('less', () => x < (x = 5));
++  t('less user', () => v < (v = V(7)));
++  t('equal', () => x == (x = 5));
++  t('equal user', () => v == (v = V(7)));
++  int? n = 1;
++  t('equal null', () {
++    n = null;
++    return n == (n = 4);
++  });
++  t('equal null2', () {
++    n = 4;
++    return n != (n = null);
++  });
++  String? s = 'a';
++  t('equal str', () {
++    s = null;
++    return s == (s = 'q');
++  });
++  t('identical', () => identical(v, v = V(1)));
++  t('ifnull', () {
++    n = null;
++    return n ?? (n = 4);
++  });
++  t('concat', () {
++    s = 'a';
++    return s! + (s = 'b')! + s!;
++  });
++  t('interp', () => '$x ${x = 7} $x ${set(8)} $x');
++
++  // Index.
++  t('index', () => b.list[(x = 3)] + x);
++  t('index recv', () => b.list[(b = e).f]);
++  t('index store', () {
++    b.list[x] = x = 2;
++    return b.list;
++  });
++  t('index store recv', () {
++    final l = b.list;
++    b.list[x] = (b = e).f + 40;
++    return l;
++  });
++  var l = <int>[];
++  t('local list store', () {
++    l = [1, 2, 3, 4];
++    final k = l;
++    l[x] = (l = [9, 9, 9]).length * 10;
++    return '$k $l';
++  });
++  t('local list compound', () {
++    l = [1, 2, 3, 4];
++    final k = l;
++    l[x] += (l = [9, 9, 9]).length * 10;
++    return '$k $l';
++  });
++  t('local list compound2', () {
++    l = [1, 2, 3, 4];
++    l[x] += x = 3;
++    return l;
++  });
++  t('list ifnull', () {
++    final q = <int?>[null, null, null, null];
++    q[x] ??= x = 3;
++    return q;
++  });
++  t('incr', () {
++    l = [1, 2, 3, 4];
++    return '${l[x]++ + (x = 2)} $l';
++  });
++  t('user store', () {
++    b[x] = x = 2;
++    return b;
++  });
++  t('user store recv', () {
++    final k = b;
++    b[x] = (b = e).f;
++    return k;
++  });
++  t('user compound', () {
++    b[x] += x = 2;
++    return b;
++  });
++  t('user compound recv', () {
++    final k = b;
++    b[x] += (b = e).f;
++    return k;
++  });
++  t('map store', () {
++    final m = <int, int>{};
++    m[x] = x = 2;
++    m[x] = (x = 8) + x;
++    return m;
++  });
++  dynamic dl;
++  t('dynamic store', () {
++    dl = [1, 2, 3, 4];
++    dl[x] = x = 2;
++    return dl;
++  });
++  t('dynamic compound', () {
++    dl = [1, 2, 3, 4];
++    dl[x] += x = 2;
++    return dl;
++  });
++  t('dynamic store recv', () {
++    dl = [1, 2, 3, 4];
++    final k = dl;
++    dl[x] = (dl = [7]).length + 10;
++    return k;
++  });
++
++  // Fields.
++  t('field store', () {
++    final k = b;
++    b.f = (b = e).f + 10;
++    return k;
++  });
++  t('field compound', () {
++    final k = b;
++    b.f += (b = e).f + 10;
++    return k;
++  });
++  t('field compound user', () {
++    final k = b;
++    b.w += (b = e).f + 10;
++    return k;
++  });
++  t('ext store', () {
++    final k = b;
++    b.half = (b = e).f + 10;
++    return k;
++  });
++  t('ext compound', () {
++    final k = b;
++    b.half += (b = e).f + 10;
++    return k;
++  });
++  t('dynamic field', () {
++    d = b;
++    d.f = (d = e).f + 10;
++    return b;
++  });
++  t('dynamic field compound', () {
++    d = b;
++    d.f += (d = e).f + 10;
++    return b;
++  });
++  t('local compound', () => x += (x = 5));
++  t('local compound user', () => v += (v = V(5)).v);
++  t('local ifnull', () {
++    n = null;
++    return n ??= (n = 6)! + 1;
++  });
++
++  // Cascades.
++  t('cascade', () {
++    final k = b;
++    final r = b
++      ..add(x, x = 2)
++      ..add((b = e).f)
++      ..add(x)
++      ..f = 7
++      ..[x] = x = 3;
++    return '$k ${identical(r, k)}';
++  });
++  t('cascade null', () {
++    Box? q = b;
++    final r = q
++      ?..add(x, x = 2)
++      ..add((q = e).f)
++      ..add(x);
++    return '$b ${identical(r, b)}';
++  });
++  t('cascade fn', () {
++    final k = b;
++    b
++      ..typed((b = e).f)
++      ..log.add('p')
++      ..f += x = 5;
++    return k;
++  });
++  t('cascade dyn', () {
++    d = b;
++    d
++      ..add((d = e).f)
++      ..add('p')
++      ..[x] = x = 2;
++    return b;
++  });
++  t('null aware', () {
++    Box? q = b;
++    return q?.typed((q = null) == null, q);
++  });
++  t('null aware store', () {
++    Box? q = b;
++    q?.f = (q = e).f + 30;
++    return b;
++  });
++  t('null aware index', () {
++    Box? q = b;
++    q?[x] = (q = e).f + x + (x = 30);
++    return b;
++  });
++
++  // Collections and records.
++  t('list', () => [x, x = 2, ...[x, x = 3], x, if (x == 3) x = 4, for (var i = 0; i < 2; i++) x++, x]);
++  t('map', () => {x: x = 2, 'k': x, ...{'m': x = 5}, 'z': x});
++  t('set', () => {x, x = 2, ...{x = 3}, x});
++  t('record', () => (x, a: x, b: x = 2, x, c: x = 3, x));
++  t('const like', () => rec((x, x = 9)));
++
++  // Patterns.
++  t('switch', () {
++    return switch (x) {
++      int a when (x = 3) == 9 => 'no $a',
++      3 => 'three',
++      1 => 'one $x',
++      _ => 'other $x',
++    };
++  });
++  t('switch stmt', () {
++    switch (x) {
++      case int a when set(3) == 9:
++        return 'no $a';
++      case 3:
++        return 'three';
++      case 1:
++        return 'one $x';
++      default:
++        return 'other';
++    }
++  });
++  t('if case', () {
++    if (x case > 0 && int q when (x = 9) > 1 && q == 1) return 'q $q $x';
++    return 'none';
++  });
++  t('assign pattern', () {
++    var y = 2;
++    (x, y) = (y, x);
++    return '$x $y';
++  });
++  t('assign pattern list', () {
++    l = [x, 5];
++    (x, l) = (l[1], [x]);
++    return '$x $l';
++  });
++  t('getter pattern', () {
++    final Box(f: p, w: V(v: q)) = b;
++    return '$p $q';
++  });
++  // Conditions and tests.
++  t('is', () {
++    Object o = b;
++    return o is Box && (o = e) is Box && identical(o, e);
++  });
++  t('cond', () => x == 1 ? (x = 2) + x : x);
++  t('assert args', () {
++    final a = [0, 0, 0, 0];
++    a.setRange(x, x = 3, [x, x + 1]);
++    return a;
++  });
++  t('string', () {
++    s = 'abcabc';
++    return s!.indexOf('b', x = 2) + s!.length * x;
++  });
++  t('string recv', () {
++    s = 'abcabc';
++    return s!.substring(x, (s = 'zz')!.length + x);
++  });
++  t('list methods', () {
++    l = [5, 6, 7];
++    final k = l;
++    l.insert(x, (l = [1]).length);
++    return '$k $l';
++  });
++  t('list add', () {
++    l = [5, 6, 7];
++    final k = l;
++    l.add((l = [1]).length);
++    return '$k $l';
++  });
++  t('clamp', () => x.clamp(x = 3, x = 4));
++  t('compareTo', () => x.compareTo(x = 3));
++  t('remainder', () {
++    x = 9;
++    return x.remainder(x = 4);
++  });
++}
+diff --git a/corpus/js/935_late_locals_that_hold_null.dart b/corpus/js/935_late_locals_that_hold_null.dart
+new file mode 100644
+index 000000000..84dac38ce
+--- /dev/null
++++ b/corpus/js/935_late_locals_that_hold_null.dart
+@@ -0,0 +1,81 @@
++// ddc-wrong: dartdevc 3.6.2 reads a nullable `late` local as not initialized when it is the variable of a `for-in` (UP130); the VM and dart2js are right.
++// late locals: null, no value, and a function that returns nothing
++int calls = 0;
++void nothing() {
++  calls++;
++}
++
++T twice<T>(T Function() f) {
++  late final T v = f();
++  v;
++  return v;
++}
++
++String err(void Function() f) {
++  try {
++    f();
++    return 'ok';
++  } on Error catch (e) {
++    // dart2js leaves the name out of the message.
++    return '$e'.contains('already') ? 'assigned twice' : 'no value';
++  }
++}
++
++void main() {
++  final dynamic f = nothing;
++  void Function() v = nothing;
++  late final Object? a = f();
++  print([a, a, calls]);
++  late final Object? b;
++  if (calls > 0) b = f();
++  print(err(() => b = 1));
++  print(b);
++  late Object? c = f();
++  print([c, c, calls]);
++  c = 3;
++  print(c);
++  c = f();
++  print([c, c, calls]);
++  late int? d;
++  print(err(() => print(d)));
++  if (calls > 99) d = 1;
++  print(err(() => print(d)));
++  d = null;
++  print(d);
++  late dynamic e;
++  print(err(() => print(e)));
++  e = f();
++  print('$e $calls');
++  late final int? g = calls > 0 ? null : calls++;
++  print([g, g, calls]);
++  print(twice<Object?>(() => f()));
++  print(twice<void>(v) as dynamic);
++  print(calls);
++  late String? h;
++  for (h in ['x', null]) {
++    print(h);
++  }
++  late Object? i, j;
++  (i, j) = (f(), null);
++  print('$i $j');
++  [i, j] = [null, f()];
++  print('$i $j');
++  late final Object? k;
++  if (calls > 0) (k, _) = (f(), 1);
++  print('$k ${err(() => k = 2)}');
++  late int? n;
++  n = null;
++  n ??= 4;
++  n++;
++  print(n);
++  late final x = () {
++    calls++;
++    return null;
++  }();
++  final before = calls;
++  print([x, x, calls - before]);
++  late final Object? z;
++  void set() => z = f();
++  set();
++  print('$z ${err(set)}');
++}
+diff --git a/corpus/modern/558_named_argument_before_a_positional_one_of_an_extension.dart b/corpus/modern/558_named_argument_before_a_positional_one_of_an_extension.dart
+new file mode 100644
+index 000000000..fdbf957ab
+--- /dev/null
++++ b/corpus/modern/558_named_argument_before_a_positional_one_of_an_extension.dart
+@@ -0,0 +1,22 @@
++// requer-dart: 3.13
++// The named argument of an extension member, written before a positional one
++// that changes the variable it reads. The tools of 3.6.2 read the new value.
++extension X on int {
++  String show(Object? p, {Object? a}) => '$this $p a=$a';
++}
++
++void main() {
++  var x = 1;
++  int change() {
++    x = 2;
++    return 20;
++  }
++
++  print(5.show(a: x, change()));
++  x = 1;
++  print(x.show(a: x, change()));
++  x = 1;
++  print(X(x).show(a: x, change()));
++  x = 1;
++  print(x.show(change(), a: x));
++}
+diff --git a/crates/emit_js/src/async_machine.rs b/crates/emit_js/src/async_machine.rs
+index 0bf90f571..13e8ad78b 100644
+--- a/crates/emit_js/src/async_machine.rs
++++ b/crates/emit_js/src/async_machine.rs
+@@ -85,8 +85,9 @@ pub(crate) fn lower_async(
+     rti: &str,
+     outer_text: &str,
+     mutable_free: &HashSet<String>,
++    is_class: &dyn Fn(&str, &str) -> bool,
+ ) -> Result<String, Refusal> {
+-    let (vars, steps) = lower(Mode::Async, body, outer_text, mutable_free)?;
++    let (vars, steps) = lower(Mode::Async, body, outer_text, mutable_free, is_class)?;
+     Ok(format!(
+         "let t$completer = async._makeAsyncAwaitCompleter({rti}), {vars};\n\
+ let t$body = async._wrapJsFunctionForAsync((t$code, t$res) => {{\n{steps}}});\n\
+@@ -101,8 +102,9 @@ pub(crate) fn lower_sync_star(
+     body: &str,
+     outer_text: &str,
+     mutable_free: &HashSet<String>,
++    is_class: &dyn Fn(&str, &str) -> bool,
+ ) -> Result<String, Refusal> {
+-    let (vars, steps) = lower(Mode::SyncStar, body, outer_text, mutable_free)?;
++    let (vars, steps) = lower(Mode::SyncStar, body, outer_text, mutable_free, is_class)?;
+     Ok(format!(
+         "let {vars};\nreturn (t$it, t$code, t$res) => {{\n{steps}}};\n"
+     ))
+@@ -115,6 +117,7 @@ fn lower(
+     body: &str,
+     outer_text: &str,
+     mutable_free: &HashSet<String>,
++    is_class: &dyn Fn(&str, &str) -> bool,
+ ) -> Result<(String, String), Refusal> {
+     let src = format!("(function*() {{\n{body}}})");
+     let allocator = oxc_allocator::Allocator::default();
+@@ -168,6 +171,7 @@ fn lower(
+         captured: facts.captured,
+         free_written: facts.free_written,
+         mutable_free,
++        is_class,
+         renames: HashMap::default(),
+         hoisted: Vec::new(),
+         hoisted_syms: HashSet::default(),
+@@ -401,6 +405,8 @@ struct Lower<'s> {
+     captured: HashSet<SymbolId>,
+     free_written: HashSet<String>,
+     mutable_free: &'s HashSet<String>,
++    /// Whether a member of a library, by the names of the two, is a class.
++    is_class: &'s dyn Fn(&str, &str) -> bool,
+     renames: HashMap<SymbolId, String>,
+     /// Hoisted names (bindings and temporaries), in order.
+     hoisted: Vec<String>,
+@@ -1294,6 +1300,13 @@ impl Lower<'_> {
+                     }
+                 }
+             }
++            // The receiver of a static call: it does not change, and the production
++            // profile keeps the static members that the text cites through it.
++            Expression::StaticMemberExpression(m) if !m.optional => {
++                matches!(&m.object, Expression::Identifier(id)
++                    if self.is_stable(&m.object)
++                        && (self.is_class)(id.name.as_str(), m.property.name.as_str()))
++            }
+             _ => false,
+         }
+     }
+@@ -1968,7 +1981,27 @@ mod tests {
+     use super::*;
+ 
+     fn lower(body: &str) -> Result<String, Refusal> {
+-        lower_async(body, "|n", "function f(i) {", &HashSet::default())
++        lower_async(
++            body,
++            "|n",
++            "function f(i) {",
++            &HashSet::default(),
++            &|library, name| library == "L$m" && name == "C",
++        )
++    }
++
++    #[test]
++    fn the_class_of_a_static_call_stays_in_the_call() {
++        let out = lower("L$m.C.from(i, (yield 1));\n").unwrap();
++        assert!(out.contains("L$m.C.from(i, t$res);"), "{out}");
++        let out = lower("L$m.v.from(i, (yield 1));\n").unwrap();
++        assert!(out.contains("t$t$1 = L$m.v;"), "{out}");
++    }
++
++    #[test]
++    fn a_function_value_is_read_before_the_arguments_that_wait() {
++        let out = lower("(0, L$m.C.f)(i, (yield 1));\n").unwrap();
++        assert!(out.contains("t$t$1 = (0, L$m.C.f);"), "{out}");
+     }
+ 
+     #[test]
+@@ -2026,6 +2059,7 @@ mod tests {
+             "for (let i = 0; i < n; i = i + 1) {\n  yield i;\n}\nyield async._IterationMarker.yieldStar(rest);\n",
+             "function f(n, rest) {",
+             &HashSet::default(),
++            &|_, _| false,
+         )
+         .unwrap();
+         assert!(
+@@ -2048,6 +2082,7 @@ mod tests {
+             "try {\n  yield 1;\n  return;\n} finally {\n  g();\n}\n",
+             "function f() {",
+             &HashSet::default(),
++            &|_, _| false,
+         )
+         .unwrap();
+         assert!(out.contains("t$next.push("), "{out}");
+diff --git a/crates/emit_js/src/body.rs b/crates/emit_js/src/body.rs
+index a52b22ddd..316db782c 100644
+--- a/crates/emit_js/src/body.rs
++++ b/crates/emit_js/src/body.rs
+@@ -33,10 +33,14 @@ pub struct Local {
+     pub ty: Ty,
+     /// `late x = init`: initializer evaluated on the first read.
+     pub lazy_init: Option<String>,
+-    /// Non-nullable `late x;`: a read checks initialization.
++    /// `late x;`: a read checks initialization, also of a nullable type.
+     pub late_check: bool,
+     /// `late final x;`: a single assignment only.
+     pub late_final: bool,
++    /// Declared `late`: `void 0` until it has a value.
++    pub late: bool,
++    /// Declared `late` with a type that may hold `null`.
++    pub late_nullable: bool,
+     /// A final local initialized by a non-`const` list literal: always a
+     /// growable JavaScript array (`crate::proven_array`).
+     pub array: bool,
+@@ -155,6 +159,11 @@ pub struct FnEmitter<'m, 'a> {
+     /// JS names of the parameters declared in this function
+     /// ([`FnEmitter::declare`] does not reuse them).
+     pub param_names: Vec<String>,
++    /// The expression of the value that [`Self::emit_assign_to`] writes.
++    pub(crate) assigned_value: Option<ExprId>,
++    /// The index and the value of the `[]=` being written read nothing with an
++    /// effect ([`crate::settled`]).
++    pub(crate) plain_index_set: bool,
+     /// Null-aware receivers of the compound assignment being emitted
+     /// (`FnEmitter::emit_compound`).
+     pub compound_guards: Vec<crate::expr::Guard>,
+@@ -363,6 +372,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+             declared_context_closure: None,
+             match_never: std::cell::Cell::new(false),
+             param_names: Vec::new(),
++            assigned_value: None,
++            plain_index_set: false,
+             compound_guards: Vec::new(),
+             pattern_assign: false,
+             hoist_pattern_vars: false,
+@@ -451,6 +462,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 lazy_init: None,
+                 late_check: false,
+                 late_final: false,
++                late: false,
++                late_nullable: false,
+                 array: false,
+                 exact: false,
+                 constant: false,
+@@ -526,6 +539,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 lazy_init: None,
+                 late_check: false,
+                 late_final: false,
++                late: false,
++                late_nullable: false,
+                 array: false,
+                 exact: false,
+                 constant: false,
+@@ -538,12 +553,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+     pub fn declare_promoted(&mut self, sym: SymbolId, loc: Local, ty: Ty) {
+         let (array, exact, constant) = (loc.array, loc.exact, loc.constant);
+         let value = loc.value;
++        let (late, late_final, late_nullable) = (loc.late, loc.late_final, loc.late_nullable);
+         self.declare_js(sym, loc.js, ty);
+         if let Some(l) = self.scopes.last_mut().and_then(|s| s.get_mut(&sym)) {
+             l.array = array;
+             l.exact = exact;
+             l.constant = constant;
+             l.value = value;
++            l.late = late;
++            l.late_final = late_final;
++            l.late_nullable = late_nullable;
+         }
+     }
+     pub fn lookup_local(&self, sym: SymbolId) -> Option<&Local> {
+@@ -1625,6 +1644,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                         lazy_init: None,
+                         late_check: false,
+                         late_final: false,
++                        late: false,
++                        late_nullable: false,
+                         array: false,
+                         exact: false,
+                         constant: false,
+@@ -1877,7 +1898,13 @@ return async._asyncStartSync(t$body, t$completer);\n}}"
+                 // them all.
+                 if let Some(lowered) = self.state_machine(head, body, |mutable_free| {
+                     let outer = format!("{head}\n{prologue}");
+-                    crate::async_machine::lower_async(body, &rti, &outer, mutable_free)
++                    crate::async_machine::lower_async(
++                        body,
++                        &rti,
++                        &outer,
++                        mutable_free,
++                        &|library, name| self.ctx.is_class_path(library, name),
++                    )
+                 }) {
+                     return format!("{head}\n{prologue}{lowered}}}");
+                 }
+@@ -1919,7 +1946,12 @@ return async._streamOfController(t$controller);\n}}"
+                 // parameters that the body writes.
+                 if let Some(lowered) = self.state_machine(head, body, |mutable_free| {
+                     let outer = format!("{head}\n{prologue}");
+-                    crate::async_machine::lower_sync_star(body, &outer, mutable_free)
++                    crate::async_machine::lower_sync_star(
++                        body,
++                        &outer,
++                        mutable_free,
++                        &|library, name| self.ctx.is_class_path(library, name),
++                    )
+                 }) {
+                     let steps = if written.is_empty() {
+                         lowered
+@@ -2566,17 +2598,25 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                             js.code
+                         ));
+                     }
++                    let value_ty = list.late.then(|| ty.clone());
+                     let ty = match &declared {
+                         Some(d) => d.clone(),
+                         None => ty,
+                     };
++                    let nullable =
++                        list.late && (ty.is_dynamic() || self.ctx.is_potentially_nullable(&ty));
+                     let jsn = self.declare(v.name.sym, ty);
+                     if list.late {
+                         crate::emit_line!(self.w, "let {jsn} = void 0;");
++                        let init = self
++                            .late_value(&js, value_ty.as_ref())
++                            .into_at(crate::js::P_ASSIGN + 1);
+                         if let Some(l) = self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
+                         {
+-                            l.lazy_init = Some(js.into_at(crate::js::P_ASSIGN + 1));
++                            l.lazy_init = Some(init);
+                             l.late_final = list.final_;
++                            l.late = true;
++                            l.late_nullable = nullable;
+                         }
+                     } else {
+                         crate::emit_line!(self.w, "let {jsn} = {};", js.code);
+@@ -2620,11 +2660,14 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                     let ty = declared.clone().unwrap_or(Ty::Dynamic);
+                     let jsn = self.declare(v.name.sym, ty.clone());
+                     if list.late {
++                        let nullable = ty.is_dynamic() || self.ctx.is_potentially_nullable(&ty);
+                         crate::emit_line!(self.w, "let {jsn} = void 0;");
+                         if let Some(l) = self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
+                         {
+-                            l.late_check = !ty.is_nullable();
++                            l.late_check = true;
+                             l.late_final = list.final_;
++                            l.late = true;
++                            l.late_nullable = nullable;
+                         }
+                     } else {
+                         crate::emit_line!(self.w, "let {jsn} = null;");
+diff --git a/crates/emit_js/src/call.rs b/crates/emit_js/src/call.rs
+index f451b0b67..cf41234ef 100644
+--- a/crates/emit_js/src/call.rs
++++ b/crates/emit_js/src/call.rs
+@@ -424,19 +424,24 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         // through temporaries (as in `emit_args_infer`).
+         let last_positional = arguments.args.iter().rposition(|a| a.name.is_none());
+         let mut pending: Vec<String> = Vec::new();
+-        for (i, a) in arguments.args.iter().enumerate() {
++        let mut out = Vec::new();
++        for a in arguments.args.iter() {
+             let (js, ty) = self.emit_expr(a.value, None);
+             tys.push(ty);
++            out.push(js.into_at(P_ASSIGN));
++        }
++        for (i, a) in arguments.args.iter().enumerate() {
++            let js = out[i].clone();
+             match a.name {
+                 Some(n) => {
+-                    let value = if last_positional.is_some_and(|l| i < l)
+-                        && !crate::expr::is_simple(&js.code)
+-                    {
++                    let moved = last_positional
++                        .is_some_and(|l| i < l && !self.settled(&js, &out[i + 1..=l]));
++                    let value = if moved {
+                         let t = self.temp();
+-                        pending.push(format!("{t} = {}", js.at(P_ASSIGN)));
++                        pending.push(format!("{t} = {js}"));
+                         t
+                     } else {
+-                        js.into_at(P_ASSIGN)
++                        js
+                     };
+                     named.push(format!(
+                         "{}: {}",
+@@ -444,9 +449,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                         value
+                     ))
+                 }
+-                None if pending.is_empty() => pos.push(js.into_at(P_ASSIGN)),
++                None if pending.is_empty() => pos.push(js),
+                 None => {
+-                    pending.push(js.into_at(P_ASSIGN));
++                    pending.push(js);
+                     pos.push(format!("({})", pending.join(", ")));
+                     pending.clear();
+                 }
+@@ -775,14 +780,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+             let js = out[i].clone().unwrap_or_else(|| "null".into());
+             match a.name {
+                 Some(nm) => {
+-                    let value =
+-                        if last_positional.is_some_and(|l| i < l) && !crate::expr::is_simple(&js) {
+-                            let t = self.temp();
+-                            pending.push(format!("{t} = {js}"));
+-                            t
+-                        } else {
+-                            js
+-                        };
++                    let moved = last_positional.is_some_and(|l| {
++                        i < l && !self.settled(&js, out[i + 1..=l].iter().flatten())
++                    });
++                    let value = if moved {
++                        let t = self.temp();
++                        pending.push(format!("{t} = {js}"));
++                        t
++                    } else {
++                        js
++                    };
+                     let name = self.name(nm.sym);
+                     let key = if anonymous {
+                         js::legacy_literal_key(name)
+@@ -1208,15 +1215,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                                 .any(|a| !crate::expr::is_simple(a));
+                             {
+                                 let mut seq = Vec::new();
+-                                let receiver = if !reorder || crate::expr::is_simple(&recv.code) {
++                                let all: Vec<String> =
++                                    args.iter().chain(named.iter()).cloned().collect();
++                                let receiver = if !reorder || self.settled(&recv.code, &all) {
+                                     recv.code.clone()
+                                 } else {
+                                     let r = self.temp();
+                                     seq.push(format!("{r} = {}", recv.at(P_ASSIGN)));
+                                     r
+                                 };
++                                let mut rest = all.iter();
+                                 let mut late = |seq: &mut Vec<String>, a: String| {
+-                                    if !reorder || crate::expr::is_simple(&a) {
++                                    rest.next();
++                                    if !reorder || self.settled(&a, rest.clone()) {
+                                         a
+                                     } else {
+                                         let t = self.temp();
+diff --git a/crates/emit_js/src/call_inline.rs b/crates/emit_js/src/call_inline.rs
+index 96bfeb4a0..ddbd7f922 100644
+--- a/crates/emit_js/src/call_inline.rs
++++ b/crates/emit_js/src/call_inline.rs
+@@ -329,6 +329,24 @@ struct Body {
+ }
+ 
+ impl<'m, 'a> FnEmitter<'m, 'a> {
++    /// `e` reads an instance field without an effect
++    /// ([`crate::accessor_inline::plain_field`]), whatever its receiver.
++    pub(crate) fn reads_plain_field(&self, e: ExprId) -> bool {
++        let Some(Resolved::Member {
++            class,
++            member,
++            via_super: false,
++        }) = self.common_resolution(e)
++        else {
++            return false;
++        };
++        let v = match member {
++            MemberRef::Variable(v) => Some(*v),
++            MemberRef::Function(f) => self.ctx.program.function(*f).variable,
++        };
++        v.is_some_and(|v| crate::accessor_inline::plain_field(self.ctx, *class, v))
++    }
++
+     /// `e` reads a plain field ([`crate::accessor_inline::plain_field`]) of
+     /// `this` (`f` or `this.f`): a read without effect, never of `null`.
+     fn this_field_read_expr(&self, e: ExprId) -> bool {
+@@ -346,25 +364,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         if !receiver_ok || self.class.is_none() || self.extension_this.is_some() {
+             return false;
+         }
+-        let Some(Resolved::Member {
+-            class,
+-            member,
+-            via_super: false,
+-        }) = self
+-            .ctx
+-            .bodies
+-            .units
+-            .get(self.unit.0 as usize)
+-            .and_then(|u| u.get_resolved(e))
+-        else {
+-            return false;
+-        };
+-        // The implicit getter of the field, or the field itself.
+-        let v = match member {
+-            MemberRef::Variable(v) => Some(*v),
+-            MemberRef::Function(f) => self.ctx.program.function(*f).variable,
+-        };
+-        v.is_some_and(|v| crate::accessor_inline::plain_field(self.ctx, *class, v))
++        self.reads_plain_field(e)
+     }
+ 
+     /// The arguments of a call of `fid` evaluated once, in order, as plain
+diff --git a/crates/emit_js/src/ctx.rs b/crates/emit_js/src/ctx.rs
+index 7b41a6ad1..4ec892163 100644
+--- a/crates/emit_js/src/ctx.rs
++++ b/crates/emit_js/src/ctx.rs
+@@ -262,6 +262,8 @@ pub struct Ctx<'a> {
+     /// Per unit, the nodes that are the target of a compound assignment or of
+     /// `++`/`--` ([`Ctx::is_write_target`]).
+     write_targets: RefCell<HashMap<u32, std::rc::Rc<HashSet<u32>>>>,
++    /// Per unit, the simple names that it assigns ([`Ctx::reassigned`]).
++    reassigned_names: RefCell<HashMap<u32, HashSet<dartforge_intern::SymbolId>>>,
+     /// Memo of `as_super`: `(class, target)` → the target written in terms of
+     /// the class's parameters. 78 thousand calls, 525 thousand allocations.
+     super_memo: RefCell<HashMap<(ClassId, ClassId), Option<Ty>>>,
+@@ -437,6 +439,7 @@ impl<'a> Ctx<'a> {
+             short_recipe: dartforge_elements::env_switch!("DARTFORGE_JSPROD_SHORT_RECIPE")
+                 .is_none_or(|v| v != "0"),
+             write_targets: RefCell::new(HashMap::default()),
++            reassigned_names: RefCell::new(HashMap::default()),
+             super_memo: RefCell::new(HashMap::default()),
+             filter: None,
+             errors: RefCell::new(Vec::new()),
+@@ -2359,6 +2362,22 @@ impl<'a> Ctx<'a> {
+     // Hierarchy and members
+     // -----------------------------------------------------------------------
+ 
++    /// Whether `library.name`, in the emitted code, is a class.
++    pub(crate) fn is_class_path(&self, library: &str, name: &str) -> bool {
++        let Some(sym) = self.interner.lookup(name) else {
++            return false;
++        };
++        self.libs.iter().enumerate().any(|(i, l)| {
++            l.js_var == library
++                && self
++                    .program
++                    .library(LibraryId(i as u32))
++                    .declared
++                    .get(&sym)
++                    .is_some_and(|b| matches!(b.getter, Some(Element::Class(_))))
++        })
++    }
++
+     pub fn class_name(&self, c: ClassId) -> &str {
+         self.interner.resolve(self.program.class(c).name)
+     }
+@@ -4259,6 +4278,20 @@ impl<'a> Ctx<'a> {
+         targets.contains(&e.0)
+     }
+ 
++    /// Whether the unit `unit` assigns a variable named `name` outside its
++    /// declaration ([`crate::settled::reassigned_names`]). Computed once per unit.
++    pub(crate) fn reassigned(
++        &self,
++        unit: dartforge_elements::model::UnitId,
++        name: dartforge_intern::SymbolId,
++    ) -> bool {
++        self.reassigned_names
++            .borrow_mut()
++            .entry(unit.0)
++            .or_insert_with(|| crate::settled::reassigned_names(&self.program.unit(unit).ast))
++            .contains(&name)
++    }
++
+     /// Arguments of an interface at the declared arity: a **raw** type
+     /// (`Caixa` meaning `Caixa<dynamic>`) receives one `dynamic` per missing
+     /// parameter.
+diff --git a/crates/emit_js/src/expr.rs b/crates/emit_js/src/expr.rs
+index 146546a6b..d9a28d157 100644
+--- a/crates/emit_js/src/expr.rs
++++ b/crates/emit_js/src/expr.rs
+@@ -3459,7 +3459,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         (Js::prim("this"), ty)
+     }
+ 
+-    fn emit_identifier(&mut self, sym: dartforge_intern::SymbolId, e: ExprId) -> (Js, Ty) {
++    pub(crate) fn emit_identifier(
++        &mut self,
++        sym: dartforge_intern::SymbolId,
++        e: ExprId,
++    ) -> (Js, Ty) {
+         let n = self.name(sym).to_string();
+         // `$this` in a simple interpolation arrives as an identifier.
+         if n == "this" {
+@@ -6757,7 +6761,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 let (v, vty) = self.emit_expr(value, tty.as_ref());
+                 self.declared_context_closure = None;
+                 // Update the type of an unannotated local with a known value type (promotion by assignment).
++                self.assigned_value = Some(value);
+                 let (js, _) = self.emit_assign_to(target, &v, &vty);
++                self.assigned_value = None;
+                 (js, vty)
+             }
+             AssignOp::Compound(BinaryOp::IfNull) => {
+@@ -6973,6 +6979,52 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         Some(self.ctx.ty_of(p.ty).subst(&subst))
+     }
+ 
++    /// The value `v`, of type `vty`, as a `late` local keeps it: `void 0` is the
++    /// local without a value, and JavaScript code may give it for `null`.
++    pub(crate) fn late_value(&self, v: &Js, vty: Option<&Ty>) -> Js {
++        if vty.is_some_and(|t| !t.is_dynamic() && !self.ctx.is_potentially_nullable(t))
++            || v.code == "null"
++            || v.code.starts_with(|c: char| c == '"' || c.is_ascii_digit())
++                && crate::settled::inert(&v.code)
++        {
++            return v.clone();
++        }
++        Js::new(format!("{} ?? null", v.at(P_PRIMARY)), P_COND)
++    }
++
++    /// Writes `v` to the `late` local `l`. A `late final` one takes a single value,
++    /// checked after the evaluation of `v`, which may be what gives it one.
++    pub(crate) fn late_write(
++        &mut self,
++        l: &crate::body::Local,
++        name: &str,
++        v: &Js,
++        vty: &Ty,
++    ) -> Js {
++        let js = &l.js;
++        let quiet = crate::settled::inert(&v.code);
++        let v = if l.late_nullable {
++            self.late_value(v, Some(vty))
++        } else {
++            v.clone()
++        };
++        if !l.late_final {
++            return Js::new(format!("{js} = {}", v.at(P_ASSIGN)), P_ASSIGN);
++        }
++        self.m.use_sdk("_internal");
++        let name = js::string_literal(self.ctx.late_name(name));
++        let write = |v: &str| {
++            format!(
++                "{js} === void 0 ? {js} = {v} : dart.throw(new _internal.LateError.localAI({name}))"
++            )
++        };
++        if quiet {
++            return Js::new(write(&v.at(P_ASSIGN)), P_COND).paren();
++        }
++        let t = self.temp();
++        Js::new(format!("{t} = {}, {}", v.at(P_ASSIGN), write(&t)), P_COMMA).paren()
++    }
++
+     /// Assigns `v` to the target. Returns the expression (whose value is `v`).
+     pub fn emit_assign_to(&mut self, target: ExprId, v: &Js, vty: &Ty) -> (Js, Ty) {
+         if let Some(r) = self.assign_to_extension_type(target, v, vty) {
+@@ -6984,12 +7036,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 let name = self.name(n.sym).to_string();
+                 match self.ident_target(n.sym, target) {
+                     IdentTarget::Local(js, lty) => {
+-                        if let Some(l) = self.lookup_local(n.sym).cloned() {
+-                            if l.late_final {
+-                                self.m.use_sdk("_internal");
+-                                return (Js::new(format!("{js} === void 0 ? {js} = {} : dart.throw(new _internal.LateError.localAI({}))", v.at(P_ASSIGN), js::string_literal(self.ctx.late_name(&name))), P_COND).paren(), lty);
+-                            }
+-                        }
+                         // Promotion by assignment: a `dynamic`/nullable local takes the value's type when compatible.
+                         if lty.is_nullable()
+                             && !lty.is_dynamic()
+@@ -7001,7 +7047,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                         } else if matches!(vty, Ty::Null) && lty.is_nullable() {
+                             // keep it
+                         }
+-                        (Js::new(format!("{js} = {}", v.at(P_ASSIGN)), P_ASSIGN), lty)
++                        match self.lookup_local(n.sym).filter(|l| l.late).cloned() {
++                            Some(l) => (self.late_write(&l, &name, v, vty), lty),
++                            None => (Js::new(format!("{js} = {}", v.at(P_ASSIGN)), P_ASSIGN), lty),
++                        }
+                     }
+                     IdentTarget::ThisMember(m) => {
+                         let this_ty = self.ctx.this_ty(m.class);
+@@ -7371,8 +7420,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 };
+                 self.choose_extension(Some(target), "[]=");
+                 let ijs = self.emit_index_operand(*index, &recv_ty, "[]=");
++                self.plain_index_set = self
++                    .assigned_value
++                    .is_some_and(|e| self.reads_only_plain_fields(e))
++                    && self.reads_only_plain_fields(*index);
+                 let discarded = self.discarded_index_target == Some(target);
+                 let js = self.emit_index_set_with(&recv_js, &recv_ty, &ijs, v, discarded);
++                self.plain_index_set = false;
+                 (self.wrap_guards(js, guards), vty.clone())
+             }
+             ExprKind::Parenthesized(inner) => self.emit_assign_to(*inner, v, vty),
+@@ -7691,8 +7745,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+     /// keeps the unmodifiable-list check (`immutable$list`, which the const
+     /// lists carry), through its own `checkMutable` when it is set. The
+     /// receiver is read twice only when it is a name or `this`; the check
+-    /// runs before the index and the value, so they must have no effects
+-    /// (otherwise everything goes through temporaries, in order).
++    /// runs before the index and the value, so they must have no effects, not even
++    /// those of a getter (otherwise everything goes through temporaries, in order).
+     /// `DARTFORGE_JSPROD_INDEX_SET=0` keeps the call.
+     fn trusted_index_set(&mut self, recv: &Js, recv_ty: &Ty, idx: &Js, v: &Js) -> Option<Js> {
+         if self.checks.index_bounds
+@@ -7722,7 +7776,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 me.dartx("checkMutable")
+             )
+         };
+-        if is_simple(&recv.code) && is_pure_operand(&idx.code) && is_pure_operand(&v.code) {
++        let quiet =
++            |j: &Js| is_pure_operand(&j.code) && (self.plain_index_set || !j.code.contains('.'));
++        if is_simple(&recv.code) && quiet(idx) && quiet(v) {
+             let r = recv.code.clone();
+             let c = check(&r, self);
+             return Some(
+diff --git a/crates/emit_js/src/lib.rs b/crates/emit_js/src/lib.rs
+index c4856a602..4ea0dc36d 100644
+--- a/crates/emit_js/src/lib.rs
++++ b/crates/emit_js/src/lib.rs
+@@ -33,6 +33,7 @@ pub mod pattern;
+ mod proven_array;
+ pub use dartforge_analysis::rejection;
+ pub mod sdk_patches;
++mod settled;
+ mod ssa;
+ mod super_parameters;
+ pub mod type_check;
+diff --git a/crates/emit_js/src/pattern.rs b/crates/emit_js/src/pattern.rs
+index ebf7be736..0da87e3c6 100644
+--- a/crates/emit_js/src/pattern.rs
++++ b/crates/emit_js/src/pattern.rs
+@@ -783,6 +783,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                     }
+                     None => (None, vty.clone()),
+                 };
++                // `(x, y) = v` with a `late` local.
++                let late = self
++                    .lookup_local(name.sym)
++                    .filter(|l| self.pattern_assign && l.late)
++                    .cloned();
+                 let jsn = match binds.iter().find(|(s, _, _)| *s == name.sym) {
+                     Some((_, _, j)) => j.clone(),
+                     None if self.pattern_assign => match self.lookup_local(name.sym) {
+@@ -830,12 +835,20 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 // conversions have passed: the value waits in a temporary.
+                 // Elsewhere each is written when matched, as the CFE does
+                 // (`hasObservableEffect`, `DelayedAssignment`).
++                let write = |me: &mut Self, value: String| match &late {
++                    Some(l) => {
++                        let n = me.name(name.sym).to_string();
++                        me.late_write(l, &n, &Js::new(value, P_ASSIGN), vty).code
++                    }
++                    None => format!("{jsn} = {value}"),
++                };
+                 let assign = if self.pattern_assign && (self.try_depth > 0 || self.fn_depth > 0) {
+                     let t = self.temp();
+-                    scope.writes.push(format!("{jsn} = {t}"));
++                    let delayed = write(self, t.clone());
++                    scope.writes.push(delayed);
+                     Js::prim(format!("({t} = {value}, true)"))
+                 } else {
+-                    Js::prim(format!("({jsn} = {value}, true)"))
++                    Js::prim(format!("({}, true)", write(self, value)))
+                 };
+                 match test {
+                     Some(t) => and(t, assign),
+diff --git a/crates/emit_js/src/settled.rs b/crates/emit_js/src/settled.rs
+new file mode 100644
+index 000000000..f40e5e18f
+--- /dev/null
++++ b/crates/emit_js/src/settled.rs
+@@ -0,0 +1,173 @@
++//! Values that a later operand may change before they are read.
++//!
++//! JavaScript reads a name where it is written. The emitter moves a text when it
++//! writes the named arguments after the positional ones, or the call of a getter's
++//! value after its arguments: a literal, `this` and a local that nobody assigns
++//! after its declaration read the same there. A local assigned somewhere may not,
++//! and goes through a temporary, unless nothing between the two places has an
++//! effect.
++
++use crate::body::FnEmitter;
++use dartforge_diagnostics::Span;
++use dartforge_frontend::ast::{
++    Ast, CollectionElement, ExprId, ExprKind, ForInTarget, PatternKind, StmtKind, UnaryOp,
++};
++use dartforge_intern::SymbolId;
++use rustc_hash::FxHashSet as HashSet;
++
++/// The simple names that `ast` assigns outside a declaration: `x = v`, `x op= v`,
++/// `++x`, `x--`, `(x, y) = v`, `for (x in v)`. By name: a local that shares its
++/// name with an assigned one counts as assigned.
++pub(crate) fn reassigned_names(ast: &Ast) -> HashSet<SymbolId> {
++    let mut names = HashSet::default();
++    for e in &ast.exprs {
++        match &e.kind {
++            ExprKind::Assign { target, .. } => written(ast, *target, &mut names),
++            ExprKind::Unary {
++                op:
++                    UnaryOp::PrefixInc | UnaryOp::PrefixDec | UnaryOp::PostfixInc | UnaryOp::PostfixDec,
++                operand,
++            } => written(ast, *operand, &mut names),
++            ExprKind::PatternAssign { pattern, .. } => {
++                let whole = ast.patterns[pattern.0 as usize].span;
++                for p in ast.patterns.iter().filter(|p| inside(p.span, whole)) {
++                    match &p.kind {
++                        PatternKind::Variable { name, .. } => {
++                            names.insert(name.sym);
++                        }
++                        PatternKind::Constant(e) => written(ast, *e, &mut names),
++                        _ => {}
++                    }
++                }
++            }
++            ExprKind::List { elements, .. } | ExprKind::SetOrMap { elements, .. } => {
++                elements.iter().for_each(|x| element(ast, x, &mut names));
++            }
++            _ => {}
++        }
++    }
++    for s in &ast.stmts {
++        if let StmtKind::ForIn {
++            target: ForInTarget::Expression(e),
++            ..
++        } = &s.kind
++        {
++            written(ast, *e, &mut names);
++        }
++    }
++    names
++}
++
++fn inside(s: Span, whole: Span) -> bool {
++    s.start >= whole.start && s.end <= whole.end
++}
++
++fn written(ast: &Ast, e: ExprId, names: &mut HashSet<SymbolId>) {
++    match &ast.expr(e).kind {
++        ExprKind::Identifier(n) => {
++            names.insert(n.sym);
++        }
++        ExprKind::Parenthesized(x) => written(ast, *x, names),
++        _ => {}
++    }
++}
++
++fn element(ast: &Ast, e: &CollectionElement, names: &mut HashSet<SymbolId>) {
++    match e {
++        CollectionElement::If { then, else_, .. } => {
++            element(ast, then, names);
++            if let Some(e) = else_ {
++                element(ast, e, names);
++            }
++        }
++        CollectionElement::For { body, .. } => element(ast, body, names),
++        CollectionElement::ForIn { target, body, .. } => {
++            if let ForInTarget::Expression(e) = target {
++                written(ast, *e, names);
++            }
++            element(ast, body, names);
++        }
++        _ => {}
++    }
++}
++
++/// A text whose evaluation has no effect: a name, a number or a string literal
++/// without interpolation.
++pub(crate) fn inert(code: &str) -> bool {
++    if crate::expr::is_simple(code) || code == "void 0" {
++        return true;
++    }
++    if let Some(text) = code.strip_prefix('"').and_then(|c| c.strip_suffix('"')) {
++        let mut escaped = false;
++        return text.chars().all(|c| {
++            let plain = escaped || c != '"';
++            escaped = !escaped && c == '\\';
++            plain
++        });
++    }
++    code.strip_prefix('-')
++        .unwrap_or(code)
++        .bytes()
++        .all(|b| b.is_ascii_digit() || b == b'.')
++}
++
++impl FnEmitter<'_, '_> {
++    /// `code` is a local (or a parameter) that something assigns after its
++    /// declaration.
++    pub(crate) fn reassigned_local(&self, code: &str) -> bool {
++        self.scopes
++            .iter()
++            .flat_map(|s| s.iter())
++            .any(|(sym, l)| l.js == code && self.ctx.reassigned(self.unit, *sym))
++    }
++
++    /// `code` reads the same after the texts of `later` were evaluated.
++    pub(crate) fn settled<'t>(
++        &self,
++        code: &str,
++        later: impl IntoIterator<Item = &'t String>,
++    ) -> bool {
++        crate::expr::is_simple(code)
++            && (later.into_iter().all(|x| inert(x)) || !self.reassigned_local(code))
++    }
++
++    /// No property that `e` reads is a getter or a `late` field: with a text
++    /// without calls, evaluating `e` has no effect.
++    pub(crate) fn reads_only_plain_fields(&self, e: ExprId) -> bool {
++        let ast = self.ast();
++        let span = ast.expr(e).span;
++        (0..=e.0)
++            .rev()
++            .map(ExprId)
++            .take_while(|&x| inside(ast.expr(x).span, span))
++            .all(|x| match &ast.expr(x).kind {
++                ExprKind::Identifier(n) => {
++                    self.lookup_local(n.sym).is_some() || self.reads_plain_field(x)
++                }
++                ExprKind::Property { .. } => self.reads_plain_field(x),
++                _ => true,
++            })
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::inert;
++
++    #[test]
++    fn a_text_without_effects() {
++        for x in ["x", "this", "12", "-1.5", "\"a\"", "\"a\\\"b\"", "void 0"] {
++            assert!(inert(x), "{x}");
++        }
++        for x in [
++            "f()",
++            "x.y",
++            "\"a\" + f() + \"b\"",
++            "`${f()}`",
++            "-x",
++            "x = 1",
++        ] {
++            assert!(!inert(x), "{x}");
++        }
++    }
++}
+diff --git a/crates/emit_js/tests/basic.rs b/crates/emit_js/tests/basic.rs
+index f27f47c82..1b73226af 100644
+--- a/crates/emit_js/tests/basic.rs
++++ b/crates/emit_js/tests/basic.rs
+@@ -301,3 +301,31 @@ fn locals_named_like_the_names_of_the_emitter() {
+     }
+     std::fs::remove_dir_all(&out).unwrap();
+ }
++
++/// The function of a call is evaluated before the arguments, also when a named one
++/// is written before a positional one. The Dart front end evaluates that argument
++/// first, so the VM is not the reference here (`docs/BUGS-DART-UPSTREAM.md`, UP40).
++#[test]
++fn a_function_is_evaluated_before_its_named_arguments() {
++    let program = programs_dir().join("function_before_its_named_arguments.dart");
++    let expected = [
++        "getter",
++        "a",
++        "x",
++        "3",
++        "static getter",
++        "a",
++        "x",
++        "3",
++        "make",
++        "a",
++        "x",
++        "3",
++        "getter",
++        "x",
++        "a",
++        "3",
++    ];
++    let actual = compile_and_run(&program);
++    assert_eq!(actual.lines().collect::<Vec<_>>(), expected);
++}
+diff --git a/crates/emit_js/tests/programs/function_before_its_named_arguments.dart b/crates/emit_js/tests/programs/function_before_its_named_arguments.dart
+new file mode 100644
+index 000000000..a611e47cb
+--- /dev/null
++++ b/crates/emit_js/tests/programs/function_before_its_named_arguments.dart
+@@ -0,0 +1,22 @@
++T log<T>(String text, T value) {
++  print(text);
++  return value;
++}
++
++int Function(int, {int a}) get getter =>
++    log('getter', (int x, {int a = 0}) => x + a);
++
++class K {
++  static int Function(int, {int a}) get getter =>
++      log('static getter', (int x, {int a = 0}) => x + a);
++}
++
++int Function(int, {int a}) make() =>
++    log('make', (int x, {int a = 0}) => x + a);
++
++void main() {
++  print(getter(a: log('a', 1), log('x', 2)));
++  print(K.getter(a: log('a', 1), log('x', 2)));
++  print(make()(a: log('a', 1), log('x', 2)));
++  print(getter(log('x', 2), a: log('a', 1)));
++}

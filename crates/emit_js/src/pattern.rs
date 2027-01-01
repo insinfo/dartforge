@@ -783,6 +783,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                     None => (None, vty.clone()),
                 };
+                // `(x, y) = v` with a `late` local.
+                let late = self
+                    .lookup_local(name.sym)
+                    .filter(|l| self.pattern_assign && l.late)
+                    .cloned();
                 let jsn = match binds.iter().find(|(s, _, _)| *s == name.sym) {
                     Some((_, _, j)) => j.clone(),
                     None if self.pattern_assign => match self.lookup_local(name.sym) {
@@ -830,12 +835,20 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 // conversions have passed: the value waits in a temporary.
                 // Elsewhere each is written when matched, as the CFE does
                 // (`hasObservableEffect`, `DelayedAssignment`).
+                let write = |me: &mut Self, value: String| match &late {
+                    Some(l) => {
+                        let n = me.name(name.sym).to_string();
+                        me.late_write(l, &n, &Js::new(value, P_ASSIGN), vty).code
+                    }
+                    None => format!("{jsn} = {value}"),
+                };
                 let assign = if self.pattern_assign && (self.try_depth > 0 || self.fn_depth > 0) {
                     let t = self.temp();
-                    scope.writes.push(format!("{jsn} = {t}"));
+                    let delayed = write(self, t.clone());
+                    scope.writes.push(delayed);
                     Js::prim(format!("({t} = {value}, true)"))
                 } else {
-                    Js::prim(format!("({jsn} = {value}, true)"))
+                    Js::prim(format!("({}, true)", write(self, value)))
                 };
                 match test {
                     Some(t) => and(t, assign),
