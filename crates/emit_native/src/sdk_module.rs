@@ -1544,16 +1544,7 @@ pub fn compiled_sdk_for(
         .map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    if std::fs::rename(&tmp, &dir).is_err() {
-        // Another process finished first: its result stays.
-        let _ = std::fs::remove_dir_all(&tmp);
-        if !dir.join("pronto").is_file() {
-            return Err(format!(
-                "could not install the compiled SDK in {}",
-                dir.display()
-            ));
-        }
-    }
+    crate::cache::install(&tmp, &dir)?;
     prune_old_sdks(&root, &dir);
     Ok(ready(&dir, Some(t0.elapsed())))
 }

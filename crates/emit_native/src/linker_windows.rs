@@ -862,19 +862,14 @@ impl SysrootWindows {
             );
             let root = crate::cache::native_cache_dir().join("ligacao-windows");
             let dir = root.join(&key);
-            if dir.join("pronto").is_file() {
+            if dir.join(crate::cache::READY).is_file() {
                 return Ok(SysrootWindows { dir });
             }
             let tmp = root.join(format!("{key}.tmp.{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&tmp);
             generate(&tmp, &CrtCompiler::Generator(&generator))?;
-            std::fs::write(tmp.join("pronto"), b"").map_err(|e| e.to_string())?;
-            if std::fs::rename(&tmp, &dir).is_err() {
-                let _ = std::fs::remove_dir_all(&tmp);
-                if !dir.join("pronto").is_file() {
-                    return Err(format!("could not install {}", dir.display()));
-                }
-            }
+            std::fs::write(tmp.join(crate::cache::READY), b"").map_err(|e| e.to_string())?;
+            crate::cache::install(&tmp, &dir)?;
             Ok(SysrootWindows { dir })
         })
         .as_ref()
