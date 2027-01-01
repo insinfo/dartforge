@@ -99,6 +99,30 @@ struct Walk<'x, 'a> {
     directs: Option<HashSet<FunctionId>>,
 }
 
+/// How a name is used.
+#[derive(Clone, Copy, PartialEq)]
+enum Use {
+    Read,
+    /// What a call calls.
+    Called,
+    /// An assignment, which may read it first (`x += 1`).
+    Written,
+    /// An assignment that never reads it: of a pattern.
+    Stored,
+}
+
+/// What the bare names of a pattern are.
+#[derive(Clone, Copy, PartialEq)]
+enum Names {
+    /// New variables: `var (a, b) = …`.
+    Declared,
+    /// Existing variables that it writes: `(a, b) = …`.
+    Assigned,
+    /// Constants that it reads, in a pattern that may not match: `case (a, b)`.
+    /// Its variables have a type, `var` or `final`.
+    Matched,
+}
+
 impl<'x, 'a> Walk<'x, 'a> {
     fn new(ctx: &'x Context<'a>, unit: UnitId, ast: &'x ast::Ast) -> Self {
         Self {
@@ -165,12 +189,24 @@ impl<'x, 'a> Walk<'x, 'a> {
             None | Some(Resolved::Local(_)) | Some(Resolved::Parameter { .. }) => {}
             Some(_) => return,
         }
+        self.name(
+            sym,
+            match writes {
+                true => Use::Written,
+                false if self.call_target == Some(e) => Use::Called,
+                false => Use::Read,
+            },
+        );
+    }
+
+    /// The use of a name that is not a member or a declaration of the library.
+    fn name(&mut self, sym: SymbolId, used: Use) {
+        let writes = matches!(used, Use::Written | Use::Stored);
         match self.lookup(sym) {
             Some(d) => {
                 let crossed = self.stack[(d.prof as usize).min(self.stack.len())..].to_vec();
                 if let Some(&f) = self.local_functions.get(&d.offset) {
-                    let target = !writes && self.call_target == Some(e);
-                    self.refs.push((f, target, crossed.clone()));
+                    self.refs.push((f, used == Use::Called, crossed.clone()));
                     // The name of a direct function is not a variable.
                     if self.directs.as_ref().is_some_and(|s| s.contains(&f)) {
                         return;
@@ -183,6 +219,7 @@ impl<'x, 'a> Walk<'x, 'a> {
                 // A `late` read from a nested function may run its initializer
                 // there: what the initializer reads is captured as well.
                 if self.prof > d.prof
+                    && used != Use::Stored
                     && let Some(&init) = self.late_inits.get(&d.offset)
                     && self.walking_late_inits.insert(d.offset)
                 {
@@ -302,7 +339,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             StmtKind::Variables(list) => self.variable_list(list),
             StmtKind::PatternVariables { pattern, value, .. } => {
                 self.expr(*value);
-                self.pattern(*pattern, true);
+                self.pattern(*pattern, Names::Declared);
             }
             StmtKind::Function(fid) => {
                 // The name exists before the body (recursion) and is bound after
@@ -340,7 +377,7 @@ impl<'x, 'a> Walk<'x, 'a> {
                 self.expr(*condition);
                 self.open();
                 if let Some(p) = case_pattern {
-                    self.pattern(*p, true);
+                    self.pattern(*p, Names::Matched);
                 }
                 if let Some(g) = guard {
                     self.expr(*g);
@@ -364,7 +401,7 @@ impl<'x, 'a> Walk<'x, 'a> {
                     Some(ForInit::Expression(e)) => self.expr(*e),
                     Some(ForInit::Pattern { pattern, value, .. }) => {
                         self.expr(*value);
-                        self.pattern(*pattern, true);
+                        self.pattern(*pattern, Names::Declared);
                     }
                     None => {}
                 }
@@ -402,7 +439,7 @@ impl<'x, 'a> Walk<'x, 'a> {
                 for c in cases.iter() {
                     self.open();
                     if let Some(p) = c.pattern {
-                        self.pattern(p, true);
+                        self.pattern(p, Names::Matched);
                     }
                     if let Some(g) = c.guard {
                         self.expr(g);
@@ -454,7 +491,7 @@ impl<'x, 'a> Walk<'x, 'a> {
     fn for_in_target(&mut self, target: &ForInTarget) {
         match target {
             ForInTarget::Declared { name, .. } => self.declare(*name),
-            ForInTarget::Pattern { pattern, .. } => self.pattern(*pattern, true),
+            ForInTarget::Pattern { pattern, .. } => self.pattern(*pattern, Names::Declared),
             ForInTarget::Expression(e) => self.assignment_target(*e),
         }
     }
@@ -469,63 +506,49 @@ impl<'x, 'a> Walk<'x, 'a> {
         }
     }
 
-    /// A pattern: `declares` for declaration ones (`var (a, b) = …`, `case`),
-    /// otherwise the names are writes of existing variables (`(a, b) = …`).
-    fn pattern(&mut self, p: PatternId, declares: bool) {
+    fn pattern(&mut self, p: PatternId, names: Names) {
         let ast = self.ast;
         match &ast.pattern(p).kind {
             PatternKind::Wildcard { .. } => {}
+            PatternKind::Variable { name, .. } if names == Names::Assigned => {
+                self.name(name.sym, Use::Stored)
+            }
+            PatternKind::Variable {
+                ty: None,
+                name,
+                var_: false,
+                final_: false,
+            } if names == Names::Matched && self.ctx.symbol_name(name.sym) != "_" => {
+                self.name(name.sym, Use::Read)
+            }
             PatternKind::Variable { name, .. } => {
-                if declares {
-                    let other = self.second_side
-                        && (self.scopes.last()).is_some_and(|s| s.contains_key(&name.sym));
-                    if !other {
-                        self.declare(*name);
-                    }
-                } else {
-                    match self.lookup(name.sym) {
-                        Some(d) => {
-                            let crossed =
-                                self.stack[(d.prof as usize).min(self.stack.len())..].to_vec();
-                            if self.lates.contains(&d.offset) {
-                                self.discarded_set.extend(crossed.iter().flatten().copied());
-                            }
-                            self.use_declaration(d, true, &crossed);
-                        }
-                        None => {
-                            if self.outside_lates.contains(&name.sym) {
-                                self.discarded_set
-                                    .extend(self.stack.iter().flatten().copied());
-                            }
-                            if !self.free_set.contains(&name.sym) {
-                                self.free_set.push(name.sym);
-                            }
-                            self.stored_free.insert(name.sym);
-                        }
-                    }
+                let other = self.second_side
+                    && (self.scopes.last()).is_some_and(|s| s.contains_key(&name.sym));
+                if !other {
+                    self.declare(*name);
                 }
             }
             PatternKind::Constant(e) => self.expr(*e),
             PatternKind::Relational { value, .. } => self.expr(*value),
             PatternKind::Or(a, b) => {
-                self.pattern(*a, declares);
+                self.pattern(*a, names);
                 let outer = std::mem::replace(&mut self.second_side, true);
-                self.pattern(*b, declares);
+                self.pattern(*b, names);
                 self.second_side = outer;
             }
             PatternKind::And(a, b) => {
-                self.pattern(*a, declares);
-                self.pattern(*b, declares);
+                self.pattern(*a, names);
+                self.pattern(*b, names);
             }
             PatternKind::NullCheck(x)
             | PatternKind::NullAssert(x)
             | PatternKind::Parenthesized(x)
-            | PatternKind::Cast { pattern: x, .. } => self.pattern(*x, declares),
+            | PatternKind::Cast { pattern: x, .. } => self.pattern(*x, names),
             PatternKind::List { elements, .. } => {
                 for el in elements.iter() {
                     match el {
                         ListPatternElement::Pattern(x) | ListPatternElement::Rest(Some(x)) => {
-                            self.pattern(*x, declares)
+                            self.pattern(*x, names)
                         }
                         ListPatternElement::Rest(None) => {}
                     }
@@ -534,12 +557,12 @@ impl<'x, 'a> Walk<'x, 'a> {
             PatternKind::Map { entries, .. } => {
                 for en in entries.iter() {
                     self.expr(en.key);
-                    self.pattern(en.value, declares);
+                    self.pattern(en.value, names);
                 }
             }
             PatternKind::Record { fields } | PatternKind::Object { fields, .. } => {
                 for f in fields.iter() {
-                    self.pattern(f.pattern, declares);
+                    self.pattern(f.pattern, names);
                 }
             }
         }
@@ -565,7 +588,7 @@ impl<'x, 'a> Walk<'x, 'a> {
                 self.expr(*condition);
                 self.open();
                 if let Some(p) = case_pattern {
-                    self.pattern(*p, true);
+                    self.pattern(*p, Names::Matched);
                 }
                 if let Some(g) = guard {
                     self.expr(*g);
@@ -589,7 +612,7 @@ impl<'x, 'a> Walk<'x, 'a> {
                     Some(ForInit::Expression(e)) => self.expr(*e),
                     Some(ForInit::Pattern { pattern, value, .. }) => {
                         self.expr(*value);
-                        self.pattern(*pattern, true);
+                        self.pattern(*pattern, Names::Declared);
                     }
                     None => {}
                 }
@@ -701,7 +724,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             }
             ExprKind::PatternAssign { pattern, value } => {
                 self.expr(*value);
-                self.pattern(*pattern, false);
+                self.pattern(*pattern, Names::Assigned);
             }
             ExprKind::Cascade {
                 target, sections, ..
@@ -715,7 +738,7 @@ impl<'x, 'a> Walk<'x, 'a> {
                 self.expr(*value);
                 for c in cases.iter() {
                     self.open();
-                    self.pattern(c.pattern, true);
+                    self.pattern(c.pattern, Names::Matched);
                     if let Some(g) = c.guard {
                         self.expr(g);
                     }
