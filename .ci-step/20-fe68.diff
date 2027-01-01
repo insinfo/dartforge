@@ -1,0 +1,223 @@
+diff --git a/crates/emit_js/tests/rejection.rs b/crates/emit_js/tests/rejection.rs
+index 7282012e4..060c0cb6d 100644
+--- a/crates/emit_js/tests/rejection.rs
++++ b/crates/emit_js/tests/rejection.rs
+@@ -174,3 +174,37 @@ fn prefixed_enum_constants_in_constructor_initializers() {
+         assert!(found.is_empty(), "{found:?}");
+     }
+ }
++
++/// A part has the import prefixes of its library, the deferred ones too (the
++/// lines are those of the CFE and of `dart analyze` 3.6.2).
++#[test]
++fn a_part_sees_the_deferred_prefixes_of_its_library() {
++    with_a_large_stack(|| {
++        let tmp = tempfile::tempdir().unwrap();
++        let dir = dartforge_elements::config::canonicalize(tmp.path()).unwrap();
++        let write = |name: &str, text: &str| {
++            std::fs::write(dir.join(name), text).unwrap();
++            dir.join(name)
++        };
++        write(
++            "lib.dart",
++            "class C { final int a; const C(this.a); static const k = 4; }\nconst c = C(0);\n",
++        );
++        let main = write(
++            "main.dart",
++            "import 'lib.dart' deferred as d;\nimport 'lib.dart' as p;\npart 'part.dart';\nvoid main() => g();\n",
++        );
++        let part = write(
++            "part.dart",
++            "part of 'main.dart';\n@d.c\n@p.c\nvoid g([Object? x = d.c, Object? y = const d.C(1)]) {\n  const z = d.C.k;\n  print(const [d.C(1), p.C(2)]);\n  print([x, y, z, d.C(1), d.c]);\n}\nclass H {\n  const H() : f = d.c, g = p.c;\n  final Object f, g;\n}\n",
++        );
++        let found = errors(&[main], true);
++        let mut lines: Vec<usize> = found.iter().map(|e| e.line).collect();
++        lines.sort_unstable();
++        assert!(
++            found.iter().all(|e| e.file == part.to_string_lossy()) && lines == [2, 4, 4, 5, 6, 10],
++            "{:#?}",
++            found.iter().map(CompileError::headline).collect::<Vec<_>>()
++        );
++    });
++}
+diff --git a/crates/emit_js/tests/rejection/cfe_3_6_2.txt b/crates/emit_js/tests/rejection/cfe_3_6_2.txt
+index 6aab51305..9765929e5 100644
+--- a/crates/emit_js/tests/rejection/cfe_3_6_2.txt
++++ b/crates/emit_js/tests/rejection/cfe_3_6_2.txt
+@@ -6167,3 +6167,77 @@ void main() async { var x = 0; dynamic h;
+ void main() { var x = 0; dynamic h;
+   print([for (x in [1, 2]) 1]);
+ }
++=== every 3 4 5 6 7 8 9 10 11 12 15 16 19 21 22 23 24 27 28 32 33
++import 'lib.dart' deferred as d;
++import 'lib.dart' as p;
++@d.C(1)
++@d.C.other(1)
++@d.X(1)
++@d.X.two()
++@d.TC(1)
++@d.G<int>(1)
++@d.G<int>.named(1)
++@d.En.a
++@d.X.k
++@d.c
++@p.C(1)
++class A<
++  @d.c T> {
++  @d.C(1)
++  int f = 0;
++  void m(
++    @d.C.k int p) {}
++}
++void f([Object x = const d.C(3),
++  Object y = d.C(1),
++  Object z = d.C.k]) {
++  @d.c
++  var v = 1;
++  switch (x) {
++    case const d.C(4): print(v);
++    case d.C.k: print(v);
++  }
++}
++void main() {
++  print(const d.X(1));
++  print(const [d.TC(1)]);
++  f();
++}
++// lib.dart
++class C {
++  final int a;
++  const C(this.a);
++  const C.other(this.a);
++  static const k = 4;
++}
++const c = C(0);
++class G<T> {
++  const G(T x);
++  const G.named(T x);
++}
++extension type const X(int i) { const X.two() : i = 2; static const k = 1; }
++enum En { a }
++typedef TC = C;
++=== accepted
++import 'lib.dart' deferred as d;
++import 'lib.dart' as p;
++@p.C(1) @p.c @p.C.k @p.X.two()
++void main() async { await d.loadLibrary(); print(d.C(1).a); print(d.c); g(1); }
++class e { final int d; const e(this.d); static const c = 1; }
++@e(1) @e.c
++void g(int d) { @e(2) var x = d; print(x); }
++// lib.dart
++class C {
++  final int a;
++  const C(this.a);
++  const C.other(this.a);
++  static const k = 4;
++}
++const c = C(0);
++class G<T> {
++  const G(T x);
++  const G.named(T x);
++}
++extension type const X(int i) { const X.two() : i = 2; static const k = 1; }
++enum En { a }
++typedef TC = C;
+diff --git a/crates/types/src/const_eval/evaluation.rs b/crates/types/src/const_eval/evaluation.rs
+index 69c00a988..dda65a790 100644
+--- a/crates/types/src/const_eval/evaluation.rs
++++ b/crates/types/src/const_eval/evaluation.rs
+@@ -2619,19 +2619,22 @@ impl<'a> Engine<'a> {
+         self.deferred_prefix_name(u, n.sym)
+     }
+ 
+-    /// [`Self::deferred_prefix`] by the name of the prefix.
++    /// [`Self::deferred_prefix`] by the name of the prefix. A part sees the
++    /// prefixes of the file that includes it, unless it has an import with the
++    /// same one.
+     pub(super) fn deferred_prefix_name(&self, u: UnitId, prefix: SymbolId) -> bool {
+-        let lib = self.program.unit(u).library;
+-        let mut imports = self
+-            .program
+-            .library(lib)
+-            .imports
+-            .iter()
+-            .filter(|i| i.unit == u && i.prefix == Some(prefix));
+-        match (imports.next(), imports.next()) {
+-            (Some(i), None) => i.deferred,
+-            _ => false,
++        let lib = self.program.library(self.program.unit(u).library);
++        let mut file = Some(u);
++        for _ in 0..lib.units.len() {
++            let Some(unit) = file else { break };
++            let mut imports =
++                (lib.imports.iter()).filter(|i| i.unit == unit && i.prefix == Some(prefix));
++            if let Some(i) = imports.next() {
++                return i.deferred && imports.next().is_none();
++            }
++            file = lib.unit_parents.get(&unit).copied();
+         }
++        false
+     }
+ 
+     /// `_getDeferredLibraryError` (3.6.2 `evaluation.dart:1873-1933`): the code
+diff --git a/crates/types/src/const_eval/verifier.rs b/crates/types/src/const_eval/verifier.rs
+index f0b879dbc..2cf2d8a08 100644
+--- a/crates/types/src/const_eval/verifier.rs
++++ b/crates/types/src/const_eval/verifier.rs
+@@ -530,17 +530,55 @@ impl Verifier<'_, '_> {
+         Some(from_super && !mixin_with_field)
+     }
+ 
++    /// `_checkForInvalidAnnotationFromDeferredLibrary` (`error_verifier.dart`),
++    /// at the first two names; since the analyzer after 3.6, an annotation that
++    /// creates is `CONST_DEFERRED_CLASS`, at the constructor's name.
++    fn deferred_annotation(&mut self, m: &ast::Annotation, prefix: ast::Name, name: ast::Name) {
++        let first = prefix.span.start;
++        let modern = self.m.program.library_reference(self.lib)
++            != dartforge_diagnostics::AnalyzerReference::V3_6;
++        let (code, span) = if modern && m.arguments.is_some() {
++            let end = m.name.last().map_or(name.span.end, |n| n.span.end);
++            let last = (m.type_args.last()).map(|&t| self.m.ast(self.unit).ty(t).span.end);
++            let span = match last {
++                Some(last) if last > end => self.up_to_the_bracket(first, last),
++                _ => Span { start: first, end },
++            };
++            (c::CONST_DEFERRED_CLASS, span)
++        } else {
++            let end = name.span.end;
++            let span = Span { start: first, end };
++            (c::INVALID_ANNOTATION_FROM_DEFERRED_LIBRARY, span)
++        };
++        self.report(code, span, Vec::new());
++    }
++
+     /// `ConstantVerifier.visitAnnotation`: the element is a `const` constructor
+     /// with an argument list; each argument is evaluated, and one that is not
+     /// constant is `CONST_WITH_NON_CONSTANT_ARGUMENT`.
+     fn annotation(&mut self, m: &ast::Annotation) {
+-        let Some(args) = &m.arguments else { return };
++        let deferred = match &m.name[..] {
++            [p, x, ..] if self.m.deferred_prefix_name(self.unit, p.sym) => Some((*p, *x)),
++            _ => None,
++        };
++        if m.arguments.is_none() && deferred.is_none() {
++            return;
++        }
+         let program = self.m.program;
+         let interner = self.m.interner;
+         let Some(el) = crate::annotations::annotation_element(program, interner, self.unit, m)
+         else {
+             return;
+         };
++        if let Some((p, x)) = deferred
++            && program
++                .lookup_prefixed_in_unit(self.unit, p.sym, x.sym)
++                .and_then(|b| b.getter)
++                == Some(el)
++        {
++            self.deferred_annotation(m, p, x);
++        }
++        let Some(args) = &m.arguments else { return };
+         // `super.visitAnnotation`: the creations and the literals inside.
+         let a = self.m.ast(self.unit);
+         for x in args.args.iter() {

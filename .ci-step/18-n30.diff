@@ -1,0 +1,658 @@
+diff --git a/crates/cli/src/jit.rs b/crates/cli/src/jit.rs
+index 75838465d..c3d8e36aa 100644
+--- a/crates/cli/src/jit.rs
++++ b/crates/cli/src/jit.rs
+@@ -77,6 +77,27 @@ fn publish_package_config(input: &Path, packages: Option<&Path>) -> Result<(), s
+     Ok(())
+ }
+ 
++/// `--enable-asserts` / `--no-enable-asserts`, as in `dart run`: the value
++/// asked for, or `None` when `option` is another one.
++#[cfg(any(feature = "jit", test))]
++fn asserts_option(option: &str) -> Option<bool> {
++    match option {
++        "--enable-asserts" => Some(true),
++        "--no-enable-asserts" => Some(false),
++        _ => None,
++    }
++}
++
++/// The flags of `run` and `reload`: `dart run`'s (asserts off), or
++/// `dart run --enable-asserts`'. `dart.vm.product` is false in both.
++#[cfg(feature = "jit")]
++fn jit_flags(enable_asserts: Option<bool>) -> dartforge_emit_native::DartFlags {
++    dartforge_emit_native::DartFlags {
++        enable_asserts: enable_asserts.unwrap_or(false),
++        ..dartforge_emit_native::DartFlags::RUN
++    }
++}
++
+ #[cfg(not(feature = "jit"))]
+ fn disabled(command: &str) -> Outcome {
+     Err(format!(
+@@ -102,8 +123,9 @@ fn emit(
+     sdk: Option<&Path>,
+     packages: Option<&Path>,
+     language: &dartforge_elements::sdk::LanguageOptions,
++    flags: dartforge_emit_native::DartFlags,
+ ) -> Result<dartforge_emit_native::EmittedIr, String> {
+-    emit_generation(input, sdk, packages, language, None)
++    emit_generation(input, sdk, packages, language, flags, None)
+ }
+ 
+ /// [`emit`] of a new generation of the running program: `previous` is the IR
+@@ -114,6 +136,7 @@ fn emit_generation(
+     sdk: Option<&Path>,
+     packages: Option<&Path>,
+     language: &dartforge_elements::sdk::LanguageOptions,
++    flags: dartforge_emit_native::DartFlags,
+     previous: Option<std::sync::Arc<String>>,
+ ) -> Result<dartforge_emit_native::EmittedIr, String> {
+     let (input, sdk, packages) = (
+@@ -141,10 +164,11 @@ fn emit_generation(
+                     generator,
+                     cpu: None,
+                 };
+-                dartforge_emit_native::emit_reloadable_ir(
++                dartforge_emit_native::emit_reloadable_ir_with_flags(
+                     &input,
+                     &options,
+                     previous.as_deref().map(String::as_str),
++                    flags,
+                 )
+             })
+         })
+@@ -201,18 +225,23 @@ fn sdk_library(ir: &str, sdk: Option<&Path>) -> Result<Option<PathBuf>, String>
+ /// code. The runtime ends the process with 255 in the same cases as AOT and
+ /// the VM.
+ ///
++/// The asserts are off unless `--enable-asserts` comes before the program, as in
++/// `dart run`. An IR given with `--ir` already has its flags: the option may
++/// only confirm them.
++///
+ /// `--timings` writes to stderr, after the run, a JSON object with the
+ /// phases of the emission and of the JIT (`docs/JIT.md`, «Medição por fase»).
+ #[cfg(feature = "jit")]
+ pub fn run(args: &[std::ffi::OsString]) -> Outcome {
+     crate::native::set_memory_policy("tracing")?;
+-    let usage = "usage: dartforge run [--sdk <lib>] [--packages <package_config.json>] [--timings] [--memory=tracing|arc] [-Dname=value] [--language-version x.y] [--enable-experiment=a,b] <input.dart> [--] [<main arguments>…]\n       dartforge run --ir <program.ll> [--timings] [--] [<main arguments>…]";
++    let usage = "usage: dartforge run [--sdk <lib>] [--packages <package_config.json>] [--timings] [--enable-asserts] [--memory=tracing|arc] [-Dname=value] [--language-version x.y] [--enable-experiment=a,b] <input.dart> [--] [<main arguments>…]\n       dartforge run --ir <program.ll> [--timings] [--] [<main arguments>…]\n  --enable-asserts  runs the asserts (off by default, as in `dart run`)";
+     let mut language = dartforge_elements::sdk::LanguageOptions::default();
+     let mut input: Option<PathBuf> = None;
+     let mut ready_ir: Option<PathBuf> = None;
+     let mut sdk: Option<PathBuf> = None;
+     let mut packages: Option<PathBuf> = None;
+     let mut timings = false;
++    let mut enable_asserts: Option<bool> = None;
+     // As in `dart run`: the options before the program belong to dartforge;
+     // what comes after it belongs to `main(List<String> args)`.
+     let mut program_args: Vec<String> = Vec::new();
+@@ -231,6 +260,9 @@ pub fn run(args: &[std::ffi::OsString]) -> Outcome {
+             Some("--sdk") => sdk = Some(PathBuf::from(it.next().ok_or(usage)?)),
+             Some("--packages") => packages = Some(PathBuf::from(it.next().ok_or(usage)?)),
+             Some("--timings") => timings = true,
++            Some(option) if asserts_option(option).is_some() => {
++                enable_asserts = asserts_option(option);
++            }
+             Some("--memory") => {
+                 let value = it
+                     .next()
+@@ -262,6 +294,7 @@ pub fn run(args: &[std::ffi::OsString]) -> Outcome {
+                 .into(),
+         );
+     }
++    let flags = jit_flags(enable_asserts);
+     program_args.extend(explicit_args);
+     if let Some(input) = &input {
+         publish_package_config(input, packages.as_deref())?;
+@@ -273,15 +306,32 @@ pub fn run(args: &[std::ffi::OsString]) -> Outcome {
+     let prepare_started = timings.then(std::time::Instant::now);
+     let (ir, emission) = match (input, ready_ir) {
+         (Some(input), None) => {
+-            let ir = emit(&input, sdk.as_deref(), packages.as_deref(), &language)?;
++            let ir = emit(
++                &input,
++                sdk.as_deref(),
++                packages.as_deref(),
++                &language,
++                flags,
++            )?;
+             let times = ir.times;
+             (ir.text, Some(times))
+         }
+-        (None, Some(file)) => (
+-            std::fs::read_to_string(&file)
+-                .map_err(|e| format!("could not read {}: {e}", file.display()))?,
+-            None,
+-        ),
++        (None, Some(file)) => {
++            let ir = std::fs::read_to_string(&file)
++                .map_err(|e| format!("could not read {}: {e}", file.display()))?;
++            if let (Some(asked), Some(recorded)) =
++                (enable_asserts, dartforge_emit_native::ir_dart_flags(&ir)?)
++                && asked != recorded.enable_asserts
++            {
++                return Err(format!(
++                    "{} was compiled with the asserts {}; compile the source again to change them",
++                    file.display(),
++                    if recorded.enable_asserts { "on" } else { "off" }
++                )
++                .into());
++            }
++            (ir, None)
++        }
+         _ => return Err(usage.into()),
+     };
+     let prepare_ir = prepare_started.map(|started| started.elapsed());
+@@ -418,7 +468,7 @@ impl Drop for GenerationsDir {
+ #[cfg(feature = "jit")]
+ pub fn reload(args: &[std::ffi::OsString]) -> Outcome {
+     crate::native::set_memory_policy("tracing")?;
+-    let usage = "usage: dartforge reload <input.dart> [--sdk <lib>] [--packages <package_config.json>] [--interval <ms>] [--once] [--timings] [--restart] [--memory=tracing|arc] [-Dname=value] [--language-version x.y] [--enable-experiment=a,b] [-- <main arguments>…]";
++    let usage = "usage: dartforge reload <input.dart> [--sdk <lib>] [--packages <package_config.json>] [--interval <ms>] [--once] [--timings] [--restart] [--enable-asserts] [--memory=tracing|arc] [-Dname=value] [--language-version x.y] [--enable-experiment=a,b] [-- <main arguments>…]\n  --enable-asserts  runs the asserts (off by default, as in `dart run`)";
+     let mut input: Option<PathBuf> = None;
+     let mut sdk: Option<PathBuf> = None;
+     let mut packages: Option<PathBuf> = None;
+@@ -426,6 +476,7 @@ pub fn reload(args: &[std::ffi::OsString]) -> Outcome {
+     let mut once = false;
+     let mut timings = false;
+     let mut restart = false;
++    let mut enable_asserts: Option<bool> = None;
+     let mut child = false;
+     let mut supervisor: Option<u16> = None;
+     let mut language = dartforge_elements::sdk::LanguageOptions::default();
+@@ -445,6 +496,9 @@ pub fn reload(args: &[std::ffi::OsString]) -> Outcome {
+             }
+             Some("--once") => once = true,
+             Some("--timings") => timings = true,
++            Some(option) if asserts_option(option).is_some() => {
++                enable_asserts = asserts_option(option);
++            }
+             Some("--memory") => {
+                 let value = it
+                     .next()
+@@ -484,6 +538,7 @@ pub fn reload(args: &[std::ffi::OsString]) -> Outcome {
+         }
+     }
+     let input = input.ok_or(usage)?;
++    let flags = jit_flags(enable_asserts);
+     publish_package_config(&input, packages.as_deref())?;
+     dartforge_jit::set_script(&input);
+     dartforge_jit::set_arguments(program_args.clone());
+@@ -500,6 +555,7 @@ pub fn reload(args: &[std::ffi::OsString]) -> Outcome {
+                 once,
+                 timings,
+                 &language,
++                flags,
+             );
+         }
+         return supervise(cli_args, &program_args);
+@@ -518,7 +574,13 @@ pub fn reload(args: &[std::ffi::OsString]) -> Outcome {
+     loop {
+         if sources.changed(&root, packages.as_deref()) {
+             let start = std::time::Instant::now();
+-            match emit(&input, sdk.as_deref(), packages.as_deref(), &language) {
++            match emit(
++                &input,
++                sdk.as_deref(),
++                packages.as_deref(),
++                &language,
++                flags,
++            ) {
+                 Err(error) => {
+                     eprintln!("[reload] compilation error:\n{error}");
+                     if generation == 0 {
+@@ -691,6 +753,7 @@ fn ms(d: std::time::Duration) -> f64 {
+ 
+ /// The hot reload session (the supervisor's child process).
+ #[cfg(feature = "jit")]
++#[allow(clippy::too_many_arguments)]
+ fn live_reload(
+     input: &Path,
+     sdk: Option<&Path>,
+@@ -699,6 +762,7 @@ fn live_reload(
+     once: bool,
+     timings: bool,
+     language: &dartforge_elements::sdk::LanguageOptions,
++    flags: dartforge_emit_native::DartFlags,
+ ) -> Outcome {
+     let root = reload_source_root(input);
+     let interval = std::time::Duration::from_millis(interval_ms);
+@@ -708,7 +772,7 @@ fn live_reload(
+     let mut sources = Sources::default();
+     let (mut session, ir) = loop {
+         if sources.changed(root, packages) {
+-            match emit(input, sdk, packages, language) {
++            match emit(input, sdk, packages, language, flags) {
+                 Ok(ir) => {
+                     let sdk_dll = sdk_library(&ir.text, sdk)?;
+                     let session =
+@@ -742,7 +806,7 @@ fn live_reload(
+             }
+             if sources.changed(root, packages) {
+                 let start = std::time::Instant::now();
+-                let ir = match emit_generation(input, sdk, packages, language, Some(live_ir.clone())) {
++                let ir = match emit_generation(input, sdk, packages, language, flags, Some(live_ir.clone())) {
+                     Ok(ir) => ir,
+                     Err(error) => {
+                         eprintln!("[reload] compilation error:\n{error}");
+@@ -825,6 +889,13 @@ fn live_reload(
+ #[cfg(test)]
+ mod argument_tests {
+     use super::{Sources, reload_source_root, runtime_package_config, split_program_arguments};
++
++    #[test]
++    fn asserts_options_are_those_of_dart_run() {
++        assert_eq!(super::asserts_option("--enable-asserts"), Some(true));
++        assert_eq!(super::asserts_option("--no-enable-asserts"), Some(false));
++        assert_eq!(super::asserts_option("--enable-asserts=true"), None);
++    }
+     use std::ffi::OsString;
+ 
+     #[test]
+diff --git a/crates/cli/src/native.rs b/crates/cli/src/native.rs
+index 13fdff546..b0b795369 100644
+--- a/crates/cli/src/native.rs
++++ b/crates/cli/src/native.rs
+@@ -153,8 +153,9 @@ fn set_stack_trace(value: &str) -> Result<(), String> {
+ /// (`dartforge_emit_native::DartFlags`). `--optimize` is the profile of
+ /// `dart compile exe`: asserts off (unless `--enable-asserts`) and
+ /// `dart.vm.product` true; without it, the profile of the corpus oracle
+-/// `dart run --enable-asserts` (asserts on, `dart.vm.product` false), which
+-/// `run`/JIT and the differential harness keep.
++/// `dart run --enable-asserts` (asserts on, `dart.vm.product` false), which the
++/// differential harness keeps. `run` and `reload` have their own default,
++/// `DartFlags::RUN` (`jit.rs`).
+ fn dart_flags(optimize: bool, enable_asserts: bool) -> dartforge_emit_native::DartFlags {
+     use dartforge_emit_native::DartFlags;
+     if optimize {
+diff --git a/crates/cli/tests/jit_program.rs b/crates/cli/tests/jit_program.rs
+index 7aa11880b..ce686a734 100644
+--- a/crates/cli/tests/jit_program.rs
++++ b/crates/cli/tests/jit_program.rs
+@@ -213,7 +213,7 @@ fn script_and_spawn_uri_in_the_jit() {
+         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/jit_script.dart");
+     let dll = dartforge_emit_native::sdk_module::source_sdk_dll().expect("source-built SDK DLL");
+     let output = Command::new(env!("CARGO_BIN_EXE_dartforge"))
+-        .arg("run")
++        .args(["run", "--enable-asserts"])
+         .arg(&fixture)
+         .env("DARTFORGE_SDK_DLL", dll)
+         .output()
+@@ -238,6 +238,7 @@ fn explicit_main_arguments_reach_run_reload_supervisor_and_restart() {
+         let mut command = Command::new(env!("CARGO_BIN_EXE_dartforge"));
+         command
+             .arg(if mode == "run" { "run" } else { "reload" })
++            .arg("--enable-asserts")
+             .arg(&fixture);
+         if mode != "run" {
+             command.arg("--once");
+@@ -295,7 +296,8 @@ fn selected_package_resources_resolve_from_project_cwd_in_all_jit_modes() {
+             let mut command = Command::new(env!("CARGO_BIN_EXE_dartforge"));
+             command
+                 .current_dir(&project)
+-                .arg(if mode == "run" { "run" } else { "reload" });
++                .arg(if mode == "run" { "run" } else { "reload" })
++                .arg("--enable-asserts");
+             if mode != "run" {
+                 command.arg("bin/main.dart").arg("--once");
+             }
+@@ -369,6 +371,7 @@ fn absent_package_configuration_matches_vm_despite_inherited_selection() {
+         command
+             .current_dir(&root)
+             .arg(if mode == "run" { "run" } else { "reload" })
++            .arg("--enable-asserts")
+             .arg(&fixture);
+         if mode != "run" {
+             command.arg("--once");
+@@ -458,3 +461,148 @@ fn ir_execution_rejects_new_definitions_before_reading_the_ir() {
+     assert!(!output.status.success());
+     assert!(String::from_utf8_lossy(&output.stderr).contains("already encoded in LLVM IR"));
+ }
++
++/// N30: `dartforge run` and `reload` follow `dart run`: the asserts run only with
++/// `--enable-asserts`, and `dart.vm.product` is false either way. The modes
++/// alternate, so that each one finds the cache the other left.
++#[test]
++#[ignore = "requires Dart 3.6.2, LLVM and the source-built SDK"]
++fn asserts_follow_dart_run_in_every_jit_mode_with_a_warm_cache() {
++    struct Scratch(std::path::PathBuf);
++    impl Drop for Scratch {
++        fn drop(&mut self) {
++            let _ = std::fs::remove_dir_all(&self.0);
++        }
++    }
++    let stamp = std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .unwrap()
++        .as_nanos();
++    let directory = Scratch(std::env::temp_dir().join(format!(
++        "dartforge-jit-asserts-{}-{stamp}",
++        std::process::id()
++    )));
++    std::fs::create_dir(&directory.0).unwrap();
++    let source = directory.0.join("main.dart");
++    std::fs::write(
++        &source,
++        r#"
++bool condition(bool value) { print('condition $value'); return value; }
++String message() { print('message'); return 'boom'; }
++class C { C(bool ok) : assert(condition(ok), message()); }
++void main() {
++  print('a');
++  print(const bool.fromEnvironment('dart.vm.product'));
++  print(const bool.hasEnvironment('dart.vm.product'));
++  C(true);
++  assert(condition(false), message());
++  print('b');
++}
++"#,
++    )
++    .unwrap();
++    let sdk = std::path::PathBuf::from(
++        std::env::var_os("DARTFORGE_DART_SDK").expect("Dart 3.6.2 oracle SDK"),
++    );
++    let dart = sdk.join(if cfg!(windows) {
++        "bin/dart.exe"
++    } else {
++        "bin/dart"
++    });
++    let observe = |command: &mut Command| {
++        let output = command.env_remove("DARTFORGE_SDK_DLL").output().unwrap();
++        (
++            String::from_utf8(output.stdout)
++                .unwrap()
++                .replace("\r\n", "\n"),
++            output.status.code(),
++            String::from_utf8_lossy(&output.stderr).into_owned(),
++        )
++    };
++    let oracle = |asserts: bool| {
++        let mut command = Command::new(&dart);
++        command.arg("run");
++        if asserts {
++            command.arg("--enable-asserts");
++        }
++        let (stdout, code, _) = observe(command.arg(&source));
++        (stdout, code)
++    };
++    let references = [oracle(false), oracle(true)];
++    assert_eq!(references[0], ("a\nfalse\ntrue\nb\n".into(), Some(0)));
++    assert_eq!(
++        references[1],
++        (
++            "a\nfalse\ntrue\ncondition true\ncondition false\nmessage\n".into(),
++            Some(255)
++        )
++    );
++    // `None` is the default; the explicit options are those of `dart run`.
++    let options = [
++        None,
++        Some("--enable-asserts"),
++        Some("--no-enable-asserts"),
++        Some("--enable-asserts"),
++        None,
++    ];
++    for mode in ["run", "reload", "restart"] {
++        for option in options {
++            let mut command = Command::new(env!("CARGO_BIN_EXE_dartforge"));
++            command
++                .arg(if mode == "run" { "run" } else { "reload" })
++                .arg("--sdk")
++                .arg(sdk.join("lib"));
++            command.args(option);
++            if mode != "run" {
++                command.arg("--once");
++            }
++            if mode == "restart" {
++                command.arg("--restart");
++            }
++            let (stdout, code, stderr) = observe(command.arg(&source));
++            assert_eq!(
++                (stdout, code),
++                references[usize::from(option == Some("--enable-asserts"))],
++                "{mode} {option:?}: {stderr}"
++            );
++        }
++    }
++    // After the program, the option belongs to `main`.
++    let (stdout, code, stderr) = observe(
++        Command::new(env!("CARGO_BIN_EXE_dartforge"))
++            .args(["run", "--sdk"])
++            .arg(sdk.join("lib"))
++            .arg(&source)
++            .arg("--enable-asserts"),
++    );
++    assert_eq!((stdout, code), references[0], "{stderr}");
++    // An IR keeps the asserts it was compiled with; the option cannot change them.
++    let ir = directory.0.join("program.ll");
++    for asserts in [false, true] {
++        let mut emission = Command::new(env!("CARGO_BIN_EXE_dartforge"));
++        emission.args(["compile-native", "--emit-ir", "--optimize", "--sdk"]);
++        emission
++            .arg(sdk.join("lib"))
++            .arg("-o")
++            .arg(&ir)
++            .arg(&source);
++        if asserts {
++            emission.arg("--enable-asserts");
++        }
++        let (_, code, stderr) = observe(&mut emission);
++        assert_eq!(code, Some(0), "{stderr}");
++        for option in [None, Some("--enable-asserts"), Some("--no-enable-asserts")] {
++            let mut command = Command::new(env!("CARGO_BIN_EXE_dartforge"));
++            command.args(["run", "--sdk"]).arg(sdk.join("lib"));
++            let (stdout, code, stderr) = observe(command.args(option).arg("--ir").arg(&ir));
++            if option.is_none() || (option == Some("--enable-asserts")) == asserts {
++                assert_eq!(code, references[usize::from(asserts)].1, "{stderr}");
++                assert_eq!(stdout.contains("condition"), asserts);
++            } else {
++                assert_ne!(code, Some(0));
++                assert!(stderr.contains("compile the source again"), "{stderr}");
++                assert_eq!(stdout, "");
++            }
++        }
++    }
++}
+diff --git a/crates/cli/tests/reload_state.rs b/crates/cli/tests/reload_state.rs
+index 73ed78230..5172d3d63 100644
+--- a/crates/cli/tests/reload_state.rs
++++ b/crates/cli/tests/reload_state.rs
+@@ -82,7 +82,7 @@ fn cli_preserves_static_after_editing_the_same_dart_file() {
+ 
+     let mut command = cli_with_sdk();
+     command
+-        .arg("reload")
++        .args(["reload", "--enable-asserts"])
+         .arg(&input)
+         .arg("--preserve-state")
+         .arg("--interval")
+@@ -147,7 +147,7 @@ fn cli_preserves_unified_space_state_across_three_reloads() {
+ 
+     let mut command = cli_with_sdk();
+     command
+-        .arg("reload")
++        .args(["reload", "--enable-asserts"])
+         .arg(&input)
+         .arg("--preserve-state")
+         .arg("--interval")
+@@ -216,7 +216,7 @@ fn cli_reloads_the_running_program() {
+     edit(&fixtures.join("reload_live_v1.dart"), &input);
+ 
+     let mut child = Command::new(env!("CARGO_BIN_EXE_dartforge"))
+-        .arg("reload")
++        .args(["reload", "--enable-asserts"])
+         .arg(&input)
+         .arg("--interval")
+         .arg("50")
+@@ -292,7 +292,7 @@ fn cli_reloads_with_an_inserted_class() {
+     edit(&fixtures.join("reload_class_v1.dart"), &input);
+ 
+     let mut child = Command::new(env!("CARGO_BIN_EXE_dartforge"))
+-        .arg("reload")
++        .args(["reload", "--enable-asserts"])
+         .arg(&input)
+         .arg("--interval")
+         .arg("50")
+@@ -372,7 +372,7 @@ fn cli_class_that_disappears_and_returns_keeps_its_id() {
+     edit(&fixtures.join("reload_class_v1.dart"), &input);
+ 
+     let mut child = Command::new(env!("CARGO_BIN_EXE_dartforge"))
+-        .arg("reload")
++        .args(["reload", "--enable-asserts"])
+         .arg(&input)
+         .arg("--interval")
+         .arg("50")
+@@ -437,7 +437,7 @@ fn cli_reloads_with_changed_fields() {
+     edit(&fixtures.join("reload_fields_v1.dart"), &input);
+ 
+     let mut child = Command::new(env!("CARGO_BIN_EXE_dartforge"))
+-        .arg("reload")
++        .args(["reload", "--enable-asserts"])
+         .arg(&input)
+         .arg("--interval")
+         .arg("50")
+@@ -517,7 +517,7 @@ fn cli_reloads_with_a_changed_signature() {
+     edit(&fixtures.join("reload_signature_v1.dart"), &input);
+ 
+     let mut child = Command::new(env!("CARGO_BIN_EXE_dartforge"))
+-        .arg("reload")
++        .args(["reload", "--enable-asserts"])
+         .arg(&input)
+         .arg("--interval")
+         .arg("50")
+diff --git a/crates/differential/src/oracles.rs b/crates/differential/src/oracles.rs
+index 403764be5..48a7d195e 100644
+--- a/crates/differential/src/oracles.rs
++++ b/crates/differential/src/oracles.rs
+@@ -1041,7 +1041,8 @@ pub fn dartforge_native_ir(program: &Program) -> Result<String, String> {
+ 
+ /// The IR the JIT runs: without static objects (the JIT does not have them,
+ /// a generation's memory is freed; docs/NATIVO-ESPACO-UNIFICADO.md §2.11), like
+-/// `dartforge run` (`emit_reloadable_ir`). `--jit-aot` links this same IR.
++/// `dartforge run --enable-asserts` (`emit_reloadable_ir_with_flags`). `--jit-aot`
++/// links this same IR.
+ pub fn dartforge_native_ir_jit(program: &Program) -> Result<String, String> {
+     emit_program_ir(program, true)
+ }
+@@ -1067,7 +1068,15 @@ fn emit_program_ir(program: &Program, jit: bool) -> Result<String, String> {
+                 cpu: None,
+             };
+             if jit {
+-                dartforge_emit_native::emit_reloadable_ir(&entry, &options, None).map(|ir| ir.text)
++                // The oracle is `dart run --enable-asserts`: asked for by name,
++                // because `dartforge run` leaves the asserts off.
++                dartforge_emit_native::emit_reloadable_ir_with_flags(
++                    &entry,
++                    &options,
++                    None,
++                    dartforge_emit_native::DartFlags::DEVELOPMENT,
++                )
++                .map(|ir| ir.text)
+             } else {
+                 dartforge_emit_native::emit_ir_with_flags(
+                     &entry,
+diff --git a/crates/emit_native/src/lib.rs b/crates/emit_native/src/lib.rs
+index d4e762fd3..81de9f3e8 100644
+--- a/crates/emit_native/src/lib.rs
++++ b/crates/emit_native/src/lib.rs
+@@ -80,18 +80,21 @@ pub struct CompileOptions<'a> {
+ 
+ /// What the compiled Dart assumes about asserts and `dart.vm.product`,
+ /// independently of `optimize` (which decides the shape of the code) — the
+-/// two profiles of Dart itself:
++/// profiles of Dart itself:
+ ///
+ /// * [`DartFlags::DEVELOPMENT`]: asserts on, `dart.vm.product` false — the
+-///   `dart run --enable-asserts` oracle of the differential harness, the JIT
+-///   and `run`; also what the API entry points without flags assume;
++///   `dart run --enable-asserts` oracle of the differential harness,
++///   `aot`/`compile-native` without `--optimize` and `dartforge run
++///   --enable-asserts`; also what the API entry points without flags assume;
++/// * [`DartFlags::RUN`]: asserts off, `dart.vm.product` false — `dart run`, and
++///   the default of `dartforge run` and `dartforge reload`;
+ /// * [`DartFlags::PRODUCTION`]: asserts off, `dart.vm.product` true — what
+ ///   `dart compile exe` produces; `aot --optimize` and `compile-native
+ ///   --optimize` use it (`--enable-asserts` turns the asserts back on).
+ ///
+ /// With the asserts off, `assert(c, m)` emits nothing: neither `c` nor `m` is
+ /// evaluated (`lower/statements.rs`). `bool.hasEnvironment("dart.vm.product")`
+-/// is true in both profiles, as in the VM. The flags are part of the key of
++/// is true in every profile, as in the VM. The flags are part of the key of
+ /// the compiled SDK (`sdk_module::sdk_key`): a program links only with an SDK
+ /// compiled with the same ones.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+@@ -108,6 +111,11 @@ impl DartFlags {
+         enable_asserts: true,
+         product: false,
+     };
++    /// Asserts off, `dart.vm.product` false (`dart run`).
++    pub const RUN: DartFlags = DartFlags {
++        enable_asserts: false,
++        product: false,
++    };
+     /// Asserts off, `dart.vm.product` true (`dart compile exe`).
+     pub const PRODUCTION: DartFlags = DartFlags {
+         enable_asserts: false,
+@@ -433,10 +441,24 @@ pub fn emit_ir_with_flags(
+ /// [`emit_ir`] of a new generation of a running program (the JIT hot
+ /// reload): `previous_ir` is the IR of the live generation, from which the layout
+ /// of the global area that the new generation extends comes ([`ir_area`]).
++/// With [`DartFlags::DEVELOPMENT`], the oracle's; the CLI chooses its flags
++/// through [`emit_reloadable_ir_with_flags`].
+ pub fn emit_reloadable_ir(
+     entry: &Path,
+     options: &CompileOptions,
+     previous_ir: Option<&str>,
++) -> Result<EmittedIr, String> {
++    emit_reloadable_ir_with_flags(entry, options, previous_ir, DartFlags::DEVELOPMENT)
++}
++
++/// [`emit_reloadable_ir`] with explicit [`DartFlags`]. The IR records them:
++/// the JIT loads the SDK compiled with the same ones, and a new generation
++/// with other flags is refused.
++pub fn emit_reloadable_ir_with_flags(
++    entry: &Path,
++    options: &CompileOptions,
++    previous_ir: Option<&str>,
++    flags: DartFlags,
+ ) -> Result<EmittedIr, String> {
+     let previous = previous_ir
+         .map(|ir| -> Result<PreviousGeneration, String> {
+@@ -450,14 +472,7 @@ pub fn emit_reloadable_ir(
+         .transpose()?;
+     // The JIT frees the memory of a generation (J02): no static objects in the
+     // program modules (docs/NATIVO-ESPACO-UNIFICADO.md §2.11).
+-    emit_ir_internal(
+-        entry,
+-        options,
+-        previous,
+-        false,
+-        false,
+-        DartFlags::DEVELOPMENT,
+-    )
++    emit_ir_internal(entry, options, previous, false, false, flags)
+ }
+ 
+ /// The names (hashes) of the slots of the global area of the program in IR `ir`:
+diff --git a/docs/JIT.md b/docs/JIT.md
+index 277c64c45..b9f00ebf5 100644
+--- a/docs/JIT.md
++++ b/docs/JIT.md
+@@ -8,6 +8,16 @@ Tracing é o padrão da CLI. Para compilar e executar fonte com ARC, use
+ `DARTFORGE_MEMORY=arc` herdado não ativa ARC na CLI. Em `run`, opções depois
+ do arquivo são argumentos de `main`; a opção de memória deve vir antes dele.
+ 
++Os asserts seguem o `dart run`: desligados por padrão, ligados com
++`--enable-asserts` antes do arquivo (`run`, `reload` e `reload --restart`);
++`--no-enable-asserts` também é aceito. Desligado, o `assert` não avalia a
++condição nem a mensagem. `dart.vm.product` é `false` nos dois casos. São duas
++combinações de `DartFlags` (`RUN` e `DEVELOPMENT`), gravadas no IR e na chave do
++SDK compilado: cada uma tem a sua biblioteca no cache, compilada no primeiro
++uso, e uma não serve à outra. Em `run --ir` valem os asserts com que o IR foi
++compilado; pedir o contrário é erro. O harness (`--jit`, `--jit-aot`) compara com
++`dart run --enable-asserts` e pede os asserts explicitamente.
++
+ Em 07/11, a integração v19 estende as declarações `-Dnome=valor` ao JIT
+ e ao AOT. A qualificação dessa integração ainda está em andamento.
+ Em `run`, passe as opções de compilação antes do arquivo; depois dele,

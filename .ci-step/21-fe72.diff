@@ -1,0 +1,70 @@
+diff --git a/crates/emit_js/tests/rejection/cfe_3_6_2.txt b/crates/emit_js/tests/rejection/cfe_3_6_2.txt
+index 9765929e5..786cfce15 100644
+--- a/crates/emit_js/tests/rejection/cfe_3_6_2.txt
++++ b/crates/emit_js/tests/rejection/cfe_3_6_2.txt
+@@ -6241,3 +6241,50 @@ class G<T> {
+ extension type const X(int i) { const X.two() : i = 2; static const k = 1; }
+ enum En { a }
+ typedef TC = C;
++=== every 6 7 8 9 10 11 12 14 15 16 17 18 19
++int g() => 1;
++T id<T>(T t) => t;
++void take(void Function() f) => f();
++typedef V = void Function();
++void main() {
++  take(() { return g(); });
++  take(() { return throw 1; });
++  take(() { if (g() > 0) return; return 'a'; });
++  take(() { try { return g(); } finally {} });
++  void Function()? f = () { return g(); };
++  V v = () { return g() == 0 ? null : 1; };
++  final l = <V>[() { return g(); }];
++  final m = {'a': () { return g(); }} as Map<String, V>;
++  final Map<String, V> n = {'a': () { return g(); }};
++  final (V, {V x}) r = (() { return 1; }, x: () { return 2; });
++  void Function<T>(T) h = <T>(t) { return t; };
++  [1].forEach((e) { return l.length; });
++  take(() async { return g(); });
++  V k() => () { return g(); };
++}
++=== accepted
++int g() => 1;
++T id<T>(T t) => t;
++void n() {}
++void take(void Function() f) => f();
++void main() {
++  final dynamic d = 1;
++  take(() { return; });
++  take(() { return n(); });
++  take(() { return null; });
++  take(() { return d; });
++  take(() { return id(null); });
++  take(() => g());
++  take(() async => g());
++  take(() async { return; });
++  take(() async { return n(); });
++  take(() sync* { yield 1; });
++  Future.value(1).then<void>((_) { return 5; });
++  Future.value(1).whenComplete(() { return 5; });
++  Object? Function() o = () { return g(); };
++  dynamic Function() y = () { return g(); };
++  final free = () { return g(); };
++  take(free);
++  [1].map((e) { return e; });
++  [1].forEach((e) { return <int>[].add(e); });
++}
+diff --git a/crates/types/src/inference/functions.rs b/crates/types/src/inference/functions.rs
+index 280ec6c97..3b5509d26 100644
+--- a/crates/types/src/inference/functions.rs
++++ b/crates/types/src/inference/functions.rs
+@@ -4302,7 +4302,9 @@ fn closure_returns(
+     for &(e, s) in &fc.returned_expressions {
+         let error = match fc.modifier {
+             AsyncModifier::None => {
+-                if matches!(inf.table.get(s), Type::Void) {
++                if matches!(inf.table.get(r), Type::Void) {
++                    !matches!(inf.table.get(s), Type::Void | Type::Dynamic | Type::Null)
++                } else if matches!(inf.table.get(s), Type::Void) {
+                     !is_void_dyn(inf, r)
+                 } else {
+                     !inf.assignable(s, r)

@@ -1,0 +1,558 @@
+diff --git a/corpus/js/718_raw_types_in_bounds.dart b/corpus/js/718_raw_types_in_bounds.dart
+new file mode 100644
+index 000000000..c4768d193
+--- /dev/null
++++ b/corpus/js/718_raw_types_in_bounds.dart
+@@ -0,0 +1,119 @@
++// A raw class or alias in the bound of a type parameter takes the bounds of its
++// own parameters, wherever it is declared: before or after, alias of an alias,
++// inside another raw type (FE69).
++class A1<X extends B1> {}
++
++class A2<X extends L1> {}
++
++class A3<X extends List<B1>> {}
++
++class A4<X extends List<L1>> {}
++
++class A5<X extends F1> {}
++
++class A6<X extends B1, Y extends X> {}
++
++class A7<X extends L2> {}
++
++class A8<X extends L3> {}
++
++class A9<X extends B2> {}
++
++typedef T1<X extends B1> = List<X>;
++typedef T2<X extends L1> = List<X>;
++typedef L0<T extends num> = List<T>;
++
++class A10<X extends L0> {}
++
++class B1<T extends num> {}
++
++class B2<T extends B1> {}
++
++class B3<T extends num, U extends List<T>> {}
++
++typedef L1<T extends num> = List<T>;
++typedef L2<T extends L1> = List<T>;
++typedef L3<T extends B1> = Map<T, B1>;
++typedef F1<T extends num> = void Function(T);
++extension type E1<T extends num>(T x) {}
++
++class A12<X extends E1> {}
++
++mixin M<X extends B1> {}
++
++class A13 extends B3 {}
++
++class A14 extends Base<B1> {}
++
++class Base<Q> {
++  Type get q => Q;
++}
++
++class A15 with M {}
++
++B1? field;
++L1? alias;
++B1 f() => B1();
++L1 g() => [];
++void h<X extends B1, Y extends L1>() => print([X, Y]);
++
++class D<X extends C> {}
++
++typedef C<T extends K> = List<T>;
++
++class K<X extends N> {}
++
++typedef N<T extends num> = Map<T, E>;
++
++class E<X extends num> {}
++
++typedef F<T extends A> = void Function(T);
++
++class A<X extends num> {}
++
++class G<X extends List<F>, Y extends I> {}
++
++class I<X extends F> {}
++
++extension type Et<T extends L1>(List<T> v) {}
++
++class H<X extends Et> {}
++
++mixin M1<X extends H> {}
++
++enum En<X extends M1> { a<Never>() }
++
++class O<X extends P> {}
++
++typedef P<T extends num> = Q<T>;
++typedef Q<T extends num> = Map<T, R>;
++typedef R<T extends Object> = List<T>;
++
++class S<X extends List<Q>, Y extends Map<X, P>> {}
++
++class Of<T> {
++  @override
++  String toString() => '$T';
++}
++
++void main() {
++  print([A1, A2, A3, A4, A5]);
++  print([A6, A7, A8, A9, A10, A12]);
++  print([T1, T2, L2, L3, B2, B3]);
++  print([A13() is B3<num, List<num>>, A14().q, A15() is M<B1<num>>]);
++  print([f.runtimeType, g.runtimeType, (<X extends L1>() => X).runtimeType]);
++  h();
++  dynamic d = h;
++  d();
++  print([A1().runtimeType, A2().runtimeType]);
++  print([Of<D>(), Of<C>(), Of<K>(), Of<N>()]);
++  print([Of<G>(), Of<I>(), Of<Et>(), Of<H>(), Of<M1>(), Of<En>()]);
++  print([Of<O>(), Of<P>(), Of<Q>(), Of<S>()]);
++  final Object a = A2();
++  print([a is A2<List<num>>, a is A2<List<int>>, A2<List<num>>() is A2]);
++  try {
++    print(<Object>[A2<List<num>>()] as List<A2>);
++  } on TypeError {
++    print('another list');
++  }
++}
+diff --git a/corpus/native/721_raw_types_in_bounds.dart b/corpus/native/721_raw_types_in_bounds.dart
+new file mode 100644
+index 000000000..c4768d193
+--- /dev/null
++++ b/corpus/native/721_raw_types_in_bounds.dart
+@@ -0,0 +1,119 @@
++// A raw class or alias in the bound of a type parameter takes the bounds of its
++// own parameters, wherever it is declared: before or after, alias of an alias,
++// inside another raw type (FE69).
++class A1<X extends B1> {}
++
++class A2<X extends L1> {}
++
++class A3<X extends List<B1>> {}
++
++class A4<X extends List<L1>> {}
++
++class A5<X extends F1> {}
++
++class A6<X extends B1, Y extends X> {}
++
++class A7<X extends L2> {}
++
++class A8<X extends L3> {}
++
++class A9<X extends B2> {}
++
++typedef T1<X extends B1> = List<X>;
++typedef T2<X extends L1> = List<X>;
++typedef L0<T extends num> = List<T>;
++
++class A10<X extends L0> {}
++
++class B1<T extends num> {}
++
++class B2<T extends B1> {}
++
++class B3<T extends num, U extends List<T>> {}
++
++typedef L1<T extends num> = List<T>;
++typedef L2<T extends L1> = List<T>;
++typedef L3<T extends B1> = Map<T, B1>;
++typedef F1<T extends num> = void Function(T);
++extension type E1<T extends num>(T x) {}
++
++class A12<X extends E1> {}
++
++mixin M<X extends B1> {}
++
++class A13 extends B3 {}
++
++class A14 extends Base<B1> {}
++
++class Base<Q> {
++  Type get q => Q;
++}
++
++class A15 with M {}
++
++B1? field;
++L1? alias;
++B1 f() => B1();
++L1 g() => [];
++void h<X extends B1, Y extends L1>() => print([X, Y]);
++
++class D<X extends C> {}
++
++typedef C<T extends K> = List<T>;
++
++class K<X extends N> {}
++
++typedef N<T extends num> = Map<T, E>;
++
++class E<X extends num> {}
++
++typedef F<T extends A> = void Function(T);
++
++class A<X extends num> {}
++
++class G<X extends List<F>, Y extends I> {}
++
++class I<X extends F> {}
++
++extension type Et<T extends L1>(List<T> v) {}
++
++class H<X extends Et> {}
++
++mixin M1<X extends H> {}
++
++enum En<X extends M1> { a<Never>() }
++
++class O<X extends P> {}
++
++typedef P<T extends num> = Q<T>;
++typedef Q<T extends num> = Map<T, R>;
++typedef R<T extends Object> = List<T>;
++
++class S<X extends List<Q>, Y extends Map<X, P>> {}
++
++class Of<T> {
++  @override
++  String toString() => '$T';
++}
++
++void main() {
++  print([A1, A2, A3, A4, A5]);
++  print([A6, A7, A8, A9, A10, A12]);
++  print([T1, T2, L2, L3, B2, B3]);
++  print([A13() is B3<num, List<num>>, A14().q, A15() is M<B1<num>>]);
++  print([f.runtimeType, g.runtimeType, (<X extends L1>() => X).runtimeType]);
++  h();
++  dynamic d = h;
++  d();
++  print([A1().runtimeType, A2().runtimeType]);
++  print([Of<D>(), Of<C>(), Of<K>(), Of<N>()]);
++  print([Of<G>(), Of<I>(), Of<Et>(), Of<H>(), Of<M1>(), Of<En>()]);
++  print([Of<O>(), Of<P>(), Of<Q>(), Of<S>()]);
++  final Object a = A2();
++  print([a is A2<List<num>>, a is A2<List<int>>, A2<List<num>>() is A2]);
++  try {
++    print(<Object>[A2<List<num>>()] as List<A2>);
++  } on TypeError {
++    print('another list');
++  }
++}
+diff --git a/crates/emit_js/tests/rejection/cfe_3_6_2.txt b/crates/emit_js/tests/rejection/cfe_3_6_2.txt
+index 91c34e387..463a0226c 100644
+--- a/crates/emit_js/tests/rejection/cfe_3_6_2.txt
++++ b/crates/emit_js/tests/rejection/cfe_3_6_2.txt
+@@ -5423,3 +5423,17 @@ int fn() => 1;
+ T gen<T>(T t) => t;
+ class G<T> { const G(); }
+ typedef TK = K;
++=== every 2 4
++class C<X extends L<int>> {}
++typedef L<T> = List<Undefined1>;
++class D<X extends M> {}
++typedef M<T> = List<Undefined2>;
++void main() => print([C, D]);
++=== every 2 4 6
++class C<X extends A> {}
++class A<X extends Undefined1> {}
++class D<X extends L> {}
++typedef L<T extends Undefined2> = List<T>;
++typedef M<T extends N> = List<T>;
++typedef N<T> = Map<T, Undefined3>;
++void main() => print([C, D, M]);
+diff --git a/crates/types/src/resolve.rs b/crates/types/src/resolve.rs
+index cfdd6b97a..bf3c880c8 100644
+--- a/crates/types/src/resolve.rs
++++ b/crates/types/src/resolve.rs
+@@ -14,7 +14,8 @@ use crate::table::{CoreTypes, Type, TypeId, TypeParamId, TypeParamOwner, TypeTab
+ use dartforge_diagnostics::Diagnostic;
+ use dartforge_elements::model::{
+     ClassId, ClassKind, Element, ExtensionId, FunctionElement, FunctionElementId, FunctionKind,
+-    FunctionRef, LibraryId, Program, TypedefId, UnitId, VariableElement, VariableRef,
++    FunctionRef, LibraryId, Program, TypeParameterElement, TypedefId, UnitId, VariableElement,
++    VariableRef,
+ };
+ use dartforge_frontend::ast::{self, DeclKind, MemberKind, ParameterKind};
+ use dartforge_intern::{Interner, SymbolId};
+@@ -636,6 +637,17 @@ pub struct OutlineResolver<'a> {
+     pub typedef_targets: Vec<Option<TypeId>>,
+     /// Cache of the `hasSelfReference` of each `typedef` (`self_reference`).
+     self_referencing_typedefs: Vec<Option<bool>>,
++    /// The classes and typedefs whose bounds are resolved, or being resolved
++    /// ([`Self::resolve_class_bounds`]).
++    class_bounds_resolved: Vec<bool>,
++    typedef_bounds_resolved: Vec<bool>,
++    /// In the resolution of the bounds of the declarations.
++    resolving_bounds: bool,
++    /// The errors of the declarations resolved by [`Self::apart`], with the
++    /// order of each one.
++    resolved_apart: Vec<(usize, Vec<Diagnostic>, Vec<UnitId>)>,
++    /// In the decorated resolution of [`Self::keep_alias_bound`].
++    keeping_alias: bool,
+     /// The bounds that `_breakRawTypeCycles` replaces with `dynamic`
+     /// ([`crate::raw_cycles`]); computed on the first read of the bounds.
+     broken_bounds: Option<std::collections::HashSet<(dartforge_elements::model::DeclRef, usize)>>,
+@@ -677,6 +689,11 @@ impl<'a> OutlineResolver<'a> {
+             extension_type_params: vec![Box::new([]); num_extensions],
+             typedef_targets: vec![None; num_typedefs],
+             self_referencing_typedefs: vec![None; num_typedefs],
++            class_bounds_resolved: vec![false; num_classes],
++            typedef_bounds_resolved: vec![false; num_typedefs],
++            resolving_bounds: false,
++            resolved_apart: Vec::new(),
++            keeping_alias: false,
+             broken_bounds: None,
+             field_overrides: Vec::new(),
+             inferred_formals: Vec::new(),
+@@ -702,9 +719,11 @@ impl<'a> OutlineResolver<'a> {
+         let mut this = Self::new(program, interner, table, core);
+         for (i, c) in prefix.classes.iter().enumerate() {
+             this.class_type_params[i] = c.type_params.clone();
++            this.class_bounds_resolved[i] = true;
+         }
+         for (i, t) in prefix.typedefs.iter().enumerate() {
+             this.typedef_type_params[i] = t.type_params.clone();
++            this.typedef_bounds_resolved[i] = true;
+             this.typedef_targets[i] = Some(t.target_type);
+         }
+         for (i, e) in prefix.extensions.iter().enumerate() {
+@@ -960,76 +979,113 @@ impl<'a> OutlineResolver<'a> {
+             self.extension_type_params[i] = params.into_boxed_slice();
+         }
+ 
+-        // Update written bounds for classes. Three passes: a raw type in a
+-        // bound (`I extends Restriction`) is instantiated to the bounds of
+-        // the other class, which may not have been read yet in the first one
+-        // (it would come out as `Restriction<Object?>` instead of
+-        // `Restriction<Object>`); chains of raw bounds up to three levels;
+-        // only the last one reports.
+-        let (n_diag, n_units) = (self.diagnostics.len(), self.warning_units.len());
+-        for passed in 0..3 {
+-            if passed > 0 {
+-                self.diagnostics.truncate(n_diag);
+-                self.warning_units.truncate(n_units);
+-            }
+-            self.resolve_class_bounds();
++        // The written bounds of classes and typedefs, each before the first raw
++        // type that takes them ([`Self::resolve_class_bounds`]). The errors come
++        // out in the order of the declarations.
++        self.resolving_bounds = true;
++        for i in from.classes..self.program.classes.len() {
++            self.resolve_class_bounds(ClassId(i as u32));
++        }
++        for i in from.typedefs..self.program.typedefs.len() {
++            self.resolve_typedef_bounds(TypedefId(i as u32));
++        }
++        self.resolving_bounds = false;
++        let mut apart = std::mem::take(&mut self.resolved_apart);
++        apart.sort_by_key(|(order, ..)| *order);
++        for (_, diagnostics, units) in apart {
++            self.diagnostics.extend(diagnostics);
++            self.warning_units.extend(units);
+         }
++    }
+ 
+-        // And those of typedefs (`typedef F<X extends num> = X Function();`):
+-        // without them, the bound was `Object?` and `F<Object>` passed.
+-        for (i, typedef) in self.program.typedefs.iter().enumerate().skip(from.typedefs) {
+-            let params = self.typedef_type_params[i].clone();
+-            let mut scope = HashMap::with_capacity(params.len());
+-            for (p_elem, &pid) in typedef.type_params.iter().zip(params.iter()) {
+-                scope.insert(p_elem.name, pid);
+-            }
+-            for (j, (p_elem, &pid)) in typedef.type_params.iter().zip(params.iter()).enumerate() {
+-                if let Some((unit_id, ast_ty_id)) = p_elem.bound {
+-                    self.keep_alias_bound(pid, unit_id, ast_ty_id, typedef.library, &scope);
+-                    let bound_ty =
+-                        self.resolve_annotation(unit_id, ast_ty_id, typedef.library, &scope);
+-                    let broken = self.broken_bound(typedef.decl, j);
+-                    self.table.set_type_param_bound(
+-                        pid,
+-                        if broken { self.core.dynamic_ } else { bound_ty },
+-                    );
+-                    if broken {
+-                        self.table.alias_bounds.remove(&pid);
+-                    }
+-                }
+-            }
++    /// The written bounds of the type parameters of class `id`, unless they are
++    /// resolved or being resolved. A raw type in a bound (`I extends
++    /// Restriction`) is instantiated to the bounds of the other declaration, so
++    /// these are resolved first, wherever it is; one that returns to itself
++    /// finds the parameter still without a bound (`dynamic`), and
++    /// [`Self::broken_bound`] decides what is left of the cycle.
++    fn resolve_class_bounds(&mut self, id: ClassId) {
++        let i = id.0 as usize;
++        if std::mem::replace(&mut self.class_bounds_resolved[i], true) {
++            return;
+         }
++        let class = &self.program.classes[i];
++        let params = self.class_type_params[i].clone();
++        self.apart(i, |this| {
++            this.resolve_bounds(&class.type_params, &params, class.library, class.decl)
++        });
+     }
+ 
+-    /// The written bounds of the type parameters of all classes.
+-    fn resolve_class_bounds(&mut self) {
+-        for (i, class) in self
+-            .program
+-            .classes
+-            .iter()
+-            .enumerate()
+-            .skip(self.from.classes)
+-        {
+-            let params = self.class_type_params[i].clone();
+-            let mut scope = HashMap::with_capacity(params.len());
+-            for (p_elem, &pid) in class.type_params.iter().zip(params.iter()) {
+-                scope.insert(p_elem.name, pid);
+-            }
+-            for (j, (p_elem, &pid)) in class.type_params.iter().zip(params.iter()).enumerate() {
+-                if let Some((unit_id, ast_ty_id)) = p_elem.bound {
+-                    self.keep_alias_bound(pid, unit_id, ast_ty_id, class.library, &scope);
+-                    let bound_ty =
+-                        self.resolve_annotation(unit_id, ast_ty_id, class.library, &scope);
+-                    let broken = class.decl.is_some_and(|d| self.broken_bound(d, j));
+-                    self.table.set_type_param_bound(
+-                        pid,
+-                        if broken { self.core.dynamic_ } else { bound_ty },
+-                    );
+-                    if broken {
+-                        self.table.alias_bounds.remove(&pid);
+-                    }
+-                }
++    /// Like [`Self::resolve_class_bounds`], those of a `typedef`: `typedef F<X
++    /// extends num> = X Function();` without them would let `F<Object>` pass.
++    fn resolve_typedef_bounds(&mut self, id: TypedefId) {
++        let i = id.0 as usize;
++        if std::mem::replace(&mut self.typedef_bounds_resolved[i], true) {
++            return;
++        }
++        let typedef = &self.program.typedefs[i];
++        let params = self.typedef_type_params[i].clone();
++        self.apart(self.program.classes.len() + i, |this| {
++            this.resolve_bounds(
++                &typedef.type_params,
++                &params,
++                typedef.library,
++                Some(typedef.decl),
++            )
++        });
++    }
++
++    fn resolve_bounds(
++        &mut self,
++        written: &[TypeParameterElement],
++        params: &[TypeParamId],
++        library: LibraryId,
++        decl: Option<dartforge_elements::model::DeclRef>,
++    ) {
++        let scope = (written.iter().map(|p| p.name))
++            .zip(params.iter().copied())
++            .collect();
++        for (j, (p, &pid)) in written.iter().zip(params).enumerate() {
++            let Some((unit, bound)) = p.bound else {
++                continue;
++            };
++            if decl.is_some_and(|d| self.broken_bound(d, j)) {
++                self.table.set_type_param_bound(pid, self.core.dynamic_);
++                self.resolve_annotation(unit, bound, library, &scope);
++                continue;
+             }
++            self.keep_alias_bound(pid, unit, bound, library, &scope);
++            let ty = self.resolve_annotation(unit, bound, library, &scope);
++            self.table.set_type_param_bound(pid, ty);
++        }
++    }
++
++    /// Runs `f`, which resolves another declaration than the one being resolved:
++    /// it has its own context, and its errors stay apart, in `order`, because
++    /// the annotation that needed it may be resolved twice
++    /// ([`Self::keep_alias_bound`]) and this one is not.
++    fn apart(&mut self, order: usize, f: impl FnOnce(&mut Self)) {
++        let diagnostics = std::mem::take(&mut self.diagnostics);
++        let units = std::mem::take(&mut self.warning_units);
++        let container = self.container.take();
++        let type_context = std::mem::take(&mut self.type_context);
++        let static_member = std::mem::take(&mut self.static_member);
++        let keeping_alias = std::mem::take(&mut self.keeping_alias);
++        if keeping_alias {
++            self.table.preserve_decoration = false;
++        }
++        f(self);
++        if keeping_alias {
++            self.table.preserve_decoration = true;
++        }
++        self.keeping_alias = keeping_alias;
++        self.static_member = static_member;
++        self.type_context = type_context;
++        self.container = container;
++        let diagnostics = std::mem::replace(&mut self.diagnostics, diagnostics);
++        let units = std::mem::replace(&mut self.warning_units, units);
++        if !diagnostics.is_empty() {
++            self.resolved_apart.push((order, diagnostics, units));
+         }
+     }
+ 
+@@ -1053,7 +1109,9 @@ impl<'a> OutlineResolver<'a> {
+         }
+         let (n_diag, n_units) = (self.diagnostics.len(), self.warning_units.len());
+         self.table.preserve_decoration = true;
++        self.keeping_alias = true;
+         let decorated = self.resolve_written_annotation(unit, written, library, scope);
++        self.keeping_alias = false;
+         self.table.preserve_decoration = false;
+         self.diagnostics.truncate(n_diag);
+         self.warning_units.truncate(n_units);
+@@ -1130,7 +1188,17 @@ impl<'a> OutlineResolver<'a> {
+         if let Some(target) = self.typedef_targets[idx] {
+             return target;
+         }
++        if !self.resolving_bounds {
++            return self.resolve_typedef_target(id);
++        }
++        let mut target = self.core.dynamic_;
++        let order = self.program.classes.len() + self.program.typedefs.len() + idx;
++        self.apart(order, |this| target = this.resolve_typedef_target(id));
++        target
++    }
+ 
++    fn resolve_typedef_target(&mut self, id: TypedefId) -> TypeId {
++        let idx = id.0 as usize;
+         let typedef = &self.program.typedefs[idx];
+         let params = self.typedef_type_params[idx].clone();
+         let mut scope = HashMap::with_capacity(params.len());
+@@ -2164,6 +2232,7 @@ impl<'a> OutlineResolver<'a> {
+         if args.len() == formals.len() {
+             return args;
+         }
++        self.resolve_class_bounds(cid);
+         self.instantiate_to_bounds(&formals)
+     }
+ 
+@@ -2745,6 +2814,7 @@ impl<'a> OutlineResolver<'a> {
+                                         // Wrong number of type arguments: all invalid.
+                                         vec![self.table.invalid(self.core.dynamic_); formals.len()]
+                                     } else {
++                                        self.resolve_typedef_bounds(tid);
+                                         self.default_types(&formals, Some(target_ty))
+                                     };
+                                     let mut subst = HashMap::with_capacity(formals.len());
+@@ -2930,6 +3000,7 @@ impl<'a> OutlineResolver<'a> {
+                                     // Wrong number of type arguments: all invalid.
+                                     vec![self.table.invalid(self.core.dynamic_); formals.len()]
+                                 } else {
++                                    self.resolve_typedef_bounds(tid);
+                                     self.default_types(&formals, Some(target_ty))
+                                 };
+                                 let mut subst = HashMap::with_capacity(formals.len());

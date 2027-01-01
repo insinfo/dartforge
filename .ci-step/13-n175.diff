@@ -1,0 +1,826 @@
+diff --git a/corpus/native/718_number_of_type_arguments_of_a_dynamic_call.dart b/corpus/native/718_number_of_type_arguments_of_a_dynamic_call.dart
+new file mode 100644
+index 000000000..52e64ecbd
+--- /dev/null
++++ b/corpus/native/718_number_of_type_arguments_of_a_dynamic_call.dart
+@@ -0,0 +1,108 @@
++// A dynamic call that passes type arguments to a function that takes another number of them throws a
++// `NoSuchMethodError` in the VM, after the arguments: also for a function read from a field or a getter.
++void check(String name, Object? Function() f) {
++  try {
++    print('$name: ${f()}');
++  } on NoSuchMethodError {
++    print('$name: NoSuchMethodError');
++  } catch (e) {
++    print('$name: ${'$e'.split('\n').first}');
++  }
++}
++
++int one() => 1;
++T same<T>(T x) => x;
++Type typeOf<T>() => T;
++Type numberOf<T extends num>() => T;
++(Type, Type) two<A, B extends A>() => (A, B);
++
++class Holder {
++  dynamic f;
++  Holder(this.f);
++  dynamic get g => f;
++  static dynamic s = one;
++  int m() => 2;
++  T k<T>(T x) => x;
++}
++
++class Call {
++  int call() => 7;
++}
++
++class GenericCall {
++  Type call<T>() => T;
++}
++
++class Loose {
++  @override
++  noSuchMethod(Invocation i) => '${i.memberName} ${i.typeArguments}';
++}
++
++extension on int {
++  int plain() => this;
++  Type of<T>() => T;
++}
++
++void main() {
++  dynamic o = one, id = same, t = typeOf, n = numberOf, pair = two;
++  dynamic call = Call(), generic = GenericCall(), closure = () => 3, open = <T>() => T;
++  final int Function(int) fixed = same;
++  check('one', () => o());
++  check('one<int>', () => o<int>());
++  check('one.call<int>', () => o.call<int>());
++  check('Function one<int>', () => (one as Function)<int>());
++  check('same<int>', () => id<int>(1));
++  check('same<int, int>', () => id<int, int>(1));
++  check('same', () => id(1));
++  check('typeOf', () => t());
++  check('typeOf<String>', () => t<String>());
++  check('typeOf<int, int>', () => t<int, int>());
++  check('typeOf.call<int, int>', () => t.call<int, int>());
++  check('numberOf<String>', () => n<String>());
++  check('numberOf<int>', () => n<int>());
++  check('two<num>', () => pair<num>());
++  check('two<num, int>', () => pair<num, int>());
++  check('two', () => pair());
++  check('fixed<int>', () => (fixed as dynamic)<int>(1));
++  check('fixed', () => (fixed as dynamic)(1));
++  check('closure<int>', () => closure<int>());
++  check('open<int>', () => open<int>());
++  check('open<int, int>', () => open<int, int>());
++  check('object<int>', () => call<int>());
++  check('object', () => call());
++  check('generic object<int>', () => generic<int>());
++  check('generic object<int, int>', () => generic<int, int>());
++  check('object.call taken<int>', () => (call.call as dynamic)<int>());
++  dynamic holder = Holder(one);
++  check('field<int>', () => holder.f<int>());
++  check('getter<int>', () => holder.g<int>());
++  check('getter', () => holder.g());
++  check('static<int>', () => Holder.s<int>());
++  check('method<int>', () => holder.m<int>());
++  check('method taken<int>', () => (holder.m as dynamic)<int>());
++  check('method taken<int, int>', () => (holder.k as dynamic)<int, int>(1));
++  holder.f = typeOf;
++  check('field of a generic function', () => holder.f<int>());
++  check('getter of a generic function', () => holder.g<String>());
++  check('getter of a generic function, two', () => holder.g<int, int>());
++  holder.f = GenericCall();
++  check('field of a callable object', () => holder.f<int>());
++  check('field of a callable object, two', () => holder.f<int, int>());
++  check('no function', () => (1 as dynamic)<int>());
++  check('loose', () => (Loose() as dynamic).x<int, String>(1));
++  check('loose call', () => (Loose() as dynamic)<int>());
++  check('extension', () => (5.plain as dynamic)<int>());
++  check('extension, generic', () => (5.of as dynamic)<int>());
++  check('extension, two', () => (5.of as dynamic)<int, int>());
++  dynamic add = <int>[].add, map = <int>[1].map;
++  check('add<int>', () => add<int>(1));
++  check('map<int>', () => map<int>((int x) => x));
++  check('map<int, int>', () => map<int, int>((int x) => x));
++  final log = <String>[];
++  check('order', () => o<int>(log.add('argument') as dynamic));
++  print(log);
++  for (var i = 0; i < 3; i++) {
++    dynamic f = i.isEven ? one : typeOf;
++    check('round $i', () => f<int>());
++  }
++}
+diff --git a/corpus/native/719_parameters_of_a_generic_method_of_a_generic_class.dart b/corpus/native/719_parameters_of_a_generic_method_of_a_generic_class.dart
+new file mode 100644
+index 000000000..14bc6661e
+--- /dev/null
++++ b/corpus/native/719_parameters_of_a_generic_method_of_a_generic_class.dart
+@@ -0,0 +1,159 @@
++// A generic method of a generic class whose parameter mixes the type variables of both (`E f(R x)`, `R f(E x)`,
++// `Map<R, E>`): the VM checks it with the type arguments of the receiver and with those of the call, in a dynamic
++// call, in a call through a less precise static type and in a function taken from the method.
++void check(String name, Object? Function() f) {
++  try {
++    print('$name: ${f()}');
++  } catch (e) {
++    print('$name: ${e is NoSuchMethodError ? 'NoSuchMethodError' : '$e'.split('\n').first}');
++  }
++}
++
++class D<E> {
++  E e;
++  D(this.e);
++  E make<R>(E f(R x), R y) => f(y);
++  void set<R>(E f(R x), R y) => e = f(y);
++  Object? map<R>(Map<R, E> x) => x.length;
++  Object? record<R>((R, E) x) => x;
++  Object? call1<R>(R f(E x), [R g(R x, E y)?]) => f(e);
++  Object? named<R>({required R Function(E) f}) => f(e);
++  Object? inside<R>(R Function(List<E>) f) => f([e]);
++  Object? generic<R>(R Function<S>(S, E) f) => f<int>(1, e);
++  Object? bounded<R extends E>(R f(E x)) => f(e);
++  Object? order<R extends num>(E a, R b, int c) => '$a $b $c';
++}
++
++class Sub extends D<String> {
++  Sub() : super('sub');
++}
++
++class Over<E> extends D<E> {
++  Over(super.e);
++  @override
++  E make<S>(E g(S x), S y) => g(y);
++}
++
++class Animal {}
++
++class Dog extends Animal {
++  void eat<T>(covariant Dog other, T x) {}
++}
++
++class Puppy extends Dog {
++  @override
++  void eat<T>(covariant Puppy other, T x) => print('eats $x');
++}
++
++int next(int x) => x + 1;
++Object any(Object? x) => 'any';
++int length(String s) => s.length;
++T same<T>(T x) => x;
++
++// The parameters that are not covariant are checked first, then the ones with `covariant`, then the ones that are
++// covariant by the class.
++class Order<E> {
++  Object? m(E a, int b, [covariant num c = 1, int d = 2]) => 'ok';
++  Object? n({E? a, int b = 1, covariant num c = 1, int d = 2}) => 'ok';
++  Object? g<R extends num>(E a, R b, [covariant num c = 1, R? d]) => 'ok';
++}
++
++class Inherits extends Order<String> {
++  @override
++  Object? m(String a, int b, [int c = 1, int d = 2]) => 'ok';
++}
++
++void order() {
++  dynamic a = Order<String>(), b = Inherits();
++  check('order, b', () => a.m(1, 'b', 'c', 'd'));
++  check('order, d', () => a.m(1, 2, 'c', 'd'));
++  check('order, c', () => a.m(1, 2, 'c', 4));
++  check('order, a', () => a.m(1, 2, 3, 4));
++  check('order, inherited b', () => b.m(1, 'b', 'c', 'd'));
++  check('order, inherited d', () => b.m(1, 2, 'c', 'd'));
++  check('order, inherited c', () => b.m(1, 2, 'c', 4));
++  check('order, inherited a', () => b.m(1, 2, 3, 4));
++  check('order, named b', () => a.n(a: 1, b: 'b', c: 'c', d: 'd'));
++  check('order, named d', () => a.n(d: 'd', c: 'c', b: 1, a: 1));
++  check('order, named c', () => a.n(c: 'c', b: 1, a: 1));
++  check('order, generic R', () => a.g<String>(1, 'b', 'c', 'd'));
++  check('order, generic b', () => a.g<int>(1, 'b', 'c', 'd'));
++  check('order, generic d', () => a.g<int>(1, 2, 'c', 'd'));
++  check('order, generic c', () => a.g<int>(1, 2, 'c', 4));
++  check('order, generic a', () => a.g<int>(1, 2, 3, 4));
++  final Order<Object> o = Order<String>(), i = Inherits();
++  check('order, static', () => o.m(1, 2, 3, 4));
++  check('order, static inherited c', () => i.m(1, 2, 3.5, 4));
++  check('order, static inherited a', () => i.m(1, 2, 3, 4));
++  dynamic t = a.m, u = a.g;
++  check('order, taken b', () => t(1, 'b', 'c', 'd'));
++  check('order, taken c', () => t(1, 2, 'c', 4));
++  check('order, taken generic d', () => u<int>(1, 2, 'c', 'd'));
++}
++
++void main() {
++  order();
++  for (final o in <D<Object>>[D<Object>('o'), D<String>('abc'), Sub(), Over<String>('over')]) {
++    dynamic d = o;
++    final n = o.runtimeType;
++    check('$n make<int>', () => d.make<int>((int x) => 'a$x', 1));
++    check('$n make', () => d.make((int x) => 'a$x', 1));
++    check('$n make, dynamic', () => d.make((x) => 'a$x', 1));
++    check('$n make, wrong result', () => d.make<int>((int x) => 5, 1));
++    check('$n static make', () => o.make<int>((int x) => 'a$x', 1));
++    check('$n static make, wrong result', () => o.make<int>((int x) => 5, 1));
++    check('$n static set', () => o.set<int>((int x) => 5, 1));
++    check('$n value', () => o.e);
++    check('$n map', () => d.map<int>(<int, String>{1: 'a'}));
++    check('$n map, wrong key', () => d.map<int>(<String, String>{'1': 'a'}));
++    check('$n static map, wrong value', () => o.map<int>(<int, int>{1: 2}));
++    check('$n record', () => d.record<int>((1, 'a')));
++    check('$n static record, wrong field', () => o.record<int>((1, 2)));
++    check('$n any', () => d.call1(any));
++    check('$n next', () => d.call1(next));
++    check('$n any as int', () => d.call1<int>(any));
++    check('$n length', () => d.call1<int>(length));
++    check('$n same', () => d.call1(same));
++    check('$n second', () => d.call1<Object>(any, (Object a, Object b) => 1));
++    check('$n second, wrong', () => d.call1<Object>(any, (int a, Object b) => 1));
++    check('$n named', () => d.named(f: any));
++    check('$n named, wrong', () => d.named(f: next));
++    check('$n list', () => d.inside((List<Object> x) => x.length));
++    check('$n list, wrong', () => d.inside((List<int> x) => x.length));
++    check('$n generic', () => d.generic(<S>(S a, Object b) => '$a $b'));
++    check('$n generic, wrong', () => d.generic((Object a, Object b) => 1));
++    check('$n bounded', () => d.bounded<String>((Object x) => 'k'));
++    check('$n bounded, wrong', () => d.bounded<String>(any));
++    check('$n order', () => d.order<String>(1, 2, 3));
++    check('$n order, class first', () => d.order<int>(#a, 'b', 'c'));
++    check('$n order, method second', () => d.order<int>('a', 'b', 'c'));
++    check('$n order, last', () => d.order<int>('a', 2, 'c'));
++    dynamic taken = d.call1;
++    check('$n taken', () => taken(next));
++    check('$n taken any', () => taken(any));
++    final typed = o.call1;
++    check('$n typed', () => typed(any));
++    check('$n typed, wrong', () => (typed as dynamic)<int>(next));
++    final fixed = o.call1<int>;
++    check('$n fixed', () => fixed((Object x) => 3));
++    check('$n fixed, wrong', () => (fixed as dynamic)(any));
++  }
++  final Dog dog = Puppy();
++  check('covariant', () => dog.eat<int>(Puppy(), 1));
++  check('covariant, wrong', () => dog.eat<int>(Dog(), 1));
++  // The members of the SDK.
++  dynamic list = <String>['abc'], set = <String>{'abc'}, map = <String, int>{'a': 1};
++  check('list', () => list.map(length).toList());
++  check('list, wrong', () => list.map(next));
++  check('list, generic', () => list.map(same));
++  check('list<int>', () => list.map<int>(length).toList());
++  check('set, wrong', () => set.map(next));
++  check('iterable, wrong', () => list.where((x) => true).map(next));
++  check('expand, wrong', () => list.expand(same));
++  check('fold', () => list.fold(0, (a, b) => '$a$b'));
++  check('fold<int>', () => list.fold<int>(1, (int a, String b) => a + b.length));
++  check('fold, wrong', () => list.fold<int>(1, (int a, int b) => a + b));
++  check('map', () => map.map((k, v) => MapEntry<Object, Object>(v, k)));
++  check('map, wrong', () => map.map((int k, int v) => MapEntry(v, k)));
++  check('static list', () => <Object>['a', 1].map((x) => '$x').toList());
++}
+diff --git a/crates/emit_native/src/lower/closures.rs b/crates/emit_native/src/lower/closures.rs
+index 759f44875..6b9c93778 100644
+--- a/crates/emit_native/src/lower/closures.rs
++++ b/crates/emit_native/src/lower/closures.rs
+@@ -1565,7 +1565,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                     e.with_member_type_context(fid, None, Some(t.clone()), |e| {
+                         e.check_passed_type_argument_bounds(own, &params);
+                     });
+-                    e.check_method_type_arguments(fid, &vals, None, t.clone());
++                    e.check_method_type_arguments(fid, &vals, None, t.clone(), false);
+                     e.armed_tuple = Some(t);
+                 }
+                 let reprs: Vec<Type> = self.ctx.outline.functions[fid]
+@@ -1985,6 +1985,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                         &vals,
+                         Some(receiver.clone()),
+                         t.clone(),
++                        false,
+                     );
+                     e.armed_tuple = Some(t);
+                 }
+@@ -2224,7 +2225,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 // mentions the function's type parameters, with the fixed
+                 // type arguments.
+                 e.check_entry_arguments(fid, &vals);
+-                e.check_method_type_arguments(fid, &vals, None, t.clone());
++                e.check_method_type_arguments(fid, &vals, None, t.clone(), false);
+                 let reprs: Vec<Type> = self.ctx.outline.functions[fid]
+                     .parameters
+                     .iter()
+diff --git a/crates/emit_native/src/lower/rti.rs b/crates/emit_native/src/lower/rti.rs
+index e7f28cb7b..17dc003ea 100644
+--- a/crates/emit_native/src/lower/rti.rs
++++ b/crates/emit_native/src/lower/rti.rs
+@@ -1078,28 +1078,28 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         vals: &[Operand],
+         only_covariants: bool,
+     ) {
+-        for (i, (p, v)) in self.ctx.outline.functions[fid]
+-            .parameters
+-            .clone()
+-            .iter()
+-            .zip(vals)
+-            .enumerate()
+-        {
+-            if !super::typed_entry::checked_at_entry(self.ctx, fid, p.ty) {
+-                continue;
+-            }
+-            if only_covariants && !super::typed_entry::covariant_parameter(self.ctx, fid, i) {
++        // With the type arguments of the call (`check_method_type_arguments`).
++        if self.generic_function(fid) && !self.ctx.outline.functions[fid].type_params.is_empty() {
++            return;
++        }
++        for i in super::typed_entry::check_order(self.ctx, fid, only_covariants) {
++            let Some(v) = vals.get(i) else { continue };
++            let (ty, name) = self.parameter_check(fid, i);
++            if !super::typed_entry::checked_at_entry(self.ctx, fid, ty) {
+                 continue;
+             }
+-            let name_str = p
+-                .name
+-                .map(|n| self.ctx.symbol_name(n).to_string())
+-                .unwrap_or_default();
+-            let ty = self.type_rti(p.ty);
+-            self.cast_rti_in(v.clone(), ty, CastContext::Parameter(name_str));
++            let ty = self.type_rti(ty);
++            self.cast_rti_in(v.clone(), ty, CastContext::Parameter(name));
+         }
+     }
+ 
++    /// The type of the parameter `i` of `fid`, and its name in the message.
++    fn parameter_check(&self, fid: usize, i: usize) -> (TypeId, String) {
++        let p = &self.ctx.outline.functions[fid].parameters[i];
++        let name = p.name.map(|n| self.ctx.symbol_name(n).to_string());
++        (p.ty, name.unwrap_or_default())
++    }
++
+     /// In the entry of a tear-off of the constructor `fid`: checks each argument
+     /// against the type of its parameter, as the VM does in a dynamic call. The
+     /// class created (`concrete`, a mixin application, or the constructor's own)
+@@ -1179,49 +1179,28 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+     }
+ 
+     /// In the uniform entry of the generic method `fid`, with the call's type
+-    /// argument tuple: checks each parameter whose type mentions the method's
+-    /// own type variables (`S x` of `m<S>`), which the class-level checks
+-    /// ([`Self::check_entry_arguments`]) leave out — a dynamic call is checked
+-    /// against the instantiation it passes, like the VM's dynamic entry.
++    /// argument tuple: checks each parameter with the method's own
++    /// type variables (`S x` of `m<S>`) and those of the class (`R f(E x)` of
++    /// `map<R>`), in place of [`Self::check_entry_arguments`] — a dynamic call
++    /// is checked against the instantiation it passes, like the VM's dynamic
++    /// entry, after its type arguments against their bounds. At the typed entry
++    /// (`only_covariants`), only the covariant parameters.
+     pub fn check_method_type_arguments(
+         &mut self,
+         fid: usize,
+         vals: &[Operand],
+         recv: Option<Operand>,
+         tuple: Operand,
++        only_covariants: bool,
+     ) {
+-        let own: Vec<TypeParamId> = self.ctx.outline.functions[fid].type_params.to_vec();
+-        // The class's type variables are the class-level checks' (seen through
+-        // the receiver's type in that declaring class); a type that mixes both
+-        // (`T Function(T, E)` of `fold`) stays with them.
+-        let class_params: Vec<TypeParamId> = self.ctx.program.functions[fid]
+-            .class
+-            .and_then(|c| self.ctx.outline.classes.get(c.0 as usize))
+-            .map(|d| d.type_params.to_vec())
+-            .unwrap_or_default();
+-        let checks: Vec<(usize, TypeId, String)> = self.ctx.outline.functions[fid]
+-            .parameters
+-            .iter()
+-            .enumerate()
+-            .filter(|(_, p)| {
+-                !super::typed_entry::is_top(self.ctx, p.ty)
+-                    && self.mentions_params(p.ty, &own)
+-                    && !self.mentions_params(p.ty, &class_params)
+-            })
+-            .map(|(i, p)| {
+-                let name = p
+-                    .name
+-                    .map(|n| self.ctx.symbol_name(n).to_string())
+-                    .unwrap_or_default();
+-                (i, p.ty, name)
+-            })
+-            .collect();
++        let checks = super::typed_entry::check_order(self.ctx, fid, only_covariants);
+         if checks.is_empty() {
+             return;
+         }
+         self.with_member_type_context(fid, recv, Some(tuple), |b| {
+-            for (i, ty, name) in checks {
++            for i in checks {
+                 if let Some(v) = vals.get(i) {
++                    let (ty, name) = b.parameter_check(fid, i);
+                     let rti = b.type_rti(ty);
+                     b.cast_rti_in(v.clone(), rti, CastContext::Parameter(name));
+                 }
+@@ -1350,8 +1329,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         }
+         let in_a_cycle: Vec<TypeParamId> = (params.iter().copied())
+             .filter(|&p| {
+-                (self.bounds_reached(p, params).iter())
+-                    .any(|&q| self.mentions_params(self.ctx.table.param(q).bound, &[p]))
++                (self.bounds_reached(p, params).iter()).any(|&q| {
++                    super::typed_entry::mentions_params(
++                        self.ctx,
++                        self.ctx.table.param(q).bound,
++                        &[p],
++                    )
++                })
+             })
+             .collect();
+         let passed = self.emit(
+@@ -1450,38 +1434,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         result
+     }
+ 
+-    /// `t` mentions one of the type parameters `params`.
+-    fn mentions_params(&self, t: TypeId, params: &[TypeParamId]) -> bool {
+-        match self.ctx.table.get(t) {
+-            T::TypeParameter { param, .. } => params.contains(param),
+-            T::Interface { args, .. } => args.iter().any(|a| self.mentions_params(*a, params)),
+-            T::FutureOr { arg, .. } => self.mentions_params(*arg, params),
+-            T::Function {
+-                ret,
+-                positional,
+-                optional,
+-                named,
+-                ..
+-            } => {
+-                self.mentions_params(*ret, params)
+-                    || positional
+-                        .iter()
+-                        .chain(optional.iter())
+-                        .any(|a| self.mentions_params(*a, params))
+-                    || named
+-                        .iter()
+-                        .any(|(_, a, _)| self.mentions_params(*a, params))
+-            }
+-            T::Record {
+-                positional, named, ..
+-            } => {
+-                positional.iter().any(|a| self.mentions_params(*a, params))
+-                    || named.iter().any(|(_, a)| self.mentions_params(*a, params))
+-            }
+-            _ => false,
+-        }
+-    }
+-
+     /// Builds the type argument tuple of the call `expr` to the function `fid`
+     /// (if it is generic): the written ones (`f<int>(…)`), or the inferred ones,
+     /// matching the declared return with the static type of the call and each
+@@ -1580,7 +1532,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             let bound = self.ctx.table.param(p).bound;
+             if found.is_some_and(|t| super::typed_entry::is_top(self.ctx, t))
+                 && !super::typed_entry::is_top(self.ctx, bound)
+-                && !self.mentions_params(bound, &params)
++                && !super::typed_entry::mentions_params(self.ctx, bound, &params)
+             {
+                 *found = Some(bound);
+             }
+@@ -2353,7 +2305,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             let ready: Vec<(TypeParamId, Recipe)> = pending
+                 .iter()
+                 .map(|&p| (p, self.ctx.table.param(p).bound))
+-                .filter(|&(_, bound)| !self.mentions_params(bound, &pending))
++                .filter(|&(_, bound)| {
++                    !super::typed_entry::mentions_params(self.ctx, bound, &pending)
++                })
+                 .map(|(p, bound)| (p, self.substituted_type_recipe(bound, &map)))
+                 .collect();
+             if !ready.is_empty() {
+@@ -2387,7 +2341,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         while let Some(&q) = reached.get(i) {
+             let bound = self.ctx.table.param(q).bound;
+             for &x in among {
+-                if !reached.contains(&x) && self.mentions_params(bound, &[x]) {
++                if !reached.contains(&x)
++                    && super::typed_entry::mentions_params(self.ctx, bound, &[x])
++                {
+                     reached.push(x);
+                 }
+             }
+diff --git a/crates/emit_native/src/lower/sdk_source.rs b/crates/emit_native/src/lower/sdk_source.rs
+index d5109e49b..fcfa2744b 100644
+--- a/crates/emit_native/src/lower/sdk_source.rs
++++ b/crates/emit_native/src/lower/sdk_source.rs
+@@ -2358,7 +2358,7 @@ fn generate_nsm_forwarder(
+                 b.with_member_type_context(fid, Some(this.clone()), Some(tuple.clone()), |b| {
+                     b.check_passed_type_argument_bounds(own, &params);
+                 });
+-                b.check_method_type_arguments(fid, &vals, Some(this.clone()), tuple.clone());
++                b.check_method_type_arguments(fid, &vals, Some(this.clone()), tuple.clone(), false);
+                 tuple
+             } else {
+                 Operand::Constant(Constant::Int(0))
+@@ -2663,16 +2663,14 @@ fn lower_function_adapters_at(ctx: &Context, module: &mut Module, fid: usize, ap
+                     b.tuple_or_bounds_of(fid, own, &recv)
+                 });
+                 b.check_entry_arguments_with(fid, &vals, typed);
+-                if let Some(t) = &tuple
+-                    && !typed
+-                {
++                if let Some(t) = &tuple {
+                     let own = ctx.outline.functions[fid].type_params.to_vec();
+-                    if let Some(passed) = passed.clone() {
++                    if let Some(passed) = passed.clone().filter(|_| !typed) {
+                         b.with_member_type_context(fid, Some(recv.clone()), Some(t.clone()), |b| {
+                             b.check_passed_type_argument_bounds(passed, &own);
+                         });
+                     }
+-                    b.check_method_type_arguments(fid, &vals, Some(recv.clone()), t.clone());
++                    b.check_method_type_arguments(fid, &vals, Some(recv.clone()), t.clone(), typed);
+                 }
+                 // A method without type parameters called with type arguments
+                 // (`(c as dynamic).m2<int>(…)`): the receiver's
+diff --git a/crates/emit_native/src/lower/typed_entry.rs b/crates/emit_native/src/lower/typed_entry.rs
+index 4a7ac1304..4e4bdb3fd 100644
+--- a/crates/emit_native/src/lower/typed_entry.rs
++++ b/crates/emit_native/src/lower/typed_entry.rs
+@@ -204,9 +204,26 @@ fn corresponding(ctx: &Context, fid: usize, i: usize, g: usize) -> Option<usize>
+     }
+ }
+ 
++/// What makes a parameter covariant, and so, after the ones that are not, the
++/// order in which the VM checks it ([`check_order`]).
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum Covariance {
++    /// The keyword `covariant`.
++    Written,
++    /// A type parameter of the class in its type.
++    ByClass,
++}
++
+ /// The `j`-th parameter of `g` is covariant in `g` itself: written
+ /// `covariant`, or generic covariant of the class of `g`.
+ fn covariant_in(ctx: &Context, g: usize, j: usize) -> bool {
++    [Covariance::Written, Covariance::ByClass]
++        .into_iter()
++        .any(|how| covariant_as(ctx, g, j, how))
++}
++
++/// [`covariant_in`], for one of the reasons.
++fn covariant_as(ctx: &Context, g: usize, j: usize, how: Covariance) -> bool {
+     let Some(q) = ctx
+         .outline
+         .functions
+@@ -215,17 +232,20 @@ fn covariant_in(ctx: &Context, g: usize, j: usize) -> bool {
+     else {
+         return false;
+     };
+-    let name = (q.kind == ParameterKind::Named)
+-        .then_some(q.external_name)
+-        .flatten();
+-    let written = declared_covariant(ctx, g).iter().any(|(k, n)| match name {
+-        Some(x) => *n == Some(x),
+-        None => n.is_none() && *k == j,
+-    });
+-    written
+-        || ctx.program.functions[g]
++    match how {
++        Covariance::Written => {
++            let name = (q.kind == ParameterKind::Named)
++                .then_some(q.external_name)
++                .flatten();
++            declared_covariant(ctx, g).iter().any(|(k, n)| match name {
++                Some(x) => *n == Some(x),
++                None => n.is_none() && *k == j,
++            })
++        }
++        Covariance::ByClass => ctx.program.functions[g]
+             .class
+-            .is_some_and(|c| mentions_covariant_by_class(ctx, q.ty, c))
++            .is_some_and(|c| mentions_covariant_by_class(ctx, q.ty, c)),
++    }
+ }
+ 
+ /// The members of an extension type are static functions: the static type of the
+@@ -255,6 +275,18 @@ fn inherited_covariant(ctx: &Context, fid: usize, i: usize) -> bool {
+ /// A same-named member of some supertype of class `c` makes parameter `i` of
+ /// `fid` covariant.
+ fn covariant_through(ctx: &Context, c: ClassId, fid: usize, i: usize) -> bool {
++    overridden_with(ctx, c, fid, i, covariant_in)
++}
++
++/// `test` holds for the parameter that corresponds to the `i`-th one of `fid`
++/// in a same-named member of some supertype of class `c`.
++fn overridden_with(
++    ctx: &Context,
++    c: ClassId,
++    fid: usize,
++    i: usize,
++    test: impl Fn(&Context, usize, usize) -> bool,
++) -> bool {
+     let f = &ctx.program.functions[fid];
+     let Some(data) = ctx.outline.hierarchy.get(c) else {
+         return false;
+@@ -274,7 +306,7 @@ fn covariant_through(ctx: &Context, c: ClassId, fid: usize, i: usize) -> bool {
+             let g = g.0 as usize;
+             g != fid
+                 && (s != c || ctx.program.functions[g].abstract_)
+-                && corresponding(ctx, fid, i, g).is_some_and(|j| covariant_in(ctx, g, j))
++                && corresponding(ctx, fid, i, g).is_some_and(|j| test(ctx, g, j))
+         })
+     })
+ }
+@@ -311,8 +343,9 @@ pub fn covariance_stub(ctx: &Context, cid: ClassId, fid: usize) -> bool {
+ /// ([`FnBuilder::check_entry_arguments`]): a nominal type (class),
+ /// or a type that mentions a type parameter of the class in a covariant
+ /// position (`T`, `FutureOr<T>`, `T Function()`), a function, record or
+-/// `FutureOr` type, outside the top. The type parameters of the function
+-/// keep the usual conversion.
++/// `FutureOr` type, outside the top. A type that mentions the function's own
++/// type parameters is checked with the call's type arguments
++/// ([`checked_with_type_arguments`]).
+ pub fn checked_at_entry(ctx: &Context, fid: usize, ty: TypeId) -> bool {
+     let f = &ctx.program.functions[fid];
+     let generic = f
+@@ -333,6 +366,40 @@ pub fn checked_at_entry(ctx: &Context, fid: usize, ty: TypeId) -> bool {
+     !top(ctx, ty) && (generic || nominal || structural)
+ }
+ 
++/// The entry checks parameter `ty` of the generic function `fid` with the
++/// type arguments of the call ([`FnBuilder::check_method_type_arguments`]):
++/// a type, outside the top, that mentions the function's own type parameters,
++/// alone (`S x` of `m<S>`) or with those of the class (`R f(E x)` of `map`).
++pub fn checked_with_type_arguments(ctx: &Context, fid: usize, ty: TypeId) -> bool {
++    let own = &ctx.outline.functions[fid].type_params;
++    !own.is_empty() && !top(ctx, ty) && mentions_params(ctx, ty, own)
++}
++
++/// `t` mentions one of the type parameters `params`.
++pub fn mentions_params(ctx: &Context, t: TypeId, params: &[TypeParamId]) -> bool {
++    let m = |x: &TypeId| mentions_params(ctx, *x, params);
++    match ctx.table.get(t) {
++        T::TypeParameter { param, .. } => params.contains(param),
++        T::Interface { args, .. } | T::ExtensionType { args, .. } => args.iter().any(m),
++        T::FutureOr { arg, .. } => m(arg),
++        T::Function {
++            ret,
++            positional,
++            optional,
++            named,
++            ..
++        } => {
++            m(ret)
++                || positional.iter().chain(optional.iter()).any(m)
++                || named.iter().any(|(_, x, _)| m(x))
++        }
++        T::Record {
++            positional, named, ..
++        } => positional.iter().any(m) || named.iter().any(|(_, x)| m(x)),
++        _ => false,
++    }
++}
++
+ /// `t` mentions a type parameter of a function (a generic method or
+ /// function, or an enclosing generic closure), outside the bound variables
+ /// of a generic function type of its own.
+@@ -433,16 +500,57 @@ pub fn covariant_parameter(ctx: &Context, fid: usize, i: usize) -> bool {
+     inherited_covariant(ctx, fid, i)
+ }
+ 
++/// The parameters of `fid` that its entry checks, in the order of the VM: the
++/// dynamic entry checks the ones that are not covariant and calls the method,
++/// which checks first the ones with the keyword `covariant`, written or
++/// inherited, and then the ones covariant by the class. With `only_covariants`
++/// (the typed entry), without the first ones.
++pub fn check_order(ctx: &Context, fid: usize, only_covariants: bool) -> Vec<usize> {
++    let parameters = &ctx.outline.functions[fid].parameters;
++    let mut checked: Vec<(u8, usize)> = (parameters.iter().enumerate())
++        .filter(|(_, p)| {
++            checked_at_entry(ctx, fid, p.ty) || checked_with_type_arguments(ctx, fid, p.ty)
++        })
++        .map(|(i, _)| i)
++        .filter(|&i| !only_covariants || covariant_parameter(ctx, fid, i))
++        .map(|i| (0, i))
++        .collect();
++    if checked.len() > 1 && ctx.program.functions[fid].class.is_some() {
++        for (rank, i) in &mut checked {
++            *rank = if written_covariant(ctx, fid, *i) {
++                1
++            } else if covariant_parameter(ctx, fid, *i) {
++                2
++            } else {
++                0
++            };
++        }
++        checked.sort_unstable();
++    }
++    checked.into_iter().map(|(_, i)| i).collect()
++}
++
++/// Parameter `i` of `fid` has the keyword `covariant`, written in the member
++/// or in one that it overrides.
++fn written_covariant(ctx: &Context, fid: usize, i: usize) -> bool {
++    let written = |ctx: &Context, g, j| covariant_as(ctx, g, j, Covariance::Written);
++    !of_extension_type(ctx, fid)
++        && (written(ctx, fid, i)
++            || ctx.program.functions[fid]
++                .class
++                .is_some_and(|c| overridden_with(ctx, c, fid, i, written)))
++}
++
+ /// Method `fid` gets the typed entry: its `$c` checks some
+ /// parameter that the typed call waives.
+ pub fn needs_typed_entry(ctx: &Context, fid: usize) -> bool {
+     let Some(o) = ctx.outline.functions.get(fid) else {
+         return false;
+     };
+-    o.parameters
+-        .iter()
+-        .enumerate()
+-        .any(|(i, p)| checked_at_entry(ctx, fid, p.ty) && !covariant_parameter(ctx, fid, i))
++    o.parameters.iter().enumerate().any(|(i, p)| {
++        (checked_at_entry(ctx, fid, p.ty) || checked_with_type_arguments(ctx, fid, p.ty))
++            && !covariant_parameter(ctx, fid, i)
++    })
+ }
+ 
+ /// The selector of the typed call corresponding to `selector` (`c:m` → `tc:m`).
+@@ -571,14 +679,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         let Some(o) = self.ctx.outline.functions.get(target) else {
+             return;
+         };
+-        if !o.type_params.is_empty() {
+-            return;
+-        }
++        let generic = !o.type_params.is_empty();
+         let params = o.parameters.clone();
++        let mut tuple = None;
+         let mut positionals = evaluated
+             .iter()
+             .filter(|(n, _)| n.is_none())
+             .map(|(_, v)| v.clone());
++        let mut checks: Vec<(usize, Operand)> = Vec::new();
+         for (i, p) in params.iter().enumerate() {
+             let v = if p.kind == ParameterKind::Named {
+                 evaluated
+@@ -588,19 +696,49 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             } else {
+                 positionals.next()
+             };
+-            let Some(v) = v else { continue };
+-            if top(self.ctx, p.ty)
+-                || !covariant_parameter(self.ctx, target, i)
+-                || self.is_terminated()
++            if let Some(v) = v
++                && !top(self.ctx, p.ty)
++                && covariant_parameter(self.ctx, target, i)
+             {
+-                continue;
++                checks.push((i, v));
+             }
++        }
++        // The order of the VM ([`check_order`]).
++        if checks.len() > 1 {
++            checks.sort_by_key(|(i, _)| !written_covariant(self.ctx, target, *i));
++        }
++        for (i, v) in checks {
++            if self.is_terminated() {
++                break;
++            }
++            let p = &params[i];
+             // An unboxed scalar in the representation of the parameter already belongs to it.
+             let repr = self.repr(p.ty);
+             if repr != Type::Ref && self.operand_type(&v) == repr {
+                 continue;
+             }
+             let r = self.coerce(recv.clone(), Type::Ref);
++            // The setter of a field has no written parameter: it is `value`.
++            let name = p.name.map_or("value", |n| self.ctx.symbol_name(n));
++            let context = super::rti::CastContext::Parameter(name.to_string());
++            if generic && checked_with_type_arguments(self.ctx, target, p.ty) {
++                // The type arguments of the call, the same that `call_direct`
++                // passes (the bounds without them).
++                let t = tuple
++                    .get_or_insert_with(|| {
++                        let zero = Operand::Constant(Constant::Int(0));
++                        match self.armed_tuple.clone().filter(|t| *t != zero) {
++                            Some(t) => t,
++                            None => self.tuple_or_bounds_of(target, zero, &r),
++                        }
++                    })
++                    .clone();
++                let typ =
++                    self.with_member_type_context(target, Some(r), Some(t), |b| b.type_rti(p.ty));
++                let v = self.coerce(v, Type::Ref);
++                self.cast_rti_in(v, typ, context);
++                continue;
++            }
+             let saved = (
+                 self.this_param.replace(r),
+                 std::mem::replace(
+@@ -617,9 +755,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 self.class_by_tuple,
+                 self.type_tuple,
+             ) = saved;
+-            // The setter of a field has no written parameter: it is `value`.
+-            let name = p.name.map_or("value", |n| self.ctx.symbol_name(n));
+-            let context = super::rti::CastContext::Parameter(name.to_string());
+             let v = self.coerce(v, Type::Ref);
+             self.cast_rti_in(v, typ, context);
+         }

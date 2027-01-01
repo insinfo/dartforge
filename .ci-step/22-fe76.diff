@@ -1,0 +1,313 @@
+diff --git a/crates/elements/src/sdk_cache.rs b/crates/elements/src/sdk_cache.rs
+index b380ede0e..18a8e6eaf 100644
+--- a/crates/elements/src/sdk_cache.rs
++++ b/crates/elements/src/sdk_cache.rs
+@@ -27,7 +27,7 @@ use std::collections::HashMap;
+ use std::path::{Path, PathBuf};
+ 
+ /// Format version; changing it invalidates every cache.
+-const FORMAT: u32 = 4; // 4: `Ast::local_metadata`; 3: patch parts with the `Patch` role (main had already gone to 2)
++const FORMAT: u32 = 5; // 5: `Ast::loop_metadata`; 4: `Ast::local_metadata`; 3: patch parts with the `Patch` role (main had already gone to 2)
+ 
+ /// An already analyzed SDK unit.
+ #[derive(Serialize, Deserialize)]
+diff --git a/crates/emit_js/tests/rejection/cfe_3_6_2.txt b/crates/emit_js/tests/rejection/cfe_3_6_2.txt
+index 786cfce15..6ff2997e0 100644
+--- a/crates/emit_js/tests/rejection/cfe_3_6_2.txt
++++ b/crates/emit_js/tests/rejection/cfe_3_6_2.txt
+@@ -198,7 +198,7 @@ void main() {}
+ === refused 1
+ var f = (@nope int p) {};
+ void main() {}
+-=== missed 1
++=== refused 1
+ void f() { for (@nope var i in []) { i; } }
+ void main() {}
+ === refused 1
+@@ -6288,3 +6288,58 @@ void main() {
+   [1].map((e) { return e; });
+   [1].forEach((e) { return <int>[].add(e); });
+ }
++=== every 5 6 7 8
++class G { const G(); const G.named(); }
++void main() {
++  Object? v = 1;
++  switch (v) {
++    case const G.new: print(1);
++    case [const G.new, _]: print(2);
++  } if (v case const G.new) print(3);
++  print(switch (v) { const G.new || 1 => 1, _ => 2 });
++}
++=== every 5 6 7 8
++const k = 1;
++void main() {
++  var x = 0;
++  final l = [1];
++  for (@k x in l) {}
++  for (@k x = 0; x < 1; x++) {}
++  print([for (@k x in l) x]);
++  for (@k l.first in l) {}
++}
++=== refused 2
++const k = 1;
++void main() { var x = 0; for (@k ; x < 1; x++) {} }
++=== every 6 7 8 9 10 11 12 13 14
++class C { const C(int x); }
++final g = 1;
++void main() {
++  var a = 0;
++  final l = [1];
++  for (@a var y in l) print(y);
++  for (@a int y = 0; y < 1; y++) {}
++  for (@g var y in l) print(y);
++  for (@zz int y = 0; y < 1; y++) {}
++  for (@a var (y, z) in [(1, 2)]) print(y + z);
++  for (@g var (y, z) = (1, 2); y < z; y++) {}
++  print([for (@a var y in l) y]);
++  print({for (@C('') int y = 0; y < 1; y++) y});
++  for (@C(a) int y = 0; y < 1; y++) {}
++}
++=== accepted
++class C { const C([int? x]); static const s = 1; }
++const k = 1;
++void main() async {
++  const c = 2;
++  final l = [1];
++  for (@k var y in l) print(y);
++  for (@c final y in l) print(y);
++  for (@C(c) int y = 0; y < 1; y++) print(y);
++  for (@C.s @C() var (y, z) in [(1, 2)]) print(y + z);
++  for (@Deprecated('x') var (y, z) = (1, 2); y < z; y++) print(y);
++  print([for (@k int y in l) y]);
++  print({for (@c var y = 0; y < 1; y++) y: 1});
++  await for (@k var y in Stream.value(1)) print(y);
++  switch (c as Object) { case const (C.new): print(1); case const C(): print(2); }
++}
+diff --git a/crates/frontend/src/ast.rs b/crates/frontend/src/ast.rs
+index e6f577465..e870f6280 100644
+--- a/crates/frontend/src/ast.rs
++++ b/crates/frontend/src/ast.rs
+@@ -55,6 +55,11 @@ pub struct Ast {
+     /// `FunctionDeclaration.metadata`).
+     #[serde(default)]
+     pub local_metadata: Vec<(StmtId, Box<[Annotation]>)>,
++    /// The metadata of the variables of a classic `for` and of the pattern of a
++    /// `for`, by the start of the first name or of the pattern; that of a
++    /// `for`-`in` variable is in [`ForInTarget::Declared`].
++    #[serde(default)]
++    pub loop_metadata: Vec<(usize, Box<[Annotation]>)>,
+     /// The `assert(…)` calls read as an expression
+     /// (`parseAssert(Assert.Expression)`): `AstBuilder.endAssert` builds them as
+     /// a `FunctionExpressionInvocation` of a `SimpleIdentifier` `assert`, not as
+diff --git a/crates/frontend/src/parents.rs b/crates/frontend/src/parents.rs
+index 41f770178..552bdc64f 100644
+--- a/crates/frontend/src/parents.rs
++++ b/crates/frontend/src/parents.rs
+@@ -98,6 +98,9 @@ pub fn all_annotations<'a>(a: &'a Ast, unit: &'a CompilationUnit) -> Vec<&'a Ann
+     for (_, ms) in a.local_metadata.iter() {
+         v.extend(ms.iter());
+     }
++    for (_, ms) in a.loop_metadata.iter() {
++        v.extend(ms.iter());
++    }
+     for s in a.stmts.iter() {
+         if let StmtKind::ForIn {
+             target: ForInTarget::Declared { metadata, .. },
+@@ -477,6 +480,9 @@ impl Constructor<'_> {
+         for (_, ms) in a.local_metadata.iter() {
+             self.annotations(ms);
+         }
++        for (_, ms) in a.loop_metadata.iter() {
++            self.annotations(ms);
++        }
+         for s in a.stmts.iter() {
+             match &s.kind {
+                 StmtKind::Variables(l) => self.list(l),
+diff --git a/crates/frontend/src/parser/statements.rs b/crates/frontend/src/parser/statements.rs
+index f90fbfa07..e21d0c559 100644
+--- a/crates/frontend/src/parser/statements.rs
++++ b/crates/frontend/src/parser/statements.rs
+@@ -41,8 +41,8 @@
+ //! initializer) does not fit in [`ForInit`] and produces an error.
+ use super::{ForHeader, PResult, ParseError, Parser};
+ use crate::ast::{
+-    CatchClause, Expr, ExprKind, ForInTarget, ForInit, Function, FunctionKind, Stmt, StmtId,
+-    StmtKind, SwitchCase, TypeId, Variable, VariableList,
++    Annotation, CatchClause, Expr, ExprKind, ForInTarget, ForInit, Function, FunctionKind, Stmt,
++    StmtId, StmtKind, SwitchCase, TypeId, Variable, VariableList,
+ };
+ use crate::token::{Keyword, Kind, Op};
+ use dartforge_diagnostics::{Span, codes};
+@@ -77,6 +77,14 @@ impl<'s, 'i> Parser<'s, 'i> {
+         Ok(self.push_stmt(start, StmtKind::Block(stmts.into_boxed_slice())))
+     }
+ 
++    fn keep_loop_metadata(&mut self, at: usize, metadata: Vec<Annotation>) {
++        if !metadata.is_empty() {
++            self.ast
++                .loop_metadata
++                .push((at, metadata.into_boxed_slice()));
++        }
++    }
++
+     /// `(init; cond; upd)` or `(decl in e)`, with the parentheses, after `for`
+     /// (and after `await`, which the caller consumes).
+     pub(crate) fn parse_for_header(&mut self) -> PResult<ForHeader> {
+@@ -94,6 +102,8 @@ impl<'s, 'i> Parser<'s, 'i> {
+             let final_ = self.at_kw(Keyword::Final);
+             self.advance();
+             let pattern = self.parse_pattern_in(super::patterns::PatternContext::Declaration)?;
++            let at = self.ast.pattern(pattern).span.start;
++            self.keep_loop_metadata(at, metadata);
+             // `for (var (a, b) = e; c; u)`: with `=`, the pattern is the
+             // initialization of a classic `for`
+             // (`parseForStatement`, `handleForInitializerPatternVariableAssignment`).
+@@ -117,9 +127,25 @@ impl<'s, 'i> Parser<'s, 'i> {
+         // Variable declaration: with a modifier or with a type.
+         let has_modifier =
+             self.at_kw(Keyword::Var) || self.at_kw(Keyword::Final) || self.at_kw(Keyword::Const);
+-        if has_modifier || self.declaration_type_at(self.pos, true) {
++        let typed = has_modifier || self.declaration_type_at(self.pos, true);
++        // After an annotation only a declaration may come (`parseMetadataStar`
++        // in `parseExpressionStatementOrDeclaration`).
++        let untyped = !typed && !metadata.is_empty();
++        if untyped {
++            if self.at_op(Op::Semicolon) {
++                return Err(self.error(codes::parser::MISSING_IDENTIFIER, &[]));
++            }
++            let e = self.error(codes::parser::MISSING_CONST_FINAL_VAR_OR_TYPE, &[]);
++            let next = self.kind_of(self.pos + 1);
++            if self.kind_of(self.pos) != Kind::Ident
++                || !matches!(next, Kind::Keyword(Keyword::In) | Kind::Op(Op::Assign))
++            {
++                return Err(e);
++            }
++        }
++        if typed || untyped {
+             let mut final_ = false;
+-            let mut var_ = false;
++            let mut var_ = untyped;
+             let mut const_ = false;
+             let mut const_word = None;
+             if self.eat_kw(Keyword::Final) {
+@@ -152,6 +178,7 @@ impl<'s, 'i> Parser<'s, 'i> {
+                     iterable,
+                 });
+             }
++            self.keep_loop_metadata(name.span.start, metadata);
+             let mut variables = Vec::new();
+             let initializer = self.parse_initializer_opt()?;
+             variables.push(Variable { name, initializer });
+@@ -1975,6 +2002,44 @@ mod tests {
+             ));
+         }
+ 
++        #[test]
++        fn an_annotated_loop_variable_is_a_declaration() {
++            use dartforge_diagnostics::codes::parser as c;
++
++            for (src, code, at) in [
++                ("for (@k x in xs) {}", c::MISSING_CONST_FINAL_VAR_OR_TYPE, 8),
++                (
++                    "for (@k x = 0; x < 1; x++) {}",
++                    c::MISSING_CONST_FINAL_VAR_OR_TYPE,
++                    8,
++                ),
++                (
++                    "for (@k h.f in xs) {}",
++                    c::MISSING_CONST_FINAL_VAR_OR_TYPE,
++                    8,
++                ),
++                ("for (@k ; ;) {}", c::MISSING_IDENTIFIER, 8),
++                (
++                    "return [for (@k x in xs) x];",
++                    c::MISSING_CONST_FINAL_VAR_OR_TYPE,
++                    16,
++                ),
++            ] {
++                let out = stmt(src);
++                assert_eq!(out.diagnostics[0].code, Some(code), "{src}");
++                assert_eq!(out.diagnostics[0].span.start, at, "{src}");
++            }
++            for src in [
++                "for (@k var x in xs) {}",
++                "for (@k int x = 0; x < 1; x++) {}",
++                "for (@k final (a, b) in xs) {}",
++                "for (@k var (a, b) = e; ;) {}",
++                "return [for (@k int x in xs) x];",
++            ] {
++                ok(src);
++            }
++        }
++
+         #[test]
+         fn for_in_requires_a_single_identifier() {
+             use dartforge_diagnostics::codes::parser as c;
+diff --git a/crates/types/src/inference/statements.rs b/crates/types/src/inference/statements.rs
+index 9ca3270d1..71161bd82 100644
+--- a/crates/types/src/inference/statements.rs
++++ b/crates/types/src/inference/statements.rs
+@@ -1450,7 +1450,12 @@ fn const_collections(inf: &mut BodyInferrer<'_>, cx: &Body, init: ExprId) {
+ /// Initialization of a classic `for`.
+ pub(crate) fn for_initialization(inf: &mut BodyInferrer<'_>, cx: &mut Body, init: &ast::ForInit) {
+     match init {
+-        ast::ForInit::Variables(vl) => variable_declaration(inf, cx, vl),
++        ast::ForInit::Variables(vl) => {
++            if let Some(v) = vl.variables.first() {
++                validate_loop_annotations(inf, cx, v.name.span.start);
++            }
++            variable_declaration(inf, cx, vl);
++        }
+         ast::ForInit::Expression(e) => {
+             infer_free(inf, cx, *e);
+         }
+@@ -1458,7 +1463,11 @@ pub(crate) fn for_initialization(inf: &mut BodyInferrer<'_>, cx: &mut Body, init
+             final_,
+             pattern,
+             value,
+-        } => patterns::declaration(inf, cx, *final_, *pattern, *value),
++        } => {
++            let at = inf.program.unit(cx.unit).ast.pattern(*pattern).span.start;
++            validate_loop_annotations(inf, cx, at);
++            patterns::declaration(inf, cx, *final_, *pattern, *value);
++        }
+     }
+ }
+ 
+@@ -1503,6 +1512,14 @@ pub(crate) fn for_in_header(
+     } else {
+         inf.core.iterable_class
+     };
++    match target {
++        ast::ForInTarget::Declared { metadata, .. } => validate_annotations_here(inf, cx, metadata),
++        ast::ForInTarget::Pattern { pattern, .. } => {
++            let at = inf.program.unit(cx.unit).ast.pattern(*pattern).span.start;
++            validate_loop_annotations(inf, cx, at);
++        }
++        ast::ForInTarget::Expression(_) => {}
++    }
+     let written = match target {
+         ast::ForInTarget::Declared { ty: Some(t), .. } => Some(inf.type_from_annotation(cx, *t)),
+         _ => None,
+@@ -1705,7 +1722,20 @@ fn validate_local_annotations(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
+     let Some((_, ms)) = a.local_metadata.iter().find(|(x, _)| *x == s) else {
+         return;
+     };
+-    for m in ms.iter() {
++    validate_annotations_here(inf, cx, ms);
++}
++
++/// The annotations of the loop variables that start at `at`
++/// (`Ast::loop_metadata`).
++fn validate_loop_annotations(inf: &mut BodyInferrer<'_>, cx: &mut Body, at: usize) {
++    let a = &inf.program.unit(cx.unit).ast;
++    if let Some((_, ms)) = a.loop_metadata.iter().find(|(x, _)| *x == at) {
++        validate_annotations_here(inf, cx, ms);
++    }
++}
++
++fn validate_annotations_here(inf: &mut BodyInferrer<'_>, cx: &mut Body, ms: &[ast::Annotation]) {
++    for m in ms {
+         validate_local_annotation(inf, cx, m);
+         // The arguments of `@C(C(42)) var x;` are resolved in the local scope
+         // (`C(42)` is an implicit constant creation, not a method call); a

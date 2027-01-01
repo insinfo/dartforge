@@ -1,0 +1,117 @@
+diff --git a/crates/emit_js/tests/rejection/cfe_3_6_2.txt b/crates/emit_js/tests/rejection/cfe_3_6_2.txt
+index 6ff2997e0..8e1402073 100644
+--- a/crates/emit_js/tests/rejection/cfe_3_6_2.txt
++++ b/crates/emit_js/tests/rejection/cfe_3_6_2.txt
+@@ -6343,3 +6343,10 @@ void main() async {
+   await for (@k var y in Stream.value(1)) print(y);
+   switch (c as Object) { case const (C.new): print(1); case const C(): print(2); }
+ }
++=== every 2 3 4 5
++void main() {
++  print(_);
++  _ = 1;
++  _();
++  for (_ in [1]) {}
++}
+diff --git a/crates/types/src/codes.rs b/crates/types/src/codes.rs
+index da839bb88..1106c7397 100644
+--- a/crates/types/src/codes.rs
++++ b/crates/types/src/codes.rs
+@@ -352,11 +352,6 @@ pub fn rejects_compilation(d: &dartforge_diagnostics::Diagnostic) -> bool {
+             && d.code.is_some_and(|c| REJECTING_CODES.contains(&c)))
+ }
+ 
+-pub const WILDCARD_DOES_NOT_BIND: DiagnosticCode = DiagnosticCode::new(
+-    "undefined_identifier",
+-    "no visible '_': in a 3.7+ library, locals and parameters named '_' are wildcards and do not bind a name",
+-);
+-
+ pub const DOT_SHORTHAND_NO_CONTEXT: DiagnosticCode = DiagnosticCode::new(
+     "dot_shorthand_missing_context",
+     "the dot shorthand '.{0}' needs a context type that denotes a class, mixin, enum or extension type",
+diff --git a/crates/types/src/inference/expr.rs b/crates/types/src/inference/expr.rs
+index 6f20b754d..55b7d37d9 100644
+--- a/crates/types/src/inference/expr.rs
++++ b/crates/types/src/inference/expr.rs
+@@ -1584,12 +1584,6 @@ fn identifier(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, n: ast::Name
+                 None => inf.core.dynamic_,
+             }
+         }
+-        // Only wildcards declare `_` here (3.7): using `_` is an error
+-        // (`Undefined name '_'` in the CFE).
+-        NameRef::None_ if cx.wildcard == Some(n.sym) => {
+-            inf.language_error(cx.unit, n.span, WILDCARD_DOES_NOT_BIND.template.to_string());
+-            inf.core.dynamic_
+-        }
+         NameRef::None_ => {
+             undefined_read_name(inf, cx, n, Lexical::Nothing);
+             inf.table.invalid(inf.core.dynamic_)
+@@ -6336,12 +6330,6 @@ pub(crate) fn name_write_type(
+             }
+         }
+         NameRef::ConstantEnum(v) => inf.variable_type(v),
+-        // Only wildcards declare `_` here (3.7): using `_` is an error
+-        // (`Undefined name '_'` in the CFE).
+-        NameRef::None_ if cx.wildcard == Some(n.sym) => {
+-            inf.language_error(cx.unit, n.span, WILDCARD_DOES_NOT_BIND.template.to_string());
+-            inf.core.dynamic_
+-        }
+         NameRef::None_ => {
+             undefined_written_name(inf, cx, n);
+             inf.core.dynamic_
+diff --git a/crates/types/src/inference/mod.rs b/crates/types/src/inference/mod.rs
+index c85032bc0..3d7969634 100644
+--- a/crates/types/src/inference/mod.rs
++++ b/crates/types/src/inference/mod.rs
+@@ -1463,26 +1463,6 @@ impl<'a> BodyInferrer<'a> {
+         self.warning_units.push(self.current_unit);
+     }
+ 
+-    /// Records a language error (`codes::LANGUAGE_ERROR`,
+-    /// docs/VERSOES-LINGUAGEM.md §3): aborts compilation, with the file and the
+-    /// offset in the message, like load errors.
+-    pub(crate) fn language_error(&mut self, unit: UnitId, span: Span, msg: String) {
+-        let file = self
+-            .program
+-            .unit(unit)
+-            .path
+-            .as_ref()
+-            .map(|p| p.display().to_string())
+-            .unwrap_or_default();
+-        let text = format!(
+-            "{}{file}:{}: {msg}",
+-            crate::codes::LANGUAGE_ERROR,
+-            span.start
+-        );
+-        self.diagnostics.push(Diagnostic::new(text, span));
+-        self.warning_units.push(Some(unit));
+-    }
+-
+     pub(crate) fn span_expr(&self, unit: UnitId, e: ast::ExprId) -> Span {
+         self.program.unit(unit).ast.expr(e).span
+     }
+diff --git a/crates/types/tests/bodies.rs b/crates/types/tests/bodies.rs
+index d570c5f7f..7bbd6caa8 100644
+--- a/crates/types/tests/bodies.rs
++++ b/crates/types/tests/bodies.rs
+@@ -3355,6 +3355,20 @@ fn switch_on_nullable_sealed_is_exhaustive() {
+     );
+ }
+ 
++#[test]
++fn an_underscore_that_binds_nothing_is_an_undefined_name() {
++    let source =
++        "void f(int _) { final int _ = 1; use(_); _ = 2; use(zz); } void use(Object? o) {}";
++    let diags = diagnostics_of(source);
++    let mut at: Vec<&str> = diags
++        .iter()
++        .filter(|d| d.message.contains("Nome indefinido"))
++        .map(|d| &source[d.span.start..d.span.end])
++        .collect();
++    at.sort_unstable();
++    assert_eq!(at, ["_", "_", "zz"], "{diags:?}");
++}
++
+ #[test]
+ fn wildcard_of_representation_type_covers_extension_type() {
+     // `promoteForPattern` compares extension type erasures: `int _` matches

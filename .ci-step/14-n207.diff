@@ -1,0 +1,353 @@
+diff --git a/crates/emit_native/src/pruning.rs b/crates/emit_native/src/pruning.rs
+index 142747d95..13aaf6c26 100644
+--- a/crates/emit_native/src/pruning.rs
++++ b/crates/emit_native/src/pruning.rs
+@@ -28,7 +28,7 @@ pub mod rti_table;
+ pub(crate) mod universal_parent;
+ 
+ /// First line of a summary; the number changes with the format.
+-const HEADER: &str = "dartforge-poda\t11";
++const HEADER: &str = "dartforge-poda\t12";
+ 
+ /// The selector of an object called as a function (`d(1)`): the entry of its
+ /// *method* `call`. A field or a getter `call` has only `c:call`, which is what
+@@ -1153,21 +1153,6 @@ pub fn summarize(ir: &str, module: &str, externals: &[ModuleTable]) -> Summary {
+                     if seen_selectors.insert(h) {
+                         r.selectors.push((h, t.clone()));
+                     }
+-                    // The fallback of the typed selector (`dartforge_selector`).
+-                    if let Some(without_t) = t.strip_prefix('t') {
+-                        let h2 = selector_hash(without_t);
+-                        if let Some(classes) = &exact {
+-                            r.exact_receiver_calls
+-                                .extend(classes.iter().map(|&cid| (d.name, h2, cid)));
+-                        } else if let Some(cone) = cone {
+-                            r.receiver_calls.push((d.name, h2, cone));
+-                        } else {
+-                            d.calls.push(h2);
+-                        }
+-                        if seen_selectors.insert(h2) {
+-                            r.selectors.push((h2, without_t.to_string()));
+-                        }
+-                    }
+                 }
+             }
+             if l.contains('@') {
+@@ -1478,6 +1463,8 @@ struct Graph {
+     parent_edges: HashMap<i64, Vec<i64>>,
+     /// Table node → (cid, pairs).
+     tables: HashMap<u32, (i64, Vec<(i64, u32)>)>,
++    /// The pairs `(typed, untyped)` added to a table by [`Graph::add_fallbacks`].
++    fallbacks: HashMap<u32, Vec<(i64, i64)>>,
+     strings: HashMap<i64, String>,
+     /// The nodes some module defines (the others belong to the runtime or are external).
+     defined: HashSet<u32>,
+@@ -1513,6 +1500,7 @@ impl Graph {
+             ambiguous_classes: HashSet::new(),
+             parent_edges: HashMap::new(),
+             tables: HashMap::new(),
++            fallbacks: HashMap::new(),
+             strings: HashMap::new(),
+             defined: HashSet::new(),
+             guarded: HashMap::new(),
+@@ -1554,6 +1542,7 @@ impl Graph {
+                 ));
+             }
+         }
++        g.add_fallbacks();
+         // The patterns resolve against every name of every summary: a producer
+         // no module cites never becomes live.
+         for (source, target, patterns) in guarded_names {
+@@ -1572,6 +1561,35 @@ impl Graph {
+         g
+     }
+ 
++    /// A typed call (`tc:m`) of a class without the typed entry takes the usual
++    /// one (`c:m`), as `dartforge_selector` does. The tables of those classes
++    /// answer to the typed selector too; in the others a typed call does not
++    /// keep the usual entry, which is then only for the calls that name it.
++    fn add_fallbacks(&mut self) {
++        let typed: HashMap<i64, i64> = self
++            .strings
++            .iter()
++            .filter_map(|(&h, s)| Some((selector_hash(s.strip_prefix('t')?), h)))
++            .collect();
++        if typed.is_empty() {
++            return;
++        }
++        for (&table, (_, pairs)) in &mut self.tables {
++            let own: HashSet<i64> = pairs.iter().map(|&(h, _)| h).collect();
++            let mut added = Vec::new();
++            for i in 0..pairs.len() {
++                let (untyped, entry) = pairs[i];
++                if let Some(&h) = typed.get(&untyped).filter(|h| !own.contains(h)) {
++                    pairs.push((h, entry));
++                    added.push((h, untyped));
++                }
++            }
++            if !added.is_empty() {
++                self.fallbacks.insert(table, added);
++            }
++        }
++    }
++
+     /// A name root (§3.6), if some module defines it: the entry of the
+     /// process, what the runtime may cite by symbol and the LLVM
+     /// globals. (A runtime function cited by Dart code is not a root: the
+@@ -1756,6 +1774,13 @@ impl Graph {
+                     .map(|&r| (r, Cause::Ref(node))),
+             );
+         }
++        for (&table, added) in &self.fallbacks {
++            for &(typed, untyped) in added {
++                if let Some(&caller) = pair_callers.get(&(table, typed)) {
++                    pair_callers.entry((table, untyped)).or_insert(caller);
++                }
++            }
++        }
+         Reach {
+             names: self.names,
+             causes,
+@@ -2266,21 +2291,6 @@ fn hir_summary_body(m: &crate::hir::Module) -> Summary {
+         if seen_selectors.insert(h) {
+             r.selectors.push((h, text.to_string()));
+         }
+-        // The fallback of the typed selector (`dartforge_selector`), as in the IR.
+-        if let Some(without_t) = text.strip_prefix('t') {
+-            let h2 = selector_hash(without_t);
+-            if let Some(classes) = exact {
+-                r.exact_receiver_calls
+-                    .extend(classes.iter().map(|&cid| (d.name, h2, i64::from(cid))));
+-            } else if let Some(cone) = cone {
+-                r.receiver_calls.push((d.name, h2, cone));
+-            } else {
+-                d.calls.push(h2);
+-            }
+-            if seen_selectors.insert(h2) {
+-                r.selectors.push((h2, without_t.to_string()));
+-            }
+-        }
+     };
+     for f in &m.functions {
+         let mut d = Definition {
+@@ -2817,16 +2827,55 @@ define i32 @main() {
+     }
+ 
+     #[test]
+-    fn typed_selector_also_calls_untyped() {
+-        let ir = program("tc:usado");
+-        let r = summarize(&ir, "p", &[]);
+-        let main = r
+-            .definitions
+-            .iter()
+-            .find(|d| r.names[d.name as usize] == "main")
++    fn a_typed_call_keeps_the_usual_entry_only_without_the_typed_one() {
++        let table = |name: &str, cid: i64, selectors: &[&str]| {
++            let mut pairs: Vec<(i64, String)> = selectors
++                .iter()
++                .map(|s| (h(s), format!("@{name}.{}", s.replace(':', "_"))))
++                .collect();
++            pairs.sort();
++            let mut ir = table_line(
++                &format!("@df.mt.{name}$d = private unnamed_addr constant "),
++                cid,
++                &pairs,
++            );
++            for (_, f) in &pairs {
++                write!(ir, "define i64 {f}(i64 %a) {{\n  ret i64 0\n}}\n").unwrap();
++            }
++            write!(
++                ir,
++                "define ptr @df.mt.{name}() {{\n  ret ptr @df.mt.{name}$d\n}}\n"
++            )
+             .unwrap();
+-        assert!(main.calls.contains(&h("tc:usado")));
+-        assert!(main.calls.contains(&h("c:usado")));
++            ir
++        };
++        let ir = |called: &str| {
++            format!(
++                "@df.seln.0 = private unnamed_addr constant [{} x i8] c\"{called}\"\n\
++                 @df.seld.0 = private unnamed_addr constant {{ i64, ptr, i64 }} {{ i64 {}, ptr @df.seln.0, i64 {} }}\n\
++                 {}{}\
++                 define i32 @main() {{\n  %t = call ptr @df.mt.Both()\n  %u = call ptr @df.mt.Usual()\n  \
++                 %f = call ptr @df.selector_d(ptr %ic, i64 %o, ptr @df.seld.0)\n  ret i32 0\n}}\n",
++                called.len(),
++                h(called),
++                called.len(),
++                table("Both", 1, &["c:used", "tc:used", "c:other"]),
++                table("Usual", 2, &["c:used", "c:other"]),
++            )
++        };
++        let entries = |called: &str| -> Vec<bool> {
++            let m = assemble(&ir(called), &[], true).unwrap();
++            [
++                "Both.c_used",
++                "Both.tc_used",
++                "Usual.c_used",
++                "Usual.c_other",
++            ]
++            .map(|f| m.ir.matches(&format!("@{f}")).count() == 2)
++            .to_vec()
++        };
++        assert_eq!(entries("tc:used"), [false, true, true, false]);
++        assert_eq!(entries("c:used"), [true, false, true, false]);
+     }
+ 
+     /// The program that declares `@df.register.sdk_tables` gets it defined with
+@@ -2908,8 +2957,6 @@ define i32 @main() {
+             .find(|d| r.names[d.name as usize] == "main")
+             .unwrap();
+         assert!(main.calls.contains(&h("tc:usado")), "{:?}", main.calls);
+-        // The fallback of the typed selector.
+-        assert!(main.calls.contains(&h("c:usado")), "{:?}", main.calls);
+         // The descriptor is cited (it stays live with its caller).
+         assert!(
+             main.refs
+@@ -3630,7 +3677,7 @@ mod declared_field_summary_tests {
+     fn persistent_field_facts_refuse_corruption_and_old_schema() {
+         let summary = hir_summary(&module()).to_text();
+         assert!(
+-            Summary::from_string(&summary.replace("dartforge-poda\t11", "dartforge-poda\t10"))
++            Summary::from_string(&summary.replace("dartforge-poda\t12", "dartforge-poda\t11"))
+                 .is_err()
+         );
+         assert!(
+diff --git a/crates/emit_native/src/pruning/allocation_inventory.rs b/crates/emit_native/src/pruning/allocation_inventory.rs
+index 1ba9f84de..c5348e26f 100644
+--- a/crates/emit_native/src/pruning/allocation_inventory.rs
++++ b/crates/emit_native/src/pruning/allocation_inventory.rs
+@@ -245,7 +245,7 @@ mod transport_tests {
+             );
+         }
+         assert!(
+-            Summary::from_string(&text.replace("dartforge-poda\t11", "dartforge-poda\t10"))
++            Summary::from_string(&text.replace("dartforge-poda\t12", "dartforge-poda\t11"))
+                 .is_err()
+         );
+         let mut summary = summary;
+diff --git a/crates/emit_native/src/pruning/arc_ports/tests.rs b/crates/emit_native/src/pruning/arc_ports/tests.rs
+index f74f3262d..45c264e30 100644
+--- a/crates/emit_native/src/pruning/arc_ports/tests.rs
++++ b/crates/emit_native/src/pruning/arc_ports/tests.rs
+@@ -278,9 +278,9 @@ fn malformed_serialized_inventory_records_and_stale_headers_are_rejected() {
+         );
+     }
+     assert!(
+-        Summary::from_string(&text.replace("dartforge-poda\t11", "dartforge-poda\t10")).is_err()
++        Summary::from_string(&text.replace("dartforge-poda\t12", "dartforge-poda\t11")).is_err()
+     );
+-    assert!(Summary::from_string("dartforge-poda\t11\tsdk\nN\tdf.arc.ports.sdk\nN\ttarget\nB\t0\t1\tword:0:declare i64 @target()\n").is_err());
++    assert!(Summary::from_string("dartforge-poda\t12\tsdk\nN\tdf.arc.ports.sdk\nN\ttarget\nB\t0\t1\tword:0:declare i64 @target()\n").is_err());
+ }
+ 
+ #[test]
+diff --git a/crates/emit_native/src/pruning/receiver_provenance/canonical_cache/tests.rs b/crates/emit_native/src/pruning/receiver_provenance/canonical_cache/tests.rs
+index 995dd1339..357fe8294 100644
+--- a/crates/emit_native/src/pruning/receiver_provenance/canonical_cache/tests.rs
++++ b/crates/emit_native/src/pruning/receiver_provenance/canonical_cache/tests.rs
+@@ -350,7 +350,7 @@ fn cache_rejects_external_writers_arc_stores_duplicates_and_runtime_homonyms() {
+ }
+ 
+ #[test]
+-fn certified_receiver_limits_both_typed_and_untyped_selector_domains() {
++fn certified_receiver_limits_the_domain_of_typed_and_untyped_selectors() {
+     fn method(symbol: &str) -> Function {
+         Function {
+             symbol: symbol.into(),
+@@ -365,7 +365,12 @@ fn certified_receiver_limits_both_typed_and_untyped_selector_domains() {
+             }],
+         }
+     }
+-    for unknown in [false, true] {
++    for (unknown, called, other) in [
++        (false, "tc", "c"),
++        (true, "tc", "c"),
++        (false, "c", "tc"),
++        (true, "c", "tc"),
++    ] {
+         let mut module = fixture();
+         module.entry_symbol = Some("caller".into());
+         let caller = &mut module.functions[1];
+@@ -380,7 +385,7 @@ fn certified_receiver_limits_both_typed_and_untyped_selector_domains() {
+         caller.blocks[0].instructions.push((
+             ValueId(1),
+             I::CallSelector {
+-                selector: "tc:convert".into(),
++                selector: format!("{called}:convert"),
+                 recv: receiver,
+                 args: vec![],
+                 names: vec![],
+@@ -416,20 +421,11 @@ fn certified_receiver_limits_both_typed_and_untyped_selector_domains() {
+             ),
+         ];
+         crate::pruning::prune_hir(&mut module, &[]);
+-        assert!(
+-            module
+-                .functions
+-                .iter()
+-                .any(|f| f.symbol == "Encoder.convert$c")
+-        );
+-        assert!(
+-            module
+-                .functions
+-                .iter()
+-                .any(|f| f.symbol == "Encoder.convert$tc")
+-        );
+-        for name in ["Pixel.convert$c", "Pixel.convert$tc"] {
+-            assert_eq!(module.functions.iter().any(|f| f.symbol == name), unknown);
+-        }
++        // Each class has both entries: the one that is not called leaves.
++        let kept = |entry: &str| module.functions.iter().any(|f| f.symbol == entry);
++        assert!(kept(&format!("Encoder.convert${called}")));
++        assert_eq!(kept(&format!("Pixel.convert${called}")), unknown);
++        assert!(!kept(&format!("Encoder.convert${other}")));
++        assert!(!kept(&format!("Pixel.convert${other}")));
+     }
+ }
+diff --git a/docs/NATIVO-PODA-DE-TABELAS.md b/docs/NATIVO-PODA-DE-TABELAS.md
+index b11e9f09e..2c284ce8d 100644
+--- a/docs/NATIVO-PODA-DE-TABELAS.md
++++ b/docs/NATIVO-PODA-DE-TABELAS.md
+@@ -152,8 +152,10 @@ exatamente o que o texto cita. A leitura do IR:
+   do `define`) é referência;
+ * `@g = …`: global; toda `@x` depois do `=` é referência;
+ * `call ptr @df.selector(ptr …, i64 …, i64 <H>, ptr @df.seln.<k>, i64 …)`: a função chama o seletor
+-  `H`. Se o texto de `@df.seln.<k>` começa com `t` (`tc:m`, `ts:x`), ela também chama o seletor sem
+-  o `t`: é a volta que `dartforge_selector` faz quando a classe não tem a entrada tipada;
++  `H`. Se o texto de `@df.seln.<k>` começa com `t` (`tc:m`, `ts:x`), a tabela de uma classe
++  sem a entrada tipada responde a ele com o par sem o `t`: é a volta que `dartforge_selector` faz.
++  Na classe que tem a entrada tipada, essa chamada não mantém o par sem o `t`
++  (`Graph::add_fallbacks`);
+ * símbolo `private`/`internal` é **local**: no resumo recebe o prefixo `<biblioteca>#`, porque
+   `@df.seln.0`, `@.str.3` e `@df.class` se repetem em todo módulo;
+ * `declare`, metadados, atributos e comdats não entram.
+@@ -188,7 +190,7 @@ linear no grafo.
+ | Chamadas do runtime por símbolo | nenhuma: o runtime estático de produção não cita símbolo Dart (conferido com `llvm-nm --undefined-only` no `dartforge_rtprod_*`); por segurança, todo `dartforge_*` definido num módulo Dart | `dartforge_*` |
+ | Ajudantes (`_dartforge*` do SDK: erros, `noSuchMethod`, E/S, `Uri.base`) | ponteiros entregues por `dartforge_register_helper` no `df.register.<lib>` | alcançados pelo registro, que a entrada chama |
+ | `Function.apply`, classe chamável | `dartforge_closure_entry` procura `c:call` pelo hash do texto (`RT/closures.rs`) | seletor `c:call` |
+-| Seletor tipado sem entrada tipada | `dartforge_selector` repete a busca com o texto sem o `t` | `tc:m` chamado ⇒ `c:m` chamado (§3.3) |
++| Seletor tipado sem entrada tipada | `dartforge_selector` repete a busca com o texto sem o `t` | `tc:m` chamado ⇒ `c:m` vivo só nas tabelas sem `tc:m` (§3.3) |
+ | `noSuchMethod` | `dartforge_nsm_selector` → ajudante `_dartforgeNoSuchMethod`, que chama `noSuchMethod` por seletor; os encaminhadores gerados são pares comuns da tabela | pelo ajudante; `c:noSuchMethod` também é raiz |
+ | Protocolo de `Object` que o runtime usa indiretamente (`toString` do erro não tratado, igualdade e hash das coleções) | `dartforge_dispatch_toString`, código do SDK | `c:toString`, `c:==`, `g:hashCode`, `c:noSuchMethod`, `g:runtimeType` (baratos: quase toda classe viva já os tem vivos) |
+ | Tear-off de método | `obj.m` sem chamada é o seletor `g:m`, que chama a entrada `$g` (que cria o `$tearm`) | pelo seletor, sem raiz extra |
+@@ -233,8 +235,8 @@ Ficam de fora, sem mudança:
+ ### 3.9 Formas de entrada sob demanda
+ 
+ Como cada forma é um par próprio com o seu seletor, o ponto fixo já as poda uma a uma: `$tearm`
+-(e o `$g` de um método) só com `g:m` chamado; `$c` só com `c:m`; `$tc`/`$ts` só com o seletor
+-tipado; `$s` só com `s:x`. O corpo do método continua vivo se alguma chamada direta o cita. Os
++(e o `$g` de um método) só com `g:m` chamado; `$c` só com `c:m`, ou com `tc:m` na
++classe sem `$tc`; `$tc`/`$ts` só com o seletor tipado; `$s` só com `s:x`. O corpo do método continua vivo se alguma chamada direta o cita. Os
+ adaptadores continuam compilados no bitcode do SDK (o custo é da compilação a frio, uma vez); o
+ LTO os tira do executável.
+ 
+@@ -296,7 +298,7 @@ Essas funções deixam de passar pela otimização da HIR, pela emissão e pela
+   * `Constant::Funcao`;
+   * o nome do `CallRuntime`;
+   * a tabela citada por uma alocação;
+-  * os seletores dos `CallSeletor`, com a volta do tipado.
++  * os seletores dos `CallSeletor`.
+ * **Raízes:** a entrada sintética `dartforge_entry`, que cita o que o emissor acrescenta sem
+   instrução — o `main`, os registros, as tabelas do programa, o `toString` e as vtables, a FFI,
+   os ajudantes e as raízes da fonte.

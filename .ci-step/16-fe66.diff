@@ -1,0 +1,556 @@
+diff --git a/corpus/js/830_a_library_by_two_addresses/.dart_tool/package_config.json b/corpus/js/830_a_library_by_two_addresses/.dart_tool/package_config.json
+new file mode 100644
+index 000000000..0ce743281
+--- /dev/null
++++ b/corpus/js/830_a_library_by_two_addresses/.dart_tool/package_config.json
+@@ -0,0 +1,11 @@
++{
++  "configVersion": 2,
++  "packages": [
++    {
++      "name": "pk",
++      "rootUri": "../pk/",
++      "packageUri": "lib/",
++      "languageVersion": "3.6"
++    }
++  ]
++}
+diff --git a/corpus/js/830_a_library_by_two_addresses/main.dart b/corpus/js/830_a_library_by_two_addresses/main.dart
+new file mode 100644
+index 000000000..2d86a7907
+--- /dev/null
++++ b/corpus/js/830_a_library_by_two_addresses/main.dart
+@@ -0,0 +1,47 @@
++// A file of the `lib/` of a package that a file outside it imports by its path is a library, and the one of its
++// `package:` URI is another: each has its own classes, constants, variables and parts.
++import 'package:pk/src/helper.dart' as helper;
++import 'package:pk/src/root.dart' as root;
++import 'package:pk/state.dart' as a;
++import 'package:pk/user.dart' as ua;
++
++import 'pk/lib/src/helper.dart' as helper2 show calls;
++import 'pk/lib/state.dart' as b;
++import 'pk/lib/user.dart' as ub;
++
++void check(String name, Object? Function() f) {
++  try {
++    print('$name: ${f()}');
++  } on TypeError {
++    print('$name: TypeError');
++  } catch (e) {
++    print('$name: ${e is NoSuchMethodError ? 'NoSuchMethodError' : e}');
++  }
++}
++
++void main() {
++  a.count++;
++  check('variables', () => [a.count, b.count, ua.count, ub.count]);
++  check('through a library beside it', () => [ua.bumpHere(), a.count, ub.bumpHere(), b.count]);
++  check('initializers', () => [a.first, a.log, b.log, b.first, b.log]);
++  check('parts', () => [a.WithPart().name, a.WithPart().name, b.WithPart().name, a.partCalls, b.partCalls]);
++  check('imports of the library', () => [a.helperCount(), a.helperCount(), b.helperCount(), helper.calls]);
++  check('its own import', () => helper2.calls);
++  check('the root of the package', () => root.sameLibrary);
++  final Object x = a.C<int>(), y = b.C<int>();
++  check('type tests', () => [x is a.C, x is b.C, y is a.C, y is b.C, x is b.C<int>, x is a.C<int>, x is a.C<String>]);
++  check('types', () => [x.runtimeType == y.runtimeType, a.Tint == b.Tint, a.Tint == ua.Tint, b.Tint == ub.Tint]);
++  check('names', () => [a.Tint.red, b.Tint.red]);
++  check('static members', () => [(a.C<int>()).type, a.C.made, b.C.made]);
++  check('private members', () => a.C<int>().hiddenOf(x));
++  check('private members of the other', () => a.C<int>().hiddenOf(y));
++  check('cast', () => (x as dynamic) as b.C);
++  check('constants',
++      () => [identical(a.tints, b.tints), identical(a.Tint.red, ua.Tint.red), a.Tint.red == (b.Tint.red as Object)]);
++  check(
++      'switch',
++      () =>
++          [a.nameOf(a.Tint.red), a.nameOf(b.Tint.red), a.nameOf(a.Dot()), a.nameOf(b.Dot()), b.nameOf(y), a.nameOf(y)]);
++  check('lists', () => <Object>[<a.Tint>[] is List<b.Tint>, <a.Tint>[] is List<ua.Tint>]);
++  check('functions', () => [a.bump == ua.bumpHere, a.starts == b.starts, identical(a.starts, a.starts)]);
++}
+diff --git a/corpus/js/830_a_library_by_two_addresses/pk/lib/src/helper.dart b/corpus/js/830_a_library_by_two_addresses/pk/lib/src/helper.dart
+new file mode 100644
+index 000000000..044af07f2
+--- /dev/null
++++ b/corpus/js/830_a_library_by_two_addresses/pk/lib/src/helper.dart
+@@ -0,0 +1 @@
++int calls = 0;
+diff --git a/corpus/js/830_a_library_by_two_addresses/pk/lib/src/root.dart b/corpus/js/830_a_library_by_two_addresses/pk/lib/src/root.dart
+new file mode 100644
+index 000000000..2b1dbb4a8
+--- /dev/null
++++ b/corpus/js/830_a_library_by_two_addresses/pk/lib/src/root.dart
+@@ -0,0 +1,6 @@
++// `..` stops at the root of the package: these are package:pk/state.dart.
++import '../../../../state.dart' as above;
++import '../../state.dart' as root;
++import '../state.dart' as near;
++
++bool get sameLibrary => root.Tint.red == near.Tint.red && above.C == near.C;
+diff --git a/corpus/js/830_a_library_by_two_addresses/pk/lib/src/state_part.dart b/corpus/js/830_a_library_by_two_addresses/pk/lib/src/state_part.dart
+new file mode 100644
+index 000000000..0623bf6f3
+--- /dev/null
++++ b/corpus/js/830_a_library_by_two_addresses/pk/lib/src/state_part.dart
+@@ -0,0 +1,9 @@
++part of '../state.dart';
++
++mixin Named {
++  String get name => 'named by the part ${partCalls++}';
++}
++
++int partCalls = 0;
++
++class WithPart = Object with Named;
+diff --git a/corpus/js/830_a_library_by_two_addresses/pk/lib/state.dart b/corpus/js/830_a_library_by_two_addresses/pk/lib/state.dart
+new file mode 100644
+index 000000000..d31efb3c5
+--- /dev/null
++++ b/corpus/js/830_a_library_by_two_addresses/pk/lib/state.dart
+@@ -0,0 +1,37 @@
++import 'src/helper.dart' as helper;
++
++part 'src/state_part.dart';
++
++int count = 0;
++final List<String> log = <String>[];
++final int first = starts('first');
++
++int starts(String name) {
++  log.add(name);
++  return log.length;
++}
++
++class C<T> {
++  static int made = 0;
++  final int _hidden = ++made;
++  int hiddenOf(dynamic other) => other._hidden;
++  Type get type => T;
++}
++
++enum Tint { red, blue }
++
++sealed class Shape {}
++
++class Dot extends Shape {}
++
++const C<int>? none = null;
++const List<Tint> tints = <Tint>[Tint.red];
++
++String nameOf(Object? x) => switch (x) { Tint.red => 'red', Dot() => 'dot', C<int>() => 'C<int>', _ => 'other' };
++
++extension on int {
++  int get next => this + 1;
++}
++
++int bump() => count = count.next;
++int helperCount() => ++helper.calls;
+diff --git a/corpus/js/830_a_library_by_two_addresses/pk/lib/user.dart b/corpus/js/830_a_library_by_two_addresses/pk/lib/user.dart
+new file mode 100644
+index 000000000..28d8c743c
+--- /dev/null
++++ b/corpus/js/830_a_library_by_two_addresses/pk/lib/user.dart
+@@ -0,0 +1,4 @@
++export 'state.dart' show count, Tint;
++import 'state.dart';
++
++int bumpHere() => bump();
+diff --git a/crates/dev/src/lib.rs b/crates/dev/src/lib.rs
+index e9867609a..f3f0bbec5 100644
+--- a/crates/dev/src/lib.rs
++++ b/crates/dev/src/lib.rs
+@@ -333,6 +333,7 @@ impl Session {
+         let mut sdk = SdkLayout::load(&dir, "dartdevc")?;
+         // The same environment as `compile-js`: both must emit the same JS.
+         language.apply(&mut sdk);
++        sdk.libraries_by_uri = true;
+         let mut defines = language.defines.clone();
+         defines.push(dartforge_emit_js::DEVELOPMENT_DECLARATION.into());
+         CompilationEnvironment::new(EnvironmentTarget::JavaScript, &sdk, false, &defines)?
+diff --git a/crates/dev/tests/incremental.rs b/crates/dev/tests/incremental.rs
+index 7ce599089..d54e31ef2 100644
+--- a/crates/dev/tests/incremental.rs
++++ b/crates/dev/tests/incremental.rs
+@@ -69,6 +69,12 @@ impl Project {
+         Project { tmp, dir }
+     }
+ 
++    fn write(&self, name: &str, text: &str) {
++        let path = self.dir.join(name);
++        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
++        std::fs::write(path, text).unwrap();
++    }
++
+     fn session(&self, output: &Path) -> Session {
+         let sdk = self.dir.join("sdk/lib");
+         Session::new(&self.dir.join("main.dart"), Some(&sdk), None, output).unwrap()
+@@ -109,7 +115,7 @@ fn scenario(revisions: &[(&[(&str, &str)], Expect)]) {
+     let mut session = None;
+     for (n, (files, expect)) in revisions.iter().enumerate() {
+         for (name, text) in *files {
+-            std::fs::write(p.dir.join(name), text).unwrap();
++            p.write(name, text);
+         }
+         let s = session.get_or_insert_with(|| p.session(&output));
+         for (name, _) in *files {
+@@ -763,3 +769,72 @@ fn the_warnings_are_those_of_the_libraries_compiled_again() {
+     assert_eq!(warnings("a.dart", &edited), all);
+     assert_eq!(warnings("main.dart", main), 0);
+ }
++
++/// A file of a package by its `package:` URI and by its path is two libraries,
++/// each in its module, and an edit of the file reaches both (FE66).
++#[test]
++fn an_edit_reaches_the_two_libraries_of_a_file() {
++    let main = "import 'package:p/a.dart' as a;\nimport 'lib/a.dart' as b;\n\
++                import 'lib/user.dart' as c;\n\
++                void main() { print(a.f()); print(b.f()); print(c.g()); }\n";
++    let files: &[(&str, &str)] = &[
++        (
++            ".dart_tool/package_config.json",
++            r#"{"configVersion":2,"packages":[{"name":"p","rootUri":"../","packageUri":"lib/","languageVersion":"3.6"}]}"#,
++        ),
++        ("main.dart", main),
++        (
++            "lib/a.dart",
++            "class C {}\nint n = 0;\nString f() => 'text one';\n",
++        ),
++        ("lib/user.dart", "import 'a.dart';\nString g() => f();\n"),
++    ];
++    scenario(&[
++        (files, Loaded),
++        (
++            &[(
++                "lib/a.dart",
++                "class C {}\nint n = 0;\nString f() => 'text two';\n",
++            )],
++            Kept,
++        ),
++        (
++            &[(
++                "lib/a.dart",
++                "class C { int m() => 1; }\nint n = 0;\nString f() => 'third';\nString h() => f();\n",
++            )],
++            Kept,
++        ),
++        (
++            &[(
++                "lib/a.dart",
++                "import 'user.dart';\nString f() => 'x';\nString h() => g();\n",
++            )],
++            Loaded,
++        ),
++    ]);
++
++    let p = Project::new();
++    for (name, text) in files {
++        p.write(name, text);
++    }
++    let output = p.dir.join("out");
++    let mut session = p.session(&output);
++    let with = |files: Outcome, text: &str| -> Vec<String> {
++        let files = files.unwrap().into_iter();
++        files
++            .filter(|(name, code)| name.ends_with(".js") && code.contains(text))
++            .map(|(name, _)| name)
++            .collect()
++    };
++    let modules = with(outcome(&mut session, &output).0, "text one");
++    assert_eq!(modules.len(), 2, "{modules:?}");
++    p.write(
++        "lib/a.dart",
++        "class C {}\nint n = 0;\nString f() => 'text two';\n",
++    );
++    session.file_changed(&p.dir.join("lib/a.dart"));
++    let edited = outcome(&mut session, &output).0;
++    assert!(with(edited.clone(), "text one").is_empty());
++    assert_eq!(with(edited, "text two"), modules);
++}
+diff --git a/crates/elements/src/config.rs b/crates/elements/src/config.rs
+index 5acc2394b..f40510321 100644
+--- a/crates/elements/src/config.rs
++++ b/crates/elements/src/config.rs
+@@ -52,6 +52,8 @@ pub struct PackageConfig {
+     /// phases before its own). Importing one of them stays unresolved, as in the
+     /// official `BuildStep.resolver`.
+     pub hidden: Option<Arc<std::collections::HashSet<PathBuf>>>,
++    /// [`crate::sdk::SdkLayout::libraries_by_uri`] of this load.
++    pub libraries_by_uri: bool,
+     /// [`PackageConfig::package_dirs`] by directory (the first one of each,
+     /// in their order), built on the first [`PackageConfig::package_of_file`].
+     dir_index: std::sync::OnceLock<HashMap<PathBuf, usize>>,
+@@ -427,6 +429,7 @@ impl PackageConfig {
+             generated_root,
+             generated_sources: None,
+             hidden: None,
++            libraries_by_uri: false,
+             dir_index: std::sync::OnceLock::new(),
+         })
+     }
+diff --git a/crates/elements/src/load.rs b/crates/elements/src/load.rs
+index 95e903a08..c2299c21e 100644
+--- a/crates/elements/src/load.rs
++++ b/crates/elements/src/load.rs
+@@ -500,6 +500,7 @@ fn load_lenient_(
+     };
+     package_config.generated_sources = generated_sources;
+     package_config.hidden = hidden;
++    package_config.libraries_by_uri = sdk.libraries_by_uri;
+ 
+     let (mut program, frozen, onto, reorder, previous) = match layout {
+         Layout::Plain => (Program::default(), None, None, None, None),
+@@ -940,7 +941,7 @@ fn load_lenient_(
+                             None => {
+                                 let dir = base_path.parent().unwrap_or(Path::new("."));
+                                 let p = file_of_uri(dir, &uri);
+-                                let u = canonical_file_uri(&p, &package_config);
++                                let u = file_uri(&p, &package_config);
+                                 (p, u)
+                             }
+                         };
+@@ -977,7 +978,12 @@ fn load_lenient_(
+                             };
+                             Some((Some(code), part_uri.clone()))
+                         } else {
+-                            let other = part_files.insert(canonical_part.clone(), lib_id);
++                            let file = if package_config.libraries_by_uri {
++                                PathBuf::from(&part_uri)
++                            } else {
++                                canonical_part.clone()
++                            };
++                            let other = part_files.insert(file, lib_id);
+                             other.filter(|&l| l != lib_id).map(|_| {
+                                 (
+                                     None,
+@@ -1758,7 +1764,10 @@ fn uri_on_disk(uri: &str, package_config: &PackageConfig) -> Option<String> {
+     let path = normalize(&library_path(uri, package_config)?);
+     match crate::file_name::on_disk(&path) {
+         std::borrow::Cow::Borrowed(_) => None,
+-        std::borrow::Cow::Owned(listed) => Some(canonical_file_uri(&listed, package_config)),
++        std::borrow::Cow::Owned(listed) if uri.starts_with("package:") => {
++            Some(canonical_file_uri(&listed, package_config))
++        }
++        std::borrow::Cow::Owned(listed) => Some(file_uri(&listed, package_config)),
+     }
+ }
+ 
+@@ -1839,14 +1848,30 @@ fn canonical_file_uri(canonical: &Path, package_config: &PackageConfig) -> Strin
+         let rel_str = rel.to_string_lossy().replace('\\', "/");
+         return format!("package:{name}/{rel_str}");
+     }
+-    Url::from_file_path(&canonical)
++    plain_file_uri(&canonical)
++}
++
++/// `file:///…`, whatever package the file is in.
++fn plain_file_uri(path: &Path) -> String {
++    Url::from_file_path(path)
+         .map(|u| u.to_string())
+-        .unwrap_or_else(|_| canonical.to_string_lossy().to_string())
++        .unwrap_or_else(|_| path.to_string_lossy().to_string())
++}
++
++/// The URI of the library or part at `canonical`, asked for by its path, not by
++/// a `package:` URI ([`SdkLayout::libraries_by_uri`]).
++fn file_uri(canonical: &Path, package_config: &PackageConfig) -> String {
++    if package_config.libraries_by_uri {
++        plain_file_uri(&crate::config::without_verbatim(canonical.to_path_buf()))
++    } else {
++        canonical_file_uri(canonical, package_config)
++    }
+ }
+ 
+ /// Resolves `rel` (without a scheme) against `base` (`package:x/a/b.dart`)
+-/// with text only, like `Uri.resolve`: `None` if `..` leaves the package
+-/// (then the caller resolves through the path) or if `rel` has a scheme.
++/// with text only, like `Uri.resolve`: `..` stops at the package's root (`../b.dart`
++/// in `package:x/a.dart` is `package:x/b.dart`), so that no path reaches a file
++/// outside `lib/`. `None` if `rel` has a scheme.
+ fn resolve_relative_to_package(base: &str, rel: &str) -> Option<String> {
+     if rel.contains(':') || rel.starts_with("//") {
+         return None;
+@@ -1865,7 +1890,7 @@ fn resolve_relative_to_package(base: &str, rel: &str) -> Option<String> {
+         match s {
+             "" | "." => {}
+             ".." => {
+-                segs.pop()?;
++                segs.pop();
+             }
+             s => segs.push(s),
+         }
+@@ -1945,6 +1970,7 @@ fn resolve_directive_target(
+         // original files find each other.
+         if let Some(bp) = base_path
+             && !names_a_file(uri_str)
++            && !package_config.libraries_by_uri
+         {
+             let base_uri = canonical_file_uri(bp, package_config);
+             if let Some(rest) = base_uri.strip_prefix("package:") {
+@@ -1980,7 +2006,7 @@ fn resolve_directive_target(
+             .unwrap_or(Path::new("."));
+         // Lexical, like `Uri.resolve`; a nonexistent file fails when read.
+         let canonical = file_of_uri(base, uri_str);
+-        let canonical_uri = canonical_file_uri(&canonical, package_config);
++        let canonical_uri = file_uri(&canonical, package_config);
+         // Outside `lib/` (`test/`, `web/`), the `build_runner` generated file takes
+         // the place of the missing file, with the place's URI.
+         if !crate::fs_cache::is_file(&canonical)
+@@ -2201,12 +2227,6 @@ fn part_of_names(uri: &str, part: &Unit, including: &Unit, config: &PackageConfi
+             .is_some_and(|p| same_file(&normalize(p), &normalize(path)))
+     };
+     path.is_some_and(|p| is_including(&p))
+-        || (!uri.contains(':')
+-            && !uri.starts_with('/')
+-            && part
+-                .path
+-                .as_deref()
+-                .is_some_and(|p| is_including(&p.parent().unwrap_or(Path::new(".")).join(uri))))
+ }
+ 
+ /// The error of the `part` directive that names `part_unit_id`, when that file does not
+diff --git a/crates/elements/src/sdk.rs b/crates/elements/src/sdk.rs
+index 9bd978915..ce39eb25b 100644
+--- a/crates/elements/src/sdk.rs
++++ b/crates/elements/src/sdk.rs
+@@ -132,6 +132,12 @@ pub struct SdkLayout {
+     /// for the analysis, which compares them with folder listings and with the
+     /// editor's documents. A compilation keeps the spelling of the source.
+     pub disk_names: bool,
++    /// A file of a package's `lib/` that a file outside it imports by its path
++    /// (`../lib/a.dart`) is another library than `package:p/a.dart`, with its
++    /// own classes and variables, as in `dart run`, `dart compile exe` and
++    /// `dart compile js`: on in every compilation. Off, the file is one
++    /// library: the analysis, as `dart analyze`, and the builders.
++    pub libraries_by_uri: bool,
+ }
+ 
+ /// Command-line language options: `--language-version x.y` (the current
+@@ -283,6 +289,7 @@ impl SdkLayout {
+             user_import_errors: HashMap::new(),
+             refuses_private_imports: false,
+             disk_names: false,
++            libraries_by_uri: false,
+         })
+     }
+ 
+@@ -372,6 +379,7 @@ impl SdkLayout {
+             user_import_errors: HashMap::new(),
+             refuses_private_imports: false,
+             disk_names: false,
++            libraries_by_uri: false,
+         })
+     }
+ 
+@@ -410,6 +418,7 @@ impl SdkLayout {
+             .ok_or_else(|| format!("{target}.base missing in {}", path.display()))?;
+         let mut sdk = Self::load(lib_dir, base)?;
+         sdk.refuses_private_imports = true;
++        sdk.libraries_by_uri = true;
+         // A target may change whole library entries of its base (another set
+         // of patches, `supported: false`), add libraries its platform has and
+         // the base does not (`"new": true`, the WebAssembly target's JavaScript
+diff --git a/crates/elements/tests/unit_tests.rs b/crates/elements/tests/unit_tests.rs
+index 821408a93..a40bbb65f 100644
+--- a/crates/elements/tests/unit_tests.rs
++++ b/crates/elements/tests/unit_tests.rs
+@@ -795,6 +795,88 @@ fn part_of_in_a_file_with_two_package_names() {
+     }
+ }
+ 
++/// `package:p/a.dart` and the file `lib/a.dart` asked for by its path are one
++/// library for the analysis and two in a compilation (FE66);
++/// in a library of a package, `..` stops at the root of the package (FE67).
++#[test]
++fn a_file_of_a_package_by_two_addresses() {
++    let tmp = tempdir().unwrap();
++    let mut sdk = empty_sdk(tmp.path());
++    let proj = tmp.path().canonicalize().unwrap().join("proj");
++    fs::create_dir_all(proj.join("lib/src")).unwrap();
++    fs::create_dir_all(proj.join("bin")).unwrap();
++    fs::create_dir_all(proj.join(".dart_tool")).unwrap();
++    let config = proj.join(".dart_tool/package_config.json");
++    let write = |path: &str, text: &str| fs::write(proj.join(path), text).unwrap();
++    write(
++        ".dart_tool/package_config.json",
++        r#"{"configVersion":2,"packages":[{"name":"p","rootUri":"../","packageUri":"lib/","languageVersion":"3.6"}]}"#,
++    );
++    write("lib/a.dart", "import 'src/b.dart';\npart 'src/p.dart';\n");
++    write("lib/src/p.dart", "part of '../a.dart';\nclass P {}\n");
++    write("lib/src/b.dart", "class B {}\n");
++    write("lib/src/c.dart", "import '../../src/b.dart';\n");
++    write(
++        "bin/main.dart",
++        "import 'package:p/a.dart';\nimport '../lib/a.dart' as a;\nimport 'package:p/src/c.dart';\n",
++    );
++    let mut names = Interner::new();
++    let mut uris = |entry: &str, sdk: &SdkLayout| {
++        let entry = proj.join(entry);
++        let (program, errors) =
++            dartforge_elements::load::load_lenient(&entry, sdk, Some(&config), &mut names);
++        let root = url::Url::from_directory_path(&proj).unwrap().to_string();
++        let uris = program.libraries.iter().skip(1);
++        let mut uris: Vec<_> = uris.map(|l| l.uri.replace(&root, "/")).collect();
++        uris.sort();
++        (uris, errors.len())
++    };
++    let one = [
++        "/bin/main.dart",
++        "package:p/a.dart",
++        "package:p/src/b.dart",
++        "package:p/src/c.dart",
++    ];
++    let two = [
++        &["/bin/main.dart", "/lib/a.dart", "/lib/src/b.dart"],
++        &one[1..],
++    ]
++    .concat();
++    assert_eq!(
++        uris("bin/main.dart", &sdk),
++        (one.map(str::to_string).to_vec(), 0)
++    );
++    sdk.libraries_by_uri = true;
++    let two: Vec<_> = two.into_iter().map(str::to_string).collect();
++    assert_eq!(uris("bin/main.dart", &sdk), (two, 0));
++    // The entry inside `lib/` is the library of the package.
++    let entry = ["package:p/a.dart", "package:p/src/b.dart"].map(str::to_string);
++    assert_eq!(uris("lib/a.dart", &sdk), (entry.to_vec(), 0));
++    // The generated files too, and what they import beside them.
++    let generated = ".dart_tool/build/generated/p";
++    fs::create_dir_all(proj.join(generated).join("lib")).unwrap();
++    write(&format!("{generated}/lib/g.dart"), "import 'src/b.dart';\n");
++    write(
++        "bin/main.dart",
++        "import 'package:p/g.dart';\nimport '../lib/g.dart' as g;\n",
++    );
++    let expected = [
++        "/bin/main.dart",
++        "/lib/g.dart",
++        "/lib/src/b.dart",
++        "package:p/g.dart",
++        "package:p/src/b.dart",
++    ];
++    assert_eq!(
++        uris("bin/main.dart", &sdk),
++        (expected.map(str::to_string).to_vec(), 0)
++    );
++    // `package:p/src/d.dart` with `../lib/a.dart` asks for `lib/lib/a.dart`.
++    write("lib/src/d.dart", "import '../../lib/a.dart';\n");
++    write("bin/main.dart", "import 'package:p/src/d.dart';\n");
++    assert_eq!(uris("bin/main.dart", &sdk).1, 1);
++}
++
+ /// A directive names a file with a `file:` address or with escapes, as in the
+ /// VM and in dart2js, and every spelling is one library (FE64).
+ #[test]
+diff --git a/crates/emit_js/src/lib.rs b/crates/emit_js/src/lib.rs
+index ed4af84b7..5810ca107 100644
+--- a/crates/emit_js/src/lib.rs
++++ b/crates/emit_js/src/lib.rs
+@@ -957,6 +957,7 @@ pub fn compile_with_options<R>(
+     };
+     let mut sdk = SdkLayout::load(&sdk_dir, "dartdevc")?;
+     language.apply(&mut sdk);
++    sdk.libraries_by_uri = true;
+     dartforge_elements::environment::CompilationEnvironment::new(
+         dartforge_elements::environment::EnvironmentTarget::JavaScript,
+         &sdk,
