@@ -122,6 +122,30 @@ fn newly_published_assignment_respects_comment_and_option_ignores() {
     }
 }
 
+/// A member that an extension type declares has no constant value, also when the
+/// type that it implements has one of the same name (FE82).
+#[test]
+fn a_member_of_an_extension_type_in_a_constant_is_reported() {
+    let fixture = Fixture::new(
+        "extension type const E(int i) {\n  E operator -(E o) => o;\n  E get next => this;\n}\n\
+         const a = E(1) - E(2);\nconst b = E(1).next;\nconst c = E(1);\n",
+    );
+    let found = report(&fixture.analyze(false));
+    let found: Vec<(&str, u64)> = (found["diagnostics"].as_array().unwrap().iter())
+        .map(|d| {
+            let line = &d["location"]["range"]["start"]["line"];
+            (d["code"].as_str().unwrap(), line.as_u64().unwrap())
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("const_eval_extension_type_method", 5),
+            ("const_eval_extension_type_method", 6),
+        ]
+    );
+}
+
 #[test]
 fn cannot_ignore_keeps_the_published_assignment_error() {
     let f = Fixture::new(

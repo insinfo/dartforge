@@ -87,6 +87,7 @@ conflicting_method_and_field
 conflicting_type_variable_and_container
 conflicting_type_variable_and_member
 const_eval_extension_method
+const_eval_extension_type_method
 const_eval_for_element
 const_eval_throws_idbze
 const_eval_type_bool_int
