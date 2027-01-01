@@ -1127,22 +1127,35 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         list: SymbolId,
         counter: SymbolId,
     ) -> bool {
-        let mut declared_set: std::collections::HashSet<SymbolId> = [counter].into_iter().collect();
-        self.statement_without_calls(ast, body, list, &mut declared_set)
+        self.statement_without_calls(ast, body, list, &mut vec![counter])
     }
 
+    /// `inner`: the counter and the variables of the body whose scope is open
+    /// at `s`, from the outermost to the innermost.
     fn statement_without_calls(
         &self,
         ast: &ast::Ast,
         s: StmtId,
         list: SymbolId,
-        declared_set: &mut std::collections::HashSet<SymbolId>,
+        inner: &mut Vec<SymbolId>,
     ) -> bool {
+        // What a statement declares ends with its block, or with the branch of an `if`.
+        let scope = |s: StmtId, inner: &mut Vec<SymbolId>| {
+            let open = inner.len();
+            let ok = self.statement_without_calls(ast, s, list, inner);
+            inner.truncate(open);
+            ok
+        };
         match &ast.stmt(s).kind {
-            StmtKind::Block(ss) => ss
-                .iter()
-                .all(|&x| self.statement_without_calls(ast, x, list, declared_set)),
-            StmtKind::Expression(e) => self.expression_without_calls(ast, *e, list, declared_set),
+            StmtKind::Block(ss) => {
+                let open = inner.len();
+                let ok = ss
+                    .iter()
+                    .all(|&x| self.statement_without_calls(ast, x, list, inner));
+                inner.truncate(open);
+                ok
+            }
+            StmtKind::Expression(e) => self.expression_without_calls(ast, *e, list, inner),
             StmtKind::Variables(l) => {
                 if l.late {
                     return false;
@@ -1150,9 +1163,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 l.variables.iter().all(|v| {
                     let ok = v
                         .initializer
-                        .is_none_or(|e| self.expression_without_calls(ast, e, list, declared_set))
+                        .is_none_or(|e| self.expression_without_calls(ast, e, list, inner))
                         && self.scalar(self.ctx.local_type(self.unit_id, v.name.span.start));
-                    declared_set.insert(v.name.sym);
+                    inner.push(v.name.sym);
                     ok
                 })
             }
@@ -1162,10 +1175,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 else_,
                 ..
             } => {
-                self.expression_without_calls(ast, *condition, list, declared_set)
-                    && self.statement_without_calls(ast, *then, list, declared_set)
-                    && else_
-                        .is_none_or(|x| self.statement_without_calls(ast, x, list, declared_set))
+                self.expression_without_calls(ast, *condition, list, inner)
+                    && scope(*then, inner)
+                    && else_.is_none_or(|x| scope(x, inner))
             }
             StmtKind::Break(None) | StmtKind::Continue(None) => true,
             _ => false,
@@ -1184,16 +1196,29 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         ast: &ast::Ast,
         e: ExprId,
         list: SymbolId,
-        declared_set: &std::collections::HashSet<SymbolId>,
+        inner: &[SymbolId],
     ) -> bool {
         use super::typed_items::Indexable;
         let ty = |x: ExprId| self.ctx.get_type(self.unit_id, x);
-        let local =
-            |n: &ast::Name| declared_set.contains(&n.sym) || self.lookup_local(n.sym).is_some();
+        // The variable that the identifier `x` reads or writes, if that runs no
+        // code. What `x` names is the element it resolved to: the getter
+        // or setter of a library, class or extension may have the name of a
+        // variable whose scope has ended. A local is then the one declared
+        // innermost; the initializer of a `late` one runs in the first read.
+        let local = |x: ExprId, n: &ast::Name| {
+            use dartforge_types::resolved::Resolved;
+            matches!(
+                self.ctx.get_resolved(self.unit_id, x),
+                Some(Resolved::Local(_) | Resolved::Parameter { .. })
+            ) && (inner.contains(&n.sym)
+                || self.lookup_local(n.sym).is_some_and(|l| l.late.is_none()))
+        };
+        let is_list =
+            |x: ExprId, n: &ast::Name| n.sym == list && !inner.contains(&n.sym) && local(x, n);
         // The list itself, or one from `dart:typed_data`.
         let list_ok = |x: ExprId| match &ast.expr(x).kind {
-            ExprKind::Identifier(n) if n.sym == list => true,
-            ExprKind::Identifier(n) if local(n) => {
+            ExprKind::Identifier(n) if is_list(x, n) => true,
+            ExprKind::Identifier(n) if local(x, n) => {
                 matches!(
                     self.indexable(ty(x)),
                     Some(Indexable::Typed(_) | Indexable::Simd { .. })
@@ -1201,14 +1226,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             _ => false,
         };
-        let sub = |x: ExprId| self.expression_without_calls(ast, x, list, declared_set);
+        let sub = |x: ExprId| self.expression_without_calls(ast, x, list, inner);
         // The operator, the index or the `length` of an extension is a call.
         if self.accesses_extension(ast, e) {
             return false;
         }
         match &ast.expr(e).kind {
             ExprKind::Int(_) | ExprKind::Double(_) | ExprKind::Bool(_) => true,
-            ExprKind::Identifier(n) => local(n) && (self.scalar(ty(e)) || n.sym == list),
+            ExprKind::Identifier(n) => local(e, n) && (self.scalar(ty(e)) || is_list(e, n)),
             ExprKind::Parenthesized(x) => sub(*x),
             ExprKind::Binary { op, left, right } => {
                 !matches!(op, ast::BinaryOp::IfNull)
@@ -1237,7 +1262,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let target_ok = match &ast.expr(*target).kind {
                     // The type of the target of an assignment stays on the
                     // assignment itself (that of the result: the local's, in `s += x`).
-                    ExprKind::Identifier(n) => local(n) && self.scalar(ty(e)),
+                    ExprKind::Identifier(n) => local(*target, n) && self.scalar(ty(e)),
                     ExprKind::Index {
                         target: t,
                         index,
@@ -1948,4 +1973,107 @@ fn versioning_disabled() -> bool {
     *OFF.get_or_init(|| {
         std::env::var_os("DARTFORGE_NO_TYPED_VERSIONING").is_some_and(|v| !v.is_empty() && v != "0")
     })
+}
+
+#[cfg(test)]
+mod proved_loop_tests {
+    use crate::context::Context;
+    use dartforge_intern::Interner;
+    use dartforge_types::table::{CoreTypes, TypeTable};
+
+    /// Each loop over `xs` has the number 987654 once in its body, which is emitted
+    /// twice when nothing in the loop can change the list (the iterations that
+    /// read the length and the data once, and the general ones).
+    const LOOPS: &str = r#"
+import 'dart:typed_data';
+
+Object? sink;
+int get size => 1;
+set size(int v) {}
+
+// The body calls nothing.
+int keepsParameter(List<int> xs, int size) { var s = 0; for (var i = 0; i < xs.length; i++) { s += size + 987654; s += xs[i]; } return s; }
+int keepsLocals(List<int> xs) { var s = 0; final k = 3; for (var i = 0; i < xs.length; i++) { final a = xs[i] + k; { var b = a; b += 987654; s += b; } s += a; } return s; }
+int keepsSiblings(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (i > 2) { var a = 1; s += a; } else { var a = 987654; s -= a; } s += xs.length; } return s; }
+double keepsTyped(List<int> xs, Float64List t) { var s = 0.0; for (var i = 0; i < xs.length; i++) { s += t[0] + t.length + 987654; } return s; }
+int keepsShadow(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { s += xs[i]; if (i > 2) { var xs = 987654; s += xs; } s += xs[i]; } return s; }
+int keepsWrites(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { xs[i] = 987654; if (i == 5) break; if (i == 7) continue; s++; } return s; }
+T keepsGeneric<T>(List<int> xs, T v) { var s = 0; for (var i = 0; i < xs.length; i++) { s += xs[i] + 987654; } sink = s; return v; }
+class K { int own = 0; K(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { s += xs[i] + 987654; } own = s; }
+  int keepsMethod(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { s += xs[i] + 987654; } return s; }
+  int get count => 1;
+  int callsMember(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (i > 9) { var count = 0; s += count; } s += count + 987654; } return s; } }
+int Function(List<int>) keepsClosure() => (xs) { var s = 0; for (var i = 0; i < xs.length; i++) { s += xs[i] + 987654; } return s; };
+
+// The body calls `size`, or the initializer of a `late` variable.
+int callsGetter(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { s += size + 987654; } return s; }
+int callsAfterBlock(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { { var size = 0; s += size; } s += size + 987654; } return s; }
+int callsInElse(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (i > 9) { var size = 0; s += size; } else { s += size + 987654; } } return s; }
+int callsSetter(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (i > 9) { var size = 0; s += size; } size = 987654; } return s; }
+int callsInitializer(List<int> xs) { var s = 0; late int k = size; for (var i = 0; i < xs.length; i++) { s += k + 987654; } return s; }
+
+void main() {
+  sink = [keepsParameter([1], 2), keepsLocals([1]), keepsSiblings([1]), keepsTyped([1], Float64List(1)), keepsShadow([1]), keepsWrites([1])];
+  sink = [keepsGeneric([1], 2), K([1]).keepsMethod([1]), K([1]).callsMember([1]), keepsClosure()([1])];
+  sink = [callsGetter([1]), callsAfterBlock([1]), callsInElse([1]), callsSetter([1]), callsInitializer([1])];
+}
+"#;
+
+    #[test]
+    fn a_loop_is_proved_by_what_its_names_resolve_to() {
+        let run = || {
+            let dir = tempfile::tempdir().unwrap();
+            let entry = dir.path().join("main.dart");
+            std::fs::write(&entry, LOOPS).unwrap();
+            let sdk = crate::sdk_module::load_native_sdk(crate::sdk_tests()).unwrap();
+            let mut interner = Interner::new();
+            let (program, diags) =
+                dartforge_elements::load::load_lenient(&entry, &sdk, None, &mut interner);
+            assert!(diags.is_empty(), "{diags:?}");
+            let mut table = TypeTable::new();
+            let core = CoreTypes::init(&mut table, &program, &interner);
+            let (mut outline, diags) =
+                dartforge_types::resolve_outline(&program, &interner, &mut table, &core);
+            let (bodies, body_diags) = dartforge_types::infer_program_bodies(
+                &program,
+                &interner,
+                &mut table,
+                &core,
+                &mut outline,
+            );
+            for d in diags.iter().chain(&body_diags) {
+                assert!(
+                    !dartforge_types::codes::is_compile_error(&d.message),
+                    "{d:?}"
+                );
+            }
+            let te = crate::erasure::compute(&program, &outline, &mut table);
+            let mut ctx = Context::new(&program, &interner, &table, &core, &outline, &bodies);
+            ctx.te = te;
+            let m = crate::lower::lower_program(&ctx);
+            assert!(m.errors.is_empty(), "{:?}", m.errors);
+            let mut seen = Vec::new();
+            for f in &m.functions {
+                let bodies = f
+                    .blocks
+                    .iter()
+                    .flat_map(|b| &b.instructions)
+                    .filter(|i| format!("{i:?}").contains("987654"))
+                    .count();
+                if bodies > 0 {
+                    let keeps = !f.symbol.contains("calls");
+                    seen.push((f.symbol.clone(), bodies, if keeps { 2 } else { 1 }));
+                }
+            }
+            assert_eq!(seen.len(), 16, "{seen:?}");
+            let wrong: Vec<_> = seen.iter().filter(|(_, n, want)| n != want).collect();
+            assert!(wrong.is_empty(), "{wrong:?}");
+        };
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(run)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 }

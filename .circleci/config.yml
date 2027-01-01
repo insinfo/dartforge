@@ -195,6 +195,20 @@ jobs:
           name: The programs of the change against the VM
           no_output_timeout: 30m
           command: bash scripts/short-corpus.sh
+      - run:
+          name: The code of the loops before and after
+          when: always
+          no_output_timeout: 60m
+          command: bash scripts/same-code.sh
+      - store_artifacts:
+          path: same-code
+      - run:
+          name: The proved loops and the never negative locals
+          when: always
+          no_output_timeout: 40m
+          command: |
+            cargo test --locked --release -p dartforge-emit-native --lib proved_loop
+            cargo test --locked --release -p dartforge-emit-js-production --test ssa --test production_forms --test positive_counter_modulo -- --include-ignored
       - store_artifacts:
           path: short-reports
 
