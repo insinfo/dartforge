@@ -69,6 +69,12 @@ impl Project {
         Project { tmp, dir }
     }
 
+    fn write(&self, name: &str, text: &str) {
+        let path = self.dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
     fn session(&self, output: &Path) -> Session {
         let sdk = self.dir.join("sdk/lib");
         Session::new(&self.dir.join("main.dart"), Some(&sdk), None, output).unwrap()
@@ -109,7 +115,7 @@ fn scenario(revisions: &[(&[(&str, &str)], Expect)]) {
     let mut session = None;
     for (n, (files, expect)) in revisions.iter().enumerate() {
         for (name, text) in *files {
-            std::fs::write(p.dir.join(name), text).unwrap();
+            p.write(name, text);
         }
         let s = session.get_or_insert_with(|| p.session(&output));
         for (name, _) in *files {
@@ -762,4 +768,73 @@ fn the_warnings_are_those_of_the_libraries_compiled_again() {
     let edited = a.replace("return 1", "return 2");
     assert_eq!(warnings("a.dart", &edited), all);
     assert_eq!(warnings("main.dart", main), 0);
+}
+
+/// A file of a package by its `package:` URI and by its path is two libraries,
+/// each in its module, and an edit of the file reaches both (FE66).
+#[test]
+fn an_edit_reaches_the_two_libraries_of_a_file() {
+    let main = "import 'package:p/a.dart' as a;\nimport 'lib/a.dart' as b;\n\
+                import 'lib/user.dart' as c;\n\
+                void main() { print(a.f()); print(b.f()); print(c.g()); }\n";
+    let files: &[(&str, &str)] = &[
+        (
+            ".dart_tool/package_config.json",
+            r#"{"configVersion":2,"packages":[{"name":"p","rootUri":"../","packageUri":"lib/","languageVersion":"3.6"}]}"#,
+        ),
+        ("main.dart", main),
+        (
+            "lib/a.dart",
+            "class C {}\nint n = 0;\nString f() => 'text one';\n",
+        ),
+        ("lib/user.dart", "import 'a.dart';\nString g() => f();\n"),
+    ];
+    scenario(&[
+        (files, Loaded),
+        (
+            &[(
+                "lib/a.dart",
+                "class C {}\nint n = 0;\nString f() => 'text two';\n",
+            )],
+            Kept,
+        ),
+        (
+            &[(
+                "lib/a.dart",
+                "class C { int m() => 1; }\nint n = 0;\nString f() => 'third';\nString h() => f();\n",
+            )],
+            Kept,
+        ),
+        (
+            &[(
+                "lib/a.dart",
+                "import 'user.dart';\nString f() => 'x';\nString h() => g();\n",
+            )],
+            Loaded,
+        ),
+    ]);
+
+    let p = Project::new();
+    for (name, text) in files {
+        p.write(name, text);
+    }
+    let output = p.dir.join("out");
+    let mut session = p.session(&output);
+    let with = |files: Outcome, text: &str| -> Vec<String> {
+        let files = files.unwrap().into_iter();
+        files
+            .filter(|(name, code)| name.ends_with(".js") && code.contains(text))
+            .map(|(name, _)| name)
+            .collect()
+    };
+    let modules = with(outcome(&mut session, &output).0, "text one");
+    assert_eq!(modules.len(), 2, "{modules:?}");
+    p.write(
+        "lib/a.dart",
+        "class C {}\nint n = 0;\nString f() => 'text two';\n",
+    );
+    session.file_changed(&p.dir.join("lib/a.dart"));
+    let edited = outcome(&mut session, &output).0;
+    assert!(with(edited.clone(), "text one").is_empty());
+    assert_eq!(with(edited, "text two"), modules);
 }

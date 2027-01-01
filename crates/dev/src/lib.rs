@@ -333,6 +333,7 @@ impl Session {
         let mut sdk = SdkLayout::load(&dir, "dartdevc")?;
         // The same environment as `compile-js`: both must emit the same JS.
         language.apply(&mut sdk);
+        sdk.libraries_by_uri = true;
         let mut defines = language.defines.clone();
         defines.push(dartforge_emit_js::DEVELOPMENT_DECLARATION.into());
         CompilationEnvironment::new(EnvironmentTarget::JavaScript, &sdk, false, &defines)?

@@ -957,6 +957,7 @@ pub fn compile_with_options<R>(
     };
     let mut sdk = SdkLayout::load(&sdk_dir, "dartdevc")?;
     language.apply(&mut sdk);
+    sdk.libraries_by_uri = true;
     dartforge_elements::environment::CompilationEnvironment::new(
         dartforge_elements::environment::EnvironmentTarget::JavaScript,
         &sdk,

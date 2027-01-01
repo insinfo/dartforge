@@ -3216,6 +3216,11 @@ mod index_refresh_tests {
                     "rootUri": "../../project/",
                     "packageUri": "lib/",
                     "languageVersion": "3.6"
+                }, {
+                    "name": "other",
+                    "rootUri": "../",
+                    "packageUri": "lib/",
+                    "languageVersion": "3.6"
                 }]
             }))
             .unwrap(),
@@ -3263,7 +3268,11 @@ mod index_refresh_tests {
             Some((uri_a, Span { start: 4, end: 10 }))
         );
         // From the dependency's own root, the caller is a frozen package.
-        // Changing the declaration kind must keep that external use too.
+        // Changing the declaration kind must keep that external use too. There
+        // the caller is `package:example/b.dart`, and `..` stops at its `lib/`.
+        let caller = "import 'package:other/a.dart'; final value = target;";
+        std::fs::write(&b, caller).unwrap();
+        documents.update(&uri_b, 2, caller.to_string());
         let uri_a = url::Url::from_file_path(&a).unwrap().to_string();
         let index =
             crate::reference_index::build(analyzer.sdk.as_ref().unwrap(), &documents, &uri_a)

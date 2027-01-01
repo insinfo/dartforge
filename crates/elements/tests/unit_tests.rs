@@ -795,6 +795,88 @@ fn part_of_in_a_file_with_two_package_names() {
     }
 }
 
+/// `package:p/a.dart` and the file `lib/a.dart` asked for by its path are one
+/// library for the analysis and two in a compilation (FE66);
+/// in a library of a package, `..` stops at the root of the package (FE67).
+#[test]
+fn a_file_of_a_package_by_two_addresses() {
+    let tmp = tempdir().unwrap();
+    let mut sdk = empty_sdk(tmp.path());
+    let proj = tmp.path().canonicalize().unwrap().join("proj");
+    fs::create_dir_all(proj.join("lib/src")).unwrap();
+    fs::create_dir_all(proj.join("bin")).unwrap();
+    fs::create_dir_all(proj.join(".dart_tool")).unwrap();
+    let config = proj.join(".dart_tool/package_config.json");
+    let write = |path: &str, text: &str| fs::write(proj.join(path), text).unwrap();
+    write(
+        ".dart_tool/package_config.json",
+        r#"{"configVersion":2,"packages":[{"name":"p","rootUri":"../","packageUri":"lib/","languageVersion":"3.6"}]}"#,
+    );
+    write("lib/a.dart", "import 'src/b.dart';\npart 'src/p.dart';\n");
+    write("lib/src/p.dart", "part of '../a.dart';\nclass P {}\n");
+    write("lib/src/b.dart", "class B {}\n");
+    write("lib/src/c.dart", "import '../../src/b.dart';\n");
+    write(
+        "bin/main.dart",
+        "import 'package:p/a.dart';\nimport '../lib/a.dart' as a;\nimport 'package:p/src/c.dart';\n",
+    );
+    let mut names = Interner::new();
+    let mut uris = |entry: &str, sdk: &SdkLayout| {
+        let entry = proj.join(entry);
+        let (program, errors) =
+            dartforge_elements::load::load_lenient(&entry, sdk, Some(&config), &mut names);
+        let root = url::Url::from_directory_path(&proj).unwrap().to_string();
+        let uris = program.libraries.iter().skip(1);
+        let mut uris: Vec<_> = uris.map(|l| l.uri.replace(&root, "/")).collect();
+        uris.sort();
+        (uris, errors.len())
+    };
+    let one = [
+        "/bin/main.dart",
+        "package:p/a.dart",
+        "package:p/src/b.dart",
+        "package:p/src/c.dart",
+    ];
+    let two = [
+        &["/bin/main.dart", "/lib/a.dart", "/lib/src/b.dart"],
+        &one[1..],
+    ]
+    .concat();
+    assert_eq!(
+        uris("bin/main.dart", &sdk),
+        (one.map(str::to_string).to_vec(), 0)
+    );
+    sdk.libraries_by_uri = true;
+    let two: Vec<_> = two.into_iter().map(str::to_string).collect();
+    assert_eq!(uris("bin/main.dart", &sdk), (two, 0));
+    // The entry inside `lib/` is the library of the package.
+    let entry = ["package:p/a.dart", "package:p/src/b.dart"].map(str::to_string);
+    assert_eq!(uris("lib/a.dart", &sdk), (entry.to_vec(), 0));
+    // The generated files too, and what they import beside them.
+    let generated = ".dart_tool/build/generated/p";
+    fs::create_dir_all(proj.join(generated).join("lib")).unwrap();
+    write(&format!("{generated}/lib/g.dart"), "import 'src/b.dart';\n");
+    write(
+        "bin/main.dart",
+        "import 'package:p/g.dart';\nimport '../lib/g.dart' as g;\n",
+    );
+    let expected = [
+        "/bin/main.dart",
+        "/lib/g.dart",
+        "/lib/src/b.dart",
+        "package:p/g.dart",
+        "package:p/src/b.dart",
+    ];
+    assert_eq!(
+        uris("bin/main.dart", &sdk),
+        (expected.map(str::to_string).to_vec(), 0)
+    );
+    // `package:p/src/d.dart` with `../lib/a.dart` asks for `lib/lib/a.dart`.
+    write("lib/src/d.dart", "import '../../lib/a.dart';\n");
+    write("bin/main.dart", "import 'package:p/src/d.dart';\n");
+    assert_eq!(uris("bin/main.dart", &sdk).1, 1);
+}
+
 /// A directive names a file with a `file:` address or with escapes, as in the
 /// VM and in dart2js, and every spelling is one library (FE64).
 #[test]
