@@ -8317,7 +8317,7 @@ impl Heap {
         if !arc.check {
             arc.state.publish_pages();
         }
-        let reached_set = self.reachable_by_tracing();
+        let reached_set = self.reachable_by_tracing(Vec::new());
         for &x in &reached_set {
             arc.state
                 .register_live_at(x, arc_geometry(&self.objects, x));
@@ -8386,10 +8386,73 @@ impl Heap {
         }
     }
 
-    /// The objects of the space reachable from the roots, with the ephemeron rule
-    /// (the value when the holder and the key are reached), without marks.
-    fn reachable_by_tracing(&self) -> Vec<Ref> {
-        let mut stack = Vec::new();
+    /// The live objects with an owner that is no edge of the heap: the count less the
+    /// occurrences in the live objects and in the counted ephemeron entries. In the
+    /// real ARC this is where the code's tokens appear, because neither the shadow
+    /// stack is a root there ([`Self::root_list`]) nor an inventory names them
+    /// ([`Self::code_inventory`]). An occurrence this does not explain only keeps its
+    /// target alive; a negative rest means a count is wrong, and stops the program as
+    /// in the cycle round (`ArcHeapState::collect_cycles`).
+    ///
+    /// Called in the drain after the zeros, when the snapshots and the ephemeron
+    /// entries are counted and the dead young objects have released their edges.
+    fn externally_owned(&mut self, arc: &mut HeapArc) -> Vec<Ref> {
+        let live = self.arc_live_handles(arc);
+        let HeapArc {
+            state, ephemerons, ..
+        } = arc;
+        let mut rest: crate::hash::HashMap<Ref, i64> = crate::hash::HashMap::default();
+        rest.reserve(live.len());
+        let mut owned = Vec::new();
+        for &h in &live {
+            let Some(m) = state.meta(h) else {
+                continue;
+            };
+            match m.state {
+                crate::arc::ArcState::Dead => {}
+                crate::arc::ArcState::Live if !m.immortal && !m.conditionally_protected => {
+                    rest.insert(h, m.rc as i64);
+                }
+                // Its death is not the count's to decide, and its edges hold.
+                _ => owned.push(h),
+            }
+        }
+        let mut leave = |v: Ref| {
+            if smi::e_handle(v)
+                && let Some(n) = rest.get_mut(&v)
+            {
+                *n -= 1;
+            }
+        };
+        // The walk of the audit and of the cycle round, so that the three agree on what
+        // an occurrence is. A dead object released its own.
+        let graph = HeapGraph {
+            heap: self,
+            ephemerons,
+        };
+        for &h in &live {
+            if state
+                .meta(h)
+                .is_some_and(|m| m.state != crate::arc::ArcState::Dead)
+            {
+                crate::arc::ArcGraph::edges(&graph, h, &mut leave);
+            }
+        }
+        for (h, n) in rest {
+            if n < 0 {
+                arc_failure(crate::arc::ArcError::NegativeTrial(h));
+            }
+            if n > 0 {
+                owned.push(h);
+            }
+        }
+        owned
+    }
+
+    /// The objects of the space reachable from the roots and from `stack`, with the
+    /// ephemeron rule (the value when the holder and the key are reached), without
+    /// marks.
+    fn reachable_by_tracing(&self, mut stack: Vec<Ref>) -> Vec<Ref> {
         self.root_list(&mut stack);
         let mut seen: crate::hash::HashSet<Ref> = crate::hash::HashSet::default();
         let mut out = Vec::new();
@@ -8406,13 +8469,12 @@ impl Heap {
                 // SAFETY: the positions are body words of a live block.
                 self.visit_strong_references(h, &mut |v| stack.push(v));
             }
-            let reached = |h: &Ref| {
-                !smi::e_handle(*h)
-                    || seen.contains(h)
-                    || (is_object(*h) && self.space_block(*h).is_none())
-            };
+            // One question for the three: what lies outside the space (a boxed `true`)
+            // is always reached, and a value asked otherwise would come back for ever.
+            let reached =
+                |h: &Ref| !smi::e_handle(*h) || seen.contains(h) || self.space_block(*h).is_none();
             for (p, (k, v)) in &self.ephemerons {
-                if reached(p) && reached(k) && smi::e_handle(*v) && !seen.contains(v) {
+                if reached(p) && reached(k) && !reached(v) {
                     stack.push(*v);
                 }
             }
@@ -8490,10 +8552,18 @@ impl Heap {
     /// entry and releases the value).
     ///
     /// Under the nursery, `L` is the mark bitmap ([`Self::mark_reachable`]); under pure
-    /// ARC, whose drain reads the marks of the young objects, a hash set.
+    /// ARC, whose drain reads the marks of the young objects, a hash set. In the real
+    /// ARC the objects only the code's tokens hold are roots too
+    /// ([`Self::externally_owned`]).
     fn arc_fixpoint(&mut self, arc: &mut HeapArc) {
         let (l, reached) = if arc.pure {
-            let l: crate::hash::HashSet<Ref> = self.reachable_by_tracing().into_iter().collect();
+            let owned = if self.prompt_death && !self.code_inventory() {
+                self.externally_owned(arc)
+            } else {
+                Vec::new()
+            };
+            let l: crate::hash::HashSet<Ref> =
+                self.reachable_by_tracing(owned).into_iter().collect();
             let n = l.len();
             (Some(l), n)
         } else {
@@ -11819,6 +11889,13 @@ mod prompt_death_tests {
         heap.arc_settle();
     }
 
+    /// `holder` becomes a `WeakProperty` of `key` and `value`.
+    fn ephemeron(heap: &mut Heap, holder: Ref, key: Ref, value: Ref) {
+        heap.ephemerons.insert(holder, (key, value));
+        heap.arc_observe(holder, arc_word::EPHEMERON);
+        heap.arc_observe(key, arc_word::EPHEMERON);
+    }
+
     #[test]
     fn last_token_release_kills_at_once_and_clears_the_weak_reference() {
         let mut heap = heap_prompt();
@@ -12210,5 +12287,103 @@ mod prompt_death_tests {
         );
         heap.collect();
         assert!(!heap.is_live_object(a) && !heap.is_live_object(b));
+    }
+
+    /// [`heap_prompt`], and the same with the audit, whose inventory of tokens replaces
+    /// [`Heap::externally_owned`].
+    fn heaps_prompt() -> [Heap; 2] {
+        let plain = heap_prompt();
+        let mut audited = heap_prompt();
+        audited.arc.as_mut().unwrap().check = true;
+        [plain, audited]
+    }
+
+    /// The full collection with a live ephemeron decides by reachability: what only a
+    /// code token holds is a root, with all it reaches.
+    #[test]
+    fn full_collection_with_an_ephemeron_keeps_what_only_the_code_holds() {
+        for mut heap in heaps_prompt() {
+            let holder = owned(&mut heap, 1);
+            let key = owned(&mut heap, 1);
+            let value = owned(&mut heap, 1);
+            let parent = owned(&mut heap, 1);
+            let child = owned(&mut heap, 1);
+            heap.set_field(parent, 0, child, true);
+            release(&mut heap, child);
+            ephemeron(&mut heap, holder, key, value);
+            heap.collect();
+            release(&mut heap, value);
+            heap.collect();
+            for h in [holder, key, value, parent, child] {
+                assert!(!dead(&heap, h));
+            }
+            assert_eq!(heap.ephemerons[&holder], (key, value));
+            // The key's last token takes the value with it.
+            release(&mut heap, key);
+            assert!(dead(&heap, key) && dead(&heap, value));
+            assert!(!dead(&heap, holder) && !dead(&heap, parent) && !dead(&heap, child));
+        }
+    }
+
+    /// The value of an entry may be an integer or a boxed `bool`, which no walk
+    /// reaches: the collection ends. And two entries may have the same value.
+    #[test]
+    fn full_collection_with_ephemerons_of_any_value() {
+        let boxed_true = (&raw const dartforge_true) as Ref + HANDLE_OFFSET;
+        for mut heap in heaps_prompt() {
+            let key = owned(&mut heap, 1);
+            let holders = [0; 4].map(|_| owned(&mut heap, 1));
+            let value = owned(&mut heap, 1);
+            let values = [smi::of(7).unwrap(), boxed_true, value, value];
+            for (&holder, &value) in holders.iter().zip(&values) {
+                ephemeron(&mut heap, holder, key, value);
+            }
+            // The collection counts the entries; only they hold the value after it.
+            heap.collect();
+            release(&mut heap, value);
+            for _ in 0..2 {
+                heap.collect();
+                for (holder, value) in holders.iter().zip(&values) {
+                    assert_eq!(heap.ephemerons[holder], (key, *value));
+                }
+                assert!(!dead(&heap, key) && !dead(&heap, value));
+            }
+            // One of the two holders dies: the other still has the value.
+            release(&mut heap, holders[2]);
+            heap.collect();
+            assert!(!dead(&heap, value));
+            release(&mut heap, holders[3]);
+            heap.collect();
+            assert!(dead(&heap, value) && !dead(&heap, key));
+        }
+    }
+
+    /// Garbage the counts cannot free still dies there: a cycle, and an entry whose
+    /// value holds its own key.
+    #[test]
+    fn full_collection_with_an_ephemeron_frees_the_cycles() {
+        for mut heap in heaps_prompt() {
+            let holder = owned(&mut heap, 1);
+            let key = owned(&mut heap, 1);
+            let value = owned(&mut heap, 1);
+            let a = owned(&mut heap, 1);
+            let b = owned(&mut heap, 1);
+            heap.set_field(a, 0, b, true);
+            heap.set_field(b, 0, a, true);
+            heap.set_field(value, 0, key, true);
+            ephemeron(&mut heap, holder, key, value);
+            heap.collect();
+            for h in [holder, key, value, a, b] {
+                assert!(!dead(&heap, h));
+            }
+            for h in [key, value, a, b] {
+                release(&mut heap, h);
+            }
+            heap.collect();
+            for h in [key, value, a, b] {
+                assert!(dead(&heap, h));
+            }
+            assert!(!dead(&heap, holder));
+        }
     }
 }
