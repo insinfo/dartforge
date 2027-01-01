@@ -15,6 +15,20 @@
 /// (`block + 2`).
 pub type Ref = i64;
 
+/// The stack that a program gets, in bytes: what macOS and Linux give a main thread
+/// by default. The JIT asks for the same for its thread, and the linker for the main
+/// thread of a Windows executable, which would have 1 MiB. The VM gives a thread
+/// 1 MiB, but its frames are smaller than ours, those of development above all.
+pub const PROGRAM_STACK: usize = 8 * 1024 * 1024;
+
+/// Slack between the limit that generated code checks
+/// ([`context::STACK_LIMIT`]) and the end of the thread's stack: what the runtime
+/// still uses to build and throw the `StackOverflowError` (the stack trace, the
+/// allocation) and for the native calls of a function that got past its prologue,
+/// with the frames that no prologue checks (`emit_native/src/optimize/stack_need.rs`
+/// bounds them).
+pub const STACK_SLACK: usize = 256 * 1024;
+
 /// The header of every block of the object space (16 bytes, fixed C layout: a
 /// contract with the emitter).
 ///
