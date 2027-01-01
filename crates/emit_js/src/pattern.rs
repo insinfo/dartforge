@@ -852,6 +852,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.shared_test(scope, &key, test)
             }
             PatternKind::Relational { op, value } => {
+                let saved = std::mem::replace(&mut self.in_const, true);
                 // `== .x` / `!= .x` (3.10): the shorthand uses the type of the matched value.
                 let (c, cty) = if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
                     let matched = vty.clone();
@@ -874,6 +875,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     });
                     self.emit_expr(*value, param.as_ref())
                 };
+                self.in_const = saved;
                 let key = relational_key(path, *op, &self.constant_text(*value))
                     + &self.relational_member_key(p).unwrap_or_default();
                 match op {
@@ -1094,7 +1096,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     None
                 };
                 for e in entries.iter() {
+                    let saved = std::mem::replace(&mut self.in_const, true);
                     let (k, _) = self.emit_pattern_constant(e.key, &kt);
+                    self.in_const = saved;
                     let ktext = self.constant_text(e.key);
                     let key = map_get_key(path, &ktext);
                     let contains_key = map_contains_key(path, &ktext);

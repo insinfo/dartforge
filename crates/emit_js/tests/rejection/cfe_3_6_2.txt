@@ -7363,3 +7363,280 @@ T id<T>(T x) => x; void main() { final int Function(int) f = id; print(switch (f
 class C { const C(); int call(int x) => x; }
 const c = C(); void main() { final Function f = c.call;
 switch (f) { case c: print('s'); break; default: print('n'); } }
+=== accepted
+const r = (double.infinity > 0 ? true : null,); const yes = r is (bool,); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const r = (double.infinity > 0 ? true : null,); const yes = !(r is! (bool,)); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const r = (a: 1, b: (double.infinity > 0 ? "x" : null, 2)); const yes = r is ({int a, (String, int) b}); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = Duration.secondsPerMinute == 60.0; int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = 60.0 == Duration.secondsPerMinute; int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = !(Duration.secondsPerMinute != 60.0); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = double.infinity != 60 ; int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== refused 1
+const yes = (Duration.zero,) is String; int f(bool b) => switch (b) { yes => 1 }; void main() => print(f(true));
+=== refused 1
+const Object o = (Duration.zero,); const String e = o as String; void main() => print(e);
+=== refused 1
+const u = identical(Duration.zero, const Duration()); const dynamic d = u ? 1 : 2; const e = d as (int,); void main() => print(e);
+=== refused 1
+const u = identical(Duration.zero, const Duration()); const dynamic d = u ? 1 : 2; const e = d as Null; void main() => print(e);
+=== refused 1
+const u = identical(Duration.zero, const Duration()); const int? a = u ? 1 : null; const Object o = a!; const String e = o as String; void main() => print(e);
+=== accepted
+const u = identical(Duration.zero, const Duration()); const dynamic d = u ? 1 : "a"; const e = (d + 1) == 2; void main() => print(e);
+=== refused 1
+const yes = identical((1,), (1,)); int f(bool b) => switch (b) { yes => 1 }; void main() => print(f(true));
+=== accepted
+const yes = identical((1,), (1,)); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+class A { final bool b; const A(Object x) : b = x as dynamic; } const u = identical(Duration.zero, const Duration()); const a = A(u); void main() => print(a.b);
+=== accepted
+class A { final bool b = u as dynamic; const A(); } const u = identical(Duration.zero, const Duration()); const a = A(); void main() => print(a.b);
+=== accepted
+enum E<T> { a<Never>() } const u = identical(Duration.zero, const Duration()); const Object o = u ? E.a : 1; const e = (o as E<int>) == (o as E<String>); void main() => print(e);
+=== accepted
+const u = identical(Duration.zero, const Duration()); const Object o = u ? const <Never>[] : 1; const e = o as List<int>; const g = o as List<String>; void main() => print([e, g]);
+=== accepted
+const u = identical(Duration.zero, const Duration()); const r = (u ? 1 : null,); const e = r as (int,); const g = e is (num,);  void main() => print([e, g]);
+=== missed 1
+// The CFE looks at the fields of a record only against a record type, not inside a `FutureOr`: at run time the same test is true.
+import "dart:async"; const u = identical(Duration.zero, const Duration()); const Object? o = u ? (1,) : null; const e = o as FutureOr<(int,)>; const g = (1,) is FutureOr<(int,)>; void main() => print([e, g]);
+=== accepted
+import "dart:core"; import "dart:core" as core; const yes = core.identical(1, 1); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+import "dart:core" as core; class A { final core.bool b; const A(core.int x) : b = core.identical(x, 1); } const a = A(1); void main() => core.print(a.b);
+=== accepted
+const int n = 9007199254740992 + 1; const e = (n == 9007199254740992) == (n == 9007199254740992.0) ? 42 : 1 ~/ 0; void main() => print(e);
+=== accepted
+const d = double.infinity > 0 ? 2.0 : 1.0; const yes = d == 2; int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const r = (double.infinity > 0 ? true : null,); const yes = identical(r, (true,)); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const Object o = double.infinity > 0 ? (true,) : 1; const yes = identical(o, (true,)); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const (bool,) o = double.infinity > 0 ? (true,) : (false,); const r = (double.infinity > 0 ? true : null,); const yes = identical(o, r); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const dynamic d = double.infinity > 0 ? true : null; const bool e = d; void main() => print(e);
+=== accepted
+const Object? d = double.infinity > 0 ? 1 : null; const int e = d as int; void main() => print(e);
+=== accepted
+const dynamic d = (double.infinity > 0 ? true : null,); const (bool,) e = d; void main() => print(e);
+=== accepted
+const r = (double.infinity > 0 ? true : null,); const e = r as (bool,); void main() => print(e);
+=== accepted
+const num n = double.infinity > 0 ? 1 : 2.5; const e = n as int; void main() => print(e);
+=== accepted
+class A { const A(this.b); final bool b; } const dynamic d = double.infinity > 0 ? true : null; const a = A(d); void main() => print(a.b);
+=== accepted
+class A { const A(bool x) : b = x; final Object b; } const dynamic d = double.infinity > 0 ? true : null; const a = A(d); void main() => print(a.b);
+=== accepted
+class A { const A(Object? x) : b = x as bool; final bool b; } const a = A(double.infinity > 0 ? true : null); void main() => print(a.b);
+=== accepted
+const dynamic d = double.infinity > 0 ? true : null; const l = <bool>[d]; const s = <bool>{d}; const m = <bool, bool>{d: d}; void main() => print([l, s, m]);
+=== accepted
+const dynamic d = (double.infinity > 0 ? true : null,); const l = <(bool,)>[d]; void main() => print(l);
+=== accepted
+const yes = (1.0 is! int) || (9007199254740992 + 1 == 9007199254740992); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || (4294967296 * 4294967296 == 18446744073709551616.0); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || (-9007199254740992 - 1 == -9007199254740992); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || (~0 == 4294967295); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || ((-1 | 0) == 4294967295); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || ((-1 & -1) == 4294967295); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || ((-1 ^ 0) == 4294967295); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || (1 << 32 == 0); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || (3 << 31 == 2147483648); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || (-1 >> 1 == 4294967295); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || (4294967296 >> 1 == 0); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || (-1 >>> 28 == 15); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || (((3.0 as int) | 4) == 7); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || (~(0.0 as int) == 4294967295); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== refused 1
+const yes = (1.0 is! int) || !identical(-0, 0); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || 1 / -0 < 0; int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || 1 / (0 * -1) < 0; int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const z = 0; const yes = (1.0 is! int) || 1 / -z < 0; int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || 1 / (-4 % 2) > 0; int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || "${1.0}" == "1"; int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || "${4294967296 * 4294967296}" == "18446744073709551616"; int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || "${-0.0}" == "0"; int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || !(9007199254740992 + 1 > 9007199254740992); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || (1e300 ~/ 1) == 1e300; int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const m = {-0: 1, 0: 2}; void main() => print((1.0 is int) ? m.length : 2);
+=== accepted
+const m = {~0: 1, -1: 2}; void main() => print((1.0 is int) ? m.length : 2);
+=== accepted
+const yes = -7 % -3 == 2 && -7.5 % -2 == 0.5; int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = 1 << 64 == 0; int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== refused 1
+const yes = "${1e21}" == "1e+21" && "${1.5e-7}" == "1.5e-7" && "${0.1}" == "0.1"; int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = identical(double.nan, double.nan) || 1.0 is int; int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || !identical(double.nan, double.nan); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || identical(1, 1.0); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = (1.0 is! int) || identical(0.0, -0.0); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== refused 1
+const dynamic d = double.infinity > 0 ? true : null; const String e = d; void main() => print(e);
+=== refused 1
+const dynamic d = (double.infinity > 0 ? true : null,); const (String,) e = d; void main() => print(e);
+=== refused 1
+const dynamic d = (double.infinity > 0 ? true : null, 1); const (bool,) e = d; void main() => print(e);
+=== refused 1
+enum E { a } const dynamic d = double.infinity > 0 ? E.a : null; const bool e = d; void main() => print(e);
+=== refused 1
+const yes = (double.infinity > 0 ? 1 : 2.5) is String; int f(bool b) => switch (b) { yes => 1 }; void main() => print(f(true));
+=== refused 1
+const Object d = Duration.zero; const yes = d is List; int f(bool b) => switch (b) { yes => 1 }; void main() => print(f(true));
+=== refused 1
+const r = (double.infinity > 0 ? true : null,); const yes = identical(r, (true, 1)); int f(bool b) => switch (b) { yes => 1 }; void main() => print(f(true));
+=== refused 1
+const yes = Duration.secondsPerMinute == "60"; int f(bool b) => switch (b) { yes => 1 }; void main() => print(f(true));
+=== refused 1
+const yes = 1 is double; int f(bool b) => switch (b) { yes => 1, true => 2 }; void main() => print([f(true), f(false)]);
+=== refused 1
+const r = 1 % 0; void main() => print(r);
+=== refused 1
+const r = 1.0 % 0; void main() => print((1.0 is int) ? 1 : r);
+=== refused 1
+const r = 1 << -1; void main() => print(r);
+=== refused 1
+const r = 1.0 ~/ 0; void main() => print(r);
+=== accepted
+const y = Duration.secondsPerMinute == 2.5 ? 1 ~/ 0 : 2; void main() => print(y);
+=== refused 1
+const y = Duration.secondsPerMinute == 60.0 ? 1 ~/ 0 : 2; void main() => print(y);
+=== accepted
+const u = identical(Duration.zero, const Duration()); const r = (u ? true : null,); const y = identical(r, (true, 1)) ? 1 ~/ 0 : 2; void main() => print(y);
+=== accepted
+const x = int.fromEnvironment("n", defaultValue: -0), y = int.fromEnvironment("n", defaultValue: 0 * -1), z = int.fromEnvironment("n", defaultValue: 9007199254740992 * 1048576); void main() => print([x, y, z]);
+=== accepted
+const u = identical(Duration.zero, const Duration()); const Object? d = u ? true : null; const e = !(d as bool); void main() => print(e);
+=== accepted
+const u = identical(Duration.zero, const Duration()); const dynamic d = u ? 1 : "a"; const e = d + 1, f = "$d", g = -d, h = d > 0 ? 1 : 2; void main() => print([e, f, g, h]);
+=== accepted
+const u = identical(Duration.zero, const Duration()); const dynamic d = u ? true : null; const bool b = d; const c = b && !b ? 1 : 2, e = d || b; void main() => print([c, e]);
+=== accepted
+const u = identical(Duration.zero, const Duration()); const dynamic d = u ? "ab" : 1; const n = d.length; void main() => print(n);
+=== refused 1
+const dynamic d = Duration.zero; const e = d + 1; void main() => print(e);
+=== accepted
+const u = identical(Duration.zero, const Duration()); const o = u ? 1 : "a"; const yes = (o,) is (int,); int f((bool, double) x) => switch (x) { (_, double.infinity) => 0, (yes, _) => 1, (false, _) => 2 }; void main() => print(f((true, 1.0)));
+=== accepted
+const x = identical(1, 1.0) == identical(1, 1.0) ? 42 : 1 ~/ 0; void main() => print(x);
+=== accepted
+void main() { for (const x = identical(1, 1.0) == identical(1, 1.0) ? 42 : 1 ~/ 0; ;) { print(x); break; } }
+=== refused 1
+const yes = double.infinity > double.maxFinite; int f(bool b) => switch (b) { yes => 1 }; void main() => print(f(true));
+=== accepted
+const u = identical(Duration.zero, const Duration()); const d = u ? double.nan : 1.0; const yes = identical(d, d); int f(bool b) => switch (b) { yes => 1, true => 2 }; void main() => print(f(true));
+=== accepted
+const u = identical(Duration.zero, const Duration()); const r = (u ? null : true,); const x = r is (bool,) ? 1 ~/ 0 : 42; const y = r is (bool,) && 1 ~/ 0 == 1, z = r is! (bool,) || 1 ~/ 0 == 1; void main() => print([x, y, z]);
+=== accepted
+class A {} class B {} class C implements A, B {} enum E<T> { both<C>(), onlyA<A>(); const E(); } const u = identical(Duration.zero, const Duration()); const E<A> v = u ? E.both : E.onlyA; const yes = v is E<B>; int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print(f(true));
+=== accepted
+const u = identical(Duration.zero, const Duration()); const dynamic d = u ? true : 'no'; class A { const A(dynamic x) : assert(x); } const a = A(d); void main() => print(a);
+=== accepted
+const u = identical(Duration.zero, const Duration()); const int? n = u ? null : 1; const int? m = u ? 1 : null; class C { const C(this.v); final int v; } const c = C(n ?? 2), d = C(m ?? 2), e = C(n ?? (u ? 3 : 1 ~/ 0)), f = (m ?? 1 ~/ 0,); void main() => print([c.v, d.v, e.v, f]);
+=== accepted
+const u = identical(Duration.zero, const Duration()); const String? s = u ? null : 'ab'; const String? t = u ? 'ab' : null; const a = s?.length == null, b = t?.length, c = (t?.length ?? 0) + 1; void main() => print([a, b, c, '${s?.length}']);
+=== accepted
+const String? s = (1 << 2147483648) == 0 ? null : 'x'; const t = (-1 >> 2147483648, -1 >> 99, 1 << 64, 1 << 63, -1 >>> 2147483648); void main() { print('${(s ?? 1) is int}'); print('${s?.length == null}'); print(t); }
+=== accepted
+const Object a = (1,); const Object b = (a, a, a, a, a, a, a, a); const Object c = (b, b, b, b, b, b, b, b); const Object d = (c, c, c, c, c, c, c, c); const Object e = (d, d, d, d, d, d, d, d); const Object f = (e, e, e, e, e, e, e, e); const r = f is String; void main() => print(r);
+=== accepted
+const u = identical(Duration.zero, const Duration()); const dynamic d = 'a'; const x = u || d; const y = !u && d; void main() => print([x, y]);
+=== refused 1
+const dynamic d = (1 << 2147483648) == 0 ? 1 : 'a'; const String s = d; void main() => print(s);
+=== refused 1
+const u = identical(Duration.zero, const Duration()); const x = u ? 1 : foo(); int foo() => 1; void main() => print(x);
+=== refused 1
+const u = identical(Duration.zero, const Duration()); const x = u ? 1 ~/ 0 : 2 ~/ 0; void main() => print(x);
+=== missed 1
+const u = identical(Duration.zero, const Duration()); const x = u ? 1 ~/ 0 : 2; void main() => print(x);
+=== missed 1
+const u = identical(Duration.zero, const Duration()); const dynamic d = 'a'; const x = u && d; void main() => print(x);
+=== missed 1
+const u = identical(Duration.zero, const Duration()); const dynamic d = u ? 'no' : true; class A { const A(dynamic x) : assert(x); } const a = A(d); void main() => print(a);
+=== accepted
+const yes = "${1000000000000000.25}" == "1000000000000000.2" && "${1000000000000000.75}" == "1000000000000000.8"; int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = -9223372036854775808 < 0; int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const u = identical(Duration.zero, const Duration()); const int? a = u ? null : 1; const x = u ? 1 : a!; void main() => print(x);
+=== accepted
+const u = identical(Duration.zero, const Duration()); const x = u ? 1 : ((u ? 1 : "a") as String).length; void main() => print(x);
+=== accepted
+const u = identical(Duration.zero, const Duration()); const List<int>? l = u ? null : const [1]; const x = [if (u) 1 else ...l!]; void main() => print(x);
+=== accepted
+const yes = (4294967296 * 4294967296,) != (0,); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = identical(0x8000000000000000, 9223372036854775808.0); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const yes = "${0x8000000000000000}" == "9223372036854775808"; int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+const u = identical(Duration.zero, const Duration()); const x = (u ? 1.0 : 2.0,) == (1,); void main() => print(x);
+=== accepted
+const u = identical(Duration.zero, const Duration()); const s = {u ? 1.0 : 2.0}; void main() => print(s);
+=== accepted
+const ok = 1.0 is! int || 0x8000000000000000 is double; const answer = ok ? 42 : 1 ~/ 0; void main() => print(answer);
+=== accepted
+const a = {1: "a", 2: "b"}, b = {2: "b", 1: "a"}; const same = identical((a,), (b,)); int f(bool x) => switch (x) { same => 0, true => 1 }; void main() => print(f(false));
+=== accepted
+class A { const A(); bool operator ==(Object other) => false; int get hashCode => 0; } class B implements A { const B(); } const u = identical(Duration.zero, const Duration()); const A x = u ? B() : A(); const s = <A>{x}; void main() => print(s.length);
+=== accepted
+class A { const A(); bool operator ==(Object other) => false; int get hashCode => 0; } class B implements A { const B(); } const u = identical(Duration.zero, const Duration()); const A? x = u ? null : A(); const m = <A?, int>{x: 1}; void main() => print(m.length);
+=== accepted
+const u = identical(Duration.zero, const Duration()); const double? d = u ? null : 2.5; const m = <double?, String>{d: "ok"}; void main() => print(m[null]);
+=== accepted
+const u = identical(Duration.zero, const Duration()); const dynamic name = u ? "feature" : 1; const on = bool.fromEnvironment(name); void main() => print(on);
+=== accepted
+const u = identical(Duration.zero, const Duration()); const dynamic name = u ? "a" : 1; const s = Symbol(name), t = Symbol(u ? "a" : "b"); void main() => print(s == t);
+=== refused 1
+const m = {Duration.zero: 1}; void main() => print(m);
+=== refused 1
+const m = {const Duration(): 1}; void main() => print(m);
+=== refused 1
+const u = identical(Duration.zero, const Duration()); const dynamic d = 1; const s = Symbol(d); void main() => print(s);
+=== accepted
+const m = {"${-0.0}": 1, "-0.0": 2}; void main() => print(m.length);
+=== accepted
+const big = "${4294967296 * 4294967296}" == "18446744073709551616"; int f(bool b) => switch (b) { big => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== missed 1
+class C { final String s; const C(this.s); const C.of(num d) : s = "$d"; } const same = identical(C.of(1152921504606846976), C("1152921504606847000")); int f(bool b) => switch (b) { same => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== missed 1
+class C { final String s; const C(this.s); const C.of(num d) : s = "$d"; } const same = identical(C.of(36893488147419103232.0), C("36893488147419103000")); int f(bool b) => switch (b) { same => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== refused 1
+class C { final String s; const C(this.s); const C.of(num d) : s = "$d"; } const same = identical(C.of(7), C("8")); int f(bool b) => switch (b) { same => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+class C { final String s; const C(this.s); const C.of(num d) : s = "$d"; } const same = identical(C.of(7), C("7")); int f(bool b) => switch (b) { same => 1, false => 2 }; void main() => print([f(true), f(false)]);

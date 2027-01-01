@@ -64,12 +64,7 @@ pub fn collect_into(
                 return;
             }
             // `identical(a, b)`.
-            if arguments.args.len() == 2
-                && let ExprKind::Identifier(n) = &a.expr(*target).kind
-                && m.interner.resolve(n.sym) == "identical"
-                && let Some(Resolved::Element(Element::Function(f))) = m.resolved(u, *target)
-                && Some(m.program.function(*f).library) == m.core.core_library
-            {
+            if arguments.args.len() == 2 && m.core_identical(u, *target) {
                 collect_into(m, cx, arguments.args[0].value, params_list, in_const, nodes);
                 collect_into(m, cx, arguments.args[1].value, params_list, in_const, nodes);
                 return;

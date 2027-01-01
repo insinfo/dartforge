@@ -8,6 +8,7 @@
 
 pub mod citations;
 pub mod cycles;
+mod double_text;
 pub mod evaluation;
 pub mod exhaustiveness;
 pub mod graph;

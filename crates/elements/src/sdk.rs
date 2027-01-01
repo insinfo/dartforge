@@ -159,7 +159,7 @@ pub struct SdkLayout {
     /// retains compiler-profile library support; `Some(empty)` declares none,
     /// as the analyzer does. An absent variable never equals the string false.
     pub conditional_import_variables: Option<HashMap<String, String>>,
-    /// Known compiler declarations; `None` preserves analyzer unknown values.
+    /// Known compiler declarations; `None`, as in the analyzer, which has none.
     pub compilation_environment: Option<std::sync::Arc<crate::environment::CompilationEnvironment>>,
     /// The tool's **current** language version: that of a library without a
     /// marker and outside a package, and the ceiling of the markers

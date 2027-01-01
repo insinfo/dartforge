@@ -1827,7 +1827,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.ctx.t_bool(),
             ),
             ExprKind::Null => (Js::prim("null"), Ty::Null),
-            ExprKind::String(lit) => self.emit_string_lit(lit),
+            ExprKind::String(lit) => match self.constant_interpolation(e, lit) {
+                Some(text) => (Js::prim(text), self.ctx.t_string()),
+                None => self.emit_string_lit(lit),
+            },
             ExprKind::Symbol(names) => {
                 let text: Vec<&str> = names.iter().map(|n| self.name(n.sym)).collect();
                 let symbol = self
@@ -2291,6 +2294,26 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 format!("dart.str({})", v.code)
             };
         (text, true)
+    }
+
+    /// The literal of the string `e` of a constant expression that interpolates what may
+    /// be a number: the CFE gives the text, and for `-0.0` and some of the numbers above
+    /// 2^53 it is not that of JavaScript.
+    fn constant_interpolation(&self, e: ExprId, lit: &ast::StringLit) -> Option<String> {
+        use dartforge_types::const_eval::value::InstanceState;
+        let may_be_a_number = |part: &ast::StringPart| match part {
+            ast::StringPart::Text(_) => false,
+            ast::StringPart::Interpolation(x) => !self
+                .common_type(*x)
+                .is_some_and(|t| self.ctx.is_string(&t) || self.ctx.is_bool(&t)),
+        };
+        if !self.in_const || !lit.parts.iter().any(may_be_a_number) {
+            return None;
+        }
+        match self.ctx.compilation_constant(self.unit, e)?.state {
+            InstanceState::Str(Some(text)) => Some(js::string_literal_units(text.iter().copied())),
+            _ => None,
+        }
     }
 
     fn emit_string_lit(&mut self, lit: &ast::StringLit) -> (Js, Ty) {

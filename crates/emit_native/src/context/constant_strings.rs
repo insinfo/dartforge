@@ -46,9 +46,13 @@ impl Context<'_> {
                             continue;
                         }
                         let id = ExprId(i as u32);
+                        let before = engine.unknown_values;
                         let Constant::Value(value) = engine.evaluate(&context, id, false) else {
                             continue;
                         };
+                        if engine.unknown_values != before {
+                            continue;
+                        }
                         let InstanceState::Str(Some(units)) = value.state else {
                             continue;
                         };

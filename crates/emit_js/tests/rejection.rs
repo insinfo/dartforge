@@ -7,7 +7,8 @@
 //!
 //! The verdicts of `rejection/specification.txt` are those of the language
 //! specification and of `dart analyze`; those of `rejection/interop_3_6_2.txt`,
-//! with the messages, are those of dart2js.
+//! with the messages, are those of dart2js; those of `rejection/vm_3_6_2.txt` are
+//! the CFE's for a native target.
 //!
 //! `rejection/cfe_3_14_5.txt` has the verdicts that change with the libraries of
 //! 3.14.5 (`DARTFORGE_SDK_LIB_3_14`), the front end that goes with them, and
@@ -97,6 +98,11 @@ fn cases(text: &str) -> Vec<(&str, &str)> {
 /// Checks the verdicts of `text` with the library `sdk_lib`; those of `changed`
 /// take the place of the ones of 3.6.2.
 fn check(text: &str, sdk_lib: &Path, changed: &str) -> usize {
+    check_for(text, sdk_lib, changed, true)
+}
+
+/// [`check`] against the compiler for the web, or for a native target.
+fn check_for(text: &str, sdk_lib: &Path, changed: &str, web: bool) -> usize {
     let changed = cases(changed);
     let mut used = vec![0; changed.len()];
     // Without the messages.
@@ -167,7 +173,7 @@ fn check(text: &str, sdk_lib: &Path, changed: &str) -> usize {
         used.iter().all(|&n| n == 1),
         "changed cases found: {used:?}"
     );
-    let (errors, warnings) = errors_and_warnings(&files, sdk_lib, true, Some(&packages));
+    let (errors, warnings) = errors_and_warnings(&files, sdk_lib, web, Some(&packages));
     for e in errors {
         found.entry(e.file.clone()).or_default().push(e);
     }
@@ -234,6 +240,13 @@ const CFE_3_6_2: &str = include_str!("rejection/cfe_3_6_2.txt");
 /// The library of the SDK of the environment.
 fn default_sdk() -> PathBuf {
     SdkLayout::discover().expect("an SDK")
+}
+
+#[test]
+fn the_verdicts_on_a_native_target_are_the_cfes() {
+    let text = include_str!("rejection/vm_3_6_2.txt");
+    let cases = with_a_large_stack(move || check_for(text, &default_sdk(), "", false));
+    assert!(cases > 40, "only {cases} cases");
 }
 
 #[test]

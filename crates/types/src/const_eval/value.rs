@@ -9,6 +9,7 @@
 use crate::table::{CoreTypes, Type, TypeId, TypeTable};
 use dartforge_diagnostics::{Code, codes::compile_time_error as c};
 use dartforge_elements::model::{ClassId, FunctionElementId, TypedefId, VariableId};
+use dartforge_frontend::ast::{BinaryOp, UnaryOp};
 use dartforge_intern::SymbolId;
 use std::rc::Rc;
 
@@ -95,6 +96,12 @@ pub struct Value {
     pub state: InstanceState,
     /// The constant variable the value was associated with (`forVariable`).
     pub variable: Option<VariableId>,
+    /// A value that is not known and that the SDK made: one of its constants or an
+    /// instance of its classes, never of a class of the program.
+    pub of_sdk: bool,
+    /// A value that is not read here (an object of the SDK), and that the official
+    /// analyzer knows; for the analyzer, also one that is not known because of it.
+    pub unread: bool,
 }
 
 /// `EvaluationException`.
@@ -117,6 +124,89 @@ type R<T> = Result<T, Exception>;
 
 fn throws<T>(code: Code) -> R<T> {
     Err(Exception::new(code))
+}
+
+/// `op` on two numbers of a program for the web, where each one is the number of
+/// JavaScript (the CFE's `JsConstantIntFolder`). `None`: it is no such operation, or
+/// it has the result of the other targets.
+pub(super) fn js_operation(
+    op: BinaryOp,
+    l: &InstanceState,
+    r: &InstanceState,
+) -> Option<R<InstanceState>> {
+    let (a, b) = (l.js_number()?, r.js_number()?);
+    let bits = matches!(
+        op,
+        BinaryOp::BitAnd
+            | BinaryOp::BitOr
+            | BinaryOp::BitXor
+            | BinaryOp::Shl
+            | BinaryOp::Shr
+            | BinaryOp::UShr
+    );
+    let (Some(a), Some(b)) = (a, b) else {
+        return bits.then_some(Ok(InstanceState::Int(None)));
+    };
+    if bits {
+        let (x, y) = (js_bits(a)?, js_bits(b)?);
+        let shift = matches!(op, BinaryOp::Shl | BinaryOp::Shr | BinaryOp::UShr);
+        if shift && b < 0.0 {
+            return Some(throws(c::CONST_EVAL_THROWS_EXCEPTION));
+        }
+        // With 63 places nothing of the 32 bits is left.
+        let places = b.min(63.0) as u32;
+        // The sign goes in only from a negative number.
+        let signed = if a < 0.0 {
+            i64::from(x as i32)
+        } else {
+            i64::from(x)
+        };
+        let bits = match op {
+            BinaryOp::BitAnd => x & y,
+            BinaryOp::BitOr => x | y,
+            BinaryOp::BitXor => x ^ y,
+            BinaryOp::Shl => x.checked_shl(places).unwrap_or(0),
+            BinaryOp::Shr => (signed >> places) as u32,
+            _ => x.checked_shr(places).unwrap_or(0),
+        };
+        return Some(Ok(js_int(f64::from(bits))));
+    }
+    let ints = l.is_int() && r.is_int();
+    let result = match op {
+        BinaryOp::Add => a + b,
+        BinaryOp::Sub => a - b,
+        BinaryOp::Mul => a * b,
+        BinaryOp::TruncDiv if (a / b).is_finite() => {
+            let d = (a / b).trunc();
+            return Some(Ok(js_int(if d == 0.0 { 0.0 } else { d })));
+        }
+        // Two integers, also when they are written as doubles.
+        BinaryOp::Rem if b == 0.0 && js_bits(a).is_some() => {
+            return Some(throws(c::CONST_EVAL_THROWS_EXCEPTION));
+        }
+        BinaryOp::Rem => double_remainder(a, b),
+        _ => return None,
+    };
+    Some(Ok(if ints {
+        js_int(result)
+    } else {
+        InstanceState::Double(Some(result))
+    }))
+}
+
+/// The integer `d` of a program for the web: an `Int` when 64 bits hold it, else
+/// (`-0` and the largest) a `Double`, which there is an `int` too.
+pub(super) fn js_int(d: f64) -> InstanceState {
+    if d.abs() < 9_223_372_036_854_775_808.0 && !(d == 0.0 && d.is_sign_negative()) {
+        InstanceState::Int(Some(d as i64))
+    } else {
+        InstanceState::Double(Some(d))
+    }
+}
+
+/// The 32 bits that the operators on bits of JavaScript take from an integer.
+fn js_bits(d: f64) -> Option<u32> {
+    (d.is_finite() && d.fract() == 0.0).then(|| d.rem_euclid(4_294_967_296.0) as u32)
 }
 
 /// The order of an `int` and a `double` by their numerical values: the `int` may
@@ -161,6 +251,25 @@ impl InstanceState {
 
     pub fn is_bool(&self) -> bool {
         matches!(self, InstanceState::Bool(_))
+    }
+
+    /// The number that a number of a program for the web is, if it is known.
+    pub(super) fn js_number(&self) -> Option<Option<f64>> {
+        match self {
+            InstanceState::Int(v) => Some(v.map(|i| i as f64)),
+            InstanceState::Double(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// [`js_operation`] for `-` and `~`.
+    pub(super) fn js_unary(&self, op: UnaryOp) -> Option<InstanceState> {
+        match (op, self.js_number()?) {
+            (UnaryOp::Neg, Some(a)) if self.is_int() => Some(js_int(-a)),
+            (UnaryOp::BitNot, Some(a)) => Some(js_int(f64::from(!js_bits(a)?))),
+            (UnaryOp::BitNot, None) => Some(InstanceState::Int(None)),
+            _ => None,
+        }
     }
 
     pub fn is_int(&self) -> bool {
@@ -235,9 +344,10 @@ impl InstanceState {
         }
     }
 
-    /// `convertToString`.
+    /// `convertToString`; for the `web`, an integral number has no fraction there.
     pub fn to_text(
         &self,
+        web: bool,
         format_type: &dyn Fn(TypeId) -> String,
         function_name: &dyn Fn(Function) -> String,
     ) -> R<InstanceState> {
@@ -246,6 +356,9 @@ impl InstanceState {
                 InstanceState::Str(v.map(|b| the_text(if b { "true" } else { "false" })))
             }
             InstanceState::Int(v) => InstanceState::Str(v.map(|i| the_text(&i.to_string()))),
+            InstanceState::Double(Some(d)) if web && d.is_finite() && d.fract() == 0.0 => {
+                InstanceState::Str(Some(the_text(&format!("{:.0}", d + 0.0))))
+            }
             InstanceState::Double(v) => InstanceState::Str(v.map(|d| the_text(&double_as_dart(d)))),
             InstanceState::Str(v) => InstanceState::Str(v.clone()),
             InstanceState::Null { .. } => InstanceState::Str(Some(the_text("null"))),
@@ -575,10 +688,10 @@ impl InstanceState {
     pub fn bit_xor(&self, d: &InstanceState) -> R<InstanceState> {
         self.bits(d, |a, b| Some(InstanceState::Int(Some(a ^ b))))
     }
-    /// `<<`: a shift wider than 31 bits is unknown.
-    pub fn shift_left(&self, d: &InstanceState) -> R<InstanceState> {
+    /// `<<`: for the analyzer, a count wider than 31 bits is unknown.
+    pub fn shift_left(&self, d: &InstanceState, compile: bool) -> R<InstanceState> {
         self.bits(d, |a, b| {
-            if bit_length(b) > 31 {
+            if !compile && bit_length(b) > 31 {
                 Some(InstanceState::Int(None))
             } else if b >= 0 {
                 Some(InstanceState::Int(Some(if b >= 64 {
@@ -591,9 +704,9 @@ impl InstanceState {
             }
         })
     }
-    pub fn shift_right(&self, d: &InstanceState) -> R<InstanceState> {
+    pub fn shift_right(&self, d: &InstanceState, compile: bool) -> R<InstanceState> {
         self.bits(d, |a, b| {
-            if bit_length(b) > 31 {
+            if !compile && bit_length(b) > 31 {
                 Some(InstanceState::Int(None))
             } else if b >= 0 {
                 Some(InstanceState::Int(Some(if b >= 64 {
@@ -695,12 +808,23 @@ fn bit_length(v: i64) -> u32 {
 
 fn double_remainder(a: f64, b: f64) -> f64 {
     let r = a % b;
-    if r < 0.0 { r + b.abs() } else { r }
+    // `+ 0.0`: a remainder of zero is never negative (`DartModulo`).
+    if r < 0.0 { r + b.abs() } else { r + 0.0 }
 }
 
 /// The text of a `String` from a `&str`.
 pub fn the_text(s: &str) -> Text {
     s.encode_utf16().collect::<Vec<u16>>().into()
+}
+
+/// Whether JavaScript writes `d` with the same text as the CFE of the web does in a
+/// constant: not `-0.0`, nor an integral number whose digits are not the shortest ones.
+pub(super) fn js_writes_as_constant(d: f64) -> bool {
+    !d.is_finite()
+        || d.fract() != 0.0
+        || double_as_dart(d)
+            .strip_suffix(".0")
+            .is_some_and(|t| t == format!("{:.0}", d + 0.0))
 }
 
 /// Dart's `double.toString()`: `1.0`, `0.1`, `1e+21`, `1e-7`, `NaN`,
@@ -723,17 +847,27 @@ pub fn double_as_dart(d: f64) -> String {
             "0.0".into()
         };
     }
-    let abs = d.abs();
-    if (1e-6..1e21).contains(&abs) {
-        let s = format!("{d}");
-        if s.contains('.') { s } else { format!("{s}.0") }
-    } else {
-        let s = format!("{d:e}");
-        match s.split_once('e') {
-            Some((m, e)) if !e.starts_with('-') => format!("{m}e+{e}"),
-            _ => s,
-        }
+    let sign = if d < 0.0 { "-" } else { "" };
+    let (digits, exponent) = super::double_text::shortest(d.abs());
+    if !(-6..21).contains(&exponent) {
+        let (first, rest) = digits.split_at(1);
+        let dot = if rest.is_empty() { "" } else { "." };
+        let plus = if exponent < 0 { "" } else { "+" };
+        return format!("{sign}{first}{dot}{rest}e{plus}{exponent}");
     }
+    // The digits that the integral part has or lacks.
+    let whole = exponent + 1;
+    if whole <= 0 {
+        let zeros = "0".repeat(whole.unsigned_abs() as usize);
+        return format!("{sign}0.{zeros}{digits}");
+    }
+    let whole = whole as usize;
+    if whole >= digits.len() {
+        let zeros = "0".repeat(whole - digits.len());
+        return format!("{sign}{digits}{zeros}.0");
+    }
+    let (integral, fraction) = digits.split_at(whole);
+    format!("{sign}{integral}.{fraction}")
 }
 
 impl Value {
@@ -744,6 +878,8 @@ impl Value {
             ty,
             state,
             variable: None,
+            of_sdk: false,
+            unread: false,
         }
     }
 
@@ -752,6 +888,8 @@ impl Value {
             ty: core.null,
             state: InstanceState::Null { invalid: false },
             variable: None,
+            of_sdk: false,
+            unread: false,
         }
     }
 
@@ -760,6 +898,8 @@ impl Value {
             ty: core.bool_,
             state: InstanceState::Bool(v),
             variable: None,
+            of_sdk: false,
+            unread: false,
         }
     }
 
@@ -821,6 +961,8 @@ impl Value {
             ty,
             state,
             variable: None,
+            of_sdk: false,
+            unread: false,
         }
     }
 

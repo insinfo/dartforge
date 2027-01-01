@@ -56,7 +56,7 @@ void main() {}
     .unwrap();
     let mut names = Interner::new();
     let mut layout = SdkLayout::load(&sdk, "dartdevc").unwrap();
-    // The analyzer's import context alone must not enable constant folding.
+    // The analyzer's import context alone declares nothing for the constants.
     layout.conditional_import_variables = Some([("feature".into(), "true".into())].into());
     if let Some(flag) = flag {
         CompilationEnvironment::new(
@@ -135,10 +135,17 @@ fn compiler_values_and_duplicate_keys_follow_each_compilation() {
 }
 
 #[test]
-fn analyzer_keeps_environment_values_unknown_with_explicit_import_variables() {
+fn analyzer_gives_environment_values_their_defaults_with_explicit_import_variables() {
     let (values, duplicate) = inspect(None);
-    for name in ["text", "enabled", "present", "absent", "empty", "number"] {
-        assert_eq!(values[name], "unknown", "{name}");
+    for (name, value) in [
+        ("text", "fallback"),
+        ("enabled", "false"),
+        ("present", "false"),
+        ("absent", "false"),
+        ("empty", "fallback"),
+        ("number", "17"),
+    ] {
+        assert_eq!(values[name], value, "{name}");
     }
     assert!(!duplicate);
 }

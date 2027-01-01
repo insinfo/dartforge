@@ -16,6 +16,7 @@ use crate::resolved::{BodyTypes, MemberRef, Resolved};
 use crate::subtyping::{SubtypeEnv, is_subtype};
 use crate::table::{CoreTypes, Type, TypeId, TypeParamId, TypeTable};
 use dartforge_diagnostics::{Code, Span, codes::compile_time_error as c};
+use dartforge_elements::environment::EnvironmentInteger;
 use dartforge_elements::model::{
     ClassId, ClassKind, Element, FunctionElementId, FunctionKind, FunctionRef, LibraryId, Program,
     TypedefId, UnitId, VariableId, VariableRef,
@@ -148,6 +149,34 @@ pub struct Invalid {
     pub context: Vec<(UnitId, Span, String)>,
 }
 
+impl Invalid {
+    /// Whether the expression is a constant one whose evaluation fails: no error if it
+    /// is not evaluated (the other branch of a `?:`, the right of `false && …`).
+    fn of_evaluation(&self) -> bool {
+        self.at_the_node
+            || self.exception
+            || [
+                c::CONST_CONSTRUCTOR_FIELD_TYPE_MISMATCH,
+                c::CONST_CONSTRUCTOR_PARAM_TYPE_MISMATCH,
+                c::CONST_EVAL_ASSERTION_FAILURE,
+                c::CONST_EVAL_ASSERTION_FAILURE_WITH_MESSAGE,
+                c::CONST_EVAL_THROWS_EXCEPTION,
+                c::CONST_EVAL_THROWS_IDBZE,
+                c::CONST_EVAL_TYPE_BOOL,
+                c::CONST_EVAL_TYPE_BOOL_INT,
+                c::CONST_EVAL_TYPE_BOOL_NUM_STRING,
+                c::CONST_EVAL_TYPE_INT,
+                c::CONST_EVAL_TYPE_NUM,
+                c::CONST_EVAL_TYPE_NUM_STRING,
+                c::CONST_EVAL_TYPE_STRING,
+                c::CONST_SPREAD_EXPECTED_LIST_OR_SET,
+                c::CONST_SPREAD_EXPECTED_MAP,
+                c::NON_BOOL_CONDITION,
+            ]
+            .contains(&self.code)
+    }
+}
+
 /// `Constant`: a valid value or an error.
 #[derive(Clone, Debug)]
 pub enum Constant {
@@ -250,6 +279,16 @@ pub struct Engine<'a> {
     /// runtime formatting contract can be reproduced at compile time.
     pub conservative_string_interpolation: bool,
     depth: u32,
+    /// How many values with [`Value::unread`] were given: one that is not known and comes
+    /// from them is not either.
+    unread: usize,
+    /// How many values that are not known were given. An expression that the program runs
+    /// is its value only if this did not change: a constant that is accepted does not
+    /// fail, which is how what fails is left out, and the expression may.
+    pub unknown_values: usize,
+    /// What [`Engine::compare`] said of the shared parts of the two values that are being
+    /// compared, by their addresses.
+    compared: Option<HashMap<(usize, usize, bool), Option<bool>>>,
     sym_identical: Option<SymbolId>,
     sym_length: Option<SymbolId>,
     sym_from_environment: Option<SymbolId>,
@@ -294,6 +333,9 @@ impl<'a> Engine<'a> {
             parameters: std::cell::RefCell::new(HashMap::new()),
             conservative_string_interpolation: false,
             depth: 0,
+            unread: 0,
+            unknown_values: 0,
+            compared: None,
             sym_identical: interner.lookup("identical"),
             sym_length: interner.lookup("length"),
             sym_from_environment: interner.lookup("fromEnvironment"),
@@ -310,6 +352,17 @@ impl<'a> Engine<'a> {
 
     pub fn span(&self, u: UnitId, e: ExprId) -> Span {
         self.ast(u).expr(e).span
+    }
+
+    /// Whether `e` names `identical` of `dart:core`, also through a prefix.
+    pub fn core_identical(&self, u: UnitId, e: ExprId) -> bool {
+        let Some(Resolved::Element(Element::Function(f))) = self.resolved(u, e) else {
+            return false;
+        };
+        let f = self.program.function(*f);
+        f.class.is_none()
+            && Some(f.name) == self.sym_identical
+            && Some(f.library) == self.core.core_library
     }
 
     fn inferred_(&self, u: UnitId) -> bool {
@@ -381,40 +434,241 @@ impl<'a> Engine<'a> {
         crate::ops::erase_extension_type(t, self.table, &rep)
     }
 
-    /// `runtimeTypeMatch`: the object's type is a subtype of the erased type. An
-    /// object of type `dynamic` (unresolved expression) matches everything.
+    /// `runtimeTypeMatch`: the object's type is a subtype of the erased type. What
+    /// [`Engine::type_match`] does not know is no error.
     pub fn matches_type(&mut self, v: &Value, t: TypeId) -> bool {
-        if v.ty == self.core.dynamic_ || matches!(v.state, InstanceState::Null { invalid: true }) {
-            return true;
-        }
-        let t = self.erase(t);
-        self.sub(v.ty, t)
-            || self.other_js_number(v).is_some_and(|ty| self.sub(ty, t))
-            || self.table.web_target && self.record_matches_type(v, t)
+        let matches = self.type_match(v, t);
+        self.unknown_values += usize::from(matches.is_none());
+        matches != Some(false)
     }
 
-    /// The record `v` against the record type `t`, field by field: on the web a
-    /// field with an integral number is of both types.
-    fn record_matches_type(&mut self, v: &Value, t: TypeId) -> bool {
-        let InstanceState::Record { positional, named } = &v.state else {
+    /// Whether `v` is of type `t`; `None` when something that is not known of it
+    /// decides. An object of type `dynamic` is an unresolved expression. A record is
+    /// compared field by field: a field can be of more types than that of its
+    /// constant (a number of the web) or of fewer (a value that is not known).
+    fn type_match(&mut self, v: &Value, t: TypeId) -> Option<bool> {
+        if v.ty == self.core.dynamic_ || matches!(v.state, InstanceState::Null { invalid: true }) {
+            return None;
+        }
+        let t = self.erase(t);
+        if self.sub(v.ty, t) {
+            return Some(true);
+        }
+        if let InstanceState::Record { positional, named } = &v.state {
+            return match self.table.get(t).clone() {
+                Type::Record {
+                    positional: types,
+                    named: named_types,
+                    ..
+                } => {
+                    let pairs = same_shape(positional, named, &types, &named_types);
+                    let Some(pairs) = pairs else {
+                        return Some(false);
+                    };
+                    let mut all = Some(true);
+                    for (v, t) in pairs {
+                        match self.type_match(v, t) {
+                            Some(true) => {}
+                            Some(false) => return Some(false),
+                            None => all = None,
+                        }
+                    }
+                    all
+                }
+                Type::FutureOr { arg, .. } => self.type_match(v, arg),
+                _ => Some(false),
+            };
+        }
+        if self.other_js_number(v).is_some_and(|ty| self.sub(ty, t)) {
+            return (!v.state.unknown()).then_some(true);
+        }
+        // The analyzer compares the type of a value that it does not know either.
+        let open = v.state.unknown() && (self.table.for_compile || v.unread);
+        if open && self.may_be(v, t) {
+            return None;
+        }
+        Some(false)
+    }
+
+    /// `v` where a value of type `t` is expected: one that is not known and may be of
+    /// that type is from here on a value that is not known of the narrower of the two
+    /// types. Of a record, each field.
+    fn expected(&mut self, v: Value, t: TypeId) -> Value {
+        let t = self.erase(t);
+        if !self.table.for_compile || self.sub(v.ty, t) {
+            return v;
+        }
+        if let InstanceState::Record { positional, named } = &v.state {
+            let Type::Record {
+                positional: types,
+                named: named_types,
+                ..
+            } = self.table.get(t).clone()
+            else {
+                return v;
+            };
+            let Some(pairs) = same_shape(positional, named, &types, &named_types) else {
+                return v;
+            };
+            let mut fields = Vec::with_capacity(pairs.len());
+            for (v, t) in pairs {
+                fields.push(self.expected(v.clone(), t));
+            }
+            let of_names = fields.split_off(positional.len());
+            let named = named.iter().map(|(n, _)| *n).zip(of_names).collect();
+            let mut x = self.record(fields, named);
+            x.variable = v.variable;
+            return x;
+        }
+        if !v.state.unknown() || !self.may_be(&v, t) {
+            return v;
+        }
+        let own = crate::ops::non_nullable(v.ty, self.table);
+        let mut x = self.unknown(if self.sub(own, t) { own } else { t });
+        x.variable = v.variable;
+        x.of_sdk = v.of_sdk;
+        x
+    }
+
+    /// The record of these fields, of their types.
+    fn record(&mut self, positional: Vec<Value>, named: Vec<(SymbolId, Value)>) -> Value {
+        let mut named_types: Vec<(SymbolId, TypeId)> =
+            named.iter().map(|(n, v)| (*n, v.ty)).collect();
+        named_types.sort_by_key(|(n, _)| *n);
+        let typ = self.table.intern(Type::Record {
+            positional: positional.iter().map(|v| v.ty).collect(),
+            named: named_types.into_boxed_slice(),
+            nullable: false,
+        });
+        Value::new(
+            typ,
+            InstanceState::Record {
+                positional: Rc::new(positional),
+                named: Rc::new(named),
+            },
+        )
+    }
+
+    /// Whether `v` is a value that is not known, of a type so wide that it may be a
+    /// `bool`, a number or a text, which an operator of constants takes.
+    fn open(&mut self, v: &Value) -> bool {
+        let (bool_, num, string) = (self.core.bool_, self.core.num, self.core.string);
+        self.table.for_compile
+            && matches!(v.state, InstanceState::Generic { unknown: true, .. })
+            && [bool_, num, string].into_iter().any(|t| self.may_be(v, t))
+    }
+
+    /// Whether `v`, which is not known, may be a NaN, the constant that is not equal
+    /// to itself.
+    fn may_be_nan(&mut self, v: &Value) -> bool {
+        match v.state {
+            InstanceState::Double(_) => true,
+            InstanceState::Generic { unknown: true, .. } => self.may_be(v, self.core.double),
+            _ => false,
+        }
+    }
+
+    /// Whether `v`, a value that is not known whose type is no subtype of `t`, may
+    /// be of a narrower type that is.
+    fn may_be(&mut self, v: &Value, t: TypeId) -> bool {
+        self.meet(v.ty, t, v.of_sdk)
+    }
+
+    /// Whether a constant may be of both types; `of_sdk`, one that the SDK made.
+    fn meet(&mut self, of: TypeId, to: TypeId, of_sdk: bool) -> bool {
+        let null = self.core.null;
+        if self.sub(null, of) && self.sub(null, to) {
+            return true;
+        }
+        let of = crate::ops::non_nullable(of, self.table);
+        let to = crate::ops::non_nullable(to, self.table);
+        let never = self.core.never;
+        if self.sub(of, never) || self.sub(to, never) {
             return false;
-        };
-        let Type::Record {
-            positional: types,
-            named: named_types,
-            ..
-        } = self.table.get(t).clone()
-        else {
-            return false;
-        };
-        positional.len() == types.len()
-            && named.len() == named_types.len()
-            && (positional.iter().zip(types.iter())).all(|(v, t)| self.matches_type(v, *t))
-            && named.iter().all(|(name, v)| {
-                (named_types.iter())
-                    .find(|(n, _)| n == name)
-                    .is_some_and(|(_, t)| self.matches_type(v, *t))
-            })
+        }
+        if self.sub(of, to) || self.sub(to, of) {
+            return true;
+        }
+        // A number of the web may be both an `int` and a `double`.
+        let num = self.core.num;
+        if self.table.web_target && self.sub(of, num) && self.sub(to, num) {
+            return true;
+        }
+        match (self.table.get(of).clone(), self.table.get(to).clone()) {
+            (Type::FutureOr { arg, .. }, _) => !self.closed(to) || self.meet(arg, to, of_sdk),
+            (_, Type::FutureOr { arg, .. }) => !self.closed(of) || self.meet(of, arg, of_sdk),
+            (
+                Type::Record {
+                    positional: a,
+                    named: m,
+                    ..
+                },
+                Type::Record {
+                    positional: b,
+                    named: n,
+                    ..
+                },
+            ) => {
+                a.len() == b.len()
+                    && m.len() == n.len()
+                    && m.iter().zip(n.iter()).all(|((x, _), (y, _))| x == y)
+                    && (a.iter().zip(b.iter())).all(|(&x, &y)| self.meet(x, y, of_sdk))
+                    && (m.iter().zip(n.iter())).all(|((_, x), (_, y))| self.meet(*x, *y, of_sdk))
+            }
+            (Type::Function { .. }, Type::Function { .. }) => true,
+            (Type::Interface { class: a, .. }, Type::Interface { class: b, .. }) => {
+                let subclass = |id: ClassId, c: ClassId| {
+                    c == id
+                        || (self.outline.hierarchy.get(id))
+                            .is_some_and(|d| d.supertypes.contains_key(&c))
+                };
+                if self.primitive_class(a) || self.primitive_class(b) {
+                    return false;
+                }
+                // The values of an enum are of its class, with any type arguments.
+                let is_enum = |c: ClassId| self.program.class(c).kind == ClassKind::Enum;
+                if is_enum(a) || is_enum(b) {
+                    return subclass(a, b) || subclass(b, a);
+                }
+                // A class of both: of the SDK, if the value is, or any that a part of the
+                // program not seen from here may have.
+                !of_sdk
+                    || self.program.classes.iter().enumerate().any(|(i, class)| {
+                        let id = ClassId(i as u32);
+                        self.program.library(class.library).is_sdk
+                            && subclass(id, a)
+                            && subclass(id, b)
+                    })
+            }
+            // A record and a function are of no class but those that the types say.
+            (
+                Type::Record { .. } | Type::Function { .. } | Type::Interface { .. },
+                Type::Record { .. } | Type::Function { .. } | Type::Interface { .. },
+            ) => false,
+            _ => true,
+        }
+    }
+
+    /// Whether no value of `t`, without the null, can be a `Future`.
+    fn closed(&self, t: TypeId) -> bool {
+        match self.table.get(t) {
+            Type::Record { .. } | Type::Function { .. } => true,
+            Type::Interface { class, .. } => self.primitive_class(*class),
+            _ => false,
+        }
+    }
+
+    /// Whether nothing of a program can implement the class `c`.
+    fn primitive_class(&self, c: ClassId) -> bool {
+        let core = self.core;
+        let classes = [
+            core.bool_class,
+            core.int_class,
+            core.double_class,
+            core.num_class,
+            core.string_class,
+        ];
+        classes.contains(&Some(c))
     }
 
     /// [`Engine::matches_type`] for the value `v` of `e`, an element of a
@@ -612,9 +866,20 @@ impl<'a> Engine<'a> {
             return self.generic(cx.unit, e, true);
         }
         self.depth += 1;
+        let before = self.unread;
         let r = self.evaluate_at(cx, e, in_const);
         self.depth -= 1;
-        self.instantiate_reference(cx, e, r)
+        let mut r = self.instantiate_reference(cx, e, r);
+        if let Constant::Value(v) = &mut r
+            && v.state.unknown()
+        {
+            self.unknown_values += 1;
+            if !self.table.for_compile {
+                v.unread |= self.unread != before;
+                self.unread += usize::from(v.unread);
+            }
+        }
+        r
     }
 
     /// `visitFunctionReference` without written arguments (3.6.2
@@ -810,8 +1075,7 @@ impl<'a> Engine<'a> {
                     i.unresolved = true;
                     Constant::Invalid(Box::new(i))
                 } else {
-                    let v = crate::constant::integer_literal(t);
-                    Constant::Value(Value::new(self.core.int, InstanceState::Int(v)))
+                    Constant::Value(self.number(self.integer(t)))
                 }
             }
             ExprKind::Double(span) => {
@@ -949,21 +1213,7 @@ impl<'a> Engine<'a> {
                         i => return i,
                     }
                 }
-                let mut named_t: Vec<(SymbolId, TypeId)> =
-                    the_named.iter().map(|(n, v)| (*n, v.ty)).collect();
-                named_t.sort_by_key(|(n, _)| *n);
-                let typ = self.table.intern(Type::Record {
-                    positional: pos.iter().map(|v| v.ty).collect(),
-                    named: named_t.into_boxed_slice(),
-                    nullable: false,
-                });
-                Constant::Value(Value::new(
-                    typ,
-                    InstanceState::Record {
-                        positional: Rc::new(pos),
-                        named: Rc::new(the_named),
-                    },
-                ))
+                Constant::Value(self.record(pos, the_named))
             }
             ExprKind::InstanceCreation {
                 keyword,
@@ -1066,12 +1316,9 @@ impl<'a> Engine<'a> {
                     return self.generic(u, e, false);
                 }
                 // `identical(a, b)` from `dart:core`.
-                if let ExprKind::Identifier(n) = &a.expr(tgt).kind
-                    && Some(n.sym) == self.sym_identical
-                    && arguments.args.len() == 2
+                if arguments.args.len() == 2
                     && arguments.args.iter().all(|x| x.name.is_none())
-                    && let Some(Resolved::Element(Element::Function(f))) = self.resolved(u, tgt)
-                    && Some(self.program.function(*f).library) == self.core.core_library
+                    && self.core_identical(u, tgt)
                 {
                     let (x, y) = (arguments.args[0].value, arguments.args[1].value);
                     let l = match self.evaluate(cx, x, in_const) {
@@ -1164,7 +1411,7 @@ impl<'a> Engine<'a> {
                 else_,
             } => {
                 let cond = match self.evaluate(cx, *condition, in_const) {
-                    Constant::Value(v) => v,
+                    Constant::Value(v) => self.expected(v, self.core.bool_),
                     i => return i,
                 };
                 if !cond.state.is_bool() {
@@ -1184,14 +1431,23 @@ impl<'a> Engine<'a> {
                         self.evaluate(cx, *else_, in_const)
                     }
                     None => {
-                        if let i @ Constant::Invalid(_) = self.evaluate(cx, *then, in_const) {
-                            return i;
+                        let then = match self.evaluate_perhaps(cx, *then, in_const) {
+                            Ok(v) => v,
+                            Err(i) => return Constant::Invalid(i),
+                        };
+                        let else_ = match self.evaluate_perhaps(cx, *else_, in_const) {
+                            Ok(v) => v,
+                            Err(i) => return Constant::Invalid(i),
+                        };
+                        match (then, else_) {
+                            (Constant::Value(_), Constant::Value(_)) => {
+                                let t = self.the_static(u, e);
+                                Constant::Value(self.unknown(t))
+                            }
+                            // The branch that fails is not the one that is evaluated.
+                            (Constant::Invalid(_), v @ Constant::Value(_)) => v,
+                            (then, _) => then,
                         }
-                        if let i @ Constant::Invalid(_) = self.evaluate(cx, *else_, in_const) {
-                            return i;
-                        }
-                        let t = self.the_static(u, e);
-                        Constant::Value(self.unknown(t))
                     }
                 }
             }
@@ -1211,18 +1467,13 @@ impl<'a> Engine<'a> {
                     Some(m) => crate::ops::substitute(tgt, m, self.table),
                     None => tgt,
                 };
-                // An unknown value (whose runtime type may be a subtype of its
-                // static type) or a type that still mentions a type parameter:
-                // the result is unknown (never proves an error).
-                if v.actually_unknown()
-                    || v.ty == self.core.dynamic_
-                    || matches!(v.state, InstanceState::Null { invalid: true })
-                    || self.mentions_parameter(tgt)
-                {
+                // A type that still mentions a type parameter: the result is
+                // unknown (never proves an error).
+                if self.mentions_parameter(tgt) {
                     return Constant::Value(Value::bool_(self.core, None));
                 }
-                let matches = self.matches_type(&v, tgt);
-                Constant::Value(Value::bool_(self.core, Some(matches != negated)))
+                let matches = self.type_match(&v, tgt);
+                Constant::Value(Value::bool_(self.core, matches.map(|m| m != negated)))
             }
             ExprKind::As { value, ty } => {
                 let ty = *ty;
@@ -1240,10 +1491,7 @@ impl<'a> Engine<'a> {
                     Some(m) => crate::ops::substitute(tgt, m, self.table),
                     None => tgt,
                 };
-                if v.ty == self.core.dynamic_
-                    || tgt == self.core.dynamic_
-                    || self.mentions_parameter(tgt)
-                {
+                if tgt == self.core.dynamic_ || self.mentions_parameter(tgt) {
                     // Outside a constant expression the type variable has a value,
                     // and the cast to it may fail. An unknown value is not enough:
                     // of `(null as T) == null` it would be known.
@@ -1255,13 +1503,10 @@ impl<'a> Engine<'a> {
                     }
                     return Constant::Value(v);
                 }
-                let tgt = self.erase(tgt);
-                if !self.sub(v.ty, tgt)
-                    && !self.other_js_number(&v).is_some_and(|ty| self.sub(ty, tgt))
-                {
+                if !self.matches_type(&v, tgt) {
                     return self.inv(u, e, c::CONST_EVAL_THROWS_EXCEPTION);
                 }
-                Constant::Value(v)
+                Constant::Value(self.expected(v, tgt))
             }
             ExprKind::DotShorthand { .. } => {
                 // A shorthand resolved to a static member or enum constant.
@@ -1386,6 +1631,10 @@ impl<'a> Engine<'a> {
                         Constant::Value(v) => v,
                         i => return i,
                     };
+                    if self.open(&v) {
+                        unknown = true;
+                        continue;
+                    }
                     if !v.state.is_bool_num_string_or_null() {
                         let s = self.interpolation_span(u, *x);
                         return Constant::Invalid(Box::new(self.error(
@@ -1393,6 +1642,20 @@ impl<'a> Engine<'a> {
                             s,
                             c::CONST_EVAL_TYPE_BOOL_NUM_STRING,
                         )));
+                    }
+                    // The constructor of a constant runs in the program, where JavaScript
+                    // writes some numbers in another way.
+                    let by_constructor = !in_const
+                        && (cx.lexical.is_some()
+                            || (self.vars_stack.last())
+                                .is_some_and(|&v| !self.program.variable(v).const_));
+                    if by_constructor
+                        && self.table.web_target
+                        && matches!(v.state.js_number(), Some(Some(d))
+                            if !super::value::js_writes_as_constant(d))
+                    {
+                        unknown = true;
+                        continue;
                     }
                     if self.conservative_string_interpolation
                         && matches!(
@@ -1403,7 +1666,11 @@ impl<'a> Engine<'a> {
                         unknown = true;
                         continue;
                     }
-                    match v.state.to_text(&|_| String::new(), &|_| String::new()) {
+                    match v
+                        .state
+                        .to_text(self.table.web_target, &|_| String::new(), &|_| {
+                            String::new()
+                        }) {
                         Ok(InstanceState::Str(Some(s))) => acc.extend(s.iter()),
                         Ok(_) => unknown = true,
                         Err(x) => return self.exception(u, e, x),
@@ -1962,6 +2229,10 @@ impl<'a> Engine<'a> {
                 Constant::Value(v) if v.state.is_null() => {
                     self.inv(u, e, c::CONST_EVAL_THROWS_EXCEPTION)
                 }
+                Constant::Value(v) => {
+                    let t = crate::ops::non_nullable(v.ty, self.table);
+                    Constant::Value(self.expected(v, t))
+                }
                 r => r,
             };
         }
@@ -1977,6 +2248,15 @@ impl<'a> Engine<'a> {
         };
         if !matches!(op, UnaryOp::Neg | UnaryOp::Not | UnaryOp::BitNot) {
             return self.generic(u, e, false);
+        }
+        if self.open(&v) {
+            let t = self.the_static(u, e);
+            return Constant::Value(self.unknown(t));
+        }
+        if self.table.web_target
+            && let Some(s) = v.state.js_unary(op)
+        {
+            return Constant::Value(self.number(s));
         }
         let r = match op {
             UnaryOp::Not => v.state.logical_not().map(|s| (self.core.bool_, s)),
@@ -1994,6 +2274,55 @@ impl<'a> Engine<'a> {
             Ok((t, s)) => Constant::Value(Value::new(t, s)),
             Err(x) => self.exception(u, e, x),
         }
+    }
+
+    /// The value of `e`, which is evaluated only if a value that is not known says so.
+    /// `Ok` of an error: `e` fails if it is evaluated, which for a compiler does not
+    /// refuse the program. `Err`: `e` is no constant expression, evaluated or not.
+    fn evaluate_perhaps(
+        &mut self,
+        cx: &Ctx,
+        e: ExprId,
+        in_const: bool,
+    ) -> Result<Constant, Box<Invalid>> {
+        match self.evaluate(cx, e, in_const) {
+            Constant::Invalid(i)
+                if !self.table.for_compile
+                    || !i.of_evaluation()
+                    || self.not_potentially_constant(cx, e).is_some() =>
+            {
+                Err(i)
+            }
+            r => Ok(r),
+        }
+    }
+
+    /// The value of the integer literal `text`, which is valid for the target.
+    fn integer(&self, text: &str) -> InstanceState {
+        let value = crate::constant::integer_literal(text);
+        if !self.table.for_compile {
+            return InstanceState::Int(value);
+        }
+        if self.table.web_target {
+            // The number of JavaScript, positive too from `0x8000000000000000` on.
+            return match value {
+                Some(0..=0x20_0000_0000_0000) => InstanceState::Int(value),
+                _ => crate::inference::integer_as_double(text)
+                    .map_or(InstanceState::Int(None), super::value::js_int),
+            };
+        }
+        // Only the `9223372036854775808` of `-9223372036854775808` is above 64 bits.
+        InstanceState::Int(Some(value.unwrap_or(i64::MIN)))
+    }
+
+    /// The value of a state of [`super::value::js_operation`].
+    fn number(&self, s: InstanceState) -> Value {
+        let ty = if s.is_int() {
+            self.core.int
+        } else {
+            self.core.double
+        };
+        Value::new(ty, s)
     }
 
     fn binary(
@@ -2015,6 +2344,7 @@ impl<'a> Engine<'a> {
         };
         match op {
             BinaryOp::And | BinaryOp::Or => {
+                let l = self.expected(l, self.core.bool_);
                 let short_circuit = if op == BinaryOp::And {
                     Some(false)
                 } else {
@@ -2025,6 +2355,18 @@ impl<'a> Engine<'a> {
                 {
                     return i;
                 }
+                if self.table.for_compile && matches!(l.state, InstanceState::Bool(None)) {
+                    // Without a value on the right, the left decided.
+                    let value = match self.evaluate_perhaps(cx, right, in_const) {
+                        Ok(Constant::Value(d)) => match self.expected(d, self.core.bool_).state {
+                            InstanceState::Bool(d) => d.filter(|_| d == short_circuit),
+                            _ => short_circuit,
+                        },
+                        Ok(Constant::Invalid(_)) => short_circuit,
+                        Err(i) => return Constant::Invalid(i),
+                    };
+                    return Constant::Value(Value::bool_(self.core, value));
+                }
                 // `lazyAnd`/`lazyOr`.
                 let mut at_the_node = None;
                 let r = (|| -> Result<InstanceState, Exception> {
@@ -2034,7 +2376,7 @@ impl<'a> Engine<'a> {
                                 return Ok(InstanceState::Bool(*v));
                             }
                             let d = match self.evaluate(cx, right, in_const) {
-                                Constant::Value(d) => d,
+                                Constant::Value(d) => self.expected(d, self.core.bool_),
                                 Constant::Invalid(i) => {
                                     let x = Exception::new(i.code);
                                     at_the_node = i.at_the_node.then_some(i);
@@ -2065,7 +2407,21 @@ impl<'a> Engine<'a> {
                     if let Some(i) = self.not_potentially_constant(cx, right) {
                         return i;
                     }
-                    return Constant::Value(l);
+                    if !self.table.for_compile || !self.may_be_null(&l) {
+                        return Constant::Value(l);
+                    }
+                    // Without a value on the right, the left is not null.
+                    return Constant::Value(match self.evaluate_perhaps(cx, right, in_const) {
+                        Ok(Constant::Value(_)) => {
+                            let t = self.the_static(u, e);
+                            self.unknown(t)
+                        }
+                        Ok(Constant::Invalid(_)) => {
+                            let t = crate::ops::non_nullable(l.ty, self.table);
+                            self.expected(l, t)
+                        }
+                        Err(i) => return Constant::Invalid(i),
+                    });
                 }
                 return self.evaluate(cx, right, in_const);
             }
@@ -2075,6 +2431,30 @@ impl<'a> Engine<'a> {
             Constant::Value(v) => v,
             i => return i,
         };
+        if !matches!(op, BinaryOp::Eq | BinaryOp::NotEq) && (self.open(&l) || self.open(&r)) {
+            let t = self.the_static(u, e);
+            return Constant::Value(self.unknown(t));
+        }
+        match self.operation(cx.lib, op, &l, &r) {
+            Some(Ok(v)) => Constant::Value(v),
+            Some(Err(x)) => self.exception(u, e, x),
+            None => self.generic(u, e, false),
+        }
+    }
+
+    /// The result of `l op r`; `None` for what is no operator of two values.
+    fn operation(
+        &mut self,
+        lib: LibraryId,
+        op: BinaryOp,
+        l: &Value,
+        r: &Value,
+    ) -> Option<Result<Value, Exception>> {
+        if self.table.web_target
+            && let Some(s) = super::value::js_operation(op, &l.state, &r.state)
+        {
+            return Some(s.map(|s| self.number(s)));
+        }
         let res: Result<(TypeId, InstanceState), Exception> = match op {
             BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
                 if l.state.is_bool() && r.state.is_bool() {
@@ -2095,17 +2475,14 @@ impl<'a> Engine<'a> {
                     Err(Exception::new(c::CONST_EVAL_TYPE_BOOL_INT))
                 }
             }
-            BinaryOp::Eq | BinaryOp::NotEq => {
-                let lib = cx.lib;
-                self.equal_equal(lib, &l, &r).map(|b| {
-                    let b = if op == BinaryOp::NotEq {
-                        b.map(|x| !x)
-                    } else {
-                        b
-                    };
-                    (self.core.bool_, InstanceState::Bool(b))
-                })
-            }
+            BinaryOp::Eq | BinaryOp::NotEq => self.equal_equal(lib, l, r).map(|b| {
+                let b = if op == BinaryOp::NotEq {
+                    b.map(|x| !x)
+                } else {
+                    b
+                };
+                (self.core.bool_, InstanceState::Bool(b))
+            }),
             BinaryOp::Gt => l
                 .state
                 .greater(&r.state, self.table.web_target)
@@ -2122,8 +2499,14 @@ impl<'a> Engine<'a> {
                 .state
                 .less_or_equal(&r.state, self.table.web_target)
                 .map(|s| (self.core.bool_, s)),
-            BinaryOp::Shl => l.state.shift_left(&r.state).map(|s| (self.core.int, s)),
-            BinaryOp::Shr => l.state.shift_right(&r.state).map(|s| (self.core.int, s)),
+            BinaryOp::Shl => l
+                .state
+                .shift_left(&r.state, self.table.for_compile)
+                .map(|s| (self.core.int, s)),
+            BinaryOp::Shr => l
+                .state
+                .shift_right(&r.state, self.table.for_compile)
+                .map(|s| (self.core.int, s)),
             BinaryOp::UShr => l
                 .state
                 .logical_shift_right(&r.state)
@@ -2146,12 +2529,9 @@ impl<'a> Engine<'a> {
                     (t, s)
                 })
             }
-            _ => return self.generic(u, e, false),
+            _ => return None,
         };
-        match res {
-            Ok((t, s)) => Constant::Value(Value::new(t, s)),
-            Err(x) => self.exception(u, e, x),
-        }
+        Some(res.map(|(t, s)| Value::new(t, s)))
     }
 
     /// `equalEqual`: with `patterns` on (3.0+), primitive or `double`.
@@ -2172,7 +2552,9 @@ impl<'a> Engine<'a> {
         let patterns = self.program.library(lib).features.version()
             >= dartforge_frontend::features::LanguageVersion::new(3, 0);
         let can = if patterns {
-            matches!(l.state, InstanceState::Double(_)) || self.primitive_equality(l, lib)
+            matches!(l.state, InstanceState::Double(_))
+                || self.key_primitive_equality(l, lib)
+                || self.open(l)
         } else {
             l.state.is_bool_num_string_or_null()
         };
@@ -2192,10 +2574,18 @@ impl<'a> Engine<'a> {
             return Ok(Some(false));
         }
         if unknown {
-            // The same constant is equal to itself unless it is a NaN.
-            let same = self.compare_unknown(l, r);
-            let double = matches!(l.state, InstanceState::Double(_));
-            return Ok(same.filter(|same| !(*same && double)));
+            // The same constant is equal to itself unless it is a NaN. An `int` and an
+            // integral `double` can be equal too, which are never the same constant.
+            let integral = |v: &Value| match v.state {
+                InstanceState::Int(_) => true,
+                InstanceState::Double(d) => d.is_none_or(|d| d.is_finite() && d.fract() == 0.0),
+                _ => false,
+            };
+            return Ok(match self.compare_unknown(l, r) {
+                Some(true) if self.may_be_nan(l) => None,
+                Some(false) if integral(l) && integral(r) => None,
+                same => same,
+            });
         }
         // `0.0 == -0.0`, whose bits differ.
         if let (InstanceState::Double(Some(a)), InstanceState::Double(Some(b))) =
@@ -2209,13 +2599,30 @@ impl<'a> Engine<'a> {
     /// `identical` (`isIdentical2`).
     pub fn identical(&mut self, l: &Value, r: &Value) -> Option<bool> {
         let (int, double) = (self.core.int, self.core.double);
-        if (l.ty == int && r.ty == double) || (l.ty == double && r.ty == int) {
+        let mixed = (l.ty == int && r.ty == double) || (l.ty == double && r.ty == int);
+        if self.table.for_compile
+            && let (Some(a), Some(b)) = (l.state.js_number(), r.state.js_number())
+        {
+            match (a, b) {
+                // `===` there (`doubleSpecialCases` of the CFE), and elsewhere the same
+                // object: a NaN is itself.
+                (Some(a), Some(b)) if self.table.web_target => return Some(a == b),
+                (Some(a), Some(b)) if l.ty == double && r.ty == double => {
+                    return Some(a.to_bits() == b.to_bits());
+                }
+                _ if mixed && !self.table.web_target => return Some(false),
+                _ => {}
+            }
+        }
+        if mixed {
             return None;
         }
         if l.state.unknown() || r.state.unknown() {
-            return self.compare_unknown(l, r);
+            let same = self.compare_unknown(l, r);
+            let nan = self.table.web_target && same == Some(true) && self.may_be_nan(l);
+            return same.filter(|_| !nan);
         }
-        if !self.both_functions(l, r) && !self.same_type(l.ty, r.ty) {
+        if !self.both_functions(l, r) && !Self::both_records(l, r) && !self.same_type(l.ty, r.ty) {
             return Some(false);
         }
         self.identical_state(&l.state, &r.state)
@@ -2373,9 +2780,10 @@ impl<'a> Engine<'a> {
                 } => Some(a == b && p == q && self.same_instantiation(x.as_deref(), y.as_deref())),
                 _ => Some(false),
             },
+            // Two equal records are one constant for the CFE; the analyzer does not say it.
             (InstanceState::Record { .. }, _) => {
-                let web = self.table.web_target;
-                self.compare_states(l, r, web).filter(|same| !same)
+                let (web, known) = (self.table.web_target, self.table.for_compile);
+                self.compare_states(l, r, web).filter(|same| known || !same)
             }
             _ => {
                 let web = self.table.web_target;
@@ -2407,14 +2815,41 @@ impl<'a> Engine<'a> {
         }
         let numbers =
             |v: &Value| matches!(v.state, InstanceState::Int(_) | InstanceState::Double(_));
-        let records = |v: &Value| matches!(v.state, InstanceState::Record { .. });
         let comparable = self.both_functions(a, b)
+            || Self::both_records(a, b)
             || self.same_type(a.ty, b.ty)
-            || (web && ((numbers(a) && numbers(b)) || (records(a) && records(b))));
+            || (web && numbers(a) && numbers(b));
         if !comparable {
             return Some(false);
         }
-        self.compare_states(&a.state, &b.state, web)
+        let (Some(x), Some(y)) = (shared_part(&a.state), shared_part(&b.state)) else {
+            return self.compare_states(&a.state, &b.state, web);
+        };
+        if x == y && self.table.for_compile {
+            return Some(true);
+        }
+        // A part that is in a constant many times is compared once.
+        if let Some(&r) = self.compared.as_ref().and_then(|c| c.get(&(x, y, web))) {
+            return r;
+        }
+        let outermost = self.compared.is_none();
+        if outermost {
+            self.compared = Some(HashMap::new());
+        }
+        let r = self.compare_states(&a.state, &b.state, web);
+        if outermost {
+            self.compared = None;
+        } else if let Some(compared) = &mut self.compared {
+            compared.insert((x, y, web), r);
+        }
+        r
+    }
+
+    /// Two records, which are compared by their fields: the type of each says the
+    /// same and less, since that of a field that is not known is not either.
+    fn both_records(a: &Value, b: &Value) -> bool {
+        let record = |v: &Value| matches!(v.state, InstanceState::Record { .. });
+        record(a) && record(b)
     }
 
     /// Whether all the pairs are the same: one that differs decides, and
@@ -2568,7 +3003,7 @@ impl<'a> Engine<'a> {
     }
 
     /// Whether `v` can be an element of a constant set, a key of a constant
-    /// map or the value of a `case` of a switch without patterns: the
+    /// map, the value of a `case` of a switch without patterns or the left of `==`: the
     /// [`Engine::primitive_equality`] of the analyzer (the VM's), but on the
     /// web (`TypeTable::web_target`) a finite integral double has it too, as
     /// in the CFE there (`hasPrimitiveEqual` asks `JsConstantIntFolder.isInt`,
@@ -2577,20 +3012,26 @@ impl<'a> Engine<'a> {
     /// `const {1.0}` and, in a library at 2.19, `case 1.0:`; they refuse
     /// `0.5`, `NaN` and the infinities there, as the VM refuses every double.
     pub fn key_primitive_equality(&mut self, v: &Value, lib: LibraryId) -> bool {
-        let web = self.table.web_target;
-        self.primitive_equality_in(v, lib, web)
+        self.primitive_equality_in(v, lib, true)
     }
 
-    fn primitive_equality_in(&mut self, v: &Value, lib: LibraryId, web: bool) -> bool {
+    fn primitive_equality_in(&mut self, v: &Value, lib: LibraryId, key: bool) -> bool {
         match &v.state {
             InstanceState::Record {
                 positional: positional_args,
                 named: named_args,
             } => {
                 let (p, n) = (positional_args.clone(), named_args.clone());
-                p.iter().all(|x| self.primitive_equality_in(x, lib, web))
+                p.iter().all(|x| self.primitive_equality_in(x, lib, key))
                     && n.iter()
-                        .all(|(_, x)| self.primitive_equality_in(x, lib, web))
+                        .all(|(_, x)| self.primitive_equality_in(x, lib, key))
+            }
+            // One that is not known can be `null`, or of a class below that of its type; what
+            // the SDK declares or creates is of the class itself.
+            InstanceState::Generic { unknown: true, .. }
+                if key && self.table.for_compile && (!v.unread || self.may_be_null(v)) =>
+            {
+                true
             }
             InstanceState::Generic { .. } => {
                 let Type::Interface { class, .. } = self.table.get(v.ty).clone() else {
@@ -2608,10 +3049,14 @@ impl<'a> Engine<'a> {
                 };
                 of_object(self, eq) && (!patterns || of_object(self, hash))
             }
-            // On the web only a known integral double: one of unknown value (a
-            // constant of a library that was not inferred, `double.nan` of the
-            // SDK) stays refused, as every double is off the web.
-            InstanceState::Double(d) => web && d.is_some_and(|d| d.is_finite() && d.fract() == 0.0),
+            // On the web an integral double, and one whose value is not known, which may
+            // be integral.
+            InstanceState::Double(None) => {
+                key && self.table.for_compile && (self.table.web_target || self.may_be_null(v))
+            }
+            InstanceState::Double(Some(d)) => {
+                key && self.table.web_target && d.is_finite() && d.fract() == 0.0
+            }
             _ => true,
         }
     }
@@ -2716,6 +3161,19 @@ impl<'a> Engine<'a> {
         let prefix = match self.evaluate(cx, tgt, in_const) {
             Constant::Value(v) => v,
             i => return i,
+        };
+        // `a?.length` of a value that may be null may be null too.
+        if Some(the_name.sym) == self.sym_length
+            && self.is_cfe_access(u, e)
+            && self.may_be_null(&prefix)
+        {
+            let t = self.the_static(u, e);
+            return Constant::Value(self.unknown(t));
+        }
+        let prefix = if Some(the_name.sym) == self.sym_length {
+            self.expected(prefix, self.core.string)
+        } else {
+            prefix
         };
         // `a?.length` with a value goes on to the length.
         if self.is_cfe_access(u, e)
@@ -3491,7 +3949,9 @@ impl<'a> Engine<'a> {
         }
         if !self.inferred_(u) {
             let t = self.the_static(u, e);
-            return Constant::Value(self.unknown(t));
+            let mut value = self.unknown(t);
+            value.unread = true;
+            return Constant::Value(value);
         }
         if self.invalid_type(u, e) {
             return self.generic(u, error_at, true);
@@ -3841,9 +4301,27 @@ impl<'a> Engine<'a> {
             return Some(r);
         };
         if !self.the_inferred.contains(&lib) {
-            // Not known, but the same constant as itself.
-            let mut x = self.unknown(var_type);
-            x.variable = var.const_.then_some(v);
+            // What is no literal is not known, but is the same constant as itself.
+            let (const_, of_sdk) = (var.const_, self.program.library(lib).is_sdk);
+            self.vars.insert(v, VarState::InProgress);
+            self.vars_stack.push(v);
+            let literal = (const_ && of_sdk)
+                .then(|| self.literal_value(v, unit_id, init))
+                .flatten();
+            self.vars_stack.pop();
+            let mut x = match literal {
+                Some(x) if var_type == self.core.double => match x.state {
+                    InstanceState::Int(Some(i)) => {
+                        Value::new(var_type, InstanceState::Double(Some(i as f64)))
+                    }
+                    _ => x,
+                },
+                Some(x) => x,
+                None => self.unknown(var_type),
+            };
+            x.variable = const_.then_some(v);
+            x.of_sdk = of_sdk;
+            x.unread = x.state.unknown();
             let r = Constant::Value(x);
             self.vars.insert(v, VarState::Ready(r.clone()));
             return Some(r);
@@ -3867,19 +4345,26 @@ impl<'a> Engine<'a> {
         let cx = Ctx::simple(unit_id, lib);
         let const_ = self.program.variable(v).const_;
         let saved = std::mem::take(&mut self.creation_args);
+        let unknown_values = self.unknown_values;
         let mut r = self.evaluate(&cx, init, const_);
+        if const_ {
+            self.unknown_values = unknown_values;
+        }
         self.creation_args = saved;
         self.vars_stack.pop();
         if let Constant::Value(x) = &r
             && const_
-            && !self.matches_type(x, var_type)
         {
-            let static_ = self.the_static(unit_id, init);
-            if self.assignable(static_, var_type) {
-                let mut i =
-                    self.error(unit_id, self.span(unit_id, init), c::VARIABLE_TYPE_MISMATCH);
-                i.args = vec![self.format(x.ty), self.format(var_type)];
-                r = Constant::Invalid(Box::new(i));
+            if self.matches_type(x, var_type) {
+                r = Constant::Value(self.expected(x.clone(), var_type));
+            } else {
+                let static_ = self.the_static(unit_id, init);
+                if self.assignable(static_, var_type) {
+                    let mut i =
+                        self.error(unit_id, self.span(unit_id, init), c::VARIABLE_TYPE_MISMATCH);
+                    i.args = vec![self.format(x.ty), self.format(var_type)];
+                    r = Constant::Invalid(Box::new(i));
+                }
             }
         }
         if let Constant::Value(x) = &mut r
@@ -3901,6 +4386,65 @@ impl<'a> Engine<'a> {
         }
         self.vars.insert(v, VarState::Ready(r.clone()));
         Some(r)
+    }
+
+    /// The value of `e`, written in the constant `v` of a library of the SDK that was
+    /// not inferred, when its text alone says it: a literal, an operation on them, or
+    /// another constant like that (`double.infinity`, `math.pi`,
+    /// `Duration.secondsPerHour`).
+    fn literal_value(&mut self, v: VariableId, u: UnitId, e: ExprId) -> Option<Value> {
+        let text = |span: &Span| &self.program.unit(u).source[span.start..span.end];
+        let value = match &self.ast(u).expr(e).kind {
+            ExprKind::Int(span) => self.number(self.integer(text(span))),
+            ExprKind::Double(span) => {
+                let d = crate::constant::real_literal(text(span))?;
+                Value::new(self.core.double, InstanceState::Double(Some(d)))
+            }
+            ExprKind::Bool(b) => Value::bool_(self.core, Some(*b)),
+            ExprKind::String(lit) => {
+                let units: Vec<u16> = lit.constant_value()?.code_units().collect();
+                Value::new(self.core.string, InstanceState::Str(Some(units.into())))
+            }
+            ExprKind::Parenthesized(x) => self.literal_value(v, u, *x)?,
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                operand,
+            } => {
+                let x = self.literal_value(v, u, *operand)?;
+                match x.state.js_unary(UnaryOp::Neg) {
+                    Some(s) if self.table.web_target => self.number(s),
+                    _ => Value::new(x.ty, x.state.negate().ok()?),
+                }
+            }
+            ExprKind::Binary { op, left, right } => {
+                let l = self.literal_value(v, u, *left)?;
+                let r = self.literal_value(v, u, *right)?;
+                let lib = self.program.unit(u).library;
+                self.operation(lib, *op, &l, &r)?.ok()?
+            }
+            ExprKind::Identifier(name) => {
+                let program = self.program;
+                let of_class = (program.variable(v).class.iter())
+                    .flat_map(|&c| &program.class(c).fields)
+                    .copied()
+                    .find(|&f| program.variable(f).name == name.sym);
+                let found = match of_class {
+                    Some(f) => f,
+                    None => match program.lookup_in_unit(u, name.sym)?.getter? {
+                        Element::Variable(f) => f,
+                        Element::Function(f) => program.function(f).variable?,
+                        _ => return None,
+                    },
+                };
+                let constant = program.variable(found).const_;
+                match constant.then(|| self.variable_value(found))?? {
+                    Constant::Value(x) => x,
+                    Constant::Invalid(_) => return None,
+                }
+            }
+            _ => return None,
+        };
+        (!value.state.unknown()).then_some(value)
     }
 
     pub fn variable_name_span(&self, v: VariableId) -> Option<Span> {
@@ -4071,6 +4615,8 @@ impl<'a> Engine<'a> {
                 unknown: false,
             },
             variable: Some(v),
+            of_sdk: false,
+            unread: false,
         })
     }
 
@@ -4130,13 +4676,17 @@ impl<'a> Engine<'a> {
         self.locals.insert((u, offset), None);
         let cx = Ctx::simple(u, lib);
         let saved = std::mem::take(&mut self.creation_args);
+        let unknown_values = self.unknown_values;
         let mut r = self.evaluate(&cx, init, true);
+        self.unknown_values = unknown_values;
         self.creation_args = saved;
         if let Constant::Value(x) = &r {
             let typ = self.body.units[u.0 as usize]
                 .local_type(offset)
                 .unwrap_or(self.core.dynamic_);
-            if !self.matches_type(x, typ) {
+            if self.matches_type(x, typ) {
+                r = Constant::Value(self.expected(x.clone(), typ));
+            } else {
                 let static_ = self.the_static(u, init);
                 if self.assignable(static_, typ) {
                     let mut i = self.error(u, self.span(u, init), c::VARIABLE_TYPE_MISMATCH);
@@ -4733,6 +5283,11 @@ impl<'a> Engine<'a> {
         })
     }
 
+    /// Whether `v` is a `String`; for a compiler, also what may be one.
+    fn is_a_string(&mut self, v: &Value) -> bool {
+        v.ty == self.core.string || self.table.for_compile && self.matches_type(v, self.core.string)
+    }
+
     /// `evaluateFactoryConstructorCall`.
     fn call_factory(
         &mut self,
@@ -4759,95 +5314,105 @@ impl<'a> Engine<'a> {
             // `_checkFromEnvironmentArguments`.
             let ok = (1..=2).contains(&n_args)
                 && positional_args.len() == 1
-                && first.is_some_and(|p| p.ty == self.core.string)
+                && first.is_some_and(|p| self.is_a_string(p))
                 && (named_args.is_empty()
                     || named_args.len() == 1
                         && Some(named_args[0].0) == self.sym_default_value
-                        && (named_args[0].1.ty == typ || named_args[0].1.ty == self.core.null));
+                        && (named_args[0].1.ty == self.core.null
+                            || self.matches_type(&named_args[0].1, typ)));
             if !ok {
                 return exception(self);
             }
-            // Analyzer loads deliberately keep declarations unknown. Compiler
-            // loads share the immutable context used by conditional imports.
-            if let Some(environment) = &self.program.compilation_environment {
-                let Some(text) = first.and_then(Value::as_text) else {
-                    return Constant::Value(self.unknown(typ));
-                };
-                let name = String::from_utf16(text).ok();
-                let declared = name.as_deref().and_then(|name| environment.get(name));
-                if cls == self.core.string_class {
-                    if let Some(value) = declared {
-                        return Constant::Value(Value::new(
-                            typ,
-                            InstanceState::Str(Some(the_text(value))),
-                        ));
-                    }
-                } else if cls == self.core.bool_class {
-                    if let Some(value) = name.as_deref().and_then(|name| environment.boolean(name))
-                    {
-                        return Constant::Value(Value::new(typ, InstanceState::Bool(Some(value))));
-                    }
-                } else if cls == self.core.int_class {
-                    if let Some(value) = name.as_deref().and_then(|name| environment.integer(name))
-                    {
-                        // The shared evaluator stores i64. Leave larger web
-                        // numbers unknown rather than folding with native bits.
-                        return Constant::Value(match value.exact_integer() {
-                            Some(value) => Value::new(typ, InstanceState::Int(Some(value))),
-                            None => self.unknown(typ),
-                        });
-                    }
-                } else {
-                    return Constant::Value(self.unknown(typ));
-                }
-                if let Some((_, value, _)) = named_args.first() {
-                    return Constant::Value(value.clone());
-                }
-                let state = if cls == self.core.string_class {
-                    InstanceState::Str(Some(the_text("")))
-                } else if cls == self.core.bool_class {
-                    InstanceState::Bool(Some(false))
-                } else {
-                    InstanceState::Int(Some(0))
-                };
-                return Constant::Value(Value::new(typ, state));
+            // A compilation has the declarations that the conditional imports see, and the
+            // analyzer has none, so that every name has its default value.
+            let environment = self.program.compilation_environment.as_deref();
+            let name = first.and_then(Value::as_text);
+            if self.table.for_compile && (environment.is_none() || name.is_none()) {
+                return Constant::Value(self.unknown(typ));
             }
-            return Constant::Value(self.unknown(typ));
+            let name = name.and_then(|name| String::from_utf16(name).ok());
+            let declared = environment.zip(name.as_deref());
+            if cls == self.core.string_class {
+                if let Some(value) = declared.and_then(|(all, name)| all.get(name)) {
+                    return Constant::Value(Value::new(
+                        typ,
+                        InstanceState::Str(Some(the_text(value))),
+                    ));
+                }
+            } else if cls == self.core.bool_class {
+                // The one name that the analyzer leaves open.
+                if environment.is_none() && name.as_deref() == Some("dart.library.js_util") {
+                    return Constant::Value(self.unknown(typ));
+                }
+                if let Some(value) = declared.and_then(|(all, name)| all.boolean(name)) {
+                    return Constant::Value(Value::new(typ, InstanceState::Bool(Some(value))));
+                }
+            } else if cls == self.core.int_class {
+                if let Some(value) = declared.and_then(|(all, name)| all.integer(name)) {
+                    return Constant::Value(self.number(match value {
+                        EnvironmentInteger::Native(i) => InstanceState::Int(Some(i)),
+                        EnvironmentInteger::JavaScript(d) => super::value::js_int(d),
+                    }));
+                }
+            } else {
+                return Constant::Value(self.unknown(typ));
+            }
+            if let Some((_, value, _)) = named_args.first() {
+                return Constant::Value(value.clone());
+            }
+            let state = if cls == self.core.string_class {
+                InstanceState::Str(Some(the_text("")))
+            } else if cls == self.core.bool_class {
+                InstanceState::Bool(Some(false))
+            } else {
+                InstanceState::Int(Some(0))
+            };
+            return Constant::Value(Value::new(typ, state));
         }
         if of_core
             && Some(the_name) == self.sym_has_environment
             && cls.is_some()
             && cls == self.core.bool_class
         {
-            if let Some(environment) = &self.program.compilation_environment {
-                let known = first.and_then(Value::as_text).map(|text| {
-                    String::from_utf16(text)
-                        .ok()
-                        .is_some_and(|name| environment.get(&name).is_some())
-                });
+            let Some(environment) = &self.program.compilation_environment else {
+                let known = (!self.table.for_compile).then_some(false);
                 return Constant::Value(Value::bool_(self.core, known));
-            }
-            return Constant::Value(Value::bool_(self.core, None));
+            };
+            let known = first.and_then(Value::as_text).map(|text| {
+                String::from_utf16(text)
+                    .ok()
+                    .is_some_and(|name| environment.get(&name).is_some())
+            });
+            return Constant::Value(Value::bool_(self.core, known));
         }
         if of_core
             && self.interner.resolve(the_name).is_empty()
             && cls.is_some_and(|k| self.interner.resolve(self.program.class(k).name) == "Symbol")
             && n_args == 1
         {
-            let ok = positional_args.len() == 1
-                && first.is_some_and(|p| p.ty == self.core.string && p.as_text().is_some());
-            if !ok {
+            let name = first.filter(|p| positional_args.len() == 1 && self.is_a_string(p));
+            let Some(name) = name else {
                 return exception(self);
-            }
-            let s = String::from_utf16_lossy(first.unwrap().as_text().unwrap());
+            };
+            let Some(s) = name.as_text() else {
+                // The name of a symbol that is not known: an error only for the analyzer.
+                if self.table.for_compile {
+                    return Constant::Value(self.unknown(typ));
+                }
+                return exception(self);
+            };
+            let s = String::from_utf16_lossy(s);
             let symbol = SymbolValue {
                 name: s.into(),
                 library: None,
             };
             return Constant::Value(Value::new(typ, InstanceState::Symbol(Some(symbol))));
         }
-        let t = self.erase(typ);
-        Constant::Value(self.unknown(t))
+        let mut value = self.unknown(typ);
+        value.of_sdk = self.program.library(fe.library).is_sdk;
+        // The analyzer does not know what a factory gives either.
+        value.unread = !fe.factory;
+        Constant::Value(value)
     }
 
     /// `evaluateGenerativeConstructorCall`.
@@ -4945,6 +5510,7 @@ impl<'a> Engine<'a> {
                 i.exception = exception;
                 return Constant::Invalid(Box::new(i));
             }
+            let x = self.expected(x, field_type);
             the_fields.push((Field::MemberName(var.name), x));
         }
         // `_checkParameters`.
@@ -5028,6 +5594,7 @@ impl<'a> Engine<'a> {
                 e.exception = exception;
                 return Constant::Invalid(Box::new(e));
             }
+            let the_value = self.expected(the_value, type_p);
             if p.this_ {
                 let field = self.program.class(k).fields.iter().copied().find(|v| {
                     self.program.variable(*v).name == the_name.sym
@@ -5060,7 +5627,8 @@ impl<'a> Engine<'a> {
                             c::CONST_EVAL_THROWS_EXCEPTION,
                         )));
                     }
-                    the_fields.push((Field::MemberName(the_name.sym), the_value.clone()));
+                    let of_field = self.expected(the_value.clone(), field_type);
+                    the_fields.push((Field::MemberName(the_name.sym), of_field));
                 }
             }
             lexical.insert(the_name.sym, the_value);
@@ -5166,7 +5734,7 @@ impl<'a> Engine<'a> {
                     ast::Initializer::Field { name, value, .. } => {
                         let r = self.evaluate(&cxi, *value, false);
                         match r {
-                            Constant::Value(v) => {
+                            Constant::Value(mut v) => {
                                 if the_fields
                                     .iter()
                                     .any(|(c, _)| *c == Field::MemberName(name.sym))
@@ -5215,6 +5783,7 @@ impl<'a> Engine<'a> {
                                         i.exception = exception;
                                         return Generator::ready(Constant::Invalid(Box::new(i)));
                                     }
+                                    v = self.expected(v, tc);
                                 }
                                 the_fields.push((Field::MemberName(name.sym), v));
                             }
@@ -5270,6 +5839,7 @@ impl<'a> Engine<'a> {
                         let r = self.evaluate(&cxi, *condition, false);
                         match r {
                             Constant::Value(v) => {
+                                let v = self.expected(v, self.core.bool_);
                                 if !v.state.is_bool() || v.as_bool() == Some(false) {
                                     let mut i = None;
                                     if let Some(m) = message
@@ -5643,6 +6213,38 @@ fn constant_locals(a: &ast::Ast) -> HashMap<usize, LocalConstant> {
         .flat_map(|list| &list.variables)
         .map(|v| (v.name.span.start, LocalConstant::from(v)))
         .collect()
+}
+
+/// The address of the storage of a value with parts, which its copies share.
+fn shared_part(s: &InstanceState) -> Option<usize> {
+    match s {
+        InstanceState::List { elements, .. } | InstanceState::Set { elements, .. } => {
+            Some(Rc::as_ptr(elements).addr())
+        }
+        InstanceState::Map { entries, .. } => Some(Rc::as_ptr(entries).addr()),
+        InstanceState::Record { positional, .. } => Some(Rc::as_ptr(positional).addr()),
+        InstanceState::Generic { fields, .. } => Some(Rc::as_ptr(fields).addr()),
+        _ => None,
+    }
+}
+
+/// The fields of a record, each with the type of its own in a record type; `None`
+/// when the two have not the same fields. The positional ones come first.
+fn same_shape<'v>(
+    positional: &'v [Value],
+    named: &'v [(SymbolId, Value)],
+    types: &[TypeId],
+    named_types: &[(SymbolId, TypeId)],
+) -> Option<Vec<(&'v Value, TypeId)>> {
+    if positional.len() != types.len() || named.len() != named_types.len() {
+        return None;
+    }
+    let mut pairs: Vec<_> = positional.iter().zip(types.iter().copied()).collect();
+    for (name, v) in named {
+        let (_, t) = named_types.iter().find(|(n, _)| n == name)?;
+        pairs.push((v, *t));
+    }
+    Some(pairs)
 }
 
 /// The name offsets of all formal parameters of a unit (functions,

@@ -2205,7 +2205,7 @@ impl<'m, 'a> Exhaustiveness<'m, 'a> {
             }
         }
         let lib = self.lib;
-        let s = if self.m.primitive_equality(v, lib) {
+        let s = if self.m.key_primitive_equality(v, lib) {
             let id = self.value_id(v);
             let the_name = self.value_text(v);
             let nn = crate::ops::non_nullable(v.ty, self.m.table);
