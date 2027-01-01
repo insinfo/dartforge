@@ -7,7 +7,7 @@ typedef Alias<X> = Target<X, List<X>>;
 extension type Source<T>(Object? data) {
   factory Source.primary(T x) = Primary<T>.value;
   factory Source.list(T x) = Target<T, List<T>>.make;
-  factory Source.inferred(T x) = Alias.make;
+  factory Source.inferred(T x) = Target.make;
   factory Source.fixed(T x) = Target<T, num>.make;
 }
 extension type Primary<T>.value(T item) implements Source<T> {}

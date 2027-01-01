@@ -143,6 +143,16 @@ pub fn arguments_out_of_bounds(
                 continue;
             }
             let super_allowed = !without_super.contains(&id);
+            // Without the display decoration, a recorded type does not say that
+            // it came from an alias: its bounds are those of the written name.
+            // (The table may still have decorated types: the alias bounds of
+            // `TypeTable::alias_bounds`.)
+            if !v.table.preserve_decoration
+                && let Some(Element::Typedef(alias)) = v.element(name)
+            {
+                v.check_alias(alias, t.span, args, super_allowed, &mut out);
+                continue;
+            }
             match inferred_mixins
                 .get(&id)
                 .copied()
@@ -571,12 +581,15 @@ impl Verifier<'_> {
             return;
         }
         let mut inv = Vec::with_capacity(types.len());
-        for (&x, &p) in types.iter().zip(params.iter()) {
+        for (i, (&x, &p)) in types.iter().zip(params.iter()).enumerate() {
             let va = match alias_target {
                 Some(tgt) => variance_in(self.table, tgt, p, Variance_::Co).combine(Variance_::Co),
                 None => Variance_::Co,
             };
-            inv.push(swap_top_and_bottom(self, x, va));
+            inv.push(match written_ones.get(i) {
+                Some(&node) => self.swap_written(node, x, va),
+                None => swap_top_and_bottom(self, x, va),
+            });
         }
         context.push(format!("The inverted type '{the_name}<{}>' is also not regular-bounded, so the type is not well-bounded.", list(self, &inv)));
         for (i, &p) in params.iter().enumerate() {
@@ -848,6 +861,85 @@ impl Verifier<'_> {
         self.check_parts(t, parts, typ, args, super_allowed, out);
     }
 
+    /// A written alias, with or without arguments, by its element.
+    fn check_alias(
+        &mut self,
+        alias: dartforge_elements::model::TypedefId,
+        typ: Span,
+        args: &[ast::TypeId],
+        super_allowed: bool,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        let el = Element::Typedef(alias);
+        let Some((params, tgt)) = self.parameters(el) else {
+            return;
+        };
+        let types = if args.is_empty() {
+            let typedefs = &self.outline.typedefs;
+            let aliases = |td: dartforge_elements::model::TypedefId| {
+                let d = typedefs.get(td.0 as usize)?;
+                Some((d.type_params.to_vec(), d.target_type))
+            };
+            crate::ops::default_types(&params, tgt, &aliases, self.table, self.core)
+        } else if params.len() == args.len()
+            && let Some(types) = args.iter().map(|&x| self.node_type(x)).collect()
+        {
+            types
+        } else {
+            return;
+        };
+        if let Some((t, parts)) = self.assemble(el, tgt, &params, types) {
+            self.check_parts(t, parts, typ, args, super_allowed, out);
+        }
+    }
+
+    /// [`swap_top_and_bottom`] of the type `t` written at `node`, whose names
+    /// tell the aliases inside it that `t` lost without the display decoration.
+    fn swap_written(&mut self, node: ast::TypeId, t: TypeId, va: Variance_) -> TypeId {
+        let swapped = swap_top_and_bottom(self, t, va);
+        let a = self.ast();
+        let no = a.ty(node);
+        let TypeKind::Named { name, args } = &no.kind else {
+            return swapped;
+        };
+        let whole = (va == Variance_::Contra && swapped == self.core.object_nullable)
+            || (va != Variance_::Contra && swapped == self.core.never);
+        if args.is_empty() || whole || self.table.preserve_decoration {
+            return swapped;
+        }
+        let is_nullable = no.nullable;
+        let args = args.clone();
+        let Some(el) = self.element(name) else {
+            return swapped;
+        };
+        // `FutureOr` is a class by its name alone.
+        let class = matches!(
+            self.table.get(t),
+            Type::Interface { .. } | Type::ExtensionType { .. }
+        );
+        let Some((params, tgt)) = self.parameters(el) else {
+            return swapped;
+        };
+        if params.len() != args.len() || (tgt.is_none() && !class) {
+            return swapped;
+        }
+        let mut new_ = Vec::with_capacity(args.len());
+        for (&x, &p) in args.iter().zip(params.iter()) {
+            let Some(t) = self.node_type(x) else {
+                return swapped;
+            };
+            let vp = tgt.map_or(Variance_::Co, |tgt| {
+                variance_in(self.table, tgt, p, Variance_::Co)
+            });
+            new_.push(self.swap_written(x, t, vp.combine(va)));
+        }
+        match self.assemble(el, tgt, &params, new_) {
+            Some((t, _)) if is_nullable => crate::ops::nullable(t, self.table),
+            Some((t, _)) => t,
+            None => swapped,
+        }
+    }
+
     /// The type `el<types>` and its parts.
     fn assemble(
         &mut self,
@@ -900,7 +992,13 @@ impl Verifier<'_> {
             TypeKind::Void => self.core.void_,
             TypeKind::Named { name, args } => {
                 let (name, args) = (name.clone(), args.clone());
-                if let [n] = &name[..] {
+                // The names of `dart:core` without an element; a declaration of the
+                // program with the name comes first (`class Never {}`).
+                if let [n] = &name[..]
+                    && (self.program.lookup_in_unit(self.unit, n.sym))
+                        .and_then(|b| b.getter)
+                        .is_none()
+                {
                     match self.interner.resolve(n.sym) {
                         "dynamic" if args.is_empty() => return Some(self.core.dynamic_),
                         "Never" if args.is_empty() => {

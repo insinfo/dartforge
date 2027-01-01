@@ -1418,6 +1418,9 @@ pub fn write_with_options(
 ///   `unicode: true`, and steps over a whole pair after an empty match; from there,
 ///   `String.indexOf` does not go below its start (JS209; the production profile
 ///   patches `regexp_helper.dart` and `js_string.dart`, `sdk_patches`).
+/// * `await` on a future written by the user hands its `then` a function of
+///   the type of that future, and an error thrown there completes the function
+///   at once (JS116; the production profile patches `async_patch.dart`).
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
@@ -1550,6 +1553,26 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         (
             "firstMatchAfter(re, this, start);\n      return match == null ? -1 : match.start;",
             "firstMatchAfter(re, this, start);\n      return match == null ? -1 : match.start < start ? start : match.start;",
+        ),
+        // JS116: the continuation of an `await` on a future written by the
+        // user takes the type argument of that future, and the error that its
+        // `then` throws completes the function at once (see `sdk_patches`).
+        // The development output calls these helpers, those of dart2js, and
+        // not the `async.async` of DDC.
+        (
+            r#"    object.then(dart_rti._Universe.eval(dart_rti._theUniverse(), "@", true), thenCallback, {onError: errorCallback});
+"#,
+            r#"    try {
+      object.then(dart_rti._Universe.eval(dart_rti._theUniverse(), "@", true), dart.fn(value => thenCallback(value), dart_rti.evalInInstance(object, "@(Future.T)")), {onError: errorCallback});
+    } catch (e) {
+      Object(e).$fromThen = true;
+      throw e;
+    }
+"#,
+        ),
+        (
+            "async._asyncRethrow = function _asyncRethrow(object, completer) {\n",
+            "async._asyncRethrow = function _asyncRethrow(object, completer) {\n  if (Object(object).$fromThen === true) completer.isSync = true;\n",
         ),
     ];
     let mut out = std::borrow::Cow::Borrowed(text);

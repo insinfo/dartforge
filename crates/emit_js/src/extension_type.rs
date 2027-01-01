@@ -937,7 +937,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             )
         };
         forwarded.push("...t$args".into());
-        Some(format!("return {callee}({});", forwarded.join(", ")))
+        let check = self.redirect_check(redir);
+        Some(format!("{check}return {callee}({});", forwarded.join(", ")))
     }
 
     /// The signature before substituting the type arguments of the extension type.
