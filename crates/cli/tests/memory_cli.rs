@@ -182,14 +182,15 @@ fn jit_and_reload_select_the_policy_and_keep_the_program_arguments() {
 }
 
 /// The programs of `tests/fixtures/lengths_*.dart`: a length whose size in bytes
-/// overflows gives an error, never an object smaller than its length.
+/// overflows gives an error, never an object smaller than its length, and a list that
+/// grows while code of the program runs never shows a position without an element.
 #[test]
 #[ignore = "native proof with the source-built SDK and LLVM; run in CI"]
 fn lengths_that_overflow_never_give_a_smaller_object() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dir = root.join(format!("../../target/lengths-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    for name in ["views", "padding", "insert_all"] {
+    for name in ["views", "padding", "insert_all", "while_reading"] {
         let source = root.join(format!("tests/fixtures/lengths_{name}.dart"));
         let expected = std::fs::read_to_string(source.with_extension("txt"))
             .unwrap()

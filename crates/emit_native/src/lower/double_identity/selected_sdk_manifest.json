@@ -1,6 +1,6 @@
 {
   "baseline": "Reviewed SDK3.6.2 selected sources with DartForge native overlays; no version/path check substitutes these content hashes.",
-  "core_fingerprint": "df7cc2be91940ac56068eafa19942c54a31449fb26113e13b568923d88885ca3",
+  "core_fingerprint": "f24362bdd694ef0157ec08d192da1e7fb7cf6a682763bd2c53546b78563592e4",
   "schema": 1,
   "units": [
     {
@@ -616,6 +616,11 @@
     {
       "library": "dart:core",
       "role": 3,
+      "source_blake3": "231dda97bd9a6b8e00491255655325f0f05e7fd965f1c6377c68cf04124bf024"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
       "source_blake3": "301080aa6de1fe5191a55a04dfa614e38e7a34b9bc8361c2d474b7982bb734cc"
     },
     {
@@ -672,11 +677,6 @@
       "library": "dart:core",
       "role": 3,
       "source_blake3": "a1eaa1562080a89add26249bf1b9af9b65ce6a89882c20bf2e58749bec913d9d"
-    },
-    {
-      "library": "dart:core",
-      "role": 3,
-      "source_blake3": "a2ea8dc24e994628d77b1183786b71b4a5b4316962c2b882af953159768af85c"
     },
     {
       "library": "dart:core",

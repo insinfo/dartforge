@@ -3,7 +3,8 @@
 // builds the larger storage in the runtime in a single copy (in the compact
 // shape of `E`, if that is the case), `filled`, which fills in the runtime,
 // and the copies `_ofArray`/`_ofGrowableList`/`toList`, which copy in the
-// runtime (`_copyElements`, `array.dart`). The representation is the VM's: the
+// runtime (`_copyElements`, `array.dart`), and `insertAll` and `addAll`, which have
+// each element before the length counts it. The representation is the VM's: the
 // length and the data `_List` (docs/NATIVO-ESPACO-UNIFICADO.md §2.5).
 // Copyright (c) 2012, the Dart project authors.  Please see the AUTHORS file
 // for details. All rights reserved. Use of this source code is governed by a
@@ -50,24 +51,20 @@ class _GrowableList<T> extends ListBase<T> {
     if (index < 0 || index > length) {
       throw new RangeError.range(index, 0, length);
     }
-    // TODO(floitsch): we can probably detect more cases.
-    if (iterable is! List && iterable is! Set && iterable is! SubListIterable) {
-      iterable = iterable.toList();
+    // DartForge: all the elements are at hand before the length changes. No code of
+    // the program runs between the change and the copy, so it neither sees a position
+    // without an element nor leaves one behind with an exception; and what comes from
+    // this very list goes in as it was.
+    final List<T> elements = _settled(iterable, index);
+    final int oldLength = length;
+    // Reading them may have shortened this list.
+    if (index > oldLength) {
+      throw new RangeError.range(index, 0, oldLength);
     }
-    int insertionLength = iterable.length;
-    // There might be errors after the length change, in which case the list
-    // will end up being modified but the operation not complete. Unless we
-    // always go through a "toList" we can't really avoid that.
+    final int insertionLength = elements.length;
+    if (insertionLength == 0) return;
+    final int newLength = oldLength + insertionLength;
     int capacity = _capacity;
-    int newLength = length + insertionLength;
-    if (newLength < 0) {
-      // A list that lies about its length: this one must not take a negative
-      // length, which every index would pass.
-      if (insertionLength < 0) {
-        throw new RangeError.range(insertionLength, 0, null, "length");
-      }
-      throw new OutOfMemoryError();
-    }
     if (newLength > capacity) {
       do {
         capacity = _nextCapacity(capacity);
@@ -75,8 +72,37 @@ class _GrowableList<T> extends ListBase<T> {
       _grow(capacity);
     }
     _setLength(newLength);
-    setRange(index + insertionLength, this.length, this, index);
-    setAll(index, iterable);
+    setRange(index + insertionLength, newLength, this, index);
+    setRange(index, index + insertionLength, elements);
+  }
+
+  // DartForge: the elements of `iterable` in a list that can be read without running
+  // code of the program and that no change of this one reaches: `iterable` itself when
+  // it is another list of the core or a typed one, a copy otherwise. A list of any
+  // other class is read in the order in which `setRange` would copy it to `index`.
+  List<T> _settled(Iterable<T> iterable, int index) {
+    final List<T> list = iterable is List<T> ? iterable : iterable.toList();
+    if (identical(list, this)) {
+      return new _GrowableList<T>._ofGrowableList(this);
+    }
+    // The lists that the runtime lays out: those of the core and the typed ones, with
+    // their views.
+    if (ClassID.getID(list) < ClassID.numPredefinedCids) return list;
+    final int count = list.length;
+    // A list that lies about its length.
+    if (count < 0) throw new RangeError.range(count, 0, null, "length");
+    if (length + count < 0) throw new OutOfMemoryError();
+    final copy = new _GrowableList<T>(count);
+    if (index > 0) {
+      for (int i = count - 1; i >= 0; i--) {
+        copy[i] = list[i];
+      }
+    } else {
+      for (int i = 0; i < count; i++) {
+        copy[i] = list[i];
+      }
+    }
+    return copy;
   }
 
   void setAll(int index, Iterable<T> iterable) {
@@ -332,16 +358,27 @@ class _GrowableList<T> extends ListBase<T> {
     }
     Iterator it = iterable.iterator;
     if (!it.moveNext()) return;
+    // DartForge: `length`, `moveNext` and `current` may be code of the program. Each
+    // element is read before the length counts it, so that no position is ever without
+    // one.
+    if (length != len) {
+      if (length < len) throw new ConcurrentModificationError(this);
+      _setLength(len);
+    }
     do {
-      while (len < _capacity) {
-        int newLen = len + 1;
-        this._setLength(newLen);
-        this[len] = it.current;
-        if (!it.moveNext()) return;
-        if (this.length != newLen) throw new ConcurrentModificationError(this);
-        len = newLen;
+      final T element = it.current;
+      if (length == len) {
+        if (len == _capacity) _growToNextCapacity();
+        _setLength(len + 1);
+        this[len] = element;
+      } else {
+        if (length < len) throw new ConcurrentModificationError(this);
+        // `current` added to this list: its elements come after this one.
+        insert(len, element);
       }
-      _growToNextCapacity();
+      len++;
+      if (!it.moveNext()) return;
+      if (length != len) throw new ConcurrentModificationError(this);
     } while (true);
   }
 
