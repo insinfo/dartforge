@@ -1931,7 +1931,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.pop_scope();
                 let ty = self.ctx.lub(&at, &bt);
                 (
-                    Js::new(format!("{c} ? {} : {}", a.at(P_COND), b.at(P_COND)), P_COND),
+                    Js::new(
+                        format!("{} ? {} : {}", c.at(P_COND + 1), a.at(P_COND), b.at(P_COND)),
+                        P_COND,
+                    ),
                     ty,
                 )
             }
@@ -2712,7 +2715,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                     return;
                 }
-                let (c, _) = self.emit_cond(*condition);
+                let c = self.emit_cond(*condition).0.code;
                 crate::open_block!(self.w, "if ({c}) {{");
                 self.emit_collection_element(then, elem_ty, value_ty, add);
                 self.w.close("}");
@@ -2775,7 +2778,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     None => String::new(),
                 };
                 let cond_js = match condition {
-                    Some(c) => self.emit_cond(*c).0,
+                    Some(c) => self.emit_cond(*c).0.code,
                     None => String::new(),
                 };
                 let upd: Vec<String> = updates
@@ -5972,9 +5975,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.pending_promotions = n;
                 self.negated_promotions = p;
                 (
-                    // Conditions are returned as text, without precedence.
-                    // An optimized call may have become a comparison.
-                    Js::new(format!("!({c})"), P_UNARY),
+                    Js::new(format!("!({})", c.code), P_UNARY),
                     self.ctx.t_bool(),
                 )
             }
@@ -6604,14 +6605,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.pending_promotions.extend(right_promos);
                 self.negated_promotions.clear();
                 return (
-                    Js::new(
-                        format!(
-                            "{} && {}",
-                            Js::new(l, P_PRIMARY).at(P_AND),
-                            Js::new(r, P_PRIMARY).at(P_AND + 1)
-                        ),
-                        P_AND,
-                    ),
+                    // `&&` is associative: `a && (b && c)` is `a && b && c`.
+                    Js::new(format!("{} && {}", l.at(P_AND), r.at(P_AND)), P_AND),
                     self.ctx.t_bool(),
                 );
             }
@@ -6621,14 +6616,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let (r, _) = self.emit_cond(right);
                 self.pending_promotions.clear();
                 return (
-                    Js::new(
-                        format!(
-                            "{} || {}",
-                            Js::new(l, P_PRIMARY).at(P_OR),
-                            Js::new(r, P_PRIMARY).at(P_OR + 1)
-                        ),
-                        P_OR,
-                    ),
+                    Js::new(format!("{} || {}", l.at(P_OR), r.at(P_OR)), P_OR),
                     self.ctx.t_bool(),
                 );
             }

@@ -2092,7 +2092,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 }
                 self.pending_promotions.clear();
                 self.negated_promotions.clear();
-                let (cjs, _) = self.emit_cond(*condition);
+                let cjs = self.emit_cond(*condition).0.code;
                 let promos = std::mem::take(&mut self.pending_promotions);
                 let neg_promos = std::mem::take(&mut self.negated_promotions);
                 // Constant condition (typical of `const bool.fromEnvironment`):
@@ -2135,7 +2135,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 }
             }
             StmtKind::While { condition, body } => {
-                let (cjs, _) = self.emit_cond(*condition);
+                let cjs = self.emit_cond(*condition).0.code;
                 crate::open_block!(self.w, "while ({cjs}) {{");
                 self.push_scope();
                 self.continue_scopes.push(None);
@@ -2151,7 +2151,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 self.emit_stmt(*body);
                 self.continue_scopes.pop();
                 self.pop_scope();
-                let (cjs, _) = self.emit_cond(*condition);
+                let cjs = self.emit_cond(*condition).0.code;
                 crate::close_block!(self.w, "}} while ({cjs});");
             }
             StmtKind::For {
@@ -2225,7 +2225,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 if let Some(plan) = plan {
                     self.w.open(&format!("if ({}) {{", plan.guard));
                     let saved = std::mem::replace(&mut self.typed_loop_raw, plan.raw);
-                    let cond_js = self.emit_cond(condition.unwrap()).0;
+                    let cond_js = self.emit_cond(condition.unwrap()).0.code;
                     self.emit_loop_label(label.as_deref());
                     self.w.open(&format!(
                         "for ({init_js}; {cond_js}; {}) {{",
@@ -2242,7 +2242,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                     self.w.open("else {");
                 }
                 let cond_js = match condition {
-                    Some(c) => self.emit_cond(*c).0,
+                    Some(c) => self.emit_cond(*c).0.code,
                     None => String::new(),
                 };
                 self.emit_loop_label(label.as_deref());
@@ -2449,7 +2449,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 if crate::own_sdk::omit_assert(self.ctx, self.lib) {
                     return;
                 }
-                let (cjs, _) = self.emit_cond(*condition);
+                let cjs = self.emit_cond(*condition).0.code;
                 let msg = match message {
                     Some(m) => self.emit_expr(*m, None).0.code,
                     None => "null".to_string(),
@@ -2474,19 +2474,20 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
     }
 
     /// Boolean condition (with `dart.test` when the type is not a strict `bool`).
-    pub fn emit_cond(&mut self, e: ExprId) -> (String, Ty) {
+    pub fn emit_cond(&mut self, e: ExprId) -> (Js, Ty) {
         let (js, ty) = self.emit_expr(e, Some(&self.ctx.t_bool()));
-        if self.ctx.is_bool(&ty) {
-            (js.code, ty)
+        let js = if self.ctx.is_bool(&ty) {
+            js
         } else if !self.checks.downcasts {
             // A trusted condition (`-O3`, `dart2js:downcast:trust`): no
             // check, and only `true` is true, as `dart2js` compiles it.
-            (format!("({} === true)", js.at(crate::js::P_EQ)), ty)
+            Js::prim(format!("({} === true)", js.at(crate::js::P_EQ)))
         } else if ty.is_class(self.ctx.bool_) {
-            (format!("dart.test({})", js.code), ty)
+            Js::prim(format!("dart.test({})", js.code))
         } else {
-            (format!("dart.dtest({})", js.code), ty)
-        }
+            Js::prim(format!("dart.dtest({})", js.code))
+        };
+        (js, ty)
     }
 
     fn emit_var_list(&mut self, list: &ast::VariableList) {
@@ -2730,7 +2731,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
         }
         self.w.close("}");
         if let Some(c) = condition {
-            let (cjs, _) = self.emit_cond(c);
+            let cjs = self.emit_cond(c).0.code;
             crate::emit_line!(self.w, "if (!({cjs})) break;");
         }
         self.push_scope();

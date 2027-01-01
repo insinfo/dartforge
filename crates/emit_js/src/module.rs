@@ -6133,7 +6133,7 @@ fn emit_constructor(
             ast::Initializer::Assert {
                 condition, message, ..
             } => {
-                let (cjs, _) = e.emit_cond(*condition);
+                let cjs = e.emit_cond(*condition).0.code;
                 let msg = message
                     .map(|mm| e.emit_expr(mm, None).0.code)
                     .unwrap_or("null".into());
