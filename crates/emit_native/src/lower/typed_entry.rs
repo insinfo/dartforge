@@ -345,8 +345,10 @@ pub fn covariance_stub(ctx: &Context, cid: ClassId, fid: usize) -> bool {
 /// position (`T`, `FutureOr<T>`, `T Function()`), a function, record or
 /// `FutureOr` type, outside the top. A type that mentions the function's own
 /// type parameters is checked with the call's type arguments
-/// ([`checked_with_type_arguments`]).
+/// ([`checked_with_type_arguments`]). An extension type is checked as the type
+/// that represents it.
 pub fn checked_at_entry(ctx: &Context, fid: usize, ty: TypeId) -> bool {
+    let ty = ctx.erase(ty);
     let f = &ctx.program.functions[fid];
     let generic = f
         .class
@@ -361,7 +363,7 @@ pub fn checked_at_entry(ctx: &Context, fid: usize, ty: TypeId) -> bool {
     let structural = matches!(
         ctx.table.get(ty),
         T::Function { .. } | T::Record { .. } | T::FutureOr { .. }
-    ) && !mentions_function_params(ctx, ty, 8);
+    ) && !mentions_function_params(ctx, ty, &[]);
     let nominal = matches!(ctx.table.get(ty), T::Interface { .. } | T::Null | T::Never);
     !top(ctx, ty) && (generic || nominal || structural)
 }
@@ -403,16 +405,14 @@ pub fn mentions_params(ctx: &Context, t: TypeId, params: &[TypeParamId]) -> bool
 }
 
 /// `t` mentions a type parameter of a function (a generic method or
-/// function, or an enclosing generic closure), outside the bound variables
-/// of a generic function type of its own.
-fn mentions_function_params(ctx: &Context, t: TypeId, depth: u32) -> bool {
-    if depth == 0 {
-        return true;
-    }
-    let m = |x: &TypeId| mentions_function_params(ctx, *x, depth - 1);
+/// function, or an enclosing generic closure) other than `bound`, those of the
+/// generic function types around it.
+fn mentions_function_params(ctx: &Context, t: TypeId, bound: &[TypeParamId]) -> bool {
+    let m = |x: &TypeId| mentions_function_params(ctx, *x, bound);
     match ctx.table.get(t) {
         T::TypeParameter { param, .. } | T::Intersection { param, .. } => {
-            !matches!(ctx.table.param(*param).owner, TypeParamOwner::Class(_))
+            !bound.contains(param)
+                && !matches!(ctx.table.param(*param).owner, TypeParamOwner::Class(_))
         }
         T::Interface { args, .. } | T::ExtensionType { args, .. } => args.iter().any(m),
         T::FutureOr { arg, .. } => m(arg),
@@ -424,13 +424,11 @@ fn mentions_function_params(ctx: &Context, t: TypeId, depth: u32) -> bool {
             named,
             ..
         } => {
-            let own = |x: &TypeId| match ctx.table.get(*x) {
-                T::TypeParameter { param, .. } if type_params.contains(param) => false,
-                _ => m(x),
-            };
-            own(ret)
-                || positional.iter().chain(optional.iter()).any(own)
-                || named.iter().any(|(_, p, _)| own(p))
+            let bound = [bound, &type_params[..]].concat();
+            let m = |x: &TypeId| mentions_function_params(ctx, *x, &bound);
+            m(ret)
+                || positional.iter().chain(optional.iter()).any(m)
+                || named.iter().any(|(_, p, _)| m(p))
         }
         T::Record {
             positional, named, ..
