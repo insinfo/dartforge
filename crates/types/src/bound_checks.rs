@@ -143,6 +143,16 @@ pub fn arguments_out_of_bounds(
                 continue;
             }
             let super_allowed = !without_super.contains(&id);
+            // Without the display decoration, a recorded type does not say that
+            // it came from an alias: its bounds are those of the written name.
+            // (The table may still have decorated types: the alias bounds of
+            // `TypeTable::alias_bounds`.)
+            if !v.table.preserve_decoration
+                && let Some(Element::Typedef(alias)) = v.element(name)
+            {
+                v.check_alias(alias, t.span, args, super_allowed, &mut out);
+                continue;
+            }
             match inferred_mixins
                 .get(&id)
                 .copied()
@@ -265,6 +275,27 @@ fn swap_top_and_bottom(v: &mut Verifier<'_>, t: TypeId, va: Variance_) -> TypeId
                 ret,
                 positional: positional.into_boxed_slice(),
                 optional: optional.into_boxed_slice(),
+                named: named.into_boxed_slice(),
+                nullable,
+            })
+        }
+        // The CFE goes into a record too (`ReplacementVisitor.visitRecordType`); the
+        // analyzer does not, and refuses `C<(dynamic,)>` where `(num,)` is the bound.
+        Type::Record {
+            positional,
+            named,
+            nullable,
+        } if v.table.for_compile => {
+            let positional: Vec<TypeId> = positional
+                .iter()
+                .map(|&x| swap_top_and_bottom(v, x, va))
+                .collect();
+            let named: Vec<(SymbolId, TypeId)> = named
+                .iter()
+                .map(|&(n, x)| (n, swap_top_and_bottom(v, x, va)))
+                .collect();
+            v.table.intern(Type::Record {
+                positional: positional.into_boxed_slice(),
                 named: named.into_boxed_slice(),
                 nullable,
             })
@@ -571,12 +602,15 @@ impl Verifier<'_> {
             return;
         }
         let mut inv = Vec::with_capacity(types.len());
-        for (&x, &p) in types.iter().zip(params.iter()) {
+        for (i, (&x, &p)) in types.iter().zip(params.iter()).enumerate() {
             let va = match alias_target {
                 Some(tgt) => variance_in(self.table, tgt, p, Variance_::Co).combine(Variance_::Co),
                 None => Variance_::Co,
             };
-            inv.push(swap_top_and_bottom(self, x, va));
+            inv.push(match written_ones.get(i) {
+                Some(&node) => self.swap_written(node, x, va),
+                None => swap_top_and_bottom(self, x, va),
+            });
         }
         context.push(format!("The inverted type '{the_name}<{}>' is also not regular-bounded, so the type is not well-bounded.", list(self, &inv)));
         for (i, &p) in params.iter().enumerate() {
@@ -846,6 +880,226 @@ impl Verifier<'_> {
             return;
         };
         self.check_parts(t, parts, typ, args, super_allowed, out);
+    }
+
+    /// A written alias, with or without arguments, by its element.
+    fn check_alias(
+        &mut self,
+        alias: dartforge_elements::model::TypedefId,
+        typ: Span,
+        args: &[ast::TypeId],
+        super_allowed: bool,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        let el = Element::Typedef(alias);
+        let Some((params, tgt)) = self.parameters(el) else {
+            return;
+        };
+        let types = if args.is_empty() {
+            self.default_arguments(&params, tgt)
+        } else if params.len() == args.len()
+            && let Some(types) = args.iter().map(|&x| self.node_type(x)).collect()
+        {
+            types
+        } else {
+            return;
+        };
+        if let Some((t, parts)) = self.assemble(el, tgt, &params, types) {
+            self.check_parts(t, parts, typ, args, super_allowed, out);
+        }
+    }
+
+    /// [`swap_top_and_bottom`] of the type `t` written at `node`, whose names
+    /// tell the aliases inside it that `t` lost without the display decoration.
+    fn swap_written(&mut self, node: ast::TypeId, t: TypeId, va: Variance_) -> TypeId {
+        let swapped = swap_top_and_bottom(self, t, va);
+        let whole = (va == Variance_::Contra && swapped == self.core.object_nullable)
+            || (va != Variance_::Contra && swapped == self.core.never);
+        if whole || self.table.preserve_decoration {
+            return swapped;
+        }
+        let no = self.ast().ty(node);
+        let is_nullable = no.nullable;
+        let result = match &no.kind {
+            TypeKind::Void => None,
+            TypeKind::Named { name, args } => {
+                let (name, args) = (name.clone(), args.clone());
+                self.swap_named(&name, &args, t, va)
+            }
+            TypeKind::Function {
+                return_type,
+                parameters,
+                ..
+            } => {
+                let ret = *return_type;
+                // The old form, `int f(int x)`, has no type of its own.
+                let parameters: Vec<_> = (parameters.iter())
+                    .map(|p| {
+                        let ty = p.ty.filter(|_| p.function_parameters.is_none());
+                        (p.kind, p.name.map(|n| n.sym), ty)
+                    })
+                    .collect();
+                self.swap_function(ret, &parameters, t, va)
+            }
+            TypeKind::Record { positional, named } => {
+                let positional = positional.clone();
+                let named: Vec<_> = named.iter().map(|(n, ty)| (n.sym, *ty)).collect();
+                self.swap_record(&positional, &named, t, va)
+            }
+        };
+        match result {
+            Some(t) if is_nullable => crate::ops::nullable(t, self.table),
+            Some(t) => t,
+            None => swapped,
+        }
+    }
+
+    /// [`Self::swap_written`] where the type may have no node of its own.
+    fn swap_at(&mut self, node: Option<ast::TypeId>, t: TypeId, va: Variance_) -> TypeId {
+        match node {
+            Some(node) => self.swap_written(node, t, va),
+            None => swap_top_and_bottom(self, t, va),
+        }
+    }
+
+    /// [`Self::swap_written`] of `name<args>`.
+    fn swap_named(
+        &mut self,
+        name: &[ast::Name],
+        args: &[ast::TypeId],
+        t: TypeId,
+        va: Variance_,
+    ) -> Option<TypeId> {
+        let el = self.element(name)?;
+        let (params, tgt) = self.parameters(el)?;
+        // `FutureOr` is a class by its name alone.
+        let class = matches!(
+            self.table.get(t),
+            Type::Interface { .. } | Type::ExtensionType { .. }
+        );
+        if tgt.is_none() && (!class || args.is_empty()) {
+            return None;
+        }
+        // Only the arguments of an alias change: not what its declaration says.
+        if params.is_empty() {
+            return Some(t);
+        }
+        let types: Vec<(Option<ast::TypeId>, TypeId)> = if args.is_empty() {
+            let types = self.default_arguments(&params, tgt);
+            types.into_iter().map(|t| (None, t)).collect()
+        } else {
+            (args.iter())
+                .map(|&x| Some((Some(x), self.node_type(x)?)))
+                .collect::<Option<_>>()?
+        };
+        if types.len() != params.len() {
+            return None;
+        }
+        let mut new_ = Vec::with_capacity(types.len());
+        for (&(node, x), &p) in types.iter().zip(params.iter()) {
+            let vp = tgt.map_or(Variance_::Co, |tgt| {
+                variance_in(self.table, tgt, p, Variance_::Co)
+            });
+            new_.push(self.swap_at(node, x, vp.combine(va)));
+        }
+        Some(self.assemble(el, tgt, &params, new_)?.0)
+    }
+
+    /// [`Self::swap_written`] of a function type, without its `?`.
+    fn swap_function(
+        &mut self,
+        return_type: Option<ast::TypeId>,
+        parameters: &[(ParameterKind, Option<SymbolId>, Option<ast::TypeId>)],
+        t: TypeId,
+        va: Variance_,
+    ) -> Option<TypeId> {
+        let Type::Function {
+            type_params,
+            ret,
+            positional,
+            optional,
+            named,
+            ..
+        } = self.table.get(t).clone()
+        else {
+            return None;
+        };
+        let against = va.combine(Variance_::Contra);
+        let nodes = |kind: ParameterKind| {
+            (parameters.iter())
+                .filter(move |p| p.0 == kind)
+                .map(|p| p.2)
+                .collect::<Vec<_>>()
+        };
+        let mut swap_all = |nodes: Vec<Option<ast::TypeId>>, types: &[TypeId]| {
+            (nodes.len() == types.len()).then(|| {
+                (nodes.into_iter().zip(types))
+                    .map(|(node, &x)| self.swap_at(node, x, against))
+                    .collect::<Vec<TypeId>>()
+            })
+        };
+        let positional = swap_all(nodes(ParameterKind::Required), &positional)?;
+        let optional = swap_all(nodes(ParameterKind::Optional), &optional)?;
+        let named: Vec<(SymbolId, TypeId, bool)> = (named.iter())
+            .map(|&(n, x, required)| {
+                let node = (parameters.iter())
+                    .find(|p| p.0 == ParameterKind::Named && p.1 == Some(n))
+                    .and_then(|p| p.2);
+                (n, self.swap_at(node, x, against), required)
+            })
+            .collect();
+        let ret = self.swap_at(return_type, ret, va);
+        Some(self.table.intern(Type::Function {
+            type_params,
+            ret,
+            positional: positional.into_boxed_slice(),
+            optional: optional.into_boxed_slice(),
+            named: named.into_boxed_slice(),
+            nullable: false,
+        }))
+    }
+
+    /// [`Self::swap_written`] of a record type, without its `?`.
+    fn swap_record(
+        &mut self,
+        positional_nodes: &[ast::TypeId],
+        named_nodes: &[(SymbolId, ast::TypeId)],
+        t: TypeId,
+        va: Variance_,
+    ) -> Option<TypeId> {
+        let Type::Record {
+            positional, named, ..
+        } = self.table.get(t).clone()
+        else {
+            return None;
+        };
+        if positional_nodes.len() != positional.len() {
+            return None;
+        }
+        let positional: Vec<TypeId> = (positional_nodes.iter().zip(positional.iter()))
+            .map(|(&node, &x)| self.swap_written(node, x, va))
+            .collect();
+        let named: Vec<(SymbolId, TypeId)> = (named.iter())
+            .map(|&(n, x)| {
+                let node = named_nodes.iter().find(|f| f.0 == n).map(|f| f.1);
+                (n, self.swap_at(node, x, va))
+            })
+            .collect();
+        Some(self.table.intern(Type::Record {
+            positional: positional.into_boxed_slice(),
+            named: named.into_boxed_slice(),
+            nullable: false,
+        }))
+    }
+
+    /// The arguments of the raw `C` or alias with `params`.
+    fn default_arguments(&mut self, params: &[TypeParamId], tgt: Option<TypeId>) -> Vec<TypeId> {
+        let typedefs = &self.outline.typedefs;
+        let aliases = |td: dartforge_elements::model::TypedefId| {
+            let d = typedefs.get(td.0 as usize)?;
+            Some((d.type_params.to_vec(), d.target_type))
+        };
+        crate::ops::default_types(params, tgt, &aliases, self.table, self.core)
     }
 
     /// The type `el<types>` and its parts.

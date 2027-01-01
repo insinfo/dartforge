@@ -1454,6 +1454,10 @@ pub(crate) fn for_initialization(inf: &mut BodyInferrer<'_>, cx: &mut Body, init
             if let Some(v) = vl.variables.first() {
                 validate_loop_annotations(inf, cx, v.name.span.start);
             }
+            // As in a block, a name hides the outer one before its declaration.
+            for v in vl.variables.iter() {
+                cx.declare_forward(v.name.sym, v.name.span);
+            }
             variable_declaration(inf, cx, vl);
         }
         ast::ForInit::Expression(e) => {
