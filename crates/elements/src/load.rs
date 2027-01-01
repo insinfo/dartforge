@@ -1460,23 +1460,39 @@ fn names_a_file(uri: &str) -> bool {
 /// let dir = Path::new("/p/lib");
 /// assert_eq!(file_of_uri(dir, "../a.dart"), Path::new("/p/a.dart"));
 /// assert_eq!(file_of_uri(dir, "a%20b.dart"), dir.join("a b.dart"));
+/// assert_eq!(file_of_uri(Path::new("lib"), "../a%20b.dart"), Path::new("a b.dart"));
+/// assert_eq!(file_of_uri(dir, "a%20b.dart?c"), dir.join("a%20b.dart?c"));
 /// # #[cfg(unix)]
 /// assert_eq!(file_of_uri(dir, "file:///q/./a.dart"), Path::new("/q/a.dart"));
 /// ```
 pub fn file_of_uri(dir: &Path, uri: &str) -> PathBuf {
-    let url = if names_a_file(uri) {
-        Url::parse(uri).ok()
-    } else if uri.contains('%') {
-        Url::from_directory_path(dir)
+    let path = if names_a_file(uri) {
+        Url::parse(uri)
             .ok()
-            .and_then(|base| base.join(uri).ok())
+            .filter(|url| url.query().is_none() && url.fragment().is_none())
+            .and_then(|url| url.to_file_path().ok())
     } else {
-        None
+        unescaped(uri).map(|relative| dir.join(relative))
     };
-    let path = url
-        .filter(|url| url.query().is_none() && url.fragment().is_none())
-        .and_then(|url| url.to_file_path().ok());
     normalize(&path.unwrap_or_else(|| dir.join(uri)))
+}
+
+/// The path that the relative address `uri` writes with escapes. It does not
+/// depend on the directory, which may be a relative one, or one without a
+/// drive on Windows. `None` without escapes, and when no file can have the
+/// address: a scheme, a host, a query, a fragment or escapes that are not UTF-8.
+fn unescaped(uri: &str) -> Option<String> {
+    if !uri.contains('%')
+        || uri.contains(['?', '#'])
+        || uri.starts_with("//")
+        || Url::parse(uri).is_ok()
+    {
+        return None;
+    }
+    let path = percent_encoding::percent_decode_str(uri)
+        .decode_utf8()
+        .ok()?;
+    Some(path.into_owned())
 }
 
 /// Where a unit's language version comes from (`docs/VERSOES-LINGUAGEM.md`

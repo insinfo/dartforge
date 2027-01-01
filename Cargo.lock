@@ -582,6 +582,7 @@ dependencies = [
  "dartforge-frontend",
  "dartforge-intern",
  "icu_normalizer",
+ "percent-encoding",
  "postcard",
  "serde",
  "serde_json",
