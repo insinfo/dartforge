@@ -20,9 +20,10 @@
 
 use dartforge_diagnostics::{Code, Diagnostic, Span, codes::compile_time_error as c};
 use dartforge_elements::model::{
-    ClassId, ClassKind, Element, FunctionKind, LibraryId, Program, UnitId,
+    ClassId, ClassKind, Element, FunctionKind, LibraryId, Program, TypedefId, UnitId,
 };
-use dartforge_frontend::ast::{self, DeclKind, TypeKind, TypedefKind};
+use dartforge_elements::outline::{AliasHead, alias_head};
+use dartforge_frontend::ast::{self, DeclKind, TypeKind};
 use dartforge_intern::{Interner, SymbolId};
 
 /// The type layer's decisions about the mixins (`MixinElement`) of the `with`
@@ -97,6 +98,11 @@ impl Reader<'_> {
         self.names.resolve(s)
     }
 
+    /// [`alias_head`] of `tid`, with this program's `_`.
+    fn alias_head(&self, tid: TypedefId) -> AliasHead {
+        alias_head(self.program, tid, self.names.lookup("_"))
+    }
+
     /// The element that `name` (or `prefix.name`) designates in the scope of
     /// unit `u` (with `parts-with-imports`, its own).
     fn element(&self, u: UnitId, name: &[ast::Name]) -> Option<Element> {
@@ -112,11 +118,8 @@ impl Reader<'_> {
     }
 
     /// The target of type `t` (of tree `ast`, written in unit `u`), following
-    /// type aliases up to the class they name.
-    fn target(&self, u: UnitId, ast_: &ast::Ast, t: ast::TypeId, depth: u32) -> ClauseTarget {
-        if depth > crate::modifiers::MAX_ALIASES {
-            return ClauseTarget::Unknown;
-        }
+    /// type aliases up to the class they name ([`AliasHead`]).
+    fn target(&self, u: UnitId, ast_: &ast::Ast, t: ast::TypeId) -> ClauseTarget {
         let node = ast_.ty(t);
         let TypeKind::Named { name, .. } = &node.kind else {
             return ClauseTarget::NonInterface;
@@ -129,26 +132,19 @@ impl Reader<'_> {
         };
         match e {
             Element::Class(id) => ClauseTarget::Class(id),
-            Element::Typedef(tid) => {
-                let td = self.program.typedef(tid);
-                let ast_td = &self.program.unit(td.decl.unit).ast;
-                let DeclKind::Typedef(d) = &ast_td.decl(td.decl.decl).kind else {
-                    return ClauseTarget::Unknown;
-                };
-                let TypedefKind::Alias(body) = d.kind else {
-                    return ClauseTarget::NonInterface;
-                };
-                if let TypeKind::Named { name: n2, .. } = &ast_td.ty(body).kind
-                    && let [unique] = &n2[..]
-                    && d.type_params.iter().any(|p| p.name.sym == unique.sym)
-                {
-                    // An alias that expands to a type parameter: the analyzer
-                    // reports `supertype_expands_to_type_parameter` (another
-                    // verifier) and does not check the clause.
-                    return ClauseTarget::Unknown;
+            Element::Typedef(tid) => match self.alias_head(tid) {
+                AliasHead::Written { unit, ty, .. } => {
+                    self.target(unit, &self.program.unit(unit).ast, ty)
                 }
-                self.target(td.decl.unit, ast_td, body, depth + 1)
-            }
+                AliasHead::Legacy => ClauseTarget::NonInterface,
+                // An alias that expands to a type parameter: the analyzer
+                // reports `supertype_expands_to_type_parameter` (another
+                // verifier) and does not check the clause. `dynamic` from a
+                // parameter without an argument is reported by `resolve`.
+                AliasHead::OwnParam { .. } | AliasHead::Dynamic { .. } | AliasHead::Unknown => {
+                    ClauseTarget::Unknown
+                }
+            },
             _ => ClauseTarget::Unknown,
         }
     }
@@ -254,8 +250,9 @@ impl Reader<'_> {
         }
     }
 
-    /// The written type is nullable: `?` on it or on an alias it expands.
-    fn is_nullable(&self, u: UnitId, ast_: &ast::Ast, t: ast::TypeId, depth: u32) -> bool {
+    /// The written type is nullable: `?` on it or on a type the expansion of
+    /// its aliases goes through (`Id<Base?>` with `typedef Id<T> = T;`).
+    fn is_nullable(&self, u: UnitId, ast_: &ast::Ast, t: ast::TypeId) -> bool {
         let node = ast_.ty(t);
         if node.nullable {
             return true;
@@ -263,23 +260,13 @@ impl Reader<'_> {
         let TypeKind::Named { name, .. } = &node.kind else {
             return false;
         };
-        if depth > 8 {
-            return false;
-        }
         match self.element(u, name) {
-            Some(Element::Typedef(tid)) => {
-                let td = self.program.typedef(tid);
-                let ast_td = &self.program.unit(td.decl.unit).ast;
-                match &ast_td.decl(td.decl.decl).kind {
-                    DeclKind::Typedef(d) => match d.kind {
-                        TypedefKind::Alias(body) => {
-                            self.is_nullable(td.decl.unit, ast_td, body, depth + 1)
-                        }
-                        TypedefKind::Legacy { .. } => false,
-                    },
-                    _ => false,
-                }
-            }
+            Some(Element::Typedef(tid)) => match self.alias_head(tid) {
+                AliasHead::Written { nullable, .. }
+                | AliasHead::OwnParam { nullable, .. }
+                | AliasHead::Dynamic { nullable } => nullable,
+                AliasHead::Legacy | AliasHead::Unknown => false,
+            },
             _ => false,
         }
     }
@@ -343,9 +330,6 @@ impl Reader<'_> {
         depth: u32,
         ignores_non_type: bool,
     ) -> ClauseResolution {
-        if depth > 8 {
-            return ClauseResolution::Ignore;
-        }
         let name = match &ast_.ty(t).kind {
             TypeKind::Named { name, .. } => name,
             // `void` written in the clause (the parser read it as a type name
@@ -369,36 +353,30 @@ impl Reader<'_> {
         }
         match self.element(u, name) {
             Some(Element::Class(id)) => ClauseResolution::Class(id),
-            Some(Element::Typedef(tid)) => {
-                let td = self.program.typedef(tid);
-                let ast_td = &self.program.unit(td.decl.unit).ast;
-                let DeclKind::Typedef(d) = &ast_td.decl(td.decl.decl).kind else {
-                    return ClauseResolution::Ignore;
-                };
-                let TypedefKind::Alias(body) = d.kind else {
-                    return ClauseResolution::NonClass;
-                };
-                let ps: Vec<SymbolId> = d.type_params.iter().map(|p| p.name.sym).collect();
-                match &ast_td.ty(body).kind {
-                    TypeKind::Named { name: n2, .. } => {
-                        if let [unique] = &n2[..]
-                            && ps.contains(&unique.sym)
-                        {
-                            // `aliasedType is TypeParameterType`: the alias
-                            // written in the clause. An alias that reaches
-                            // another depends on the substitution of the
-                            // arguments (not decided here).
-                            return if depth == 0 {
-                                ClauseResolution::ParamAlias
-                            } else {
-                                ClauseResolution::Ignore
-                            };
-                        }
-                        self.resolve(td.decl.unit, ast_td, body, &[], depth + 1, ignores_non_type)
+            Some(Element::Typedef(tid)) => match self.alias_head(tid) {
+                // `aliasedType is TypeParameterType`: the alias written in the
+                // clause, also through another alias (`typedef F<X> = Id<X>;`).
+                AliasHead::OwnParam { .. } => {
+                    if depth == 0 {
+                        ClauseResolution::ParamAlias
+                    } else {
+                        ClauseResolution::Ignore
                     }
-                    _ => ClauseResolution::NonClass,
                 }
-            }
+                AliasHead::Written { unit, ty, .. } => {
+                    let ast_w = &self.program.unit(unit).ast;
+                    match &ast_w.ty(ty).kind {
+                        TypeKind::Named { .. } => {
+                            self.resolve(unit, ast_w, ty, &[], depth + 1, ignores_non_type)
+                        }
+                        _ => ClauseResolution::NonClass,
+                    }
+                }
+                // `dynamic` (a parameter with no argument and no bound) and a
+                // function type: `extends_non_class` and its siblings.
+                AliasHead::Dynamic { .. } | AliasHead::Legacy => ClauseResolution::NonClass,
+                AliasHead::Unknown => ClauseResolution::Ignore,
+            },
             // A name that is not a type, or that does not exist: in `extends`,
             // `implements` and `with` the `NamedTypeResolver` reports nothing
             // (`reportNullOrNonTypeElement`), and the error is the one here.
@@ -673,7 +651,7 @@ fn evaluate(l: &Reader<'_>, lib: LibraryId, id: ClassId) -> Option<GateResult> {
     let mut reports = Vec::new();
     let mut closed = false;
     let mut uncertain = false;
-    let target = |t: ast::TypeId| l.target(u, ast_, t, 0);
+    let target = |t: ast::TypeId| l.target(u, ast_, t);
     // `_checkForExtendsOrImplementsDisallowedClass`: never in a `dart:` library.
     let forbidden =
         |a: ClauseTarget| !sdk && matches!(a, ClauseTarget::Class(c) if l.is_forbidden(c));
@@ -819,12 +797,12 @@ fn implicit_super_of_class(
     t: ast::TypeId,
     params: &[SymbolId],
 ) -> Option<Diagnostic> {
-    let ClauseTarget::Class(s) = l.target(u, ast_, t, 0) else {
+    let ClauseTarget::Class(s) = l.target(u, ast_, t) else {
         return None;
     };
     let se = l.program.class(s);
     if !matches!(se.kind, ClassKind::Class | ClassKind::MixinApplication)
-        || l.is_nullable(u, ast_, t, 0)
+        || l.is_nullable(u, ast_, t)
     {
         return None;
     }
@@ -955,7 +933,7 @@ fn implements(
     sdk: bool,
 ) {
     for &t in types {
-        match l.target(u, ast_, t, 0) {
+        match l.target(u, ast_, t) {
             ClauseTarget::Class(c) if !sdk && l.is_forbidden(c) => *closed = true,
             ClauseTarget::Unknown => *uncertain = true,
             _ => {
@@ -987,7 +965,7 @@ fn mixins(
 ) {
     let mut previous: Vec<ClassId> = Vec::new();
     for (position, &t) in types.iter().enumerate() {
-        let m = match l.target(u, ast_, t, 0) {
+        let m = match l.target(u, ast_, t) {
             ClauseTarget::Class(m) => m,
             ClauseTarget::NonInterface => continue,
             ClauseTarget::Unknown => {
@@ -1198,7 +1176,7 @@ fn mixin_class(
     // resolve here is not decided.
     let extends_another = match d.extends {
         None => Some(false),
-        Some(t) => match l.target(u, ast_, t, 0) {
+        Some(t) => match l.target(u, ast_, t) {
             ClauseTarget::Class(s) => Some(
                 !(l.program.class(s).supertype_class.is_none()
                     && l.program.library(l.program.class(s).library).uri == "dart:core"),
@@ -1417,7 +1395,7 @@ fn direct_supertypes(
     let Some(cl) = clauses(&ast_.decl(decl.decl).kind) else {
         return (None, Vec::new(), Vec::new(), Vec::new());
     };
-    let class = |t: ast::TypeId, accepts_mixin: bool| match l.target(decl.unit, ast_, t, 0) {
+    let class = |t: ast::TypeId, accepts_mixin: bool| match l.target(decl.unit, ast_, t) {
         ClauseTarget::Class(y) => match l.program.class(y).kind {
             ClassKind::Class | ClassKind::MixinApplication => Some(y),
             ClassKind::Mixin if accepts_mixin => Some(y),
@@ -1608,7 +1586,7 @@ pub fn inheritance_verifier_proceeds(
             .chain(cl.extends.as_slice())
             .chain(cl.with)
         {
-            match l.target(decl.unit, ast_, t, 0) {
+            match l.target(decl.unit, ast_, t) {
                 ClauseTarget::Class(a) => {
                     if !consumer.is_sdk {
                         if l.is_core_enum(a) && enhanced_enums {
@@ -1625,7 +1603,7 @@ pub fn inheritance_verifier_proceeds(
         }
         if class.kind == ClassKind::Enum {
             for &t in cl.with {
-                if let ClauseTarget::Class(m) = l.target(decl.unit, ast_, t, 0)
+                if let ClauseTarget::Class(m) = l.target(decl.unit, ast_, t)
                     && l.has_instance_field(m)
                 {
                     error = true;
@@ -1668,7 +1646,7 @@ fn repeated(
 ) {
     let mut seen: Vec<ClassId> = Vec::new();
     for &t in types {
-        if let ClauseTarget::Class(x) = l.target(u, ast_, t, 0) {
+        if let ClauseTarget::Class(x) = l.target(u, ast_, t) {
             if seen.contains(&x) {
                 let name = l.name(l.program.class(x).name);
                 out.push((u, Diagnostic::with_code(code, ast_.ty(t).span, [name])));
@@ -1712,7 +1690,7 @@ pub fn check(program: &Program, lib: LibraryId, names: &Interner) -> Vec<(UnitId
             let params: Vec<SymbolId> = x.type_params.iter().map(|p| p.name.sym).collect();
             for &t in x.implements.iter() {
                 let resolved = l.resolve(u, ast_, t, &params, 0, true);
-                if l.is_nullable(u, ast_, t, 0)
+                if l.is_nullable(u, ast_, t)
                     && l.nullability_checked(u, ast_, t, &params, &resolved)
                 {
                     out.push((
@@ -1739,8 +1717,8 @@ pub fn check(program: &Program, lib: LibraryId, names: &Interner) -> Vec<(UnitId
             && consumer.features.version().major < 3
         {
             let is_function = |t: ast::TypeId| {
-                matches!(l.target(u, ast_, t, 0), ClauseTarget::Class(f) if l.program.library(l.program.class(f).library).uri == "dart:core" && l.name(l.program.class(f).name) == "Function")
-                    && !l.is_nullable(u, ast_, t, 0)
+                matches!(l.target(u, ast_, t), ClauseTarget::Class(f) if l.program.library(l.program.class(f).library).uri == "dart:core" && l.name(l.program.class(f).name) == "Function")
+                    && !l.is_nullable(u, ast_, t)
             };
             let empty: [&str; 0] = [];
             if let Some(t) = cl.extends
@@ -1803,7 +1781,7 @@ pub fn check(program: &Program, lib: LibraryId, names: &Interner) -> Vec<(UnitId
                 let resolved = l.resolve(u, ast_, t, &cl.params, 0, outside_on);
                 // `NamedTypeResolver._verifyNullability`: `?` written on a
                 // clause type (the whole node).
-                if l.is_nullable(u, ast_, t, 0)
+                if l.is_nullable(u, ast_, t)
                     && l.nullability_checked(u, ast_, t, &cl.params, &resolved)
                 {
                     let nullable_code = if code == c::IMPLEMENTS_NON_CLASS {
@@ -1900,7 +1878,7 @@ pub fn check(program: &Program, lib: LibraryId, names: &Interner) -> Vec<(UnitId
             ];
             for (types, code) in groups {
                 for &t in types {
-                    let ClauseTarget::Class(target) = l.target(u, ast_, t, 0) else {
+                    let ClauseTarget::Class(target) = l.target(u, ast_, t) else {
                         continue;
                     };
                     let span = ast_.ty(t).span;
@@ -1962,7 +1940,7 @@ pub fn check(program: &Program, lib: LibraryId, names: &Interner) -> Vec<(UnitId
         // with an instance field in an enum, on the whole type.
         if class.kind == ClassKind::Enum {
             for &t in cl.with {
-                if let ClauseTarget::Class(m) = l.target(u, ast_, t, 0)
+                if let ClauseTarget::Class(m) = l.target(u, ast_, t)
                     && l.has_instance_field(m)
                 {
                     out.push((
@@ -2089,7 +2067,7 @@ pub fn check(program: &Program, lib: LibraryId, names: &Interner) -> Vec<(UnitId
         let superclass = match (class.kind, cl.extends) {
             (ClassKind::Enum, _) => l.core_class("Enum"),
             (_, None) => l.core_class("Object"),
-            (_, Some(t)) => match l.target(u, ast_, t, 0) {
+            (_, Some(t)) => match l.target(u, ast_, t) {
                 ClauseTarget::Class(s) => Some(s),
                 _ => None,
             },
@@ -2100,7 +2078,7 @@ pub fn check(program: &Program, lib: LibraryId, names: &Interner) -> Vec<(UnitId
                 (cl.with, c::MIXINS_SUPER_CLASS),
             ] {
                 for &t in types {
-                    if l.target(u, ast_, t, 0) == ClauseTarget::Class(s)
+                    if l.target(u, ast_, t) == ClauseTarget::Class(s)
                         && let Some(text) = l.display_class(s)
                     {
                         out.push((
@@ -2121,7 +2099,7 @@ pub fn check(program: &Program, lib: LibraryId, names: &Interner) -> Vec<(UnitId
             ));
         }
         for &t in cl.with {
-            let ClauseTarget::Class(m) = l.target(u, ast_, t, 0) else {
+            let ClauseTarget::Class(m) = l.target(u, ast_, t) else {
                 continue;
             };
             let target = program.class(m);

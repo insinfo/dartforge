@@ -153,6 +153,9 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP172 | dart2js | resultado errado sem aviso | `if` e `!` sobre uma variável `final` de valor `true` de uma biblioteca adiada tomam o outro ramo, depois de carregada | continua no 3.14.5 | não buscado |
 | UP152 | CFE | parada do compilador | `import` ou `part of` com um endereço de arquivo que tem consulta ou fragmento (`a.dart?x`) dá "Crash when compiling" em vez de um erro na diretiva | continua no 3.14.5 | não buscado |
 | UP146 | dart2js | resultado errado sem aviso | uma função dentro do inicializador de um campo de instância não compartilha a variável do `for` que ela captura: lê `undefined`, e o que ela escreve se perde; com construtor que redireciona, o compilador cai | continua no 3.14.5 | — |
+| UP147 | Compilador comum (CFE) | programa inválido derruba o compilador | ciclo de typedef pelo argumento de um alias genérico (`typedef A = Id<A>;` com `typedef Id<T> = T;`): estouro de pilha em vez de `cyclicTypedef` | continua no 3.14.5 | não buscado |
+| UP148 | Compilador comum (CFE) | programa válido derruba o compilador | onze aliases genéricos aninhados, cada um usando o anterior duas vezes (`typedef D1<X> = D0<D0<X>>;`), num `extends`: estouro de pilha no `dart run`, no `dart compile js` e no dartdevc | continua no 3.14.5 | não buscado |
+| UP154 | Compilador comum (CFE) | programa inválido derruba o compilador | typedef usado sem argumentos cujo parâmetro tem como limite o próprio typedef cru (`typedef Loop<T extends Loop> = T;` e `typedef A = Loop;`), ou dois assim que se citam: estouro de pilha em vez do erro de ciclo | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -2891,6 +2894,66 @@ void main() {
 - **Actual:** `dart compile js` 3.6.2 and 3.14.5, at `-O1` and `-O2`, print `[undefined 4]`. With a closure that writes the variable (`[for (var i = 0; i < 6; i++) ...[twice(() => i++), i]]`) the writes are lost.
 - **Notes:** only the initializer of an instance field: a static, a top-level variable, a `late` field and the initializer list of a constructor are right. With a constructor that redirects to another one whose initializer list has such a loop, the compiler stops: `Internal Error: Cannot find value local(Box.#i)`, `The compiler is broken`.
 - *Origem:* 01/01/2027, revisão da N284.
+
+### UP147
+
+**CFE: stack overflow on a typedef cycle through the argument of a generic alias**
+
+```dart
+typedef Id<T> = T;
+typedef A = Id<A>;
+class C extends A {}
+void main() => print(C());
+```
+
+- **Expected:** a compile-time error at `typedef A`, as for `typedef A<T> = A<Id<T>>;` ("The typedef 'A' has a reference to itself.", `cyclicTypedef`).
+- **Actual:** `dart run`, `dart compile js` and dartdevc of 3.6.2 and 3.14.5 stop with "Crash when compiling: Stack Overflow" (dart2js: "The compiler crashed when compiling this element").
+- **Notes:** `dart analyze` reports `type_alias_cannot_reference_itself` in both versions. The stack repeats `TypeAliasBuilder._unaliasDeclaration` and `NamedTypeBuilderImpl.computeUnaliasedDeclaration` (`pkg/front_end/lib/src/builder/type_alias_builder.dart:437,527`, `named_type_builder.dart:982` in 3.14.5): when the chain of aliases ends at a type parameter, the argument is unaliased again, and the cycle through the argument is never noticed.
+- *Origem:* FE93, 01/01/2027.
+
+### UP148
+
+**CFE: stack overflow on eleven nested generic aliases**
+
+```dart
+class Base {}
+typedef D0<X> = X;
+typedef D1<X> = D0<D0<X>>;
+typedef D2<X> = D1<D1<X>>;
+typedef D3<X> = D2<D2<X>>;
+typedef D4<X> = D3<D3<X>>;
+typedef D5<X> = D4<D4<X>>;
+typedef D6<X> = D5<D5<X>>;
+typedef D7<X> = D6<D6<X>>;
+typedef D8<X> = D7<D7<X>>;
+typedef D9<X> = D8<D8<X>>;
+typedef D10<X> = D9<D9<X>>;
+typedef D11<X> = D10<D10<X>>;
+typedef A = D11<Base>;
+class C extends A {}
+void main() => print(C() is Base);
+```
+
+- **Expected:** `true`. `A` denotes `Base`, and a class may extend it.
+- **Actual:** `dart run`, `dart compile js` and dartdevc of 3.6.2 and 3.14.5 stop with "Crash when compiling: Stack Overflow". With ten levels (up to `D10`) the program compiles and prints `true`.
+- **Notes:** `dart analyze` finds no error. The stack is the same as in UP147: each level unaliases its argument again, so the depth doubles with each alias. The corpus case `corpus/js/1059_eleven_nested_generic_aliases.dart` has the marker `// sdk-wrong: UP148`.
+- *Origem:* FE93, 01/01/2027.
+
+### UP154
+
+**CFE: stack overflow on a raw typedef whose parameter is bounded by the typedef itself**
+
+```dart
+typedef Loop<T extends Loop> = T;
+typedef A = Loop;
+class C extends A {}
+void main() {}
+```
+
+- **Expected:** compile-time errors, as `dart analyze` gives: the typedef references itself (`type_alias_cannot_reference_itself`) and its bound is not instantiated (`not_instantiated_bound`).
+- **Actual:** `dart run` of 3.6.2 and 3.14.5 stops with "Crash when compiling: Stack Overflow", and `dart compile js` of 3.14.5 with "The compiler crashed when compiling this element". The same happens with two typedefs whose bounds cite each other raw (`typedef L1<T extends L2> = T; typedef L2<T extends L1> = T; typedef A = L1;`).
+- **Notes:** the stack repeats the frames of UP147 (`type_alias_builder.dart:437,527`, `named_type_builder.dart:982` in 3.14.5). `A` uses `Loop` without arguments, so its parameter takes its bound, `Loop` raw again, and the chain of aliases ends at that parameter once more. Unlike UP147, the cycle passes through a bound and not a written argument.
+- *Origem:* FE93 (debate da v2), 01/01/2027.
 
 ## Como repetir
 

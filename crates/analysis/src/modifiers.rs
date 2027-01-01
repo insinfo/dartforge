@@ -16,8 +16,9 @@
 
 use dartforge_diagnostics::{Code, Diagnostic, Span, codes::compile_time_error as c};
 use dartforge_elements::model::{ClassId, ClassKind, Element, LibraryId, Program, UnitId};
+use dartforge_elements::outline::{AliasHead, alias_head};
 use dartforge_frontend::ast::{self, DeclKind, TypeKind};
-use dartforge_intern::Interner;
+use dartforge_intern::{Interner, SymbolId};
 
 /// The clauses of a declaration, as written: `(written type, class)`.
 struct Clauses {
@@ -166,7 +167,8 @@ pub fn outside_library(
         let Some(decl) = class_of.decl else { continue };
         let id = ClassId(i as u32);
         let ast = &program.unit(decl.unit).ast;
-        let Some(cl) = clauses(program, decl.unit, ast, &ast.decl(decl.decl).kind) else {
+        let wildcard = names.lookup("_");
+        let Some(cl) = clauses(program, decl.unit, ast, &ast.decl(decl.decl).kind, wildcard) else {
             continue;
         };
         let span = |t: ast::TypeId| ast.ty(t).span;
@@ -567,8 +569,14 @@ fn decl_name(k: &DeclKind) -> Option<Span> {
     }
 }
 
-fn clauses(program: &Program, u: UnitId, ast: &ast::Ast, k: &DeclKind) -> Option<Clauses> {
-    let r = |t: ast::TypeId| (t, class_of_type(program, u, ast, t));
+fn clauses(
+    program: &Program,
+    u: UnitId,
+    ast: &ast::Ast,
+    k: &DeclKind,
+    wildcard: Option<SymbolId>,
+) -> Option<Clauses> {
+    let r = |t: ast::TypeId| (t, class_of_type(program, u, ast, t, wildcard));
     match k {
         DeclKind::Class(x) => Some(Clauses {
             extends: x.extends.map(r),
@@ -593,26 +601,17 @@ fn clauses(program: &Program, u: UnitId, ast: &ast::Ast, k: &DeclKind) -> Option
 }
 
 /// The class (or mixin) the written type names in the scope of unit `u`.
-fn class_of_type(program: &Program, u: UnitId, ast: &ast::Ast, t: ast::TypeId) -> Option<ClassId> {
-    class_of_type_in(program, u, ast, t, 0)
-}
-
-/// The aliases followed to find the class of a clause; past it, a cycle.
-pub(crate) const MAX_ALIASES: u32 = 64;
-
 /// The element of a clause's type is that of the already expanded interface:
-/// the alias (`typedef T = FinalClass;`, also from another library) leads to
-/// the class it names; what expands to a type parameter does not.
-fn class_of_type_in(
+/// the alias (`typedef T = FinalClass;`, also from another library, or
+/// `typedef T = Id<FinalClass>;` with `typedef Id<X> = X;`) leads to the
+/// class it names ([`alias_head`]); what expands to a type parameter does not.
+fn class_of_type(
     program: &Program,
     u: UnitId,
     ast: &ast::Ast,
     t: ast::TypeId,
-    depth: u32,
+    wildcard: Option<SymbolId>,
 ) -> Option<ClassId> {
-    if depth > MAX_ALIASES {
-        return None;
-    }
     let TypeKind::Named { name, .. } = &ast.ty(t).kind else {
         return None;
     };
@@ -633,23 +632,13 @@ fn class_of_type_in(
         {
             Some(c)
         }
-        Element::Typedef(tid) => {
-            let td = program.typedef(tid);
-            let ast_td = &program.unit(td.decl.unit).ast;
-            let DeclKind::Typedef(d) = &ast_td.decl(td.decl.decl).kind else {
-                return None;
-            };
-            let ast::TypedefKind::Alias(body) = d.kind else {
-                return None;
-            };
-            if let TypeKind::Named { name: n2, .. } = &ast_td.ty(body).kind
-                && let [unique] = &n2[..]
-                && d.type_params.iter().any(|p| p.name.sym == unique.sym)
-            {
-                return None;
+        // The head is never an alias itself: this goes one level down.
+        Element::Typedef(tid) => match alias_head(program, tid, wildcard) {
+            AliasHead::Written { unit, ty, .. } => {
+                class_of_type(program, unit, &program.unit(unit).ast, ty, wildcard)
             }
-            class_of_type_in(program, td.decl.unit, ast_td, body, depth + 1)
-        }
+            _ => None,
+        },
         _ => None,
     }
 }

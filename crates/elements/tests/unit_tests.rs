@@ -429,6 +429,118 @@ fn the_default_superclass_is_not_looked_up_by_name() {
 }
 
 #[test]
+fn test_supertype_through_alias_parameters() {
+    // A type parameter of an alias takes the argument written for it, never a
+    // class of the same name; nesting that doubles at each level costs once
+    // per alias; a long chain has no limit; a cycle gives no class.
+    let tmp = tempdir().unwrap();
+    let sdk = empty_sdk(tmp.path());
+    let mut interner = Interner::new();
+
+    let proj_dir = tmp.path().join("proj");
+    fs::create_dir_all(&proj_dir).unwrap();
+    let main_dart = proj_dir.join("main.dart");
+    let nested: String = (1..=30)
+        .map(|i| format!("typedef D{i}<X> = D{p}<D{p}<X>>;\n", p = i - 1))
+        .collect();
+    let chain: String = (1..100)
+        .map(|i| format!("typedef L{i} = L{};\n", i - 1))
+        .collect();
+    fs::write(
+        &main_dart,
+        format!(
+            "class T {{}}\n\
+             class Base {{}}\n\
+             mixin Mix {{}}\n\
+             typedef Id<T> = T;\n\
+             typedef A = Id<Id<Base>>;\n\
+             typedef W = Id<Mix>;\n\
+             class C1 extends A with W {{}}\n\
+             typedef D0<X> = X;\n\
+             {nested}\
+             typedef AD = D30<Base>;\n\
+             class C2 extends AD {{}}\n\
+             typedef L0 = Base;\n\
+             {chain}\
+             class C3 extends L99 {{}}\n\
+             typedef Cy = Id<Cy>;\n\
+             class C4 extends Cy {{}}\n"
+        ),
+    )
+    .unwrap();
+
+    let (prog, _) = dartforge_elements::load::load_lenient(&main_dart, &sdk, None, &mut interner);
+    let id = |name: &str| {
+        let sym = interner.lookup(name).unwrap();
+        ClassId(prog.classes.iter().position(|c| c.name == sym).unwrap() as u32)
+    };
+    let (base, mix) = (id("Base"), id("Mix"));
+    assert_eq!(prog.class(id("C1")).supertype_class, Some(base));
+    assert_eq!(prog.class(id("C1")).mixin_classes, vec![mix]);
+    assert_eq!(prog.class(id("C2")).supertype_class, Some(base));
+    assert_eq!(prog.class(id("C3")).supertype_class, Some(base));
+    assert_eq!(prog.class(id("C4")).supertype_class, None);
+}
+
+#[test]
+fn test_alias_heads_with_wildcards_raw_bounds_and_wrong_arity() {
+    // From 3.7 a type parameter `_` binds nothing, and the `_` of the body is
+    // the library's class; before, it is the parameter. Bounds that go round
+    // through raw aliases, and an alias given too few arguments, give no
+    // class (and end).
+    let tmp = tempdir().unwrap();
+    let sdk = empty_sdk(tmp.path());
+    let mut interner = Interner::new();
+
+    let proj_dir = tmp.path().join("proj");
+    fs::create_dir_all(&proj_dir).unwrap();
+    let main_dart = proj_dir.join("main.dart");
+    fs::write(
+        proj_dir.join("old.dart"),
+        "// @dart=3.6\n\
+         class Old {}\n\
+         typedef Pick<_> = _;\n\
+         typedef A = Pick<Old>;\n\
+         class V extends A {}\n",
+    )
+    .unwrap();
+    fs::write(
+        &main_dart,
+        "// @dart=3.7\n\
+         import 'old.dart' as old;\n\
+         class _ {}\n\
+         class Other {}\n\
+         class Base {}\n\
+         typedef Pick<_> = _;\n\
+         typedef A = Pick<Other>;\n\
+         class W extends A {}\n\
+         typedef Loop<T extends Loop> = T;\n\
+         typedef B = Loop;\n\
+         class L extends B {}\n\
+         typedef L1<T extends L2> = T;\n\
+         typedef L2<T extends L1> = T;\n\
+         typedef B2 = L1;\n\
+         class M extends B2 {}\n\
+         typedef First<X, Y> = X;\n\
+         typedef F = First<Base>;\n\
+         class N extends F {}\n\
+         void main() {}\n",
+    )
+    .unwrap();
+
+    let (prog, _) = dartforge_elements::load::load_lenient(&main_dart, &sdk, None, &mut interner);
+    let id = |name: &str| {
+        let sym = interner.lookup(name).unwrap();
+        ClassId(prog.classes.iter().position(|c| c.name == sym).unwrap() as u32)
+    };
+    assert_eq!(prog.class(id("W")).supertype_class, Some(id("_")));
+    assert_eq!(prog.class(id("V")).supertype_class, Some(id("Old")));
+    assert_eq!(prog.class(id("L")).supertype_class, None);
+    assert_eq!(prog.class(id("M")).supertype_class, None);
+    assert_eq!(prog.class(id("N")).supertype_class, None);
+}
+
+#[test]
 fn test_inheritance_cycle_detection() {
     let tmp = tempdir().unwrap();
     let sdk = empty_sdk(tmp.path());

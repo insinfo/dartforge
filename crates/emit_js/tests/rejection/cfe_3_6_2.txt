@@ -7013,3 +7013,72 @@ void main() { print(Object() is B); print(B() is Object); }
 typedef Object = void Function();
 class Plain {}
 void main() { print(Plain().hashCode is int); }
+=== accepted
+class T { String who() => 'T'; }
+class Base { String who() => 'Base'; }
+typedef Id<T> = T;
+typedef A = Id<Id<Base>>;
+class C extends A {}
+void main() => print(C().who());
+=== accepted
+class Base { String who() => 'Base'; }
+typedef Id<T extends Base> = T;
+typedef A = Id;
+class C extends A {}
+void main() => print(C().who());
+=== refused 4
+class Base {}
+typedef Id<T> = T;
+typedef F<X> = Id<X>;
+class D extends F<Base> {}
+void main() {}
+=== refused 4
+class Base {}
+typedef Id<T> = T;
+typedef A = Id<Base?>;
+class C extends A {}
+void main() {}
+=== refused 4
+class Base {}
+typedef Id<T> = T;
+typedef A = Id<Base>?;
+class C extends A {}
+void main() {}
+=== refused 4
+class Base {}
+typedef N<T> = T?;
+typedef A = N<Base>;
+class C extends A {}
+void main() {}
+=== refused 4
+class Base {}
+typedef Id<T> = T;
+typedef A = Id;
+class C extends A {}
+void main() {}
+=== refused 3
+class Base {}
+typedef Id<T> = T;
+typedef A<T> = A<Id<T>>;
+class C extends A<Base> {}
+void main() {}
+=== refused 3
+class Base {}
+typedef First<X, Y> = X;
+typedef A = First<Base>;
+class C extends A {}
+void main() {}
+=== refused 3
+class Base {}
+typedef Id<X> = X;
+typedef A = Id<Base, Base>;
+class C extends A {}
+void main() {}
+=== accepted
+// @dart=3.6
+class _ { String m() => 'wrong'; }
+class Other { String m() => 'right'; }
+typedef Pick<_> = _;
+typedef A = Pick<Other>;
+class C extends A {}
+void main() => print(C().m());

@@ -240,6 +240,7 @@ pub(crate) fn build_outline_from_reordered(
     t_phase = std::time::Instant::now();
     // -----------------------------------------------------------------------
     let object_sym = interner.intern("Object");
+    let wildcard = interner.lookup("_");
     let object = program
         .core
         .and_then(|core| program.library(core).declared.get(&object_sym))
@@ -248,7 +249,6 @@ pub(crate) fn build_outline_from_reordered(
     forget_function_supertypes(program, interner, from.classes);
     for class_idx in from.classes..program.classes.len() {
         let class_id = ClassId(class_idx as u32);
-        let lib_id = program.classes[class_idx].library;
         let class_name = program.classes[class_idx].name;
         let class_kind = program.classes[class_idx].kind;
         let supertype_ref = program.classes[class_idx].supertype;
@@ -258,7 +258,7 @@ pub(crate) fn build_outline_from_reordered(
 
         // 1. Resolves extends
         let resolved_super = if let Some((unit_id, type_id)) = supertype_ref {
-            resolve_type_to_class(program, lib_id, unit_id, type_id)
+            resolve_type_to_class(program, unit_id, type_id, wildcard)
         } else if class_kind == ClassKind::Class || class_kind == ClassKind::MixinApplication {
             // If omitted, the class `Object` of `dart:core`, and not what the
             // name means in the library.
@@ -274,7 +274,7 @@ pub(crate) fn build_outline_from_reordered(
         // 2. Resolve with (mixins)
         let mut resolved_mixins = Vec::new();
         for (unit_id, type_id) in mixin_refs {
-            if let Some(cid) = resolve_type_to_class(program, lib_id, unit_id, type_id) {
+            if let Some(cid) = resolve_type_to_class(program, unit_id, type_id, wildcard) {
                 resolved_mixins.push(cid);
             }
         }
@@ -283,7 +283,7 @@ pub(crate) fn build_outline_from_reordered(
         // 3. Resolves implements (interfaces)
         let mut resolved_interfaces = Vec::new();
         for (unit_id, type_id) in interface_refs {
-            if let Some(cid) = resolve_type_to_class(program, lib_id, unit_id, type_id) {
+            if let Some(cid) = resolve_type_to_class(program, unit_id, type_id, wildcard) {
                 resolved_interfaces.push(cid);
             }
         }
@@ -292,7 +292,7 @@ pub(crate) fn build_outline_from_reordered(
         // 4. Resolves on (for mixins)
         let mut resolved_on = Vec::new();
         for (unit_id, type_id) in on_refs {
-            if let Some(cid) = resolve_type_to_class(program, lib_id, unit_id, type_id) {
+            if let Some(cid) = resolve_type_to_class(program, unit_id, type_id, wildcard) {
                 resolved_on.push(cid);
             }
         }
@@ -335,6 +335,7 @@ pub(crate) fn build_outline_from_reordered(
 /// clause remains in the AST.
 fn forget_function_supertypes(program: &mut Program, interner: &mut Interner, from: usize) {
     let (function_sym, core) = (interner.intern("Function"), program.core);
+    let wildcard = interner.lookup("_");
     for i in from..program.classes.len() {
         let class = &program.classes[i];
         let library = program.library(class.library);
@@ -348,7 +349,7 @@ fn forget_function_supertypes(program: &mut Program, interner: &mut Interner, fr
             continue;
         }
         let kept = |&(unit, ast_id): &(UnitId, ast::TypeId)| {
-            resolve_type_to_class(program, class.library, unit, ast_id).is_none_or(|c| {
+            resolve_type_to_class(program, unit, ast_id, wildcard).is_none_or(|c| {
                 let c = program.class(c);
                 c.name != function_sym || Some(c.library) != core
             })
@@ -2251,9 +2252,9 @@ fn merge_binding_with(entry: &mut Binding, incoming: Binding, from_sdk: &dyn Fn(
 
 fn resolve_type_to_class(
     program: &Program,
-    lib_id: LibraryId,
     unit_id: UnitId,
     type_id: ast::TypeId,
+    wildcard: Option<SymbolId>,
 ) -> Option<ClassId> {
     let ast_ty = program.units[unit_id.0 as usize].ast.ty(type_id);
     match &ast_ty.kind {
@@ -2262,7 +2263,7 @@ fn resolve_type_to_class(
                 return None;
             }
             if name.len() == 1 {
-                resolve_name_to_class(program, lib_id, Some(unit_id), name[0].sym, program.core)
+                resolve_name_to_class(program, unit_id, name[0].sym, program.core, wildcard)
             } else if name.len() == 2 {
                 let prefix_sym = name[0].sym;
                 let target_sym = name[1].sym;
@@ -2272,7 +2273,7 @@ fn resolve_type_to_class(
                     .filter(|b| !b.ambiguous)
                     .and_then(|b| match b.getter {
                         Some(Element::Class(cid)) => Some(cid),
-                        Some(Element::Typedef(tid)) => typedef_class(program, tid, 0),
+                        Some(Element::Typedef(tid)) => typedef_class(program, tid, wildcard),
                         _ => None,
                     })
             } else {
@@ -2283,58 +2284,292 @@ fn resolve_type_to_class(
     }
 }
 
-/// The class a `typedef X = C<…>;` names, for an alias used as a supertype,
-/// mixin or interface (`with MapMixin<K, V>`, with
-/// `typedef MapMixin<K, V> = MapBase<K, V>` in `dart:collection`). Follows
-/// aliases of aliases up to a small depth; a type alias that is not a class
-/// gives `None`.
-fn typedef_class(program: &Program, tid: TypedefId, depth: u32) -> Option<ClassId> {
-    if depth > 8 {
-        return None;
-    }
-    let t = program.typedef(tid);
-    let ast = &program.unit(t.decl.unit).ast;
-    let ast::DeclKind::Typedef(d) = &ast.decl(t.decl.decl).kind else {
+/// The class a type alias names, for an alias used as a supertype, mixin or
+/// interface (`with MapMixin<K, V>`, with `typedef MapMixin<K, V> =
+/// MapBase<K, V>` in `dart:collection`): the class at the head of
+/// [`alias_head`]. An alias that is not of a class gives `None`.
+fn typedef_class(program: &Program, tid: TypedefId, wildcard: Option<SymbolId>) -> Option<ClassId> {
+    let AliasHead::Written { unit, ty, .. } = alias_head(program, tid, wildcard) else {
         return None;
     };
-    let ast::TypedefKind::Alias(ty) = d.kind else {
-        return None;
-    };
-    let ast::TypeKind::Named { name, .. } = &ast.ty(ty).kind else {
+    let ast::TypeKind::Named { name, .. } = &program.unit(unit).ast.ty(ty).kind else {
         return None;
     };
     let b = match &name[..] {
-        [n] => program.lookup_in_unit(t.decl.unit, n.sym),
-        [p, n] => program.lookup_prefixed_in_unit(t.decl.unit, p.sym, n.sym),
+        [n] => program.lookup_in_unit(unit, n.sym),
+        [p, n] => program.lookup_prefixed_in_unit(unit, p.sym, n.sym),
         _ => None,
     }?;
     match b.getter {
         Some(Element::Class(cid)) => Some(cid),
-        Some(Element::Typedef(other)) => typedef_class(program, other, depth + 1),
         _ => None,
     }
 }
 
-/// `unit`: the unit where the name is written (its scope, with
-/// `parts-with-imports`); `None` uses the library's.
+/// What a type alias denotes once the aliases it uses are expanded, up to
+/// the head of the type (`unalias` of the CFE,
+/// `pkg/kernel/lib/src/unaliasing.dart`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AliasHead {
+    /// A written type that is not an alias: the name of a class, of another
+    /// element, an unknown name, or another kind of type, read in the scope
+    /// of `unit`; never an ambiguous name, nor the name of an alias. `nullable`: a `?` is written on it or on a
+    /// type the expansion went through (`Id<Base?>`, `Id<Base>?`, `N<Base>`
+    /// with `typedef N<T> = T?`).
+    Written {
+        unit: UnitId,
+        ty: ast::TypeId,
+        nullable: bool,
+    },
+    /// The alias's own type parameter `index` (`typedef Id<T> = T;`, or
+    /// `typedef F<X> = Id<X>;`): as a supertype, the CFE's
+    /// `typedefTypeParameterNotConstructor`.
+    OwnParam { index: usize, nullable: bool },
+    /// `dynamic`: an alias used without arguments whose parameter has no
+    /// bound (instantiate to bound).
+    Dynamic { nullable: bool },
+    /// An alias of the old form (`typedef int F(int x);`): a function type.
+    Legacy,
+    /// The alias depends on itself, in its body or through the bounds of
+    /// the aliases it uses raw (`cyclicTypedef`, which the type resolver
+    /// reports), applies an alias to the wrong number of arguments, meets an
+    /// ambiguous name, or is not a type alias.
+    Unknown,
+}
+
+/// [`AliasHead`] of the alias `tid`. `wildcard` is the symbol `_`
+/// (`interner.lookup("_")`): from Dart 3.7 (`wildcard-variables`) a type
+/// parameter `_` binds nothing, and a `_` in the body names what the library
+/// has under that name, as in the type resolver.
+///
+/// An alias whose head is a type parameter of another alias it uses
+/// (`typedef A = Id<Base>;` with `typedef Id<T> = T;`) continues with the
+/// argument written for that parameter, in the unit where that argument is
+/// written, with its imports and prefixes; a parameter's name is never looked
+/// up in a library. An alias used without arguments gives each parameter its
+/// bound, or `dynamic`; with arguments, they must be as many as its
+/// parameters.
+///
+/// Each alias, and each parameter bound, met is expanded once per call (memo;
+/// `None` while it is being expanded, so that meeting it again is a cycle):
+/// the expansions are finite in number, and each only descends into parts of
+/// its own type, so this ends on any input; the cost is the size of the
+/// bodies and bounds met, however deep the nesting (`typedef D1<T> =
+/// D0<D0<T>>;`), times the parameters of each declaration for the name
+/// lookups.
+pub fn alias_head(program: &Program, tid: TypedefId, wildcard: Option<SymbolId>) -> AliasHead {
+    let mut expansion = Expansion {
+        program,
+        wildcard,
+        memo: HashMap::new(),
+    };
+    expansion.alias(tid)
+}
+
+/// What [`alias_head`] expands: an alias's body, or the bound of a parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Expanded {
+    Alias(TypedefId),
+    Bound(TypedefId, usize),
+}
+
+struct Expansion<'p> {
+    program: &'p Program,
+    wildcard: Option<SymbolId>,
+    memo: HashMap<Expanded, Option<AliasHead>>,
+}
+
+impl<'p> Expansion<'p> {
+    /// The memoized `compute` of `what`; `Unknown` when `what` is already
+    /// being expanded.
+    fn once(&mut self, what: Expanded, compute: impl FnOnce(&mut Self) -> AliasHead) -> AliasHead {
+        match self.memo.get(&what) {
+            Some(Some(head)) => return *head,
+            Some(None) => return AliasHead::Unknown,
+            None => {}
+        }
+        self.memo.insert(what, None);
+        let head = compute(self);
+        self.memo.insert(what, Some(head));
+        head
+    }
+
+    fn declaration(&self, tid: TypedefId) -> (UnitId, Option<&'p ast::TypedefDecl>) {
+        let program: &'p Program = self.program;
+        let decl = program.typedef(tid).decl;
+        match &program.unit(decl.unit).ast.decl(decl.decl).kind {
+            DeclKind::Typedef(d) => (decl.unit, Some(d)),
+            _ => (decl.unit, None),
+        }
+    }
+
+    fn alias(&mut self, tid: TypedefId) -> AliasHead {
+        self.once(Expanded::Alias(tid), |x| {
+            let program = x.program;
+            let decl = program.typedef(tid).decl;
+            match &program.unit(decl.unit).ast.decl(decl.decl).kind {
+                DeclKind::Typedef(d) => match d.kind {
+                    ast::TypedefKind::Alias(body) => x.type_head(decl.unit, body, &d.type_params),
+                    ast::TypedefKind::Legacy { .. } => AliasHead::Legacy,
+                },
+                _ => AliasHead::Unknown,
+            }
+        })
+    }
+
+    /// The head of the type `ty`, written in `unit` in the body (or a bound)
+    /// of an alias whose type parameters are `params`.
+    fn type_head(
+        &mut self,
+        unit: UnitId,
+        mut ty: ast::TypeId,
+        params: &[ast::TypeParameter],
+    ) -> AliasHead {
+        let program = self.program;
+        let ast = &program.unit(unit).ast;
+        let wildcard = self.wildcard;
+        // `typedef Pick<_> = _;`: from 3.7 the `_` of the body is the
+        // library's (`resolve.rs`, `resolve_written_annotation`).
+        let binds = |p: &ast::TypeParameter| {
+            Some(p.name.sym) != wildcard
+                || !program
+                    .unit(unit)
+                    .features
+                    .has(dartforge_frontend::Feature::WildcardVariables)
+        };
+        let mut nullable = false;
+        loop {
+            let node = ast.ty(ty);
+            nullable |= node.nullable;
+            let ast::TypeKind::Named { name, args } = &node.kind else {
+                return AliasHead::Written { unit, ty, nullable };
+            };
+            if let [n] = &name[..]
+                && let Some(index) = params.iter().position(|p| p.name.sym == n.sym && binds(p))
+            {
+                return AliasHead::OwnParam { index, nullable };
+            }
+            let binding = match &name[..] {
+                [n] => program.lookup_in_unit(unit, n.sym),
+                [p, n] => program.lookup_prefixed_in_unit(unit, p.sym, n.sym),
+                _ => None,
+            };
+            // An ambiguous name is an error (`ambiguous_import`), and no
+            // caller reads it again: a written head never names an alias.
+            let inner = match binding {
+                Some(Binding {
+                    ambiguous: true, ..
+                }) => return AliasHead::Unknown,
+                Some(Binding {
+                    getter: Some(Element::Typedef(inner)),
+                    ..
+                }) => inner,
+                _ => return AliasHead::Written { unit, ty, nullable },
+            };
+            match self.alias(inner) {
+                AliasHead::Written {
+                    unit: u,
+                    ty: t,
+                    nullable: n,
+                } => {
+                    return AliasHead::Written {
+                        unit: u,
+                        ty: t,
+                        nullable: nullable || n,
+                    };
+                }
+                AliasHead::OwnParam { index, nullable: n } => {
+                    nullable |= n;
+                    if args.is_empty() {
+                        return self.bound(inner, index).or_nullable(nullable);
+                    }
+                    // The CFE takes no argument of an application with
+                    // another number of them (`resolve.rs`, the arity check
+                    // of an alias).
+                    let arity = self.declaration(inner).1.map(|d| d.type_params.len());
+                    if arity != Some(args.len()) {
+                        return AliasHead::Unknown;
+                    }
+                    // The argument written here for that parameter: a
+                    // strictly smaller part of this type, in the same unit
+                    // and scope.
+                    ty = args[index];
+                }
+                AliasHead::Dynamic { nullable: n } => {
+                    return AliasHead::Dynamic {
+                        nullable: nullable || n,
+                    };
+                }
+                other => return other,
+            }
+        }
+    }
+
+    /// The head of the parameter `index` of the alias `tid` instantiated to
+    /// its bound: the bound's head, where a bound that is another parameter
+    /// of the alias takes that one's bound in turn; no bound is `dynamic`, and
+    /// bounds that go round (`typedef Loop<T extends Loop> = T;`, an error
+    /// reported elsewhere) are unknown.
+    fn bound(&mut self, tid: TypedefId, index: usize) -> AliasHead {
+        self.once(Expanded::Bound(tid, index), |x| {
+            let (unit, Some(d)) = x.declaration(tid) else {
+                return AliasHead::Unknown;
+            };
+            let Some(bound) = d.type_params.get(index).and_then(|p| p.bound) else {
+                return AliasHead::Dynamic { nullable: false };
+            };
+            match x.type_head(unit, bound, &d.type_params) {
+                AliasHead::OwnParam {
+                    index: next,
+                    nullable,
+                } => x.bound(tid, next).or_nullable(nullable),
+                other => other,
+            }
+        })
+    }
+}
+
+impl AliasHead {
+    /// `self` with the `?` met on the way there.
+    fn or_nullable(self, nullable: bool) -> AliasHead {
+        match self {
+            AliasHead::Written {
+                unit,
+                ty,
+                nullable: n,
+            } => AliasHead::Written {
+                unit,
+                ty,
+                nullable: nullable || n,
+            },
+            AliasHead::OwnParam { index, nullable: n } => AliasHead::OwnParam {
+                index,
+                nullable: nullable || n,
+            },
+            AliasHead::Dynamic { nullable: n } => AliasHead::Dynamic {
+                nullable: nullable || n,
+            },
+            other => other,
+        }
+    }
+}
+
+/// The class a name written without a prefix in `unit` denotes, in the scope
+/// of that unit (with `parts-with-imports`).
 fn resolve_name_to_class(
     program: &Program,
-    lib_id: LibraryId,
-    unit: Option<UnitId>,
+    unit: UnitId,
     name_sym: SymbolId,
     core_id: Option<LibraryId>,
+    wildcard: Option<SymbolId>,
 ) -> Option<ClassId> {
-    let found = match unit {
-        Some(u) => program.lookup_in_unit(u, name_sym),
-        None => program.lookup(lib_id, name_sym),
-    };
-    if let Some(b) = found {
+    if let Some(b) = program.lookup_in_unit(unit, name_sym) {
         if !b.ambiguous {
             if let Some(Element::Class(cid)) = b.getter {
                 return Some(cid);
             }
             if let Some(Element::Typedef(tid)) = b.getter {
-                return typedef_class(program, tid, 0);
+                return typedef_class(program, tid, wildcard);
             }
         }
     }

@@ -43,3 +43,36 @@ class E<T> { const E(); }
 void main() {
   switch (1 as Object) { case E<int>.new(): print(1); }
 }
+=== refused 2
+typedef Id<T> = T;
+typedef A = Id<A>;
+class C extends A {}
+void main() => print(C());
+// A cycle through the argument of a generic alias: `dart analyze` reports
+// `type_alias_cannot_reference_itself`; the front end of 3.6.2 and 3.14.5
+// stops with a stack overflow (UP147).
+=== refused 1
+typedef Loop<T extends Loop> = T;
+typedef A = Loop;
+class C extends A {}
+void main() {}
+// A raw alias whose parameter is bounded by the alias itself: `dart analyze`
+// reports `type_alias_cannot_reference_itself`; the front end of 3.6.2 and
+// 3.14.5 stops with a stack overflow (UP154).
+=== refused 1
+typedef L1<T extends L2> = T;
+typedef L2<T extends L1> = T;
+typedef A = L1;
+class C extends A {}
+void main() {}
+// The same through two aliases (UP154).
+=== accepted
+// @dart=3.7
+class _ { String m() => 'correct'; }
+class Other {}
+typedef Pick<_> = _;
+typedef A = Pick<Other?>;
+class C extends A {}
+void main() => print(C().m());
+// From 3.7 a type parameter `_` binds nothing: `_` in the body is the class,
+// and the nullable argument is unused (3.14.5 and its `dart analyze` accept).

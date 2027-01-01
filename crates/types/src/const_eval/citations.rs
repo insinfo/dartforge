@@ -19,8 +19,9 @@ use dartforge_elements::model::{
     ClassId, ClassKind, Element, FunctionElementId, FunctionRef, LibraryId, Program, UnitId,
     VariableId, VariableRef,
 };
+use dartforge_elements::outline::{AliasHead, alias_head};
 use dartforge_frontend::ast;
-use dartforge_intern::Interner;
+use dartforge_intern::{Interner, SymbolId};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// What an expression cites whose value is in a declaration.
@@ -43,6 +44,8 @@ pub struct Citations {
     pending: Vec<Cited>,
     /// The libraries with every expression looked at from the start.
     whole: HashSet<LibraryId>,
+    /// The symbol `_`, for [`alias_head`].
+    wildcard: Option<SymbolId>,
 }
 
 impl Citations {
@@ -56,6 +59,7 @@ impl Citations {
     ) -> Citations {
         let mut c = Citations {
             whole: of.iter().copied().collect(),
+            wildcard: interner.lookup("_"),
             ..Citations::default()
         };
         for (i, k) in program.classes.iter().enumerate() {
@@ -166,11 +170,11 @@ impl Citations {
                 // forwards has no resolution: its class does (`E(1)`), or is
                 // written as a type (`const E(1)`).
                 Some(Resolved::Element(el @ (Element::Class(_) | Element::Typedef(_)))) => {
-                    self.application(program, class_of(program, *el, 0));
+                    self.application(program, class_of(program, *el, self.wildcard));
                 }
                 None => {
                     if let ast::ExprKind::InstanceCreation { ty, .. } = &e.kind {
-                        self.application(program, written_class(program, unit, *ty, 0));
+                        self.application(program, written_class(program, unit, *ty, self.wildcard));
                     }
                 }
                 _ => {}
@@ -260,7 +264,7 @@ impl Citations {
         let Some(r) = c.redirect.as_ref().filter(|_| c.const_) else {
             return;
         };
-        if let Some(k) = written_class(program, unit, r.ty, 0) {
+        if let Some(k) = written_class(program, unit, r.ty, self.wildcard) {
             self.cite(program, Cited::Class(k));
         }
     }
@@ -291,7 +295,7 @@ fn written_class(
     program: &Program,
     unit: UnitId,
     ty: ast::TypeId,
-    depth: usize,
+    wildcard: Option<SymbolId>,
 ) -> Option<ClassId> {
     let ast::TypeKind::Named { name, .. } = &program.unit(unit).ast.ty(ty).kind else {
         return None;
@@ -301,24 +305,18 @@ fn written_class(
         _ => None,
     };
     let binding = of_prefix.or_else(|| program.lookup_in_unit(unit, name.first()?.sym));
-    class_of(program, binding?.getter?, depth)
+    class_of(program, binding?.getter?, wildcard)
 }
 
-/// The class that `el` is, or that it is an alias of. A cycle of aliases, an
-/// error reported elsewhere, ends at the 64th.
-fn class_of(program: &Program, el: Element, depth: usize) -> Option<ClassId> {
+/// The class that `el` is, or that it is an alias of ([`alias_head`]: the
+/// head of an alias is never an alias, so this goes one level down).
+fn class_of(program: &Program, el: Element, wildcard: Option<SymbolId>) -> Option<ClassId> {
     match el {
         Element::Class(k) => Some(k),
-        Element::Typedef(td) if depth < 64 => {
-            let decl = program.typedef(td).decl;
-            match &program.unit(decl.unit).ast.decl(decl.decl).kind {
-                ast::DeclKind::Typedef(ast::TypedefDecl {
-                    kind: ast::TypedefKind::Alias(ty),
-                    ..
-                }) => written_class(program, decl.unit, *ty, depth + 1),
-                _ => None,
-            }
-        }
+        Element::Typedef(td) => match alias_head(program, td, wildcard) {
+            AliasHead::Written { unit, ty, .. } => written_class(program, unit, ty, wildcard),
+            _ => None,
+        },
         _ => None,
     }
 }
