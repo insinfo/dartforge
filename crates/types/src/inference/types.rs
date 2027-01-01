@@ -507,7 +507,7 @@ impl<'a> BodyInferrer<'a> {
             let d = typedefs.get(td.0 as usize)?;
             Some((d.type_params.to_vec(), d.target_type))
         };
-        crate::ops::record_default_types(params, None, &aliases, self.table, self.core);
+        crate::ops::record_default_types(&[], params, None, &aliases, self.table, self.core);
     }
 
     /// Fresh copies (reused per list) of type parameters, with the bounds

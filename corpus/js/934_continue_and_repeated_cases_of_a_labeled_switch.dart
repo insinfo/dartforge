@@ -1,5 +1,6 @@
 // ddc-wrong: dartdevc 3.6.2 starts a switch that has a case label again at a `continue` of the loop around it (UP128), and goes to an earlier case with the same constant as the labeled one (UP129); the VM is right.
 // switch statements with case labels: continue, break, finally, repeated cases
+// dart2js 3.6.2 and 3.14.5 crash on the `continue lab` of `finals`, in a `finally` block (UP125); the VM is right.
 int turns = 0;
 
 /// Where the official DDC goes round without end: stops it there.

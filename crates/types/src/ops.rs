@@ -463,7 +463,14 @@ pub fn default_types(
 /// are not the instantiation to bounds. One that differs records them all: the
 /// others may depend on it (`C<X extends void Function(Y), Y extends X
 /// Function()>` is `C<void Function(Never), dynamic Function()>`).
+///
+/// `enclosing` are the parameters of the extension or extension type that
+/// declares the member with `params`. For the CFE they belong to the member, so
+/// its defaults take their default types and not their arguments: with `void
+/// m<Y extends List<Z>>()` in `extension type E<Z>`, a dynamic call of
+/// `E<int>(1).m` passes `List<dynamic>`. Nothing is recorded for them.
 pub fn record_default_types(
+    enclosing: &[TypeParamId],
     params: &[TypeParamId],
     alias_target: Option<TypeId>,
     aliases: AliasLookup<'_>,
@@ -471,13 +478,15 @@ pub fn record_default_types(
     core: &CoreTypes,
 ) {
     // The two differ only where a bound mentions a parameter.
+    let all = [enclosing, params].concat();
     if !params.iter().any(|&p| {
         let d = table.param(p);
-        d.explicit && mentions_parameters(d.bound, params, table)
+        d.explicit && mentions_parameters(d.bound, &all, table)
     }) {
         return;
     }
-    let defaults = default_types(params, alias_target, aliases, table, core);
+    let defaults =
+        default_types(&all, alias_target, aliases, table, core).split_off(enclosing.len());
     let bounds = instantiate_to_bounds(params, &[], table, core);
     if (defaults.iter().zip(&bounds)).all(|(&t, &b)| table.canonical(t) == table.canonical(b)) {
         return;
