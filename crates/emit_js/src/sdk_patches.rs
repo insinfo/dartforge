@@ -1709,6 +1709,32 @@ Object? _continuationType<T>() => TYPE_REF<dynamic Function(T)>();
         "  return Zone.current.registerBinaryCallback((int errorCode, dynamic result) {\n",
         "  if (identical(Zone._current, _rootZone)) return unsafeCast(protected);\n  return Zone.current.registerBinaryCallback((int errorCode, dynamic result) {\n",
     ),
+    // JS297. A final static whose initializer reads it: the read runs the
+    // initializer again, as on the VM and in dart2js (`lazyFinal` of
+    // `fragment_emitter.dart`). A recursion that does not end is a
+    // `StackOverflowError`; one that ends leaves the value of the inner run,
+    // and the outer one, which would set the field a second time, throws. The
+    // official runtime throws at the inner read (UP179); `patch_dart_sdk`
+    // changes the one of the development profile. The error is the one of a
+    // `late final` field, with the same text in both SDKs.
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "    if (init == null) return value;\n    if (final && initialized) $throwLateInitializationError($name);\n",
+        "    if (init == null) return value;\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "    // Must set before calling init in case it is recursive.\n    initialized = true;\n    try {\n      value = init();\n    } catch (e) {\n      // Reset to false so the initializer can be executed again if the\n      // exception was caught.\n      initialized = false;\n      throw e;\n    }\n",
+        "    const result = init();\n    if (final && init == null) $throwLateInitializationError($name);\n    value = result;\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/errors.dart",
+        "  throw internal.LateError(name);\n",
+        "  throw internal.LateError.fieldADI(name);\n",
+    ),
     // A lazy static becomes a data property once initialized (or first
     // written), as the comment of `defineLazyField` intends: reading
     // `Zone._current` or `_rootZone` is a property load instead of a call

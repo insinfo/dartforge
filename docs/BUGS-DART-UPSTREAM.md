@@ -144,6 +144,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP119 | CFE | queda do compilador | `import 'dart:core?q'` ou `import 'dart:core#f'`, programas inválidos, derrubam o compilador em vez de dar o erro de biblioteca que não existe | continua no 3.14.5 | não buscado |
 | UP123 | analyzer | programa inválido aceito | argumentos de tipo escritos num valor de função que pode ser nulo (`f<int>` com `T Function<T>(T)? f`): os compiladores recusam, o `dart analyze` não | continua no 3.14.5 | não buscado |
 | UP139 | dart2js | resultado errado sem aviso | `button.runtimeType == div.runtimeType` dá `true` com `-O1` e `-O2` quando o programa não cita as classes dos dois elementos | continua no 3.14.5 | não achado |
+| UP179 | dartdevc | resultado errado sem aviso | `static final a = f();`, em que `f` lê `a`, lança na leitura de dentro, sem rodar `f` outra vez; a VM e o dart2js rodam | continua no 3.14.5 | não buscado |
 | UP136 | Compilador comum (CFE) | programa válido recusado | fábrica que redireciona para um alias por um prefixo de import (`= p.Alias.make`): "Couldn't find constructor" | continua no 3.14.5 | — |
 | UP116 | dartdevc | resultado errado sem aviso | chamada dinâmica de um nome que o JavaScript dá a todo objeto (`a.hasOwnProperty('x')`, `f.bind(null)`) chega ao método do JavaScript, em vez de dar `NoSuchMethodError` | continua no 3.14.5 | não buscado |
 | UP121 | dartdevc | resultado errado sem aviso | uma função do JavaScript guardada num campo de um objeto Dart recebe esse objeto como `this` ao ser chamada | continua no 3.14.5 | não buscado |
@@ -2630,6 +2631,42 @@ void main() {
 - **Actual:** `dart analyze` of 3.6.2 and 3.14.5 says "No issues found!".
 - **Notes:** The same happens with a null-aware tear-off, `m?.make<int>`, in 3.14.5; 3.6.2 reports `unchecked_use_of_nullable_value` there.
 - *Origem:* caso de junção da N193 com a N170, 31/12/2026.
+
+### UP179
+
+**dartdevc: a final static read by its own initializer throws at the inner read**
+
+```dart
+int runs = 0;
+
+class C {
+  static final int a = f();
+  static final int b = c + 1;
+  static final int c = b + 1;
+  static int f() => ++runs > 1 ? 7 : a + 1;
+}
+
+void main() {
+  try {
+    print(C.a);
+  } catch (e) {
+    print('threw after $runs');
+  }
+  print(C.a);
+  try {
+    print(C.b);
+  } on StackOverflowError {
+    print('overflow');
+  } catch (e) {
+    print(e);
+  }
+}
+```
+
+- **Expected:** `threw after 2`, `7` and `overflow`, as with `dart run` and with dart2js from `-O1` to `-O4`, in 3.6.2 and 3.14.5: the inner read runs the initializer again.
+- **Actual:** `threw after 1`, `7` and a `LateInitializationError` for `b`, in both versions.
+- **Notes:** `defineLazyField` in `operations.dart` tests `final && initialized` before it calls the initializer. An initializer that catches the error of the inner read even completes, and the field gets a value that the VM and dart2js refuse with an error. In 3.6.2 the message of the error is only the name of the field.
+- *Origem:* JS297 (`corpus/js/1163`).
 
 ### UP100
 

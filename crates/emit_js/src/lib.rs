@@ -1442,6 +1442,9 @@ pub fn write_with_options(
 /// * `await` on a future written by the user hands its `then` a function of
 ///   the type of that future, and an error thrown there completes the function
 ///   at once (JS116; the production profile patches `async_patch.dart`).
+/// * the initializer of a final static that reads the static runs again, as on
+///   the VM and in dart2js, and the outer run throws (JS297; the production
+///   profile patches `operations.dart` and `errors.dart`, `sdk_patches`).
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
@@ -1639,8 +1642,42 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
             "async._awaitOnObject = function _awaitOnObject(object, bodyFunction, completer) {\n",
         ),
     ];
+    replace_each(text, EDITS.iter().chain(LAZY_FIELD_EDITS))
+}
+
+/// The edits of `dart.defineLazyField` in [`patch_dart_sdk`].
+const LAZY_FIELD_EDITS: &[(&str, &str)] = &[
+    (
+        "    if (init == null) return value;\n    if (final && initialized) dart.throwLateInitializationError(name);\n",
+        "    if (init == null) return value;\n",
+    ),
+    (
+        "    initialized = true;\n    try {\n      value = init();\n    } catch (e) {\n      initialized = false;\n      throw e;\n    }\n",
+        "    const result = init();\n    if (final && init == null) dart.throwLateInitializationError(name);\n    value = result;\n",
+    ),
+    // The text of a newer SDK is already the whole message.
+    (
+        "  dart.throw(new _internal.LateError.new(name));\n",
+        "  dart.throw(new _internal.LateError.fieldADI(name));\n",
+    ),
+];
+
+/// `dart_sdk.js` with the lazy static fields of [`patch_dart_sdk`] and no other
+/// correction, for the production profile over that file: the emitter writes an
+/// initialized `late final` static as an ordinary lazy field, which is only right
+/// when the field runs its initializer again (JS297).
+pub fn patch_lazy_fields(text: &str) -> std::borrow::Cow<'_, str> {
+    replace_each(text, LAZY_FIELD_EDITS)
+}
+
+/// `text` with the first occurrence of the first text of each edit, when there is
+/// one, replaced by the second.
+fn replace_each<'t>(
+    text: &'t str,
+    edits: impl IntoIterator<Item = &'t (&'static str, &'static str)>,
+) -> std::borrow::Cow<'t, str> {
     let mut out = std::borrow::Cow::Borrowed(text);
-    for (old, new) in EDITS {
+    for (old, new) in edits {
         if out.contains(old) {
             out = std::borrow::Cow::Owned(out.replacen(old, new, 1));
         }
