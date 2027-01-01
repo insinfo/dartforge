@@ -31,6 +31,7 @@
 //! all have a guaranteed type (`checked_args`) uses the typed selector; the
 //! other goes back to the one that checks everything.
 
+use super::assignment::IndexWrite;
 use super::fn_builder::FnBuilder;
 use super::members::Evaluated;
 use crate::context::Context;
@@ -605,21 +606,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// The conversions of the `dynamic` index `value` of `a[index] op= v`, or of
-    /// `a[index] = v`, that come before the read. With `early` the value of a
-    /// compound assignment is discarded, and that of `[]=` comes first; with
-    /// `if_null` too, it waits for the null test (`combine`).
+    /// `a[index] = v`, that come before the read; `write` says when that of `[]=`
+    /// comes.
     pub(super) fn compound_index_casts(
         &mut self,
         index: ast::ExprId,
         value: &Operand,
-        early: bool,
-        if_null: bool,
+        write: IndexWrite,
     ) {
-        if early && !if_null {
+        if write == IndexWrite::BeforeRead {
             self.implicit_index_write_cast(index, value);
         }
         self.implicit_argument_cast(index, value);
-        self.index_before_value = (early && if_null).then(|| (index, value.clone()));
+        self.index_before_value =
+            (write == IndexWrite::BeforeValue).then(|| (index, value.clone()));
         if let Operand::Val(id) = value
             && let Some(t) = self.index_write_type(index)
             && !closed(self.ctx, t)

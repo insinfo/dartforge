@@ -21,6 +21,21 @@ pub enum Rhs {
     Value(ValueId),
 }
 
+/// When the `dynamic` index of `a[i] op= v` is converted to what `[]=` takes: it is an
+/// argument of that call (`writeIndex` of `visitCompoundIndexSet`, in the CFE).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum IndexWrite {
+    /// Nobody reads the value of the assignment, and the value written, an argument
+    /// too, reads `[]`.
+    BeforeRead,
+    /// `a[i]++`, whose value is the one read, kept before the call; and `a[i] ??= v`
+    /// that nobody reads, where `[]=` is called only after the test.
+    BeforeValue,
+    /// The value written is that of the assignment, computed before the call. Also of
+    /// `a[i] = v`, whose index is converted once.
+    AfterValue,
+}
+
 impl<'a, 'c> FnBuilder<'a, 'c> {
     fn lower_rhs(&mut self, ast: &ast::Ast, rhs: Rhs, as_type: Type) -> Operand {
         match rhs {
@@ -67,6 +82,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         value: Rhs,
     ) -> Operand {
         self.old_value = cur.clone();
+        if op != ast::AssignOp::Compound(ast::BinaryOp::IfNull)
+            && let Some((index, i)) = self.index_before_value.take()
+        {
+            self.implicit_index_write_cast(index, &i);
+        }
         match (op, cur) {
             (ast::AssignOp::Compound(ast::BinaryOp::IfNull), Some(cur))
                 if std::mem::take(&mut self.defer_if_null) =>
@@ -873,16 +893,29 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     );
                 }
                 self.handled_null_aware = None;
-                // `writeIndex` of `visitCompoundIndexSet` (CFE): an argument of
-                // `[]=`, converted before the value, which reads `[]`; when the
-                // value of the assignment is used, it is computed before.
+                let postfix = self.active_compound.is_some_and(|e| {
+                    matches!(
+                        ast.expr(e).kind,
+                        ast::ExprKind::Unary {
+                            op: ast::UnaryOp::PostfixInc | ast::UnaryOp::PostfixDec,
+                            ..
+                        }
+                    )
+                });
                 let discarded = self.discarded_target == Some((self.unit_id, target));
-                let late = composite && !discarded;
                 let if_null = op == ast::AssignOp::Compound(ast::BinaryOp::IfNull);
+                let write = if !composite || !(discarded || postfix) {
+                    IndexWrite::AfterValue
+                } else if if_null || !discarded {
+                    IndexWrite::BeforeValue
+                } else {
+                    IndexWrite::BeforeRead
+                };
+                let late = composite && write == IndexWrite::AfterValue;
                 // `super[i] op= v`: the `[]`/`[]=` operators of the superclass.
                 if matches!(ast.expr(*t).kind, ast::ExprKind::Super) {
                     let i_op = self.lower_expr(ast, *index);
-                    self.compound_index_casts(*index, &i_op, composite && discarded, if_null);
+                    self.compound_index_casts(*index, &i_op, write);
                     let (Some(get), Some(set)) = (
                         self.ctx.interner.lookup("[]"),
                         self.ctx.interner.lookup("[]="),
@@ -900,7 +933,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
                 let t_op = self.lower_expr(ast, *t);
                 let i_op = self.lower_expr(ast, *index);
-                self.compound_index_casts(*index, &i_op, composite && discarded, if_null);
+                self.compound_index_casts(*index, &i_op, write);
                 // Extension `[]=` (inference resolves the index to the
                 // `[]` of the extension; the `[]=` is that of the same extension).
                 if let Some(member) = self.extension_operator(target) {

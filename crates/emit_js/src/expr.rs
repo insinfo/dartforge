@@ -7961,7 +7961,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let written =
                     write_op.and_then(|f| self.ext_type_param(Some(recv_e), write_owner, f, 0));
                 let cast = self.index_write_cast(*index, ctx_i, written);
-                let discarded = self.discarded_index_target == Some(target);
+                // `x[i]++` gives the value read, and not the one written.
+                let discarded = !prefix || self.discarded_index_target == Some(target);
                 let idx_js = self.temp();
                 self.pending_prefix.push(format!("{idx_js} = {}", ijs.code));
                 let (r, rt) = match read_op {
@@ -8180,7 +8181,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     &Js::prim(idx_js.clone()),
                     Some(target),
                 );
-                let discarded = self.discarded_index_target == Some(target);
+                // As for an extension type, above.
+                let discarded = !prefix || self.discarded_index_target == Some(target);
                 (
                     r,
                     rt,

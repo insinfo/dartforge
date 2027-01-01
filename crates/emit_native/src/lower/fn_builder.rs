@@ -313,8 +313,8 @@ pub struct FnBuilder<'a, 'c> {
     /// The target of the last assignment whose value nobody reads: an
     /// expression statement, an update of a `for`, a section of a cascade.
     pub(crate) discarded_target: Option<(dartforge_elements::model::UnitId, ExprId)>,
-    /// The `dynamic` index of `a[i] ??= v` that `[]=` converts before `v`
-    /// (`combine`).
+    /// The `dynamic` index that `[]=` converts after the read and before the value
+    /// (`IndexWrite::BeforeValue`, in `combine`).
     pub(crate) index_before_value: Option<(ExprId, Operand)>,
     /// The expressions inside a deferred access already checked by the outer
     /// one (`lower/deferred.rs`).
