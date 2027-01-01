@@ -1,0 +1,341 @@
+diff --git a/corpus/modern/641_continue_to_a_labelled_pattern_loop.dart b/corpus/modern/641_continue_to_a_labelled_pattern_loop.dart
+new file mode 100644
+index 000000000..fb63471ab
+--- /dev/null
++++ b/corpus/modern/641_continue_to_a_labelled_pattern_loop.dart
+@@ -0,0 +1,41 @@
++// requer-dart: 3.13
++// `continue` to the label of a `for` whose variables a pattern declares, of a `for-in` that
++// assigns an existing variable and of an `await for` with a pattern. Dart 3.6.2 refuses the three
++// (UP104).
++Future<void> main() async {
++  final out = <Object?>[];
++  final f = <Object? Function()>[];
++  a:
++  for (var (i, [j]) = (0, [5]); i < 3; i++, j--) {
++    for (var (z,) = (i,); z < 3; z++) {
++      if (z == 2) continue a;
++      f.add(() => (i, j, z));
++    }
++  }
++  int z;
++  a:
++  for (z in [1, 2, 3]) {
++    do {
++      if (z == 3) break a;
++      out.add(z);
++      continue a;
++    } while (true);
++  }
++  a:
++  for (final (x, _) in [(1, 2), (3, 4)]) {
++    while (true) {
++      out.add(x);
++      continue a;
++    }
++  }
++  a:
++  await for (final (x, _) in Stream.fromIterable([(1, 2), (3, 4)])) {
++    for (;;) {
++      await null;
++      out.add(('stream', x));
++      continue a;
++    }
++  }
++  print([for (final x in f) x()]);
++  print(out);
++}
+diff --git a/crates/emit_js/src/body.rs b/crates/emit_js/src/body.rs
+index 1fadab794..cfa676ce2 100644
+--- a/crates/emit_js/src/body.rs
++++ b/crates/emit_js/src/body.rs
+@@ -247,13 +247,20 @@ pub struct FnEmitter<'m, 'a> {
+     /// The accesses of the final fields of `this` read in the body of an
+     /// instance method, by placeholder index ([`crate::accessor_inline`]).
+     pub this_fields: Option<Vec<String>>,
++    /// The JavaScript label of the `for` or `await for` about to be emitted,
++    /// whose code may start with something else than the loop.
++    pub loop_label: Option<String>,
+ }
+ 
+ impl<'m, 'a> FnEmitter<'m, 'a> {
+     /// `var (a, b) = e;` / `final [x, y] = e;`: the value in a temporary, the
+     /// pattern's variables declared and the pattern test (irrefutable in Dart;
+     /// the test only remains where the static type is not enough).
+-    pub(crate) fn emit_pattern_variables(&mut self, pattern: ast::PatternId, value: ExprId) {
++    pub(crate) fn emit_pattern_variables(
++        &mut self,
++        pattern: ast::PatternId,
++        value: ExprId,
++    ) -> Vec<(SymbolId, Ty, String)> {
+         let (vjs, vty) = self.emit_expr(value, None);
+         let t = self.temp();
+         crate::emit_line!(self.w, "{t} = {};", vjs.code);
+@@ -269,6 +276,40 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+             );
+             self.m.use_sdk("core");
+         }
++        binds
++    }
++
++    /// The initializer of the JavaScript `for` of `for (var (a, b) = e; …)`,
++    /// whose pattern declared `binds` before the loop: a variable of the
++    /// header for each one, which JavaScript renews at each iteration as Dart
++    /// does (the CFE makes the same copies). The names of the pattern mean the
++    /// copies from here on.
++    pub(crate) fn pattern_loop_variables(&mut self, binds: &[(SymbolId, Ty, String)]) -> String {
++        if binds.is_empty() {
++            return String::new();
++        }
++        self.push_scope();
++        let copies: Vec<String> = binds
++            .iter()
++            .map(|(sym, ty, outer)| {
++                let copy = self.declare(*sym, ty.clone());
++                format!("{copy} = {outer}")
++            })
++            .collect();
++        format!("let {}", copies.join(", "))
++    }
++
++    /// Whether a closure or a local function is written inside `span`.
++    pub(crate) fn closure_inside(&self, span: dartforge_diagnostics::Span) -> bool {
++        let ast = self.ast();
++        let inside = |s: dartforge_diagnostics::Span| span.start <= s.start && s.end <= span.end;
++        ast.exprs
++            .iter()
++            .any(|x| matches!(x.kind, ExprKind::FunctionExpression(_)) && inside(x.span))
++            || ast
++                .stmts
++                .iter()
++                .any(|x| matches!(x.kind, StmtKind::Function(_)) && inside(x.span))
+     }
+ 
+     pub fn new(
+@@ -324,6 +365,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+             compound_guards: Vec::new(),
+             pattern_assign: false,
+             hoist_pattern_vars: false,
++            loop_label: None,
+             closure_copies: Vec::new(),
+             in_const: false,
+             evaluated_once: false,
+@@ -2120,6 +2162,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                 body,
+                 ..
+             } => {
++                let label = self.loop_label.take();
+                 self.push_scope();
+                 if let Some(ast::ForInit::Variables(list)) = init {
+                     if list
+@@ -2127,11 +2170,14 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                         .iter()
+                         .any(|v| v.initializer.is_some_and(|e| self.contains_closure(e)))
+                     {
+-                        self.emit_for_capturing_init(list, *condition, updates, *body);
++                        self.emit_for_capturing_init(label, list, *condition, updates, |s| {
++                            s.emit_stmt(*body);
++                        });
+                         self.pop_scope();
+                         return;
+                     }
+                 }
++                let mut copied = false;
+                 let init_js = match init {
+                     Some(ast::ForInit::Variables(list)) => {
+                         let mut parts = Vec::new();
+@@ -2154,11 +2200,18 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                         format!("let {}", parts.join(", "))
+                     }
+                     Some(ast::ForInit::Expression(e)) => self.emit_discarded(*e).code,
+-                    // The pattern declaration comes out before the loop, in its
+-                    // scope: the `for` has no initializer.
++                    // The pattern declaration comes out before the loop, in a
++                    // block of its own.
+                     Some(ast::ForInit::Pattern { pattern, value, .. }) => {
+-                        self.emit_pattern_variables(*pattern, *value);
+-                        String::new()
++                        self.w.open("{");
++                        let binds = self.emit_pattern_variables(*pattern, *value);
++                        if self.closure_inside(self.ast().stmt(s).span) {
++                            let init = self.pattern_loop_variables(&binds);
++                            copied = !init.is_empty();
++                            init
++                        } else {
++                            String::new()
++                        }
+                     }
+                     None => String::new(),
+                 };
+@@ -2174,6 +2227,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                     self.w.open(&format!("if ({}) {{", plan.guard));
+                     let saved = std::mem::replace(&mut self.typed_loop_raw, plan.raw);
+                     let cond_js = self.emit_cond(condition.unwrap()).0;
++                    self.emit_loop_label(label.as_deref());
+                     self.w.open(&format!(
+                         "for ({init_js}; {cond_js}; {}) {{",
+                         upd.join(", ")
+@@ -2192,6 +2246,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                     Some(c) => self.emit_cond(*c).0,
+                     None => String::new(),
+                 };
++                self.emit_loop_label(label.as_deref());
+                 self.w.open(&format!(
+                     "for ({init_js}; {cond_js}; {}) {{",
+                     upd.join(", ")
+@@ -2206,6 +2261,12 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                     self.w.close("}");
+                 }
+                 self.counter_modulo = previous_counter;
++                if copied {
++                    self.pop_scope();
++                }
++                if let Some(ast::ForInit::Pattern { .. }) = init {
++                    self.w.close("}");
++                }
+                 self.pop_scope();
+             }
+             StmtKind::ForIn {
+@@ -2361,7 +2422,17 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                 if declaration {
+                     self.emit_stmt(*body);
+                 } else if is_loop {
+-                    crate::emit_line!(self.w, "{first}:");
++                    // The label of a loop marks the JavaScript loop itself: the
++                    // variables of a pattern, the test of a loop emitted twice
++                    // and the iterator of an `await for` come before it.
++                    if matches!(
++                        body_stmt.kind,
++                        StmtKind::For { .. } | StmtKind::ForIn { await_: true, .. }
++                    ) {
++                        self.loop_label = Some(first);
++                    } else {
++                        crate::emit_line!(self.w, "{first}:");
++                    }
+                     self.emit_stmt(*body);
+                 } else {
+                     // A `switch` too: its emission may start with the
+@@ -2617,12 +2688,13 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+     /// value in the header and initialized in the first iteration, where the
+     /// condition also runs; the update still runs in the next iteration's
+     /// copy, as in Dart.
+-    fn emit_for_capturing_init(
++    pub(crate) fn emit_for_capturing_init(
+         &mut self,
++        label: Option<String>,
+         list: &ast::VariableList,
+         condition: Option<ExprId>,
+         updates: &[ExprId],
+-        body: StmtId,
++        body: impl FnOnce(&mut Self),
+     ) {
+         let first = format!("t${}", self.temp_counter);
+         self.temp_counter += 1;
+@@ -2646,6 +2718,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+             .iter()
+             .map(|u| self.emit_discarded(*u).code)
+             .collect();
++        self.emit_loop_label(label.as_deref());
+         self.w.open(&format!(
+             "for (let {}; ; {}) {{",
+             names.join(", "),
+@@ -2663,12 +2736,19 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+         }
+         self.push_scope();
+         self.continue_scopes.push(None);
+-        self.emit_stmt(body);
++        body(self);
+         self.continue_scopes.pop();
+         self.pop_scope();
+         self.w.close("}");
+     }
+ 
++    /// The line of the JavaScript label of the loop that follows, if any.
++    fn emit_loop_label(&mut self, label: Option<&str>) {
++        if let Some(label) = label {
++            crate::emit_line!(self.w, "{label}:");
++        }
++    }
++
+     fn emit_for_in(
+         &mut self,
+         await_: bool,
+@@ -2676,6 +2756,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+         iterable: ExprId,
+         body: StmtId,
+     ) {
++        let label = self.loop_label.take();
+         // Production: `for (x in [a, b])` iterates a list nobody else can
+         // see; without its reified type it is the same JavaScript array,
+         // iterated the same way (`DARTFORGE_JSPROD_BARE_LOOP_LISTS=0` keeps
+@@ -2736,6 +2817,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                 ijs.code
+             );
+             self.w.open("try {");
++            self.emit_loop_label(label.as_deref());
+             crate::open_block!(self.w, "while ((yield {it}.moveNext())) {{");
+             match pattern {
+                 Some(p) if p.0 != u32::MAX => {
+diff --git a/crates/emit_js/src/expr.rs b/crates/emit_js/src/expr.rs
+index 5927eecf1..3d80e0278 100644
+--- a/crates/emit_js/src/expr.rs
++++ b/crates/emit_js/src/expr.rs
+@@ -2762,6 +2762,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 ..
+             } => {
+                 self.push_scope();
++                if let Some(ast::ForInit::Variables(list)) = init
++                    && list
++                        .variables
++                        .iter()
++                        .any(|v| v.initializer.is_some_and(|e| self.contains_closure(e)))
++                {
++                    self.emit_for_capturing_init(None, list, *condition, updates, |s| {
++                        s.emit_collection_element(body, elem_ty, value_ty, add);
++                    });
++                    self.pop_scope();
++                    return;
++                }
++                let mut copied = false;
+                 let init_js = match init {
+                     Some(ast::ForInit::Variables(list)) => {
+                         let mut parts = Vec::new();
+@@ -2785,8 +2798,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                     }
+                     Some(ast::ForInit::Expression(e)) => self.emit_expr(*e, None).0.code,
+                     Some(ast::ForInit::Pattern { pattern, value, .. }) => {
+-                        self.emit_pattern_variables(*pattern, *value);
+-                        String::new()
++                        self.w.open("{");
++                        let binds = self.emit_pattern_variables(*pattern, *value);
++                        let init = self.pattern_loop_variables(&binds);
++                        copied = !init.is_empty();
++                        init
+                     }
+                     None => String::new(),
+                 };
+@@ -2804,6 +2820,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 ));
+                 self.emit_collection_element(body, elem_ty, value_ty, add);
+                 self.w.close("}");
++                if copied {
++                    self.pop_scope();
++                }
++                if let Some(ast::ForInit::Pattern { .. }) = init {
++                    self.w.close("}");
++                }
+                 self.pop_scope();
+             }
+             CollectionElement::ForIn {
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index 0f21dde3d..b5b83dec2 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -275,6 +275,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | JS161 implementação privada herdada com o tipo errado | feito | Valor de tipo errado sem aviso: em `class F extends A implements I {}`, com `num get _m` em `A` e `int get _m` em `I`, as duas de outra biblioteca, a leitura por `I` devolvia o `num`. `F` não pode escrever o membro, então pela especificação ele lança `NoSuchMethodError`; o CFE 3.6.2 recusa a classe e o 3.14.5 faz o certo (UP77). A camada de tipos anota esses membros (`OutlineTypes::unfit_private_members`) e a classe ganha o mesmo encaminhador que lança dos membros privados que faltam. Caso: `corpus/js/706_private_implementation_of_another_type`. |
+ | JS162 membro privado que a superclasse já encaminha | feito | Resultado errado: numa classe de outra biblioteca que só repete o nome (`class K extends ConcreteForward implements Second {}`, com `_m` abstrato em `Second` e em `AbstractForward`), o membro lançava `NoSuchMethodError` em vez de chegar ao `noSuchMethod`, porque só contava a superclasse que tem por supertipo a mesma classe que declara o membro. Vale qualquer declaração do nome na interface de uma superclasse concreta da biblioteca do membro (`emit_js/src/module.rs`). Caso: `corpus/js/708_private_members_forwarded_by_a_superclass`. |
+ | JS163 campo privado que uma classe de outra biblioteca sobrescreve, em desenvolvimento | feito | Resultado errado, só no JS de desenvolvimento: um valor que a classe de fora obriga a testar (`covariant` herdado) entrava no campo ou no setter privado sem teste. A checagem ficava de fora porque a sessão não escrevia de novo a biblioteca do campo quando a classe de fora mudava. A JS143 fez a sessão seguir quem usa as classes de uma biblioteca (`dev/src/placements.rs`), e a checagem passou a valer; entraram lá o campo herdado ao lado de uma interface da mesma biblioteca e o *mixin* que só tem acessores privados. Uma edição de corpo não refaz esse cálculo. Caso: `corpus/js/705_private_members_of_a_mixin_of_another_library`; teste `classes_of_other_libraries_change_the_storage_of_private_fields`, em `dev/tests/incremental.rs`. |
++| JS201 `for` com padrão em JavaScript | feito | Resultado errado sem aviso e módulo que não carregava, em desenvolvimento e em produção: a variável era uma só para todas as voltas; um nome repetido ou um rótulo dava `SyntaxError`; num `for` de coleção, a closure do inicializador via outra variável. As variáveis do padrão passam ao cabeçalho do `for`, que o JavaScript renova, e o rótulo fica junto do laço. Casos: `corpus/js` 824 e `corpus/modern` 641. |
+ 
+ ## Tipos e analisador
+ 

@@ -1,0 +1,269 @@
+diff --git a/corpus/native/324_plus_with_a_string_on_the_right.dart b/corpus/native/324_plus_with_a_string_on_the_right.dart
+new file mode 100644
+index 000000000..cf3876c73
+--- /dev/null
++++ b/corpus/native/324_plus_with_a_string_on_the_right.dart
+@@ -0,0 +1,51 @@
++// `+` calls the operator of the left operand; a `String` on the right does not
++// make it a concatenation.
++abstract class Adder {
++  String operator +(String s);
++}
++
++class MyAdder implements Adder {
++  @override
++  String operator +(String s) => 'custom:$s';
++}
++
++class Log {
++  final List<String> lines = [];
++  Log operator +(String s) => this..lines.add(s);
++  int operator *(String s) => s.length * 2;
++}
++
++extension on Set<int> {
++  String operator +(String s) => '$length$s';
++}
++
++extension type Id(int n) {
++  Id operator +(String s) => Id(n + s.length);
++}
++
++String addGeneric<T extends Adder>(T a) => a + 'world';
++String addNullable(MyAdder? a) => a == null ? 'null' : a + 'x';
++
++void main() {
++  print(addGeneric(MyAdder()));
++  dynamic d = MyAdder();
++  print(d + 'world');
++  print(addNullable(MyAdder()));
++  Adder a = MyAdder();
++  print(a + 'interface');
++  var log = Log() + 'a' + 'b';
++  log += 'c';
++  print(log.lines);
++  print(log * 'four');
++  print({1, 2} + 'ext');
++  print((Id(1) + 'abc').n);
++  String? s = 'left';
++  print(s + 'right');
++  dynamic t = 'dyn';
++  print(t + 'amic');
++  try {
++    print((1 as dynamic) + 'x');
++  } on TypeError {
++    print('TypeError');
++  }
++}
+diff --git a/corpus/native/823_dynamic_plus_a_string.dart b/corpus/native/823_dynamic_plus_a_string.dart
+new file mode 100644
+index 000000000..e2306a4a0
+--- /dev/null
++++ b/corpus/native/823_dynamic_plus_a_string.dart
+@@ -0,0 +1,118 @@
++// `a + 'x'` with a `dynamic` left side runs the `+` of whatever `a` is: a user operator, the one of
++// `String`, or the error of a number, a list or `null`.
++class P {
++  final String p;
++  P(this.p);
++  String operator +(String s) => '$p+$s';
++}
++
++class Length {
++  int operator +(String s) => s.length;
++}
++
++class Pair {
++  Object? operator +(Object? s) => ['pair', s];
++}
++
++class Missing {
++  @override
++  dynamic noSuchMethod(Invocation i) => 'missing ${i.memberName} ${i.positionalArguments}';
++}
++
++class Chain {
++  P operator +(int s) => P('chain$s');
++}
++
++void main() {
++  dynamic p = P('l');
++  print(p + 'r');
++  dynamic length = Length();
++  int n = length + 'hello';
++  print('${length + 'abc'} $n');
++  dynamic pair = Pair();
++  print('${pair + 'q'} ${pair + null} ${pair + 3}');
++  dynamic missing = Missing();
++  print(missing + 'z');
++  dynamic s = 'str';
++  print(s + 'x' + 'y');
++  print('b' + s);
++  dynamic chain = Chain();
++  print(chain + 1 + 'end');
++
++  for (final dynamic left in [
++    3,
++    2.5,
++    [1],
++    null,
++    true
++  ]) {
++    try {
++      print(left + 'x');
++    } on TypeError {
++      print('$left TypeError');
++    } on NoSuchMethodError {
++      print('$left NoSuchMethodError');
++    }
++  }
++
++  dynamic a = 'x';
++  a += 'y';
++  print(a);
++  a = P('q');
++  a += 'w';
++  print(a);
++  a = Length();
++  a += 'four';
++  print(a);
++  for (final dynamic left in [P('l'), 's']) {
++    try {
++      print(left + 3);
++    } on TypeError {
++      print('TypeError');
++    }
++  }
++  final String? none = null;
++  for (final dynamic left in [P('x'), 'y', Length()]) {
++    print(left + '!');
++    try {
++      print(left + none);
++    } on TypeError {
++      print('TypeError');
++    }
++  }
++  final m = <String, dynamic>{'k': P('m'), 'j': 'n'};
++  m['k'] += 't';
++  m['j'] += 't';
++  print(m);
++
++  known(4, 'text');
++}
++
++/// The compiler knows the values, but the static type of the left side is `dynamic`.
++void known(int i, String s) {
++  final x = i / 8;
++  for (final Object? Function() f in [
++    () => (1 as dynamic) + 'x',
++    () => (i as dynamic) + s,
++    () => (x as dynamic) * s,
++    () => (x as dynamic) < s,
++    () => (i as dynamic) & x,
++    () => (1 as dynamic) | 2.5,
++    () => (2.5 as dynamic) >> 1,
++    () => (i as dynamic) << s,
++    () => (i as dynamic) ~/ 3,
++    () => (i as dynamic) + x,
++    () => (s as dynamic) * s,
++    () => (s as dynamic) * 2,
++    () => (s as dynamic) + i,
++    () => (true as dynamic) & i,
++  ]) {
++    try {
++      print(f());
++    } on TypeError {
++      print('TypeError');
++    } on NoSuchMethodError {
++      print('NoSuchMethodError');
++    }
++  }
++}
+diff --git a/crates/emit_native/src/lower/expressions.rs b/crates/emit_native/src/lower/expressions.rs
+index 682870130..982837155 100644
+--- a/crates/emit_native/src/lower/expressions.rs
++++ b/crates/emit_native/src/lower/expressions.rs
+@@ -1053,17 +1053,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 self.implicit_argument_cast(*right, &rop);
+                 let l_ty = self.ctx.get_type(self.unit_id, *left);
+                 let r_ty = self.ctx.get_type(self.unit_id, *right);
+-                let unknown = |t: Option<dartforge_types::table::TypeId>| {
+-                    t.is_none_or(|t| t == self.ctx.core.dynamic_)
+-                };
+-                // `String` by the static type; with an unknown type (an uninferred
+-                // body, an untyped closure parameter) a `Ref` on the
+-                // left of `+`/`*` is a string, as it was before.
+-                // With an unknown type, the operator goes to dynamic
+-                // dispatch (`dispatch.rs`), which knows how to concatenate strings.
+-                let _ = unknown;
+-                let text_str = l_ty.is_some_and(|t| self.ctx.is_string(t))
+-                    || (matches!(op, BinaryOp::Add) && r_ty.is_some_and(|t| self.ctx.is_string(t)));
++                // `+` and `*` of a `String` by the static type of the receiver. The
++                // type of the right operand says nothing: `+` of any other class
++                // may take a `String`.
++                let text_str = l_ty.is_some_and(|t| self.ctx.is_string(t));
+                 // `int?`/`double?` promoted by flow (`if (x != null) x + 1`):
+                 // inference does not write the promotion into the type of the read yet,
+                 // so the operand arrives as a `Ref` and goes back to the scalar here.
+@@ -1110,6 +1103,36 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                     let r = self.denullify_numeric(*right, rop);
+                     (l, r)
+                 };
++                // `(1 as dynamic) + 'x'`: the value on the left is known, but its
++                // static type is `dynamic`, so nobody checked the argument. The
++                // entry of the operator has to. Two numbers have an instruction,
++                // except a `double` with an operator of `int` alone.
++                let bits = matches!(
++                    op,
++                    BinaryOp::BitAnd
++                        | BinaryOp::BitOr
++                        | BinaryOp::BitXor
++                        | BinaryOp::Shl
++                        | BinaryOp::Shr
++                        | BinaryOp::UShr
++                );
++                let direct = |t: Type| t == Type::I64 || !bits && Self::is_numeric_scalar(t);
++                if l_ty.is_none_or(|t| t == self.ctx.core.dynamic_)
++                    && !matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
++                    && !(direct(self.operand_type(&lop)) && direct(self.operand_type(&rop)))
++                    && let Some((name_str, _)) = super::dispatch::operator(*op)
++                    && self.all_checked(&[(None, lop.clone())])
++                {
++                    let lop = self.coerce(lop, Type::Ref);
++                    let r = self.call_by_name(
++                        lop,
++                        super::sdk_source::AccessKind::Call,
++                        name_str,
++                        &[(None, rop)],
++                    );
++                    let repr = self.expression_repr(expr_id).unwrap_or(Type::Ref);
++                    return self.coerce(r, repr);
++                }
+                 let admits_smi = self.type_admits_smi(l_ty) && self.type_admits_smi(r_ty);
+                 self.operate_with_smi(*op, lop, rop, text_str, admits_smi, expr.span)
+             }
+diff --git a/crates/emit_native/src/lower/operators.rs b/crates/emit_native/src/lower/operators.rs
+index 3f85a5df0..596b025f3 100644
+--- a/crates/emit_native/src/lower/operators.rs
++++ b/crates/emit_native/src/lower/operators.rs
+@@ -13,7 +13,7 @@ use crate::hir::*;
+ use dartforge_frontend::ast::BinaryOp;
+ 
+ impl<'a, 'c> FnBuilder<'a, 'c> {
+-    fn is_numeric_scalar(t: Type) -> bool {
++    pub(super) fn is_numeric_scalar(t: Type) -> bool {
+         matches!(t, Type::I64 | Type::F64)
+     }
+ 
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index d282a55b4..d0183d537 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -117,6 +117,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N220 `insertAll` e `addAll` com a cópia interrompida | feito | O comprimento da lista crescia antes de os elementos chegarem. Uma fonte do programa que falhasse no meio (`operator []`, `iterator`, `current`), ou que lesse a lista, encontrava posições sem elemento. `l.insertAll(i, l)` lançava. Agora `insertAll` tem todos os elementos antes de mudar o comprimento: outra lista do núcleo ou uma lista tipada vai direto, e qualquer outra fonte, a própria lista inclusive, é copiada antes; numa falha a lista fica como estava. `addAll` lê cada elemento antes de contá-lo; numa falha ficam os já lidos, e uma lista encurtada no meio dá `ConcurrentModificationError`. Código em `native_sdk/core/growable_array.dart`; teste `crates/cli/tests/fixtures/lengths_while_reading.dart`, com a saída escrita. `insertAll` de um `Set` ou de um `getRange` passou a custar mais uma cópia (5% a 45% em 21 rodadas); a cópia em bloco da N138 é o que a tira. |
+ | N226 comparação de um elemento no fim de uma cadeia de `?.` | feito | Queda em programa válido, desde a N170: `h?.list[0] == x` com `h` nulo lançava `NoSuchMethodError` em vez de comparar `null` com `x`. Caso: `corpus/js` 830. |
+ | N183 atribuição a setter estático de extensão | feito | Queda em programa válido: em `E.x = v`, com `x` setter estático da extensão `E`, o valor ia ao setter sem a conversão para o tipo do parâmetro, e `E.x += 1` era recusado (`read without a static getter`). A atribuição usa agora o mesmo caminho da feita sem o nome da extensão. Caso: `corpus/js` 822. |
++| N184 `+` com texto à direita | feito | Queda em programa válido: `a + 'x'` com `a` do tipo `dynamic`, ou de uma classe com o seu `operator +`, era tratado como junção de textos pelo tipo do lado direito, e o programa abortava em `dartforge_string_concat`. Decide o tipo da esquerda. Um valor conhecido lido como `dynamic` (`(1 as dynamic) + 'x'`) também ia ao operador sem a conferência do argumento. Casos: `corpus/native` 324 e 823. |
+ 
+ ## JIT
+ 

@@ -1,0 +1,76 @@
+diff --git a/corpus/js/830_element_compared_at_the_end_of_a_null_aware_chain.dart b/corpus/js/830_element_compared_at_the_end_of_a_null_aware_chain.dart
+new file mode 100644
+index 000000000..0fe701b21
+--- /dev/null
++++ b/corpus/js/830_element_compared_at_the_end_of_a_null_aware_chain.dart
+@@ -0,0 +1,42 @@
++// The comparison of an element and the reads of a list at the end of a `?.` chain.
++import 'dart:typed_data';
++
++class Lists<E> {
++  final List<E> list;
++  final Uint8List bytes = Uint8List.fromList([7, 8]);
++  final Float64List reals = Float64List.fromList([1, 2.5]);
++  Lists<E>? next;
++  Lists(this.list);
++  bool first(Lists<E>? other, E x) => other?.list[0] == x;
++  bool firstIsNot(Lists<E>? other, E x) => other?.list[0] != x;
++}
++
++int at(int i) {
++  print('index $i');
++  return i;
++}
++
++void compare(Lists<Object?>? a, Lists<num>? n, Lists<int>? i, Lists<double>? d) {
++  print([a?.list[0] == 1, a?.list[0] != 1, a?.list[0] == null, a?.list[0] != null]);
++  print([n?.list[0] == 1, n?.list[0] != 1, n?.list[0] == 1.0, n?.list[0] == null]);
++  print([i?.list[0] == 1, i?.list[0] != 1, i?.list[0] == null]);
++  print([d?.list[0] == 1, d?.list[0] != 1, d?.list[0] == null]);
++  print([a?.next?.list[at(0)] == 1, a?.next!.list[at(0)] != null, (a?.next?.list[0]) == null]);
++  print([1 == a?.list[0], null == n?.list[at(0)], a?.list[0] == n?.list[0]]);
++  print([a?.list.length, n?.list.length == 1, a?.bytes.length, a?.bytes[1] == 8, a?.reals[at(1)] == 2.5]);
++  print([a?.bytes[0] == null, a?.reals[0] != null, a?.list.first == 1, a?.list.contains(1)]);
++  var x = n?.list[0];
++  print([x == 1, x == null, a?.list[0] == x]);
++}
++
++void main() {
++  compare(null, null, null, null);
++  print('--');
++  compare(Lists<Object?>([1])..next = Lists<Object?>([null]), Lists<num>([1]), Lists<int>([1]), Lists<double>([1]));
++  print('--');
++  compare(Lists<Object?>(['x'])..next = Lists<Object?>([1]), Lists<num>([2.5]), Lists<int>([3]), Lists<double>([3]));
++  final l = Lists<int?>([null, 1]);
++  print([l.first(null, null), l.first(null, 1), l.first(l, null), l.firstIsNot(null, null), l.firstIsNot(null, 1), l.firstIsNot(l, 1)]);
++  final s = Lists<num>([0.5]);
++  print([s.first(null, 0.5), s.first(s, 0.5), s.firstIsNot(null, 0.5), s.firstIsNot(s, 0.5)]);
++}
+diff --git a/crates/emit_native/src/lower/typed_items.rs b/crates/emit_native/src/lower/typed_items.rs
+index 595d99d40..4f7942da8 100644
+--- a/crates/emit_native/src/lower/typed_items.rs
++++ b/crates/emit_native/src/lower/typed_items.rs
+@@ -1162,7 +1162,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             return None;
+         };
+         let (target, index) = (*target, *index);
+-        if matches!(ast.expr(target).kind, ExprKind::Super)
++        // `h?.list[0] == x`: the element ends a `?.` chain, whose exit only its own
++        // expression opens.
++        if Self::chain_has_null_aware(ast, left)
++            || matches!(ast.expr(target).kind, ExprKind::Super)
+             || self.extension_operator(left).is_some()
+             || self.ctx.get_type(self.unit_id, index) != Some(self.ctx.core.int)
+             || !self.runs_nothing(ast, right)
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index 03e2d65e3..44ae43132 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -115,6 +115,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N179 valor novo numa entrada antiga de `Expando`, com ARC | feito | Só com `--memory arc`: a contagem de um valor que ainda estava na área dos objetos novos se perdia quando a chave e o `Expando` já eram antigos, e o valor podia ser liberado em uso. O contrário também: um valor antigo, preso só pela entrada, morria se a chave ou o `Expando` ainda fossem novos. A entrada agora só conta depois que os três saem dessa área, e até lá o valor fica protegido (`sync_arc`, `heap.rs`). Achado pelas provas da N141 com coleta a cada alocação. Caso: `corpus/native/821`. |
+ | N208 `DynamicLibrary.process()` sem a `libm` no Linux | feito | Só no executável `--optimize`: a poda tira o código que usa a `libm`, a ligação então não a põe nas dependências, e `lookupFunction('sqrt')` lançava `ArgumentError`. O processo do `dart` oficial sempre tem `libm`, `libpthread` e `libdl`. O primeiro nome que não é achado agora carrega as três para o processo todo e é procurado de novo; o executável não cresce, e quem não usa `dart:ffi` não paga nada. Vale também para `@Native` e `DynamicLibrary.executable()`. Achado pela primeira prova do corpus com `--optimize`. Caso: `corpus/native/08_ffi`. |
+ | N220 `insertAll` e `addAll` com a cópia interrompida | feito | O comprimento da lista crescia antes de os elementos chegarem. Uma fonte do programa que falhasse no meio (`operator []`, `iterator`, `current`), ou que lesse a lista, encontrava posições sem elemento. `l.insertAll(i, l)` lançava. Agora `insertAll` tem todos os elementos antes de mudar o comprimento: outra lista do núcleo ou uma lista tipada vai direto, e qualquer outra fonte, a própria lista inclusive, é copiada antes; numa falha a lista fica como estava. `addAll` lê cada elemento antes de contá-lo; numa falha ficam os já lidos, e uma lista encurtada no meio dá `ConcurrentModificationError`. Código em `native_sdk/core/growable_array.dart`; teste `crates/cli/tests/fixtures/lengths_while_reading.dart`, com a saída escrita. `insertAll` de um `Set` ou de um `getRange` passou a custar mais uma cópia (5% a 45% em 21 rodadas); a cópia em bloco da N138 é o que a tira. |
++| N226 comparação de um elemento no fim de uma cadeia de `?.` | feito | Queda em programa válido, desde a N170: `h?.list[0] == x` com `h` nulo lançava `NoSuchMethodError` em vez de comparar `null` com `x`. Caso: `corpus/js` 830. |
+ 
+ ## JIT
+ 

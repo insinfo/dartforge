@@ -1,0 +1,194 @@
+diff --git a/corpus/js/825_remainder_in_loops_of_literals.dart b/corpus/js/825_remainder_in_loops_of_literals.dart
+new file mode 100644
+index 000000000..3c33877e9
+--- /dev/null
++++ b/corpus/js/825_remainder_in_loops_of_literals.dart
+@@ -0,0 +1,74 @@
++// `x % n` of a variable that a `for` inside a list, set or map literal assigns or shadows: the
++// production compiler leaves out the correction of a negative remainder only where the variable is
++// never negative.
++List<int> assigned(List<int> l) {
++  var x = 1;
++  final o = [for (x in l) x % 4];
++  return [...o, x % 4];
++}
++
++List<int> shadowed(List<int> l) {
++  var x = 1;
++  final o = [for (var x in l) x % 4];
++  return [...o, x % 4];
++}
++
++List<int> counted() {
++  var x = 1;
++  final o = [for (var x = -3; x < 0; x++) x % 4];
++  return [...o, x % 4];
++}
++
++Set<int> nested(List<int> l) {
++  var x = 1;
++  return {
++    if (x > 0)
++      for (x in l) ...[x % 4, x % 7],
++    x % 3
++  };
++}
++
++Map<int, int> map(List<int> l) {
++  var x = 1;
++  return {for (x in l) x: x % 5, 9: x % 3};
++}
++
++List<int> counter(List<int> l) {
++  final v = [1, 2, 3];
++  final o = <int>[];
++  for (var i = 0; i < v.length; i++) {
++    o.addAll([for (i in l) i % 3]);
++    o.add(i % 3);
++    if (o.length > 6) break;
++  }
++  return o;
++}
++
++int indexed(List<int> l) {
++  final v = List<int>.filled(4, 1);
++  var c = 0;
++  for (var i = 0; i < v.length; i++) {
++    c += v[i];
++    [for (i in l) c += i];
++    if (c > 400) return -1;
++  }
++  return c;
++}
++
++Future<List<int>> waiting(List<int> l) async {
++  var x = 1;
++  final o = [await for (x in Stream.fromIterable(l)) x % 4];
++  return [...o, x % 4];
++}
++
++Future<void> main() async {
++  final n = [-5, -3, 7, -1];
++  print(assigned(n));
++  print(shadowed(n));
++  print(counted());
++  print(nested(n));
++  print(map(n));
++  print(counter(n));
++  print(indexed([1, 5]));
++  print(await waiting(n));
++}
+diff --git a/crates/emit_js/src/nonnegative.rs b/crates/emit_js/src/nonnegative.rs
+index f37d695b2..e2d24a01f 100644
+--- a/crates/emit_js/src/nonnegative.rs
++++ b/crates/emit_js/src/nonnegative.rs
+@@ -30,7 +30,8 @@
+ use crate::body::FnEmitter;
+ use dartforge_diagnostics::Span;
+ use dartforge_frontend::ast::{
+-    AssignOp, BinaryOp, ExprId, ExprKind, ForInTarget, ForInit, StmtKind, UnaryOp,
++    AssignOp, BinaryOp, CollectionElement, ExprId, ExprKind, ForInTarget, ForInit, StmtKind,
++    UnaryOp, VariableList,
+ };
+ use dartforge_intern::SymbolId;
+ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+@@ -70,6 +71,57 @@ enum Write {
+     Doubtful,
+ }
+ 
++/// The variables of a declaration statement or of the header of a `for`.
++fn declare_list(
++    list: &VariableList,
++    declared: &mut HashMap<SymbolId, usize>,
++    writes: &mut Vec<(SymbolId, Write)>,
++) {
++    for v in list.variables.iter() {
++        *declared.entry(v.name.sym).or_default() += 1;
++        if list.late {
++            writes.push((v.name.sym, Write::Doubtful));
++        } else if let Some(i) = v.initializer {
++            writes.push((v.name.sym, Write::Value(i)));
++        }
++    }
++}
++
++/// The loops of the collection element `el`, which are not statements: what
++/// they declare and write, as [`StmtKind::For`] and [`StmtKind::ForIn`] do.
++/// False when a loop writes something other than a variable of its own.
++fn element_loops(
++    el: &CollectionElement,
++    declared: &mut HashMap<SymbolId, usize>,
++    writes: &mut Vec<(SymbolId, Write)>,
++) -> bool {
++    match el {
++        CollectionElement::If { then, else_, .. } => {
++            element_loops(then, declared, writes)
++                && else_
++                    .as_ref()
++                    .is_none_or(|e| element_loops(e, declared, writes))
++        }
++        CollectionElement::For { init, body, .. } => {
++            match init {
++                Some(ForInit::Variables(list)) => declare_list(list, declared, writes),
++                Some(ForInit::Pattern { .. }) => return false,
++                Some(ForInit::Expression(_)) | None => {}
++            }
++            element_loops(body, declared, writes)
++        }
++        CollectionElement::ForIn { target, body, .. } => {
++            let ForInTarget::Declared { name, .. } = target else {
++                return false;
++            };
++            *declared.entry(name.sym).or_default() += 1;
++            writes.push((name.sym, Write::Doubtful));
++            element_loops(body, declared, writes)
++        }
++        _ => true,
++    }
++}
++
+ impl FnEmitter<'_, '_> {
+     /// Is `binary` (the node of `x >> k`) a shift whose receiver is a
+     /// never-negative local of the current body?
+@@ -157,14 +209,7 @@ impl FnEmitter<'_, '_> {
+                 _ => None,
+             };
+             if let Some(list) = list {
+-                for v in list.variables.iter() {
+-                    *declared.entry(v.name.sym).or_default() += 1;
+-                    if list.late {
+-                        writes.push((v.name.sym, Write::Doubtful));
+-                    } else if let Some(i) = v.initializer {
+-                        writes.push((v.name.sym, Write::Value(i)));
+-                    }
+-                }
++                declare_list(list, &mut declared, &mut writes);
+             }
+         }
+         for e in ast.exprs.iter().filter(|e| inside(e.span)) {
+@@ -172,6 +217,13 @@ impl FnEmitter<'_, '_> {
+                 ExprKind::FunctionExpression(_)
+                 | ExprKind::PatternAssign { .. }
+                 | ExprKind::Switch { .. } => return HashSet::default(),
++                ExprKind::List { elements, .. } | ExprKind::SetOrMap { elements, .. } => {
++                    for el in elements.iter() {
++                        if !element_loops(el, &mut declared, &mut writes) {
++                            return HashSet::default();
++                        }
++                    }
++                }
+                 // A foreign intrinsic (`JS('', '# = …', x)`) can write a local
+                 // the AST does not show as written.
+                 ExprKind::Call { target, .. }
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index b5b83dec2..50e82262b 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -276,6 +276,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | JS162 membro privado que a superclasse já encaminha | feito | Resultado errado: numa classe de outra biblioteca que só repete o nome (`class K extends ConcreteForward implements Second {}`, com `_m` abstrato em `Second` e em `AbstractForward`), o membro lançava `NoSuchMethodError` em vez de chegar ao `noSuchMethod`, porque só contava a superclasse que tem por supertipo a mesma classe que declara o membro. Vale qualquer declaração do nome na interface de uma superclasse concreta da biblioteca do membro (`emit_js/src/module.rs`). Caso: `corpus/js/708_private_members_forwarded_by_a_superclass`. |
+ | JS163 campo privado que uma classe de outra biblioteca sobrescreve, em desenvolvimento | feito | Resultado errado, só no JS de desenvolvimento: um valor que a classe de fora obriga a testar (`covariant` herdado) entrava no campo ou no setter privado sem teste. A checagem ficava de fora porque a sessão não escrevia de novo a biblioteca do campo quando a classe de fora mudava. A JS143 fez a sessão seguir quem usa as classes de uma biblioteca (`dev/src/placements.rs`), e a checagem passou a valer; entraram lá o campo herdado ao lado de uma interface da mesma biblioteca e o *mixin* que só tem acessores privados. Uma edição de corpo não refaz esse cálculo. Caso: `corpus/js/705_private_members_of_a_mixin_of_another_library`; teste `classes_of_other_libraries_change_the_storage_of_private_fields`, em `dev/tests/incremental.rs`. |
+ | JS201 `for` com padrão em JavaScript | feito | Resultado errado sem aviso e módulo que não carregava, em desenvolvimento e em produção: a variável era uma só para todas as voltas; um nome repetido ou um rótulo dava `SyntaxError`; num `for` de coleção, a closure do inicializador via outra variável. As variáveis do padrão passam ao cabeçalho do `for`, que o JavaScript renova, e o rótulo fica junto do laço. Casos: `corpus/js` 824 e `corpus/modern` 641. |
++| JS202 `%` e `>>` com variável de um `for` de coleção | feito | Resultado errado sem aviso, só em produção: a análise que dispensa a correção do resto negativo não via as atribuições dos laços dentro de listas, conjuntos e mapas. Caso: `corpus/js` 825. |
+ 
+ ## Tipos e analisador
+ 

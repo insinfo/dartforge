@@ -1,0 +1,128 @@
+diff --git a/docs/BUGS-DART-UPSTREAM.md b/docs/BUGS-DART-UPSTREAM.md
+index 9198b0146..b0c81489c 100644
+--- a/docs/BUGS-DART-UPSTREAM.md
++++ b/docs/BUGS-DART-UPSTREAM.md
+@@ -117,6 +117,11 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
+ | UP95 | dartdevc | programa válido que não roda | um parâmetro com o nome de um parâmetro de tipo da mesma função (`int f<T>(int T)`), ou um local do corpo com esse nome, sai com o mesmo nome em JavaScript, e o módulo tem erro de sintaxe | corrigido no 3.14.5 | não buscado |
+ | UP98 | CFE | programa inválido aceito | o inicializador de um construtor constante pode ler um getter ou uma variável estática, desde que ninguém crie o objeto com `const` | corrigido no 3.14.5 só para o getter de nível superior; o de classe continua | não buscado |
+ | UP103 | dartdevc | programa válido que não roda | um `Iterable` cujo `iterator` vem de uma classe ou de um *mixin* que não é `Iterable` não pode ser percorrido por `for`, *spread* nem `List.of` | continua no 3.14.5 | não buscado |
++| UP104 | CFE | programa válido recusado | `continue` com o rótulo de um `for` com padrão, de um `for-in` sobre uma variável de fora ou de um `await for` com padrão dá "A 'continue' label must be on a loop or a switch member." | corrigido no 3.14.5 | não buscado |
++| UP105 | VM | resultado errado sem aviso | com `T extends Never`, `T Function<T extends Never>(T)` e `Never Function<T extends Never>(Never)` são o mesmo tipo: `==` e `is` dizem que sim, e o `runtimeType` de duas listas deles dá diferente | continua no 3.14.5 | não buscado |
++| UP106 | CFE | programa válido recusado | um *setter* ou um campo herdado, com o tipo mais estreito que o do parâmetro `covariant` da interface, é recusado; o método na mesma situação é aceito, e o `dart analyze` aceita os três | continua no 3.14.5 | não buscado |
++| UP111 | dartdevc | resultado errado sem aviso, ou parada | com um campo `static final` e um *setter* estático de mesmo nome, a escrita numa classe chama o *setter* e também muda o campo final; numa `extension`, lança `TypeError` | continua no 3.14.5 | não buscado |
++| UP112 | dartdevc | programa válido que não roda | num `for` com rótulo e um *closure* no inicializador, `continue` com o rótulo dá erro de sintaxe no JavaScript | continua no 3.14.5 | não buscado |
+ | UP113 | VM e dart2js | resultado errado sem aviso | um registro comparado com ele mesmo responde `true` sem comparar os campos; com um campo `double.nan`, ou com um `==` que responde `false`, a documentação de `Record.==` pede `false` | continua no 3.14.5 | não buscado |
+ | UP114 | Compilador comum (CFE) | programa válido recusado | por prefixo `deferred`, recusa `p.C<int>.named` e aceita `p.C.named<int>`, que é inválido | continua no 3.14.5 | — |
+ 
+@@ -2045,6 +2050,111 @@ void main() {
+ - **Notes:** The same when `iterator` comes from a `mixin class` that is not an `Iterable`.
+ - *Origem:* JS194, `corpus/js/766_iterables_without_an_iterator_of_their_own`, 31/12/2026.
+ 
++### UP104
++
++**CFE: `continue` to the label of a `for` with a pattern is rejected from an inner loop.**
++
++```dart
++void main() {
++  a:
++  for (var (i,) = (0,); i < 2; i++) {
++    for (;;) {
++      continue a;
++    }
++  }
++  print('ok');
++}
++```
++
++- **Expected:** `ok`. The label is on a loop.
++- **Actual:** 3.6.2 (VM, `dart2js`) reports "A 'continue' label must be on a loop or a switch member."; `dart analyze` finds nothing. The same happens with a `for-in` over a variable declared outside and with an `await for` with a pattern. 3.14.5 prints `ok`.
++- *Origem:* JS201, 31/12/2026.
++
++### UP105
++
++**VM: two lists of the same generic function type have different `runtimeType`s when a type parameter extends `Never`.**
++
++```dart
++typedef F1 = T Function<T extends Never>(T);
++typedef F2 = Never Function<T extends Never>(Never);
++
++void main() {
++  print(F1 == F2);
++  print(<F1>[].runtimeType == <F2>[].runtimeType);
++  print(<F1>[] is List<F2>);
++}
++```
++
++- **Expected:** `true` three times. A type variable bounded by `Never` normalizes to `Never`, so the two types are equal; `dart2js` prints `true` three times.
++- **Actual:** the VM 3.6.2 and 3.14.5 print `true`, `false`, `true`.
++- *Origem:* FE71, 31/12/2026.
++
++### UP106
++
++**CFE: an inherited setter or field is rejected against a `covariant` parameter of the interface; the inherited method is accepted.**
++
++```dart
++abstract interface class I {
++  set y(covariant num value);
++}
++
++class A {
++  int y = 2;
++}
++
++class B extends A implements I {}
++
++void main() {
++  print(B().y);
++}
++```
++
++- **Expected:** `2`. The specification ("A concrete class must fully implement its interface", in the section on classes) adds the missing `covariant` to each parameter of the inherited concrete member before it checks the override, and says so of any concrete member: its example is the same program with a method. The type of the parameter, `int`, is a subtype of `num`, so the additional constraint on covariant parameters holds too.
++- **Actual:** the VM and `dart2js` 3.6.2 and 3.14.5 reject it: "The implementation of 'y' in the non-abstract class 'B' does not conform to its interface." A setter `set y(int v)` in place of the field is rejected as well. With `void m(covariant num value)` in `I` and `void m(int value)` in `A`, both versions accept the program, and `(B() as I).m(1.5)` throws a `TypeError`. `dart analyze` reports nothing in the three programs, in both versions.
++- *Origem:* 31/12/2026. O dartforge aceita os três e faz a conferência na execução.
++
++### UP111
++
++**dartdevc: a write through a static setter changes the `static final` field of the same name.**
++
++```dart
++class C {
++  static final int fixed = 7;
++  static set fixed(num v) {
++    print('fixed = $v');
++  }
++}
++
++void main() {
++  C.fixed = 2;
++  print(C.fixed);
++}
++```
++
++- **Expected:** `fixed = 2` and `7`, as on the VM and in `dart2js`.
++- **Actual:** `dartdevc` 3.6.2 and 3.14.5 print `fixed = 2` and `2`: the setter runs, and the final field changes too. With `extension C on int` in place of the class, the write throws "TypeError: Cannot set property C|fixed of [object Object] which has only a getter".
++- *Origem:* N183, 31/12/2026.
++
++### UP112
++
++**dartdevc: `continue` to a labelled `for` with a closure in its initializer is a JavaScript syntax error.**
++
++```dart
++void main() {
++  outer:
++  for (var i = 0, last = () => i; i < 2; i++) {
++    for (;;) {
++      print(last());
++      continue outer;
++    }
++  }
++}
++```
++
++- **Expected:** `0` twice, as on the VM and in `dart2js`.
++- **Actual:** the module written by `dartdevc` 3.6.2 and 3.14.5 does not load: "SyntaxError: Illegal continue statement: 'L0' does not denote an iteration statement". The closure makes the compiler wrap the loop in a block, and the label stays on the block.
++- *Origem:* N185, 31/12/2026.
++
+ ### UP113
+ 
+ **VM and dart2js: a record is always equal to itself, against the documentation of `Record.==`.**

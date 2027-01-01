@@ -1,0 +1,242 @@
+diff --git a/corpus/js/822_static_setters_of_extensions.dart b/corpus/js/822_static_setters_of_extensions.dart
+new file mode 100644
+index 000000000..5a2c964d0
+--- /dev/null
++++ b/corpus/js/822_static_setters_of_extensions.dart
+@@ -0,0 +1,187 @@
++// ddc-wrong: dartdevc 3.6.2 has no setter beside a `static final` field of the same name in an extension, and the write throws (UP111); the VM and dart2js are right.
++// `E.x = v`, `E.x += v`, `E.x++` and `E.x ??= v` through the name of an extension, where the
++// setter takes a wider type than the getter gives (`Object?`, `num`), and a final static field with
++// a setter of its own. The setters of the library, of a class and of an instance go the same way.
++extension E on int {
++  static Object? _any;
++  static Object? get any => _any;
++  static set any(Object? v) {
++    _any = v;
++  }
++
++  static num _number = 10;
++  static int get number => _number.toInt();
++  static set number(num v) {
++    _number = v;
++  }
++
++  static int? _maybe;
++  static int? get maybe => _maybe;
++  static set maybe(int? v) {
++    _maybe = v;
++  }
++
++  static final int fixed = 7;
++  static set fixed(num v) {
++    print('fixed = $v');
++  }
++
++  static bool _flag = false;
++  static bool get flag => _flag;
++  static set flag(Object v) {
++    _flag = v == true;
++  }
++
++  static set sink(Object? v) {
++    print('sink = $v');
++  }
++
++  static void inside() {
++    any = 1;
++    print(any);
++    any = 2.5;
++    print(any);
++    number = 3;
++    number += 4;
++    number++;
++    print(number);
++    maybe ??= 5;
++    maybe ??= 6;
++    print(maybe);
++    fixed = 3;
++    fixed += 1;
++    fixed++;
++    sink = 4;
++  }
++}
++
++Object? _any;
++Object? get any => _any;
++set any(Object? v) {
++  _any = v;
++}
++
++num _number = 1;
++int get number => _number.toInt();
++set number(num v) {
++  _number = v;
++}
++
++class C {
++  static Object? _any;
++  static Object? get any => _any;
++  static set any(Object? v) {
++    _any = v;
++  }
++
++  num _n = 1;
++  int get n => _n.toInt();
++  set n(num v) {
++    _n = v;
++  }
++
++  Object? _o;
++  Object? get o => _o;
++  set o(Object? v) {
++    _o = v;
++  }
++}
++
++extension F on C {
++  int get x => n;
++  set x(num v) {
++    n = v;
++  }
++
++  Object? get y => o;
++  set y(Object? v) {
++    o = v;
++  }
++}
++
++extension type T(C c) {
++  int get x => c.n;
++  set x(num v) {
++    c.n = v;
++  }
++
++  Object? get y => c.o;
++  set y(Object? v) {
++    c.o = v;
++  }
++}
++
++void main() {
++  E.any = 42;
++  print('${E.any} ${E.any is int}');
++  E.any = 3.5;
++  print('${E.any} ${E.any is double}');
++  E.any = true;
++  print('${E.any} ${E.any is bool}');
++  E.any = 'text';
++  print(E.any);
++  E.any = null;
++  E.any ??= 12;
++  E.any ??= 13;
++  print(E.any);
++
++  print(E.number = 7);
++  print(E.number += 5);
++  print(E.number++);
++  print(++E.number);
++  print(E.number--);
++  print(E.number);
++
++  E.maybe ??= 5;
++  print(E.maybe);
++  E.maybe = null;
++  print(E.maybe ??= 8);
++
++  E.fixed = 2;
++  E.fixed += 1;
++  E.fixed++;
++  print(E.fixed);
++  E.flag = true;
++  print(E.flag);
++  E.flag = 3;
++  print(E.flag);
++  E.sink = 1;
++  E.sink = 1.5;
++  E.sink = false;
++  E.inside();
++
++  any = 1;
++  print(any);
++  any = 1.5;
++  print(any);
++  any = null;
++  any ??= 3;
++  print(any);
++  number = 2;
++  number += 3;
++  number++;
++  print(number);
++  C.any = 1;
++  print(C.any);
++  C.any = null;
++  C.any ??= 4;
++  print(C.any);
++
++  final c = C();
++  c
++    ..o = 3
++    ..n = 8
++    ..n += 2;
++  print('${c.o} ${c.n}');
++  c.x = 3;
++  c.x += 4;
++  c.x++;
++  c.y = 6;
++  print('${c.x} ${c.y}');
++  final t = T(c);
++  t.x = 3;
++  t.x += 4;
++  t.x++;
++  t.y = 1.25;
++  print('${t.x} ${t.y}');
++}
+diff --git a/crates/emit_native/src/lower/assignment.rs b/crates/emit_native/src/lower/assignment.rs
+index c1195a6e2..e9986f4c0 100644
+--- a/crates/emit_native/src/lower/assignment.rs
++++ b/crates/emit_native/src/lower/assignment.rs
+@@ -732,29 +732,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                             let v = self.combine(ast, op, cur, value);
+                             return self.store_global(vid, v, span);
+                         }
+-                        Some(Resolved::ExtensionMember { member, .. })
+-                            if self.ctx.program.functions[member.0 as usize].kind
+-                                == FunctionKind::Setter =>
+-                        {
+-                            let e = self.ctx.program.functions[member.0 as usize]
+-                                .extension
+-                                .expect("extension");
+-                            let getter = self.ctx.program.extensions[e.0 as usize]
+-                                .static_members
+-                                .get(&name.sym)
+-                                .copied();
+-                            let cur = match (composite, getter) {
+-                                (true, Some(g)) => {
+-                                    Some(self.call_direct(g.0 as usize, None, Vec::new()))
+-                                }
+-                                (true, None) => {
+-                                    return self.unsupported("read without a static getter", span);
+-                                }
+-                                _ => None,
+-                            };
+-                            let v = self.combine(ast, op, cur, value);
+-                            self.call_direct(member.0 as usize, None, vec![v.clone()]);
+-                            return v;
++                        Some(Resolved::ExtensionMember { member, .. }) => {
++                            return self
++                                .assign_extension_static(member, name.sym, ast, op, value, span);
+                         }
+                         _ => {
+                             let n = self.ctx.symbol_name(name.sym).to_string();
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index 44ae43132..d282a55b4 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -116,6 +116,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N208 `DynamicLibrary.process()` sem a `libm` no Linux | feito | Só no executável `--optimize`: a poda tira o código que usa a `libm`, a ligação então não a põe nas dependências, e `lookupFunction('sqrt')` lançava `ArgumentError`. O processo do `dart` oficial sempre tem `libm`, `libpthread` e `libdl`. O primeiro nome que não é achado agora carrega as três para o processo todo e é procurado de novo; o executável não cresce, e quem não usa `dart:ffi` não paga nada. Vale também para `@Native` e `DynamicLibrary.executable()`. Achado pela primeira prova do corpus com `--optimize`. Caso: `corpus/native/08_ffi`. |
+ | N220 `insertAll` e `addAll` com a cópia interrompida | feito | O comprimento da lista crescia antes de os elementos chegarem. Uma fonte do programa que falhasse no meio (`operator []`, `iterator`, `current`), ou que lesse a lista, encontrava posições sem elemento. `l.insertAll(i, l)` lançava. Agora `insertAll` tem todos os elementos antes de mudar o comprimento: outra lista do núcleo ou uma lista tipada vai direto, e qualquer outra fonte, a própria lista inclusive, é copiada antes; numa falha a lista fica como estava. `addAll` lê cada elemento antes de contá-lo; numa falha ficam os já lidos, e uma lista encurtada no meio dá `ConcurrentModificationError`. Código em `native_sdk/core/growable_array.dart`; teste `crates/cli/tests/fixtures/lengths_while_reading.dart`, com a saída escrita. `insertAll` de um `Set` ou de um `getRange` passou a custar mais uma cópia (5% a 45% em 21 rodadas); a cópia em bloco da N138 é o que a tira. |
+ | N226 comparação de um elemento no fim de uma cadeia de `?.` | feito | Queda em programa válido, desde a N170: `h?.list[0] == x` com `h` nulo lançava `NoSuchMethodError` em vez de comparar `null` com `x`. Caso: `corpus/js` 830. |
++| N183 atribuição a setter estático de extensão | feito | Queda em programa válido: em `E.x = v`, com `x` setter estático da extensão `E`, o valor ia ao setter sem a conversão para o tipo do parâmetro, e `E.x += 1` era recusado (`read without a static getter`). A atribuição usa agora o mesmo caminho da feita sem o nome da extensão. Caso: `corpus/js` 822. |
+ 
+ ## JIT
+ 

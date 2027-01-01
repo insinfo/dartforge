@@ -1,0 +1,230 @@
+diff --git a/corpus/js/824_for_pattern_variables.dart b/corpus/js/824_for_pattern_variables.dart
+new file mode 100644
+index 000000000..2981b1b44
+--- /dev/null
++++ b/corpus/js/824_for_pattern_variables.dart
+@@ -0,0 +1,143 @@
++// ddc-wrong: dartdevc 3.6.2 writes a label away from its loop when a closure in the `for` initializer captures the variable, and the module does not load (UP112); the VM and dart2js are right.
++// Each iteration of a `for` has variables of its own, also when a pattern declares them: in
++// statements and in list, set and map literals, in async code and generators, with closures that
++// write the variable, two loops in one block and labels.
++List<Object?> run(Iterable<Object? Function()> f) => [for (final x in f) x()];
++
++void statements() {
++  final f = <Object? Function()>[];
++  for (var (i,) = (0,); i < 3; i++) {
++    f.add(() => i);
++  }
++  for (var (i, b) = (0, 10); i < 3; i++, b += 10) {
++    f.add(() => (i, b));
++  }
++  for (var [k] = [1]; k <= 3; k++) {
++    f.add(() => k += 100);
++  }
++  for (var {'x': x} = {'x': 1}; x < 3; x++) {
++    if (x == 2) continue;
++    f.add(() => x);
++  }
++  for (var (n: n) = (n: 1); n < 4; n++) {
++    f.add(() => n);
++    n++;
++  }
++  for (final (p, q) = (0, [0]); q[0] < 2; q[0]++) {
++    f.add(() => (p, q[0]));
++  }
++  for (var (i,) = (0,); f.length < 16; i++) {
++    int g() => i;
++    f.add(g);
++  }
++  print(run(f));
++  print(run(f));
++}
++
++void conditions() {
++  final f = <Object? Function()>[];
++  bool keep(Object? Function() g, bool r) {
++    f.add(g);
++    return r;
++  }
++
++  for (var (i,) = (0,); keep(() => i, i < 2); keep(() => i, true), i++) {
++    f.add(() => ('body', i));
++  }
++  print(run(f));
++}
++
++void literals() {
++  print(run([for (var (i,) = (0,); i < 3; i++) () => i]));
++  print(run({for (var (i, j) = (0, 1); i < 3; i++, j *= 2) () => (i, j)}));
++  print(run({for (var (i, j) = (0, 1); i < 3; i++, j *= 2) i: () => (i, j)}.values));
++  print(run([
++    for (var (i,) = (0,); i < 3; i++)
++      for (var [j] = [i]; j < 3; j++)
++        if (j != 1) () => (i, j)
++  ]));
++  print(run([for (var (i,) in [(1,), (2,)]) () => i += 5]));
++  final c = [
++    for (var (i,) = (0,); i < 2; i++) ...[() => i, () => i += 10]
++  ];
++  print(run(c));
++  print(run(c));
++}
++
++void ownInitializers() {
++  final f = <Object? Function()>[];
++  for (var i = 0, r = () => i; i < 2; i++) {
++    f.add(r);
++    f.add(() => i);
++  }
++  print(run(f));
++  print([for (var i = 0, r = () => i; i < 1; i++) (() { i = 42; return r(); })()]);
++  print({for (var i = 0, r = () => i; i < 1; i++) (() { i = 42; return r(); })(): r()});
++}
++
++Future<void> waiting() async {
++  final f = <Object? Function()>[];
++  for (var (i,) = (0,); i < 3; i++) {
++    await null;
++    f.add(() => i);
++    await null;
++  }
++  for (var (i, j) = await Future.value((0, 5));
++      i < await Future.value(3);
++      i++, j += await Future.value(2)) {
++    f.add(() => (i, j));
++  }
++  f.addAll([for (var (i,) = (0,); i < await Future.value(3); i++) () => i]);
++  f.addAll([await for (var (i,) in Stream.fromIterable([(1,), (2,)])) () => i += 3]);
++  print(run(f));
++  print(run(f));
++}
++
++Iterable<Object? Function()> generator() sync* {
++  for (var (i,) = (0,); i < 3; i++) {
++    yield () => i;
++    yield () => i += 10;
++  }
++}
++
++Stream<Object? Function()> stream() async* {
++  for (var (i,) = (0,); i < 3; i++) {
++    yield () => i;
++    yield () => i += 10;
++  }
++}
++
++Future<void> labels() async {
++  final f = <Object? Function()>[];
++  outer:
++  for (var i = 0, last = () => i; i < 3; i++) {
++    for (var (z,) = (i,); z < 3; z++) {
++      if (z == 2) continue outer;
++      f.add(() => (i, z, last()));
++    }
++  }
++  outer:
++  await for (final x in Stream.fromIterable([1, 2, 3, 4])) {
++    for (var (i,) = (0,); i < 3; i++) {
++      if (x == 2) continue outer;
++      if (x == 4) break outer;
++      f.add(() => (x, i));
++    }
++  }
++  print(run(f));
++}
++
++Future<void> main() async {
++  statements();
++  conditions();
++  literals();
++  ownInitializers();
++  await waiting();
++  final s = generator().toList();
++  print(run(s));
++  print(run(s));
++  final t = await stream().toList();
++  print(run(t));
++  print(run(t));
++  await labels();
++}
+diff --git a/crates/emit_native/src/lower/literals.rs b/crates/emit_native/src/lower/literals.rs
+index 00e57228e..60c68672c 100644
+--- a/crates/emit_native/src/lower/literals.rs
++++ b/crates/emit_native/src/lower/literals.rs
+@@ -1164,11 +1164,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 self.set_block(fn_body);
+                 self.emit_safepoint();
+                 self.collection_element(ast, target, typ, body, span, expected);
+-                if let Some(ForInit::Variables(list)) = init {
+-                    for var in list.variables.iter() {
+-                        self.renew_cell(var.name.sym);
+-                    }
+-                }
++                self.renew_loop_variables(ast, init.as_ref());
+                 for &u in updates.iter() {
+                     self.lower_expr(ast, u);
+                 }
+diff --git a/crates/emit_native/src/lower/statements.rs b/crates/emit_native/src/lower/statements.rs
+index 97e9b2f58..ec230299b 100644
+--- a/crates/emit_native/src/lower/statements.rs
++++ b/crates/emit_native/src/lower/statements.rs
+@@ -1256,6 +1256,32 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         }
+     }
+ 
++    /// A new variable per iteration for each one that `init` declares, also
++    /// through a pattern (the `for` specification): it only changes something
++    /// for one that lives in a cell (P1). Goes after the body, before the
++    /// updates.
++    pub(super) fn renew_loop_variables(&mut self, ast: &ast::Ast, init: Option<&ast::ForInit>) {
++        match init {
++            Some(ast::ForInit::Variables(list)) => {
++                for var in list.variables.iter() {
++                    self.renew_cell(var.name.sym);
++                }
++            }
++            Some(ast::ForInit::Pattern { pattern, .. }) => {
++                let whole = ast.pattern(*pattern).span;
++                for p in &ast.patterns {
++                    if let ast::PatternKind::Variable { name, .. } = &p.kind
++                        && whole.start <= p.span.start
++                        && p.span.end <= whole.end
++                    {
++                        self.renew_cell(name.sym);
++                    }
++                }
++            }
++            Some(ast::ForInit::Expression(_)) | None => {}
++        }
++    }
++
+     /// The iterations of a `for` (the condition, the body and the updates), after
+     /// the initialization; ends at the exit block. `counted`: the loop ends
+     /// by itself and the iterations carry no safepoint (J01).
+@@ -1306,13 +1332,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         self.terminate(Terminator::Branch(loop_update));
+ 
+         self.set_block(loop_update);
+-        // A new variable per iteration (the `for` specification):
+-        // it only changes something for one that lives in a cell (P1).
+-        if let Some(ast::ForInit::Variables(var_list)) = init {
+-            for var in var_list.variables.iter() {
+-                self.renew_cell(var.name.sym);
+-            }
+-        }
++        self.renew_loop_variables(ast, init);
+         for &u in updates.iter() {
+             self.lower_expr_discarded(ast, u);
+         }
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index d0183d537..13eaf2eea 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -118,6 +118,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N226 comparação de um elemento no fim de uma cadeia de `?.` | feito | Queda em programa válido, desde a N170: `h?.list[0] == x` com `h` nulo lançava `NoSuchMethodError` em vez de comparar `null` com `x`. Caso: `corpus/js` 830. |
+ | N183 atribuição a setter estático de extensão | feito | Queda em programa válido: em `E.x = v`, com `x` setter estático da extensão `E`, o valor ia ao setter sem a conversão para o tipo do parâmetro, e `E.x += 1` era recusado (`read without a static getter`). A atribuição usa agora o mesmo caminho da feita sem o nome da extensão. Caso: `corpus/js` 822. |
+ | N184 `+` com texto à direita | feito | Queda em programa válido: `a + 'x'` com `a` do tipo `dynamic`, ou de uma classe com o seu `operator +`, era tratado como junção de textos pelo tipo do lado direito, e o programa abortava em `dartforge_string_concat`. Decide o tipo da esquerda. Um valor conhecido lido como `dynamic` (`(1 as dynamic) + 'x'`) também ia ao operador sem a conferência do argumento. Casos: `corpus/native` 324 e 823. |
++| N185 `for` com padrão tinha uma só variável | feito | Resultado errado sem aviso: em `for (var (i, n) = (0, 3); i < n; i++)`, a closure criada no corpo via a variável da última volta, no comando e em literais de coleção. Cada volta ganha as suas variáveis, como no `for` comum. Caso: `corpus/js` 824. |
+ 
+ ## JIT
+ 

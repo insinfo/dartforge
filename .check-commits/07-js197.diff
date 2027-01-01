@@ -1,0 +1,88 @@
+diff --git a/corpus/js/826_null_aware_chains_with_calls.dart b/corpus/js/826_null_aware_chains_with_calls.dart
+new file mode 100644
+index 000000000..3ef23343d
+--- /dev/null
++++ b/corpus/js/826_null_aware_chains_with_calls.dart
+@@ -0,0 +1,52 @@
++// `?.` and `?[]` end the whole chain when the receiver is null, also when the chain goes on with
++// the call of a value: `a?[0](x)`, `a?.f(x)(y)`, `a?.f!(x)`. The arguments do not run.
++int count = 0;
++
++int arg(int v) {
++  count++;
++  return v;
++}
++
++class B {
++  int Function(int) Function(int) get curried => (a) => (b) => a + b;
++  int Function(int)? get maybe => (x) => x * 3;
++  List<int Function(int)> get list => [(x) => x + 1];
++  int call(int x) => x;
++  B? get me => this;
++  int Function(int) times(int a) => (b) => a * b;
++  Map<String, dynamic> get map => {'f': (int x) => x};
++  dynamic get any => (int x) => (int y) => x - y;
++  T Function<T>(T) get generic => <T>(T x) => x;
++}
++
++T same<T>(T x) => x;
++
++void run(B? b, List<int Function(int)>? l, dynamic d) {
++  final out = [
++    l?[0](arg(5)),
++    l?[arg(0)](arg(1)).isEven,
++    l?.first(arg(1)),
++    b?.curried(arg(2))(arg(3)),
++    b?.maybe!(arg(4)),
++    b?.list[arg(0)](arg(1)),
++    b?.times(arg(1))(arg(2)),
++    b?.me?.curried(arg(1))(arg(2)).isOdd,
++    b?.curried.call(arg(1))(arg(2)),
++    b?.map['f'](arg(1)),
++    b?.any(arg(1))(arg(2)),
++    b?.me!(arg(3)),
++    b?.generic<int>(arg(6)),
++    d?.curried(arg(1))(arg(2)),
++  ];
++  print('$out $count');
++  count = 0;
++  b?.curried(arg(1))(arg(2));
++  l?[0](arg(1));
++  print(count);
++  count = 0;
++}
++
++void main() {
++  run(same(null), same(null), same<dynamic>(null));
++  run(B(), [(x) => x + 10], B());
++}
+diff --git a/crates/emit_js/src/call.rs b/crates/emit_js/src/call.rs
+index eee2cd294..bed259fcc 100644
+--- a/crates/emit_js/src/call.rs
++++ b/crates/emit_js/src/call.rs
+@@ -278,6 +278,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                     }
+                 }
+             }
++            // `a?[0](x)`, `a?.f(x)(y)`, `a?.f!(x)`: the call is a selector of
++            // the chain, which skips it (and its arguments) when `a` is null.
++            _ if crate::expr::null_shorted(self.ast(), target) => {
++                let (fjs, fty, guards) = self.emit_target(target);
++                let (r, rt) = self.emit_fn_value_call(&fjs, &fty.non_null(), arguments, expected);
++                (r, rt, guards)
++            }
+             _ => {
+                 let (fjs, fty) = self.emit_expr(target, None);
+                 let (r, rt) = self.emit_fn_value_call(&fjs, &fty, arguments, expected);
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index 50e82262b..5851f96b8 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -277,6 +277,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | JS163 campo privado que uma classe de outra biblioteca sobrescreve, em desenvolvimento | feito | Resultado errado, só no JS de desenvolvimento: um valor que a classe de fora obriga a testar (`covariant` herdado) entrava no campo ou no setter privado sem teste. A checagem ficava de fora porque a sessão não escrevia de novo a biblioteca do campo quando a classe de fora mudava. A JS143 fez a sessão seguir quem usa as classes de uma biblioteca (`dev/src/placements.rs`), e a checagem passou a valer; entraram lá o campo herdado ao lado de uma interface da mesma biblioteca e o *mixin* que só tem acessores privados. Uma edição de corpo não refaz esse cálculo. Caso: `corpus/js/705_private_members_of_a_mixin_of_another_library`; teste `classes_of_other_libraries_change_the_storage_of_private_fields`, em `dev/tests/incremental.rs`. |
+ | JS201 `for` com padrão em JavaScript | feito | Resultado errado sem aviso e módulo que não carregava, em desenvolvimento e em produção: a variável era uma só para todas as voltas; um nome repetido ou um rótulo dava `SyntaxError`; num `for` de coleção, a closure do inicializador via outra variável. As variáveis do padrão passam ao cabeçalho do `for`, que o JavaScript renova, e o rótulo fica junto do laço. Casos: `corpus/js` 824 e `corpus/modern` 641. |
+ | JS202 `%` e `>>` com variável de um `for` de coleção | feito | Resultado errado sem aviso, só em produção: a análise que dispensa a correção do resto negativo não via as atribuições dos laços dentro de listas, conjuntos e mapas. Caso: `corpus/js` 825. |
++| JS197 cadeia inteira de `?.` e `?[]` em JavaScript | feito | Resultado errado, em desenvolvimento e em produção: com `a` nulo, `a?[0](x)`, `a?.f(x)(y)` e `a?.f!(x)` lançavam `NoSuchMethodError` em vez de dar `null`. É a N186 no JavaScript. Caso: `corpus/js` 826. |
+ 
+ ## Tipos e analisador
+ 
