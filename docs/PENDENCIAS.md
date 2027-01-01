@@ -152,6 +152,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
 | N196 argumento omitido em chamada pela tabela de métodos | feito | Resultado errado sem aviso: com `calc(int x, [int step = 10])` na interface e `[int step = 100]` na classe, `i.calc(5)` usava o 10 da interface quando a chamada ia pela tabela de métodos: mais de quatro implementações do membro, ou alguma classe que responde por `noSuchMethod`. A chamada passa agora só os argumentos escritos, e o método que roda preenche os seus. Caso: `corpus/js` 835. |
 | N197 `x[i] += v` com `[]` e `[]=` de interfaces diferentes | feito | Programa válido recusado: com `[]=` declarado na interface e `[]` herdado de outra, a atribuição composta dava `missing operator []`. Caso: `corpus/js` 837. |
 | N198 busca com `unicode: true` a partir do meio de um par | feito | Resultado errado: `RegExp(…, unicode: true)` que começa entre as duas metades de um par substituto não recuava ao começo do par, como faz a VM. Caso: `corpus/js` 838. |
+| N192 `(?<` dentro de uma classe de caracteres | feito | Programa válido recusado: em `RegExp(r"[(?<a)]\k")`, o texto `(?<` da classe era tomado por um grupo com nome, e `\k` dava `Invalid named reference`. Caso: `corpus/js` 839. |
 
 ## JIT
 

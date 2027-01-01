@@ -766,11 +766,19 @@ fn compile_re(pattern: &[u16], multiline: bool, sensitive: bool, unicode: bool, 
     let has_names = {
         let mut i = 0;
         let mut found = false;
+        // In a character class, `(?<` is three characters.
+        let mut in_class = false;
         while i + 2 < s.len() {
             if s[i] == '\\' as u32 {
                 i += 2;
                 continue;
             }
+            if in_class {
+                in_class = s[i] != ']' as u32;
+                i += 1;
+                continue;
+            }
+            in_class = s[i] == '[' as u32;
             if s[i] == '(' as u32
                 && s[i + 1] == '?' as u32
                 && s[i + 2] == '<' as u32
