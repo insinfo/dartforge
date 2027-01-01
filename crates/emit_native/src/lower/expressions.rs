@@ -33,7 +33,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if op == BinaryOp::IfNull {
             return self.lower_if_null(ast, lop, right, expr_id);
         }
-        let cond = self.to_bool(lop);
+        let cond = self.at_value(left, |s| s.to_bool(lop));
         // The origin block is the one that ends with the branch — `to_bool` may
         // have opened blocks (the `Unbox` of a boxed `bool`).
         let left_block = self.current_block;
@@ -54,8 +54,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
 
         self.set_block(right_block);
-        let rop = self.lower_expr(ast, right);
-        let rop = self.to_bool(rop);
+        let rop = self.lower_condition(ast, right);
         let right_block_end = self.current_block;
         let right_reaches = !self.is_terminated();
         if right_reaches {
@@ -239,7 +238,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// J05 and the symbolic stack trace (§13.14): the instructions of the expression carry the
-    /// position the VM gives it (`expression_position`); on leaving, the outer one comes
+    /// position the VM gives it ([`Self::expression_position`]); on leaving, the outer one comes
     /// back (the coercions of the user belong to the user).
     fn lower_expr_with(&mut self, ast: &ast::Ast, expr_id: ExprId, discarded: bool) -> Operand {
         if self.ctx.debug_info.is_none() {
@@ -247,9 +246,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return self.implicit_call_tearoff(ast, expr_id, r);
         }
         let previous = self.position;
-        if let Some(offset) =
-            expression_position(ast, &self.ctx.program.unit(self.unit_id).source, expr_id)
-        {
+        if let Some(offset) = self.expression_position(ast, expr_id) {
             self.mark_position(ast, offset);
         }
         let r = self.lower_expr_with_in_place(ast, expr_id, discarded);
@@ -454,15 +451,29 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         })
     }
 
-    /// `e` is a constant that a closure value may come from: in a constant
-    /// context anything, elsewhere the name of a `const` variable. (The
-    /// tear-off of a static function has a lowering of its own.)
-    fn names_constant(&self, ast: &ast::Ast, e: ExprId) -> bool {
+    /// The instantiation of `e`, a generic function, is a constant: anything is
+    /// inside a constant expression; elsewhere, that of the tear-off of a static or
+    /// top-level function or of a constructor, and that of a `const` variable. A
+    /// `final` variable makes a new object each time. Behind a deferred prefix the
+    /// front end puts the check that the library is loaded in the way, but for a
+    /// tear-off that its context instantiates (`explicit` is false).
+    fn instantiates_constant(&self, ast: &ast::Ast, e: ExprId, explicit: bool) -> bool {
         if self.in_const_context {
             return true;
         }
+        if let ExprKind::Parenthesized(e) = &ast.expr(e).kind {
+            return self.instantiates_constant(ast, *e, explicit);
+        }
+        let deferred = self.deferred_access(ast, e).is_some();
+        if self.target_generic_function(ast, e).is_some() || self.names_constructor(ast, e) {
+            return !(deferred && explicit);
+        }
+        !deferred && self.names_constant_variable(ast, e)
+    }
+
+    /// `e` is the name of a `const` variable.
+    fn names_constant_variable(&self, ast: &ast::Ast, e: ExprId) -> bool {
         let variable = match &ast.expr(e).kind {
-            ExprKind::Parenthesized(e) => return self.names_constant(ast, *e),
             ExprKind::Identifier(name) if self.lookup_local(name.sym).is_some() => {
                 return self.local_consts.get(name.sym).is_some();
             }
@@ -537,7 +548,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             if let Some(error) = self.interop_tearoff(fid, ast.expr(expr_id).span) {
                 return error;
             }
-            return self.instantiated_tearoff(fid, &tuple, typ);
+            return self.instantiated_tearoff(fid, &tuple, typ, true);
         }
         // Any other value the inference instantiates implicitly (a method
         // tear-off `int Function() f = o.m;`, a local generic function): the
@@ -559,7 +570,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             let tuple = self.type_argument_tuple(&args);
             let typ = self.ctx.get_type(self.unit_id, expr_id);
-            let constant = self.names_constant(ast, expr_id);
+            let constant = self.instantiates_constant(ast, expr_id, false);
             return self.instantiate_closure_value(value, constant, &tuple, typ);
         }
         let proceed = std::mem::replace(&mut self.continue_chain, false);
@@ -1213,8 +1224,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 then,
                 else_,
             } => {
-                let cond_op = self.lower_expr(ast, *condition);
-                let cond_op = self.to_bool(cond_op);
+                let cond_op = self.lower_condition(ast, *condition);
                 let then_block = self.new_block();
                 let else_block = self.new_block();
                 let merge_block = self.new_block();
@@ -1650,14 +1660,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             ExprKind::Call { target, arguments } => {
                 self.lower_call(ast, expr_id, expr, target, arguments)
             }
-            // With control elements, or large (the chunked path of `literals.rs`
-            // for constants; the others, appended one by one): neither puts a
-            // buffer of `n` words and `n` live values in the frame.
+            // With control elements, or large (`literals.rs` writes each element in
+            // the list as soon as it has its value): neither puts a buffer of `n`
+            // words and `n` live values in the frame.
             ExprKind::List { elements, .. }
                 if !elements
                     .iter()
                     .all(|e| matches!(e, ast::CollectionElement::Expression(_)))
-                    || elements.len() > super::literals::LITERAL_AT_ONCE
+                    || self.literal_in_place(elements.len())
                     || self.large_literal_is_constant(ast, elements) =>
             {
                 let expected = self.literal_element_types(expr_id);
@@ -1682,16 +1692,28 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     self.lower_collection_literal(ast, typ, elements, expr.span, &expected);
                 self.literal_rti(collection, expr_id)
             }
+            // `<int>[]` comes with its type, and so with the storage of its shape.
+            ExprKind::List { elements, .. }
+                if elements.is_empty()
+                    && !self.ctx.arc_memory
+                    && (self.ctx.get_type(self.unit_id, expr_id))
+                        .is_some_and(|t| self.type_says_more(t)) =>
+            {
+                let t = self.ctx.get_type(self.unit_id, expr_id).expect("checked above");
+                let ty = self.type_rti(t);
+                self.list_helper("df.list_empty", vec![(ty, Type::I64)], Type::Ref)
+            }
             ExprKind::List { elements, .. } => {
                 let expected = self.literal_element_types(expr_id);
+                let element = expected.first().map(|t| self.ctx.to_hir_type(*t));
                 let mut elem_ops = Vec::new();
                 for el in elements.iter() {
                     if let ast::CollectionElement::Expression(e) = el {
                         let op = self.lower_literal_element(ast, *e, expected.first().copied());
-                        let tag = self.operand_tag(&op);
-                        elem_ops.push((op, tag));
+                        elem_ops.push(self.literal_element_operand(op, element));
                     }
                 }
+                self.general_literal(&mut elem_ops, element);
                 let l = self.emit(Instruction::AllocList { elements: elem_ops }, Type::Ref);
                 // RTI: `<int>[…]` is `List<int>` (the type of the literal).
                 if let Some(t) = self.ctx.get_type(self.unit_id, expr_id) {
@@ -1857,7 +1879,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if let Some(error) = self.interop_tearoff(fid, expr.span) {
                     return error;
                 }
-                self.instantiated_tearoff(fid, &tuple, typ)
+                let constant = self.instantiates_constant(ast, *target, true);
+                self.instantiated_tearoff(fid, &tuple, typ, constant)
             }
             // `C<T…>` as an expression: the canonical `Type` object of the instantiated
             // type (the raw literal `C` is in `members.rs`).
@@ -1935,7 +1958,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     variables: args.variables,
                 };
                 let typ = self.ctx.get_type(self.unit_id, expr_id);
-                let constant = self.names_constant(ast, *target);
+                let constant = self.instantiates_constant(ast, *target, true);
                 self.instantiate_closure_value(value, constant, &tuple, typ)
             }
             // `o<T…>` on an object whose class has a generic `call`
@@ -2071,43 +2094,4 @@ fn hex_to_f64(hex: &str) -> f64 {
         shift -= step;
     }
     x
-}
-
-/// The offset the VM gives the expression in the stack trace (the `fileOffset` of
-/// front_end, `offsetForToken(selector.token)`): the called name in `f()`,
-/// `o.m()` and `o.p`; the operator in `a + b`, `a += b` and `e as T`; the `[` in
-/// `a[i]`; the `(` in the call of an expression (`f()()`); the start in
-/// `throw`, `await`, instance creation, unary and identifier (the
-/// top-level getter). `None`: the expression calls nothing by itself, and the
-/// outer position stays. `source` is that of the unit of the tree (`mark_position`
-/// discards the position of another tree).
-fn expression_position(ast: &ast::Ast, source: &str, expr_id: ExprId) -> Option<usize> {
-    // The first non-blank byte starting at `end`: the operator after the
-    // left operand.
-    let after = |end: usize| -> usize {
-        source
-            .as_bytes()
-            .get(end..)
-            .and_then(|rest| rest.iter().position(|b| !b.is_ascii_whitespace()))
-            .map_or(end, |k| end + k)
-    };
-    let e = ast.expr(expr_id);
-    match &e.kind {
-        ExprKind::Call { target, .. } => match &ast.expr(*target).kind {
-            ExprKind::Property { name, .. } | ExprKind::Identifier(name) => Some(name.span.start),
-            _ => Some(after(ast.expr(*target).span.end)),
-        },
-        ExprKind::Property { name, .. } => Some(name.span.start),
-        ExprKind::Index { target, .. } => Some(after(ast.expr(*target).span.end)),
-        ExprKind::Binary { left, .. }
-        | ExprKind::Assign { target: left, .. }
-        | ExprKind::As { value: left, .. } => Some(after(ast.expr(*left).span.end)),
-        ExprKind::InstanceCreation { .. }
-        | ExprKind::Throw(_)
-        | ExprKind::Rethrow
-        | ExprKind::Await(_)
-        | ExprKind::Unary { .. }
-        | ExprKind::Identifier(_) => Some(e.span.start),
-        _ => None,
-    }
 }

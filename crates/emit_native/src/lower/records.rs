@@ -173,7 +173,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 .map(|(_, t)| *t),
         };
         if let Some(t) = field {
-            self.downcast_dynamic(v, t);
+            self.at_value(e, |s| s.downcast_dynamic(v, t));
         }
     }
 

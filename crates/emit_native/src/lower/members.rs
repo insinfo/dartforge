@@ -2736,7 +2736,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         continue;
                     };
                     let v = self.lower_expr(ast, *value);
-                    self.implicit_downcast(*value, &v, variable_type(self.ctx, vid));
+                    if self.dynamic_expression(*value) {
+                        let t = variable_type(self.ctx, vid);
+                        self.at_field_initializer(name, |s| s.downcast_dynamic(&v, t));
+                    }
                     self.store_field(this.clone(), vid, v, *span);
                 }
                 ast::Initializer::Assert {

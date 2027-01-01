@@ -598,6 +598,9 @@ pub struct Context {
     pub candidates: Slot<std::cell::Cell<*mut i64>>,
     pub n_candidates: Slot<std::cell::Cell<usize>>,
     pub candidates_cap: Slot<std::cell::Cell<usize>>,
+    /// The room on the stack in which any frame is taken to fit
+    /// (`dartforge_stack_room`), set with [`Context::stack_limit`].
+    pub enough_stack: Slot<std::cell::Cell<usize>>,
 }
 
 /// The lookup tables of a thread that the generated code reads through
@@ -726,6 +729,7 @@ thread_local! {
             candidates: Slot::new(std::cell::Cell::new(std::ptr::null_mut())),
             n_candidates: Slot::new(std::cell::Cell::new(0)),
             candidates_cap: Slot::new(std::cell::Cell::new(0)),
+            enough_stack: Slot::new(std::cell::Cell::new(0)),
         }
     };
 }
@@ -3723,7 +3727,7 @@ impl Heap {
     /// used as a handle, handle outside the space (positive scalar) and an already
     /// collected object (missing root).
     #[inline(always)]
-    fn live_block(&self, handle: i64) -> *mut Header {
+    pub(crate) fn live_block(&self, handle: i64) -> *mut Header {
         if !self.validate_handles && is_object(handle) {
             let b = (handle - HANDLE_OFFSET) as *mut Header;
             // SAFETY: without validation, an object handle is a block of the space
@@ -5507,47 +5511,50 @@ impl Heap {
     #[allow(unsafe_code)]
     pub fn write_refs(&mut self, h: Ref, word: usize, v: &[Ref]) {
         let b = self.refs_block(h);
-        let (c, w) = self.body_and_words(b);
+        let (_, w) = self.body_and_words(b);
         assert!(
             word >= 1 && word + v.len() <= w,
             "words {word}..+{} outside the REFS body of {w} words",
             v.len()
         );
-        // ARC counts each swap: the words from before, one by one.
-        let olds: Vec<Ref> = if self.arc.is_some() {
-            // SAFETY: the range is inside the body.
-            unsafe { std::slice::from_raw_parts(fields_of(c).add(word), v.len()).to_vec() }
-        } else {
-            Vec::new()
-        };
-        // SAFETY: the range is inside the body; `v` does not point into the
-        // mutable heap (it is a slice of the caller).
-        unsafe { std::ptr::copy(v.as_ptr(), fields_of(c).add(word), v.len()) };
-        if v.is_empty() {
-            return;
+        // SAFETY: the range is inside the body, and `v` is readable.
+        unsafe { self.move_refs(b, word - 1, v.as_ptr(), v.len()) };
+    }
+    /// Copies `n` references from `source` to the elements of the `REFS` block `b` from
+    /// `i` on, as if they were all read before the first is written: `source` may be in
+    /// `b` itself. One barrier for the whole range, and under ARC one pass that counts
+    /// what comes in and what goes out. Neither allocates nor collects.
+    ///
+    /// # Safety
+    /// `b` is a live `REFS` block with elements up to `i + n`, and `source` has `n`
+    /// references, alive until the end of the call.
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn move_refs(&mut self, b: *mut Header, i: usize, source: *const Ref, n: usize) {
+        Self::check_writable(b);
+        let to = fields_of(b).wrapping_add(1 + i);
+        if self.arc.is_some() {
+            // SAFETY: both ranges, before the copy.
+            unsafe { self.arc_range_swapped(b, to, source, n) };
         }
-        for (&old, &new) in olds.iter().zip(v) {
-            self.arc_swapped(b, h, old, new);
-        }
-        // SAFETY: live block of the space.
+        // SAFETY: both ranges, by the function contract.
         unsafe {
+            std::ptr::copy(source, to, n);
             let e = (*b).state;
-            if e != OLD && e != REMEMBERED {
+            if n == 0 || (e != OLD && e != REMEMBERED) {
                 return;
             }
             if (*b).flags & block_flags::CARDS != 0 {
                 let len = body_refs(b, self.objects.body_words(b));
-                let (of, until) = ((word - 1).min(len), (word - 1 + v.len()).min(len));
-                let mut i = of;
-                while i < until {
-                    crate::space::dirty_card(b, len, i);
-                    i = (i / crate::layout::ELEMENTS_PER_CARD + 1)
+                let (mut k, until) = (i.min(len), (i + n).min(len));
+                while k < until {
+                    crate::space::dirty_card(b, len, k);
+                    k = (k / crate::layout::ELEMENTS_PER_CARD + 1)
                         * crate::layout::ELEMENTS_PER_CARD;
                 }
             }
-        }
-        if v.iter().any(|&x| self.young_child(x)) {
-            self.objects.remember(b);
+            if e == OLD && (0..n).any(|k| self.young_child(*to.add(k))) {
+                self.objects.remember(b);
+            }
         }
     }
     /// The explicit barrier (whoever wrote through [`Heap::words_mut`] into a published
@@ -7734,6 +7741,52 @@ impl Heap {
             // visited body. Counting directly avoids a vector per object
             // and keeps each occurrence, including repeated references.
             self.visit_strong_references(h, &mut |v| self.arc_retain_registering(&mut arc, v));
+        }
+        self.arc.set(arc);
+    }
+
+    /// [`Self::arc_swapped`] of the `n` references at `olds`, in the block `b`, for those
+    /// at `news`, which are not there yet: everything that comes in is counted before
+    /// anything that goes out, so that what only changes place never reaches zero.
+    ///
+    /// # Safety
+    /// `b` is a live block, and both ranges have `n` references.
+    unsafe fn arc_range_swapped(&mut self, b: *mut Header, olds: *const Ref, news: *const Ref, n: usize) {
+        // SAFETY: live block of the space.
+        let e = unsafe { (*b).state };
+        let Some(arc) = self.arc.as_ref() else {
+            return;
+        };
+        let pure = arc.pure;
+        if (!pure && e != OLD && e != REMEMBERED)
+            || arc.snapshots.contains_key(&(b as i64 + HANDLE_OFFSET))
+        {
+            return;
+        }
+        let mut arc = self.arc.take().expect("ARC on");
+        // SAFETY: both ranges, by the function contract.
+        let pair = |k: usize| unsafe { (*olds.add(k), *news.add(k)) };
+        for k in 0..n {
+            let (old, new) = pair(k);
+            if old == new {
+                continue;
+            }
+            if pure {
+                self.arc_retain_registering(&mut arc, new);
+            } else if let Some(new) = self.arc_counted(new) {
+                arc.state.retain_ref(new).unwrap_or_else(|e| arc_failure(e));
+            }
+        }
+        for k in 0..n {
+            let (old, new) = pair(k);
+            if old == new {
+                continue;
+            }
+            if pure {
+                arc.state.release(old).unwrap_or_else(|e| arc_failure(e));
+            } else if let Some(old) = self.arc_counted(old) {
+                arc.state.release(old).unwrap_or_else(|e| arc_failure(e));
+            }
         }
         self.arc.set(arc);
     }

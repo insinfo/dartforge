@@ -41,6 +41,7 @@ mod native_pump;
 pub mod operators;
 pub mod patterns;
 mod platform;
+pub(crate) mod positions;
 mod primitive_clamp;
 pub mod primitive_const;
 mod primitive_multiply;
@@ -63,30 +64,6 @@ use crate::context::Context;
 use crate::hir::*;
 use dartforge_elements::model::{FunctionKind, FunctionRef, VariableId, VariableRef};
 use dartforge_frontend::ast::{FunctionBody, MemberKind};
-
-pub fn sanitize_symbol(name: &str) -> String {
-    name.chars()
-        .map(|c| match c {
-            '+' => "_plus_".to_string(),
-            '-' => "_minus_".to_string(),
-            '*' => "_mul_".to_string(),
-            '/' => "_div_".to_string(),
-            '%' => "_mod_".to_string(),
-            '~' => "_tilde_".to_string(),
-            '<' => "_lt_".to_string(),
-            '>' => "_gt_".to_string(),
-            '=' => "_eq_".to_string(),
-            '!' => "_excl_".to_string(),
-            '[' => "_lbr_".to_string(),
-            ']' => "_rbr_".to_string(),
-            '&' => "_amp_".to_string(),
-            '|' => "_pipe_".to_string(),
-            '^' => "_caret_".to_string(),
-            c if c.is_ascii_alphanumeric() || c == '_' => c.to_string(),
-            _ => format!("_x{:02x}_", c as u32),
-        })
-        .collect()
-}
 
 /// Does the function belong to the user program (not to the SDK)?
 ///
@@ -116,23 +93,38 @@ pub fn generative_constructor(ctx: &Context, fid: usize) -> bool {
     }
 }
 
-/// The owner of a member in the symbol: the class, the extension (`ext:<name>`) or
-/// empty for the top level.
+/// The name the front end of the VM gives the unnamed extension `e`: its
+/// position among the extensions of the library, from 0.
+fn unnamed_extension(ctx: &Context, e: dartforge_elements::model::ExtensionId) -> String {
+    let library = ctx.program.extension(e).library;
+    let position = ctx.program.extensions[..e.0 as usize]
+        .iter()
+        .filter(|x| x.library == library)
+        .count();
+    format!("_extension#{position}")
+}
+
+/// The owner of a member in the symbol: the class, the extension type
+/// (`type:<name>`: its constructors are functions, also in a stack trace), the
+/// extension (`ext:<name>`) or empty for the top level.
 fn owner_in_symbol(
     ctx: &Context,
     class: Option<dartforge_elements::model::ClassId>,
     ext: Option<dartforge_elements::model::ExtensionId>,
 ) -> String {
     if let Some(c) = class {
-        return ctx
-            .symbol_name(ctx.program.classes[c.0 as usize].name)
-            .to_string();
+        let name = ctx.symbol_name(ctx.program.classes[c.0 as usize].name);
+        return if ctx.is_extension_type(c) {
+            format!("type:{name}")
+        } else {
+            name.to_string()
+        };
     }
     if let Some(e) = ext {
         let x = ctx.program.extension(e);
         return match x.name {
             Some(n) => format!("ext:{}", ctx.symbol_name(n)),
-            None => format!("ext:@{}", x.decl.decl.0),
+            None => format!("ext:{}", unnamed_extension(ctx, e)),
         };
     }
     String::new()
@@ -1017,10 +1009,7 @@ fn lower_one_function(ctx: &Context, module: &mut Module, f_idx: usize, applicat
                             ast_func.parameters.as_deref().unwrap_or(&[]),
                             &ast_func.body,
                             ast_func.span,
-                            ctx.outline
-                                .functions
-                                .get(f_idx)
-                                .map(|d| async_sm::AsyncReturn::Typed(d.return_type)),
+                            ctx.outline.functions.get(f_idx).map(|d| d.return_type),
                             async_sm::body_type(modifier),
                         );
                     }

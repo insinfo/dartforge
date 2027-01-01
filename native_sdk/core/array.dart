@@ -1,7 +1,6 @@
 // Replaces `_internal/vm/lib/array.dart` (overlay `native_sdk/`). The same as
 // the 3.6.2 VM's, except for `_List.filled`, the copies
-// `_List._ofGrowableList`/`_List._ofArray` and the `_fillList` and
-// `_copyElements` at the end (marked "DartForge:").
+// (`_List._copyOf`) and the functions at the end (marked "DartForge:").
 // Copyright (c) 2012, the Dart project authors.  Please see the AUTHORS file
 // for details. All rights reserved. Use of this source code is governed by a
 // BSD-style license that can be found in the LICENSE file.
@@ -70,11 +69,10 @@ abstract class _Array<E> extends FixedLengthListBase<E> {
   List<E> toList({bool growable = true}) {
     var length = this.length;
     if (length > 0) {
-      _List result = _slice(0, length, !growable);
-      if (growable) {
-        return new _GrowableList<E>._withData(result).._setLength(length);
-      }
-      return unsafeCast<_List<E>>(result);
+      // DartForge: the list already with its elements (`_copyOf`).
+      return growable
+          ? new _GrowableList<E>._copyOf(this, 0, length)
+          : new _List<E>._copyOf(this, 0, length);
     }
     // _GrowableList._withData must not be called with empty list.
     return growable ? <E>[] : new _List<E>(0);
@@ -90,6 +88,11 @@ class _List<E> extends _Array<E> {
   @pragma("vm:prefer-inline")
   @pragma("vm:external-name", "List_allocate")
   external factory _List(length);
+
+  // DartForge: a list with the elements `[from, from + n)` of the core list `origin`,
+  // which are all of `E`: allocated and copied at once in the runtime.
+  @pragma("vm:external-name", "DartForge_List_copyOf")
+  external factory _List._copyOf(Object origin, int from, int n);
 
   // Specialization of List.empty constructor for growable == false.
   // Used by pkg/vm/lib/transformations/list_factory_specializer.dart.
@@ -136,29 +139,17 @@ class _List<E> extends _Array<E> {
   }
 
   factory _List._ofGrowableList(_GrowableList<E> elements) {
-    final int length = elements.length;
-    final list = _List<E>(length);
-    // TODO(30102): Remove this loop zero-trip guard.
-    if (length > 0) {
-      // DartForge: the elements at once, in the runtime (`_copyElements`), instead
-      // of the VM's loop, which passed each one through the generic `[]` and `[]=`
-      // (with the `E` check and the box of a large `int`).
-      _copyElements(list, elements, length);
-    }
-    return list;
+    // DartForge: the list already with its elements (`_copyOf`), instead of the VM's
+    // loop, which passed each one through the generic `[]` and `[]=` (with the `E`
+    // check and the box of a large `int`).
+    return _List<E>._copyOf(elements, 0, elements.length);
   }
 
   factory _List._ofArray(_Array<E> elements) {
-    final int length = elements.length;
-    final list = _List<E>(length);
-    // TODO(30102): Remove this loop zero-trip guard.
-    if (length > 0) {
-      // DartForge: the elements at once, in the runtime (`_copyElements`), instead
-      // of the VM's loop, which passed each one through the generic `[]` and `[]=`
-      // (with the `E` check and the box of a large `int`).
-      _copyElements(list, elements, length);
-    }
-    return list;
+    // DartForge: the list already with its elements (`_copyOf`), instead of the VM's
+    // loop, which passed each one through the generic `[]` and `[]=` (with the `E`
+    // check and the box of a large `int`).
+    return _List<E>._copyOf(elements, 0, elements.length);
   }
 
   factory _List._ofEfficientLengthIterable(
@@ -203,12 +194,12 @@ class _List<E> extends _Array<E> {
     int length = end - start;
     if (length == 0) return;
     if (identical(this, iterable)) {
-      Lists.copy(this, skipCount, this, start, length);
+      _copyList(this, skipCount, this, start, length);
     } else if (ClassID.getID(iterable) == ClassID.cidArray) {
       final _List<E> iterableAsList = unsafeCast<_List<E>>(iterable);
-      Lists.copy(iterableAsList, skipCount, this, start, length);
+      _copyList(iterableAsList, skipCount, this, start, length);
     } else if (iterable is List<E>) {
-      Lists.copy(iterable, skipCount, this, start, length);
+      _copyList(iterable, skipCount, this, start, length);
     } else {
       Iterator<E> it = iterable.iterator;
       while (skipCount > 0) {
@@ -243,7 +234,28 @@ class _List<E> extends _Array<E> {
     if (index + length > this.length) {
       throw new RangeError.range(index + length, 0, this.length);
     }
-    Lists.copy(iterableAsList, 0, this, index, length);
+    _copyList(iterableAsList, 0, this, index, length);
+  }
+
+  // DartForge: `ListBase.fillRange`, at once.
+  void fillRange(int start, int end, [E? fill]) {
+    if (0 <= start && start < end && end <= this.length && fill is E) {
+      _fillRange(this, start, end, fill);
+    } else {
+      super.fillRange(start, end, fill);
+    }
+  }
+
+  // DartForge: `ListBase.operator +`, with both copies at once.
+  List<E> operator +(List<E> other) {
+    if (!_isCoreList(other)) return super + other;
+    final int n = this.length;
+    final int m = other.length;
+    if (n + m == 0) return <E>[];
+    final result = new _GrowableList<E>(n + m);
+    if (n > 0) _copyRange(result, 0, this, 0, n);
+    if (m > 0) _copyRange(result, n, other, 0, m);
+    return result;
   }
 
   List<E> sublist(int start, [int? end]) {
@@ -251,9 +263,8 @@ class _List<E> extends _Array<E> {
     final int actualEnd = RangeError.checkValidRange(start, end, listLength);
     int length = actualEnd - start;
     if (length == 0) return <E>[];
-    var result = new _GrowableList<E>._withData(_slice(start, length, false));
-    result._setLength(length);
-    return result;
+    // DartForge: the list already with its `E` and its elements.
+    return new _GrowableList<E>._copyOf(this, start, length);
   }
 }
 
@@ -300,11 +311,40 @@ class _ArrayIterator<E> implements Iterator<E> {
 @pragma("vm:external-name", "DartForge_List_fill")
 external void _fillList(Object items, Object val);
 
-// DartForge: copies the first `n` elements of `origin` into the first `n` of
-// `destination`, two runtime lists (`_List`, `_ImmutableList` or
-// `_GrowableList`) — the copies of `List.of` and `toList`. `destination`
-// already has its `E` and `origin` only has elements of that `E` (the caller
-// guarantees it), so nothing is checked; the elements pass without boxing,
-// and between two compact scalar lists (N14) the bits pass straight through.
-@pragma("vm:external-name", "DartForge_List_copy")
-external void _copyElements(Object destination, Object origin, int n);
+// DartForge: is `o` a `_List`, an `_ImmutableList` or a `_GrowableList`?
+@pragma("vm:prefer-inline")
+bool _isCoreList(Object? o) {
+  final int cid = ClassID.getID(o);
+  return cid == ClassID.cidArray ||
+      cid == ClassID.cidGrowableObjectArray ||
+      cid == ClassID.cidImmutableArray;
+}
+
+// DartForge: the elements `[from, from + n)` of `origin` to the positions from `to`
+// on of `destination`, two core lists, as if they were all read before the first is
+// written. The elements are all of the `E` of `destination` and both ranges are inside
+// the lists (the caller guarantees it): they pass without boxing, and between two
+// lists of one shape (N14) the words pass straight through.
+@pragma("vm:external-name", "DartForge_List_copyRange")
+external void _copyRange(
+    Object destination, int to, Object origin, int from, int n);
+
+// DartForge: `value`, an `E` of `list`, in the positions `[start, end)`.
+@pragma("vm:external-name", "DartForge_List_fillRange")
+external void _fillRange(Object list, int start, int end, Object? value);
+
+// DartForge: `Lists.copy(source, sourceStart, target, targetStart, count)` for a
+// `target` that is a core list with room for `count` elements from `targetStart` on:
+// at once from another core list. Out of the range of `source`, the loop of the VM,
+// which copies up to the first element that does not exist.
+void _copyList(
+    List source, int sourceStart, List target, int targetStart, int count) {
+  if (count > 0 &&
+      sourceStart >= 0 &&
+      count <= source.length - sourceStart &&
+      _isCoreList(source)) {
+    _copyRange(target, targetStart, source, sourceStart, count);
+  } else {
+    Lists.copy(source, sourceStart, target, targetStart, count);
+  }
+}

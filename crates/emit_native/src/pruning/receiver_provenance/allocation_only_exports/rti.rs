@@ -133,6 +133,14 @@ impl Inventory {
             } if name == "dartforge_rti_set" => {
                 matches!(args.as_slice(), [(object, Type::Ref), (rti, Type::I64)] if shape.operand_type(object) == Some(Type::Ref) && shape.operand_type(rti) == Some(Type::I64))
             }
+            // The empty list, with its type stored by the same runtime function.
+            I::CallRuntime {
+                name,
+                args,
+                ret_ty: Type::Ref,
+            } if name == "df.list_empty" => {
+                matches!(args.as_slice(), [(rti, Type::I64)] if shape.operand_type(rti) == Some(Type::I64))
+            }
             I::CallRuntime {
                 name,
                 args,
