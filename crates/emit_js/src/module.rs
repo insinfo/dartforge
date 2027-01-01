@@ -2936,39 +2936,12 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                                 // receiver's instantiation (`_ti`); the
                                 // method's own parameters in a bound take
                                 // their own defaults.
-                                let own: Vec<crate::ty::TyParam> = data
-                                    .type_params
-                                    .iter()
-                                    .map(|p| ctx.ty_param_of(*p))
-                                    .collect();
                                 let class_ids: Vec<u32> = ctx.class_params[c.0 as usize]
                                     .iter()
                                     .map(|p| p.id)
                                     .collect();
-                                let mut defaults: Vec<Ty> = Vec::new();
-                                for tp in &own {
-                                    let map: HashMap<u32, Ty> = own
-                                        .iter()
-                                        .zip(
-                                            defaults
-                                                .iter()
-                                                .cloned()
-                                                .chain(std::iter::repeat(Ty::Dynamic)),
-                                        )
-                                        .map(|(q, d)| (q.id, d))
-                                        .collect();
-                                    let bound = tp.bound.subst(&map);
-                                    let mut free = Vec::new();
-                                    bound.collect_params(&mut free);
-                                    let d = if crate::own_sdk::is_top(ctx, &bound)
-                                        || free.iter().any(|id| !class_ids.contains(id))
-                                    {
-                                        Ty::Dynamic
-                                    } else {
-                                        bound
-                                    };
-                                    defaults.push(d);
-                                }
+                                let defaults =
+                                    ctx.default_type_arguments(feid, |id| class_ids.contains(&id));
                                 generic_methods.push((jsname.clone(), defaults));
                             }
                             if natives.contains(&name) || (name == "==" && !native_class) {
@@ -3150,19 +3123,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     // and dynamic calls read them).
                     let data = &ctx.outline.functions[fid.0 as usize];
                     if !data.type_params.is_empty() {
-                        let defaults = data
-                            .type_params
-                            .iter()
-                            .map(|p| {
-                                // An unbounded parameter defaults to `dynamic`.
-                                let bound = *ctx.ty_param_of(*p).bound;
-                                if bound.mentions_params() || crate::own_sdk::is_top(ctx, &bound) {
-                                    Ty::Dynamic
-                                } else {
-                                    bound
-                                }
-                            })
-                            .collect();
+                        let defaults = ctx.default_type_arguments(fid, |_| false);
                         generic_methods.push((jsname.clone(), defaults));
                     }
                     if natives.contains(&name) {
@@ -3494,11 +3455,8 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 if let Ty::Fn { type_params, .. } = &ty
                     && !type_params.is_empty()
                 {
-                    let bounds: Vec<_> = type_params
-                        .iter()
-                        .map(|p| (p.id, (*p.bound).clone()))
-                        .collect();
-                    generic_methods.push((jsname.clone(), ctx.bounds_instantiation(&bounds)));
+                    let defaults = ctx.default_arguments(type_params, |_| true);
+                    generic_methods.push((jsname.clone(), defaults));
                 }
                 method_sigs.push((jsname, ty));
             } else {
@@ -6216,7 +6174,7 @@ fn emit_constructor(
             ast::Initializer::Assert {
                 condition, message, ..
             } => {
-                let (cjs, _) = e.emit_cond(*condition);
+                let cjs = e.emit_cond(*condition).0.code;
                 let msg = message
                     .map(|mm| e.emit_expr(mm, None).0.code)
                     .unwrap_or("null".into());

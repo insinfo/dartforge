@@ -6,13 +6,13 @@
 //!
 //! * **the stub `f`** (the usual symbol): creates the **frame** — a heap
 //!   object —, the `Completer` (`_makeAsyncAwaitCompleter`), the closure of the body
-//!   (registered in the zone by `_wrapBody`) and starts the body
+//!   (guarded by `_wrapBody`) and starts the body
 //!   synchronously (`_asyncStartSync`), returning `completer.future`;
 //! * **the body `f$async(env, code, result)`**, a closure with the
 //!   frame in its environment. The entry block reads the frame and jumps on the
 //!   `state` kept in it: 0 is the start; each `await` is a state.
 //!
-//! **`await e`.** Writes state `k` into the frame, calls `_asyncAwait(e,
+//! **`await e`.** Writes state `k` into the frame, calls `_asyncAwaitIn(e,
 //! body)` and **returns**; the resumption block `R_k` is only reached by the
 //! `switch` of the entry, when the `Future` completes and calls the body again.
 //! With `code == 1` (`_ERROR`) the `result` is an `_DfAsyncError`: the error is
@@ -115,7 +115,7 @@ pub struct AsyncState {
     /// `sync*`: the iterator that calls the body (a parameter; null for the others).
     pub iterator: Operand,
     pub frame: Operand,
-    /// The body closure registered in the zone (the one `_asyncAwait` receives).
+    /// The body closure (the one `_asyncAwaitIn` receives).
     pub body: Operand,
     /// The `Completer` (`async`) or the controller of the stream (`async*`).
     pub completer: Operand,
@@ -725,8 +725,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
-    /// The body closure over the frame, registered in the zone
-    /// (`_wrapBody`) and kept in the frame.
+    /// The body closure over the frame, guarded (`_wrapBody`) and kept in the frame.
     fn close_body(&mut self, frame: Operand, symbol_ent: String, span: Span) -> Operand {
         let env = self.emit(
             Instruction::AllocEnv {
@@ -1204,9 +1203,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         let st = self.async_state.as_ref().expect("async body");
         let (frame, fn_body) = (st.frame.clone(), st.body.clone());
-        // An `async` body reuses the continuations kept in its completer
-        // (`_asyncAwaitIn`); `async*` keeps `_asyncAwait`.
-        let completer = (st.ty == BodyType::Async).then(|| st.completer.clone());
+        // The completer of an `async` body, or the controller of an `async*`
+        // one, keeps the continuations of the activation.
+        let state = st.completer.clone();
         let k = st.resumptions.len() as i64 + 1;
         let awaitable = check.map(|r| {
             let ty = self.recipe_rti(&r);
@@ -1219,24 +1218,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             e.waits.push((k, position));
         }
         self.store_position(frame, Q_STATE, Operand::Constant(Constant::Int(k)));
-        match (completer, awaitable) {
-            (Some(completer), None) => {
-                self.call_support("_asyncAwaitIn", vec![v, fn_body, completer], span);
-            }
-            (None, None) => {
-                self.call_support("_asyncAwait", vec![v, fn_body], span);
-            }
-            (Some(completer), Some(awaitable)) => {
-                self.call_support(
-                    "_asyncAwaitCheckedIn",
-                    vec![v, fn_body, completer, awaitable],
-                    span,
-                );
-            }
-            (None, Some(awaitable)) => {
-                self.call_support("_asyncAwaitChecked", vec![v, fn_body, awaitable], span);
-            }
-        }
+        match awaitable {
+            None => self.call_support("_asyncAwaitIn", vec![v, fn_body, state], span),
+            Some(awaitable) => self.call_support(
+                "_asyncAwaitCheckedIn",
+                vec![v, fn_body, state, awaitable],
+                span,
+            ),
+        };
         let suspends = self.current_block;
         self.terminate_raw(Operand::Constant(Constant::Null));
         let resumption = self.register_resumption(k, suspends);

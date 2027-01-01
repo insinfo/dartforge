@@ -54,6 +54,11 @@ pub struct TypeParameterData {
     /// The bound was written (`T extends Object?`), and is not the implicit
     /// `Object?`: instantiation to bounds and display tell them apart.
     pub explicit: bool,
+    /// What the parameter is when nobody gives its argument (the CFE's
+    /// `TypeParameter.defaultType`), where it is not the instantiation to
+    /// bounds because of its position: `void Function(Never)` for `T extends
+    /// void Function(T)` ([`crate::ops::record_default_types`]).
+    pub default_type: Option<TypeId>,
 }
 
 /// Semantic representation of a Dart 3 type.
@@ -597,6 +602,12 @@ impl TypeTable {
         &self.type_params[id.0 as usize]
     }
 
+    /// [`TypeTable::param`], or `None` for an id that is not of this table (a
+    /// parameter that a compiler made up).
+    pub fn get_param(&self, id: TypeParamId) -> Option<&TypeParameterData> {
+        self.type_params.get(id.0 as usize)
+    }
+
     /// Gets a mutable reference to the data of a type parameter.
     pub fn param_mut(&mut self, id: TypeParamId) -> &mut TypeParameterData {
         &mut self.type_params[id.0 as usize]
@@ -616,6 +627,7 @@ impl TypeTable {
             bound,
             variance,
             explicit: false,
+            default_type: None,
         };
         if let Some(id) = self.free_params.pop() {
             self.type_params[id.0 as usize] = data;
@@ -806,7 +818,7 @@ impl TypeTable {
                 .iter()
                 .zip(&param_live)
                 .filter(|(_, l)| **l)
-                .map(|(p, _)| p.bound),
+                .flat_map(|(p, _)| std::iter::once(p.bound).chain(p.default_type)),
         );
         let mut children: Vec<TypeId> = Vec::new();
         while let Some(t) = stack.pop() {
@@ -824,7 +836,9 @@ impl TypeTable {
                     && !*l
                 {
                     *l = true;
-                    stack.push(self.type_params[p.0 as usize].bound);
+                    let data = &self.type_params[p.0 as usize];
+                    stack.push(data.bound);
+                    stack.extend(data.default_type);
                 }
             };
             match &self.types[i] {
@@ -906,9 +920,11 @@ impl TypeTable {
         for (i, p) in self.type_params.iter_mut().enumerate() {
             if param_live[i] {
                 p.bound = f(p.bound);
+                p.default_type = p.default_type.map(f);
             } else {
                 // A free slot: its bound is no longer a type of the table.
                 p.bound = TypeId(0);
+                p.default_type = None;
                 self.free_params.push(TypeParamId(i as u32));
             }
         }
