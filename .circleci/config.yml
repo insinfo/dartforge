@@ -195,8 +195,53 @@ jobs:
           name: The programs of the change against the VM
           no_output_timeout: 30m
           command: bash scripts/short-corpus.sh
+      # Proof only: four programs under ARC, and every program with a pattern over a number.
+      - run:
+          name: ARC, and the programs with patterns over numbers
+          when: always
+          no_output_timeout: 40m
+          command: |
+            set -uo pipefail
+            export DARTFORGE_BIN=$PWD/target/release/dartforge
+            bad=0; mkdir -p short-reports; h=./target/release/dartforge-differential
+            for p in 856_ 944_ 948_ 949_; do
+              for m in "--native" "--native --gc-stress" "--native --optimize" "--native --optimize --gc-stress"; do
+                r=short-reports/arc-$p.txt
+                DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 $h $m --exec-limit 120 --corpus corpus/native --filter $p --jobs 2 --quiet > $r 2>&1 || true
+                echo "== arc $p $m"; grep -E '^(DartForge |FAIL|DART!)' $r | cut -c1-300
+                grep -q '^DartForge native: *1/1 ok' $r || { tail -20 $r; bad=1; }
+              done
+            done
+            w=$(mktemp -d); mkdir $w/js $w/native; n=0
+            for f in native/180_aceitos_pelo_cfe native/183_call_implicito_de_tipo_de_extensao native/185_promocoes_depois_de_padroes native/186_promocoes_de_padroes_em_locais native/193_conversoes_implicitas_genericos native/338_extension_patterns_read_once native/345_local_constants_have_scopes native/715_text_of_failed_conversions native/944_laco_provado_com_case native/948_loops_with_patterns_that_call_nothing native/949_numbers_matched_by_patterns js/102_switch_padroes js/103_if_case js/149_antigo_enhanced_enums_switch js/282_accepted_by_the_cfe js/284_type_error_after_null_case js/381_igualdade_sem_conversao js/387_guardas_de_nulo_em_laco js/484_regexp_lookbehind js/540_break_in_a_loop_inside_a_switch js/599_casts_convert_nothing js/619_patterns_over_extension_members js/657_a_null_that_is_undefined_in_javascript js/692_dynamic_inside_a_type js/698_cast_of_a_dynamic_list js/711_if_case_elements_scopes js/814_names_of_locals_like_the_temporaries js/816_nullable_type_at_the_end_of_an_interpolation; do
+              for x in corpus/$f.*; do cp -R $x $w/${f%%/*}/; done; n=$((n+1))
+            done
+            echo "programs with patterns over numbers: $n"
+            for s in js native; do
+              for m in "--native" "--native --optimize --exec-limit 120" "--jit-aot"; do
+                c=0; r=short-reports/patterns-$s.txt
+                $h $m --corpus $w/$s --jobs 4 --quiet > $r 2>&1 || c=$?
+                echo "== patterns corpus/$s $m: exit $c"; grep -E '^(DartForge |JIT × AOT|FAIL|DART!)' $r | cut -c1-300
+                [ "$c" -le 1 ] && sh scripts/check-native-report.sh $r || bad=1
+              done
+            done
+            exit $bad
       - store_artifacts:
           path: short-reports
+
+  # Proof only: the unit tests of the native emitter.
+  native-unit:
+    executor: rust
+    steps:
+      - prepare
+      - llvm
+      - run:
+          name: Tests of dartforge-emit-native
+          no_output_timeout: 50m
+          command: >-
+            cargo test --locked --release --no-fail-fast -p dartforge-emit-native
+            --features embedded-llvm -- --include-ignored
+      - save
 
 workflows:
   tests:
@@ -228,3 +273,4 @@ workflows:
     jobs:
       - short
       - short-tests
+      - native-unit
