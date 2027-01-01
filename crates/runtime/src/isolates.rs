@@ -1105,6 +1105,10 @@ pub extern "C" fn dartforge_native_Isolate_sendOOB(port: i64, message: i64) {
         throw_argument_error("port is not a SendPort");
         return;
     };
+    // The VM serializes a control message as one that leaves the isolate group.
+    if refused_outside_the_group(message) {
+        return;
+    }
     let Some(g) = copy_to_other_isolate(message) else {
         return;
     };

@@ -207,7 +207,7 @@ pub fn pattern_variable_name(
 
 /// First class id of the record shapes with a named field (well above
 /// the ids of the program classes).
-pub const SHAPE_BASE_ID: u32 = 0x4000_0000;
+pub const SHAPE_BASE_ID: u32 = dartforge_runtime::layout::SHAPE_BASE_ID;
 
 /// Escapes a part of a stable symbol: letters, digits and `_` stay; the
 /// rest becomes `$` and two hexadecimal digits per UTF-8 byte. The `.` separates the

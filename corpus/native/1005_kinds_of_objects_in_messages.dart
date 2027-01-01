@@ -29,6 +29,8 @@ class Maker {
 
 T same<T>(T x) => x;
 
+final pointer = Pointer<Int32>.fromAddress(32);
+
 extension on int {
   int plus(int o) => this + o;
 }
@@ -138,6 +140,7 @@ Future<void> main() async {
   await check('finalizer', () => Finalizer<int>((_) {}), (v) => v.runtimeType);
   await check('native finalizer', () => NativeFinalizer(nullptr), (v) => v.runtimeType);
   await check('pointer', () => Pointer<Int32>.fromAddress(16), (v) => (v as Pointer<Int32>).address);
+  await check('same pointer', () => [pointer, identityHashCode(pointer), pointer], (v) => '${identityHashCode((v as List)[0]) == v[1]} ${identical(v[0], v[2])}');
   await check('regexp', () => RegExp('a(b)', caseSensitive: false)..hasMatch('xab'), (v) => (v as RegExp).firstMatch('xAB')?.group(1));
   await check('match', () => RegExp('a(b)').firstMatch('xab'), (v) => (v as RegExpMatch).group(1));
   await check('buffer', () => StringBuffer('a')..write(1), (v) => (v as StringBuffer)..write(2));

@@ -152,6 +152,7 @@ const NOT_ABOUT_OBJECTS: &[&str] = &[
     "ports.rs static IMMUTABLE",
     "ports.rs static NOT_SENDABLE",
     "ports.rs static OPEN_PORTS",
+    "ports.rs static OUTSIDE",
     "ports.rs static R",
     "ports.rs static T",
     "selectors.rs static M",

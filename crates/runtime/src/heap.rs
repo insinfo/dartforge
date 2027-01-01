@@ -4631,11 +4631,16 @@ impl Heap {
         }
     }
 
-    /// Enumerates strong occurrences of the body and of the attachments belonging to the owner.
+    /// The references that the body of `h` holds.
     #[allow(unsafe_code)]
-    fn visit_strong_references(&self, h: Ref, f: &mut dyn FnMut(Ref)) {
+    pub(crate) fn visit_body_references(&self, h: Ref, f: &mut dyn FnMut(Ref)) {
         // SAFETY: the positions belong to the live body, without mutation during the visit.
         self.ref_positions(h, &mut |p| f(unsafe { *p }));
+    }
+
+    /// Enumerates strong occurrences of the body and of the attachments belonging to the owner.
+    fn visit_strong_references(&self, h: Ref, f: &mut dyn FnMut(Ref)) {
+        self.visit_body_references(h, f);
         self.visit_attachment_edges(h, f);
     }
 

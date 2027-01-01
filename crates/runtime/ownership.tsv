@@ -234,7 +234,7 @@ dartforge_native_DartForge_math_sqrt	f64:scalar	f64:scalar	0	1	pending
 dartforge_native_DartForge_math_tan	f64:scalar	f64:scalar	0	1	pending
 dartforge_native_DartForge_port_open	ref:borrow	i64:scalar	1	1	pending
 dartforge_native_DartForge_port_current	-	i64:scalar	0	1	pending
-dartforge_native_DartForge_port_send	i64:scalar,ref:borrow	u8:scalar	1	1	pending
+dartforge_native_DartForge_port_send	i64:scalar,ref:borrow	u8:scalar	1	1	pending-dart
 dartforge_native_DartForge_port_keeps_alive	i64:scalar	u8:scalar	0	1	pending
 dartforge_native_DartForge_regexp_capture	i64:scalar	i64:scalar	0	1	pending
 dartforge_native_DartForge_regexp_exec	ref:borrow,ref:borrow,i64:scalar,u8:scalar	u8:scalar	1	1	pending

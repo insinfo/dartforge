@@ -366,6 +366,36 @@ impl MessageTypes {
     }
 }
 
+/// The first type in `t` (only in its arguments, with `only_arguments`) that no message takes
+/// out of the isolate group, and the text of the error
+/// (`AbstractType::IsTypeClassAllowedBySpawnUri`, `runtime/vm/object.cc`).
+pub(crate) fn type_kept_in_the_group(t: i64, only_arguments: bool) -> Option<(i64, &'static str)> {
+    RTI.with(|u| {
+        let u = u.borrow();
+        let mut pending = match u.ty(t) {
+            Type::Interface(_, args) if only_arguments => args.clone(),
+            _ if only_arguments => return None,
+            _ => vec![t],
+        };
+        while let Some(t) = pending.pop() {
+            let bare = match u.ty(t) {
+                Type::Nullable(inner) => *inner,
+                _ => t,
+            };
+            match u.ty(bare) {
+                Type::Interface(class, args) if type_leaves_the_group(*class) => {
+                    pending.extend(args)
+                }
+                Type::Interface(..) | Type::FutureOr(_) => return Some((t, "is a Type")),
+                Type::Function { .. } => return Some((t, "is a FunctionType reachable via ")),
+                Type::Record { .. } => return Some((t, "is a RecordType reachable via ")),
+                _ => {}
+            }
+        }
+        None
+    })
+}
+
 const T_DYNAMIC: i64 = 0;
 const T_VOID: i64 = 1;
 const T_NEVER: i64 = 2;

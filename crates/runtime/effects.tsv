@@ -326,7 +326,7 @@ dartforge_native_DartForge_port_current	1	1	0
 dartforge_native_DartForge_port_keeps_alive	1	1	0
 dartforge_native_DartForge_port_open	1	1	0
 dartforge_native_DartForge_port_refusal	1	1	0
-dartforge_native_DartForge_port_send	1	1	0
+dartforge_native_DartForge_port_send	1	1	1
 dartforge_native_DartForge_port_set_keep_alive	1	1	0
 dartforge_native_DartForge_ports_dispatcher	1	1	0
 dartforge_native_DartForge_print	1	1	0

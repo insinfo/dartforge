@@ -105,6 +105,9 @@ pub const FIRST_FREE_CID: i64 = 128;
 /// The class of the `Type` objects (`types.rs`), whose first field is the id of the type.
 pub const TYPE_CLASS: i64 = 0x3FFF_FF01;
 
+/// The first class of the records with a named field: one for each shape of the program.
+pub const SHAPE_BASE_ID: u32 = 0x4000_0000;
+
 const _: () = {
     assert!(N_CLASSES == 89);
     assert!(MEDIUM_CLASSES[MEDIUM_CLASSES.len() - 1] == LARGEST_MEDIUM);

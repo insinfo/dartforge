@@ -240,7 +240,7 @@ pub fn rewrite(ir: &str, summaries: &[&Summary], reach: &Reach) -> Option<Rewrit
     if live("dartforge_native_DartForge_mirrors_") {
         optional.push('B');
     }
-    if live("dartforge_native_DartForge_port_send") {
+    if live("dartforge_native_DartForge_port_send") || live("dartforge_native_Isolate_") {
         optional.push('U');
     }
     let (bytes, compressed) = crate::lower::rti::table_bytes(&table, Some(&keep), &optional);

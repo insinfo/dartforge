@@ -296,6 +296,8 @@ thread_local! {
     static NOT_SENDABLE: RefCell<crate::hash::HashMap<i64, Unsendable>> = RefCell::new(crate::hash::HashMap::default());
     /// The classes whose instances cannot change, registered by the same lines.
     static IMMUTABLE: RefCell<crate::hash::HashSet<i64>> = RefCell::new(crate::hash::HashSet::default());
+    /// What leaves the isolate group, and the name of what does not, by the same lines.
+    static OUTSIDE: RefCell<crate::hash::HashMap<i64, Outside>> = RefCell::new(crate::hash::HashMap::default());
     /// The class of the `Expando`s, registered by the same lines.
     static EXPANDOS: RefCell<crate::hash::HashSet<i64>> = RefCell::new(crate::hash::HashSet::default());
     /// The description of the last refused message.
@@ -312,13 +314,38 @@ struct Unsendable {
     while_active: bool,
 }
 
+/// What a message that leaves the isolate group does with a class: see
+/// [`refused_outside_the_group`]. Any other class is refused as a regular instance.
+#[derive(Clone)]
+enum Outside {
+    /// Its instances go.
+    Goes,
+    /// Its instances do not, but a type of the class does.
+    TypeGoes,
+    /// Its instances are refused by this name.
+    Kind(String),
+}
+
 /// Registers a class that no message carries or whose instances a message treats in another
 /// way, from its line of the RTI table (`emit_native/src/lower/unsendable.rs`). The
 /// description is the VM's without the private library suffix and without the retaining path.
 fn register_unsendable_class(class: i64, line: &str) {
     let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
+    let outside = match kind {
+        "X" => Some(Outside::Goes),
+        "T" => Some(Outside::TypeGoes),
+        "I" | "N" if !rest.is_empty() => Some(Outside::Kind(rest.to_string())),
+        // The bodies of `sync*` are instances of two classes of the library in the VM.
+        "K" if rest != "SuspendState" => Some(Outside::Kind(rest.to_string())),
+        _ => None,
+    };
+    if let Some(outside) = outside {
+        OUTSIDE.with(|o| o.borrow_mut().insert(class, outside));
+    }
     if kind == "I" {
         IMMUTABLE.with(|i| i.borrow_mut().insert(class));
+    }
+    if matches!(kind, "I" | "N" | "X" | "T") {
         return;
     }
     if kind == "E" {
@@ -507,6 +534,81 @@ fn block_node(
         flags: c.flags,
         words: heap.words(h).into(),
     })
+}
+
+/// Whether a type of `class` leaves the isolate group.
+pub(crate) fn type_leaves_the_group(class: i64) -> bool {
+    OUTSIDE.with(|o| matches!(o.borrow().get(&class), Some(Outside::TypeGoes)))
+}
+
+/// Throws the error of a message from `root` that leaves the isolate group and reaches what
+/// does not, as `MessageSerializer::Trace` (`runtime/vm/message_snapshot.cc`), in its order.
+/// The VM writes the way to the object after `via`.
+fn refused_outside_the_group(root: i64) -> bool {
+    use crate::layout::cid;
+    enum Step {
+        Object(i64),
+        /// The type of a list, a map or a set, whose arguments go with it.
+        Arguments(i64),
+    }
+    let found = HEAP.with(|heap| {
+        let heap = heap.borrow();
+        let mut seen = crate::hash::HashSet::default();
+        let mut pending = vec![Step::Object(root)];
+        while let Some(step) = pending.pop() {
+            let h = match step {
+                Step::Object(h) => h,
+                Step::Arguments(t) => match type_kept_in_the_group(t, true) {
+                    Some((t, text)) => return Some((Step::Arguments(t), text.to_string())),
+                    None => continue,
+                },
+            };
+            if !crate::layout::is_object(h) || heap.is_static(h) || !seen.insert(h) {
+                continue;
+            }
+            let header = heap.header(h);
+            let class = i64::from(header.class_id);
+            let first = || heap.object(h).and_then(|o| o.first()).map_or(0, |f| f.0);
+            let regular = || Some("is a regular instance reachable via ".to_string());
+            let text = if class == i64::from(cid::CLOSURE) {
+                Some("is a Closure reachable via ".to_string())
+            } else if class == i64::from(cid::RECORD)
+                || class >= i64::from(crate::layout::SHAPE_BASE_ID)
+            {
+                Some("is a Record reachable via ".to_string())
+            } else if class == TYPE_CLASS {
+                type_kept_in_the_group(first(), false).map(|(_, text)| text.to_string())
+            } else if transferable_classes().contains(&class) {
+                (first() == 0)
+                    .then(|| "TransferableTypedData has been transferred already".to_string())
+            } else if class < crate::layout::FIRST_FREE_CID {
+                None
+            } else {
+                OUTSIDE.with(|o| match o.borrow().get(&class) {
+                    Some(Outside::Goes) => None,
+                    Some(Outside::Kind(kind)) => Some(format!("is a {kind} reachable via ")),
+                    Some(Outside::TypeGoes) | None => regular(),
+                })
+            };
+            if let Some(text) = text {
+                return Some((Step::Object(h), text));
+            }
+            if header.metadata != 0 {
+                pending.push(Step::Arguments(i64::from(header.metadata) - 1));
+            }
+            heap.visit_body_references(h, &mut |x| pending.push(Step::Object(x)));
+        }
+        None
+    });
+    let Some((refused, text)) = found else {
+        return false;
+    };
+    let object = match refused {
+        Step::Object(h) => h,
+        Step::Arguments(t) => dartforge_rti_object_type(t),
+    };
+    throw_argument_error_value(object, &text);
+    true
 }
 
 /// Copies the value `root` (a value in a `Ref` position) into a graph.
@@ -2564,7 +2666,8 @@ pub extern "C" fn dartforge_native_DartForge_port_keeps_alive(id: i64) -> u8 {
 
 /// `DartForge_port_send(id, message)`: copies and posts. Returns 1 if the
 /// message has an unsendable object (the description stays in
-/// `DartForge_port_refusal`).
+/// `DartForge_port_refusal`); a native port is of no isolate group, and what does not go
+/// there throws here.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_port_send(id: i64, message: i64) -> u8 {
     let carry = {
@@ -2576,6 +2679,9 @@ pub extern "C" fn dartforge_native_DartForge_port_send(id: i64, message: i64) ->
             _ => Carry::Copy,
         }
     };
+    if carry == Carry::Native && refused_outside_the_group(message) {
+        return 0;
+    }
     match copy_to_graph(message, carry) {
         Ok(g) => {
             post(id, g);

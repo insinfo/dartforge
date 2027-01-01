@@ -1,5 +1,5 @@
-//! The classes whose instances do not go in an isolate message, and those whose instances the
-//! isolates of the VM share.
+//! The classes whose instances do not go in an isolate message, those whose instances the
+//! isolates of the VM share, and what a message to another isolate group takes.
 //!
 //! The VM marks a class `@pragma('vm:isolate-unsendable')` (the SDK writes it
 //! `@vmIsolateUnsendable`), and the mark holds for every class that extends,
@@ -14,6 +14,11 @@
 //! (`CanShareObject`, `runtime/vm/object_graph_copy.cc`). Those are the instances of the
 //! classes marked `@pragma('vm:deeply-immutable')` and of a few that the VM knows.
 //!
+//! A message that leaves the group (to a native port, and the control messages: `ping`,
+//! `addOnExitListener`) is serialized, and takes few classes: numbers, strings, lists, maps,
+//! sets, typed data, ports and the types of those (`MessageSerializer::Trace`,
+//! `runtime/vm/message_snapshot.cc`).
+//!
 //! The compiler knows the whole hierarchy, so it writes one line per such class
 //! in the RTI table (`U<class> <kind> …`, read by `runtime/src/ports.rs`) and
 //! sending a message costs the one lookup by class it already did.
@@ -22,13 +27,48 @@ use crate::context::Context;
 use dartforge_elements::model::ClassId;
 use dartforge_frontend::ast::{Annotation, Ast, DeclKind};
 
+/// The classes whose types leave the isolate group
+/// (`AbstractType::IsTypeClassAllowedBySpawnUri`, `runtime/vm/object.cc`).
+const TYPES_THAT_LEAVE: &[(&str, &str)] = &[
+    ("dart:core", "Object"),
+    ("dart:core", "bool"),
+    ("dart:core", "int"),
+    ("dart:core", "double"),
+    ("dart:core", "num"),
+    ("dart:core", "String"),
+    ("dart:core", "List"),
+    ("dart:core", "Map"),
+    ("dart:core", "Set"),
+    ("dart:isolate", "Capability"),
+    ("dart:isolate", "SendPort"),
+    ("dart:isolate", "TransferableTypedData"),
+    ("dart:typed_data", "Int8List"),
+    ("dart:typed_data", "Uint8List"),
+    ("dart:typed_data", "Uint8ClampedList"),
+    ("dart:typed_data", "Int16List"),
+    ("dart:typed_data", "Uint16List"),
+    ("dart:typed_data", "Int32List"),
+    ("dart:typed_data", "Uint32List"),
+    ("dart:typed_data", "Int64List"),
+    ("dart:typed_data", "Uint64List"),
+    ("dart:typed_data", "Float32List"),
+    ("dart:typed_data", "Float64List"),
+    ("dart:typed_data", "Float32x4List"),
+    ("dart:typed_data", "Int32x4List"),
+    ("dart:typed_data", "Float64x2List"),
+];
+
 /// The `U` line of class `c`, or `None` when a message copies its instances.
 ///
 /// * `U<class> M <uri> <name>`: marked, refused with the library and the name;
 /// * `U<class> K <kind>`: refused as `(object is a <kind>)`;
 /// * `U<class> S <kind>`: the same, only while the first field is not `null`;
-/// * `U<class> I`: its instances cannot change;
-/// * `U<class> E`: sent, and the copy of an `Expando` finds its entries again.
+/// * `U<class> I [kind]`: its instances cannot change, and do not leave the group when they
+///   are a `kind`;
+/// * `U<class> E`: sent, and the copy of an `Expando` finds its entries again;
+/// * `U<class> N <kind>`: sent, but does not leave the group;
+/// * `U<class> X`: its instances leave the group;
+/// * `U<class> T`: a type of the class leaves the group.
 pub(super) fn line(ctx: &Context, c: ClassId) -> Option<String> {
     let id = ctx.class_id_of(c)?;
     let class = &ctx.program.classes[c.0 as usize];
@@ -52,14 +92,19 @@ pub(super) fn line(ctx: &Context, c: ClassId) -> Option<String> {
         if library.uri == "dart:core" && name == "Expando" {
             return Some(format!("U{id} E\n"));
         }
-        let immutable = [
-            ("dart:isolate", "_Capability"),
-            ("dart:isolate", "_SendPort"),
-            ("dart:core", "_RegExp"),
-            ("dart:core", "_StackTrace"),
-        ];
-        if immutable.contains(&(library.uri.as_str(), name)) {
-            return Some(format!("U{id} I\n"));
+        let more = match (library.uri.as_str(), name) {
+            ("dart:isolate", "_Capability" | "_SendPort") => "I",
+            ("dart:core", "_RegExp") => "I RegExp",
+            ("dart:core", "_StackTrace") => "I StackTrace",
+            ("dart:core", "_WeakReference") => "N WeakReference",
+            ("dart:core", "_WeakProperty") => "N WeakProperty",
+            ("dart:ffi", "Pointer") => "I Pointer",
+            ("dart:_compact_hash", "_Map" | "_ConstMap" | "_Set" | "_ConstSet") => "X",
+            _ if TYPES_THAT_LEAVE.contains(&(library.uri.as_str(), name)) => "T",
+            _ => "",
+        };
+        if !more.is_empty() {
+            return Some(format!("U{id} {more}\n"));
         }
     }
     let ancestors = ctx.outline.hierarchy.get(c);

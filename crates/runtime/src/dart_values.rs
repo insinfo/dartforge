@@ -9,7 +9,6 @@ fn throw_argument_error(message: &str) {
 }
 
 /// Throws `ArgumentError.value(value, null, message)`.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))] // `Isolate.exit` only (`isolates.rs`)
 fn throw_argument_error_value(value: i64, message: &str) {
     with_roots(&[value], || {
         let msg = allocate_str(message);
