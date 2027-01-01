@@ -235,6 +235,7 @@ const SCALAR_NATIVES: &[&str] = &[
     "dartforge_native_Double_getIsNegative",
     "dartforge_native_Double_greaterThan",
     "dartforge_native_Double_greaterThanFromInteger",
+    "dartforge_native_Double_greaterThanInteger",
     "dartforge_native_Double_mul",
     "dartforge_native_Double_sub",
     "dartforge_native_EventHandler_TimerMillisecondClock",

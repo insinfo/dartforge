@@ -1,4 +1,4 @@
-// Relational operators round mixed integers to double; compareTo is exact.
+// An int and a double are compared by their numerical values, without rounding.
 @pragma('vm:never-inline')
 void compare(String label, dynamic left, dynamic right) {
   print('$label:${left == right},${left < right},${left <= right},'

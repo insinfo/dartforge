@@ -53,6 +53,10 @@ const CAB_CLOSURE: u64 = layout::header_word(state::YOUNG, flags::INSTANCE, 4, c
 ///   compares with them, and the rest goes to the runtime.
 /// * `@df.identical`: `identical` (§2.10) — the same handle, or two `_Mint`/
 ///   `_Double` with the same bits.
+/// * `@df.int_eq_double` and `lt`, `le`, `gt`, `ge`: an `int` against a `double` by
+///   their numerical values. The comparison of the converted `int` (`%c`)
+///   decides, except when it is equal (`%e`): then the `double` is integral, and
+///   either 2^63 (not `%u`), above every `int`, or exact as an `int` (`%t`).
 /// * `@df.equal_int`/`@df.equal_double`: `v == b` of an unboxed `int`/`double`
 ///   with any object, as the `==` of `_IntegerImplementation` and `_Double`
 ///   (a number on the other side by value, whatever else `false`).
@@ -223,6 +227,75 @@ sim:\n\
 nao:\n\
   ret i1 false\n\
 }\n\
+define internal i1 @df.int_eq_double(i64 %i, double %d) alwaysinline {\n\
+  %f = sitofp i64 %i to double\n\
+  %e = fcmp oeq double %f, %d\n\
+  %u = fcmp olt double %d, 0x43E0000000000000\n\
+  %in = and i1 %e, %u\n\
+  %s = select i1 %in, double %d, double 0.0\n\
+  %t = fptosi double %s to i64\n\
+  %x = icmp eq i64 %i, %t\n\
+  %r = and i1 %in, %x\n\
+  ret i1 %r\n\
+}\n\
+define internal i1 @df.int_lt_double(i64 %i, double %d) alwaysinline {\n\
+  %f = sitofp i64 %i to double\n\
+  %c = fcmp olt double %f, %d\n\
+  %e = fcmp oeq double %f, %d\n\
+  %u = fcmp olt double %d, 0x43E0000000000000\n\
+  %in = and i1 %e, %u\n\
+  %s = select i1 %in, double %d, double 0.0\n\
+  %t = fptosi double %s to i64\n\
+  %x = icmp slt i64 %i, %t\n\
+  %o = xor i1 %u, true\n\
+  %w = or i1 %o, %x\n\
+  %z = and i1 %e, %w\n\
+  %r = or i1 %c, %z\n\
+  ret i1 %r\n\
+}\n\
+define internal i1 @df.int_gt_double(i64 %i, double %d) alwaysinline {\n\
+  %f = sitofp i64 %i to double\n\
+  %c = fcmp ogt double %f, %d\n\
+  %e = fcmp oeq double %f, %d\n\
+  %u = fcmp olt double %d, 0x43E0000000000000\n\
+  %in = and i1 %e, %u\n\
+  %s = select i1 %in, double %d, double 0.0\n\
+  %t = fptosi double %s to i64\n\
+  %x = icmp sgt i64 %i, %t\n\
+  %z = and i1 %in, %x\n\
+  %r = or i1 %c, %z\n\
+  ret i1 %r\n\
+}\n\
+define internal i1 @df.int_le_double(i64 %i, double %d) alwaysinline {\n\
+  %f = sitofp i64 %i to double\n\
+  %c = fcmp ole double %f, %d\n\
+  %e = fcmp oeq double %f, %d\n\
+  %u = fcmp olt double %d, 0x43E0000000000000\n\
+  %in = and i1 %e, %u\n\
+  %s = select i1 %in, double %d, double 0.0\n\
+  %t = fptosi double %s to i64\n\
+  %x = icmp sgt i64 %i, %t\n\
+  %z = and i1 %in, %x\n\
+  %k = xor i1 %z, true\n\
+  %r = and i1 %c, %k\n\
+  ret i1 %r\n\
+}\n\
+define internal i1 @df.int_ge_double(i64 %i, double %d) alwaysinline {\n\
+  %f = sitofp i64 %i to double\n\
+  %c = fcmp oge double %f, %d\n\
+  %e = fcmp oeq double %f, %d\n\
+  %u = fcmp olt double %d, 0x43E0000000000000\n\
+  %in = and i1 %e, %u\n\
+  %s = select i1 %in, double %d, double 0.0\n\
+  %t = fptosi double %s to i64\n\
+  %x = icmp slt i64 %i, %t\n\
+  %o = xor i1 %u, true\n\
+  %w = or i1 %o, %x\n\
+  %z = and i1 %e, %w\n\
+  %k = xor i1 %z, true\n\
+  %r = and i1 %c, %k\n\
+  ret i1 %r\n\
+}\n\
 define internal i1 @df.equal_int(i64 %v, i64 %b) alwaysinline {\n\
   %t = and i64 %b, 1\n\
   %s = icmp ne i64 %t, 0\n\
@@ -247,8 +320,7 @@ mint:\n\
   ret i1 %rm\n\
 dbl:\n\
   %y = load double, ptr %vp, align 8\n\
-  %d = sitofp i64 %v to double\n\
-  %rd = fcmp oeq double %y, %d\n\
+  %rd = call i1 @df.int_eq_double(i64 %v, double %y)\n\
   ret i1 %rd\n\
 no:\n\
   ret i1 false\n\
@@ -259,8 +331,7 @@ define internal i1 @df.equal_double(double %v, i64 %b) alwaysinline {\n\
   br i1 %s, label %smi, label %obj\n\
 smi:\n\
   %w = ashr i64 %b, 1\n\
-  %ws = sitofp i64 %w to double\n\
-  %rs = fcmp oeq double %v, %ws\n\
+  %rs = call i1 @df.int_eq_double(i64 %w, double %v)\n\
   ret i1 %rs\n\
 obj:\n\
   %m = and i64 %b, -9223372036854775801\n\
@@ -274,8 +345,7 @@ cls:\n\
   switch i32 %c, label %no [ i32 3, label %mint i32 4, label %dbl ]\n\
 mint:\n\
   %x = load i64, ptr %vp, align 8\n\
-  %xd = sitofp i64 %x to double\n\
-  %rm = fcmp oeq double %v, %xd\n\
+  %rm = call i1 @df.int_eq_double(i64 %x, double %v)\n\
   ret i1 %rm\n\
 dbl:\n\
   %y = load double, ptr %vp, align 8\n\
@@ -341,6 +411,11 @@ pub(super) const HELPER_EFFECTS: &[(&str, bool, bool)] = &[
     ("df.num_to_double", true, true),
     ("df.unbox_bool", true, true),
     ("df.identical", false, false),
+    ("df.int_eq_double", false, false),
+    ("df.int_lt_double", false, false),
+    ("df.int_le_double", false, false),
+    ("df.int_gt_double", false, false),
+    ("df.int_ge_double", false, false),
     ("df.equal_int", false, false),
     ("df.equal_double", false, false),
     ("df.equal_ref", false, false),

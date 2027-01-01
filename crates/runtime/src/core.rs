@@ -939,8 +939,7 @@ pub extern "C" fn dartforge_equal(a: i64, b: i64) -> u8 {
             (Int(x), Int(y)) => x == y,
             (Bool(x), Bool(y)) => x == y,
             (Double(x), Double(y)) => x == y,
-            (Int(x), Double(y)) => (x as f64) == y,
-            (Double(x), Int(y)) => x == (y as f64),
+            (Int(x), Double(y)) | (Double(y), Int(x)) => order_int_double(x, y) == Some(std::cmp::Ordering::Equal),
             (Ref(x), Ref(y)) => heap.is_string(x) && heap.is_string(y) && heap.strings_equal(x, y),
             _ => false,
         })
