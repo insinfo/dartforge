@@ -100,13 +100,26 @@ fn element_loops(
     writes: &mut Vec<(SymbolId, Write)>,
 ) -> bool {
     match el {
-        CollectionElement::If { then, else_, .. } => {
+        // A `case` leaves the body without candidates before this.
+        CollectionElement::If {
+            condition: _,
+            case_pattern: _,
+            guard: _,
+            then,
+            else_,
+        } => {
             element_loops(then, declared, writes)
                 && else_
                     .as_ref()
                     .is_none_or(|e| element_loops(e, declared, writes))
         }
-        CollectionElement::For { init, body, .. } => {
+        CollectionElement::For {
+            await_: _,
+            init,
+            condition: _,
+            updates: _,
+            body,
+        } => {
             match init {
                 Some(ForInit::Variables(list)) => declare_list(list, declared, writes),
                 Some(ForInit::Pattern { .. }) => return false,
@@ -114,7 +127,12 @@ fn element_loops(
             }
             element_loops(body, declared, writes)
         }
-        CollectionElement::ForIn { target, body, .. } => {
+        CollectionElement::ForIn {
+            await_: _,
+            target,
+            iterable: _,
+            body,
+        } => {
             let ForInTarget::Declared { name, .. } = target else {
                 return false;
             };

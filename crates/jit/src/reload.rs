@@ -615,6 +615,7 @@ impl JitSession {
                 PROGRAM_REGISTRY,
                 RTI_START,
                 LEGACY_RTI_START,
+                CONSTANT_REFRESH,
             ],
         ) {
             Some(d) => (std::borrow::Cow::Owned(d.ir), d.kept_fns, d.new_items),
@@ -825,12 +826,16 @@ impl JitSession {
                 |(_, n)| format!("class {n}"),
             )
         };
-        let plan = crate::migration::plan_fn(previous_fields, &fields, &class_name).map_err(
-            |message| JitError {
-                stage: "contract",
-                message,
-            },
-        )?;
+        let plan = crate::migration::plan_fn(
+            previous_fields,
+            &fields,
+            &crate::migration::classes_with_deleted_values(ir),
+            &class_name,
+        )
+        .map_err(|message| JitError {
+            stage: "contract",
+            message,
+        })?;
         let encoded_plan = (!plan.is_empty()).then(|| crate::migration::encode(&plan));
         // Publication redoes the program registrations (method tables,
         // RTI rules) when there was already a generation: the running program
@@ -847,7 +852,8 @@ impl JitSession {
             let rti = [RTI_START, LEGACY_RTI_START]
                 .into_iter()
                 .find(|symbol| has(symbol));
-            if area || register || rti.is_some() || encoded_plan.is_some() {
+            let constants = has(CONSTANT_REFRESH);
+            if area || register || rti.is_some() || constants || encoded_plan.is_some() {
                 let runtime = match &self.sdk_dll {
                     Some(dll) => ffi::ReloadRuntime::from_library(dll).map_err(|detail| {
                         JitError::new(
@@ -866,7 +872,7 @@ impl JitSession {
                             .to_owned(),
                     });
                 }
-                Some((runtime, area, register, rti))
+                Some((runtime, area, register, rti, constants))
             } else {
                 None
             }
@@ -1196,7 +1202,7 @@ impl JitSession {
         // The trampolines of the registration functions, resolved before
         // publication (the task only carries addresses).
         let records = match records {
-            Some((runtime, area, register, rti)) => {
+            Some((runtime, area, register, rti, constants)) => {
                 let addr_value = |session: &Self,
                                   name_str: &str,
                                   request: bool|
@@ -1215,6 +1221,7 @@ impl JitSession {
                         Some(symbol) => Some(self.lookup(symbol)?),
                         None => None,
                     },
+                    addr_value(self, CONSTANT_REFRESH, constants)?,
                 ))
             }
             None => None,
@@ -1257,15 +1264,15 @@ impl JitSession {
             for (cell_ref, implementation) in swaps {
                 cell_ref.publish(implementation);
             }
-            if let Some((runtime, area, register, rti)) = records {
+            if let Some((runtime, area, register, rti, constants)) = records {
                 // J03: the live objects of each isolate move to the new layout
                 // when publishing (this one's now; the stopped ones', when released).
                 if let Some(plan) = &encoded_plan {
                     runtime.set_migration(plan);
                 }
-                runtime.publish_records(area, register, rti);
+                runtime.publish_records(area, register, rti, constants);
                 if let Some((_, p)) = stopped_flag {
-                    runtime.release_isolates(p, area, register, rti);
+                    runtime.release_isolates(p, area, register, rti, constants);
                 }
             }
         });
@@ -1507,9 +1514,10 @@ fn check_contract(
 }
 
 /// The functions that the publication of a generation calls: the globals area with
-/// its layout and the registrations it redoes.
+/// its layout, the registrations it redoes and the constants already read.
 const AREA_PREPARATION: &str = "df.prepare_area";
 const PROGRAM_REGISTRY: &str = "df.register.program";
+const CONSTANT_REFRESH: &str = "df.prepare_constants";
 
 /// The program's class ids are positional: an edit that inserts or
 /// reorders classes changes the class of an id that already has objects in the heap.

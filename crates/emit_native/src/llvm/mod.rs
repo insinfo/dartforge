@@ -21,6 +21,7 @@ mod ir_boxes;
 mod ir_lists;
 mod ir_strings;
 mod ir_typed;
+pub(crate) mod refresh;
 mod rti_getters;
 
 use dartforge_runtime::layout;
@@ -1010,6 +1011,7 @@ impl<'a> LlvmEmitter<'a> {
         self.out.push_str(
             "define void @df.prepare_area() {\n  %a = call ptr @dartforge_globals_area(ptr @df.area)\n  ret void\n}\n",
         );
+        self.emit_constant_refresh();
         // The area in the prologue of each function: the module id indexes the table
         // of this thread in the `Context` (offsets 16 and 24); an absent entry
         // goes to the runtime, which fills it (and gives the id the first time).
@@ -1175,6 +1177,10 @@ impl<'a> LlvmEmitter<'a> {
                 crate::context::escape_str(class)
             )
             .unwrap();
+        }
+        self.emit_enum_lines();
+        for (positional, names) in &self.module.program_shapes {
+            writeln!(self.out, "; df.shape {positional} {}", names.join(",")).unwrap();
         }
         let mut frames: Vec<_> = self.module.async_frame_layouts.iter().filter(|(owner, site, _, count)| {
             self.module.functions.iter().find(|f| &f.symbol == owner).is_some_and(|f| {

@@ -155,10 +155,12 @@ fn member_type(inf: &mut BodyInferrer<'_>, d: ClassId, the_name: SymbolId) -> Op
         }));
     }
     let k = constructor_key(inf, the_name)?;
-    match inf.constructor_or_primary(d, k)? {
-        Some(fid) => Some(inf.constructor_signature(d, fid)),
-        None => Some(inf.primary_signature(d)),
-    }
+    // Of a generic declaration, the tear-off is generic, as that of `D.new`.
+    let sig = match inf.constructor_or_primary(d, k)? {
+        Some(fid) => inf.constructor_signature(d, fid),
+        None => inf.primary_signature(d),
+    };
+    Some(super::expr::tearoff_with_arguments(inf, d, sig, None))
 }
 
 /// `.the_name` without a call: getter, field, enum constant or tear-off.
@@ -308,13 +310,15 @@ pub(crate) fn construction(
         let fe = inf.program.function(f);
         !inf.interner.resolve(fe.name).starts_with('_') || fe.library == cx.lib
     };
-    let finding = constructor_key(inf, the_name).and_then(|k| inf.constructor_of(d, k));
+    // `Some(None)`: the primary constructor of an extension type, without an
+    // element.
+    let finding = constructor_key(inf, the_name).and_then(|k| inf.constructor_or_primary(d, k));
     let finding = if const_ {
-        finding.filter(|&f| accessible(inf, f))
+        finding.filter(|f| f.is_none_or(|f| accessible(inf, f)))
     } else {
         finding
     };
-    let Some(fid) = finding else {
+    let Some(constructor) = finding else {
         if const_ {
             let (text, span) = name_and_span(inf, cx, tgt);
             let cls = inf.interner.resolve(inf.program.class(d).name).to_string();
@@ -351,7 +355,7 @@ pub(crate) fn construction(
         let k = inf.program.class(d);
         if matches!(k.kind, ClassKind::Class | ClassKind::MixinApplication)
             && (k.modifiers.abstract_ || k.modifiers.sealed)
-            && !inf.program.function(fid).factory
+            && constructor.is_some_and(|f| !inf.program.function(f).factory)
         {
             let span = program.unit(cx.unit).ast.expr(e).span;
             inf.warning_with_code(
@@ -383,7 +387,7 @@ pub(crate) fn construction(
     // (`'new'`, `'named'`).
     let (text, span) = name_and_span(inf, cx, tgt);
     super::calls::define_target(inf, Some(text), span);
-    let r = super::calls::build(inf, cx, Some(e), d, Some(fid), None, arguments, ctx);
+    let r = super::calls::build(inf, cx, Some(e), d, constructor, None, arguments, ctx);
     inf.arity_target = None;
     Some(r)
 }
