@@ -82,6 +82,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP52 | dartdevc | resultado errado sem aviso | `sync*` com parâmetro nomeado: o que uma iteração escreve nele a seguinte vê (`[[1], [2]]` em vez de `[[1], [1]]`) | continua no 3.14.5 | não buscado |
 | UP54 | Compilador comum (CFE), visto na VM, no dart2js e no dartdevc | resultado errado sem aviso (VM); quebra do compilador (dart2js) | com `typedef U<T> = A;`, o destaque `U.new` instanciado pelo contexto não é o de `A` | VM corrigida até o 3.14.5; o dart2js continua a quebrar no 3.14.5 | não buscado |
 | UP55 | Compilador comum (CFE) | quebra do compilador | destaque do construtor de um *extension type* por um apelido genérico que o contexto instancia | continua no 3.14.5 | não buscado |
+| UP56 | VM | programa válido recusado | `set x(covariant int v);` abstrato num *mixin*: a escrita de `1.5` lança `TypeError`, mesmo com o setter concreto `set x(num v)` | só no 3.14.5 (o 3.6.2 está certo) | não buscado |
 | UP57 | dartdevc | resultado errado sem aviso | `f as int Function({int a})` passa quando `f` é `int Function({required int a})` | continua no 3.14.5 | não buscado |
 | UP58 | Compilador comum (CFE) | resultado errado sem aviso | um método herdado perde o valor padrão quando uma classe abstrata o declara de novo com `covariant` | continua no 3.14.5 | não buscado |
 | UP59 | Analisador | programa válido recusado | `Future<Box<int> Function(int)> f() async => Box.new;` dá `return_of_invalid_type`; com uma função genérica no lugar do construtor, é aceito | continua no 3.14.5 | não buscado |
@@ -115,7 +116,9 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP78 | dart analyze | programa válido recusado | o membro de um mixin não herda o `covariant` do membro que sobrescreve: um parâmetro mais estreito dá `invalid_override`, que o CFE não dá | continua no 3.14.5 | não buscado |
 | UP94 | dartdevc | resultado errado sem aviso | um *mixin* aplicado em outra biblioteca perde o valor inicial do seu campo privado quando a superclasse tem um campo de mesmo nome; se o da superclasse é `covariant` e o do *mixin* mais estreito, a escrita se chama sem fim | continua no 3.14.5 | não buscado |
 | UP95 | dartdevc | programa válido que não roda | um parâmetro com o nome de um parâmetro de tipo da mesma função (`int f<T>(int T)`), ou um local do corpo com esse nome, sai com o mesmo nome em JavaScript, e o módulo tem erro de sintaxe | corrigido no 3.14.5 | não buscado |
+| UP96 | VM | resultado errado sem aviso | `(?i:a\|b)` só vale na última alternativa: `RegExp('(?i:a\|b)').hasMatch('A')` dá `false` | só existe no 3.14.5; o 3.6.2 recusa a sintaxe | não buscado |
 | UP98 | CFE | programa inválido aceito | o inicializador de um construtor constante pode ler um getter ou uma variável estática, desde que ninguém crie o objeto com `const` | corrigido no 3.14.5 só para o getter de nível superior; o de classe continua | não buscado |
+| UP102 | VM | resultado errado sem aviso | um caractere opcional depois de um `(?i:…)` repetido também ignora a caixa: `RegExp('(?i:[a-c]+)x?').stringMatch('abCX')` dá `abCX` | só existe no 3.14.5; o 3.6.2 recusa a sintaxe | não buscado |
 | UP103 | dartdevc | programa válido que não roda | um `Iterable` cujo `iterator` vem de uma classe ou de um *mixin* que não é `Iterable` não pode ser percorrido por `for`, *spread* nem `List.of` | continua no 3.14.5 | não buscado |
 | UP104 | CFE | programa válido recusado | `continue` com o rótulo de um `for` com padrão, de um `for-in` sobre uma variável de fora ou de um `await for` com padrão dá "A 'continue' label must be on a loop or a switch member." | corrigido no 3.14.5 | não buscado |
 | UP105 | VM | resultado errado sem aviso | com `T extends Never`, `T Function<T extends Never>(T)` e `Never Function<T extends Never>(Never)` são o mesmo tipo: `==` e `is` dizem que sim, e o `runtimeType` de duas listas deles dá diferente | continua no 3.14.5 | não buscado |
@@ -1277,6 +1280,35 @@ void main() {
 - **Notes:** In `pkg/front_end/lib/src/kernel/constructor_tearoff_lowering.dart` the function reads `target.enclosingClass!`, and the constructor of an extension type is a member of the library, without a class.
 - *Origem:* destaques de construtor por apelido (N82), 24/12/2026.
 
+### UP56
+
+**VM: an abstract `covariant` parameter of a mixin is checked in place of the parameter of the inherited method**
+
+```dart
+class Base {
+  num raw = 0;
+  set x(num v) => raw = v;
+}
+
+mixin Narrow on Base {
+  @override
+  set x(covariant int v);
+}
+
+class C extends Base with Narrow {}
+
+void main() {
+  final Base b = C();
+  b.x = 1.5;
+  print(b.raw);
+}
+```
+
+- **Expected:** `1.5`, as `dart run` 3.6.2 and `dart compile js -O2` 3.6.2 and 3.14.5 print. "Assignment" in the specification: "It is a dynamic type error if the dynamic type of o2 is not a subtype of the actual parameter type of said setter", and that setter is the one found by the lookup, the concrete `set x(num v)`.
+- **Actual:** a `TypeError` with `dart run` and `dart compile exe` of 3.14.5.
+- **Notes:** The same with a method (`String take(covariant int v);`). With the abstract declaration in a class (`abstract class Narrow extends Base`) instead of a mixin, the VM of 3.14.5 prints `1.5` too.
+- *Origem:* `corpus/js/375` com a biblioteca do 3.14.5, 24/12/2026.
+
 ### UP57
 
 **dartdevc: a cast between function types that differ only in `required` is dropped**
@@ -2099,6 +2131,39 @@ void main() => print('${H().value} ${H().value} ${T().value}');
 - **Expected:** a compile-time error at `C.next` and at `top`. The specification asks for a potentially constant expression in every initializer of a constant constructor, and the analyzer reports `invalid_constant` at both.
 - **Actual:** the VM, `dartdevc` and `dart2js` 3.6.2 compile it and print `1 2 7`: two objects of one constant constructor have different values. 3.14.5 refuses `top` ("Not a constant expression.") and still accepts `C.next`.
 - *Origem:* FE65, 31/12/2026. O dartforge recusa os dois, como o analisador.
+
+### UP96
+
+**VM: `(?i:…)` applies only to the last alternative of the group**
+
+```dart
+void main() {
+  print(RegExp('(?i:a|b)').hasMatch('A'));
+  print(RegExp('(?i:a|b)').hasMatch('B'));
+  print(RegExp('a|b', caseSensitive: false).hasMatch('A'));
+}
+```
+
+- **Expected:** `true`, `true`, `true`, as with dart2js in Node.
+- **Actual:** `dart run` and `dart compile exe` 3.14.5 print `false`, `true`, `true`. The same with `(?i:ab|cd)` on `AB`, with captures, and with `z|(?i:a|b)`. Dart 3.6.2 does not accept the syntax.
+- **Notes:** ECMAScript 2025 applies the modifiers to the whole disjunction of the group.
+- *Origem:* sondagem do motor de expressões regulares do 3.14.5.
+
+### UP102
+
+**VM: an optional character after a repeated `(?i:…)` ignores the case too**
+
+```dart
+void main() {
+  print(RegExp('(?i:[a-c]+)x?').stringMatch('abCX'));
+  print(RegExp('(?i:[a-c]+)[x]?').stringMatch('abCX'));
+}
+```
+
+- **Expected:** `abC` in both lines, as with dart2js in Node: the group ends before `x?`.
+- **Actual:** `dart run` 3.14.5 prints `abCX` and `abC`. Dart 3.6.2 does not accept the syntax.
+- **Notes:** The same with `(?-i:x)?` in the place of `x?`.
+- *Origem:* sondagem do motor de expressões regulares do 3.14.5, 31/12/2026.
 
 ### UP103
 
