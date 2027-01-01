@@ -499,6 +499,17 @@ impl<'a> BodyInferrer<'a> {
         crate::ops::default_types(params, alias_target, &aliases, self.table, self.core)
     }
 
+    /// [`crate::ops::record_default_types`] of the type parameters of a
+    /// function written in a body.
+    pub(crate) fn record_default_types(&mut self, params: &[TypeParamId]) {
+        let typedefs = &self.outline.typedefs;
+        let aliases = |td: dartforge_elements::model::TypedefId| {
+            let d = typedefs.get(td.0 as usize)?;
+            Some((d.type_params.to_vec(), d.target_type))
+        };
+        crate::ops::record_default_types(params, None, &aliases, self.table, self.core);
+    }
+
     /// Fresh copies (reused per list) of type parameters, with the bounds
     /// rewritten in them.
     pub(crate) fn new_parameters(&mut self, original: &[TypeParamId]) -> Vec<TypeParamId> {

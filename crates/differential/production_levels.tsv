@@ -76,3 +76,4 @@
 4	480_single_evaluation_of_null_aware_targets	index range check	`list[3] ??= 1` on a three-element list writes the element, and `list[-1]` and `list[5]` return `null`, instead of throwing `RangeError` (dart2js -O4 prints the same)
 3	704_type_of_a_parameter_that_writes_a_field	implicit downcast	the implicit conversion of the `dynamic` argument to the type of the field is no longer checked
 3	705_private_members_of_a_mixin_of_another_library	parameter check	the argument of a `covariant` parameter or field that the mixin narrows is no longer checked
+3	841_default_type_of_a_bound	parameter check	the default type arguments of dynamic calls of generic functions are no longer checked against their bounds (`void Function(Never)` for `T extends void Function(T)`), as in dart2js

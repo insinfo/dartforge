@@ -1433,7 +1433,11 @@ pub fn write_with_options(
 ///   `operations.dart`, `sdk_patches`);
 /// * `Uri.base` throws where there is no `location`, as in the production profile;
 /// * an object of a host interface whose constructor is not a global, or of
-///   another frame, gets its native class by its tag, as in dart2js (JS183).
+///   another frame, gets its native class by its tag, as in dart2js (JS183);
+/// * `RegExp.allMatches` ends when it starts in the middle of a surrogate pair with
+///   `unicode: true`, and steps over a whole pair after an empty match; from there,
+///   `String.indexOf` does not go below its start (JS209; the production profile
+///   patches `regexp_helper.dart` and `js_string.dart`, `sdk_patches`).
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
@@ -1558,6 +1562,14 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         (
             "    if (!!dart.global.location) {\n      return dart.global.location.href;\n    }\n    return \"\";",
             "    return dart.global.location?.href ?? null;",
+        ),
+        (
+            "this[_nextIndex$] + 1 < string.length && _js_helper._AllMatchesIterator._isLeadSurrogate(string[$codeUnitAt](this[_nextIndex$])) && _js_helper._AllMatchesIterator._isTrailSurrogate(string[$codeUnitAt](this[_nextIndex$] + 1))) {",
+            "nextIndex + 1 < string.length && _js_helper._AllMatchesIterator._isLeadSurrogate(string[$codeUnitAt](nextIndex)) && _js_helper._AllMatchesIterator._isTrailSurrogate(string[$codeUnitAt](nextIndex + 1))) {",
+        ),
+        (
+            "firstMatchAfter(re, this, start);\n      return match == null ? -1 : match.start;",
+            "firstMatchAfter(re, this, start);\n      return match == null ? -1 : match.start < start ? start : match.start;",
         ),
     ];
     let mut out = std::borrow::Cow::Borrowed(text);

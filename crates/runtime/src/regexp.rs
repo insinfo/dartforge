@@ -766,11 +766,19 @@ fn compile_re(pattern: &[u16], multiline: bool, sensitive: bool, unicode: bool, 
     let has_names = {
         let mut i = 0;
         let mut found = false;
+        // In a character class, `(?<` is three characters.
+        let mut in_class = false;
         while i + 2 < s.len() {
             if s[i] == '\\' as u32 {
                 i += 2;
                 continue;
             }
+            if in_class {
+                in_class = s[i] != ']' as u32;
+                i += 1;
+                continue;
+            }
+            in_class = s[i] == '[' as u32;
             if s[i] == '(' as u32
                 && s[i + 1] == '?' as u32
                 && s[i + 2] == '<' as u32
@@ -1550,6 +1558,8 @@ fn search<U: Copy + Into<u32>>(m: &mut ReMachine<'_, U>, start: usize, sticky: b
             return Some((start - 1, end));
         }
     }
+    // A search from the middle of a pair begins at the pair, as in the VM.
+    let start = start - usize::from(!sticky && m.inside_pair(start));
     for i in start..=m.s.len() {
         let possible = p.first.is_none_or(|t| m.read(i).is_some_and(|(c, _)| p.accepts(t, c)));
         if possible && let Some(end) = m.run(i) {
