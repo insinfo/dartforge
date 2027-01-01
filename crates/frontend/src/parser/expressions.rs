@@ -39,7 +39,7 @@
 //! In constant patterns (`parse_unary(true)`) a trailing `!` not followed by
 //! a selector is left to the pattern parser (it is a null-assert pattern),
 //! exactly as the SDK does with `ConstantPatternContext`.
-use super::{ComposedGt, ForHeader, PResult, Parser};
+use super::{ComposedGt, ForHeader, MAX_NESTED, PResult, Parser};
 use crate::ast::{
     Argument, Arguments, AssignOp, BinaryOp, CollectionElement, CreationKeyword, Expr, ExprId,
     ExprKind, Function, FunctionKind, Name, StringLit, StringPart, SwitchExprCase, TypeAnnotation,
@@ -92,6 +92,8 @@ struct Checkpoint {
     functions: usize,
     diagnostics: usize,
     depth: u32,
+    expression_depth: u32,
+    statement_depth: u32,
     in_async: bool,
     in_generator: bool,
     in_type_args: u32,
@@ -377,7 +379,22 @@ impl<'s, 'i> Parser<'s, 'i> {
     // -- Lower levels: throw, pattern assignment, assignment ---------------
 
     /// `expression` or `expressionWithoutCascade`, depending on `allow_cascade`.
+    /// Only the first counts for [`MAX_NESTED`], as in the SDK's parser.
     fn parse_expression_ex(&mut self, allow_cascade: bool) -> PResult<ExprId> {
+        if !allow_cascade {
+            return self.parse_assigned_value(false);
+        }
+        self.enter_below(self.expression_depth, MAX_NESTED)?;
+        self.expression_depth += 1;
+        let result = self.parse_expression_inner(true);
+        self.expression_depth -= 1;
+        self.leave();
+        result
+    }
+
+    /// The right-hand side of an assignment, which is part of the same
+    /// expression for [`MAX_NESTED`].
+    fn parse_assigned_value(&mut self, allow_cascade: bool) -> PResult<ExprId> {
         self.enter()?;
         let result = self.parse_expression_inner(allow_cascade);
         self.leave();
@@ -412,7 +429,7 @@ impl<'s, 'i> Parser<'s, 'i> {
             for _ in 0..len {
                 self.advance();
             }
-            let value = self.parse_expression_ex(allow_cascade)?;
+            let value = self.parse_assigned_value(allow_cascade)?;
             self.check_assignment(left, value);
             left = self.push(
                 start,
@@ -445,7 +462,7 @@ impl<'s, 'i> Parser<'s, 'i> {
             for _ in 0..len {
                 self.advance();
             }
-            let value = self.parse_expression()?;
+            let value = self.parse_assigned_value(true)?;
             self.check_assignment(left, value);
             left = self.push(
                 start,
@@ -1411,6 +1428,8 @@ impl<'s, 'i> Parser<'s, 'i> {
             functions: self.ast.functions.len(),
             diagnostics: self.diagnostics.len(),
             depth: self.depth,
+            expression_depth: self.expression_depth,
+            statement_depth: self.statement_depth,
             in_async: self.in_async,
             in_generator: self.in_generator,
             in_type_args: self.in_type_args,
@@ -1435,6 +1454,8 @@ impl<'s, 'i> Parser<'s, 'i> {
         self.ast.functions.truncate(checkpoint.functions);
         self.diagnostics.truncate(checkpoint.diagnostics);
         self.depth = checkpoint.depth;
+        self.expression_depth = checkpoint.expression_depth;
+        self.statement_depth = checkpoint.statement_depth;
         self.in_async = checkpoint.in_async;
         self.in_generator = checkpoint.in_generator;
         self.in_type_args = checkpoint.in_type_args;
@@ -3244,6 +3265,35 @@ mod tests {
             let _ = p.parse_expression();
             assert!(!p.diagnostics.is_empty(), "{src}");
         }
+    }
+
+    #[test]
+    fn nested_expressions_up_to_the_limit_of_the_sdk() {
+        // The expression itself is one of them. The stack of a test is too
+        // small for this in a debug build.
+        let run = || {
+            let names: &'static mut dartforge_intern::Interner =
+                Box::leak(Box::new(dartforge_intern::Interner::new()));
+            let mut accepted = |src: &str| {
+                let mut p = Parser::new(src, crate::lexer::lex(src).unwrap(), names);
+                let ok = p.parse_expression().is_ok() && p.diagnostics.is_empty();
+                assert!(!ok || (p.depth, p.expression_depth, p.statement_depth) == (0, 0, 0));
+                ok
+            };
+            for (open, close) in [("(", ")"), ("[", "]"), ("{", "}"), ("f(", ")"), ("l[", "]")] {
+                let nested = |n: usize| format!("{}1{}", open.repeat(n), close.repeat(n));
+                assert!(accepted(&nested(500)), "{open}");
+                assert!(!accepted(&nested(501)), "{open}");
+            }
+            for open in ["!", "- ", "t ? 1 : ", "a = ", "a ??= "] {
+                assert!(accepted(&format!("{}1", open.repeat(1500))), "{open}");
+            }
+            assert!(accepted(&format!("[{}1]", "if (t) ".repeat(1500))));
+            assert!(accepted(&format!("{}1", "() => ".repeat(500))));
+            assert!(!accepted(&format!("{}1", "() => ".repeat(501))));
+        };
+        let thread = std::thread::Builder::new().stack_size(1 << 30);
+        thread.spawn(run).unwrap().join().unwrap();
     }
 
     #[test]

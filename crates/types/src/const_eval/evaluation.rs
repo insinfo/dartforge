@@ -305,7 +305,35 @@ impl<'a> Engine<'a> {
     }
 
     fn inferred_(&self, u: UnitId) -> bool {
-        self.the_inferred.contains(&self.program.unit(u).library)
+        let lib = self.program.unit(u).library;
+        // Of the SDK only what was inferred is evaluated ([`Engine::known`]).
+        self.the_inferred.contains(&lib)
+            || (!self.body.sdk_constants.is_empty() && self.program.library(lib).is_sdk)
+    }
+
+    /// Whether the declaration `piece` of the library `lib` has its body: that
+    /// of an inferred library, or one of the SDK that the constants cite.
+    fn known(&self, lib: LibraryId, piece: crate::BodyRef) -> bool {
+        self.the_inferred.contains(&lib) || self.body.sdk_constants.contains(&piece)
+    }
+
+    /// The value `r` of a declaration of the SDK. The SDK is not judged: what
+    /// cannot be evaluated there is unknown, except for an exception that the
+    /// arguments of the program cause.
+    fn of_sdk(&mut self, lib: LibraryId, r: Constant, typ: TypeId, arguments: bool) -> Constant {
+        match r {
+            Constant::Invalid(i)
+                if !self.the_inferred.contains(&lib)
+                    && !(arguments
+                        && i.exception
+                        && self
+                            .the_inferred
+                            .contains(&self.program.unit(i.unit).library)) =>
+            {
+                Constant::Value(self.unknown(typ))
+            }
+            r => r,
+        }
     }
 
     /// The resolved type of the annotation `ty` written in `u`, when recorded.
@@ -3754,7 +3782,7 @@ impl<'a> Engine<'a> {
             let r = Constant::Value(self.unknown(var_type));
             return Some(r);
         };
-        if !self.the_inferred.contains(&lib) {
+        if !self.known(lib, crate::BodyRef::Variable(v)) {
             // Not known, but the same constant as itself.
             let mut x = self.unknown(var_type);
             x.variable = var.const_.then_some(v);
@@ -3781,9 +3809,10 @@ impl<'a> Engine<'a> {
         let cx = Ctx::simple(unit_id, lib);
         let const_ = self.program.variable(v).const_;
         let saved = std::mem::take(&mut self.creation_args);
-        let mut r = self.evaluate(&cx, init, const_);
+        let r = self.evaluate(&cx, init, const_);
         self.creation_args = saved;
         self.vars_stack.pop();
+        let mut r = self.of_sdk(lib, r, var_type, false);
         if let Constant::Value(x) = &r
             && const_
             && !self.matches_type(x, var_type)
@@ -3903,7 +3932,7 @@ impl<'a> Engine<'a> {
         // `evaluation.dart:39-61`); the evaluation exception becomes
         // `CONST_EVAL_THROWS_EXCEPTION` on it (`:350-376`).
         let lib = self.program.class(k).library;
-        if self.the_inferred.contains(&lib)
+        if self.known(lib, crate::BodyRef::Variable(v))
             && let ast::DeclKind::Enum(en) = &self.ast(unit).decl(decl).kind
             && let Some(cst) = en.constants.get(index)
         {
@@ -4382,7 +4411,8 @@ impl<'a> Engine<'a> {
             return Constant::Value(self.unknown(typ));
         };
         if fe.factory
-            || (!self.the_inferred.contains(&fe.library) && !self.structural_annotation(f))
+            || (!self.known(fe.library, crate::BodyRef::Function(f))
+                && !self.structural_annotation(f))
             || fe.kind == FunctionKind::SyntheticConstructor
                 && self.program.class(k).kind == ClassKind::MixinApplication
         {
@@ -4399,7 +4429,7 @@ impl<'a> Engine<'a> {
             named_args,
         );
         self.constructors_in_progress.pop();
-        r
+        self.of_sdk(fe.library, r, typ, true)
     }
 
     /// `_valueOf`.

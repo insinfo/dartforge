@@ -12,6 +12,7 @@
 //! A constructor also has the default values that its `super.x` take from the
 //! constructors above ([`crate::super_parameters`]).
 
+use crate::BodyRef;
 use crate::resolved::{BodyTypes, MemberRef, Resolved};
 use crate::super_parameters::{declaration, written_default};
 use dartforge_diagnostics::Span;
@@ -43,6 +44,9 @@ pub struct Citations {
     pending: Vec<Cited>,
     /// The libraries with every expression looked at from the start.
     whole: HashSet<LibraryId>,
+    /// The same as `pending`, of the SDK, when the walk is over the SDK
+    /// ([`Citations::of_sdk`]).
+    sdk: Option<Vec<Cited>>,
 }
 
 impl Citations {
@@ -54,8 +58,30 @@ impl Citations {
         bodies: &BodyTypes,
         of: &[LibraryId],
     ) -> Citations {
+        Citations::walk(program, interner, bodies, of, None)
+    }
+
+    /// The constants of the SDK that the expressions of the libraries `of`
+    /// cite; the walk goes on with [`Citations::follow_sdk`].
+    pub fn of_sdk(
+        program: &Program,
+        interner: &Interner,
+        bodies: &BodyTypes,
+        of: &[LibraryId],
+    ) -> Citations {
+        Citations::walk(program, interner, bodies, of, Some(Vec::new()))
+    }
+
+    fn walk(
+        program: &Program,
+        interner: &Interner,
+        bodies: &BodyTypes,
+        of: &[LibraryId],
+        sdk: Option<Vec<Cited>>,
+    ) -> Citations {
         let mut c = Citations {
             whole: of.iter().copied().collect(),
+            sdk,
             ..Citations::default()
         };
         for (i, k) in program.classes.iter().enumerate() {
@@ -97,8 +123,43 @@ impl Citations {
     /// Looks at the constants cited so far, whose libraries
     /// ([`Citations::libraries`]) have their bodies in `bodies`.
     pub fn follow(&mut self, program: &Program, bodies: &BodyTypes) {
+        let pending = std::mem::take(&mut self.pending);
+        self.follow_each(program, bodies, pending);
+    }
+
+    /// Looks at the constants of the SDK cited so far, whose declarations
+    /// ([`Citations::sdk_pieces`]) have their bodies in `bodies`.
+    pub fn follow_sdk(&mut self, program: &Program, bodies: &BodyTypes) {
+        let pending = self.sdk.as_mut().map(std::mem::take).unwrap_or_default();
+        self.follow_each(program, bodies, pending);
+    }
+
+    /// The declarations of the SDK that hold the constants still to be looked
+    /// at: the initializers and the `const` constructors.
+    pub fn sdk_pieces(&self, program: &Program) -> Vec<BodyRef> {
+        let mut pieces = Vec::new();
+        for cited in self.sdk.iter().flatten() {
+            match *cited {
+                Cited::Variable(v) => pieces.push(BodyRef::Variable(v)),
+                Cited::Default(f, _) => pieces.push(BodyRef::Function(f)),
+                Cited::Class(k) => {
+                    let class = program.class(k);
+                    let constructors = class.constructors().into_iter().map(|(_, f)| f);
+                    let constant = constructors.filter(|&f| program.function(f).const_);
+                    pieces.extend(constant.map(BodyRef::Function));
+                    let fields = (class.fields.iter())
+                        .filter(|&&v| !program.variable(v).static_ && has_initializer(program, v));
+                    let variables = fields.chain(&class.enum_constants);
+                    pieces.extend(variables.map(|&v| BodyRef::Variable(v)));
+                }
+            }
+        }
+        pieces
+    }
+
+    fn follow_each(&mut self, program: &Program, bodies: &BodyTypes, pending: Vec<Cited>) {
         let mut spans: BTreeMap<u32, Vec<Span>> = BTreeMap::new();
-        for cited in std::mem::take(&mut self.pending) {
+        for cited in pending {
             match cited {
                 Cited::Variable(v) => {
                     if let Some((u, span)) = variable_span(program, v) {
@@ -267,12 +328,17 @@ impl Citations {
 
     fn cite(&mut self, program: &Program, cited: Cited) {
         let lib = library_of(program, cited);
-        // The SDK is opaque: a valid unknown value.
-        if !self.whole.contains(&lib)
-            && !program.library(lib).uri.starts_with("dart:")
-            && self.seen.insert(cited)
-        {
-            self.pending.push(cited);
+        if self.whole.contains(&lib) {
+            return;
+        }
+        // The other walk sees the constants of the SDK.
+        let pending = match (&mut self.sdk, program.library(lib).is_sdk) {
+            (None, false) => &mut self.pending,
+            (Some(sdk), true) => sdk,
+            _ => return,
+        };
+        if self.seen.insert(cited) {
+            pending.push(cited);
         }
     }
 }
@@ -338,6 +404,10 @@ fn default_span(program: &Program, f: FunctionElementId, i: usize) -> Option<(Un
     };
     let value = declaration(program, f)?.parameters.get(i)?.default_value?;
     Some((unit, program.unit(unit).ast.expr(value).span))
+}
+
+fn has_initializer(program: &Program, v: VariableId) -> bool {
+    variable_span(program, v).is_some()
 }
 
 /// Where the initializer of `v` is (of an enum constant, its arguments).

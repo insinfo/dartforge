@@ -491,12 +491,18 @@ fn load_lenient_(
     let mut cached_libs: std::collections::HashSet<LibraryId> = std::collections::HashSet::new();
 
     // 1. Loads package_config.json
-    let mut package_config = if let Some(p) = package_config_path {
-        PackageConfig::load(p).unwrap_or_default()
-    } else if let Some(discovered) = PackageConfig::discover(entry) {
-        PackageConfig::load(&discovered).unwrap_or_default()
-    } else {
-        PackageConfig::default()
+    let configured = package_config_path
+        .map(Path::to_path_buf)
+        .or_else(|| PackageConfig::discover(entry));
+    let mut package_config = match configured.map(|p| PackageConfig::load(&p)) {
+        Some(Ok(config)) => config,
+        // An error even when no library of a package is imported, as in the
+        // CFE. It is not of an analyzed file: the analyzer goes on without it.
+        Some(Err(e)) => {
+            diagnostics.push(Diagnostic::new(e, Span { start: 0, end: 0 }));
+            PackageConfig::default()
+        }
+        None => PackageConfig::default(),
     };
     package_config.generated_sources = generated_sources;
     package_config.hidden = hidden;
@@ -1589,31 +1595,20 @@ fn own_version(
     };
     let zero = Span { start: 0, end: 0 };
     let default_version = match config.library_package(uri, Some(path)) {
-        Some(p) => {
-            if let Some(t) = &p.invalid_language_version {
+        Some(p) => match p.language_version {
+            Some(v) if v > current_version => {
                 error_code(Diagnostic::new(
                     format!(
-                        "The languageVersion '{t}' of package '{}' in package_config.json isn't a valid x.y version.",
+                        "The package '{}' has language version {v}, greater than the latest known language version: {current_version}.",
                         p.name
                     ),
                     zero,
                 ));
+                current_version
             }
-            match p.language_version {
-                Some(v) if v > current_version => {
-                    error_code(Diagnostic::new(
-                        format!(
-                            "The package '{}' has language version {v}, greater than the latest known language version: {current_version}.",
-                            p.name
-                        ),
-                        zero,
-                    ));
-                    current_version
-                }
-                Some(v) => v,
-                None => current_version,
-            }
-        }
+            Some(v) => v,
+            None => current_version,
+        },
         None => current_version,
     };
     let marker = dartforge_frontend::features::version_marker(source).and_then(|(v, span)| {

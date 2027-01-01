@@ -312,12 +312,68 @@ fn closed(code: &str, known: &dyn Fn(&str) -> bool) -> bool {
     true
 }
 
+/// Removes from `text` the declarations whose name nothing after them mentions:
+/// each one is its range and its name, in the order of the text. A word inside a
+/// string or the name of a property counts as a mention, which only keeps the
+/// declaration. One pass over the text serves them all.
+pub(crate) fn drop_unread(text: &mut String, declarations: &[(std::ops::Range<usize>, String)]) {
+    let Some((first, _)) = declarations.first() else {
+        return;
+    };
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80;
+    let mut read = vec![false; declarations.len()];
+    let (bytes, mut at) = (text.as_bytes(), first.end);
+    while at < bytes.len() {
+        let start = at;
+        while at < bytes.len() && is_word(bytes[at]) {
+            at += 1;
+        }
+        if at > start {
+            for ((range, name), read) in declarations.iter().zip(&mut read) {
+                *read |= range.end <= start && name.as_bytes() == &bytes[start..at];
+            }
+        } else {
+            at += 1;
+        }
+    }
+    for ((range, _), _) in (declarations.iter().zip(&read).rev()).filter(|(_, read)| !**read) {
+        text.replace_range(range.clone(), "");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn lib(n: &str) -> bool {
         matches!(n, "dart" | "core" | "L$main" | "t$R" | "$length" | "K0$abc")
+    }
+
+    /// What is left of `let c = 1;`, `let d = 2;` and `after`.
+    fn left(after: &str) -> String {
+        let mut text = format!("before(c); let c = 1; let d = 2; {after}");
+        let declarations = [(11..22, "c".to_string()), (22..33, "d".to_string())];
+        drop_unread(&mut text, &declarations);
+        text
+    }
+
+    #[test]
+    fn a_declaration_goes_when_nothing_after_it_has_its_name() {
+        assert_eq!(left("f(c$1, $c, cc, é);"), "before(c); f(c$1, $c, cc, é);");
+        for read in [
+            "c",
+            "f(c)",
+            "() => c",
+            "gbind(c, T)",
+            "[...c]",
+            "`x${c}`",
+            "éc;c",
+        ] {
+            let kept = format!("before(c); let c = 1; {read}");
+            assert_eq!(left(read), kept, "{read}");
+        }
+        assert_eq!(left("f(d)"), "before(c); let d = 2; f(d)");
+        assert_eq!(left("f(d, c)"), "before(c); let c = 1; let d = 2; f(d, c)");
     }
 
     #[test]

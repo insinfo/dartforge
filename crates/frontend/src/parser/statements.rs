@@ -39,7 +39,7 @@
 //! [`StmtKind::Function`] have no field for it; and
 //! `for (var (a, b) = e; ...; ...)` (a pattern declaration as the classic
 //! initializer) does not fit in [`ForInit`] and produces an error.
-use super::{ForHeader, PResult, ParseError, Parser};
+use super::{ForHeader, MAX_NESTED, PResult, ParseError, Parser};
 use crate::ast::{
     Annotation, CatchClause, Expr, ExprKind, ForInTarget, ForInit, Function, FunctionKind, Stmt,
     StmtId, StmtKind, SwitchCase, TypeId, Variable, VariableList,
@@ -50,8 +50,10 @@ use dartforge_diagnostics::{Span, codes};
 impl<'s, 'i> Parser<'s, 'i> {
     /// Full `statement`, with labels.
     pub(crate) fn parse_statement(&mut self) -> PResult<StmtId> {
-        self.enter()?;
+        self.enter_below(self.statement_depth, MAX_NESTED)?;
+        self.statement_depth += 1;
         let result = self.parse_statement_inner();
+        self.statement_depth -= 1;
         self.leave();
         result
     }
@@ -1392,7 +1394,7 @@ impl<'s, 'i> Parser<'s, 'i> {
     pub(crate) fn speculate<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let pos = self.pos;
         let splices = self.splices.len();
-        let depth = self.depth;
+        let depth = (self.depth, self.expression_depth, self.statement_depth);
         let diagnostics = self.diagnostics.len();
         let exprs = self.ast.exprs.len();
         let stmts = self.ast.stmts.len();
@@ -1407,7 +1409,7 @@ impl<'s, 'i> Parser<'s, 'i> {
         let result = f(self);
         self.undo_splices(splices);
         self.pos = pos;
-        self.depth = depth;
+        (self.depth, self.expression_depth, self.statement_depth) = depth;
         self.diagnostics.truncate(diagnostics);
         self.ast.exprs.truncate(exprs);
         self.ast
@@ -1775,9 +1777,10 @@ mod tests {
 
     #[test]
     fn depth_limit() {
-        let depth = super::super::MAX_DEPTH as usize + 10;
-        let src = format!("{}{}", "{".repeat(depth), "}".repeat(depth));
-        let out = stmt(&src);
+        let blocks = |n: usize| stmt(&format!("{}{}", "{".repeat(n), "}".repeat(n)));
+        let out = blocks(super::super::MAX_NESTED as usize);
+        assert!(out.result.is_ok() && out.diagnostics.is_empty());
+        let out = blocks(super::super::MAX_NESTED as usize + 1);
         assert!(out.result.is_ok());
         assert_eq!(out.diagnostics.len(), 1);
         assert!(

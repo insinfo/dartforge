@@ -1485,7 +1485,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// Whether `code` is the tear-off of a constructor or of a function that a
     /// library, a class or an extension declares.
-    fn is_constant_tear_off(&self, code: &str) -> bool {
+    pub(crate) fn is_constant_tear_off(&self, code: &str) -> bool {
         use crate::module::TEAR_OFF_NAME;
         code.starts_with(TEAR_OFF_NAME)
             || code.starts_with("(K") && code.contains(TEAR_OFF_NAME)
@@ -9211,7 +9211,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     format!("new {tref}.{tjs}({})", arg_js.join(", "))
                 };
                 let call = if is_const {
-                    self.const_slot(format!("dart.const({call})"))
+                    self.constant_object(tclass, call)
                 } else {
                     call
                 };
@@ -9230,11 +9230,23 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             format!("new {cls_ref}.{jsname}({})", arg_js.join(", "))
         };
         let call = if is_const {
-            self.const_slot(format!("dart.const({call})"))
+            self.constant_object(class, call)
         } else {
             call
         };
         (Js::prim(call), ty)
+    }
+
+    /// The canonical constant of `class` that `call` creates.
+    fn constant_object(&mut self, class: ClassId, call: String) -> String {
+        let library = self.ctx.lib_of_class(class);
+        if self.ctx.production() || !self.ctx.libs[library.0 as usize].is_sdk {
+            return self.const_slot(format!("dart.const({call})"));
+        }
+        self.m.note_sdk_object(self.lib);
+        let name = crate::module::SDK_OBJECT_NAME;
+        let generic = !self.ctx.class_params[class.0 as usize].is_empty();
+        format!("{name}({call}{})", if generic { ", true" } else { "" })
     }
 
     /// Target of `factory C.x(...) = D.y;`.

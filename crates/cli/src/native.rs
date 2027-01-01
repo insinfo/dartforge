@@ -6,6 +6,9 @@
 #![cfg_attr(not(feature = "native"), allow(unused))]
 use std::{fs, path::PathBuf};
 
+#[cfg(feature = "native")]
+use crate::failure;
+
 type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 #[cfg(not(feature = "native"))]
@@ -185,6 +188,11 @@ fn dart_flags(optimize: bool, enable_asserts: bool) -> dartforge_emit_native::Da
 /// instead of accepted and ignored, because silently not doing what the flag
 /// says is worse than not having the flag.
 pub fn aot(args: &[std::ffi::OsString]) -> Outcome {
+    compile_aot(args).map_err(failure::usage)
+}
+
+#[cfg(feature = "native")]
+fn compile_aot(args: &[std::ffi::OsString]) -> Outcome {
     // The CLI option selects ARC; an inherited environment does not change the default.
     set_memory_policy("tracing")?;
     set_subsystem("console")?;
@@ -316,6 +324,7 @@ pub fn aot(args: &[std::ffi::OsString]) -> Outcome {
 
     // Large stack: the lowering recurses over the AST and real programs
     // overflow the main thread's default 8 MiB stack.
+    let entry = input.clone();
     std::thread::Builder::new()
         .stack_size(1 << 30)
         .spawn(move || {
@@ -339,14 +348,20 @@ pub fn aot(args: &[std::ffi::OsString]) -> Outcome {
                     .map_err(|e| e.to_string())
             })
         })
-        .map_err(|e| e.to_string())?
+        .map_err(failure::internal)?
         .join()
-        .map_err(|_| "the AOT compilation aborted".to_string())??;
+        .unwrap_or_else(|_| Err("the AOT compilation aborted".to_string()))
+        .map_err(|e| failure::compilation(&entry, e))?;
     Ok(())
 }
 
 #[cfg(feature = "native")]
-pub fn run_compile_native(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run_compile_native(args: &[std::ffi::OsString]) -> Outcome {
+    compile_native(args).map_err(failure::usage)
+}
+
+#[cfg(feature = "native")]
+fn compile_native(args: &[std::ffi::OsString]) -> Outcome {
     set_memory_policy("tracing")?;
     set_subsystem("console")?;
     use dartforge_elements::sdk::LanguageOptions;
@@ -536,9 +551,10 @@ pub fn run_compile_native(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std
                     .map_err(|e| e.to_string())
             })
         })
-        .map_err(|e| e.to_string())?
+        .map_err(failure::internal)?
         .join()
-        .map_err(|_| "the native compilation aborted".to_string())??;
+        .unwrap_or_else(|_| Err("the native compilation aborted".to_string()))
+        .map_err(|e| failure::compilation(&input, e))?;
 
     Ok(())
 }
@@ -560,7 +576,12 @@ const NATIVE_ONLY_OPTIONS: [&str; 5] = [
 /// the counterpart of `dart compile wasm`. The destination was selected before
 /// (`select_destination`); the pipeline is `compile-native`'s, without the
 /// options of a native executable.
-pub fn run_compile_wasm(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run_compile_wasm(args: &[std::ffi::OsString]) -> Outcome {
+    compile_wasm(args).map_err(failure::usage)
+}
+
+#[cfg(feature = "native")]
+fn compile_wasm(args: &[std::ffi::OsString]) -> Outcome {
     let usage = "usage: dartforge compile-wasm <input.dart> -o <module.wasm> [--optimize] [--enable-asserts] [--debug] [--timings] [--exceptions check|tables] [--sdk <lib>] [--packages <package_config.json>] [--dartforge-contracts verify|ignore] [-Dname=value] [--language-version x.y] [--enable-experiment=a,b]
        dartforge compile-wasm <input.dart> --emit-ir -o <output.ll> [--digest] [...]
   WebAssembly over a 32-bit linear memory with DartForge's own collector, no
@@ -589,7 +610,7 @@ pub fn run_compile_wasm(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::
     if !args.iter().any(|a| a == "--optimize") {
         args.push("--optimize".into());
     }
-    run_compile_native(&args)
+    compile_native(&args)
 }
 
 #[cfg(feature = "native")]
@@ -626,6 +647,7 @@ fn emit_native_ir(command: IrEmission) -> Outcome {
         contracts,
         flags,
     } = command;
+    let entry = input.clone();
     let ir = std::thread::Builder::new()
         .stack_size(1 << 30)
         .spawn(move || {
@@ -646,15 +668,19 @@ fn emit_native_ir(command: IrEmission) -> Outcome {
                 dartforge_emit_native::emit_ir_with_flags(&input, &options, flags)
             })
         })
-        .map_err(|e| e.to_string())?
+        .map_err(failure::internal)?
         .join()
-        .map_err(|_| "the LLVM IR emission aborted".to_string())??;
+        .unwrap_or_else(|_| Err("the LLVM IR emission aborted".to_string()))
+        .map_err(|e| failure::compilation(&entry, e))?;
     if timings {
         eprintln!("--- Native Emission Timings ---");
         ir.print_times();
     }
     if let Some(out) = out {
-        fs::write(&out, &ir.text).map_err(|e| format!("failed to write {}: {e}", out.display()))?;
+        let unwritten = |path: &std::path::Path, e| {
+            failure::compilation(&entry, format!("failed to write {}: {e}", path.display()))
+        };
+        fs::write(&out, &ir.text).map_err(|e| unwritten(&out, e))?;
         let mut report = ir.contracts.json().clone();
         report["artifact"] = serde_json::json!({
             "kind": "llvm_ir", "path": out.display().to_string(),
@@ -662,7 +688,7 @@ fn emit_native_ir(command: IrEmission) -> Outcome {
         });
         let manifest = dartforge_emit_native::contracts::manifest_path(&out);
         fs::write(&manifest, serde_json::to_vec_pretty(&report)?)
-            .map_err(|e| format!("failed to write {}: {e}", manifest.display()))?;
+            .map_err(|e| unwritten(&manifest, e))?;
     }
     if digest {
         let r = dartforge_emit_native::summary::IrSummary::of(&ir.text);

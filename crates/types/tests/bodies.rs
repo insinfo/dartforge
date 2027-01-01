@@ -3772,12 +3772,21 @@ fn diagnostics_in_mode(
     let (mut outline, _) = resolve_outline(&prog, &interner, &mut table, &core);
     let entry = prog.entry.expect("the entry library");
     // As the native compiler: the entry library's bodies, with its locals.
-    let (bodies, mut diags) = dartforge_types::infer_library_bodies_with_locals(
+    let (mut bodies, mut diags) = dartforge_types::infer_library_bodies_with_locals(
         &prog,
         &interner,
         &mut table,
         &core,
         &mut outline,
+        &[entry],
+    );
+    dartforge_types::const_eval::infer_sdk_constants(
+        &prog,
+        &interner,
+        &mut table,
+        &core,
+        &mut outline,
+        &mut bodies,
         &[entry],
     );
     let constants = dartforge_types::const_eval::verify(
@@ -3929,8 +3938,8 @@ fn type_literals_with_arguments_have_their_own_value() {
 
 #[test]
 fn a_constant_that_is_not_known_is_neither_equal_nor_different() {
-    // The evaluator does not know the constants of the SDK (`Duration.zero`,
-    // `utf8`): what depends on one of them stays open.
+    // Constants of the SDK inside others (`Duration.zero`, `utf8`), which the
+    // evaluator may not know.
     let declarations = "import 'dart:convert';
         class W { final Object? a; const W(this.a); }
         enum Pace {
@@ -3978,6 +3987,56 @@ fn a_constant_that_is_not_known_is_neither_equal_nor_different() {
         let diags = constant_diagnostics_of(&source).unwrap();
         assert!(code_names(&diags).contains(&code), "{refused}: {diags:?}");
     }
+}
+
+#[test]
+fn constants_of_the_sdk_have_their_values() {
+    let declarations = "import 'dart:convert';
+        import 'dart:math';
+        class W { final Object? a; const W(this.a); }
+        class Short {
+          final Duration length;
+          const Short(this.length)
+              : assert(identical(length, Duration.zero) || identical(length, const Duration(seconds: 1)));
+        }";
+    let accepted = format!(
+        "{declarations}
+        const once = Duration.millisecondsPerSecond == 1000 ? 'thousand' : 1 ~/ 0;
+        void main() {{
+          print(const {{W(Duration.zero), W(Duration(seconds: 1)), W(utf8), W(latin1), W(pi), W(3)}});
+          print(const [Short(Duration()), Short(Duration(milliseconds: 1000))]);
+          print(once);
+        }}"
+    );
+    let Some(diags) = constant_diagnostics_of(&accepted) else {
+        return;
+    };
+    assert!(diags.is_empty(), "{diags:?}");
+    for pair in [
+        "W(Duration.zero), W(Duration())",
+        "W(Duration(seconds: 1)), W(Duration(milliseconds: 1000))",
+        "W(utf8), W(Utf8Codec())",
+        "W(double.infinity), W(1 / 0)",
+        "W(double.nan), W(0 / 0)",
+        "W(unicodeBomCharacterRune), W(0xFEFF)",
+        "W(Point(1, 2)), W(Point<int>(1, 2))",
+        "W(Duration.secondsPerDay), W(86400)",
+        "W(Object()), W(Object())",
+    ] {
+        let source = format!("{declarations} void main() {{ print(const {{{pair}}}); }}");
+        let diags = constant_diagnostics_of(&source).unwrap();
+        assert!(
+            code_names(&diags).contains(&"equal_elements_in_const_set"),
+            "{pair}: {diags:?}"
+        );
+    }
+    let source =
+        format!("{declarations} void main() {{ print(const Short(Duration(seconds: 2))); }}");
+    let diags = constant_diagnostics_of(&source).unwrap();
+    assert!(
+        code_names(&diags).contains(&"const_eval_throws_exception"),
+        "{diags:?}"
+    );
 }
 
 #[test]
