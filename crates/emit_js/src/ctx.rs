@@ -208,6 +208,8 @@ struct EmissionFacts {
     field_writes: std::sync::OnceLock<crate::field_writes::Writes>,
     /// [`Ctx::late_once`], computed on first use.
     late_once: std::sync::OnceLock<rustc_hash::FxHashSet<VariableId>>,
+    /// [`Ctx::unit_facts`], one entry per unit, computed on first use.
+    unit_facts: std::sync::OnceLock<Box<[std::sync::OnceLock<crate::body::UnitFacts>]>>,
     /// [`Ctx::setter_stubs`], computed on first use.
     setter_stubs: std::sync::OnceLock<crate::own_sdk::SetterStubs>,
     /// The answers of `accessor_inline::single_target`.
@@ -1119,6 +1121,17 @@ impl<'a> Ctx<'a> {
         self.emission
             .late_once
             .get_or_init(|| crate::late_once::compute(self))
+    }
+
+    /// What the emission asks about the whole `unit`.
+    pub(crate) fn unit_facts(&self, unit: UnitId) -> &crate::body::UnitFacts {
+        let units = self.emission.unit_facts.get_or_init(|| {
+            (0..self.program.units.len())
+                .map(|_| std::sync::OnceLock::new())
+                .collect()
+        });
+        units[unit.0 as usize]
+            .get_or_init(|| crate::body::UnitFacts::new(&self.program.unit(unit).ast))
     }
 
     /// The inherited setters that a class of the program checks before

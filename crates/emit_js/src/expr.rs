@@ -9461,6 +9461,14 @@ pub(crate) fn is_pure_operand(code: &str) -> bool {
     true
 }
 
+/// A JavaScript string literal without escapes.
+pub(crate) fn is_plain_string(code: &str) -> bool {
+    code.len() > 1
+        && code.starts_with('"')
+        && code.ends_with('"')
+        && !code[1..code.len() - 1].contains(['"', '\\'])
+}
+
 pub fn is_simple(code: &str) -> bool {
     // `\u{1}` delimits the placeholder of a hoisted read of a final field
     // of `this` (`crate::accessor_inline`), which becomes a name or
