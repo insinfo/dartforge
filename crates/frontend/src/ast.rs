@@ -412,6 +412,24 @@ pub struct ExtensionTypeDecl {
     pub members: Vec<MemberId>,
 }
 
+impl ExtensionTypeDecl {
+    /// The name under which the primary constructor is looked up: the empty one for
+    /// `extension type E(int x)` and for `extension type E.new(int x)`, which declare the same
+    /// constructor. `None` when `names` has no empty name.
+    pub fn constructor_key(&self, names: &dartforge_intern::Interner) -> Option<SymbolId> {
+        constructor_key(self.constructor, names)
+    }
+}
+
+/// The name under which a constructor declared as `C` or `C.name` is looked up: the empty one for
+/// `C` and for `C.new`. `None` when `names` has no empty name.
+pub fn constructor_key(name: Option<Name>, names: &dartforge_intern::Interner) -> Option<SymbolId> {
+    match name {
+        Some(n) if names.resolve(n.sym) != "new" => Some(n.sym),
+        _ => names.lookup(""),
+    }
+}
+
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct TypedefDecl {
     pub name: Name,

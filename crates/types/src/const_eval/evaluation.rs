@@ -2682,10 +2682,9 @@ impl<'a> Engine<'a> {
     }
 
     /// The extension type whose primary constructor `e` tears off (`X.new`),
-    /// which is not an element and stays unresolved. Only for a compiler: a
-    /// constant for the CFE, not for the analyzer.
+    /// which is not an element and stays unresolved.
     pub fn extension_primary_tearoff(&self, u: UnitId, e: ExprId) -> Option<ClassId> {
-        if !self.table.for_compile || self.resolved(u, e).is_some() {
+        if self.resolved(u, e).is_some() {
             return None;
         }
         let a = self.ast(u);
@@ -2764,12 +2763,11 @@ impl<'a> Engine<'a> {
         is_prefix && self.deferred_prefix(u, root)
     }
 
-    /// The class that `r` names; for a compiler, also through a `typedef` of an
-    /// extension type.
+    /// The class that `r` names, also through a `typedef` of an extension type.
     fn extension_type_named(&self, r: &Resolved) -> Option<ClassId> {
         match r {
             Resolved::Element(Element::Class(k)) => Some(*k),
-            Resolved::Element(Element::Typedef(t)) if self.table.for_compile => {
+            Resolved::Element(Element::Typedef(t)) => {
                 match self
                     .table
                     .get(self.outline.typedefs[t.0 as usize].target_type)
@@ -3170,13 +3168,9 @@ impl<'a> Engine<'a> {
         let ast::DeclKind::ExtensionType(et) = &self.ast(d.unit).decl(d.decl).kind else {
             return None;
         };
-        let of_primary = match (the_name, et.constructor) {
-            (None, None) => true,
-            (Some(n), Some(c)) => n == c.sym,
-            (Some(n), None) => self.interner.resolve(n) == "new",
-            (None, Some(_)) => false,
-        };
-        of_primary.then_some(et)
+        let written = the_name.filter(|n| self.interner.resolve(*n) != "new");
+        let key = written.or_else(|| self.interner.lookup(""));
+        (et.constructor_key(self.interner) == key).then_some(et)
     }
 
     /// The creation through the primary constructor of extension type `k`

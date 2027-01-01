@@ -493,8 +493,7 @@ impl Verifier<'_, '_> {
         let d = program.class(class).decl?;
         match &program.unit(d.unit).ast.decl(d.decl).kind {
             ast::DeclKind::ExtensionType(et) => {
-                let written = et.constructor.map(|n| n.sym);
-                (written.or_else(|| self.m.interner.lookup("")) == Some(name)).then_some(et.const_)
+                (et.constructor_key(self.m.interner) == Some(name)).then_some(et.const_)
             }
             _ => None,
         }
