@@ -5919,27 +5919,42 @@ fn warn_member_without_setter(
     }
 }
 
-fn save_compound_extension(
+/// An accessor of a compound target, with the type arguments of its extension.
+type Accessor = (Resolved, Box<[TypeId]>);
+
+/// The accessor that the resolution of `target` has now.
+fn recorded_accessor(inf: &BodyInferrer<'_>, cx: &Body, target: ExprId) -> Option<Accessor> {
+    let unit = &inf.body_types.units[cx.unit.0 as usize];
+    let args = unit.extension_arguments.get(&target);
+    Some((
+        unit.get_resolved(target)?.clone(),
+        args.cloned().unwrap_or_default(),
+    ))
+}
+
+/// Keeps `other`, the accessor that the resolution of the compound target does
+/// not have, when an extension or an extension type declares one of the two
+/// (`UnitBodyTypes::compound_extension_members`).
+fn save_compound_accessor(
     inf: &mut BodyInferrer<'_>,
     cx: &Body,
     target: ExprId,
-    member: Option<&InterfaceMember>,
+    other: Option<Accessor>,
 ) {
     let unit = &mut inf.body_types.units[cx.unit.0 as usize];
-    let resolved = member
-        .map(|m| &m.resolved)
-        .or_else(|| unit.get_resolved(target));
-    let Some(resolved) = resolved.filter(|r| r.is_extension_member(inf.program)) else {
-        unit.compound_extension_members.remove(&target);
-        return;
-    };
-    let args = member
-        .map(|m| &m.extension_arguments)
-        .or_else(|| unit.extension_arguments.get(&target))
-        .cloned()
-        .unwrap_or_default();
-    unit.compound_extension_members
-        .insert(target, (resolved.clone(), args));
+    let resolved = unit.get_resolved(target);
+    let kept = other.filter(|(other, _)| {
+        other.is_extension_member(inf.program)
+            || resolved.is_some_and(|r| r.is_extension_member(inf.program))
+    });
+    match kept {
+        Some(other) => {
+            unit.compound_extension_members.insert(target, other);
+        }
+        None => {
+            unit.compound_extension_members.remove(&target);
+        }
+    }
 }
 
 /// Keeps the type read from the target of the compound assignment, `++` or
@@ -5982,8 +5997,9 @@ fn read_for_write(
                 }
                 _ => {
                     let read = identifier(inf, cx, tgt, n);
-                    save_compound_extension(inf, cx, tgt, None);
+                    let getter = recorded_accessor(inf, cx, tgt);
                     let write = name_write_type(inf, cx, tgt, n);
+                    save_compound_accessor(inf, cx, tgt, getter);
                     (read, write, None)
                 }
             }
@@ -5995,7 +6011,7 @@ fn read_for_write(
         } => {
             let (target, name, null_aware) = (*target, *name, *null_aware);
             let (read, short_circuit_read) = property(inf, cx, tgt, target, name, null_aware);
-            save_compound_extension(inf, cx, tgt, None);
+            let getter = recorded_accessor(inf, cx, tgt);
             let recv_read = inf.body_types.units[cx.unit.0 as usize]
                 .get_type(target)
                 .map(|t| {
@@ -6013,6 +6029,7 @@ fn read_for_write(
                 &mut short_circuit,
                 recv_read,
             );
+            save_compound_accessor(inf, cx, tgt, getter);
             *short_circuit_out = short_circuit_read || short_circuit;
             record_type(inf, cx, tgt, read);
             (read, write, None)
@@ -6045,7 +6062,8 @@ fn read_for_write(
                     .and_then(|s| inf.explicit_extension_member(x, &args, s, false))
                 {
                     Some(m) => {
-                        save_compound_extension(inf, cx, tgt, Some(&m));
+                        let other = (m.resolved.clone(), m.extension_arguments.clone());
+                        save_compound_accessor(inf, cx, tgt, Some(other));
                         if let Some((p0, p1)) = parameters(inf, m.ty) {
                             takes = Some(p0);
                             write = p1;
@@ -6092,7 +6110,8 @@ fn read_for_write(
                     && let Search::Finding(m) = inf.lookup_member(cx.lib, r, op, false)
                     && let Some((p0, p1)) = parameters(inf, m.ty)
                 {
-                    save_compound_extension(inf, cx, tgt, Some(&m));
+                    let other = (m.resolved.clone(), m.extension_arguments.clone());
+                    save_compound_accessor(inf, cx, tgt, Some(other));
                     takes = Some(p0);
                     write = p1;
                 }
@@ -6331,6 +6350,7 @@ pub(crate) fn name_write_type(
                     if let Some(this) = cx.this_type
                         && let Search::Finding(m) = inf.lookup_member(cx.lib, this, n.sym, true)
                     {
+                        setter_of_extension_type(inf, cx, tgt, f, &m);
                         return m.ty;
                     }
                 }
@@ -6339,6 +6359,7 @@ pub(crate) fn name_write_type(
                 && let Some(this) = cx.this_type
                 && let Search::Finding(m) = inf.lookup_member(cx.lib, this, n.sym, true)
             {
+                setter_of_extension_type(inf, cx, tgt, f, &m);
                 return m.ty;
             }
             warn_member_without_setter(inf, n, f);
@@ -6398,6 +6419,26 @@ pub(crate) fn name_write_type(
             inf.core.dynamic_
         }
         _ => inf.core.dynamic_,
+    }
+}
+
+/// Records `setter`, found through the implicit `this`, as the member that the
+/// name `tgt` writes when the lexical scope gave `found`, a getter of an extension
+/// type: nothing else says which declaration is called, because an extension
+/// type is not in the object.
+fn setter_of_extension_type(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    tgt: ExprId,
+    found: dartforge_elements::model::FunctionElementId,
+    setter: &InterfaceMember,
+) {
+    let fe = inf.program.function(found);
+    let in_extension_type = fe.class.is_some_and(|c| {
+        inf.program.class(c).kind == dartforge_elements::model::ClassKind::ExtensionType
+    });
+    if in_extension_type && fe.kind != FunctionKind::Setter {
+        resolve_member(inf, cx, tgt, setter);
     }
 }
 

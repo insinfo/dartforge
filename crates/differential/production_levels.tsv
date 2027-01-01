@@ -89,3 +89,4 @@
 3	1013_await_whose_continuation_is_cast	dynamic-call argument check	the continuation of the `await` takes any value, as in dart2js: its cast to a function of anything no longer throws `TypeError`, and the code after it runs
 3	699_checks_of_inlined_members	implicit downcast	a `dynamic` value read or written as another type by a getter, a setter, a method, a closure or an index is no longer checked
 3	700_dynamic_values_in_every_place	implicit downcast	the implicit conversion of a `dynamic` value is no longer checked; the explicit casts, the patterns and the tests still are
+3	1107_checks_of_a_compound_write_with_two_accessors	parameter check	a value of another type given by a compound write to an accessor of a class through an extension type no longer throws `TypeError`, and the value stays; the `dynamic` index of `w[index] += 'z'` is no longer checked either

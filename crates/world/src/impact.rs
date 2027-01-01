@@ -2382,6 +2382,11 @@ fn expr(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
             m.visit_type(t);
         }
         if let Some((r, _)) = u.compound_extension_members.get(&id) {
+            // The `[]=` of an index is called on what is before the `[`.
+            let receiver = match &ast.expr(id).kind {
+                ExprKind::Index { target, .. } => receiver_class(m, ctx, *target),
+                _ => receiver,
+            };
             apply_resolved(m, r, receiver);
         }
         if let Some(r) = u.get_resolved(id)

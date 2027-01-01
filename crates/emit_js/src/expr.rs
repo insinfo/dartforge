@@ -1405,6 +1405,32 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             .map(|(r, _)| r)
     }
 
+    /// The extension type's accessor that `compound_member` is, and `Some(None)`
+    /// when it is a member of an ordinary class. An `external` one counts when the
+    /// accessor of the target has a body: it may be of another extension type.
+    /// `None` when none is recorded, or when both are JavaScript.
+    fn other_ext_type_accessor(&self, target: ExprId) -> Option<Option<(ClassId, MemberRef)>> {
+        let other = self.compound_member(target)?;
+        if let Some(own) = self.resolved_ext_type_member(other) {
+            return Some(Some(own));
+        }
+        if !other.is_extension_member(self.ctx.program) {
+            return Some(None);
+        }
+        let Resolved::Member { class, member, .. } = other else {
+            return None;
+        };
+        self.ext_type_member(target)?;
+        Some(Some((*class, *member)))
+    }
+
+    /// An extension type declares one of the two accessors of the compound
+    /// target `target`, at least.
+    fn compound_on_ext_type(&self, target: ExprId) -> bool {
+        self.ext_type_member(target).is_some()
+            || self.other_ext_type_accessor(target).flatten().is_some()
+    }
+
     fn compound_extension(&self, target: ExprId) -> Option<ExtensionAccess> {
         match self.compound_member(target)? {
             Resolved::ExtensionMember { extension, .. } => {
@@ -5752,6 +5778,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// The type of the `dynamic` index that the `[]=` of an accessor of the object
+    /// takes in `recv[index] op= v`: that of the signature chosen by the common
+    /// inference, which records it when it is not `read`, the one of `[]`.
+    fn index_write_ty(&self, index: ExprId, recv_ty: &Ty, read: Option<&Ty>) -> Option<Ty> {
+        let unit = self.ctx.bodies.units.get(self.unit.0 as usize)?;
+        match unit.index_write_types.get(&index) {
+            Some(&write) => self
+                .common_ty_in_scope(write)
+                .or_else(|| self.index_operand_ty(recv_ty, "[]=")),
+            None => read.cloned(),
+        }
+    }
+
     /// The type that the write of `recv[index] op= v` converts the index to
     /// again: a `dynamic` index was only converted to what `[]` takes, `read`.
     /// `write` is what `[]=` takes.
@@ -7862,6 +7901,70 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         Some((binding.getter?, self.name(sym).to_string()))
     }
 
+    /// The write of `recv.name op= v` through the member of the object, or of
+    /// the extension that applies to it.
+    fn compound_property_write(
+        &mut self,
+        target: ExprId,
+        recv_e: ExprId,
+        recv: &str,
+        recv_ty: &Ty,
+        name: &str,
+        v: &Js,
+    ) -> Js {
+        let this = Js::prim(recv);
+        if recv_ty.is_dynamic()
+            || self
+                .access_member(Some(target), recv_ty, name, true)
+                .is_none()
+        {
+            // An extension's setter (the read already went through its getter,
+            // `emit_member_get`), as in a simple assignment.
+            if let Some((ext, fid, subst)) = self.find_extension_member(recv_ty, name, true) {
+                return self.extension_set(ext, fid, &subst, &this, v, &Ty::Dynamic);
+            }
+            return self.dynamic_property(&this, name, Some(v));
+        }
+        if let Some(js) = self.inline_setter(&this, recv_ty, name, v) {
+            return js;
+        }
+        if let Some(js) = self.checked_field_write(Some(recv_e), &this, recv_ty, name, v) {
+            return js;
+        }
+        let access = self.member_access(recv_ty, name, true);
+        Js::new(format!("{recv}{access} = {}", v.at(P_ASSIGN)), P_ASSIGN)
+    }
+
+    /// The write of `recv[index] op= v` through the operator of the object, or
+    /// of the extension chosen (`forced_ext`). `cast` is the type that the index
+    /// is converted to again.
+    fn compound_index_write(
+        &mut self,
+        recv: &str,
+        recv_ty: &Ty,
+        index: &str,
+        cast: &Option<Ty>,
+        discarded: bool,
+        v: &Js,
+    ) -> Js {
+        let recv = Js::prim(recv);
+        let idx = Js::prim(index);
+        let Some(to) = cast else {
+            return self.emit_index_set(&recv, recv_ty, &idx, v);
+        };
+        // An argument of the call, and so before the value; a value that is used
+        // was computed before the call.
+        let idx = self.as_cast(&idx, to);
+        if discarded {
+            return self.emit_index_set(&recv, recv_ty, &idx, v);
+        }
+        let t = self.temp();
+        let kept = Js::prim(t.clone());
+        let set = self.emit_index_set_with(&recv, recv_ty, &idx, &kept, true);
+        let code = format!("{t} = {}, {}, {t}", v.at(P_ASSIGN), set.code);
+        Js::new(code, P_COMMA).paren()
+    }
+
     fn emit_compound_inner(
         &mut self,
         target: ExprId,
@@ -7875,10 +7978,20 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let t = self.expr(target);
         let (read, read_ty, write): (Js, Ty, AssignmentWriter<'m, 'a>) = match &t.kind {
             ExprKind::Identifier(_) | ExprKind::Parenthesized(_) => {
-                let extension_read = self
-                    .compound_member(target)
-                    .and_then(|r| self.resolved_ext_type_member(r))
-                    .map(|(c, m)| self.ext_type_read(&Js::prim("$this"), None, c, m));
+                let this = Js::prim("$this");
+                let extension_read = match (self.other_ext_type_accessor(target), &t.kind) {
+                    (Some(Some((c, m))), _) => Some(self.ext_type_read(&this, None, c, m)),
+                    // The extension type's setter, and the getter of a type that
+                    // it implements.
+                    (Some(None), ExprKind::Identifier(name))
+                        if self.ext_type_member(target).is_some() =>
+                    {
+                        let ty = self.extension_this.clone().unwrap_or(Ty::Dynamic);
+                        let name = self.name(name.sym).to_string();
+                        Some(self.emit_member_get(&this, &ty, &name, None))
+                    }
+                    _ => None,
+                };
                 let (r, rt) = match extension_read.or_else(|| self.compound_getter(target)) {
                     Some(read) => read,
                     None => self.emit_expr(target, None),
@@ -7895,43 +8008,39 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 target: recv,
                 name,
                 null_aware,
-            } if self.ext_type_member(target).is_some() => {
+            } if self.compound_on_ext_type(target) => {
                 // Extension type getter and setter: the receiver is evaluated once.
-                let Some((owner, member)) = self.ext_type_member(target) else {
-                    unreachable!()
-                };
+                // One of the two may be of a type that the extension type
+                // implements, and that one is the object's.
+                let written = self.ext_type_member(target);
                 let n = self.name(name.sym).to_string();
                 let recv_e = *recv;
-                let (rjs, _, guards) = self.emit_target(recv_e);
+                let (rjs, rty, guards) = self.emit_target(recv_e);
                 self.compound_guards.extend(guards);
+                let rty = if *null_aware { rty.non_null() } else { rty };
                 let recv_js = self.compound_receiver(rjs, *null_aware);
-                let (read_owner, getter) = self
-                    .compound_member(target)
-                    .and_then(|r| self.resolved_ext_type_member(r))
-                    .unwrap_or((owner, member));
-                let (r, rt) = self.ext_type_read(
-                    &Js::prim(recv_js.clone()),
-                    Some(recv_e),
-                    read_owner,
-                    getter,
-                );
-                let setter = self.ext_type_setter(owner, &n);
+                let this = Js::prim(recv_js.clone());
+                let read = self.other_ext_type_accessor(target).unwrap_or(written);
+                let (r, rt) = match read {
+                    Some((c, getter)) => self.ext_type_read(&this, Some(recv_e), c, getter),
+                    None => self.emit_member_get(&this, &rty, &n, None),
+                };
                 (
                     r,
                     rt,
-                    Box::new(move |s: &mut Self, v: &Js| match setter {
-                        Some(f) => {
-                            s.ext_type_write(
-                                &Js::prim(recv_js.clone()),
-                                Some(recv_e),
-                                owner,
-                                f,
-                                v,
-                                &Ty::Dynamic,
-                            )
-                            .0
+                    Box::new(move |s: &mut Self, v: &Js| {
+                        let Some((owner, _)) = written else {
+                            return s
+                                .compound_property_write(target, recv_e, &recv_js, &rty, &n, v);
+                        };
+                        match s.ext_type_setter(owner, &n) {
+                            Some(f) => {
+                                let recv = Js::prim(recv_js.clone());
+                                s.ext_type_write(&recv, Some(recv_e), owner, f, v, &Ty::Dynamic)
+                                    .0
+                            }
+                            None => v.clone(),
                         }
-                        None => v.clone(),
                     }),
                 )
             }
@@ -7939,47 +8048,54 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 target: recv,
                 index,
                 null_aware,
-            } if self.ext_type_member(target).is_some() => {
-                // `x[i] op= v` with an extension type's `[]`/`[]=`.
-                let Some((owner, _)) = self.ext_type_member(target) else {
-                    unreachable!()
-                };
+            } if self.compound_on_ext_type(target) => {
+                // `x[i] op= v` with an extension type's `[]`/`[]=`. One of the two
+                // may be of a type that the extension type implements, and that
+                // one is the object's.
                 let recv_e = *recv;
-                let (rjs, _, guards) = self.emit_target(recv_e);
+                let (rjs, rty, guards) = self.emit_target(recv_e);
                 self.compound_guards.extend(guards);
+                let rty = if *null_aware { rty.non_null() } else { rty };
                 let recv_js = self.compound_receiver(rjs, *null_aware);
-                let read_op = self.ext_type_operator_fn(owner, "[]");
-                let (write_owner, write_op) = match self
-                    .compound_member(target)
-                    .and_then(|r| self.resolved_ext_type_member(r))
-                {
-                    Some((c, MemberRef::Function(f))) => (c, Some(f)),
-                    _ => (owner, self.ext_type_operator_fn(owner, "[]=")),
+                let operator = |s: &Self, owner: ClassId, op: &str| {
+                    s.ext_type_operator_fn(owner, op).map(|f| (owner, f))
                 };
-                let ctx_i = read_op.and_then(|f| self.ext_type_param(Some(recv_e), owner, f, 0));
+                let read_owner = self.ext_type_member(target).map(|(c, _)| c);
+                let read_op = read_owner.and_then(|c| operator(self, c, "[]"));
+                let write_op = match self.other_ext_type_accessor(target) {
+                    Some(other) => other.and_then(|(c, _)| operator(self, c, "[]=")),
+                    None => read_owner.and_then(|c| operator(self, c, "[]=")),
+                };
+                // The signature of an accessor of the object is the one of the type
+                // that the extension type implements, recorded for a `dynamic`
+                // index, and not the one of the representation.
+                let ctx_i = match read_op {
+                    Some((c, f)) => self.ext_type_param(Some(recv_e), c, f, 0),
+                    None => self
+                        .common_operand_type(*index)
+                        .or_else(|| self.index_operand_ty(&rty, "[]")),
+                };
                 let (ijs, _) = self.emit_expr(*index, ctx_i.as_ref());
-                let written =
-                    write_op.and_then(|f| self.ext_type_param(Some(recv_e), write_owner, f, 0));
+                let written = match write_op {
+                    Some((c, f)) => self.ext_type_param(Some(recv_e), c, f, 0),
+                    None => self.index_write_ty(*index, &rty, ctx_i.as_ref()),
+                };
                 let cast = self.index_write_cast(*index, ctx_i, written);
                 // `x[i]++` gives the value read, and not the one written.
                 let discarded = !prefix || self.discarded_index_target == Some(target);
                 let idx_js = self.temp();
                 self.pending_prefix.push(format!("{idx_js} = {}", ijs.code));
+                let this = Js::prim(recv_js.clone());
+                let at = Js::prim(idx_js.clone());
                 let (r, rt) = match read_op {
-                    Some(f) => self.ext_type_operator(
-                        &Js::prim(recv_js.clone()),
-                        Some(recv_e),
-                        owner,
-                        f,
-                        &[Js::prim(idx_js.clone())],
-                    ),
-                    None => (Js::prim("null"), Ty::Dynamic),
+                    Some((c, f)) => self.ext_type_operator(&this, Some(recv_e), c, f, &[at]),
+                    None => self.emit_index_get(&this, &rty, &at, Some(target)),
                 };
                 (
                     r,
                     rt,
                     Box::new(move |s: &mut Self, v: &Js| match write_op {
-                        Some(f) => {
+                        Some((write_owner, f)) => {
                             let t = s.temp();
                             let assign = Js::new(format!("{t} = {}", v.at(P_ASSIGN)), P_ASSIGN);
                             let mut idx = Js::prim(idx_js.clone());
@@ -8003,7 +8119,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             let first = first.map_or(String::new(), |a| format!("{}, ", a.code));
                             Js::new(format!("({first}{}, {t})", call.code), P_PRIMARY)
                         }
-                        None => v.clone(),
+                        None => {
+                            s.compound_index_write(&recv_js, &rty, &idx_js, &cast, discarded, v)
+                        }
                     }),
                 )
             }
@@ -8114,42 +8232,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                     );
                                 }
                             }
-                            if recv_ty2.is_dynamic()
-                                || s.access_member(Some(target), &recv_ty2, &n2, true)
-                                    .is_none()
-                            {
-                                // An extension's setter (the read already went
-                                // through its getter, `emit_member_get`), as in a
-                                // simple assignment.
-                                if let Some((ext, fid, subst)) =
-                                    s.find_extension_member(&recv_ty2, &n2, true)
-                                {
-                                    return s.extension_set(
-                                        ext,
-                                        fid,
-                                        &subst,
-                                        &Js::prim(recv_js.clone()),
-                                        v,
-                                        &Ty::Dynamic,
-                                    );
-                                }
-                                s.dynamic_property(&Js::prim(recv_js.clone()), &n2, Some(v))
-                            } else if let Some(js) =
-                                s.inline_setter(&Js::prim(recv_js.clone()), &recv_ty2, &n2, v)
-                            {
-                                js
-                            } else if let Some(js) = s.checked_field_write(
-                                Some(recv_e2),
-                                &Js::prim(recv_js.clone()),
-                                &recv_ty2,
-                                &n2,
-                                v,
-                            ) {
-                                js
-                            } else {
-                                let access = s.member_access(&recv_ty2, &n2, true);
-                                Js::new(format!("{recv_js}{access} = {}", v.at(P_ASSIGN)), P_ASSIGN)
-                            }
+                            s.compound_property_write(target, recv_e2, &recv_js, &recv_ty2, &n2, v)
                         }),
                     )
                 }
@@ -8188,22 +8271,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     rt,
                     Box::new(move |s: &mut Self, v: &Js| {
                         s.forced_ext = forced;
-                        let recv = Js::prim(recv_js.clone());
-                        let idx = Js::prim(idx_js.clone());
-                        let Some(to) = &cast else {
-                            return s.emit_index_set(&recv, &rty2, &idx, v);
-                        };
-                        // An argument of the call, and so before the value; a
-                        // value that is used was computed before the call.
-                        let idx = s.as_cast(&idx, to);
-                        if discarded {
-                            return s.emit_index_set(&recv, &rty2, &idx, v);
-                        }
-                        let t = s.temp();
-                        let kept = Js::prim(t.clone());
-                        let set = s.emit_index_set_with(&recv, &rty2, &idx, &kept, true);
-                        let code = format!("{t} = {}, {}, {t}", v.at(P_ASSIGN), set.code);
-                        Js::new(code, P_COMMA).paren()
+                        s.compound_index_write(&recv_js, &rty2, &idx_js, &cast, discarded, v)
                     }),
                 )
             }

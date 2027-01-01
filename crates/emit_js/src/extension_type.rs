@@ -410,6 +410,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     ) -> (Js, Ty) {
         let (targs, subst) = self.owner_type_args(receiver, owner);
         let fid = match member {
+            MemberRef::Variable(v) if self.ctx.is_js_var(v) => {
+                let name = self.name(self.ctx.program.variable(v).name).to_string();
+                return self.external_ext_type_read(recv, owner, &subst, &name);
+            }
             MemberRef::Variable(_) => return (recv.clone(), self.representation(owner, &subst)),
             MemberRef::Function(f) => f,
         };
@@ -429,13 +433,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
         let name = self.name(f.name).to_string();
         if self.ctx.is_js_member(fid) {
-            // The `external` getter of a setter with a body (a compound write).
-            let args = self.ctx.class_params[owner.0 as usize]
-                .iter()
-                .map(|p| subst.get(&p.id).cloned().unwrap_or(Ty::Dynamic))
-                .collect();
-            let ty = value_ty(self.ctx, owner, args);
-            return self.emit_member_get(recv, &ty, &name, None);
+            return self.external_ext_type_read(recv, owner, &subst, &name);
         }
         let support = self.class_ref(owner);
         match f.kind {
@@ -464,6 +462,23 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 &subst,
             ),
         }
+    }
+
+    /// The `external` getter, or field, `name` of the interop extension type
+    /// `owner`, read by a compound write through a setter with a body.
+    fn external_ext_type_read(
+        &mut self,
+        recv: &Js,
+        owner: ClassId,
+        subst: &HashMap<u32, Ty>,
+        name: &str,
+    ) -> (Js, Ty) {
+        let args = self.ctx.class_params[owner.0 as usize]
+            .iter()
+            .map(|p| subst.get(&p.id).cloned().unwrap_or(Ty::Dynamic))
+            .collect();
+        let ty = value_ty(self.ctx, owner, args);
+        self.emit_member_get(recv, &ty, name, None)
     }
 
     /// Tear-off of an extension type instance method: a closure that fixes the

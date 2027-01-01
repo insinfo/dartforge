@@ -719,3 +719,23 @@ fn a_redirecting_factory_takes_the_arguments_of_an_alias() {
         false,
     );
 }
+
+#[test]
+#[ignore = "requires the Dart 3.6.2 SDK and Node"]
+fn a_compound_write_goes_to_the_external_accessor() {
+    run_program(
+        include_str!("../../emit_js/tests/programs/compound_write_with_an_external_setter.dart"),
+        concat!(
+            "{\"slot\":41,\"value\":9,\"spot\":1}\n",
+            "{\"slot\":41,\"value\":9,\"spot\":51}\n",
+            "{\"slot\":42,\"value\":9,\"spot\":53}\n",
+            "{\"slot\":7,\"value\":9,\"spot\":9}\n",
+            "61 60 61\n",
+            "{\"slot\":59,\"value\":9,\"spot\":9}\n",
+            "value 60\nvalue 60\nvalue 60\n59 60\nvalue 60\nvalue 58\n",
+            "{\"slot\":59,\"value\":9,\"spot\":9}\n",
+            "[29,32]\n",
+        ),
+        false,
+    );
+}

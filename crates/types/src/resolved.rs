@@ -170,8 +170,10 @@ pub struct UnitBodyTypes {
     /// solved, which a backend reifies instead of matching the `on` type
     /// itself.
     pub extension_arguments: std::collections::HashMap<ast::ExprId, Box<[TypeId]>>,
-    /// The other extension accessor of a compound target: the read of a property
-    /// or the write of an index. Each accessor has its own declaring type.
+    /// The other accessor of a compound target, the read of a property or the
+    /// write of an index, when an extension or an extension type declares one of
+    /// the two. Each accessor has its own declaring type, which may be an
+    /// ordinary class that the extension type implements.
     pub compound_extension_members:
         std::collections::HashMap<ast::ExprId, (Resolved, Box<[TypeId]>)>,
     /// Instantiation of the extension selected for a pattern getter or operator.

@@ -626,6 +626,13 @@ impl<'a> Lower<'a> {
         if self.types.written_functions.contains_key(&e) {
             return refuse("converted result of an operator");
         }
+        // The accessor that the target does not resolve to may be the only one of
+        // an extension type.
+        if let Some((Resolved::Member { class, .. }, _)) =
+            self.types.compound_extension_members.get(&target)
+        {
+            self.supported_class(*class)?;
+        }
         let mut place = self.place(target, true)?;
         // The CFE takes the value of `++a[i]` as used wherever it stands
         // (`handleUnaryPrefixAssignmentOperator` passes no `voidContext`), so

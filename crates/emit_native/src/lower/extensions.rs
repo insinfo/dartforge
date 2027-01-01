@@ -113,12 +113,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// the call `e` invokes, is that of an extension type or of an extension of
     /// the program. Its receiver has the erased type of the representation, but
     /// the shortcuts for the members of a list, a number or an enum do not hold.
+    /// Nor for the target of a compound write whose other accessor is one.
     pub(super) fn accesses_extension(&self, ast: &ast::Ast, e: ast::ExprId) -> bool {
         let access = match &ast.expr(e).kind {
             ast::ExprKind::Call { target, .. } => *target,
             _ => e,
         };
         self.member_te(access).is_some()
+            || self.other_accessor(access).is_some()
             || matches!(
                 self.ctx.get_resolved(self.unit_id, access),
                 Some(dartforge_types::resolved::Resolved::ExtensionMember { member, .. })

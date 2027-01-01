@@ -134,6 +134,18 @@ pub enum Indexable {
     },
 }
 
+impl Indexable {
+    /// The representation of an element written directly, if any is.
+    fn written_as(self) -> Option<Type> {
+        match self {
+            Indexable::Typed(l) => Some(l.repr()),
+            Indexable::Core { write_op } => write_op,
+            Indexable::Simd { k, .. } => Some(k),
+            Indexable::AnyTyped { .. } => None,
+        }
+    }
+}
+
 /// A numeric typed list: the element type in the runtime (`TIPO_*` of
 /// `runtime/src/typed_data.rs`) and the C type of the element.
 #[derive(Debug, Clone, Copy)]
@@ -823,6 +835,34 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             },
             Type::I64,
         )
+    }
+
+    /// The value `v` of `target[i] = v`, of static type `ty` when it is known, may
+    /// be written by [`Self::store_indexed`], which converts it to the element of
+    /// `ix`. An extension type may show a list as one of a wider element
+    /// (`V(List<double> l) implements List<num>`): then the value has to be of the
+    /// element, by its representation or by its type, or a box that gives a scalar,
+    /// whose unboxing checks it. Any other goes to the `[]=` of the list, which
+    /// checks it: the conversion between scalars changes the value.
+    pub(super) fn stores_directly(
+        &self,
+        target: dartforge_frontend::ast::ExprId,
+        ty: Option<TypeId>,
+        v: &Operand,
+        ix: Indexable,
+    ) -> bool {
+        let wider = self
+            .ctx
+            .get_type_raw(self.unit_id, target)
+            .is_some_and(|t| matches!(self.ctx.table.get(t), T::ExtensionType { .. }));
+        let Some(element) = ix.written_as().filter(|_| wider) else {
+            return true;
+        };
+        let given = self.operand_type(v);
+        given == element
+            || (given == Type::Ref && !element.is_vector())
+            || ty.is_some_and(|t| self.repr(t) == element)
+            || (element.is_vector() && self.simd_type(ty) == Some(element))
     }
 
     /// `list[index] = value`. `false` when there is no fast path (the
