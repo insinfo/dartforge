@@ -127,6 +127,9 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP125 | dart2js | programa válido derruba o compilador | `continue` para o rótulo de um `case`, de dentro de um `try` do mesmo `switch`, com `finally` ou com `catch` | continua no 3.14.5 | — |
 | UP126 | dart2js | programa válido derruba o compilador | chamada dinâmica de um método genérico cujo limite é o parâmetro de tipo da classe, quando o método também é lido como valor | continua no 3.14.5 | — |
 | UP127 | VM | resultado errado sem aviso | `Map.identity`, `Set.identity` e `HashMap` recebidos numa mensagem de isolate não acham as próprias chaves | continua no 3.14.5 | — |
+| UP128 | dartdevc | laço sem fim | `continue` sem rótulo dentro de um `switch` que tem rótulo num `case`: o `switch` roda de novo, sem fim, em vez de o laço seguir | corrigido no 3.14.5 | — |
+| UP129 | dartdevc | resultado errado sem aviso | `continue` para o rótulo de um `case` cuja constante repete a de um `case` anterior vai para o anterior | continua no 3.14.5 | — |
+| UP130 | dartdevc | parada de programa válido | um `late` local anulável usado como variável de um `for-in` (`for (name in …)`) é lido como não inicializado | corrigido no 3.14.5 | — |
 
 ## Texto para as issues
 
@@ -2280,6 +2283,72 @@ void main() async {
 - **Actual:** The VM 3.6.2 and 3.14.5 print `[false, null, false]`.
 - **Notes:** The keys have no `hashCode` of their own. The same happens with `HashMap<Key, int>()`, and when the message goes to the isolate that sent it. A map literal and a `SplayTreeMap` with the same keys find them. The lookup of a key fails; the iteration is right.
 - *Origem:* 31/12/2026, um programa da rodada 3 (r75). O dartforge responde o mesmo que a VM.
+
+### UP128
+
+**dartdevc: `continue` without a label never ends in a switch that has a case label.**
+
+```dart
+void main() {
+  for (final x in [1]) {
+    switch (x) {
+      case 0:
+        continue next;
+      next:
+      case 1:
+        continue;
+    }
+  }
+  print('done');
+}
+```
+
+- **Expected:** `done`, as the VM and `dart2js` print. The `continue` belongs to the `for`.
+- **Actual:** the program compiled by dartdevc 3.6.2 never ends: the `continue` starts the switch again with the same value. 3.14.5 prints `done`.
+- **Notes:** dartdevc compiles the switch to a loop over a state variable. A `finally` on the way, a generator and an `async` function behave the same.
+- *Origem:* 01/01/2027, caso da JS224 (`corpus/js/934`).
+
+### UP129
+
+**dartdevc: `continue` to a case label goes to an earlier case that has the same constant.**
+
+```dart
+void main() {
+  for (final x in [1, 2]) {
+    switch (x) {
+      case 1:
+        print('first');
+      case 2:
+        continue again;
+      again:
+      case 1:
+        print('again');
+    }
+  }
+}
+```
+
+- **Expected:** `first` and `again`, as the VM 3.6.2 and 3.14.5 and `dart2js` print. The analyzer only warns that the second `case 1` cannot be reached by its value; the label reaches it.
+- **Actual:** dartdevc 3.6.2 and 3.14.5 print `first` twice. The `continue` stores the constant of the labeled case and runs the JavaScript switch again, which stops at the first `case 1`.
+- **Notes:** The same with strings, and with two enum constants that are the same object.
+- *Origem:* 01/01/2027, caso da JS224 (`corpus/js/934`).
+
+### UP130
+
+**dartdevc: a nullable `late` local used as the variable of a `for-in` is read as not initialized.**
+
+```dart
+void main() {
+  late String? name;
+  for (name in ['a', 'b']) {
+    print(name);
+  }
+}
+```
+
+- **Expected:** `a` and `b`, as the VM and `dart2js` print.
+- **Actual:** the program compiled by dartdevc 3.6.2 throws `LateInitializationError: Local 'name' has not been initialized.` The loop writes the variable without marking it as initialized. 3.14.5 prints `a` and `b`, and so does 3.6.2 with the type `String`.
+- *Origem:* 01/01/2027, caso da JS226 (`corpus/js/935`).
 
 ## Como repetir
 
