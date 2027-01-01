@@ -4478,7 +4478,7 @@ fn generic_alias_tearoff(
 /// The type of the tear-off of a constructor of `c` with signature `sig`:
 /// instantiated with `args`, or generic over new parameters in place of the
 /// class's.
-fn tearoff_with_arguments(
+pub(crate) fn tearoff_with_arguments(
     inf: &mut BodyInferrer<'_>,
     c: ClassId,
     sig: TypeId,

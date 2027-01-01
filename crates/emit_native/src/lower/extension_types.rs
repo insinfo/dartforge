@@ -222,6 +222,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if let Some(c) = self.named_extension_type(ast, target) {
             return Some((c, self.ctx.interner.lookup("")?));
         }
+        // `.name(…)` (3.10) with an extension type in the context.
+        if let Some((c, name)) = self.shorthand_constructor(ast, target) {
+            let is_constructor = primary_name(self.ctx, c) == Some(name)
+                || self.ctx.program.classes[c.0 as usize]
+                    .constructors
+                    .contains_key(&name);
+            return (self.ctx.is_extension_type(c) && is_constructor).then_some((c, name));
+        }
         let ExprKind::Property {
             target,
             name,

@@ -163,7 +163,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     }
                 }
             }
-            ExprKind::Identifier(_) | ExprKind::Property { .. } => {
+            ExprKind::Identifier(_) | ExprKind::Property { .. } | ExprKind::DotShorthand { .. } => {
                 let target = match self.ctx.get_resolved(unit, e)? {
                     Resolved::Element(Element::Variable(v)) => *v,
                     Resolved::Member {

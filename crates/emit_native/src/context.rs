@@ -2,6 +2,7 @@
 
 mod constant_strings;
 mod layout_type_identity;
+mod shorthands;
 
 use dartforge_elements::model::{FunctionElementId, LibraryId, Program, UnitId};
 use dartforge_intern::{Interner, SymbolId};
@@ -23,6 +24,10 @@ pub struct Context<'a> {
     pub core: &'a CoreTypes,
     pub outline: &'a OutlineTypes,
     pub bodies: &'a BodyTypes,
+    /// The static member or enum constant that each `.id` reads
+    /// (`context/shorthands.rs`).
+    shorthand_members:
+        std::collections::HashMap<(UnitId, dartforge_frontend::ast::ExprId), Resolved>,
     /// A copy of `table` for the subtype tests of [`Context::inherited_default`],
     /// which intern types; made on the first one.
     subtype_table: std::sync::Mutex<Option<TypeTable>>,
@@ -110,6 +115,11 @@ pub struct Context<'a> {
     pub with_source_body: std::sync::OnceLock<std::collections::HashSet<String>>,
     /// `dart:ffi`: the layout of the structs and unions of the program (`lower::ffi::composites`).
     pub ffi_composites: std::sync::OnceLock<Option<crate::lower::ffi::Composites>>,
+    /// The values of the `dart:ffi` annotations of the program's compounds and
+    /// native variables (`dartforge_types::phase_ffi::layout_annotations`). The
+    /// SDK has none.
+    pub ffi_annotations:
+        std::collections::HashMap<(UnitId, usize), dartforge_types::phase_ffi::LayoutAnnotation>,
     /// The mixins that some concrete class applies more than once, with the
     /// largest number of applications (`lower::members::applied_more_than_once`).
     pub repeated_mixins:
@@ -393,6 +403,7 @@ impl<'a> Context<'a> {
             core,
             outline,
             bodies,
+            shorthand_members: shorthands::members(program, bodies),
             subtype_table: std::sync::Mutex::new(None),
             constant_strings: std::sync::OnceLock::new(),
             js_value: std::sync::OnceLock::new(),
@@ -426,6 +437,7 @@ impl<'a> Context<'a> {
             uses_dart_async: false,
             with_source_body: std::sync::OnceLock::new(),
             ffi_composites: std::sync::OnceLock::new(),
+            ffi_annotations: Default::default(),
             repeated_mixins: std::sync::OnceLock::new(),
             implementations_memo: Default::default(),
             void_value_memo: Default::default(),
@@ -542,13 +554,20 @@ impl<'a> Context<'a> {
     }
 
     /// JIT reload (J03): numbers the program classes keeping the ids
-    /// of the live generation (`ids`, from [`ir_ids`]).
+    /// of the live generation (`ids`, from [`ir_ids`]), and the record shapes
+    /// keeping its positions (`shapes`, from [`ir_shapes`]).
     pub fn with_previous_ids(
         mut self,
         ids: std::collections::HashMap<(String, String), u32>,
+        shapes: Vec<(usize, Vec<String>)>,
     ) -> Self {
         self.previous_ids = Some(ids);
         self.number_classes();
+        // The new shapes come after the live ones; one that vanished from the
+        // program stays, because a record of it may be alive.
+        let mut own = std::mem::replace(&mut self.record_shapes, shapes);
+        own.retain(|shape| !self.record_shapes.contains(shape));
+        self.record_shapes.append(&mut own);
         self
     }
 
@@ -901,11 +920,18 @@ impl<'a> Context<'a> {
             == dartforge_elements::model::ClassKind::ExtensionType
     }
 
+    /// What `expr` denotes. A dot shorthand of a static member or enum constant
+    /// denotes that member, like `D.id`; one of a constructor, the class.
     pub fn get_resolved(
         &self,
         unit: UnitId,
         expr: dartforge_frontend::ast::ExprId,
     ) -> Option<&Resolved> {
+        if !self.shorthand_members.is_empty()
+            && let Some(member) = self.shorthand_members.get(&(unit, expr))
+        {
+            return Some(member);
+        }
         let u_idx = unit.0 as usize;
         if u_idx < self.bodies.units.len() {
             self.bodies.units[u_idx].get_resolved(expr)
@@ -1290,6 +1316,20 @@ pub fn ir_ids(ir: &str) -> std::collections::HashMap<(String, String), u32> {
             let mut p = l.strip_prefix("; df.class ")?.split(' ');
             let id = p.next()?.parse().ok()?;
             Some(((unescape(p.next()?)?, unescape(p.next()?)?), id))
+        })
+        .collect()
+}
+
+/// The record shapes of the program written into the IR by a generation
+/// (`; df.shape <positionals> <names>`), in the order of their ids.
+pub fn ir_shapes(ir: &str) -> Vec<(usize, Vec<String>)> {
+    ir.lines()
+        .filter_map(|l| {
+            let (positional, names) = l.strip_prefix("; df.shape ")?.split_once(' ')?;
+            Some((
+                positional.parse().ok()?,
+                names.split(',').map(str::to_string).collect(),
+            ))
         })
         .collect()
 }
