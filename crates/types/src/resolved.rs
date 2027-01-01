@@ -512,6 +512,40 @@ pub struct BodyTypes {
     )>,
 }
 
+impl BodyTypes {
+    /// `e`, to the left of a `.` in `unit`, starts at the prefix of a deferred
+    /// import: whatever is read through it throws until the library is loaded,
+    /// so it is no constant, not even a `const` of that library.
+    pub fn through_deferred_prefix(
+        &self,
+        program: &dartforge_elements::model::Program,
+        unit: dartforge_elements::model::UnitId,
+        e: ast::ExprId,
+    ) -> bool {
+        let source = program.unit(unit);
+        let imports = &program.library(source.library).imports;
+        if !imports.iter().any(|i| i.deferred) {
+            return false;
+        }
+        let mut e = e;
+        loop {
+            match &source.ast.expr(e).kind {
+                ast::ExprKind::Property { target, .. }
+                | ast::ExprKind::TypeArguments { target, .. } => e = *target,
+                ast::ExprKind::Identifier(name) => {
+                    let local = matches!(
+                        (self.units.get(unit.0 as usize)).and_then(|u| u.get_resolved(e)),
+                        Some(Resolved::Local(_) | Resolved::Parameter { .. })
+                    );
+                    let prefix = Some(name.sym);
+                    return !local && imports.iter().any(|i| i.deferred && i.prefix == prefix);
+                }
+                _ => return false,
+            }
+        }
+    }
+}
+
 /// A local (variable, parameter or local function) visible at a point of
 /// the body.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -842,6 +842,11 @@ impl<'a> Constants<'a> {
                 Resolved::Member { member, .. } => self.member(member, depth),
                 _ => None,
             },
+            ExprKind::Property { target, .. }
+                if (self.e.bodies).through_deferred_prefix(self.e.program, u, *target) =>
+            {
+                None
+            }
             ExprKind::Property { .. } => match self.resolved(u, x)? {
                 Resolved::Element(el) => self.element(*el, depth),
                 Resolved::Member { member, .. } => self.member(member, depth),

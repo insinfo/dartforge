@@ -408,7 +408,11 @@ fn shape(ctx: &Ctx, unit: UnitId, e: ExprId, count: &mut Count) -> Option<bool> 
                 ..
             } => {
                 if is_static(ctx, *member) {
-                    const_static(ctx, *member).then_some(false)
+                    // Until its library is loaded, a read through a deferred
+                    // prefix throws.
+                    (const_static(ctx, *member)
+                        && !(ctx.bodies).through_deferred_prefix(ctx.program, unit, *target))
+                    .then_some(false)
                 } else {
                     // The receiver of a read is itself a chain.
                     let chain = shape(ctx, unit, *target, count)?;
