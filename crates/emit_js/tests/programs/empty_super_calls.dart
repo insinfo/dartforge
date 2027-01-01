@@ -53,6 +53,24 @@ class Generic<T> {
 
 class OverGeneric extends Generic<int> {}
 
+class SameGeneric<T> extends Generic<T> {}
+
+class SwappedGeneric<A, B> extends Generic<B> {
+  bool other(Object? o) => o is A;
+}
+
+class AboveGeneric<T> extends OverGeneric {
+  bool mine(Object? o) => o is T;
+}
+
+class GenericBody<T> {
+  GenericBody() {
+    log.add('GenericBody<$T>()');
+  }
+}
+
+class OverGenericBody<T> extends GenericBody<List<T>> {}
+
 mixin Noted {
   String note = 'noted';
 }
@@ -94,6 +112,13 @@ void main() {
   print(log);
   print(OverArgs().label);
   print([OverGeneric().test(1), OverGeneric().test('x')]);
+  final swapped = SwappedGeneric<int, String>();
+  final above = AboveGeneric<String>();
+  print([SameGeneric<int>().test(1), SameGeneric<int>().test('x')]);
+  print([swapped.test(1), swapped.test('x'), swapped.other(1)]);
+  print([above.test(1), above.test('x'), above.mine(1), above.mine('x')]);
+  OverGenericBody<int>();
+  print(log);
   print(OverMixin().note);
   print(identical(const ConstChild(), const ConstChild()));
   try {

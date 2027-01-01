@@ -164,7 +164,8 @@ diferem da forma literal do `dartdevc` mas respeitam o contrato do runtime:
   (`async._asyncStartSync/_asyncAwait/_asyncReturn/_asyncRethrow`,
   `_makeAsyncStarStreamController/_asyncStarHelper/_IterationMarker`,
   `_makeSyncStarIterable` com o protocolo `(iterator, código, erro) → 0|1|2|3`).
-  IIFEs dentro de geradores viram `yield* (function*(){…}).call(this)`.
+  IIFEs dentro de geradores viram `yield* (function*(){…}).call(this)` quando
+  há um `yield` nelas; as outras são `(() => {…})()`, como fora deles.
 * **Constantes**: sem tabela `CT`/`C`; objetos, listas, mapas e conjuntos const
   são canonicalizados pelo runtime (`dart.const(new C.x(...))`, `dart.constList`…);
   records const usam o cache `L.$C(chave, () => …)` do módulo.

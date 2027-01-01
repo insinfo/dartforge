@@ -389,11 +389,41 @@ mid(i) {
   continua nos estados empilhados em `t$next` (o fim normal, um `return`,
   um `break` que o atravessa, ou o relançamento do erro pendente).
 * **A IIFE do emissor dentro de um gerador**
-  (`yield* (function*() {…}).call(this)`, usada por coleções com `for`/`if`)
-  é embutida: o seu `return` vira atribuição e salto.
+  (`yield* (function*() {…}).call(this)`, usada por coleções com `for`/`if`
+  que esperam dentro delas) é embutida: o seu `return` vira atribuição e
+  salto. Uma coleção que não espera nada é uma seta chamada ali,
+  `(() => {…})()`: não vira estados, e a variável de laço que só ela lê não
+  conta como capturada.
+* **A pilha `t$next`** volta ao tamanho de antes quando um erro sai de um
+  `finally` de dentro: o tratador de fora corta o que ficou nela. Só os `try`
+  que contêm outro com `finally` guardam o tamanho.
+* **`sync*`** é a mesma máquina, avançada pelo `_SyncStarIterator` do SDK,
+  como no `dart2js`: `yield e` é `return it._current = e, 1`, `yield* e` é
+  `return it._yieldStar(e)`, o fim devolve 0, e um erro que sai do corpo vai
+  para `it._datum` e devolve 3. Cada iterador tem as suas variáveis, com uma
+  cópia dos parâmetros que o corpo escreve. O estado muda antes de o valor de
+  um `yield` ser avaliado, e depois de o iterável de um `yield*` ser avaliado,
+  como no `dart2js`: é o que decide o resultado de um corpo que avança o
+  próprio iterador. O runtime confia no iterável de um `yield*`: o emissor o
+  converte sempre, também numa função de retorno `dynamic` ou `Object`. O iterável e o iterador recebem o tipo dos elementos, numa
+  chave privada do SDK, e montam o próprio (`$ti`) num *getter*, na primeira
+  vez que alguém o lê; o `dart2js` os cria sem tipo quando nenhum código do
+  programa o lê.
+* **Laços de um `sync*`.** As variáveis da máquina moram na função de fora, e
+  o motor as lê e grava na memória a cada volta; num gerador, ficam em
+  registradores. Por isso as que um laço sem `yield` usa ganham uma cópia no
+  bloco desse laço, lida na entrada e devolvida em cada saída; os passos que
+  não passam por ele não pagam nada. Um laço que tem `yield`
+  mas pode dar voltas sem ele (`if (c) yield x;`) continua um laço do
+  JavaScript, e os estados guardam só o resto da volta depois do `yield`. Se
+  esse laço é um `for…of`, ou tem o `yield` dentro de um `try`, o corpo fica
+  com o gerador: pelos estados, cada volta custaria mais do que nele. Se algo
+  dentro de um laço com cópias avança o próprio iterador, lança, como o
+  gerador.
 * **Recusas** (fica o gerador): uma variável de laço capturada por uma
   *closure* (perderia a ligação por iteração), declaração por padrão,
-  outro `yield*`, `yield` em *template*, em chave computada, em `delete`,
+  laço de um `sync*` que pode dar voltas sem `yield` e não se copia,
+  `yield*` que não é do emissor, `yield` em *template*, em chave computada, em `delete`,
   em atribuição lógica ou em chamada opcional, `for-in` com `yield`,
   `arguments`, `new.target`, `return`/`break` que saem de um corpo de
   `finally` com estados.
@@ -401,9 +431,8 @@ mid(i) {
 Cobertura: no corpus, todos os corpos `async` com `await` viram máquina
 (no programa de teste, só o da variável de laço capturada fica com o
 gerador); no `new_sali`, 1.067 viram máquina e sobram os geradores de
-`async*`/`sync*`. `async*` e `sync*` continuam com
-o gerador: têm outro protocolo (`_asyncStarHelper`, `_IterationMarker`) e
-nenhum dos *kernels* depende deles.
+`async*`, que tem outro protocolo (`_asyncStarHelper`) e de que nenhum dos
+*kernels* depende.
 
 Testes: `emit_js/tests/programs/async_state_machine.dart` (laços,
 `switch`, rótulos, `try`/`catch`/`finally` com `await` em cada parte,
@@ -412,8 +441,9 @@ Testes: `emit_js/tests/programs/async_state_machine.dart` (laços,
 *closures*, parâmetro capturado mudado durante o `await`, microtarefas,
 *timers*, `then`, `Completer`, `Future.wait`, `async*`, zona) contra a VM
 no desenvolvimento e em `-O1`, `-O2`, `-O4`, com a chave ligada e
-desligada (`emit_js_production/tests/async_state_machine.rs`); testes de
-unidade da reescrita no próprio módulo.
+desligada (`emit_js_production/tests/async_state_machine.rs`);
+`corpus/js/642`, `1014`, `1015`, `1016` e `1056`; testes de unidade da reescrita no
+próprio módulo.
 
 ### 9.3 As receitas repetidas do runtime avaliadas uma vez
 
@@ -631,9 +661,9 @@ ficava mais lento — o `Stopwatch` do `json_encode` levou o
 continuam com o *getter*; converter todos valia ~8% no `async_await`, e
 só os de biblioteca vale parte disso (dentro do ruído desta rodada).
 
-`async*` e `sync*` continuam com o gerador: nenhum *kernel* os usa e o
-protocolo é outro (`_asyncStarHelper`, `_IterationMarker`); não medimos
-ganho que justificasse a máquina deles nesta rodada.
+`async*` continua com o gerador: nenhum *kernel* o usa e o protocolo é outro
+(`_asyncStarHelper`, `_IterationMarker`); não medimos ganho que justificasse a
+máquina dele nesta rodada.
 
 Teste: `emit_js/tests/programs/runtime_paths.dart` (estáticos preguiçosos
 lidos, escritos, falhando e repetidos; `const` dobrados; futuros completados

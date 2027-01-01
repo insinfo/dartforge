@@ -31,12 +31,13 @@ fn empty_super_calls_matches_the_vm() {
             .as_nanos()
     ));
     std::fs::create_dir_all(&directory).unwrap();
-    for switch in ["1", "0"] {
+    for (switch, level) in [("1", "-O1"), ("1", "-O4"), ("0", "-O1"), ("0", "-O4")] {
         let artifact = directory.join(format!("out{switch}.js"));
         let result = Command::new(env!("CARGO_BIN_EXE_dartforge-jsprod"))
             .arg(&source)
             .arg("-o")
             .arg(&artifact)
+            .arg(level)
             .env("DARTFORGE_JSPROD_EMPTY_SUPER_CALLS", switch)
             .output()
             .unwrap();
@@ -46,6 +47,15 @@ fn empty_super_calls_matches_the_vm() {
             String::from_utf8_lossy(&result.stdout),
             String::from_utf8_lossy(&result.stderr)
         );
+        if level == "-O1" {
+            // Of the three subclasses of `Generic`, one has no type of its own, and
+            // `Generic` must give it that of the superclass.
+            let js = std::fs::read_to_string(&artifact).unwrap();
+            let calls = js
+                .matches("L$empty_super_calls.Generic.new.call(this")
+                .count();
+            assert_eq!(calls, if switch == "1" { 1 } else { 3 }, "{switch}");
+        }
         let run = Command::new("node")
             .args(["-e", "globalThis.self=globalThis;require(process.argv[1])"])
             .arg(&artifact)
@@ -59,7 +69,7 @@ fn empty_super_calls_matches_the_vm() {
         assert_eq!(
             String::from_utf8(run.stdout).unwrap().replace("\r\n", "\n"),
             expected,
-            "DARTFORGE_JSPROD_EMPTY_SUPER_CALLS={switch}"
+            "{level} DARTFORGE_JSPROD_EMPTY_SUPER_CALLS={switch}"
         );
     }
     std::fs::remove_dir_all(directory).unwrap();

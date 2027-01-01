@@ -75,6 +75,8 @@ pub struct Facts {
     pub record_: Option<ClassId>,
     pub future_: Option<ClassId>,
     pub stream_: Option<ClassId>,
+    pub sync_star_iterable: Option<ClassId>,
+    pub sync_star_iterator: Option<ClassId>,
     pub enum_: Option<ClassId>,
     pub underscore_enum: Option<ClassId>,
     pub type_: Option<ClassId>,
@@ -521,6 +523,8 @@ impl<'a> Ctx<'a> {
             record_: find_class("dart:core", "Record"),
             future_: find_class("dart:async", "Future"),
             stream_: find_class("dart:async", "Stream"),
+            sync_star_iterable: find_class("dart:async", "_SyncStarIterable"),
+            sync_star_iterator: find_class("dart:async", "_SyncStarIterator"),
             enum_: find_class("dart:core", "Enum"),
             underscore_enum: find_class("dart:core", "_Enum"),
             type_: find_class("dart:core", "Type"),
@@ -3122,6 +3126,19 @@ impl<'a> Ctx<'a> {
             out = self.program.class(c).interface_classes.clone();
         }
         out
+    }
+
+    /// Production: the iterables and the iterators of `sync*` functions. Their
+    /// constructors receive the type of the elements and keep it under a private
+    /// key; their own type, `$ti`, is made from it by a getter
+    /// ([`FnEmitter::type_of_elements`]), at each of the few reads. dart2js leaves
+    /// the type out when nobody reads it.
+    ///
+    /// [`FnEmitter::type_of_elements`]: crate::body::FnEmitter::type_of_elements
+    pub(crate) fn typed_by_elements(&self, c: ClassId) -> bool {
+        self.production()
+            && self.sdk.is_some()
+            && [self.sync_star_iterable, self.sync_star_iterator].contains(&Some(c))
     }
 
     /// The class (or a superclass) is generic: the constructor receives `_ti`.

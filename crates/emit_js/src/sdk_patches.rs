@@ -1640,7 +1640,7 @@ void _startMicrotaskLoop() {
         None,
         "_internal/js_dev_runtime/patch/async_patch.dart",
         "    show JS, JS_RAW_EXCEPTION, JSExportName, RAW_DART_FUNCTION_REF;\n",
-        "    show JS, JS_GET_FLAG, JS_RAW_EXCEPTION, JSExportName, RAW_DART_FUNCTION_REF, TYPE_REF;\n",
+        "    show JS, JS_CLASS_REF, JS_GET_FLAG, JS_RAW_EXCEPTION, JSExportName, RAW_DART_FUNCTION_REF, TYPE_REF;\n",
     ),
     (
         None,
@@ -1734,6 +1734,174 @@ Object? _continuationType<T>() => TYPE_REF<dynamic Function(T)>();
         "_internal/js_dev_runtime/private/ddc_runtime/errors.dart",
         "  throw internal.LateError(name);\n",
         "  throw internal.LateError.fieldADI(name);\n",
+    ),
+    // The iterator of a `sync*`, as in dart2js. `current` is the value that the
+    // body left: only `null` (before the first `moveNext`, after the last) is
+    // checked, at the levels that check implicit casts.
+    //
+    // `moveNext` has one end for the two ways that a body finishes: V8 puts a step
+    // in the loop of the program only while the functions around it are small, and
+    // this one took 404 of the 920 bytes that they may have together. The error of
+    // a nested iterator stays the JavaScript exception, which has the stack
+    // (JS301).
+    (
+        None,
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        r#"  bool moveNext() {
+    Object? errorValue;
+    int errorCode = async_status_codes.SUCCESS;
+    while (true) {
+      final nestedIterator = _nestedIterator;
+      if (nestedIterator != null) {
+        try {
+          if (nestedIterator.moveNext()) {
+            _current = nestedIterator.current;
+            return true;
+          } else {
+            _nestedIterator = null;
+          }
+        } catch (error) {
+          errorValue = error;
+          errorCode = async_status_codes.ERROR;
+          _nestedIterator = null;
+        }
+      }
+
+      var value = _resumeBody(errorCode, errorValue);
+
+      if (async_status_codes.SYNC_STAR_YIELD == value) {
+        // The state-machine has assgned the value to _current.
+        return true;
+      }
+      if (async_status_codes.SYNC_STAR_DONE == value) {
+        _current = null;
+        var suspendedBodies = _suspendedBodies;
+        if (suspendedBodies == null || suspendedBodies.isEmpty) {
+          // Overwrite the body with a stub for an empty iterable. If [moveNext]
+          // is called 'too many' times, it continues to return `false`.
+          _body = RAW_DART_FUNCTION_REF(_terminatedBody);
+          return false;
+        }
+        // Resume the innermost suspended iterator.
+        _body = suspendedBodies.removeLast();
+        errorCode = async_status_codes.SUCCESS;
+        errorValue = null;
+        continue;
+      }
+      if (async_status_codes.SYNC_STAR_YIELD_STAR == value) {
+        // The call to _yieldStar has modified the state.
+        errorCode = async_status_codes.SUCCESS;
+        errorValue = null;
+        continue;
+      }
+      if (async_status_codes.SYNC_STAR_UNCAUGHT_EXCEPTION == value) {
+        errorValue = _datum;
+        _datum = null;
+        var suspendedBodies = _suspendedBodies;
+        if (suspendedBodies == null || suspendedBodies.isEmpty) {
+          _current = null;
+          // Overwrite the body with a stub for an empty iterable. If [moveNext]
+          // is called after the exception propagates out of the `yield*` stack,
+          // it will return `false`.
+          _body = RAW_DART_FUNCTION_REF(_terminatedBody);
+
+          // This is a wrapped exception, so we use JavaScript throw to throw
+          // it.
+          JS('', 'throw #', errorValue);
+          // The above is not seen as terminating, so we need this return:
+          return false; // unreachable
+        }
+        // Resume the innermost suspended iterator.
+        _body = suspendedBodies.removeLast();
+        errorCode = async_status_codes.ERROR;
+        continue;
+      }
+      throw StateError('sync*');
+    }
+  }
+
+"#,
+        r#"  bool moveNext() {
+    Object? errorValue;
+    int errorCode = async_status_codes.SUCCESS;
+    while (true) {
+      final nestedIterator = _nestedIterator;
+      if (nestedIterator != null) {
+        try {
+          if (nestedIterator.moveNext()) {
+            _current = nestedIterator.current;
+            return true;
+          }
+          _nestedIterator = null;
+        } catch (_) {
+          errorValue = JS_RAW_EXCEPTION();
+          errorCode = async_status_codes.ERROR;
+          _nestedIterator = null;
+        }
+      }
+      final value = _resumeBody(errorCode, errorValue);
+      if (async_status_codes.SYNC_STAR_YIELD == value) return true;
+      errorCode = async_status_codes.SUCCESS;
+      errorValue = null;
+      if (async_status_codes.SYNC_STAR_YIELD_STAR == value) continue;
+      if (async_status_codes.SYNC_STAR_DONE == value) {
+        _current = null;
+      } else {
+        errorCode = async_status_codes.ERROR;
+        errorValue = _datum;
+        _datum = null;
+      }
+      final suspendedBodies = _suspendedBodies;
+      if (suspendedBodies == null || suspendedBodies.isEmpty) {
+        _body = RAW_DART_FUNCTION_REF(_terminatedBody);
+        if (errorCode == async_status_codes.SUCCESS) return false;
+        _current = null;
+        JS('', 'throw #', errorValue);
+        return false; // unreachable
+      }
+      _body = suspendedBodies.removeLast();
+    }
+  }
+
+"#,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "  T get current {\n    return _current as T;\n  }\n",
+        "  T get current {\n\
+\x20   final value = _current;\n\
+\x20   if (value != null) return value;\n\
+\x20   return value as dynamic; // implicit: as T\n\
+\x20 }\n",
+    ),
+    // `yield*` of another `sync*` takes its body without an iterator around it. The
+    // parameter is trusted: only the code of a `yield*` calls it, with an operand
+    // already converted. The class of the iterable is private and has no subclass:
+    // `instanceof` is its `is`.
+    (
+        None,
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "  int _yieldStar(Iterable<T> iterable) {\n\
+\x20   if (iterable is _SyncStarIterable) {\n\
+\x20     // Promotion fails, so we need this zero-cost 'cast'.\n\
+\x20     _SyncStarIterable<T> syncStarIterable = JS('', '#', iterable);\n\
+\x20     _SyncStarIterator inner = syncStarIterable.iterator;\n\
+\x20     // Suspend the current state machine and start acting on behalf of\n\
+\x20     // the nested state machine.\n\
+\x20     //\n\
+\x20     // TODO(sra): Recognize \"tail yield*\" statements and avoid\n\
+\x20     // suspending the current body when all it will do is step without\n\
+\x20     // effect to ITERATION_ENDED.\n\
+\x20     (_suspendedBodies ??= []).add(_body);\n\
+\x20     _body = inner._body;\n",
+        "  @pragma('dart2js:parameter:trust')\n\
+\x20 int _yieldStar(Iterable<T> iterable) {\n\
+\x20   if (JS<bool>('!', '# instanceof #', iterable, JS_CLASS_REF(_SyncStarIterable))) {\n\
+\x20     _SyncStarIterable<T> syncStarIterable = JS('', '#', iterable);\n\
+\x20     final inner = JS('', '#()', syncStarIterable._outerHelper);\n\
+\x20     JS('', '#.push(#)', _suspendedBodies ??= [], _body);\n\
+\x20     _body = inner;\n",
     ),
     // A lazy static becomes a data property once initialized (or first
     // written), as the comment of `defineLazyField` intends: reading
@@ -3345,15 +3513,18 @@ fn write_by_content(dir: &Path, file: &str, text: &str) -> Option<PathBuf> {
 mod tests {
     use super::PATCHES;
 
-    /// The patches of `dart:developer` and of `Uri.base` find their text in
-    /// both SDKs, one `log` body in each.
+    /// The patches of `dart:developer`, of `Uri.base` and of the iterator of a
+    /// `sync*` find their text in both SDKs, one `log` body in each.
     #[test]
     fn the_runtime_patches_apply_to_the_installed_sdk() {
         let Some(lib) = dartforge_elements::sdk::SdkLayout::discover() else {
             return;
         };
         for (_, file, old, _) in PATCHES {
-            let runtime = *file == super::DEVELOPER || old.contains("rimitives.currentUri();");
+            let runtime = *file == super::DEVELOPER
+                || old.contains("rimitives.currentUri();")
+                || (file.ends_with("async_patch.dart") && old.contains(" _yieldStar("))
+                || old.starts_with("  bool moveNext() {\n    Object? errorValue;");
             if !runtime || [super::LOG_3_6, super::LOG_3_14].contains(old) {
                 continue;
             }

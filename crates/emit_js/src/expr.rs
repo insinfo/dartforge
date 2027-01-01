@@ -2575,15 +2575,24 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         t
     }
 
-    /// IIFE (or a generator `yield*` inside generators).
+    /// The code of a collection with control flow or of a `switch` expression: a
+    /// function called there, which is part of the generator around it when it
+    /// waits. A nested `async` closure may also have a `yield` in its text. In a
+    /// `sync*`, `yield` is a statement: none of its own is in an expression. The
+    /// initializer of a `late` local has none either, and is written inside
+    /// functions that are not generators.
     pub fn iife(&self, body: &str) -> Js {
         match self.async_kind {
-            AsyncKind::None => Js::prim(format!("(() => {{\n{body}}})()")),
-            _ => Js::new(
-                format!("yield* (function*() {{\n{body}}}).call(this)"),
-                P_YIELD,
-            )
-            .paren(),
+            AsyncKind::Async | AsyncKind::AsyncStar
+                if !self.never_waits && body.contains("yield") =>
+            {
+                Js::new(
+                    format!("yield* (function*() {{\n{body}}}).call(this)"),
+                    P_YIELD,
+                )
+                .paren()
+            }
+            _ => Js::prim(format!("(() => {{\n{body}}})()")),
         }
     }
 
@@ -9422,7 +9431,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
         }
         if generic {
-            arg_js.insert(0, self.rti(&ty));
+            arg_js.insert(0, self.constructor_rti(&ty));
         }
         self.m.note_class(class);
         let _ = cls;

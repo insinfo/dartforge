@@ -26,6 +26,16 @@ pub type ParameterDeclaration = (String, String, Vec<ParameterName>);
 /// A declared parameter: its kind, its Dart name and its JS name.
 pub type ParameterName = (ast::ParameterKind, String, String);
 
+/// The JS names of the parameters of an `async` or `sync*` function
+/// ([`FnEmitter::own_parameters`]): only its own body changes them.
+#[derive(Default)]
+pub struct OwnParameters {
+    names: Vec<String>,
+    /// The ones that the body of a `sync*` writes: each of its iterators has its
+    /// own.
+    written: Vec<String>,
+}
+
 /// Local variable in scope.
 #[derive(Clone, Debug)]
 pub struct Local {
@@ -69,6 +79,7 @@ pub struct SavedFn {
     temps: Vec<String>,
     temp_counter: u32,
     async_kind: AsyncKind,
+    never_waits: bool,
     ret_ty: Ty,
     returns: Vec<Ty>,
     w: Writer,
@@ -98,6 +109,9 @@ pub struct FnEmitter<'m, 'a> {
     pub temps: Vec<String>,
     pub temp_counter: u32,
     pub async_kind: AsyncKind,
+    /// In the initializer of a `late` local, which may run in any read, in a
+    /// closure too: Dart has no `await` there.
+    pub(crate) never_waits: bool,
     pub ret_ty: Ty,
     /// The expressions inside a deferred access the outer one already checked
     /// (`deferred.rs`).
@@ -341,6 +355,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             temps: Vec::new(),
             temp_counter: 0,
             async_kind: AsyncKind::None,
+            never_waits: false,
             ret_ty: Ty::Dynamic,
             deferred_checked: rustc_hash::FxHashSet::default(),
             uncoerced: rustc_hash::FxHashSet::default(),
@@ -623,6 +638,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             temps: std::mem::take(&mut self.temps),
             temp_counter: self.temp_counter,
             async_kind: self.async_kind,
+            never_waits: std::mem::replace(&mut self.never_waits, false),
             ret_ty: std::mem::replace(&mut self.ret_ty, ret_ty),
             returns: std::mem::take(&mut self.returns),
             w: std::mem::take(&mut self.w),
@@ -655,6 +671,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.temps = saved.temps;
         self.temp_counter = saved.temp_counter;
         self.async_kind = saved.async_kind;
+        self.never_waits = saved.never_waits;
         self.ret_ty = saved.ret_ty;
         self.w = saved.w;
         self.label_counter = saved.label_counter;
@@ -1363,6 +1380,50 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.rti_unconst(t)
     }
 
+    /// The type argument that the constructor of `ty.class()` receives.
+    pub(crate) fn constructor_rti(&self, ty: &Ty) -> String {
+        let elements = match ty {
+            Ty::Iface { class, args, .. } if self.ctx.typed_by_elements(*class) => args.first(),
+            _ => None,
+        };
+        let Some(elements) = elements else {
+            return self.rti(ty);
+        };
+        // The iterator of an iterable has the same elements.
+        let own = self.class.is_some_and(|c| {
+            self.ctx.typed_by_elements(c)
+                && matches!(elements, Ty::Param { id, nullable: false, .. }
+                    if self.ctx.class_params[c.0 as usize].iter().any(|p| p.id == *id))
+        });
+        if own && !self.is_static {
+            self.type_of_the_elements()
+        } else {
+            self.rti(elements)
+        }
+    }
+
+    /// Where an object of a class of [`crate::ctx::Ctx::typed_by_elements`] keeps
+    /// the type of its elements. A private key of `dart:async`: no dynamic access
+    /// of the program reaches it.
+    pub(crate) fn type_of_the_elements(&self) -> String {
+        format!("this[{}]", self.private_sym(self.lib, "_elementType"))
+    }
+
+    /// The `$ti` of a class of [`crate::ctx::Ctx::typed_by_elements`]. `self` is
+    /// the emitter of no class, in the library of `c`. The first read keeps it: an
+    /// object whose type is asked in a loop would look it up each time. Most are
+    /// never asked, and the constructor does not pay for the property.
+    pub(crate) fn type_of_elements(mut self, c: ClassId) -> String {
+        let ctx = self.ctx;
+        let elements = self.type_of_the_elements();
+        for p in &ctx.class_params[c.0 as usize] {
+            self.fn_type_params.push((p.id, elements.clone()));
+        }
+        let own = self.rti(&ctx.this_ty(c));
+        let kept = format!("this[{}]", self.private_sym(self.lib, "_ownType"));
+        format!("get $ti() {{ let t = {kept}; return t === void 0 ? {kept} = {own} : t; }}")
+    }
+
     /// [`Self::rti`] without closing the type parameters of a constant context.
     pub(crate) fn rti_unconst(&self, t: &Ty) -> String {
         // Closed type (no `Ty::Param`): the recipe does not mention the
@@ -1711,11 +1772,22 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         (js_params.join(", "), prologue, names)
     }
 
+    /// The parameters of `f`, when it is `async` or `sync*`; `names` are the
+    /// declared ones ([`Self::declare_params_with_names`]).
+    pub fn own_parameters(&self, f: &ast::Function, names: &[ParameterName]) -> OwnParameters {
+        match f.modifier {
+            ast::AsyncModifier::None | ast::AsyncModifier::AsyncStar => OwnParameters::default(),
+            ast::AsyncModifier::Async | ast::AsyncModifier::SyncStar => OwnParameters {
+                names: names.iter().map(|(_, _, js)| js.clone()).collect(),
+                written: self.written_parameters(f, names),
+            },
+        }
+    }
+
     /// The JS names of the parameters of the `sync*` function `f` that its body
     /// writes, directly or in a closure; empty for another kind of function.
-    /// `names` are the declared ones ([`Self::declare_params_with_names`]). The
-    /// scan goes by name: a local that hides a parameter may add a copy.
-    pub fn written_parameters(&self, f: &ast::Function, names: &[ParameterName]) -> Vec<String> {
+    /// The scan goes by name: a local that hides a parameter may add a copy.
+    fn written_parameters(&self, f: &ast::Function, names: &[ParameterName]) -> Vec<String> {
         if f.modifier != ast::AsyncModifier::SyncStar || names.is_empty() {
             return Vec::new();
         }
@@ -1866,14 +1938,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// Builds the full text of a function: `head` is the header
     /// (`function(a) {`, `(a) => {`, `m(a) {`); applies the async/generator transformation.
     ///
-    /// `written` are the parameters that a `sync*` body writes
-    /// ([`Self::written_parameters`]): each of its iterators has its own.
+    /// `own` are its parameters ([`Self::own_parameters`]).
     pub fn wrap_async_head(
         &self,
         kind: AsyncKind,
         head: &str,
         prologue: &str,
-        written: &[String],
+        own: &OwnParameters,
         body: &str,
         ret_ty: &Ty,
     ) -> String {
@@ -1919,45 +1990,22 @@ return async._asyncStartSync(t$body, t$completer);\n}}"
                 // (`crate::async_machine`); what it does not handle keeps
                 // the generator. `DARTFORGE_JSPROD_ASYNC_MACHINE=0` keeps
                 // them all.
-                if self.ctx.production()
-                    && !mentions_js_arguments(body)
-                    && dartforge_elements::env_switch!("DARTFORGE_JSPROD_ASYNC_MACHINE")
-                        .is_none_or(|v| v != "0")
-                {
-                    // Locals of the enclosing functions a closure here may
-                    // share: a value read from one before an `await` is kept.
-                    // Its own parameters change only in its body.
-                    let own = head_parameters(head);
-                    let mutable_free: HashSet<String> = self
-                        .scopes
-                        .iter()
-                        .flat_map(|s| s.values().map(|l| l.js.clone()))
-                        .filter(|n| !own.contains(&n.as_str()))
-                        .collect();
+                let user_futures = match (self.ctx.filter, self.ctx.core.future_class) {
+                    (Some(f), Some(future)) => f.user_futures(future),
+                    _ => true,
+                };
+                if let Some(lowered) = self.state_machine(head, own, |mutable_free, is_class| {
                     let outer = format!("{head}\n{prologue}");
-                    let user_futures = match (self.ctx.filter, self.ctx.core.future_class) {
-                        (Some(f), Some(future)) => f.user_futures(future),
-                        _ => true,
-                    };
-                    match crate::async_machine::lower_async(
+                    crate::async_machine::lower_async(
                         body,
                         &rti,
                         &outer,
-                        &mutable_free,
+                        mutable_free,
                         user_futures,
-                        &|library, name| self.ctx.is_class_path(library, name),
-                    ) {
-                        Ok(lowered) => return format!("{head}\n{prologue}{lowered}}}"),
-                        Err(why) => {
-                            if dartforge_elements::env_switch!(
-                                "DARTFORGE_JSPROD_ASYNC_MACHINE_DEBUG"
-                            )
-                            .is_some()
-                            {
-                                eprintln!("async machine: generator kept ({why}): {head}");
-                            }
-                        }
-                    }
+                        is_class,
+                    )
+                }) {
+                    return format!("{head}\n{prologue}{lowered}}}");
                 }
                 format!(
                     "{head}\n{prologue}let t$completer = async._makeAsyncAwaitCompleter({rti});\n\
@@ -1991,6 +2039,41 @@ return async._streamOfController(t$controller);\n}}"
             }
             AsyncKind::SyncStar => {
                 self.m.use_sdk("async");
+                // Production: the same state machine. The arrows keep `this`,
+                // and the body starts with a copy, for each iterator, of the
+                // parameters that it writes.
+                let written = &own.written;
+                let numbered = || (1..).zip(written);
+                if let Some(lowered) = self.state_machine(head, own, |mutable_free, is_class| {
+                    let outer = format!("{head}\n{prologue}");
+                    let copies: String = numbered()
+                        .map(|(i, js)| format!("let {js} = t$own${i};\n"))
+                        .collect();
+                    let body = format!("{copies}{body}");
+                    crate::async_machine::lower_sync_star(
+                        &body,
+                        written.len(),
+                        &outer,
+                        mutable_free,
+                        is_class,
+                    )
+                }) {
+                    let copies: String = numbered()
+                        .map(|(i, js)| format!("let t$own${i} = {js};\n"))
+                        .collect();
+                    let steps = format!("{copies}{lowered}");
+                    let rti = self.rti(&inner_ty);
+                    // `_makeSyncStarIterable` would make the type of the iterable.
+                    let make = match self.ctx.sync_star_iterable {
+                        Some(c) if self.ctx.typed_by_elements(c) => {
+                            format!("new {}.new", self.class_ref(c))
+                        }
+                        _ => "async._makeSyncStarIterable".to_string(),
+                    };
+                    return format!(
+                        "{head}\n{prologue}return {make}({rti}, () => {{\n{steps}}});\n}}"
+                    );
+                }
                 let rti = self.rti(&inner_ty);
                 // They go as arguments of the generator, a copy for each
                 // iterator (JS118).
@@ -2011,6 +2094,47 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
   }};\n\
 }});\n}}"
                 )
+            }
+        }
+    }
+
+    /// Production: the state machine that `lower` makes of the body of the
+    /// function `head`, with the parameters `own` (`crate::async_machine`);
+    /// `None` keeps the generator. `lower` takes the names that code outside the
+    /// body may write, and the test of a class ([`crate::ctx::Ctx::is_class_path`]).
+    fn state_machine(
+        &self,
+        head: &str,
+        own: &OwnParameters,
+        lower: impl FnOnce(
+            &HashSet<String>,
+            &dyn Fn(&str, &str) -> bool,
+        ) -> Result<String, &'static str>,
+    ) -> Option<String> {
+        if !self.ctx.production()
+            || dartforge_elements::env_switch!("DARTFORGE_JSPROD_ASYNC_MACHINE")
+                .is_some_and(|v| v == "0")
+        {
+            return None;
+        }
+        // Locals of the enclosing functions a closure here may share: a value
+        // read from one before an `await` is kept. Its own parameters change
+        // only in its body, and the receiver of an extension never does.
+        let mutable_free: HashSet<String> = (self.scopes.iter())
+            .flat_map(|s| s.values())
+            .filter(|l| l.js != "$this" && !own.names.contains(&l.js))
+            .map(|l| l.js.clone())
+            .collect();
+        match lower(&mutable_free, &|library, name| {
+            self.ctx.is_class_path(library, name)
+        }) {
+            Ok(text) => Some(text),
+            Err(why) => {
+                if dartforge_elements::env_switch!("DARTFORGE_JSPROD_ASYNC_MACHINE_DEBUG").is_some()
+                {
+                    eprintln!("async machine: generator kept ({why}): {head}");
+                }
+                None
             }
         }
     }
@@ -2405,7 +2529,14 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                     (true, Some(_)) => Some(self.ret_ty.non_null()),
                     _ => None,
                 };
-                let (js, ty) = self.emit_expr(*value, context.as_ref());
+                let (mut js, ty) = self.emit_expr(*value, context.as_ref());
+                // `yield* e` where the function is `dynamic` or `Object`: `e` is still
+                // converted to `Iterable<dynamic>`, as the CFE does; the runtime of a
+                // `sync*` trusts it.
+                if *star && element.is_none() && self.async_kind == AsyncKind::SyncStar {
+                    let iterable = self.ctx.t_iterable(Ty::Dynamic);
+                    js = self.coerce_to(js, ty.clone(), &iterable).0;
+                }
                 // In a generator, `return e;` is forbidden: `returns` keeps the
                 // produced element types, which give the inferred return type of
                 // a function literal (`emit_function_expr`).
@@ -2558,7 +2689,9 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
         let mut ty = Ty::Dynamic;
         let init = v.initializer.map(|e| {
             let temps_before = self.temps.len();
+            let outer = std::mem::replace(&mut self.never_waits, true);
             let (mut js, t) = self.emit_expr(e, declared);
+            self.never_waits = outer;
             ty = t;
             // The initializer is written again at each read, and a read may run
             // while another is still evaluating it (a closure called from the
@@ -4030,21 +4163,6 @@ fn always_true(value: &Js) -> Js {
 /// Whether `text` may read the JavaScript `arguments` of its function: the
 /// word not followed by `$` or an identifier character (the emitter renames a
 /// Dart `arguments` to `arguments$`).
-/// The parameter names of a function head (`function f(a, b) {`,
-/// `(a) => {`, `m(a, opts) {`): the words of its last parenthesized group.
-fn head_parameters(head: &str) -> Vec<&str> {
-    let Some(close) = head.rfind(')') else {
-        return Vec::new();
-    };
-    let Some(open) = head[..close].rfind('(') else {
-        return Vec::new();
-    };
-    head[open + 1..close]
-        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
-        .filter(|w| !w.is_empty())
-        .collect()
-}
-
 fn mentions_js_arguments(text: &str) -> bool {
     text.match_indices("arguments").any(|(i, w)| {
         !text[i + w.len()..]

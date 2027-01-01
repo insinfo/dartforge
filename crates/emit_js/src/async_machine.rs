@@ -24,29 +24,66 @@
 //!   the state of the innermost handler, as in `dart2js` (`t$handler`), and
 //!   `finally` continues to the states stacked in `t$next`.
 //!
-//! Whatever falls outside what this handles (`yield*`, patterns in hoisted
+//! A `sync*` body becomes the same machine ([`lower_sync_star`]), which the
+//! `_SyncStarIterator` of the runtime steps, as in `dart2js`: `yield` leaves the
+//! value in the iterator and returns 1, `yield*` returns what `_yieldStar`
+//! returns, the end of the body returns 0, and an error that leaves it goes to
+//! `_datum` and returns 3.
+//!
+//! Whatever falls outside what this handles (another `yield*`, patterns in hoisted
 //! declarations, a `yield` in a template, a captured loop variable that would
 //! lose its per-iteration binding, …) keeps the generator: the lowering
 //! refuses, it never guesses.
 
 use oxc_ast::ast::{
-    Argument, ArrayExpressionElement, AssignmentTarget, BindingPattern, Expression,
-    ForStatementInit, ForStatementLeft, ObjectPropertyKind, PropertyKey, Statement,
-    VariableDeclaration,
+    Argument, ArrayExpressionElement, AssignmentTarget, AssignmentTargetPattern, BindingPattern,
+    Expression, ForStatementInit, ForStatementLeft, ObjectPropertyKind, PropertyKey,
+    SimpleAssignmentTarget, Statement, VariableDeclaration,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
 use oxc_span::{GetSpan, Span};
-use oxc_syntax::operator::{LogicalOperator, UnaryOperator};
+use oxc_syntax::operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator};
 use oxc_syntax::scope::ScopeFlags;
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::ops::Range;
 
 /// Why the generator stays (diagnostics: `DARTFORGE_JSPROD_ASYNC_MACHINE_DEBUG=1`).
 type Refusal = &'static str;
 
+/// The function that the machine steps for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// `yield` is an `await`; the completer takes the result.
+    Async,
+    /// The iterator `t$it` takes the values.
+    SyncStar,
+}
+
+impl Mode {
+    /// The end of the body with the result `value` (a `sync*` has none).
+    fn complete(self, value: &str) -> String {
+        match self {
+            Mode::Async => format!("return async._asyncReturn({value}, t$completer);"),
+            Mode::SyncStar => "return 0;".into(),
+        }
+    }
+
+    /// The end of the body with an error that nothing in it catches.
+    fn fail(self, error: &str) -> String {
+        match self {
+            Mode::Async => format!("return async._asyncRethrow({error}, t$completer);"),
+            Mode::SyncStar => format!("return t$it[_datum] = {error}, 3;"),
+        }
+    }
+}
+
 /// The text that replaces the generator, from the completer to the
 /// `_asyncStartSync` (the caller writes the head and the prologue).
+///
+/// The variables are `var`, as in dart2js: the engine tests, at each use of a
+/// `let` of an outer function, that it is initialized.
 ///
 /// `user_futures`: each `await` hands over the completer, which only the `await` of
 /// a future written by the program reads (`_awaitUserFuture`, `sdk_patches`).
@@ -58,6 +95,74 @@ pub(crate) fn lower_async(
     user_futures: bool,
     is_class: &dyn Fn(&str, &str) -> bool,
 ) -> Result<String, Refusal> {
+    let Machine { vars, steps, .. } = lower(
+        Mode::Async,
+        body,
+        outer_text,
+        mutable_free,
+        user_futures,
+        is_class,
+    )?;
+    Ok(format!(
+        "var t$completer = async._makeAsyncAwaitCompleter({rti}), {vars};\n\
+var t$body = async._wrapJsFunctionForAsync((t$code, t$res) => {{\n{steps}}});\n\
+return async._asyncStartSync(t$body, t$completer);\n"
+    ))
+}
+
+/// The text that replaces the generator of a `sync*` body: the variables of an
+/// iterator and the function that the iterator steps. The caller runs it once
+/// for each iterator, in an arrow that declares the `copies` of parameters that
+/// `body` starts from.
+///
+/// V8 keeps the variables of a function with one or two of them for its closures
+/// in cells (`--function-context-cells`, `Scope::AllocateVariablesRecursively`),
+/// and a step that writes them was a half slower. A block never has cells.
+pub(crate) fn lower_sync_star(
+    body: &str,
+    copies: usize,
+    outer_text: &str,
+    mutable_free: &HashSet<String>,
+    is_class: &dyn Fn(&str, &str) -> bool,
+) -> Result<String, Refusal> {
+    let Machine { vars, count, steps } = lower(
+        Mode::SyncStar,
+        body,
+        outer_text,
+        mutable_free,
+        false,
+        is_class,
+    )?;
+    let (open, kind, close) = if count + copies > 2 {
+        ("", "var", "")
+    } else {
+        ("{\n", "let", "}\n")
+    };
+    Ok(format!(
+        "{open}{kind} {vars};\nreturn (t$it, t$code, t$res) => {{\n{steps}}};\n{close}"
+    ))
+}
+
+/// The machine of a generator body.
+struct Machine {
+    /// The declarators of its variables, and how many of them the minifier keeps:
+    /// it takes away the ones that the steps of a `sync*` only write. The steps of
+    /// an `async` do not need the number.
+    vars: String,
+    count: usize,
+    /// The statements of the function that runs a step (`t$code` is 1 when `t$res`
+    /// is an error).
+    steps: String,
+}
+
+fn lower(
+    mode: Mode,
+    body: &str,
+    outer_text: &str,
+    mutable_free: &HashSet<String>,
+    user_futures: bool,
+    is_class: &dyn Fn(&str, &str) -> bool,
+) -> Result<Machine, Refusal> {
     let src = format!("(function*() {{\n{body}}})");
     let allocator = oxc_allocator::Allocator::default();
     let parsed = oxc_parser::Parser::new(&allocator, &src, oxc_span::SourceType::cjs()).parse();
@@ -85,6 +190,7 @@ pub(crate) fn lower_async(
     let mut facts = Facts {
         scoping,
         depth: 0,
+        functions: 0,
         yields: Vec::new(),
         captured: HashSet::default(),
         free_written: HashSet::default(),
@@ -103,8 +209,11 @@ pub(crate) fn lower_async(
     used_names.extend(outer_words.iter().cloned());
 
     let mut lw = Lower {
+        mode,
         src: &src,
         scoping,
+        stmts: &fbody.statements,
+        numbers: None,
         yields: facts.yields,
         captured: facts.captured,
         free_written: facts.free_written,
@@ -135,68 +244,138 @@ pub(crate) fn lower_async(
         temps_taken: Vec::new(),
         loop_depth: 0,
         inline_returns: Vec::new(),
-        try_starts: Vec::new(),
+        catch_starts: Vec::new(),
         user_futures,
+        finally_starts: Vec::new(),
+        yield_states: HashMap::default(),
+        region: None,
+        guards: false,
     };
     // Bindings of the blocks that need states, with their renames, before
     // anything is rendered (a closure may name a binding declared later).
     lw.has_try = lw.plan(&fbody.statements, 0)?;
-    lw.try_starts.sort_unstable();
+    lw.catch_starts.sort_unstable();
+    lw.finally_starts.sort_unstable();
     if lw.has_try {
         lw.top_handler = lw.state();
         lw.handler = lw.top_handler;
     }
     lw.out.push_str("case 0:\n");
-    for s in &fbody.statements {
-        lw.stmt(s)?;
-        lw.release_temps();
-    }
+    lw.list(&fbody.statements)?;
     if lw.reachable {
-        lw.emit("return async._asyncReturn(void 0, t$completer);");
+        lw.emit(&mode.complete("void 0"));
         lw.reachable = false;
     }
     lw.flush();
     if let Some(r) = lw.ret_state {
-        lw.out.push_str(&format!(
-            "case {r}:\nreturn async._asyncReturn(t$ret, t$completer);\n"
-        ));
+        lw.out
+            .push_str(&format!("case {r}:\n{}\n", mode.complete("t$ret")));
     }
     if lw.has_try {
         lw.out.push_str(&format!(
-            "case {}:\nreturn async._asyncRethrow(t$err, t$completer);\n",
-            lw.top_handler
+            "case {}:\n{}\n",
+            lw.top_handler,
+            mode.fail("t$err")
         ));
     }
 
-    let mut vars = format!("let t$completer = async._makeAsyncAwaitCompleter({rti}), t$goto = 0");
+    let mut vars = vec!["t$goto = 0".to_string()];
     if lw.has_try {
-        vars.push_str(&format!(", t$handler = {}, t$err", lw.top_handler));
+        vars.push(format!("t$handler = {}", lw.top_handler));
+        vars.push("t$err".into());
     }
     if lw.uses_next {
-        vars.push_str(", t$next = []");
+        vars.push("t$next = []".into());
     }
-    if lw.ret_state.is_some() {
-        vars.push_str(", t$ret");
+    if lw.ret_state.is_some() && mode == Mode::Async {
+        vars.push("t$ret".into());
     }
-    for h in &lw.hoisted {
-        vars.push_str(", ");
-        vars.push_str(h);
-    }
-    vars.push_str(";\n");
-    let on_error = if lw.has_try {
-        "if (t$code === 1) { t$err = t$res; t$goto = t$handler; }\n"
-    } else {
-        "if (t$code === 1) return async._asyncRethrow(t$res, t$completer);\n"
+    let only_written = match mode {
+        Mode::Async => 0,
+        Mode::SyncStar => (lw.hoisted.iter())
+            .filter(|name| !reads(&lw.out, name))
+            .count(),
     };
+    vars.append(&mut lw.hoisted);
+    let mut before = if lw.has_try {
+        "if (t$code === 1) { t$err = t$res; t$goto = t$handler; }\n".to_string()
+    } else {
+        format!("if (t$code === 1) {}\n", mode.fail("t$res"))
+    };
+    if lw.guards {
+        // A step inside a region would read what the iterator had before it: the
+        // body refuses it, as the generator does.
+        vars.push("t$busy = false".into());
+        let again = mode.fail("new globalThis.TypeError(\"Generator is already running\")");
+        before.push_str(&format!("if (t$busy) {again}\n"));
+    }
     let dispatch = match (lw.uses_label, lw.uses_loop) {
         (true, _) => "t$sm: while (true) switch (t$goto) {\n",
         (false, true) => "while (true) switch (t$goto) {\n",
         (false, false) => "switch (t$goto) {\n",
     };
-    Ok(format!(
-        "{vars}let t$body = async._wrapJsFunctionForAsync((t$code, t$res) => {{\n{on_error}{dispatch}{}}}\n}});\nreturn async._asyncStartSync(t$body, t$completer);\n",
-        lw.out
-    ))
+    Ok(Machine {
+        vars: vars.join(", "),
+        count: vars.len() - only_written,
+        steps: format!("{before}{dispatch}{}}}\n", lw.out),
+    })
+}
+
+/// The variables of `stmts` that hold only numbers of JavaScript, and nothing
+/// else, from their declaration on. Each of their writes proves it, from the ones
+/// that are numbers already: the greatest set that holds, looked for a few times.
+/// A `BigInt` of a JavaScript library is not one, and no operator mixes the two.
+fn numbers(
+    stmts: &[Statement<'_>],
+    scoping: &Scoping,
+    captured: &HashSet<SymbolId>,
+) -> HashSet<SymbolId> {
+    let mut numbers: HashSet<SymbolId> = (scoping.symbol_ids())
+        .filter(|s| !captured.contains(s))
+        .collect();
+    for _ in 0..8 {
+        let before = numbers.len();
+        let mut writes = NumberWrites { scoping, numbers };
+        stmts.iter().for_each(|s| writes.visit_statement(s));
+        numbers = writes.numbers;
+        if numbers.len() == before {
+            return numbers;
+        }
+    }
+    HashSet::default()
+}
+
+/// The iterable of `yield async._IterationMarker.yieldStar(iterable)`, which is
+/// how the emitter writes the `yield*` of a `sync*`. Its `async` is the library
+/// of the SDK: a class of the program with the same names is a member of `L$…`.
+fn yield_star<'b, 'a>(e: &'b Expression<'a>, scoping: &Scoping) -> Option<&'b Expression<'a>> {
+    let Expression::CallExpression(c) = e else {
+        return None;
+    };
+    let Expression::StaticMemberExpression(m) = &c.callee else {
+        return None;
+    };
+    let Expression::StaticMemberExpression(marker) = &m.object else {
+        return None;
+    };
+    let Expression::Identifier(library) = &marker.object else {
+        return None;
+    };
+    let bound = library
+        .reference_id
+        .get()
+        .is_none_or(|r| scoping.get_reference(r).symbol_id().is_some());
+    if m.property.name != "yieldStar"
+        || marker.property.name != "_IterationMarker"
+        || library.name != "async"
+        || bound
+    {
+        return None;
+    }
+    match c.arguments.as_slice() {
+        [a] => a.as_expression(),
+        _ => None,
+    }
 }
 
 /// The body of the emitter's IIFE in a generator,
@@ -226,6 +405,28 @@ fn inline_iife<'b, 'a>(e: &'b Expression<'a>) -> Option<&'b oxc_ast::ast::Functi
     }
 }
 
+/// The body of the emitter's IIFE that has no `yield`, `(() => {…})()`
+/// (`FnEmitter::iife`): it runs there and does not outlive the step.
+fn arrow_iife<'b, 'a>(
+    c: &'b oxc_ast::ast::CallExpression<'a>,
+) -> Option<&'b oxc_ast::ast::ArrowFunctionBody<'a>> {
+    let mut f = &c.callee;
+    while let Expression::ParenthesizedExpression(p) = f {
+        f = &p.expression;
+    }
+    match f {
+        Expression::ArrowFunctionExpression(f)
+            if !f.r#async
+                && c.arguments.is_empty()
+                && f.params.items.is_empty()
+                && f.params.rest.is_none() =>
+        {
+            Some(&f.body)
+        }
+        _ => None,
+    }
+}
+
 /// The identifier-like words of a text (names the hoisted variables must not
 /// take: the parameters and the prologue).
 fn words(text: &str) -> impl Iterator<Item = &str> {
@@ -233,11 +434,24 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|w| !w.is_empty())
 }
 
+/// Whether `text` has `name` anywhere but to the left of a ` = `. A property or a
+/// piece of a string with that name counts too.
+fn reads(text: &str, name: &str) -> bool {
+    let in_word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+    text.match_indices(name).any(|(at, _)| {
+        let rest = &text[at + name.len()..];
+        !text[..at].ends_with(in_word) && !rest.starts_with(in_word) && !rest.starts_with(" = ")
+    })
+}
+
 /// What the lowering needs to know before it starts.
 struct Facts<'s> {
     scoping: &'s Scoping,
-    /// Nesting of functions and classes (0: the generator body).
+    /// Nesting of functions and classes (0: the generator body and the arrows
+    /// that run where they are).
     depth: u32,
+    /// Nesting of what has an `arguments` of its own.
+    functions: u32,
     /// Start of each `yield` of the generator itself.
     yields: Vec<u32>,
     /// Bindings named from a nested function or class.
@@ -250,9 +464,17 @@ struct Facts<'s> {
 }
 
 impl<'a> Visit<'a> for Facts<'_> {
+    fn visit_call_expression(&mut self, it: &oxc_ast::ast::CallExpression<'a>) {
+        match arrow_iife(it) {
+            Some(body) => self.visit_arrow_function_body(body),
+            None => walk::walk_call_expression(self, it),
+        }
+    }
     fn visit_function(&mut self, it: &oxc_ast::ast::Function<'a>, flags: ScopeFlags) {
         self.depth += 1;
+        self.functions += 1;
         walk::walk_function(self, it, flags);
+        self.functions -= 1;
         self.depth -= 1;
     }
     fn visit_arrow_function_expression(&mut self, it: &oxc_ast::ast::ArrowFunctionExpression<'a>) {
@@ -296,6 +518,10 @@ impl<'a> Visit<'a> for Facts<'_> {
                     self.captured.insert(sym);
                 }
                 Some(_) => {}
+                // The step would read its own.
+                None if self.functions == 0 && it.name == "arguments" => {
+                    self.refusal = Some("arguments");
+                }
                 None if reference.is_write() => {
                     self.free_written.insert(it.name.to_string());
                 }
@@ -320,8 +546,12 @@ struct Target {
 }
 
 struct Lower<'s> {
+    mode: Mode,
     src: &'s str,
     scoping: &'s Scoping,
+    /// The body, and its [`numbers`] once a region needs them.
+    stmts: &'s [Statement<'s>],
+    numbers: Option<HashSet<SymbolId>>,
     yields: Vec<u32>,
     captured: HashSet<SymbolId>,
     free_written: HashSet<String>,
@@ -361,10 +591,44 @@ struct Lower<'s> {
     loop_depth: u32,
     /// The inlined IIFEs being lowered, innermost last: their `return`.
     inline_returns: Vec<InlineReturn>,
-    /// Starts of the `try`s that need states, sorted.
-    try_starts: Vec<u32>,
+    /// Starts of the `try`s without a `finally` that need states, sorted.
+    catch_starts: Vec<u32>,
     /// [`lower_async`].
     user_futures: bool,
+    /// The ones with a `finally`.
+    finally_starts: Vec<u32>,
+    /// The state that follows each `yield` of a `sync*`, by its start: a loop
+    /// written twice ([`Lower::native_loop`]) has one for both.
+    yield_states: HashMap<u32, u32>,
+    /// The [`Region`] being written.
+    region: Option<Region>,
+    /// Some region may run code of the program (`t$busy`).
+    guards: bool,
+}
+
+/// Statements of a `sync*` with loops that compute, which keep the hoisted
+/// variables of those loops in variables of their own.
+struct Region {
+    /// The ones it writes: the name that the steps share, and its own.
+    written: Vec<(String, String)>,
+    /// It may run code of the program.
+    guarded: bool,
+}
+
+/// What a [`Region`] needs to know about its statements.
+struct Loops {
+    /// The hoisted variables that the loops name.
+    names: Vec<LoopName>,
+    /// [`Region::guarded`].
+    code: bool,
+}
+
+struct LoopName {
+    sym: SymbolId,
+    /// The region writes it.
+    written: bool,
+    /// The region declares it: what the iterator has is of another turn.
+    declared: bool,
 }
 
 /// Where the `return` of an inlined IIFE goes.
@@ -381,8 +645,7 @@ impl Lower<'_> {
     }
 
     fn has_yield(&self, span: Span) -> bool {
-        let i = self.yields.partition_point(|&y| y < span.start);
-        i < self.yields.len() && self.yields[i] < span.end
+        starts_in(&self.yields, span)
     }
 
     fn state(&mut self) -> u32 {
@@ -521,11 +784,17 @@ impl Lower<'_> {
             Statement::IfStatement(i) => vec![Some(&i.test)],
             Statement::WhileStatement(w) => vec![Some(&w.test)],
             Statement::DoWhileStatement(w) => vec![Some(&w.test)],
-            Statement::ForStatement(f) => vec![
-                f.init.as_ref().and_then(|i| i.as_expression()),
-                f.test.as_ref(),
-                f.update.as_ref(),
-            ],
+            Statement::ForStatement(f) => {
+                let mut exprs = vec![f.test.as_ref(), f.update.as_ref()];
+                match &f.init {
+                    Some(ForStatementInit::VariableDeclaration(d)) => {
+                        exprs.extend(d.declarations.iter().map(|v| v.init.as_ref()));
+                    }
+                    Some(init) => exprs.push(init.as_expression()),
+                    None => {}
+                }
+                exprs
+            }
             Statement::ForOfStatement(f) => vec![Some(&f.right)],
             Statement::SwitchStatement(sw) => vec![Some(&sw.discriminant)],
             _ => Vec::new(),
@@ -574,7 +843,10 @@ impl Lower<'_> {
                 t
             }
             Statement::TryStatement(t) => {
-                self.try_starts.push(t.span.start);
+                match t.finalizer {
+                    Some(_) => self.finally_starts.push(t.span.start),
+                    None => self.catch_starts.push(t.span.start),
+                }
                 self.plan(&t.block.body, loops)?;
                 if let Some(h) = &t.handler {
                     if let Some(p) = &h.param {
@@ -649,12 +921,13 @@ impl Lower<'_> {
                 (inner, format!("t$next.push({}); ", pushed.join(", ")))
             }
         };
+        let save = self.save();
         self.uses_loop = true;
         if verbatim {
             self.uses_label = true;
-            format!("{then}t$goto = {first}; continue t$sm;")
+            format!("{then}{save}t$goto = {first}; continue t$sm;")
         } else {
-            format!("{then}t$goto = {first}; break;")
+            format!("{then}{save}t$goto = {first}; break;")
         }
     }
 
@@ -717,11 +990,18 @@ impl Lower<'_> {
                 if self.in_finally_body > 0 {
                     return Err("return in finally");
                 }
-                if self.finallies.is_empty() && !local_finally {
-                    return Ok(format!("return async._asyncReturn({value}, t$completer);"));
+                // Without a completer to call, a JavaScript `finally` around
+                // it already runs first.
+                let sync = self.mode == Mode::SyncStar;
+                if self.finallies.is_empty() && (sync || !local_finally) {
+                    return Ok(self.mode.complete(value));
                 }
-                let r = self.ret_state();
-                (r, 0, format!("t$ret = {value};"))
+                let assign = if sync {
+                    String::new()
+                } else {
+                    format!("t$ret = {value};")
+                };
+                (self.ret_state(), 0, assign)
             }
         };
         if local_finally && self.finallies.len() > fdepth {
@@ -740,31 +1020,30 @@ impl Lower<'_> {
         span: Span,
         node: &dyn Fn(&mut Render<'_, '_>),
     ) -> Result<String, Refusal> {
+        self.render_in(span, None, node)
+    }
+
+    /// [`Self::render`] inside a [`Self::native_loop`] with these labels: each
+    /// `yield` ends the step, and the declarations of its blocks are hoisted.
+    fn render_in(
+        &mut self,
+        span: Span,
+        native_loop: Option<&[String]>,
+        node: &dyn Fn(&mut Render<'_, '_>),
+    ) -> Result<String, Refusal> {
         let mut r = Render {
             lw: self,
             edits: Vec::new(),
             depth: 0,
-            loops: 0,
+            loops: u32::from(native_loop.is_some()),
             switches: 0,
-            labels: Vec::new(),
+            labels: native_loop.unwrap_or_default().to_vec(),
             local_finally: 0,
+            steps: native_loop.is_some(),
             refusal: None,
         };
         node(&mut r);
-        if let Some(e) = r.refusal {
-            return Err(e);
-        }
-        let mut edits = r.edits;
-        edits.sort_by_key(|e| e.0);
-        let mut out = String::new();
-        let mut at = span.start;
-        for (s, e, t) in edits {
-            out.push_str(&self.src[at as usize..s as usize]);
-            out.push_str(&t);
-            at = e;
-        }
-        out.push_str(&self.src[at as usize..span.end as usize]);
-        Ok(out)
+        r.text(span)
     }
 
     fn render_expr(&mut self, e: &Expression<'_>) -> Result<String, Refusal> {
@@ -775,7 +1054,354 @@ impl Lower<'_> {
         self.render(s.span(), &|r| r.visit_statement(s))
     }
 
+    // ---------------------------------------------------- loops of a `sync*`
+
+    /// The text that ends a step with the value of a `yield` or `yield*`, and the
+    /// state that goes on from it.
+    fn yield_step(
+        &mut self,
+        y: &oxc_ast::ast::YieldExpression<'_>,
+    ) -> Result<(String, u32), Refusal> {
+        let value = y.argument.as_ref().ok_or("yield without a value")?;
+        let k = match self.yield_states.get(&y.span.start) {
+            Some(&k) => k,
+            None => {
+                let k = self.state();
+                self.yield_states.insert(y.span.start, k);
+                k
+            }
+        };
+        let text = match yield_star(value, self.scoping) {
+            // As in dart2js, the iterable is evaluated before the step ends: a
+            // body that steps its own iterator there comes back to this `yield*`.
+            Some(iterable) => {
+                let simple = matches!(iterable, Expression::Identifier(_));
+                let text = self.expr(iterable)?;
+                let save = self.save();
+                if simple {
+                    format!("t$goto = {k}; {save}return t$it[_yieldStar]({text});")
+                } else {
+                    format!("t$res = {text};\nt$goto = {k}; {save}return t$it[_yieldStar](t$res);")
+                }
+            }
+            None => {
+                let text = self.expr(value)?;
+                let save = self.save();
+                let effects = Effects::of_expression(value);
+                if save.is_empty() || !effects.code && !effects.writes {
+                    format!("t$goto = {k}; {save}return t$it[_current] = {text}, 1;")
+                } else {
+                    // The value may still write a variable of the region, and the
+                    // code that it runs may step this iterator.
+                    format!(
+                        "t$res = {text};\nt$goto = {k}; {save}return t$it[_current] = t$res, 1;"
+                    )
+                }
+            }
+        };
+        Ok((text, k))
+    }
+
+    /// The end of a region, or a way out of it, gives its variables back to the
+    /// iterator. From there on the body may be entered again: nothing of the region
+    /// is read after it.
+    fn save(&self) -> String {
+        let Some(region) = &self.region else {
+            return String::new();
+        };
+        let mut text = String::new();
+        if region.guarded {
+            text.push_str("t$busy = false; ");
+        }
+        for (shared, own) in &region.written {
+            text.push_str(&format!("{shared} = {own}; "));
+        }
+        text
+    }
+
+    /// Where the loops of `stmts`, statements without a `yield`, are: from what is
+    /// set just before the first to the last. With `hoisted`, the declarations of
+    /// `stmts` are; without it, one of them ends the range, whose block would hide it.
+    fn loops_in(&self, stmts: &[Statement<'_>], hoisted: bool) -> Option<(Range<usize>, Loops)> {
+        if self.mode != Mode::SyncStar || self.region.is_some() {
+            return None;
+        }
+        let declares = |s: &Statement<'_>| !hoisted && s.is_declaration();
+        let mut start = stmts.iter().position(is_loop)?;
+        let stop = (stmts[start..].iter().position(declares)).map_or(stmts.len(), |n| start + n);
+        let end = 1 + stmts[..stop].iter().rposition(is_loop)?;
+        // The engine knows the type of a variable that it sees set.
+        while start > 0
+            && !declares(&stmts[start - 1])
+            && !Effects::of(&stmts[start - 1..start]).code
+        {
+            start -= 1;
+        }
+        Some((start..end, self.loops(&stmts[start..end])))
+    }
+
+    fn loops(&self, stmts: &[Statement<'_>]) -> Loops {
+        let mut named = Named {
+            scoping: self.scoping,
+            syms: HashSet::default(),
+            written: HashSet::default(),
+            declared: HashSet::default(),
+        };
+        let others = stmts.iter().filter(|s| !is_loop(s));
+        others.for_each(|s| named.visit_statement(s));
+        named.syms.clear();
+        let loops = stmts.iter().filter(|s| is_loop(s));
+        loops.for_each(|s| named.visit_statement(s));
+        // A closure shares the variable itself.
+        let mut names: Vec<LoopName> = (named.syms.iter())
+            .filter(|s| self.hoisted_syms.contains(s) && !self.captured.contains(s))
+            .map(|s| LoopName {
+                sym: *s,
+                written: named.written.contains(s),
+                declared: named.declared.contains(s),
+            })
+            .collect();
+        names.sort_unstable_by_key(|n| n.sym);
+        Loops {
+            names,
+            code: Effects::of(stmts).code,
+        }
+    }
+
+    /// The text of a [`Region`]. The variables of the iterator are shared with the
+    /// next step, and the engine reads and writes each one in memory: a loop that
+    /// computes was up to twice as slow as in a generator, which keeps them in
+    /// registers. Here they are variables of the block around the loops, read when
+    /// it starts and written when it ends, so that the other steps pay nothing.
+    ///
+    /// The engine does not know the type of what it reads there, and a loop that
+    /// adds to it tests the sum in every turn: `- 0`, which changes no number,
+    /// tells it.
+    fn in_region(
+        &mut self,
+        loops: &Loops,
+        write: impl FnOnce(&mut Self) -> Result<String, Refusal>,
+    ) -> Result<String, Refusal> {
+        if loops.names.is_empty() {
+            return write(self);
+        }
+        let numbers = (self.numbers.take())
+            .unwrap_or_else(|| numbers(self.stmts, self.scoping, &self.captured));
+        let mut set = Vec::new();
+        let mut written = Vec::new();
+        let mut renames = Vec::new();
+        for &LoopName {
+            sym,
+            written: writes,
+            declared,
+        } in &loops.names
+        {
+            let name = self.scoping.symbol_name(sym);
+            let own = self.fresh(name);
+            let before = self.renames.insert(sym, own.clone());
+            let shared = before.clone().unwrap_or_else(|| name.to_string());
+            renames.push((sym, before));
+            set.push(if declared {
+                own.clone()
+            } else if numbers.contains(&sym) {
+                format!("{own} = {shared} - 0")
+            } else {
+                format!("{own} = {shared}")
+            });
+            if writes {
+                written.push((shared, own));
+            }
+        }
+        self.numbers = Some(numbers);
+        self.region = Some(Region {
+            written,
+            guarded: loops.code,
+        });
+        let text = write(self);
+        let save = self.save();
+        self.region = None;
+        for (sym, before) in renames {
+            match before {
+                Some(name) => self.renames.insert(sym, name),
+                None => self.renames.remove(&sym),
+            };
+        }
+        let mut text = text?;
+        let mut busy = "";
+        if loops.code {
+            self.guards = true;
+            busy = "t$busy = true;\n";
+            // A handler of the body reads what the region wrote before the error. A
+            // way out gave the variables back already: the getter `iterator` of the
+            // operand of a `yield*`, which runs after that, may step this iterator,
+            // and throw.
+            if self.has_try {
+                let error = self.fresh("t$x");
+                let inside = text.trim_end();
+                text = format!(
+                    "try {{\n{inside}\n}} catch ({error}) {{ if (t$busy) {{ {save}}} throw {error}; }}"
+                );
+            }
+        }
+        Ok(format!(
+            "{{\n{busy}let {};\n{}\n{}\n}}",
+            set.join(", "),
+            text.trim_end(),
+            save.trim_end()
+        ))
+    }
+
+    /// Whether the loop `s`, which has a `yield`, may go round without one.
+    fn turns_without_yield(&self, s: &Statement<'_>) -> bool {
+        let body = match s {
+            Statement::ForStatement(f) => &f.body,
+            Statement::WhileStatement(w) => &w.body,
+            Statement::DoWhileStatement(w) => &w.body,
+            Statement::ForOfStatement(f) => &f.body,
+            _ => return false,
+        };
+        let mut again = false;
+        self.passes(body, &mut again) || again
+    }
+
+    /// Whether `s` may come to its end, without an error, and without a `yield`.
+    /// `again` is set when a jump that may start another turn is reached so.
+    fn passes(&self, s: &Statement<'_>, again: &mut bool) -> bool {
+        let all =
+            |stmts: &[Statement<'_>], again: &mut bool| stmts.iter().all(|s| self.passes(s, again));
+        if self.has_yield(s.span()) {
+            match s {
+                Statement::ExpressionStatement(_) => return false,
+                Statement::BlockStatement(b) => return all(&b.body, again),
+                Statement::IfStatement(i) => {
+                    let then = self.passes(&i.consequent, again);
+                    let other = (i.alternate.as_ref()).is_none_or(|a| self.passes(a, again));
+                    return then || other;
+                }
+                Statement::TryStatement(t) => {
+                    return all(&t.block.body, again)
+                        && (t.finalizer.as_ref()).is_none_or(|f| all(&f.body, again));
+                }
+                _ => {}
+            }
+        }
+        let mut jumps = Jumps {
+            yields: &self.yields,
+            inner: 0,
+            found: false,
+        };
+        jumps.visit_statement(s);
+        *again |= jumps.found;
+        match s {
+            Statement::ReturnStatement(_)
+            | Statement::ThrowStatement(_)
+            | Statement::ContinueStatement(_)
+            | Statement::BreakStatement(_) => false,
+            Statement::LabeledStatement(l) => self.passes(&l.body, again),
+            Statement::DoWhileStatement(w) => self.passes(&w.body, again),
+            _ => true,
+        }
+    }
+
+    /// The loop `s` of a `sync*`, without the start of a `for`, as a loop of
+    /// JavaScript, when it may go round without a `yield`: a turn through the
+    /// states costs more than one of the generator. A `yield` in it ends the step;
+    /// the states written after it only go on from there, and come back to the loop.
+    fn native_loop(&mut self, s: &Statement<'_>) -> Result<Option<String>, Refusal> {
+        if self.mode != Mode::SyncStar || !self.turns_without_yield(s) {
+            return Ok(None);
+        }
+        let mut loops = self.loops(std::slice::from_ref(s));
+        // The start of a `for` stays before the region.
+        if let Statement::ForStatement(f) = s
+            && let Some(ForStatementInit::VariableDeclaration(d)) = &f.init
+        {
+            let start: Vec<SymbolId> = (d.declarations.iter())
+                .filter_map(|v| v.id.get_binding_identifier()?.symbol_id.get())
+                .collect();
+            for name in &mut loops.names {
+                name.declared &= !start.contains(&name.sym);
+            }
+        }
+        self.in_region(&loops, |lw| lw.native_loop_text(s))
+            .map(Some)
+    }
+
+    fn native_loop_text(&mut self, s: &Statement<'_>) -> Result<String, Refusal> {
+        let labels = self.pending_labels.clone();
+        let mut text: String = labels.iter().map(|l| format!("{l}: ")).collect();
+        let expr = |lw: &mut Self, e: &Expression<'_>| {
+            lw.render_in(e.span(), Some(&labels), &|r| r.visit_expression(e))
+        };
+        match s {
+            Statement::ForStatement(f) => {
+                let test = f.test.as_ref().map(|t| expr(self, t)).transpose()?;
+                let update = f.update.as_ref().map(|u| expr(self, u)).transpose()?;
+                text.push_str(&format!(
+                    "for (; {}; {}) ",
+                    test.unwrap_or_default(),
+                    update.unwrap_or_default()
+                ));
+            }
+            Statement::WhileStatement(w) => {
+                text.push_str(&format!("while ({}) ", expr(self, &w.test)?));
+            }
+            Statement::DoWhileStatement(_) => text.push_str("do "),
+            _ => return Err("a loop that may turn without a yield"),
+        }
+        let body = match s {
+            Statement::ForStatement(f) => &f.body,
+            Statement::WhileStatement(w) => &w.body,
+            Statement::DoWhileStatement(w) => &w.body,
+            _ => return Err("a loop that may turn without a yield"),
+        };
+        text.push_str(&self.render_in(body.span(), Some(&labels), &|r| r.visit_statement(body))?);
+        if let Statement::DoWhileStatement(w) = s {
+            text.push_str(&format!(" while ({});", expr(self, &w.test)?));
+        }
+        Ok(text)
+    }
+
     // ---------------------------------------------------------- statements
+
+    /// The statements of a list, the ones of a [`Region`] in its block.
+    fn list(&mut self, stmts: &[Statement<'_>]) -> Result<(), Refusal> {
+        let mut at = 0;
+        while at < stmts.len() {
+            let run = (stmts[at..].iter().position(|s| self.has_yield(s.span())))
+                .map_or(stmts.len(), |n| at + n);
+            if let Some((range, loops)) = self.loops_in(&stmts[at..run], true) {
+                let (start, end) = (at + range.start, at + range.end);
+                self.each(&stmts[at..start])?;
+                if self.reachable {
+                    let text = self.in_region(&loops, |lw| {
+                        let outer = std::mem::take(&mut lw.out);
+                        let done = lw.each(&stmts[start..end]);
+                        let text = std::mem::replace(&mut lw.out, outer);
+                        done.map(|()| text)
+                    })?;
+                    // Written even when the region does not come to its end.
+                    self.out.push_str(&text);
+                    self.out.push('\n');
+                }
+                at = end;
+            } else {
+                // Up to the statement with a `yield`.
+                let end = stmts.len().min(run + 1);
+                self.each(&stmts[at..end])?;
+                at = end;
+            }
+        }
+        Ok(())
+    }
+
+    fn each(&mut self, stmts: &[Statement<'_>]) -> Result<(), Refusal> {
+        for s in stmts {
+            self.stmt(s)?;
+            self.release_temps();
+        }
+        Ok(())
+    }
 
     fn stmt(&mut self, s: &Statement<'_>) -> Result<(), Refusal> {
         if let Statement::VariableDeclaration(d) = s {
@@ -793,16 +1419,19 @@ impl Lower<'_> {
             return Ok(());
         }
         match s {
-            Statement::ExpressionStatement(e) => {
-                let v = self.expr(&e.expression)?;
-                self.discard(&v);
-            }
-            Statement::BlockStatement(b) => {
-                for s in &b.body {
-                    self.stmt(s)?;
-                    self.release_temps();
+            Statement::ExpressionStatement(e) => match &e.expression {
+                Expression::YieldExpression(y) if self.mode == Mode::SyncStar && !y.delegate => {
+                    let (step, k) = self.yield_step(y)?;
+                    self.emit(&step);
+                    self.reachable = false;
+                    self.label(k);
                 }
-            }
+                e => {
+                    let v = self.expr(e)?;
+                    self.discard(&v);
+                }
+            },
+            Statement::BlockStatement(b) => self.list(&b.body)?,
             Statement::ReturnStatement(r) => {
                 let v = match &r.argument {
                     Some(a) => self.expr(a)?,
@@ -844,10 +1473,13 @@ impl Lower<'_> {
                     }
                     Some(a) => {
                         let other = self.state();
+                        let reachable = self.reachable;
                         self.goto_if(&format!("!{}", paren(&test)), other);
                         self.stmt(&i.consequent)?;
                         self.goto(end);
-                        self.label(other);
+                        if reachable {
+                            self.label(other);
+                        }
                         self.stmt(a)?;
                     }
                 }
@@ -858,6 +1490,10 @@ impl Lower<'_> {
                 let end = self.state();
                 self.label(top);
                 self.reset_handler(s.span());
+                if let Some(text) = self.native_loop(s)? {
+                    self.emit(&text);
+                    self.goto(end);
+                }
                 let test = self.expr(&w.test)?;
                 self.goto_if(&format!("!{}", paren(&test)), end);
                 self.release_temps();
@@ -872,6 +1508,10 @@ impl Lower<'_> {
                 let end = self.state();
                 self.label(top);
                 self.reset_handler(s.span());
+                if let Some(text) = self.native_loop(s)? {
+                    self.emit(&text);
+                    self.goto(end);
+                }
                 self.loop_body(&w.body, end, test_state)?;
                 self.label(test_state);
                 self.reset_handler(s.span());
@@ -897,6 +1537,10 @@ impl Lower<'_> {
                 let end = self.state();
                 self.label(top);
                 self.reset_handler(s.span());
+                if let Some(text) = self.native_loop(s)? {
+                    self.emit(&text);
+                    self.goto(end);
+                }
                 if let Some(t) = &f.test {
                     let test = self.expr(t)?;
                     self.goto_if(&format!("!{}", paren(&test)), end);
@@ -915,6 +1559,9 @@ impl Lower<'_> {
                 self.reset_handler(s.span());
             }
             Statement::ForOfStatement(f) => {
+                if self.mode == Mode::SyncStar && self.turns_without_yield(s) {
+                    return Err("a loop that may turn without a yield");
+                }
                 let iterable = self.expr(&f.right)?;
                 let it = self.own_temp("t$i");
                 let step = self.own_temp("t$s");
@@ -997,10 +1644,7 @@ impl Lower<'_> {
                 });
                 for (c, s) in sw.cases.iter().zip(states) {
                     self.label(s);
-                    for st in &c.consequent {
-                        self.stmt(st)?;
-                        self.release_temps();
-                    }
+                    self.list(&c.consequent)?;
                 }
                 self.targets.pop();
                 self.label(end);
@@ -1014,9 +1658,9 @@ impl Lower<'_> {
 
     /// After a target reached by a jump from another handler region.
     fn reset_handler(&mut self, construct: Span) {
-        // Only a jump from a `try` inside the construct changes the handler.
-        let i = self.try_starts.partition_point(|&t| t < construct.start);
-        if i < self.try_starts.len() && self.try_starts[i] < construct.end {
+        // Only a jump from a `try` inside the construct changes the handler, and
+        // a `finally` on the way sets the one of outside before it goes on.
+        if starts_in(&self.catch_starts, construct) {
             let h = self.handler;
             self.emit(&format!("t$handler = {h};"));
         }
@@ -1044,6 +1688,10 @@ impl Lower<'_> {
             return Err("pattern declaration");
         };
         let sym = id.symbol_id.get().ok_or("unbound declaration")?;
+        // Nothing would declare it.
+        if !self.hoisted_syms.contains(&sym) {
+            return Err("declaration without a plan");
+        }
         Ok(self
             .renames
             .get(&sym)
@@ -1081,19 +1729,29 @@ impl Lower<'_> {
         let rethrow = fin.map(|_| self.state());
         let saved_error = fin.map(|_| self.own_temp("t$e"));
         let body_handler = catch.or(errfin).unwrap_or(outer);
+        // An error that leaves an inner `finally` leaves its continuation in
+        // `t$next`: the handlers here drop it.
+        let in_block = starts_in(&self.finally_starts, t.block.span);
+        let in_catch =
+            (t.handler.as_ref()).is_some_and(|h| starts_in(&self.finally_starts, h.body.span));
+        let depth = (in_block || fin.is_some() && in_catch).then(|| self.own_temp("t$n"));
+        if let Some(n) = &depth {
+            self.uses_next = true;
+            self.emit(&format!("{n} = t$next.length;"));
+        }
         self.emit(&format!("t$handler = {body_handler};"));
         self.handler = body_handler;
         if let Some(f) = fin {
             self.finallies.push(f);
         }
-        for s in &t.block.body {
-            self.stmt(s)?;
-            self.release_temps();
-        }
+        self.list(&t.block.body)?;
         // Normal end of the block.
         self.leave_try(fin, after);
         if let (Some(c), Some(h)) = (catch, &t.handler) {
             self.label(c);
+            if let Some(n) = depth.as_ref().filter(|_| in_block) {
+                self.emit(&format!("t$next.length = {n};"));
+            }
             let catch_handler = errfin.unwrap_or(outer);
             self.emit(&format!("t$handler = {catch_handler};"));
             self.handler = catch_handler;
@@ -1101,10 +1759,7 @@ impl Lower<'_> {
                 let name = self.binding_name(&p.pattern)?;
                 self.emit(&format!("{name} = t$err;"));
             }
-            for s in &h.body.body {
-                self.stmt(s)?;
-                self.release_temps();
-            }
+            self.list(&h.body.body)?;
             self.leave_try(fin, after);
         }
         if let (Some(f), Some(ef), Some(rt), Some(e), Some(block)) =
@@ -1113,16 +1768,16 @@ impl Lower<'_> {
             self.finallies.pop();
             self.label(ef);
             self.uses_next = true;
+            if let Some(n) = &depth {
+                self.emit(&format!("t$next.length = {n};"));
+            }
             self.emit(&format!("{e} = t$err; t$next.push({rt});"));
             self.label(f);
             self.emit(&format!("t$handler = {outer};"));
             self.handler = outer;
             let floor = std::mem::replace(&mut self.targets_floor, self.targets.len());
             self.in_finally_body += 1;
-            for s in &block.body {
-                self.stmt(s)?;
-                self.release_temps();
-            }
+            self.list(&block.body)?;
             self.in_finally_body -= 1;
             self.targets_floor = floor;
             self.uses_loop = true;
@@ -1134,7 +1789,10 @@ impl Lower<'_> {
         }
         self.handler = outer;
         self.label(after);
-        self.emit(&format!("t$handler = {outer};"));
+        // The `finally` did it.
+        if fin.is_none() {
+            self.emit(&format!("t$handler = {outer};"));
+        }
         Ok(())
     }
 
@@ -1280,6 +1938,9 @@ impl Lower<'_> {
                     return Err("yield*");
                 };
                 self.inline(body)?
+            }
+            Expression::YieldExpression(_) if self.mode == Mode::SyncStar => {
+                return Err("yield in an expression");
             }
             Expression::YieldExpression(y) => {
                 let v = match &y.argument {
@@ -1585,10 +2246,7 @@ impl Lower<'_> {
             fdepth: self.finallies.len(),
             finally_level: self.in_finally_body,
         });
-        for s in &body.statements {
-            self.stmt(s)?;
-            self.release_temps();
-        }
+        self.list(&body.statements)?;
         self.inline_returns.pop();
         if self.reachable {
             self.emit(&format!("{result} = void 0;"));
@@ -1620,6 +2278,12 @@ impl Lower<'_> {
         }
         Ok(format!("{target} {op} {value}"))
     }
+}
+
+/// Whether one of the sorted `starts` is in `span`.
+fn starts_in(starts: &[u32], span: Span) -> bool {
+    let i = starts.partition_point(|&s| s < span.start);
+    i < starts.len() && starts[i] < span.end
 }
 
 /// `v` as an operand: in parentheses unless it is a name or a member path.
@@ -1683,6 +2347,248 @@ fn join_args(values: &[String], spread: &[bool]) -> String {
         .join(", ")
 }
 
+/// Whether `s` is a loop, with its labels.
+fn is_loop(s: &Statement<'_>) -> bool {
+    let mut s = s;
+    while let Statement::LabeledStatement(l) = s {
+        s = &l.body;
+    }
+    s.is_iteration_statement()
+}
+
+/// The names of statements of the body, and the ones that they write.
+struct Named<'s> {
+    scoping: &'s Scoping,
+    syms: HashSet<SymbolId>,
+    written: HashSet<SymbolId>,
+    declared: HashSet<SymbolId>,
+}
+
+impl<'a> Visit<'a> for Named<'_> {
+    fn visit_identifier_reference(&mut self, it: &oxc_ast::ast::IdentifierReference<'a>) {
+        let Some(reference) = it.reference_id.get() else {
+            return;
+        };
+        let reference = self.scoping.get_reference(reference);
+        if let Some(sym) = reference.symbol_id() {
+            self.syms.insert(sym);
+            if reference.is_write() {
+                self.written.insert(sym);
+            }
+        }
+    }
+    fn visit_binding_identifier(&mut self, it: &oxc_ast::ast::BindingIdentifier<'a>) {
+        self.syms.extend(it.symbol_id.get());
+        self.written.extend(it.symbol_id.get());
+        self.declared.extend(it.symbol_id.get());
+    }
+}
+
+/// Takes out of `numbers` what a statement may set to something else ([`numbers`]).
+struct NumberWrites<'s> {
+    scoping: &'s Scoping,
+    numbers: HashSet<SymbolId>,
+}
+
+impl NumberWrites<'_> {
+    fn symbol(&self, it: &oxc_ast::ast::IdentifierReference<'_>) -> Option<SymbolId> {
+        (self.scoping.get_reference(it.reference_id.get()?)).symbol_id()
+    }
+
+    fn other(&mut self, sym: Option<SymbolId>) {
+        if let Some(sym) = sym {
+            self.numbers.remove(&sym);
+        }
+    }
+
+    fn is_number(&self, e: &Expression<'_>) -> bool {
+        match e {
+            Expression::NumericLiteral(_) => true,
+            Expression::Identifier(id) => {
+                self.symbol(id).is_some_and(|s| self.numbers.contains(&s))
+            }
+            Expression::ParenthesizedExpression(p) => self.is_number(&p.expression),
+            Expression::UnaryExpression(u) => match u.operator {
+                UnaryOperator::UnaryPlus => true,
+                UnaryOperator::UnaryNegation | UnaryOperator::BitwiseNot => {
+                    self.is_number(&u.argument)
+                }
+                _ => false,
+            },
+            Expression::BinaryExpression(b) => match b.operator {
+                BinaryOperator::Addition => self.is_number(&b.left) && self.is_number(&b.right),
+                BinaryOperator::ShiftRightZeroFill => true,
+                BinaryOperator::Subtraction
+                | BinaryOperator::Multiplication
+                | BinaryOperator::Division
+                | BinaryOperator::Remainder
+                | BinaryOperator::Exponential
+                | BinaryOperator::ShiftLeft
+                | BinaryOperator::ShiftRight
+                | BinaryOperator::BitwiseOR
+                | BinaryOperator::BitwiseXOR
+                | BinaryOperator::BitwiseAnd => self.is_number(&b.left) || self.is_number(&b.right),
+                _ => false,
+            },
+            Expression::ConditionalExpression(c) => {
+                self.is_number(&c.consequent) && self.is_number(&c.alternate)
+            }
+            _ => false,
+        }
+    }
+}
+
+impl<'a> Visit<'a> for NumberWrites<'_> {
+    fn visit_variable_declarator(&mut self, it: &oxc_ast::ast::VariableDeclarator<'a>) {
+        match (&it.id, &it.init) {
+            (BindingPattern::BindingIdentifier(id), Some(init)) => {
+                if !self.is_number(init) {
+                    self.other(id.symbol_id.get());
+                }
+                self.visit_expression(init);
+            }
+            _ => walk::walk_variable_declarator(self, it),
+        }
+    }
+    fn visit_assignment_expression(&mut self, it: &oxc_ast::ast::AssignmentExpression<'a>) {
+        let AssignmentTarget::AssignmentTargetIdentifier(id) = &it.left else {
+            return walk::walk_assignment_expression(self, it);
+        };
+        // The other operators of a number give one.
+        let number = match it.operator {
+            AssignmentOperator::Assign | AssignmentOperator::Addition => self.is_number(&it.right),
+            operator => !operator.is_logical(),
+        };
+        if !number {
+            self.other(self.symbol(id));
+        }
+        self.visit_expression(&it.right);
+    }
+    fn visit_update_expression(&mut self, it: &oxc_ast::ast::UpdateExpression<'a>) {
+        // A number stays one.
+        if !matches!(
+            it.argument,
+            SimpleAssignmentTarget::AssignmentTargetIdentifier(_)
+        ) {
+            walk::walk_update_expression(self, it);
+        }
+    }
+    /// The writes that are none of those, and the declarations without a value.
+    fn visit_identifier_reference(&mut self, it: &oxc_ast::ast::IdentifierReference<'a>) {
+        let written =
+            (it.reference_id.get()).is_some_and(|r| self.scoping.get_reference(r).is_write());
+        if written {
+            self.other(self.symbol(it));
+        }
+    }
+    fn visit_binding_identifier(&mut self, it: &oxc_ast::ast::BindingIdentifier<'a>) {
+        self.other(it.symbol_id.get());
+    }
+}
+
+/// Whether a statement of a loop has a jump that may start another turn of it.
+struct Jumps<'s> {
+    yields: &'s [u32],
+    /// Loops without a `yield` around this point.
+    inner: u32,
+    found: bool,
+}
+
+impl<'a> Visit<'a> for Jumps<'_> {
+    fn visit_function(&mut self, _it: &oxc_ast::ast::Function<'a>, _flags: ScopeFlags) {}
+    fn visit_arrow_function_expression(&mut self, _it: &oxc_ast::ast::ArrowFunctionExpression<'a>) {
+    }
+    fn visit_class(&mut self, _it: &oxc_ast::ast::Class<'a>) {}
+    fn visit_statement(&mut self, it: &Statement<'a>) {
+        let inner = it.is_iteration_statement() && !starts_in(self.yields, it.span());
+        self.inner += u32::from(inner);
+        walk::walk_statement(self, it);
+        self.inner -= u32::from(inner);
+    }
+    fn visit_continue_statement(&mut self, it: &oxc_ast::ast::ContinueStatement<'a>) {
+        self.found |= it.label.is_some() || self.inner == 0;
+    }
+    fn visit_break_statement(&mut self, it: &oxc_ast::ast::BreakStatement<'a>) {
+        self.found |= it.label.is_some();
+    }
+}
+
+/// What a part of the body does besides computing with variables.
+#[derive(Default)]
+struct Effects {
+    /// It may run code of the program, or throw. Only what is known to do neither
+    /// does not: a call, a member, a class and a pattern do.
+    code: bool,
+    /// It writes a variable.
+    writes: bool,
+}
+
+impl Effects {
+    fn of(stmts: &[Statement<'_>]) -> Self {
+        let mut effects = Effects::default();
+        stmts.iter().for_each(|s| effects.visit_statement(s));
+        effects
+    }
+
+    fn of_expression(e: &Expression<'_>) -> Self {
+        let mut effects = Effects::default();
+        effects.visit_expression(e);
+        effects
+    }
+}
+
+impl<'a> Visit<'a> for Effects {
+    fn visit_statement(&mut self, it: &Statement<'a>) {
+        match it {
+            Statement::ForOfStatement(_)
+            | Statement::ForInStatement(_)
+            | Statement::ThrowStatement(_)
+            | Statement::ClassDeclaration(_) => self.code = true,
+            Statement::FunctionDeclaration(_) => {}
+            _ => walk::walk_statement(self, it),
+        }
+    }
+    fn visit_expression(&mut self, it: &Expression<'a>) {
+        match it {
+            Expression::Identifier(_)
+            | Expression::ThisExpression(_)
+            | Expression::NullLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::StringLiteral(_)
+            | Expression::FunctionExpression(_)
+            | Expression::ArrowFunctionExpression(_) => {}
+            Expression::AssignmentExpression(_) | Expression::UpdateExpression(_) => {
+                self.writes = true;
+                walk::walk_expression(self, it);
+            }
+            Expression::ParenthesizedExpression(_)
+            | Expression::SequenceExpression(_)
+            | Expression::ConditionalExpression(_)
+            | Expression::LogicalExpression(_)
+            | Expression::YieldExpression(_) => walk::walk_expression(self, it),
+            Expression::UnaryExpression(u) if u.operator != UnaryOperator::Delete => {
+                walk::walk_expression(self, it);
+            }
+            Expression::BinaryExpression(b)
+                if !matches!(b.operator, BinaryOperator::In | BinaryOperator::Instanceof) =>
+            {
+                walk::walk_expression(self, it);
+            }
+            _ => self.code = true,
+        }
+    }
+    fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+        self.code |= !matches!(it, SimpleAssignmentTarget::AssignmentTargetIdentifier(_));
+    }
+    fn visit_assignment_target_pattern(&mut self, _it: &AssignmentTargetPattern<'a>) {
+        self.code = true;
+    }
+    fn visit_binding_pattern(&mut self, it: &BindingPattern<'a>) {
+        self.code |= !matches!(it, BindingPattern::BindingIdentifier(_));
+    }
+}
+
 /// Copies code without `yield`: the edits rename the hoisted bindings and
 /// rewrite what leaves the copied part (`return`, `break`, `continue`).
 struct Render<'r, 's> {
@@ -1695,6 +2601,8 @@ struct Render<'r, 's> {
     labels: Vec<String>,
     /// JavaScript `try … finally` of the copied code around this point.
     local_finally: u32,
+    /// In a [`Lower::native_loop`].
+    steps: bool,
     refusal: Option<Refusal>,
 }
 
@@ -1714,24 +2622,36 @@ impl Render<'_, '_> {
             switches: self.switches,
             labels: self.labels.clone(),
             local_finally: self.local_finally,
+            steps: self.steps,
             refusal: None,
         };
         r.visit_expression(e);
-        if let Some(x) = r.refusal {
-            self.refusal = Some(x);
+        match r.text(e.span()) {
+            Ok(text) => text,
+            Err(why) => {
+                self.refusal = Some(why);
+                String::new()
+            }
         }
-        let mut edits = r.edits;
+    }
+
+    /// The text of `span` with the edits.
+    fn text(self, span: Span) -> Result<String, Refusal> {
+        if let Some(why) = self.refusal {
+            return Err(why);
+        }
+        let src = self.lw.src;
+        let mut edits = self.edits;
         edits.sort_by_key(|e| e.0);
-        let span = e.span();
         let mut out = String::new();
         let mut at = span.start;
-        for (s, en, t) in edits {
-            out.push_str(&self.lw.src[at as usize..s as usize]);
-            out.push_str(&t);
-            at = en;
+        for (start, end, text) in edits {
+            out.push_str(&src[at as usize..start as usize]);
+            out.push_str(&text);
+            at = end;
         }
-        out.push_str(&self.lw.src[at as usize..span.end as usize]);
-        out
+        out.push_str(&src[at as usize..span.end as usize]);
+        Ok(out)
     }
 
     fn jump(&mut self, span: Span, label: Option<&str>, is_continue: bool) {
@@ -1739,6 +2659,11 @@ impl Render<'_, '_> {
             Ok((state, fdepth)) => {
                 if self.local_finally > 0 && fdepth < self.lw.finallies.len() {
                     self.refusal = Some("jump through two finallies");
+                    return;
+                }
+                // The `finally` of the copied code would run after the save.
+                if self.local_finally > 0 && self.lw.region.is_some() {
+                    self.refusal = Some("jump out of a loop through its finally");
                     return;
                 }
                 let verbatim = self.loops + self.switches > 0;
@@ -1752,6 +2677,106 @@ impl Render<'_, '_> {
 }
 
 impl<'a> Visit<'a> for Render<'_, '_> {
+    fn visit_statements(&mut self, it: &oxc_allocator::Vec<'a, Statement<'a>>) {
+        let mut at = 0;
+        while self.depth == 0
+            && !self.steps
+            && let Some((range, loops)) = self.lw.loops_in(&it[at..], false)
+        {
+            let (start, end) = (at + range.start, at + range.end);
+            for s in &it[at..start] {
+                self.visit_statement(s);
+            }
+            let span = Span::new(it[start].span().start, it[end - 1].span().end);
+            let (around, switches, local_finally) = (self.loops, self.switches, self.local_finally);
+            let labels = self.labels.clone();
+            let text = self.lw.in_region(&loops, |lw| {
+                let mut r = Render {
+                    lw,
+                    edits: Vec::new(),
+                    depth: 0,
+                    loops: around,
+                    switches,
+                    labels,
+                    local_finally,
+                    steps: false,
+                    refusal: None,
+                };
+                for s in &it[start..end] {
+                    r.visit_statement(s);
+                }
+                r.text(span)
+            });
+            match text {
+                Ok(text) => self.edits.push((span.start, span.end, text)),
+                Err(why) => self.refusal = Some(why),
+            }
+            at = end;
+        }
+        for s in &it[at..] {
+            self.visit_statement(s);
+        }
+    }
+    fn visit_expression_statement(&mut self, it: &oxc_ast::ast::ExpressionStatement<'a>) {
+        if self.steps
+            && self.depth == 0
+            && let Expression::YieldExpression(y) = &it.expression
+            && !y.delegate
+        {
+            match self.lw.yield_step(y) {
+                Ok((text, _)) => {
+                    (self.edits).push((it.span.start, it.span.end, format!("{{ {text} }}")));
+                }
+                Err(e) => self.refusal = Some(e),
+            }
+            return;
+        }
+        walk::walk_expression_statement(self, it);
+    }
+    fn visit_yield_expression(&mut self, it: &oxc_ast::ast::YieldExpression<'a>) {
+        if self.steps && self.depth == 0 {
+            self.refusal = Some("yield in an expression");
+            return;
+        }
+        walk::walk_yield_expression(self, it);
+    }
+    fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'a>) {
+        let hoisted = self.steps
+            && self.depth == 0
+            && it.declarations.iter().any(|d| {
+                let BindingPattern::BindingIdentifier(id) = &d.id else {
+                    return false;
+                };
+                (id.symbol_id.get()).is_some_and(|s| self.lw.hoisted_syms.contains(&s))
+            });
+        if !hoisted {
+            walk::walk_variable_declaration(self, it);
+            return;
+        }
+        // `let a = 1, b;` → `a = 1, b = void 0;`
+        let mut at = it.span.start;
+        for d in &it.declarations {
+            let name = match self.lw.binding_name(&d.id) {
+                Ok(name) => name,
+                Err(e) => {
+                    self.refusal = Some(e);
+                    return;
+                }
+            };
+            let id = d.id.span();
+            if at == it.span.start {
+                self.edits.push((at, id.start, String::new()));
+                at = id.end;
+            }
+            match &d.init {
+                Some(init) => {
+                    self.edits.push((id.start, id.end, name));
+                    self.visit_expression(init);
+                }
+                None => (self.edits).push((id.start, id.end, format!("{name} = void 0"))),
+            }
+        }
+    }
     fn visit_function(&mut self, it: &oxc_ast::ast::Function<'a>, flags: ScopeFlags) {
         self.depth += 1;
         walk::walk_function(self, it, flags);
@@ -1867,6 +2892,11 @@ impl<'a> Visit<'a> for Render<'_, '_> {
         self.loops -= 1;
     }
     fn visit_for_of_statement(&mut self, it: &oxc_ast::ast::ForOfStatement<'a>) {
+        if self.steps && self.depth == 0 && self.lw.has_yield(it.span) {
+            // Leaving it would end the iteration.
+            self.refusal = Some("a loop that may turn without a yield");
+            return;
+        }
         self.loops += 1;
         walk::walk_for_of_statement(self, it);
         self.loops -= 1;
@@ -1877,6 +2907,11 @@ impl<'a> Visit<'a> for Render<'_, '_> {
         self.switches -= 1;
     }
     fn visit_try_statement(&mut self, it: &oxc_ast::ast::TryStatement<'a>) {
+        if self.steps && self.depth == 0 && self.lw.has_yield(it.span) {
+            // Its handlers are states.
+            self.refusal = Some("a loop that may turn without a yield");
+            return;
+        }
         if it.finalizer.is_none() || self.depth > 0 {
             walk::walk_try_statement(self, it);
             return;
@@ -1905,6 +2940,16 @@ mod tests {
             &HashSet::default(),
             false,
             &|library, name| library == "L$m" && name == "C",
+        )
+    }
+
+    fn lower_iterator(body: &str) -> Result<String, Refusal> {
+        lower_sync_star(
+            body,
+            0,
+            "function f(n, rest) {",
+            &HashSet::default(),
+            &|_, _| false,
         )
     }
 
@@ -1983,6 +3028,284 @@ mod tests {
     }
 
     #[test]
+    fn a_sync_star_body_steps_an_iterator() {
+        let out = lower_iterator(
+            "for (let i = 0; i < n; i = i + 1) {\n  yield i;\n}\nyield async._IterationMarker.yieldStar(rest);\n",
+        )
+        .unwrap();
+        assert!(
+            out.starts_with("{\nlet t$goto = 0, i;\nreturn (t$it, ") && out.ends_with("};\n}\n"),
+            "{out}"
+        );
+        assert!(out.contains("return t$it[_current] = i, 1;"), "{out}");
+        assert!(out.contains("return t$it[_yieldStar](rest);"), "{out}");
+        // An iterable with effects comes before the end of the step.
+        let call = lower_iterator("yield async._IterationMarker.yieldStar(f());\n").unwrap();
+        let (value, step) = call.split_once("t$res = f();\n").unwrap();
+        assert!(!value.contains("t$goto = 1"), "{call}");
+        assert!(
+            step.starts_with("t$goto = 1; return t$it[_yieldStar](t$res);"),
+            "{call}"
+        );
+        assert!(
+            out.contains("if (t$code === 1) return t$it[_datum] = t$res, 3;"),
+            "{out}"
+        );
+        assert!(out.contains("return 0;"), "{out}");
+        assert!(!out.contains("t$completer"), "{out}");
+    }
+
+    #[test]
+    fn a_variable_that_is_only_written_does_not_count() {
+        let start = |write: &str| {
+            let out = lower_iterator(&format!(
+                "let i = 0, d = 0;\nwhile (i < n) {{\n  {write}\n  yield i;\n  i = i + 1;\n}}\n"
+            ))
+            .unwrap();
+            out.split_once(";\n").unwrap().0.to_string()
+        };
+        assert_eq!(start("d = i;"), "{\nlet t$goto = 0, i, d");
+        // The minifier keeps the ones with another use.
+        assert_eq!(start("d = d + i;"), "var t$goto = 0, i, d");
+        assert_eq!(start("d += i;"), "var t$goto = 0, i, d");
+        assert!(reads("g(a, x);", "x") && reads("x === 1", "x") && reads("x = x$1 + x;", "x"));
+        assert!(!reads("x = x$1; t$x = 2;", "x"));
+    }
+
+    #[test]
+    fn a_sync_star_return_runs_the_finally() {
+        let out = lower_iterator("try {\n  yield 1;\n  return;\n} finally {\n  g();\n}\n").unwrap();
+        assert!(out.contains("t$next.push("), "{out}");
+        assert!(out.contains("return t$it[_datum] = t$err, 3;"), "{out}");
+        assert!(!out.contains("t$ret"), "{out}");
+    }
+
+    #[test]
+    fn a_loop_that_may_turn_without_a_yield_stays_a_loop() {
+        let out = lower_iterator(
+            "let h = 1;\nfor (let i = 0; i < n; i = i + 1) {\n  h = h * 31 + i;\n  if (h % 7 === 0) {\n    yield i;\n  }\n}\n",
+        )
+        .unwrap();
+        assert!(
+            out.starts_with("var t$goto = 0, h, i;\nreturn (t$it, ") && out.ends_with("}\n};\n"),
+            "{out}"
+        );
+        assert!(out.contains("let h$1 = h - 0, i$1 = i - 0;\n"), "{out}");
+        assert!(out.contains("for (; i$1 < n; i$1 = i$1 + 1) {"), "{out}");
+        assert!(
+            out.contains(
+                "{ t$goto = 4; h = h$1; i = i$1; return t$it[_current] = i$1, 1; }\n  }\n}\nh = h$1; i = i$1;\n}\nt$goto = 3; break;\ncase 4:\n"
+            ),
+            "{out}"
+        );
+        // Nothing in it may step the iterator again.
+        assert!(!out.contains("t$busy"), "{out}");
+        // After the `yield`, only the rest of the turn.
+        assert_eq!(out.matches("h * 31").count(), 0, "{out}");
+        assert_eq!(out.matches("h$1 * 31").count(), 1, "{out}");
+        // A value that writes a variable of the loop comes before it is kept.
+        let out =
+            lower_iterator("while (n > 0) {\n  if (g()) {\n    yield i++;\n  }\n}\n").unwrap();
+        assert!(out.contains("return t$it[_current] = i++, 1;"), "{out}");
+        let out =
+            lower_iterator("let i = 0;\nwhile (i < n) {\n  if (g()) {\n    yield i++;\n  }\n}\n")
+                .unwrap();
+        assert!(
+            out.contains(
+                "{ t$res = i$1++;\nt$goto = 3; t$busy = false; i = i$1; return t$it[_current] = t$res, 1; }"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_value_that_runs_code_comes_before_the_end_of_the_step() {
+        let out = lower_iterator(
+            "let i = 0;\nwhile (i < n) {\n  i = i + 1;\n  if (g()) {\n    yield h(i);\n  }\n}\n",
+        )
+        .unwrap();
+        assert!(
+            out.contains(
+                "{ t$res = h(i$1);\nt$goto = 3; t$busy = false; i = i$1; return t$it[_current] = t$res, 1; }"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("if (t$busy) return t$it[_datum] = new globalThis.TypeError("),
+            "{out}"
+        );
+        // With nothing kept, the state comes first, as in dart2js.
+        let out = lower_iterator("yield h(n);\n").unwrap();
+        assert!(
+            out.contains("t$goto = 1; return t$it[_current] = h(n), 1;"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_loop_that_yields_in_every_turn_is_states() {
+        let out = lower_iterator(
+            "for (let i = 0; i < n; i = i + 1) {\n  try {\n    yield i;\n  } finally {\n    g();\n  }\n  if (i % 2 === 1) {\n    continue;\n  }\n  g();\n}\n",
+        )
+        .unwrap();
+        assert!(!out.contains("for ("), "{out}");
+    }
+
+    #[test]
+    fn a_loop_between_two_yields_has_variables_of_its_own() {
+        let out = lower_iterator(
+            "let h = 7, j = 0;\nwhile (true) {\n  for (let k = 0; k < n; k = k + 1) {\n    h = h + k;\n  }\n  j = j + 1;\n  yield h;\n}\n",
+        )
+        .unwrap();
+        assert!(
+            out.contains("{\nlet h$1 = h - 0;\nfor (let k = 0; k < n; k = k + 1) {\n    h$1 = h$1 + k;\n  }\nh = h$1;\n}\nj = j + 1;\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("return t$it[_current] = h, 1;") && !out.contains("t$busy"),
+            "{out}"
+        );
+        // With what is set just before it.
+        let out = lower_iterator(
+            "while (true) {\n  let h = 7;\n  for (let k = 0; k < n; k = k + 1) {\n    h = h + k;\n  }\n  yield h;\n}\n",
+        )
+        .unwrap();
+        assert!(out.contains("{\nlet h$1;\nh$1 = 7;\nfor ("), "{out}");
+        // In a block that is copied, only the loop: the rest reads `r`.
+        let out = lower_iterator(
+            "let h = 7;\nyield h;\nif (n > 1) {\n  let r = 0;\n  for (let k = 0; k < n; k = k + 1) {\n    h = h + k;\n    r = r + k;\n  }\n  g(r);\n}\n",
+        )
+        .unwrap();
+        assert!(
+            out.contains("  let r = 0;\n  {\nlet h$1 = h - 0;\nfor (")
+                && out.contains("h = h$1;\n}\n  g(r);\n"),
+            "{out}"
+        );
+        // A way out of the loop gives the variables back.
+        let out = lower_iterator(
+            "let h = 7;\na: while (true) {\n  for (let k = 0; k < 9; k = k + 1) {\n    h = h + k;\n    if (h > n) {\n      break a;\n    }\n  }\n  yield h;\n}\n",
+        )
+        .unwrap();
+        assert!(
+            out.contains("{ h = h$1; t$goto = 2; continue t$sm; }"),
+            "{out}"
+        );
+        // Not through a `finally` that may still write them.
+        assert_eq!(
+            lower_iterator(
+                "let h = 7;\na: while (true) {\n  for (let k = 0; k < 9; k = k + 1) {\n    try {\n      break a;\n    } finally {\n      h = h + k;\n    }\n  }\n  yield h;\n}\n"
+            ),
+            Err("jump out of a loop through its finally")
+        );
+        // A closure shares the variable itself.
+        let out = lower_iterator(
+            "let h = 7;\ng(() => h);\nfor (let k = 0; k < n; k = k + 1) {\n  h = h + k;\n}\nyield h;\n",
+        )
+        .unwrap();
+        assert!(!out.contains("h$1") && !out.contains("t$busy"), "{out}");
+    }
+
+    #[test]
+    fn a_region_tells_which_variables_are_numbers() {
+        let region = |body: &str| {
+            let out = lower_iterator(&format!(
+                "{body}\nwhile (v < n) {{\n  if (g()) {{\n    yield v;\n  }}\n  v = v + w;\n}}\n"
+            ))
+            .unwrap();
+            let (_, own) = out.split_once("t$busy = true;\nlet ").unwrap();
+            own.split_once(";\n").unwrap().0.to_string()
+        };
+        let numbers = "v$1 = v - 0, w$1 = w - 0";
+        assert_eq!(region("let v = 0, w = -1;"), numbers);
+        assert_eq!(region("let v = n & 1, w = 1;\nw *= n;\nv++;"), numbers);
+        // What is not a number, or may be a `BigInt`, stays as it is.
+        let same = "v$1 = v, w$1 = w";
+        assert_eq!(region("let v = 0, w = n;"), same);
+        assert_eq!(region("let v = 0, w = n * n;"), same);
+        assert_eq!(region("let v = 0, w = 1;\nw += \"\";"), same);
+        // One may be a number when the other is not.
+        assert_eq!(region("let v = null, w = 1;"), "v$1 = v, w$1 = w - 0");
+        // Without a value it is not one yet.
+        assert_eq!(region("let v = 0, w;\nw = 1;"), same);
+        assert_eq!(region("let v = 0, w = 1;\n[w] = rest;"), same);
+        assert_eq!(region("let v = 0, w = 1;\nw ??= n;"), same);
+        // What the loop declares has no value from before it.
+        let out = lower_iterator(
+            "for (let i = 0; i < n; i = i + 1) {\n  let x = rest[i];\n  if (x > 1) {\n    yield x;\n  }\n}\n",
+        )
+        .unwrap();
+        assert!(out.contains("let i$1 = i - 0, x$1;\n"), "{out}");
+    }
+
+    #[test]
+    fn a_handler_sees_what_the_loop_wrote() {
+        let out = lower_iterator(
+            "let i = 0;\ntry {\n  while (i < n) {\n    i = i + 1;\n    if (g(i)) {\n      yield i;\n    }\n  }\n} catch (e) {\n  yield i;\n}\n",
+        )
+        .unwrap();
+        assert!(
+            out.contains(
+                "} catch (t$x$1) { if (t$busy) { t$busy = false; i = i$1; } throw t$x$1; }\n"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_loop_that_may_turn_without_a_yield_and_cannot_be_copied_keeps_the_generator() {
+        for body in [
+            "for (let x of rest) {\n  if (g(x)) {\n    yield x;\n  }\n}\n",
+            "while (n > 0) {\n  if (g()) {\n    try {\n      yield 1;\n    } finally {\n      h();\n    }\n  }\n}\n",
+        ] {
+            assert_eq!(
+                lower_iterator(body),
+                Err("a loop that may turn without a yield")
+            );
+        }
+        assert!(lower_iterator("for (let x of rest) {\n  yield x;\n}\n").is_ok());
+    }
+
+    #[test]
+    fn only_the_marker_of_the_sdk_delegates() {
+        let out = lower_iterator("yield L$m._IterationMarker.yieldStar(rest);\n").unwrap();
+        assert!(
+            out.contains("return t$it[_current] = L$m._IterationMarker.yieldStar(rest), 1;"),
+            "{out}"
+        );
+        assert_eq!(
+            lower_iterator("f((yield 1));\n"),
+            Err("yield in an expression")
+        );
+    }
+
+    #[test]
+    fn a_collection_that_does_not_wait_stays_in_the_step() {
+        // `i` is read by the arrow, which runs there: no binding for each step.
+        let out = lower(
+            "for (let i = 0; i < 3; i = i + 1) {\n  (yield f((() => {\nlet l = [];\nl.push(i);\nreturn l;\n})()));\n}\n",
+        )
+        .unwrap();
+        assert!(out.contains("l.push(i$1);"), "{out}");
+        // One that outlives it still needs its own.
+        assert_eq!(
+            lower(
+                "for (let i = 0; i < 3; i = i + 1) {\n  (yield f((() => {\nreturn [() => i];\n})()));\n}\n"
+            ),
+            Err("captured loop binding")
+        );
+    }
+
+    #[test]
+    fn the_collection_of_a_for_initializer_declares_its_variables() {
+        let out = lower(
+            "for (let l = (yield* (function*() {\nt = [];\nfor (let k = 0; k < 2; k = k + 1) {\n  t.push((yield k));\n}\nreturn t;\n}).call(this)); l.length < 9;) {\n  l.push(0);\n}\n",
+        )
+        .unwrap();
+        assert!(out.contains(", k, l"), "{out}");
+        assert!(!out.contains("let k"), "{out}");
+    }
+
+    #[test]
     fn a_try_in_the_test_does_not_hide_the_body() {
         let out = lower(
             "if ((yield* (function*() {\ntry {\n  return (yield f());\n} finally {\n  g();\n}\n}).call(this))) {\n  let y = (yield h());\n  try {\n    (yield y);\n  } catch (e) {\n    k(e);\n  }\n}\n",
@@ -1993,7 +3316,40 @@ mod tests {
     }
 
     #[test]
+    fn a_jump_out_of_a_try_restores_the_handler() {
+        let count = |text: &str| text.matches("t$handler = ").count();
+        // The `finally` restores it: the declaration, the entry of the block and
+        // the one of the `finally`.
+        let out = lower(
+            "while (true) {\n  try {\n    (yield f());\n    break;\n  } finally {\n    g();\n  }\n}\n(yield h());\n",
+        )
+        .unwrap();
+        assert_eq!(count(&out), 3, "{out}");
+        // Nothing does it on the way when there is only a `catch`: also the two
+        // targets of the loop, the `catch` and the end of the statement.
+        let out = lower(
+            "while (true) {\n  try {\n    (yield f());\n    break;\n  } catch (e) {\n    g(e);\n  }\n}\n(yield h());\n",
+        )
+        .unwrap();
+        assert_eq!(count(&out), 6, "{out}");
+    }
+
+    #[test]
+    fn the_handler_drops_what_an_inner_finally_left() {
+        let out = lower(
+            "try {\n  try {\n    (yield f());\n  } finally {\n    g();\n  }\n} catch (e) {\n  h(e);\n}\n",
+        )
+        .unwrap();
+        assert!(out.contains("t$n$1 = t$next.length;"), "{out}");
+        assert!(out.contains("t$next.length = t$n$1;"), "{out}");
+        let out = lower("try {\n  (yield f());\n} finally {\n  g();\n}\n").unwrap();
+        assert!(!out.contains("t$next.length"), "{out}");
+    }
+
+    #[test]
     fn refuses_what_it_does_not_handle() {
+        assert_eq!(lower("f(arguments, (yield 0));\n"), Err("arguments"));
+        assert!(lower("f('arguments', (yield 0));\n").is_ok());
         assert_eq!(lower("yield* g();\n"), Err("yield*"));
         assert_eq!(
             lower("for (let x of l) {\n  (yield 0);\n  fs.push(() => x);\n}\n"),

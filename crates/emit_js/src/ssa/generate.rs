@@ -1196,7 +1196,7 @@ impl Generator<'_, '_, '_> {
             };
             let mut args = self.arguments(call, texts.into_iter());
             if ctx.requires_rti(class) {
-                let rti = self.e.rti(&created);
+                let rti = self.e.constructor_rti(&created);
                 args = if args.is_empty() {
                     rti
                 } else {

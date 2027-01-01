@@ -2441,10 +2441,12 @@ descrição; os `dartx.`, que o `JSNoSuchMethodError` lê, ficam.
   testes com os mesmos resultados; a primeira cópia saiu (`_objectToString`
   recebe `Object?`).
 * Chamadas `super()` sem argumentos a um construtor que não faz nada (sem
-  parâmetros, inicializadores, corpo, campos de instância, argumentos de tipo
-  nem *mixins*, e cujo `super()` implícito também não faz nada) não são
+  parâmetros, inicializadores, corpo, campos de instância nem *mixins*, e cujo
+  `super()` implícito também não faz nada) não são
   escritas: `Error`, `Interceptor` e as classes numéricas nativas eram
-  chamadas por toda subclasse (~3.700 chamadas no corpus).
+  chamadas por toda subclasse (~3.700 chamadas no corpus). Uma superclasse com
+  argumentos de tipo só entra quando a subclasse também os tem: o construtor da
+  subclasse já gravou o `$ti` que o da superclasse manteria.
   `DARTFORGE_JSPROD_EMPTY_SUPER_CALLS=0`. Teste `empty_super_calls`.
 
 Os remendos ficam sob `DARTFORGE_JSPROD_FLOOR_PATCHES`. Juntos, ~−600 bytes

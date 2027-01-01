@@ -2,7 +2,7 @@
 //! and variables, rti rules and `main.mjs`.
 
 use crate::Emitted;
-use crate::body::{AsyncKind, FnEmitter, js_member_name, static_member_name};
+use crate::body::{AsyncKind, FnEmitter, OwnParameters, js_member_name, static_member_name};
 use crate::ctx::Ctx;
 use crate::js::{self, Js, P_ASSIGN, Writer};
 use crate::ty::Ty;
@@ -1585,7 +1585,7 @@ pub(crate) fn function_text(
     }
     let ps: &[ast::Parameter] = af.parameters.as_deref().unwrap_or(&[]);
     let (pjs, prologue, names) = e.declare_params_with_names(ps, Some(&sig_ty));
-    let written = e.written_parameters(af, &names);
+    let own = e.own_parameters(af, &names);
     // SDK mode: `@rest` on the last parameter.
     let pjs = crate::own_sdk::with_rest(&e, ps, pjs);
     if !pjs.is_empty() {
@@ -1612,7 +1612,7 @@ pub(crate) fn function_text(
         None => format!("function({}) {{", params_js.join(", ")),
     };
     (
-        e.wrap_async_head(kind, &head, &extra_prologue, &written, &body, &ret_ty),
+        e.wrap_async_head(kind, &head, &extra_prologue, &own, &body, &ret_ty),
         kind,
     )
 }
@@ -1948,7 +1948,7 @@ fn function_text_ext(
     }
     let ps: &[ast::Parameter] = af.parameters.as_deref().unwrap_or(&[]);
     let (pjs, prologue, names) = e.declare_params_with_names(ps, Some(&sig_ty));
-    let written = e.written_parameters(af, &names);
+    let own = e.own_parameters(af, &names);
     if !pjs.is_empty() {
         params_js.push(pjs);
     }
@@ -1956,7 +1956,7 @@ fn function_text_ext(
     let body = finish_body(&mut e);
     let head = format!("function({}) {{", params_js.join(", "));
     (
-        e.wrap_async_head(kind, &head, &prologue, &written, &body, &ret_ty),
+        e.wrap_async_head(kind, &head, &prologue, &own, &body, &ret_ty),
         kind,
     )
 }
@@ -2708,6 +2708,9 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         for l in k.lines() {
             cw.line(l);
         }
+    }
+    if ctx.typed_by_elements(c) {
+        cw.line(&FnEmitter::new(ctx, m, unit, None, false).type_of_elements(c));
     }
 
     // `late` fields through the `dart.lateField` helper (production profile).
@@ -5709,7 +5712,7 @@ fn emit_super_call_default(ctx: &Ctx, m: &ModState, c: ClassId, body: &mut Write
         .map(|s| tmp.class_ref(s))
         .unwrap_or_else(|| "core.Object".to_string());
     let sgeneric = sup.is_some_and(|s| ctx.requires_rti(s));
-    if ctx.mixins_of(c).is_empty() && sup.is_some_and(|s| trivial_constructor(ctx, s, None)) {
+    if ctx.mixins_of(c).is_empty() && sup.is_some_and(|s| trivial_constructor(ctx, c, s, None)) {
         return;
     }
     let base = mixin_base_ref(ctx, c, &sref);
@@ -5721,20 +5724,28 @@ fn emit_super_call_default(ctx: &Ctx, m: &ModState, c: ClassId, body: &mut Write
 }
 
 /// Production: whether the generative constructor `sym` of `s` does nothing
-/// when called without arguments, so a subclass's `super()` call can be left
-/// out: no parameters, no initializers, an empty body, no instance fields to
-/// initialize, no type arguments to record, no mixin applications, and a
-/// superclass constructor (the implicit `super()`) that does nothing either.
-/// `DARTFORGE_JSPROD_EMPTY_SUPER_CALLS=0` keeps every call.
-fn trivial_constructor(ctx: &Ctx, s: ClassId, sym: Option<dartforge_intern::SymbolId>) -> bool {
-    fn go(ctx: &Ctx, s: ClassId, sym: dartforge_intern::SymbolId, depth: u32) -> bool {
+/// when its subclass `c` calls it without arguments, so the `super()` call can
+/// be left out: no parameters, no initializers, an empty body, no instance
+/// fields to initialize, no mixin applications, and a superclass constructor
+/// (the implicit `super()`) that does nothing either. It may have type arguments
+/// only when `c` does: the constructor of `c` has then recorded its own in
+/// `$ti`, which those of its superclasses keep.
+/// `DARTFORGE_JSPROD_EMPTY_SUPER_CALLS=0` keeps every call, but that of a class
+/// whose `$ti` is a getter (`Ctx::typed_by_elements`).
+fn trivial_constructor(
+    ctx: &Ctx,
+    c: ClassId,
+    s: ClassId,
+    sym: Option<dartforge_intern::SymbolId>,
+) -> bool {
+    fn go(ctx: &Ctx, typed: bool, s: ClassId, sym: dartforge_intern::SymbolId, depth: u32) -> bool {
         if Some(s) == ctx.object {
             return true;
         }
         let class = ctx.program.class(s);
         if depth > 64
             || class.kind != ClassKind::Class
-            || ctx.requires_rti(s)
+            || !typed && ctx.requires_rti(s)
             || !ctx.mixins_of(s).is_empty()
             || ctx.is_js_class(s)
             || class
@@ -5784,13 +5795,16 @@ fn trivial_constructor(ctx: &Ctx, s: ClassId, sym: Option<dartforge_intern::Symb
         implicit_super
             && match ctx.superclass_of(s) {
                 None => true,
-                Some(sup) => ctx.empty_sym.is_some_and(|e| go(ctx, sup, e, depth + 1)),
+                Some(sup) => (ctx.empty_sym).is_some_and(|e| go(ctx, typed, sup, e, depth + 1)),
             }
     }
     ctx.production()
-        && dartforge_elements::env_switch!("DARTFORGE_JSPROD_EMPTY_SUPER_CALLS")
-            .is_none_or(|v| v != "0")
-        && sym.or(ctx.empty_sym).is_some_and(|sym| go(ctx, s, sym, 0))
+        && (ctx.typed_by_elements(c)
+            || dartforge_elements::env_switch!("DARTFORGE_JSPROD_EMPTY_SUPER_CALLS")
+                .is_none_or(|v| v != "0"))
+        && sym
+            .or(ctx.empty_sym)
+            .is_some_and(|sym| go(ctx, ctx.requires_rti(c), s, sym, 0))
 }
 
 /// The interface member's type expressed in the forwarding class's parameters.
@@ -6037,7 +6051,9 @@ fn emit_constructor(
     for line in prologue.lines() {
         body.line(line);
     }
-    if generic {
+    if ctx.typed_by_elements(c) {
+        body.line(&format!("{} = _ti;", e.type_of_the_elements()));
+    } else if generic {
         body.line("this.$ti = this.$ti || _ti || dart.getReifiedType(this);");
     }
     // Redirection `: this(...)`.
@@ -6240,7 +6256,7 @@ fn emit_constructor(
                             && ctx.mixins_of(c).is_empty()
                             && arguments.args.is_empty()
                             && !ctor.parameters.iter().any(|p| p.super_)
-                            && trivial_constructor(ctx, s, constructor.map(|n| n.sym));
+                            && trivial_constructor(ctx, c, s, constructor.map(|n| n.sym));
                         super_call = if trivial {
                             Some(String::new())
                         } else {
@@ -6267,7 +6283,7 @@ fn emit_constructor(
             if Some(s) != ctx.object
                 && !(ctx.mixins_of(c).is_empty()
                     && !ctor.parameters.iter().any(|p| p.super_)
-                    && trivial_constructor(ctx, s, None))
+                    && trivial_constructor(ctx, c, s, None))
             {
                 let sref = e.class_ref(s);
                 let base = mixin_base_ref(ctx, c, &sref);
@@ -6490,7 +6506,8 @@ fn emit_factory(
     e.emit_body(&ctor.body);
     let body = finish_body(&mut e);
     let head = format!("static {}({}) {{", js::prop_key(&name), params.join(", "));
-    let text = e.wrap_async_head(AsyncKind::None, &head, &prologue, &[], &body, &ret_ty);
+    let own = OwnParameters::default();
+    let text = e.wrap_async_head(AsyncKind::None, &head, &prologue, &own, &body, &ret_ty);
     for line in text.lines() {
         cw.line(line);
     }
