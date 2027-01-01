@@ -102,13 +102,9 @@ pub const RUNTIME_SYMBOLS: &[&str] = ffi::RUNTIME_SYMBOLS;
 /// session is refused at the `symbols` stage before reaching LLVM.
 pub const CRT_SYMBOLS: &[&str] = ffi::CRT_SYMBOLS;
 
-/// Stack of the thread that runs the program, in bytes.
-///
-/// It is the default reservation the linker gives the main thread of a Windows
-/// executable — the one the AOT program receives, since the driver does not pass `/STACK`.
-/// Using the same size makes deep recursion fail at the same points in both
-/// profiles. If the AOT starts fixing the stack, this constant follows.
-pub const PROGRAM_STACK_BYTES: usize = 1 << 20;
+/// Stack of the thread that runs the program, in bytes: that of the main thread of
+/// the AOT executable, so that a deep recursion fits, or fails, in both.
+pub const PROGRAM_STACK_BYTES: usize = dartforge_runtime::layout::PROGRAM_STACK;
 
 /// Stage and diagnostic of a JIT session failure.
 ///

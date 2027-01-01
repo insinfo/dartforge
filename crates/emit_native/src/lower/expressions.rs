@@ -453,15 +453,29 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         })
     }
 
-    /// `e` is a constant that a closure value may come from: in a constant
-    /// context anything, elsewhere the name of a `const` variable. (The
-    /// tear-off of a static function has a lowering of its own.)
-    fn names_constant(&self, ast: &ast::Ast, e: ExprId) -> bool {
+    /// The instantiation of `e`, a generic function, is a constant: anything is
+    /// inside a constant expression; elsewhere, that of the tear-off of a static or
+    /// top-level function or of a constructor, and that of a `const` variable. A
+    /// `final` variable makes a new object each time. Behind a deferred prefix the
+    /// front end puts the check that the library is loaded in the way, but for a
+    /// tear-off that its context instantiates (`explicit` is false).
+    fn instantiates_constant(&self, ast: &ast::Ast, e: ExprId, explicit: bool) -> bool {
         if self.in_const_context {
             return true;
         }
+        if let ExprKind::Parenthesized(e) = &ast.expr(e).kind {
+            return self.instantiates_constant(ast, *e, explicit);
+        }
+        let deferred = self.deferred_access(ast, e).is_some();
+        if self.target_generic_function(ast, e).is_some() || self.names_constructor(ast, e) {
+            return !(deferred && explicit);
+        }
+        !deferred && self.names_constant_variable(ast, e)
+    }
+
+    /// `e` is the name of a `const` variable.
+    fn names_constant_variable(&self, ast: &ast::Ast, e: ExprId) -> bool {
         let variable = match &ast.expr(e).kind {
-            ExprKind::Parenthesized(e) => return self.names_constant(ast, *e),
             ExprKind::Identifier(name) if self.lookup_local(name.sym).is_some() => {
                 return self.local_consts.get(name.sym).is_some();
             }
@@ -536,7 +550,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             if let Some(error) = self.interop_tearoff(fid, ast.expr(expr_id).span) {
                 return error;
             }
-            return self.instantiated_tearoff(fid, &tuple, typ);
+            return self.instantiated_tearoff(fid, &tuple, typ, true);
         }
         // Any other value the inference instantiates implicitly (a method
         // tear-off `int Function() f = o.m;`, a local generic function): the
@@ -558,7 +572,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             let tuple = self.type_argument_tuple(&args);
             let typ = self.ctx.get_type(self.unit_id, expr_id);
-            let constant = self.names_constant(ast, expr_id);
+            let constant = self.instantiates_constant(ast, expr_id, false);
             return self.instantiate_closure_value(value, constant, &tuple, typ);
         }
         let proceed = std::mem::replace(&mut self.continue_chain, false);
@@ -1885,7 +1899,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if let Some(error) = self.interop_tearoff(fid, expr.span) {
                     return error;
                 }
-                self.instantiated_tearoff(fid, &tuple, typ)
+                let constant = self.instantiates_constant(ast, *target, true);
+                self.instantiated_tearoff(fid, &tuple, typ, constant)
             }
             // `C<T…>` as an expression: the canonical `Type` object of the instantiated
             // type (the raw literal `C` is in `members.rs`).
@@ -1963,7 +1978,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     variables: args.variables,
                 };
                 let typ = self.ctx.get_type(self.unit_id, expr_id);
-                let constant = self.names_constant(ast, *target);
+                let constant = self.instantiates_constant(ast, *target, true);
                 self.instantiate_closure_value(value, constant, &tuple, typ)
             }
             // `o<T…>` on an object whose class has a generic `call`

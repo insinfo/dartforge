@@ -198,6 +198,43 @@ jobs:
       - store_artifacts:
           path: short-reports
 
+  # Proof only: the tests of the crates the lot changes.
+  lot-emit:
+    executor: rust
+    steps:
+      - prepare
+      - restore_cache:
+          keys:
+            - cargo-short-{{ checksum "Cargo.lock" }}-
+      - llvm
+      - run:
+          name: runtime and emit_native tests (with the ignored ones)
+          no_output_timeout: 40m
+          command: |
+            export DARTFORGE_TEST_SDK_LIB=$DARTFORGE_SDK_LIB
+            bad=0
+            cargo test --locked --release --no-fail-fast -p dartforge-runtime || bad=1
+            cargo test --locked --release --no-fail-fast -p dartforge-emit-native --features embedded-llvm -- --include-ignored || bad=1
+            exit $bad
+
+  lot-cli:
+    executor: rust
+    steps:
+      - prepare
+      - restore_cache:
+          keys:
+            - cargo-short-{{ checksum "Cargo.lock" }}-
+      - llvm
+      - run:
+          name: JIT and command line tests (with the ignored ones)
+          no_output_timeout: 40m
+          command: |
+            sudo apt-get install -y -qq gdb
+            bad=0
+            cargo test --locked --release --no-fail-fast -p dartforge-jit -- --include-ignored || bad=1
+            cargo test --locked --release --no-fail-fast -p dartforge-cli --features native,jit --test memory_cli --test io_regression --test reload_state --test jit_program --test size_budget --test debugging --test symbolic_stack_trace -- --include-ignored || bad=1
+            exit $bad
+
 workflows:
   tests:
     # Not on the proof/** branches: the credits of the month are few, and
@@ -227,4 +264,5 @@ workflows:
         value: << pipeline.git.branch >>
     jobs:
       - short
-      - short-tests
+      - lot-emit
+      - lot-cli

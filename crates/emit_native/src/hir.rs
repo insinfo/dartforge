@@ -1326,6 +1326,9 @@ pub struct Module {
     /// SDK instance bodies: exact formal `this` SSA parameter and its nominal
     /// runtime class. Captured receivers and synthetic adapters are not inferred.
     pub pruning_this_receivers: std::collections::HashMap<String, (ValueId, u32)>,
+    /// The functions that need too much stack for a call without a check
+    /// (`optimize::stack_need`): they check it, so they count as ones that throw.
+    pub checks_deep_stack: std::collections::HashSet<String>,
     pub entry_symbol: Option<String>,
     /// How many parameters `main` declares: with one, it receives the command
     /// line arguments (`List<String>`); the second (`message`, from

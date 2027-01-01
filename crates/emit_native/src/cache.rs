@@ -11,6 +11,34 @@
 
 use std::path::{Path, PathBuf};
 
+/// The file that a finished directory of the cache has.
+pub(crate) const READY: &str = "pronto";
+
+/// Moves `tmp`, finished and with the [`READY`] mark, to `dir`. A directory already
+/// there stays if it has the mark: another process finished first. Without it, it is
+/// what is left of one that lost files, and `tmp` takes its place.
+///
+/// # Errors
+///
+/// `dir` is not there with the mark at the end.
+pub(crate) fn install(tmp: &Path, dir: &Path) -> Result<(), String> {
+    let ready = || dir.join(READY).is_file();
+    let mut installed = std::fs::rename(tmp, dir).is_ok();
+    if !installed && !ready() {
+        // Aside first: between the test and a removal, another process could put a
+        // finished directory there.
+        let aside = dir.with_extension(format!("old.{}", std::process::id()));
+        let _ = std::fs::rename(dir, &aside);
+        installed = std::fs::rename(tmp, dir).is_ok();
+        let _ = std::fs::remove_dir_all(&aside);
+    }
+    let _ = std::fs::remove_dir_all(tmp);
+    if installed || ready() {
+        return Ok(());
+    }
+    Err(format!("could not install {}", dir.display()))
+}
+
 /// Directory of the native backend caches (objects, source SDK):
 /// `DARTFORGE_NATIVE_CACHE`; in the distribution, the user cache
 /// (`~/.cache/dartforge/native`…); in a development tree,
@@ -121,4 +149,34 @@ fn precompiled_runtime(name: &str) -> Result<PathBuf, String> {
             location.join(", ")
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{READY, install};
+
+    #[test]
+    fn a_directory_without_the_mark_is_replaced() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("0123-4567");
+        let make = |name: &str, text: &str| {
+            let tmp = root.path().join(name);
+            std::fs::create_dir(&tmp).unwrap();
+            std::fs::write(tmp.join("a.lib"), text).unwrap();
+            std::fs::write(tmp.join(READY), "").unwrap();
+            tmp
+        };
+        let text = || std::fs::read_to_string(dir.join("a.lib")).unwrap();
+
+        install(&make("first", "first"), &dir).unwrap();
+        assert_eq!(text(), "first");
+        // A finished one stays.
+        install(&make("second", "second"), &dir).unwrap();
+        assert_eq!(text(), "first");
+        // One that lost the mark does not.
+        std::fs::remove_file(dir.join(READY)).unwrap();
+        install(&make("third", "third"), &dir).unwrap();
+        assert_eq!(text(), "third");
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
 }

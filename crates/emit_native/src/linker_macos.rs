@@ -204,6 +204,7 @@ pub const SYSTEM_LIBRARIES: &[SystemLibrary] = &[
             "_ftruncate",
             "_getcwd",
             "_getpid",
+            "_getrlimit",
             "_getrusage",
             "_ioctl",
             "_isatty",
@@ -272,6 +273,7 @@ pub const SYSTEM_LIBRARIES: &[SystemLibrary] = &[
             "_getentropy",
             "_localtime_r",
             "_mach_task_self_",
+            "_mach_vm_region",
             "_mmap",
             "_munmap",
             "_nanosleep",
@@ -912,7 +914,7 @@ impl SysrootMacos {
             let root = crate::cache::native_cache_dir().join("ligacao-macos");
             let key = format!("{}-{}", arch.name(), printing(arch));
             let dir = root.join(&key);
-            if dir.join("pronto").is_file() {
+            if dir.join(crate::cache::READY).is_file() {
                 return Ok(SysrootMacos {
                     root: dir,
                     version: String::new(),
@@ -921,21 +923,8 @@ impl SysrootMacos {
             let tmp = root.join(format!("{key}.tmp.{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&tmp);
             generate(&tmp, arch)?;
-            std::fs::write(tmp.join("pronto"), b"").map_err(|e| e.to_string())?;
-            if std::fs::rename(&tmp, &dir).is_err() {
-                // The destination exists. With the ready mark, another process won the
-                // race: its copy counts. Without it, it is a leftover of an interrupted
-                // generation or of a previous version without the mark (CI
-                // restores `target/` from a cache): it goes away, and ours comes in.
-                if !dir.join("pronto").is_file() {
-                    let _ = std::fs::remove_dir_all(&dir);
-                    if std::fs::rename(&tmp, &dir).is_err() && !dir.join("pronto").is_file() {
-                        let _ = std::fs::remove_dir_all(&tmp);
-                        return Err(format!("could not install {}", dir.display()));
-                    }
-                }
-                let _ = std::fs::remove_dir_all(&tmp);
-            }
+            std::fs::write(tmp.join(crate::cache::READY), b"").map_err(|e| e.to_string())?;
+            crate::cache::install(&tmp, &dir)?;
             Ok(SysrootMacos {
                 root: dir,
                 version: String::new(),
