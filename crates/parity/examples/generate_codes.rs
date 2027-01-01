@@ -471,6 +471,18 @@ const SUPPLEMENT_3_13: &[SupplementalCode] = &[
         "Try adding either a show combinator listing the names you need to reference or a hide combinator listing all of the extension declarations.",
         "COMPILE_TIME_ERROR",
     ),
+    // Of the variable dimension that `dart:ffi` gained in 3.7 (analyzer 3.14.5,
+    // `diagnostic.g.dart`); at the end, so that no other index changes.
+    (
+        "FfiCode",
+        "ffi",
+        "NEGATIVE_VARIABLE_DIMENSION",
+        "negative_variable_dimension",
+        "FfiCode.NEGATIVE_VARIABLE_DIMENSION",
+        "The variable dimension of a variable-length array must be non-negative.",
+        "Try using a value that is zero or greater.",
+        "COMPILE_TIME_ERROR",
+    ),
 ];
 
 /// How a 6.11 code is reported when the file's reference is analyzer 3.13.4

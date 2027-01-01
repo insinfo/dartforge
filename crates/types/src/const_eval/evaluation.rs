@@ -1035,9 +1035,13 @@ impl<'a> Engine<'a> {
                 // `A.n(1)`), which the model does not keep as a function: the creation
                 // is worth the representation (`_fieldMap[representation]`, 3.6.2
                 // `evaluation.dart:2573-2578`), the evaluated argument.
-                if let Some(r) =
-                    self.creation_via_extension_primary(cx, e, tgt, arguments, in_const)
-                {
+                if let Some(r) = self.creation_via_extension_primary(
+                    cx,
+                    e,
+                    tgt,
+                    arguments,
+                    in_const || explicit_const,
+                ) {
                     return r;
                 }
                 // `assert(…)` as an expression is a `FunctionExpressionInvocation`
@@ -3048,6 +3052,8 @@ impl<'a> Engine<'a> {
             ExprKind::Property { target, name, .. } => {
                 (self.resolved(u, *target).cloned(), Some(name.sym))
             }
+            // `.new(1)`, `.name(1)`: the declaration is the context's.
+            ExprKind::DotShorthand { name, .. } => (self.resolved(u, tgt).cloned(), Some(name.sym)),
             _ => return None,
         };
         let k = self.extension_type_named(cls.as_ref()?)?;

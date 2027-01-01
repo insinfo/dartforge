@@ -322,12 +322,14 @@ thread_local! {
 /// generation's `df.register.program`: names, subtype edges and method tables,
 /// which now REPLACE those of the previous generation — a class may have gained
 /// methods) and the RTI's supertype rules (`rti`). The registrations that add
-/// (edges, rules) do not duplicate.
+/// (edges, rules) do not duplicate. At the end, the constants already read take the
+/// value they have in the new code (`constants`, its `df.prepare_constants`).
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_publish_generation(
     area: Option<extern "C" fn()>,
     register: Option<extern "C" fn()>,
     rti: Option<extern "C" fn()>,
+    constants: Option<extern "C" fn()>,
 ) {
     // The live objects of this isolate move to the new generation's layout (J03).
     apply_pending_migration();
@@ -353,6 +355,9 @@ pub extern "C" fn dartforge_publish_generation(
     // The method tables changed: the call-site caches (those of the new code and
     // those of what remains from previous generations, J04) look up again.
     empty_area_caches();
+    if let Some(f) = constants {
+        f();
+    }
 }
 
 /// `dartforge_object_new` that registers the class's method table on the first

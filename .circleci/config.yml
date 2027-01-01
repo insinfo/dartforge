@@ -132,11 +132,21 @@ jobs:
       - prepare
       - llvm
       - run:
-          name: cargo check
+          name: Runtime tests
+          no_output_timeout: 30m
+          command: cargo test --locked --release --no-fail-fast -p dartforge-runtime
+      - run:
+          name: JIT tests (with the ignored ones)
+          when: always
+          no_output_timeout: 30m
+          command: cargo test --locked --release --no-fail-fast -p dartforge-jit -- --include-ignored
+      - run:
+          name: Reload tests of the command line
+          when: always
           no_output_timeout: 30m
           command: >-
-            cargo check --locked --workspace --all-targets --keep-going
-            --features dartforge-emit-native/embedded-llvm,dartforge-cli/native,dartforge-cli/jit
+            cargo test --locked --release --no-fail-fast -p dartforge-cli --features native,jit
+            --test reload_state -- --include-ignored
       - save
 
   web:
