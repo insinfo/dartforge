@@ -48,7 +48,8 @@ void deferred(SendPort port) {
 void busy(SendPort port) {
   try {
     port.send('busy');
-    while (true) {}
+    // The VM of 3.14.5 may abort on an empty loop here (UP141).
+    for (var i = 0;; i++) {}
   } finally {
     port.send('finally');
   }
