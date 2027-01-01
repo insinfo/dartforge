@@ -1162,7 +1162,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return None;
         };
         let (target, index) = (*target, *index);
-        if matches!(ast.expr(target).kind, ExprKind::Super)
+        // `h?.list[0] == x`: the element ends a `?.` chain, whose exit only its own
+        // expression opens.
+        if Self::chain_has_null_aware(ast, left)
+            || matches!(ast.expr(target).kind, ExprKind::Super)
             || self.extension_operator(left).is_some()
             || self.ctx.get_type(self.unit_id, index) != Some(self.ctx.core.int)
             || !self.runs_nothing(ast, right)
