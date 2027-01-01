@@ -1132,11 +1132,9 @@ impl Generator<'_, '_, '_> {
             return refuse("ssa: static of an extension");
         }
         Ok(match v.class {
-            Some(c) => format!(
-                "{}{}",
-                self.e.class_ref(c),
-                js::prop_access(&crate::body::static_member_name(self.e.name(v.name)))
-            ),
+            Some(c) => self
+                .e
+                .static_ref(c, self.e.name(v.name), MemberKind::Field(f)),
             None => {
                 self.e
                     .element_ref(Element::Variable(f))

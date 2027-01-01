@@ -13,8 +13,8 @@
 //! functions):
 //!
 //! * static member `m` → `static m(…)`, and the lazy static fields
-//!   (`dart.defineLazy`), exactly as in a class — the emitter's static access
-//!   paths work unchanged;
+//!   (`dart.defineLazy`, on `L.E` or on `L`, `crate::static_slots`), exactly as in
+//!   a class — the emitter's static access paths work unchanged;
 //! * instance member → `static ["#m"](T…, M…, $this, …)` (methods and
 //!   operators), `["get#g"]` and `["set#s"]`, with the type arguments of the
 //!   extension type (`T…`) and of the method (`M…`) before the receiver;
@@ -1221,7 +1221,8 @@ fn external_constructor_tearoff(ctx: &Ctx, c: ClassId, ctor: &ast::Constructor) 
 }
 
 /// The static fields of an extension type (erased or interop) on its support
-/// object `cref`: lazy, like those of a class.
+/// object `cref`, or on the library object ([`crate::static_slots`]): lazy, like
+/// those of a class.
 pub(crate) fn emit_static_fields(
     ctx: &Ctx,
     m: &ModState,
@@ -1231,15 +1232,24 @@ pub(crate) fn emit_static_fields(
     w: &mut Writer,
 ) {
     let class = ctx.program.class(c);
+    let lvar = &ctx.libs[class.library.0 as usize].js_var;
     let mut lazy: Vec<String> = Vec::new();
+    let mut lazy_of_library: Vec<String> = Vec::new();
     for &vid in static_fields {
         let v = ctx.program.variable(vid);
         let name = static_member_name(ctx.name(v.name));
+        let slot = ctx.static_slot(c, crate::ctx::MemberKind::Field(vid));
+        let object: &str = if slot.is_some() { lvar } else { cref };
+        let key = slot.unwrap_or(&name);
+        let lazy = match slot {
+            Some(_) => &mut lazy_of_library,
+            None => &mut lazy,
+        };
         if ctx.var_state(vid) == crate::filter::State::Stub {
             let r = js::string_literal(&ctx.pruned_label(class.library, Some(c), &name));
             lazy.push(format!(
                 "get {}() {{ return dart_podado({r}); }}",
-                js::prop_key(&name)
+                js::prop_key(key)
             ));
             continue;
         }
@@ -1285,22 +1295,19 @@ pub(crate) fn emit_static_fields(
             continue;
         }
         if !v.late {
-            if let Some(lit) = crate::module::eager_literal(ctx, &init, &name) {
-                w.line(&format!("{cref}{} = {lit};", js::prop_access(&name)));
+            if let Some(lit) = crate::module::eager_literal(ctx, &init, key) {
+                w.line(&format!("{object}{} = {lit};", js::prop_access(key)));
                 continue;
             }
         }
-        let mut entry = format!("get {}() {{\n{}\n}}", js::prop_key(&name), indent(&init));
+        let mut entry = format!("get {}() {{\n{}\n}}", js::prop_key(key), indent(&init));
         if !v.final_ && !v.const_ || v.late && var.initializer.is_none() {
-            entry.push_str(&format!(",\nset {}(value) {{}}", js::prop_key(&name)));
+            entry.push_str(&format!(",\nset {}(value) {{}}", js::prop_key(key)));
         }
         lazy.push(entry);
     }
-    if !lazy.is_empty() {
-        crate::emit_line!(w, "dart.defineLazy({cref}, {{");
-        w.push_raw(&indent(&lazy.join(",\n")));
-        w.push_raw("\n});\n");
-    }
+    crate::module::define_lazy(w, cref, &lazy);
+    crate::module::define_lazy(w, lvar, &lazy_of_library);
 }
 
 /// Emitter for a member (instance member or constructor) of `c`: the type

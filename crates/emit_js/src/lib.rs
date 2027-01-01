@@ -34,6 +34,7 @@ mod proven_array;
 pub use dartforge_analysis::rejection;
 pub mod sdk_patches;
 mod ssa;
+pub mod static_slots;
 mod super_parameters;
 pub mod type_check;
 mod typed_loops;

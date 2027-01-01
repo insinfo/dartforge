@@ -4099,8 +4099,10 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         w.push_raw(&crate::own_sdk::class_epilogue(ctx, c, &cref));
         w.push_raw(&crate::fresh_list_append::emit_helper(ctx, m, c, &cref));
     }
-    // Static fields and enum constants (lazy).
+    // Static fields and enum constants (lazy): those that the class holds, and
+    // those of its library object (`crate::static_slots`).
     let mut lazy: Vec<String> = Vec::new();
+    let mut lazy_of_library: Vec<String> = Vec::new();
     let mut eager: Vec<String> = Vec::new();
     // The getters that share their property with a declared setter.
     let mut accessors: Vec<String> = Vec::new();
@@ -4120,10 +4122,14 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             });
             let e = e_k.as_mut().unwrap_or(&mut e);
             let n = ctx.name(ec.name.sym).to_string();
-            names.push(format!(
-                "{cref}{}",
-                js::prop_access(&static_member_name(&n))
-            ));
+            let slot = class
+                .enum_constants
+                .iter()
+                .find(|v| ctx.program.variable(**v).name == ec.name.sym)
+                .and_then(|&v| ctx.static_slot(c, crate::ctx::MemberKind::Field(v)));
+            let object = if slot.is_some() { &lvar } else { &cref };
+            let key = slot.map_or_else(|| static_member_name(&n), str::to_string);
+            names.push(format!("{object}{}", js::prop_access(&key)));
             let ctor_name = ec
                 .constructor
                 .map(|c| ctx.name(c.sym).to_string())
@@ -4197,7 +4203,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             // ([`enum_construction_runs_no_code`]).
             if ctx.production()
                 && !generic
-                && !owned_by_functions(&static_member_name(&n))
+                && !owned_by_functions(&key)
                 && enum_construction_runs_no_code(ctx, c)
                 && ec.arguments.is_none()
                 && ctor_name.is_empty()
@@ -4206,37 +4212,54 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     .is_none_or(|v| v != "0")
             {
                 eager.push(format!(
-                    "{cref}{} = new {cref}.{jsname}({});",
-                    js::prop_access(&static_member_name(&n)),
+                    "{object}{} = new {cref}.{jsname}({});",
+                    js::prop_access(&key),
                     args.join(", ")
                 ));
                 continue;
             }
-            lazy.push(format!(
+            let entry = format!(
                 "get {}() {{ return dart.const(new {cref}.{jsname}({})); }}",
-                js::prop_key(&static_member_name(&n)),
+                js::prop_key(&key),
                 args.join(", ")
-            ));
+            );
+            match slot {
+                Some(_) => lazy_of_library.push(entry),
+                None => lazy.push(entry),
+            }
         }
         if enum_values_live {
             let rti = e.rti(&raw_enum_type(ctx, c));
-            lazy.insert(
-                0,
-                format!(
-                    "get values() {{ return dart.constList({rti}, [{}]); }}",
-                    names.join(", ")
-                ),
+            let slot = ctx
+                .sym("values")
+                .and_then(|s| class.static_members.get(&s))
+                .and_then(|&f| ctx.static_slot(c, crate::ctx::MemberKind::Getter(f)));
+            let entry = format!(
+                "get {}() {{ return dart.constList({rti}, [{}]); }}",
+                slot.unwrap_or("values"),
+                names.join(", ")
             );
+            match slot {
+                Some(_) => lazy_of_library.insert(0, entry),
+                None => lazy.insert(0, entry),
+            }
         }
     }
     for vid in static_fields {
         let v = ctx.program.variable(vid);
         let name = static_member_name(ctx.name(v.name));
+        let slot = ctx.static_slot(c, crate::ctx::MemberKind::Field(vid));
+        let object = if slot.is_some() { &lvar } else { &cref };
+        let key = slot.unwrap_or(&name);
+        let lazy = match slot {
+            Some(_) => &mut lazy_of_library,
+            None => &mut lazy,
+        };
         if ctx.var_state(vid) == crate::filter::State::Stub {
             let r = js::string_literal(&ctx.pruned_label(class.library, Some(c), &name));
             lazy.push(format!(
                 "get {}() {{ return dart_podado({r}); }}",
-                js::prop_key(&name)
+                js::prop_key(key)
             ));
             continue;
         }
@@ -4299,14 +4322,14 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     indent(&set)
                 ))
             ));
-        } else if let Some(lit) = eager_literal(ctx, &init, &name)
-            .filter(|_| !inherits_static_accessor(ctx, c, ctx.name(v.name)))
+        } else if let Some(lit) = eager_literal(ctx, &init, key)
+            .filter(|_| slot.is_some() || !inherits_static_accessor(ctx, c, ctx.name(v.name)))
         {
-            w.line(&format!("{cref}{} = {lit};", js::prop_access(&name)));
+            w.line(&format!("{object}{} = {lit};", js::prop_access(key)));
         } else {
-            let mut entry = format!("get {}() {{\n{}\n}}", js::prop_key(&name), indent(&init));
+            let mut entry = format!("get {}() {{\n{}\n}}", js::prop_key(key), indent(&init));
             if !v.final_ && !v.const_ {
-                entry.push_str(&format!(",\nset {}(value) {{}}", js::prop_key(&name)));
+                entry.push_str(&format!(",\nset {}(value) {{}}", js::prop_key(key)));
             }
             lazy.push(entry);
         }
@@ -4317,9 +4340,15 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     for line in &eager {
         w.line(line);
     }
-    if !lazy.is_empty() {
-        crate::emit_line!(w, "dart.defineLazy({cref}, {{");
-        w.push_raw(&indent(&lazy.join(",\n")));
+    define_lazy(w, &cref, &lazy);
+    define_lazy(w, &lvar, &lazy_of_library);
+}
+
+/// `dart.defineLazy(object, {entries});`, when there is an entry.
+pub(crate) fn define_lazy(w: &mut Writer, object: &str, entries: &[String]) {
+    if !entries.is_empty() {
+        crate::emit_line!(w, "dart.defineLazy({object}, {{");
+        w.push_raw(&indent(&entries.join(",\n")));
         w.push_raw("\n});\n");
     }
 }
@@ -4327,13 +4356,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
 /// Whether `c` declares a static setter with the name of its final (or const)
 /// static field `vid` (`static const f = 0; static set f(v) {…}`).
 pub(crate) fn static_setter_beside(ctx: &Ctx, c: ClassId, vid: VariableId) -> bool {
-    let v = ctx.program.variable(vid);
-    (v.final_ || v.const_)
-        && ctx
-            .sym(&format!("{}_=", ctx.name(v.name)))
-            .and_then(|s| ctx.program.class(c).static_members.get(&s))
-            // The implicit setter of the field has a variable.
-            .is_some_and(|&s| ctx.program.function(s).variable.is_none())
+    crate::static_slots::setter_beside(ctx.program, ctx.interner, c, vid)
 }
 
 /// Defines the lazy getter of the static `name` of `cref` whose property also

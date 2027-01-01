@@ -1086,18 +1086,19 @@ fn assign_names(
         bits[j / 64] |= 1 << (j % 64);
     }
     let mut any: Vec<u64> = Vec::new();
+    // No free target of `any` comes before this one: a target stays used.
+    let mut first_free = 0;
     let mut solo: Vec<u64> = Vec::new();
     let mut used: Vec<Vec<u64>> = vec![Vec::new(); names.groups.len()];
     let mut out = Vec::with_capacity(order.len());
     for (from, _) in order {
         let j = match groups_of.get(from.as_str()) {
             None => {
-                let mut j = 0;
-                while get(&any, j) {
-                    j += 1;
+                while get(&any, first_free) {
+                    first_free += 1;
                 }
-                put(&mut solo, j);
-                j
+                put(&mut solo, first_free);
+                first_free
             }
             Some(gs) => {
                 let mut forbidden = solo.clone();

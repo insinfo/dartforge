@@ -238,8 +238,9 @@ pub struct Names {
     pub groups: Vec<Vec<String>>,
     /// Names that may live outside the instances of the classes of
     /// [`Names::groups`]: statics and constructors (on the constructor
-    /// function), top-level members and classes (on the library objects) and
-    /// the runtime helpers. They never share a short name.
+    /// function), top-level members, classes and the static fields of
+    /// [`dartforge_emit_js::static_slots`] (on the library objects) and the
+    /// runtime helpers. They never share a short name.
     pub solitary: HashSet<String>,
 }
 
@@ -505,6 +506,14 @@ pub fn compute(
         "$constInstances",
     ] {
         n.renamable.insert(x.to_string());
+    }
+    // The static fields that the library objects hold under names of the
+    // emitter's own. Solitary: an instance member of the program may have the
+    // same name (`int Holder$left`), and two of those may share a short name,
+    // which two fields of one library object must not.
+    for x in ctx.static_slots().names() {
+        n.renamable.insert(x.to_string());
+        n.solitary.insert(x.to_string());
     }
     // `new` in the *templates* (`#.new = function`,
     // `Object.getPrototypeOf(#).new`) is the Dart constructor, never a

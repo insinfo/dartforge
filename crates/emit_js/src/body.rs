@@ -859,6 +859,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         format!("{}.{}", self.lib_var(lib), self.ctx.class_name(c))
     }
 
+    /// The static member `name` of `c` that is not JavaScript's: a property of
+    /// the class, or of its library object ([`crate::static_slots`]).
+    pub(crate) fn static_ref(&self, c: ClassId, name: &str, mk: MemberKind) -> String {
+        match self.ctx.static_slot(c, mk) {
+            Some(slot) => format!("{}.{slot}", self.lib_var(self.ctx.lib_of_class(c))),
+            None => format!(
+                "{}{}",
+                self.class_ref(c),
+                js::prop_access(&static_member_name(name))
+            ),
+        }
+    }
+
     /// Reference to a top-level element.
     pub fn element_ref(&self, e: Element) -> Option<(String, Ty)> {
         match e {

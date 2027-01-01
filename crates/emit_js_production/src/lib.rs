@@ -508,6 +508,7 @@ pub fn emit_with_world(
         .and_then(|v| v.parse().ok())
         .unwrap_or(8)
         .max(1);
+    let slots = dartforge_emit_js::static_slots::StaticSlots::new(a.program, a.interner);
     for round in 1..=max_rounds {
         let t = Instant::now();
         let world = dartforge_world::compute(input, &roots);
@@ -547,6 +548,7 @@ pub fn emit_with_world(
             &libs,
             a.program,
             a.interner,
+            &slots,
             &world,
             &recipe_ids,
         );

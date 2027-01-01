@@ -910,6 +910,7 @@ fn fixed_point(
         Signatures::Found => Some(dynamic_names([])),
         _ => None,
     };
+    let slots = dartforge_emit_js::static_slots::StaticSlots::new(a.program, a.interner);
     for round in 1..=max_rounds {
         let t = Instant::now();
         computation.seed(&roots);
@@ -1044,7 +1045,7 @@ fn fixed_point(
             .chain(&entry_scan)
             .chain([&sdk_scan])
             .collect();
-        let missing = verify::missing(&all, &libs, a.program, a.interner, &world);
+        let missing = verify::missing(&all, &libs, a.program, a.interner, &slots, &world);
         let time = t.elapsed();
         report.verify_time += time;
         crate::timing::add("fixed point: verifier", time);

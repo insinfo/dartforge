@@ -20,6 +20,7 @@ use crate::scan;
 use dartforge_elements::model::{
     ClassId, Element, FunctionElementId, LibraryId, Program, VariableId,
 };
+use dartforge_emit_js::static_slots::{Owner, StaticSlots};
 use dartforge_intern::Interner;
 use dartforge_world::{ClassLevel, World};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -764,6 +765,7 @@ pub fn check(
     libs: &HashMap<String, LibraryId>,
     program: &Program,
     interner: &Interner,
+    slots: &StaticSlots,
     world: &World,
     recipe_ids: &RecipeIds,
 ) -> Missing {
@@ -775,6 +777,7 @@ pub fn check(
         libs,
         program,
         interner,
+        slots,
         world,
     )
 }
@@ -786,6 +789,7 @@ pub fn missing(
     libs: &HashMap<String, LibraryId>,
     program: &Program,
     interner: &Interner,
+    slots: &StaticSlots,
     world: &World,
 ) -> Missing {
     let lib_var: HashMap<LibraryId, &str> = libs.iter().map(|(v, l)| (*l, v.as_str())).collect();
@@ -813,7 +817,7 @@ pub fn missing(
     pending.dedup();
     let mut missing = Missing::default();
     for r in pending {
-        if !resolve_reference(r, libs, program, interner, &mut missing)
+        if !resolve_reference(r, libs, program, interner, slots, &mut missing)
             && !inherited_property(r, &classes)
         {
             // TODO: Verify embedded globals against the bootstrap, including the
@@ -946,6 +950,7 @@ fn resolve_reference(
     libs: &HashMap<String, LibraryId>,
     program: &Program,
     interner: &Interner,
+    slots: &StaticSlots,
     f: &mut Missing,
 ) -> bool {
     let Some((ident, names)) = r.split_once('.') else {
@@ -954,6 +959,29 @@ fn resolve_reference(
     let Some(&lib) = libs.get(ident) else {
         return false;
     };
+    // A static field of a class, or the `values` of an enum, on the library
+    // object, which the class defines with itself. A field is required by its
+    // accessor, as on the class; an enum constant has none.
+    if let Some(owner) = slots.owner(lib, names) {
+        let class = match owner {
+            Owner::Values(getter) => {
+                f.functions.push(getter);
+                program.function(getter).class
+            }
+            Owner::Field(v) => {
+                let variable = program.variable(v);
+                match variable.getter {
+                    Some(getter) => f.functions.push(getter),
+                    None => f.variables.push(v),
+                }
+                variable.class
+            }
+        };
+        f.classes.extend(class);
+        f.description
+            .push(format!("static field {r} required by emitted code"));
+        return true;
+    }
     // An extension member (`lib["Ext|m"]`, `lib["Ext|get#m"]`, `lib["Ext|set#m"]`,
     // `emit_js` `emit_extension_function`): the member of an extension of `lib`
     // with that JS name, or of every unnamed one (more live, never less).

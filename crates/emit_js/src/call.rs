@@ -1,6 +1,6 @@
 //! Calls, arguments, type-argument inference and closures.
 
-use crate::body::{AsyncKind, FnEmitter, static_member_name};
+use crate::body::{AsyncKind, FnEmitter};
 use crate::ctx::MemberKind;
 use crate::expr::{ExtensionAccess, ExtensionSite, Guard, IdentTarget};
 use crate::js::{self, Js, P_ASSIGN, P_COMMA, P_PRIMARY};
@@ -1861,8 +1861,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             let (args, ret, _) = self.emit_args_for(&fty, arguments, expected);
             return (Js::prim(format!("{js}({})", args.join(", "))), ret);
         }
-        let cls = self.class_ref(c);
-        let js = format!("{cls}{}", js::prop_access(&static_member_name(name)));
+        let js = self.static_ref(c, name, mk);
         match mk {
             MemberKind::Method(fid) => {
                 let fty = self.ctx.fn_ty(fid);

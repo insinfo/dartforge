@@ -165,6 +165,8 @@ pub struct Facts {
     /// The classes of each library that declare a private instance member, in
     /// id order ([`Ctx::private_declarers`]).
     private_declarers: std::sync::OnceLock<HashMap<(LibraryId, SymbolId), Vec<ClassId>>>,
+    /// [`Ctx::static_slots`], computed on first use.
+    pub(crate) static_slots: std::sync::OnceLock<crate::static_slots::StaticSlots>,
     /// The path of every module of the program ([`crate::Emitted::paths`]).
     pub module_paths: std::sync::Arc<std::collections::BTreeSet<String>>,
     /// The bounds and the names of the type parameters that the hierarchy

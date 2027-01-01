@@ -3868,8 +3868,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
             };
         }
-        let cls = self.class_ref(c);
-        let js = format!("{cls}{}", js::prop_access(&static_member_name(n)));
+        let js = self.static_ref(c, n, mk);
         match mk {
             // SDK mode: inside `JS()` and in the runtime, the *tearoff* is raw.
             MemberKind::Method(fid)
@@ -3889,17 +3888,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             MemberKind::Setter(_) => (Js::prim(js), Ty::Dynamic),
             MemberKind::Field(vid) => match crate::own_sdk::inline_constant(self, vid) {
                 Some(v) => (v, self.ctx.var_ty(vid)),
-                // Production: a `static const` of a class is a lazy getter
-                // of the class (`dart.defineLazy`), which stays
-                // a getter call after the first read: V8 makes a class whose
-                // accessor is redefined a dictionary. Its value is a
-                // canonical constant, never `null`, and reading it has no
-                // other effect, so the module keeps it in a constant slot
+                // Production: a `static const` that the class itself holds
+                // (`crate::static_slots`) is a lazy getter, which stays a
+                // call after the first read. Its value is a canonical
+                // constant, never `null`, and reading it has no other effect,
+                // so the module keeps it in a constant slot
                 // (`crate::const_slots`): `(K ??= C.value)`.
                 None if self.ctx.production()
                     && self.ctx.program.variable(vid).static_
                     && self.ctx.program.variable(vid).const_
                     && self.ctx.program.class(c).kind != ClassKind::Enum
+                    && self.ctx.static_slot(c, mk).is_none()
                     && !self.in_foreign_js =>
                 {
                     (Js::prim(self.const_slot(js)), self.ctx.var_ty(vid))
@@ -5682,19 +5681,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             let class = self.ctx.program.class(c);
             if class.kind == ClassKind::Enum {
                 if let Some(sym) = self.ctx.sym(name) {
-                    if class
+                    if let Some(&v) = class
                         .enum_constants
                         .iter()
-                        .any(|v| self.ctx.program.variable(*v).name == sym)
+                        .find(|v| self.ctx.program.variable(**v).name == sym)
                     {
-                        let cls = self.class_ref(c);
-                        return Some((
-                            Js::prim(format!(
-                                "{cls}{}",
-                                js::prop_access(&static_member_name(name))
-                            )),
-                            Ty::iface(c),
-                        ));
+                        let js = self.static_ref(c, name, MemberKind::Field(v));
+                        return Some((Js::prim(js), Ty::iface(c)));
                     }
                 }
             }
@@ -7197,16 +7190,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                 Ty::Dynamic,
                             );
                         }
-                        let cls = self.class_ref(c);
+                        let target_js = self.static_ref(c, &name, smk);
                         (
-                            Js::new(
-                                format!(
-                                    "{cls}{} = {}",
-                                    js::prop_access(&static_member_name(&name)),
-                                    v.at(P_ASSIGN)
-                                ),
-                                P_ASSIGN,
-                            ),
+                            Js::new(format!("{target_js} = {}", v.at(P_ASSIGN)), P_ASSIGN),
                             Ty::Dynamic,
                         )
                     }
@@ -7586,14 +7572,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 if let Some(js) = self.ctx.js_class_static_ref(k, mk, name) {
                     return Some((js, true));
                 }
-                return Some((
-                    format!(
-                        "{}{}",
-                        self.class_ref(k),
-                        js::prop_access(&static_member_name(name))
-                    ),
-                    false,
-                ));
+                return Some((self.static_ref(k, name, mk), false));
             }
             cur = self.ctx.superclass_of(k);
         }
