@@ -1049,7 +1049,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let recv_nn = recv_ty.non_null();
         // Object members with helpers.
         // A nullable receiver may be `null`: the helpers handle it.
-        let user = (self.is_user_class_ty(&recv_nn) && !recv_ty.is_nullable()) || is_super;
+        let user = (!recv_ty.is_nullable() && self.has_object_member(&recv_nn, name)) || is_super;
         match name {
             "toString" if !user && arguments.args.is_empty() => {
                 // Production: a non-nullable `String`, number or `bool`
@@ -1453,13 +1453,24 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
-    pub fn is_user_class_ty(&self, t: &Ty) -> bool {
-        match t {
-            Ty::Iface { class, .. } => {
-                !self.ctx.libs[self.ctx.lib_of_class(*class).0 as usize].is_sdk
-            }
-            _ => false,
+    /// `name`, a member of `Object`, is a property of the values of `t`: they are
+    /// objects of a class of the program. Those of an interop type are JavaScript
+    /// objects, which have `name` only where the class declares it `external`
+    /// (`package:js`), and one without prototype (`Object.create(null)`) has
+    /// nothing at all: the helpers know it (JS318).
+    pub(crate) fn has_object_member(&self, t: &Ty, name: &str) -> bool {
+        let Ty::Iface { class, .. } = t else {
+            return false;
+        };
+        if self.ctx.libs[self.ctx.lib_of_class(*class).0 as usize].is_sdk
+            || self.ctx.interop_ext_types.contains(class)
+            || self.ctx.is_static_interop_class(*class)
+        {
+            return false;
         }
+        !self.ctx.is_js_class(*class)
+            || (self.ctx.lookup_member(t, name, false, self.lib))
+                .is_some_and(|m| Some(m.class) != self.ctx.object)
     }
 
     pub fn emit_dsend(&mut self, recv: &Js, name: &str, arguments: &ast::Arguments) -> (Js, Ty) {

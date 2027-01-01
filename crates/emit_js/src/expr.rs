@@ -4058,7 +4058,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         // Object members with helpers.
         let recv_nn = recv_ty.non_null();
         // A nullable receiver may be `null`: the helpers handle it.
-        let helper = !self.is_user_class_recv(&recv_nn) || recv_ty.is_nullable();
+        let helper = matches!(
+            name,
+            "hashCode" | "runtimeType" | "toString" | "noSuchMethod"
+        ) && (recv_ty.is_nullable() || !self.has_object_member(&recv_nn, name));
         match name {
             "hashCode" if helper => {
                 return (
@@ -4184,20 +4187,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
                 (Js::prim(js), ty)
             }
-        }
-    }
-
-    fn is_user_class_recv(&self, t: &Ty) -> bool {
-        match t {
-            Ty::Iface {
-                class,
-                nullable: false,
-                ..
-            } => {
-                let lib = self.ctx.lib_of_class(*class);
-                !self.ctx.libs[lib.0 as usize].is_sdk
-            }
-            _ => false,
         }
     }
 
