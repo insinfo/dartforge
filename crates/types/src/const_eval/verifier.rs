@@ -451,6 +451,35 @@ impl Verifier<'_, '_> {
         !is_const
     }
 
+    /// `_checkForConstDeferredClass` (`error_verifier.dart`): a constant creation
+    /// of a class that comes through a deferred prefix, at the constructor's name.
+    fn deferred_creation(&mut self, a: &ast::Ast, ty: ast::TypeId, constructor: Option<ast::Name>) {
+        let ast::TypeKind::Named { name, .. } = &a.ty(ty).kind else {
+            return;
+        };
+        let ([p, class] | [p, class, _]) = &name[..] else {
+            return;
+        };
+        let named = (self.m.program)
+            .lookup_prefixed_in_unit(self.unit, p.sym, class.sym)
+            .and_then(|b| b.getter);
+        if named.is_some() && self.m.deferred_prefix_name(self.unit, p.sym) {
+            let written = a.ty(ty).span;
+            let span = Span {
+                start: written.start,
+                end: constructor.map_or(written.end, |n| n.span.end),
+            };
+            self.report(c::CONST_DEFERRED_CLASS, span, Vec::new());
+        }
+    }
+
+    /// From `start` to the `>` that follows `end`.
+    fn up_to_the_bracket(&self, start: usize, end: usize) -> Span {
+        let source = &self.m.program.unit(self.unit).source;
+        let end = source[end..].find('>').map_or(end, |i| end + i + 1);
+        Span { start, end }
+    }
+
     /// Whether the constructor `name` of `class` is `const`, also a forwarded one
     /// and the primary of an extension type; `None` without that constructor.
     fn const_constructor(&self, class: ClassId, name: dartforge_intern::SymbolId) -> Option<bool> {
@@ -501,17 +530,60 @@ impl Verifier<'_, '_> {
         Some(from_super && !mixin_with_field)
     }
 
+    /// `_checkForInvalidAnnotationFromDeferredLibrary` (`error_verifier.dart`),
+    /// at the first two names; since the analyzer after 3.6, an annotation that
+    /// creates is `CONST_DEFERRED_CLASS`, at the constructor's name.
+    fn deferred_annotation(&mut self, m: &ast::Annotation, prefix: ast::Name, name: ast::Name) {
+        let first = prefix.span.start;
+        let modern = self.m.program.library_reference(self.lib)
+            != dartforge_diagnostics::AnalyzerReference::V3_6;
+        let (code, span) = if modern && m.arguments.is_some() {
+            let end = m.name.last().map_or(name.span.end, |n| n.span.end);
+            let last = (m.type_args.last()).map(|&t| self.m.ast(self.unit).ty(t).span.end);
+            let span = match last {
+                Some(last) if last > end => self.up_to_the_bracket(first, last),
+                _ => Span { start: first, end },
+            };
+            (c::CONST_DEFERRED_CLASS, span)
+        } else {
+            let end = name.span.end;
+            let span = Span { start: first, end };
+            (c::INVALID_ANNOTATION_FROM_DEFERRED_LIBRARY, span)
+        };
+        self.report(code, span, Vec::new());
+    }
+
     /// `ConstantVerifier.visitAnnotation`: the element is a `const` constructor
     /// with an argument list; each argument is evaluated, and one that is not
     /// constant is `CONST_WITH_NON_CONSTANT_ARGUMENT`.
     fn annotation(&mut self, m: &ast::Annotation) {
-        let Some(args) = &m.arguments else { return };
+        let deferred = match &m.name[..] {
+            [p, x, ..] if self.m.deferred_prefix_name(self.unit, p.sym) => Some((*p, *x)),
+            _ => None,
+        };
+        if m.arguments.is_none() && deferred.is_none() {
+            return;
+        }
         let program = self.m.program;
         let interner = self.m.interner;
         let Some(el) = crate::annotations::annotation_element(program, interner, self.unit, m)
         else {
             return;
         };
+        if let Some((p, x)) = deferred
+            && program
+                .lookup_prefixed_in_unit(self.unit, p.sym, x.sym)
+                .and_then(|b| b.getter)
+                == Some(el)
+        {
+            self.deferred_annotation(m, p, x);
+        }
+        let Some(args) = &m.arguments else { return };
+        // `super.visitAnnotation`: the creations and the literals inside.
+        let a = self.m.ast(self.unit);
+        for x in args.args.iter() {
+            self.expr(a, x.value, true);
+        }
         let cls = match el {
             dartforge_elements::model::Element::Class(c) => c,
             dartforge_elements::model::Element::Typedef(td) => match self
@@ -1796,6 +1868,7 @@ impl Verifier<'_, '_> {
                 // `visitInstanceCreationExpression` (`isConst`: `const`, or
                 // without a keyword in a constant context).
                 if const_ || (keyword.is_none() && in_const) {
+                    self.deferred_creation(a, *ty, *constructor);
                     self.without_type_parameters(a, *ty, c::CONST_WITH_TYPE_PARAMETERS, &[]);
                 }
                 if const_ {
@@ -1820,6 +1893,17 @@ impl Verifier<'_, '_> {
                         && let ExprKind::TypeArguments { type_args, .. } = &a.expr(*r).kind
                     {
                         written_ones.extend(type_args.iter().copied());
+                    }
+                    // `_checkForConstDeferredClass`: at `p.C<T>` or `p.C.the_name`.
+                    if self.m.behind_deferred_prefix(u, *target) {
+                        let written = a.expr(*target).span;
+                        let span = match arguments.type_args.last() {
+                            Some(&last) => {
+                                self.up_to_the_bracket(written.start, a.ty(last).span.end)
+                            }
+                            None => written,
+                        };
+                        self.report(c::CONST_DEFERRED_CLASS, span, Vec::new());
                     }
                     for x in written_ones {
                         self.without_type_parameters(a, x, c::CONST_WITH_TYPE_PARAMETERS, &[]);

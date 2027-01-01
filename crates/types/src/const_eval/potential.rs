@@ -158,15 +158,14 @@ pub fn collect_into(
                 collect_into(m, cx, *target, params_list, in_const, nodes);
                 return;
             }
-            // `ConstructorReference`: the analyzer does not look at its prefix.
+            if m.behind_deferred_prefix(u, e) && !m.analyzer_ignores_prefix(u, e) {
+                nodes.push(span);
+                return;
+            }
             let is_constructor = matches!(
                 m.resolved(u, e),
                 Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. })
             );
-            if (m.table.for_compile || !is_constructor) && m.behind_deferred_prefix(u, e) {
-                nodes.push(span);
-                return;
-            }
             if is_constructor || m.is_constant_of_declaration(u, e) {
                 return;
             }

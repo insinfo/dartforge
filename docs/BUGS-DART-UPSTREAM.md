@@ -119,6 +119,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP103 | dartdevc | programa válido que não roda | um `Iterable` cujo `iterator` vem de uma classe ou de um *mixin* que não é `Iterable` não pode ser percorrido por `for`, *spread* nem `List.of` | continua no 3.14.5 | não buscado |
 | UP113 | VM e dart2js | resultado errado sem aviso | um registro comparado com ele mesmo responde `true` sem comparar os campos; com um campo `double.nan`, ou com um `==` que responde `false`, a documentação de `Record.==` pede `false` | continua no 3.14.5 | não buscado |
 | UP114 | Compilador comum (CFE) | programa válido recusado | por prefixo `deferred`, recusa `p.C<int>.named` e aceita `p.C.named<int>`, que é inválido | continua no 3.14.5 | — |
+| UP97 | CFE | queda do compilador | `for (a[0] in xs)` e `for (h?.f in xs)`, programas inválidos, derrubam o compilador em vez de dar o erro de sintaxe | corrigido no 3.14.5 | não buscada |
+| UP108 | CFE | programa inválido aceito | `case E<int>.new():` e `case p.C.new():` compilam e rodam; a gramática só permite uma criação num padrão com `const`, e o `dart analyze` recusa | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -2085,6 +2087,42 @@ class G<T> { G.named(); }
 - **Actual:** `dart run` 3.6.2 and 3.14.5 refuse the program: `The static type of the explicit instantiation operand must be a generic function type but is 'Type'.`
 - **Notes:** The reverse also happens. `print(p.G.named<int>);` is accepted through the deferred prefix and prints the same closure. Without `deferred` the front end refuses it (`A constructor tear-off can't have type arguments after the constructor name.`), and `dart analyze` refuses it in both cases.
 - *Origem:* programa sobre a identidade das instanciações por prefixo `deferred` (N83), 31/12/2026.
+
+### UP97
+
+**CFE: crash on an index or null-aware property as the variable of a `for`-`in` loop**
+
+```dart
+void main() {
+  final a = [0];
+  for (a[0] in [1, 2]) {}
+}
+```
+
+- **Expected:** a compile-time error, as in 3.14.5 ("Unexpected token '['."): the loop variable must be an identifier.
+- **Actual:** `dart run` of 3.6.2 stops with "Internal problem: Unhandled IndexSet in handleForInStatementWithoutVariable". `for (h?.f in xs)` stops with "Unhandled NullAwarePropertySet". `dart compile js` gives the error and then stops with "The compiler crashed when compiling this element". `dart analyze` reports `unexpected_token`.
+- **Notes:** Fixed in 3.14.5. The other wrong targets (`h.f`, `(x)`, `x++`) give the error in both versions.
+- *Origem:* JS28, 31/12/2026.
+
+### UP108
+
+**CFE: a constructor call without `const` is accepted as a constant pattern**
+
+```dart
+class E<T> { const E(); }
+void main() {
+  Object? v = 1;
+  switch (v) {
+    case E<int>.new(): print(1);
+    default: print(2);
+  }
+}
+```
+
+- **Expected:** a compile-time error. A constant pattern takes an object creation only after `const` (`'const' constObjectExpression`), and an object pattern has no name after the type arguments.
+- **Actual:** `dart run` of 3.6.2 and 3.14.5 compiles and prints `2`. `case p.E.new():`, with an import prefix, is accepted too; `case E.new():` is refused.
+- **Notes:** `dart analyze` reports `constant_pattern_with_non_constant_expression` in both versions.
+- *Origem:* FE28, 31/12/2026.
 
 ## Como repetir
 

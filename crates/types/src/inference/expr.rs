@@ -1584,12 +1584,6 @@ fn identifier(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, n: ast::Name
                 None => inf.core.dynamic_,
             }
         }
-        // Only wildcards declare `_` here (3.7): using `_` is an error
-        // (`Undefined name '_'` in the CFE).
-        NameRef::None_ if cx.wildcard == Some(n.sym) => {
-            inf.language_error(cx.unit, n.span, WILDCARD_DOES_NOT_BIND.template.to_string());
-            inf.core.dynamic_
-        }
         NameRef::None_ => {
             undefined_read_name(inf, cx, n, Lexical::Nothing);
             inf.table.invalid(inf.core.dynamic_)
@@ -6336,12 +6330,6 @@ pub(crate) fn name_write_type(
             }
         }
         NameRef::ConstantEnum(v) => inf.variable_type(v),
-        // Only wildcards declare `_` here (3.7): using `_` is an error
-        // (`Undefined name '_'` in the CFE).
-        NameRef::None_ if cx.wildcard == Some(n.sym) => {
-            inf.language_error(cx.unit, n.span, WILDCARD_DOES_NOT_BIND.template.to_string());
-            inf.core.dynamic_
-        }
         NameRef::None_ => {
             undefined_written_name(inf, cx, n);
             inf.core.dynamic_
@@ -8323,9 +8311,12 @@ impl<'a> BodyInferrer<'a> {
             let fe = self.program.function(f);
             match (fe.kind, fe.variable) {
                 (FunctionKind::ImplicitAccessor, Some(v)) => var_const(v),
-                (FunctionKind::Getter | FunctionKind::Setter, _) => false,
+                (FunctionKind::Getter, _) => {
+                    crate::const_eval::enum_values_owner(self.program, fe).is_some()
+                }
+                (FunctionKind::Setter, _) => false,
                 // A tear-off of a top-level or static function is constant.
-                _ => fe.static_ || fe.class.is_none(),
+                _ => fe.static_ || (fe.class.is_none() && fe.extension.is_none()),
             }
         };
         let ref_const = |r: Option<&Resolved>| match r {
@@ -8340,7 +8331,8 @@ impl<'a> BodyInferrer<'a> {
             Some(Resolved::Member {
                 member: MemberRef::Function(f),
                 ..
-            }) => fun_const(*f),
+            })
+            | Some(Resolved::ExtensionMember { member: f, .. }) => fun_const(*f),
             Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. }) => true,
             _ => false,
         };
