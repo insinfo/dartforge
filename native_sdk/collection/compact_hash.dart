@@ -102,41 +102,114 @@ void _rehashObjects(List objects) {
   }
 }
 
-// DartForge: a `_Map`/`_Set` copied between isolates
+// DartForge: whether [key] has the same hash code in the copy of a message: it
+// is a value, and not an object whose hash code may come from its identity.
+@pragma("vm:prefer-inline")
+bool copyKeepsHash(Object? key) =>
+    key == null || key is String || key is num || key is bool;
+
+// DartForge: a linked map or set copied in a message
 // (`crates/runtime/src/ports.rs`, `redo_copied_indices`) arrives with the
-// origin's `_index`. Like the VM (`object_graph_copy.cc`,
-// `CopyLinkedHashBase` with `MightNeedReHashing`, and `_rehashObjects` above),
-// the index is rebuilt when some key may have another hash at the destination
-// — strings, numbers, bool and null have a structural hash. Returns -1 for an
-// object that is not a `_Map`/`_Set`, 1 when it rebuilt and 0 when it did not need to.
-@pragma("vm:entry-point")
-int _dartforgeRebuildCopiedIndex(Object object) {
-  final int step;
+// `_index` of the origin, made of the hash codes its keys had there. The VM
+// makes the index of `_Map` and `_Set` again (`object_graph_copy.cc`,
+// `CopyLinkedHashBase` with `MightNeedReHashing`, and `_rehashObjects` above)
+// and leaves the one of the other classes as it came, so that they do not find
+// their own keys; here every class is done.
+//
+// Called twice, both times after the whole message was copied:
+//
+// * with [step] 0, answers what the table needs: -1 when [object] is no table
+//   of this library, 0 nothing, 1 a new index that only asks for identity hash
+//   codes, 2 a new index that may run code of the program;
+// * with [step] 1, makes the index and answers 1 when it differs from the one
+//   the table had, 0 when it does not.
+int rebuildCopiedIndex(Object object, int step) {
+  final int width;
+  int need = 0;
   if (object is _Map) {
-    step = 2;
+    width = 2;
   } else if (object is _Set) {
-    step = 1;
+    width = 1;
+  } else if (object is CompactLinkedIdentityHashMap) {
+    width = 2;
+    need = 1;
+  } else if (object is CompactLinkedIdentityHashSet) {
+    width = 1;
+    need = 1;
+  } else if (object is CompactLinkedCustomHashMap) {
+    width = 2;
+    need = 2;
+  } else if (object is CompactLinkedCustomHashSet) {
+    width = 1;
+    need = 2;
   } else {
     return -1;
   }
-  final h = internal.unsafeCast<_HashVMBase>(object);
-  final data = h._data;
-  final used = h._usedData;
-  for (int i = 0; i < used; i += step) {
-    final keyArg = data[i];
-    if (_HashBase._isDeleted(data, keyArg) ||
-        keyArg == null ||
-        keyArg is String ||
-        keyArg is num ||
-        keyArg is bool) {
-      continue;
+  final table = internal.unsafeCast<_HashAbstractBase>(object);
+  final data = table._data;
+  final used = table._usedData;
+  if (step == 0) {
+    if (need == 2) return used == 0 ? 0 : 2;
+    for (int i = 0; i < used; i += width) {
+      final key = data[i];
+      if (!_HashBase._isDeleted(data, key) && !copyKeepsHash(key)) {
+        return need == 1 ? 1 : 2;
+      }
     }
-    h._hashMask = _HashBase._UNINITIALIZED_HASH_MASK;
-    h._deletedKeys = 0;
-    internal.unsafeCast<_HashBase>(object)._regenerateIndex();
+    return 0;
+  }
+  // Only the index changes: the keys keep their places, which an iterator of
+  // the same message counts on.
+  final old = table._index;
+  final deleted = table._deletedKeys;
+  final size = old.length;
+  final sizeMask = size - 1;
+  final hashMask = table._hashMask;
+  final index = new Uint32List(size);
+  final keys = internal.unsafeCast<_EqualsAndHashCode>(object);
+  for (int i = 0, entry = 0; i < used; i += width, entry++) {
+    final key = data[i];
+    if (_HashBase._isDeleted(data, key)) continue;
+    final fullHash = keys._hashCode(key);
+    int p = _HashBase._firstProbe(fullHash, sizeMask);
+    while (index[p] != _HashBase._UNUSED_PAIR) {
+      p = _HashBase._nextProbe(p, sizeMask);
+    }
+    index[p] = _HashBase._hashPattern(fullHash, hashMask, size) | entry;
+  }
+  if (!identical(table._index, old) ||
+      !identical(table._data, data) ||
+      table._usedData != used ||
+      table._deletedKeys != deleted) {
+    _addCopiedAgain(object);
     return 1;
   }
+  table._index = index;
+  for (int i = 0; i < size; i++) {
+    if (index[i] != old[i]) return 1;
+  }
   return 0;
+}
+
+// DartForge: a `hashCode` of the program changed the table that was being
+// indexed: what the table has now goes in one by one, like in an `addAll`.
+void _addCopiedAgain(Object object) {
+  final table = internal.unsafeCast<_HashAbstractBase>(object);
+  final data = table._data;
+  final used = table._usedData;
+  if (object is Map) {
+    object.clear();
+    for (int i = 0; i < used; i += 2) {
+      final key = data[i];
+      if (!_HashBase._isDeleted(data, key)) object[key] = data[i + 1];
+    }
+  } else if (object is Set) {
+    object.clear();
+    for (int i = 0; i < used; i++) {
+      final key = data[i];
+      if (!_HashBase._isDeleted(data, key)) object.add(key);
+    }
+  }
 }
 
 // Common interface for [_HashFieldBase] and [_HashVMBase].

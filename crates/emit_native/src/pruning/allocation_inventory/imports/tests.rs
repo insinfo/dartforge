@@ -619,7 +619,11 @@ fn actual_selected_sdk_inventory_loads_without_authorizing_opaque_startup() {
     // They go in a function of their own now (`df.register.<lib>.tearoffs`,
     // `sdk_module::tearoff_registration_symbol`), called at startup after the
     // records, so each record is nominal again — `dart:mirrors` included.
+    // `dart:_compact_hash` joined them with N231: no library registers the helper
+    // that indexes a copied table again (`_dartforgeRebuildCopiedIndex`) any
+    // more, the programs with ports do (`lower/dynamic_invocation.rs`).
     let expected: Vec<_> = [
+        "_compact_hash",
         "collection",
         "math",
         "convert",
