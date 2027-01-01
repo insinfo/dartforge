@@ -198,6 +198,47 @@ jobs:
       - store_artifacts:
           path: short-reports
 
+  # Proof only: the whole native corpora on Linux, one job per way to run them.
+  native-corpora:
+    parameters:
+      part:
+        type: string
+      mode:
+        type: string
+    executor: rust
+    steps:
+      - prepare
+      - restore_cache:
+          keys:
+            - cargo-short-{{ checksum "Cargo.lock" }}
+            - cargo-short-
+      - llvm
+      - run:
+          name: Build dartforge and the harness
+          no_output_timeout: 40m
+          command: >-
+            cargo build --locked --release -p dartforge-cli -p dartforge-differential
+            -p dartforge-jit -p dartforge-emit-js-production
+            --features dartforge-cli/native,dartforge-cli/jit,dartforge-differential/embedded-llvm
+      - run:
+          name: The corpora of the change (<< parameters.part >>)
+          no_output_timeout: 90m
+          command: |
+            set -uo pipefail
+            export DARTFORGE_BIN=$PWD/target/release/dartforge
+            mkdir -p short-reports; bad=0
+            for s in native js; do
+              c=0; r=short-reports/<< parameters.part >>-$s.txt
+              ./target/release/dartforge-differential << parameters.mode >> --corpus corpus/$s --jobs 4 --quiet > $r 2> $r.progress || c=$?
+              echo "== << parameters.part >> corpus/$s: exit $c"
+              grep -E '^(DartForge |JIT × AOT|FAIL|DART!)' $r | cut -c1-300
+              [ "$c" -le 1 ] && grep -q '^DartForge ' $r || { tail -40 $r $r.progress; bad=1; }
+              sh scripts/check-native-report.sh $r || bad=1
+            done
+            exit $bad
+      - store_artifacts:
+          path: short-reports
+
 workflows:
   tests:
     # Not on the proof/** branches: the credits of the month are few, and
@@ -226,5 +267,19 @@ workflows:
         pattern: ^circle/short-.+$
         value: << pipeline.git.branch >>
     jobs:
-      - short
-      - short-tests
+      - native-corpora:
+          name: native-executable
+          part: executable
+          mode: --native
+      - native-corpora:
+          name: native-optimized
+          part: optimized
+          mode: --native --optimize --exec-limit 120
+      - native-corpora:
+          name: native-gc-stress
+          part: gc-stress
+          mode: --native --gc-stress --exec-limit 120
+      - native-corpora:
+          name: native-jit
+          part: jit
+          mode: --jit-aot
