@@ -1216,15 +1216,27 @@ pub fn compiled_sdk_for(
         cold,
         key: key.clone(),
     };
-    if dir.join("pronto").is_file() {
+    let cached = || {
+        let mark = dir.join("pronto");
         // The mark records the last use (the cache pruning respects it).
-        if let Ok(f) = std::fs::File::options()
-            .write(true)
-            .open(dir.join("pronto"))
-        {
+        if let Ok(f) = std::fs::File::options().write(true).open(&mark) {
             let _ = f.set_modified(std::time::SystemTime::now());
         }
-        return Ok(ready(&dir, None));
+        mark.is_file().then(|| ready(&dir, None))
+    };
+    if let Some(sdk) = cached() {
+        return Ok(sdk);
+    }
+    let turn = crate::cache::turn(&root, "the Dart SDK");
+    let mut tmp = root.join(format!("{key}.tmp.{}", std::process::id()));
+    if turn.is_some() {
+        if let Some(sdk) = cached() {
+            return Ok(sdk);
+        }
+        if let Some(machine) = crate::cache::machine() {
+            remove_unfinished(&root, &machine);
+            tmp = root.join(name_in_turn(&key, &machine, std::process::id()));
+        }
     }
     let runtime_dll = if crate::target::is_wasm() {
         None
@@ -1232,7 +1244,6 @@ pub fn compiled_sdk_for(
         Some(crate::cache::RuntimeCache::for_dll()?)
     };
     let t0 = std::time::Instant::now();
-    let tmp = root.join(format!("{key}.tmp.{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let libs = std::thread::Builder::new()
@@ -1547,6 +1558,33 @@ pub fn compiled_sdk_for(
     crate::cache::install(&tmp, &dir)?;
     prune_old_sdks(&root, &dir);
     Ok(ready(&dir, Some(t0.elapsed())))
+}
+
+/// The name of the directory of an SDK that is generated under a
+/// [`crate::cache::turn`]. Only the one that has the turn makes such a directory.
+fn name_in_turn(key: &str, machine: &str, process: u32) -> String {
+    format!("{key}.turn.{machine}.{process}")
+}
+
+/// Removes what processes of this machine that died left of the SDKs they generated,
+/// each one up to 1 GB. The caller has the turn, so nobody works in them here. Another
+/// machine may: a lock in a network directory may not reach it.
+fn remove_unfinished(root: &Path, machine: &str) {
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let ours = match name.split('.').collect::<Vec<_>>()[..] {
+            [key, "turn", owner, process] => {
+                owner == machine
+                    && key.len() == 32
+                    && key.bytes().all(|b| b.is_ascii_hexdigit())
+                    && process.parse::<u32>().is_ok()
+            }
+            _ => false,
+        };
+        if ours && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// Removes from the cache the compiled SDKs of previous dartforge versions
@@ -1891,6 +1929,41 @@ pub(crate) fn context_in_tsd(attribute: &str, single_image: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_this_machine_left_in_its_turn_is_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let machine = crate::cache::machine().expect("the name of this machine");
+        let other = "0123456789abcdef";
+        assert_ne!(machine, other);
+        let (key, old) = ("a1".repeat(16), "b2".repeat(16));
+        let left = [
+            name_in_turn(&key, &machine, 7),
+            name_in_turn(&old, &machine, 8),
+        ];
+        let mut kept = [
+            key.clone(),
+            format!("{key}.tmp.7"),
+            name_in_turn(&key, other, 7),
+            name_in_turn("notes", &machine, 7),
+            format!("{}.old", name_in_turn(&key, &machine, 7)),
+        ];
+        for name in left.iter().chain(&kept) {
+            std::fs::create_dir(root.path().join(name)).unwrap();
+            std::fs::write(root.path().join(name).join("part.o"), "").unwrap();
+        }
+        remove_unfinished(root.path(), &machine);
+        let entries = std::fs::read_dir(root.path()).unwrap();
+        let mut names: Vec<_> = entries
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        kept.sort();
+        assert_eq!(names, kept);
+        for name in &names {
+            assert!(root.path().join(name).join("part.o").is_file());
+        }
+    }
 
     /// With debug info the attribute goes before the `!dbg` attachment,
     /// which LLVM only accepts after the attributes.
