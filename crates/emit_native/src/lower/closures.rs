@@ -405,14 +405,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             b.finalizable_this = self.finalizable_this;
             b.enclosing_class = self.enclosing_class;
         }
+        // The position and the representation of each capture in the environment,
+        // for the body that reads it and for the creation, below, that writes it. A
+        // SIMD vector goes boxed (the position has 64 bits).
+        let places: Vec<(usize, Type)> = captures
+            .iter()
+            .enumerate()
+            .map(|(i, (_, l))| (base + i, if l.ty.is_vector() { Type::Ref } else { l.ty }))
+            .collect();
         if !direct {
-            // A captured SIMD vector goes into the environment boxed (the position
-            // has 64 bits).
-            let places: Vec<(usize, Type)> = captures
-                .iter()
-                .enumerate()
-                .map(|(i, (_, l))| (base + i, if l.ty.is_vector() { Type::Ref } else { l.ty }))
-                .collect();
             let bound = b.locals_in_env(&env_b, &captures, &places);
             for ((sym, _), local) in captures.iter().zip(bound).take(named) {
                 b.bind_local_as(*sym, local);
@@ -738,19 +739,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
         // --- creation --------------------------------------------------------
         let mut values = Vec::with_capacity(base + captures.len());
+        // The `this` of an extension member may be a number or a `bool` without a
+        // box; in the environment it is a `Ref`, as every body reads it.
         if let Some(t) = self.this_param.clone() {
-            values.push(t);
+            values.push(self.coerce(t, Type::Ref));
         }
-        for (_, l) in &captures {
+        for ((_, l), (_, ty)) in captures.iter().zip(&places) {
             let v = match self.local_cell(l) {
                 Some(c) => c,
-                None => self.read_local(l),
-            };
-            // The unboxed SIMD vector goes boxed (`bind_env` with `Ref`).
-            let v = if self.operand_type(&v).is_vector() {
-                self.coerce(v, Type::Ref)
-            } else {
-                v
+                None => {
+                    let v = self.read_local(l);
+                    self.coerce(v, *ty)
+                }
             };
             values.push(v);
         }
