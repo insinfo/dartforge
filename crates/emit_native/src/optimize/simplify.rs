@@ -496,12 +496,13 @@ fn pure(inst: &Instruction) -> bool {
 /// §3.5) with no effect beyond its result: it is in one of the four effect
 /// tables (`llvm/ir_strings.rs`, `ir_boxes.rs`, `ir_lists.rs`,
 /// `ir_typed.rs`, read by `externs::effects_of`), does not throw and does not write
-/// to the heap (the `*_write*` ones write, even those that return a value). Those that
+/// to the heap (the `*_write*` ones write, even those that return a value, and
+/// `@df.list_grow` changes the storage of its list). Those that
 /// allocate (boxes, strings, SIMD) are removable like an object allocation;
 /// `@df.string_hash` only fills the hash cache.
-fn pure_helper(name: &str) -> bool {
+pub(crate) fn pure_helper(name: &str) -> bool {
     use crate::llvm::externs::{CONSERVATIVE, effects_of};
-    if !name.starts_with("df.") || name.contains("write") {
+    if !name.starts_with("df.") || name.contains("write") || name == "df.list_grow" {
         return false;
     }
     let e = effects_of(name);

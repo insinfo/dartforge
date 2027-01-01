@@ -1915,7 +1915,9 @@ pub fn effects_of(name: &str) -> Effects {
             return Effects {
                 allocates,
                 throws,
-                calls_dart: false,
+                // They only throw through the runtime, and the constructor of the error
+                // is Dart code.
+                calls_dart: throws,
             };
         }
     }

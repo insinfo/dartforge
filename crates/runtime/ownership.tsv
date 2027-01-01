@@ -28,8 +28,8 @@ dartforge_ffi_pointer_address	ref:borrow	i64:scalar	0	1	pending-dart
 dartforge_ffi_native_symbol	bytes:native,i64:scalar	i64:scalar	0	1	pending-dart
 dartforge_rti_tuple_join	i64:scalar,i64:scalar,i64:scalar,i64:scalar	i64:scalar	0	0	normal
 dartforge_rti_tuple_len	i64:scalar	i64:scalar	0	0	normal
-dartforge_rti_bound	i64:scalar,i64:scalar,ref:borrow	void:scalar	0	1	pending
-dartforge_rti_instantiated_type	ref:borrow,i64:scalar,i64:scalar	i64:scalar	0	1	pending
+dartforge_rti_bound	i64:scalar,i64:scalar,ref:borrow	void:scalar	0	1	pending-dart
+dartforge_rti_instantiated_type	ref:borrow,i64:scalar,i64:scalar	i64:scalar	0	1	pending-dart
 dartforge_args_set_tuple	mut:native,ptr:native,i64:scalar	void:scalar	0	0	normal
 dartforge_ffi_compound_address	ref:borrow	i64:scalar	0	1	pending-dart
 # A callback's returned struct, copied into the C entry's buffer while it is borrowed.
@@ -315,11 +315,11 @@ dartforge_native_Integer_equalToInteger	i64:scalar,i64:scalar	u8:scalar	0	1	pend
 dartforge_native_Integer_greaterThanFromInteger	i64:scalar,i64:scalar	u8:scalar	0	1	pending
 dartforge_native_Integer_moduloFromInteger	i64:scalar,i64:scalar	i64:scalar	0	1	pending
 dartforge_native_Integer_mulFromInteger	i64:scalar,i64:scalar	i64:scalar	0	1	pending
-dartforge_native_Integer_shlFromInteger	i64:scalar,i64:scalar	i64:scalar	0	1	pending
-dartforge_native_Integer_shrFromInteger	i64:scalar,i64:scalar	i64:scalar	0	1	pending
+dartforge_native_Integer_shlFromInteger	i64:scalar,i64:scalar	i64:scalar	0	1	pending-dart
+dartforge_native_Integer_shrFromInteger	i64:scalar,i64:scalar	i64:scalar	0	1	pending-dart
 dartforge_native_Integer_subFromInteger	i64:scalar,i64:scalar	i64:scalar	0	1	pending
 dartforge_native_Integer_truncDivFromInteger	i64:scalar,i64:scalar	i64:scalar	0	1	pending
-dartforge_native_Integer_ushrFromInteger	i64:scalar,i64:scalar	i64:scalar	0	1	pending
+dartforge_native_Integer_ushrFromInteger	i64:scalar,i64:scalar	i64:scalar	0	1	pending-dart
 dartforge_native_Mint_bitLength	i64:scalar	i64:scalar	0	1	pending
 dartforge_native_Mint_bitNegate	i64:scalar	i64:scalar	0	1	pending
 dartforge_native_Namespace_GetDefault	-	i64:scalar	0	1	pending
@@ -356,11 +356,11 @@ dartforge_native_Timeline_isDartStreamEnabled	-	u8:scalar	0	1	pending
 dartforge_native_Uri_isWindowsPlatform	-	u8:scalar	0	1	pending
 # Natives without a result (same generation; heap writes go through the API
 # that counts edges).
-dartforge_native_DartForge_GrowableList_reserve	ref:borrow,i64:scalar	void:scalar	1	1	pending
+dartforge_native_DartForge_GrowableList_reserve	ref:borrow,i64:scalar	void:scalar	1	1	pending-dart
 dartforge_native_DartForge_List_copy	ref:borrow,ref:borrow,i64:scalar	void:scalar	1	1	pending
 dartforge_native_DartForge_List_fill	ref:borrow,ref:borrow	void:scalar	1	1	pending
 dartforge_native_DartForge_Timer_cancel	i64:scalar	void:scalar	0	1	pending
-dartforge_native_DartForge_check_future_value	ref:borrow,ref:borrow	void:scalar	1	1	pending
+dartforge_native_DartForge_check_future_value	ref:borrow,ref:borrow	void:scalar	1	1	pending-dart
 dartforge_native_DartForge_class_transferable	ref:borrow	void:scalar	1	1	pending
 dartforge_native_DartForge_ffi_callback_delete	i64:scalar	void:scalar	0	1	pending
 dartforge_native_DartForge_ffi_callback_keep	i64:scalar	void:scalar	0	1	pending

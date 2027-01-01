@@ -255,6 +255,9 @@ jobs:
       - name: Runtime tests
         if: matrix.part == 'runtime'
         run: cargo test --locked --release --no-fail-fast -p dartforge-runtime
+      - name: The effects table against the call graph of the runtime
+        if: ${{ !cancelled() && matrix.part == 'runtime' }}
+        run: python3 scripts/check-effects.py --target wasm32-unknown-unknown --seeded
       - name: JIT tests (with the ignored ones)
         if: ${{ !cancelled() && matrix.part == 'runtime' }}
         run: cargo test --locked --release --no-fail-fast -p dartforge-jit -- --include-ignored
