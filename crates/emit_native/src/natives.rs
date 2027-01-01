@@ -395,6 +395,7 @@ pub const NATIVES: &[NativeEntry] = &[
     embedded("Double_getIsNegative"),
     embedded("Double_greaterThan"),
     embedded("Double_greaterThanFromInteger"),
+    embedded("Double_greaterThanInteger"),
     embedded("Double_mul"),
     runtime("Double_parse"),
     embedded("Double_sub"),

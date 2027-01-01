@@ -195,8 +195,54 @@ jobs:
           name: The programs of the change against the VM
           no_output_timeout: 30m
           command: bash scripts/short-corpus.sh
+      # Proof only: four programs under ARC, and every program with a switch.
+      - run:
+          name: ARC, and the programs with a switch
+          when: always
+          no_output_timeout: 40m
+          command: |
+            set -uo pipefail
+            export DARTFORGE_BIN=$PWD/target/release/dartforge
+            bad=0; mkdir -p short-reports; h=./target/release/dartforge-differential
+            for p in 856_ 944_ 948_ 949_ 950_ 951_; do
+              for m in "--native" "--native --gc-stress" "--native --optimize" "--native --optimize --gc-stress"; do
+                r=short-reports/arc-$p.txt
+                DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 $h $m --exec-limit 120 --corpus corpus/native --filter $p --jobs 2 --quiet > $r 2>&1 || true
+                echo "== arc $p $m"; grep -E '^(DartForge |FAIL|DART!)' $r | cut -c1-300
+                grep -q '^DartForge native: *1/1 ok' $r || { tail -20 $r; bad=1; }
+              done
+            done
+            w=$(mktemp -d); mkdir $w/js $w/native; n=0
+            for f in native/07_isolados native/176_campos_de_enum_sem_construtor native/178_name_do_proprio_enum native/179_constantes_do_cfe native/180_aceitos_pelo_cfe native/183_call_implicito_de_tipo_de_extensao native/185_promocoes_depois_de_padroes native/186_promocoes_de_padroes_em_locais native/192_conversoes_implicitas_basicas native/193_conversoes_implicitas_genericos native/194_conversoes_implicitas_padroes_e_async native/311_edges_of_integer_and_double_arithmetic native/320_variables_found_by_declaration native/335_pattern_members_and_writes native/338_extension_patterns_read_once native/340_extension_types_as_type_values native/345_local_constants_have_scopes native/34_observar_arquivos native/351_pattern_constants_by_value native/36_tipos_de_extensao native/38_observar_arquivos_windows native/39_observar_arquivos_macos native/42_padrao_constante_de_enum native/46_ordenar_com_comparador_e_copiar native/50_extensao_sobre_record_campo_implicito native/59_constantes_primitivas_e_switch native/65_enum_generico_com_argumentos native/715_text_of_failed_conversions native/751_integer_literals_that_no_double_holds native/86_is_hierarquias_mixins_interfaces native/87_classe_do_slot_sob_coleta native/881_lists_that_change_during_a_search native/920_an_int_and_a_double_have_their_numerical_values native/949_numbers_matched_by_patterns native/950_switches_over_numbers_in_loops native/951_strings_matched_by_constants native/99_pressao_de_coleta js/102_switch_padroes js/104_sealed_exaustivo js/105_padroes_lista_map js/106_padroes_objeto_guardas js/107_switch_expressao js/109_padroes_em_declaracoes_e_foreach js/149_antigo_enhanced_enums_switch js/168_antigo_sealed_patterns js/23_break_continue_rotulos js/240_interop_extension_type_statics js/245_literais_de_typedef_e_rotulos_de_switch js/24_switch_classico js/250_late_anulavel_e_padroes_constantes js/258_ambiente_rotulos_e_membros_de_object_anulaveis js/263_instanciacao_de_locais_genericos_e_casts_em_padroes js/282_accepted_by_the_cfe js/284_type_error_after_null_case js/286_missing_enum_case js/295_instanciacao_generica_enum_e_late js/29_fluxo_return_em_laco_e_switch js/320_auditoria_b07_enum_static_init js/331_auditoria_b20_proven_nullable_holes js/381_igualdade_sem_conversao js/382_nulo_e_undefined js/387_guardas_de_nulo_em_laco js/388_ssa_undefined_de_interop js/420_pattern_assignment_casts js/421_cast_written_as_dynamic js/425_promotions_in_dead_code js/433_variable_of_three_alternatives js/435_scrutinee_type_after_a_null_case js/436_const_of_a_mixin_application js/447_enum_seen_as_enum js/470_signs_next_to_signs js/478_patterns_read_each_value_once js/479_pattern_conditions_keep_their_shape js/480_single_evaluation_of_null_aware_targets js/52_enums_basico js/53_enums_membros js/540_break_in_a_loop_inside_a_switch js/542_closures_in_switch_expressions_of_initializers js/544_collection_patterns_read_once js/545_patterns_read_each_member_once js/546_switch_expression_in_place js/547_pattern_reads_keyed_like_the_front_end js/548_switch_expression_closures_and_fields js/549_switch_expression_case_writes js/565_equality_of_constant_tear_offs js/599_casts_convert_nothing js/59_class_modifiers_e_privados js/606_extension_operators_in_a_relational_pattern js/612_raw_extension_types_in_patterns js/613_a_raw_object_pattern_is_the_context_of_its_value js/619_patterns_over_extension_members js/627_functions_that_return_a_converted_parameter js/630_a_callable_type_variable_as_a_function js/639_generic_functions_in_the_context_of_a_promoted_variable js/641_generic_functions_in_branches js/644_constant_contexts_and_type_variables js/657_a_null_that_is_undefined_in_javascript js/692_dynamic_inside_a_type js/698_cast_of_a_dynamic_list js/702_dynamic_objects_out_of_every_body js/712_late_locals_of_async_loops js/721_names_hidden_by_type_parameters js/750_integer_literals_that_are_doubles js/765_mocks_of_the_interfaces_of_the_sdk js/77_throw_em_expressoes js/790_integers_of_the_compilation_environment js/809_switch_that_returns_functions_from_async_bodies js/812_names_of_locals_like_the_aliases_of_a_module js/813_identity_of_const_locals_of_one_name js/814_names_of_locals_like_the_temporaries js/816_nullable_type_at_the_end_of_an_interpolation js/821_record_fields_beside_members_named_like_them js/852_constants_that_hold_constants_of_the_sdk js/930_never_negative_names js/95_dynamic_operadores_e_conversoes; do
+              for x in corpus/$f.*; do cp -R $x $w/${f%%/*}/; done; n=$((n+1))
+            done
+            echo "programs with a switch: $n"
+            for s in js native; do
+              for m in "--native" "--native --optimize --exec-limit 120" "--jit-aot"; do
+                c=0; r=short-reports/patterns-$s.txt
+                $h $m --corpus $w/$s --jobs 4 --quiet > $r 2>&1 || c=$?
+                echo "== patterns corpus/$s $m: exit $c"; grep -E '^(DartForge |JIT × AOT|FAIL|DART!)' $r | cut -c1-300
+                [ "$c" -le 1 ] && sh scripts/check-native-report.sh $r || bad=1
+              done
+            done
+            exit $bad
       - store_artifacts:
           path: short-reports
+
+  # Proof only: the unit tests of the native emitter.
+  native-unit:
+    executor: rust
+    steps:
+      - prepare
+      - llvm
+      - run:
+          name: Tests of dartforge-emit-native
+          no_output_timeout: 50m
+          command: >-
+            PATH=/usr/lib/llvm-22/bin:$PATH
+            cargo test --locked --release --no-fail-fast -p dartforge-emit-native
+            --features embedded-llvm -- --include-ignored
+      - save
 
 workflows:
   tests:
@@ -228,3 +274,4 @@ workflows:
     jobs:
       - short
       - short-tests
+      - native-unit

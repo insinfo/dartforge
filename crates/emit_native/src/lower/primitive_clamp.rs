@@ -148,6 +148,7 @@ pub(super) fn certify(ctx: &Context) -> bool {
         "Double_equalToInteger",
         "Double_greaterThan",
         "Double_greaterThanFromInteger",
+        "Double_greaterThanInteger",
         "Double_getIsNegative",
         "Double_getIsNaN",
         "Double_doubleFromInteger",
