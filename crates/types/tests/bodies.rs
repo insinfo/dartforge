@@ -3356,6 +3356,20 @@ fn switch_on_nullable_sealed_is_exhaustive() {
 }
 
 #[test]
+fn an_underscore_that_binds_nothing_is_an_undefined_name() {
+    let source =
+        "void f(int _) { final int _ = 1; use(_); _ = 2; use(zz); } void use(Object? o) {}";
+    let diags = diagnostics_of(source);
+    let mut at: Vec<&str> = diags
+        .iter()
+        .filter(|d| d.message.contains("Nome indefinido"))
+        .map(|d| &source[d.span.start..d.span.end])
+        .collect();
+    at.sort_unstable();
+    assert_eq!(at, ["_", "_", "zz"], "{diags:?}");
+}
+
+#[test]
 fn wildcard_of_representation_type_covers_extension_type() {
     // `promoteForPattern` compares extension type erasures: `int _` matches
     // every `E`, so `j` is assigned after the `switch`

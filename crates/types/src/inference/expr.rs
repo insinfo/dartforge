@@ -1584,12 +1584,6 @@ fn identifier(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, n: ast::Name
                 None => inf.core.dynamic_,
             }
         }
-        // Only wildcards declare `_` here (3.7): using `_` is an error
-        // (`Undefined name '_'` in the CFE).
-        NameRef::None_ if cx.wildcard == Some(n.sym) => {
-            inf.language_error(cx.unit, n.span, WILDCARD_DOES_NOT_BIND.template.to_string());
-            inf.core.dynamic_
-        }
         NameRef::None_ => {
             undefined_read_name(inf, cx, n, Lexical::Nothing);
             inf.table.invalid(inf.core.dynamic_)
@@ -6336,12 +6330,6 @@ pub(crate) fn name_write_type(
             }
         }
         NameRef::ConstantEnum(v) => inf.variable_type(v),
-        // Only wildcards declare `_` here (3.7): using `_` is an error
-        // (`Undefined name '_'` in the CFE).
-        NameRef::None_ if cx.wildcard == Some(n.sym) => {
-            inf.language_error(cx.unit, n.span, WILDCARD_DOES_NOT_BIND.template.to_string());
-            inf.core.dynamic_
-        }
         NameRef::None_ => {
             undefined_written_name(inf, cx, n);
             inf.core.dynamic_
