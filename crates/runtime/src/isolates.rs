@@ -292,6 +292,68 @@ mod tests_control_owner {
         });
     }
 
+    thread_local! {
+        static FINALIZED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    extern "C" fn finalize_and_stop(_action: i64) -> i64 {
+        assert!(
+            !waits_before_next_event(),
+            "the requests of the event before come first"
+        );
+        FINALIZED.with(|f| f.set(f.get() + 1));
+        with_state(|e| e.shut_down = true);
+        0
+    }
+
+    #[test]
+    fn requests_that_waited_for_the_event_come_before_the_ready_finalizations() {
+        // The finalizations that ran after `request` waited for the end of an event.
+        let finalized_after = |request: fn()| {
+            std::thread::spawn(move || {
+                request();
+                assert!(waits_before_next_event());
+                // Ready by hand: a collection would choose its own moment.
+                HEAP.with(|h| {
+                    let mut h = h.borrow_mut();
+                    let action = h.new_closure(123, (0, false), 0, 0);
+                    h.add_ready_finalization(action);
+                });
+                dartforge_event_loop(finalize_and_stop);
+                assert!(!waits_before_next_event());
+                assert_eq!(dartforge_exception_pending(), 0);
+                shut_down_isolate();
+                FINALIZED.with(|f| f.get())
+            })
+            .join()
+            .unwrap()
+        };
+        assert_eq!(
+            finalized_after(|| {
+                // The answer goes to a port that nobody opened.
+                let to = Portable::FromRuntime {
+                    cid: crate::layout::cid::SEND_PORT,
+                    id: i64::MAX,
+                };
+                let ping = vec![
+                    Portable::Int(0),
+                    Portable::Int(OOB_PING),
+                    to,
+                    Portable::Int(1),
+                    Portable::Null,
+                ];
+                post_control(with_state(|e| e.control), Portable::List(ping).to_graph());
+                serve_control();
+            }),
+            1
+        );
+        // The isolate ends at the `kill`, with the finalization still in the queue.
+        assert_eq!(
+            finalized_after(|| send_kill(Some(with_state(|e| e.termination)), 1)),
+            0
+        );
+    }
+
     #[test]
     fn self_kill_checks_capability_and_priority_before_returning() {
         std::thread::spawn(|| {
