@@ -191,10 +191,10 @@ fn run_compile_js(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error:
                 let (root, cfg, cfg_path) = engine.as_ref().ok_or("no engine")?;
                 match engine::generate_once(root, cfg, cfg_path, program, names) {
                     Ok((g, text)) => {
-                        *engine_report.borrow_mut() = Some(text);
+                        *engine_report.borrow_mut() = text;
                         Ok(g)
                     }
-                    // An engine error (a builder that failed, an unreadable
+                    // An engine error (a builder that failed, an invalid
                     // configuration) fails the compilation: an empty generation
                     // would make the loader read old outputs from disk as if they
                     // belonged to this compilation (DF-BUILD-005).

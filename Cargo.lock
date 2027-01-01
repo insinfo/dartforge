@@ -527,6 +527,7 @@ dependencies = [
  "sha1",
  "sha2",
  "tar",
+ "tempfile",
  "ureq",
  "url",
  "yaml-rust2",
