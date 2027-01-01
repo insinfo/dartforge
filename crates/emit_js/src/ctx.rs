@@ -119,6 +119,10 @@ pub struct Facts {
     /// `dart:js_interop`: the `external` members of its extension types
     /// (`JSArray.from`, `JSArray`'s `[]`) are lowered as those of a program's.
     pub sdk_interop_lib: Option<LibraryId>,
+    /// A Dart function may be a plain one of JavaScript, which sees the `this`
+    /// it is called with: [`Program::has_javascript_functions`], or a `@JS`
+    /// class that is not `@staticInterop`.
+    pub javascript_functions: bool,
     /// Some interop class of the program, or renamed member of
     /// `dart:js_interop`: a member access has to look for the JS name.
     pub interop_names: bool,
@@ -789,6 +793,11 @@ impl<'a> Ctx<'a> {
         self.facts_mut().js_interop_vars = js_interop_vars;
         self.facts_mut().js_interop_libs = js_interop_libs;
         let sdk = self.sdk_interop_lib;
+        self.facts_mut().javascript_functions = self.program.has_javascript_functions()
+            || (self.js_classes.keys()).any(|&c| {
+                self.is_legacy_js_class(c)
+                    && !self.program.library(self.program.class(c).library).is_sdk
+            });
         self.facts_mut().interop_names = (self.js_classes.keys())
             .any(|&c| Some(self.program.class(c).library) != sdk)
             || self.fn_js.keys().any(|&f| {

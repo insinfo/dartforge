@@ -1,0 +1,704 @@
+diff --git a/crates/elements/src/model.rs b/crates/elements/src/model.rs
+index 90ae9b506..649aa4923 100644
+--- a/crates/elements/src/model.rs
++++ b/crates/elements/src/model.rs
+@@ -931,6 +931,23 @@ impl Program {
+             )
+         })
+     }
++    /// Whether a value of a Dart function type can be a plain function of
++    /// JavaScript: a library of the program imports `package:js`,
++    /// `dart:js_util` or `dart:js`. The rules of `dart:js_interop` keep such
++    /// functions in types of their own.
++    pub fn has_javascript_functions(&self) -> bool {
++        let legacy = |library: LibraryId| {
++            matches!(
++                self.library(library).uri.as_str(),
++                "dart:_js_annotations" | "dart:js_util" | "dart:js"
++            )
++        };
++        self.libraries.iter().any(|library| {
++            !library.is_sdk
++                && (library.imports.iter().any(|i| legacy(i.library))
++                    || library.exports.iter().any(|e| legacy(e.library)))
++        })
++    }
+     pub fn library(&self, id: LibraryId) -> &Library {
+         &self.libraries[id.0 as usize]
+     }
+diff --git a/crates/emit_js/src/call.rs b/crates/emit_js/src/call.rs
+index eee2cd294..6ddfbb732 100644
+--- a/crates/emit_js/src/call.rs
++++ b/crates/emit_js/src/call.rs
+@@ -9,6 +9,12 @@ use dartforge_elements::model::{ClassId, Element, FunctionKind};
+ use dartforge_frontend::ast::{self, ExprId, ExprKind};
+ use rustc_hash::FxHashMap as HashMap;
+ 
++/// Whether `code`, a primary expression, reads a member (`a.b`, `a[0]`).
++fn is_member_read(code: &str) -> bool {
++    let name = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
++    code.ends_with(']') || code.trim_end_matches(name).ends_with('.')
++}
++
+ impl<'m, 'a> FnEmitter<'m, 'a> {
+     /// `f(args)`, `a.m(args)`, `C.named(args)`, `p.f(args)`…
+     pub fn emit_call(
+@@ -279,7 +285,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 }
+             }
+             _ => {
+-                let (fjs, fty) = self.emit_expr(target, None);
++                // Parentheses do not take the receiver away in JavaScript:
++                // `(o.f)(1)` passes `o`, and `called_value` has to see `o.f`.
++                let mut callee = target;
++                while self.ctx.javascript_functions
++                    && self.ctx.production()
++                    && let ExprKind::Parenthesized(inner) = self.expr(callee).kind
++                {
++                    callee = inner;
++                }
++                let (fjs, fty) = self.emit_expr(callee, None);
+                 let (r, rt) = self.emit_fn_value_call(&fjs, &fty, arguments, expected);
+                 (r, rt, vec![])
+             }
+@@ -297,6 +312,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         }
+     }
+ 
++    /// Production: `f`, a function value about to be called. Read from a member
++    /// of a Dart object, a list or a library it must not get that object as
++    /// `this` where it may be a plain function of JavaScript, as in dart2js.
++    fn called_value(&self, f: Js) -> Js {
++        if self.ctx.javascript_functions && f.prec == P_PRIMARY && is_member_read(&f.code) {
++            self.without_receiver(f)
++        } else {
++            f
++        }
++    }
++
+     /// Call of a function value.
+     pub fn emit_fn_value_call(
+         &mut self,
+@@ -304,6 +330,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         fty: &Ty,
+         arguments: &ast::Arguments,
+         expected: Option<&Ty>,
++    ) -> (Js, Ty) {
++        self.emit_fn_value_call_on(f, fty, arguments, expected, false)
++    }
++
++    /// [`Self::emit_fn_value_call`]; with `on_object`, `f` is the member of a
++    /// JavaScript object, which is called on that object.
++    fn emit_fn_value_call_on(
++        &mut self,
++        f: &Js,
++        fty: &Ty,
++        arguments: &ast::Arguments,
++        expected: Option<&Ty>,
++        on_object: bool,
+     ) -> (Js, Ty) {
+         match fty {
+             Ty::Fn {
+@@ -315,8 +354,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 // A static or a top level of JavaScript.
+                 let f = if f.code.starts_with("dart.global.") {
+                     self.without_receiver(f.clone())
+-                } else {
++                } else if on_object {
+                     f.clone()
++                } else {
++                    self.called_value(f.clone())
+                 };
+                 (
+                     Js::prim(format!("{}({})", f.at(P_PRIMARY), all.join(", "))),
+@@ -1182,6 +1223,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                                 let call = if typed_call || on_receiver {
+                                     let mut all = targs;
+                                     all.extend(args);
++                                    if !self.ctx.is_js_member_kind(&m.kind) {
++                                        getter = self.called_value(getter);
++                                    }
+                                     format!("{}({})", getter.at(P_PRIMARY), all.join(", "))
+                                 } else {
+                                     format!(
+@@ -1207,7 +1251,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                             getter = self
+                                 .contravariant_read_check(getter, *r, recv_ty, name, &mty, false);
+                         }
+-                        self.emit_fn_value_call(&getter, &mty, arguments, expected)
++                        let on_object = self.ctx.is_js_member_kind(&m.kind);
++                        self.emit_fn_value_call_on(&getter, &mty, arguments, expected, on_object)
+                     }
+                 }
+             }
+diff --git a/crates/emit_js/src/ctx.rs b/crates/emit_js/src/ctx.rs
+index ad732f4f1..c5f31317d 100644
+--- a/crates/emit_js/src/ctx.rs
++++ b/crates/emit_js/src/ctx.rs
+@@ -119,6 +119,10 @@ pub struct Facts {
+     /// `dart:js_interop`: the `external` members of its extension types
+     /// (`JSArray.from`, `JSArray`'s `[]`) are lowered as those of a program's.
+     pub sdk_interop_lib: Option<LibraryId>,
++    /// A Dart function may be a plain one of JavaScript, which sees the `this`
++    /// it is called with: [`Program::has_javascript_functions`], or a `@JS`
++    /// class that is not `@staticInterop`.
++    pub javascript_functions: bool,
+     /// Some interop class of the program, or renamed member of
+     /// `dart:js_interop`: a member access has to look for the JS name.
+     pub interop_names: bool,
+@@ -789,6 +793,11 @@ impl<'a> Ctx<'a> {
+         self.facts_mut().js_interop_vars = js_interop_vars;
+         self.facts_mut().js_interop_libs = js_interop_libs;
+         let sdk = self.sdk_interop_lib;
++        self.facts_mut().javascript_functions = self.program.has_javascript_functions()
++            || (self.js_classes.keys()).any(|&c| {
++                self.is_legacy_js_class(c)
++                    && !self.program.library(self.program.class(c).library).is_sdk
++            });
+         self.facts_mut().interop_names = (self.js_classes.keys())
+             .any(|&c| Some(self.program.class(c).library) != sdk)
+             || self.fn_js.keys().any(|&f| {
+diff --git a/crates/emit_js/src/expr.rs b/crates/emit_js/src/expr.rs
+index 5927eecf1..764111d46 100644
+--- a/crates/emit_js/src/expr.rs
++++ b/crates/emit_js/src/expr.rs
+@@ -3765,6 +3765,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         }
+     }
+ 
++    /// Tear-off of a method of a JavaScript object: the function itself in
++    /// production, as in dart2js, which checks neither its arguments nor its
++    /// result; the DDC's wrapper, which does, in development.
++    fn js_method_tearoff(&self, read: String, kind: &MemberKind) -> Js {
++        if self.ctx.production() {
++            return Js::prim(read);
++        }
++        let check = self.ctx.js_null_checkable(kind);
++        Js::prim(format!("dart.tearoffInterop({read}, {check})"))
++    }
++
+     /// Calling through the path preserves the JS receiver and the actual arity.
+     fn js_static_tearoff(
+         &self,
+@@ -3773,7 +3784,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+     ) -> Js {
+         let check = self.ctx.js_null_checkable(&MemberKind::Method(fid));
+         let f = self.ctx.program.function(fid);
+-        if f.class.is_none()
++        let production = self.ctx.production();
++        if !production
++            && f.class.is_none()
+             && !self
+                 .ctx
+                 .js_libs
+@@ -3790,8 +3803,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         }
+         self.m.note_const_record(self.lib);
+         let lib = self.lib_var(self.lib);
++        let call = format!("(...args) => {path}(...args)");
++        let value = if production {
++            call
++        } else {
++            format!("dart.tearoffInterop({call}, {check})")
++        };
+         Js::prim(format!(
+-            "{lib}.$C({}, () => dart.tearoffInterop((...args) => {path}(...args), {check}))",
++            "{lib}.$C({}, () => {value})",
+             js::string_literal(&format!("interop:{path}"))
+         ))
+     }
+@@ -4086,13 +4105,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         if self.ctx.is_js_member_kind(&m.kind) {
+             // Interop: direct property; `tearoffInterop` for methods.
+             return match m.kind {
+-                MemberKind::Method(_) => (
+-                    Js::prim(format!(
+-                        "dart.tearoffInterop({js}, {})",
+-                        self.ctx.js_null_checkable(&m.kind)
+-                    )),
+-                    ty,
+-                ),
++                MemberKind::Method(_) => (self.js_method_tearoff(js, &m.kind), ty),
+                 _ => (self.js_null_check(Js::prim(js), &m.kind, &ty), ty),
+             };
+         }
+@@ -4226,11 +4239,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                     ))
+                 }
+                 FunctionKind::Function => {
+-                    let checkable = self.ctx.js_null_checkable(&MemberKind::Method(fid));
+-                    Some((
+-                        Js::prim(format!("dart.tearoffInterop({read}, {checkable})")),
+-                        ty,
+-                    ))
++                    Some((self.js_method_tearoff(read, &MemberKind::Method(fid)), ty))
+                 }
+                 _ => None,
+             };
+diff --git a/crates/emit_js/src/lib.rs b/crates/emit_js/src/lib.rs
+index 7538c1421..98fd686de 100644
+--- a/crates/emit_js/src/lib.rs
++++ b/crates/emit_js/src/lib.rs
+@@ -1431,6 +1431,10 @@ pub fn write_with_options(
+ ///   a `NoSuchMethodError`, as in dart2js and DDC, which lower it so; a Dart
+ ///   object keeps its member `call` (JS158; the production profile patches
+ ///   `operations.dart`, `sdk_patches`);
++/// * a dynamic call of a name that only JavaScript gives to every object, like
++///   `valueOf`, finds no member of a Dart object, as in dart2js (JS216), and a
++///   function of JavaScript in a field of a Dart object does not get that object
++///   as `this` (JS215);
+ /// * `Uri.base` throws where there is no `location`, as in the production profile;
+ /// * an object of a host interface whose constructor is not a global, or of
+ ///   another frame, gets its native class by its tag, as in dart2js (JS183).
+@@ -1533,7 +1537,19 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
+         ),
+         (
+             "dart.applyExtension = function applyExtension(name, nativeObject) {\n",
+-            "dart.applyExtension = function applyExtension(name, nativeObject) {\n  if (nativeObject[dart._extensionType] != null || dart._nativeClassByTag(nativeObject) != null) return;\n",
++            "dart.applyExtension = function applyExtension(name, nativeObject) {\n  if (dart._nativeClassByTag(nativeObject) != null || nativeObject[dart._extensionType] != null) return;\n",
++        ),
++        (
++            "  dart._applyExtension(jsType, dartExtType);\n};\ndart.applyExtensionForTesting",
++            "  dart._applyExtension(jsType, dartExtType);\n  dart._nativeClassByTag.registered(jsType, dartExtType);\n};\ndart.applyExtensionForTesting",
++        ),
++        (
++            "$filesystem]() {\n    return this.filesystem;",
++            "$filesystem]() {\n    let value = this.filesystem;\n    if (value != null) dart._nativeClassByTag(value);\n    return value;",
++        ),
++        (
++            "    return this.root;\n  }\n};\ndart.addRtiResources(html$.FileSystem,",
++            "    let value = this.root;\n    if (value != null) dart._nativeClassByTag(value);\n    return value;\n  }\n};\ndart.addRtiResources(html$.FileSystem,",
+         ),
+         (
+             "          if (classRef == null) classRef = _interceptors.LegacyJavaScriptObject;",
+@@ -1555,6 +1571,14 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
+             "  let ftype = dart.getMethodType(obj, symbol);\n",
+             "  let ftype = dart.getMethodType(obj, symbol);\n  if (ftype == null && dart.isJsInterop(obj) && dart._nativeClassByTag(obj) != null) return dart.callMethod(obj, name, typeArgs, args, named, displayName);\n",
+         ),
++        (
++            "  if (ftype == null) {\n    if (typeArgs != null) {\n",
++            "  if (ftype == null) {\n    if (obj !== void 0 && !dart.isJsInterop(obj)) {\n      if (f === Object.prototype[displayName] || typeof obj == \"function\" && f === Function.prototype[displayName]) return callNSM(\"Dynamic call of a member of JavaScript.\");\n      obj = void 0;\n    }\n    if (typeArgs != null) {\n",
++        ),
++        (
++            "      let value = obj[f];\n      if (value !== void 0) return value;",
++            "      let value = obj[f];\n      if (value !== void 0 && value !== Object.prototype[f]) return value;",
++        ),
+         (
+             "    if (!!dart.global.location) {\n      return dart.global.location.href;\n    }\n    return \"\";",
+             "    return dart.global.location?.href ?? null;",
+diff --git a/crates/emit_js/src/sdk_patches.rs b/crates/emit_js/src/sdk_patches.rs
+index 39a71331c..eb537484f 100644
+--- a/crates/emit_js/src/sdk_patches.rs
++++ b/crates/emit_js/src/sdk_patches.rs
+@@ -39,13 +39,16 @@ use std::path::{Path, PathBuf};
+ /// The class goes onto the prototype that has the tag, so the usual lookup
+ /// answers from then on; a prototype without a class is remembered. An object
+ /// of a subinterface may arrive after one of its superinterface: the marker is
+-/// a getter, which looks for the more specific class first. The peers of the
+-/// language's own types do not count, as in dart2js, whose table has only the
+-/// `@Native` classes.
++/// a getter, which looks for the more specific class first. The same marker
++/// goes onto a global interface when the runtime misses the constructor of a
++/// subclass (`registered`): a `FileWriter` inherits from `EventTarget`, the base
++/// of whatever a host adds as well. The other interfaces keep a plain marker.
++/// The peers of the language's own types do not count, as in dart2js, whose
++/// table has only the `@Native` classes.
+ macro_rules! native_class_by_tag {
+     () => {
+         r##"((classes, key, install) => {
+-  const unknown = new WeakSet(), tagKey = Symbol.toStringTag;
++  const unknown = new WeakSet(), tagKey = Symbol.toStringTag, peers = new Map(), shared = new Set();
+   const own = (object, name) => Object.prototype.hasOwnProperty.call(object, name);
+   const define = (object, name, value) => Object.defineProperty(object, name, {value, writable: true, configurable: true});
+   const find = (object, limit, known) => {
+@@ -54,6 +57,7 @@ macro_rules! native_class_by_tag {
+     try {
+       first = Object.getPrototypeOf(object);
+       if (first === null || first === Object.prototype || unknown.has(first) || own(object, key)) return known;
++      if (own(first, key)) return first[key];
+       let tag = own(object, tagKey) ? null : object[tagKey];
+       for (let proto = first; proto !== null && proto !== limit;) {
+         const found = typeof tag == "string" && Object.isExtensible(proto) && !/^(Array|BigInt|Boolean|Error|Function|Number|RangeError|String|Symbol|TypeError)$/.test(tag) && classes.get(tag);
+@@ -76,6 +80,9 @@ macro_rules! native_class_by_tag {
+       define(proto, "constructor", peer);
+     }
+     install(peer, found);
++    look(proto, found);
++  };
++  const look = (proto, found) => {
+     Object.defineProperty(proto, key, {
+       get() {
+         return this === proto || Object.getPrototypeOf(this) === proto ? found : find(this, proto, found);
+@@ -86,7 +93,29 @@ macro_rules! native_class_by_tag {
+       configurable: true
+     });
+   };
+-  return (object) => find(object);
++  const share = (type) => {
++    for (; typeof type == "function" && !shared.has(type); type = Object.getPrototypeOf(type)) {
++      const protos = peers.get(type);
++      if (protos) {
++        shared.add(type);
++        for (const proto of protos) look(proto, type);
++        return;
++      }
++    }
++  };
++  const lookup = (object) => find(object);
++  lookup.registered = (peer, type) => {
++    const proto = peer == null ? null : peer.prototype;
++    if (proto == null) {
++      share(Object.getPrototypeOf(type));
++      share(classes.get("EventTarget"));
++    } else if (own(proto, key)) {
++      if (shared.has(type)) look(proto, type);
++      else if (peers.has(type)) peers.get(type).push(proto);
++      else peers.set(type, [proto]);
++    }
++  };
++  return lookup;
+ })"##
+     };
+ }
+@@ -144,7 +173,52 @@ const PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
+         "_internal/js_dev_runtime/private/ddc_runtime/classes.dart",
+         r##"applyExtension(name, nativeObject) {
+ "##,
+-        "applyExtension(name, nativeObject) {\n  if (JS_GET_FLAG('WEB_PEERS') &&\n      (JS<bool>('!', '#[#] != null', nativeObject, _extensionType) ||\n          JS<bool>('!', '#(#) != null', _nativeClassByTag, nativeObject))) {\n    return;\n  }\n",
++        "applyExtension(name, nativeObject) {\n  if (JS_GET_FLAG('WEB_PEERS') &&\n      (JS<bool>('!', '#(#) != null', _nativeClassByTag, nativeObject) ||\n          JS<bool>('!', '#[#] != null', nativeObject, _extensionType))) {\n    return;\n  }\n",
++    ),
++    (
++        None,
++        "_internal/js_dev_runtime/private/ddc_runtime/classes.dart",
++        r##"  JS('', '#.set(#, #)', _extensionMap, name, dartExtType);
++  var jsType = JS('', '#[#]', global_, name);
++  _applyExtension(jsType, dartExtType);
++"##,
++        r##"  JS('', '#.set(#, #)', _extensionMap, name, dartExtType);
++  var jsType = JS('', '#[#]', global_, name);
++  _applyExtension(jsType, dartExtType);
++  if (JS_GET_FLAG('WEB_PEERS')) {
++    JS('', '#.registered(#, #)', _nativeClassByTag, jsType, dartExtType);
++  }
++"##,
++    ),
++    // The file system of an entry and its root, whose interfaces have no global
++    // constructor: nothing else looks for their classes before the first member.
++    (
++        None,
++        "html/dart2js/html_dart2js.dart",
++        "  FileSystem? get filesystem native;\n",
++        r##"  FileSystem? get filesystem {
++    final value = _filesystem;
++    if (value != null) applyExtension('DOMFileSystem', value);
++    return value;
++  }
++
++  @JSName('filesystem')
++  FileSystem? get _filesystem native;
++"##,
++    ),
++    (
++        None,
++        "html/dart2js/html_dart2js.dart",
++        "  DirectoryEntry? get root native;\n",
++        r##"  DirectoryEntry? get root {
++    final value = _root;
++    if (value != null) applyExtension('DirectoryEntry', value);
++    return value;
++  }
++
++  @JSName('root')
++  DirectoryEntry? get _root native;
++"##,
+     ),
+     (
+         None,
+@@ -211,6 +285,35 @@ const PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
+   }
+ "##,
+     ),
++    // A dynamic call of a name that only JavaScript gives to every object or
++    // function (`valueOf`, `hasOwnProperty`, `bind`) finds no member of the Dart
++    // object, as in dart2js; the same for a dynamic read from a record. A
++    // function without a signature that is no such name is one of JavaScript in
++    // a field, which does not get the Dart object as `this`. Both are asked only
++    // after the function has no signature, where no call of a Dart function gets.
++    // The development profile has the same correction (`patch_dart_sdk`).
++    (
++        None,
++        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
++        "  if (ftype == null) {\n    // TODO(leafp): Allow JS objects to go through?\n",
++        r##"  if (ftype == null) {
++    if (JS<bool>('!', '# !== void 0', obj) && !isJsInterop(obj)) {
++      if (JS<bool>(
++          '!',
++          '# === Object.prototype[#] || typeof # == "function" && # === Function.prototype[#]',
++          f, displayName, obj, f, displayName)) {
++        return callNSM('Dynamic call of a member of JavaScript.');
++      }
++      obj = JS('', 'void 0');
++    }
++"##,
++    ),
++    (
++        None,
++        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
++        "      if (JS('!', '# !== void 0', value)) return value;\n",
++        "      if (JS('!', '# !== void 0 && # !== Object.prototype[#]', value, value, f)) {\n        return value;\n      }\n",
++    ),
+     // `dart:developer` in production, as in the `developer_patch.dart` of
+     // dart2js (3.6.2 and 3.14.5): `inspect` and `log` print nothing, an
+     // extension is registered without a debugger attached (twice is an error),
+diff --git a/crates/emit_js_production/src/inline.rs b/crates/emit_js_production/src/inline.rs
+index e98e02c1c..a1310a465 100644
+--- a/crates/emit_js_production/src/inline.rs
++++ b/crates/emit_js_production/src/inline.rs
+@@ -965,6 +965,13 @@ impl Sites<'_> {
+             out.push_str(&d.text[pos as usize..s as usize]);
+             let a = args[k].span();
+             out.push('(');
++            // `f(1)` of the parameter `f` has no receiver, and `(o.m)(1)` has.
++            if is_callee(&d.text, s as usize, e as usize)
++                && matches!(args[k].get_inner_expression(), a if a.is_member_expression()
++                    || matches!(a, Expression::ChainExpression(_)))
++            {
++                out.push_str("0, ");
++            }
+             out.push_str(&self.source[a.start as usize..a.end as usize]);
+             out.push(')');
+             pos = e;
+@@ -1012,6 +1019,16 @@ impl Sites<'_> {
+     }
+ }
+ 
++/// Whether the expression at `start..end` of `text`, in parentheses or not, is
++/// what a call calls (or the argument of a call whose result is called).
++fn is_callee(text: &str, start: usize, end: usize) -> bool {
++    let (mut before, mut after) = (text[..start].trim_end(), text[end..].trim_start());
++    while let (Some(b), Some(a)) = (before.strip_suffix('('), after.strip_prefix(')')) {
++        (before, after) = (b.trim_end(), a.trim_start());
++    }
++    after.starts_with('(')
++}
++
+ /// Applies `edits` (sorted, not overlapping) to `source`.
+ fn rewrite(source: &str, mut edits: Vec<(u32, u32, String)>) -> String {
+     edits.sort_by_key(|e| e.0);
+@@ -1338,6 +1355,14 @@ mod tests {
+         assert!(out.contains("h(f(x))"), "{out}");
+     }
+ 
++    #[test]
++    fn a_called_parameter_has_no_receiver() {
++        let src = wrap("f = function(a, b) { return a(b); };\nh(f(x.m, 1));\nh(f(x, 1));");
++        let out = apply(&src).unwrap();
++        assert!(out.contains("h(((0, x.m)((1))))"), "{out}");
++        assert!(out.contains("h(((x)((1))))"), "{out}");
++    }
++
+     #[test]
+     fn fuses_a_local_returned_right_away() {
+         let src = wrap("C = class C0 { static k(r) { let s = r.kind; return (s); } };\nh(C.k(x));");
+diff --git a/crates/emit_js_production/tests/programs/legacy_interop_getters/expected.txt b/crates/emit_js_production/tests/programs/legacy_interop_getters/expected.txt
+index f3ccab7a7..e135e217f 100644
+--- a/crates/emit_js_production/tests/programs/legacy_interop_getters/expected.txt
++++ b/crates/emit_js_production/tests/programs/legacy_interop_getters/expected.txt
+@@ -28,4 +28,22 @@ missing with an argument: NoSuchMethodError
+ not a function: NoSuchMethodError
+ null result: null
+ order: this(2,3)
++method: this 1
++tear-off: none 2
++tear-off as a Function: none 3 none 4
++tear-off in JavaScript: this 5
++tear-off in parentheses: none 5
++tear-off as an argument: none 6
++tear-off in map: [none 7, none 8]
++tear-off in a field: none 9
++tear-off in a dynamic field: none 9
++tear-off in a nullable field: none 9
++tear-off in a list: none 10
++tear-off in a static field: none 11
++tear-off in a library: none 12none 13
++getter of the extension: lost(14)
++optional: 1 2 2 3
++optional in map: [1]
++equality: [true, true, true, false, true, true]
++of the library: true 1 true 1 true 1
+ 3
+diff --git a/crates/emit_js_production/tests/programs/legacy_interop_getters/main.dart b/crates/emit_js_production/tests/programs/legacy_interop_getters/main.dart
+index 157440f51..394a6968f 100644
+--- a/crates/emit_js_production/tests/programs/legacy_interop_getters/main.dart
++++ b/crates/emit_js_production/tests/programs/legacy_interop_getters/main.dart
+@@ -1,6 +1,7 @@
+ // `package:js`: a name given by any constant (JS186), and the receiver of a
+ // call through an external getter (JS187). dart2js calls `o.m(x)` on `o` and
+-// everything else on the function that the getter returned.
++// everything else on the function that the getter returned. The tear-off of an
++// external method has no `this` of its own (JS215).
+ // ignore_for_file: argument_type_not_assignable, invocation_of_non_function
+ @JS()
+ library getters;
+@@ -45,10 +46,30 @@ class Bar {
+   external Function field;
+   external static Function get stat;
+   external static String Function() get typedStatic;
++  external String method(int a);
++  external String callOn(Object target, Function f);
++  external int count(int a, [int? b, int? c]);
+ }
+ 
+ @JS()
+ external Bar get bar;
++@JS('bar')
++external Bar get same;
++@JS()
++external String strict(int a);
++
++class Holder {
++  static String Function(int)? last;
++  final String Function(int) function;
++  String Function(int)? other;
++  Holder(this.function) {
++    last = function;
++  }
++}
++
++String Function(int)? kept;
++
++String run(String Function(int) f, int a) => f(a);
+ 
+ @JS()
+ @staticInterop
+@@ -86,6 +107,13 @@ void main() {
+     const text = (x) => typeof x == 'object' ? JSON.stringify(x) : typeof x == 'function' ? 'function' : x;
+     for (const name of ['member', 'any', 'typed', 'maybe', 'field'])
+       bar[name] = function(...a) { return `${this === bar ? 'this' : 'lost'}(${a.map(text)})`; };
++    bar.method = function(a) {
++      'use strict';
++      return `${this === undefined ? 'none' : this === bar ? 'this' : this === globalThis ? 'global' : 'other'} ${a}`;
++    };
++    bar.callOn = (target, f) => f.call(target, 5);
++    bar.count = function() { return arguments.length; };
++    globalThis.strict = function() { 'use strict'; return `${this === globalThis} ${arguments.length}`; };
+     globalThis.Bar = function() {};
+     Bar.stat = Bar.typedStatic = function() { return this === Bar ? 'Bar' : 'lost'; };
+   ''');
+@@ -127,5 +155,42 @@ void main() {
+   check('not a function', () => bar.number(1));
+   check('null result', () => bar.nil());
+   check('order', () => bar.member(next(), next()));
++  check('method', () => bar.method(1));
++  check('tear-off', () {
++    final f = bar.method;
++    return f(2);
++  });
++  check('tear-off as a Function', () {
++    Function f = bar.method;
++    return '${f(3)} ${f.call(4)}';
++  });
++  check('tear-off in JavaScript', () => bar.callOn(bar, bar.method));
++  check('tear-off in parentheses', () => (bar.method)(5));
++  check('tear-off as an argument', () => run(bar.method, 6));
++  check('tear-off in map', () => [7, 8].map(bar.method).toList());
++  check('tear-off in a field', () => Holder(bar.method).function(9));
++  check('tear-off in a dynamic field', () => (Holder(bar.method) as dynamic).function(9));
++  check('tear-off in a nullable field', () => (Holder(bar.method)..other = bar.method).other!(9));
++  check('tear-off in a list', () => [bar.method][0](10));
++  check('tear-off in a static field', () => Holder.last!(11));
++  check('tear-off in a library', () => (kept = bar.method)(12) + kept!(13));
++  check('getter of the extension', () => static_.typed.call(14));
++  check('optional', () {
++    final f = bar.count;
++    return '${f(1)} ${f(1, 2)} ${f(1, null)} ${f(1, 2, 3)}';
++  });
++  check('optional in map', () => [1].map(bar.count).toList());
++  check('equality', () => [
++        bar.method == bar.method,
++        identical(bar.method, bar.method),
++        bar.method == same.method,
++        bar.method == bar.count,
++        {bar.method}.contains(same.method),
++        bar.member == bar.member,
++      ]);
++  check('of the library', () {
++    final f = strict;
++    return '${strict(1)} ${f(1)} ${[1].map(strict).first}';
++  });
+   print(calls);
+ }
+diff --git a/crates/emit_js_production/tests/programs/native_classes.cjs b/crates/emit_js_production/tests/programs/native_classes.cjs
+index 4723e81cd..af308c95e 100644
+--- a/crates/emit_js_production/tests/programs/native_classes.cjs
++++ b/crates/emit_js_production/tests/programs/native_classes.cjs
+@@ -18,6 +18,17 @@ const prototypes = {
+   FileSystemFileEntry: host('FileSystemFileEntry', entry, {get isFile() { return true; }}),
+   unknown: host('SomethingElse', Object.prototype, {}),
+ };
++// Interfaces without a global constructor, new for each object.
++const writer = () => Object.create(host('FileWriter', EventTarget.prototype, {get position() { return 7; }}));
++const directory = () => Object.create(host('DirectoryEntry', Object.prototype, {get name() { return 'root'; }}));
++const files = () => Object.create(host('DOMFileSystem', Object.prototype, {
++  get name() { return 'temporary'; },
++  get root() { return directory(); },
++}));
++const file = () => Object.create(host('FileEntry', Object.prototype, {
++  get filesystem() { return files(); },
++  createWriter(done) { done(writer()); },
++}));
+ const frame = vm.runInContext(`
+   const define = (type, tag) => { Object.defineProperty(type.prototype, Symbol.toStringTag, {value: tag, configurable: true}); return type; };
+   class Node {} define(Node, 'Node');
+@@ -33,6 +44,11 @@ globalThis.make = (kind) => {
+     case 'plain': return {name: 'plain'};
+     case 'bare': return Object.create(null);
+     case 'proxy': return new Proxy({}, {});
++    case 'target': return new EventTarget();
++    case 'page target': return new (class Page extends EventTarget {})();
++    case 'writer': return writer();
++    case 'files': return files();
++    case 'file': return file();
+     default: return Object.create(prototypes[kind]);
+   }
+ };
+diff --git a/crates/emit_js_production/tests/programs/native_classes.dart b/crates/emit_js_production/tests/programs/native_classes.dart
+index b072002f8..64d62ee7e 100644
+--- a/crates/emit_js_production/tests/programs/native_classes.dart
++++ b/crates/emit_js_production/tests/programs/native_classes.dart
+@@ -19,6 +19,8 @@ String kinds(Object? value) => [
+       if (value is Entry) 'Entry',
+       if (value is FileEntry) 'FileEntry',
+       if (value is Blob) 'Blob',
++      if (value is EventTarget) 'EventTarget',
++      if (value is FileWriter) 'FileWriter',
+     ].join(' ');
+ 
+ /// The names of the host, as members of a Dart class.
+@@ -52,7 +54,7 @@ void check(String label, Object? Function() body) {
+   }
+ }
+ 
+-void main() {
++Future<void> main() async {
+   // No global constructor: the tag alone names the class.
+   check('file system', () => kinds(make('DOMFileSystem')));
+   check('cast', () => (make('DOMFileSystem') as FileSystem).name);
+@@ -139,4 +141,17 @@ void main() {
+       () => '${window_.confirm('yes')} ${untyped.confirm('no')}');
+   check('mock null', () => window_.closed);
+   check('mock own member', () => '${window_.status} ${untyped.status}');
++
++  // JS217: an interface without a global constructor below one that has it.
++  check('writer', () => kinds(make('writer')));
++  check('writer cast', () => (make('writer') as FileWriter).position);
++  check('writer dynamic', () => (make('writer') as dynamic).position);
++  check('target', () => kinds(make('target')));
++  check('page target', () => kinds(make('page target')));
++  check('writer again', () => kinds(make('writer')));
++  final created = await (make('file') as FileEntry).createWriter();
++  check('created writer', () => '${kinds(created)} ${created.position}');
++  // Nothing looks for the class of these before their first member.
++  check('of an entry', () => (make('file') as Entry).filesystem!.name);
++  check('root', () => (make('files') as FileSystem).root!.name);
+ }

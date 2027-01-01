@@ -39,13 +39,16 @@ use std::path::{Path, PathBuf};
 /// The class goes onto the prototype that has the tag, so the usual lookup
 /// answers from then on; a prototype without a class is remembered. An object
 /// of a subinterface may arrive after one of its superinterface: the marker is
-/// a getter, which looks for the more specific class first. The peers of the
-/// language's own types do not count, as in dart2js, whose table has only the
-/// `@Native` classes.
+/// a getter, which looks for the more specific class first. The same marker
+/// goes onto a global interface when the runtime misses the constructor of a
+/// subclass (`registered`): a `FileWriter` inherits from `EventTarget`, the base
+/// of whatever a host adds as well. The other interfaces keep a plain marker.
+/// The peers of the language's own types do not count, as in dart2js, whose
+/// table has only the `@Native` classes.
 macro_rules! native_class_by_tag {
     () => {
         r##"((classes, key, install) => {
-  const unknown = new WeakSet(), tagKey = Symbol.toStringTag;
+  const unknown = new WeakSet(), tagKey = Symbol.toStringTag, peers = new Map(), shared = new Set();
   const own = (object, name) => Object.prototype.hasOwnProperty.call(object, name);
   const define = (object, name, value) => Object.defineProperty(object, name, {value, writable: true, configurable: true});
   const find = (object, limit, known) => {
@@ -54,6 +57,7 @@ macro_rules! native_class_by_tag {
     try {
       first = Object.getPrototypeOf(object);
       if (first === null || first === Object.prototype || unknown.has(first) || own(object, key)) return known;
+      if (own(first, key)) return first[key];
       let tag = own(object, tagKey) ? null : object[tagKey];
       for (let proto = first; proto !== null && proto !== limit;) {
         const found = typeof tag == "string" && Object.isExtensible(proto) && !/^(Array|BigInt|Boolean|Error|Function|Number|RangeError|String|Symbol|TypeError)$/.test(tag) && classes.get(tag);
@@ -76,6 +80,9 @@ macro_rules! native_class_by_tag {
       define(proto, "constructor", peer);
     }
     install(peer, found);
+    look(proto, found);
+  };
+  const look = (proto, found) => {
     Object.defineProperty(proto, key, {
       get() {
         return this === proto || Object.getPrototypeOf(this) === proto ? found : find(this, proto, found);
@@ -86,7 +93,29 @@ macro_rules! native_class_by_tag {
       configurable: true
     });
   };
-  return (object) => find(object);
+  const share = (type) => {
+    for (; typeof type == "function" && !shared.has(type); type = Object.getPrototypeOf(type)) {
+      const protos = peers.get(type);
+      if (protos) {
+        shared.add(type);
+        for (const proto of protos) look(proto, type);
+        return;
+      }
+    }
+  };
+  const lookup = (object) => find(object);
+  lookup.registered = (peer, type) => {
+    const proto = peer == null ? null : peer.prototype;
+    if (proto == null) {
+      share(Object.getPrototypeOf(type));
+      share(classes.get("EventTarget"));
+    } else if (own(proto, key)) {
+      if (shared.has(type)) look(proto, type);
+      else if (peers.has(type)) peers.get(type).push(proto);
+      else peers.set(type, [proto]);
+    }
+  };
+  return lookup;
 })"##
     };
 }
@@ -144,7 +173,52 @@ const PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
         "_internal/js_dev_runtime/private/ddc_runtime/classes.dart",
         r##"applyExtension(name, nativeObject) {
 "##,
-        "applyExtension(name, nativeObject) {\n  if (JS_GET_FLAG('WEB_PEERS') &&\n      (JS<bool>('!', '#[#] != null', nativeObject, _extensionType) ||\n          JS<bool>('!', '#(#) != null', _nativeClassByTag, nativeObject))) {\n    return;\n  }\n",
+        "applyExtension(name, nativeObject) {\n  if (JS_GET_FLAG('WEB_PEERS') &&\n      (JS<bool>('!', '#(#) != null', _nativeClassByTag, nativeObject) ||\n          JS<bool>('!', '#[#] != null', nativeObject, _extensionType))) {\n    return;\n  }\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/classes.dart",
+        r##"  JS('', '#.set(#, #)', _extensionMap, name, dartExtType);
+  var jsType = JS('', '#[#]', global_, name);
+  _applyExtension(jsType, dartExtType);
+"##,
+        r##"  JS('', '#.set(#, #)', _extensionMap, name, dartExtType);
+  var jsType = JS('', '#[#]', global_, name);
+  _applyExtension(jsType, dartExtType);
+  if (JS_GET_FLAG('WEB_PEERS')) {
+    JS('', '#.registered(#, #)', _nativeClassByTag, jsType, dartExtType);
+  }
+"##,
+    ),
+    // The file system of an entry and its root, whose interfaces have no global
+    // constructor: nothing else looks for their classes before the first member.
+    (
+        None,
+        "html/dart2js/html_dart2js.dart",
+        "  FileSystem? get filesystem native;\n",
+        r##"  FileSystem? get filesystem {
+    final value = _filesystem;
+    if (value != null) applyExtension('DOMFileSystem', value);
+    return value;
+  }
+
+  @JSName('filesystem')
+  FileSystem? get _filesystem native;
+"##,
+    ),
+    (
+        None,
+        "html/dart2js/html_dart2js.dart",
+        "  DirectoryEntry? get root native;\n",
+        r##"  DirectoryEntry? get root {
+    final value = _root;
+    if (value != null) applyExtension('DirectoryEntry', value);
+    return value;
+  }
+
+  @JSName('root')
+  DirectoryEntry? get _root native;
+"##,
     ),
     (
         None,
@@ -210,6 +284,35 @@ const PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
     return callMethod(obj, name, typeArgs, args, named, displayName);
   }
 "##,
+    ),
+    // A dynamic call of a name that only JavaScript gives to every object or
+    // function (`valueOf`, `hasOwnProperty`, `bind`) finds no member of the Dart
+    // object, as in dart2js; the same for a dynamic read from a record. A
+    // function without a signature that is no such name is one of JavaScript in
+    // a field, which does not get the Dart object as `this`. Both are asked only
+    // after the function has no signature, where no call of a Dart function gets.
+    // The development profile has the same correction (`patch_dart_sdk`).
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "  if (ftype == null) {\n    // TODO(leafp): Allow JS objects to go through?\n",
+        r##"  if (ftype == null) {
+    if (JS<bool>('!', '# !== void 0', obj) && !isJsInterop(obj)) {
+      if (JS<bool>(
+          '!',
+          '# === Object.prototype[#] || typeof # == "function" && # === Function.prototype[#]',
+          f, displayName, obj, f, displayName)) {
+        return callNSM('Dynamic call of a member of JavaScript.');
+      }
+      obj = JS('', 'void 0');
+    }
+"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "      if (JS('!', '# !== void 0', value)) return value;\n",
+        "      if (JS('!', '# !== void 0 && # !== Object.prototype[#]', value, value, f)) {\n        return value;\n      }\n",
     ),
     // `dart:developer` in production, as in the `developer_patch.dart` of
     // dart2js (3.6.2 and 3.14.5): `inspect` and `log` print nothing, an

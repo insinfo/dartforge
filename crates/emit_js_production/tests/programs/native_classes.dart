@@ -19,6 +19,8 @@ String kinds(Object? value) => [
       if (value is Entry) 'Entry',
       if (value is FileEntry) 'FileEntry',
       if (value is Blob) 'Blob',
+      if (value is EventTarget) 'EventTarget',
+      if (value is FileWriter) 'FileWriter',
     ].join(' ');
 
 /// The names of the host, as members of a Dart class.
@@ -52,7 +54,7 @@ void check(String label, Object? Function() body) {
   }
 }
 
-void main() {
+Future<void> main() async {
   // No global constructor: the tag alone names the class.
   check('file system', () => kinds(make('DOMFileSystem')));
   check('cast', () => (make('DOMFileSystem') as FileSystem).name);
@@ -139,4 +141,17 @@ void main() {
       () => '${window_.confirm('yes')} ${untyped.confirm('no')}');
   check('mock null', () => window_.closed);
   check('mock own member', () => '${window_.status} ${untyped.status}');
+
+  // JS217: an interface without a global constructor below one that has it.
+  check('writer', () => kinds(make('writer')));
+  check('writer cast', () => (make('writer') as FileWriter).position);
+  check('writer dynamic', () => (make('writer') as dynamic).position);
+  check('target', () => kinds(make('target')));
+  check('page target', () => kinds(make('page target')));
+  check('writer again', () => kinds(make('writer')));
+  final created = await (make('file') as FileEntry).createWriter();
+  check('created writer', () => '${kinds(created)} ${created.position}');
+  // Nothing looks for the class of these before their first member.
+  check('of an entry', () => (make('file') as Entry).filesystem!.name);
+  check('root', () => (make('files') as FileSystem).root!.name);
 }
