@@ -1054,6 +1054,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let ty = self.recipe_rti(&recipe);
             return Some(self.test_rti(op, ty));
         }
+        // A type variable is no class, whatever class has its name (N193).
+        if name.len() == 1 && self.type_variable_recipe(last_one.sym).is_some() {
+            return without_class(self);
+        }
         let mut op = op;
         let repr = self.operand_type(&op);
         if repr != Type::Ref {

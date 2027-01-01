@@ -2060,6 +2060,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// resolution that inference would have stored, for the usual paths.
     pub fn resolve_by_name(&self, sym: SymbolId) -> Option<dartforge_types::resolved::Resolved> {
         use dartforge_types::resolved::{MemberRef, Resolved};
+        // A type variable hides the members and the declarations around it.
+        if self.type_variable_recipe(sym).is_some() {
+            return None;
+        }
         // In the body of an extension, its members come before those of the
         // `on` type (the lexical scope of the extension encloses the body).
         if let Some((e, _)) = self.this_extension {

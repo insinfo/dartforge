@@ -132,6 +132,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return None;
         };
         let last_one = name.last()?;
+        // The parameter hides a class of its name (N193).
+        if name.len() == 1 && self.type_variable_recipe(last_one.sym).is_some() {
+            return None;
+        }
         let lib = self.ctx.program.unit(self.unit_id).library;
         let binding = match &name[..] {
             [p, t] => self.ctx.program.lookup_prefixed(lib, p.sym, t.sym),
