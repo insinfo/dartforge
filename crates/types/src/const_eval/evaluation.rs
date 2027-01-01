@@ -2169,7 +2169,12 @@ impl<'a> Engine<'a> {
             (InstanceState::Type(a), b) => {
                 let a = (*a)?;
                 match b {
-                    InstanceState::Type(b) => Some(a == (*b)?),
+                    InstanceState::Type(b) => Some(crate::ops::runtime_types_equal(
+                        a,
+                        (*b)?,
+                        self.table,
+                        self.core,
+                    )),
                     _ => Some(false),
                 }
             }
@@ -2249,7 +2254,15 @@ impl<'a> Engine<'a> {
             (InstanceState::Str(x), InstanceState::Str(y)) => x == y,
             (InstanceState::Null { .. }, InstanceState::Null { .. }) => true,
             (InstanceState::Symbol(x), InstanceState::Symbol(y)) => x == y,
-            (InstanceState::Type(x), InstanceState::Type(y)) => x == y,
+            // The analyzer compares two types as written, whatever the names
+            // of the type parameters; the CFE normalizes a constant type.
+            (InstanceState::Type(Some(x)), InstanceState::Type(Some(y))) => {
+                if self.table.for_compile {
+                    crate::ops::runtime_types_equal(*x, *y, self.table, self.core)
+                } else {
+                    crate::ops::written_types_equal(*x, *y, self.table)
+                }
+            }
             (
                 InstanceState::Function {
                     element: x,

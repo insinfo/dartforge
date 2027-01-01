@@ -877,7 +877,13 @@ pub fn runtime_types_equal(a: TypeId, b: TypeId, table: &mut TypeTable, core: &C
     same_structure(a, b, table, &mut Vec::new())
 }
 
-/// Whether two normalized types are written the same; `formals` pairs the type
+/// Whether `a` and `b` are written the same (the analyzer's `==` of types),
+/// whatever the names of the type parameters of a generic function type.
+pub fn written_types_equal(a: TypeId, b: TypeId, table: &TypeTable) -> bool {
+    same_structure(a, b, table, &mut Vec::new())
+}
+
+/// Whether two types are written the same; `formals` pairs the type
 /// parameters of the generic function types around them.
 fn same_structure(
     a: TypeId,
