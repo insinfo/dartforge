@@ -2086,6 +2086,10 @@ pub struct Heap {
     /// `late` fields already written, by handle and physical index. The mark stays
     /// outside the value: zero and null are valid program assignments.
     late_fields_initialized: crate::hash::HashSet<(i64, i64)>,
+    /// Per class, the indices ever marked in an object of it: bit `index + 1` (bit 0
+    /// is a captured variable, -1), and the last bit for every index from 62 on. A bit
+    /// never goes back to 0: one too many only costs a lookup.
+    late_classes: Vec<u64>,
     /// An upper bound of the length of each reuse list of the real ARC
     /// (`Context::reuse`, `Heap::trim_reuse`).
     reuse_bound: [usize; crate::layout::context::REUSE_CLASSES + 1],
@@ -2324,6 +2328,7 @@ impl Heap {
             inline_candidates: Vec::new(),
             arc_drops: Vec::new(),
             late_fields_initialized: crate::hash::HashSet::default(),
+            late_classes: Vec::new(),
             new_lates: Vec::new(),
             layout_epoch: LAYOUT_EPOCH.load(std::sync::atomic::Ordering::Acquire),
             // The runtime tests check that the handle of a dead object is
@@ -3410,7 +3415,36 @@ impl Heap {
         if self.late_fields_initialized.insert(key) {
             self.new_lates.push(key);
             self.arc_observe(key.0, arc_word::INDEXED);
+            if let Ok(bit) = u32::try_from(key.1 + 1)
+                && let Ok(class) = usize::try_from(self.class(key.0))
+            {
+                if self.late_classes.len() <= class {
+                    self.late_classes.resize(class + 1, 0);
+                }
+                self.late_classes[class] |= 1 << bit.min(63);
+            }
         }
+    }
+    /// The indices that may be marked in an object of `class` with `fields` fields, a
+    /// captured variable (-1) included. Each one still has to be looked up
+    /// ([`Self::late_initialized`]).
+    pub fn late_indices(&self, class: i32, fields: usize) -> impl Iterator<Item = i64> + use<> {
+        let of_class = usize::try_from(class)
+            .ok()
+            .and_then(|class| self.late_classes.get(class));
+        let all = of_class.copied().unwrap_or(0);
+        let rest = if all >> 63 != 0 {
+            62..fields.max(62) as i64
+        } else {
+            0..0
+        };
+        let mut bits = all & !(1 << 63);
+        std::iter::from_fn(move || {
+            let bit = (bits != 0).then(|| bits.trailing_zeros())?;
+            bits &= bits - 1;
+            Some(i64::from(bit) - 1)
+        })
+        .chain(rest)
     }
     /// Undoes the mark of the `late` field `key`.
     pub fn unmark_late(&mut self, key: (i64, i64)) {
@@ -5122,7 +5156,7 @@ impl Heap {
             / 1024;
         let _ = writeln!(
             s,
-            "[memory] tables (entries, KiB): globals {:?}, literals {:?} (+{literals} KiB of keys), constants {:?}, permanent {:?}, enum {:?}, tearoffs {:?}, tearoff code {:?}, late {:?}, weak {:?}, ephemerons {:?}, finalizable {:?}; estimated {} KiB, trigger {} KiB",
+            "[memory] tables (entries, KiB): globals {:?}, literals {:?} (+{literals} KiB of keys), constants {:?}, permanent {:?}, enum {:?}, tearoffs {:?}, tearoff code {:?}, late {:?} (+{} KiB by class), weak {:?}, ephemerons {:?}, finalizable {:?}; estimated {} KiB, trigger {} KiB",
             table(&self.globals),
             table(&self.literals),
             table(&self.constants),
@@ -5131,6 +5165,7 @@ impl Heap {
             table(&self.tearoffs),
             table(&self.tearoff_code),
             item_set(&self.late_fields_initialized),
+            self.late_classes.capacity() * std::mem::size_of::<u64>() / 1024,
             table(&self.weak_refs),
             table(&self.ephemerons),
             table(&self.finalizable),

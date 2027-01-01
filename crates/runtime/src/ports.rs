@@ -53,7 +53,12 @@ enum GValue {
     /// Function(Stream, dynamic)` of `StreamIsolate` in new_sali/backend
     /// failed in the new isolate (docs/NATIVO-PROJETOS-REAIS.md, C11). Type
     /// ids belong to the process (`types.rs`).
-    TearOff { code: i64, typed_one: i64, abi: i64, metadata: u32 },
+    TearOff {
+        code: i64,
+        typed_one: i64,
+        abi: i64,
+        metadata: u32,
+    },
 }
 
 /// A graph node: a block of the object space copied by format, with the
@@ -63,16 +68,31 @@ enum GNode {
     /// An `INSTANCE` object (of the program, or of the runtime: `_GrowableList`,
     /// `_Closure`, `_Contexto`, `_Celula`, `_SendPort`…): the class and the fields,
     /// with the reference bit of each.
-    Instance { cid: i32, fields: Vec<(GValue, bool)> },
+    Instance {
+        cid: i32,
+        fields: Vec<(GValue, bool)>,
+    },
     /// A `REFS` body (general `_List`/`_ImmutableList`, `_Record`): word 0
     /// (the length or the shape) and the references.
-    Refs { cid: i32, word0: i64, refs: Vec<GValue> },
+    Refs {
+        cid: i32,
+        word0: i64,
+        refs: Vec<GValue>,
+    },
     /// A compact `_List`/`_ImmutableList` (`RAW` with `ELEMENT`): the
     /// raw elements (`i64`, `f64` bits or 0/1).
-    Compact { cid: i32, shape: crate::lists::Element, elements: Vec<i64> },
+    Compact {
+        cid: i32,
+        shape: crate::lists::Element,
+        elements: Vec<i64>,
+    },
     /// A `RAW` body with no pointer into itself nor outside the heap
     /// (`_Mint`, `_Double`, SIMD): the words and the `flags`, copied raw.
-    RawHandle { cid: i32, flags: u8, words: Box<[i64]> },
+    RawHandle {
+        cid: i32,
+        flags: u8,
+        words: Box<[i64]>,
+    },
     /// A string (the canonical form is rebuilt at the destination).
     Text(Text),
     /// The accumulator of a `StringBuffer` (`_AcumuladorDeTexto`, `ATTACHMENT`): the
@@ -80,14 +100,23 @@ enum GNode {
     Accumulator(Vec<u16>),
     /// The program of a `RegExp` (`_ProgramaDeRegExp`, `ATTACHMENT`): the pattern and the
     /// options, recompiled at the destination (`regexp.rs`).
-    ReProgram { source: Vec<u16>, options: [bool; 4], recompile: fn(&[u16], [bool; 4]) -> i64 },
+    ReProgram {
+        source: Vec<u16>,
+        options: [bool; 4],
+        recompile: fn(&[u16], [bool; 4]) -> i64,
+    },
     /// An internal or external (`EXTERNAL`) typed list: the bytes, copied
     /// into an internal one at the destination (the VM copies the external one to new memory,
     /// `object_graph_copy.cc`).
     Typed { ty: u8, bytes: Vec<u8> },
     /// A view: the base (copied) and the offset; the data address is
     /// recomputed at the destination.
-    View { cid: i32, base: GValue, offset: usize, len: usize },
+    View {
+        cid: i32,
+        base: GValue,
+        offset: usize,
+        len: usize,
+    },
     /// A runtime object with one integer field coming from outside the heap
     /// (`SendPort`, `Capability` from C): the class is the one at position `pos` of the
     /// fixed cids (`layout::cid`, `_SendPort`/`_Capability`).
@@ -109,6 +138,9 @@ pub struct Graph {
     /// of the objects (registered in the isolate when the first object of the
     /// class is created; an object that arrives in a message does not go through there).
     tables: Vec<(i64, MethodTable)>,
+    /// The `late` fields and captured variables already written, which the heap
+    /// keeps outside the objects (`Heap::late_initialized`): the node and the index.
+    lates: Vec<(usize, i64)>,
 }
 
 /// Why a message cannot be sent.
@@ -117,7 +149,14 @@ pub struct IllegalMessage(pub String);
 /// The word `h` (in a `Ref` position) in the graph: immediate, static, by
 /// identity, canonical, or the object's node (reserved now and filled
 /// when `h` leaves the stack).
-fn ref_of_handle(heap: &Heap, h: i64, map: &mut crate::hash::HashMap<i64, usize>, stack: &mut Vec<i64>, nodes: &mut Vec<(GNode, i64)>, share: bool) -> GValue {
+fn ref_of_handle(
+    heap: &Heap,
+    h: i64,
+    map: &mut crate::hash::HashMap<i64, usize>,
+    stack: &mut Vec<i64>,
+    nodes: &mut Vec<(GNode, i64)>,
+    share: bool,
+) -> GValue {
     if !crate::layout::is_object(h) {
         return GValue::Word(h);
     }
@@ -132,7 +171,12 @@ fn ref_of_handle(heap: &Heap, h: i64, map: &mut crate::hash::HashMap<i64, usize>
         return GValue::Constant(g);
     } else if let Some(c) = heap.tearoff_code(h) {
         let (typed_one, abi) = heap.closure(h).map_or((0, 0), |f| (f.typed_one, f.abi));
-        return GValue::TearOff { code: c, typed_one, abi, metadata: heap.header(h).metadata };
+        return GValue::TearOff {
+            code: c,
+            typed_one,
+            abi,
+            metadata: heap.header(h).metadata,
+        };
     }
     let c = *heap.header(h);
     // A native attachment the graph does not know how to copy (only the
@@ -162,7 +206,8 @@ fn transferable_classes() -> std::sync::RwLockReadGuard<'static, crate::hash::Ha
 }
 
 fn transferable() -> &'static std::sync::RwLock<crate::hash::HashSet<i64>> {
-    static T: std::sync::OnceLock<std::sync::RwLock<crate::hash::HashSet<i64>>> = std::sync::OnceLock::new();
+    static T: std::sync::OnceLock<std::sync::RwLock<crate::hash::HashSet<i64>>> =
+        std::sync::OnceLock::new();
     T.get_or_init(Default::default)
 }
 
@@ -193,7 +238,15 @@ fn register_unsendable_class(class: i64, line: &str) {
         ),
         _ => format!("(object is a {rest})\n"),
     };
-    NOT_SENDABLE.with(|n| n.borrow_mut().insert(class, Unsendable { text, while_active: kind == "S" }));
+    NOT_SENDABLE.with(|n| {
+        n.borrow_mut().insert(
+            class,
+            Unsendable {
+                text,
+                while_active: kind == "S",
+            },
+        )
+    });
 }
 
 /// Copies exact UTF-16 units from adaptive native accumulator storage.
@@ -214,16 +267,37 @@ fn accumulator_units(heap: &Heap, h: i64) -> Vec<u16> {
 fn fixed_list_node(heap: &Heap, h: i64, class: i32, v: &mut dyn FnMut(i64) -> GValue) -> GNode {
     use crate::lists::{Element, RefElements};
     match heap.list_elements(h) {
-        RefElements::General(e) => GNode::Refs { cid: class, word0: e.len() as i64, refs: e.iter().map(|&x| v(x)).collect() },
-        RefElements::Int(e) => GNode::Compact { cid: class, shape: Element::Int, elements: e.to_vec() },
-        RefElements::Double(e) => GNode::Compact { cid: class, shape: Element::Double, elements: e.iter().map(|d| d.to_bits() as i64).collect() },
-        RefElements::Bool(e) => GNode::Compact { cid: class, shape: Element::Bool, elements: e.to_vec() },
+        RefElements::General(e) => GNode::Refs {
+            cid: class,
+            word0: e.len() as i64,
+            refs: e.iter().map(|&x| v(x)).collect(),
+        },
+        RefElements::Int(e) => GNode::Compact {
+            cid: class,
+            shape: Element::Int,
+            elements: e.to_vec(),
+        },
+        RefElements::Double(e) => GNode::Compact {
+            cid: class,
+            shape: Element::Double,
+            elements: e.iter().map(|d| d.to_bits() as i64).collect(),
+        },
+        RefElements::Bool(e) => GNode::Compact {
+            cid: class,
+            shape: Element::Bool,
+            elements: e.to_vec(),
+        },
     }
 }
 
 /// The node of block `h` (already checked: neither immediate, nor static, nor a program
 /// attachment). `v` translates each reference found.
-fn block_node(heap: &Heap, h: i64, v: &mut dyn FnMut(i64) -> GValue, transferred: &mut Vec<i64>) -> Result<GNode, IllegalMessage> {
+fn block_node(
+    heap: &Heap,
+    h: i64,
+    v: &mut dyn FnMut(i64) -> GValue,
+    transferred: &mut Vec<i64>,
+) -> Result<GNode, IllegalMessage> {
     use crate::layout::{cid, flags};
     let c = *heap.header(h);
     let class = c.class_id;
@@ -232,7 +306,12 @@ fn block_node(heap: &Heap, h: i64, v: &mut dyn FnMut(i64) -> GValue, transferred
         if cid::is_typed(class) {
             // View (`INSTANCE`, cids 36–65): the base and the offset.
             let t = heap.typed(h).expect("live view");
-            return Ok(GNode::View { cid: class, base: v(t.base.unwrap_or(0)), offset: t.offset, len: t.len });
+            return Ok(GNode::View {
+                cid: class,
+                base: v(t.base.unwrap_or(0)),
+                offset: t.offset,
+                len: t.len,
+            });
         }
         let object = heap.object(h).expect("live object");
         let class_id = object.class_id;
@@ -248,11 +327,25 @@ fn block_node(heap: &Heap, h: i64, v: &mut dyn FnMut(i64) -> GValue, transferred
         }
         if transferable_classes().contains(&class_id) {
             if fields.first().is_none_or(|f| f.0 == 0) {
-                return Err(IllegalMessage("(TransferableTypedData has been transferred already)\n".to_string()));
+                return Err(IllegalMessage(
+                    "(TransferableTypedData has been transferred already)\n".to_string(),
+                ));
             }
             transferred.push(h);
         }
-        let fields = fields.iter().map(|&(bits, is_ref_kind)| (if is_ref_kind { v(bits) } else { GValue::Word(bits) }, is_ref_kind)).collect();
+        let fields = fields
+            .iter()
+            .map(|&(bits, is_ref_kind)| {
+                (
+                    if is_ref_kind {
+                        v(bits)
+                    } else {
+                        GValue::Word(bits)
+                    },
+                    is_ref_kind,
+                )
+            })
+            .collect();
         return Ok(GNode::Instance { cid: class, fields });
     }
     if shape == flags::REFS {
@@ -261,23 +354,39 @@ fn block_node(heap: &Heap, h: i64, v: &mut dyn FnMut(i64) -> GValue, transferred
         }
         if class == cid::RECORD {
             let fields = heap.record(h).expect("live record");
-            return Ok(GNode::Refs { cid: class, word0: fields.len() as i64, refs: fields.iter().map(|&x| v(x)).collect() });
+            return Ok(GNode::Refs {
+                cid: class,
+                word0: fields.len() as i64,
+                refs: fields.iter().map(|&x| v(x)).collect(),
+            });
         }
         // Another `REFS`: word 0 is the number of references.
         let p = heap.words(h);
-        let n = usize::try_from(p[0]).unwrap_or(0).min(p.len().saturating_sub(1));
-        return Ok(GNode::Refs { cid: class, word0: p[0], refs: p[1..=n].iter().map(|&x| v(x)).collect() });
+        let n = usize::try_from(p[0])
+            .unwrap_or(0)
+            .min(p.len().saturating_sub(1));
+        return Ok(GNode::Refs {
+            cid: class,
+            word0: p[0],
+            refs: p[1..=n].iter().map(|&x| v(x)).collect(),
+        });
     }
     // `RAW`.
     if c.flags & flags::ATTACHMENT != 0 {
         if class == cid::REGEXP_PROGRAM {
             let (source, options, recompile) = re_program_pattern(heap, h);
-            return Ok(GNode::ReProgram { source, options, recompile });
+            return Ok(GNode::ReProgram {
+                source,
+                options,
+                recompile,
+            });
         }
         return Ok(GNode::Accumulator(accumulator_units(heap, h)));
     }
     if cid::is_string(class) {
-        return Ok(GNode::Text(heap.text(h).expect("string viva").to_string_fn()));
+        return Ok(GNode::Text(
+            heap.text(h).expect("string viva").to_string_fn(),
+        ));
     }
     if cid::is_typed(class) {
         let t = heap.typed(h).expect("live typed list");
@@ -288,7 +397,11 @@ fn block_node(heap: &Heap, h: i64, v: &mut dyn FnMut(i64) -> GValue, transferred
         // Compact: `list_elements` tells the shape.
         return Ok(fixed_list_node(heap, h, class, v));
     }
-    Ok(GNode::RawHandle { cid: class, flags: c.flags, words: heap.words(h).into() })
+    Ok(GNode::RawHandle {
+        cid: class,
+        flags: c.flags,
+        words: heap.words(h).into(),
+    })
 }
 
 /// Copies the value `root` (a value in a `Ref` position) into a graph.
@@ -299,7 +412,17 @@ fn copy_to_graph(root: i64, share: bool) -> Result<Graph, IllegalMessage> {
     let mut nodes: Vec<(GNode, i64)> = Vec::new();
     let mut types = (!share).then(MessageTypes::default);
     let mut transferred: Vec<i64> = Vec::new();
-    let r = HEAP.with(|heap| ref_of_handle(&heap.borrow(), root, &mut map, &mut stack, &mut nodes, share));
+    let mut lates: Vec<(usize, i64)> = Vec::new();
+    let r = HEAP.with(|heap| {
+        ref_of_handle(
+            &heap.borrow(),
+            root,
+            &mut map,
+            &mut stack,
+            &mut nodes,
+            share,
+        )
+    });
     while let Some(h) = stack.pop() {
         let i = map[&h];
         let r = HEAP.with(|heap| -> Result<(GNode, i64), IllegalMessage> {
@@ -307,6 +430,14 @@ fn copy_to_graph(root: i64, share: bool) -> Result<Graph, IllegalMessage> {
             let meta = i64::from(heap.header(h).metadata);
             let mut v = |x: i64| ref_of_handle(&heap, x, &mut map, &mut stack, &mut nodes, share);
             let no = block_node(&heap, h, &mut v, &mut transferred)?;
+            // The mark of an initializer that is running (an index below -1) stays: it
+            // does not run in the copy.
+            if let GNode::Instance { cid, fields } = &no {
+                let written = heap
+                    .late_indices(*cid, fields.len())
+                    .filter(|&k| heap.late_initialized((h, k)));
+                lates.extend(written.map(|k| (i, k)));
+            }
             Ok((no, meta))
         });
         let (mut no, meta) = r?;
@@ -347,10 +478,20 @@ fn copy_to_graph(root: i64, share: bool) -> Result<Graph, IllegalMessage> {
             .collect();
         METHODS.with(|m| {
             let m = m.borrow();
-            classes.into_iter().filter_map(|c| m.get(&c).map(|t| (c, t.clone()))).collect()
+            classes
+                .into_iter()
+                .filter_map(|c| m.get(&c).map(|t| (c, t.clone())))
+                .collect()
         })
     };
-    Ok(Graph { nodes, root: r, origin: isolate_id(), types, tables })
+    Ok(Graph {
+        nodes,
+        root: r,
+        origin: isolate_id(),
+        types,
+        tables,
+        lates,
+    })
 }
 
 impl Graph {
@@ -376,7 +517,14 @@ impl Graph {
     /// A single-value graph, without nodes (runtime answers): `null` or
     /// a `Smi`.
     fn immediate(r: i64) -> Graph {
-        Graph { nodes: Vec::new(), root: GValue::Word(r), origin: 0, types: None, tables: Vec::new() }
+        Graph {
+            nodes: Vec::new(),
+            root: GValue::Word(r),
+            origin: 0,
+            types: None,
+            tables: Vec::new(),
+            lates: Vec::new(),
+        }
     }
 
     /// The graph of `null`.
@@ -408,7 +556,10 @@ pub enum Portable {
     /// A typed list of `ty` elements (the runtime's `TIPO_*`).
     Typed(u8, Vec<u8>),
     /// A runtime object with one integer field (see [`GNode::FromRuntime`]).
-    FromRuntime { cid: i32, id: i64 },
+    FromRuntime {
+        cid: i32,
+        id: i64,
+    },
     Object(Vec<Portable>),
 }
 
@@ -504,10 +655,22 @@ impl Graph {
             use crate::lists::Element;
             match n {
                 GNode::Text(t) => Portable::Str(t.to_dart_string()),
-                GNode::RawHandle { cid: cid::MINT, words, .. } => Portable::Int(words.first().copied().unwrap_or(0)),
-                GNode::RawHandle { cid: cid::DOUBLE, words, .. } => Portable::Double(f64::from_bits(words.first().copied().unwrap_or(0) as u64)),
-                GNode::Refs { cid: c, refs, .. } if cid::is_fixed_list(*c) => Portable::List(refs.iter().map(|x| val(g, x, true, visiting)).collect()),
-                GNode::Compact { shape, elements, .. } => Portable::List(
+                GNode::RawHandle {
+                    cid: cid::MINT,
+                    words,
+                    ..
+                } => Portable::Int(words.first().copied().unwrap_or(0)),
+                GNode::RawHandle {
+                    cid: cid::DOUBLE,
+                    words,
+                    ..
+                } => Portable::Double(f64::from_bits(words.first().copied().unwrap_or(0) as u64)),
+                GNode::Refs { cid: c, refs, .. } if cid::is_fixed_list(*c) => {
+                    Portable::List(refs.iter().map(|x| val(g, x, true, visiting)).collect())
+                }
+                GNode::Compact {
+                    shape, elements, ..
+                } => Portable::List(
                     elements
                         .iter()
                         .map(|&x| match shape {
@@ -517,7 +680,10 @@ impl Graph {
                         })
                         .collect(),
                 ),
-                GNode::Instance { cid: cid::GROWABLE_LIST, fields } => {
+                GNode::Instance {
+                    cid: cid::GROWABLE_LIST,
+                    fields,
+                } => {
                     // The length (field 0, raw) and the storage (field 1).
                     let n = match fields.first() {
                         Some((GValue::Word(n), false)) => usize::try_from(*n).unwrap_or(0),
@@ -531,14 +697,30 @@ impl Graph {
                         _ => Portable::List(Vec::new()),
                     }
                 }
-                GNode::Instance { fields, .. } => Portable::Object(fields.iter().map(|(x, is_ref_kind)| val(g, x, *is_ref_kind, visiting)).collect()),
+                GNode::Instance { fields, .. } => Portable::Object(
+                    fields
+                        .iter()
+                        .map(|(x, is_ref_kind)| val(g, x, *is_ref_kind, visiting))
+                        .collect(),
+                ),
                 GNode::Typed { bytes, .. } => Portable::Bytes(bytes.clone()),
                 GNode::FromRuntime { cid, id } => Portable::FromRuntime { cid: *cid, id: *id },
-                GNode::View { cid: c, base, offset, len } => {
-                    let ty = if *c >= cid::BYTE_DATA_VIEW { TYPE_UINT8 } else { ((*c - cid::FIRST_VIEW) % cid::ELEMENT_TYPES) as u8 };
+                GNode::View {
+                    cid: c,
+                    base,
+                    offset,
+                    len,
+                } => {
+                    let ty = if *c >= cid::BYTE_DATA_VIEW {
+                        TYPE_UINT8
+                    } else {
+                        ((*c - cid::FIRST_VIEW) % cid::ELEMENT_TYPES) as u8
+                    };
                     let n = len * element_size(ty);
                     match val(g, base, true, visiting) {
-                        Portable::Bytes(b) => Portable::Bytes(b[(*offset).min(b.len())..(offset + n).min(b.len())].to_vec()),
+                        Portable::Bytes(b) => Portable::Bytes(
+                            b[(*offset).min(b.len())..(offset + n).min(b.len())].to_vec(),
+                        ),
                         _ => Portable::Null,
                     }
                 }
@@ -564,25 +746,67 @@ impl Portable {
                 Portable::Bool(b) => GValue::Static(Heap::box_bool(*b)),
                 Portable::Int(x) => match smi::of(*x) {
                     Some(r) => GValue::Word(r),
-                    None => no(GNode::RawHandle { cid: cid::MINT, flags: flags::RAW, words: Box::new([*x]) }, nodes),
+                    None => no(
+                        GNode::RawHandle {
+                            cid: cid::MINT,
+                            flags: flags::RAW,
+                            words: Box::new([*x]),
+                        },
+                        nodes,
+                    ),
                 },
-                Portable::Double(x) => no(GNode::RawHandle { cid: cid::DOUBLE, flags: flags::RAW, words: Box::new([x.to_bits() as i64]) }, nodes),
+                Portable::Double(x) => no(
+                    GNode::RawHandle {
+                        cid: cid::DOUBLE,
+                        flags: flags::RAW,
+                        words: Box::new([x.to_bits() as i64]),
+                    },
+                    nodes,
+                ),
                 Portable::Str(s) => no(GNode::Text(Text::from_rust_str(s)), nodes),
                 Portable::List(items) => {
                     let i = nodes.len();
                     nodes.push((GNode::Accumulator(Vec::new()), 0));
                     let refs: Vec<GValue> = items.iter().map(|x| val(x, nodes)).collect();
-                    nodes[i] = (GNode::Refs { cid: cid::LIST, word0: refs.len() as i64, refs }, 0);
+                    nodes[i] = (
+                        GNode::Refs {
+                            cid: cid::LIST,
+                            word0: refs.len() as i64,
+                            refs,
+                        },
+                        0,
+                    );
                     GValue::No(i)
                 }
-                Portable::Bytes(b) => no(GNode::Typed { ty: TYPE_UINT8, bytes: b.clone() }, nodes),
-                Portable::Typed(ty, b) => no(GNode::Typed { ty: *ty, bytes: b.clone() }, nodes),
-                Portable::FromRuntime { cid, id } => no(GNode::FromRuntime { cid: *cid, id: *id }, nodes),
+                Portable::Bytes(b) => no(
+                    GNode::Typed {
+                        ty: TYPE_UINT8,
+                        bytes: b.clone(),
+                    },
+                    nodes,
+                ),
+                Portable::Typed(ty, b) => no(
+                    GNode::Typed {
+                        ty: *ty,
+                        bytes: b.clone(),
+                    },
+                    nodes,
+                ),
+                Portable::FromRuntime { cid, id } => {
+                    no(GNode::FromRuntime { cid: *cid, id: *id }, nodes)
+                }
             }
         }
         let mut nodes = Vec::new();
         let root = val(self, &mut nodes);
-        Graph { nodes, root, origin: 0, types: None, tables: Vec::new() }
+        Graph {
+            nodes,
+            root,
+            origin: 0,
+            types: None,
+            tables: Vec::new(),
+            lates: Vec::new(),
+        }
     }
 }
 
@@ -595,10 +819,17 @@ fn allocate_node(heap: &mut Heap, no: &GNode) -> Option<i64> {
     use crate::layout::{cid, flags};
     Some(match no {
         GNode::Instance { cid: c, fields } => {
-            let empties: Vec<crate::heap::Field> = fields.iter().map(|&(_, is_ref_kind)| (0, is_ref_kind)).collect();
+            let empties: Vec<crate::heap::Field> = fields
+                .iter()
+                .map(|&(_, is_ref_kind)| (0, is_ref_kind))
+                .collect();
             heap.new_object(i64::from(*c), &empties)
         }
-        GNode::Refs { cid: c, word0, refs } => {
+        GNode::Refs {
+            cid: c,
+            word0,
+            refs,
+        } => {
             if cid::is_fixed_list(*c) {
                 heap.new_list(*c, refs.len(), crate::lists::Element::General)
             } else if *c == cid::RECORD {
@@ -609,20 +840,32 @@ fn allocate_node(heap: &mut Heap, no: &GNode) -> Option<i64> {
                 h
             }
         }
-        GNode::Compact { cid: c, shape, elements } => {
+        GNode::Compact {
+            cid: c,
+            shape,
+            elements,
+        } => {
             let h = heap.new_list(*c, elements.len(), *shape);
             // Before publishing: no barrier (and they are scalars).
             heap.words_mut(h)[1..=elements.len()].copy_from_slice(elements);
             h
         }
-        GNode::RawHandle { cid: c, flags: f, words } => {
+        GNode::RawHandle {
+            cid: c,
+            flags: f,
+            words,
+        } => {
             let h = heap.allocate(*c, words.len(), *f);
             heap.words_mut(h).copy_from_slice(words);
             h
         }
         GNode::Text(t) => heap.allocate_string(t.view()),
         GNode::Typed { ty, bytes } => {
-            let ty = if *ty == TYPE_BYTE_DATA { TYPE_UINT8 } else { *ty };
+            let ty = if *ty == TYPE_BYTE_DATA {
+                TYPE_UINT8
+            } else {
+                *ty
+            };
             let h = heap.new_typed(ty, bytes.len() / element_size(ty));
             if let Some(b) = heap.typed_bytes_mut(h) {
                 let n = b.len().min(bytes.len());
@@ -641,7 +884,11 @@ fn allocate_node(heap: &mut Heap, no: &GNode) -> Option<i64> {
 fn allocate_attachment(no: &GNode) -> Option<i64> {
     match no {
         GNode::Accumulator(u) => Some(new_accumulator_with(u.clone())),
-        GNode::ReProgram { source, options, recompile } => Some(recompile(source, *options)),
+        GNode::ReProgram {
+            source,
+            options,
+            recompile,
+        } => Some(recompile(source, *options)),
         _ => None,
     }
 }
@@ -685,11 +932,19 @@ fn materialize(g: &Graph) -> i64 {
                 // SAFETY: `getter` is the address of a generated getter without
                 // arguments (registered by `dartforge_mark_constant`),
                 // the same in all isolates of the process.
-                let f = { let dart_target: usize = getter; move || -> i64 { dart_r0(dart_target) } };
+                let f = {
+                    let dart_target: usize = getter;
+                    move || -> i64 { dart_r0(dart_target) }
+                };
                 f()
             });
         }
-        GValue::TearOff { code, typed_one, abi, metadata } => {
+        GValue::TearOff {
+            code,
+            typed_one,
+            abi,
+            metadata,
+        } => {
             tearoffs.entry(code).or_insert_with(|| {
                 HEAP.with(|h| {
                     let mut heap = h.borrow_mut();
@@ -751,7 +1006,15 @@ fn materialize(g: &Graph) -> i64 {
             let mut pending_list = false;
             let mut progress = false;
             for (i, (no, _)) in g.nodes.iter().enumerate() {
-                let GNode::View { cid, base, offset, len } = no else { continue };
+                let GNode::View {
+                    cid,
+                    base,
+                    offset,
+                    len,
+                } = no
+                else {
+                    continue;
+                };
                 if handles[i] != 0 {
                     continue;
                 }
@@ -800,6 +1063,9 @@ fn materialize(g: &Graph) -> i64 {
                 heap.set_metadata(h, meta);
             }
         }
+        for &(i, k) in &g.lates {
+            heap.mark_late((handles[i], k));
+        }
         word(&g.root, &handles)
     });
     redo_copied_indices(g, &handles);
@@ -823,12 +1089,16 @@ fn redo_copied_indices(g: &Graph, handles: &[i64]) {
     let mut others: crate::hash::HashSet<i32> = crate::hash::HashSet::default();
     let mut redo: Option<usize> = None;
     for (i, (no, _)) in g.nodes.iter().enumerate() {
-        let GNode::Instance { cid, .. } = no else { continue };
+        let GNode::Instance { cid, .. } = no else {
+            continue;
+        };
         if handles[i] == 0 || others.contains(cid) {
             continue;
         }
         if redo.is_none() {
-            let Some(f) = helper("_dartforgeRebuildCopiedIndex") else { return };
+            let Some(f) = helper("_dartforgeRebuildCopiedIndex") else {
+                return;
+            };
             redo = Some(f);
         }
         // SAFETY: registered by `dart:_compact_hash` with the signature
@@ -872,7 +1142,9 @@ mod tests_owners_materialization {
         });
         post_to_queue(&queue, 123, graph);
         assert!(queue.messages.lock().unwrap().normal.is_empty());
-        HEAP.with(|h| { h.replace(previous); });
+        HEAP.with(|h| {
+            h.replace(previous);
+        });
     }
 
     #[test]
@@ -883,10 +1155,18 @@ mod tests_owners_materialization {
         let dest = queue.clone();
         let sender = std::thread::spawn(move || {
             free.wait();
-            post_to_queue(&dest, 123, Graph {
-                nodes: Vec::new(), root: GValue::Word(0), origin: 0,
-                types: None, tables: Vec::new(),
-            });
+            post_to_queue(
+                &dest,
+                123,
+                Graph {
+                    nodes: Vec::new(),
+                    root: GValue::Word(0),
+                    origin: 0,
+                    types: None,
+                    tables: Vec::new(),
+                    lates: Vec::new(),
+                },
+            );
         });
         close_isolate_ports();
         barrier.wait();
@@ -922,7 +1202,9 @@ mod tests_owners_materialization {
             h.collect();
             assert!(!h.is_live_object(text));
         });
-        HEAP.with(|h| { h.replace(previous); });
+        HEAP.with(|h| {
+            h.replace(previous);
+        });
     }
 
     extern "C" fn verify_message(_: i64) -> i64 {
@@ -932,7 +1214,10 @@ mod tests_owners_materialization {
             h.collect();
             let text = h.words(value)[1];
             assert_eq!(h.words(value)[2], text);
-            assert_eq!(h.text(text).unwrap().to_dart_string(), "aliases in the queue");
+            assert_eq!(
+                h.text(text).unwrap().to_dart_string(),
+                "aliases in the queue"
+            );
         });
         0
     }
@@ -970,7 +1255,9 @@ mod tests_owners_materialization {
             assert!(!h.is_live_object(text));
             assert!(!h.is_live_object(dispatcher));
         });
-        HEAP.with(|h| { h.replace(previous); });
+        HEAP.with(|h| {
+            h.replace(previous);
+        });
     }
 
     #[test]
@@ -990,17 +1277,27 @@ mod tests_owners_materialization {
             let mut h = h.borrow_mut();
             h.pop_frame(frame);
             h.collect();
-            assert!(h.is_live_object(text), "the queue must keep the shared owner");
+            assert!(
+                h.is_live_object(text),
+                "the queue must keep the shared owner"
+            );
         });
         dartforge_native_DartForge_port_close(port);
-        extern "C" fn ignore(_: i64) -> i64 { 0 }
+        extern "C" fn ignore(_: i64) -> i64 {
+            0
+        }
         assert!(dispatch_next(ignore));
         HEAP.with(|h| {
             let mut h = h.borrow_mut();
             h.collect();
-            assert!(!h.is_live_object(text), "discarding the message must release its owner");
+            assert!(
+                !h.is_live_object(text),
+                "discarding the message must release its owner"
+            );
         });
-        HEAP.with(|h| { h.replace(previous); });
+        HEAP.with(|h| {
+            h.replace(previous);
+        });
     }
 
     #[test]
@@ -1013,15 +1310,28 @@ mod tests_owners_materialization {
         });
         let graph = Graph {
             nodes: vec![
-                (GNode::Refs { cid: crate::layout::cid::LIST, word0: 2,
-                    refs: vec![GValue::No(1), GValue::No(1)] }, 0),
-                (GNode::Refs { cid: crate::layout::cid::LIST, word0: 1,
-                    refs: vec![GValue::No(0)] }, 0),
+                (
+                    GNode::Refs {
+                        cid: crate::layout::cid::LIST,
+                        word0: 2,
+                        refs: vec![GValue::No(1), GValue::No(1)],
+                    },
+                    0,
+                ),
+                (
+                    GNode::Refs {
+                        cid: crate::layout::cid::LIST,
+                        word0: 1,
+                        refs: vec![GValue::No(0)],
+                    },
+                    0,
+                ),
             ],
             root: GValue::No(0),
             origin: isolate_id(),
             types: None,
             tables: Vec::new(),
+            lates: Vec::new(),
         };
         let root = materialize(&graph);
         HEAP.with(|h| {
@@ -1035,7 +1345,9 @@ mod tests_owners_materialization {
             h.collect();
             assert!(!h.is_live_object(root) && !h.is_live_object(child));
         });
-        HEAP.with(|h| { h.replace(previous); });
+        HEAP.with(|h| {
+            h.replace(previous);
+        });
     }
 }
 
@@ -1168,7 +1480,14 @@ impl Waker {
     const NOTE_TRIGGER: u32 = 0x0100_0000;
 
     fn event(flag_bits: u16, fd_flags: u32) -> WakerEvent {
-        WakerEvent { ident: 1, filter_obj: Self::EVFILT_USER, flag_bits, fd_flags, data: 0, udata: std::ptr::null_mut() }
+        WakerEvent {
+            ident: 1,
+            filter_obj: Self::EVFILT_USER,
+            flag_bits,
+            fd_flags,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        }
     }
 
     fn new() -> Waker {
@@ -1192,7 +1511,10 @@ impl Waker {
     }
 
     fn wait_for(&self, deadline: std::time::Duration) {
-        let ts = WakerDeadline { seconds: deadline.as_secs() as i64, nanos: i64::from(deadline.subsec_nanos()) };
+        let ts = WakerDeadline {
+            seconds: deadline.as_secs() as i64,
+            nanos: i64::from(deadline.subsec_nanos()),
+        };
         let mut ev = Self::event(0, 0);
         // SAFETY: an output event; the deadline lives during the call.
         unsafe { waker_kevent(self.kq, std::ptr::null(), 0, &mut ev, 1, &ts) };
@@ -1238,7 +1560,8 @@ enum Owner {
 }
 
 fn rec() -> &'static std::sync::Mutex<crate::hash::HashMap<i64, Owner>> {
-    static R: std::sync::OnceLock<std::sync::Mutex<crate::hash::HashMap<i64, Owner>>> = std::sync::OnceLock::new();
+    static R: std::sync::OnceLock<std::sync::Mutex<crate::hash::HashMap<i64, Owner>>> =
+        std::sync::OnceLock::new();
     R.get_or_init(Default::default)
 }
 
@@ -1301,7 +1624,9 @@ pub fn post(port: i64, graph: Graph) {
         }
         Some(Owner::Control(f)) => {
             let mut m = f.messages.lock().unwrap_or_else(|e| e.into_inner());
-            if m.closed { return; }
+            if m.closed {
+                return;
+            }
             m.control.push_back(graph);
             f.notify();
         }
@@ -1323,7 +1648,9 @@ fn post_to_queue(f: &IsolateQueue, port: i64, graph: Graph) {
 /// takes the same mutex between its events.
 fn post_message(f: &IsolateQueue, port: i64, graph: Graph) -> Option<bool> {
     let mut m = f.messages.lock().unwrap_or_else(|e| e.into_inner());
-    if m.closed { return None; }
+    if m.closed {
+        return None;
+    }
     // Retaining neither collects nor calls Dart; closing uses this same mutex.
     let mut owners = Vec::new();
     graph.visit_values(|v| {
@@ -1333,7 +1660,12 @@ fn post_message(f: &IsolateQueue, port: i64, graph: Graph) -> Option<bool> {
             owners.push(HEAP.with(|heap| heap.borrow_mut().retain_message_owner(h)));
         }
     });
-    m.normal.push_back(Message { port, graph, owners, arrival: crate::clock::Instant::now() });
+    m.normal.push_back(Message {
+        port,
+        graph,
+        owners,
+        arrival: crate::clock::Instant::now(),
+    });
     Some(m.waiting)
 }
 
@@ -1350,14 +1682,19 @@ fn post_control(port: i64, graph: Graph) {
     if let Some(f) = queue {
         {
             let mut m = f.messages.lock().unwrap_or_else(|e| e.into_inner());
-            if m.closed { return; }
+            if m.closed {
+                return;
+            }
             m.control.push_back(graph);
         }
         let target = f.interrupt.lock().unwrap_or_else(|e| e.into_inner());
         if *target != 0 {
             // SAFETY: the context of the isolate's thread, alive while the
             // address has not been zeroed (with this mutex) by its guard.
-            unsafe { (*(*target as *const std::sync::atomic::AtomicU8)).store(1, std::sync::atomic::Ordering::Release) };
+            unsafe {
+                (*(*target as *const std::sync::atomic::AtomicU8))
+                    .store(1, std::sync::atomic::Ordering::Release)
+            };
         }
         drop(target);
         f.notify();
@@ -1382,7 +1719,8 @@ fn clear_interrupt_request() {
 // event, and an idle isolate (a server waiting for a connection) wakes up for it.
 
 fn main_isolate() -> &'static std::sync::Mutex<Option<std::sync::Arc<IsolateQueue>>> {
-    static P: std::sync::OnceLock<std::sync::Mutex<Option<std::sync::Arc<IsolateQueue>>>> = std::sync::OnceLock::new();
+    static P: std::sync::OnceLock<std::sync::Mutex<Option<std::sync::Arc<IsolateQueue>>>> =
+        std::sync::OnceLock::new();
     P.get_or_init(Default::default)
 }
 
@@ -1396,10 +1734,20 @@ pub fn mark_main_isolate() {
 /// requester receives `0`) and new ones refused.
 pub fn unmark_main_isolate() {
     remove_live_isolate();
-    let Some(queue) = main_isolate().lock().unwrap_or_else(|e| e.into_inner()).take() else {
+    let Some(queue) = main_isolate()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    else {
         return;
     };
-    let pending_list = std::mem::take(&mut queue.messages.lock().unwrap_or_else(|e| e.into_inner()).safepoints);
+    let pending_list = std::mem::take(
+        &mut queue
+            .messages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .safepoints,
+    );
     for (f, datum) in pending_list {
         f(datum, 0);
     }
@@ -1411,14 +1759,22 @@ pub fn unmark_main_isolate() {
 /// called exactly once, with `1` at the safepoint or with `0` if the
 /// isolate ends first.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_request_at_safepoint(f: extern "C" fn(usize, i32), datum: usize) -> i32 {
+pub extern "C" fn dartforge_request_at_safepoint(
+    f: extern "C" fn(usize, i32),
+    datum: usize,
+) -> i32 {
     // The registry stays locked during the insertion: the isolate's end-of-life
     // discard does not lose a request arriving at the same time.
     let main_queue = main_isolate().lock().unwrap_or_else(|e| e.into_inner());
     let Some(queue) = main_queue.as_ref() else {
         return 0;
     };
-    queue.messages.lock().unwrap_or_else(|e| e.into_inner()).safepoints.push_back((f, datum));
+    queue
+        .messages
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .safepoints
+        .push_back((f, datum));
     queue.notify();
     1
 }
@@ -1433,7 +1789,8 @@ pub extern "C" fn dartforge_request_at_safepoint(f: extern "C" fn(usize, i32), d
 
 /// The isolates alive in the event loop (those that serve requests).
 fn live_isolates() -> &'static std::sync::Mutex<Vec<std::sync::Arc<IsolateQueue>>> {
-    static V: std::sync::OnceLock<std::sync::Mutex<Vec<std::sync::Arc<IsolateQueue>>>> = std::sync::OnceLock::new();
+    static V: std::sync::OnceLock<std::sync::Mutex<Vec<std::sync::Arc<IsolateQueue>>>> =
+        std::sync::OnceLock::new();
     V.get_or_init(Default::default)
 }
 
@@ -1447,7 +1804,10 @@ fn register_live_isolate() {
         return;
     }
     let queue = QUEUE.with(|f| f.clone());
-    live_isolates().lock().unwrap_or_else(|e| e.into_inner()).push(queue);
+    live_isolates()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(queue);
 }
 
 /// This isolate ended: it leaves the registry, and its pending requests are
@@ -1461,7 +1821,15 @@ fn remove_live_isolate() {
     let pending_list = {
         let mut live_set = live_isolates().lock().unwrap_or_else(|e| e.into_inner());
         live_set.retain(|f| f.id != mine);
-        QUEUE.with(|f| std::mem::take(&mut f.messages.lock().unwrap_or_else(|e| e.into_inner()).safepoints))
+        QUEUE.with(|f| {
+            std::mem::take(
+                &mut f
+                    .messages
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .safepoints,
+            )
+        })
     };
     for (f, datum) in pending_list {
         f(datum, 0);
@@ -1488,7 +1856,10 @@ extern "C" fn stop_this_isolate(datum: usize, execute_fn: i32) {
         return;
     }
     while state.1.is_none() {
-        state = barrier.sig_num.wait(state).unwrap_or_else(|e| e.into_inner());
+        state = barrier
+            .sig_num
+            .wait(state)
+            .unwrap_or_else(|e| e.into_inner());
     }
     let [area, register, rti, constants] = state.1.expect("liberado");
     drop(state);
@@ -1511,14 +1882,21 @@ pub extern "C" fn dartforge_stop_isolates() -> usize {
         let live_set = live_isolates().lock().unwrap_or_else(|e| e.into_inner());
         for f in live_set.iter().filter(|f| f.id != mine) {
             let datum = std::sync::Arc::into_raw(barrier.clone()) as usize;
-            f.messages.lock().unwrap_or_else(|e| e.into_inner()).safepoints.push_back((stop_this_isolate, datum));
+            f.messages
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .safepoints
+                .push_back((stop_this_isolate, datum));
             f.notify();
             n += 1;
         }
     }
     let mut state = barrier.state.lock().unwrap_or_else(|e| e.into_inner());
     while state.0 < n {
-        state = barrier.sig_num.wait(state).unwrap_or_else(|e| e.into_inner());
+        state = barrier
+            .sig_num
+            .wait(state)
+            .unwrap_or_else(|e| e.into_inner());
     }
     drop(state);
     std::sync::Arc::into_raw(barrier) as usize
@@ -1537,7 +1915,8 @@ pub extern "C" fn dartforge_release_isolates(
 ) {
     // SAFETY: `stopped_flag` came from `dartforge_stop_isolates`, once.
     let barrier = unsafe { std::sync::Arc::from_raw(stopped_flag as *const WriteBarrier) };
-    barrier.state.lock().unwrap_or_else(|e| e.into_inner()).1 = Some([area, register, rti, constants]);
+    barrier.state.lock().unwrap_or_else(|e| e.into_inner()).1 =
+        Some([area, register, rti, constants]);
     barrier.sig_num.notify_all();
 }
 
@@ -1563,7 +1942,13 @@ fn serve_safepoints() {
         return;
     }
     loop {
-        let request = QUEUE.with(|f| f.messages.lock().unwrap_or_else(|e| e.into_inner()).safepoints.pop_front());
+        let request = QUEUE.with(|f| {
+            f.messages
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .safepoints
+                .pop_front()
+        });
         let Some((f, datum)) = request else { return };
         f(datum, 1);
     }
@@ -1572,14 +1957,23 @@ fn serve_safepoints() {
 /// The next message of this isolate's control port.
 fn next_control() -> Option<Graph> {
     clear_interrupt_request();
-    QUEUE.with(|f| f.messages.lock().unwrap_or_else(|e| e.into_inner()).control.pop_front())
+    QUEUE.with(|f| {
+        f.messages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .control
+            .pop_front()
+    })
 }
 
 /// Opens this isolate's control port and returns the id.
 fn open_control_port() -> i64 {
     let id = next_port_id();
     let queue = QUEUE.with(|f| f.clone());
-    rec().lock().unwrap_or_else(|e| e.into_inner()).insert(id, Owner::Control(queue));
+    rec()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id, Owner::Control(queue));
     id
 }
 
@@ -1587,10 +1981,13 @@ fn open_control_port() -> i64 {
 /// arrive afterwards are discarded, as in the VM.
 fn close_isolate_ports() {
     let mine = isolate_id();
-    rec().lock().unwrap_or_else(|e| e.into_inner()).retain(|_, d| match d {
-        Owner::Isolate(f) | Owner::Control(f) => f.id != mine,
-        Owner::Native(_) => true,
-    });
+    rec()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|_, d| match d {
+            Owner::Isolate(f) | Owner::Control(f) => f.id != mine,
+            Owner::Native(_) => true,
+        });
     OPEN_PORTS.with(|p| p.borrow_mut().clear());
     let pending_list = QUEUE.with(|f| {
         let mut m = f.messages.lock().unwrap_or_else(|e| e.into_inner());
@@ -1598,7 +1995,9 @@ fn close_isolate_ports() {
         m.control.clear();
         std::mem::take(&mut m.normal)
     });
-    for m in pending_list { release_message_owners(&m.owners); }
+    for m in pending_list {
+        release_message_owners(&m.owners);
+    }
 }
 
 /// Closes a native port: the following messages are discarded.
@@ -1609,7 +2008,10 @@ pub fn close_native_port(id: i64) {
 /// Opens a native port served by `service` and returns the id.
 pub fn open_native_port(service: NativeService) -> i64 {
     let id = next_port_id();
-    rec().lock().unwrap_or_else(|e| e.into_inner()).insert(id, Owner::Native(service));
+    rec()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id, Owner::Native(service));
     id
 }
 
@@ -1626,7 +2028,9 @@ pub fn adjust_callbacks_keeping_alive(delta: i64) {
 
 /// Whether the isolate has an open port (or local callback) that keeps it alive.
 fn has_live_port() -> bool {
-    native_pump_current().is_some() || CALLBACKS_KEEPING_ALIVE.with(|c| c.get() > 0) || OPEN_PORTS.with(|p| p.borrow().values().any(|&v| v))
+    native_pump_current().is_some()
+        || CALLBACKS_KEEPING_ALIVE.with(|c| c.get() > 0)
+        || OPEN_PORTS.with(|p| p.borrow().values().any(|&v| v))
 }
 
 /// The arrival of the oldest message in the queue, if any.
@@ -1636,7 +2040,14 @@ fn next_arrival() -> Option<crate::clock::Instant> {
     if cfg!(target_arch = "wasm32") {
         return None;
     }
-    QUEUE.with(|f| f.messages.lock().unwrap_or_else(|e| e.into_inner()).normal.front().map(|m| m.arrival))
+    QUEUE.with(|f| {
+        f.messages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .normal
+            .front()
+            .map(|m| m.arrival)
+    })
 }
 
 /// Waits for a message until `deadline` (or without deadline). Returns whether one arrived. With
@@ -1645,7 +2056,10 @@ fn wait_message(deadline: Option<crate::clock::Instant>, control_only: bool) -> 
     QUEUE.with(|f| {
         let mut m = f.messages.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            if !m.control.is_empty() || !m.safepoints.is_empty() || (!control_only && !m.normal.is_empty()) {
+            if !m.control.is_empty()
+                || !m.safepoints.is_empty()
+                || (!control_only && !m.normal.is_empty())
+            {
                 m.waiting = false;
                 return true;
             }
@@ -1679,7 +2093,11 @@ fn wait_message(deadline: Option<crate::clock::Instant>, control_only: bool) -> 
                         f.waker.wait_for(p - current_time);
                         m = f.messages.lock().unwrap_or_else(|e| e.into_inner());
                     } else {
-                        m = f.sig_num.wait_timeout(m, p - current_time).unwrap_or_else(|e| e.into_inner()).0;
+                        m = f
+                            .sig_num
+                            .wait_timeout(m, p - current_time)
+                            .unwrap_or_else(|e| e.into_inner())
+                            .0;
                     }
                 }
             }
@@ -1691,14 +2109,22 @@ fn wait_message(deadline: Option<crate::clock::Instant>, control_only: bool) -> 
 fn release_message_owners(owners: &[u64]) {
     HEAP.with(|h| {
         let mut h = h.borrow_mut();
-        for &id in owners { h.release_message_owner(id); }
+        for &id in owners {
+            h.release_message_owner(id);
+        }
     });
 }
 
 /// Takes the next message, materializes it and dispatches it through the generated
 /// code's `call`. Returns whether there was a message.
 fn dispatch_next(call: extern "C" fn(i64) -> i64) -> bool {
-    let Some(m) = QUEUE.with(|f| f.messages.lock().unwrap_or_else(|e| e.into_inner()).normal.pop_front()) else {
+    let Some(m) = QUEUE.with(|f| {
+        f.messages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .normal
+            .pop_front()
+    }) else {
         return false;
     };
     // Message for an already closed port: discarded, as in the VM.
@@ -1730,7 +2156,10 @@ fn dispatch_next(call: extern "C" fn(i64) -> i64) -> bool {
 pub extern "C" fn dartforge_native_DartForge_port_open(_object: i64) -> i64 {
     let id = next_port_id();
     let queue = QUEUE.with(|f| f.clone());
-    rec().lock().unwrap_or_else(|e| e.into_inner()).insert(id, Owner::Isolate(queue));
+    rec()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id, Owner::Isolate(queue));
     OPEN_PORTS.with(|p| p.borrow_mut().insert(id, true));
     id
 }
@@ -1816,7 +2245,10 @@ pub extern "C" fn dartforge_native_DartForge_class_transferable(object: i64) {
     if let Some(c) = class
         && !transferable_classes().contains(&c)
     {
-        transferable().write().unwrap_or_else(|e| e.into_inner()).insert(c);
+        transferable()
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(c);
     }
 }
 
@@ -1829,5 +2261,7 @@ pub extern "C" fn dartforge_native_DartForge_capability_new() -> i64 {
 
 /// The registered name of class `c` (empty if none).
 fn class_name(c: i64) -> String {
-    CLASS_NAMES.with(|m| m.borrow().get(&c).cloned()).unwrap_or_default()
+    CLASS_NAMES
+        .with(|m| m.borrow().get(&c).cloned())
+        .unwrap_or_default()
 }
