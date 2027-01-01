@@ -1125,7 +1125,7 @@ pub extern "C" fn dartforge_native_Isolate_exit_(port: i64, message: i64) -> i64
             throw_argument_error("finalMessagePort is not a SendPort");
             return 0;
         };
-        let g = match copy_to_graph(message, Carry::Copy) {
+        let g = match copy_to_graph(message, Carry::Move) {
             Err(IllegalMessage {
                 at_exit: Some((object, text)),
                 ..

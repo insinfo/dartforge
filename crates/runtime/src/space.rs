@@ -497,6 +497,16 @@ pub(crate) fn scattered(origin: u64) -> u32 {
     ((origin.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 34) as u32).max(1)
 }
 
+/// Where the identity hashes of a new space start. Each isolate starts elsewhere: an
+/// object that `Isolate.exit` moves keeps its hash, and the first objects of many
+/// isolates would all have the same few.
+fn first_identity_hash() -> u32 {
+    static SPACES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    SPACES
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .wrapping_mul(0x61C8_8647)
+}
+
 // ─── Pages ─────────────────────────────────────────────────────────────────
 
 /// A page of the object space (blocks of a single size class) or a
@@ -1198,7 +1208,7 @@ impl ObjectSpace {
             attachments: crate::hash::HashMap::default(),
             attachment_bytes: 0,
             extra: 0,
-            hashed: 0,
+            hashed: first_identity_hash(),
             inline_counts: false,
             legacy: Vec::new(),
         }

@@ -147,11 +147,18 @@ pub struct Graph {
     instantiations: Vec<(usize, (i64, i64))>,
     /// What the weak objects hold, which the heap also keeps outside them.
     weak: Vec<WeakEdge>,
+    /// The identity hashes already read of the objects that are the same in the destination:
+    /// in the last message of `Isolate.exit` all of them, and the constants it reaches; in a
+    /// copy those that the isolates of the VM share ([`shared_in_the_vm`]).
+    hashes: Vec<(GValue, u32)>,
+    /// The last message of `Isolate.exit`: its objects are the same ones in the destination.
+    moved: bool,
 }
 
-/// What a weak object of a message holds. Only an object that something else of the message
-/// reaches counts, as in the VM (`runtime/vm/object_graph_copy.cc`): a target or a key that
-/// the isolates share, which no message copies, is left out like a dead one.
+/// What a weak object of a message holds. In a copy only an object that something else of the
+/// message reaches counts, as in the VM (`runtime/vm/object_graph_copy.cc`): a target or a key
+/// that the isolates share, which no message copies, is left out like a dead one. The last
+/// message of `Isolate.exit` takes all of them.
 #[derive(Clone, Copy, Debug)]
 enum WeakEdge {
     /// The `WeakReference` of a node and its target.
@@ -176,20 +183,26 @@ enum Carry {
     Share,
     /// To another isolate.
     Copy,
+    /// To another isolate, from one that ends (`Isolate.exit`): no copy can be told from the
+    /// object, which the VM hands over.
+    Move,
     /// To a native port, whose handler has no heap: a constant goes by its contents too.
     Native,
 }
 
 /// Whether the isolates of the VM share object `h`, which no message copies then
 /// (`CanShareObject`, `runtime/vm/object_graph_copy.cc`): a constant, a type, a function, a
-/// string, and the objects of the classes that cannot change.
+/// closure without variables, a string, a vector, and the objects of the classes that
+/// cannot change.
 fn shared_in_the_vm(heap: &Heap, h: i64) -> bool {
     let class = i64::from(heap.class(h));
     heap.is_permanent(h)
         || heap.is_string(h)
         || class == TYPE_CLASS
         || IMMUTABLE.with(|i| i.borrow().contains(&class))
+        || crate::layout::cid::is_simd(heap.class(h))
         || canonical_tearoff(heap, h).is_some()
+        || heap.closure(h).is_some_and(|c| c.context.0 == 0)
 }
 
 /// What the walk over a message reached.
@@ -200,6 +213,8 @@ struct Reached {
     /// The objects found, in the order of their nodes.
     found: Vec<i64>,
     nodes: Vec<(GNode, i64)>,
+    /// What [`Carry::Move`] reached and goes without a node: the constants and the functions.
+    shared: crate::hash::HashMap<i64, GValue>,
 }
 
 impl Reached {
@@ -220,15 +235,18 @@ impl Reached {
         } else if self.carry != Carry::Native
             && let Some(g) = heap.constant_getter(h)
         {
-            return GValue::Constant(g);
+            return self.without_node(h, GValue::Constant(g));
         } else if let Some(c) = heap.tearoff_code(h) {
             let (typed_one, abi) = heap.closure(h).map_or((0, 0), |f| (f.typed_one, f.abi));
-            return GValue::TearOff {
-                code: c,
-                typed_one,
-                abi,
-                metadata: heap.header(h).metadata,
-            };
+            return self.without_node(
+                h,
+                GValue::TearOff {
+                    code: c,
+                    typed_one,
+                    abi,
+                    metadata: heap.header(h).metadata,
+                },
+            );
         }
         let c = *heap.header(h);
         // A native attachment the graph does not know how to copy (only the
@@ -248,6 +266,14 @@ impl Reached {
         self.nodes.push((GNode::Accumulator(Vec::new()), 0));
         self.found.push(h);
         GValue::No(i)
+    }
+
+    /// `h` is `value` in the graph.
+    fn without_node(&mut self, h: i64, value: GValue) -> GValue {
+        if self.carry == Carry::Move {
+            self.shared.insert(h, value);
+        }
+        value
     }
 }
 
@@ -363,12 +389,13 @@ fn fixed_list_node(heap: &Heap, h: i64, class: i32, v: &mut dyn FnMut(i64) -> GV
 }
 
 /// The node of block `h` (already checked: neither immediate, nor static, nor a program
-/// attachment). `v` translates each reference found.
+/// attachment). `v` translates each reference found. `transferred` receives the objects that a
+/// message empties; without it, none.
 fn block_node(
     heap: &Heap,
     h: i64,
     v: &mut dyn FnMut(i64) -> GValue,
-    transferred: &mut Vec<i64>,
+    transferred: Option<&mut Vec<i64>>,
 ) -> Result<GNode, IllegalMessage> {
     use crate::layout::{cid, flags};
     let c = *heap.header(h);
@@ -400,7 +427,9 @@ fn block_node(
         if let Some(refusal) = refusal {
             return Err(refusal);
         }
-        if transferable_classes().contains(&class_id) {
+        if let Some(transferred) = transferred
+            && transferable_classes().contains(&class_id)
+        {
             if fields.first().is_none_or(|f| f.0 == 0) {
                 return Err(IllegalMessage {
                     text: "(TransferableTypedData has been transferred already)\n".to_string(),
@@ -491,7 +520,13 @@ fn copy_to_graph(root: i64, carry: Carry) -> Result<Graph, IllegalMessage> {
         map: crate::hash::HashMap::default(),
         found: Vec::new(),
         nodes: Vec::new(),
+        shared: crate::hash::HashMap::default(),
     };
+    let moved = carry == Carry::Move;
+    if moved {
+        // A weak object must not bring back what already died.
+        HEAP.with(|heap| heap.borrow_mut().arc_settle());
+    }
     let mut types = (carry != Carry::Share).then(MessageTypes::default);
     let mut transferred: Vec<i64> = Vec::new();
     let mut lates: Vec<(usize, i64)> = Vec::new();
@@ -509,10 +544,15 @@ fn copy_to_graph(root: i64, carry: Carry) -> Result<Graph, IllegalMessage> {
             let r = HEAP.with(|heap| -> Result<(GNode, i64), IllegalMessage> {
                 let heap = heap.borrow();
                 let meta = i64::from(heap.header(h).metadata);
-                if carry == Carry::Copy {
+                if matches!(carry, Carry::Copy | Carry::Move) {
                     classes.insert(i64::from(heap.header(h).class_id));
                 }
-                let no = block_node(&heap, h, &mut |x| reached.value(&heap, x), &mut transferred)?;
+                let no = block_node(
+                    &heap,
+                    h,
+                    &mut |x| reached.value(&heap, x),
+                    (!moved).then_some(&mut transferred),
+                )?;
                 // The mark of an initializer that is running (an index below -1) stays: it
                 // does not run in the copy.
                 if let GNode::Instance { cid, fields } = &no {
@@ -523,6 +563,18 @@ fn copy_to_graph(root: i64, carry: Carry) -> Result<Graph, IllegalMessage> {
                 }
                 if let Some(key) = canonical_tearoff(&heap, h) {
                     instantiations.push((i, key));
+                }
+                if moved {
+                    if let Some(&target) = heap.weak_refs.get(&h).filter(|&&target| target != 0) {
+                        weak.push(WeakEdge::Target(i, reached.value(&heap, target)));
+                    }
+                    if let Some(&(key, value)) =
+                        heap.ephemerons.get(&h).filter(|(key, _)| *key != 0)
+                    {
+                        let key = reached.value(&heap, key);
+                        weak.push(WeakEdge::Entry(i, key, reached.value(&heap, value)));
+                    }
+                    return Ok((no, meta));
                 }
                 if let Some(&target) = heap.weak_refs.get(&h) {
                     references.push((i, target));
@@ -573,8 +625,21 @@ fn copy_to_graph(root: i64, carry: Carry) -> Result<Graph, IllegalMessage> {
             break;
         }
     }
-    HEAP.with(|heap| {
+    let hashes: Vec<(GValue, u32)> = HEAP.with(|heap| {
         let heap = heap.borrow();
+        if moved {
+            let nodes = reached.map.iter().map(|(&h, &i)| (h, GValue::No(i)));
+            let all = nodes.chain(reached.shared.iter().map(|(&h, &value)| (h, value)));
+            return all
+                .filter_map(|(h, value)| Some((value, heap.read_identity_hash(h)?)))
+                .collect();
+        }
+        // What the VM shares has one hash, here and there.
+        let shared = reached.map.iter().filter_map(|(&h, &i)| {
+            let hash = heap.read_identity_hash(h)?;
+            shared_in_the_vm(&heap, h).then_some((GValue::No(i), hash))
+        });
+        let hashes = shared.collect();
         for (i, target) in references {
             if let Some(&t) = reached.map.get(&target)
                 && !shared_in_the_vm(&heap, target)
@@ -582,6 +647,7 @@ fn copy_to_graph(root: i64, carry: Carry) -> Result<Graph, IllegalMessage> {
                 weak.push(WeakEdge::Target(i, GValue::No(t)));
             }
         }
+        hashes
     });
     // Sent `TransferableTypedData` become empty at the source.
     if !transferred.is_empty() {
@@ -608,6 +674,8 @@ fn copy_to_graph(root: i64, carry: Carry) -> Result<Graph, IllegalMessage> {
         lates,
         instantiations,
         weak,
+        hashes,
+        moved,
         ..Graph::bare(reached.nodes, r)
     })
 }
@@ -652,6 +720,8 @@ impl Graph {
             lates: Vec::new(),
             instantiations: Vec::new(),
             weak: Vec::new(),
+            hashes: Vec::new(),
+            moved: false,
         }
     }
 
@@ -1106,7 +1176,7 @@ fn materialize(g: &Graph) -> i64 {
             handles[i] = h;
         }
     }
-    let result = HEAP.with(|heap| {
+    let (result, same_hashes) = HEAP.with(|heap| {
         let mut heap = heap.borrow_mut();
         for (i, (no, _)) in g.nodes.iter().enumerate() {
             if handles[i] != 0 {
@@ -1210,15 +1280,26 @@ fn materialize(g: &Graph) -> i64 {
                 }
             }
         }
-        word(&g.root, &handles)
+        // A constant of this isolate may have another hash already, if the program was
+        // reloaded between the two reads.
+        let mut same_hashes = true;
+        for (v, hash) in &g.hashes {
+            let h = word(v, &handles);
+            heap.give_identity_hash(h, *hash);
+            same_hashes &= heap.read_identity_hash(h) == Some(*hash);
+        }
+        (word(&g.root, &handles), same_hashes)
     });
     // The instantiations that this isolate did not have are its constants now.
     for &(i, _) in &g.instantiations {
         dartforge_canonical_tearoff(handles[i]);
     }
-    redo_copied_indices(g, &handles);
-    if dartforge_exception_pending() == 0 {
-        redo_copied_expandos(g, &handles);
+    // Moved objects keep their hashes, and the tables made of them stay right.
+    if !(g.moved && same_hashes) {
+        redo_copied_indices(g, &handles);
+        if dartforge_exception_pending() == 0 {
+            redo_copied_expandos(g, &handles);
+        }
     }
     HEAP.with(|heap| heap.borrow_mut().pop_frame(frame));
     result
@@ -1502,6 +1583,68 @@ mod tests_owners_materialization {
                 "discarding the message must release its owner"
             );
         });
+        HEAP.with(|h| {
+            h.replace(previous);
+        });
+    }
+
+    /// A copy takes what a weak object holds only when something else of the message reaches
+    /// it; the last message of `Isolate.exit` takes all, with the identity hashes.
+    #[test]
+    fn weak_objects_hold_what_the_message_reaches_and_at_exit_everything() {
+        let previous = HEAP.with(|h| h.replace(Heap::new(false)));
+        let (frame, alone, with_key, key_hash) = HEAP.with(|h| {
+            let mut h = h.borrow_mut();
+            let frame = h.push_owning_frame(6);
+            let objects: Vec<i64> = (0..4)
+                .map(|i| {
+                    let o = h.new_object(1000, &[]);
+                    h.set_root(frame, i, o);
+                    o
+                })
+                .collect();
+            let [weak, entry, key, value] = objects[..] else {
+                unreachable!()
+            };
+            h.set_weak_target(weak, key);
+            h.set_ephemeron(entry, key, value);
+            let key_hash = h.identity_hash(key).unwrap();
+            let mut list = |items: &[i64], slot: usize| {
+                let l = h.new_list(
+                    crate::layout::cid::LIST,
+                    items.len(),
+                    crate::lists::Element::General,
+                );
+                h.set_root(frame, slot, l);
+                h.write_refs(l, 1, items);
+                l
+            };
+            (
+                frame,
+                list(&[weak, entry], 4),
+                list(&[weak, entry, key], 5),
+                key_hash,
+            )
+        });
+        let edges = |root: i64, carry: Carry| copy_to_graph(root, carry).ok().unwrap().weak.len();
+        assert_eq!(edges(alone, Carry::Copy), 0);
+        assert_eq!(edges(alone, Carry::Share), 0);
+        assert_eq!(edges(with_key, Carry::Copy), 2);
+        assert_eq!(edges(with_key, Carry::Share), 2);
+        for (root, carry, kept) in [(with_key, Carry::Copy, false), (alone, Carry::Move, true)] {
+            let graph = copy_to_graph(root, carry).ok().unwrap();
+            let moved = materialize(&graph);
+            HEAP.with(|h| {
+                let mut h = h.borrow_mut();
+                let [weak, entry] = [1, 2].map(|i| h.words(moved)[i]);
+                let target = h.weak_refs[&weak];
+                let (key, value) = h.ephemerons[&entry];
+                assert_eq!(key, target);
+                assert!(h.is_live_object(value));
+                assert_eq!(h.identity_hash(key) == Some(key_hash), kept);
+            });
+        }
+        HEAP.with(|h| h.borrow_mut().pop_frame(frame));
         HEAP.with(|h| {
             h.replace(previous);
         });
