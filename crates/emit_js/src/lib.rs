@@ -1447,6 +1447,13 @@ pub fn write_with_options(
 /// * the initializer of a final static that reads the static runs again, as on
 ///   the VM and in dart2js, and the outer run throws (JS297; the production
 ///   profile patches `operations.dart` and `errors.dart`, `sdk_patches`).
+/// * an object is the same constant whatever the order in which its fields were
+///   written (`dart.const`): DDC writes the constants of the SDK as literals, in
+///   the reverse order of a constructor, and without the `$ti` that the
+///   constructor adds to a class whose superclass has type parameters; two
+///   constructors of a class may also differ. The key has the fields in one order,
+///   that of their first use, and the reified type, which already tells `$ti`
+///   (JS230; the production profile writes the SDK with one shape).
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
@@ -1642,6 +1649,23 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         (
             "async._awaitOnObject = function _awaitOnObject(object, bodyFunction) {\n",
             "async._awaitOnObject = function _awaitOnObject(object, bodyFunction, completer) {\n",
+        ),
+        (
+            "dart.constants = new Map();\n",
+            "dart.constants = new Map();\ndart._constFields = new Map();\n",
+        ),
+        (
+            "dart.const = function const_(obj) {\n  let names = dart.getOwnNamesAndSymbols(obj);\n",
+            r#"dart.const = function const_(obj) {
+  let names = [], fields = dart._constFields;
+  for (let name of dart.getOwnNamesAndSymbols(obj)) {
+    if (name === "$ti") continue;
+    let order = fields.get(name), i = names.length;
+    if (order === void 0) fields.set(name, order = fields.size);
+    for (; i > 0 && fields.get(names[i - 1]) > order; i--) names[i] = names[i - 1];
+    names[i] = name;
+  }
+"#,
         ),
     ];
     replace_each(text, EDITS.iter().chain(LAZY_FIELD_EDITS))
