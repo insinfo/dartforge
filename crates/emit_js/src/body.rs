@@ -2872,7 +2872,13 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 u.function_runtime_type(fid)
                     .or_else(|| u.local_type(name.span.start))
             });
-        let (fn_js, inferred) = self.emit_function_expr(fid, Some(&ty), common);
+        // A call of a local function reads nothing of its object: one that is
+        // never a value is a function of JavaScript, as in dart2js.
+        let reified = !self.ctx.production()
+            || (self.ctx.unit_facts(self.unit))
+                .torn_functions(self.ast())
+                .contains(&name.sym);
+        let (fn_js, inferred) = self.emit_function_expr(fid, Some(&ty), common, reified);
         crate::emit_line!(self.w, "let {jsn} = {};", fn_js.code);
         // Without a written return type, the local function's return type is
         // the one inferred from the body (the same its rti carries): the
@@ -3986,6 +3992,7 @@ pub(crate) struct UnitFacts {
     pub continued_switches: Vec<dartforge_diagnostics::Span>,
     /// What [`Self::may_change`] looks at.
     writes: std::sync::OnceLock<Writes>,
+    torn_functions: std::sync::OnceLock<HashSet<SymbolId>>,
 }
 
 /// The writes of variables in a unit, apart from their declarations.
@@ -4094,6 +4101,7 @@ impl UnitFacts {
         UnitFacts {
             continued_switches,
             writes: std::sync::OnceLock::new(),
+            torn_functions: std::sync::OnceLock::new(),
         }
     }
 
@@ -4137,6 +4145,12 @@ impl UnitFacts {
         let direct = writes.direct.get(&(name, scope)).filter(|_| own);
         let span = writes.frames[scope].span;
         count(span.start, span.end) > direct.copied().unwrap_or(0)
+    }
+
+    /// The names of local functions that the unit, whose tree is `ast`, also
+    /// reads as values ([`torn_functions_in`]).
+    pub(crate) fn torn_functions(&self, ast: &Ast) -> &HashSet<SymbolId> {
+        self.torn_functions.get_or_init(|| torn_functions_in(ast))
     }
 
     /// The loop `span` has one of those `switch` statements inside.
@@ -4235,6 +4249,36 @@ fn each_name_written_in(
             out(name.sym, p.span.start);
         }
     }
+}
+
+/// The names of the local functions of the unit that some identifier reads for
+/// anything but to call it: `g(f)`, `f.call`, `f<int>`, `f == g`, `'$f'`. By
+/// name, so that an identifier of something else may only add one.
+fn torn_functions_in(ast: &Ast) -> HashSet<SymbolId> {
+    let names: HashSet<SymbolId> = (ast.stmts.iter())
+        .filter_map(|s| match &s.kind {
+            StmtKind::Function(f) => ast.function(*f).name.as_ref().map(|n| n.sym),
+            _ => None,
+        })
+        .collect();
+    if names.is_empty() {
+        return names;
+    }
+    let local = |e: ExprId| match &ast.expr(e).kind {
+        ExprKind::Identifier(n) => names.get(&n.sym).copied(),
+        _ => None,
+    };
+    let called: HashSet<ExprId> = (ast.exprs.iter())
+        .filter_map(|e| match &e.kind {
+            ExprKind::Call { target, .. } => local(*target).map(|_| *target),
+            _ => None,
+        })
+        .collect();
+    (0..ast.exprs.len() as u32)
+        .map(ExprId)
+        .filter(|e| !called.contains(e))
+        .filter_map(local)
+        .collect()
 }
 
 /// Property name of a top-level element (the same as in Dart).

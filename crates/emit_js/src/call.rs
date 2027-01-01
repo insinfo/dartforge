@@ -2235,11 +2235,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// `return`, `Never` for a body that only throws, the downward context),
     /// and the `TypeTable` type parameters it binds are translated into the
     /// emitter's ones while the body is emitted.
+    ///
+    /// Without `reified` the function does not carry its type: the caller knows
+    /// that the program only calls it.
     pub fn emit_function_expr(
         &mut self,
         fid: ast::FunctionId,
         expected: Option<&Ty>,
         common: Option<dartforge_types::table::TypeId>,
+        reified: bool,
     ) -> (Js, Ty) {
         let f = self.ast().function(fid);
         // Own type parameters.
@@ -2420,7 +2424,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.fn_type_params = saved_tps;
         let enclosing = std::mem::replace(&mut self.shared_params, saved_common_params);
         // SDK mode: `@ReifyFunctionTypes(false)` (the runtime) — a raw JS function.
-        if crate::own_sdk::no_reify(self.ctx, self.lib) {
+        if !reified || crate::own_sdk::no_reify(self.ctx, self.lib) {
             return (Js::prim(format!("({text})")), fn_ty);
         }
         let rti = self.rti(&fn_ty);

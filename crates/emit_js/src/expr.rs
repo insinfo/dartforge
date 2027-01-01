@@ -1922,7 +1922,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     .get(self.unit.0 as usize)
                     .and_then(|u| u.function_runtime_type(*fid).or_else(|| u.get_type(e)))
                     .filter(|_| self.declared_context_closure != Some(e));
-                let r = self.emit_function_expr(*fid, expected, common);
+                let r = self.emit_function_expr(*fid, expected, common, true);
                 self.in_const = saved_const;
                 self.evaluated_once = saved_once;
                 self.closure_copies = saved_copies;
