@@ -3721,6 +3721,47 @@ fn typedef_type_literals_are_their_aliased_types() {
 }
 
 #[test]
+fn type_literals_with_arguments_have_their_own_value() {
+    let source = "class C<T> {}
+        class D<T> { final Type t; const D() : t = C<T>; }
+        typedef Cint = C<int>;
+        typedef Alias<T> = C<T>;
+        extension type N<T extends num>(List<T> value) {}
+        extension type M<T>(List<T> value) {}
+        void main() {
+          print(const {C<int>: 1, C<String>: 2, C<C<int>>: 3, C: 4});
+          print(const {Alias<int>, Alias<num>, D<int>, D<num>});
+          print(const {N: 1, M: 2, M<int>: 3, M<Object?>: 4});
+        }";
+    let Some(diags) = constant_diagnostics_of(source) else {
+        return;
+    };
+    assert!(diags.is_empty(), "{diags:?}");
+    for repeated in [
+        "C<int>, C<int>",
+        "Cint, C<int>",
+        "Alias<int>, C<int>",
+        "C, C<dynamic>",
+        "N, N<num>",
+        "M<int>, List<int>",
+    ] {
+        let source = format!(
+            "class C<T> {{}}
+            typedef Cint = C<int>;
+            typedef Alias<T> = C<T>;
+            extension type N<T extends num>(List<T> value) {{}}
+            extension type M<T>(List<T> value) {{}}
+            void main() {{ print(const {{{repeated}}}); }}"
+        );
+        let diags = constant_diagnostics_of(&source).unwrap();
+        assert!(
+            code_names(&diags).contains(&"equal_elements_in_const_set"),
+            "{repeated}: {diags:?}"
+        );
+    }
+}
+
+#[test]
 fn local_annotation_arguments_are_implicit_constant_creations() {
     // `@C(C(42))` on a local: the argument is resolved as a creation in the
     // annotation's constant context, not a method invocation.

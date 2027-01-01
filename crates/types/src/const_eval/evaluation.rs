@@ -1079,12 +1079,12 @@ impl<'a> Engine<'a> {
                 self.property(cx, e, *target, *name, in_const)
             }
             ExprKind::TypeArguments { target, type_args } => {
-                // Generic type literal or function instantiation: the exact
-                // value of the type is not reconstructed here.
+                // Generic type literal or function instantiation.
                 match self.evaluate(cx, *target, in_const) {
                     Constant::Value(v) => match v.state {
                         InstanceState::Type(_) => {
-                            Constant::Value(Value::new(self.core.type_, InstanceState::Type(None)))
+                            let t = self.instantiated_literal(cx, *target, type_args);
+                            Constant::Value(Value::new(self.core.type_, InstanceState::Type(t)))
                         }
                         InstanceState::Function { element, alias, .. } => {
                             // `visitFunctionReference` (3.6.2 `evaluation.dart:884-896`):
@@ -2908,6 +2908,75 @@ impl<'a> Engine<'a> {
         self.extension_primary(cx, e, k, the_name, arguments, in_const)
     }
 
+    /// The type that the class `k` with `args` denotes when it is written as an
+    /// expression: the one of the same text in an annotation, with the
+    /// extension types erased.
+    fn type_of_class(&mut self, k: ClassId, args: Vec<TypeId>) -> TypeId {
+        let class = self.program.class(k);
+        let t = if class.kind == ClassKind::ExtensionType {
+            Type::ExtensionType {
+                decl: k,
+                args: args.into_boxed_slice(),
+                nullable: false,
+            }
+        } else if Some(k) == self.core.null_class {
+            Type::Null
+        } else if Some(class.library) == self.core.async_library
+            && self.interner.resolve(class.name) == "FutureOr"
+        {
+            Type::FutureOr {
+                arg: args.first().copied().unwrap_or(self.core.dynamic_),
+                nullable: false,
+            }
+        } else {
+            Type::Interface {
+                class: k,
+                args: args.into_boxed_slice(),
+                nullable: false,
+            }
+        };
+        let t = self.table.intern(t);
+        self.erase(t)
+    }
+
+    /// The type of the literal `target<type_args>` (`C<int>`, `p.C<int>`, or a
+    /// type alias), with the type parameters of the constructor's lexical
+    /// environment replaced. `None` when an argument was not recorded, their
+    /// number is wrong or a type parameter is left: that value is not known.
+    fn instantiated_literal(
+        &mut self,
+        cx: &Ctx,
+        target: ExprId,
+        type_args: &[ast::TypeId],
+    ) -> Option<TypeId> {
+        let args: Vec<TypeId> = (type_args.iter())
+            .map(|&ty| self.recorded_type(cx.unit, ty))
+            .collect::<Option<_>>()?;
+        let args = self.instantiation(cx, &args)?;
+        let outline = self.outline;
+        let t = match self.resolved(cx.unit, target)? {
+            Resolved::Element(Element::Class(k)) => {
+                let k = *k;
+                if outline.classes[k.0 as usize].type_params.len() != args.len() {
+                    return None;
+                }
+                self.type_of_class(k, args.to_vec())
+            }
+            Resolved::Element(Element::Typedef(td)) => {
+                let data = &outline.typedefs[td.0 as usize];
+                if data.type_params.len() != args.len() {
+                    return None;
+                }
+                let map: HashMap<TypeParamId, TypeId> =
+                    (data.type_params.iter().copied().zip(args.iter().copied())).collect();
+                let t = crate::ops::substitute(data.target_type, &map, self.table);
+                self.erase(t)
+            }
+            _ => return None,
+        };
+        (!crate::ops::mentions_free(self.table, t, &Default::default(), 0)).then_some(t)
+    }
+
     /// The declaration of extension type `k`, when `the_name` (that of a written
     /// constructor) names its primary constructor.
     fn extension_primary_of(
@@ -3069,22 +3138,9 @@ impl<'a> Engine<'a> {
                 return Constant::Value(self.constructor_reference(cx, e, element));
             }
             Some(Resolved::Element(Element::Class(k))) => {
-                let n = self.program.class(k).type_params.len();
-                let args = vec![self.core.dynamic_; n];
-                let t = if self.program.class(k).kind == ClassKind::ExtensionType {
-                    self.table.intern(Type::ExtensionType {
-                        decl: k,
-                        args: args.into_boxed_slice(),
-                        nullable: false,
-                    })
-                } else {
-                    self.table.intern(Type::Interface {
-                        class: k,
-                        args: args.into_boxed_slice(),
-                        nullable: false,
-                    })
-                };
-                let t = self.erase(t);
+                let params = &self.outline.classes[k.0 as usize].type_params;
+                let args = crate::ops::instantiate_to_bounds(params, &[], self.table, self.core);
+                let t = self.type_of_class(k, args);
                 return Constant::Value(Value::new(self.core.type_, InstanceState::Type(Some(t))));
             }
             // The aliased type, with each type parameter replaced by its written

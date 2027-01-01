@@ -127,6 +127,7 @@ impl InstanceState {
             InstanceState::Double(v) => v.is_none(),
             InstanceState::Str(v) => v.is_none(),
             InstanceState::Symbol(v) => v.is_none(),
+            InstanceState::Type(v) => v.is_none(),
             InstanceState::List { unknown, .. } => *unknown,
             InstanceState::Set {
                 unknown: the_unknown,

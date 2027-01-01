@@ -546,7 +546,7 @@ pub(crate) fn check_explicit_bounds(
         if !data.explicit {
             continue;
         }
-        if visible.is_some() && mentions_free(inf.table, data.bound, &allowed, 0) {
+        if visible.is_some() && crate::ops::mentions_free(inf.table, data.bound, &allowed, 0) {
             continue;
         }
         let bnd = inf.subst(data.bound, &map);
@@ -569,62 +569,6 @@ pub(crate) fn check_explicit_bounds(
             sp,
             &[&a, &the_name, &l],
         );
-    }
-}
-
-/// `t` mentions a type parameter that is not in `allowed` and is not a
-/// formal of a function type inside `t`.
-fn mentions_free(
-    table: &crate::table::TypeTable,
-    t: TypeId,
-    allowed: &std::collections::HashSet<TypeParamId>,
-    prof: u32,
-) -> bool {
-    if prof > 32 {
-        return false;
-    }
-    match table.get(t) {
-        Type::TypeParameter { param, .. } => !allowed.contains(param),
-        Type::Intersection { param, bound } => {
-            !allowed.contains(param) || mentions_free(table, *bound, allowed, prof + 1)
-        }
-        Type::Interface { args, .. } | Type::ExtensionType { args, .. } => args
-            .iter()
-            .any(|&a| mentions_free(table, a, allowed, prof + 1)),
-        Type::FutureOr { arg, .. } => mentions_free(table, *arg, allowed, prof + 1),
-        Type::Record {
-            positional, named, ..
-        } => {
-            positional
-                .iter()
-                .any(|&a| mentions_free(table, a, allowed, prof + 1))
-                || named
-                    .iter()
-                    .any(|(_, a)| mentions_free(table, *a, allowed, prof + 1))
-        }
-        Type::Function {
-            type_params,
-            ret,
-            positional,
-            optional,
-            named,
-            ..
-        } => {
-            let mut inside = allowed.clone();
-            inside.extend(type_params.iter().copied());
-            type_params
-                .iter()
-                .any(|&p| mentions_free(table, table.param(p).bound, &inside, prof + 1))
-                || mentions_free(table, *ret, &inside, prof + 1)
-                || positional
-                    .iter()
-                    .chain(optional.iter())
-                    .any(|&a| mentions_free(table, a, &inside, prof + 1))
-                || named
-                    .iter()
-                    .any(|(_, a, _)| mentions_free(table, *a, &inside, prof + 1))
-        }
-        _ => false,
     }
 }
 
