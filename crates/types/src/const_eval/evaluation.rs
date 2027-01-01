@@ -28,12 +28,13 @@ use std::collections::{HashMap, HashSet};
 /// position. Two primitive constants are equal when their types and values
 /// are, so their lookup is a hash; comparing each new key with every previous
 /// one was quadratic (constant maps with thousands of entries in real
-/// packages: `Engine::equal_states` took most of the front end of
+/// packages: `Engine::compare_states` took most of the front end of
 /// new_sali/backend).
 #[derive(Default)]
 pub(super) struct KeyIndex {
     primitive: HashMap<(TypeId, PrimitiveKey), usize>,
-    /// The keys that are not primitive (nor unknown, which equal nothing).
+    /// The keys that are not primitive, and the constant variables of unknown
+    /// value, each equal to itself only.
     other: Vec<usize>,
     /// `double`, when the keys are those of a constant set or map on the web
     /// ([`KeyIndex::for_constants`]).
@@ -69,7 +70,7 @@ impl KeyIndex {
         if let Some(key) = primitive_key(k, self.web_double) {
             return self.primitive.get(&key).copied();
         }
-        if k.state.unknown() {
+        if k.state.unknown() && k.variable.is_none() {
             return None;
         }
         let web = self.web_double.is_some();
@@ -84,8 +85,8 @@ impl KeyIndex {
             Some(key) => {
                 self.primitive.insert(key, position);
             }
-            None if !k.state.unknown() => self.other.push(position),
-            None => {}
+            None if k.state.unknown() && k.variable.is_none() => {}
+            None => self.other.push(position),
         }
     }
 }
@@ -1430,6 +1431,8 @@ impl<'a> Engine<'a> {
         const_child: bool,
     ) -> Option<Result<(), Box<Invalid>>> {
         let u = cx.unit;
+        // Some element is there or not, and which one is not known.
+        let mut open = false;
         for el in elems {
             match el {
                 CollectionElement::Expression(x) => match self.evaluate(cx, *x, const_child) {
@@ -1473,18 +1476,25 @@ impl<'a> Engine<'a> {
                             ))));
                         }
                         Some(true) => {
-                            if let Some(Err(i)) =
-                                self.build_list(cx, list, std::slice::from_ref(then), const_child)
+                            match self.build_list(cx, list, std::slice::from_ref(then), const_child)
                             {
-                                return Some(Err(i));
+                                Some(Err(i)) => return Some(Err(i)),
+                                Some(Ok(())) => open = true,
+                                None => {}
                             }
                         }
                         Some(false) => {
-                            if let Some(el) = else_
-                                && let Some(Err(i)) =
-                                    self.build_list(cx, list, std::slice::from_ref(el), const_child)
-                            {
-                                return Some(Err(i));
+                            if let Some(el) = else_ {
+                                match self.build_list(
+                                    cx,
+                                    list,
+                                    std::slice::from_ref(el),
+                                    const_child,
+                                ) {
+                                    Some(Err(i)) => return Some(Err(i)),
+                                    Some(Ok(())) => open = true,
+                                    None => {}
+                                }
                             }
                         }
                     }
@@ -1502,6 +1512,10 @@ impl<'a> Engine<'a> {
                         Constant::Invalid(i) => return Some(Err(i)),
                     };
                     if v.state.is_null() && *null_aware {
+                        continue;
+                    }
+                    if v.state.unknown() {
+                        open = true;
                         continue;
                     }
                     match v.as_list().or_else(|| v.as_set()) {
@@ -1523,11 +1537,15 @@ impl<'a> Engine<'a> {
                     if v.state.is_null() {
                         continue;
                     }
+                    if self.may_be_null(&v) {
+                        open = true;
+                        continue;
+                    }
                     list.push(v);
                 }
             }
         }
-        None
+        open.then_some(Ok(()))
     }
 
     fn build_set(
@@ -1538,6 +1556,8 @@ impl<'a> Engine<'a> {
         elems: &[CollectionElement],
     ) -> Option<Result<(), Box<Invalid>>> {
         let u = cx.unit;
+        // Some element is there or not, and which one is not known.
+        let mut open = false;
         for el in elems {
             match el {
                 CollectionElement::Expression(x) | CollectionElement::NullAwareExpression(x) => {
@@ -1546,6 +1566,12 @@ impl<'a> Engine<'a> {
                             if matches!(el, CollectionElement::NullAwareExpression(_))
                                 && v.state.is_null()
                             {
+                                continue;
+                            }
+                            if matches!(el, CollectionElement::NullAwareExpression(_))
+                                && self.may_be_null(&v)
+                            {
+                                open = true;
                                 continue;
                             }
                             self.insert_into_set(set, index, v);
@@ -1592,11 +1618,12 @@ impl<'a> Engine<'a> {
                         Some(true) => Some(&**then),
                         Some(false) => else_.as_deref(),
                     };
-                    if let Some(r) = branch
-                        && let Some(Err(i)) =
-                            self.build_set(cx, set, index, std::slice::from_ref(r))
-                    {
-                        return Some(Err(i));
+                    if let Some(r) = branch {
+                        match self.build_set(cx, set, index, std::slice::from_ref(r)) {
+                            Some(Err(i)) => return Some(Err(i)),
+                            Some(Ok(())) => open = true,
+                            None => {}
+                        }
                     }
                 }
                 CollectionElement::MapEntry { .. } => {
@@ -1612,6 +1639,10 @@ impl<'a> Engine<'a> {
                         Constant::Invalid(i) => return Some(Err(i)),
                     };
                     if v.state.is_null() && *null_aware {
+                        continue;
+                    }
+                    if v.state.unknown() {
+                        open = true;
                         continue;
                     }
                     match v.as_set().or_else(|| v.as_list()) {
@@ -1631,7 +1662,7 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        None
+        open.then_some(Ok(()))
     }
 
     /// The position in `map` of the key equal to `k` ([`Engine::equal`]), through
@@ -1661,6 +1692,8 @@ impl<'a> Engine<'a> {
         elems: &[CollectionElement],
     ) -> Option<Result<(), Box<Invalid>>> {
         let u = cx.unit;
+        // Some element is there or not, and which one is not known.
+        let mut open = false;
         for el in elems {
             match el {
                 CollectionElement::Expression(_) | CollectionElement::NullAwareExpression(_) => {
@@ -1709,11 +1742,12 @@ impl<'a> Engine<'a> {
                         Some(true) => Some(&**then),
                         Some(false) => else_.as_deref(),
                     };
-                    if let Some(r) = branch
-                        && let Some(Err(i)) =
-                            self.build_map(cx, map, index, std::slice::from_ref(r))
-                    {
-                        return Some(Err(i));
+                    if let Some(r) = branch {
+                        match self.build_map(cx, map, index, std::slice::from_ref(r)) {
+                            Some(Err(i)) => return Some(Err(i)),
+                            Some(Ok(())) => open = true,
+                            None => {}
+                        }
                     }
                 }
                 CollectionElement::MapEntry {
@@ -1737,6 +1771,12 @@ impl<'a> Engine<'a> {
                     {
                         continue;
                     }
+                    if (*null_aware_key && self.may_be_null(&k))
+                        || (*null_aware_value && self.may_be_null(&v))
+                    {
+                        open = true;
+                        continue;
+                    }
                     match self.key_position(index, map, &k) {
                         Some(p) => map[p].1 = v,
                         None => {
@@ -1751,6 +1791,10 @@ impl<'a> Engine<'a> {
                         Constant::Invalid(i) => return Some(Err(i)),
                     };
                     if v.state.is_null() && *null_aware {
+                        continue;
+                    }
+                    if v.state.unknown() {
+                        open = true;
                         continue;
                     }
                     match v.as_map() {
@@ -1776,7 +1820,7 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        None
+        open.then_some(Ok(()))
     }
 
     /// The range of a collection element.
@@ -2065,8 +2109,13 @@ impl<'a> Engine<'a> {
         l: &Value,
         r: &Value,
     ) -> Result<Option<bool>, Exception> {
+        let unknown = l.state.unknown() || r.state.unknown();
         if l.state.is_null() || r.state.is_null() {
-            return Ok(Some(l.state.is_null() && r.state.is_null()));
+            return Ok(if unknown {
+                self.compare_unknown(l, r)
+            } else {
+                Some(l.state.is_null() && r.state.is_null())
+            });
         }
         let patterns = self.program.library(lib).features.version()
             >= dartforge_frontend::features::LanguageVersion::new(3, 0);
@@ -2078,6 +2127,12 @@ impl<'a> Engine<'a> {
         if !can {
             return Err(Exception::new(c::CONST_EVAL_TYPE_BOOL_NUM_STRING));
         }
+        if unknown {
+            // The same constant is equal to itself unless it is a NaN.
+            let same = self.compare_unknown(l, r);
+            let double = matches!(l.state, InstanceState::Double(_));
+            return Ok(same.filter(|same| !(*same && double)));
+        }
         Ok(self.identical_state(&l.state, &r.state))
     }
 
@@ -2087,10 +2142,47 @@ impl<'a> Engine<'a> {
         if (l.ty == int && r.ty == double) || (l.ty == double && r.ty == int) {
             return None;
         }
-        if l.ty != r.ty && !self.both_functions(l, r) {
+        if l.state.unknown() || r.state.unknown() {
+            return self.compare_unknown(l, r);
+        }
+        if !self.same_type(l, r) && !self.both_functions(l, r) {
             return Some(false);
         }
         self.identical_state(&l.state, &r.state)
+    }
+
+    /// Whether two known values have the same type: for a compiler, one type
+    /// can be written in more than one way.
+    fn same_type(&mut self, a: &Value, b: &Value) -> bool {
+        a.ty == b.ty
+            || (self.table.for_compile
+                && crate::ops::runtime_types_equal(a.ty, b.ty, self.table, self.core))
+    }
+
+    /// Whether two values are the same one when at least one of them is not
+    /// known. What is not proven either way is `None`, never `false`: a value
+    /// that is not known is neither equal to another nor different from it.
+    fn compare_unknown(&mut self, a: &Value, b: &Value) -> Option<bool> {
+        if a.variable.is_some() && a.variable == b.variable {
+            return Some(true);
+        }
+        let (known, unknown) = match (a.state.unknown(), b.state.unknown()) {
+            (false, true) => (a, b),
+            (true, false) => (b, a),
+            _ => return None,
+        };
+        // A value that the type of the other does not have is another value.
+        // The type of a function value is not enough for that
+        // ([`Engine::both_functions`]).
+        let function = matches!(known.state, InstanceState::Function { .. });
+        (!function && !self.matches_type(known, unknown.ty)).then_some(false)
+    }
+
+    /// Whether `v` is a value that is not known and whose type has `null`.
+    fn may_be_null(&self, v: &Value) -> bool {
+        v.state.unknown()
+            && !matches!(self.table.get(v.ty), Type::Interface { class, nullable: false, .. }
+                if Some(*class) != self.core.null_class)
     }
 
     /// Whether the states of `l` and `r` alone tell the two values apart: for a
@@ -2193,21 +2285,14 @@ impl<'a> Engine<'a> {
                 } => Some(a == b && p == q && self.same_instantiation(x.as_deref(), y.as_deref())),
                 _ => Some(false),
             },
-            (InstanceState::List { unknown, .. }, b)
-            | (InstanceState::Set { unknown, .. }, b)
-            | (InstanceState::Map { unknown, .. }, b)
-                if *unknown || b.unknown() =>
-            {
-                None
-            }
             (InstanceState::Record { .. }, _) => {
-                if !self.equal_states(l, r, false) {
-                    Some(false)
-                } else {
-                    None
-                }
+                let web = self.table.web_target;
+                self.compare_states(l, r, web).filter(|same| !same)
             }
-            _ => Some(self.equal_states(l, r, false)),
+            _ => {
+                let web = self.table.web_target;
+                self.compare_states(l, r, web)
+            }
         }
     }
 
@@ -2223,45 +2308,70 @@ impl<'a> Engine<'a> {
     /// records with equal fields are equal whatever their field types (`(1,)`
     /// and `(1.0,)`).
     pub(super) fn equal_in(&mut self, a: &Value, b: &Value, web: bool) -> bool {
+        self.compare(a, b, web) == Some(true)
+    }
+
+    /// Whether two constants are the same one, `None` when a value that is not
+    /// known decides it ([`Engine::compare_unknown`]).
+    fn compare(&mut self, a: &Value, b: &Value, web: bool) -> Option<bool> {
+        if a.state.unknown() || b.state.unknown() {
+            return self.compare_unknown(a, b);
+        }
         let numbers =
             |v: &Value| matches!(v.state, InstanceState::Int(_) | InstanceState::Double(_));
         let records = |v: &Value| matches!(v.state, InstanceState::Record { .. });
-        (a.ty == b.ty
+        let comparable = self.same_type(a, b)
             || self.both_functions(a, b)
-            || (web && ((numbers(a) && numbers(b)) || (records(a) && records(b)))))
-            && self.equal_states(&a.state, &b.state, web)
+            || (web && ((numbers(a) && numbers(b)) || (records(a) && records(b))));
+        if !comparable {
+            return Some(false);
+        }
+        self.compare_states(&a.state, &b.state, web)
     }
 
-    fn equal_states(&mut self, a: &InstanceState, b: &InstanceState, web: bool) -> bool {
-        // A value that is not known (an opaque constant from another library) is
-        // not provably equal to anything: two `CompileTimeErrorCode.X` coming
-        // from outside are not the same set element.
-        if a.unknown() || b.unknown() {
-            return false;
+    /// Whether all the pairs are the same: one that differs decides, and
+    /// without it one that is not known leaves the answer open.
+    fn compare_all<'v>(
+        &mut self,
+        pairs: impl Iterator<Item = (&'v Value, &'v Value)>,
+        web: bool,
+    ) -> Option<bool> {
+        let mut all = Some(true);
+        for (a, b) in pairs {
+            match self.compare(a, b, web) {
+                Some(true) => {}
+                Some(false) => return Some(false),
+                None => all = None,
+            }
         }
+        all
+    }
+
+    /// [`Engine::compare`] of two known states.
+    fn compare_states(&mut self, a: &InstanceState, b: &InstanceState, web: bool) -> Option<bool> {
         match (a, b) {
-            (InstanceState::Bool(x), InstanceState::Bool(y)) => x == y,
-            (InstanceState::Int(x), InstanceState::Int(y)) => x == y,
+            (InstanceState::Bool(x), InstanceState::Bool(y)) => Some(x == y),
+            (InstanceState::Int(x), InstanceState::Int(y)) => Some(x == y),
             (InstanceState::Double(x), InstanceState::Double(y)) => {
-                x.map(f64::to_bits) == y.map(f64::to_bits)
+                Some(x.map(f64::to_bits) == y.map(f64::to_bits))
             }
             (InstanceState::Int(Some(i)), InstanceState::Double(Some(d)))
             | (InstanceState::Double(Some(d)), InstanceState::Int(Some(i)))
                 if web =>
             {
-                (*i as f64).to_bits() == d.to_bits()
+                Some((*i as f64).to_bits() == d.to_bits())
             }
-            (InstanceState::Str(x), InstanceState::Str(y)) => x == y,
-            (InstanceState::Null { .. }, InstanceState::Null { .. }) => true,
-            (InstanceState::Symbol(x), InstanceState::Symbol(y)) => x == y,
+            (InstanceState::Str(x), InstanceState::Str(y)) => Some(x == y),
+            (InstanceState::Null { .. }, InstanceState::Null { .. }) => Some(true),
+            (InstanceState::Symbol(x), InstanceState::Symbol(y)) => Some(x == y),
             // The analyzer compares two types as written, whatever the names
             // of the type parameters; the CFE normalizes a constant type.
             (InstanceState::Type(Some(x)), InstanceState::Type(Some(y))) => {
-                if self.table.for_compile {
+                Some(if self.table.for_compile {
                     crate::ops::runtime_types_equal(*x, *y, self.table, self.core)
                 } else {
                     crate::ops::written_types_equal(*x, *y, self.table)
-                }
+                })
             }
             (
                 InstanceState::Function {
@@ -2274,20 +2384,38 @@ impl<'a> Engine<'a> {
                     args: q,
                     alias: t,
                 },
-            ) => x == y && s == t && self.same_instantiation(p.as_deref(), q.as_deref()),
+            ) => Some(x == y && s == t && self.same_instantiation(p.as_deref(), q.as_deref())),
             (InstanceState::List { elements: x, .. }, InstanceState::List { elements: y, .. })
             | (InstanceState::Set { elements: x, .. }, InstanceState::Set { elements: y, .. }) => {
-                x.len() == y.len()
-                    && x.iter()
-                        .zip(y.iter())
-                        .all(|(p, q)| self.equal_in(p, q, web))
+                if x.len() != y.len() {
+                    return Some(false);
+                }
+                self.compare_all(x.iter().zip(y.iter()), web)
             }
             (InstanceState::Map { entries: x, .. }, InstanceState::Map { entries: y, .. }) => {
-                x.len() == y.len()
-                    && x.iter().all(|(k, v)| {
-                        y.iter()
-                            .any(|(k2, v2)| self.equal_in(k, k2, web) && self.equal_in(v, v2, web))
-                    })
+                if x.len() != y.len() {
+                    return Some(false);
+                }
+                let mut all = Some(true);
+                for (k, v) in x.iter() {
+                    let mut found = Some(false);
+                    for (k2, v2) in y.iter() {
+                        match self.compare_all([(k, k2), (v, v2)].into_iter(), web) {
+                            Some(true) => {
+                                found = Some(true);
+                                break;
+                            }
+                            Some(false) => {}
+                            None => found = None,
+                        }
+                    }
+                    match found {
+                        Some(true) => {}
+                        Some(false) => return Some(false),
+                        None => all = None,
+                    }
+                }
+                all
             }
             (
                 InstanceState::Record {
@@ -2299,27 +2427,45 @@ impl<'a> Engine<'a> {
                     named: n2,
                 },
             ) => {
-                p1.len() == p2.len()
-                    && n1.len() == n2.len()
-                    && p1
-                        .iter()
-                        .zip(p2.iter())
-                        .all(|(a, b)| self.equal_in(a, b, web))
-                    && n1
-                        .iter()
-                        .all(|(n, v)| n2.iter().any(|(m, w)| m == n && self.equal_in(v, w, web)))
+                if p1.len() != p2.len() || n1.len() != n2.len() {
+                    return Some(false);
+                }
+                let mut pairs: Vec<(&Value, &Value)> = p1.iter().zip(p2.iter()).collect();
+                for (n, v) in n1.iter() {
+                    let Some((_, w)) = n2.iter().find(|(m, _)| m == n) else {
+                        return Some(false);
+                    };
+                    pairs.push((v, w));
+                }
+                self.compare_all(pairs.into_iter(), web)
             }
             (
                 InstanceState::Generic { fields: x, .. },
                 InstanceState::Generic { fields: y, .. },
             ) => {
-                x.len() == y.len()
-                    && x.iter().all(|(k, v)| {
-                        y.iter()
-                            .any(|(k2, v2)| k == k2 && self.equal_in(v, v2, web))
+                // Two constants of an enum are told apart by their position.
+                let index = |fields: &[(Field, Value)]| {
+                    fields.iter().find_map(|(f, v)| match (f, &v.state) {
+                        (Field::Index, InstanceState::Int(Some(i))) => Some(*i),
+                        _ => None,
                     })
+                };
+                if let (Some(i), Some(j)) = (index(x), index(y)) {
+                    return Some(i == j);
+                }
+                if x.len() != y.len() {
+                    return Some(false);
+                }
+                let mut pairs: Vec<(&Value, &Value)> = Vec::new();
+                for (k, v) in x.iter() {
+                    let Some((_, w)) = y.iter().find(|(k2, _)| k == k2) else {
+                        return Some(false);
+                    };
+                    pairs.push((v, w));
+                }
+                self.compare_all(pairs.into_iter(), web)
             }
-            _ => false,
+            _ => Some(false),
         }
     }
 
@@ -3565,7 +3711,10 @@ impl<'a> Engine<'a> {
             return Some(r);
         };
         if !self.the_inferred.contains(&lib) {
-            let r = Constant::Value(self.unknown(var_type));
+            // Not known, but the same constant as itself.
+            let mut x = self.unknown(var_type);
+            x.variable = var.const_.then_some(v);
+            let r = Constant::Value(x);
             self.vars.insert(v, VarState::Ready(r.clone()));
             return Some(r);
         }
@@ -3605,6 +3754,8 @@ impl<'a> Engine<'a> {
         }
         if let Constant::Value(x) = &mut r
             && const_
+            // An unknown value keeps the constant that it came from.
+            && !(x.state.unknown() && x.variable.is_some())
         {
             x.variable = Some(v);
         }

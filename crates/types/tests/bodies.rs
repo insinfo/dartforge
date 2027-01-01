@@ -3762,6 +3762,59 @@ fn type_literals_with_arguments_have_their_own_value() {
 }
 
 #[test]
+fn a_constant_that_is_not_known_is_neither_equal_nor_different() {
+    // The evaluator does not know the constants of the SDK (`Duration.zero`,
+    // `utf8`): what depends on one of them stays open.
+    let declarations = "import 'dart:convert';
+        class W { final Object? a; const W(this.a); }
+        enum Pace {
+          none(Duration.zero), slow(Duration(seconds: 1));
+          final Duration length;
+          const Pace(this.length);
+        }
+        class Move {
+          final Pace pace;
+          const Move(this.pace) : assert(pace == Pace.none);
+        }
+        class Coded {
+          final Object w;
+          const Coded(this.w) : assert(identical(w, const W(utf8)));
+        }
+        class Listed {
+          final Object w;
+          const Listed(this.w) : assert(!identical(w, const [Duration.zero]));
+        }";
+    let accepted = format!(
+        "{declarations}
+        void main() {{
+          print(const Move(Pace.none));
+          print(const Coded(W(utf8)));
+          print(const Listed([Duration(seconds: 1)]));
+          print(const {{W(utf8), W(latin1), W(1), Pace.none, Pace.slow}});
+          print(const {{utf8, latin1}});
+        }}"
+    );
+    let Some(diags) = constant_diagnostics_of(&accepted) else {
+        return;
+    };
+    assert!(diags.is_empty(), "{diags:?}");
+    for (refused, code) in [
+        ("const Move(Pace.slow)", "const_eval_throws_exception"),
+        ("const Coded(W(1))", "const_eval_throws_exception"),
+        (
+            "const {Pace.none, Pace.none}",
+            "equal_elements_in_const_set",
+        ),
+        ("const {W(utf8), W(utf8)}", "equal_elements_in_const_set"),
+        ("const {utf8, utf8}", "equal_elements_in_const_set"),
+    ] {
+        let source = format!("{declarations} void main() {{ print({refused}); }}");
+        let diags = constant_diagnostics_of(&source).unwrap();
+        assert!(code_names(&diags).contains(&code), "{refused}: {diags:?}");
+    }
+}
+
+#[test]
 fn local_annotation_arguments_are_implicit_constant_creations() {
     // `@C(C(42))` on a local: the argument is resolved as a creation in the
     // annotation's constant context, not a method invocation.
