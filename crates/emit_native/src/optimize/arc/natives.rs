@@ -260,7 +260,11 @@ pub(super) fn prepare(f: &mut Function) -> Result<(), String> {
         }
         // A runtime function that returns a live object without a code
         // owner: the generic Owned thunk (native scope, guard, retain).
-        if *ret_ty == Type::Ref && generic_owned(name) && super::contract(name).is_err() {
+        if *ret_ty == Type::Ref
+            && generic_owned(name)
+            && super::contract(name)
+                .is_ok_and(|c| c.result == dartforge_runtime::ownership::ResultMode::Unowned)
+        {
             if *ty != Type::Ref
                 || args.iter().any(|(_, t)| {
                     !matches!(
@@ -881,13 +885,13 @@ mod tests {
             let native = if case == 1 {
                 // An argument without a representation in the thunk: rejected.
                 rt(
-                    "dartforge_native_X_y",
+                    "dartforge_native_Float32x4_scale",
                     vec![(Operand::Val(ValueId(0)), Type::Ptr)],
                     Type::Ref,
                 )
             } else {
                 rt(
-                    "dartforge_native_X_y",
+                    "dartforge_native_Float32x4_scale",
                     vec![
                         (Operand::Val(ValueId(0)), Type::Ref),
                         (Operand::Constant(Constant::Double(1.5)), Type::F64),
@@ -979,8 +983,10 @@ mod tests {
                         "{ir}"
                     );
                     assert!(ir.contains("define internal i64 @df.arc.owned.dartforge_typed_new(i64 %a0, i64 %a1, i64 %a2)"));
-                    assert!(ir.contains("define internal i64 @df.arc.owned.dartforge_native_X_y(i64 %a0, double %a1)"));
-                    assert!(ir.contains("declare i64 @dartforge_native_X_y(i64, double)"));
+                    assert!(ir.contains("define internal i64 @df.arc.owned.dartforge_native_Float32x4_scale(i64 %a0, double %a1)"));
+                    assert!(
+                        ir.contains("declare i64 @dartforge_native_Float32x4_scale(i64, double)")
+                    );
                     assert_eq!(prepare_arc_dart_module(&mut m, &mut plans).unwrap(), (0, 0));
                 }
                 2 => {
