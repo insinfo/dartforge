@@ -5,6 +5,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
 fn assert_program(program: &str, expected: &str) {
+    run_program(program, expected, true);
+}
+
+/// `of_the_vm`: the VM prints `expected` too (not for a valid program that its
+/// front end refuses).
+fn run_program(program: &str, expected: &str, of_the_vm: bool) {
     let directory = std::env::temp_dir().join(format!(
         "dartforge-language-regression-{}-{}-{}",
         std::process::id(),
@@ -17,16 +23,18 @@ fn assert_program(program: &str, expected: &str) {
     std::fs::create_dir(&directory).unwrap();
     let source = directory.join("main.dart");
     std::fs::write(&source, program).unwrap();
-    let vm = Command::new("dart").arg(&source).output().unwrap();
-    assert!(
-        vm.status.success(),
-        "{}",
-        String::from_utf8_lossy(&vm.stderr)
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&vm.stdout).replace("\r\n", "\n"),
-        expected
-    );
+    if of_the_vm {
+        let vm = Command::new("dart").arg(&source).output().unwrap();
+        assert!(
+            vm.status.success(),
+            "{}",
+            String::from_utf8_lossy(&vm.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&vm.stdout).replace("\r\n", "\n"),
+            expected
+        );
+    }
     let compiler = std::env::var_os("DARTFORGE_JSPROD")
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_dartforge-jsprod").into());
     for level in ["-O1", "-O2"] {
@@ -699,5 +707,15 @@ void main() {
 }
 "#,
         "local constants ok\n",
+    );
+}
+
+#[test]
+#[ignore = "requires the Dart 3.6.2 SDK and Node"]
+fn a_redirecting_factory_takes_the_arguments_of_an_alias() {
+    run_program(
+        include_str!("../../emit_js/tests/programs/redirect_alias_arguments.dart"),
+        "Sub<int, void>\nSub<String, void>\nSub<int, List<int>>\nSub<Never, String>\ntrue\nfalse\n",
+        false,
     );
 }

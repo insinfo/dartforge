@@ -7,6 +7,7 @@
 //! in the resolved packages — once per session.
 //! Without a stage, `Session.stages` is empty and the cost per edit is that of
 //! iterating over an empty `Vec`.
+use dartforge_build::on_disk::WithoutEngine;
 use dartforge_build::query::{Digest, Query, SemanticDb};
 use dartforge_build::{Demand, Engine, EngineOptions, EngineReport, UpdateContext};
 use dartforge_elements::generated::{Generation, key};
@@ -72,17 +73,31 @@ pub struct BuildStage {
     sources: Mutex<HashMap<String, Digest>>,
 }
 
-/// Detects and builds the build engine stage. `None` = the project uses no
-/// builders (nothing is read besides `package_config.json`).
-pub fn build_stage(input: &Path, packages: Option<&Path>) -> Option<Result<BuildStage, String>> {
-    let path = packages
+/// What the project of a session has to generate sources with.
+pub enum BuildSupport {
+    /// It uses no builders (nothing is read besides `package_config.json`).
+    Unused,
+    Stage(Box<BuildStage>),
+    /// Its package list is not complete: the generated files are those on the
+    /// disk, as for the compile commands.
+    Without(Box<WithoutEngine>),
+}
+
+/// Detects and builds the build engine stage.
+///
+/// # Errors
+/// The project's build configuration is invalid.
+pub fn build_stage(input: &Path, packages: Option<&Path>) -> Result<BuildSupport, String> {
+    use dartforge_elements::config::PackageConfig;
+    let project = packages
         .map(Path::to_path_buf)
-        .or_else(|| dartforge_elements::config::PackageConfig::discover(input))?;
-    let cfg = dartforge_elements::config::PackageConfig::load(&path).ok()?;
-    if !dartforge_build::detect(&cfg) {
-        return None;
-    }
-    let root = dartforge_build::package_root(input)?;
+        .or_else(|| PackageConfig::discover(input))
+        .and_then(|path| Some((PackageConfig::load(&path).ok()?, path)))
+        .filter(|(cfg, _)| dartforge_build::detect(cfg))
+        .and_then(|(cfg, path)| Some((dartforge_build::package_root(input)?, cfg, path)));
+    let Some((root, cfg, path)) = project else {
+        return Ok(BuildSupport::Unused);
+    };
     // The state saved across processes (§4.1 of BUILD-MOTOR.md), only when
     // the user asks for it (`DARTFORGE_BUILD_STATE=1`): the session starts
     // from the actions that are still valid.
@@ -90,20 +105,23 @@ pub fn build_stage(input: &Path, packages: Option<&Path>) -> Option<Result<Build
         persist: dartforge_build::persistence::requested_in_env(),
         ..EngineOptions::default()
     };
-    Some(
-        Engine::new(&root, &cfg, options)
-            .map(|mut m| {
-                // Dart builders on the VM only when asked for (DARTFORGE_BUILD_DART).
-                dartforge_build::vm::attach_from_env(&mut m, &path);
-                m
-            })
-            .map(|m| BuildStage {
-                root: root.clone(),
-                expected: m.expected_outputs().clone(),
-                engine: Arc::new(Mutex::new(m)),
-                sources: Mutex::new(HashMap::new()),
-            }),
-    )
+    let mut engine = match Engine::new(&root, &cfg, options.clone()) {
+        Ok(engine) => engine,
+        Err(error) => {
+            return match WithoutEngine::new(&root, &cfg, &options)? {
+                Some(without) => Ok(BuildSupport::Without(Box::new(without))),
+                None => Err(error),
+            };
+        }
+    };
+    // Dart builders on the VM only when asked for (DARTFORGE_BUILD_DART).
+    dartforge_build::vm::attach_from_env(&mut engine, &path);
+    Ok(BuildSupport::Stage(Box::new(BuildStage {
+        root,
+        expected: engine.expected_outputs().clone(),
+        engine: Arc::new(Mutex::new(engine)),
+        sources: Mutex::new(HashMap::new()),
+    })))
 }
 
 impl BuildStage {

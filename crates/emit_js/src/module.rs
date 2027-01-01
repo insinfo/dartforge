@@ -2862,29 +2862,13 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                                     .iter()
                                     .map(|p| p.id)
                                     .collect();
-                                let mut defaults: Vec<Ty> = Vec::new();
-                                for tp in &own {
-                                    let map: HashMap<u32, Ty> = own
-                                        .iter()
-                                        .zip(
-                                            defaults
-                                                .iter()
-                                                .cloned()
-                                                .chain(std::iter::repeat(Ty::Dynamic)),
-                                        )
-                                        .map(|(q, d)| (q.id, d))
-                                        .collect();
-                                    let bound = tp.bound.subst(&map);
+                                let mut defaults = ctx.default_type_args(&own);
+                                for d in &mut defaults {
                                     let mut free = Vec::new();
-                                    bound.collect_params(&mut free);
-                                    let d = if crate::own_sdk::is_top(ctx, &bound)
-                                        || free.iter().any(|id| !class_ids.contains(id))
-                                    {
-                                        Ty::Dynamic
-                                    } else {
-                                        bound
-                                    };
-                                    defaults.push(d);
+                                    d.collect_params(&mut free);
+                                    if free.iter().any(|id| !class_ids.contains(id)) {
+                                        *d = Ty::Dynamic;
+                                    }
                                 }
                                 generic_methods.push((jsname.clone(), defaults));
                             }
@@ -3067,19 +3051,15 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     // and dynamic calls read them).
                     let data = &ctx.outline.functions[fid.0 as usize];
                     if !data.type_params.is_empty() {
-                        let defaults = data
+                        let own: Vec<_> = data
                             .type_params
                             .iter()
-                            .map(|p| {
-                                // An unbounded parameter defaults to `dynamic`.
-                                let bound = *ctx.ty_param_of(*p).bound;
-                                if bound.mentions_params() || crate::own_sdk::is_top(ctx, &bound) {
-                                    Ty::Dynamic
-                                } else {
-                                    bound
-                                }
-                            })
+                            .map(|p| ctx.ty_param_of(*p))
                             .collect();
+                        let mut defaults = ctx.default_type_args(&own);
+                        for d in defaults.iter_mut().filter(|d| d.mentions_params()) {
+                            *d = Ty::Dynamic;
+                        }
                         generic_methods.push((jsname.clone(), defaults));
                     }
                     if natives.contains(&name) {
@@ -3411,11 +3391,11 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 if let Ty::Fn { type_params, .. } = &ty
                     && !type_params.is_empty()
                 {
-                    let bounds: Vec<_> = type_params
-                        .iter()
-                        .map(|p| (p.id, (*p.bound).clone()))
-                        .collect();
-                    generic_methods.push((jsname.clone(), ctx.bounds_instantiation(&bounds)));
+                    let mut defaults = ctx.default_type_args(type_params);
+                    for d in defaults.iter_mut().filter(|d| d.mentions_params()) {
+                        *d = Ty::Dynamic;
+                    }
+                    generic_methods.push((jsname.clone(), defaults));
                 }
                 method_sigs.push((jsname, ty));
             } else {
@@ -6425,8 +6405,10 @@ fn emit_factory(
             return;
         }
         // Redirection: direct calls already resolve the target; the body forwards
-        // to serve the tear-offs (`C.new` as a value).
-        let body = match fid.and_then(|f| e.factory_redirect_target_type(f)) {
+        // to serve the tear-offs (`C.new` as a value) and the calls of a factory
+        // that redirects to a deferred library.
+        let check = e.redirect_check(redirect);
+        let body = match fid.and_then(|f| e.factory_body_target(f)) {
             Some((tclass, tname, is_target_factory, target_ty)) => {
                 let tref = e.class_ref(tclass);
                 let tjs = if tname.is_empty() {
@@ -6450,7 +6432,7 @@ fn emit_factory(
         let mut ps = params.clone();
         ps.push("...args".into());
         cw.line(&format!(
-            "static {}({}) {{ {body} }}",
+            "static {}({}) {{ {check}{body} }}",
             js::prop_key(&name),
             ps.join(", ")
         ));

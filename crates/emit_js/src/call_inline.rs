@@ -399,14 +399,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             let Some(at) = self.common_type(a.value) else {
                 return why("a-type", self.ctx, fid);
             };
-            if at.is_dynamic() || !self.ctx.is_subtype(&at, t) {
+            if at.is_dynamic() || !self.ctx.proves_subtype(&at, t) {
                 return why("a4", self.ctx, fid);
             }
         }
         let mut emitted = Vec::new();
         for (a, t) in arguments.args.iter().zip(&declared) {
             let (js, at) = self.emit_expr(a.value, Some(t));
-            let ty = if !at.is_dynamic() && self.ctx.is_subtype(&at, t) {
+            let ty = if !at.is_dynamic() && self.ctx.proves_subtype(&at, t) {
                 at
             } else {
                 t.clone()
@@ -539,7 +539,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let bool_ty = self.ctx.t_bool();
         let fits = |e: &Self, x: ExprId, t: &Ty| {
             e.common_type(x)
-                .is_some_and(|xt| !xt.is_dynamic() && e.ctx.is_subtype(&xt, t))
+                .is_some_and(|xt| !xt.is_dynamic() && e.ctx.proves_subtype(&xt, t))
         };
         let typed =
             body.guards.iter().all(|g| fits(self, g.0, &bool_ty)) && fits(self, body.result, &ret);

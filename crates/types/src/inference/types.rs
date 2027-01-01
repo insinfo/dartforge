@@ -202,118 +202,89 @@ impl<'a> BodyInferrer<'a> {
         }
     }
 
-    /// `flatten(T)` (specification, "Function Expressions"; the analyzer's
-    /// `TypeSystemImpl.flatten`, through the future type that `T` derives).
+    /// `flatten(T)` (specification, "Function Expressions"; the CFE's
+    /// `TypeEnvironment.flatten`): the type of `await e` with `e` of type `T`.
     pub(crate) fn flatten(&mut self, t: TypeId) -> TypeId {
-        let ty = self.table.get(t).clone();
-        match ty {
-            Type::Dynamic | Type::Void => t,
-            // `flatten(S?) = flatten(S)?`.
-            _ if ty.is_declared_nullable() => {
-                let s = self.non_null(t);
-                let f = self.flatten(s);
-                self.nullable(f)
-            }
-            // `X & S`: through the future type of `S`, else `flatten(X)`.
-            Type::Intersection { param, bound } => match self.future_type(bound) {
-                Some(f) => self.flatten(f),
-                None => {
-                    let x = self.table.intern(Type::TypeParameter {
-                        param,
-                        nullable: false,
-                    });
-                    self.flatten(x)
-                }
-            },
+        self.flatten_and_future(t).0
+    }
+
+    /// [`Self::flatten`] and the future type it came through.
+    fn flatten_and_future(&mut self, t: TypeId) -> (TypeId, Option<TypeId>) {
+        // `X & S`: through the future type of `S`, else `flatten(X)`.
+        let f = match *self.table.get(t) {
+            Type::Intersection {
+                param,
+                bound,
+                nullable,
+            } => self.derived_future_type(bound, 0).or_else(|| {
+                let x = self.table.intern(Type::TypeParameter { param, nullable });
+                self.derived_future_type(x, 0)
+            }),
+            _ => self.derived_future_type(t, 0),
+        };
+        let (arg, nullable) = match f.map(|f| self.table.get(f)) {
+            Some(Type::FutureOr { arg, nullable }) => (*arg, *nullable),
+            Some(Type::Interface { args, nullable, .. }) => (args[0], *nullable),
             _ => {
-                let Some(f) = self.future_type(t) else {
-                    return t;
-                };
-                match self.table.get(f).clone() {
-                    Type::FutureOr { arg, nullable } => {
-                        if nullable {
-                            self.nullable(arg)
-                        } else {
-                            arg
-                        }
-                    }
-                    Type::Interface {
-                        class,
-                        args,
-                        nullable,
-                    } if Some(class) == self.core.future_class && args.len() == 1 => {
-                        if nullable {
-                            self.nullable(args[0])
-                        } else {
-                            args[0]
-                        }
-                    }
+                let t = match *self.table.get(t) {
+                    Type::Intersection {
+                        param, nullable, ..
+                    } => self.table.intern(Type::TypeParameter { param, nullable }),
                     _ => t,
-                }
+                };
+                return (t, None);
             }
-        }
+        };
+        (if nullable { self.nullable(arg) } else { arg }, f)
     }
 
-    /// The future type that `t` derives (the analyzer's
-    /// `TypeSystemImpl.futureType`): `Future<U>` among the superinterfaces of
-    /// a non-nullable type, else `FutureOr<U>`, `Future<U>?` or `FutureOr<U>?`
-    /// through the bounds.
-    fn future_type(&mut self, t: TypeId) -> Option<TypeId> {
-        if !self.table.get(t).is_declared_nullable()
-            && let Some(f) = self.instance_of_future(t, 0)
-        {
-            return Some(f);
-        }
-        self.future_type_of_bounded(t, 0)
+    /// The type of the value of `await e`, with `e` of type `t`, and whether the
+    /// value of `e` must be tested before it is awaited: the CFE's
+    /// `AwaitExpression.runtimeCheckType`, `Future<flatten(t)>`. `Object o =
+    /// Future<Object?>.value()` is not awaited, for it is no `Future<Object>`. No test
+    /// is needed when every future in `t` is one of that type, nor for the
+    /// classes that no future implements.
+    pub(crate) fn await_type(&mut self, t: TypeId) -> (TypeId, bool) {
+        let (flat, future) = self.flatten_and_future(t);
+        let tested = !matches!(
+            future.map(|f| self.table.get(f)),
+            Some(Type::Interface { .. })
+        ) && !bounds::is_top(flat, &self.env())
+            && !matches!(self.table.get(t), Type::Interface { class, .. } if {
+                let c = self.core;
+                [c.int_class, c.double_class, c.num_class, c.bool_class, c.string_class].contains(&Some(*class))
+            });
+        (flat, tested)
     }
 
-    /// `T.asInstanceOf(Future)` in the analyzer: `Future<U>` itself (with its
-    /// nullability), a superinterface `Future<U>`, or that of the bound of a
-    /// type variable.
-    fn instance_of_future(&mut self, t: TypeId, depth: u32) -> Option<TypeId> {
-        if depth > 64 {
+    /// The future type that `t` derives (`tests/language/async/derive_future_type_test`):
+    /// `Future<U>` for an interface or extension type with that superinterface,
+    /// `FutureOr<U>` itself, the one of the bound for a type variable, and `F?` for
+    /// `S?` when `S` derives `F` — also in the bounds: `X extends Y?` with `Y extends
+    /// Future<int>` derives `Future<int>?`. Chains of bounds are as long as the
+    /// program declares them; the limit only stops the cyclic ones, which are errors.
+    fn derived_future_type(&mut self, t: TypeId, depth: u32) -> Option<TypeId> {
+        if depth > 1000 {
             return None;
         }
-        let future = self.core.future_class?;
-        match self.table.get(t).clone() {
-            Type::Interface { class, args, .. } if class == future && args.len() == 1 => Some(t),
+        let ty = self.table.get(t).clone();
+        if ty.is_declared_nullable() {
+            let s = self.non_null(t);
+            let f = self.derived_future_type(s, depth + 1)?;
+            return Some(self.nullable(f));
+        }
+        match ty {
+            Type::FutureOr { .. } => Some(t),
             Type::Interface { .. } | Type::ExtensionType { .. } => {
-                let args = self.as_instance_of(t, Some(future))?;
-                let arg = *args.first()?;
+                let future = self.core.future_class;
+                let arg = *self.as_instance_of(t, future)?.first()?;
                 Some(self.future(arg))
             }
             Type::TypeParameter { param, .. } if param != self.core.unknown_param => {
-                let b = self.table.param(param).bound;
-                self.instance_of_future(b, depth + 1)
+                let bound = self.table.param(param).bound;
+                self.derived_future_type(bound, depth + 1)
             }
-            Type::Intersection { bound, .. } => self.instance_of_future(bound, depth + 1),
-            _ => None,
-        }
-    }
-
-    /// `_futureTypeOfBounded` (analyzer `type_system.dart`): `FutureOr<U>`,
-    /// `Future<U>?` or `FutureOr<U>?`, also through the bound and then the
-    /// promoted bound of a type variable.
-    fn future_type_of_bounded(&mut self, t: TypeId, depth: u32) -> Option<TypeId> {
-        if depth > 64 {
-            return None;
-        }
-        match self.table.get(t).clone() {
-            Type::FutureOr { .. } => Some(t),
-            Type::Interface {
-                class,
-                nullable: true,
-                ..
-            } if Some(class) == self.core.future_class => Some(t),
-            Type::TypeParameter { param, .. } if param != self.core.unknown_param => {
-                let b = self.table.param(param).bound;
-                self.future_type_of_bounded(b, depth + 1)
-            }
-            Type::Intersection { param, bound } => {
-                let b = self.table.param(param).bound;
-                self.future_type_of_bounded(b, depth + 1)
-                    .or_else(|| self.future_type_of_bounded(bound, depth + 1))
-            }
+            Type::Intersection { bound, .. } => self.derived_future_type(bound, depth + 1),
             _ => None,
         }
     }
@@ -668,12 +639,10 @@ impl<'a> BodyInferrer<'a> {
                     }
                 }
                 if name.len() == 2
-                    && crate::resolve::core_through_prefix(
-                        self.program,
-                        unit,
-                        name[0].sym,
-                        name[1].sym,
-                    )
+                    && matches!(self.interner.resolve(name[1].sym), "dynamic" | "Never")
+                    && self
+                        .program
+                        .core_type_visible(unit, Some(name[0].sym), name[1].sym)
                 {
                     if self.interner.lookup("dynamic") == Some(name[1].sym) {
                         return self.core.dynamic_;
@@ -742,28 +711,18 @@ impl<'a> BodyInferrer<'a> {
                         self.warning_units.push(self.current_unit);
                         return self.table.invalid(self.core.dynamic_);
                     }
-                    if matches!(self.interner.resolve(sym), "dynamic" | "Never")
-                        && self
-                            .program
-                            .lookup_in_unit(unit, sym)
+                    let core_type = matches!(self.interner.resolve(sym), "dynamic" | "Never")
+                        && (self.program.lookup_in_unit(unit, sym))
                             .and_then(|b| b.getter)
                             .is_none()
-                        && !args.is_empty()
-                    {
+                        && self.program.core_type_visible(unit, None, sym);
+                    if core_type && !args.is_empty() {
                         self.report_type_arguments(&text, 0, args.len(), span);
                     }
                     match self.interner.resolve(sym) {
-                        "dynamic" if self.program.lookup_in_unit(unit, sym).is_none() => {
-                            return self.core.dynamic_;
-                        }
+                        "dynamic" if core_type => return self.core.dynamic_,
                         "void" => return self.core.void_,
-                        "Never"
-                            if self
-                                .program
-                                .lookup_in_unit(unit, sym)
-                                .and_then(|b| b.getter)
-                                .is_none() =>
-                        {
+                        "Never" if core_type => {
                             return if is_nullable {
                                 self.table.decorate(
                                     self.core.null,
@@ -804,6 +763,10 @@ impl<'a> BodyInferrer<'a> {
                         self.resolve_annotation(unit, lib, a, scope)
                     })
                     .collect();
+                if binding.is_some_and(|b| b.ambiguous) {
+                    super::expr::ambiguous_written_type(self, unit, name);
+                    return self.table.invalid(self.core.dynamic_);
+                }
                 // How many parameters the named type declares (for the number of
                 // written arguments).
                 let n_params = match binding.and_then(|b| b.getter) {
@@ -869,33 +832,14 @@ impl<'a> BodyInferrer<'a> {
                         )
                     }
                     _ => {
-                        let the_name = self.interner.resolve(name[name.len() - 1].sym);
-                        match the_name {
-                            "dynamic" if name.len() == 1 => return self.core.dynamic_,
-                            "Never" if name.len() == 1 => {
-                                return if is_nullable {
-                                    self.table.decorate(
-                                        self.core.null,
-                                        crate::table::DisplayDecoration::NeverNullable,
-                                    )
-                                } else {
-                                    self.core.never
-                                };
-                            }
-                            "Null" if name.len() == 1 => return self.core.null,
-                            _ => {
-                                // A name that does not resolve to a type (`NamedTypeResolver`); a
-                                // synthetic recovery name (without width) and an ambiguous reference
-                                // (reported separately) are left out.
-                                let ambiguous = binding.is_some_and(|b| b.ambiguous);
-                                if range.start != range.end && !ambiguous {
-                                    let found = binding.is_some_and(|b| b.getter.is_some());
-                                    self.report_type_name(context, found, &text, range);
-                                }
-                                // The recovery type: `InvalidType`.
-                                self.table.invalid(self.core.dynamic_)
-                            }
+                        // A name that does not resolve to a type (`NamedTypeResolver`); a
+                        // synthetic recovery name (without width) is left out.
+                        if range.start != range.end {
+                            let found = binding.is_some_and(|b| b.getter.is_some());
+                            self.report_type_name(context, found, &text, range);
                         }
+                        // The recovery type: `InvalidType`.
+                        self.table.invalid(self.core.dynamic_)
                     }
                 }
             }
