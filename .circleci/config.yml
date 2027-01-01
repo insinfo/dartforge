@@ -195,6 +195,19 @@ jobs:
           name: The programs of the change against the VM
           no_output_timeout: 30m
           command: bash scripts/short-corpus.sh
+      - run:
+          name: The changed files of the SDK have no new diagnostic
+          when: always
+          no_output_timeout: 30m
+          command: |
+            t() { DARTFORGE_DART_SDK=$1 DART_SDK=$1 DARTFORGE_SDK_LIB=$1/lib cargo test --locked --release -p dartforge-emit-js --test changed_sdk -- --include-ignored; }
+            bad=0
+            echo "== SDK 3.6.2"; t /opt/dart-sdk || bad=1
+            curl -sSfL -o /tmp/dart314.zip https://storage.googleapis.com/dart-archive/channels/stable/release/3.14.5/sdk/dartsdk-linux-x64-release.zip
+            mkdir -p /tmp/dart314; unzip -q /tmp/dart314.zip -d /tmp/dart314
+            echo "== SDK 3.14.5"; t /tmp/dart314/dart-sdk > /tmp/out.txt 2>&1 || true
+            bash scripts/changed-sdk-known.sh /tmp/out.txt scripts/changed-sdk-known.txt || bad=1
+            exit $bad
       - store_artifacts:
           path: short-reports
 
