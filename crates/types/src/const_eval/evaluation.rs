@@ -6368,7 +6368,12 @@ impl<'a> Engine<'a> {
                 let written = self.outline.classes.get(k.0 as usize);
                 let mut super_type =
                     (written.and_then(|d| d.supertype)).unwrap_or(self.core.dynamic_);
-                let through = (owner != sup).then_some(sup);
+                // The class that the `with` of `k` makes, or a named mixin application.
+                let through = if !cls.mixin_classes.is_empty() {
+                    Some(self.last_application(k))
+                } else {
+                    (owner != sup).then(|| self.last_application(sup))
+                };
                 if owner != sup {
                     let hierarchy = &self.outline.hierarchy;
                     super_type = hierarchy

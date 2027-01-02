@@ -26,18 +26,47 @@ use dartforge_elements::model::{
 };
 use dartforge_frontend::ast::{
     self, CollectionElement, DeclKind, DirectiveKind, ExprId, ExprKind, ForInTarget, MemberKind,
-    PatternKind, StmtId, StmtKind,
+    PatternKind, StmtId, StmtKind, TypeKind,
 };
 use dartforge_intern::SymbolId;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
+/// A class that a `with` makes: the class that writes it, and how many of its mixins it
+/// has. With all of them, `class N = A with M;` is `N` itself.
+pub(super) type Application = (ClassId, usize);
+
+/// Whether the written type `t` has a name that `named` says: the last name alone, whatever
+/// it refers to (`usesTypeParameters`, 3.14.5 `named_type_builder.dart:1155` and
+/// `function_type_builder.dart:445`).
+fn names_one(a: &ast::Ast, t: ast::TypeId, named: &dyn Fn(SymbolId) -> bool) -> bool {
+    let of = |t: ast::TypeId| names_one(a, t, named);
+    match &a.ty(t).kind {
+        TypeKind::Named { name, args } => {
+            name.last().is_some_and(|n| named(n.sym)) || args.iter().any(|&t| of(t))
+        }
+        TypeKind::Function {
+            return_type,
+            type_params,
+            parameters,
+        } => {
+            let bounds = type_params.iter().filter_map(|p| p.bound);
+            let of_parameters = parameters.iter().filter_map(|p| p.ty);
+            of_parameters.chain(bounds).chain(*return_type).any(of)
+        }
+        TypeKind::Record { positional, named } => {
+            (positional.iter().chain(named.iter().map(|(_, t)| t))).any(|&t| of(t))
+        }
+        TypeKind::Void => false,
+    }
+}
+
 /// The copy of a default value in another constructor: the front end gives its own to
 /// each constructor that a mixin application forwards, and to each `super.x`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Copied {
-    application: Option<ClassId>,
+    application: Option<Application>,
     constructor: FunctionElementId,
 }
 
@@ -97,7 +126,7 @@ pub(super) struct Replay {
     circular: Option<(UnitId, Span)>,
     /// What the next constructor call creates: the mixin application through which it
     /// runs, if any. Without it, the type of the creation says it.
-    through: Option<Option<ClassId>>,
+    through: Option<Option<Application>>,
     /// The constructors under way, each with how many nodes were when it started: one
     /// that starts again without a new node redirects to itself.
     calls: Vec<(FunctionElementId, usize)>,
@@ -303,24 +332,43 @@ impl<'a> Engine<'a> {
     }
 
     /// The next constructor call runs through `application`, or through none.
-    pub(super) fn replay_through(&mut self, application: Option<ClassId>) {
+    pub(super) fn replay_through(&mut self, application: Option<Application>) {
         if let Some(replay) = &mut self.replay {
             replay.through = Some(application);
         }
     }
 
     /// Takes what [`Engine::replay_through`] said.
-    pub(super) fn taken_through(&mut self) -> Option<Option<ClassId>> {
+    pub(super) fn taken_through(&mut self) -> Option<Option<Application>> {
         self.replay.as_mut()?.through.take()
     }
 
     /// The mixin application that a creation of a `typ` by a constructor of `k` goes
     /// through.
-    pub(super) fn application_of(&self, typ: TypeId, k: ClassId) -> Option<ClassId> {
+    pub(super) fn application_of(&self, typ: TypeId, k: ClassId) -> Option<Application> {
         match self.table.get(typ) {
-            Type::Interface { class, .. } if *class != k => Some(*class),
+            Type::Interface { class, .. } if *class != k => Some(self.last_application(*class)),
             _ => None,
         }
+    }
+
+    /// The application of every mixin that the `with` of `k` writes.
+    pub(super) fn last_application(&self, k: ClassId) -> Application {
+        (k, self.program.class(k).mixin_classes.len())
+    }
+
+    /// Whether the class of an application has type parameters: those of the class that
+    /// writes it, when what it is made of names one (`_applyMixins`, 3.14.5
+    /// `source_class_builder.dart:2412`).
+    fn application_is_generic(&self, (k, mixins): Application) -> bool {
+        let class = self.program.class(k);
+        if class.kind == ClassKind::MixinApplication && mixins == class.mixin_classes.len() {
+            return !class.type_params.is_empty();
+        }
+        let named = |name: SymbolId| class.type_params.iter().any(|p| p.name == name);
+        let mixins = class.mixins.iter().take(mixins);
+        let mut made_of = class.supertype.iter().chain(mixins);
+        made_of.any(|&(u, t)| names_one(self.ast(u), t, &named))
     }
 
     /// Whether the constructor `f` can start: always, unless it redirects to itself.
@@ -340,7 +388,7 @@ impl<'a> Engine<'a> {
         &mut self,
         f: FunctionElementId,
         k: ClassId,
-        through: Option<ClassId>,
+        through: Option<Application>,
         positional: usize,
         named: impl Fn(SymbolId) -> bool,
     ) -> HashMap<usize, Option<Value>> {
@@ -353,9 +401,12 @@ impl<'a> Engine<'a> {
             return defaults;
         };
         let lib = program.function(f).library;
-        let class = program.class(through.unwrap_or(k));
+        let class = program.class(k);
         let nested = class.kind == ClassKind::ExtensionType;
-        let mut names = !class.type_params.is_empty();
+        let mut names = match through {
+            Some(application) => self.application_is_generic(application),
+            None => !class.type_params.is_empty(),
+        };
         let mut given = 0;
         for (i, p) in constructor.parameters.iter().enumerate() {
             let has_argument = if p.kind == ast::ParameterKind::Named {
@@ -746,7 +797,8 @@ impl<'a> Roots<'_, 'a> {
             if let Some(k) = class
                 && program.class(k).kind == ClassKind::MixinApplication
             {
-                self.forwarded(k, (u, self.m.declaration_name(k).map_or(d.span, |x| x.1)));
+                let at = (u, self.m.declaration_name(k).map_or(d.span, |x| x.1));
+                self.forwarded(self.m.last_application(k), at);
             }
             self.functions(members, |k| k.factory);
         }
@@ -755,30 +807,24 @@ impl<'a> Roots<'_, 'a> {
         }
     }
 
-    /// The classes that the `with` of `class` makes.
+    /// The classes without a name that the `with` of `class` makes, one for each mixin.
     fn applications_of(&mut self, class: Option<ClassId>, at: (UnitId, Span)) {
-        let program = self.m.program;
-        let above = |k: ClassId| {
-            (program.class(k).supertype_class).filter(|&s| {
-                let s = program.class(s);
-                s.kind == ClassKind::MixinApplication && s.decl.is_none()
-            })
+        let Some(k) = class else {
+            return;
         };
-        let mut applications: Vec<ClassId> = Vec::new();
-        let mut next = class.and_then(above);
-        while let Some(k) = next.filter(|k| !applications.contains(k)) {
-            applications.push(k);
-            next = above(k);
-        }
-        for k in applications.into_iter().rev() {
-            self.forwarded(k, at);
+        let class = self.m.program.class(k);
+        // The last one of `class N = A with M;` is `N`.
+        let named = usize::from(class.kind == ClassKind::MixinApplication);
+        for mixins in 1..=class.mixin_classes.len().saturating_sub(named) {
+            self.forwarded((k, mixins), at);
         }
     }
 
-    /// The defaults that the constructors forwarded by the mixin application `k` copy.
-    fn forwarded(&mut self, k: ClassId, at: (UnitId, Span)) {
+    /// The defaults that the constructors forwarded by `application` copy.
+    fn forwarded(&mut self, application: Application, at: (UnitId, Span)) {
         let program = self.m.program;
-        let Some(class) = program.constructors_class(k).filter(|&class| class != k) else {
+        let above = program.class(application.0).supertype_class;
+        let Some(class) = above.and_then(|k| program.constructors_class(k)) else {
             return;
         };
         let mut constructors: Vec<FunctionElementId> = (program.class(class).constructors)
@@ -789,7 +835,7 @@ impl<'a> Roots<'_, 'a> {
         constructors.sort();
         constructors.dedup();
         for f in constructors {
-            self.defaults(f, Some(k), Some(at));
+            self.defaults(f, Some(application), Some(at));
         }
     }
 
@@ -798,7 +844,7 @@ impl<'a> Roots<'_, 'a> {
     fn defaults(
         &mut self,
         f: FunctionElementId,
-        application: Option<ClassId>,
+        application: Option<Application>,
         at: Option<(UnitId, Span)>,
     ) {
         let Some((_, constructor)) = self.m.written_constructor_of(f) else {
@@ -814,7 +860,7 @@ impl<'a> Roots<'_, 'a> {
         f: FunctionElementId,
         constructor: &'a ast::Constructor,
         i: usize,
-        application: Option<ClassId>,
+        application: Option<Application>,
         at: Option<(UnitId, Span)>,
     ) {
         let program = self.m.program;
