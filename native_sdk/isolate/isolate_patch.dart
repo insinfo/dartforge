@@ -233,12 +233,6 @@ void _dartforgeStartIsolate(Function entry, Object? initialMessage) {
   port.sendPort.send(null);
 }
 
-/// The unhandled error as the error listeners receive it:
-/// `[err.toString(), stackTrace.toString()]`.
-@pragma("vm:entry-point")
-List<String> _dartforgeDescribeError(Object? err, Object? stackTrace) =>
-    <String>[err.toString(), stackTrace?.toString() ?? ""];
-
 /// The sending side: only the port's id, which the copy of a message preserves
 /// — a `SendPort` is valid in any isolate.
 @pragma("vm:entry-point")

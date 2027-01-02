@@ -17,8 +17,10 @@
 // between one event and the next, before the ordinary ones. When it ends, the
 // isolate notifies the exit listeners and closes its ports. An unhandled error
 // goes to the error listeners (`[error, trace]`); without a listener and with
-// fatal errors, it is printed as in the VM (`Unhandled exception:`) and the
-// isolate ends — the process does not: it ends with the main isolate.
+// fatal errors, it is written as in the VM (`Unhandled exception:`) and the
+// isolate ends — the process does not: it ends with the main isolate. The VM asks
+// for the texts of such an error twice, and so does the runtime: for the listeners,
+// and to write them.
 //
 // `Isolate.exit` and `kill` unwind the isolate (the VM's `UnwindError`): the
 // pending exception cannot be caught (`exceptions.rs`). Control is served between
@@ -765,11 +767,174 @@ fn handle_control_message(msg: Graph) {
 // ---------------------------------------------------------------------------
 // Unhandled errors and the end of the isolate.
 
-/// `ProcessUnhandledException`: the pending exception goes to the error listeners
-/// (`[error, trace]`); without a listener and with fatal errors, it is printed.
-/// Returns whether the isolate must end.
+/// What the `toString()` of an object gave.
+enum Conversion {
+    Text(String),
+    /// It threw.
+    Failed,
+    /// It ended the isolate (`Isolate.exit`, an immediate `kill`).
+    Unwound,
+}
+
+/// Whether `trace` is one that the runtime made.
+fn is_runtime_trace(trace: i64) -> bool {
+    HEAP.with(|h| i64::from(h.borrow().class(trace))) == stack_trace_class_id()
+}
+
+/// The `toString()` of `object`, that of the program if it has one. The caller roots the
+/// object, and nothing is pending: a `catch` in there must not find the trace of the error
+/// that is being told. Nothing is pending after it either, unless it ended the isolate.
+fn converted(object: i64) -> Conversion {
+    use crate::layout::cid;
+    if is_runtime_trace(object) {
+        return Conversion::Text(trace_text(object).unwrap_or_default());
+    }
+    // The text of a value of the runtime takes no code, which the program may not have.
+    let class = HEAP.with(|h| h.borrow().class(object));
+    let value = matches!(
+        class,
+        cid::SMI
+            | cid::MINT
+            | cid::DOUBLE
+            | cid::BOOL
+            | cid::ONE_BYTE_STRING
+            | cid::TWO_BYTE_STRING
+    );
+    if value {
+        return Conversion::Text(HEAP.with(|h| vm_object_text(&h.borrow(), object)));
+    }
+    let Some(to_string) = TO_STRING.with(|p| p.get()) else {
+        // Without the SDK from source, the description of the runtime.
+        return Conversion::Text(HEAP.with(|h| describe_handle(&h.borrow(), object)));
+    };
+    let text = dart_r1(to_string as usize, object);
+    if unwinding_now() {
+        return Conversion::Unwound;
+    }
+    let text = match dartforge_exception_pending() {
+        0 => HEAP.with(|h| h.borrow().text(text).map(|t| t.to_dart_string())),
+        _ => None,
+    };
+    dartforge_exception_clear();
+    text.map_or(Conversion::Failed, Conversion::Text)
+}
+
+/// `text` as the VM hands it over, a C string: what follows a NUL is lost.
+fn c_text(mut text: String) -> String {
+    if let Some(end) = text.find('\0') {
+        text.truncate(end);
+    }
+    text
+}
+
+/// What the error listeners hear of an error and then of its trace. `None`: a
+/// `toString()` ended the isolate.
+fn heard_texts(error: i64, trace: i64) -> Option<[String; 2]> {
+    let described = |object: i64| HEAP.with(|h| vm_object_text(&h.borrow(), object));
+    let heard = |object: i64| match converted(object) {
+        Conversion::Text(text) => Some(text),
+        Conversion::Failed => Some(described(object)),
+        Conversion::Unwound => None,
+    };
+    let text = heard(error)?;
+    // The VM of Dart 3.6 tells only the class of a trace that it did not make.
+    let trace = if library_since(3, 13) || is_runtime_trace(trace) {
+        heard(trace)?
+    } else {
+        described(trace)
+    };
+    Some([text, trace])
+}
+
+/// `IsolateMessageHandler::ProcessUnhandledException`: the pending exception goes to the
+/// error listeners, as `[error, trace]`. Who they are and whether an error is fatal is
+/// asked after the two texts, whose code may change both. Returns whether the isolate goes
+/// on. A fatal error that nobody heard stays pending, for whoever started the loop.
 fn report_unhandled_error() -> bool {
-    with_unhandled_error(report_error_guarded)
+    let traced = dartforge_exception_peek_trace() != 0;
+    with_unhandled_error(|error, trace, _| {
+        let Some(texts) = heard_texts(error, trace) else {
+            return false;
+        };
+        // A program that does not use its isolate has no state of it.
+        let (fatal, listeners) = ISOLATE.with(|i| match i.borrow().as_ref() {
+            Some(e) => (e.errors_fatal, e.error_listeners.ports()),
+            None => (true, Vec::new()),
+        });
+        if !listeners.is_empty() {
+            let texts = texts.map(|text| Portable::Str(c_text(text)));
+            notify_error_listeners(&listeners, Portable::List(texts.into()).to_graph());
+        } else if fatal {
+            CURRENT_STACK_TRACE.with(|slot| *slot.borrow_mut() = traced.then_some(trace));
+            HEAP.with(|h| {
+                let mut h = h.borrow_mut();
+                h.set_runtime_root(0, error);
+                h.set_runtime_root(1, if traced { trace } else { 0 });
+            });
+            set_exception(Some(crate::heap::Value::Ref(error)));
+            TOLD.with(|told| told.set(true));
+        }
+        !fatal
+    })
+}
+
+/// Writes the pending exception, which ends the isolate (`UnhandledException::
+/// ToErrorCString`). As in the VM, its texts are asked for again.
+fn write_unhandled_error() {
+    use std::io::Write;
+    let traced = dartforge_exception_peek_trace() != 0;
+    let text = |object: i64, what: &str| match converted(object) {
+        Conversion::Text(text) => c_text(text),
+        conversion => {
+            if matches!(conversion, Conversion::Unwound) {
+                // The isolate is over already, and the other text is still to be made.
+                UNWINDING.with(|d| d.set(false));
+                ISOLATE.with(|i| {
+                    if let Some(e) = i.borrow_mut().as_mut() {
+                        e.shut_down_now = false;
+                    }
+                });
+                dartforge_exception_clear();
+            }
+            format!("<Received error while converting {what} to string>")
+        }
+    };
+    let message = with_unhandled_error(|error, trace, _| {
+        let error = text(error, "exception");
+        let mut message = format!("Unhandled exception:\n{error}\n");
+        if traced {
+            message.push_str(&text(trace, "stack trace"));
+            if !message.ends_with('\n') {
+                message.push('\n');
+            }
+        }
+        message
+    });
+    let _ = crate::console::stderr().write_all(message.as_bytes());
+}
+
+/// Writes what ended the main isolate before its last event, if something did: an error
+/// that nobody heard, a `kill` or `Isolate.exit`.
+fn write_early_end() -> bool {
+    use std::io::Write;
+    // A program without an event loop did not tell its error to anyone yet.
+    if dartforge_exception_pending() != 0 && !TOLD.with(|told| told.get()) {
+        goes_on_after_error();
+    }
+    if dartforge_exception_pending() != 0 && !unwinding_now() {
+        in_native_scope_if_arc(write_unhandled_error);
+        return true;
+    }
+    let killed = ISOLATE.with(|i| i.borrow().as_ref().is_some_and(|e| e.shut_down));
+    if !killed && !unwinding_now() {
+        return false;
+    }
+    let what = if killed { "kill" } else { "exit" };
+    let _ = writeln!(
+        crate::console::stderr(),
+        "isolate terminated by Isolate.{what}"
+    );
+    true
 }
 
 /// Copies the owners before clearing the pending exception and keeps the
@@ -791,64 +956,6 @@ fn with_unhandled_error<R>(handle_it: impl FnOnce(i64, i64, i64) -> R) -> R {
     let result = handle_it(error, trace, frame);
     HEAP.with(|h| h.borrow_mut().pop_frame(frame));
     result
-}
-
-/// Describes and distributes the error already protected by the handling frame.
-fn report_error_guarded(error: i64, trace: i64, frame: i64) -> bool {
-    let (fatal, listeners) = with_state(|e| (e.errors_fatal, e.error_listeners.ports()));
-    // SAFETY: registered by the `dart:isolate` overlay with the signature
-    // (`Object?`, `Object?`) → `List<String>`.
-    let describe = {
-        let dart_target: usize = isolate_helper("_dartforgeDescribeError");
-        move |a0: i64, a1: i64| -> i64 { dart_r2(dart_target, a0, a1) }
-    };
-    let description = describe(error, trace);
-    if dartforge_exception_pending() != 0 {
-        if unwinding_now() {
-            return true;
-        }
-        // The error's `toString()` failed: the runtime's description.
-        dartforge_exception_clear();
-        let text = HEAP.with(|h| describe_handle(&h.borrow(), error));
-        if !listeners.is_empty() {
-            let trace = trace_text(trace).unwrap_or_default();
-            notify_error_listeners(
-                &listeners,
-                Portable::List(vec![Portable::Str(text), Portable::Str(trace)]).to_graph(),
-            );
-        } else if fatal {
-            eprintln!("Unhandled exception:\n{text}");
-        }
-        return fatal;
-    }
-    HEAP.with(|h| h.borrow_mut().set_root(frame, 2, description));
-    if listeners.is_empty() {
-        if fatal {
-            let text: Vec<String> = HEAP.with(|h| {
-                let h = h.borrow();
-                if !crate::layout::is_object(description) || !h.is_list(description) {
-                    return Vec::new();
-                }
-                (0..h.list_len(description))
-                    .map(|i| match h.list_get(description, i) {
-                        crate::heap::Value::Ref(r) => {
-                            h.text(r).map(|t| t.to_dart_string()).unwrap_or_default()
-                        }
-                        _ => String::new(),
-                    })
-                    .collect()
-            });
-            let trace = text.get(1).map(String::as_str).unwrap_or("");
-            eprintln!(
-                "Unhandled exception:\n{}\n{}",
-                text.first().map(String::as_str).unwrap_or(""),
-                trace.trim_end()
-            );
-        }
-    } else if let Ok(g) = copy_to_graph(description, Carry::Copy) {
-        notify_error_listeners(&listeners, g);
-    }
-    fatal
 }
 
 fn notify_error_listeners(listeners: &[i64], report: Graph) {
@@ -891,22 +998,16 @@ fn drains_after_error() -> bool {
     false
 }
 
-/// Whether the event loop goes on after an event that threw: the error is
-/// reported here when it is not fatal or has a listener. A fatal one without a
-/// listener stays pending for whoever started the loop, and so does the unwinding.
+/// Whether the event loop goes on after an event that threw: the error is told here. What
+/// stays pending is for whoever started the loop: a fatal error that nobody heard, and the
+/// unwinding.
 #[cold]
 fn goes_on_after_error() -> bool {
     // A WebAssembly module has a single isolate, whose errors nobody listens to.
-    if cfg!(target_arch = "wasm32") {
+    if cfg!(target_arch = "wasm32") || unwinding_now() {
         return false;
     }
-    let reports = !unwinding_now()
-        && ISOLATE.with(|i| {
-            i.borrow()
-                .as_ref()
-                .is_some_and(|e| !e.errors_fatal || !e.error_listeners.0.is_empty())
-        });
-    reports && !in_native_scope_if_arc(report_unhandled_error)
+    in_native_scope_if_arc(report_unhandled_error)
 }
 
 /// The safepoint of a loop iteration (J01), which generated code calls when the
@@ -939,6 +1040,7 @@ pub extern "C" fn dartforge_pending_interrupt() -> u8 {
 /// What the new thread receives from the isolate that created it.
 struct IsolateRequest {
     entrypoints: IsolateEntrypoints,
+    to_string: Option<extern "C" fn(i64) -> i64>,
     ready_flag: i64,
     input: Graph,
     message: Graph,
@@ -974,6 +1076,7 @@ fn run_isolate(p: IsolateRequest) {
     // without a null check; with exceptions by tables `dart_v0` already enters
     // generated code, `@df.port.v0`).
     dartforge_context();
+    TO_STRING.with(|f| f.set(p.to_string));
     dart_v0(p.entrypoints.prepare as usize);
     let (control, pause, termination) = with_state(|e| {
         e.errors_fatal = p.errors_fatal;
@@ -990,7 +1093,8 @@ fn run_isolate(p: IsolateRequest) {
     });
     isolate_names().insert(control, p.name.clone());
     if dartforge_exception_pending() != 0 {
-        report_unhandled_error();
+        goes_on_after_error();
+        write_worker_error();
         shut_down_isolate();
         return;
     }
@@ -1029,8 +1133,14 @@ fn run_entry_and_loop(
         start(input, message);
     });
     dartforge_event_loop(call);
+    write_worker_error();
+}
+
+/// Writes the error that ended this isolate, which is not the main one. Nothing is said of
+/// one that was unwound.
+fn write_worker_error() {
     if dartforge_exception_pending() != 0 && !unwinding_now() {
-        report_unhandled_error();
+        in_native_scope_if_arc(write_unhandled_error);
     }
 }
 
@@ -1068,6 +1178,7 @@ pub extern "C" fn dartforge_native_Isolate_spawnFunction(
     let name = text(name).unwrap_or_else(|| format!("{}:spawn()", text(uri).unwrap_or_default()));
     let request = IsolateRequest {
         entrypoints,
+        to_string: TO_STRING.with(|p| p.get()),
         ready_flag,
         input: g_input,
         message: g_message,

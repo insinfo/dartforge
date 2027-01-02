@@ -1653,7 +1653,7 @@ Levantadas pelo mesmo script (`efeitos\sementes.tsv`). São três tipos.
 | `dartforge_forward_nsm`, `invocar_no_such_method` | `RT/seletores.rs:411`, `:374` (`transmute` em `:399`) | o `noSuchMethod` do usuário |
 | `dartforge_list_from_table_g` | `RT/nativos_listas.rs:468` | getters de literais |
 | `finalizar_programa` | `RT/nucleo.rs:69` | `PARA_TEXTO` da exceção não tratada |
-| `relatar_erro_nao_tratado` | `RT/isolados.rs:270` (`transmute` em `:277`) | `_dartforgeDescribeError` |
+| `converted` (`relatar_erro_nao_tratado` e a escrita do erro) | `RT/isolates.rs` | `dartforge_dispatch_toString` |
 | `refazer_indices_copiados` | `RT/portas.rs:791` (`transmute` em `:795`) | rehash depois de copiar entre isolados |
 
 **Ajudantes do SDK registrados por nome** — construtores de erro e conversões escritos em Dart, chamados

@@ -108,7 +108,8 @@ fn finish_program() -> i32 {
 /// What happens after `dartforge_entry` returns, in BOTH profiles.
 ///
 /// A pending exception: writes `Unhandled exception:`, the message and the stack
-/// trace to stderr and returns 255, like the VM. Otherwise, with
+/// trace to stderr and returns 255, like the VM; so does `Isolate.exit` or a `kill` of the
+/// main isolate, with its own message. Otherwise, with
 /// `DARTFORGE_GC_STATS=1`, writes the collector statistics, and returns the global
 /// exit code (`dart:io`'s `exitCode`; 0 without it). The caller ends the process
 /// with the code (the `main` above, in AOT; the runner, in the JIT). It does not
@@ -124,61 +125,11 @@ pub fn finalize_program() -> i32 {
         }
     }
     let _retire_callbacks = RetireCallbacks;
+    // As in the VM, what ended the main isolate is written before its finalizers.
+    let ended_early = write_early_end();
     // The main isolate has ended: the attached `NativeFinalizer`s run.
     shutdown_isolate_finalizers();
-    // `Isolate.exit` on the main isolate: it ended, without an error.
-    let pending = EXCEPTION.with(|slot| slot.borrow().is_some()) && !unwinding_now();
-    if pending {
-        // The stack trace before the error's `toString()`, which runs Dart code (a
-        // `throw` handled in there would replace the stored stack trace).
-        let trace = exception_trace_text();
-        let (bits, tag) = EXCEPTION.with(|slot| {
-            let value = slot.borrow().expect("exception checked above");
-            (exception_bits(value), exception_tag(value))
-        });
-        HEAP.with(|heap| {
-            let heap = heap.borrow();
-            let detail = match tag {
-                1 => format!("{bits}"),
-                2 => format!("{}", bits != 0),
-                _ => match TO_STRING.with(|p| p.get()) {
-                    // SDK from source: the Dart `toString()` of the thrown object.
-                    Some(f) => {
-                        drop(heap);
-                        take_exception();
-                        let t = with_roots(&[bits], || dart_r1(f as usize, bits));
-                        let s = HEAP.with(|h| h.borrow().text(t).map(|text| text.to_dart_string()));
-                        // `toString()` also failed: the runtime's description (the
-                        // object's class).
-                        s.unwrap_or_else(|| {
-                            take_exception();
-                            HEAP.with(|h| describe_handle(&h.borrow(), bits))
-                        })
-                    }
-                    None => describe_handle(&heap, bits),
-                },
-            };
-            // The VM's format and code (`Unhandled exception:`, the message, the
-            // stack trace; 255). The stack trace is what the runtime has of the exception.
-            use std::io::Write;
-            let mut err = crate::console::stderr();
-            let _ = writeln!(err, "Unhandled exception:\n{detail}");
-            if !trace.is_empty() {
-                let _ = write!(err, "{trace}");
-                if !trace.ends_with('\n') {
-                    let _ = writeln!(err);
-                }
-            }
-        });
-        return 255;
-    }
-    // `Isolate.kill` on the main isolate: the VM's message and code.
-    if ISOLATE.with(|i| i.borrow().as_ref().is_some_and(|e| e.shut_down)) {
-        use std::io::Write;
-        let _ = writeln!(
-            crate::console::stderr(),
-            "isolate terminated by Isolate.kill"
-        );
+    if ended_early {
         return 255;
     }
     // `DARTFORGE_GC_STATS=1` writes the statistics; `=require` too, and returns 70
@@ -245,7 +196,8 @@ fn isolate_cell<T>(value: T) -> IsolateCell<T> {
 
 thread_local! {
     /// SDK from source: the Dart `toString()` of a value (the program's
-    /// `dartforge_dispatch_toString`), for the uncaught exception.
+    /// `dartforge_dispatch_toString`), for the uncaught exception. An isolate gets it
+    /// from the one that created it.
     static TO_STRING: std::cell::Cell<Option<extern "C" fn(i64) -> i64>> = const { std::cell::Cell::new(None) };
     static HEAP: IsolateCell<Heap> = isolate_cell(Heap::for_isolate(crate::console::env_var_os("DARTFORGE_GC_STRESS").is_some()));
     static CLASS_NAMES: RefCell<HashMap<i64, String>> = RefCell::new(HashMap::default());

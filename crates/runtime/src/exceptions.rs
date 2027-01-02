@@ -24,27 +24,6 @@ fn abi_exception(bits: i64, tag: u8) -> crate::heap::Value {
     }
 }
 
-/// The flat-ABI tag of a stored exception.
-fn exception_tag(v: crate::heap::Value) -> u8 {
-    use crate::heap::Value;
-    match v {
-        Value::Int(_) => 1,
-        Value::Bool(_) => 2,
-        Value::Ref(_) => 3,
-        Value::Double(_) => 4,
-    }
-}
-
-/// The flat-ABI bits of a stored exception.
-fn exception_bits(v: crate::heap::Value) -> i64 {
-    use crate::heap::Value;
-    match v {
-        Value::Int(i) | Value::Ref(i) => i,
-        Value::Bool(b) => i64::from(b),
-        Value::Double(d) => d.to_bits() as i64,
-    }
-}
-
 /// The `Ref` of a stored exception that is a reference (`None` for a scalar).
 fn exception_ref(v: crate::heap::Value) -> Option<i64> {
     match v {
@@ -67,7 +46,8 @@ pub extern "C" fn dartforge_null_check_error_new() -> i64 {
 }
 
 /// The text of the current exception's stack trace (the `StackTrace` of the
-/// throw), for the uncaught exception; empty without a stack trace.
+/// throw); empty without a stack trace.
+#[cfg(test)]
 pub fn exception_trace_text() -> String {
     let Some(h) = CURRENT_STACK_TRACE.with(|slot| *slot.borrow()) else {
         // §13.14: with no `StackTrace` requested, the addresses of the throw (empty
@@ -253,11 +233,15 @@ thread_local! {
     /// `UnwindError`): the pending exception cannot be caught, no `catch` receives
     /// it and it does not leave the pending state until the event loop.
     static UNWINDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The pending exception was told to the error listeners, and none was there
+    /// (`isolates.rs`).
+    static TOLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Stores the pending exception and its mirror in the thread context (which
 /// generated code reads, `Context::pending`).
 fn set_exception(v: Option<crate::heap::Value>) {
+    TOLD.with(|told| told.set(false));
     CONTEXT.with(|c| c.pending.set(u8::from(v.is_some())));
     EXCEPTION.with(|slot| *slot.borrow_mut() = v);
 }

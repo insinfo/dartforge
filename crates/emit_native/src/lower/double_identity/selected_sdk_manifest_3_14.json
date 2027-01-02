@@ -1151,12 +1151,12 @@
     {
       "library": "dart:isolate",
       "role": 3,
-      "source_blake3": "607d8e5a293d69439c6d0056fd2b27877e8b8d94d7611def4a26f6c93c6410fd"
+      "source_blake3": "2d937c6107348d8cc2b3835923f4484c486db02de5fedfaf2e911da7b9ee599e"
     },
     {
       "library": "dart:isolate",
       "role": 3,
-      "source_blake3": "932211c0ff0e58a9ce3ad6b6036afcb878f491f59bf7bf8981dbef9e3ee7eab5"
+      "source_blake3": "607d8e5a293d69439c6d0056fd2b27877e8b8d94d7611def4a26f6c93c6410fd"
     },
     {
       "library": "dart:math",

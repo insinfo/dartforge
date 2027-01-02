@@ -3068,7 +3068,6 @@ pub const RUNTIME_HELPERS: &[&str] = &[
     "_dartforgeAssertionError",
     "_dartforgeCallError",
     "_dartforgeDatagram",
-    "_dartforgeDescribeError",
     "_dartforgeFormatError",
     "_dartforgeIndexError",
     "_dartforgeJavaScriptError",

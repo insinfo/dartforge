@@ -19,7 +19,7 @@
 // not handled by the `Zone` (the source's `_rootHandleError` rethrows it in an
 // `Error.throwWithStackTrace`): the isolate's policy (`setErrorsFatal`, the
 // error listeners) says whether the loop goes on; when it stops with the error
-// still pending, `finalize_program` or `run_isolate` reports it, as the VM does
+// still pending, `finalize_program` or `run_isolate` writes it, as the VM does
 // with "Unhandled exception".
 //
 // The stored closures are collector roots while they wait: each one takes a heap
@@ -1099,24 +1099,13 @@ mod tests_event_errors {
         static PORT: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
     }
 
-    extern "C" fn describe_without_a_collection(_error: i64, _trace: i64) -> i64 {
-        materialize(&Portable::List(vec![]).to_graph())
-    }
-
-    extern "C" fn describe(error: i64, trace: i64) -> i64 {
+    extern "C" fn describe(error: i64) -> i64 {
         HEAP.with(|h| {
             let mut h = h.borrow_mut();
             h.collect();
-            assert!(h.is_live_object(trace));
             assert!(h.is_live_object(error));
         });
-        materialize(
-            &Portable::List(vec![
-                Portable::Str("error".into()),
-                Portable::Str("trace".into()),
-            ])
-            .to_graph(),
-        )
+        error_text("error")
     }
 
     fn closure(code: i64) -> i64 {
@@ -1160,10 +1149,7 @@ mod tests_event_errors {
                         h.borrow_mut().enable_arc();
                     }
                 });
-                HELPERS.with(|h| {
-                    h.borrow_mut()
-                        .insert("_dartforgeDescribeError".into(), describe as usize)
-                });
+                TO_STRING.with(|p| p.set(Some(describe)));
                 let (send, receive) = std::sync::mpsc::channel();
                 let listener = open_native_port(std::sync::Arc::new(move |_, g| {
                     send.send(g.to_portable()).unwrap();
@@ -1190,14 +1176,15 @@ mod tests_event_errors {
                     )
                 });
                 let reports: Vec<_> = receive.try_iter().collect();
-                assert_eq!(reports.len(), 4);
-                for report in reports {
-                    let items = report.list().unwrap();
-                    assert_eq!(
-                        (items[0].str(), items[1].str()),
-                        (Some("error"), Some("trace"))
-                    );
-                }
+                let texts: Vec<_> = (reports.iter())
+                    .map(|report| {
+                        let items = report.list().unwrap();
+                        assert_eq!(items[1].str(), Some(TRACE_WITHOUT_TABLE));
+                        items[0].str().unwrap()
+                    })
+                    .collect();
+                // The number thrown has its text without running any code.
+                assert_eq!(texts, ["1.5", "error", "error", "error"]);
                 close_native_port(listener);
                 shut_down_isolate();
             })
@@ -1215,12 +1202,6 @@ mod tests_event_errors {
         // Not joined: a loop that turns without waiting never ends.
         std::thread::spawn(move || {
             HEAP.with(|h| h.replace(Heap::new(false)));
-            HELPERS.with(|h| {
-                h.borrow_mut().insert(
-                    "_dartforgeDescribeError".into(),
-                    describe_without_a_collection as usize,
-                )
-            });
             with_state(|e| e.errors_fatal = false);
             PORT.with(|port| port.set(dartforge_native_DartForge_port_open(0)));
             HEAP.with(|h| {
@@ -1253,11 +1234,13 @@ mod tests_event_errors {
     #[test]
     fn fatal_error_without_listener_stays_pending() {
         std::thread::spawn(|| {
+            TO_STRING.with(|p| p.set(Some(describe)));
             let error = closure(7);
             dartforge_native_DartForge_Timer_new(0, error, 0);
             dartforge_native_DartForge_Timer_new(0, closure(8), 0);
             dartforge_event_loop(run);
             assert_eq!(dartforge_exception_peek_ref(), error);
+            assert!(TOLD.with(|told| told.get()));
             LOG.with(|log| assert_eq!(*log.borrow(), [7]));
             dartforge_exception_clear();
             shut_down_isolate();

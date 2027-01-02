@@ -540,7 +540,6 @@
               "_TransferableTypedDataImpl._transferable",
               "_TransferableTypedDataImpl.materialize",
               "_TransferableTypedDataImpl.new",
-              "_dartforgeDescribeError",
               "_dartforgePortAndCapabilities",
               "_dartforgeReadyMessage",
               "_dartforgeSendPort",
