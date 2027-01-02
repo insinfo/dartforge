@@ -6,7 +6,7 @@ use crate::expr::{ExtensionAccess, ExtensionSite, Guard, IdentTarget};
 use crate::js::{self, Js, P_ASSIGN, P_COMMA, P_PRIMARY};
 use crate::ty::{ParameterTypes, Ty, TyParam};
 use dartforge_elements::js_interop::{IS_JS_ANY, is_a_helper};
-use dartforge_elements::model::{ClassId, Element, FunctionElementId, FunctionKind};
+use dartforge_elements::model::{ClassId, ClassKind, Element, FunctionElementId, FunctionKind};
 use dartforge_frontend::ast::{self, ExprId, ExprKind};
 use dartforge_types::resolved::{MemberRef, Resolved};
 use rustc_hash::FxHashMap as HashMap;
@@ -21,18 +21,20 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         expected: Option<&Ty>,
     ) -> (Js, Ty, Vec<Guard>) {
         if let Some(extension) = self.implicit_call_extension(node, target) {
-            let (value, ty, guards) = self.emit_target(target);
+            let outer = self.before_read.take();
+            let (value, ty, guards) = self.emit_called_value(target, arguments);
             self.forced_ext
                 .get_or_insert(ExtensionAccess(extension, ExtensionSite::Expression(node)));
             let (js, ty) =
                 self.emit_method_call(&value, &ty, "call", arguments, expected, false, None);
-            return (js, ty, guards);
+            return (self.after_arguments(js, outer), ty, guards);
         }
         if let Some((owner, member)) = self.ext_type_implicit_call(target) {
-            let (value, _, guards) = self.emit_target(target);
+            let outer = self.before_read.take();
+            let (value, _, guards) = self.emit_called_value(target, arguments);
             let (js, ty) =
                 self.ext_type_call(&value, Some(target), owner, member, arguments, expected);
-            return (js, ty, guards);
+            return (self.after_arguments(js, outer), ty, guards);
         }
         let t = self.expr(target);
         match &t.kind {
@@ -575,11 +577,150 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// The value of `target(…)` that the `call` of an extension or of an extension
+    /// type receives. An instance member of a class (`a.g(x)`, `g(x)`) is read after
+    /// the arguments, with the receiver of before them, as when its value is a
+    /// function; any other value is there first. In the first case
+    /// [`Self::before_read`] starts here, the arguments join it where they are
+    /// written ([`Self::hold_arguments`]) and [`Self::after_arguments`] ends it.
+    fn emit_called_value(
+        &mut self,
+        target: ExprId,
+        arguments: &ast::Arguments,
+    ) -> (Js, Ty, Vec<Guard>) {
+        let Some(call) = self.read_after_arguments(target, arguments) else {
+            return self.emit_target(target);
+        };
+        // `a?.g` has the receiver in the temporary of its null check.
+        self.held_access = match &self.expr(target).kind {
+            ExprKind::Property {
+                target: receiver,
+                null_aware: false,
+                ..
+            } if !self.value_can_wait(*receiver, arguments) => Some((target, call)),
+            _ => None,
+        };
+        let value = self.emit_target(target);
+        self.held_access = None;
+        self.before_read.get_or_insert((call, Vec::new()));
+        value
+    }
+
+    /// The first argument, when `target` is an instance member of a class and one
+    /// of `arguments` has to be evaluated before it is read.
+    fn read_after_arguments(&self, target: ExprId, arguments: &ast::Arguments) -> Option<ExprId> {
+        let first = arguments.args.first()?.value;
+        self.called_receiver(target)?;
+        let Some(Resolved::Member {
+            class,
+            member,
+            via_super: false,
+        }) = self.common_resolution(target)
+        else {
+            return None;
+        };
+        let program = self.ctx.program;
+        let static_ = match *member {
+            MemberRef::Function(f) => program.function(f).static_,
+            MemberRef::Variable(v) => program.variable(v).static_,
+        };
+        let all_wait = (arguments.args.iter()).all(|a| self.value_can_wait(a.value, arguments));
+        (!static_ && program.class(*class).kind != ClassKind::ExtensionType && !all_wait)
+            .then_some(first)
+    }
+
+    /// The value of `e`, a part of the call of `arguments`, may be taken after the
+    /// other parts: none of them changes it, and nobody sees when it is taken.
+    fn value_can_wait(&self, e: ExprId, arguments: &ast::Arguments) -> bool {
+        match &self.expr(e).kind {
+            ExprKind::Parenthesized(inner) => self.value_can_wait(*inner, arguments),
+            ExprKind::Int(_)
+            | ExprKind::Double(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Null
+            | ExprKind::This
+            | ExprKind::CascadeTarget
+            | ExprKind::FunctionExpression(_) => true,
+            ExprKind::String(s) => {
+                (s.parts.iter()).all(|part| matches!(part, ast::StringPart::Text(_)))
+            }
+            // Not a `late` variable, whose read may throw, nor a `dynamic` one,
+            // whose conversion to the type of the parameter may.
+            ExprKind::Identifier(name) => {
+                matches!(
+                    self.common_resolution(e),
+                    Some(Resolved::Local(_) | Resolved::Parameter { .. })
+                ) && (self.lookup_local(name.sym))
+                    .is_some_and(|l| l.late.is_none() && l.lazy_init.is_none() && !l.late_check)
+                    && self.common_type(e).is_some_and(|t| !t.is_dynamic())
+                    && !self.variable_may_change(e, name.sym, arguments)
+            }
+            _ => false,
+        }
+    }
+
+    /// What [`Self::emit_called_value`] left for the call of `arguments`.
+    fn take_before_read(&mut self, arguments: &ast::Arguments) -> Option<(ExprId, Vec<String>)> {
+        let first = arguments.args.first()?.value;
+        self.before_read.take_if(|(call, _)| *call == first)
+    }
+
+    /// Puts `args`, the texts of `arguments`, in temporaries that are assigned
+    /// before the called value is read, and gives `before` back.
+    fn hold_arguments<'t>(
+        &mut self,
+        before: Option<(ExprId, Vec<String>)>,
+        args: impl Iterator<Item = &'t mut String>,
+        arguments: &ast::Arguments,
+    ) {
+        let Some((call, mut seq)) = before else {
+            return;
+        };
+        // The text of a positional argument also evaluates the named ones that are
+        // written before it.
+        let named_first = (arguments.args.iter())
+            .skip_while(|a| a.name.is_none())
+            .any(|a| a.name.is_none());
+        let mut positional = arguments.args.iter().filter(|a| a.name.is_none());
+        for text in args {
+            let waits = match positional.next() {
+                Some(a) => {
+                    (!named_first && self.value_can_wait(a.value, arguments))
+                        || self.keeps_value(a.value, text, arguments)
+                }
+                // The object of the named arguments.
+                None => (arguments.args.iter())
+                    .filter(|a| a.name.is_some())
+                    .all(|a| self.value_can_wait(a.value, arguments)),
+            };
+            if !waits {
+                let t = self.temp();
+                seq.push(format!("{t} = {text}"));
+                *text = t;
+            }
+        }
+        self.before_read = Some((call, seq));
+    }
+
+    /// `js`, a call whose value is [`Self::emit_called_value`], after what runs
+    /// before that value is read. `outer` is that of the call around it.
+    fn after_arguments(&mut self, js: Js, outer: Option<(ExprId, Vec<String>)>) -> Js {
+        let before = std::mem::replace(&mut self.before_read, outer);
+        match before {
+            Some((_, mut seq)) if !seq.is_empty() => {
+                seq.push(js.into_at(P_ASSIGN));
+                Js::new(seq.join(", "), P_COMMA).paren()
+            }
+            _ => js,
+        }
+    }
+
     /// Untyped arguments (dynamic call): (positional, named object, types).
     pub fn emit_args_plain(
         &mut self,
         arguments: &ast::Arguments,
     ) -> (Vec<String>, Option<String>, Vec<Ty>) {
+        let before = self.take_before_read(arguments);
         let mut pos = Vec::new();
         let mut named = Vec::new();
         let mut tys = Vec::new();
@@ -615,11 +756,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
             }
         }
-        let named_obj = if named.is_empty() {
+        let mut named_obj = if named.is_empty() {
             None
         } else {
             Some(format!("{{{}}}", named.join(", ")))
         };
+        self.hold_arguments(before, pos.iter_mut().chain(&mut named_obj), arguments);
         (pos, named_obj, tys)
     }
 
@@ -639,19 +781,40 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         crate::expr::is_simple(code)
             && match &self.expr(e).kind {
                 _ if literal => true,
-                ExprKind::Identifier(name) => {
-                    let last = arguments.args.last().map_or(e, |a| a.value);
-                    let later = self.expr(e).span.start..self.expr(last).span.end;
-                    let own = self.declared_in_this_function(name.sym);
-                    !(self.ctx.unit_facts(self.unit)).may_change(self.ast(), name.sym, later, own)
-                }
+                ExprKind::Identifier(name) => !self.variable_may_change(e, name.sym, arguments),
                 ExprKind::This => true,
                 _ => false,
             }
     }
 
+    /// The variable `name`, read at `e`, a part of the call of `arguments`, is
+    /// written by what comes later in the call or by a function.
+    fn variable_may_change(
+        &self,
+        e: ExprId,
+        name: dartforge_intern::SymbolId,
+        arguments: &ast::Arguments,
+    ) -> bool {
+        let last = arguments.args.last().map_or(e, |a| a.value);
+        let later = self.expr(e).span.start..self.expr(last).span.end;
+        let own = self.declared_in_this_function(name);
+        (self.ctx.unit_facts(self.unit)).may_change(self.ast(), name, later, own)
+    }
+
     /// Emits arguments for a known function type; returns (JS args, substituted return type, rtis of the type arguments).
     pub fn emit_args_for(
+        &mut self,
+        fty: &Ty,
+        arguments: &ast::Arguments,
+        expected: Option<&Ty>,
+    ) -> (Vec<String>, Ty, Vec<String>) {
+        let before = self.take_before_read(arguments);
+        let (mut args, ret, targs) = self.emit_args_of_signature(fty, arguments, expected);
+        self.hold_arguments(before, args.iter_mut(), arguments);
+        (args, ret, targs)
+    }
+
+    fn emit_args_of_signature(
         &mut self,
         fty: &Ty,
         arguments: &ast::Arguments,

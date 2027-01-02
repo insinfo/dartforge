@@ -134,6 +134,13 @@ pub struct FnEmitter<'m, 'a> {
     /// The next [`Self::emit_method_call`] calls a member through an implicit
     /// `this` (`m(arg)`): the identifier.
     pub implicit_this_call: Option<ExprId>,
+    /// The member `a.g` that the next [`Self::emit_target`] reads, when `a` goes to
+    /// a temporary of [`Self::before_read`], and the call of that one.
+    pub held_access: Option<(ExprId, ExprId)>,
+    /// What runs before the value that the call being written calls is read: the
+    /// call, by its first argument, and the assignments of its temporaries
+    /// ([`Self::emit_called_value`]).
+    pub before_read: Option<(ExprId, Vec<String>)>,
     /// The out-of-scope type parameters whose bounds `Self::recipe` is
     /// expanding (an F-bound must not recurse forever).
     pub expanding_bounds: std::cell::RefCell<Vec<u32>>,
@@ -367,6 +374,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             deferred_checked: rustc_hash::FxHashSet::default(),
             uncoerced: rustc_hash::FxHashSet::default(),
             implicit_this_call: None,
+            held_access: None,
+            before_read: None,
             expanding_bounds: std::cell::RefCell::new(Vec::new()),
             constructor: None,
             alias_tearoffs: rustc_hash::FxHashMap::default(),

@@ -620,30 +620,44 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         arguments: &ast::Arguments,
         span: Span,
     ) -> Operand {
-        let getter = match m {
-            MemberRef::Function(f) => {
-                self.ctx.program.functions[f.0 as usize].kind
-                    == dartforge_elements::model::FunctionKind::Getter
-            }
-            MemberRef::Variable(_) => true,
-        };
-        if getter || self.is_representation(m) {
+        if self.method_te(m).is_none() {
             let v = self.read_member_te(recv, m, receiver, span);
             let evaluated = self.evaluate_args(ast, &arguments.args);
             return self.call_function_value(v, &evaluated);
         }
-        let MemberRef::Function(f) = m else {
-            unreachable!("field handled above")
-        };
         let evaluated = self.evaluate_args(ast, &arguments.args);
-        self.call_extension(
-            recv,
-            f.0 as usize,
-            &evaluated,
-            receiver,
-            Some((expr, arguments)),
-            span,
-        )
+        self.call_evaluated_te(recv, m, receiver, &evaluated, (expr, arguments), span)
+    }
+
+    /// The function of `m` when it is a method: the value of any other member is
+    /// read and then called.
+    fn method_te(&self, m: MemberRef) -> Option<usize> {
+        let MemberRef::Function(f) = m else {
+            return None;
+        };
+        let getter = self.ctx.program.functions[f.0 as usize].kind
+            == dartforge_elements::model::FunctionKind::Getter;
+        (!getter && !self.is_representation(m)).then_some(f.0 as usize)
+    }
+
+    /// [`Self::call_member_te`] with the arguments already evaluated; `call` is the
+    /// expression of the call and its arguments in the source.
+    pub(super) fn call_evaluated_te(
+        &mut self,
+        recv: Operand,
+        m: MemberRef,
+        receiver: Option<TypeId>,
+        evaluated: &[super::members::Evaluated],
+        call: (ExprId, &ast::Arguments),
+        span: Span,
+    ) -> Operand {
+        match self.method_te(m) {
+            Some(f) => self.call_extension(recv, f, evaluated, receiver, Some(call), span),
+            None => {
+                let v = self.read_member_te(recv, m, receiver, span);
+                self.call_function_value(v, evaluated)
+            }
+        }
     }
 
     /// `t`, or the bound of the type variable `t`, promoted or not, down to a type

@@ -83,6 +83,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 .symbol_name(self.ctx.program.functions[member.0 as usize].name)
                 == "call"
         {
+            if let Some((recv, evaluated)) = self.value_after_arguments(ast, *target, arguments) {
+                let receiver = self.ctx.get_type_raw(self.unit_id, *target);
+                let call = Some((expr_id, arguments));
+                let fid = member.0 as usize;
+                self.extension_access = Some(ExtensionSite::Expression(expr_id));
+                let r = self.call_extension(recv, fid, &evaluated, receiver, call, expr.span);
+                self.extension_access = None;
+                return r;
+            }
             let recv = self.lower_target(ast, *target);
             return self
                 .call_extension_member(ast, recv, member, expr_id, *target, expr_id, arguments);
@@ -91,6 +100,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // `value(args)` with `value` of an extension type that has a `call`:
         // that member, not the representation's (which may have none).
         if let Some((member, receiver)) = self.implicit_call_te(ast, *target) {
+            let call = (expr_id, arguments);
+            if let Some((recv, evaluated)) = self.value_after_arguments(ast, *target, arguments) {
+                return self.call_evaluated_te(recv, member, receiver, &evaluated, call, expr.span);
+            }
             let recv = self.lower_target(ast, *target);
             return self.call_member_te(ast, recv, member, receiver, expr_id, arguments, expr.span);
         }
@@ -988,6 +1001,53 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             _ => "call of a function value".to_string(),
         };
         self.unsupported(&what, expr.span)
+    }
+
+    /// The value of `target(…)` that the `call` of an extension or of an extension
+    /// type receives, and the arguments, when they are evaluated before it: the
+    /// value is an instance member of a class (`a.g(x)`, `g(x)`), read on the
+    /// receiver of before the arguments, as when it is a function. `None`, with
+    /// nothing lowered, for any other value, which is there first.
+    fn value_after_arguments(
+        &mut self,
+        ast: &ast::Ast,
+        target: ExprId,
+        arguments: &ast::Arguments,
+    ) -> Option<(Operand, Vec<super::members::Evaluated>)> {
+        let receiver = match &ast.expr(target).kind {
+            ExprKind::Property {
+                target, null_aware, ..
+            } if !matches!(ast.expr(*target).kind, ExprKind::Super) => Some((*target, *null_aware)),
+            ExprKind::Identifier(_) => None,
+            _ => return None,
+        };
+        let Some(&Resolved::Member {
+            class,
+            member,
+            via_super: false,
+        }) = self.ctx.get_resolved(self.unit_id, target)
+        else {
+            return None;
+        };
+        let static_ = match member {
+            MemberRef::Variable(v) => self.ctx.program.variables[v.0 as usize].static_,
+            MemberRef::Function(f) => self.ctx.program.functions[f.0 as usize].static_,
+        };
+        if arguments.args.is_empty() || static_ || self.ctx.is_extension_type(class) {
+            return None;
+        }
+        let ready = receiver.map(|(receiver, null_aware)| {
+            let value = self.lower_target(ast, receiver);
+            if null_aware {
+                self.branch_if_null(&value);
+            }
+            (receiver, value)
+        });
+        let evaluated = self.evaluate_args(ast, &arguments.args);
+        let outer = std::mem::replace(&mut self.receiver_ready, ready);
+        let value = self.lower_target(ast, target);
+        self.receiver_ready = outer;
+        Some((value, evaluated))
     }
 
     /// The call `expr_id` of `member`, a member of an extension, with the

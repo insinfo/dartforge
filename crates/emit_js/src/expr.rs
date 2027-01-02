@@ -4915,6 +4915,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 name,
                 null_aware,
             } => {
+                let hold = self.held_access.take().filter(|(access, _)| *access == e);
                 let n = self.name(name.sym).to_string();
                 if let Some((owner, member)) = self.ext_type_member(e) {
                     let (tjs, _, mut guards) = self.emit_target(*target);
@@ -4974,6 +4975,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         init: tjs.code,
                     });
                     (Js::prim(t), tty.non_null())
+                } else if let Some((_, call)) = hold {
+                    let t = self.temp();
+                    let held = format!("{t} = {}", tjs.at(P_ASSIGN));
+                    self.before_read = Some((call, vec![held]));
+                    (Js::prim(t), tty)
                 } else {
                     (tjs, tty)
                 };
