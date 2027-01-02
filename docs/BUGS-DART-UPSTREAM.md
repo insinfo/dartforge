@@ -209,6 +209,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP234 | dart2js | parada de programa válido | `values` de um `HashMap` com uma chave `NaN` lança `TypeError` ao ser percorrido (o UP110, que o 3.14.5 corrigiu no `LinkedHashMap`) | continua no 3.14.5 | não buscado |
 | UP235 | dartdevc | resultado errado sem aviso | um `LinkedHashSet` ou `LinkedHashMap` com `equals` e `hashCode` próprios guarda um `NaN` só, quando a igualdade (`==`) separa cada um | continua no 3.14.5 | não buscado |
 | UP247 | VM | programa válido que nunca termina | `(-0x8000000000000000).gcd(3)`: com o menor inteiro de um dos lados e outro que não seja `0`, `1`, `-1` nem ele mesmo, `gcd` não volta | continua no 3.14.5 | não buscado |
+| UP249 | dartdevc | resultado errado sem aviso | duas instanciações iguais de uma função genérica (`int Function(int) a = id, b = id;`) são `==` mas têm `hashCode` diferente: um `Set` guarda as duas e um `Map` não acha a outra | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -4202,6 +4203,26 @@ void main() {
 - **Actual:** `dart analyze` of 3.6.2 and of 3.14.5 reports for `A` "'Put.put' ('String Function(int)') isn't a valid concrete implementation of 'Wide.put' ('String Function(num)')", and nothing for `B`.
 - **Notes:** `_getInterfaceClass` (`pkg/analyzer/lib/src/dart/element/inheritance_manager3.dart`) adds the forwarders of a class to its `implemented` map, and `_addMixinMembers` takes that map whole for an application. The forwarders are listed in `noSuchMethodForwarders`, which it does not look at.
 - *Origem:* 02/01/2027, tabela da JS389.
+
+### UP249
+
+**dartdevc: two equal instantiations of a generic function have different hash codes**
+
+```dart
+T id<T>(T x) => x;
+
+void main() {
+  final int Function(int) a = id, b = id;
+  print(a == b);
+  print(a.hashCode == b.hashCode);
+  print({a, b}.length);
+}
+```
+
+- **Expected:** `true`, `true` and `1`, as the VM and `dart compile js` 3.6.2 and 3.14.5 print: equal objects have the same `hashCode`.
+- **Actual:** dartdevc 3.6.2 and 3.14.5 print `true`, `false` and `2`. The same with an instantiated tear-off of a method (`c.m`) and of a local function.
+- **Notes:** `JSFunction.==` (`_internal/js_dev_runtime/private/interceptors.dart`) compares the original function and the type arguments of the instantiation (`_originalFn`, `_typeArgs`), but `JSFunction.hashCode` gives the `identityHashCode` of each instantiation.
+- *Origem:* JS343, `corpus/js/1390_equal_instantiations_of_a_generic_function`, 02/01/2027.
 
 ## Como repetir
 

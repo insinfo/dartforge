@@ -909,6 +909,31 @@ final bool _hasUserTiming = JS<bool>(
         "Error diagnoseIndexError(indexable, int index) {\n  int length = indexable.length;",
         "Error diagnoseIndexError(indexable, int index) {\n  int length = JS('int', '#.length', indexable);",
     ),
+    // Two instantiations of the same generic function with the same type
+    // arguments are equal (`JSFunction.==` compares `_originalFn` and the
+    // canonical list `_typeArgs`), but each one had the `identityHashCode` of
+    // its wrapper, so a set kept both (JS343). The hash is now that of the
+    // function and of the list. The development profile has the same
+    // correction (`patch_dart_sdk`).
+    (
+        None,
+        "_internal/js_dev_runtime/private/interceptors.dart",
+        r##"  get hashCode {
+    var boundObj = JS<Object?>('', '#._boundObject', this);
+    if (boundObj == null) return identityHashCode(this);
+"##,
+        r##"  get hashCode {
+    var originalFn = JS<Object?>('', '#._originalFn', this);
+    if (originalFn != null) {
+      int hash = (17 * 31 + originalFn.hashCode) & 0x1fffffff;
+      return (hash * 31 +
+              identityHashCode(JS<Object>('!', '#._typeArgs', this))) &
+          0x1fffffff;
+    }
+    var boundObj = JS<Object?>('', '#._boundObject', this);
+    if (boundObj == null) return identityHashCode(this);
+"##,
+    ),
     (
         None,
         "_internal/js_dev_runtime/private/string_helper.dart",

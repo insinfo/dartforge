@@ -1816,6 +1816,17 @@ dart._lateTearoff = function _lateTearoff(context, immediateMethodTargetOrLabel,
     return hash * 31 + core.identityHashCode(boundMethod) & 536870911;
 "#,
         ),
+        // JS343: two equal instantiations of a generic function have one hash
+        // (`sdk_patches`).
+        (
+            "    let boundObj = this._boundObject;\n    if (boundObj == null) return core.identityHashCode(this);\n",
+            concat!(
+                "    let originalFn = this._originalFn;\n    if (originalFn != null) {\n",
+                "      let hash = 17 * 31 + dart.hashCode(originalFn) & 536870911;\n",
+                "      return hash * 31 + core.identityHashCode(this._typeArgs) & 536870911;\n    }\n",
+                "    let boundObj = this._boundObject;\n    if (boundObj == null) return core.identityHashCode(this);\n"
+            ),
+        ),
         (
             "  if (typeof obj == \"function\" && name == \"call\") {\n    return dart.dgcall(obj, typeArgs, args, named);",
             "  if (name == \"call\" && (typeof obj == \"function\" || dart.isJsInterop(obj))) {\n    return dart.dgcall(obj, typeArgs, args, named);",
