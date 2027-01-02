@@ -451,22 +451,49 @@ pub fn compile_and_link(
 /// physical link, or a copy only if the volume is another. A `dest` that exists (or
 /// that a concurrent compilation linked first) stays: copying over it would
 /// truncate the cache's own file when it is the same inode.
+///
+/// A file has a limit of links (1,023 on NTFS). When `dll` has them all, the links go to
+/// a copy beside it, `<dll>.1`, then `<dll>.2`, and so on: one copy per program would fill
+/// the disk. The name of `dll` has the hash of its inputs, so a copy is never stale.
 fn place_sdk_dll(dll: &Path, dest: &Path) -> Result<(), String> {
     if dest.is_file() {
         return Ok(());
     }
-    match std::fs::hard_link(dll, dest) {
-        Ok(()) => return Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
-        Err(_) => {}
-    }
     let fail = |e: std::io::Error| format!("could not put the SDK DLL in {}: {e}", dest.display());
-    let tmp = dest.with_extension(format!("tmp.{}", std::process::id()));
-    std::fs::copy(dll, &tmp).map_err(fail)?;
-    std::fs::rename(&tmp, dest).map_err(|e| {
+    let mut source = dll.to_path_buf();
+    for copy in 1.. {
+        match std::fs::hard_link(&source, dest) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::TooManyLinks => {}
+            Err(_) => break,
+        }
+        let mut name = dll.as_os_str().to_owned();
+        name.push(format!(".{copy}"));
+        source = PathBuf::from(name);
+        if !source.is_file() {
+            copy_whole(dll, &source).map_err(fail)?;
+        }
+    }
+    copy_whole(dll, dest).map_err(fail)
+}
+
+/// Copies `from` to `to` through a temporary file beside it, so that no one reads half of it.
+fn copy_whole(from: &Path, to: &Path) -> std::io::Result<()> {
+    static COPIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut tmp = to.as_os_str().to_owned();
+    tmp.push(format!(".tmp.{}.{n}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    let copied = std::fs::copy(from, &tmp).and_then(|_| std::fs::rename(&tmp, to));
+    if copied.is_err() {
         let _ = std::fs::remove_file(&tmp);
-        fail(e)
-    })
+        // Another compilation may have put it there first, and a program may hold it open.
+        if to.is_file() {
+            return Ok(());
+        }
+    }
+    copied
 }
 
 /// The link of production in parts with roots by maps: the distributed ThinLTO
@@ -1094,5 +1121,31 @@ mod tests {
             vec![ll.to_path_buf(), obj_local.to_path_buf()]
         );
         assert!(files_to_remove(ll, obj_local, cache, true).is_empty());
+    }
+
+    /// More programs than the links that one file may have (1,023 on NTFS) share few copies.
+    #[test]
+    fn the_sdk_library_of_many_programs_is_not_copied_for_each() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("cache");
+        let programs = root.path().join("programs");
+        std::fs::create_dir(&cache).unwrap();
+        std::fs::create_dir(&programs).unwrap();
+        let dll = cache.join("dfsdk_0.dll");
+        std::fs::write(&dll, b"library").unwrap();
+        for i in 0..1100 {
+            let dest = programs.join(format!("{i}.dll"));
+            place_sdk_dll(&dll, &dest).unwrap();
+            assert_eq!(std::fs::read(&dest).unwrap(), b"library", "{i}");
+        }
+        assert!(std::fs::read_dir(&cache).unwrap().count() <= 2);
+        // A change of the cached files reaches every program: none has a file of its own.
+        for entry in std::fs::read_dir(&cache).unwrap() {
+            std::fs::write(entry.unwrap().path(), b"changed").unwrap();
+        }
+        for i in 0..1100 {
+            let dest = programs.join(format!("{i}.dll"));
+            assert_eq!(std::fs::read(&dest).unwrap(), b"changed", "{i}");
+        }
     }
 }

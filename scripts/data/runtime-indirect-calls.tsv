@@ -104,6 +104,7 @@ abi::block_node::{closure}	3	3	3	3	-	an argument `&dyn Fn`, mentioned by the fun
 abi::fixed_list_node::{closure}	1	1	1	1	-	an argument `&dyn Fn`, mentioned by the function that makes it
 abi::ring_consume::{closure}	1	1	1	0	-	an argument `&dyn Fn`, mentioned by the function that makes it
 abi::ring_fill::{closure}	1	1	1	0	-	an argument `&dyn Fn`, mentioned by the function that makes it
+abi::GNode::visit_held::{closure}	1	1	1	1	-	an argument `&mut dyn FnMut` of this crate, which only adds to a `Vec`
 hashbrown::raw::RawTableInner::find_or_find_insert_index_inner	1	1	1	0	-	an argument `&dyn Fn`, mentioned by the function that makes it
 hashbrown::raw::RawTableInner::rehash_in_place	1	1	1	1	-	an argument `&dyn Fn`, mentioned by the function that makes it
 heap::Heap::arc_drain_zeros	1	1	1	1	-	an argument `&dyn Fn`, mentioned by the function that makes it

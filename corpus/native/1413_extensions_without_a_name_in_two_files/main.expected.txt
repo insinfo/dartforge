@@ -1,9 +1,0 @@
-[String a 1, double 1.5 11, bool true, list [1] 101]
-[String a 2, double 1.5 12, bool true, list [1] 102]
-[String first of String a word of String, double first of double a word of double, list]
-[String % 1, list % 2]
-String = 1
-double = 2
-[String(1), double(2)]
-[closure of String a, closure of double 1.5]
-[String a 3, double 1.5 13, list [1] 103]
