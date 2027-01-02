@@ -2524,8 +2524,9 @@ bool _undelivered = false;
     // instead of a JavaScript `Set`: an integer element is an element
     // lookup, as in the `LinkedHashSet` of dart2js (`docs/JS-PRODUCAO-VELOCIDADE.md` §12). Its
     // own iterator walks the cells and checks the modification count before
-    // each step, as the `Set`-based one did. `-0.0` is `0` (the set keeps
-    // `0`). A `NaN` equals no element, itself included, as in dart2js
+    // each step, as the `Set`-based one did. `-0.0` and `0.0` are the one
+    // property `0` of `_nums`, and the cell keeps the zero added first, as on
+    // the VM (JS164). A `NaN` equals no element, itself included, as in dart2js
     // (`identical` is `===`): its cell is in the list only, so each `add`
     // inserts one more and none is found again.
     (
@@ -2650,8 +2651,12 @@ bool _undelivered = false;
 
   bool contains(Object? element) => _cell(element) != null;
 
+  /// The element of the set equal to [element]: that of its cell, which for
+  /// a zero is the zero added first.
   E? lookup(Object? element) {
-    return element is E && _cell(element) != null ? element : null;
+    if (element is! E) return null;
+    var c = _cell(element);
+    return c == null ? null : JS<E>('', '#.k', c);
   }
 
   bool add(E element) {
@@ -2659,8 +2664,7 @@ bool _undelivered = false;
         element, element, element)) {
       var t = _nums ??= JS('', 'Object.create(null)');
       if (JS('', '#[#]', t, element) != null) return false;
-      // `-0` is kept as `0`, as the JavaScript `Set` did (`x + 0`).
-      JS('', '#[#] = #', t, element, _link(JS('', '# + 0', element)));
+      JS('', '#[#] = #', t, element, _link(element));
       return true;
     }
     var t = _rest ??= JS('', 'new Map()');
@@ -2776,19 +2780,25 @@ final class _IdentitySetIterator<E> implements Iterator<E> {
 "##,
     ),
     // A `CustomHashMap` or `CustomHashSet` finds the key in its buckets with
-    // the equality it was given, which may separate `-0.0` from `0.0`, and
-    // then goes to a JavaScript `Map` or `Set`, which joins them: the second
-    // zero replaced the first (JS380). The JavaScript collection is of a class
-    // that keeps `-0` apart ([`negative_zero_map_js`]).
+    // the equality it was given and then goes to a JavaScript `Map` or `Set`
+    // with the key of the bucket. The equality may keep apart what the
+    // JavaScript collection joins: `-0.0` and `0.0` (JS380), and, when
+    // `NaN == NaN` is false, each `NaN` (JS382). The JavaScript collection is
+    // of a class that keeps `-0` apart and has a key of its own for the
+    // `NaN` of each slot of a bucket ([`custom_hash_map_table_js`]): a read,
+    // write or removal through a slot that holds a `NaN` takes that key
+    // (`nan`), and the removal of a slot removes its key too (`splice`). A
+    // key that is no `NaN` pays one `===`.
     (
         None,
         "_internal/js_dev_runtime/private/custom_hash_map.dart",
         "base class CustomHashMap<K, V> extends InternalMap<K, V> {\n",
         concat!(
             "/// The class of [CustomHashMap._map]: a JavaScript `Map` in which `-0` is a\n",
-            "/// key apart from `0`.\n",
-            "final Object _negativeZeroMap = JS('!', r\'\'\'",
-            negative_zero_map_js!(),
+            "/// key apart from `0`, and each `NaN` of a slot of a bucket is a key of its\n",
+            "/// own.\n",
+            "final Object _customHashMapTable = JS('!', r\'\'\'",
+            custom_hash_map_table_js!(),
             "\'\'\');\n\nbase class CustomHashMap<K, V> extends InternalMap<K, V> {\n"
         ),
     ),
@@ -2796,7 +2806,147 @@ final class _IdentitySetIterator<E> implements Iterator<E> {
         None,
         "_internal/js_dev_runtime/private/custom_hash_map.dart",
         "  final _map = JS('', 'new Map()');\n",
-        "  final _map = JS('', 'new #()', _negativeZeroMap);\n",
+        "  final _map = JS('', 'new #()', _customHashMapTable);\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/custom_hash_map.dart",
+        r##"          if (equals(k, key)) {
+            V value = JS('', '#.get(#)', _map, k);
+"##,
+        r##"          if (equals(k, key)) {
+            V value = JS('', '#.get(#)', _map,
+                JS<bool>('!', '# === #', k, k) ? k : JS('', '#.nan(#, #)', _map, buckets, i));
+"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/custom_hash_map.dart",
+        r##"  void operator []=(K key, V value) {
+    var keyMap = _keyMap;
+    int hash = JS('!', '# & 0x3fffffff', _hashCode(key));
+    var buckets = JS('', '#.get(#)', keyMap, hash);
+    if (buckets == null) {
+      JS('', '#.set(#, [#])', keyMap, hash, key);
+    } else {
+      var equals = _equals;
+      for (int i = 0, n = JS<int>('!', '#.length', buckets);;) {
+        K k = JS('', '#[#]', buckets, i);
+        if (equals(k, key)) {
+          key = k;
+          break;
+        }
+        if (++i >= n) {
+          JS('', '#.push(#)', buckets, key);
+          break;
+        }
+      }
+    }
+    JS('', '#.set(#, #)', _map, key, value);
+"##,
+        r##"  void operator []=(K key, V value) {
+    var keyMap = _keyMap;
+    int hash = JS('!', '# & 0x3fffffff', _hashCode(key));
+    var buckets = JS('', '#.get(#)', keyMap, hash);
+    // The key in [_map]: that of the slot found, or of the new one.
+    Object? slot = key;
+    if (buckets == null) {
+      buckets = JS('', '[#]', key);
+      JS('', '#.set(#, #)', keyMap, hash, buckets);
+    } else {
+      var equals = _equals;
+      for (int i = 0, n = JS<int>('!', '#.length', buckets);;) {
+        K k = JS('', '#[#]', buckets, i);
+        if (equals(k, key)) {
+          slot = JS<bool>('!', '# === #', k, k) ? k : JS('', '#.nan(#, #)', _map, buckets, i);
+          break;
+        }
+        if (++i >= n) {
+          JS('', '#.push(#)', buckets, key);
+          break;
+        }
+      }
+    }
+    if (JS<bool>('!', '# !== #', slot, slot)) {
+      slot = JS('', '#.nan(#, #.length - 1)', _map, buckets, buckets);
+    }
+    JS('', '#.set(#, #)', _map, slot, value);
+"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/custom_hash_map.dart",
+        r##"  V putIfAbsent(K key, V ifAbsent()) {
+    var keyMap = _keyMap;
+    int hash = JS('!', '# & 0x3fffffff', _hashCode(key));
+    var buckets = JS('', '#.get(#)', keyMap, hash);
+    if (buckets == null) {
+      JS('', '#.set(#, [#])', keyMap, hash, key);
+    } else {
+      var equals = _equals;
+      for (int i = 0, n = JS<int>('!', '#.length', buckets); i < n; i++) {
+        K k = JS('', '#[#]', buckets, i);
+        if (equals(k, key)) return JS('', '#.get(#)', _map, k);
+      }
+      JS('', '#.push(#)', buckets, key);
+    }
+    V value = ifAbsent();
+    if (value == null) JS('', '# = null', value); // coerce undefined to null.
+    JS('', '#.set(#, #)', _map, key, value);
+"##,
+        r##"  V putIfAbsent(K key, V ifAbsent()) {
+    var keyMap = _keyMap;
+    int hash = JS('!', '# & 0x3fffffff', _hashCode(key));
+    var buckets = JS('', '#.get(#)', keyMap, hash);
+    if (buckets == null) {
+      buckets = JS('', '[#]', key);
+      JS('', '#.set(#, #)', keyMap, hash, buckets);
+    } else {
+      var equals = _equals;
+      for (int i = 0, n = JS<int>('!', '#.length', buckets); i < n; i++) {
+        K k = JS('', '#[#]', buckets, i);
+        if (equals(k, key)) {
+          return JS('', '#.get(#)', _map,
+              JS<bool>('!', '# === #', k, k) ? k : JS('', '#.nan(#, #)', _map, buckets, i));
+        }
+      }
+      JS('', '#.push(#)', buckets, key);
+    }
+    // The key in [_map] of the new slot, taken before [ifAbsent] may change
+    // the bucket.
+    Object? slot = JS<bool>('!', '# === #', key, key)
+        ? key
+        : JS('', '#.nan(#, #.length - 1)', _map, buckets, buckets);
+    V value = ifAbsent();
+    if (value == null) JS('', '# = null', value); // coerce undefined to null.
+    JS('', '#.set(#, #)', _map, slot, value);
+"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/custom_hash_map.dart",
+        r##"        if (equals(k, key)) {
+          if (n == 1) {
+            JS('', '#.delete(#)', keyMap, hash);
+          } else {
+            JS('', '#.splice(#, 1)', buckets, i);
+          }
+          var map = _map;
+          V value = JS('', '#.get(#)', map, k);
+          JS('', '#.delete(#)', map, k);
+"##,
+        r##"        if (equals(k, key)) {
+          var map = _map;
+          Object? slot =
+              JS<bool>('!', '# === #', k, k) ? k : JS('', '#.nan(#, #)', map, buckets, i);
+          if (n == 1) {
+            JS('', '#.delete(#)', keyMap, hash);
+          } else {
+            JS('', '#.splice(#, #)', map, buckets, i);
+          }
+          V value = JS('', '#.get(#)', map, slot);
+          JS('', '#.delete(#)', map, slot);
+"##,
     ),
     (
         None,
@@ -2804,9 +2954,10 @@ final class _IdentitySetIterator<E> implements Iterator<E> {
         "base class CustomHashSet<E> extends InternalSet<E> {\n",
         concat!(
             "/// The class of [CustomHashSet._map]: a JavaScript `Set` in which `-0` is an\n",
-            "/// element apart from `0`.\n",
-            "final Object _negativeZeroSet = JS('!', r\'\'\'",
-            negative_zero_set_js!(),
+            "/// element apart from `0`, and each `NaN` of a slot of a bucket is an\n",
+            "/// element of its own.\n",
+            "final Object _customHashSetTable = JS('!', r\'\'\'",
+            custom_hash_set_table_js!(),
             "\'\'\');\n\nbase class CustomHashSet<E> extends InternalSet<E> {\n"
         ),
     ),
@@ -2814,25 +2965,99 @@ final class _IdentitySetIterator<E> implements Iterator<E> {
         None,
         "_internal/js_dev_runtime/private/custom_hash_set.dart",
         "  final _map = JS('', 'new Set()');\n",
-        "  final _map = JS('', 'new #()', _negativeZeroSet);\n",
+        "  final _map = JS('', 'new #()', _customHashSetTable);\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/custom_hash_set.dart",
+        r##"    var buckets = JS('', '#.get(#)', keyMap, hash);
+    if (buckets == null) {
+      JS('', '#.set(#, [#])', keyMap, hash, key);
+    } else {
+      var equals = _equals;
+      for (int i = 0, n = JS('!', '#.length', buckets); i < n; i++) {
+        E k = JS('', '#[#]', buckets, i);
+        if (equals(k, key)) return false;
+      }
+      JS('', '#.push(#)', buckets, key);
+    }
+    JS('', '#.add(#)', _map, key);
+"##,
+        r##"    var buckets = JS('', '#.get(#)', keyMap, hash);
+    if (buckets == null) {
+      buckets = JS('', '[#]', key);
+      JS('', '#.set(#, #)', keyMap, hash, buckets);
+    } else {
+      var equals = _equals;
+      for (int i = 0, n = JS('!', '#.length', buckets); i < n; i++) {
+        E k = JS('', '#[#]', buckets, i);
+        if (equals(k, key)) return false;
+      }
+      JS('', '#.push(#)', buckets, key);
+    }
+    JS('', '#.add(#)', _map,
+        JS<bool>('!', '# === #', key, key) ? key : JS('', '#.nan(#, #.length - 1)', _map, buckets, buckets));
+"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/custom_hash_set.dart",
+        r##"        if (equals(k, key)) {
+          if (n == 1) {
+            JS('', '#.delete(#)', keyMap, hash);
+          } else {
+            JS('', '#.splice(#, 1)', buckets, i);
+          }
+          JS('', '#.delete(#)', _map, k);
+"##,
+        r##"        if (equals(k, key)) {
+          Object? slot =
+              JS<bool>('!', '# === #', k, k) ? k : JS('', '#.nan(#, #)', _map, buckets, i);
+          if (n == 1) {
+            JS('', '#.delete(#)', keyMap, hash);
+          } else {
+            JS('', '#.splice(#, #)', _map, buckets, i);
+          }
+          JS('', '#.delete(#)', _map, slot);
+"##,
     ),
     // The JavaScript `Set` and `Map` behind the other sets and maps compare
-    // with `SameValueZero`: they found a `NaN` again and kept one. In dart2js
-    // a `NaN` equals no element, so the set keeps each one added and finds
-    // none, and the same goes for the keys of a map. An object stands for each
-    // of them in the JavaScript collection, whose `values` or `keys` and
-    // `entries`, the only ways its elements are read, give the `NaN` back. A
-    // collection without `NaN` runs the code of before.
+    // with `SameValueZero`: they found a `NaN` again and kept one, and kept
+    // the zero `0` where the Dart set or map holds the zero added first
+    // (JS164). In dart2js a `NaN` equals no element, so the set keeps each one
+    // added and finds none, and the same goes for the keys of a map. An
+    // object stands for each `NaN` in the JavaScript collection, which notes
+    // whether its zero is `-0` when a zero comes in and it had none; its
+    // `values` or `keys` and `entries`, the only ways its elements are read,
+    // give the `NaN` and the `-0` back, and `LinkedSet.lookup` the `-0`. A key
+    // that is neither pays one `===` and one `!==` where it goes in, and the
+    // key `0` of a table that holds it a `has(0)`; a collection that never had
+    // a `NaN` or a `-0` reads as before.
     (
         None,
         "_internal/js_dev_runtime/private/linked_hash_map.dart",
         "/// A linked hash map implementation based on ES6 Map.\n",
-        r##"/// What stands for one more `NaN` in the JavaScript set or map [table].
-_nanKey(table) => JS('', r'''((t) => {
+        r##"/// What the JavaScript set or map [table] keeps for [key], a `NaN` or a zero
+/// it does not hold yet (the caller tests `key === key && (key !== 0 ||
+/// table.has(0))`): an object of its own for each `NaN`, or the zero itself,
+/// once the table notes in `$negativeZero` which zero it holds (the first one
+/// added stays, as on the VM).
+/// From the first `NaN` or `-0` on, `values`, or `keys` and `entries`, give
+/// them back.
+_oddKey(table, key) => JS('', r'''((t, k) => {
+  if (k === k) {
+    if (t.has(0)) return k;
+    if (1 / k > 0) {
+      if (t.$negativeZero === true) t.$negativeZero = false;
+      return k;
+    }
+    t.$negativeZero = true;
+  }
   let Nan = t.$nan;
   if (Nan === void 0) {
     Nan = t.$nan = class {};
-    let real = (x) => x instanceof Nan ? NaN : x;
+    let real = (x) =>
+        x === 0 ? (t.$negativeZero === true ? -0 : 0) : x instanceof Nan ? NaN : x;
     let wrap = (read, f) => function*() {
       for (let x of read.call(t)) yield f(x);
     };
@@ -2843,8 +3068,8 @@ _nanKey(table) => JS('', r'''((t) => {
       t.values = wrap(t.values, real);
     }
   }
-  return new Nan();
-})(#)''', table);
+  return k === k ? k : new Nan();
+})(#, #)''', table, key);
 
 /// A linked hash map implementation based on ES6 Map.
 "##,
@@ -2853,43 +3078,55 @@ _nanKey(table) => JS('', r'''((t) => {
         None,
         "_internal/js_dev_runtime/private/linked_hash_set.dart",
         "    } else if (JS<bool>('!', '#.has(#)', map, key)) {\n      return false;\n    }\n    JS('', '#.add(#)', map, key);\n",
-        "    } else if (JS<bool>('!', '#.has(#)', map, key)) {\n      return false;\n    }\n    JS('', '#.add(#)', map,\n        JS<bool>('!', '# === #', key, key) ? key : _nanKey(map));\n",
+        "    } else if (JS<bool>('!', '#.has(#)', map, key)) {\n      return false;\n    }\n    JS('', '#.add(#)', map,\n        JS<bool>('!', '# === # && (# !== 0 || #.has(0))', key, key, key, map) ? key : _oddKey(map, key));\n",
     ),
     (
         None,
         "_internal/js_dev_runtime/private/linked_hash_set.dart",
         "      JS('', '#.add(#)', map, key);\n    }\n    if (length != ",
-        "      JS('', '#.add(#)', map,\n          JS<bool>('!', '# === #', key, key) ? key : _nanKey(map));\n    }\n    if (length != ",
+        "      JS('', '#.add(#)', map,\n          JS<bool>('!', '# === # && (# !== 0 || #.has(0))', key, key, key, map) ? key : _oddKey(map, key));\n    }\n    if (length != ",
     ),
     (
         None,
         "_internal/js_dev_runtime/private/linked_hash_map.dart",
         "        key = putLinkedMapKey(key, keyMap);\n      }\n      JS('', '#.set(#, #)', map, key, value);\n",
-        "        key = putLinkedMapKey(key, keyMap);\n      }\n      JS('', '#.set(#, #)', map,\n          JS<bool>('!', '# === #', key, key) ? key : _nanKey(map), value);\n",
+        "        key = putLinkedMapKey(key, keyMap);\n      }\n      JS('', '#.set(#, #)', map,\n          JS<bool>('!', '# === # && (# !== 0 || #.has(0))', key, key, key, map) ? key : _oddKey(map, key), value);\n",
     ),
     (
         None,
         "_internal/js_dev_runtime/private/linked_hash_map.dart",
         "      JS('', '#.set(#, #)', _map, key, value);\n",
-        "      JS('', '#.set(#, #)', _map,\n          JS<bool>('!', '# === #', key, key) ? key : _nanKey(_map), value);\n",
+        "      JS('', '#.set(#, #)', _map,\n          JS<bool>('!', '# === # && (# !== 0 || #.has(0))', key, key, key, _map) ? key : _oddKey(_map, key), value);\n",
     ),
     (
         None,
         "_internal/js_dev_runtime/private/linked_hash_map.dart",
         "    int length = JS('', '#.size', map);\n    JS('', '#.set(#, #)', map, key, value);\n",
-        "    int length = JS('', '#.size', map);\n    JS('', '#.set(#, #)', map,\n        JS<bool>('!', '# === #', key, key) ? key : _nanKey(map), value);\n",
+        "    int length = JS('', '#.size', map);\n    JS('', '#.set(#, #)', map,\n        JS<bool>('!', '# === # && (# !== 0 || #.has(0))', key, key, key, map) ? key : _oddKey(map, key), value);\n",
     ),
     (
         None,
         "_internal/js_dev_runtime/private/linked_hash_map.dart",
         "      value = JS('', 'null');\n    }\n    JS('', '#.set(#, #)', map, key, value);\n",
-        "      value = JS('', 'null');\n    }\n    JS('', '#.set(#, #)', map,\n        JS<bool>('!', '# === #', key, key) ? key : _nanKey(map), value);\n",
+        "      value = JS('', 'null');\n    }\n    JS('', '#.set(#, #)', map,\n        JS<bool>('!', '# === # && (# !== 0 || #.has(0))', key, key, key, map) ? key : _oddKey(map, key), value);\n",
     ),
     (
         None,
         "_internal/js_dev_runtime/private/linked_hash_map.dart",
         "    V value = ifAbsent();\n    if (JS<bool>('!', '# === void 0', value)) value = JS<V>('', '#', null);\n    JS('', '#.set(#, #)', map, key, value);\n",
-        "    V value = ifAbsent();\n    if (JS<bool>('!', '# === void 0', value)) value = JS<V>('', '#', null);\n    JS('', '#.set(#, #)', map,\n        JS<bool>('!', '# === #', key, key) ? key : _nanKey(map), value);\n",
+        "    V value = ifAbsent();\n    if (JS<bool>('!', '# === void 0', value)) value = JS<V>('', '#', null);\n    JS('', '#.set(#, #)', map,\n        JS<bool>('!', '# === # && (# !== 0 || #.has(0))', key, key, key, map) ? key : _oddKey(map, key), value);\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/linked_hash_set.dart",
+        "      JS('', '#.add(#)', map, key);\n    }\n  }\n",
+        "      JS('', '#.add(#)', map,\n          JS<bool>('!', '# === # && (# !== 0 || #.has(0))', key, key, key, map) ? key : _oddKey(map, key));\n    }\n  }\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/linked_hash_set.dart",
+        "    return JS('', '#.has(#) ? # : null', _map, key, key);\n",
+        "    return JS('', r'#.has(#) ? (# === 0 ? (#.$negativeZero === true ? -0 : 0) : #) : null',\n        _map, key, key, _map, key);\n",
     ),
     // `gbind` (the instantiation of a generic function, `f<int>`): the
     // wrapper of one type argument passes it and the arguments as written,
@@ -4730,6 +4967,22 @@ int hostIdentityHashCode(obj) {
 /// [`PATCHES`] that only the SDK 3.6.2 has: 3.14 does not have the code, or a
 /// patch for what it has in its place.
 const ONLY_3_6: &[(&str, &str)] = &[
+    (
+        "private/custom_hash_map.dart",
+        "          if (equals(k, key)) {\n            V value",
+    ),
+    (
+        "private/custom_hash_map.dart",
+        "  void operator []=(K key, V value) {\n    var keyMap",
+    ),
+    (
+        "private/custom_hash_map.dart",
+        "  V putIfAbsent(K key, V ifAbsent()) {\n    var keyMap = _keyMap;\n    int hash",
+    ),
+    (
+        "private/custom_hash_map.dart",
+        "        if (equals(k, key)) {\n          if (n == 1) {\n",
+    ),
     (
         "ddc_runtime/operations.dart",
         "  if (obj == null ||\n      JS<bool>('!', '#[#] !== void 0', obj, extensionSymbol(",

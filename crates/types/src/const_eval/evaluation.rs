@@ -47,9 +47,11 @@ impl KeyIndex {
     /// map. On the web (`TypeTable::web_target`) a number is a JavaScript
     /// number, as in the CFE there (`JsConstantIntFolder`: `0` is the
     /// constant `0.0`): `1` and `1.0` are the same key, and so are `(1,)` and
-    /// `(1.0,)`, while `-0.0` is not `0` (the CFE compares two doubles with
-    /// `identical`). `dart2js` and `dartdevc` 3.6.2 refuse `const {1, 1.0}` as
-    /// a duplicate and take `const {-0.0: 1, 0: 2}`.
+    /// `(1.0,)`. Two keys are the same when they are `==`, which the
+    /// specification forbids in one constant set or map ("Sets", "Maps"):
+    /// `-0.0` is `0` too, and `(-0.0,)` is `(0,)` ([`Engine::web_key_equal`]).
+    /// `dart2js` and `dartdevc` (3.6.2 and 3.14.5) refuse `const {1, 1.0}` as
+    /// a duplicate but take `const {-0.0: 1, 0: 2}` (UP218).
     pub(super) fn for_constants(engine: &Engine<'_>) -> Self {
         KeyIndex {
             web_double: engine.table.web_target.then_some(engine.core.double),
@@ -75,10 +77,10 @@ impl KeyIndex {
             return None;
         }
         let web = self.web_double.is_some();
-        self.other
-            .iter()
-            .copied()
-            .find(|&p| engine.equal_in(at(p), k, web))
+        self.other.iter().copied().find(|&p| match web {
+            true => engine.web_key_equal(at(p), k),
+            false => engine.equal_in(at(p), k, false),
+        })
     }
 
     pub(super) fn add(&mut self, k: &Value, position: usize) {
@@ -111,7 +113,9 @@ fn primitive_key(v: &Value, web_double: Option<TypeId>) -> Option<(TypeId, Primi
             InstanceState::Int(Some(i)) => {
                 return Some((double, PrimitiveKey::Double((i as f64).to_bits())));
             }
+            // `-0.0 == 0.0`: one key.
             InstanceState::Double(Some(d)) => {
+                let d = if d == 0.0 { 0.0 } else { d };
                 return Some((double, PrimitiveKey::Double(d.to_bits())));
             }
             _ => {}
@@ -2809,13 +2813,76 @@ impl<'a> Engine<'a> {
         self.equal_in(a, b, false)
     }
 
-    /// [`Engine::equal`], or with `web` the equality of two keys of a constant
-    /// set or map on the web ([`KeyIndex::for_constants`]): a number equals
-    /// the other kind of number with the same JavaScript value, and two
-    /// records with equal fields are equal whatever their field types (`(1,)`
-    /// and `(1.0,)`).
+    /// [`Engine::equal`], or with `web` whether two constants are the same one
+    /// on the web: a number is the other kind of number with the same
+    /// JavaScript value (not `-0.0` and `0`), and two records with the same
+    /// fields are the same whatever their field types (`(1,)` and `(1.0,)`).
+    /// Two keys of a constant set or map there are compared with `==`
+    /// instead ([`Engine::web_key_equal`]).
     pub(super) fn equal_in(&mut self, a: &Value, b: &Value, web: bool) -> bool {
         self.compare(a, b, web) == Some(true)
+    }
+
+    /// Whether two keys of a constant set or map on the web are `==`
+    /// ([`KeyIndex::for_constants`]): two numbers by their value (`-0.0` is
+    /// `0`), two records by their fields (`Record.==`), and any other two
+    /// when they are the same constant ([`Engine::equal_in`]).
+    pub(super) fn web_key_equal(&mut self, a: &Value, b: &Value) -> bool {
+        self.web_key_equal_in(a, b, &mut HashMap::new())
+    }
+
+    /// [`Engine::web_key_equal`], with the pairs of records already compared
+    /// (by their addresses, [`shared_part`]): a record that is in a key many
+    /// times is compared once with each other one.
+    fn web_key_equal_in(
+        &mut self,
+        a: &Value,
+        b: &Value,
+        memo: &mut HashMap<(usize, usize), bool>,
+    ) -> bool {
+        let number = |v: &Value| match v.state {
+            InstanceState::Int(Some(i)) => Some(i as f64),
+            InstanceState::Double(Some(d)) => Some(d),
+            _ => None,
+        };
+        if let (Some(x), Some(y)) = (number(a), number(b)) {
+            return x == y;
+        }
+        let (
+            InstanceState::Record {
+                positional: p1,
+                named: n1,
+            },
+            InstanceState::Record {
+                positional: p2,
+                named: n2,
+            },
+        ) = (&a.state, &b.state)
+        else {
+            return self.equal_in(a, b, true);
+        };
+        if p1.len() != p2.len() || n1.len() != n2.len() {
+            return false;
+        }
+        // The same constant is `==` (and so is a record holding the same NaN).
+        if self.equal_in(a, b, true) {
+            return true;
+        }
+        let parts = (Rc::as_ptr(p1).addr(), Rc::as_ptr(p2).addr());
+        if let Some(&known) = memo.get(&parts) {
+            return known;
+        }
+        let same = p1
+            .iter()
+            .zip(p2.iter())
+            .all(|(x, y)| self.web_key_equal_in(x, y, memo))
+            && n1.iter().all(|(name, x)| {
+                n2.iter()
+                    .find(|(other, _)| other == name)
+                    .is_some_and(|(_, y)| self.web_key_equal_in(x, y, memo))
+            });
+        memo.insert(parts, same);
+        same
     }
 
     /// Whether two constants are the same one, `None` when a value that is not

@@ -187,6 +187,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP214 | dartdevc | programa válido lança | chamar um campo ou *getter* cujo tipo é um parâmetro de tipo com uma classe que tem `call` no limite: `greeter()`, com `G extends Greeter`, vira uma chamada de função do JavaScript sobre o objeto, e dá `TypeError` | continua no 3.14.5 | não buscado |
 | UP215 | dartdevc | programa válido termina com erro | lançar, ou receber num `await`, um objeto do JavaScript que não aceita propriedade nova (`Object.freeze`, `Object.seal`, um `Proxy`): o `catch` recebe outro erro, e depois do `await` a função não continua | continua no 3.14.5 | não buscado |
 | UP217 | dartdevc | resultado errado sem aviso | um `LinkedHashSet` ou `LinkedHashMap` com `equals` e `hashCode` próprios junta `-0.0` e `0.0` mesmo quando a igualdade os separa, e guarda `0.0` quando ela os junta | continua no 3.14.5 | talvez relacionada: [#65054](https://github.com/dart-lang/sdk/issues/65054), aberta |
+| UP218 | dart2js e dartdevc | programa inválido aceito | na web, `-0.0` é um inteiro com igualdade primitiva e `-0.0 == 0`, mas `const {-0.0, 0.0}`, `const {-0.0: 1, 0: 2}` e `const {(-0.0, 'a'): 1, (0, 'a'): 2}` passam: o dart2js dá um conjunto com dois elementos iguais, e os dois guardam uma chave só nos mapas | continua no 3.14.5 | não buscado |
 | UP230 | Compilador comum (CFE) | programa válido derruba o compilador | `o.hashCode(1)`, com `o` de tipo `dynamic`: a VM e o dart2js param com "Crash when compiling"; o `dart analyze` aceita | continua no 3.14.5 | não buscado |
 | UP238 | dart2js `-O1` a `-O4` | resultado errado sem aviso | `o.missing.runtimeType == int` dá `true` para um texto que o `noSuchMethod` devolveu, quando outra classe tem um *getter* `missing` que dá `int` | continua no 3.14.5 | não buscado |
 | UP220 | dart2js `-O3`, `-O4` | programa válido derruba o compilador | uma função local genérica com a variável de tipo da função de fora no limite, `S extends T`: "Internal Error: Runtime type information not available for type_variable_local" | continua no 3.14.5 | não buscado |
@@ -200,6 +201,9 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP228 | dartdevc | resultado errado sem aviso | num *mixin* sobre uma classe do SDK, `super.add(x)` passa por cima do `add` de um *mixin* que não é do SDK e chega ao da superclasse | corrigido no 3.14.5 | não buscado |
 | UP229 | analyzer | programa válido derruba o analisador, ou é recusado | um método herdado de uma classe genérica que só uma interface torna `covariant`: "Internal error" no 3.6.2; no 3.14.5, recusado quando o método também é genérico | em parte no 3.14.5 | não buscado |
 | UP231 | Compilador comum (CFE) | resultado errado sem aviso | em `E(x)?.m`, `E(x).m = v` e `E(x).m += v`, com `E` uma extensão, `x` é inferido sem o tipo estendido como contexto: `E(cast(null))?.d` escreve `null` em vez de lançar `TypeError` | corrigido no 3.14.5 | não buscado |
+| UP233 | dart2js | resultado errado sem aviso | `HashSet`, `HashMap` e `HashSet.identity` guardam `0.0` onde `-0.0` entrou primeiro, e `lookup(0.0)` de um conjunto com `-0.0` dá `0.0`, o argumento, e não o elemento | continua no 3.14.5 | não buscado |
+| UP234 | dart2js | parada de programa válido | `values` de um `HashMap` com uma chave `NaN` lança `TypeError` ao ser percorrido (o UP110, que o 3.14.5 corrigiu no `LinkedHashMap`) | continua no 3.14.5 | não buscado |
+| UP235 | dartdevc | resultado errado sem aviso | um `LinkedHashSet` ou `LinkedHashMap` com `equals` e `hashCode` próprios guarda um `NaN` só, quando a igualdade (`==`) separa cada um | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -3702,6 +3706,23 @@ void main() {
 - **Notes:** `CustomHashMap` and `CustomHashSet` (`js_dev_runtime/private/custom_hash_map.dart`, `custom_hash_set.dart`) find the key in their buckets with the given equality, then use it as the key of a JavaScript `Map` or `Set`, which joins `-0` and `0` (`SameValueZero`) and stores `0`.
 - *Origem:* `corpus/js/1345_custom_equality_that_separates_the_two_zeros`, 02/01/2027.
 
+### UP218
+
+**dart2js and dartdevc: a constant set or map with `-0.0` and `0` compiles**
+
+```dart
+void main() {
+  print(const {-0.0, 0.0});
+  print(const {-0.0: 1, 0: 2});
+  print(const {(-0.0, 'a'): 1, (0, 'a'): 2});
+}
+```
+
+- **Expected:** a compile-time error in each line. On the web `-0.0` is an integer, which has a primitive equality, and `-0.0 == 0`, so each literal has two equal elements or keys (language specification, "Sets": "It is a compile-time error if two elements of a constant set literal are equal according to their `==` operator"; "Maps", for the keys). `dart compile js` refuses `const {1.0, 1}` for this reason. The VM refuses the three lines because `-0.0` has no primitive equality there.
+- **Actual:** `dart compile js` 3.6.2 and 3.14.5 print `{-0.0, 0}`, `{-0.0: 2}` and `{(-0.0, a): 2}`; dartdevc 3.6.2 and 3.14.5 print `{0}`, `{0: 2}` and `{(0, a): 2}`.
+- **Notes:** the constant evaluator compares two doubles with `identical`, which tells `-0.0` from `0.0`, where the literal needs `==`.
+- *Origem:* JS164, `corpus/js/1360_a_constant_set_with_both_zeros` e `1361_a_constant_map_with_both_zeros_as_keys`, 02/01/2027.
+
 ### UP220
 
 **dart2js: -O3 and -O4 crash on a local generic function bounded by a type variable of the function around it**
@@ -4049,6 +4070,70 @@ void main() {
 - **Actual:** `true` and `true` with `-O1`, `-O2` and `-O4` of both versions. `value.runtimeType == String` is `false` for the text, and `value is String` is `true`.
 - **Notes:** without the class `B` the answer is right. dartforge prints `false` and `true` at every level.
 - *Origem:* 02/01/2027, tabela da JS386.
+
+### UP233
+
+**dart2js: `HashSet` and `HashMap` keep `0.0` for a `-0.0` added first, and `lookup` gives its argument**
+
+```dart
+import 'dart:collection';
+
+String d(double x) => x.isNegative ? '-0.0' : '0.0';
+
+void main() {
+  print(d((HashSet<double>()..add(-0.0)).first));
+  print(d((HashMap<double, int>()..[-0.0] = 1).keys.first));
+  print(d((HashSet<double>.identity()..add(-0.0)).first));
+  print(d(<double>{-0.0}.lookup(0.0)!));
+}
+```
+
+- **Expected:** `-0.0` four times, as the VM 3.6.2 and 3.14.5 print: a set or map holds the element or key as it was added, and `lookup` gives "the element in the set that is equal to `object`" (`Set.lookup`).
+- **Actual:** `dart compile js` 3.6.2 and 3.14.5 print `0.0` four times.
+- **Notes:** `_HashSet` and `_HashMap` (`js_runtime/lib/collection_patch.dart`) keep no cells, and read the elements and keys back from the names of the properties, where `-0` is `"0"`. `lookup` of a number gives the argument. `LinkedHashSet` and `LinkedHashMap` keep the key in a cell and are right. dartdevc prints `0.0` too, for another reason (UP06).
+- *Origem:* JS164, `corpus/js/1358_the_first_zero_stays_in_sets_and_maps`, 02/01/2027.
+
+### UP234
+
+**dart2js: iterating the `values` of a `HashMap` with a `NaN` key throws**
+
+```dart
+import 'dart:collection';
+
+void main() {
+  final m = HashMap<double, int>()..[double.nan] = 1;
+  print(m.length);
+  print(m.values.toList());
+}
+```
+
+- **Expected:** `1` and `[1]`, as the VM and dartdevc 3.6.2 and 3.14.5 print.
+- **Actual:** `dart compile js` 3.6.2 and 3.14.5 print `1`, then throw a `TypeError` (`null` is not an `int`).
+- **Notes:** `values` looks each key up again, and a `NaN` is never found. 3.14.5 fixed it in `LinkedHashMap` (UP110), not in `HashMap`, with or without `equals` and `hashCode` of its own.
+- *Origem:* JS382, `corpus/js/1359_nan_keys_of_a_set_or_map_with_its_own_equality`, 02/01/2027.
+
+### UP235
+
+**dartdevc: a set or map with its own equality keeps one `NaN`**
+
+```dart
+import 'dart:collection';
+
+void main() {
+  final s = LinkedHashSet<double>(equals: (a, b) => a == b, hashCode: (a) => 0)
+    ..add(double.nan)
+    ..add(double.nan);
+  final m = LinkedHashMap<double, int>(equals: (a, b) => a == b, hashCode: (a) => 0);
+  m[double.nan] = 1;
+  m[double.nan] = 2;
+  print('${s.length} ${m.length} ${m.values.toList()}');
+}
+```
+
+- **Expected:** `2 2 [1, 2]`, as the VM 3.6.2 and 3.14.5 and `dart compile js` 3.14.5 print: `NaN == NaN` is false, so each `NaN` added is an element or key of its own.
+- **Actual:** dartdevc 3.6.2 and 3.14.5 print `1 1 [2]`.
+- **Notes:** `CustomHashMap` and `CustomHashSet` keep each `NaN` in the bucket, then use it as the key of a JavaScript `Map` or `Set`, where all the `NaN` are one key (`SameValueZero`), as with `-0.0` (UP217).
+- *Origem:* JS382, `corpus/js/1359_nan_keys_of_a_set_or_map_with_its_own_equality`, 02/01/2027.
 
 ## Como repetir
 

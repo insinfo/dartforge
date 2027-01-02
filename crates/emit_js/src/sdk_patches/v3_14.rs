@@ -9,6 +9,7 @@ const OPERATIONS: &str = "_internal/js_dev_runtime/private/ddc_runtime/operation
 const CLASSES: &str = "_internal/js_dev_runtime/private/ddc_runtime/classes.dart";
 const INTERCEPTORS: &str = "_internal/js_dev_runtime/private/interceptors.dart";
 const RTI: &str = "_internal/js_shared/lib/rti.dart";
+const CUSTOM_HASH_MAP: &str = "_internal/js_dev_runtime/private/custom_hash_map.dart";
 
 pub(super) const PATCHES: &[Patch] = &[
     // The tear-offs. 3.14 resolves the member at each call, for the hot reload:
@@ -292,6 +293,138 @@ Object _lateTearoff(
 "##,
         r##"  if (JS_GET_FLAG('HOST_VALUES')) return _hostTextTearoff(obj);
   final tear = JS<Object>('!', '() => String(#)', obj);
+"##,
+    ),
+    // The keys of their own of the `NaN` in the slots of a bucket of a
+    // `CustomHashMap` (JS382, see `PATCHES`), in the methods of 3.14, which
+    // check that the map did not change while `equals` ran.
+    (
+        None,
+        CUSTOM_HASH_MAP,
+        r##"            if (modifications == _modifications) {
+              V value = JS('', '#.get(#)', _map, k);
+"##,
+        r##"            if (modifications == _modifications) {
+              V value = JS('', '#.get(#)', _map,
+                  JS<bool>('!', '# === #', k, k) ? k : JS('', '#.nan(#, #)', _map, bucket, i));
+"##,
+    ),
+    (
+        None,
+        CUSTOM_HASH_MAP,
+        r##"      var bucket = JS('', '#.get(#)', _keyMap, hash);
+      if (bucket == null) {
+        JS('', '#.set(#, [#])', _keyMap, hash, key);
+      } else {
+        var modifications = _modifications;
+        var equals = _equals;
+        for (int i = 0, n = JS<int>('!', '#.length', bucket); ;) {
+          K k = JS('', '#[#]', bucket, i);
+          if (equals(k, key)) {
+            if (modifications != _modifications) break concurrentModification;
+            key = k;
+            break;
+          }
+          if (++i >= n) {
+            // Check for modification before adding key to bucket.
+            if (modifications != _modifications) break concurrentModification;
+            JS('', '#.push(#)', bucket, key);
+            break;
+          }
+        }
+      }
+      JS('', '#.set(#, #)', _map, key, value);
+"##,
+        r##"      var bucket = JS('', '#.get(#)', _keyMap, hash);
+      // The key in [_map]: that of the slot found, or of the new one.
+      Object? slot = key;
+      if (bucket == null) {
+        bucket = JS('', '[#]', key);
+        JS('', '#.set(#, #)', _keyMap, hash, bucket);
+      } else {
+        var modifications = _modifications;
+        var equals = _equals;
+        for (int i = 0, n = JS<int>('!', '#.length', bucket); ;) {
+          K k = JS('', '#[#]', bucket, i);
+          if (equals(k, key)) {
+            if (modifications != _modifications) break concurrentModification;
+            slot = JS<bool>('!', '# === #', k, k) ? k : JS('', '#.nan(#, #)', _map, bucket, i);
+            break;
+          }
+          if (++i >= n) {
+            // Check for modification before adding key to bucket.
+            if (modifications != _modifications) break concurrentModification;
+            JS('', '#.push(#)', bucket, key);
+            break;
+          }
+        }
+      }
+      if (JS<bool>('!', '# !== #', slot, slot)) {
+        slot = JS('', '#.nan(#, #.length - 1)', _map, bucket, bucket);
+      }
+      JS('', '#.set(#, #)', _map, slot, value);
+"##,
+    ),
+    (
+        None,
+        CUSTOM_HASH_MAP,
+        r##"          if (modifications == _modifications) {
+            return JS('', '#.get(#)', _map, k);
+"##,
+        r##"          if (modifications == _modifications) {
+            return JS('', '#.get(#)', _map,
+                JS<bool>('!', '# === #', k, k) ? k : JS('', '#.nan(#, #)', _map, bucket, i));
+"##,
+    ),
+    (
+        None,
+        CUSTOM_HASH_MAP,
+        r##"    if (_modifications == modifications) {
+      if (bucket == null) {
+        JS('', '#.set(#, [#])', keyMap, hash, key);
+      } else {
+        JS('', '#.push(#)', bucket, key);
+      }
+      JS('', '#.set(#, #)', _map, key, value);
+"##,
+        r##"    if (_modifications == modifications) {
+      if (bucket == null) {
+        bucket = JS('', '[#]', key);
+        JS('', '#.set(#, #)', keyMap, hash, bucket);
+      } else {
+        JS('', '#.push(#)', bucket, key);
+      }
+      JS('', '#.set(#, #)', _map,
+          JS<bool>('!', '# === #', key, key)
+              ? key
+              : JS('', '#.nan(#, #.length - 1)', _map, bucket, bucket),
+          value);
+"##,
+    ),
+    (
+        None,
+        CUSTOM_HASH_MAP,
+        r##"          if (modifications == _modifications) {
+            if (n == 1) {
+              JS('', '#.delete(#)', keyMap, hash);
+            } else {
+              JS('', '#.splice(#, 1)', bucket, i);
+            }
+            var map = _map;
+            V value = JS('', '#.get(#)', map, k);
+            JS('', '#.delete(#)', map, k);
+"##,
+        r##"          if (modifications == _modifications) {
+            var map = _map;
+            Object? slot =
+                JS<bool>('!', '# === #', k, k) ? k : JS('', '#.nan(#, #)', map, bucket, i);
+            if (n == 1) {
+              JS('', '#.delete(#)', keyMap, hash);
+            } else {
+              JS('', '#.splice(#, #)', map, bucket, i);
+            }
+            V value = JS('', '#.get(#)', map, slot);
+            JS('', '#.delete(#)', map, slot);
 "##,
     ),
 ];

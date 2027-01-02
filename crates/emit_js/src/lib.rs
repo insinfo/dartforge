@@ -7,17 +7,24 @@
     clippy::collapsible_else_if
 )]
 
-/// The class of the JavaScript `Map` behind a `CustomHashMap` (JS380): the
-/// equality of the map may separate `-0` from `0`, which a `Map` joins
-/// (`SameValueZero`). The key `-0` goes in as the map itself, and `keys`,
-/// `entries`, `forEach` and the iteration give `-0` back. A map that never had
-/// the key `-0` reads with the methods of `Map`, and each other access pays one
-/// `=== 0`. Shared by the patch of the SDK sources (`sdk_patches.rs`) and of
-/// `dart_sdk.js` ([`patch_dart_sdk`]).
-macro_rules! negative_zero_map_js {
+/// The class of the JavaScript `Map` behind a `CustomHashMap`, which finds a
+/// key in its buckets (`_keyMap`) with the equality it was given and then
+/// goes to this map with the key of the bucket. The equality may keep apart
+/// keys that a `Map` joins (`SameValueZero`):
+/// * `-0` and `0` (JS380): the key `-0` goes in as the map itself;
+/// * each `NaN` (JS382), when `NaN == NaN` is false: the key of a `NaN` is an
+///   object of its own for its slot of the bucket (`nan`, kept by slot in the
+///   `$nan` array of the bucket, which `splice` keeps in step).
+///
+/// `keys`, `entries`, `forEach` and the iteration give `-0` and `NaN` back. A
+/// map that never had either reads with the methods of `Map`, and each other
+/// access pays one `=== 0`. Shared by the patch of the SDK sources
+/// (`sdk_patches.rs`) and of `dart_sdk.js` ([`patch_dart_sdk`]).
+macro_rules! custom_hash_map_table_js {
     () => {
         r#"(() => {
-  class NegativeZeroMap extends Map {
+  class Nan {}
+  class CustomHashMapTable extends Map {
     get(k) {
       return super.get(k === 0 && 1 / k < 0 ? this : k);
     }
@@ -29,40 +36,56 @@ macro_rules! negative_zero_map_js {
     }
     set(k, v) {
       if (k === 0 && 1 / k < 0) {
-        this.$negativeZero = true;
+        this.$wrapped = true;
         k = this;
       }
       return super.set(k, v);
     }
+    nan(bucket, i) {
+      let keys = bucket.$nan;
+      if (keys === void 0) keys = bucket.$nan = [];
+      let k = keys[i];
+      if (k === void 0) {
+        k = keys[i] = new Nan();
+        this.$wrapped = true;
+      }
+      return k;
+    }
+    splice(bucket, i) {
+      bucket.splice(i, 1);
+      if (bucket.$nan !== void 0) bucket.$nan.splice(i, 1);
+    }
     keys() {
       let i = super.keys();
-      if (this.$negativeZero !== true) return i;
+      if (this.$wrapped !== true) return i;
       return (function* (t) {
-        for (let k of i) yield k === t ? -0 : k;
+        for (let k of i) yield k === t ? -0 : k instanceof Nan ? NaN : k;
       })(this);
     }
     entries() {
       let i = super.entries();
-      if (this.$negativeZero !== true) return i;
+      if (this.$wrapped !== true) return i;
       return (function* (t) {
-        for (let e of i) yield e[0] === t ? [-0, e[1]] : e;
+        for (let e of i) yield e[0] === t ? [-0, e[1]] : e[0] instanceof Nan ? [NaN, e[1]] : e;
       })(this);
     }
     forEach(f, a) {
       for (let e of this.entries()) f.call(a, e[1], e[0], this);
     }
   }
-  NegativeZeroMap.prototype[Symbol.iterator] = NegativeZeroMap.prototype.entries;
-  return NegativeZeroMap;
+  CustomHashMapTable.prototype[Symbol.iterator] = CustomHashMapTable.prototype.entries;
+  return CustomHashMapTable;
 })()"#
     };
 }
 
-/// [`negative_zero_map_js`] for the JavaScript `Set` behind a `CustomHashSet`.
-macro_rules! negative_zero_set_js {
+/// [`custom_hash_map_table_js`] for the JavaScript `Set` behind a
+/// `CustomHashSet`.
+macro_rules! custom_hash_set_table_js {
     () => {
         r#"(() => {
-  class NegativeZeroSet extends Set {
+  class Nan {}
+  class CustomHashSetTable extends Set {
     has(k) {
       return super.has(k === 0 && 1 / k < 0 ? this : k);
     }
@@ -71,32 +94,122 @@ macro_rules! negative_zero_set_js {
     }
     add(k) {
       if (k === 0 && 1 / k < 0) {
-        this.$negativeZero = true;
+        this.$wrapped = true;
         k = this;
       }
       return super.add(k);
     }
+    nan(bucket, i) {
+      let keys = bucket.$nan;
+      if (keys === void 0) keys = bucket.$nan = [];
+      let k = keys[i];
+      if (k === void 0) {
+        k = keys[i] = new Nan();
+        this.$wrapped = true;
+      }
+      return k;
+    }
+    splice(bucket, i) {
+      bucket.splice(i, 1);
+      if (bucket.$nan !== void 0) bucket.$nan.splice(i, 1);
+    }
     values() {
       let i = super.values();
-      if (this.$negativeZero !== true) return i;
+      if (this.$wrapped !== true) return i;
       return (function* (t) {
-        for (let k of i) yield k === t ? -0 : k;
+        for (let k of i) yield k === t ? -0 : k instanceof Nan ? NaN : k;
       })(this);
     }
     entries() {
       let i = super.entries();
-      if (this.$negativeZero !== true) return i;
+      if (this.$wrapped !== true) return i;
       return (function* (t) {
-        for (let e of i) yield e[0] === t ? [-0, -0] : e;
+        for (let e of i) {
+          let k = e[0] === t ? -0 : e[0] instanceof Nan ? NaN : e[0];
+          yield k === e[0] ? e : [k, k];
+        }
       })(this);
     }
     forEach(f, a) {
       for (let k of this.values()) f.call(a, k, k, this);
     }
   }
-  NegativeZeroSet.prototype.keys = NegativeZeroSet.prototype.values;
-  NegativeZeroSet.prototype[Symbol.iterator] = NegativeZeroSet.prototype.values;
-  return NegativeZeroSet;
+  CustomHashSetTable.prototype.keys = CustomHashSetTable.prototype.values;
+  CustomHashSetTable.prototype[Symbol.iterator] = CustomHashSetTable.prototype.values;
+  return CustomHashSetTable;
+})()"#
+    };
+}
+
+/// The classes of the JavaScript `Map` and `Set` behind the `LinkedMap`,
+/// `LinkedSet`, `IdentityMap` and `IdentitySet` of `dart_sdk.js` (JS164, the
+/// development profile; the production one patches the places where a key
+/// goes in, `_oddKey` in `sdk_patches.rs`). `-0.0 == 0.0`, and the collection
+/// holds the zero added first, as on the VM: the table notes `$negativeZero`
+/// when a zero comes in and it had none, and from a `-0` on `keys`, `values`
+/// and `entries` give its zero as `-0`.
+macro_rules! first_zero_map_js {
+    () => {
+        r#"(() => {
+  class FirstZeroMap extends Map {
+    set(k, v) {
+      if (k === 0 && !super.has(0)) this.$negativeZero = 1 / k < 0;
+      return super.set(k, v);
+    }
+    keys() {
+      let i = super.keys();
+      if (this.$negativeZero !== true) return i;
+      return (function* (t) {
+        for (let k of i) yield k === 0 && t.$negativeZero === true ? -0 : k;
+      })(this);
+    }
+    entries() {
+      let i = super.entries();
+      if (this.$negativeZero !== true) return i;
+      return (function* (t) {
+        for (let e of i) yield e[0] === 0 && t.$negativeZero === true ? [-0, e[1]] : e;
+      })(this);
+    }
+    forEach(f, a) {
+      for (let e of this.entries()) f.call(a, e[1], e[0], this);
+    }
+  }
+  FirstZeroMap.prototype[Symbol.iterator] = FirstZeroMap.prototype.entries;
+  return FirstZeroMap;
+})()"#
+    };
+}
+
+/// [`first_zero_map_js`] for the JavaScript `Set`.
+macro_rules! first_zero_set_js {
+    () => {
+        r#"(() => {
+  class FirstZeroSet extends Set {
+    add(k) {
+      if (k === 0 && !super.has(0)) this.$negativeZero = 1 / k < 0;
+      return super.add(k);
+    }
+    values() {
+      let i = super.values();
+      if (this.$negativeZero !== true) return i;
+      return (function* (t) {
+        for (let k of i) yield k === 0 && t.$negativeZero === true ? -0 : k;
+      })(this);
+    }
+    entries() {
+      let i = super.entries();
+      if (this.$negativeZero !== true) return i;
+      return (function* (t) {
+        for (let e of i) yield e[0] === 0 && t.$negativeZero === true ? [-0, -0] : e;
+      })(this);
+    }
+    forEach(f, a) {
+      for (let k of this.values()) f.call(a, k, k, this);
+    }
+  }
+  FirstZeroSet.prototype.keys = FirstZeroSet.prototype.values;
+  FirstZeroSet.prototype[Symbol.iterator] = FirstZeroSet.prototype.values;
+  return FirstZeroSet;
 })()"#
     };
 }
@@ -1704,23 +1817,107 @@ dart._lateTearoff = function _lateTearoff(context, immediateMethodTargetOrLabel,
             "  if (typeof obj == \"function\" && name == \"call\") {\n    return dart.dgcall(obj, typeArgs, args, named);",
             "  if (name == \"call\" && (typeof obj == \"function\" || dart.isJsInterop(obj))) {\n    return dart.dgcall(obj, typeArgs, args, named);",
         ),
-        // JS380: the JavaScript map and set of `CustomHashMap` and
-        // `CustomHashSet` keep `-0` apart from `0` ([`negative_zero_map_js`]).
+        // JS380, JS382: the JavaScript map and set of `CustomHashMap` and
+        // `CustomHashSet` keep `-0` apart from `0`, and each `NaN` apart, with
+        // a key of its own for the slot of the bucket that holds it
+        // ([`custom_hash_map_table_js`]).
         (
             "  this[_map$3] = new Map();\n  this[_keyMap] = new Map();",
             concat!(
-                "  this[_map$3] = new (_js_helper.$negativeZeroMap || (_js_helper.$negativeZeroMap = ",
-                negative_zero_map_js!(),
+                "  this[_map$3] = new (_js_helper.$customHashMapTable || (_js_helper.$customHashMapTable = ",
+                custom_hash_map_table_js!(),
                 "))();\n  this[_keyMap] = new Map();"
             ),
         ),
         (
             "  this[_map$4] = new Set();\n  this[_keyMap] = new Map();",
             concat!(
-                "  this[_map$4] = new (_js_helper.$negativeZeroSet || (_js_helper.$negativeZeroSet = ",
-                negative_zero_set_js!(),
+                "  this[_map$4] = new (_js_helper.$customHashSetTable || (_js_helper.$customHashSetTable = ",
+                custom_hash_set_table_js!(),
                 "))();\n  this[_keyMap] = new Map();"
             ),
+        ),
+        (
+            "          if (equals(k, key)) {\n            let value = this[_map$].get(k);\n",
+            "          if (equals(k, key)) {\n            let value = this[_map$].get(k === k ? k : this[_map$].nan(buckets, i));\n",
+        ),
+        (
+            "        if (equals(k, key)) {\n          key = k;\n          break;\n        }\n        if ((i = i + 1) >= n) {\n          buckets.push(key);\n          break;\n        }\n      }\n    }\n    this[_map$].set(key, value);\n",
+            "        if (equals(k, key)) {\n          key = k === k ? k : this[_map$].nan(buckets, i);\n          break;\n        }\n        if ((i = i + 1) >= n) {\n          buckets.push(key);\n          break;\n        }\n      }\n    }\n    if (key !== key) key = this[_map$].nan(keyMap.get(hash), keyMap.get(hash).length - 1);\n    this[_map$].set(key, value);\n",
+        ),
+        (
+            "        if (equals(k, key)) return this[_map$].get(k);\n      }\n      buckets.push(key);\n    }\n    let value = ifAbsent();\n    if (value == null) value = null;\n    this[_map$].set(key, value);\n",
+            "        if (equals(k, key)) return this[_map$].get(k === k ? k : this[_map$].nan(buckets, i));\n      }\n      buckets.push(key);\n    }\n    if (key !== key) key = this[_map$].nan(keyMap.get(hash), keyMap.get(hash).length - 1);\n    let value = ifAbsent();\n    if (value == null) value = null;\n    this[_map$].set(key, value);\n",
+        ),
+        (
+            "          if (n === 1) {\n            keyMap.delete(hash);\n          } else {\n            buckets.splice(i, 1);\n          }\n          let map = this[_map$];\n",
+            "          let map = this[_map$];\n          if (k !== k) k = map.nan(buckets, i);\n          if (n === 1) {\n            keyMap.delete(hash);\n          } else {\n            map.splice(buckets, i);\n          }\n",
+        ),
+        (
+            "      buckets.push(key);\n    }\n    this[_map$].add(key);\n",
+            "      buckets.push(key);\n    }\n    if (key !== key) key = this[_map$].nan(keyMap.get(hash), keyMap.get(hash).length - 1);\n    this[_map$].add(key);\n",
+        ),
+        (
+            "          if (n === 1) {\n            keyMap.delete(hash);\n          } else {\n            buckets.splice(i, 1);\n          }\n          this[_map$].delete(k);\n",
+            "          if (k !== k) k = this[_map$].nan(buckets, i);\n          if (n === 1) {\n            keyMap.delete(hash);\n          } else {\n            this[_map$].splice(buckets, i);\n          }\n          this[_map$].delete(k);\n",
+        ),
+        // JS164: the sets and maps of `-0.0`/`0.0` hold the zero added first,
+        // and `lookup` gives it ([`first_zero_map_js`]).
+        (
+            "(_js_helper.LinkedMap.new = function(_ti) {\n  this.$ti = this.$ti || _ti || dart.getReifiedType(this);\n  this[_map$] = new Map();\n  this[_keyMap] = new Map();",
+            concat!(
+                "(_js_helper.LinkedMap.new = function(_ti) {\n  this.$ti = this.$ti || _ti || dart.getReifiedType(this);\n  this[_map$] = new (_js_helper.$firstZeroMap || (_js_helper.$firstZeroMap = ",
+                first_zero_map_js!(),
+                "))();\n  this[_keyMap] = new Map();"
+            ),
+        ),
+        (
+            "(_js_helper.LinkedMap.from = function(_ti, entries) {\n  this.$ti = this.$ti || _ti || dart.getReifiedType(this);\n  this[_map$] = new Map();\n  this[_keyMap] = new Map();",
+            concat!(
+                "(_js_helper.LinkedMap.from = function(_ti, entries) {\n  this.$ti = this.$ti || _ti || dart.getReifiedType(this);\n  this[_map$] = new (_js_helper.$firstZeroMap || (_js_helper.$firstZeroMap = ",
+                first_zero_map_js!(),
+                "))();\n  this[_keyMap] = new Map();"
+            ),
+        ),
+        (
+            "(_js_helper.LinkedSet.new = function(_ti) {\n  this.$ti = this.$ti || _ti || dart.getReifiedType(this);\n  this[_map$0] = new Set();\n  this[_keyMap] = new Map();",
+            concat!(
+                "(_js_helper.LinkedSet.new = function(_ti) {\n  this.$ti = this.$ti || _ti || dart.getReifiedType(this);\n  this[_map$0] = new (_js_helper.$firstZeroSet || (_js_helper.$firstZeroSet = ",
+                first_zero_set_js!(),
+                "))();\n  this[_keyMap] = new Map();"
+            ),
+        ),
+        (
+            "(_js_helper.IdentityMap.new = function(_ti) {\n  this.$ti = this.$ti || _ti || dart.getReifiedType(this);\n  this[_map$1] = new Map();\n  this[_modifications$1] = 0;",
+            concat!(
+                "(_js_helper.IdentityMap.new = function(_ti) {\n  this.$ti = this.$ti || _ti || dart.getReifiedType(this);\n  this[_map$1] = new (_js_helper.$firstZeroMap || (_js_helper.$firstZeroMap = ",
+                first_zero_map_js!(),
+                "))();\n  this[_modifications$1] = 0;"
+            ),
+        ),
+        (
+            "(_js_helper.IdentityMap.from = function(_ti, entries) {\n  this.$ti = this.$ti || _ti || dart.getReifiedType(this);\n  this[_map$1] = new Map();\n  this[_modifications$1] = 0;",
+            concat!(
+                "(_js_helper.IdentityMap.from = function(_ti, entries) {\n  this.$ti = this.$ti || _ti || dart.getReifiedType(this);\n  this[_map$1] = new (_js_helper.$firstZeroMap || (_js_helper.$firstZeroMap = ",
+                first_zero_map_js!(),
+                "))();\n  this[_modifications$1] = 0;"
+            ),
+        ),
+        (
+            "(_js_helper.IdentitySet.new = function(_ti) {\n  this.$ti = this.$ti || _ti || dart.getReifiedType(this);\n  this[_map$2] = new Set();\n  this[_modifications$2] = 0;",
+            concat!(
+                "(_js_helper.IdentitySet.new = function(_ti) {\n  this.$ti = this.$ti || _ti || dart.getReifiedType(this);\n  this[_map$2] = new (_js_helper.$firstZeroSet || (_js_helper.$firstZeroSet = ",
+                first_zero_set_js!(),
+                "))();\n  this[_modifications$2] = 0;"
+            ),
+        ),
+        (
+            "    return this[_map$].has(key) ? key : null;\n",
+            "    return this[_map$].has(key) ? key === 0 ? this[_map$].$negativeZero === true ? -0 : 0 : key : null;\n",
+        ),
+        (
+            "[_is](element) && this[_map$].has(element) ? element : null;\n",
+            "[_is](element) && this[_map$].has(element) ? element === 0 ? this[_map$].$negativeZero === true ? -0 : 0 : element : null;\n",
         ),
         (
             "  containsKey(key) {\n    return this[_map$].has(key);",
