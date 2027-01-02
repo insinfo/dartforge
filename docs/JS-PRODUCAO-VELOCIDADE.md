@@ -2390,8 +2390,12 @@ e `proven_array.rs`).
     `List.unmodifiable`, `const []`) não é literal novo e mantém o caminho
     geral, assim como um literal com argumentos de tipo (`<int>[]` num campo
     `List<num>` reifica outro tipo).
-  - Escritas por interop JS em propriedades renomeadas não fazem parte da
-    semântica Dart e não são consideradas.
+  - O JavaScript também escreve um campo, pelo *setter* que um envoltório de
+    `createJSInteropWrapper`, `createDartExport` ou `createStaticInteropMock`
+    exporta. Cada *setter* exportado conta como uma escrita do nome, com valor
+    desconhecido (JS346). Uma escrita direta do JavaScript na propriedade
+    renomeada do objeto Dart não faz parte da semântica Dart e não é
+    considerada.
 - *Por que basta.* Se nenhum nome igual ao do campo recebe outra coisa, o
   campo só contém o que o inicializador e essas escritas guardam: um
   `JSArray` crescível com o tipo do contexto, ou `null`. A leitura de `this`
@@ -2699,7 +2703,8 @@ quando valem as quatro condições abaixo.
 3. Para um `late final`, essas escritas são as únicas escritas do nome no
    programa inteiro, o SDK incluído. A contagem é pelo nome (o privado, na
    sua biblioteca) e reaproveita a passada de `field_writes` (§16.11),
-   agora também contando os locais de escrita de qualquer operador. Um
+   agora também contando os locais de escrita de qualquer operador e os
+   *setters* que um envoltório exporta ao JavaScript (JS346). Um
    `late` que não é `final` pode ter outras escritas: elas só trocam o
    valor.
 4. O campo não é virtual: nada o sobrescreve, ele não sobrescreve nada e não

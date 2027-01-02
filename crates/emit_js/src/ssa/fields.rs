@@ -17,6 +17,8 @@
 //!   what the rest of the pipeline takes for granted of that value too. A field
 //!   whose type is not a top type may convert it (a tear-off of `call`), so only
 //!   `Object?`, `Object` and `dynamic` are asked;
+//! * JavaScript writes, with any value, a field that a wrapper exports
+//!   (`@JSExport` may be on a private field): such a field is not asked;
 //! * a compound assignment, an increment and a `for`-`in` variable are not read:
 //!   such a field has the set of its declared type.
 
@@ -60,6 +62,9 @@ pub(super) fn values(
             || v.external
             || program.library(v.library).is_sdk
             || !ctx.interner.resolve(v.name).starts_with('_')
+            || ctx
+                .field_writes()
+                .written_by_javascript(&(Some(v.library), v.name))
             || !is_open(ctx, classes, f)
             || crate::module::field_form(ctx, c, f) != FieldForm::Plain
         {

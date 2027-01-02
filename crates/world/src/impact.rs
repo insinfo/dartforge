@@ -2405,7 +2405,7 @@ fn uses(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
         if let Callee::Direct(f) = callee
             && let Some(unit) = e.bodies.units.get(ctx.unit.0 as usize)
             && let Some(export) = dartforge_types::js_export::resolve(
-                p, e.interner, e.table, e.outline, unit, f, arguments,
+                p, e.interner, e.table, e.outline, unit, f, arguments, false,
             )
         {
             for member in export.members {

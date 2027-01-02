@@ -18,7 +18,8 @@
 //!    superclasses, which run before the body, do not mention it either;
 //! 3. for a `late final` field, those writes are the only writes of its name
 //!    in the whole program (`crate::field_writes`, by name: a private name in
-//!    its library), so no second write exists;
+//!    its library, a write by JavaScript through a wrapper included), so no
+//!    second write exists;
 //! 4. the field is not virtual: nothing overrides it and it overrides
 //!    nothing, and its class is a plain class of the program (no mixin, no
 //!    native or SDK class).

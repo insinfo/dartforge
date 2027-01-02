@@ -8,6 +8,30 @@ use dartforge_frontend::ast;
 use dartforge_intern::Interner;
 use rustc_hash::FxHashMap;
 
+/// The functions of the SDK that wrap a Dart object, with the position of the
+/// type of the object among their type parameters.
+const WRAPPERS: [(&str, &str, usize); 3] = [
+    ("dart:js_interop", "createJSInteropWrapper", 0),
+    ("dart:js_util", "createDartExport", 0),
+    ("dart:js_util", "createStaticInteropMock", 1),
+];
+
+/// The position of the type of the object that `f` wraps, when `f` is one of
+/// the SDK's functions that export a Dart object.
+pub fn wrapper(program: &Program, interner: &Interner, f: FunctionElementId) -> Option<usize> {
+    let f = program.function(f);
+    if f.class.is_some() || f.extension.is_some() {
+        return None;
+    }
+    let (library, name) = (
+        program.library(f.library).uri.as_str(),
+        interner.resolve(f.name),
+    );
+    WRAPPERS
+        .iter()
+        .find_map(|&(l, n, index)| (l == library && n == name).then_some(index))
+}
+
 /// A concrete instance member and the optional name expression in its annotation.
 pub struct Member {
     pub id: FunctionElementId,
@@ -32,12 +56,19 @@ pub struct Export {
 /// use dartforge_intern::Interner;
 /// fn exported_count(p: &Program, i: &Interner, t: &TypeTable, o: &OutlineTypes,
 ///                   u: &UnitBodyTypes, f: FunctionElementId, args: &Arguments) -> usize {
-///     js_export::resolve(p, i, t, o, u, f, args).map_or(0, |export| export.members.len())
+///     js_export::resolve(p, i, t, o, u, f, args, false).map_or(0, |export| export.members.len())
 /// }
 /// ```
 ///
 /// The program is valid: the static checks of the interop come before, with
 /// their own diagnostics.
+///
+/// A `late final` field without an initializer has a setter in Dart, but the SDK
+/// exports no `final` field with one (`ExportChecker._collectOverrides`), and the
+/// setter of a superclass with the same name stays. The DDC makes accessors of its
+/// `late` fields before that, and exports their setter: `final_setters`, for the
+/// development profile.
+#[allow(clippy::too_many_arguments)]
 pub fn resolve(
     program: &Program,
     interner: &Interner,
@@ -46,19 +77,12 @@ pub fn resolve(
     unit: &UnitBodyTypes,
     fid: FunctionElementId,
     args: &ast::Arguments,
+    final_setters: bool,
 ) -> Option<Export> {
-    let f = program.function(fid);
-    if f.class.is_some() || f.extension.is_some() || args.args.is_empty() {
+    if args.args.is_empty() {
         return None;
     }
-    let index = match (
-        program.library(f.library).uri.as_str(),
-        interner.resolve(f.name),
-    ) {
-        ("dart:js_interop", "createJSInteropWrapper") | ("dart:js_util", "createDartExport") => 0,
-        ("dart:js_util", "createStaticInteropMock") => 1,
-        _ => return None,
-    };
+    let index = wrapper(program, interner, fid)?;
     let argument = |i| {
         unit.instantiation(args.span.start)
             .and_then(|types| types.get(i))
@@ -97,7 +121,13 @@ pub fn resolve(
             // The synthetic `index` and `name` of an enum stand for the
             // members of `_Enum` in `dart:core`, which the SDK does not export.
             let synthetic = matches!(member.node, FunctionRef::None) && member.variable.is_none();
+            let final_setter = !final_setters
+                && member.variable.is_some_and(|v| {
+                    let v = program.variable(v);
+                    v.final_ && v.setter == Some(id)
+                });
             if member.abstract_
+                || final_setter
                 || member.external
                 || member.kind == FunctionKind::Operator
                 || synthetic

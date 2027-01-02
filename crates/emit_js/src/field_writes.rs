@@ -18,6 +18,13 @@
 //! every write of the setter's name is, the setter is the only declaration
 //! the name can write and its parameter has the field's type (§16.16).
 //!
+//! JavaScript writes the fields and the setters that a wrapper exports
+//! (`createJSInteropWrapper`, `createDartExport`, `createStaticInteropMock`),
+//! with values that no expression of the program shows. Such a write is a
+//! write of the name too, of any value: the wrapper calls the setter on the
+//! object, which may belong to a subclass that overrides it
+//! ([`Writes::export`]).
+//!
 //! A private name is the same member only within its library, so it is keyed
 //! by the library. A pattern assignment (`(a, b) = e`) only assigns locals.
 //!
@@ -28,7 +35,8 @@
 
 use crate::ctx::Ctx;
 use dartforge_elements::model::{
-    FunctionElementId, FunctionKind, FunctionRef, LibraryId, UnitId, VariableId, VariableRef,
+    Element, FunctionElementId, FunctionKind, FunctionRef, LibraryId, UnitId, VariableId,
+    VariableRef,
 };
 use dartforge_frontend::ast::{
     self, AssignOp, BinaryOp, CollectionElement, ExprId, ExprKind, ForInTarget, StmtKind,
@@ -72,6 +80,8 @@ pub struct Writes {
     /// literal made there takes the type arguments of the writer's object,
     /// not those of the one it is stored in ([`fresh_list_field_exact`]).
     foreign_writes: HashSet<Key>,
+    /// The names that JavaScript writes through a wrapper of a Dart object.
+    exported: HashSet<Key>,
 }
 
 /// `e`, without its parentheses, when it is a list literal.
@@ -199,9 +209,82 @@ impl Writes {
         self.sites.get(k).copied().unwrap_or(0)
     }
 
+    /// JavaScript writes the name `k` through a wrapper of a Dart object.
+    pub(crate) fn written_by_javascript(&self, k: &Key) -> bool {
+        self.exported.contains(k)
+    }
+
+    /// The setters that the call `target(arguments)` exports to JavaScript, each
+    /// one a write site of its name with an unknown value. The call is
+    /// recognized by the name of the function, and a call that is known to go to
+    /// another function of that name exports nothing.
+    fn export(
+        &mut self,
+        ctx: &Ctx,
+        wrappers: &[(SymbolId, FunctionElementId)],
+        unit: UnitId,
+        target: ExprId,
+        arguments: &ast::Arguments,
+    ) {
+        let p = ctx.program;
+        let ast = &p.unit(unit).ast;
+        let Some(resolved) = ctx.bodies.units.get(unit.0 as usize) else {
+            return;
+        };
+        let mut callee = target;
+        let name = loop {
+            match &ast.expr(callee).kind {
+                ExprKind::Parenthesized(e) => callee = *e,
+                ExprKind::TypeArguments { target, .. } => callee = *target,
+                ExprKind::Identifier(n) | ExprKind::Property { name: n, .. } => break n.sym,
+                _ => return,
+            }
+        };
+        let called = match resolved.get_resolved(callee) {
+            Some(Resolved::Element(Element::Function(f))) => Some(*f),
+            _ => None,
+        };
+        for &(_, wrapper) in wrappers
+            .iter()
+            .filter(|(n, f)| *n == name && called.is_none_or(|c| c == *f))
+        {
+            let Some(export) = dartforge_types::js_export::resolve(
+                p,
+                ctx.interner,
+                ctx.table,
+                ctx.outline,
+                resolved,
+                wrapper,
+                arguments,
+                false,
+            ) else {
+                continue;
+            };
+            for member in export.members {
+                let f = p.function(member.id);
+                let setter = f.kind == FunctionKind::Setter
+                    || f.variable
+                        .is_some_and(|v| p.variable(v).setter == Some(member.id));
+                if !setter {
+                    continue;
+                }
+                let private = ctx.interner.resolve(f.name).starts_with('_');
+                let key = (private.then_some(f.library), f.name);
+                *self.sites.entry(key).or_default() += 1;
+                self.spoiled.insert(key);
+                self.exported.insert(key);
+            }
+        }
+    }
+
     pub(crate) fn compute(ctx: &Ctx) -> Writes {
         let p = ctx.program;
         let mut w = Writes::default();
+        let wrappers: Vec<(SymbolId, FunctionElementId)> = (0..p.functions.len() as u32)
+            .map(FunctionElementId)
+            .filter(|&f| dartforge_types::js_export::wrapper(p, ctx.interner, f).is_some())
+            .map(|f| (p.function(f).name, f))
+            .collect();
         let forwarders: HashMap<(UnitId, ExprId), FunctionElementId> = (0..p.functions.len()
             as u32)
             .map(FunctionElementId)
@@ -335,6 +418,9 @@ impl Writes {
                         for el in elements.iter() {
                             element_targets(el, &mut loop_targets);
                         }
+                    }
+                    ExprKind::Call { target, arguments } if !wrappers.is_empty() => {
+                        w.export(ctx, &wrappers, unit, *target, arguments);
                     }
                     _ => {}
                 }
