@@ -1945,7 +1945,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         minimum: u8,
     ) -> Option<String> {
         match p.default_value {
-            Some(d) => self.default_code(minimum, |e| Some(e.emit_expr(d, Some(ty)).0)),
+            Some(d) => {
+                // It sees none of the parameters, which the last scope has: `([int y = y])`
+                // may read a constant of the function around it.
+                self.default_code(minimum, |e| {
+                    let parameters = std::mem::take(e.scopes.last_mut().expect("scope"));
+                    let value = e.emit_expr(d, Some(ty)).0;
+                    *e.scopes.last_mut().expect("scope") = parameters;
+                    Some(value)
+                })
+            }
             None => self.inherited_default(i, minimum),
         }
     }

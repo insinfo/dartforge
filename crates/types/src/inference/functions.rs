@@ -63,8 +63,9 @@ fn assignable_default_value(
     expr::verify_assignable_expr(inf, cx, d, td, t, crate::codes::INVALID_ASSIGNMENT.template);
 }
 
-/// Declares the parameters of a written list, with the given types; infers
-/// the default values. `so_inicializadores` marks `this.x`/`super.x`.
+/// Infers the default values of a written list and then declares its parameters, with the
+/// given types: a default value sees none of them. `skip_initializers`: not `this.x` and
+/// `super.x`.
 fn declare_parameters(
     inf: &mut BodyInferrer<'_>,
     cx: &mut Body,
@@ -72,12 +73,16 @@ fn declare_parameters(
     types: &[TypeId],
     skip_initializers: bool,
 ) {
+    let dynamic = inf.core.dynamic_;
+    let type_of = |i: usize| types.get(i).copied().unwrap_or(dynamic);
     for (i, p) in params.iter().enumerate() {
-        let t = types.get(i).copied().unwrap_or(inf.core.dynamic_);
         if let Some(d) = p.default_value {
-            let td = super::collections::infer_constant(inf, cx, d, t);
-            assignable_default_value(inf, cx, d, td, t);
+            let td = super::collections::infer_constant(inf, cx, d, type_of(i));
+            assignable_default_value(inf, cx, d, td, type_of(i));
         }
+    }
+    for (i, p) in params.iter().enumerate() {
+        let t = type_of(i);
         if skip_initializers && (p.this_ || p.super_) {
             continue;
         }
@@ -2960,6 +2965,8 @@ fn function_literal(
     let mut opt = Vec::new();
     let mut named = Vec::new();
     let mut ipos = 0usize;
+    // In scope after the last default value, which sees none of them.
+    let mut locals = Vec::new();
     // The annotations of the parameters of a local or literal function, in the
     // outer scope (`AnnotationResolver`'s validation with the visible locals).
     if let Some(ps) = &af.parameters {
@@ -3067,22 +3074,20 @@ fn function_literal(
                 }
             }
             if let Some(n) = &p.name {
-                declare_local(
-                    inf,
-                    cx,
-                    Local {
-                        name: n.sym,
-                        ty: t,
-                        final_: p.final_,
-                        late: false,
-                        const_: false,
-                        offset: n.span.start,
-                        local_function: false,
-                    },
-                    true,
-                );
+                locals.push(Local {
+                    name: n.sym,
+                    ty: t,
+                    final_: p.final_,
+                    late: false,
+                    const_: false,
+                    offset: n.span.start,
+                    local_function: false,
+                });
             }
         }
+    }
+    for local in locals {
+        declare_local(inf, cx, local, true);
     }
     // Return: written, or inferred with the schema imposed by the context.
     let written_ret = af.return_type.map(|r| inf.type_from_annotation(cx, r));

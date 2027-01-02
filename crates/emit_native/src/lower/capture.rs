@@ -347,14 +347,13 @@ impl<'x, 'a> Walk<'x, 'a> {
         }
     }
 
+    /// A default value sees none of the parameters of its own list.
     fn parameters(&mut self, params: &[ast::Parameter]) {
-        for p in params {
-            if let Some(d) = p.default_value {
-                self.expr(d);
-            }
-            if let Some(n) = p.name {
-                self.declare(n);
-            }
+        for d in params.iter().filter_map(|p| p.default_value) {
+            self.expr(d);
+        }
+        for n in params.iter().filter_map(|p| p.name) {
+            self.declare(n);
         }
     }
 
