@@ -4,7 +4,6 @@
 use super::fn_builder::FnBuilder;
 use crate::context::Context;
 use crate::hir::{Constant, Instruction, Operand, Terminator, Type};
-use dartforge_diagnostics::Span;
 use dartforge_elements::environment::{CompilationEnvironment, EnvironmentTarget};
 use dartforge_elements::model::{FunctionElementId, UnitId};
 use dartforge_frontend::ast;
@@ -99,7 +98,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         ast: &ast::Ast,
         fid: FunctionElementId,
         args: &[ast::Argument],
-        span: Span,
     ) -> Option<Operand> {
         let (kind, has) = self.ctx.environment_factory(fid)?;
         let environment = self.ctx.program.compilation_environment.as_ref()?.clone();

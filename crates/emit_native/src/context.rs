@@ -36,7 +36,8 @@ pub struct Context<'a> {
         std::collections::HashMap<(UnitId, dartforge_frontend::ast::ExprId), Vec<u8>>,
     >,
     /// [`Context::environment`], where the program has none.
-    environment: std::sync::OnceLock<dartforge_elements::environment::CompilationEnvironment>,
+    pub(crate) environment:
+        std::sync::OnceLock<dartforge_elements::environment::CompilationEnvironment>,
     /// [`Context::environment_name`], by unit.
     environment_names:
         std::sync::RwLock<std::collections::HashMap<UnitId, constant_strings::UnitNames>>,

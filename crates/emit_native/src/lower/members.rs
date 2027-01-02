@@ -2274,7 +2274,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let Some(cid) = f.class else {
             return self.unsupported("constructor without a class", span);
         };
-        if let Some(value) = self.native_environment_constructor(ast, ctor_fid, args, span) {
+        if let Some(value) = self.native_environment_constructor(ast, ctor_fid, args) {
             return value;
         }
         // Environment factories are evaluated by the native compiler, while
