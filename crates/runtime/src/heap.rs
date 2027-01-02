@@ -4005,6 +4005,9 @@ impl Heap {
             _ => {
                 let fields = self.object(h).map_or_else(Vec::new, |o| o.to_vec());
                 let value = |(bits, is_ref)| match is_ref {
+                    // The index before the first lookup: nothing wrote the field yet, which
+                    // may have no mark of a reference.
+                    _ if bits == 0 => Value::Ref(0),
                     true if is_object(bits) && cid::is_typed(self.class(bits)) => Value::Ref(0),
                     true => self.value(bits),
                     false => Value::Int(bits),
@@ -6149,7 +6152,7 @@ mod object_space {
             };
             let mut all = vec![
                 constant(&mut heap, &[(0, true)]),
-                constant(&mut heap, &[(0, false)]),
+                constant(&mut heap, &[(smi::of(0).unwrap(), true)]),
             ];
             for i in 0..20_000 {
                 let (a, b) = (all[i], all[i + 1]);
@@ -6198,13 +6201,14 @@ mod object_space {
         assert_eq!(hashes.len(), values.len());
     }
 
-    /// The index that a constant map makes later does not change its identity hash.
+    /// The index that a constant map makes later does not change its identity hash, whether
+    /// or not the allocation marked its field as a reference.
     #[test]
     fn identity_hash_of_a_constant_map_does_not_see_its_index() {
         use crate::layout::{cid, flags};
-        let hash = |with_index: bool| {
+        let hash = |marked: bool, with_index: bool| {
             let mut heap = Heap::new(false);
-            let h = heap.new_object(300, &[(0, true), (smi::of(1).unwrap(), true)]);
+            let h = heap.new_object(300, &[(0, marked), (smi::of(1).unwrap(), true)]);
             let h = heap.canonical_instance(h);
             heap.mark_constant(h, 16);
             if with_index {
@@ -6213,7 +6217,9 @@ mod object_space {
             }
             heap.identity_hash(h).unwrap()
         };
-        assert_eq!(hash(false), hash(true));
+        for marked in [false, true] {
+            assert_eq!(hash(marked, false), hash(marked, true));
+        }
     }
 
     /// Two objects that lived at the same address have different identity hashes,
