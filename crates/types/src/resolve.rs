@@ -2173,7 +2173,7 @@ impl<'a> OutlineResolver<'a> {
                                 p.kind,
                                 current_pos,
                                 hierarchy,
-                                0,
+                                &mut Vec::new(),
                             )
                             .unwrap_or_else(|| {
                                 if func.kind == FunctionKind::Setter {
@@ -2215,7 +2215,7 @@ impl<'a> OutlineResolver<'a> {
                     self.core.void_
                 } else {
                     // Try override inference for the return
-                    self.infer_override_return_type(func, hierarchy, 0)
+                    self.infer_override_return_type(func, hierarchy, &mut Vec::new())
                         .unwrap_or_else(|| {
                             if func.kind == FunctionKind::Getter {
                                 self.defer_field_override(func_id, func, None, hierarchy);
@@ -2612,16 +2612,20 @@ impl<'a> OutlineResolver<'a> {
 
     /// Inherited return type (override inference): that of the overridden
     /// member, written or, if omitted there too, inherited recursively.
+    /// `seen`: the overridden members already asked, each in a supertype of the
+    /// one before; one asked again is a cycle of the hierarchy, an error that
+    /// stays in the model.
     fn infer_override_return_type(
         &mut self,
         func: &FunctionElement,
         hierarchy: &ClassHierarchy,
-        prof: u32,
+        seen: &mut Vec<FunctionElementId>,
     ) -> Option<TypeId> {
-        if prof > crate::table::MAX_NESTING {
+        let (sup, sf) = self.overlapping_member(func, hierarchy)?;
+        if seen.contains(&sf) {
             return None;
         }
-        let (sup, sf) = self.overlapping_member(func, hierarchy)?;
+        seen.push(sf);
         let super_func = self.program.function(sf);
         let t = match (super_func.kind, super_func.node) {
             (FunctionKind::ImplicitAccessor, _) => {
@@ -2639,7 +2643,7 @@ impl<'a> OutlineResolver<'a> {
                         self.resolve_annotation(unit, r, super_func.library, &scope)
                     }
                     None => {
-                        let t = self.infer_override_return_type(super_func, hierarchy, prof + 1)?;
+                        let t = self.infer_override_return_type(super_func, hierarchy, seen)?;
                         return self
                             .instantiate_from_super(func, sup, t, hierarchy)
                             .or(Some(t));
@@ -2653,6 +2657,7 @@ impl<'a> OutlineResolver<'a> {
 
     /// Inherited type of a parameter: a named one by name, a positional one by
     /// position, in the overridden member (recursive if omitted there too).
+    /// `seen` as in [`Self::infer_override_return_type`].
     fn infer_override_parameter_type(
         &mut self,
         func: &FunctionElement,
@@ -2660,12 +2665,13 @@ impl<'a> OutlineResolver<'a> {
         kind: ParameterKind,
         position: usize,
         hierarchy: &ClassHierarchy,
-        prof: u32,
+        seen: &mut Vec<FunctionElementId>,
     ) -> Option<TypeId> {
-        if prof > crate::table::MAX_NESTING {
+        let (sup, sf) = self.overlapping_member(func, hierarchy)?;
+        if seen.contains(&sf) {
             return None;
         }
-        let (sup, sf) = self.overlapping_member(func, hierarchy)?;
+        seen.push(sf);
         let super_func = self.program.function(sf);
         let t = match super_func.node {
             FunctionRef::Function { unit, function } => {
@@ -2692,12 +2698,7 @@ impl<'a> OutlineResolver<'a> {
                     self.resolve_annotation(unit, ast_ty, super_func.library, &scope)
                 } else {
                     let t = self.infer_override_parameter_type(
-                        super_func,
-                        param_name,
-                        kind,
-                        position,
-                        hierarchy,
-                        prof + 1,
+                        super_func, param_name, kind, position, hierarchy, seen,
                     )?;
                     return self
                         .instantiate_from_super(func, sup, t, hierarchy)

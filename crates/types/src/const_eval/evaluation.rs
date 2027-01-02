@@ -3807,7 +3807,7 @@ impl<'a> Engine<'a> {
             }
             _ => return None,
         };
-        (!crate::ops::mentions_free(self.table, t, &Default::default(), 0)).then_some(t)
+        (!crate::ops::mentions_free(self.table, t, &Default::default())).then_some(t)
     }
 
     /// The declaration of extension type `k`, when `the_name` (that of a constructor

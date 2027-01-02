@@ -207,7 +207,12 @@ fn js_class(ctx: &Context, c: ClassId) -> bool {
 /// `dart:js_interop`, a `@staticInterop` class or another interop extension type.
 pub(crate) fn interop_extension_type(ctx: &Context, c: ClassId) -> bool {
     let mut current = c;
-    for _ in 0..64 {
+    // A cycle of representations is an error of the front end: not interop.
+    let mut cycle = super::ChainCycle::new();
+    loop {
+        if cycle.repeats(current) {
+            return false;
+        }
         let class = &ctx.program.classes[current.0 as usize];
         if class.kind != ClassKind::ExtensionType {
             return false;
@@ -234,14 +239,18 @@ pub(crate) fn interop_extension_type(ctx: &Context, c: ClassId) -> bool {
             _ => return false,
         }
     }
-    false
 }
 
 /// An interop type in the sense of an extension's `on`: an interop extension
 /// type, a `@JS` class, or a type parameter bounded by one.
 fn interop_on_type(ctx: &Context, t: TypeId) -> bool {
     let mut t = t;
-    for _ in 0..64 {
+    // A cycle of bounds is an error of the front end: not interop.
+    let mut cycle = super::ChainCycle::new();
+    loop {
+        if cycle.repeats(t) {
+            return false;
+        }
         match ctx.table.get(t) {
             Ty::ExtensionType { decl, .. } => return interop_extension_type(ctx, *decl),
             Ty::Interface { class, .. } => return js_class(ctx, *class),
@@ -249,7 +258,6 @@ fn interop_on_type(ctx: &Context, t: TypeId) -> bool {
             _ => return false,
         }
     }
-    false
 }
 
 /// The name in the `@JS` of the function or accessor `fid` ([`js_annotation`]).
@@ -928,7 +936,12 @@ pub(crate) fn is_a(ctx: &Context, fid: usize) -> bool {
 /// end of its chain of representations.
 fn core_js_type(ctx: &Context, c: ClassId) -> Option<ClassId> {
     let mut current = c;
-    for _ in 0..64 {
+    // A cycle of representations is an error of the front end: no JS type.
+    let mut cycle = super::ChainCycle::new();
+    loop {
+        if cycle.repeats(current) {
+            return None;
+        }
         let class = &ctx.program.classes[current.0 as usize];
         if class.kind != ClassKind::ExtensionType {
             return None;
@@ -948,7 +961,6 @@ fn core_js_type(ctx: &Context, c: ClassId) -> Option<ClassId> {
             _ => return None,
         }
     }
-    None
 }
 
 impl FnBuilder<'_, '_> {

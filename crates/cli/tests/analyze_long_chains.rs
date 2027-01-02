@@ -1,9 +1,10 @@
 //! Long chains in valid programs (FE111): named mixin applications, aliases of
-//! `void` and bounds of type parameters, each longer than the fixed depth it
-//! used to have. `analyze` reports what `dart analyze` 3.6.2 and 3.14.5 report
-//! on the same programs: nothing, except the nullable iterator of the chain
-//! bounded by `dynamic`, the `switch` without `case false` and the invalid
-//! programs at the end, which both report.
+//! `void`, bounds of type parameters and nested lists, each longer than the
+//! fixed depth it used to have. `analyze` reports what `dart analyze` 3.6.2 and
+//! 3.14.5 report on the same programs: nothing, except the nullable iterator of
+//! the chain bounded by `dynamic`, the `switch` without `case false` and the
+//! invalid programs at the end, which both report. The lists nested 300 deep
+//! are what 3.6.2 reports; 3.14.5 refuses them (UP253).
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -138,6 +139,16 @@ fn void_aliases(n: usize) -> String {
     let mut text = String::from("typedef V0 = void;\n");
     for i in 1..=n {
         text.push_str(&format!("typedef V{i} = V{};\n", i - 1));
+    }
+    text
+}
+
+/// `typedef {p}0 = List<{inner}>;` and the aliases `{p}1` to `{p}n`, each a list
+/// of the one before.
+fn nested_lists(p: &str, inner: &str, n: usize) -> String {
+    let mut text = format!("typedef {p}0 = List<{inner}>;\n");
+    for i in 1..=n {
+        text.push_str(&format!("typedef {p}{i} = List<{p}{}>;\n", i - 1));
     }
     text
 }
@@ -367,6 +378,22 @@ fn long_chains_in_valid_programs_give_no_false_error() {
                 "const_initialized_with_non_constant_value",
                 "const_with_non_const",
             ],
+        ),
+        // The upper bound of two lists nested 300 deep, of `int` and of
+        // `double`, is the list nested as deep of `num`.
+        (
+            "conditional of two lists nested 300 deep",
+            vec![(
+                "main.dart",
+                format!(
+                    "{}{}{}N300 f(bool b, I300 x, D300 y) {{ var z = b ? x : y; return z; }}\nvoid main() {{}}\n",
+                    nested_lists("I", "int", 300),
+                    nested_lists("D", "double", 300),
+                    nested_lists("N", "num", 300)
+                ),
+            )],
+            0,
+            vec![],
         ),
         // A subclass of a sealed class through 60 mixins is one of its
         // direct subtypes: a `switch` without it is not exhaustive.

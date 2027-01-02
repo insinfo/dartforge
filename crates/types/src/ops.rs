@@ -189,34 +189,42 @@ pub fn non_nullable(ty: TypeId, table: &mut TypeTable) -> TypeId {
 }
 
 /// `t` mentions a type parameter that is not in `allowed` and is not a
-/// formal of a function type inside `t`.
+/// formal of a function type inside `t`. The walk takes a component of the type
+/// at each step, at any nesting.
 pub(crate) fn mentions_free(
     table: &TypeTable,
     t: TypeId,
     allowed: &std::collections::HashSet<TypeParamId>,
-    prof: u32,
 ) -> bool {
-    if prof > crate::table::MAX_NESTING {
-        return false;
-    }
+    mentions_free_in(table, t, allowed, &mut Vec::new())
+}
+
+/// [`mentions_free`]; `bounds`: the formals whose bound is being read, so that a
+/// bound that comes back to its function type (an invalid program) is read once.
+fn mentions_free_in(
+    table: &TypeTable,
+    t: TypeId,
+    allowed: &std::collections::HashSet<TypeParamId>,
+    bounds: &mut Vec<TypeParamId>,
+) -> bool {
     match table.get(t) {
         Type::TypeParameter { param, .. } => !allowed.contains(param),
         Type::Intersection { param, bound, .. } => {
-            !allowed.contains(param) || mentions_free(table, *bound, allowed, prof + 1)
+            !allowed.contains(param) || mentions_free_in(table, *bound, allowed, bounds)
         }
         Type::Interface { args, .. } | Type::ExtensionType { args, .. } => args
             .iter()
-            .any(|&a| mentions_free(table, a, allowed, prof + 1)),
-        Type::FutureOr { arg, .. } => mentions_free(table, *arg, allowed, prof + 1),
+            .any(|&a| mentions_free_in(table, a, allowed, bounds)),
+        Type::FutureOr { arg, .. } => mentions_free_in(table, *arg, allowed, bounds),
         Type::Record {
             positional, named, ..
         } => {
             positional
                 .iter()
-                .any(|&a| mentions_free(table, a, allowed, prof + 1))
+                .any(|&a| mentions_free_in(table, a, allowed, bounds))
                 || named
                     .iter()
-                    .any(|(_, a)| mentions_free(table, *a, allowed, prof + 1))
+                    .any(|(_, a)| mentions_free_in(table, *a, allowed, bounds))
         }
         Type::Function {
             type_params,
@@ -228,17 +236,22 @@ pub(crate) fn mentions_free(
         } => {
             let mut inside = allowed.clone();
             inside.extend(type_params.iter().copied());
-            type_params
-                .iter()
-                .any(|&p| mentions_free(table, table.param(p).bound, &inside, prof + 1))
-                || mentions_free(table, *ret, &inside, prof + 1)
+            type_params.iter().any(|&p| {
+                if bounds.contains(&p) {
+                    return false;
+                }
+                bounds.push(p);
+                let free = mentions_free_in(table, table.param(p).bound, &inside, bounds);
+                bounds.pop();
+                free
+            }) || mentions_free_in(table, *ret, &inside, bounds)
                 || positional
                     .iter()
                     .chain(optional.iter())
-                    .any(|&a| mentions_free(table, a, &inside, prof + 1))
+                    .any(|&a| mentions_free_in(table, a, &inside, bounds))
                 || named
                     .iter()
-                    .any(|(_, a, _)| mentions_free(table, *a, &inside, prof + 1))
+                    .any(|(_, a, _)| mentions_free_in(table, *a, &inside, bounds))
         }
         _ => false,
     }

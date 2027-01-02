@@ -56,7 +56,7 @@ impl Evaluated<'_> {
         {
             return false;
         }
-        let open = |t: &TypeId| mentions_free(self.table, *t, &Default::default(), 0);
+        let open = |t: &TypeId| mentions_free(self.table, *t, &Default::default());
         let arguments = types.tearoff_instantiation(e);
         if arguments.is_some_and(|types| types.iter().any(open)) {
             return false;

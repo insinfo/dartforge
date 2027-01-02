@@ -378,16 +378,6 @@ fn sub_down(a: TypeId, b: TypeId, env: &mut SubtypeEnv) -> bool {
     is_subtype(a, b, env)
 }
 
-/// **UP**(`t1`, `t2`).
-pub fn up(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv) -> TypeId {
-    up_depth(t1, t2, env, 0)
-}
-
-/// The nesting of UP and DOWN: every level but that of a type variable
-/// ([`up_through_bound`]) takes a type constructor off the operands, so only a type
-/// nested deeper than this is approximated, by a type that is still a bound of it.
-const BOUND_DEPTH: u32 = 256;
-
 /// **UP** of the `pair` whose type variable `param` neither side bounds: that of the
 /// greatest closure of its bound with respect to it. Variables bounded by each other
 /// (`X extends FutureOr<Y>`, `Y extends FutureOr<X>`) may come back to the same pair,
@@ -396,8 +386,7 @@ fn up_through_bound(
     pair: (TypeId, TypeId),
     param: TypeParamId,
     env: &mut SubtypeEnv,
-    depth: u32,
-    up: impl FnOnce(TypeId, &mut SubtypeEnv, u32) -> TypeId,
+    then: impl FnOnce(TypeId, &mut SubtypeEnv) -> TypeId,
 ) -> TypeId {
     if env.bounding.contains(&pair) {
         return env.core.object_nullable;
@@ -405,17 +394,23 @@ fn up_through_bound(
     env.bounding.push(pair);
     let bound = env.table.param(param).bound;
     let bound = greatest_closure(bound, &[param], env);
-    let r = up(bound, env, depth + 1);
+    let r = then(bound, env);
     env.bounding.pop();
     r
 }
 
-fn up_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId {
+/// **UP**(`t1`, `t2`). Every step but that of a type variable
+/// ([`up_through_bound`]) takes a type constructor off the operands, and the step
+/// of a type variable does not come back to a pair in progress
+/// (`SubtypeEnv::bounding`): the types met are those of the operands and of the
+/// closures of the bounds, finitely many, so UP ends at any nesting of the types.
+/// The formals that [`align_generics`] and the closures rename are no exception:
+/// `substitute` takes fresh formals from `TypeTable::fresh_formals`, one set per
+/// list of formals and bounds, so the same renaming gives back the same types, and
+/// the next alignment renames the fresh formals of one side to those of the other.
+pub fn up(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv) -> TypeId {
     if same_type(t1, t2, env.table) {
         return t1;
-    }
-    if depth > BOUND_DEPTH {
-        return env.core.object_nullable;
     }
     // Esquemas: UP(T, _) = T.
     if env.core.is_unknown(env.table, t1) {
@@ -459,7 +454,7 @@ fn up_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId 
             return x1;
         }
         let b = greatest_closure(bound, &[param], env);
-        return up_depth(b, t2, env, depth + 1);
+        return up(b, t2, env);
     }
     if let Type::Intersection {
         param,
@@ -475,7 +470,7 @@ fn up_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId 
             return t1;
         }
         let b = greatest_closure(bound, &[param], env);
-        return up_depth(t1, b, env, depth + 1);
+        return up(t1, b, env);
     }
     let (null1, null2) = (is_null(t1, env), is_null(t2, env));
     if null1 && null2 {
@@ -517,7 +512,7 @@ fn up_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId 
     let (n1, n2) = (ty1.is_declared_nullable(), ty2.is_declared_nullable());
     if n1 || n2 {
         let (a, b) = (non_nullable(t1, env.table), non_nullable(t2, env.table));
-        let s = up_depth(a, b, env, depth + 1);
+        let s = up(a, b, env);
         return nullable(s, env.table);
     }
     // Type variables.
@@ -528,9 +523,7 @@ fn up_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId 
         if sub_up(t2, t1, env) {
             return t1;
         }
-        return up_through_bound((t1, t2), param, env, depth, |b, env, depth| {
-            up_depth(b, t2, env, depth)
-        });
+        return up_through_bound((t1, t2), param, env, |b, env| up(b, t2, env));
     }
     if let Type::TypeParameter { param, .. } = ty2 {
         if sub_up(t1, t2, env) {
@@ -539,9 +532,7 @@ fn up_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId 
         if sub_up(t2, t1, env) {
             return t1;
         }
-        return up_through_bound((t1, t2), param, env, depth, |b, env, depth| {
-            up_depth(t1, b, env, depth)
-        });
+        return up_through_bound((t1, t2), param, env, |b, env| up(t1, b, env));
     }
     // Functions.
     let function_class = env.core.function_class;
@@ -570,16 +561,16 @@ fn up_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId 
         },
     ) = (&ty1, &ty2)
     {
-        return up_functions((tp0, *r0, p0, o0, nm0), (tp1, *r1, p1, o1, nm1), env, depth)
+        return up_functions((tp0, *r0, p0, o0, nm0), (tp1, *r1, p1, o1, nm1), env)
             .unwrap_or(env.core.function);
     }
     if is_function(t1, env) {
         let o = env.core.object;
-        return up_depth(o, t2, env, depth + 1);
+        return up(o, t2, env);
     }
     if is_function(t2, env) {
         let o = env.core.object;
-        return up_depth(t1, o, env, depth + 1);
+        return up(t1, o, env);
     }
     // Records.
     let record_class = env.core.record_class;
@@ -611,12 +602,12 @@ fn up_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId 
         let pos: Vec<TypeId> = p0
             .iter()
             .zip(p1.iter())
-            .map(|(a, b)| up_depth(*a, *b, env, depth + 1))
+            .map(|(a, b)| up(*a, *b, env))
             .collect();
         let named: Vec<_> = nm0
             .iter()
             .zip(nm1.iter())
-            .map(|((s, a), (_, b))| (*s, up_depth(*a, *b, env, depth + 1)))
+            .map(|((s, a), (_, b))| (*s, up(*a, *b, env)))
             .collect();
         return env.table.intern(Type::Record {
             positional: pos.into_boxed_slice(),
@@ -626,11 +617,11 @@ fn up_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId 
     }
     if is_record(t1, env) {
         let o = env.core.object;
-        return up_depth(o, t2, env, depth + 1);
+        return up(o, t2, env);
     }
     if is_record(t2, env) {
         let o = env.core.object;
-        return up_depth(t1, o, env, depth + 1);
+        return up(t1, o, env);
     }
     // FutureOr.
     let future = env.core.future_class;
@@ -646,7 +637,7 @@ fn up_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId 
     };
     match (&ty1, &ty2) {
         (Type::FutureOr { arg: a, .. }, Type::FutureOr { arg: b, .. }) => {
-            let t3 = up_depth(*a, *b, env, depth + 1);
+            let t3 = up(*a, *b, env);
             return env.table.intern(Type::FutureOr {
                 arg: t3,
                 nullable: false,
@@ -654,7 +645,7 @@ fn up_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId 
         }
         (_, Type::FutureOr { arg: b, .. }) if future_arg(&ty1).is_some() => {
             let a = future_arg(&ty1).unwrap();
-            let t3 = up_depth(a, *b, env, depth + 1);
+            let t3 = up(a, *b, env);
             return env.table.intern(Type::FutureOr {
                 arg: t3,
                 nullable: false,
@@ -662,21 +653,21 @@ fn up_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId 
         }
         (Type::FutureOr { arg: a, .. }, _) if future_arg(&ty2).is_some() => {
             let b = future_arg(&ty2).unwrap();
-            let t3 = up_depth(*a, b, env, depth + 1);
+            let t3 = up(*a, b, env);
             return env.table.intern(Type::FutureOr {
                 arg: t3,
                 nullable: false,
             });
         }
         (_, Type::FutureOr { arg: b, .. }) => {
-            let t3 = up_depth(t1, *b, env, depth + 1);
+            let t3 = up(t1, *b, env);
             return env.table.intern(Type::FutureOr {
                 arg: t3,
                 nullable: false,
             });
         }
         (Type::FutureOr { arg: a, .. }, _) => {
-            let t3 = up_depth(*a, t2, env, depth + 1);
+            let t3 = up(*a, t2, env);
             return env.table.intern(Type::FutureOr {
                 arg: t3,
                 nullable: false,
@@ -729,16 +720,14 @@ fn up_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId 
             let mut args: Vec<TypeId> = Vec::with_capacity(a1.len());
             for ((x, y), v) in a1.iter().zip(a2.iter()).zip(variances) {
                 match v {
-                    Variance::Contravariant => args.push(down_depth(*x, *y, env, depth + 1)),
+                    Variance::Contravariant => args.push(down(*x, *y, env)),
                     Variance::Invariant => {
                         if !(is_subtype(*x, *y, env) && is_subtype(*y, *x, env)) {
                             return interface_lub(t1, t2, env);
                         }
                         args.push(*x);
                     }
-                    Variance::Covariant | Variance::Unspecified => {
-                        args.push(up_depth(*x, *y, env, depth + 1))
-                    }
+                    Variance::Covariant | Variance::Unspecified => args.push(up(*x, *y, env)),
                 }
             }
             let args = args.into_boxed_slice();
@@ -890,12 +879,7 @@ fn align_generics(
     Some(map)
 }
 
-fn up_functions(
-    f0: FnParts<'_>,
-    f1: FnParts<'_>,
-    env: &mut SubtypeEnv,
-    depth: u32,
-) -> Option<TypeId> {
+fn up_functions(f0: FnParts<'_>, f1: FnParts<'_>, env: &mut SubtypeEnv) -> Option<TypeId> {
     let map = align_generics(f0.0, f1.0, env)?;
     let s = |t: TypeId, env: &mut SubtypeEnv| crate::ops::substitute(t, &map, env.table);
     let r1 = s(f1.1, env);
@@ -907,16 +891,14 @@ fn up_functions(
         if p0.len() != p1.len() {
             return None;
         }
-        let ret = up_depth(f0.1, r1, env, depth + 1);
+        let ret = up(f0.1, r1, env);
         let pos: Vec<TypeId> = p0
             .iter()
             .zip(p1.iter())
-            .map(|(a, b)| down_depth(*a, *b, env, depth + 1))
+            .map(|(a, b)| down(*a, *b, env))
             .collect();
         let q = o0.len().min(o1.len());
-        let opt: Vec<TypeId> = (0..q)
-            .map(|i| down_depth(o0[i], o1[i], env, depth + 1))
-            .collect();
+        let opt: Vec<TypeId> = (0..q).map(|i| down(o0[i], o1[i], env)).collect();
         return Some(env.table.intern(Type::Function {
             type_params: f0.0.into(),
             ret,
@@ -939,16 +921,16 @@ fn up_functions(
             return None;
         }
     }
-    let ret = up_depth(f0.1, r1, env, depth + 1);
+    let ret = up(f0.1, r1, env);
     let pos: Vec<TypeId> = p0
         .iter()
         .zip(p1.iter())
-        .map(|(a, b)| down_depth(*a, *b, env, depth + 1))
+        .map(|(a, b)| down(*a, *b, env))
         .collect();
     let mut named = Vec::new();
     for (nm, t0, r0) in n0.iter() {
         if let Some((_, t1, r1)) = n1.iter().find(|(m, _, _)| m == nm) {
-            named.push((*nm, down_depth(*t0, *t1, env, depth + 1), *r0 || *r1));
+            named.push((*nm, down(*t0, *t1, env), *r0 || *r1));
         }
     }
     Some(env.table.intern(Type::Function {
@@ -961,12 +943,7 @@ fn up_functions(
     }))
 }
 
-fn down_functions(
-    f0: FnParts<'_>,
-    f1: FnParts<'_>,
-    env: &mut SubtypeEnv,
-    depth: u32,
-) -> Option<TypeId> {
+fn down_functions(f0: FnParts<'_>, f1: FnParts<'_>, env: &mut SubtypeEnv) -> Option<TypeId> {
     let map = align_generics(f0.0, f1.0, env)?;
     let s = |t: TypeId, env: &mut SubtypeEnv| crate::ops::substitute(t, &map, env.table);
     let r1 = s(f1.1, env);
@@ -974,7 +951,7 @@ fn down_functions(
     let o1: Vec<TypeId> = f1.3.iter().map(|t| s(*t, env)).collect();
     let n1: Vec<_> = f1.4.iter().map(|(n, t, r)| (*n, s(*t, env), *r)).collect();
     let (p0, o0, n0) = (f0.2, f0.3, f0.4);
-    let ret = down_depth(f0.1, r1, env, depth + 1);
+    let ret = down(f0.1, r1, env);
     if n0.is_empty() && n1.is_empty() {
         // All positionals (required and optional) in sequence.
         let all0: Vec<TypeId> = p0.iter().chain(o0.iter()).copied().collect();
@@ -985,7 +962,7 @@ fn down_functions(
         let mut opt = Vec::new();
         for i in 0..q {
             let t = match (all0.get(i), all1.get(i)) {
-                (Some(a), Some(b)) => up_depth(*a, *b, env, depth + 1),
+                (Some(a), Some(b)) => up(*a, *b, env),
                 (Some(a), None) => *a,
                 (None, Some(b)) => *b,
                 _ => unreachable!(),
@@ -1007,12 +984,12 @@ fn down_functions(
     let pos: Vec<TypeId> = p0
         .iter()
         .zip(p1.iter())
-        .map(|(a, b)| up_depth(*a, *b, env, depth + 1))
+        .map(|(a, b)| up(*a, *b, env))
         .collect();
     let mut named = Vec::new();
     for (nm, t0, r0) in n0.iter() {
         match n1.iter().find(|(m, _, _)| m == nm) {
-            Some((_, t1, r1)) => named.push((*nm, up_depth(*t0, *t1, env, depth + 1), *r0 && *r1)),
+            Some((_, t1, r1)) => named.push((*nm, up(*t0, *t1, env), *r0 && *r1)),
             None => named.push((*nm, *t0, false)),
         }
     }
@@ -1031,17 +1008,11 @@ fn down_functions(
     }))
 }
 
-/// **DOWN**(`t1`, `t2`).
+/// **DOWN**(`t1`, `t2`). Every step takes a type constructor off the operands:
+/// DOWN ends at any nesting of the types.
 pub fn down(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv) -> TypeId {
-    down_depth(t1, t2, env, 0)
-}
-
-fn down_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId {
     if same_type(t1, t2, env.table) {
         return t1;
-    }
-    if depth > BOUND_DEPTH {
-        return env.core.never;
     }
     if env.core.is_unknown(env.table, t1) {
         return t2;
@@ -1117,16 +1088,16 @@ fn down_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeI
     let (n1, n2) = (ty1.is_declared_nullable(), ty2.is_declared_nullable());
     if n1 && n2 {
         let (a, b) = (non_nullable(t1, env.table), non_nullable(t2, env.table));
-        let s = down_depth(a, b, env, depth + 1);
+        let s = down(a, b, env);
         return nullable(s, env.table);
     }
     if n1 {
         let a = non_nullable(t1, env.table);
-        return down_depth(a, t2, env, depth + 1);
+        return down(a, t2, env);
     }
     if n2 {
         let b = non_nullable(t2, env.table);
-        return down_depth(t1, b, env, depth + 1);
+        return down(t1, b, env);
     }
     if let (
         Type::Function {
@@ -1147,7 +1118,7 @@ fn down_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeI
         },
     ) = (&ty1, &ty2)
     {
-        return down_functions((tp0, *r0, p0, o0, nm0), (tp1, *r1, p1, o1, nm1), env, depth)
+        return down_functions((tp0, *r0, p0, o0, nm0), (tp1, *r1, p1, o1, nm1), env)
             .unwrap_or(env.core.never);
     }
     if let (
@@ -1172,12 +1143,12 @@ fn down_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeI
         let pos: Vec<TypeId> = p0
             .iter()
             .zip(p1.iter())
-            .map(|(a, b)| down_depth(*a, *b, env, depth + 1))
+            .map(|(a, b)| down(*a, *b, env))
             .collect();
         let named: Vec<_> = nm0
             .iter()
             .zip(nm1.iter())
-            .map(|((s, a), (_, b))| (*s, down_depth(*a, *b, env, depth + 1)))
+            .map(|((s, a), (_, b))| (*s, down(*a, *b, env)))
             .collect();
         return env.table.intern(Type::Record {
             positional: pos.into_boxed_slice(),
@@ -1204,7 +1175,7 @@ fn down_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeI
     };
     match (&ty1, &ty2) {
         (Type::FutureOr { arg: a, .. }, Type::FutureOr { arg: b, .. }) => {
-            let s = down_depth(*a, *b, env, depth + 1);
+            let s = down(*a, *b, env);
             return env.table.intern(Type::FutureOr {
                 arg: s,
                 nullable: false,
@@ -1212,7 +1183,7 @@ fn down_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeI
         }
         (Type::FutureOr { arg: a, .. }, _) if future_arg(&ty2).is_some() => {
             let b = future_arg(&ty2).unwrap();
-            let s = down_depth(*a, b, env, depth + 1);
+            let s = down(*a, b, env);
             return env.table.intern(Type::Interface {
                 class: future.unwrap(),
                 args: Box::new([s]),
@@ -1221,15 +1192,15 @@ fn down_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeI
         }
         (_, Type::FutureOr { arg: b, .. }) if future_arg(&ty1).is_some() => {
             let a = future_arg(&ty1).unwrap();
-            let s = down_depth(a, *b, env, depth + 1);
+            let s = down(a, *b, env);
             return env.table.intern(Type::Interface {
                 class: future.unwrap(),
                 args: Box::new([s]),
                 nullable: false,
             });
         }
-        (Type::FutureOr { arg: a, .. }, _) => return down_depth(*a, t2, env, depth + 1),
-        (_, Type::FutureOr { arg: b, .. }) => return down_depth(t1, *b, env, depth + 1),
+        (Type::FutureOr { arg: a, .. }, _) => return down(*a, t2, env),
+        (_, Type::FutureOr { arg: b, .. }) => return down(t1, *b, env),
         _ => {}
     }
     env.core.never

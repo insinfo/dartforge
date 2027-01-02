@@ -218,6 +218,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP257 | VM | resultado errado sem aviso | `<int?>[1] is List<FutureOr<int>?>` dá `false`, e o mesmo com `Future`; no 3.14.5, também `null is FutureOr<FutureOr<int>?>` quando o tipo vem de um parâmetro | continua no 3.14.5 | não buscado |
 | UP258 | dart2js | resultado errado sem aviso | uma lista de JavaScript congelada (`Object.freeze`) tem outro `hashCode` a cada leitura: um `Set` e um `Map` não a acham | continua no 3.14.5 | não buscado |
 | UP259 | Compilador comum (CFE) e analyzer | programa válido recusado | `case (int, int) Function(int) f`: um padrão sem `final` com uma função que devolve um *record* é recusado; com `final` é aceito | continua no 3.14.5 | não buscado |
+| UP253 | analyzer | programa válido recusado | o limite superior de dois tipos aninhados 100 níveis (`List<List<…int>>` e `List<List<…double>>`) sai `Object?` no 3.14.5, e devolver ou atribuir o resultado ao tipo de mesma forma com `num` dá `return_of_invalid_type`; com 99 níveis não dá, e o analyzer 3.6.2 e `dart run` 3.6.2 e 3.14.5 aceitam | regressão no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -4231,6 +4232,35 @@ void main() {
 - **Actual:** dartdevc 3.6.2 and 3.14.5 print `true`, `false` and `2`. The same with an instantiated tear-off of a method (`c.m`) and of a local function.
 - **Notes:** `JSFunction.==` (`_internal/js_dev_runtime/private/interceptors.dart`) compares the original function and the type arguments of the instantiation (`_originalFn`, `_typeArgs`), but `JSFunction.hashCode` gives the `identityHashCode` of each instantiation.
 - *Origem:* JS343, `corpus/js/1390_equal_instantiations_of_a_generic_function`, 02/01/2027.
+
+### UP253
+
+**analyzer: the upper bound of two lists nested 100 deep is `Object?`**
+
+```dart
+typedef I0 = List<int>;
+typedef I1 = List<I0>;
+// ... I2 to I98, each a list of the one before
+typedef I99 = List<I98>;
+typedef D0 = List<double>;
+// ... D1 to D99 in the same way
+typedef N0 = List<num>;
+// ... N1 to N99 in the same way
+
+N99 f(bool b, I99 x, D99 y) {
+  var z = b ? x : y;
+  return z;
+}
+
+void main() {
+  print(f(true, [], []).length);
+}
+```
+
+- **Expected:** no issue, as `dart analyze` 3.6.2 reports: the upper bound of `I99` and `D99` is the list type of the same nesting over `num`, which is `N99`. `dart run` 3.6.2 and 3.14.5 print `0`.
+- **Actual:** `dart analyze` 3.14.5 reports "A value of type 'Object?' can't be returned from the function 'f' because it has a return type of 'N99'" (`return_of_invalid_type`). With 99 levels (`I98`, `D98`, `N98`) it reports nothing.
+- **Notes:** the upper bound stops at a fixed nesting and answers `Object?` beyond it.
+- *Origem:* FE111 (limites de profundidade), 02/01/2027; o dartforge recusava o mesmo programa a partir de 257 níveis e passa a aceitá-lo em qualquer profundidade (`cli/tests/analyze_long_chains.rs`).
 
 ## Como repetir
 

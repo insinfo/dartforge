@@ -118,6 +118,40 @@ pub fn sanitize_symbol(name: &str) -> String {
         .collect()
 }
 
+/// Brent's test for a chain whose next link depends only on the current one (a
+/// chain of bounds, of representations): `repeats` is given each link in turn and
+/// says `true` only once the chain has come back to a link it passed, which a
+/// program without errors never does. Without a cycle the chain is walked to its
+/// end, at any length; with one, in time linear in the length, without a set.
+struct ChainCycle<T> {
+    mark: Option<T>,
+    power: usize,
+    steps: usize,
+}
+
+impl<T: Copy + PartialEq> ChainCycle<T> {
+    fn new() -> Self {
+        ChainCycle {
+            mark: None,
+            power: 1,
+            steps: 0,
+        }
+    }
+
+    fn repeats(&mut self, link: T) -> bool {
+        if self.mark == Some(link) {
+            return true;
+        }
+        if self.steps == self.power {
+            self.mark = Some(link);
+            self.power *= 2;
+            self.steps = 0;
+        }
+        self.steps += 1;
+        false
+    }
+}
+
 /// Does the function belong to the user program (not to the SDK)?
 ///
 /// With the `vm` section really loaded, `Program::functions` has the whole

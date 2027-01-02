@@ -310,11 +310,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     pub(super) fn dynamic_type(&self, t: TypeId) -> bool {
         use dartforge_types::table::Type as T;
         let mut t = t;
-        // A bound chain is finite (the front end rejects a cycle); the guard
-        // stops a malformed one anyway.
-        for _ in 0..64 {
+        // A chain of bounds is finite (the front end rejects a cycle, which
+        // then ends the walk as "not dynamic").
+        let mut cycle = super::ChainCycle::new();
+        loop {
             if t == self.ctx.core.dynamic_ {
                 return true;
+            }
+            if cycle.repeats(t) {
+                return false;
             }
             t = match self.ctx.table.get(t) {
                 T::TypeParameter { param, .. } => self.ctx.table.param(*param).bound,
@@ -322,7 +326,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 _ => return false,
             };
         }
-        false
     }
 
     /// `t.x` or `t[i]` with a `dynamic` `t` (the target of an assignment or

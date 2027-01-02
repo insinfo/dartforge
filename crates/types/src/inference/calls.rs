@@ -546,7 +546,7 @@ pub(crate) fn check_explicit_bounds(
         if !data.explicit {
             continue;
         }
-        if visible.is_some() && crate::ops::mentions_free(inf.table, data.bound, &allowed, 0) {
+        if visible.is_some() && crate::ops::mentions_free(inf.table, data.bound, &allowed) {
             continue;
         }
         let bnd = inf.subst(data.bound, &map);
