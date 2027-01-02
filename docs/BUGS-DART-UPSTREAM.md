@@ -171,6 +171,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP138 | analyzer | programa válido recusado | `super.x` com `super.new()` escrito: "No associated positional super constructor parameter" | corrigido no 3.14.5 | — |
 | UP161 | analyzer | programa inválido aceito | `const f = p.C.new;` com `p` adiado (`deferred`): o compilador recusa, o `dart analyze` não | continua no 3.14.5 | não buscado |
 | UP198 | Compilador comum (CFE) | programa válido recusado | `for (var (a) in x)`, um `for` com padrão sobre `x` de tipo `X extends List<int>` (ou `Iterable<int>`; e `await for` com `Stream<int>`), é recusado: "must implement 'Iterable<dynamic>'"; o `for` sem padrão aceita; parente da UP66 | continua no 3.14.5 | não buscado |
+| UP199 | dart2js `-O3`, `-O4` | programa válido lança | com `@pragma('dart2js:parameter:check')`, `d.bound<int>()` num método `bound<T extends num>` lança "The type argument 'int' is not a subtype of the type variable bound 'num'"; em `-O1`, em `-O2` e na VM imprime `int` | continua no 3.14.5 | não buscado |
+| UP204 | dart2js | parada do compilador | `T? read<T extends (T?, int)>(dynamic value)`, com o parâmetro de tipo dentro de um registro no próprio limite: o compilador termina com "Internal Error" (Stack Overflow) | corrigido no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -3309,6 +3311,47 @@ void main() async {
 - **Actual:** the VM and `dart compile js` of 3.6.2 and of 3.14.5 refuse both loops: "The type 'X' used in the 'for' loop must implement 'Iterable<dynamic>'" (the same text, with `Iterable`, for the `await for` over `Y`); 3.6.2 also reports "A value of type 'double' can't be assigned to a variable of type 'int'" at each `total += value`. `dart analyze` of both versions reports no issue. The same with `X extends Iterable<int>`, with `final (int value)`, in a collection `for` (`[for (var (a) in x) a]`), with a class type parameter, and with `X extends List<int>?` after `x != null`. One bound is enough.
 - **Notes:** The pattern `for` asks `matchIterableType` (`matchStreamType` for `await for`) for the element type (`type_analyzer.dart`, `analyzePatternForIn`). In `type_inference_engine.dart`, `matchIterableTypeInternal` returns `null` when the type is not a `TypeDeclarationType`, so a type parameter gives no match, and the loop reports that the type is not iterable. The loop without a pattern takes another path, which follows the bound. The same cause as UP66 (`matchListType`, `matchMapType`), where a type parameter gives `Object?` instead of an error.
 - *Origem:* programa escrito para a FE111 (limites de tipo em cadeia), 01/01/2027; o dartforge aceita e imprime `6`.
+
+### UP199
+
+**dart2js: at `-O3`, a method with `dart2js:parameter:check` refuses a type argument that is within its bound**
+
+```dart
+class M {
+  @pragma('dart2js:parameter:check')
+  Object? bound<T extends num>() => '$T';
+}
+
+void main() {
+  final dynamic d = M();
+  print(d.bound<int>());
+}
+```
+
+- **Expected:** `int`, as the VM and `dart compile js -O1` and `-O2` print.
+- **Actual:** `dart compile js -O3` and `-O4` of 3.6.2 and of 3.14.5 give a program that throws `TypeError: The type argument 'int' is not a subtype of the type variable bound 'num' of type variable 'T' in 'bound'`.
+- **Notes:** The pragma keeps the call of `checkTypeBound` (`ssa/builder.dart`, `_checkTypeBound`), which asks the type rules of the program whether `int` is a subtype of `num`. The output of `-O3` has the call and answers no: the rule for `int` seems not to be emitted when this is the only test that needs it.
+- *Origem:* programa escrito para a JS319, 01/01/2027; o dartforge imprime `int` em todos os níveis.
+
+### UP204
+
+**dart2js: a type parameter inside a record in its own bound stops the compiler**
+
+```dart
+T? read<T extends (T?, int)>(dynamic value) {
+  final T? result = value;
+  return result;
+}
+
+void main() {
+  print(read<Never>(null));
+}
+```
+
+- **Expected:** `null`, as the VM and 3.14.5 print.
+- **Actual:** `dart compile js` of 3.6.2 ends with "Internal Error: The compiler crashed when compiling this element" and "The compiler crashed: Stack Overflow", at every level from `-O1` to `-O4`. The 3.14.5 compiles the program, which prints `null`.
+- **Notes:** `CommonMasks._createFromStaticType` and `createFromStaticType` (`inferrer/typemasks/masks.dart`) call each other without an end: the bound of `T` is a record with a field of type `T?`, whose bound is asked again.
+- *Origem:* programa escrito por uma revisão da JS190, 01/01/2027; o dartforge compila e imprime `null`.
 
 ## Como repetir
 
