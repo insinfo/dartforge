@@ -27,10 +27,16 @@
 //! and the emitter consult in the same conditions (`p == null`); when a
 //! parameter leaves the set, its function is walked again (the values only
 //! rise, so this terminates).
+//!
+//! The same walk says which functions JavaScript may call
+//! ([`Engine::javascript_calls`]): of a method, only its use as a value counts, and
+//! not every poison of its name.
 
 use crate::constants::{Constants, ParamKey};
-use crate::{Engine, Item};
-use dartforge_elements::model::{ClassKind, FunctionElementId, FunctionKind, FunctionRef};
+use crate::{Cause, Engine, Item};
+use dartforge_elements::model::{
+    ClassKind, FunctionElement, FunctionElementId, FunctionKind, FunctionRef,
+};
 use dartforge_frontend::ast;
 use dartforge_intern::SymbolId;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -181,6 +187,14 @@ pub(crate) struct ParamFlow {
     params: HashMap<FunctionElementId, Rc<[Param]>>,
     /// The direct callee of the call being walked: its uses do not poison it.
     pub(crate) permit: Option<FunctionElementId>,
+    /// The names read in another way than a call, by anyone: a method that has one may
+    /// be torn off.
+    read_names: HashSet<SymbolId>,
+    /// What the program uses in another way than a call, of what has no table: the
+    /// static functions of the SDK and of the extensions, and the names of the methods
+    /// of the SDK.
+    taken: HashSet<FunctionElementId>,
+    taken_names: HashSet<SymbolId>,
 }
 
 impl ParamFlow {
@@ -226,6 +240,9 @@ impl ParamFlow {
             by_name,
             params: HashMap::default(),
             permit: None,
+            read_names: HashSet::default(),
+            taken: HashSet::default(),
+            taken_names: HashSet::default(),
         }
     }
 
@@ -305,10 +322,17 @@ impl Engine<'_> {
     /// `f` becomes used outside a recognized call: a direct callee is
     /// poisoned unless it is the call being walked.
     pub(crate) fn touch(&mut self, f: FunctionElementId) {
-        let Some(pf) = self.params.as_ref() else {
+        let is_taken = self.is_static(f) && (!self.is_of_sdk(f) || self.walks_program());
+        let Some(pf) = self.params.as_mut() else {
             return;
         };
-        if pf.permit == Some(f) || pf.tracked(f) != Tracked::Direct {
+        if pf.permit == Some(f) {
+            return;
+        }
+        if pf.tracked(f) != Tracked::Direct {
+            if is_taken {
+                pf.taken.insert(f);
+            }
             return;
         }
         if pf.direct.get(&f).is_some_and(|t| t.poisoned) {
@@ -348,6 +372,87 @@ impl Engine<'_> {
                 self.recompute(f);
             }
         }
+    }
+
+    /// A method named `name` may be torn off, and then called with anything.
+    pub(crate) fn read_name(&mut self, name: SymbolId) {
+        let is_taken = self.walks_program();
+        if let Some(pf) = self.params.as_mut() {
+            pf.read_names.insert(name);
+            if is_taken {
+                pf.taken_names.insert(name);
+            }
+        }
+        self.poison_name(name);
+    }
+
+    pub(crate) fn read_name_str(&mut self, name: &str) {
+        if let Some(s) = self.e.interner.lookup(name) {
+            self.read_name(s);
+        }
+    }
+
+    fn is_of_sdk(&self, f: FunctionElementId) -> bool {
+        let p = self.e.program;
+        p.library(p.function(f).library).is_sdk
+    }
+
+    /// A function without a receiver.
+    fn is_static(&self, f: FunctionElementId) -> bool {
+        let func = self.e.program.function(f);
+        func.kind == FunctionKind::Function
+            && (func.static_ || func.class.is_none() && func.extension.is_none())
+    }
+
+    /// What is being walked is outside the SDK.
+    fn walks_program(&self) -> bool {
+        let p = self.e.program;
+        let library = match self.cause {
+            Cause::Root => return false,
+            Cause::Function(f) => p.function(f).library,
+            Cause::Variable(v) => p.variable(v).library,
+            Cause::Class(c) => p.class(c).library,
+        };
+        !p.library(library).is_sdk
+    }
+
+    /// Whether JavaScript may call each function with any argument, by element; empty
+    /// when nothing in the program gives JavaScript an object of Dart
+    /// ([`Engine::interop_open`]). To be called there, a function has to be used in
+    /// another way than a call. Setters and operators are never values, and of a
+    /// constructor and of an instance member of an extension or of an extension type
+    /// the value is another function, its tear-off. A method that JavaScript calls by
+    /// its name on an object of Dart does not count: the names of the output are not
+    /// for JavaScript, and `dart2js` changes them.
+    pub(crate) fn javascript_calls(&self) -> Vec<bool> {
+        // Without the SDK in the world, nobody asks: a native program, or the SDK of
+        // `dartdevc` as it is.
+        if !self.include_sdk || self.object_selectors && !self.interop_open {
+            return Vec::new();
+        }
+        let p = self.e.program;
+        let calls = |(i, func): (usize, &FunctionElement)| {
+            let f = FunctionElementId(i as u32);
+            let is_extension = func.extension.is_some()
+                || (func.class).is_some_and(|c| p.class(c).kind == ClassKind::ExtensionType);
+            let is_value = func.kind == FunctionKind::Function && (func.static_ || !is_extension);
+            if !is_value || !self.fn_live.get(i).copied().unwrap_or(false) {
+                return false;
+            }
+            let Some(pf) = self.params.as_ref() else {
+                return true;
+            };
+            let is_poisoned = |t: Option<&Table>| t.is_some_and(|t| t.poisoned);
+            match pf.tracked(f) {
+                Tracked::Direct => is_poisoned(pf.direct.get(&f)),
+                Tracked::Instance => pf.read_names.contains(&func.name),
+                Tracked::No if self.is_static(f) => pf.taken.contains(&f),
+                // `Object` members and `call`.
+                Tracked::No if !self.is_of_sdk(f) => true,
+                Tracked::No => pf.taken_names.contains(&func.name),
+            }
+        };
+        p.functions.iter().enumerate().map(calls).collect()
     }
 
     pub(crate) fn poison_name_str(&mut self, name: &str) {

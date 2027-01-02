@@ -3,6 +3,7 @@
 use crate::body::{AsyncKind, FnEmitter};
 use crate::ctx::MemberKind;
 use crate::expr::{ExtensionAccess, ExtensionSite, Guard, IdentTarget};
+use crate::filter::Callable;
 use crate::js::{self, Js, P_ASSIGN, P_COMMA, P_PRIMARY};
 use crate::ty::{ParameterTypes, Ty, TyParam};
 use dartforge_elements::js_interop::{IS_JS_ANY, is_a_helper};
@@ -2727,8 +2728,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let saved = self.enter_fn(kind, ret_for_body.clone(), self.is_static);
         self.is_closure_body = true;
         let params: &[ast::Parameter] = f.parameters.as_deref().unwrap_or(&[]);
-        let (param_js, prologue, names) =
+        let (param_js, mut prologue, names) =
             self.declare_params_with_names(params, expected_fn.as_ref());
+        // One that the program only calls never reaches JavaScript.
+        if reified {
+            prologue.push_str(&self.entry_checks(Callable::Closure(self.unit, fid), params));
+        }
         let own = self.own_parameters(f, &names);
         // Types of the parameters already declared: read them from the scope.
         let (pos, opt, named) = self.declared_param_tys(params);

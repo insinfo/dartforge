@@ -1192,6 +1192,9 @@ pub fn covariance_checks(
 /// With `dart2js:parameter:check` at `-O3` and `-O4`, every parameter
 /// ([`crate::checks::Checks::every_parameter`]), also of a static function that the
 /// program reads as a value.
+///
+/// A function or a method that JavaScript may call checks every parameter too, at the
+/// levels that check them ([`FnEmitter::checks_entry`]).
 pub fn user_covariance_checks(
     e: &FnEmitter,
     fid: dartforge_elements::model::FunctionElementId,
@@ -1207,7 +1210,9 @@ pub fn user_covariance_checks(
         let f = ctx.program.function(fid);
         f.extension.is_none() && (f.class.is_none() || f.static_) && ctx.torn_off(fid)
     };
-    if class.is_none() && !(every && torn_off()) {
+    let callable = crate::filter::Callable::Member(fid);
+    let called_by_javascript = e.checks_entry(callable);
+    if class.is_none() && !called_by_javascript && !(every && torn_off()) {
         return String::new();
     }
     let class_param_ids: HashSet<u32> =
@@ -1243,6 +1248,7 @@ pub fn user_covariance_checks(
             continue;
         }
         let checked = every
+            || called_by_javascript
             || p.covariant
             || occurs_covariantly(&l.ty, &class_param_ids, true)
             || class.is_some_and(|c| overrides_covariant(ctx, c, fid, i, p));
@@ -1251,7 +1257,12 @@ pub fn user_covariance_checks(
             // local does not have.
             let declared = &ctx.outline.functions[fid.0 as usize].parameters;
             let ty = (declared.get(i)).map_or_else(|| l.ty.clone(), |d| ctx.ty_of(d.ty));
-            out.push_str(&format!("{1}[_as]({0});\n", l.js, e.rti(&ty)));
+            if called_by_javascript {
+                out.push_str(&e.member_entry_check(callable, &ty, &l.js));
+                out.push_str(";\n");
+            } else {
+                out.push_str(&format!("{1}[_as]({0});\n", l.js, e.rti(&ty)));
+            }
         }
     }
     out

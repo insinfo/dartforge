@@ -32,6 +32,7 @@
 
 use crate::body::{AsyncKind, FnEmitter, OwnParameters, static_member_name};
 use crate::ctx::Ctx;
+use crate::entry_checks::arrow_body;
 use crate::expr::{ExtensionAccess, ExtensionSite, Guard};
 use crate::js::{self, Js, P_ASSIGN, P_PRIMARY, Writer};
 use crate::module::{ModState, finish_body, flush_stmts, function_text, indent};
@@ -635,17 +636,30 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         subst: &HashMap<u32, Ty>,
     ) -> (Js, Ty) {
         let ty = self.ctx.fn_ty(fid).subst_prop(subst);
+        let own: Vec<(u32, String)> = match &ty {
+            Ty::Fn { type_params, .. } => (type_params.iter().enumerate())
+                .map(|(i, p)| (p.id, format!("t$m{i}")))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let scope = self.fn_type_params.len();
+        self.fn_type_params.extend(own.iter().cloned());
+        let checks = self.tear_off_checks(&ty, &own, &|i| format!("t$args[{i}]"));
+        self.fn_type_params.truncate(scope);
         let js = match &ty {
-            Ty::Fn { type_params, .. } if !type_params.is_empty() => {
+            Ty::Fn { type_params, .. } if !type_params.is_empty() || !checks.is_empty() => {
                 // Capture the receiver outside the generic method's argument list.
                 let params: Vec<_> = (0..type_params.len()).map(|i| format!("t$m{i}")).collect();
                 targs.extend(params.iter().cloned());
                 targs.push("t$recv".into());
                 targs.push("...t$args".into());
+                let call = format!("{function}({})", targs.join(", "));
+                let mut all = params;
+                all.push("...t$args".into());
                 format!(
-                    "(t$recv => ({}, ...t$args) => {function}({}))({})",
-                    params.join(", "),
-                    targs.join(", "),
+                    "(t$recv => ({}) => {})({})",
+                    all.join(", "),
+                    arrow_body(&checks, &call),
                     recv.at(P_ASSIGN)
                 )
             }
@@ -1175,6 +1189,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let function = if external {
             format!("((...a) => {callee}(...a))")
         } else {
+            let checks = self.tear_off_checks(&ty, &[], &|i| format!("args[{i}]"));
+            if !checks.is_empty() {
+                let body = arrow_body(&checks, &format!("{callee}(...args)"));
+                let code = format!("dart.fn((...args) => {body}, {})", self.rti(&ty));
+                let class = self.ctx.class_name(c).to_string();
+                let library = self.ctx.lib_of_class(c);
+                return Some((self.constant_tear_off(library, &class, name, &code), ty));
+            }
             callee
         };
         Some((self.tearoff_static(&function, &ty), ty))

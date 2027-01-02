@@ -533,6 +533,7 @@ pub fn emit_with_world(
             named_source_keys: None,
             rti_live: true,
             unit_markers: false,
+            entry_checks: filter::EntryChecks::None,
         };
         let ad = filter::Adapter {
             round: &shared,

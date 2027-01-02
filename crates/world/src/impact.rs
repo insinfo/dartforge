@@ -2043,7 +2043,7 @@ fn walk_pattern(m: &mut Engine<'_>, ctx: &Context, id: PatternId) {
                 match f.name {
                     Some(n) => {
                         let s = e.interner.resolve(n.sym);
-                        m.poison_name(n.sym);
+                        m.read_name(n.sym);
                         m.new_selector(s);
                     }
                     None => {
@@ -2051,7 +2051,7 @@ fn walk_pattern(m: &mut Engine<'_>, ctx: &Context, id: PatternId) {
                         variable_names(ast, f.pattern, &mut ns);
                         for n in ns {
                             let s = e.interner.resolve(n);
-                            m.poison_name(n);
+                            m.read_name(n);
                             m.new_selector(s);
                         }
                     }
@@ -2656,7 +2656,7 @@ fn uses(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
                 NameTarget::Register(r) => {
                     m.new_selector_with_receiver(&key, r);
                     if !write && m.invoked != Some(id) && may_tear_off(m, ctx, id) {
-                        m.poison_name(n.sym);
+                        m.read_name(n.sym);
                     }
                 }
                 NameTarget::Skip => {}
@@ -2754,7 +2754,7 @@ fn uses(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
                 m.new_selector_with_receiver(s, receiver);
                 // A read that is not the callee may tear the method off.
                 if m.invoked != Some(id) && may_tear_off(m, ctx, id) {
-                    m.poison_name(name.sym);
+                    m.read_name(name.sym);
                 }
             }
             let is_call = m.call_target == Some(id);
@@ -2913,7 +2913,7 @@ fn uses(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
                                 (Some(k), Some(sym)) => {
                                     m.record_call(&Callee::Name(sym), &vec![Value::Top; k], &[]);
                                 }
-                                _ => m.poison_name_str(&n),
+                                _ => m.read_name_str(&n),
                             }
                             if arity.is_some() {
                                 m.new_template_call(&n);

@@ -359,6 +359,8 @@ pub struct World {
     pub js_names: HashSet<String>,
     /// Parameters proved always `null` (`params.rs`), sorted.
     null_params: Vec<ParamKey>,
+    /// [`Engine::javascript_calls`].
+    javascript_calls: Vec<bool>,
     /// [`World::in_instance_prototype_chain`], per class.
     proto_chain: Vec<bool>,
     /// [`World::records_seen`].
@@ -413,6 +415,18 @@ impl World {
     /// conditions the world did.
     pub fn null_params(&self) -> &[ParamKey] {
         &self.null_params
+    }
+
+    /// JavaScript may call some function of the program with any argument: every
+    /// closure is one.
+    pub fn has_javascript_callers(&self) -> bool {
+        !self.javascript_calls.is_empty()
+    }
+
+    /// JavaScript may call `f` with any argument: the program uses it in another way
+    /// than a call.
+    pub fn javascript_calls(&self, f: FunctionElementId) -> bool {
+        (self.javascript_calls.get(f.0 as usize)).is_some_and(|calls| *calls)
     }
     /// The deferred accesses a [`Computation::split_deferred`] world did not
     /// traverse: the importing library, the prefix and the element.
@@ -1352,6 +1366,8 @@ fn seed(m: &mut Engine<'_>, r: &Roots) {
         v.sort();
         v
     } {
+        // The text reads it, who knows for what.
+        m.read_name_str(s.strip_suffix("_=").unwrap_or(&s));
         m.new_external_selector(&s);
     }
     for s in {
@@ -1359,7 +1375,7 @@ fn seed(m: &mut Engine<'_>, r: &Roots) {
         v.sort();
         v
     } {
-        m.poison_name_str(s.strip_suffix("_=").unwrap_or(&s));
+        m.read_name_str(s.strip_suffix("_=").unwrap_or(&s));
         m.new_selector(&s);
     }
     let mut all: Vec<ClassId> = r.all_members_classes.clone();
@@ -1375,7 +1391,7 @@ fn seed(m: &mut Engine<'_>, r: &Roots) {
                 .copied()
                 .collect();
         for n in names {
-            m.poison_name(n);
+            m.read_name(n);
         }
         m.instantiate(c);
     }
@@ -3603,6 +3619,7 @@ impl<'a> Engine<'a> {
             hier: Arc::clone(&self.hier),
             instantiated: Arc::clone(&self.instantiated),
             js_names: self.js_names.clone(),
+            javascript_calls: self.javascript_calls(),
             null_params: self
                 .constants
                 .as_ref()
@@ -3675,6 +3692,7 @@ impl<'a> Engine<'a> {
             .as_ref()
             .map(Constants::null_params)
             .unwrap_or_default();
+        let javascript_calls = self.javascript_calls();
         let proto_chain = prototype_chains(self.e.program, &self.classes);
         let records_seen = self.records_seen || self.record_impl_instantiated();
         let mut sel_cone: HashMap<String, Vec<ClassId>> = HashMap::default();
@@ -3710,6 +3728,7 @@ impl<'a> Engine<'a> {
             host_values_seen: self.host_values_seen,
             js_names: self.js_names,
             null_params,
+            javascript_calls,
         }
     }
 

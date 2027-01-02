@@ -782,9 +782,18 @@ fn liveness_by_library(a: &dartforge_emit_js::Analysis<'_>, world: &World) -> Ve
     use std::hash::{DefaultHasher, Hash, Hasher};
     let p = a.program;
     let mut out: Vec<DefaultHasher> = p.libraries.iter().map(|_| DefaultHasher::new()).collect();
+    // The closures of every library check their parameters or not.
+    for h in &mut out {
+        world.has_javascript_callers().hash(h);
+    }
     for (i, f) in p.functions.iter().enumerate() {
         let id = FunctionElementId(i as u32);
-        (world.is_live_function(id), world.ctor_tearoff(id)).hash(&mut out[f.library.0 as usize]);
+        (
+            world.is_live_function(id),
+            world.ctor_tearoff(id),
+            world.javascript_calls(id),
+        )
+            .hash(&mut out[f.library.0 as usize]);
     }
     for (i, v) in p.variables.iter().enumerate() {
         world
@@ -953,6 +962,13 @@ fn fixed_point(
         _ => None,
     };
     let slots = dartforge_emit_js::static_slots::StaticSlots::new(a.program, a.interner);
+    // `DARTFORGE_JSPROD_ENTRY_CHECKS=all` checks the parameters of every function of
+    // the program, to prove that no right call throws; `0` checks none.
+    let entry_checks = match dartforge_elements::env_switch!("DARTFORGE_JSPROD_ENTRY_CHECKS") {
+        Some("0") => filter::EntryChecks::None,
+        Some("all") => filter::EntryChecks::Every,
+        _ => filter::EntryChecks::Exposed,
+    };
     for round in 1..=max_rounds {
         let t = Instant::now();
         computation.seed(&roots);
@@ -1022,6 +1038,7 @@ fn fixed_point(
             named_source_keys: named_source_keys.as_ref(),
             rti_live: filter::rti_live(&world, a.program, a.interner),
             unit_markers: record_edges,
+            entry_checks,
         };
         let ad = filter::Adapter {
             round: &shared,

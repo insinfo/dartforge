@@ -7,7 +7,8 @@
 //! before — the `identidade` test of `emit_js_production` compiles the same programs
 //! through both paths and compares them.
 
-use dartforge_elements::model::{ClassId, FunctionElementId, VariableId};
+use dartforge_elements::model::{ClassId, FunctionElementId, UnitId, VariableId};
+use dartforge_frontend::ast::FunctionId;
 
 /// Reachability level of a class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -28,6 +29,17 @@ pub enum State {
     /// Emitted as a *stub* that reports the call (`dart_podado("…")`): the
     /// pruning checker mode.
     Stub,
+}
+
+/// A function of the source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Callable {
+    Member(FunctionElementId),
+    /// A closure or a local function.
+    Closure(UnitId, FunctionId),
+    /// The function that is the tear-off of a constructor or of a member of an extension
+    /// or of an extension type, which it calls.
+    TearOff,
 }
 
 pub trait Liveness {
@@ -225,6 +237,11 @@ pub trait Liveness {
     /// array of numbers (no immutability flag to check on a write). Without a
     /// filter, never.
     fn typed_array_class(&self, _c: ClassId) -> bool {
+        false
+    }
+    /// JavaScript may call `f` with any argument, and `f` checks its parameters
+    /// (`entry_checks.rs`). [`AllLive`], as `dartdevc`, checks none.
+    fn checks_arguments(&self, _f: Callable) -> bool {
         false
     }
     /// Whether the emission makes the production profile's choices that are

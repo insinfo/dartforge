@@ -1860,7 +1860,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// whole program ([`crate::module::TEAR_OFF_HELPER`]). Production writes the
     /// key as a hash, since the text of the names says nothing there. The
     /// closure has no free name of the function around it.
-    fn constant_tear_off(
+    pub(crate) fn constant_tear_off(
         &mut self,
         library: LibraryId,
         declared: &str,
@@ -6077,14 +6077,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 values.push("opts".into());
             }
             let params = values.join(", ");
+            let checks = self.tear_off_checks(&ty, &[], &|i| values[i].clone());
             // A class with a generic superclass takes its own rti first.
             if self.ctx.requires_rti(c) {
                 values.insert(0, self.rti(&Ty::iface(c)));
             }
+            let call = format!("new {}.{cname}({})", self.class_ref(c), values.join(", "));
             let code = format!(
-                "dart.fn(({params}) => new {}.{cname}({}), {})",
-                self.class_ref(c),
-                values.join(", "),
+                "dart.fn(({params}) => {}, {})",
+                crate::entry_checks::arrow_body(&checks, &call),
                 self.rti(&ty)
             );
             let (library, class) = (self.ctx.lib_of_class(c), self.ctx.class_name(c).to_string());
@@ -6304,13 +6305,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 vec![self.rti_unconst(&inst)],
             )
         };
-        self.fn_type_params.truncate(saved);
         let mut value_js: Vec<String> = (0..pos.len() + opt.len())
             .map(|i| format!("a{i}"))
             .collect();
         if !named.is_empty() {
             value_js.push("opts".into());
         }
+        let own = self.fn_type_params.split_off(saved);
+        self.fn_type_params.extend(own.iter().cloned());
+        let checks = self.tear_off_checks(&ty, &own, &|i| value_js[i].clone());
+        self.fn_type_params.truncate(saved);
         args.extend(value_js.iter().cloned());
         let call = format!("{callee}({})", args.join(", "));
         let mut all_params = type_js;
@@ -6320,8 +6324,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             .map(|d| self.rti(d))
             .collect();
         let code = format!(
-            "dart.gFn(({}) => {call}, {}, dart.constList({}, [{}]))",
+            "dart.gFn(({}) => {}, {}, dart.constList({}, [{}]))",
             all_params.join(", "),
+            crate::entry_checks::arrow_body(&checks, &call),
             self.rti(&ty),
             self.rti(&Ty::Dynamic),
             defaults.join(", ")

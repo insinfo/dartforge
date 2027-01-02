@@ -4,6 +4,7 @@
 use crate::Emitted;
 use crate::body::{AsyncKind, FnEmitter, OwnParameters, js_member_name, static_member_name};
 use crate::ctx::Ctx;
+use crate::filter::Callable;
 use crate::js::{self, Js, P_ASSIGN, Writer};
 use crate::super_uses::SuperUses;
 use crate::ty::Ty;
@@ -1621,6 +1622,9 @@ pub(crate) fn function_text(
     if ctx.sdk.is_some() {
         extra_prologue.push_str(&crate::own_sdk::covariance_checks(&e, fid, ps));
         extra_prologue.push_str(&crate::own_sdk::null_checks(&e, ps));
+        if ctx.program.library(e.lib).is_sdk {
+            extra_prologue.push_str(&e.entry_checks(Callable::Member(fid), ps));
+        }
     }
     extra_prologue.push_str(&crate::own_sdk::user_covariance_checks(&e, fid, ps));
     e.sdk_number_comparison = crate::own_sdk::modulo_number_comparison(&mut e, fid);
@@ -1987,11 +1991,12 @@ fn function_text_ext(
         }
     }
     let ps: &[ast::Parameter] = af.parameters.as_deref().unwrap_or(&[]);
-    let (pjs, prologue, names) = e.declare_params_with_names(ps, Some(&sig_ty));
+    let (pjs, mut prologue, names) = e.declare_params_with_names(ps, Some(&sig_ty));
     let own = e.own_parameters(af, &names);
     if !pjs.is_empty() {
         params_js.push(pjs);
     }
+    prologue.push_str(&e.entry_checks(Callable::Member(fid), ps));
     e.emit_body(&af.body);
     let body = finish_body(&mut e);
     let head = format!("function({}) {{", params_js.join(", "));
@@ -3326,8 +3331,10 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             } else {
                 format!("new {cref}.{jsname}({args})")
             };
+            let e = FnEmitter::new(ctx, m, unit, Some(c), true);
+            let checks = e.tear_off_checks(&ctx.fn_ty(cfid), &[], &|i| format!("args[{i}]"));
             cw.line(&format!(
-                "static [{}](...args) {{ return {call}; }}",
+                "static [{}](...args) {{ {checks}return {call}; }}",
                 js::string_literal(&format!("_#{jsname}#tearOff"))
             ));
         }
@@ -4588,8 +4595,16 @@ fn emit_js_interop_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         } else {
             format!("new {}(...args)", ctx.js_class_global(c))
         };
+        let checks = match external {
+            true => String::new(),
+            false => FnEmitter::new(ctx, m, unit, Some(c), true).tear_off_checks(
+                &ctx.fn_ty(cfid),
+                &[],
+                &|i| format!("args[{i}]"),
+            ),
+        };
         cw.line(&format!(
-            "static [{}](...args) {{ return {call}; }}",
+            "static [{}](...args) {{ {checks}return {call}; }}",
             js::string_literal(&format!("_#{jsname}#tearOff"))
         ));
     }

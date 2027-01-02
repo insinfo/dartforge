@@ -2,7 +2,7 @@
 //! (`emit_js::filter`).
 
 use dartforge_elements::model::{ClassId, FunctionElementId, Program, VariableId};
-use dartforge_emit_js::filter::{Level, Liveness, State};
+use dartforge_emit_js::filter::{Callable, Level, Liveness, State};
 use dartforge_world::{ClassLevel, World};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -81,6 +81,17 @@ impl RecipeIds {
     }
 }
 
+/// Which functions check their parameters on entry, where the level checks
+/// parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryChecks {
+    None,
+    /// Those that JavaScript may call (`World::javascript_calls`).
+    Exposed,
+    /// Every function of the program.
+    Every,
+}
+
 /// What every thread of one emission reads of its world and options.
 pub struct Round<'m> {
     pub world: &'m World,
@@ -122,6 +133,7 @@ pub struct Round<'m> {
     pub rti_live: bool,
     /// [`Liveness::unit_markers`]: the program has a deferred import.
     pub unit_markers: bool,
+    pub entry_checks: EntryChecks,
 }
 
 /// A [`Round`] as the emitter's filter, for one thread.
@@ -421,6 +433,27 @@ impl Liveness for Adapter<'_> {
                 && self.program.library(self.program.class(k).library).uri
                     == "dart:_native_typed_data"
         })
+    }
+    fn checks_arguments(&self, f: Callable) -> bool {
+        let is_of_program = || {
+            let library = match f {
+                Callable::Member(f) => self.program.function(f).library,
+                Callable::Closure(unit, _) => self.program.unit(unit).library,
+                Callable::TearOff => return true,
+            };
+            !self.program.library(library).is_sdk
+        };
+        match self.entry_checks {
+            EntryChecks::None => false,
+            // The closures of the SDK check nothing: it gives them to who knows their
+            // type. A tear-off is one constant for the whole program, whoever reads it.
+            EntryChecks::Exposed => match f {
+                Callable::Member(f) => self.world.javascript_calls(f),
+                Callable::Closure(..) => self.world.has_javascript_callers() && is_of_program(),
+                Callable::TearOff => self.world.has_javascript_callers(),
+            },
+            EntryChecks::Every => is_of_program(),
+        }
     }
     fn named_table(&self) -> Option<String> {
         self.named_args.filter(|n| n.table).map(|n| n.json())
