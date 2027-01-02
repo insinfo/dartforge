@@ -1697,7 +1697,19 @@ dart._lateTearoff = function _lateTearoff(context, immediateMethodTargetOrLabel,
         ),
         (
             "function _checkAndCall(f, ftype, obj, typeArgs, args, named, displayName) {\n",
-            "function _checkAndCall(f, ftype, obj, typeArgs, args, named, displayName, holder = obj) {\n",
+            "function _checkAndCall(f, ftype, obj, typeArgs, args, named, displayName, holder = obj, defaults = null) {\n  let written = typeArgs;\n",
+        ),
+        (
+            "typeArguments: typeArgs || [], isMethod: true, failureMessage:",
+            "typeArguments: written || [], isMethod: true, failureMessage:",
+        ),
+        (
+            "      typeArgs = f._defaultTypeArgs;\n",
+            "      typeArgs = defaults ?? f._defaultTypeArgs;\n",
+        ),
+        (
+            "  if (ftype != null && dart_rti.isGenericFunctionType(ftype) && typeArgs == null) {\n    typeArgs = dart.getMethodDefaultTypeArgs(obj, symbol);\n  }\n  return dart._checkAndCall(f, ftype, obj, typeArgs, args, named, displayName);\n",
+            "  let defaults = ftype != null && typeArgs == null && dart_rti.isGenericFunctionType(ftype) ? dart.getMethodDefaultTypeArgs(obj, symbol) : null;\n  return dart._checkAndCall(f, ftype, obj, typeArgs, args, named, displayName, void 0, defaults);\n",
         ),
         (
             "    if (named != null) args.push(named);\n    return f.apply(obj, args);\n  }\n  if (dart_rti.isGenericFunctionType(ftype)) {\n",

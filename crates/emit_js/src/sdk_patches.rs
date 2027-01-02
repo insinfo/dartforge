@@ -459,6 +459,44 @@ _canonicalMember(obj, name) {
     }
 "##,
     ),
+    // A refused dynamic call of a generic method tells `noSuchMethod` the type arguments
+    // that it has, and not the default ones, as in dart2js.
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "_checkAndCall(f, ftype, obj, typeArgs, args, named, displayName) {\n",
+        "_checkAndCall(f, ftype, obj, typeArgs, args, named, displayName, [defaults]) {\n  final written = typeArgs;\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "typeArguments: JS('!', '# || []', typeArgs),\n            isMethod: true,\n            failureMessage:",
+        "typeArguments: JS('!', '# || []', written),\n            isMethod: true,\n            failureMessage:",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "      typeArgs = JS('!', '#._defaultTypeArgs', f);\n",
+        "      typeArgs = defaults ?? JS('!', '#._defaultTypeArgs', f);\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "  if (ftype != null && rti.isGenericFunctionType(ftype) && typeArgs == null) {\n",
+        "  var defaults;\n  if (ftype != null && rti.isGenericFunctionType(ftype) && typeArgs == null) {\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "    typeArgs = getMethodDefaultTypeArgs(obj, symbol);\n",
+        "    defaults = getMethodDefaultTypeArgs(obj, symbol);\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "  return _checkAndCall(f, ftype, obj, typeArgs, args, named, displayName);\n",
+        "  return _checkAndCall(\n      f, ftype, obj, typeArgs, args, named, displayName, defaults);\n",
+    ),
     // Two names of the functions of Dart throw when they are read.
     (
         None,
@@ -4178,7 +4216,8 @@ int hostIdentityHashCode(obj) {
     (
         HOST_OBJECTS,
         "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
-        r##"  return _checkAndCall(f, ftype, obj, typeArgs, args, named, displayName);
+        r##"  return _checkAndCall(
+      f, ftype, obj, typeArgs, args, named, displayName, defaults);
 "##,
         r##"  if (JS_GET_FLAG('HOST_VALUES') &&
       JS<bool>('!', '# === void 0', f) &&
@@ -4187,7 +4226,8 @@ int hostIdentityHashCode(obj) {
       isHostObject(obj)) {
     f = _hostMember(obj, symbol);
   }
-  return _checkAndCall(f, ftype, obj, typeArgs, args, named, displayName);
+  return _checkAndCall(
+      f, ftype, obj, typeArgs, args, named, displayName, defaults);
 "##,
     ),
     (
