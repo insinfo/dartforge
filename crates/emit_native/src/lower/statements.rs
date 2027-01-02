@@ -999,7 +999,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// The body of a loop over the local list `list` (N13) calls nothing:
     /// only locals, literals, `int`/`double`/`bool` arithmetic and comparison,
     /// `if`/blocks/`break`/`continue`, and the index or `length` of the list itself
-    /// or of `dart:typed_data` lists (final SDK classes). No
+    /// or of `dart:typed_data` lists (final SDK classes), which is not written, with the
+    /// operators of the numbers and of `String` in an assignment to an element. No
     /// path of it runs program code, so the length and the
     /// data of the list do not change during the iterations (the heap does not move objects).
     fn body_without_calls(
@@ -1135,7 +1136,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     && sub(*left)
                     && sub(*right)
             }
-            ExprKind::Unary { operand, .. } => self.scalar(ty(*operand)) && sub(*operand),
+            ExprKind::Unary { op, operand } => {
+                use ast::UnaryOp::{PostfixDec, PostfixInc, PrefixDec, PrefixInc};
+                // `a.length--` changes the list; `a[i]--` does not.
+                let writes = matches!(op, PostfixDec | PostfixInc | PrefixDec | PrefixInc);
+                (!writes || matches!(ast.expr(*operand).kind, ExprKind::Index { .. }))
+                    && self.scalar(ty(*operand))
+                    && sub(*operand)
+            }
             ExprKind::Conditional {
                 condition,
                 then,
@@ -1151,7 +1159,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 name,
                 null_aware: false,
             } => self.ctx.symbol_name(name.sym) == "length" && list_ok(*target),
-            ExprKind::Assign { target, value, .. } => {
+            ExprKind::Assign { op, target, value } => {
                 let target_ok = match &ast.expr(*target).kind {
                     // The type of the target of an assignment stays on the
                     // assignment itself (that of the result: the local's, in `s += x`).
@@ -1161,7 +1169,19 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         index,
                         null_aware: false,
                     } => {
-                        list_ok(*t)
+                        // The operator of `a[i] += x` is that of the element read: in a
+                        // `List<dynamic>` it may be of the program, and change the list.
+                        let operator_ok = match op {
+                            ast::AssignOp::Assign
+                            | ast::AssignOp::Compound(ast::BinaryOp::IfNull) => true,
+                            _ => {
+                                let (read, core) = (ty(*target), &self.ctx.core);
+                                self.scalar(read)
+                                    || read.is_some_and(|t| t == core.num || t == core.string)
+                            }
+                        };
+                        operator_ok
+                            && list_ok(*t)
                             && !self.accesses_extension(ast, *target)
                             && self.scalar(ty(*index))
                             && sub(*index)
@@ -1988,6 +2008,9 @@ class K { int own = 0; K(List<int> xs) { var s = 0; for (var i = 0; i < xs.lengt
 int keepsRelation(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case > 2 && < limit || == -1) { s += v; } s += 987654; } return s; }
 int keepsConstants(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] case 3 || limit || null || 'x') { s += xs[i]; } else if (i case int()) { s -= 987654; } } return s; }
 int keepsVariable(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] case final size when size > 2) { s += size; } else if (xs[i] case int v && > 1) { s += v + 987654; } } return s; }
+int keepsNumbers(List<num> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { xs[i] += 1; s += 987654; } return s; }
+int keepsIncrement(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { xs[i]++; s += 987654; } return s; }
+int keepsStrings(List<String> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { xs[i] *= 2; s += 987654; } return s; }
 int keepsLateThatIsAssigned(Uint8List t) { late int k = (t = Uint8List(1)).length; var s = 0; for (var i = 0; i < t.length; i++) { k = i; s += t[i] + 987654; } return s + k; }
 int keepsLateThatIsHidden(Uint8List t) { late final int i = (t = Uint8List(1)).length; var s = 0; for (var i = 0; i < t.length; i++) { s += t[i] + 987654; } return s + i; }
 int keepsLateThatReads(Uint8List t) { var f = 3; late final k = 2 * f; var s = 0; for (var i = 0; i < t.length; i++) { s += t[i] + k + 987654; } return s; }
@@ -2003,6 +2026,8 @@ int callsPatternGetter(List<int> xs) { var s = 0; for (var i = 0; i < xs.length;
 int callsEquality(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case const Same()) { s += 1; } s += 987654; } return s; }
 int callsEqualityOfName(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case 3 || same) { s += 1; } s += 987654; } return s; }
 int callsOperator(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final b = xs[i] > 3; if (b case < true) { s += 1; } s += 987654; } return s; }
+int callsElementOperator(List<dynamic> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { xs[i] += 1; s += 987654; } return s; }
+int callsSetterOfLength(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { xs.length--; s += 987654; } return s; }
 int callsAfterVariable(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] case final size when size > 2) { s += size; } else { s += size + 987654; } } return s; }
 int callsInCase(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case > 0) { s += size + 987654; } } return s; }
 int callsLateThatWrites(Uint8List t) { var n = 3; late final k = (n = 9); var s = 0; for (var i = 0; i < n; i++) { s += t[i] + k + 987654; } return s; }
@@ -2018,6 +2043,7 @@ void main() {
   sink = [callsLateThatWrites(Uint8List(9)), callsLateThatReplaces(Uint8List(4))];
   sink = [callsGuard([1]), callsPatternGetter([1]), callsInCase([1])];
   sink = [callsEquality([1]), callsEqualityOfName([1]), callsOperator([1]), callsAfterVariable([1])];
+  sink = [keepsNumbers([1]), keepsIncrement([1]), keepsStrings(['a']), callsElementOperator([1]), callsSetterOfLength([1])];
 }
 "#;
 
@@ -2076,7 +2102,7 @@ void main() {
                     seen.push((f.symbol.clone(), bodies, if keeps { 2 } else { 1 }));
                 }
             }
-            assert_eq!(seen.len(), 31, "{seen:?}");
+            assert_eq!(seen.len(), 36, "{seen:?}");
             let wrong: Vec<_> = seen.iter().filter(|(_, n, want)| n != want).collect();
             assert!(wrong.is_empty(), "{wrong:?}");
         };
