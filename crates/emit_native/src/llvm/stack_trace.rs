@@ -706,6 +706,8 @@ mod tests {
             ("df.a$2edart.M.m$app2$f$e331902f6", "M.m.f"),
             ("df.a$2edart.C.max$max_x", "C.max.max_x"),
             ("df.a$2edart..f.0s1f", "f"),
+            ("df.a$2edart.C.m.0c89abcdef01234567", "C.m"),
+            ("df.a$2edart..x.0x1f", "x"),
             (
                 "df.a$2edart.C.new$3anamed.0s89abcdef01234567$clo0$e331902f6",
                 "new C.named.<anonymous closure>",

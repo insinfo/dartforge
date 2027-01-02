@@ -930,9 +930,8 @@ impl Function {
 /// `X.<name>`, a member of an extension loses the `ext:`, a character that no symbol has
 /// (`$2b`) is itself again, and the fingerprints and the body suffixes (`$e…`, `$d…`, `$q…`,
 /// `$async`, `$ent`, `$new`, `$app<k>` of a copy for another application of a mixin, the
-/// repetition `$<k>`) are dropped, and so is the number of a signature (`.0s…`) or of the
-/// type of a variable (`.0t…`).
-/// `name`: that of a symbol in another form.
+/// repetition `$<k>`) are dropped, and so are the numbers of a session that gets edits
+/// (`.0s…`). `name`: that of a symbol in another form.
 pub fn function_name(symbol: &str, name: &str) -> String {
     let base = match symbol.strip_prefix("dart_main") {
         Some(rest) => format!("main{rest}"),
@@ -994,18 +993,18 @@ pub(crate) fn path_in_library(symbol: &str) -> Option<&str> {
     Some(name.trim_start_matches('.')).filter(|n| !n.is_empty())
 }
 
-/// `path` without the number that `lower/reload_functions.rs` adds to a function with another
-/// signature than at first (`.0s<digits>`), and without the one that
-/// `lower/reload_variables.rs` adds to a variable for its type (`.0t<digits>`).
+/// `path` without the numbers that a session that gets edits adds to the name of a member:
+/// `.0`, a letter and hexadecimal digits. The letter is `s` for another signature than at
+/// first, `c` for a call that leaves arguments out (`lower/reload_functions.rs`), `t` for the
+/// type of a variable and `x` for a constant.
 fn without_numbers(path: &str) -> String {
-    let mut path = path.to_string();
-    for mark in [".0s", ".0t"] {
-        if let Some((member, rest)) = path.split_once(mark) {
-            let parts = rest.trim_start_matches(|c: char| c.is_ascii_hexdigit());
-            path = format!("{member}{parts}");
-        }
+    let mut parts = path.split(".0");
+    let mut name = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let number = part.get(1..).unwrap_or_default();
+        name.push_str(number.trim_start_matches(|c: char| c.is_ascii_hexdigit()));
     }
-    path
+    name
 }
 
 /// A part that the lowering adds to a symbol after the name of a member.

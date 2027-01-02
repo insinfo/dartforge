@@ -502,6 +502,8 @@ fn start<'a, 'c>(
     let symbol = old.symbol();
     let name = ctx.symbol_name(f.name).to_string();
     let mut b = FnBuilder::new(ctx, unit, symbol.clone(), name, old.result);
+    // The function of the text has its own frame.
+    b.stack_trace.marks |= crate::hir::stack_trace_marks::HIDDEN;
     if ctx.arc_memory && old.result == Type::Ref {
         b.dart_ref_returns.insert(symbol);
     }
