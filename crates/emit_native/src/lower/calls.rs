@@ -974,6 +974,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let Some(t) = self.ctx.get_type(self.unit_id, e) else {
             return false;
         };
+        let t = self.bound_of(t);
         match self.ctx.table.get(t) {
             dartforge_types::table::Type::Function { .. } => true,
             dartforge_types::table::Type::Interface { class, .. } => {
@@ -1149,7 +1150,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // `f.call(…)` on a function value.
         if m_name == "call" && self.is_function_value(*inner_target) {
             let ty = self.ctx.get_type(self.unit_id, *inner_target);
-            if ty == Some(self.ctx.core.dynamic_) {
+            if ty.map(|t| self.bound_of(t)) == Some(self.ctx.core.dynamic_) {
                 return self.call_member_named_call(recv_op, arguments, evaluated);
             }
             return self.call_function_value(recv_op, evaluated);

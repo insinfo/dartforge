@@ -1192,18 +1192,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         {
             return self.call_typed_closure(callee, evaluated, &reprs, ret, abi);
         }
-        let tuple = self.value_call_tuple(typ, call);
+        let tuple = self.value_call_tuple(call);
         self.call_uniform_closure(callee, evaluated, tuple)
     }
 
-    /// The type argument tuple that the call `call` of a function value
-    /// passes in the hidden slot: the written ones (`f<int>(…)`); without them, those
-    /// deduced by matching the generic static type of the value (`ty`,
-    /// `R Function<X…>(…)`) with that of the call and those of the arguments, as
-    /// inference did (what cannot be deduced stays `dynamic`). `0` (none) when
-    /// the value is not generic: the generic closure called this way uses the bounds.
-    fn value_call_tuple(&mut self, typ: Option<TypeId>, call: Option<ExprId>) -> Operand {
-        use dartforge_types::table::Type as T;
+    /// The type argument tuple that the call `call` of a function value passes in the
+    /// hidden slot: the written ones (`f<int>(…)`), or those that inference gave it. It
+    /// records them for every call of a generic function (`calls::invoke`), also where
+    /// the type of the value is a type variable or that of an object whose `call` is a
+    /// getter. `0` (none) for the others: a generic closure called as `dynamic` or as a
+    /// `Function` uses the bounds.
+    fn value_call_tuple(&mut self, call: Option<ExprId>) -> Operand {
         let zero = Operand::Constant(Constant::Int(0));
         let Some(expr) = call else { return zero };
         let unit_ast = &self.ctx.program.unit(self.unit_id).ast;
@@ -1216,68 +1215,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             r.text = format!("L<{}>", r.text);
             return self.recipe_rti(&r);
         }
-        let Some(t) = typ else { return zero };
-        let T::Function {
-            type_params,
-            ret,
-            positional,
-            optional,
-            named,
-            ..
-        } = self.ctx.table.get(t).clone()
+        let Some(inferred) = self.ctx.bodies.units[self.unit_id.0 as usize]
+            .instantiation(arguments.span.start)
+            .filter(|t| !t.is_empty())
         else {
             return zero;
         };
-        if type_params.is_empty() {
-            return zero;
-        }
-        // The type arguments inference instantiated the call with (the
-        // bounds of a local generic function called without any, the context).
-        if let Some(inferred) = self.ctx.bodies.units[self.unit_id.0 as usize]
-            .instantiation(arguments.span.start)
-            .filter(|t| t.len() == type_params.len())
-        {
-            let mut r = super::rti::Recipe {
-                text: "L<".to_string(),
-                variables: false,
-            };
-            for (i, &t) in inferred.to_vec().iter().enumerate() {
-                if i > 0 {
-                    r.text.push(',');
-                }
-                let x = self.type_recipe(t);
-                r.text.push_str(&x.text);
-                r.variables |= x.variables;
-            }
-            r.text.push('>');
-            return self.recipe_rti(&r);
-        }
-        let mut found_items: Vec<Option<TypeId>> = vec![None; type_params.len()];
-        if let Some(real) = self.ctx.get_type_raw(self.unit_id, expr) {
-            self.unify(ret, real, &type_params, &mut found_items);
-        }
-        let mut positionals = positional.iter().chain(optional.iter());
-        for a in arguments.args.iter() {
-            let decl = match a.name {
-                Some(n) => named
-                    .iter()
-                    .find(|(s, _, _)| *s == n.sym)
-                    .map(|(_, t, _)| *t),
-                None => positionals.next().copied(),
-            };
-            if let (Some(d), Some(real)) = (decl, self.ctx.get_type_raw(self.unit_id, a.value)) {
-                self.unify(d, real, &type_params, &mut found_items);
-            }
-        }
         let mut r = super::rti::Recipe {
             text: "L<".to_string(),
             variables: false,
         };
-        for (i, found) in found_items.iter().enumerate() {
+        for (i, &t) in inferred.to_vec().iter().enumerate() {
             if i > 0 {
                 r.text.push(',');
             }
-            let x = self.type_recipe(found.unwrap_or(self.ctx.core.dynamic_));
+            let x = self.type_recipe(t);
             r.text.push_str(&x.text);
             r.variables |= x.variables;
         }
