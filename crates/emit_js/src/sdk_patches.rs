@@ -1607,6 +1607,22 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
     })(#, #)''', dart.global_, _startMicrotaskLoop));
 "#,
     ),
+    // JS351. After an end of the stack in asynchronous code, the next tasks of the
+    // program run. `patch_dart_sdk` has the same for the development profile.
+    (
+        None,
+        "async/schedule_microtask.dart",
+        r#"    _nextCallback = _lastCallback = newEntry;
+    if (!_isInCallbackLoop) {
+      _AsyncRun._scheduleImmediate(_startMicrotaskLoop);
+    }
+"#,
+        r#"    if (!_isInCallbackLoop) {
+      _AsyncRun._scheduleImmediate(_startMicrotaskLoop);
+    }
+    _nextCallback = _lastCallback = newEntry;
+"#,
+    ),
     // The loop is one function value, not one for each turn.
     (
         Some("DARTFORGE_JSPROD_QUEUE_MICROTASK"),

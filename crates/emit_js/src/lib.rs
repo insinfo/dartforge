@@ -1744,6 +1744,19 @@ dart._lateTearoff = function _lateTearoff(context, immediateMethodTargetOrLabel,
             "        } catch (error) {\n          result = error;\n",
             "        } catch (error) {\n          if (async._undelivered) {\n            async._undelivered = false;\n            throw error;\n          }\n          async._undelivered = true;\n          result = error;\n",
         ),
+        // JS351 (see `sdk_patches`), in three pieces of text.
+        (
+            "    async._nextCallback = async._lastCallback = newEntry;\n    if (!async._isInCallbackLoop) {\n",
+            "    if (!async._isInCallbackLoop) {\n",
+        ),
+        (
+            "    }\n  } else {\n    lastCallback.next = newEntry;\n",
+            "    }\n    async._nextCallback = newEntry;\n    async._lastCallback = newEntry;\n  } else {\n    lastCallback.next = newEntry;\n",
+        ),
+        (
+            "    async._nextCallback = async._lastPriorityCallback = entry;\n",
+            "    async._nextCallback = entry;\n    async._lastPriorityCallback = entry;\n",
+        ),
         (
             "async._asyncAwait = function _asyncAwait(object, bodyFunction, completer) {\n  async._awaitOnObject(object, bodyFunction);\n",
             "async._asyncAwait = function _asyncAwait(object, bodyFunction, completer) {\n  async._awaitOnObject(object, bodyFunction, completer);\n",
