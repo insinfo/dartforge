@@ -350,6 +350,9 @@ pub struct UnitBodyTypes {
     /// from the target, which is the receiver of the operator. The target itself
     /// has no recorded type when it is a local.
     pub compound_receivers: std::collections::HashMap<ast::ExprId, TypeId>,
+    /// For a backend, by the target of a compound assignment, `++` or `--` that is a
+    /// local: the type read from it, with the promotions. That node has no recorded type.
+    pub compound_reads: std::collections::HashMap<ast::ExprId, TypeId>,
     /// The type that the target of a redirecting factory creates (`B<int>` for
     /// `factory A(int x) = B;`), by the written type: the class with the
     /// written type arguments or the inferred ones. For a backend, those that
@@ -427,6 +430,7 @@ impl UnitBodyTypes {
             relational_operators: std::collections::HashMap::new(),
             double_increments: std::collections::HashSet::new(),
             compound_receivers: std::collections::HashMap::new(),
+            compound_reads: std::collections::HashMap::new(),
             redirect_types: std::collections::HashMap::new(),
             awaits: std::collections::HashMap::new(),
         }
@@ -472,6 +476,7 @@ impl UnitBodyTypes {
             && self.relational_operators.is_empty()
             && self.double_increments.is_empty()
             && self.compound_receivers.is_empty()
+            && self.compound_reads.is_empty()
             && self.redirect_types.is_empty()
             && self.awaits.is_empty()
     }

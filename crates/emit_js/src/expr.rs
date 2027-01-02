@@ -8672,6 +8672,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         Js::new(code, P_COMMA).paren()
     }
 
+    /// The type of the value that a compound assignment reads from `target`, a local:
+    /// the scope of the emitter has the type declared, or that of the first value. That
+    /// of a type variable promoted to an intersection is the promoted one, as in
+    /// [`Self::receiver_ty`].
+    fn compound_read_type(&self, target: ExprId) -> Option<Ty> {
+        let unit = self.ctx.bodies.units.get(self.unit.0 as usize)?;
+        let mut read = *unit.compound_reads.get(&target)?;
+        if let dartforge_types::table::Type::Intersection { bound, .. } = self.ctx.table.get(read) {
+            read = *bound;
+        }
+        self.common_ty_in_scope(read)
+    }
+
     fn emit_compound_inner(
         &mut self,
         target: ExprId,
@@ -8703,7 +8716,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     Some(read) => read,
                     None => self.emit_expr(target, None),
                 };
-                let rt = self.receiver_ty(target, rt);
+                let rt = match self.compound_read_type(target) {
+                    Some(read) => read,
+                    None => self.receiver_ty(target, rt),
+                };
                 let tgt = target;
                 (
                     r,

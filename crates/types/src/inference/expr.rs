@@ -6417,6 +6417,10 @@ fn read_for_write(
                     write_in_guard(inf, cx, id, n.span);
                     write_in_primary(inf, cx, id, n.span);
                     let t = read_local(inf, cx, id, n.span);
+                    if inf.table.for_compile {
+                        let unit = &mut inf.body_types.units[cx.unit.0 as usize];
+                        unit.compound_reads.insert(tgt, t);
+                    }
                     let decl = cx.local(id).ty;
                     (t, decl, Some(id))
                 }
