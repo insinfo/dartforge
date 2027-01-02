@@ -64,6 +64,7 @@ jobs:
       - name: Oracles (dartforge-differential verify)
         run: |
           c=0; ./target/release/dartforge-differential verify --jobs 4 --quiet > verify.txt || c=$?
+          grep -E '^(DDC≠VM|FAIL|VMWRONG!|SDKWRONG!)' verify.txt || true
           tail -5 verify.txt; echo "verify exited with code $c"
           [ "$c" -le 1 ]
           # An invalid oracle fails the tests of main (`corpus_has_valid_oracles`).
@@ -75,7 +76,7 @@ jobs:
           path: target/differential/cache
           key: oracles-${{ runner.os }}-dart3.6.2-${{ hashFiles('corpus/js/**') }}
       # tar keeps the permission to execute, which the artifact loses.
-      - run: tar -czf binaries.tgz target/release/dartforge target/release/dartforge-jsprod target/release/dartforge-differential target/differential/cache runtime/ddc/dart_sdk.js
+      - run: tar -czf binaries.tgz target/release/dartforge target/release/dartforge-jsprod target/release/dartforge-differential target/differential/cache runtime/ddc/dart_sdk.js verify.txt
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: js-binaries
