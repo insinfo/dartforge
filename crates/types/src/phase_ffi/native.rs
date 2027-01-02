@@ -583,7 +583,8 @@ impl<'a> V<'a> {
         }
     }
 
-    /// The class of `t` extends `NativeFieldWrapperClass1` of `dart:nativewrappers`.
+    /// The class of `t` extends `NativeFieldWrapperClass1` of `dart:nativewrappers`. In
+    /// Kernel the one type of the `on` of a mixin is its superclass, and two are none.
     fn is_native_wrapper(&self, t: TypeId) -> bool {
         let mut class = self.class_of_type(t);
         // The length of a chain without a cycle, which is an error reported elsewhere.
@@ -595,7 +596,11 @@ impl<'a> V<'a> {
             {
                 return true;
             }
-            class = c.supertype_class;
+            class = match c.on_classes[..] {
+                [] => c.supertype_class,
+                [one] => Some(one),
+                _ => None,
+            };
         }
         false
     }

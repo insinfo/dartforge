@@ -585,3 +585,24 @@ fn a_native_declaration_may_be_wider_than_its_annotation() {
     };
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+#[test]
+fn a_mixin_goes_to_a_pointer_when_its_only_superclass_has_a_native_field() {
+    let source = "import 'dart:nativewrappers';
+        base class K extends NativeFieldWrapperClass1 {} abstract interface class I {}
+        base mixin M on K {
+          @Native<Int32 Function(Pointer<Void>)>() external int own();
+        }
+        base mixin N on M {} base mixin W on NativeFieldWrapperClass1 {}
+        base mixin First on K, I {} base mixin Last on I, K {}
+        @Native<Int32 Function(Pointer<Void>, Pointer<Void>)>() external int a(M x, N y);
+        @Native<Int32 Function(Pointer<Void>, Pointer<Void>)>() external int b(W x, K y);
+        @Native<Int32 Function(Pointer<Void>)>() external int c(First x);
+        @Native<Int32 Function(Pointer<Void>)>() external int d(Last x);";
+    let Some(errors) = refused(source) else {
+        return;
+    };
+    let message = "Only classes extending NativeFieldWrapperClass1 can be passed as Pointer.";
+    let error = ("Native".to_string(), message.to_string());
+    assert_eq!(errors, [error.clone(), error]);
+}
