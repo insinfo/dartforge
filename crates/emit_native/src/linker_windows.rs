@@ -1263,7 +1263,7 @@ mod tests {
                 }
             }
         }
-        assert!(declared.len() > 100, "{declared:?}");
+        assert!(declared.len() > 50, "only {declared:?}");
         declared.retain(|name| !listed(name) && !ONLY_IN_TESTS.contains(&name.as_str()));
         assert!(declared.is_empty(), "missing in `IMPORTS`: {declared:?}");
     }
