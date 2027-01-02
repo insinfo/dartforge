@@ -9364,3 +9364,15 @@ Future<void> w<T extends dynamic>(T a) async { await for (var (e) in a) { print(
 void q<U, T extends dynamic>(U a) { if (a is T) { for (var (e) in a) { print(e); } } }
 void r<U, T extends Object?>(U a) { if (a is T) { for (final e in a) { print(e); } } }
 void main() {}
+=== every 1 2 3
+class T1 { final int Function(int) f; T1(this.f(int x)); }
+class T2 { final int Function(int)? f; T2({this.f(int x)?}); }
+class T3<T> { T Function(T)? f; T3([this.f(T x)?]); }
+void main() {}
+=== accepted
+class T1 { final Object f; T1(this.f(int x)); T1.g(int this.f(Object? x)); }
+class T2 { void Function(int) f; dynamic Function(int)? g; T2(this.f(int x), [this.g(Object? x)?]); }
+class T3<T> { T Function(T) f; T3(T this.f(T x)); }
+enum T4 { a(print); const T4(this.f(int x)); final void Function(int) f; }
+extension type T5(void Function(int) f) { T5.n(this.f(int x)); }
+void main() {}

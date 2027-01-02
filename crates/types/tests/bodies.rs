@@ -789,6 +789,27 @@ fn local_function_is_not_assignable_final_variable() {
 }
 
 #[test]
+fn written_type_of_an_initializing_formal_against_the_field() {
+    let tmp = tempdir().unwrap();
+    let sdk = mock_sdk(tmp.path());
+    let mut interner = Interner::new();
+    let main_dart = tmp.path().join("main.dart");
+    let source = "library test; import 'dart:core'; class A { int Function(int)? f, g; int i; Object o; A(this.f(int x), this.o(int x), [this.g(int x)? = null, num this.i = 1]); }";
+    fs::write(&main_dart, source).unwrap();
+    let (prog, _) = load_lenient(&main_dart, &sdk, None, &mut interner);
+    let mut table = TypeTable::new();
+    let core = CoreTypes::init(&mut table, &prog, &interner);
+    let (mut outline, _) = resolve_outline(&prog, &interner, &mut table, &core);
+    let (_, diags) = infer_program_bodies(&prog, &interner, &mut table, &core, &mut outline);
+    let places: Vec<_> = (diags.iter().map(|d| &source[d.span.start..d.span.end])).collect();
+    assert_eq!(
+        places,
+        ["this.f(int x)", "this.g(int x)?", "num this.i"],
+        "{diags:?}"
+    );
+}
+
+#[test]
 fn lexical_getter_without_setter_in_assignments_and_increments() {
     let tmp = tempdir().unwrap();
     let sdk = mock_sdk(tmp.path());

@@ -278,10 +278,12 @@ pub(crate) fn infer_declared_function(inf: &mut BodyInferrer<'_>, f: FunctionEle
                 super_parameters(inf, c, ctor, &types);
             }
             // `_checkForValidField` (`error_verifier.dart:5702-5760`): the written
-            // type of `this.x` against the field's (subtype, not assignable).
+            // type of `this.x` against the field's (subtype, not assignable). That of
+            // `this.f(int x)` is written too, with the result `dynamic`.
             if let Some(c) = fe.class {
                 for (i, p) in ctor.parameters.iter().enumerate() {
-                    if !p.this_ || p.super_ || p.ty.is_none() {
+                    let written = p.ty.is_some() || p.function_parameters.is_some();
+                    if !p.this_ || p.super_ || !written {
                         continue;
                     }
                     let Some(n) = p.name else { continue };
@@ -300,14 +302,11 @@ pub(crate) fn infer_declared_function(inf: &mut BodyInferrer<'_>, f: FunctionEle
                         continue;
                     };
                     if !inf.sub(pt, ft) {
-                        let start = p
-                            .metadata
-                            .first()
-                            .map_or(p.span.start, |m| m.span.start.min(p.span.start));
-                        let sp = dartforge_diagnostics::Span {
-                            start,
-                            end: n.span.end,
-                        };
+                        let the_unit = inf.program.unit(unit);
+                        let mut sp = p.span_without_default(&the_unit.ast, &the_unit.source);
+                        if let Some(m) = p.metadata.first() {
+                            sp.start = sp.start.min(m.span.start);
+                        }
                         inf.warning_with_args(
                             dartforge_diagnostics::codes::compile_time_error::FIELD_INITIALIZING_FORMAL_NOT_ASSIGNABLE,
                             sp,

@@ -1446,53 +1446,10 @@ impl<'s, 'i> Parser<'s, 'i> {
             let Some(name) = p.name else { continue };
             // A declaring parameter in the old function-parameter style
             // (`final int _f()`): the field has the whole function type
-            // (`int Function()`), not just the return type. The type's parameters are
-            // shallow copies (name, type, kind): a function type has no metadata or
-            // default values; the constructor parameter stays as it is.
-            let ty = if let Some(fps) = &p.function_parameters {
-                let parameters_: Vec<crate::ast::Parameter> = fps
-                    .iter()
-                    .map(|q| crate::ast::Parameter {
-                        span: q.span,
-                        metadata: Vec::new().into_boxed_slice(),
-                        kind: q.kind,
-                        required: q.required,
-                        covariant: q.covariant,
-                        final_: q.final_,
-                        var_: q.var_,
-                        const_: q.const_,
-                        ty: q.ty,
-                        this_: false,
-                        super_: false,
-                        name: q.name,
-                        function_type_params: Vec::new().into_boxed_slice(),
-                        function_parameters: None,
-                        function_nullable: false,
-                        default_value: None,
-                        public_name: q.public_name,
-                        declaring: false,
-                    })
-                    .collect();
-                let types_: Vec<crate::ast::TypeParameter> = p
-                    .function_type_params
-                    .iter()
-                    .map(|t| crate::ast::TypeParameter {
-                        span: t.span,
-                        metadata: Vec::new().into_boxed_slice(),
-                        name: t.name,
-                        bound: t.bound,
-                        variance: t.variance,
-                    })
-                    .collect();
-                Some(self.ast.push_type(TypeAnnotation {
-                    span: p.span,
-                    nullable: p.function_nullable,
-                    kind: TypeKind::Function {
-                        return_type: p.ty,
-                        type_params: types_.into_boxed_slice(),
-                        parameters: parameters_.into_boxed_slice(),
-                    },
-                }))
+            // (`int Function()`), not just the return type. The constructor
+            // parameter stays as it is.
+            let ty = if p.function_parameters.is_some() {
+                Some(self.function_annotation(p))
             } else {
                 p.ty.or_else(|| {
                     self.untyped_declarant_type(p.default_value, has_supertypes, p.span)
@@ -1618,6 +1575,57 @@ impl<'s, 'i> Parser<'s, 'i> {
         new_fields.append(members);
         *members = new_fields;
         Some(k2)
+    }
+
+    /// The type of the parameter `p`, written as a function (`int f(void g())?`), as an
+    /// annotation. Its parameters are copies with the name, the type and the kind: a
+    /// function type has no metadata or default values.
+    fn function_annotation(&mut self, p: &crate::ast::Parameter) -> crate::ast::TypeId {
+        let of_function = p.function_parameters.as_deref().unwrap_or(&[]);
+        let parameters: Vec<crate::ast::Parameter> = of_function
+            .iter()
+            .map(|q| crate::ast::Parameter {
+                span: q.span,
+                metadata: Vec::new().into_boxed_slice(),
+                kind: q.kind,
+                required: q.required,
+                covariant: q.covariant,
+                final_: q.final_,
+                var_: q.var_,
+                const_: q.const_,
+                ty: match q.function_parameters {
+                    Some(_) => Some(self.function_annotation(q)),
+                    None => q.ty,
+                },
+                this_: false,
+                super_: false,
+                name: q.name,
+                function_type_params: Vec::new().into_boxed_slice(),
+                function_parameters: None,
+                function_nullable: false,
+                default_value: None,
+                public_name: q.public_name,
+                declaring: false,
+            })
+            .collect();
+        let type_params: Vec<crate::ast::TypeParameter> = (p.function_type_params.iter())
+            .map(|t| crate::ast::TypeParameter {
+                span: t.span,
+                metadata: Vec::new().into_boxed_slice(),
+                name: t.name,
+                bound: t.bound,
+                variance: t.variance,
+            })
+            .collect();
+        self.ast.push_type(TypeAnnotation {
+            span: p.span,
+            nullable: p.function_nullable,
+            kind: TypeKind::Function {
+                return_type: p.ty,
+                type_params: type_params.into_boxed_slice(),
+                parameters: parameters.into_boxed_slice(),
+            },
+        })
     }
 
     /// Type of an untyped declaring parameter (3.13 spec, `:945-962`): that of

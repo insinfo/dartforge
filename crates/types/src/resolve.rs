@@ -3437,6 +3437,10 @@ impl<'a> OutlineResolver<'a> {
                 .nth(explicit + my_index)?
         };
         let scope = self.get_enclosing_type_param_scope(Some(sup), None);
+        if sp.function_parameters.is_some() {
+            let t = self.resolve_function_typed_parameter(unit, sp, sfunc.library, &scope);
+            return Some((t, sup));
+        }
         if let Some(t) = sp.ty {
             return Some((self.resolve_annotation(unit, t, sfunc.library, &scope), sup));
         }

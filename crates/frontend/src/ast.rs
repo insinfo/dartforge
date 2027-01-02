@@ -745,6 +745,22 @@ impl Parameter {
     pub fn external_name(&self) -> Option<Name> {
         self.public_name.or(self.name)
     }
+
+    /// The `FieldFormalParameter` without the default value (the
+    /// `DefaultFormalParameter` wraps it).
+    pub fn span_without_default(&self, ast: &Ast, source: &str) -> Span {
+        let Some(v) = self.default_value else {
+            return self.span;
+        };
+        let start = ast.expr(v).span.start;
+        let end = self.name.map_or(self.span.start, |n| n.span.end);
+        let t = source.get(end..start).unwrap_or("").trim_end();
+        let t = (t.strip_suffix('=').or_else(|| t.strip_suffix(':'))).unwrap_or(t);
+        Span {
+            start: self.span.start,
+            end: end + t.trim_end().len(),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

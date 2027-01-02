@@ -179,35 +179,12 @@ impl Ctx<'_> {
         }
     }
 
-    /// The `FieldFormalParameter` without the default value (the
-    /// `DefaultFormalParameter` wraps it).
-    fn span_without_default(&self, p: &Parameter) -> Span {
-        match p.default_value {
-            None => p.span,
-            Some(v) => {
-                let start = self.ast.expr(v).span.start;
-                let end = p.name.map_or(p.span.start, |n| n.span.end);
-                let fragment = self.source.get(end..start).unwrap_or("");
-                let t = fragment.trim_end();
-                let t = t
-                    .strip_suffix('=')
-                    .or_else(|| t.strip_suffix(':'))
-                    .unwrap_or(t)
-                    .trim_end();
-                Span {
-                    start: p.span.start,
-                    end: end + t.len(),
-                }
-            }
-        }
-    }
-
     /// `this.x` outside a constructor: in the parameters of `ps` and in those of
     /// the function-typed parameters inside them.
     fn formals_outside(&mut self, ps: &[Parameter]) {
         for p in ps {
             if p.this_ {
-                let s = self.span_without_default(p);
+                let s = p.span_without_default(self.ast, self.source);
                 self.report(c::FIELD_INITIALIZER_OUTSIDE_CONSTRUCTOR, s, &[]);
             }
             if let Some(inner) = &p.function_parameters {
@@ -397,7 +374,7 @@ impl Ctx<'_> {
             .any(|i| matches!(i, Initializer::Redirect { .. }));
         for p in k.parameters.iter() {
             if p.this_ {
-                let s = self.span_without_default(p);
+                let s = p.span_without_default(self.ast, self.source);
                 if k.factory {
                     self.report(c::FIELD_INITIALIZER_FACTORY_CONSTRUCTOR, s, &[]);
                 } else if redirects {
