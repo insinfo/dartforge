@@ -109,6 +109,11 @@ pub struct Context<'a> {
     /// new text removed keeps its old body, and an enum value keeps its identity
     /// but takes the index of the new text.
     pub reloadable: bool,
+    /// The program of a session that gets edits, which is reloadable too. Code that
+    /// lives through an edit calls the functions that the program has then, so it has no
+    /// copy of a function of the program and keeps no fact about one
+    /// (`lower::mark_replaceable`).
+    pub open_text: bool,
     /// Per library: the body of its functions is compiled (the program's;
     /// with [`Context::with_source_sdk`], also those of the source SDK).
     pub compiled: Vec<bool>,
@@ -514,6 +519,7 @@ impl<'a> Context<'a> {
             since_3_14: false,
             production: false,
             reloadable: false,
+            open_text: false,
             compiled: program.libraries.iter().map(|l| !l.is_sdk).collect(),
             in_module: program.libraries.iter().map(|l| !l.is_sdk).collect(),
             from_source: std::collections::HashSet::new(),

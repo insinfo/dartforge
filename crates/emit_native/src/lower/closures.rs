@@ -71,6 +71,16 @@ pub struct EntryParam {
     pub pattern: DefaultValue,
 }
 
+/// `symbol` is the code of a closure without a name (`…$clo<k>…`) or of a local function
+/// that is called directly (`…$d<8 digits>`, `direct_functions.rs`). A `$` of a name of
+/// the program is never one of these: it is written as `$24` ([`crate::context::escape_str`]).
+pub(super) fn part_of_a_function(symbol: &str) -> bool {
+    let direct = symbol
+        .rsplit_once("$d")
+        .is_some_and(|(_, hash)| hash.len() == 8 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+    direct || symbol.contains("$clo")
+}
+
 impl<'a, 'c> FnBuilder<'a, 'c> {
     /// Pre-pass of the cells (before declaring the parameters).
     /// With the direct local functions (`direct_functions.rs`), except in an

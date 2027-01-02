@@ -440,30 +440,53 @@ pub fn emit_ir_with_flags(
     options: &CompileOptions,
     flags: DartFlags,
 ) -> Result<EmittedIr, EmitError> {
-    emit_ir_internal(entry, options, None, options.optimize, true, flags)
+    let optimize = options.optimize;
+    emit_ir_internal(entry, options, None, optimize, true, false, flags)
 }
 
 /// [`emit_ir`] of a new generation of a running program (the JIT hot
 /// reload): `previous_ir` is the IR of the live generation, from which the layout
 /// of the global area that the new generation extends comes ([`ir_area`]).
 /// With [`DartFlags::DEVELOPMENT`], the oracle's; the CLI chooses its flags
-/// through [`emit_reloadable_ir_with_flags`].
+/// through [`emit_session_ir`].
 pub fn emit_reloadable_ir(
     entry: &Path,
     options: &CompileOptions,
     previous_ir: Option<&str>,
 ) -> Result<EmittedIr, String> {
-    emit_reloadable_ir_with_flags(entry, options, previous_ir, DartFlags::DEVELOPMENT)
-        .map_err(String::from)
+    emit_session_ir(entry, options, previous_ir, DartFlags::DEVELOPMENT).map_err(String::from)
 }
 
-/// [`emit_reloadable_ir`] with explicit [`DartFlags`]. The IR records them:
+/// The IR of a program of the JIT with explicit [`DartFlags`]. The IR records them:
 /// the JIT loads the SDK compiled with the same ones, and a new generation
-/// with other flags is refused.
+/// with other flags is refused. Without `previous_ir`, a program that gets no edit
+/// (`dartforge run`); the first generation of a session is of [`emit_session_ir`].
 pub fn emit_reloadable_ir_with_flags(
     entry: &Path,
     options: &CompileOptions,
     previous_ir: Option<&str>,
+    flags: DartFlags,
+) -> Result<EmittedIr, EmitError> {
+    emit_generation(entry, options, previous_ir, previous_ir.is_some(), flags)
+}
+
+/// A generation of a session that gets edits (`dartforge reload`). Its code goes on
+/// running after the next one is published, in stored functions and in suspended bodies,
+/// and counts on nothing that an edit may change ([`context::Context::open_text`]).
+pub fn emit_session_ir(
+    entry: &Path,
+    options: &CompileOptions,
+    previous_ir: Option<&str>,
+    flags: DartFlags,
+) -> Result<EmittedIr, EmitError> {
+    emit_generation(entry, options, previous_ir, true, flags)
+}
+
+fn emit_generation(
+    entry: &Path,
+    options: &CompileOptions,
+    previous_ir: Option<&str>,
+    session: bool,
     flags: DartFlags,
 ) -> Result<EmittedIr, EmitError> {
     let previous = previous_ir
@@ -488,7 +511,7 @@ pub fn emit_reloadable_ir_with_flags(
         .transpose()?;
     // The JIT frees the memory of a generation (J02): no static objects in the
     // program modules (docs/NATIVO-ESPACO-UNIFICADO.md §2.11).
-    emit_ir_internal(entry, options, previous, false, false, flags)
+    emit_ir_internal(entry, options, previous, false, false, session, flags)
 }
 
 /// The names (hashes) of the slots of the global area of the program in IR `ir`:
@@ -561,6 +584,7 @@ fn emit_ir_internal(
     previous: Option<PreviousGeneration>,
     static_objects: bool,
     prune: bool,
+    session: bool,
     flags: DartFlags,
 ) -> Result<EmittedIr, EmitError> {
     // The exception model (`target::table_exceptions`). The JIT (the only one
@@ -865,6 +889,7 @@ fn emit_ir_internal(
     // (`lower/platform.rs`); development and the JIT read them at run time.
     ctx.production = options.optimize;
     ctx.reloadable = !prune;
+    ctx.open_text = session;
     ctx.te = te;
     if options.debug {
         ctx.link_debug();
@@ -1018,6 +1043,9 @@ fn emit_ir_internal(
             // same SDK summaries before computing effect or escape facts.
             prune_program(&mut hir_module)?;
         }
+    }
+    if session {
+        lower::mark_replaceable(&mut hir_module);
     }
     // 2b. HIR optimization (inlining, scalar replacement: `optimize/`).
     let t_optimize = Instant::now();

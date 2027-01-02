@@ -67,6 +67,30 @@ use crate::hir::*;
 use dartforge_elements::model::{FunctionKind, FunctionRef, VariableId, VariableRef};
 use dartforge_frontend::ast::{FunctionBody, MemberKind};
 
+/// Code of a session that gets edits may run after the next generation defined the
+/// functions of the program again. A call of one stays a call, which reaches the function
+/// that the program has at that moment, with the check after it.
+///
+/// Three kinds of functions have the same body in every generation, and may be copied:
+/// those of the SDK, the getters of types (`df.rti.…`, with the type in the name), and the
+/// closures and local functions, which are a part of the function around them: an old body
+/// keeps its own. The last ones have a stable entry too, so that they count as throwing.
+pub(crate) fn mark_replaceable(module: &mut Module) {
+    for f in &module.functions {
+        let symbol = &f.symbol;
+        if !(symbol.starts_with("df.") || symbol == "dart_main")
+            || symbol.starts_with("df.rti.")
+            || crate::source::sdk_symbol(symbol)
+        {
+            continue;
+        }
+        module.replaceable.insert(symbol.clone());
+        if !closures::part_of_a_function(symbol) {
+            (module.inline_policies).insert(symbol.clone(), InlinePolicy::Never);
+        }
+    }
+}
+
 pub fn sanitize_symbol(name: &str) -> String {
     name.chars()
         .map(|c| match c {

@@ -835,6 +835,23 @@ fn cli_old_code_runs_what_the_new_text_does_not_name() {
     );
 }
 
+/// Every call of the code of an earlier version reaches the function that the program has
+/// now: here from stored closures, two bodies that were waiting (one of them a generator)
+/// and a function that the new text does not change. Some functions throw only now.
+#[test]
+fn cli_old_code_calls_the_functions_of_the_new_text() {
+    check_live_versions(
+        "functions",
+        &[
+            "v1 21",
+            "v2 2 threw new 2 | [2, threw new] [plain 2, fails caught new, finally threw new, \
+             getter 2, setter 10, two levels 2, loop 30, generic 2, static 2, constructor 2, \
+             factory 2, method 2, member getter 2, operator 2, call 2, text S2, equal false, \
+             hash 2, extension 2, extension type 2, tear-off 2]",
+        ],
+    );
+}
+
 /// An exhaustive `switch` with an object of a class, or a value of an enum, that left
 /// the program: it goes on where that is sound, and throws where the code after it counts
 /// on one of the cases.

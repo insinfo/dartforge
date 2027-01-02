@@ -132,11 +132,11 @@ fn emit(
     language: &dartforge_elements::sdk::LanguageOptions,
     flags: dartforge_emit_native::DartFlags,
 ) -> Result<dartforge_emit_native::EmittedIr, EmitError> {
-    emit_generation(input, sdk, packages, language, flags, None)
+    emit_generation(input, sdk, packages, language, flags, None, false)
 }
 
-/// [`emit`] of a new generation of the running program: `previous` is the IR
-/// of the live generation, whose static layout the new one extends.
+/// [`emit`] of a generation of the program. In a `session` that gets edits, `previous` is
+/// the IR of the live generation, whose static layout the new one extends.
 #[cfg(feature = "jit")]
 fn emit_generation(
     input: &Path,
@@ -145,6 +145,7 @@ fn emit_generation(
     language: &dartforge_elements::sdk::LanguageOptions,
     flags: dartforge_emit_native::DartFlags,
     previous: Option<std::sync::Arc<String>>,
+    session: bool,
 ) -> Result<dartforge_emit_native::EmittedIr, EmitError> {
     let (input, sdk, packages) = (
         input.to_path_buf(),
@@ -171,12 +172,13 @@ fn emit_generation(
                     generator,
                     cpu: None,
                 };
-                dartforge_emit_native::emit_reloadable_ir_with_flags(
-                    &input,
-                    &options,
-                    previous.as_deref().map(String::as_str),
-                    flags,
-                )
+                let emit = if session {
+                    dartforge_emit_native::emit_session_ir
+                } else {
+                    dartforge_emit_native::emit_reloadable_ir_with_flags
+                };
+                let previous = previous.as_deref().map(String::as_str);
+                emit(&input, &options, previous, flags)
             })
         })
         .map_err(|e| e.to_string())?
@@ -896,7 +898,7 @@ fn live_reload(
     let mut sources = Sources::default();
     let (mut session, ir) = loop {
         if sources.changed(root, packages) {
-            match emit(input, sdk, packages, language, flags) {
+            match emit_generation(input, sdk, packages, language, flags, None, true) {
                 Ok(ir) => {
                     // After the emission, which says what is wrong with the packages.
                     publish_package_config(input, packages)?;
@@ -932,7 +934,7 @@ fn live_reload(
             }
             if sources.changed(root, packages) {
                 let start = std::time::Instant::now();
-                let ir = match emit_generation(input, sdk, packages, language, flags, Some(live_ir.clone())) {
+                let ir = match emit_generation(input, sdk, packages, language, flags, Some(live_ir.clone()), true) {
                     Ok(ir) => ir,
                     Err(error) => {
                         eprintln!("[reload] compilation error:\n{error}");
