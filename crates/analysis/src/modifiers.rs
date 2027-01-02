@@ -507,7 +507,8 @@ pub(crate) const RESTRICTED_TYPED_DATA: &[&str] = &[
 /// `extending_restricted` of the CFE (`SourceLoader.checkClassSupertypes`): a
 /// class, mixin or enum of `lib` with one of [`RESTRICTED_TYPED_DATA`] as a
 /// direct supertype. It is the error of the compilers; that of the analyzer is
-/// `subtype_of_disallowed_type` (`clauses.rs`).
+/// `subtype_of_disallowed_type` (`clauses.rs`). An extension type may implement
+/// them: it makes no object.
 pub fn restricted_supertypes(
     program: &Program,
     lib: LibraryId,
@@ -521,7 +522,7 @@ pub fn restricted_supertypes(
     for &e in &program.index().library_classes[lib.0 as usize] {
         let class = program.class(e);
         let Some(decl) = class.decl else { continue };
-        if class.library != lib {
+        if class.library != lib || class.kind == ClassKind::ExtensionType {
             continue;
         }
         let direct = (class.supertype_class.iter())

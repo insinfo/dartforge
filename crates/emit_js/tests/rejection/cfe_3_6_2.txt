@@ -3996,6 +3996,13 @@ extension K on td.ByteBuffer {}
 class ByteBuffer {}
 class M implements ByteBuffer {}
 void main() {}
+=== accepted
+import 'dart:typed_data';
+typedef Alias = Uint8List;
+extension type A(ByteData b) implements ByteData {}
+extension type B(Uint8List l) implements Alias {}
+extension type C<T extends TypedData>(T t) implements TypedData {}
+void main() {}
 === missed 2
 // @dart=2.19
 extension type X(int i) {}
