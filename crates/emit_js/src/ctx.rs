@@ -3706,13 +3706,13 @@ impl<'a> Ctx<'a> {
             if self.declared_member(k, "noSuchMethod", false).is_some() {
                 return true;
             }
-            let class = self.program.class(k);
-            for &mx in &class.mixin_classes {
+            // With those that a mixin applies itself: `mixin class B = Object with N`.
+            for mx in self.applied_mixins(k) {
                 if self.declared_member(mx, "noSuchMethod", false).is_some() {
                     return true;
                 }
             }
-            cur = class.supertype_class;
+            cur = self.program.class(k).supertype_class;
         }
         false
     }

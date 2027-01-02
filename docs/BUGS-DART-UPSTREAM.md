@@ -190,6 +190,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP218 | dart2js e dartdevc | programa inválido aceito | na web, `-0.0` é um inteiro com igualdade primitiva e `-0.0 == 0`, mas `const {-0.0, 0.0}`, `const {-0.0: 1, 0: 2}` e `const {(-0.0, 'a'): 1, (0, 'a'): 2}` passam: o dart2js dá um conjunto com dois elementos iguais, e os dois guardam uma chave só nos mapas | continua no 3.14.5 | não buscado |
 | UP230 | Compilador comum (CFE) | programa válido derruba o compilador | `o.hashCode(1)`, com `o` de tipo `dynamic`: a VM e o dart2js param com "Crash when compiling"; o `dart analyze` aceita | continua no 3.14.5 | não buscado |
 | UP238 | dart2js `-O1` a `-O4` | resultado errado sem aviso | `o.missing.runtimeType == int` dá `true` para um texto que o `noSuchMethod` devolveu, quando outra classe tem um *getter* `missing` que dá `int` | continua no 3.14.5 | não buscado |
+| UP239 | dart2js e dartdevc | resultado errado sem aviso | uma `mixin class` com `noSuchMethod` aplicada sobre uma classe que implementa o método: a chamada vai ao `noSuchMethod`, e não ao método da superclasse. No dart2js, quando a própria `mixin class` também é instanciada | continua no 3.14.5 | não buscado |
 | UP220 | dart2js `-O3`, `-O4` | programa válido derruba o compilador | uma função local genérica com a variável de tipo da função de fora no limite, `S extends T`: "Internal Error: Runtime type information not available for type_variable_local" | continua no 3.14.5 | não buscado |
 | UP221 | dartdevc | programa válido derruba o compilador | um método genérico herdado, que uma interface torna `covariant` num parâmetro cujo tipo usa a variável de tipo do método (`List<T> rest`): "Type parameter … was not found in the unbound parameters" | continua no 3.14.5 | não buscado |
 | UP222 | dartdevc | resultado errado sem aviso | o método de um *mixin*, com um tipo mais estreito que o do parâmetro `covariant` da superclasse, não confere o argumento, nem por `super` | continua no 3.14.5 | não buscado |
@@ -4134,6 +4135,34 @@ void main() {
 - **Actual:** dartdevc 3.6.2 and 3.14.5 print `1 1 [2]`.
 - **Notes:** `CustomHashMap` and `CustomHashSet` keep each `NaN` in the bucket, then use it as the key of a JavaScript `Map` or `Set`, where all the `NaN` are one key (`SameValueZero`), as with `-0.0` (UP217).
 - *Origem:* JS382, `corpus/js/1359_nan_keys_of_a_set_or_map_with_its_own_equality`, 02/01/2027.
+
+### UP239
+
+**dart2js and dartdevc: a `mixin class` takes its `noSuchMethod` forwarders to the class that applies it**
+
+```dart
+class Put {
+  String put() => 'Put';
+}
+
+mixin class Over implements Put {
+  @override
+  Object? noSuchMethod(Invocation i) => 'nothing';
+}
+
+class A extends Put with Over {}
+
+void main() {
+  for (final Put p in [A(), Over()]) {
+    print(p.put());
+  }
+}
+```
+
+- **Expected:** `Put` and `nothing`, as the VM of 3.6.2 and of 3.14.5 prints. The mixin of `Over` has only the members that `Over` declares, so `put` of `A` is that of `Put`.
+- **Actual:** `nothing` and `nothing` with dartdevc and with `dart compile js -O1` and `-O2` of both versions. With `mixin Over` and no instance of it, all print `Put`.
+- **Notes:** the front end writes a forwarder `put` in the class `Over`. The VM leaves it out when it copies the members of the mixin (`procedure.isNoSuchMethodForwarder` in `pkg/vm/lib/modular/transformations/mixin_full_resolution.dart`), and so does the member table of dart2js (`includeNoSuchMethodForwarders: false` in `pkg/compiler/lib/src/kernel/env.dart`). But the code that both web compilers write copies every property of the prototype of `Over` at run time. In dart2js the forwarder is there only when the program can call it on an `Over`; in dartdevc it always is. dartforge prints `Put` and `nothing`.
+- *Origem:* 02/01/2027, tabela da JS389.
 
 ## Como repetir
 

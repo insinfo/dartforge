@@ -2674,6 +2674,19 @@ fn raw_enum_type(ctx: &Ctx, c: ClassId) -> Ty {
         .unwrap_or_else(|| Ty::iface(c))
 }
 
+/// The `noSuchMethod` forwarders of a class, with the entries of their signatures, and
+/// those of the members that the SDK names too.
+#[derive(Default)]
+struct Forwarders {
+    body: Writer,
+    methods: Vec<(String, Ty)>,
+    defaults: Vec<(String, Vec<Ty>)>,
+    getters: Vec<(String, Ty)>,
+    setters: Vec<(String, Ty)>,
+    ext_methods: Vec<String>,
+    ext_accessors: Vec<String>,
+}
+
 pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     let class = ctx.program.class(c);
     let Some(decl) = class.decl else { return };
@@ -3044,6 +3057,10 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     let user_nsm = ctx.has_user_nsm(c);
     // The signature entries of those throwers, with the library of the member.
     let mut throwers: HashMap<String, LibraryId> = HashMap::default();
+    // They are members of the class and not of the mixin that it is too: what it does not
+    // implement is that of the superclass there. `dart.applyMixin` copies every member of
+    // the class, so it has them from one under it.
+    let mut under: Option<Forwarders> = None;
     if !class.modifiers.is_abstract()
         && !is_mixin
         && (user_nsm || foreign_private_supertype(ctx, c))
@@ -3052,6 +3069,13 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         m.use_sdk("_internal");
         m.use_sdk("core");
         let mut se = FnEmitter::new(ctx, m, unit, Some(c), false);
+        let mut made = Forwarders {
+            body: Writer {
+                indent: 1,
+                ..Writer::default()
+            },
+            ..Forwarders::default()
+        };
         for (name, mk) in ctx.unimplemented_abstract(c).iter().cloned() {
             // A private member forwards only within its own library; one of
             // another library is not accessible here.
@@ -3115,7 +3139,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 throwers.insert(raw.clone(), lib);
                 match mk {
                     crate::ctx::MemberKind::Method(f) => {
-                        cw.line(&format!(
+                        made.body.line(&format!(
                             "{key}(...args) {{ {}{} }}",
                             thrower_checks(&mut se, c, f),
                             throw(format!(
@@ -3124,16 +3148,16 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                         ));
                         let defaults = forwarder_defaults(ctx, c, f);
                         if !defaults.is_empty() {
-                            generic_methods.push((raw.clone(), defaults));
+                            made.defaults.push((raw.clone(), defaults));
                         }
-                        method_sigs.push((raw, forwarder_type(ctx, c, f)));
+                        made.methods.push((raw, forwarder_type(ctx, c, f)));
                     }
                     crate::ctx::MemberKind::Getter(_) => {
-                        cw.line(&format!(
+                        made.body.line(&format!(
                             "get {key}() {{ {} }}",
                             throw(format!("new core._Invocation.getter({sym})"))
                         ));
-                        getter_sigs.push((raw, forwarded_member_type(ctx, c, mk)));
+                        made.getters.push((raw, forwarded_member_type(ctx, c, mk)));
                     }
                     crate::ctx::MemberKind::Setter(_) => {
                         let value = forwarded_member_type(ctx, c, mk);
@@ -3147,11 +3171,11 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                         } else {
                             String::new()
                         };
-                        cw.line(&format!(
+                        made.body.line(&format!(
                             "set {key}(v) {{ {check}{} }}",
                             throw(format!("new core._Invocation.setter({sym}, v)"))
                         ));
-                        setter_sigs.push((raw, value));
+                        made.setters.push((raw, value));
                     }
                     crate::ctx::MemberKind::Field(_) => {}
                 }
@@ -3161,21 +3185,22 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 crate::ctx::MemberKind::Method(fid) => {
                     let jsname = js_member_name(&name);
                     let text = nsm_forwarder(ctx, m, c, unit, fid, &sym);
-                    cw.line(&format!("{}{text}", sig_key(&jsname, &se, c)));
+                    made.body
+                        .line(&format!("{}{text}", sig_key(&jsname, &se, c)));
                     // The member's type as `c` sees it (`NoSuchMethod<T>
                     // implements Invariant<T>`: `T Function(T)` with `c`'s own
                     // `T`), not with the declaring interface's parameters,
                     // which `c`'s instance cannot evaluate.
                     let seen = forwarder_type(ctx, c, fid);
-                    method_sigs.push((jsname.clone(), seen));
+                    made.methods.push((jsname.clone(), seen));
                     // A generic forwarder's default type arguments (`dart.bind`
                     // and dynamic calls read them).
                     let defaults = forwarder_defaults(ctx, c, fid);
                     if !defaults.is_empty() {
-                        generic_methods.push((jsname.clone(), defaults));
+                        made.defaults.push((jsname.clone(), defaults));
                     }
                     if natives.contains(&name) {
-                        ext_methods.push(jsname);
+                        made.ext_methods.push(jsname);
                     }
                 }
                 crate::ctx::MemberKind::Getter(fid) => {
@@ -3188,10 +3213,10 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     } else {
                         unchecked_result(ctx, &ret)
                     };
-                    cw.line(&format!("get {}() {{ return {cast}(dart.noSuchMethod(this, new core._Invocation.getter({sym}))); }}", sig_key(&name, &se, c)));
-                    getter_sigs.push((name.clone(), ret));
+                    made.body.line(&format!("get {}() {{ return {cast}(dart.noSuchMethod(this, new core._Invocation.getter({sym}))); }}", sig_key(&name, &se, c)));
+                    made.getters.push((name.clone(), ret));
                     if natives.contains(&name) {
-                        ext_accessors.push(name.clone());
+                        made.ext_accessors.push(name.clone());
                     }
                 }
                 crate::ctx::MemberKind::Setter(fid) => {
@@ -3202,21 +3227,31 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     } else {
                         String::new()
                     };
-                    cw.line(&format!("set {}(v) {{ {check}dart.noSuchMethod(this, new core._Invocation.setter({sym}, v)); }}", sig_key(&name, &se, c)));
+                    made.body.line(&format!("set {}(v) {{ {check}dart.noSuchMethod(this, new core._Invocation.setter({sym}, v)); }}", sig_key(&name, &se, c)));
                     // Dynamic writes also need signatures for generic types;
                     // the signature emitter evaluates them with this class's
                     // runtime type arguments.
-                    setter_sigs.push((name.clone(), value));
+                    made.setters.push((name.clone(), value));
                     // The getter of the name may have no forwarder: nobody
                     // reads it, or the interface has only the setter.
-                    if natives.contains(&name) && !ext_accessors.contains(&name) {
-                        ext_accessors.push(name.clone());
+                    if natives.contains(&name) && !made.ext_accessors.contains(&name) {
+                        made.ext_accessors.push(name.clone());
                     }
                 }
                 crate::ctx::MemberKind::Field(_) => {}
             }
         }
-        let _ = &mut se;
+        if mixed_in && !ctx.libs[class.library.0 as usize].is_sdk {
+            under = Some(made).filter(|made| !made.body.out.is_empty());
+        } else {
+            cw.push_raw(&made.body.out);
+            generic_methods.extend(made.defaults);
+            method_sigs.extend(made.methods);
+            getter_sigs.extend(made.getters);
+            setter_sigs.extend(made.setters);
+            ext_methods.extend(made.ext_methods);
+            ext_accessors.extend(made.ext_accessors);
+        }
     }
 
     // Setter forwarding stubs: an inherited setter that does not check the
@@ -3300,7 +3335,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             .or(if is_enum { ctx.underscore_enum } else { None });
         // The other half of the accessor `entry` of a signature: written only
         // when the prototype chain above has it.
-        let half = |entry: &str, setter: bool| {
+        let half = |entry: &str, setter: bool, below: bool| {
             // A private member of another library ([`RAW_SIG_KEY`]) is looked up
             // as that library names it.
             let foreign = entry
@@ -3322,7 +3357,10 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 ctx.lookup_member(&ctx.this_ty(k), name, setter, library)
                     .is_some()
             };
-            if !superclass.is_some_and(declared) && !ctx.mixins_of(c).into_iter().any(declared) {
+            if !below
+                && !superclass.is_some_and(declared)
+                && !ctx.mixins_of(c).into_iter().any(declared)
+            {
                 return None;
             }
             let (key, access) = match foreign {
@@ -3356,16 +3394,35 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             if ctx.setter_stubs().under(ctx, c, n).is_some() {
                 continue;
             }
-            extra.extend(half(n, true));
+            let below = (under.as_ref()).is_some_and(|u| u.setters.iter().any(|(m, _)| m == n));
+            extra.extend(half(n, true, below));
         }
         for (n, _) in &setter_sigs {
             if getter_sigs.iter().any(|(m, _)| m == n) || fields.iter().any(|f| f.name == *n) {
                 continue;
             }
-            extra.extend(half(n, false));
+            let below = (under.as_ref()).is_some_and(|u| u.getters.iter().any(|(m, _)| m == n));
+            extra.extend(half(n, false, below));
         }
         for x in extra {
             cw.line(&x);
+        }
+        if let Some(under) = &mut under {
+            let only = |these: &[(String, Ty)], others: &[(String, Ty)], setter: bool| {
+                let alone = these
+                    .iter()
+                    .filter(|(n, _)| others.iter().all(|(m, _)| m != n));
+                alone
+                    .filter_map(|(n, _)| half(n, setter, false))
+                    .collect::<Vec<_>>()
+            };
+            let halves = [
+                only(&under.getters, &under.setters, true),
+                only(&under.setters, &under.getters, false),
+            ];
+            for x in halves.iter().flatten() {
+                under.body.line(x);
+            }
         }
     }
 
@@ -3428,6 +3485,28 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         is_mixin && (helpers || !ext_methods.is_empty() || !ext_accessors.is_empty());
     // The class expression's own name: a JS reserved word gets a `$`.
     let cid = js::ident(&cname);
+    let forwarders = under.map(|under| {
+        // As the name of `home`, above.
+        let name = format!("t$forwarders${lvar}${cname}$m");
+        crate::emit_line!(w, "const {name} = class {name} extends {super_ref} {{");
+        w.push_raw(&under.body.out);
+        w.line("};");
+        for (names, define) in [
+            (&under.ext_methods, "Methods"),
+            (&under.ext_accessors, "Accessors"),
+        ] {
+            if !names.is_empty() {
+                let names: Vec<String> = names.iter().map(|n| js::string_literal(n)).collect();
+                let names = names.join(", ");
+                crate::emit_line!(w, "dart.defineExtension{define}({name}, [{names}]);");
+            }
+        }
+        (name, under)
+    });
+    let super_ref = match &forwarders {
+        Some((name, _)) => name.clone(),
+        None => super_ref,
+    };
     // That of the class of an application, inside `mixinOn`.
     let applied = match helpers {
         true => home,
@@ -3797,7 +3876,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     se.sig_mode = true;
     // SDK mode: the base of `Object`'s signatures is an empty object
     // (`compiler.dart:1568-1572`).
-    let base_sig = |kind: &str| {
+    let base_sig = |cref: &str, kind: &str| {
         if ctx.sdk.is_some() && Some(c) == ctx.object {
             "Object.create(null)".to_string()
         } else {
@@ -3806,7 +3885,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     };
     // SDK mode: the object literal with `__proto__` (DDC's form,
     // `compiler.dart:1568-1590`) instead of `Object.setPrototypeOf`.
-    let sig = |items: &[String], kind: &str| -> String {
+    let sig = |cref: &str, items: &[String], kind: &str| -> String {
         if ctx.sdk.is_some() {
             let base = if Some(c) == ctx.object {
                 "null".to_string()
@@ -3818,7 +3897,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             format!(
                 "() => Object.setPrototypeOf({{{}}}, {})",
                 items.join(", "),
-                base_sig(kind)
+                base_sig(cref, kind)
             )
         }
     };
@@ -3928,50 +4007,85 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         };
         with_dartx(items, dart_n, &value);
     };
-    if !method_sigs.is_empty() {
-        let mut items: Vec<String> = Vec::new();
-        for (n, t) in &method_sigs {
-            method_entry(&mut items, n, sig_value(se.rti(t)));
+    let own = (
+        cref.clone(),
+        method_sigs,
+        generic_methods,
+        getter_sigs,
+        setter_sigs,
+    );
+    let below = forwarders.map(|(name, mut made)| {
+        let live = |n: &str| ctx.signature_live(signature_name(n));
+        made.methods.retain(|(n, _)| live(n));
+        made.defaults.retain(|(n, _)| live(n));
+        made.getters.retain(|(n, _)| live(n));
+        made.setters.retain(|(n, _)| live(n));
+        (
+            name,
+            made.methods,
+            made.defaults,
+            made.getters,
+            made.setters,
+        )
+    });
+    // `dart.applyMixin` takes the entries that the class has of its own, or else those that
+    // it inherits: with forwarders, the class has its own, also when they are none.
+    let [no_methods, no_defaults, no_getters, no_setters] =
+        below.as_ref().map_or([true; 4], |made| {
+            let (_, methods, defaults, getters, setters) = made;
+            [
+                methods.is_empty(),
+                defaults.is_empty(),
+                getters.is_empty(),
+                setters.is_empty(),
+            ]
+        });
+    for (cref, methods, defaults, getters, setters) in below.into_iter().chain([own]) {
+        if !(methods.is_empty() && no_methods) {
+            let mut items: Vec<String> = Vec::new();
+            for (n, t) in &methods {
+                method_entry(&mut items, n, sig_value(se.rti(t)));
+            }
+            w.line(&format!(
+                "dart.setMethodSignature({cref}, {});",
+                sig(&cref, &items, "getMethods")
+            ));
         }
-        w.line(&format!(
-            "dart.setMethodSignature({cref}, {});",
-            sig(&items, "getMethods")
-        ));
-    }
-    if !generic_methods.is_empty() {
-        let mut items = Vec::new();
-        for (n, ds) in &generic_methods {
-            let defaults = ds.iter().map(|d| se.rti(d)).collect::<Vec<_>>().join(", ");
-            method_entry(&mut items, n, sig_value(format!("[{defaults}]")));
+        if !(defaults.is_empty() && no_defaults) {
+            let mut items = Vec::new();
+            for (n, ds) in &defaults {
+                let types = ds.iter().map(|d| se.rti(d)).collect::<Vec<_>>().join(", ");
+                method_entry(&mut items, n, sig_value(format!("[{types}]")));
+            }
+            w.line(&format!(
+                "dart.setMethodsDefaultTypeArgSignature({cref}, {});",
+                sig(&cref, &items, "getMethodsDefaultTypeArgs")
+            ));
         }
-        w.line(&format!(
-            "dart.setMethodsDefaultTypeArgSignature({cref}, {});",
-            sig(&items, "getMethodsDefaultTypeArgs")
-        ));
-    }
-    if !getter_sigs.is_empty() {
-        let mut items: Vec<String> = Vec::new();
-        for (n, t) in getter_sigs.iter() {
-            let value = sig_value(se.rti(t));
-            items.push(format!("{}: {value}", sig_key(n, &se, c)));
-            with_dartx(&mut items, n, &value);
+        if !(getters.is_empty() && no_getters) {
+            let mut items: Vec<String> = Vec::new();
+            for (n, t) in &getters {
+                let value = sig_value(se.rti(t));
+                items.push(format!("{}: {value}", sig_key(n, &se, c)));
+                with_dartx(&mut items, n, &value);
+            }
+            w.line(&format!(
+                "dart.setGetterSignature({cref}, {});",
+                sig(&cref, &items, "getGetters")
+            ));
         }
-        w.line(&format!(
-            "dart.setGetterSignature({cref}, {});",
-            sig(&items, "getGetters")
-        ));
-    }
-    if !setter_sigs.is_empty() {
-        let mut items: Vec<String> = Vec::new();
-        for (n, t) in setter_sigs.iter() {
-            let value = sig_value(se.rti(t));
-            items.push(format!("{}: {value}", sig_key(n, &se, c)));
-            with_dartx(&mut items, n, &value);
+        if !(setters.is_empty() && no_setters) {
+            let mut items: Vec<String> = Vec::new();
+            for (n, t) in &setters {
+                let value = sig_value(se.rti(t));
+                items.push(format!("{}: {value}", sig_key(n, &se, c)));
+                with_dartx(&mut items, n, &value);
+            }
+            w.line(&format!(
+                "dart.setSetterSignature({cref}, {});",
+                sig(&cref, &items, "getSetters")
+            ));
         }
-        w.line(&format!(
-            "dart.setSetterSignature({cref}, {});",
-            sig(&items, "getSetters")
-        ));
     }
     // Production profile: only the statics that dynamic dispatch reads
     // (`dload`/`dsend` on a `Type`), like the instance signatures.
@@ -4016,7 +4130,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             .collect();
         w.line(&format!(
             "dart.setFieldSignature({cref}, {});",
-            sig(&items, "getFields")
+            sig(&cref, &items, "getFields")
         ));
     }
     // The constants (and `values`) that the closed world keeps: an enum
@@ -4883,9 +4997,6 @@ fn reaches_setter_above(ctx: &Ctx, c: ClassId, name: &str) -> bool {
     };
     let declared =
         class.supertype_class.is_some_and(declared) || ctx.mixins_of(c).into_iter().any(declared);
-    if !declared || class.kind == ClassKind::Mixin || ctx.is_mixed_in(c) {
-        return declared;
-    }
     let forwarded = |k: ClassId| {
         ctx.sym(name).is_some_and(|name| {
             ctx.nsm_accessor_forwarders()
@@ -4893,6 +5004,13 @@ fn reaches_setter_above(ctx: &Ctx, c: ClassId, name: &str) -> bool {
                 .is_some_and(|names| names.contains(&name))
         })
     };
+    if ctx.is_mixed_in(c) {
+        // Its own forwarders are in a class under it ([`Forwarders`]).
+        return declared || forwarded(c);
+    }
+    if !declared || class.kind == ClassKind::Mixin {
+        return declared;
+    }
     inherited_setter(ctx, c, None, class.library, name).is_some()
         || ctx.setter_stubs().under(ctx, c, name).is_some()
         || std::iter::successors(ctx.superclass_of(c), |&k| ctx.superclass_of(k)).any(forwarded)
