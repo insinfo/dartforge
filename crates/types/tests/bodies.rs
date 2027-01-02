@@ -5089,3 +5089,37 @@ fn a_const_loop_variable_over_dynamic_is_not_reported() {
     assert!(!reported("dynamic"));
     assert!(reported("List<int>"));
 }
+
+/// `f.call` read with `f` of a type variable bounded by a function type has the type of `f`
+/// for the front end of the compilers, and no generic function to instantiate (FE169).
+#[test]
+fn call_read_through_a_type_variable() {
+    let Some((_, sdk)) = get_real_sdk() else {
+        return;
+    };
+    let source = r#"
+typedef Take = int Function(int Function(int));
+typedef Pick = R Function<R>(R Function(int));
+T id<T>(T x) => x;
+int take(int Function(int) f) => f(1);
+int r1<S extends Take>(S f) { final g = f.call; return g(id); }
+S r2<S extends Take>(S f) => f.call;
+S r3<S extends Function>(S f) => f.call;
+S r4<S extends Take?>(S f) => f == null ? f : f.call;
+int? r5<S extends Take?>(S f) => (f?.call)?.call(id);
+num r6<S extends Pick>(S f) { final g = f.call; return g<num>((x) => x); }
+int r7<S extends Take>(S f) => (f.call)(id);
+Object? w1<S extends Take>(S f) { final g = f.call; return g(1); } // refused
+Object? w2<S extends Take>(S f) { final g = f.call; return g(); } // refused
+Object? w3<S extends Take>(S f) { final g = f.call; return g.foo; } // refused
+Object? w4<S extends Take>(S f) { var g = f.call; g = take; return g; } // refused
+String w5<S extends Take>(S f) { final g = f.call; return g(id); } // refused
+int w6<S extends Take>(S f) => f.call; // refused
+Object? w7<S extends Take?>(S f) => f.call; // refused
+Object? w8<S extends Pick>(S f) => f.call<num>; // refused
+Object? w9<S extends Pick>(S f) => f<num>; // refused
+num Function(num Function(int)) w10<S extends Pick>(S f) => f.call; // refused
+String w11<S extends Take>(S f) => (f.call)(id); // refused
+"#;
+    assert_refused_lines(source, &sdk);
+}

@@ -3031,9 +3031,18 @@ pub(crate) fn infer_at(
                     .iter()
                     .map(|&x| inf.type_argument_type(cx, x))
                     .collect();
-                // `_resolve`: a type parameter counts through its bound.
+                // `_resolve`: a type parameter counts through its bound. For the CFE one
+                // bounded by a function type is no generic function (`visitInstantiation`).
                 let raw = match inf.table.get(t).clone() {
-                    Type::TypeParameter { param, .. } => inf.table.param(param).bound,
+                    Type::TypeParameter { param, .. } => {
+                        let bound = inf.table.param(param).bound;
+                        let function = matches!(inf.table.get(bound), Type::Function { .. });
+                        if inf.table.for_compile && function {
+                            t
+                        } else {
+                            bound
+                        }
+                    }
                     _ => t,
                 };
                 match inf.table.get(raw).clone() {
@@ -4351,7 +4360,14 @@ fn property(
             );
         if function_bound {
             resolver(inf, cx, e, Resolved::Dynamic);
-            return (inf.core.dynamic_, short_circuit);
+            // The CFE gives the type of the receiver, which is the type variable
+            // (`FunctionAccessTarget.getGetterType`, `object_access_target.dart`).
+            let read = if inf.table.for_compile {
+                recv
+            } else {
+                inf.core.dynamic_
+            };
+            return (read, short_circuit);
         }
     }
     let search = lookup_target_member(inf, cx, target, recv, name.sym, false);
