@@ -178,6 +178,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP186 | dart2js | resultado errado sem aviso e programa válido recusado | o nome de `@JSExport(nome)` ou `@JS(nome)` é ignorado quando a constante depende do ambiente do compilador (`bool.fromEnvironment`) | continua no 3.14.5 | não buscado |
 | UP195 | front end (VM, dart2js, dartdevc) | o compilador termina com estouro de pilha | chamar um valor por uma extensão cujo *getter* `call` dá o próprio tipo da extensão | continua no 3.14.5 | não buscado |
 | UP206 | Compilador comum (CFE) e analyzer | programa válido derruba o compilador | um `switch` de instrução sobre `x` de tipo `T extends (T, bool)`, com o parâmetro de tipo dentro de um registro no próprio limite: estouro de pilha no `dart run`, no `dart compile js`, no dartdevc e no `dart analyze`; o `switch` expressão e o `if case` aceitam; parente da UP204 | continua no 3.14.5 | não buscado |
+| UP205 | dart2js `-O0`, `-O1` | programa válido que não roda | um campo exportado com um nome que não é identificador, `@JSExport('not an identifier')`, dá o nome a uma variável do JavaScript gerado (`_not an identifierMapping`), e o arquivo inteiro não carrega: `SyntaxError` | corrigido no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -3459,6 +3460,30 @@ void main() {
 - **Actual:** in 3.6.2 and 3.14.5, `dart run` ends with "Crash when compiling ... Stack Overflow", `dart compile js` with "Internal Error: The compiler crashed when compiling this element", and dartdevc with "Unhandled exception: Crash when compiling". `dart analyze` also ends with a stack overflow.
 - **Notes:** only a `switch` statement asks whether the type is always exhaustive. The front end's `ExhaustiveDartTypeVisitor.visitTypeParameterType` and `visitRecordType` (`front_end/lib/src/kernel/exhaustiveness.dart`), and the analyzer's `TypeSystemImpl.isAlwaysExhaustive` (`analyzer/lib/src/dart/element/type_system.dart`), go from `T` to its bound and from the record to its field `T` with no end. It is related to UP204, the same bound in dart2js's type masks.
 - *Origem:* achado ao revisar a FE111 (limites de profundidade), 01/01/2027; o dartforge aceita o programa em `analyze` e imprime `0` em JS (produção e desenvolvimento) e no nativo.
+
+### UP205
+
+**dart2js: an exported field whose JavaScript name is not an identifier gives a file with a syntax error**
+
+```dart
+import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
+
+class A {
+  @JSExport('not an identifier')
+  int value = 1;
+}
+
+void main() {
+  final wrapper = createJSInteropWrapper(A());
+  print((wrapper['not an identifier'] as JSNumber).toDartInt);
+}
+```
+
+- **Expected:** `1`.
+- **Actual:** dart2js 3.6.2, `-O0` and `-O1`, compiles without a message, and the file does not load: `SyntaxError: Unexpected identifier 'an'`, at `var _not an identifierMapping, ...`. `-O2` to `-O4` of 3.6.2 and every level of 3.14.5 print `1`. With a method in the place of the field, every level of both versions prints `1`.
+- **Notes:** The variable that holds the accessors of the property takes its name from the exported name. At `-O2` and above the names are minified.
+- *Origem:* JS361, 01/01/2027. Corrigido no 3.14.5.
 
 ## Como repetir
 
