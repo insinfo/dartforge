@@ -318,12 +318,19 @@ fn ordinary_native_registry_alias_disables_getter_tables_without_erasing_allocat
             let mut interner = dartforge_intern::Interner::new();
             let (program, diagnostics) = dartforge_elements::load::load_lenient(&entry, &sdk, None, &mut interner);
             assert!(diagnostics.is_empty());
-            let mut table = TypeTable::new(); let core = CoreTypes::init(&mut table, &program, &interner);
+            let mut table = TypeTable::new(); table.for_compile = true; let core = CoreTypes::init(&mut table, &program, &interner);
             let (mut outline, _) = dartforge_types::resolve_outline(&program, &interner, &mut table, &core);
             let libraries: Vec<_> = program.libraries.iter().enumerate().filter(|(_, library)| !library.is_sdk)
                 .map(|(index, _)| dartforge_elements::model::LibraryId(index as u32)).collect();
             let (bodies, _) = dartforge_types::infer_library_bodies(&program, &interner, &mut table, &core, &mut outline, &libraries);
-            let context = crate::context::Context::new(&program, &interner, &table, &core, &outline, &bodies).with_source_sdk();
+            // As a compilation does: the calls read the values of the `dart:ffi` annotations.
+            let inferred = libraries.iter().copied().collect();
+            let native_layout = dartforge_types::phase_ffi::layout_annotations(
+                &program, &interner, &mut table, &core, &outline, &bodies, &inferred, &libraries);
+            assert!(native_layout.errors.is_empty());
+            assert_eq!(native_layout.values.len(), usize::from(native));
+            let mut context = crate::context::Context::new(&program, &interner, &table, &core, &outline, &bodies).with_source_sdk();
+            context.ffi_annotations = native_layout.values;
             let mut module = crate::lower::lower_program(&context);
             assert!(module.errors.is_empty(), "{:?}", module.errors);
             module.arc_fixed_ancestry = true;
