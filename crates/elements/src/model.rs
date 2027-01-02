@@ -1101,6 +1101,13 @@ impl Program {
     pub fn public(&self, f: FunctionElementId) -> FunctionElementId {
         self.function(f).public_declaration.unwrap_or(f)
     }
+    /// The class or the enum `k` has a constructor in the model that is no factory. An enum
+    /// that writes none has one that is not there, `const` and without parameters
+    /// (`buildEnumSyntheticConstructors` of the front end).
+    pub fn has_generative_constructor(&self, k: ClassId) -> bool {
+        let constructors = &self.class(k).constructors;
+        constructors.values().any(|&f| !self.function(f).factory)
+    }
     pub fn variable(&self, id: VariableId) -> &VariableElement {
         &self.variables[id.0 as usize]
     }

@@ -12304,3 +12304,217 @@ void main() {}
 mixin Compares on Object { bool differs(Object? other) => super != other || super != null; }
 class Point with Compares {}
 void main() {}
+=== accepted
+// @dart = 3.3
+class E extends A with M { const E(); }
+class Z { static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const E() : null; }
+mixin M {}
+class A { final Object? x; const A([this.x = const Q(false)]); }
+void main() { print(Z.r2.b); }
+=== accepted
+class N = A with M;
+class Z { static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const N() : null; }
+mixin M {}
+class A { final Object? x; const A([this.x = const Q(false)]); }
+void main() { print(Z.r2.b); }
+=== accepted
+class N = A with M, M2;
+class Z { static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const N() : null; }
+mixin M {} mixin M2 {}
+class A { final Object? x; const A([this.x = const Q(false)]); }
+void main() { print(Z.r2.b); }
+=== accepted
+class E extends A with M { const E({super.x}); }
+class Z { static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const E() : null; }
+mixin M {}
+class A { final Object? x; const A({this.x = const Q(false)}); }
+void main() { print(Z.r2.b); }
+=== refused 1
+class Z { static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const E() : null; }
+class E extends A with M { const E(); }
+mixin M {}
+class A { final Object? x; const A([this.x = const Q(false)]); }
+void main() { print(Z.r2.b); }
+=== refused 2
+// @dart = 3.3
+class Z { static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const E() : null; }
+class E extends A with M { const E(); }
+mixin M {}
+class A { final Object? x; const A([this.x = const Q(false)]); }
+void main() { print(Z.r2.b); }
+=== accepted
+typedef F = int Function(int);
+class C { const C(); const C.named(); int call(int x) => x; }
+class Cg { const Cg(); T call<T>(T x) => x; }
+class B<T> { const B(); T call(T x) => x; }
+typedef A = C; typedef I = B<int>;
+extension type const X(int i) { int call(int x) => x; }
+class W { final Object? f; const W(F this.f); const W.fn(Function this.f); const W.n({F? this.f}); W.plain(F this.f); }
+const c = C();
+class V { final F f = const C(); const V(); }
+class V2 { final F f; const V2() : f = const C(); }
+class V3 { final F f = const C(); late final F g = const C(); F h; V3() : h = const C(); static F s = const C(); }
+class V4 extends W { V4() : super.plain(const C()); }
+F top = const C();
+void f1(F f, {F? g, Object? o}) {}
+T Function(T) g<T>() => const Cg();
+F r1() => const C();
+F r2() { return const C.named(); }
+Future<F> r3() async => const C();
+Iterable<F> r4() sync* { yield const C(); }
+main() {
+  F h = const C(); F? h2 = const C(); Function h3 = const C(); F h4 = const Cg(); F h5 = const A(); F h7 = const I();
+  F h8 = (const C()); F h9 = true ? const C() : const C.named();
+  int Function(int) i = switch (1) { 1 => const C(), _ => const C() };
+  h = const C(); h2 ??= const C();
+  f1(const C(), g: const C(), o: const C());
+  W.plain(const C()); W.n(f: const C()); W.fn(const C()); new W(const C());
+  var l = [<F>[const C(), if (true) const C(), for (var x in [1]) const C()], <F>{const C()}, <int, F>{1: const C()}, <F, int>{const C(): 1}];
+  <F>[const C()].add(const Cg());
+  (F, {F a}) rec = (const C(), a: const Cg());
+  final Object o = const C();
+  print(const [C(), const C()]); print(const W.n(f: null));
+  switch (h) { case const C(): break; case == const C(): break; }
+  const Object k = const C(); const List<Object> kl = [const C()];
+  const C()(1); (const C()).call; const C() as F; const C() is F;
+}
+=== every 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29
+typedef F = int Function(int);
+class C { const C(); const C.named(); int call(int x) => x; }
+class Cg { const Cg(); T call<T>(T x) => x; }
+class B<T> { const B(); T call(T x) => x; }
+typedef A = C; typedef I = B<int>;
+extension type const X(int i) { int call(int x) => x; }
+class W { final Object? f; const W(F this.f); const W.fn(Function this.f); const W.n({F? this.f}); W.plain(F this.f); }
+const F a = const C();
+const List<F> b = [const C()];
+const Set<F> e = {const C()};
+const Map<int, F> m = {1: const C()};
+const W w1 = W(const C());
+const W w2 = const W.n(f: const C());
+class S { static const F f = const C(); }
+void d1([F f = const C()]) {}
+void d2({F? f = const C()}) {}
+enum En { a(const C()); final F f; const En(this.f); }
+@W(const C()) void an() {}
+const F t = true ? const C() : const C();
+const (F,) rec = (const C(),);
+void l1() { const F f = const C(); }
+void l2() { print(const <F>[const C()]); }
+void l3() { print(const W(const C())); }
+void l4() { print(const <F>[const Cg()]); }
+class V { final F f = const C(); const V(); } const v = V();
+class V2 { final F f; const V2() : f = const C(); } const v2 = V2();
+class V3 extends W { const V3() : super(const C()); } const v3 = V3();
+const Object sp = <F>[...<F>[const C()]];
+const Object iff = <F>[if (true) const C()];
+main() {}
+=== accepted
+typedef F = int Function(int);
+class C { const C(); const C.named(); int call(int x) => x; }
+class Cg { const Cg(); T call<T>(T x) => x; }
+class B<T> { const B(); T call(T x) => x; }
+typedef A = C; typedef I = B<int>;
+extension type const X(int i) { int call(int x) => x; }
+class W { final Object? f; const W(F this.f); const W.fn(Function this.f); const W.n({F? this.f}); W.plain(F this.f); }
+main() { F a = const X(1); F b = X(1); }
+=== refused 8
+typedef F = int Function(int);
+class C { const C(); const C.named(); int call(int x) => x; }
+class Cg { const Cg(); T call<T>(T x) => x; }
+class B<T> { const B(); T call(T x) => x; }
+typedef A = C; typedef I = B<int>;
+extension type const X(int i) { int call(int x) => x; }
+class W { final Object? f; const W(F this.f); const W.fn(Function this.f); const W.n({F? this.f}); W.plain(F this.f); }
+const F a = X(1);
+main() {}
+=== accepted
+typedef F = int Function(int);
+class C { const C(); const C.named(); int call(int x) => x; }
+class Cg { const Cg(); T call<T>(T x) => x; }
+class B<T> { const B(); T call(T x) => x; }
+typedef A = C; typedef I = B<int>;
+extension type const X(int i) { int call(int x) => x; }
+class W { final Object? f; const W(F this.f); const W.fn(Function this.f); const W.n({F? this.f}); W.plain(F this.f); }
+T Function(T) g<T>() => const Cg();
+main() { g<int>(); }
+=== every 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24
+enum E00 { a; final int x = 1 ~/ 0; final y = E00.a; }
+enum E01 { a; final int x = s; }
+enum E02 { a, b; final int x = 1, y = 1 ~/ 0; }
+enum E03 { a; final List<E03> x = const [E03.a]; }
+enum E04<T> { a<int>(); final Object? v = const <T>[]; }
+enum E05 { a; final Object x = [1]; }
+enum E06 { a; final Object x = (E06.a, 1); }
+enum E07 { a, b; final Object x = E07.b; }
+enum E08<T> { a<int>(), b<String>(); final T x = 1 as dynamic; }
+enum E09 { a; factory E09.n() => a; final int x = 1 ~/ 0; }
+enum E10 { a; final x = E10.values; }
+enum E11 { a; final int x = y; }
+enum E12 { a, b; final int x = 1; static const c = {a, a}; }
+enum E13 { a.new(); final Object x = [1]; }
+enum E14 with M { a; final Object? x = () {}; }
+enum E15 { a; final Object? x = false ? 1 : [1]; }
+enum E16 { a; final Object? x = [if (false) g()]; }
+enum E17 { a; final Object? x = B(); }
+enum E18 { a; final Object? x = (1, [2]); }
+enum E19 { a; final Object? x = 'a${g()}'; }
+enum E20 { a; final Object? x = (y = 2); }
+enum E21 { a; final Object? x = [X(1)]; }
+enum E22 { a; final Object? x = const [1] as List<String>; }
+enum E23 { a; final y = 'a'.isEmpty; }
+class B { const B(); }
+extension type const X(int i) {}
+mixin M { int get z => 1; }
+int y = 1;
+const dynamic s = 'a';
+int g() => 1;
+void main() {}
+=== accepted
+class S { const S([this.x = const R(false)]); final Object? x; }
+class R { final bool b; final Object? y; const R(this.b) : y = b ? const S() : null; }
+enum F13 { a; final Object x = const R(true); }
+enum F00 with M { a, b; final int x = 1; final F = const [1]; }
+enum F01<T> { a<int>(); final Object? v = G<Q<T>>; }
+enum F02 { a, b; final int x = 1; static const c = {a: 1, b: 2}; }
+enum F03 { a; static final int x = 1 ~/ 0; final y = const [1]; final z = 1 + 2; }
+enum F04<T extends num> { a<int>(), b<double>(); final T? x = null; final Type y = T; final bool z = 1 is T; }
+enum F05 { a; final Object? x = true ? 1 : [1]; }
+enum F06 { a; final Object? x = true ? 1 : () {}; }
+enum F07 { a; final Object? x = true || y > 0; }
+enum F08 { a; final Object? x = bool.fromEnvironment('x'); }
+enum F09 { a; final Object? x = X(1); }
+enum F10 { a; final Object? x = false && B() == 1; }
+enum F11 { a; final Object? x = 1 ?? g(); }
+enum F12 { a; final Object? x = identical(1, 1); }
+class B { const B(); }
+class G<X> {}
+typedef Q<X> = List<X>;
+extension type const X(int i) {}
+mixin M { int get z => 1; }
+int y = 1;
+int g() => 1;
+void main() {}
+=== accepted
+enum H00 { a; const H00(); final Object? x = true ? 1 : g(); }
+enum H01 { a; const H01(); final Object? x = true ? 1 : [1]; }
+enum H02 { a; const H02(); final Object? x = true ? 1 : () {}; }
+enum H03 { a; const H03(); final Object? x = true || y > 0; }
+enum H04 { a; const H04(); final Object? x = X(1); }
+enum H05 { a; const H05(); final Object? x = bool.fromEnvironment('x'); }
+enum H06 { a; const H06(); final Object? x = 1 ?? g(); }
+extension type const X(int i) {}
+int y = 1;
+int g() => 1;
+void main() {}
+=== refused 1
+enum F13 { a; final Object x = const R(true); }
+class S { const S([this.x = const R(false)]); final Object? x; }
+class R { final bool b; final Object? y; const R(this.b) : y = b ? const S() : null; }
+void main() {}

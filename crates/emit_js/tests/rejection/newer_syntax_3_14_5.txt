@@ -114,3 +114,161 @@ class Cy11<T>(final Object? a) { final Object? v; this : v = const <Q<T>>[]; }
 class Cy12<T>(final Object? a) { final Object? v = (([Object? o = const <Q<T>>[]]) => o)(); }
 class Cy13<T>(final Object? a) { this { print(const <Q<T>>[]); } }
 void main() {}
+=== accepted
+class C { const C([this.v = 0]); const C.named(this.v); final int v; static const a = C(1); static const k = 3; static const C? n = null; }
+enum E { x, y; static const k = 3; static const E z = y; }
+void f(C c, C? d, E e, E? g) {
+  if (c case == .a) print(1);
+  if (c case != .a) print(2);
+  if (d case == .a) print(3);
+  if (c case == const .named(1)) print(4);
+  if (c case == const .new()) print(5);
+  if (c case == .k) print(6);
+  if (e case == .x || == .z) print(7);
+  if (g case != .y) print(8);
+  if (e case == .k) print(9);
+  if (e case == .values) print(10);
+  if (c case == .new) print(11);
+  print(switch (e) { == .x => 1, _ => 2 });
+  switch (g) { case == .y: print(12); default: }
+  if ([e] case [== .x, ...]) print(13);
+  if ((e, a: c) case (== .x, a: == .a)) print(14);
+  if (c case C(v: 1) && == .a) print(15);
+  if (c case == .n) print(16);
+}
+void main() {}
+=== accepted
+class V { const V(this.v); final int v; static const zero = V(0); static const k = 3; bool operator <(V o) => v < o.v; bool operator <=(int o) => v <= o; }
+extension X on V { bool operator >(V o) => v > o.v; bool operator >=(int o) => v >= o; }
+extension type const W(int v) { static const zero = W(0); static const k = 3; bool operator <(W o) => true; bool operator >(int o) => true; }
+void f(V v, W w) {
+  if (v case < .zero) print(1);
+  if (v case <= .k) print(2);
+  if (v case > .zero) print(3);
+  if (v case >= .k) print(4);
+  if (w case < .zero) print(5);
+  if (w case > .k) print(6);
+  if (w case < .new(1)) print(7);
+  if (w case == .zero) print(8);
+  if (v case < const .new(1)) print(9);
+}
+void main() {}
+=== every 4 5 6 7 8 9 10 11 12 13 14
+class V { const V(this.v); final int v; static const zero = V(0); static const k = 3; bool operator <(V o) => v < o.v; bool operator <=(int o) => v <= o; static V g() => zero; static V s = zero; }
+enum E { x }
+void f(V v, Object o, Object? n, dynamic d, int i) {
+  if (v case < .k) print(1);
+  if (v case <= .zero) print(2);
+  if (o case == .zero) print(3);
+  if (n case == .zero) print(4);
+  if (d case == .zero) print(5);
+  if (v case == .nothing) print(6);
+  if (v case == .g()) print(7);
+  if (v case == .s) print(8);
+  if (v case == .new(1)) print(9);
+  if (i case < .zero) print(10);
+  if (i case < .parse('1')) print(11);
+}
+void main() {}
+=== accepted
+class V { const V(this.v); final int v; static const zero = V(0); }
+void f(Object o) { if (o case V() && == .zero) print(1); }
+void main() {}
+=== accepted
+class G<T> { const G(this.v); const G.n(this.v); final T v; static const k = G<int>(1); }
+extension type const X<T>(T v) { const X.n(this.v); }
+void f(G<int> g, X<int> x, X<num> y) {
+  if (g case == .k) print(1);
+  if (g case == const .n(1)) print(2);
+  if (x case == .n(1)) print(3);
+  if (y case == .new(1)) print(4);
+}
+void main() {}
+=== refused 2
+enum E { x, y }
+void f(E e) { if (e case == (.x)) print(1); }
+void main() {}
+=== accepted
+import 'dart:async';
+enum E { x, y }
+void f(FutureOr<E> e, FutureOr<E?>? g) { if (e case == .x) print(1); if (g case == .x) print(1); }
+void main() {}
+=== accepted
+class C { const C(); const C.n(); const factory C.f() = C; static int m(int x) => x; }
+enum E { x; }
+extension type const X(int i) { const X.o() : i = 1; static int m() => 1; }
+extension type const Y.p(int i) { }
+mixin M {}
+class D = C with M;
+class G<T> { const G(); static const g = G(); }
+void f(C c, E e, E? q, X x, Y y, D d, G<int> g) {
+  if (c case == .new || == .n || == .f) print(1);
+  if (c case != .m) print(2);
+  if (e case == .values) print(3);
+  if (q case != .values) print(4);
+  if (x case == .new || == .o) print(5);
+  if (x case == .m) print(6);
+  if (y case == .p) print(7);
+  if (d case == .new || == .n) print(8);
+  if (g case == .new) print(9);
+  print(switch (e) { == .values => 1, _ => 2 });
+}
+const b1 = E.x == .values;
+const b2 = E.x != .values;
+const b3 = C() == .new;
+const b4 = C() == .m;
+const b5 = C() == .n;
+void main() {}
+=== every 4 5 6 8 9
+class C { const C(); static int get g => 1; static int v = 1; static final int w = 1; static const k = 1; }
+enum E { x; static List<E> get all => values; static final z = x; }
+void f(C c, E e) {
+  if (c case == .g) print(1);
+  if (c case == .v) print(2);
+  if (c case == .w) print(3);
+  if (c case == .k) print(4);
+  if (e case == .all) print(5);
+  if (e case == .z) print(6);
+}
+void main() {}
+=== refused 1
+class C { const C(); static const C a = .b; static const C b = .a; }
+void main() {}
+=== refused 1
+enum E { a(.b), b(.a); const E(this.x); final E x; }
+void main() {}
+=== refused 1
+class C { const C([this.x]); final Object? x; static const C a = C(C() == .b); static const C b = C(a); }
+enum E { a(E.x), b(null); const E(this.x0); final Object? x0; static const x = 1; static const E c = .a; static const List<E> d = values; }
+void main() {}
+=== refused 1
+enum E { a(1), b(2); const E(this.i); final int i; static const E c = .b; final bool same = c == .a; }
+void main() {}
+=== accepted
+class C { const C(); }
+enum E { x }
+void f(Map<C, int> m, Map<E, int> n) {
+  if (m case {.new: _}) print(1);
+  if (n case {.values: _}) print(2);
+}
+void main() {}
+=== accepted
+class C { const C(); }
+enum E { x }
+void f(C m, E n) {
+  if (m case .new) print(1);
+  if (n case .values) print(2);
+}
+void main() {}
+=== every 1 2 3
+enum A1(final int x) { a(1); final Object? v = [x]; }
+enum A2(final int x) { a(0); final Object? v = 1 ~/ x; }
+enum A3<T>(final int x) { a<String>(0); final Object? v = 1 as T; }
+void main() {}
+=== accepted
+class const A0(int x) { this : assert(x > 0); final Object? v = x + 1; }
+enum A1(final int x) { a(1); final Object? v = x + 1; }
+enum A2<T>(final int x) { a<int>(0); final Object? v = T; }
+enum A3(final List<int> x, [final Object y = const []]) { a([]); final Object? v = y; }
+class const A4(int x) { final Object? v = (x,); }
+void main() {}

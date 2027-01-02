@@ -17,13 +17,12 @@ use super::evaluation::{Constant, Ctx, Engine};
 use super::value::Value;
 use crate::resolved::{MemberRef, Resolved};
 use crate::table::{Type, TypeId};
-use dartforge_diagnostics::{
-    AnalyzerReference, ContextMessage, Diagnostic, Span, codes::compile_time_error as c,
-};
+use dartforge_diagnostics::{ContextMessage, Diagnostic, Span, codes::compile_time_error as c};
 use dartforge_elements::model::{
     ClassId, ClassKind, Element, FunctionElementId, FunctionKind, FunctionRef, LibraryId, UnitId,
     UnitRole, VariableId, VariableRef,
 };
+use dartforge_frontend::LanguageVersion;
 use dartforge_frontend::ast::{
     self, CollectionElement, DeclKind, DirectiveKind, ExprId, ExprKind, ForInTarget, MemberKind,
     PatternKind, StmtId, StmtKind, TypeKind,
@@ -210,7 +209,7 @@ impl<'a> Engine<'a> {
         r
     }
 
-    /// [`Engine::evaluate`] in the order of the front end.
+    /// [`Engine::evaluate_unconverted`] in the order of the front end.
     pub(super) fn replayed(&mut self, cx: &Ctx, e: ExprId, in_const: bool) -> Constant {
         // The front end has no node for the parentheses, and takes a literal as it is.
         let literal = matches!(
@@ -313,7 +312,7 @@ impl<'a> Engine<'a> {
         let class = self.program.class(k);
         let first = class.enum_constants.first();
         first
-            .filter(|_| self.program.library_reference(class.library) != AnalyzerReference::V3_6)
+            .filter(|_| self.program.platform_since(LanguageVersion::DART_3_14))
             .and_then(|&v| Some((class.decl?.unit, self.variable_name_span(v)?)))
             .or_else(|| self.declaration_name(k))
     }
@@ -449,6 +448,14 @@ impl<'a> Engine<'a> {
         let replay = self.replay.as_mut()?;
         replay.calls.push((f, replay.running.len()));
         let new = replay.environment.new_environment(names, nested);
+        self.set_environment(new)
+    }
+
+    /// [`Self::enter_constructor`] of the one that the enum `k` has without writing it, which
+    /// [`Engine::leave_environment`] leaves.
+    pub(super) fn enter_implicit_constructor(&mut self, k: ClassId) -> Option<Environment> {
+        let names = !self.program.class(k).type_params.is_empty();
+        let new = (self.replay.as_ref()?.environment).new_environment(names, false);
         self.set_environment(new)
     }
 
@@ -631,7 +638,7 @@ impl<'a> Roots<'_, 'a> {
         };
         self.root(Some(Node::Expression(u, e, copied)), at, |m| {
             let before = m.set_environment(environment);
-            let r = m.evaluate(cx, e, in_const);
+            let r = m.evaluate_unconverted(cx, e, in_const);
             m.leave_environment(before);
             Some(r)
         });
@@ -759,10 +766,8 @@ impl<'a> Roots<'_, 'a> {
     fn classes(&mut self, declarations: &[(UnitId, ast::DeclId, &'a ast::Decl)]) {
         let program = self.m.program;
         // The classes of a `with` come before the class that writes it in 3.6.2, and after
-        // all the written ones in 3.14.5.
-        let later = declarations.first().is_some_and(|&(u, _, _)| {
-            program.library_reference(program.unit(u).library) != AnalyzerReference::V3_6
-        });
+        // all the written ones in 3.14.5, whatever the language version of the library is.
+        let later = program.platform_since(LanguageVersion::DART_3_14);
         for &(u, id, d) in declarations {
             self.u = u;
             let (parameters, members) = match &d.kind {
@@ -1147,7 +1152,7 @@ fn for_in_annotations<'a>(elements: &'a [CollectionElement], sites: &mut Vec<(Sp
 /// The constant that `e` of unit `u` reads.
 fn read<'a>(m: &Engine<'a>, u: UnitId, e: ExprId) -> Option<Site<'a>> {
     let program = m.program;
-    let v = match m.resolved(u, e) {
+    let v = match m.denoted(u, e).as_deref() {
         Some(
             Resolved::Element(Element::Variable(v))
             | Resolved::Member {

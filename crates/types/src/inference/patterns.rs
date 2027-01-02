@@ -1224,7 +1224,8 @@ pub(crate) fn switch_type(
 /// `analyzeRelationalPattern`
 /// (`_fe_analyzer_shared/lib/src/type_inference/type_analyzer.dart:1700-1760`):
 /// the operator through the matched type `t` (`==` for `==` and `!=`); the
-/// operand with its parameter as context (nullable for equality); the
+/// operand with its parameter as context (nullable for equality), or a dot shorthand
+/// with the matched type; the
 /// operand against the parameter (`RELATIONAL_PATTERN_OPERAND_TYPE_NOT_ASSIGNABLE`)
 /// and the return against `bool`. Returns the operand's type.
 pub(crate) fn relational_pattern(
@@ -1284,6 +1285,7 @@ pub(crate) fn relational_pattern(
         Some((p, _)) => p,
         None => u,
     };
+    let shorthand = (inf.program.unit(cx.unit).ast.shorthand_root(value)).is_some();
     // The front end looks for the operator without the extensions before it infers the
     // operand (`resolveRelationalPatternOperator`, 3.14.5 `inference_visitor.dart:13778`).
     // That of an extension gives no context and checks nothing there: the operand is cast to
@@ -1293,7 +1295,7 @@ pub(crate) fn relational_pattern(
         && !equality
         && matches!(operators.get(&p), Some(Resolved::ExtensionMember { .. }))
     {
-        let tv = infer(inf, cx, value, u);
+        let tv = infer(inf, cx, value, if shorthand { t } else { u });
         let of_parameter = inf.sub(tv, ctx);
         let recorded = &mut inf.body_types.units[cx.unit.0 as usize].parameter_types;
         if of_parameter {
@@ -1311,7 +1313,7 @@ pub(crate) fn relational_pattern(
     } else {
         unit.parameter_types.remove(&value);
     }
-    let tv = infer(inf, cx, value, ctx);
+    let tv = infer(inf, cx, value, if shorthand { t } else { ctx });
     if let Some((parameter, return_)) = operator {
         if !inf.assignable(tv, ctx) {
             let sp = inf.span_expr(cx.unit, value);

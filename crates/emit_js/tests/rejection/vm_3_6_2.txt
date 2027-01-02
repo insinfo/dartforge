@@ -388,3 +388,35 @@ extension Xx03<T> on List<T> { static final b = S<T>.filled; }
 extension Xx04<T> on List<T> { static final b = E<T>.new; }
 extension Xx07<T> on List<T> { static final b = () { const a = E<T>; return a; }; }
 void main() {}
+=== accepted
+const n = int.fromEnvironment('n', defaultValue: 2);
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {n: _, 0: _}: print('a'); default: print('b'); } }
+=== refused 2
+const n = int.fromEnvironment('n', defaultValue: 2);
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {n: _, 2: _}: print('a'); default: print('b'); } }
+=== refused 2
+const s = String.fromEnvironment('s');
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {s: _, '': _}: print('a'); default: print('b'); } }
+=== refused 2
+const b = bool.hasEnvironment('b');
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {b: _, false: _}: print('a'); default: print('b'); } }
+=== refused 2
+const n = int.fromEnvironment('n');
+const c = {n, 0};
+void main() {}
+=== refused 2
+const n = int.fromEnvironment('n');
+const c = 1 ~/ n;
+void main() {}
+=== accepted
+const b = bool.fromEnvironment('b');
+int f(bool x) => switch (x) { b => 1, true => 2 };
+void main() {}
+=== refused 2
+const b = bool.fromEnvironment('b');
+int f(bool x) => switch (x) { b => 1, false => 2 };
+void main() {}
+=== refused 2
+class C { const C(int x) : assert(x > 0); }
+const c = C(int.fromEnvironment('n'));
+void main() {}

@@ -1405,6 +1405,10 @@ impl Verifier<'_, '_> {
         let Some(k) = self.class_of(a, mid) else {
             return;
         };
+        // What is wrong in them is an error of the constants, at their values.
+        if self.m.fields_of_any_form(k) {
+            return;
+        }
         let is_enum = self.m.program.class(k).kind == dartforge_elements::model::ClassKind::Enum;
         let Some(the_keyword) = self.const_keyword(a, mid) else {
             return;
@@ -2669,7 +2673,8 @@ impl Verifier<'_, '_> {
             ..self.cx()
         };
         let before = self.m.reports.len();
-        let r = self.m.evaluate(&cx, e, true);
+        // A constant around it is evaluated too, with what its context makes of this one.
+        let r = self.m.evaluate_unconverted(&cx, e, true);
         let reports: Vec<Invalid> = self.m.reports.drain(before..).collect();
         for i in reports {
             if i.unit == self.unit && !i.avoid_report {

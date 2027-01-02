@@ -841,6 +841,19 @@ const CASES: &[AnalyzerCase] = &[
         &[("recursive_constant_constructor", 2, 34, 1)],
     ),
     (
+        "cycle_through_a_factory_of_the_class.dart",
+        "class A {\n  final Object? a;\n  const A() : a = const A.f();\n  const factory A.f() = A;\n}\nvoid main() => print(const A());\n",
+        &[("recursive_constant_constructor", 3, 9, 1)],
+    ),
+    (
+        "cycle_through_two_factories.dart",
+        "class A { final Object? a; const A() : a = const B(); const factory A.f() = A; }\nabstract class B implements A { const factory B() = B.g; const factory B.g() = C; }\nclass C extends A implements B { const C(); }\nvoid main() => print([const A(), const B(), const A.f()]);\n",
+        &[
+            ("recursive_constant_constructor", 1, 34, 1),
+            ("recursive_constant_constructor", 3, 40, 1),
+        ],
+    ),
+    (
         "cycle_through_an_annotation.dart",
         "mixin M {}\nclass N = A with M;\nclass A { final Object? x; const A.n() : x = const N.n(); }\n@N.n()\nvoid main() => print(\"annotated\");\n",
         &[("recursive_constant_constructor", 3, 34, 1)],

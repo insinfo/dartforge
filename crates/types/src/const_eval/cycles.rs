@@ -322,15 +322,23 @@ impl<'a> G<'_, 'a> {
             }
             let mut deps = Vec::new();
             if let Some(k) = var.class {
-                let the_key = cst
-                    .constructor
-                    .map(|n| n.sym)
-                    .or_else(|| m.interner.lookup(""));
-                if let Some(g) =
-                    the_key.and_then(|c| program.class(k).constructors.get(&c).copied())
-                    && program.function(program.public(g)).const_
-                {
-                    deps.push(Target::Ctor(g));
+                // `a.new()` names the unnamed constructor.
+                let written =
+                    (cst.constructor.map(|n| n.sym)).filter(|&n| m.interner.resolve(n) != "new");
+                let the_key = written.or_else(|| m.interner.lookup(""));
+                match the_key.and_then(|c| program.class(k).constructors.get(&c).copied()) {
+                    Some(g) if program.function(program.public(g)).const_ => {
+                        deps.push(Target::Ctor(g));
+                    }
+                    // The constructor that is not written is no node of its own: what it
+                    // depends on are the fields.
+                    None if m.table.for_compile
+                        && written.is_none()
+                        && !program.has_generative_constructor(k) =>
+                    {
+                        deps.extend(initialized_fields(m, k));
+                    }
+                    _ => {}
                 }
             }
             if let Some(args) = &cst.arguments {
@@ -453,13 +461,7 @@ impl<'a> G<'_, 'a> {
                 deps.push(Target::Ctor(g));
             }
         }
-        // Every `final`/`const` instance field with an initializer.
-        for &v in program.class(cls).fields.iter() {
-            let var = program.variable(v);
-            if (var.final_ || var.const_) && !var.static_ && the_initializer(m, v).is_some() {
-                deps.push(Target::Var(v));
-            }
-        }
+        deps.extend(initialized_fields(m, cls));
         // All the parameters.
         if let Some((unit, k)) = no {
             for p in k.parameters.iter() {
@@ -470,6 +472,16 @@ impl<'a> G<'_, 'a> {
         }
         deps
     }
+}
+
+/// Every `final`/`const` instance field of `k` with an initializer.
+fn initialized_fields(m: &Engine<'_>, k: ClassId) -> Vec<Target> {
+    let of_object = |&v: &VariableId| {
+        let var = m.program.variable(v);
+        (var.final_ || var.const_) && !var.static_ && the_initializer(m, v).is_some()
+    };
+    let fields = m.program.class(k).fields.iter().copied();
+    fields.filter(of_object).map(Target::Var).collect()
 }
 
 /// The constructor that factory `k` redirects to (`= C.the_name`).
@@ -1124,7 +1136,7 @@ impl<'p, 'a> Walk<'p, 'a> {
         }
         let m = self.m;
         let program = m.program;
-        let v = match m.resolved(self.u, e) {
+        let v = match m.denoted(self.u, e).as_deref() {
             Some(Resolved::Element(Element::Variable(v)))
             | Some(Resolved::Member {
                 member: MemberRef::Variable(v),

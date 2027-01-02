@@ -15,6 +15,7 @@
 //! `rejection/interop_3_14_5.txt` those of the interop rules.
 //! `rejection/newer_syntax_3_14_5.txt` has the programs whose syntax 3.6.2 does not have.
 
+use dartforge_elements::environment::{CompilationEnvironment, EnvironmentTarget};
 use dartforge_elements::model::LibraryId;
 use dartforge_elements::sdk::SdkLayout;
 use dartforge_emit_js::rejection::{self, CompileError};
@@ -38,7 +39,27 @@ fn errors_and_warnings(
     web: bool,
     packages: Option<&Path>,
 ) -> (Vec<CompileError>, Vec<String>) {
-    let sdk = SdkLayout::load(sdk_lib, "dartdevc").unwrap();
+    let (errors, warnings, _) = checked(files, sdk_lib, web, packages);
+    (errors, warnings)
+}
+
+/// [`errors_and_warnings`], and how many warnings of types there are besides, which are
+/// printed.
+fn checked(
+    files: &[PathBuf],
+    sdk_lib: &Path,
+    web: bool,
+    packages: Option<&Path>,
+) -> (Vec<CompileError>, Vec<String>, usize) {
+    let mut sdk = SdkLayout::load(sdk_lib, "dartdevc").unwrap();
+    // As in every compilation: without it a query of the environment is not known.
+    let target = if web {
+        EnvironmentTarget::JavaScript
+    } else {
+        EnvironmentTarget::NativeAot
+    };
+    let environment = CompilationEnvironment::new(target, &sdk, false, &[]).unwrap();
+    environment.install(&mut sdk);
     let mut interner = dartforge_intern::Interner::new();
     let roots: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
     let (program, load) = dartforge_elements::load::load_lenient_entries(
@@ -86,7 +107,9 @@ fn errors_and_warnings(
     };
     let (errors, warnings) = rejection::check(&mut analyzed, typed, 0);
     found.extend(errors);
-    (found, warnings.of_the_checks(&program).collect())
+    let (outline, bodies) = warnings.print(&program);
+    let of_the_checks = warnings.of_the_checks(&program).collect();
+    (found, of_the_checks, outline + bodies)
 }
 
 /// The cases of a file: the verdict and the source.
@@ -277,6 +300,34 @@ fn what_the_specification_forbids_is_refused() {
 fn the_verdicts_on_newer_syntax_are_the_cfes() {
     let text = include_str!("rejection/newer_syntax_3_14_5.txt");
     assert!(with_a_large_stack(move || check(text, &default_sdk(), "")) >= 8);
+}
+
+/// What a dot shorthand reads and what a mixin application creates are constants in a
+/// local one too, without a warning.
+#[test]
+fn a_valid_local_constant_has_no_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.dart");
+    std::fs::write(
+        &main,
+        "enum E { x, y }
+         class C { const C(); const C.n(); static int m() => 1; static const k = 1; }
+         extension type const X(int i) {}
+         mixin M {}
+         class D = C with M;
+         void main() {
+           const a = [E.x == .values, E.x == .y, C() == .m, C() == .new, C() == .n, C() == .k];
+           const b = E.x == .values, c = D() == .new, d = X(1) == .new, e = X.new;
+           const f = D(), g = D.n(), h = D.new();
+           print([a, b, c, d, e, f, g, h]);
+         }",
+    )
+    .unwrap();
+    let (errors, _, warnings) = with_a_large_stack(move || {
+        checked(std::slice::from_ref(&main), &default_sdk(), true, None)
+    });
+    assert!(errors.is_empty(), "{errors:#?}");
+    assert_eq!(warnings, 0);
 }
 
 /// A constant has no limit of size: each program is one that the official compilers of both

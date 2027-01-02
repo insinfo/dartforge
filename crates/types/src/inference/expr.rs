@@ -18,7 +18,7 @@ use crate::codes::*;
 use crate::resolved::{CheckedRead, LocalId, MemberRef, Resolved};
 use crate::table::{Type, TypeId};
 use dartforge_elements::model::{
-    ClassId, Element, ExtensionId, FunctionElementId, FunctionKind, Program, UnitId,
+    ClassId, ClassKind, Element, ExtensionId, FunctionElementId, FunctionKind, Program, UnitId,
 };
 use dartforge_frontend::ast::{self, AssignOp, BinaryOp, ExprId, ExprKind, UnaryOp};
 use dartforge_intern::SymbolId;
@@ -9243,12 +9243,25 @@ impl<'a> BodyInferrer<'a> {
             ExprKind::Parenthesized(x) => self.is_constant(cx, *x),
             ExprKind::Identifier(_) => ref_const(bt.get_resolved(e)),
             ExprKind::Property { target, name, .. } => {
-                if ref_const(bt.get_resolved(e)) {
+                if ref_const(bt.get_resolved(e)) || self.primary_constructor_named(cx, e).is_some()
+                {
                     return true;
                 }
                 // `s.length` of a constant string.
                 self.interner.resolve(name.sym) == "length" && self.is_constant(cx, *target)
             }
+            ExprKind::DotShorthand { name, .. } => match bt.get_resolved(e) {
+                Some(&Resolved::Element(Element::Class(k))) => {
+                    let member = crate::const_eval::shorthand_member(
+                        self.program,
+                        self.interner,
+                        k,
+                        name.sym,
+                    );
+                    ref_const(member.as_ref()) || self.primary_constructor_named(cx, e).is_some()
+                }
+                _ => false,
+            },
             ExprKind::TypeArguments { .. } => true,
             ExprKind::List {
                 const_, elements, ..
@@ -9263,11 +9276,18 @@ impl<'a> BodyInferrer<'a> {
                     && named.iter().all(|(_, x)| self.is_constant(cx, *x))
             }
             ExprKind::InstanceCreation {
-                keyword, arguments, ..
+                keyword,
+                arguments,
+                ty,
+                constructor,
             } => {
                 matches!(keyword, Some(ast::CreationKeyword::Const))
                     || arguments.args.iter().all(|x| self.is_constant(cx, x.value))
-                        && self.const_constructor(bt.get_resolved(e))
+                        && (self.const_constructor(bt.get_resolved(e)) || {
+                            let program = self.program;
+                            let name = program.written_constructor(cx.unit, *ty, *constructor);
+                            self.const_forwarded(cx, e, name.map(|n| n.sym))
+                        })
             }
             ExprKind::Call { target, arguments } => {
                 // A `const` constructor without `new` in a constant context, or `identical`.
@@ -9275,7 +9295,10 @@ impl<'a> BodyInferrer<'a> {
                 if !ok_args {
                     return false;
                 }
-                if self.const_constructor(bt.get_resolved(e)) || self.const_primary(cx, *target) {
+                if self.const_constructor(bt.get_resolved(e))
+                    || self.const_primary(cx, *target)
+                    || self.const_forwarded_call(cx, e, *target)
+                {
                     return true;
                 }
                 matches!(&a.expr(*target).kind, ExprKind::Identifier(n) if self.interner.resolve(n.sym) == "identical")
@@ -9299,6 +9322,46 @@ impl<'a> BodyInferrer<'a> {
             ExprKind::Is { value, .. } | ExprKind::As { value, .. } => self.is_constant(cx, *value),
             _ => false,
         }
+    }
+
+    /// The creation `e`, written with the constructor `name`, is of a mixin application
+    /// (`class D = C with M;`), which forwards that constructor as `const`: inference
+    /// records none for it.
+    fn const_forwarded(&self, cx: &Body, e: ExprId, name: Option<SymbolId>) -> bool {
+        let bt = &self.body_types.units[cx.unit.0 as usize];
+        let Some(Type::Interface { class, .. }) = bt.get_type(e).map(|t| self.table.get(t)) else {
+            return false;
+        };
+        let key = name
+            .filter(|n| Some(*n) != self.sym.new_)
+            .or(self.sym.empty);
+        self.program.class(*class).kind == ClassKind::MixinApplication
+            && (key.and_then(|n| self.program.constructor_or_forwarded(*class, n)))
+                .is_some_and(|(f, _)| self.program.function(self.program.public(f)).const_)
+            && crate::const_eval::forwards_const(self.program, self.table, *class)
+    }
+
+    /// [`Self::const_forwarded`] of the call `e` of `target`: a class, or its constructor.
+    fn const_forwarded_call(&self, cx: &Body, e: ExprId, target: ExprId) -> bool {
+        let a = ast(self, cx);
+        let bt = &self.body_types.units[cx.unit.0 as usize];
+        let class = |e: ExprId| {
+            let e = match &a.expr(e).kind {
+                ExprKind::TypeArguments { target, .. } => *target,
+                _ => e,
+            };
+            matches!(
+                bt.get_resolved(e),
+                Some(Resolved::Element(Element::Class(_) | Element::Typedef(_)))
+            )
+        };
+        let name = match &a.expr(target).kind {
+            ExprKind::DotShorthand { name, .. } if class(target) => Some(name.sym),
+            _ if class(target) => None,
+            ExprKind::Property { target, name, .. } if class(*target) => Some(name.sym),
+            _ => return false,
+        };
+        self.const_forwarded(cx, e, name)
     }
 
     fn const_constructor(&self, r: Option<&Resolved>) -> bool {

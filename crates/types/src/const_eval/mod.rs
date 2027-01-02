@@ -19,18 +19,57 @@ pub mod value;
 pub mod verifier;
 
 use crate::resolve::OutlineTypes;
-use crate::resolved::BodyTypes;
+use crate::resolved::{BodyTypes, Resolved};
 use crate::table::{CoreTypes, TypeTable};
 use dartforge_diagnostics::Diagnostic;
 use dartforge_elements::model::{
-    ClassId, ClassKind, FunctionElement, FunctionKind, FunctionRef, LibraryId, Program, UnitId,
+    ClassId, ClassKind, Element, FunctionElement, FunctionKind, FunctionRef, LibraryId, Program,
+    UnitId, VariableId,
 };
-use dartforge_intern::Interner;
+use dartforge_intern::{Interner, SymbolId};
 use std::collections::HashSet;
 
 pub(crate) use evaluation::forwards_const;
 pub use exhaustiveness::WitnessPart;
 pub use verifier::CODES;
+
+/// What the dot shorthand `.name` reads in the declaration `k` of its context, as
+/// `k.name` is resolved: inference records `k` alone.
+pub(crate) fn shorthand_member(
+    program: &Program,
+    interner: &Interner,
+    k: ClassId,
+    name: SymbolId,
+) -> Option<Resolved> {
+    if let Some(v) = static_variable(program, k, name) {
+        return Some(Resolved::Element(Element::Variable(v)));
+    }
+    if let Some(&f) = program.class(k).static_members.get(&name) {
+        return Some(Resolved::Element(Element::Function(f)));
+    }
+    let key = match interner.resolve(name) {
+        "new" => interner.lookup("")?,
+        _ => name,
+    };
+    let (constructor, owner) = program.constructor_or_forwarded(k, key)?;
+    Some(if owner == k {
+        Resolved::Constructor(constructor)
+    } else {
+        Resolved::ForwardedConstructor {
+            application: k,
+            constructor,
+        }
+    })
+}
+
+/// The constant `name` of the enum `k`, or the static field `name` of `k`.
+fn static_variable(program: &Program, k: ClassId, name: SymbolId) -> Option<VariableId> {
+    let k = program.class(k);
+    (k.enum_constants.iter().chain(k.fields.iter()).copied()).find(|&v| {
+        let var = program.variable(v);
+        var.name == name && var.static_
+    })
+}
 
 /// The enum's list is its only synthetic static const getter.
 pub(crate) fn enum_values_owner(program: &Program, f: &FunctionElement) -> Option<ClassId> {

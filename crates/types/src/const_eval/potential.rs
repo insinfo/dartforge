@@ -194,33 +194,18 @@ pub fn collect_into(
             collect_into(m, cx, *value, params_list, in_const, nodes)
         }
         // `DotShorthandNameExpression` (3.13): the getter of a `const`
-        // variable (the enum constant, the `const` static field) and the
-        // tear-off of a static method are potentially constant; the rest
-        // (getter, non-constant variable, name that does not resolve) reports
-        // the name after the dot (`propertyName`).
+        // variable (the enum constant, `values`, the `const` static field) and
+        // the tear-off of a static method or of a constructor are potentially
+        // constant; the rest (getter, non-constant variable, name that does not
+        // resolve) reports the name after the dot (`propertyName`).
         ExprKind::DotShorthand { name, .. } => {
-            let ok = match m.resolved(u, e) {
-                Some(Resolved::Element(Element::Class(d))) => {
-                    let k = m.program.class(*d);
-                    match k.static_members.get(&name.sym) {
-                        Some(f) => {
-                            let fe = m.program.function(*f);
-                            match fe.kind {
-                                FunctionKind::ImplicitAccessor => {
-                                    fe.variable.is_some_and(|v| m.program.variable(v).const_)
-                                }
-                                FunctionKind::Getter | FunctionKind::Setter => false,
-                                _ => true,
-                            }
-                        }
-                        None => k.enum_constants.iter().chain(k.fields.iter()).any(|&v| {
-                            m.program.variable(v).name == name.sym
-                                && m.program.variable(v).static_
-                                && m.program.variable(v).const_
-                        }),
-                    }
+            let ok = match m.denoted(u, e).as_deref() {
+                Some(Resolved::Element(Element::Variable(v))) => m.program.variable(*v).const_,
+                Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. }) => true,
+                _ => {
+                    m.is_constant_of_declaration(u, e)
+                        || m.extension_primary_tearoff(u, e).is_some()
                 }
-                _ => false,
             };
             if !ok {
                 nodes.push(name.span);

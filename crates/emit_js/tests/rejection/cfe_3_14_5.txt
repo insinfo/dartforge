@@ -161,3 +161,23 @@ extension type Zx09<T>(int i) { factory Zx09.f([Object? o = E<Q<T>>]) { print(o)
 enum Cx11<T> { a<int>(); const Cx11(); factory Cx11.f([Object? o = E<Q<T>>]) { print(o); return a as Cx11<T>; } }
 class Cx12<T> { Cx12.x(); factory Cx12.f([Object? o = E<Q<T>>]) { print(o); return Cx12.x(); } }
 void main() {}
+=== refused 3
+// @dart = 3.3
+class E extends A with M { const E(); }
+class Z { static const r2 = Q(true); }
+class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const E() : null; }
+mixin M {}
+class A { final Object? x; const A([this.x = const Q(false)]); }
+void main() { print(Z.r2.b); }
+=== every 1 2 3 4 5 6 7
+enum H00 { a; const H00(); final Object? x = true ? 1 : g(); }
+enum H01 { a; const H01(); final Object? x = true ? 1 : [1]; }
+enum H02 { a; const H02(); final Object? x = true ? 1 : () {}; }
+enum H03 { a; const H03(); final Object? x = true || y > 0; }
+enum H04 { a; const H04(); final Object? x = X(1); }
+enum H05 { a; const H05(); final Object? x = bool.fromEnvironment('x'); }
+enum H06 { a; const H06(); final Object? x = 1 ?? g(); }
+extension type const X(int i) {}
+int y = 1;
+int g() => 1;
+void main() {}
