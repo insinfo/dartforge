@@ -214,6 +214,55 @@ const num i = 1; const v = const <Object>[i]; void main() {}
 class D { final double v; const D(this.v); } const num i = 1; const v = const D(i); void main() {}
 === accepted
 const dynamic i = 1; const v = const <double>[i]; void main() {}
+=== refused 1
+void main() { Object o = <int, int>{1: 1}; switch (o) { case {1: _, 1.0: _}: print('a'); default: print('b'); } }
+=== accepted
+void main() { Object o = <int, int>{1: 1}; switch (o) { case {-0: _, 0: _}: print('a'); default: print('b'); } }
+=== refused 1
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {(1, 2): _, (1.0, 2): _}: print('a'); default: print('b'); } }
+=== refused 2
+class C { final num n; const C(this.n); }
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {const C(1): _, const C(1.0): _}: print('a'); default: print('b'); } }
+=== refused 2
+class Own { const Own(); bool operator ==(Object o) => false; int get hashCode => 1; }
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {(const Own(),): _, (const Own(),): _}: print('a'); default: print('b'); } }
+=== refused 2
+class Own { const Own(); bool operator ==(Object o) => false; int get hashCode => 1; }
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {const Own(): _, const Own(): _}: print('a'); default: print('b'); } }
+=== refused 1
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {(0.5,): _, (0.5,): _}: print('a'); default: print('b'); } }
+=== refused 1
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {const [1]: _, const [1]: _}: print('a'); default: print('b'); } }
+=== accepted
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {const <int>[]: _, const <num>[]: _}: print('a'); default: print('b'); } }
+=== refused 2
+const n = int.fromEnvironment('n');
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {n: _, n: _}: print('a'); default: print('b'); } }
+=== refused 1
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {double.nan: _, 0.0 / 0.0: _}: print('a'); default: print('b'); } }
+=== refused 2
+T id<T>(T x) => x; typedef I = int;
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {int: _, I: _}: print('a'); default: print('b'); } }
+=== refused 1
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {1: _, 2: _, 1.0: _, 2.0: _}: print('a'); default: print('b'); } }
+=== accepted
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {1: _} && {1: _}: print('a'); default: print('b'); } }
+=== accepted
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {-0.0: _, 0.0: _}: print('a'); default: print('b'); } }
+=== accepted
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {(-0,): _, (0,): _}: print('a'); default: print('b'); } }
+=== refused 1
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {9007199254740992 + 1: _, 9007199254740992: _}: print('a'); default: print('b'); } }
+=== accepted
+// @dart = 2.19
+void main() { num n = 1; switch (n) { case 1: print('a'); break; case 1.0: print('b'); break; } }
+=== refused 1
+void main() { num n = 1; switch (n) { case 1: print('a'); case 1.0: print('b'); } }
+=== accepted
+void main() { num n = 1; print(switch (n) { 1 => 'a', 1.0 => 'b', _ => 'c' }); }
+=== accepted
+// @dart = 2.19
+void main() { num n = 1; switch (n) { case 1: print('a'); break; case 1: print('b'); break; } }
 === accepted
 const dynamic i = 1; const v = const <double>{i}; void main() {}
 === accepted

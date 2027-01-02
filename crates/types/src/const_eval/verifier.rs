@@ -1778,7 +1778,11 @@ impl Verifier<'_, '_> {
                 // key, after all of them. A record's `isIdentical` is never true
                 // (`RecordState.isIdentical`: false or unknown), so two records are
                 // only equal with primitive equality on both: a field with its own
-                // `==` removes the repetition.
+                // `==` removes the repetition. The CFE (`visitMapPattern` of its
+                // `ConstantsTransformer`) asks whether both are one constant, whatever
+                // they hold, and on the web `1` is `1.0` (`KeyIndex::for_constants`).
+                let compile = self.m.table.for_compile;
+                let web = compile && self.m.table.web_target;
                 let mut unique: Vec<(Value, Span)> = Vec::new();
                 let mut the_repeated: Vec<(Span, Span)> = Vec::new();
                 for en in entries.iter() {
@@ -1793,11 +1797,14 @@ impl Verifier<'_, '_> {
                             let lib = self.lib;
                             let record =
                                 |x: &Value| matches!(x.state, InstanceState::Record { .. });
-                            let primitive_v = !record(&v) || self.m.primitive_equality(&v, lib);
+                            let primitive_v =
+                                compile || !record(&v) || self.m.primitive_equality(&v, lib);
                             let m = &mut *self.m;
                             let the_found = unique.iter().find(|(x, _)| {
-                                (!record(x) || (primitive_v && m.primitive_equality(x, lib)))
-                                    && m.equal(x, &v)
+                                let primitive = compile
+                                    || !record(x)
+                                    || (primitive_v && m.primitive_equality(x, lib));
+                                primitive && m.equal_in(x, &v, web)
                             });
                             match the_found {
                                 Some(&(_, original)) => the_repeated.push((span, original)),

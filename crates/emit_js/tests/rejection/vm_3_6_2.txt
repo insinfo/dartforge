@@ -169,6 +169,32 @@ const dynamic d = (double.infinity > 0 ? true : null,); const (String,) e = d; v
 const dynamic d = (double.infinity > 0 ? true : null, 1); const (bool,) e = d; void main() => print(e);
 === refused 1
 enum E { a } const dynamic d = double.infinity > 0 ? E.a : null; const bool e = d; void main() => print(e);
+=== accepted
+void main() { Object o = <int, int>{1: 1}; switch (o) { case {1: _, 1.0: _}: print('a'); default: print('b'); } }
+=== refused 1
+void main() { Object o = <int, int>{1: 1}; switch (o) { case {-0: _, 0: _}: print('a'); default: print('b'); } }
+=== accepted
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {(1, 2): _, (1.0, 2): _}: print('a'); default: print('b'); } }
+=== accepted
+class C { final num n; const C(this.n); }
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {const C(1): _, const C(1.0): _}: print('a'); default: print('b'); } }
+=== refused 2
+class Own { const Own(); bool operator ==(Object o) => false; int get hashCode => 1; }
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {(const Own(),): _, (const Own(),): _}: print('a'); default: print('b'); } }
+=== refused 1
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {(0.5,): _, (0.5,): _}: print('a'); default: print('b'); } }
+=== refused 2
+const n = int.fromEnvironment('n');
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {n: _, 0: _}: print('a'); default: print('b'); } }
+=== accepted
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {1: _, 2: _, 1.0: _, 2.0: _}: print('a'); default: print('b'); } }
+=== refused 1
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {(-0,): _, (0,): _}: print('a'); default: print('b'); } }
+=== accepted
+void main() { Object o = <Object, int>{1: 1}; switch (o) { case {9007199254740992 + 1: _, 9007199254740992: _}: print('a'); default: print('b'); } }
+=== refused 2
+// @dart = 2.19
+void main() { num n = 1; switch (n) { case 1: print('a'); break; case 1.0: print('b'); break; } }
 === refused 1
 const yes = (double.infinity > 0 ? 1 : 2.5) is String; int f(bool b) => switch (b) { yes => 1 }; void main() => print(f(true));
 === refused 1
