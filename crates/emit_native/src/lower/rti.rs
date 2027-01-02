@@ -1101,7 +1101,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if !r.variables {
             return base;
         }
-        let this = if self.class_by_tuple {
+        // A function without the receiver is made again with one when it reads it
+        // (`reads_absent_receiver`), and only the class's variables are read from there.
+        let not_read = self.absent_receiver.is_some() && !r.reads('P');
+        let this = if self.class_by_tuple || not_read {
             Operand::Constant(Constant::Null)
         } else {
             self.this_param

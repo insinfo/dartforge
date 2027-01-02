@@ -82,6 +82,22 @@ pub(super) fn part_of_a_function(symbol: &str) -> bool {
 }
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
+    /// Whether the last value of the context of a closure is a number as it is, which could be
+    /// one of the words for the copy of a message ([`dartforge_runtime::layout::scopes_word`]).
+    /// `receiver`: the position of the receiver among `captures`.
+    fn ends_with_a_number(
+        &self,
+        captures: &[(SymbolId, super::locals::Local)],
+        receiver: Option<usize>,
+    ) -> bool {
+        self.type_tuple.is_none()
+            && receiver != Some(captures.len())
+            && captures.last().is_some_and(|(_, l)| {
+                matches!(l.ty, Type::I64 | Type::F64)
+                    && !matches!(l.mode, Mode::Cell(_) | Mode::Environment { cell: true, .. })
+            })
+    }
+
     /// Pre-pass of the cells (before declaring the parameters).
     /// With the direct local functions (`direct_functions.rs`), except in an
     /// `async`/generator body (`without_directs`).
@@ -941,10 +957,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             if with_this {
                 levels.insert(this_at, 0);
             }
-            values.extend(
-                dartforge_runtime::layout::scopes_word(&levels)
-                    .map(|word| Operand::Constant(Constant::Int(word))),
-            );
+            let word = if levels.is_empty() && self.type_tuple.is_some() {
+                Some(dartforge_runtime::layout::NO_VARIABLE)
+            } else {
+                let receiver = with_this.then_some(this_at);
+                dartforge_runtime::layout::scopes_word(&levels).or_else(|| {
+                    (!direct && self.ends_with_a_number(&captures, receiver))
+                        .then_some(dartforge_runtime::layout::ONE_TURN)
+                })
+            };
+            values.extend(word.map(|word| Operand::Constant(Constant::Int(word))));
         }
         let env = if direct {
             let v = values.pop().expect("the value of the direct environment");

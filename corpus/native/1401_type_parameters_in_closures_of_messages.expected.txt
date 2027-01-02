@@ -1,0 +1,45 @@
+value: true, [1, a] [1, a]
+fixed: true, 1 1
+bound: true, Closure: <Y0 extends num>(Y0) => num Closure: <Y0 extends num>(Y0) => num
+bounds: true, Closure: <Y0 extends Comparable<Y0>, Y1 extends List<Y0>>(Y1) => int Closure: <Y0 extends Comparable<Y0>, Y1 extends List<Y0>>(Y1) => int
+ofClass: refused, Closure: <Y0 extends int>(Y0) => Y0
+type: true, [int, List<String>] [int, List<String>]
+typeOfClass: refused, Closure: <Y0>() => (Type, Type)
+list: true, [List<int>, List<Object>] [List<int>, List<Object>]
+test: true, [true, false] [true, false]
+cast: true, Closure: <Y0>(Object) => List<Y0> Closure: <Y0>(Object) => List<Y0>
+local: true, [1, a] [1, a]
+nested: true, Closure: <Y0>(Y0) => () => List<Y0> Closure: <Y0>(Y0) => () => List<Y0>
+nested, inside: false, List<int> List<int>
+nestedReads: refused, Closure: <Y0>(Y0) => () => List<Object?>
+optional: true, [] []
+named: true, [1, null] [1, null]
+later: true, _Set<int> _Set<int>
+some: true, List<int> List<int>
+ofMember: true, int int
+listOfMember: false, List<num> List<num>
+both: true, Closure: <Y0>() => (Type, Type) Closure: <Y0>() => (Type, Type)
+bothReads: refused, Closure: <Y0>() => (Type, Type, int)
+bothClass: refused, Closure: <Y0>() => List<(int, Y0, int)>
+instantiated: true, Closure: (int?) => int? Closure: (int?) => int?
+catches: true, Closure: <Y0 extends Object>(Object) => String Closure: <Y0 extends Object>(Object) => String
+pattern: true, Closure: <Y0>(Object) => String Closure: <Y0>(Object) => String
+function: true, Closure: <Y0>() => (Y0) => Y0 Closure: <Y0>() => (Y0) => Y0
+dead: refused, Closure: <Y0>(Y0) => int
+plain value: true, [1, a] [1, a]
+plain type: true, [int, List<String>] [int, List<String>]
+plain ofMember: true, String String
+ext: true, [List<int>, List<Object>] [List<int>, List<Object>]
+et: true, [List<int>, List<Object>] [List<int>, List<Object>]
+typeOf: true, int int
+generic: true, Closure: <Y0>() => (Type, Type) Closure: <Y0>() => (Type, Type)
+later, of a function: true, [] []
+holds: false, List<int> List<int>
+same: true, List<List<int>> List<List<int>>
+false false
+[(false, true), (false, true), (false, true), (false, true), (false, true), (false, true), (false, true)]
+[(false, true), (false, true), (false, true), (false, true), (false, true), (false, true), (false, true)]
+[(false, true), (false, true), (false, true), (false, true), (false, true), (false, true), (false, true)]
+[(false, true), (false, true), (false, true), (false, true), (false, true), (false, true), (false, true)]
+[Map<int, H<String>>, [int, List<String>], Closure: <Y0>() => (Type, Type), List<num>, List<H<bool>>]
+[true, true, true, false, true]

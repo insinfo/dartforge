@@ -605,14 +605,22 @@ const SCOPES: i64 = 0x5C0B_E500;
 /// positions from 32 on are of the last one. `levels`: the level of the scope of each
 /// position. `None` when they are all of one.
 ///
-/// A variable of the program in the last place can hold the same number: what the copy
-/// carries does not change, only the order in which it is found.
+/// After a number of the program, which could be the same, there is always a word:
+/// [`ONE_TURN`] when there is nothing to say.
 pub fn scopes_word(levels: &[u32]) -> Option<i64> {
     let scopes = (levels.windows(2).take(31).enumerate())
         .filter(|(_, pair)| pair[0] != pair[1])
         .fold(0u32, |bits, (k, _)| bits | (1 << (k + 1)));
     (scopes != 0).then_some((SCOPES << 32) | i64::from(scopes))
 }
+
+/// The last value of the context of a closure that holds only the type arguments of the
+/// functions around it, for the copy of a message: to a program it has no variables.
+pub const NO_VARIABLE: i64 = (SCOPES + 1) << 32;
+
+/// The last value of a context whose variables are all found in one turn, after a number of the
+/// program that could be another of these words.
+pub const ONE_TURN: i64 = SCOPES << 32;
 
 /// The bits of `word`, if [`scopes_word`] made it; 0 for another number.
 pub const fn scopes_in(word: i64) -> u32 {
@@ -829,7 +837,7 @@ mod layout_tests {
         assert_eq!(of(&many), None);
         many[31] = 2;
         assert_eq!(of(&many), Some(1 << 31));
-        for number in [0, -1, 1 << 40, i64::MIN, 0b1010] {
+        for number in [0, -1, 1 << 40, i64::MIN, 0b1010, NO_VARIABLE, ONE_TURN] {
             assert_eq!(scopes_in(number), 0);
         }
     }

@@ -255,7 +255,26 @@ fn shared_in_the_vm(heap: &Heap, h: i64) -> bool {
         || IMMUTABLE.with(|i| i.borrow().contains(&class))
         || crate::layout::cid::is_simd(heap.class(h))
         || canonical_tearoff(heap, h).is_some()
-        || heap.closure(h).is_some_and(|c| c.context.0 == 0)
+        || heap
+            .closure(h)
+            .is_some_and(|c| holds_no_variable(heap, c.context))
+}
+
+/// Whether the `context` of a closure has no variable of the program: there is none, or only
+/// the type arguments of the functions around it ([`crate::layout::NO_VARIABLE`]).
+fn holds_no_variable(heap: &Heap, (context, is_ref): (i64, bool)) -> bool {
+    use crate::layout::{NO_VARIABLE, cid, is_object};
+    if context == 0 {
+        return true;
+    }
+    let of_functions = is_ref
+        && is_object(context)
+        && !heap.is_static(context)
+        && heap.class(context) == cid::CONTEXT;
+    of_functions
+        && heap
+            .object(context)
+            .is_some_and(|o| o.len() == 2 && o.get(1) == Some((NO_VARIABLE, false)))
 }
 
 /// Whether no message carries object `h`.
