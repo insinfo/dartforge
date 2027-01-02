@@ -435,6 +435,8 @@ impl<'a> Engine<'a> {
 enum Site<'a> {
     /// An expression written with `const`, or the constant of a pattern.
     Expression(ExprId),
+    /// The operand of a relational pattern, or the key of a map pattern.
+    Operand(ExprId),
     /// A read of a constant variable: its initializer.
     Variable(VariableId),
     /// A local constant, by the offset of its name: its declaration or a read.
@@ -554,30 +556,31 @@ impl<'a> Roots<'_, 'a> {
 
     /// The root `e` of unit `u`.
     fn expression(&mut self, u: UnitId, e: ExprId, in_const: bool) {
-        self.copy(u, e, in_const, None, None);
+        let cx = Ctx::simple(u, self.m.program.unit(u).library);
+        self.copy(&cx, e, in_const, None, None);
     }
 
-    /// The root `e` of unit `u`, in the copy `copied`, whose error is at `at`.
+    /// The root `e` of the unit of `cx`, in the copy `copied`, whose error is at `at`.
     fn copy(
         &mut self,
-        u: UnitId,
+        cx: &Ctx,
         mut e: ExprId,
         in_const: bool,
         copied: Option<Copied>,
         at: Option<(UnitId, Span)>,
     ) {
+        let u = cx.unit;
         while let ExprKind::Parenthesized(x) = self.m.ast(u).expr(e).kind {
             e = x;
         }
         let at = at.unwrap_or((u, self.m.span(u, e)));
-        let cx = Ctx::simple(u, self.m.program.unit(u).library);
         let environment = Environment {
             copied,
             ..Environment::EMPTY
         };
         self.root(Some(Node::Expression(u, e, copied)), at, |m| {
             let before = m.set_environment(environment);
-            let r = m.evaluate(&cx, e, in_const);
+            let r = m.evaluate(cx, e, in_const);
             m.leave_environment(before);
             Some(r)
         });
@@ -830,7 +833,8 @@ impl<'a> Roots<'_, 'a> {
             application,
             constructor: f,
         });
-        self.copy(u, e, false, copied, at);
+        let cx = Ctx::simple(u, self.m.program.unit(u).library);
+        self.copy(&cx, e, false, copied, at);
     }
 
     fn constructor(&mut self, id: ast::MemberId, k: &'a ast::Constructor) {
@@ -958,6 +962,13 @@ impl<'a> Roots<'_, 'a> {
         let a = self.m.ast(u);
         match site {
             Site::Expression(e) => self.expression(u, e, true),
+            Site::Operand(e) => {
+                let cx = Ctx {
+                    of_pattern: true,
+                    ..Ctx::simple(u, self.m.program.unit(u).library)
+                };
+                self.copy(&cx, e, true, None, None);
+            }
             Site::Variable(v) => self.variable(v),
             Site::Local(offset) => {
                 let declared = self.m.declared_constant(u, offset);
@@ -1028,12 +1039,13 @@ fn sites<'a>(m: &Engine<'a>, u: UnitId) -> Vec<(Span, Site<'a>)> {
     }
     for p in &a.patterns {
         match &p.kind {
-            PatternKind::Constant(e) | PatternKind::Relational { value: e, .. } => {
-                sites.push((a.expr(*e).span, Site::Expression(*e)));
+            PatternKind::Constant(e) => sites.push((a.expr(*e).span, Site::Expression(*e))),
+            PatternKind::Relational { value: e, .. } => {
+                sites.push((a.expr(*e).span, Site::Operand(*e)));
             }
             PatternKind::Map { entries, .. } => {
                 let keys = entries.iter().map(|x| x.key);
-                sites.extend(keys.map(|e| (a.expr(e).span, Site::Expression(e))));
+                sites.extend(keys.map(|e| (a.expr(e).span, Site::Operand(e))));
             }
             _ => {}
         }

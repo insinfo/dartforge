@@ -14,6 +14,7 @@ pub mod exhaustiveness;
 pub mod graph;
 pub mod potential;
 mod replay;
+mod unevaluated;
 pub mod value;
 pub mod verifier;
 

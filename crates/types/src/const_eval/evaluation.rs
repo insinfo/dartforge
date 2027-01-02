@@ -153,34 +153,6 @@ pub struct Invalid {
     pub context: Vec<(UnitId, Span, String)>,
 }
 
-impl Invalid {
-    /// Whether the expression is a constant one whose evaluation fails: no error if it
-    /// is not evaluated (the other branch of a `?:`, the right of `false && …`).
-    fn of_evaluation(&self) -> bool {
-        self.at_the_node
-            || self.exception
-            || [
-                c::CONST_CONSTRUCTOR_FIELD_TYPE_MISMATCH,
-                c::CONST_CONSTRUCTOR_PARAM_TYPE_MISMATCH,
-                c::CONST_EVAL_ASSERTION_FAILURE,
-                c::CONST_EVAL_ASSERTION_FAILURE_WITH_MESSAGE,
-                c::CONST_EVAL_THROWS_EXCEPTION,
-                c::CONST_EVAL_THROWS_IDBZE,
-                c::CONST_EVAL_TYPE_BOOL,
-                c::CONST_EVAL_TYPE_BOOL_INT,
-                c::CONST_EVAL_TYPE_BOOL_NUM_STRING,
-                c::CONST_EVAL_TYPE_INT,
-                c::CONST_EVAL_TYPE_NUM,
-                c::CONST_EVAL_TYPE_NUM_STRING,
-                c::CONST_EVAL_TYPE_STRING,
-                c::CONST_SPREAD_EXPECTED_LIST_OR_SET,
-                c::CONST_SPREAD_EXPECTED_MAP,
-                c::NON_BOOL_CONDITION,
-            ]
-            .contains(&self.code)
-    }
-}
-
 /// `Constant`: a valid value or an error.
 #[derive(Clone, Debug)]
 pub enum Constant {
@@ -210,6 +182,9 @@ pub struct Ctx {
     /// The visitor's reporter is the `ConstantVerifier`'s (and not one that
     /// discards): the errors of `_valueOf` come out.
     pub report: bool,
+    /// The operand of a relational pattern or the key of a map pattern: for a compiler,
+    /// what is not evaluated in it may be any expression.
+    pub of_pattern: bool,
 }
 
 impl Ctx {
@@ -220,6 +195,7 @@ impl Ctx {
             lexical: None,
             types: None,
             report: false,
+            of_pattern: false,
         }
     }
 }
@@ -1425,13 +1401,13 @@ impl<'a> Engine<'a> {
                 }
                 match cond.as_bool() {
                     Some(true) => {
-                        if let Some(i) = self.not_potentially_constant(cx, *else_) {
+                        if let Some(i) = self.not_potentially_constant(cx, *else_, in_const) {
                             return i;
                         }
                         self.evaluate(cx, *then, in_const)
                     }
                     Some(false) => {
-                        if let Some(i) = self.not_potentially_constant(cx, *then) {
+                        if let Some(i) = self.not_potentially_constant(cx, *then, in_const) {
                             return i;
                         }
                         self.evaluate(cx, *else_, in_const)
@@ -1592,9 +1568,14 @@ impl<'a> Engine<'a> {
     /// `evaluateAndFormatErrorsInConstructorCall`: a runtime exception becomes
     /// `CONST_EVAL_THROWS_EXCEPTION` at the creation.
     pub fn format_constructor_error(&self, u: UnitId, e: ExprId, r: R) -> R {
+        self.error_of_creation(u, self.span(u, e), r)
+    }
+
+    /// [`Engine::format_constructor_error`] of the creation at `span`.
+    fn error_of_creation(&self, u: UnitId, span: Span, r: R) -> R {
         match r {
             Constant::Invalid(i) if i.exception => {
-                let mut n = self.error(u, self.span(u, e), c::CONST_EVAL_THROWS_EXCEPTION);
+                let mut n = self.error(u, span, c::CONST_EVAL_THROWS_EXCEPTION);
                 n.avoid_report = i.avoid_report;
                 // The exception's context, in the library's file
                 // (`library.source`), after those the error already had.
@@ -2301,13 +2282,11 @@ impl<'a> Engine<'a> {
             return Ok(Constant::Invalid(Box::new(i)));
         };
         match r {
-            Constant::Invalid(i)
-                if !self.table.for_compile
-                    || !i.of_evaluation()
-                    || self.not_potentially_constant(cx, e).is_some() =>
-            {
-                Err(i)
-            }
+            Constant::Invalid(i) if !self.table.for_compile => Err(i),
+            r @ Constant::Invalid(_) => match self.not_potentially_constant(cx, e, in_const) {
+                Some(Constant::Invalid(i)) => Err(i),
+                _ => Ok(r),
+            },
             r => Ok(r),
         }
     }
@@ -2366,7 +2345,7 @@ impl<'a> Engine<'a> {
                     Some(true)
                 };
                 if l.as_bool() == short_circuit
-                    && let Some(i) = self.not_potentially_constant(cx, right)
+                    && let Some(i) = self.not_potentially_constant(cx, right, in_const)
                 {
                     return i;
                 }
@@ -2419,7 +2398,7 @@ impl<'a> Engine<'a> {
             }
             BinaryOp::IfNull => {
                 if !l.state.is_null() {
-                    if let Some(i) = self.not_potentially_constant(cx, right) {
+                    if let Some(i) = self.not_potentially_constant(cx, right, in_const) {
                         return i;
                     }
                     if !self.table.for_compile || !self.may_be_null(&l) {
@@ -4270,6 +4249,14 @@ impl<'a> Engine<'a> {
     /// target class and explicit type substitution; an unavailable generic
     /// alias instantiation remains unknown.
     pub fn evaluate_annotation(&mut self, u: UnitId, m: &ast::Annotation) -> Option<Value> {
+        match self.annotation_result(u, m)? {
+            Constant::Value(v) => Some(v),
+            Constant::Invalid(_) => None,
+        }
+    }
+
+    /// [`Engine::evaluate_annotation`], with the error.
+    pub(super) fn annotation_result(&mut self, u: UnitId, m: &ast::Annotation) -> Option<Constant> {
         let lib = self.program.unit(u).library;
         if let Some(offset) = self
             .body
@@ -4282,10 +4269,7 @@ impl<'a> Engine<'a> {
                 return None;
             }
             let declared = self.declared_constant(u, offset)?;
-            return match self.declared_local_value(u, lib, declared) {
-                Constant::Value(value) => Some(value),
-                Constant::Invalid(_) => None,
-            };
+            return Some(self.declared_local_value(u, lib, declared));
         }
         // A static constant of the class that the annotated member is in.
         let units = &self.body.units;
@@ -4293,10 +4277,7 @@ impl<'a> Engine<'a> {
             .get(u.0 as usize)
             .map(|b| &b.metadata_member_constants);
         if let Some(&v) = constants.and_then(|c| c.get(&m.span.start)) {
-            return match self.variable_value(v)? {
-                Constant::Value(value) => Some(value),
-                Constant::Invalid(_) => None,
-            };
+            return self.variable_value(v);
         }
         let cx = Ctx::simple(u, lib);
         let names: Vec<SymbolId> = m.name.iter().map(|n| n.sym).collect();
@@ -4392,10 +4373,8 @@ impl<'a> Engine<'a> {
                     if !primary.const_ {
                         return None;
                     }
-                    return match self.primary_value(&cx, c, typ, args, true) {
-                        Constant::Value(v) => Some(v),
-                        Constant::Invalid(_) => None,
-                    };
+                    let r = self.primary_value(&cx, c, typ, args, true);
+                    return Some(self.error_of_creation(u, m.span, r));
                 }
                 let the_key = mem
                     .filter(|name| self.interner.resolve(*name) != "new")
@@ -4405,24 +4384,13 @@ impl<'a> Engine<'a> {
                     unit: u,
                     span: m.span,
                 };
-                match self.evaluate_call(
-                    &cx,
-                    error,
-                    (f, typ),
-                    &CallArguments::Ast(args),
-                    None,
-                    true,
-                ) {
-                    Constant::Value(v) => Some(v),
-                    Constant::Invalid(_) => None,
-                }
+                let arguments = CallArguments::Ast(args);
+                let r = self.evaluate_call(&cx, error, (f, typ), &arguments, None, true);
+                Some(self.error_of_creation(u, m.span, r))
             }
             (Element::Class(c), None) => {
                 let v = self.static_variable_member(c, mem?)?;
-                match self.variable_value(v)? {
-                    Constant::Value(x) => Some(x),
-                    Constant::Invalid(_) => None,
-                }
+                self.variable_value(v)
             }
             (Element::Extension(x), None) => {
                 let name = mem?;
@@ -4430,22 +4398,13 @@ impl<'a> Engine<'a> {
                     let v = self.program.variable(*v);
                     v.name == name && v.static_
                 })?;
-                match self.variable_value(v)? {
-                    Constant::Value(x) => Some(x),
-                    Constant::Invalid(_) => None,
-                }
+                self.variable_value(v)
             }
-            (Element::Variable(v), None) => match self.variable_value(v)? {
-                Constant::Value(x) => Some(x),
-                Constant::Invalid(_) => None,
-            },
+            (Element::Variable(v), None) => self.variable_value(v),
             (Element::Function(g), None) => {
                 // Reading a top-level variable through the synthetic getter.
                 let v = self.program.function(g).variable?;
-                match self.variable_value(v)? {
-                    Constant::Value(x) => Some(x),
-                    Constant::Invalid(_) => None,
-                }
+                self.variable_value(v)
             }
             _ => None,
         }
@@ -4637,7 +4596,7 @@ impl<'a> Engine<'a> {
         // or field constant that has a collection `for`, a function expression, a
         // pattern assignment or a `switch` expression becomes a synthetic
         // identifier; the `evaluationResult` is invalid, at the initializer.
-        if self.not_serializable(unit_id, init) {
+        if !self.table.for_compile && self.not_serializable(unit_id, init) {
             let r = Constant::Invalid(Box::new(self.error(
                 unit_id,
                 self.span(unit_id, init),
@@ -5058,11 +5017,12 @@ impl<'a> Engine<'a> {
 
     /// `_reportNotPotentialConstants`: the first node that is not potentially
     /// constant, as `INVALID_CONSTANT`.
-    fn not_potentially_constant(&self, cx: &Ctx, e: ExprId) -> Option<R> {
-        let lib_nnbd = true;
-        let _ = lib_nnbd;
+    fn not_potentially_constant(&self, cx: &Ctx, e: ExprId, in_const: bool) -> Option<R> {
+        if cx.of_pattern && self.table.for_compile {
+            return None;
+        }
         let mut nodes = Vec::new();
-        super::potential::the_collect(self, cx, e, &mut nodes);
+        super::potential::the_collect(self, cx, e, in_const, &mut nodes);
         let n = nodes.first()?;
         Some(Constant::Invalid(Box::new(self.error(
             cx.unit,
@@ -5865,6 +5825,7 @@ impl<'a> Engine<'a> {
             }
         };
         let mut the_fields: Vec<(Field, Value)> = Vec::new();
+        let mut with_parameters: Vec<(VariableId, UnitId, ExprId)> = Vec::new();
         // `_checkFields`: `final` fields with an initializer in the declaration.
         let fields = self.program.class(k).fields.clone();
         for v in fields {
@@ -5888,8 +5849,15 @@ impl<'a> Engine<'a> {
                 _ => None,
             };
             let Some((fu, fx)) = has_init else { continue };
-            let Some(Constant::Value(x)) = self.variable_value(v) else {
-                continue;
+            let x = match self.variable_value(v) {
+                Some(Constant::Value(x)) => x,
+                // For a compiler it is an error of who creates the object, unless it reads
+                // the parameters of a primary constructor.
+                Some(Constant::Invalid(_)) if self.table.for_compile && self.inferred_(fu) => {
+                    with_parameters.push((v, fu, fx));
+                    continue;
+                }
+                _ => continue,
             };
             let declared = self.outline.variables[v.0 as usize]
                 .declared_type
@@ -5922,6 +5890,10 @@ impl<'a> Engine<'a> {
         }
         // `_checkParameters`.
         let FunctionRef::Constructor { unit: cu, member } = self.program.function(f).node else {
+            if !with_parameters.is_empty() {
+                let code = c::CONST_EVAL_THROWS_EXCEPTION;
+                return Constant::Invalid(Box::new(self.error(error.unit, error.span, code)));
+            }
             // Synthetic constructor: no parameters or initializers.
             let g = self.complete_generator(
                 error,
@@ -6038,6 +6010,36 @@ impl<'a> Engine<'a> {
                 }
             }
             lexical.insert(the_name.sym, the_value);
+        }
+        // The object of a redirecting constructor is made by the other one.
+        let redirects = (ctor.initializers.iter())
+            .any(|init| matches!(init, ast::Initializer::Redirect { .. }));
+        if redirects {
+            with_parameters.clear();
+        }
+        for (v, unit, e) in with_parameters {
+            let cx = Ctx {
+                unit,
+                lib,
+                lexical: Some(Rc::new(lexical.clone())),
+                types: Some(Rc::new(types_map.clone())),
+                report: false,
+                of_pattern: false,
+            };
+            let field = &self.outline.variables[v.0 as usize];
+            let field_type = (field.declared_type.or(field.inferred)).unwrap_or(self.core.dynamic_);
+            let field_type = subst(self, field_type);
+            match self.evaluate(&cx, e, false) {
+                Constant::Value(x) if self.matches_type(&x, field_type) => {
+                    let x = self.expected(x, field_type);
+                    let name = self.program.variable(v).name;
+                    the_fields.push((Field::MemberName(name), x));
+                }
+                _ => {
+                    let code = c::CONST_EVAL_THROWS_EXCEPTION;
+                    return Constant::Invalid(Box::new(self.error(error.unit, error.span, code)));
+                }
+            }
         }
         // `super.x` parameters: implicit arguments of the super call.
         let mut implicit_supers: (Vec<Value>, Vec<(SymbolId, Value)>) = (Vec::new(), Vec::new());
@@ -6165,6 +6167,7 @@ impl<'a> Engine<'a> {
             lexical: Some(lexical.clone()),
             types: Some(types.clone()),
             report: false,
+            of_pattern: false,
         };
         let mut super_name: Option<SymbolId> = None;
         let mut super_args: Option<(UnitId, Vec<ast::Argument>)> = None;

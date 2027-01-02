@@ -1,0 +1,77 @@
+# Programs with syntax that Dart 3.6.2 does not have, and what the CFE of 3.14.5 says of
+# them, for `tests/rejection.rs`. The verdicts are written as in `cfe_3_6_2.txt`.
+=== accepted
+class const P(int x) { final int y = 2 ~/ x; final Object z = x > 1 ? x : 'a'.isEmpty; }
+const p = P(2);
+class const Q(dynamic x) { final int y = x; }
+const q = Q(3);
+enum const E(int x) { a(1), b(2); final int y = 4 ~/ x; }
+class const R<T>(T x) { final List<Object?> y = const []; final bool b = x is T; final bool c = x is int; }
+const r = R<num>(3);
+void main() => print([p.y, p.z, q.y, E.b.y, r.b, r.c, identical(p, const P(2)), identical(p, const P(1 + 1))]);
+=== every 2 4 5 6 8 9
+class const P(int x) { final int y = 2 ~/ x; }
+const p = P(0);
+class const Q(dynamic x) { final int y = x; }
+const q = Q('a');
+enum const E(int x) { a(0); final int y = 4 ~/ x; }
+class const S(int x) { final Object y = fn(x); }
+int fn(int x) => x;
+class const V(int x) { final Object y = [x]; }
+class const W(int x) { final Object y = x.isEven; }
+void main() => print(1);
+=== accepted
+enum E { a, b; static E sv = a; static E get sg => a; static E sm() => a; static const sc = b; }
+class C { const C([this.v = 0]); C.plain() : v = 0; const C.named(this.v); factory C.f() => C(); final int v; static C sv = C(); static C sm() => C(); }
+const dynamic d = 'a';
+const E a1 = true ? .a : .b;
+const E a2 = true ? .a : .sv;
+const E a3 = true ? .a : .sg;
+const E a4 = true ? .a : .sm();
+const E a5 = true ? .a : .sc;
+const C b1 = true ? .named(1) : .new();
+const C b4 = true ? .named(1) : .sv;
+const C b5 = true ? .named(1) : .sm();
+const C b6 = true ? .named(1) : .named(d);
+void c1([C x = true ? const .named(1) : .named(1)]) {}
+void c2([C x = true ? const .named(1) : const .named(1)]) {}
+void c3([C x = true ? const .named(1) : .sv]) {}
+class F { const F(); final C x = true ? const .named(1) : .named(1); }
+class G { const G(); final C x = .named(1); }
+class H { const H(int p) : x = true ? const .named(1) : .named(p); final C x; }
+void main() {}
+=== every 4 5 6
+enum E { a, b; static E sv = a; static E get sg => a; static E sm() => a; static const sc = b; }
+class C { const C([this.v = 0]); C.plain() : v = 0; const C.named(this.v); factory C.f() => C(); final int v; static C sv = C(); static C sm() => C(); }
+const dynamic d = 'a';
+const C b2 = true ? .named(1) : .plain();
+const C b3 = true ? .named(1) : .f();
+const C b7 = true ? .named(1) : const .plain();
+void main() {}
+=== accepted
+class C { const C([this.v = 0]); C.plain() : v = 0; const C.named(this.v); final int v; static C sm(int a) => C(); }
+int fn(int x) => x;
+void c2([C x = true ? const .named(1) : .plain()]) {}
+void c3([C x = true ? const .named(1) : .sm(1)]) {}
+class G { const G(); final C x = .named(1); }
+class J { const J(); final C x = .plain(); }
+class K { const K(int p) : x = .named(p); final C x; }
+class M { const M(int p) : x = .plain(); final C x; }
+void main() {}
+=== every 3 4 5
+class C { const C([this.v = 0]); C.plain() : v = 0; const C.named(this.v); final int v; static C sm(int a) => C(); }
+int fn(int x) => x;
+void c1([C x = .named(1)]) {}
+void c4([C x = true ? const .named(1) : .sm(fn(1))]) {}
+void c5([C x = .plain()]) {}
+void main() {}
+=== refused 2
+class C { const C.named(this.v); final int v; }
+class I { const I(); final C x = .named(1); }
+const i = I();
+void main() {}
+=== refused 2
+class C { const C.named(this.v); final int v; }
+class L { const L(int p) : x = .named(p); final C x; }
+const l = L(1);
+void main() {}

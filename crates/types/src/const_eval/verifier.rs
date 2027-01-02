@@ -92,6 +92,19 @@ struct Verifier<'m, 'a> {
     /// initializer of an instance field of a class with a `const` generative
     /// constructor (a constant expression without a constant context).
     in_constant_expression: bool,
+    evaluated: Evaluated,
+}
+
+/// What is evaluated of the expression that is being verified.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Evaluated {
+    /// Each constant inside, on its own. Always so for the analyzer.
+    Apart,
+    /// The whole, which is one constant: a compiler evaluates it from its root.
+    Whole,
+    /// Nothing: a part of such a constant that the evaluation does not reach. It has no
+    /// error of evaluation, and [`super::unevaluated`] says what it may not have.
+    Never,
 }
 
 /// The errors that the `_ConstantAnalysisErrorListener` of the analyzer
@@ -174,6 +187,7 @@ pub fn creation_can_be_const(
         the_default_values: HashMap::new(),
         key_values: HashMap::new(),
         in_constant_expression: false,
+        evaluated: Evaluated::Apart,
     };
     v.constant_creation(a, e, args_list);
     !v.output.iter().any(|(_, d)| {
@@ -202,6 +216,7 @@ fn standalone_verifier<'v, 'm>(
         the_default_values: HashMap::new(),
         key_values: HashMap::new(),
         in_constant_expression: false,
+        evaluated: Evaluated::Apart,
     }
 }
 
@@ -355,6 +370,7 @@ pub(super) fn verify_without_graph(
         the_default_values: HashMap::new(),
         key_values: HashMap::new(),
         in_constant_expression: false,
+        evaluated: Evaluated::Apart,
     };
     for &u in &program.library(lib).units {
         if program.unit(u).role == dartforge_elements::model::UnitRole::Patch {
@@ -589,7 +605,7 @@ impl Verifier<'_, '_> {
         // `super.visitAnnotation`: the creations and the literals inside.
         let a = self.m.ast(self.unit);
         for x in args.args.iter() {
-            self.expr(a, x.value, true);
+            self.constant(a, x.value, true);
         }
         let cls = match el {
             dartforge_elements::model::Element::Class(c) => c,
@@ -620,8 +636,16 @@ impl Verifier<'_, '_> {
         if name.and_then(|n| self.const_constructor(cls, n)) != Some(true) {
             return;
         }
+        let before = self.output.len();
         for x in args.args.iter() {
             self.evaluate_and_report(x.value, true, c::CONST_WITH_NON_CONSTANT_ARGUMENT);
+        }
+        // The analyzer looks only at the arguments; the compilers create the object.
+        if self.m.table.for_compile
+            && self.output.len() == before
+            && let Some(Constant::Invalid(i)) = self.m.annotation_result(self.unit, m)
+        {
+            self.report_invalid(&i, Some(c::CONST_EVAL_THROWS_EXCEPTION));
         }
     }
 
@@ -676,7 +700,20 @@ impl Verifier<'_, '_> {
     /// `_evaluateAndReportError`.
     fn evaluate_and_report(&mut self, e: ExprId, in_const: bool, the_pattern: Code) -> Constant {
         let cx = self.cx();
-        let r = self.m.evaluate(&cx, e, in_const);
+        self.evaluate_in(&cx, e, in_const, the_pattern)
+    }
+
+    /// The same for the operand of a relational pattern or the key of a map pattern.
+    fn evaluate_operand(&mut self, e: ExprId, the_pattern: Code) -> Constant {
+        let cx = Ctx {
+            of_pattern: true,
+            ..self.cx()
+        };
+        self.evaluate_in(&cx, e, false, the_pattern)
+    }
+
+    fn evaluate_in(&mut self, cx: &Ctx, e: ExprId, in_const: bool, the_pattern: Code) -> Constant {
+        let r = self.m.evaluate(cx, e, in_const);
         if let Constant::Invalid(i) = &r {
             let i = (**i).clone();
             self.report_invalid(&i, Some(the_pattern));
@@ -692,7 +729,7 @@ impl Verifier<'_, '_> {
             DeclKind::Variables(l) => {
                 for (i, var) in l.variables.iter().enumerate() {
                     if let Some(init) = var.initializer {
-                        self.expr(a, init, l.const_);
+                        self.initializer(a, init, l.const_);
                         if l.const_
                             && let Some(&v) = self.top.get(&(self.unit, d, i))
                         {
@@ -714,7 +751,7 @@ impl Verifier<'_, '_> {
                 for (i, cst) in k.constants.iter().enumerate() {
                     if let Some(args) = &cst.arguments {
                         for arg in args.args.iter() {
-                            self.expr(a, arg.value, true);
+                            self.constant(a, arg.value, true);
                         }
                         // `visitEnumConstantDeclaration`: `_validateConstantArguments`.
                         for arg in args.args.iter() {
@@ -740,6 +777,94 @@ impl Verifier<'_, '_> {
             DeclKind::Extension(k) => self.members(a, &k.members),
             DeclKind::ExtensionType(k) => self.members(a, &k.members),
             DeclKind::Typedef(_) => {}
+        }
+    }
+
+    /// The initializer of a variable.
+    fn initializer(&mut self, a: &ast::Ast, e: ExprId, const_: bool) {
+        if const_ {
+            self.constant(a, e, true);
+        } else {
+            self.expr(a, e, false);
+        }
+    }
+
+    /// [`Verifier::expr`] of a constant that is evaluated as a whole.
+    fn constant(&mut self, a: &ast::Ast, e: ExprId, in_const: bool) {
+        let before = self.evaluated;
+        if self.m.table.for_compile {
+            self.evaluated = Evaluated::Whole;
+        }
+        self.expr(a, e, in_const);
+        self.evaluated = before;
+    }
+
+    /// Whether the creation or the literal `e`, in running code or in a constant pattern,
+    /// is a constant that is evaluated as a whole.
+    fn starts_a_constant(&self, a: &ast::Ast, e: ExprId, in_const: bool) -> bool {
+        match &a.expr(e).kind {
+            ExprKind::InstanceCreation { keyword, .. } => match keyword {
+                Some(keyword) => *keyword == ast::CreationKeyword::Const,
+                None => in_const,
+            },
+            ExprKind::Call { target, .. } => self.creates_a_constant(a, e, *target, in_const),
+            ExprKind::List { const_, .. }
+            | ExprKind::SetOrMap { const_, .. }
+            | ExprKind::Record { const_, .. } => *const_ || in_const,
+            _ => false,
+        }
+    }
+
+    /// The call `e` of `target` is a constant creation: in a constant context, or
+    /// `const .id(…)`, which is one out of it too
+    /// (`visitDotShorthandConstructorInvocation`).
+    fn creates_a_constant(&self, a: &ast::Ast, e: ExprId, target: ExprId, in_const: bool) -> bool {
+        let const_shorthand = matches!(
+            a.expr(target).kind,
+            ExprKind::DotShorthand { const_: true, .. }
+        );
+        let u = self.unit;
+        (in_const || const_shorthand)
+            && (matches!(self.m.resolved(u, e), Some(Resolved::Constructor(_)))
+                || self.m.forwarded_call(u, e, target).is_some()
+                || self.m.called_extension_primary(u, target).is_some())
+    }
+
+    /// The part `x` of a constant, which the evaluation reaches or not.
+    fn part(&mut self, a: &ast::Ast, x: ExprId, in_const: bool, reached: bool) {
+        let before = self.evaluated;
+        if !reached {
+            self.evaluated = Evaluated::Never;
+        }
+        self.expr(a, x, in_const);
+        self.evaluated = before;
+    }
+
+    /// Whether the evaluation reaches the two parts that `condition` chooses from. Out of
+    /// a constant each one may have constants of its own.
+    fn chosen(&mut self, condition: ExprId, in_const: bool) -> (bool, bool) {
+        if self.evaluated != Evaluated::Whole {
+            return (true, true);
+        }
+        let cx = self.cx();
+        let value = self.m.evaluate(&cx, condition, in_const);
+        match value.value().and_then(|v| v.as_bool()) {
+            Some(yes) => (yes, !yes),
+            None => (false, false),
+        }
+    }
+
+    /// Whether the evaluation reaches the right of the operator `op` after `left`.
+    fn goes_on(&mut self, op: ast::BinaryOp, left: ExprId, in_const: bool) -> bool {
+        match op {
+            ast::BinaryOp::And => self.chosen(left, in_const).0,
+            ast::BinaryOp::Or => self.chosen(left, in_const).1,
+            ast::BinaryOp::IfNull if self.evaluated == Evaluated::Whole => {
+                let cx = self.cx();
+                let value = self.m.evaluate(&cx, left, in_const);
+                value.value().is_some_and(|v| v.state.is_null())
+            }
+            _ => true,
         }
     }
 
@@ -776,9 +901,10 @@ impl Verifier<'_, '_> {
                                 });
                         let before =
                             std::mem::replace(&mut self.in_constant_expression, const_class);
-                        self.expr(a, init, l.const_);
+                        self.initializer(a, init, l.const_);
                         self.in_constant_expression = before;
-                        if !(l.const_ || l.final_) {
+                        // A compiler evaluates the field of an object with the object.
+                        if !(l.const_ || l.final_ && !self.m.table.for_compile) {
                             continue;
                         }
                         // A class with a primary constructor (3.13.4): a field whose
@@ -1085,13 +1211,30 @@ impl Verifier<'_, '_> {
                 }
             };
             for x in exprs {
-                let mut nodes = Vec::new();
-                super::potential::collect_into(self.m, &cx, x, true, false, &mut nodes);
+                let nodes = if self.m.table.for_compile {
+                    self.refused_part(x, true)
+                } else {
+                    let mut nodes = Vec::new();
+                    super::potential::collect_into(self.m, &cx, x, true, false, &mut nodes);
+                    nodes
+                };
                 for n in nodes {
                     self.report(c::INVALID_CONSTANT, n, Vec::new());
                 }
             }
         }
+    }
+
+    /// What a compiler refuses in `e`, the initializer of a field or a part of those of a
+    /// `const` constructor, before any object is created. The constants written in it
+    /// with `const` are verified where they are.
+    fn refused_part(&self, e: ExprId, constructor: bool) -> Vec<Span> {
+        let place = super::unevaluated::Place {
+            constructor,
+            in_const: false,
+            apart: true,
+        };
+        super::unevaluated::refused(self.m, self.unit, e, place)
     }
 
     fn constructor(&mut self, a: &ast::Ast, mid: ast::MemberId, k: &ast::Constructor) {
@@ -1191,7 +1334,9 @@ impl Verifier<'_, '_> {
                     continue;
                 };
                 let cx = self.cx();
-                let invalid = if primary {
+                let invalid = if self.m.table.for_compile {
+                    !self.refused_part(init, primary).is_empty()
+                } else if primary {
                     let mut nodes = Vec::new();
                     super::potential::collect_into(self.m, &cx, init, true, false, &mut nodes);
                     !nodes.is_empty()
@@ -1279,7 +1424,7 @@ impl Verifier<'_, '_> {
         for p in ps {
             let Some(d) = p.default_value else { continue };
             let before = std::mem::replace(&mut self.in_constant_expression, true);
-            self.expr(a, d, false);
+            self.constant(a, d, false);
             self.in_constant_expression = before;
             // `defaultValue.typeOrThrow is InvalidType` (3.6.2
             // `constant_verifier.dart:825-826`): the error was already reported
@@ -1310,7 +1455,7 @@ impl Verifier<'_, '_> {
             let Some(init) = var.initializer else {
                 continue;
             };
-            self.expr(a, init, list.const_);
+            self.initializer(a, init, list.const_);
             if list.const_
                 && let Constant::Invalid(x) =
                     (self.m).declared_local_value(self.unit, self.lib, var.into())
@@ -1748,11 +1893,7 @@ impl Verifier<'_, '_> {
             }
             PatternKind::Relational { value, .. } => {
                 self.expr(a, *value, false);
-                self.evaluate_and_report(
-                    *value,
-                    false,
-                    c::NON_CONSTANT_RELATIONAL_PATTERN_EXPRESSION,
-                );
+                self.evaluate_operand(*value, c::NON_CONSTANT_RELATIONAL_PATTERN_EXPRESSION);
             }
             PatternKind::Or(x, y) | PatternKind::And(x, y) => {
                 self.pattern(a, *x);
@@ -1787,8 +1928,11 @@ impl Verifier<'_, '_> {
                 let mut the_repeated: Vec<(Span, Span)> = Vec::new();
                 for en in entries.iter() {
                     self.pattern(a, en.value);
+                    if compile {
+                        self.expr(a, en.key, false);
+                    }
                     if let Constant::Value(v) =
-                        self.evaluate_and_report(en.key, false, c::NON_CONSTANT_MAP_PATTERN_KEY)
+                        self.evaluate_operand(en.key, c::NON_CONSTANT_MAP_PATTERN_KEY)
                     {
                         let known = !(v.actually_unknown()
                             || matches!(v.state, InstanceState::Null { invalid: true }));
@@ -1837,6 +1981,29 @@ impl Verifier<'_, '_> {
     // -- Expressions --------------------------------------------------------------
 
     fn expr(&mut self, a: &ast::Ast, e: ExprId, in_const: bool) {
+        let before = self.evaluated;
+        if self.m.table.for_compile
+            && before == Evaluated::Apart
+            && self.starts_a_constant(a, e, in_const)
+        {
+            self.evaluated = Evaluated::Whole;
+            // In a constant pattern a record is one too, without its `const`.
+            if let ExprKind::Record {
+                const_: false,
+                positional,
+                named,
+            } = &a.expr(e).kind
+            {
+                for x in positional.iter().chain(named.iter().map(|(_, x)| x)) {
+                    self.evaluate_and_report(*x, true, c::NON_CONSTANT_RECORD_FIELD);
+                }
+            }
+        }
+        self.parts(a, e, in_const);
+        self.evaluated = before;
+    }
+
+    fn parts(&mut self, a: &ast::Ast, e: ExprId, in_const: bool) {
         let u = self.unit;
         match &a.expr(e).kind {
             ExprKind::InstanceCreation {
@@ -1876,17 +2043,7 @@ impl Verifier<'_, '_> {
                 }
             }
             ExprKind::Call { target, arguments } => {
-                // `const .id(…)` is a constant creation outside a constant
-                // context too (`visitDotShorthandConstructorInvocation`).
-                let const_shorthand = matches!(
-                    a.expr(*target).kind,
-                    ExprKind::DotShorthand { const_: true, .. }
-                );
-                if (in_const || const_shorthand)
-                    && (matches!(self.m.resolved(u, e), Some(Resolved::Constructor(_)))
-                        || self.m.forwarded_call(u, e, *target).is_some()
-                        || self.m.called_extension_primary(u, *target).is_some())
-                {
+                if self.creates_a_constant(a, e, *target, in_const) {
                     // The `NamedType` of the creation without `new`: the call's type
                     // arguments or those of the `C<T>` before `.the_name`.
                     let mut written_ones: Vec<ast::TypeId> = arguments.type_args.to_vec();
@@ -1931,7 +2088,7 @@ impl Verifier<'_, '_> {
                         self.const_type_argument(a, x, c::INVALID_TYPE_ARGUMENT_IN_CONST_LIST);
                     }
                 }
-                if c {
+                if c && self.evaluated != Evaluated::Never {
                     let typ = self.m.the_static(u, e);
                     let element = match self.m.table.get(typ) {
                         Type::Interface { args, .. } if args.len() == 1 => args[0],
@@ -1984,7 +2141,9 @@ impl Verifier<'_, '_> {
                     } else {
                         None
                     };
-                    if let Some(tl) = tl {
+                    if let Some(tl) = tl
+                        && self.evaluated != Evaluated::Never
+                    {
                         let mut lv = Literal {
                             ty: tl,
                             the_unique: Vec::new(),
@@ -2023,7 +2182,7 @@ impl Verifier<'_, '_> {
                 for x in positional.iter().chain(named.iter().map(|(_, x)| x)) {
                     self.expr(a, *x, c);
                 }
-                if *const_ {
+                if *const_ && self.evaluated != Evaluated::Never {
                     for x in positional.iter().chain(named.iter().map(|(_, x)| x)) {
                         self.evaluate_and_report(*x, true, c::NON_CONSTANT_RECORD_FIELD);
                     }
@@ -2084,9 +2243,10 @@ impl Verifier<'_, '_> {
                 self.expr(a, *target, in_const)
             }
             ExprKind::Unary { operand, .. } => self.expr(a, *operand, in_const),
-            ExprKind::Binary { left, right, .. } => {
+            ExprKind::Binary { op, left, right } => {
                 self.expr(a, *left, in_const);
-                self.expr(a, *right, in_const);
+                let reached = self.goes_on(*op, *left, in_const);
+                self.part(a, *right, in_const, reached);
             }
             ExprKind::Conditional {
                 condition,
@@ -2094,8 +2254,9 @@ impl Verifier<'_, '_> {
                 else_,
             } => {
                 self.expr(a, *condition, in_const);
-                self.expr(a, *then, in_const);
-                self.expr(a, *else_, in_const);
+                let (yes, no) = self.chosen(*condition, in_const);
+                self.part(a, *then, in_const, yes);
+                self.part(a, *else_, in_const, no);
             }
             ExprKind::Is { value, ty, .. } | ExprKind::As { value, ty } => {
                 // `visitGenericFunctionType` under `is`/`as` in a constant
@@ -2124,7 +2285,9 @@ impl Verifier<'_, '_> {
             ExprKind::Switch { value, cases } => {
                 self.expr(a, *value, in_const);
                 for case in cases.iter() {
+                    let before = std::mem::replace(&mut self.evaluated, Evaluated::Apart);
                     self.pattern(a, case.pattern);
+                    self.evaluated = before;
                     if let Some(g) = case.guard {
                         self.expr(a, g, false);
                     }
@@ -2321,10 +2484,17 @@ impl Verifier<'_, '_> {
                 if let Some(g) = guard {
                     self.expr(a, *g, in_const);
                 }
+                let (yes, no) = self.chosen(*condition, in_const);
+                let before = self.evaluated;
+                if !yes {
+                    self.evaluated = Evaluated::Never;
+                }
                 self.child_element(a, then, in_const);
+                self.evaluated = if no { before } else { Evaluated::Never };
                 if let Some(x) = else_ {
                     self.child_element(a, x, in_const);
                 }
+                self.evaluated = before;
             }
             CollectionElement::For {
                 init,
@@ -2353,6 +2523,12 @@ impl Verifier<'_, '_> {
     /// reports (with the real reporter: unresolved arguments too); with a value,
     /// continues into the arguments.
     fn constant_creation(&mut self, a: &ast::Ast, e: ExprId, arguments: &ast::Arguments) {
+        if self.evaluated == Evaluated::Never {
+            for x in arguments.args.iter() {
+                self.expr(a, x.value, true);
+            }
+            return;
+        }
         let cx = Ctx {
             report: true,
             ..self.cx()

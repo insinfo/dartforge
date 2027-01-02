@@ -13,6 +13,7 @@
 //! `rejection/cfe_3_14_5.txt` has the verdicts that change with the libraries of
 //! 3.14.5 (`DARTFORGE_SDK_LIB_3_14`), the front end that goes with them, and
 //! `rejection/interop_3_14_5.txt` those of the interop rules.
+//! `rejection/newer_syntax_3_14_5.txt` has the programs whose syntax 3.6.2 does not have.
 
 use dartforge_elements::model::LibraryId;
 use dartforge_elements::sdk::SdkLayout;
@@ -270,6 +271,12 @@ fn with_a_large_stack<T: Send + 'static>(test: impl FnOnce() -> T + Send + 'stat
 fn what_the_specification_forbids_is_refused() {
     let text = include_str!("rejection/specification.txt");
     assert!(with_a_large_stack(move || check(text, &default_sdk(), "")) >= 6);
+}
+
+#[test]
+fn the_verdicts_on_newer_syntax_are_the_cfes() {
+    let text = include_str!("rejection/newer_syntax_3_14_5.txt");
+    assert!(with_a_large_stack(move || check(text, &default_sdk(), "")) >= 8);
 }
 
 #[test]

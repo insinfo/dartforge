@@ -11,8 +11,10 @@ use dartforge_frontend::ast::{self, CollectionElement, ExprId, ExprKind, UnaryOp
 /// Where the constructor's parameters count as constants: inside the
 /// initializers of a `const` constructor (the evaluator's lexical
 /// environment, or the verification of the initializers).
-pub fn the_collect(m: &Engine<'_>, cx: &Ctx, e: ExprId, nodes: &mut Vec<Span>) {
-    collect_into(m, cx, e, cx.lexical.is_some(), true, nodes);
+pub fn the_collect(m: &Engine<'_>, cx: &Ctx, e: ExprId, in_const: bool, nodes: &mut Vec<Span>) {
+    // The analyzer does not say that a default value is not in a constant context.
+    let in_const = in_const || !m.table.for_compile;
+    collect_into(m, cx, e, cx.lexical.is_some(), in_const, nodes);
 }
 
 /// Like [`the_collect`], saying whether the parameters count and whether the
@@ -26,6 +28,15 @@ pub fn collect_into(
     nodes: &mut Vec<Span>,
 ) {
     let u = cx.unit;
+    if m.table.for_compile {
+        let place = super::unevaluated::Place {
+            constructor: params_list,
+            in_const,
+            apart: false,
+        };
+        nodes.extend(super::unevaluated::refused(m, u, e, place));
+        return;
+    }
     let a = m.ast(u);
     let span = a.expr(e).span;
     match &a.expr(e).kind {
@@ -129,9 +140,7 @@ pub fn collect_into(
             collect_into(m, cx, *right, params_list, in_const, nodes);
         }
         ExprKind::Unary { op, operand } => {
-            if matches!(op, UnaryOp::Not | UnaryOp::Neg | UnaryOp::BitNot)
-                || *op == UnaryOp::NullAssert && m.table.for_compile
-            {
+            if matches!(op, UnaryOp::Not | UnaryOp::Neg | UnaryOp::BitNot) {
                 collect_into(m, cx, *operand, params_list, in_const, nodes);
             } else {
                 nodes.push(span);
@@ -147,11 +156,6 @@ pub fn collect_into(
             collect_into(m, cx, *else_, params_list, in_const, nodes);
         }
         ExprKind::Property { target, name, .. } => {
-            // What the CFE evaluates besides (see `Engine::property`).
-            if m.is_cfe_access(u, e) {
-                collect_into(m, cx, *target, params_list, in_const, nodes);
-                return;
-            }
             if m.behind_deferred_prefix(u, e) && !m.analyzer_ignores_prefix(u, e) {
                 nodes.push(span);
                 return;
@@ -459,9 +463,8 @@ fn identifier(m: &Engine<'_>, cx: &Ctx, e: ExprId, params_list: bool, nodes: &mu
         Some(Resolved::Element(Element::Class(_) | Element::Typedef(_))) => {}
         Some(Resolved::TypeParameter(_)) => {}
         Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. }) => {}
-        // `dynamic` and `Never` are constant type literals. The 3.6.2 analyzer refuses
-        // them here (`const C([this.x = dynamic])`); the CFE does not.
-        None if m.table.for_compile && m.core_type_literal(u, e).is_some() => {}
+        // `dynamic` and `Never` are constant type literals, but the 3.6.2 analyzer
+        // refuses them here (`const C([this.x = dynamic])`).
         _ => nodes.push(span),
     }
 }
