@@ -560,7 +560,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     return self.call_function_value(v, &evaluated);
                 }
                 let evaluated = self.evaluate_args(ast, &arguments.args);
-                return self.call_super_method(method_name.sym, &evaluated, expr.span);
+                let site = Some((expr_id, arguments));
+                return self.call_super_method(method_name.sym, &evaluated, site, expr.span);
             }
 
             let recv_op = self.lower_target(ast, *inner_target);
@@ -692,7 +693,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             && let Some(call) = self.ctx.interner.lookup("call")
         {
             let evaluated = self.evaluate_args(ast, &arguments.args);
-            return self.call_super_method(call, &evaluated, expr.span);
+            let site = Some((expr_id, arguments));
+            return self.call_super_method(call, &evaluated, site, expr.span);
         }
         // Any other expression as the target (`f()()`, m['k']!(x),
         // (closure)(x)): its value is called (P1).

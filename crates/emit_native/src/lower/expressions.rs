@@ -1256,7 +1256,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 {
                     let name = super::dispatch::unary_operator(*op);
                     let r = match self.ctx.interner.lookup(name) {
-                        Some(sym) => self.call_super_method(sym, &[], expr.span),
+                        Some(sym) => self.call_super_method(sym, &[], None, expr.span),
                         None => self.unsupported(&format!("`super.{name}`"), expr.span),
                     };
                     let repr = self.expression_repr(expr_id).unwrap_or(Type::Ref);
@@ -1685,7 +1685,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let Some(name_str) = self.ctx.interner.lookup("[]") else {
                     return self.unsupported("`super[]` without an operator", expr.span);
                 };
-                let r = self.call_super_method(name_str, &[(None, i)], expr.span);
+                let r = self.call_super_method(name_str, &[(None, i)], None, expr.span);
                 let repr = self.expression_repr(expr_id).unwrap_or(Type::Ref);
                 self.coerce(r, repr)
             }

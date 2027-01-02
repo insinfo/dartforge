@@ -1769,6 +1769,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // (`T extends Object` against `dynamic` or `void`): inference resolves
         // it to the bound, which the top does not satisfy.
         for (i, found) in found_items.iter_mut().enumerate() {
+            // What inference recorded for the member is in its bounds already, and
+            // a bound that is a parameter of the class means nothing here.
+            if i >= n_ext && inferred.is_some() {
+                continue;
+            }
             let Some(&p) = params.get(i) else { continue };
             let bound = self.ctx.table.param(p).bound;
             if found.is_some_and(|t| super::typed_entry::is_top(self.ctx, t))

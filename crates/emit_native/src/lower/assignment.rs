@@ -994,14 +994,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     };
                     let cur = composite.then(|| {
                         let at = self.index_for_read(*index, &i_op, span);
-                        self.call_super_method(get, &[(None, at)], span)
+                        self.call_super_method(get, &[(None, at)], None, span)
                     });
                     let v = self.combine(ast, op, cur, value);
                     if late {
                         self.implicit_index_write_cast(*index, &i_op);
                     }
                     let set_at = self.index_for_write(*index, i_op, span);
-                    self.call_super_method(set, &[(None, set_at), (None, v.clone())], span);
+                    self.call_super_method(set, &[(None, set_at), (None, v.clone())], None, span);
                     return v;
                 }
                 let t_op = self.lower_expr(ast, *t);

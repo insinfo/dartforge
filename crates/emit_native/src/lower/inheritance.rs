@@ -11,6 +11,7 @@ use super::members::{Evaluated, has_body};
 use crate::hir::*;
 use dartforge_diagnostics::Span;
 use dartforge_elements::model::{FunctionKind, VariableId};
+use dartforge_frontend::ast::{self, ExprId};
 use dartforge_intern::SymbolId;
 
 /// How `super.name` is used (`super_beyond_program`).
@@ -272,11 +273,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         )
     }
 
-    /// `super.name(args)`.
+    /// `super.name(args)`. `site` is the call, whose type arguments the method gets: an
+    /// operator has none.
     pub fn call_super_method(
         &mut self,
         name: SymbolId,
         evaluated: &[Evaluated],
+        site: Option<(ExprId, &ast::Arguments)>,
         span: Span,
     ) -> Operand {
         let Some(this) = self.this_for_super(span) else {
@@ -294,6 +297,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         return s.call_function_value(v, evaluated);
                     }
                     let args = s.match_args(f, evaluated);
+                    if let Some((call, arguments)) = site {
+                        s.arm_tuple(f, call, arguments);
+                    }
                     s.call_direct(f, Some(this), args)
                 }
                 SuperMember::Field(v) => {
@@ -318,7 +324,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         Type::Ref,
                     ),
                     "noSuchMethod" => s.throw_nsm("noSuchMethod"),
-                    _ => s.super_beyond_program(this, name, SuperAccess::Call, evaluated, span),
+                    _ => {
+                        let access = SuperAccess::Call;
+                        s.super_beyond_program(this, name, access, evaluated, site, span)
+                    }
                 },
             },
         )
@@ -354,7 +363,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     s.enum_member(c, "index", this).expect("enum")
                 }
                 SuperMember::Sdk | SuperMember::Enum(_) => {
-                    s.super_beyond_program(this, name, SuperAccess::Read, &[], span)
+                    s.super_beyond_program(this, name, SuperAccess::Read, &[], None, span)
                 }
             },
         )
@@ -392,6 +401,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         name,
                         SuperAccess::Write,
                         &[(None, v2.clone())],
+                        None,
                         span,
                     );
                     v2.clone()
@@ -412,6 +422,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         name: SymbolId,
         access: SuperAccess,
         evaluated: &[Evaluated],
+        site: Option<(ExprId, &ast::Arguments)>,
         span: Span,
     ) -> Operand {
         let text = self.ctx.symbol_name(name).to_string();
@@ -429,6 +440,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
                 _ => {
                     let args = self.match_args(f, evaluated);
+                    if let Some((call, arguments)) = site {
+                        self.arm_tuple(f, call, arguments);
+                    }
                     self.call_direct(f, Some(this), args)
                 }
             };
