@@ -33,6 +33,9 @@ use std::fmt::Write;
 /// * `@df.list_read(a, i)`: word `i` (a `Ref` in the general shape);
 /// * `@df.list_write_ref(a, i, v)`: writes the `Ref` and applies the element
 ///   barrier (`@df.element_barrier`, with cards);
+/// * `@df.list_takes(c, d, l, s, n)`: what a value must be to go into the list `l`
+///   (`dartforge_list_takes`), from the cache of the place while the metadata of the
+///   lists, plus one, is the one in it;
 /// * `@df.list_write_len(l, n)`: the length of a `_GrowableList`, without a
 ///   barrier (it is not a reference; the VM's `_setLength`);
 /// * `@df.list_write_data(l, d)`: replaces the storage of a `_GrowableList`
@@ -87,6 +90,24 @@ define internal void @df.list_write_ref(i64 %a, i64 %i, i64 %v) alwaysinline {\n
   store i64 %v, ptr %e, align 8\n\
   call void @df.element_barrier(i64 %a, i64 %i, i64 %v)\n\
   ret void\n\
+}\n\
+define internal i64 @df.list_takes(ptr %c, ptr %d, i64 %l, ptr %s, i64 %n) alwaysinline {\n\
+entry:\n\
+  %p = inttoptr i64 %l to ptr\n\
+  %mp = getelementptr inbounds i8, ptr %p, i64 10\n\
+  %m = load i32, ptr %mp, align 4\n\
+  %mz = zext i32 %m to i64\n\
+  %key = add i64 %mz, 1\n\
+  %known = load i64, ptr %c, align 8\n\
+  %hit = icmp eq i64 %known, %key\n\
+  br i1 %hit, label %cached, label %ask\n\
+cached:\n\
+  %ap = getelementptr inbounds i64, ptr %c, i64 1\n\
+  %a = load i64, ptr %ap, align 8\n\
+  ret i64 %a\n\
+ask:\n\
+  %r = call i64 @dartforge_list_takes(ptr %c, ptr %d, i64 %l, ptr %s, i64 %n)\n\
+  ret i64 %r\n\
 }\n\
 define internal void @df.list_write_len(i64 %l, i64 %n) alwaysinline {\n\
   %p = inttoptr i64 %l to ptr\n\
@@ -162,6 +183,7 @@ const _: () = {
     assert!(offsets::GROWABLE_DATA - h == 22);
     assert!(offsets::ELEMENTS - h == 22);
     assert!(offsets::CLASS - h == 2);
+    assert!(offsets::METADATA - h == 10);
     assert!(offsets::FLAGS as i64 - h as i64 == -1);
     assert!(cid::GROWABLE_LIST == 10);
     assert!(flags::FORMAT | flags::ELEMENT == 102);

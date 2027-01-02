@@ -543,11 +543,10 @@ dartforge_js_string_to_dart	i64:native	ref:unowned	0	1	normal
 dartforge_js_string_to_js	ref:borrow	i64:native	0	0	normal
 dartforge_js_throw	-	void:scalar	0	1	pending-dart
 dartforge_late_error_new	ref:borrow,i64:scalar	ref:unowned	0	1	pending-dart
-dartforge_list_elem_exact	ref:borrow,i64:native	i64:scalar	0	0	normal
-dartforge_list_elem_exact_cache	mut:native,ref:borrow,i64:native	i64:scalar	0	0	normal
 dartforge_list_from_table	bytes:native,i64:scalar	ref:unowned	1	1	normal
 dartforge_list_from_table_g	bytes:native,i64:scalar,getters:native	ref:unowned	1	1	pending-dart
 dartforge_list_new	ptr:native,i64:scalar,i64:native,i64:native	ref:unowned	1	1	normal
+dartforge_list_takes	mut:native,mut:native,ref:borrow,bytes:native,i64:scalar	i64:scalar	0	0	normal
 dartforge_main_arguments	-	ref:unowned	0	1	pending
 dartforge_memory_arc_nursery_v1	-	void:scalar	0	1	normal
 dartforge_memory_arc_prompt_v1	-	void:scalar	0	1	normal

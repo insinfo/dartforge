@@ -145,6 +145,53 @@ fn set_rti_preserves_owner_pending_and_elements_on_decompact() {
     });
 }
 
+/// What `dartforge_list_takes` answers for the values of a type: -1 for a list of exactly
+/// that type, of a top type or without a type; otherwise the element type to test.
+#[test]
+#[allow(unsafe_code)]
+fn what_a_list_takes() {
+    in_a_thread(|| {
+        dartforge_rti_runtime_class(0, 201);
+        dartforge_rti_runtime_class(4, 200);
+        dartforge_rti_rule(8, recipe("C200<P0>"));
+        let list = |element: Option<&str>| {
+            // SAFETY: an empty vector.
+            let list = unsafe { dartforge_list_new(std::ptr::null(), 0, 8, 0) };
+            if let Some(element) = element {
+                dartforge_rti_set(list, recipe(&format!("C200<{element}>")));
+            }
+            list
+        };
+        let takes = |cache: &mut [i64; 2], read: &mut [i64; 2], list: i64, of: &str| {
+            let (cache, read) = (cache.as_mut_ptr(), read.as_mut_ptr());
+            // SAFETY: two words each, a live list and the bytes of the text.
+            unsafe { dartforge_list_takes(cache, read, list, of.as_ptr(), of.len() as i64) }
+        };
+        let once = |list: i64, of: &str| takes(&mut [0; 2], &mut [0; 2], list, of);
+        for of in ["C201", "D", "U", "C350?", "F<0;C201;1;C201;nome:C350!>"] {
+            assert_eq!(once(list(None), of), -1, "{of} in a list without a type");
+            assert_eq!(once(list(Some(of)), of), -1, "{of} in its own list");
+            assert_eq!(once(list(Some("D")), of), -1, "{of} in a list of dynamic");
+            let other = if of == "D" { "C350" } else { "N" };
+            assert_eq!(once(list(Some(other)), of), recipe(other), "{of}");
+        }
+        // The place keeps the type of its recipe, and the answer of the last list.
+        let (mut cache, mut read) = ([0; 2], [0; 2]);
+        let (exact, wider) = (list(Some("C350")), list(Some("C350?")));
+        assert_eq!(takes(&mut cache, &mut read, exact, "C350"), -1);
+        let first = cache;
+        assert_eq!(read[0], recipe("C350") + 1);
+        assert_eq!(takes(&mut cache, &mut read, wider, ""), recipe("C350?"));
+        assert_ne!(cache[0], first[0]);
+        assert_eq!(cache[1], recipe("C350?"));
+        assert_eq!(takes(&mut cache, &mut read, exact, ""), -1);
+        assert_eq!(cache, first);
+        // A list without a type is not an empty cache.
+        takes(&mut cache, &mut read, list(None), "");
+        assert_eq!(cache, [1, -1]);
+    });
+}
+
 #[test]
 fn late_field_tells_zero_value_from_missing_write() {
     in_a_thread(|| {

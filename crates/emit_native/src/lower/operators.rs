@@ -10,7 +10,22 @@
 
 use super::fn_builder::FnBuilder;
 use crate::hir::*;
+use dartforge_diagnostics::Span;
 use dartforge_frontend::ast::BinaryOp;
+
+/// Which numbers the values of a static type may be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Numbers {
+    pub int: bool,
+    pub double: bool,
+}
+
+impl Numbers {
+    pub(super) const ANY: Numbers = Numbers {
+        int: true,
+        double: true,
+    };
+}
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
     pub(super) fn is_numeric_scalar(t: Type) -> bool {
@@ -201,8 +216,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.source_equality(a, b)
     }
 
-    /// The `int` operator that the `Smi` path computes inline.
-    fn smi_op(op: BinaryOp) -> bool {
+    /// The `int` operators that come inline under ARC.
+    fn arc_smi_op(op: BinaryOp) -> bool {
         matches!(
             op,
             BinaryOp::Add
@@ -218,141 +233,211 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         )
     }
 
-    // An interface that does not intersect the closed int family never
-    // contains a Smi. Without a type or without the closure proof, keep the guard.
-    // Includes the interfaces of the subtypes of int, not only those of int.
-    pub(super) fn type_admits_smi(&self, ty: Option<dartforge_types::table::TypeId>) -> bool {
-        let Some(ty) = ty else {
-            return true;
+    /// Which numbers a value of type `ty` may be: one that no subtype of `ty` can be is
+    /// left out, and that includes the interfaces of the subtypes of `int` and `double`.
+    /// Both, without a type or if the family of the number is not closed.
+    pub(super) fn numbers_of(&self, ty: Option<dartforge_types::table::TypeId>) -> Numbers {
+        let Some(dartforge_types::table::Type::Interface { class, .. }) =
+            ty.map(|ty| self.ctx.table.get(ty))
+        else {
+            return Numbers::ANY;
         };
-        let dartforge_types::table::Type::Interface { class, .. } = self.ctx.table.get(ty) else {
-            return true;
+        let may_be = |number: Option<dartforge_elements::model::ClassId>| {
+            number.is_none_or(|number| {
+                !super::sdk_source::class_closed_by_modifier(self.ctx, number)
+                    || (self.ctx.subtypes(number).iter())
+                        .any(|&c| super::members::subclass_of(self.ctx, c, *class))
+            })
         };
-        let Some(int) = self.ctx.core.int_class else {
-            return true;
-        };
-        if !super::sdk_source::class_closed_by_modifier(self.ctx, int) {
-            return true;
+        Numbers {
+            int: may_be(self.ctx.core.int_class),
+            double: may_be(self.ctx.core.double_class),
         }
-        self.ctx
-            .subtypes(int)
-            .iter()
-            .any(|&c| super::members::subclass_of(self.ctx, c, *class))
     }
 
-    /// `a op b` with some `Ref` side (`num`, `dynamic`, `Object`…): if both
-    /// are small `int`s — only an `int` can be a `Smi` (R10), so the
-    /// operator is the `int` one, whatever the static type —, the computation
-    /// inline, with Dart's 64-bit overflow; otherwise the usual
-    /// dispatch. It is the `this < other` of the SDK's `int.compareTo(num other)`.
-    fn operate_smi(
+    pub(super) fn type_admits_smi(&self, ty: Option<dartforge_types::table::TypeId>) -> bool {
+        self.numbers_of(ty).int
+    }
+
+    /// `a op b` with some `Ref` side (`num`, `dynamic`, `Object`…), or `a op b` whose
+    /// static type is not that of its numbers, with the result as a `result`: two small
+    /// `int`s or two `double`s inline ([`Self::for_numbers`]), with the same meaning and
+    /// the same errors as two operands of these static types, since no other class has
+    /// them. It is the `this < other` of the SDK's `int.compareTo(num other)`, and the
+    /// `a[i] += 1` of a `List<dynamic>`.
+    pub(super) fn operate_number(
         &mut self,
         op: BinaryOp,
-        lop: Operand,
-        rop: Operand,
-        span: dartforge_diagnostics::Span,
+        sides: [(Operand, Numbers); 2],
+        result: Type,
+        span: Span,
+        other: &mut dyn FnMut(&mut Self) -> Operand,
+    ) -> Operand {
+        let small = !self.ctx.arc_memory || Self::arc_smi_op(op);
+        let double = !Self::int_operator(op);
+        let mut compute = |s: &mut Self, sides: &[Operand]| {
+            s.operate(op, sides[0].clone(), sides[1].clone(), false, span)
+        };
+        self.for_numbers(&sides, (small, double), result, &mut compute, other)
+    }
+
+    /// `compute` with the numbers of `sides` outside their boxes, in two cases: each side
+    /// is an `int`, in a box only if small (`small`), or each `Ref` is a `double`
+    /// (`double`; an unboxed `int` stays one). Only an `int` can be a `Smi` (R10), and
+    /// only a `double` has the class `_Double`, so the static types do not matter. What is
+    /// left goes to `other`, the dispatch, in a block of its own.
+    ///
+    /// Under ARC only the small `int`s: the tag bit and the value come through helpers
+    /// with the borrowed `Ref`, since a Dart word does not become a scalar operand.
+    pub(super) fn for_numbers(
+        &mut self,
+        sides: &[(Operand, Numbers)],
+        (small, double): (bool, bool),
+        result: Type,
+        compute: &mut dyn FnMut(&mut Self, &[Operand]) -> Operand,
+        other: &mut dyn FnMut(&mut Self) -> Operand,
     ) -> Operand {
         let one = Operand::Constant(Constant::Int(1));
-        let mut conds = Vec::new();
-        for x in [&lop, &rop] {
-            if self.operand_type(x) == Type::Ref {
-                // Under ARC, the tag bit through the helper with the borrowed `Ref`:
-                // a Dart word does not become a scalar operand.
-                let b = if self.ctx.arc_memory {
-                    self.emit(
-                        Instruction::CallRuntime {
-                            name: "df.bit_smi".into(),
-                            args: vec![(x.clone(), Type::Ref)],
-                            ret_ty: Type::I64,
-                        },
-                        Type::I64,
-                    )
-                } else {
-                    self.emit(Instruction::And(x.clone(), one.clone()), Type::I64)
-                };
-                conds.push(b);
-            }
+        let arc = self.ctx.arc_memory;
+        let types: Vec<Type> = (sides.iter()).map(|(x, _)| self.operand_type(x)).collect();
+        let each = |scalar: fn(Type) -> bool, boxed: fn(Numbers) -> bool| {
+            (sides.iter().zip(&types)).all(|((_, n), t)| scalar(*t) || *t == Type::Ref && boxed(*n))
+        };
+        let small = small && each(|t| t == Type::I64, |n| n.int);
+        let double = double && !arc && each(Self::is_numeric_scalar, |n| n.double);
+        if !(small || double) || !types.contains(&Type::Ref) {
+            let r = match small || double {
+                true => {
+                    let sides: Vec<Operand> = sides.iter().map(|(x, _)| x.clone()).collect();
+                    compute(self, &sides)
+                }
+                false => other(self),
+            };
+            return self.coerce(r, result);
         }
-        let bits = match conds.len() {
-            1 => conds.pop().expect("one"),
-            _ => {
-                let (a, b) = (conds[0].clone(), conds[1].clone());
-                self.emit(Instruction::And(a, b), Type::I64)
+        let boxes: Vec<&Operand> = (sides.iter().zip(&types))
+            .filter(|(_, t)| **t == Type::Ref)
+            .map(|((x, _), _)| x)
+            .collect();
+        let mut join = None;
+        let mut results = Vec::new();
+        if small {
+            let mut bits = Vec::new();
+            for x in &boxes {
+                bits.push(match arc {
+                    true => self.number_helper("df.bit_smi", x, Type::I64),
+                    false => self.emit(Instruction::And((*x).clone(), one.clone()), Type::I64),
+                });
             }
-        };
-        let smi = self.emit(
-            Instruction::ICmp(ICmpOp::Ne, bits, Operand::Constant(Constant::Int(0))),
-            Type::I1,
-        );
-        let fast = self.new_block();
-        let slow = self.new_block();
-        let join = self.new_block();
-        self.terminate(Terminator::CondBranch {
-            cond: smi,
-            then_block: fast,
-            else_block: slow,
-        });
-
-        self.set_block(fast);
-        let value = |s: &mut Self, x: &Operand| {
-            if s.operand_type(x) == Type::Ref && s.ctx.arc_memory {
-                s.emit(
-                    Instruction::CallRuntime {
-                        name: "df.smi_value".into(),
-                        args: vec![(x.clone(), Type::Ref)],
-                        ret_ty: Type::I64,
-                    },
-                    Type::I64,
-                )
-            } else if s.operand_type(x) == Type::Ref {
-                s.emit(Instruction::AShr(x.clone(), one.clone()), Type::I64)
-            } else {
-                x.clone()
+            let bits = self.all_of(bits, Type::I64);
+            let zero = Operand::Constant(Constant::Int(0));
+            let all = self.emit(Instruction::ICmp(ICmpOp::Ne, bits, zero), Type::I1);
+            let next = self.branch_numbers(all, &mut join);
+            let mut numbers = Vec::new();
+            for (x, t) in sides.iter().map(|(x, _)| x).zip(&types) {
+                numbers.push(match (*t, arc) {
+                    (Type::Ref, true) => self.number_helper("df.smi_value", x, Type::I64),
+                    (Type::Ref, false) => {
+                        self.emit(Instruction::AShr(x.clone(), one.clone()), Type::I64)
+                    }
+                    _ => x.clone(),
+                });
             }
-        };
-        let (a, b) = (value(self, &lop), value(self, &rop));
-        let comparison = matches!(
-            op,
-            BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq
-        );
-        let r = match op {
-            BinaryOp::Add => self.emit(Instruction::Add(a, b), Type::I64),
-            BinaryOp::Sub => self.emit(Instruction::Sub(a, b), Type::I64),
-            BinaryOp::Mul => self.emit(Instruction::Mul(a, b), Type::I64),
-            BinaryOp::BitAnd => self.emit(Instruction::And(a, b), Type::I64),
-            BinaryOp::BitOr => self.emit(Instruction::Or(a, b), Type::I64),
-            BinaryOp::BitXor => self.emit(Instruction::Xor(a, b), Type::I64),
-            BinaryOp::Lt => self.emit(Instruction::ICmp(ICmpOp::Slt, a, b), Type::I1),
-            BinaryOp::LtEq => self.emit(Instruction::ICmp(ICmpOp::Sle, a, b), Type::I1),
-            BinaryOp::Gt => self.emit(Instruction::ICmp(ICmpOp::Sgt, a, b), Type::I1),
-            _ => self.emit(Instruction::ICmp(ICmpOp::Sge, a, b), Type::I1),
-        };
-        // The result of the dispatch is a `Ref` (the sum of `num`s may be a
-        // `double`); the comparison, a `bool`.
-        let ty = if comparison { Type::I1 } else { Type::Ref };
-        let r = self.coerce(r, ty);
-        let fast_end = self.current_block;
-        self.terminate(Terminator::Branch(join));
-
-        self.set_block(slow);
-        let s = self
-            .certified_primitive_multiply(op, lop.clone(), rop.clone(), span)
-            .unwrap_or_else(|| self.operate_dynamic(op, lop, rop, span));
-        let s = self.coerce(s, ty);
-        let slow_end = self.current_block;
-        if self.is_terminated() {
-            self.set_block(join);
-            return r;
+            let r = compute(self, &numbers);
+            self.end_numbers(r, result, join, &mut results);
+            self.set_block(next);
         }
-        self.terminate(Terminator::Branch(join));
-        self.set_block(join);
+        if double {
+            let mut tests = Vec::new();
+            for x in &boxes {
+                let class = self.number_helper("dartforge_value_class", x, Type::I64);
+                let wanted = i64::from(dartforge_runtime::layout::cid::DOUBLE);
+                let wanted = Operand::Constant(Constant::Int(wanted));
+                tests.push(self.emit(Instruction::ICmp(ICmpOp::Eq, class, wanted), Type::I1));
+            }
+            let all = self.all_of(tests, Type::I1);
+            let next = self.branch_numbers(all, &mut join);
+            let mut numbers = Vec::new();
+            for (x, t) in sides.iter().map(|(x, _)| x).zip(&types) {
+                numbers.push(match t {
+                    Type::Ref => self.number_helper("df.double_value", x, Type::F64),
+                    _ => x.clone(),
+                });
+            }
+            let r = compute(self, &numbers);
+            self.end_numbers(r, result, join, &mut results);
+            self.set_block(next);
+        }
+        let r = other(self);
+        self.end_numbers(r, result, join, &mut results);
+        self.set_block(join.expect("one of the two cases"));
+        match results.len() {
+            0 => {
+                self.terminate(Terminator::Unreachable);
+                Operand::Constant(Constant::Null)
+            }
+            1 => results.pop().expect("one result").1,
+            _ => self.emit(
+                Instruction::Phi {
+                    incoming: results,
+                    ty: result,
+                },
+                result,
+            ),
+        }
+    }
+
+    fn number_helper(&mut self, name: &str, value: &Operand, ret_ty: Type) -> Operand {
         self.emit(
-            Instruction::Phi {
-                incoming: vec![(fast_end, r), (slow_end, s)],
-                ty,
+            Instruction::CallRuntime {
+                name: name.to_string(),
+                args: vec![(value.clone(), Type::Ref)],
+                ret_ty,
             },
-            ty,
+            ret_ty,
         )
+    }
+
+    /// The `and` of the tests, each one a `ty`.
+    fn all_of(&mut self, tests: Vec<Operand>, ty: Type) -> Operand {
+        let mut tests = tests.into_iter();
+        let first = tests.next().expect("a test");
+        tests.fold(first, |a, b| self.emit(Instruction::And(a, b), ty))
+    }
+
+    /// Goes on in a new block if `all`; the result is the block for the rest. The first
+    /// time, creates the block where the ways meet.
+    fn branch_numbers(&mut self, all: Operand, join: &mut Option<BlockId>) -> BlockId {
+        let (fast, next) = (self.new_block(), self.new_block());
+        if join.is_none() {
+            *join = Some(self.new_block());
+        }
+        self.terminate(Terminator::CondBranch {
+            cond: all,
+            then_block: fast,
+            else_block: next,
+        });
+        self.set_block(fast);
+        next
+    }
+
+    /// Ends one of the ways of [`Self::for_numbers`], unless it threw.
+    fn end_numbers(
+        &mut self,
+        r: Operand,
+        result: Type,
+        join: Option<BlockId>,
+        results: &mut Vec<(BlockId, Operand)>,
+    ) {
+        if self.is_terminated() {
+            return;
+        }
+        let r = self.coerce(r, result);
+        if self.is_terminated() {
+            return;
+        }
+        results.push((self.current_block, r));
+        self.terminate(Terminator::Branch(join.expect("the join of a branch")));
     }
 
     /// Binary operator (not short-circuit). `text`: some side is a
@@ -365,18 +450,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         text: bool,
         span: dartforge_diagnostics::Span,
     ) -> Operand {
-        self.operate_with_smi(op, lop, rop, text, true, span)
+        self.operate_with(op, lop, rop, text, [Numbers::ANY; 2], span)
     }
 
-    // The source type may exclude the whole path. Callers without
-    // that fact keep using operate, which preserves the dynamic guard.
-    pub(super) fn operate_with_smi(
+    /// [`Self::operate`] with the numbers that the static type of each side admits: a way
+    /// that they exclude is not emitted. Callers without that fact use `operate`.
+    pub(super) fn operate_with(
         &mut self,
         op: BinaryOp,
         lop: Operand,
         rop: Operand,
         text: bool,
-        admits_smi: bool,
+        numbers: [Numbers; 2],
         span: dartforge_diagnostics::Span,
     ) -> Operand {
         if text && matches!(op, BinaryOp::Add) {
@@ -415,16 +500,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             tb = Type::I64;
         }
         if !Self::is_numeric_scalar(ta) || !Self::is_numeric_scalar(tb) {
-            if admits_smi
-                && Self::smi_op(op)
-                && matches!(ta, Type::I64 | Type::Ref)
-                && matches!(tb, Type::I64 | Type::Ref)
-            {
-                return self.operate_smi(op, lop, rop, span);
-            }
-            return self
-                .certified_primitive_multiply(op, lop.clone(), rop.clone(), span)
-                .unwrap_or_else(|| self.operate_dynamic(op, lop, rop, span));
+            // The result of the dispatch is a `Ref` (the sum of `num`s may be a
+            // `double`); the comparison, a `bool`.
+            let result = match op {
+                BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => Type::I1,
+                _ => Type::Ref,
+            };
+            let sides = [(lop.clone(), numbers[0]), (rop.clone(), numbers[1])];
+            return self.operate_number(op, sides, result, span, &mut |s| {
+                s.certified_primitive_multiply(op, lop.clone(), rop.clone(), span)
+                    .unwrap_or_else(|| s.operate_dynamic(op, lop.clone(), rop.clone(), span))
+            });
         }
         let in_double = ta == Type::F64 || tb == Type::F64 || matches!(op, BinaryOp::Div);
         if in_double {

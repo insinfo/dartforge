@@ -478,7 +478,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// `list.add(v)` with a list of static type `List<S>` (`S` without type
     /// variables) and a reference element, like the VM's inline `add` once its
     /// type inference knows the list's exact type: in a `_GrowableList` whose
-    /// element type is exactly `S` (`dartforge_list_elem_exact`, a cache of the
+    /// element type takes every `S` (`dartforge_list_takes`, a cache of the
     /// use site over the list's metadata; then `v`, statically an `S`, needs no
     /// covariance check) with general storage, the reference written with the
     /// element barrier and the length plus one; when full, the growth in
@@ -556,7 +556,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return Some(Operand::Constant(Constant::Null));
         }
         let v = self.coerce(v, Type::Ref);
-        let s = self.recipe_rti(&recipe);
+        let recipe = Operand::Constant(Constant::String(recipe.text));
         let cls = self.emit(
             Instruction::CallRuntime {
                 name: "dartforge_value_class".to_string(),
@@ -586,13 +586,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.set_block(b_exact);
         let exact = self.emit(
             Instruction::CallRuntime {
-                name: "dartforge_list_elem_exact".to_string(),
-                args: vec![(list.clone(), Type::Ref), (s, Type::I64)],
+                name: "dartforge_list_takes".to_string(),
+                args: vec![(list.clone(), Type::Ref), (recipe, Type::Ref)],
                 ret_ty: Type::I64,
             },
             Type::I64,
         );
-        let exact = self.emit(Instruction::ICmp(ICmpOp::Ne, exact, c(0)), Type::I1);
+        let exact = self.emit(Instruction::ICmp(ICmpOp::Eq, exact, c(-1)), Type::I1);
         self.terminate(Terminator::CondBranch {
             cond: exact,
             then_block: b_shape,

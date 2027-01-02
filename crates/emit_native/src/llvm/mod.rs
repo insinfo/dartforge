@@ -284,6 +284,9 @@ pub struct LlvmEmitter<'a> {
     slot_index: std::collections::HashMap<i64, usize>,
     /// Texts of the selectors, in order of first use.
     selector_names: Vec<String>,
+    /// The type recipes of the places that write into a list, in order of first use
+    /// ([`Self::emit_list_takes`]).
+    list_recipes: Vec<String>,
     /// Signature of each called symbol, to declare what the module does not
     /// define.
     externals: std::collections::BTreeMap<String, String>,
@@ -561,6 +564,7 @@ impl<'a> LlvmEmitter<'a> {
             cache_in_function: 0,
             slot_index: std::collections::HashMap::new(),
             selector_names: Vec::new(),
+            list_recipes: Vec::new(),
             externals: std::collections::BTreeMap::new(),
             js_snippets: false,
             owned_thunks: std::collections::BTreeMap::new(),
@@ -985,6 +989,7 @@ impl<'a> LlvmEmitter<'a> {
                 .unwrap_or_else(|| "df.register".to_string());
             self.emit_registration(&reg);
             self.emit_selector_globals();
+            self.emit_list_recipes();
             self.emit_area_descriptor();
             self.out.push_str(self.get_area_text());
             self.emit_string_globals();
@@ -1010,6 +1015,7 @@ impl<'a> LlvmEmitter<'a> {
         self.emit_entry();
 
         self.emit_selector_globals();
+        self.emit_list_recipes();
         self.emit_area_descriptor();
         // The area of this isolate with the layout of this generation, created (or
         // extended) now: the publication of a JIT reload calls it at the
@@ -1837,8 +1843,6 @@ impl<'a> LlvmEmitter<'a> {
                         Some((b.id.0, format!("f{kind}{v}.fim")))
                     } else if self.typed_registration_inline(i) {
                         Some((b.id.0, format!("tn{v}.fim")))
-                    } else if !self.maps && Self::list_elem_exact_cached(i) {
-                        Some((b.id.0, format!("le{v}.done")))
                     } else {
                         None
                     }
@@ -3336,10 +3340,8 @@ impl<'a> LlvmEmitter<'a> {
                     Instruction::CallRuntime { args, .. } if self.rti_set_cached(inst) => {
                         self.emit_rti_set_cached(v, args);
                     }
-                    Instruction::CallRuntime { args, .. }
-                        if !self.maps && Self::list_elem_exact_cached(inst) =>
-                    {
-                        self.emit_list_elem_exact(v, args);
+                    Instruction::CallRuntime { args, .. } if Self::list_takes(inst) => {
+                        self.emit_list_takes(v, args);
                     }
                     Instruction::CallRuntime { args, .. }
                     | Instruction::DeclaredFieldCall { args, .. }
@@ -4981,7 +4983,7 @@ impl<'a> LlvmEmitter<'a> {
                         | Instruction::Const(Constant::String(_) | Constant::StringWtf8(_))
                 ) || Self::rti_evaluate_cached(i)
                     || Self::rti_evaluate_site_cached(i)
-                    || Self::list_elem_exact_cached(i)
+                    || Self::list_takes(i)
                     || Self::rti_test_cached(i)
                     || Self::rti_set_cached_shape(i)
             })
@@ -5034,60 +5036,49 @@ impl<'a> LlvmEmitter<'a> {
             })
     }
 
-    /// `dartforge_list_elem_exact` (`lower/intrinsics.rs`, `list_add_ref`) goes
-    /// through a cache of the use site ([`Self::emit_list_elem_exact`]).
-    fn list_elem_exact_cached(i: &Instruction) -> bool {
-        matches!(i, Instruction::CallRuntime { name, args, .. }
-            if name == "dartforge_list_elem_exact" && args.len() == 2)
+    /// `dartforge_list_takes(list, recipe)` (`lower/typed_items.rs`, `store_reference`): the
+    /// recipe is a constant text, and no object of the heap.
+    fn list_takes(i: &Instruction) -> bool {
+        matches!(i, Instruction::CallRuntime { name, .. } if name == "dartforge_list_takes")
     }
 
-    /// Is the list's element type exactly `s`: two words of the area keep the
-    /// metadata of the last list that was, and `s`; a list with the same
-    /// metadata answers yes from them. Otherwise
-    /// `dartforge_list_elem_exact_cache` answers (and stores on a yes).
-    fn emit_list_elem_exact(&mut self, v: u32, args: &[(Operand, Type)]) {
-        let list = self.coerce(&args[0].0, Type::I64);
-        let s = self.coerce(&args[1].0, Type::I64);
-        let slot = self.cache_slot();
-        let metadata = layout::offsets::METADATA as i64 - layout::HANDLE_OFFSET;
+    /// What a value must be to go into the list: through the cache of the place, two words
+    /// of the area, and two more that keep the type of the recipe (`@df.list_takes`).
+    fn emit_list_takes(&mut self, v: u32, args: &[(Operand, Type)]) {
+        let [(list, _), (Operand::Constant(Constant::String(recipe)), _)] = args else {
+            unreachable!("a list and a constant recipe: {args:?}")
+        };
+        let list = self.coerce(list, Type::I64);
+        let k = match self.list_recipes.iter().position(|r| r == recipe) {
+            Some(k) => k,
+            None => {
+                self.list_recipes.push(recipe.clone());
+                self.list_recipes.len() - 1
+            }
+        };
+        let (cache, read) = (self.cache_slot(), self.cache_slot());
         let o = &mut self.out;
-        writeln!(o, "  %le{v}c = getelementptr i64, ptr %area, i64 {slot}").unwrap();
-        writeln!(o, "  %le{v}p = inttoptr i64 {list} to ptr").unwrap();
+        writeln!(o, "  %lt{v}c = getelementptr i64, ptr %area, i64 {cache}").unwrap();
+        writeln!(o, "  %lt{v}d = getelementptr i64, ptr %area, i64 {read}").unwrap();
         writeln!(
             o,
-            "  %le{v}mp = getelementptr inbounds i8, ptr %le{v}p, i64 {metadata}"
+            "  %v{v} = call i64 @df.list_takes(ptr %lt{v}c, ptr %lt{v}d, i64 {list}, ptr @df.recipe.{k}, i64 {})",
+            recipe.len()
         )
         .unwrap();
-        writeln!(o, "  %le{v}m = load i32, ptr %le{v}mp, align 4").unwrap();
-        writeln!(o, "  %le{v}mz = zext i32 %le{v}m to i64").unwrap();
-        writeln!(o, "  %le{v}k0 = load i64, ptr %le{v}c, align 8").unwrap();
-        writeln!(
-            o,
-            "  %le{v}c1 = getelementptr inbounds i64, ptr %le{v}c, i64 1"
-        )
-        .unwrap();
-        writeln!(o, "  %le{v}k1 = load i64, ptr %le{v}c1, align 8").unwrap();
-        writeln!(o, "  %le{v}e0 = icmp eq i64 %le{v}k0, %le{v}mz").unwrap();
-        writeln!(o, "  %le{v}e1 = icmp eq i64 %le{v}k1, {s}").unwrap();
-        writeln!(o, "  %le{v}nz = icmp ne i64 %le{v}mz, 0").unwrap();
-        writeln!(o, "  %le{v}a = and i1 %le{v}e0, %le{v}e1").unwrap();
-        writeln!(o, "  %le{v}hit = and i1 %le{v}a, %le{v}nz").unwrap();
-        writeln!(o, "  br i1 %le{v}hit, label %le{v}.done, label %le{v}.miss").unwrap();
-        writeln!(o, "le{v}.miss:").unwrap();
-        writeln!(
-            o,
-            "  %le{v}r = call i64 @dartforge_list_elem_exact_cache(ptr %le{v}c, i64 {list}, i64 {s})"
-        )
-        .unwrap();
-        writeln!(o, "  br label %le{v}.done").unwrap();
-        writeln!(o, "le{v}.done:").unwrap();
-        let previous = self.current_label.clone();
-        writeln!(
-            o,
-            "  %v{v} = phi i64 [ 1, %{previous} ], [ %le{v}r, %le{v}.miss ]"
-        )
-        .unwrap();
-        self.current_label = format!("le{v}.done");
+    }
+
+    /// The recipes of [`Self::emit_list_takes`].
+    fn emit_list_recipes(&mut self) {
+        for (k, recipe) in self.list_recipes.iter().enumerate() {
+            writeln!(
+                self.out,
+                "@df.recipe.{k} = private unnamed_addr constant [{} x i8] c\"{}\"",
+                recipe.len(),
+                selectors::llvm_bytes(recipe)
+            )
+            .unwrap();
+        }
     }
 
     /// The evaluation of [`Self::rti_evaluate_site_cached`]: four words of the area
@@ -8260,6 +8251,8 @@ impl<'a> LlvmEmitter<'a> {
                 value: val_ref,
                 ..
             } => !(scalar(address) && scalar(idx_value) && scalar(val_ref)),
+            // Its constant recipe is no object ([`Self::emit_list_takes`]).
+            Instruction::CallRuntime { .. } if Self::list_takes(inst) => false,
             Instruction::CallRuntime { name, args, .. }
             | Instruction::DeclaredFieldCall { name, args, .. } => {
                 let e = externs::effects_of(name);
@@ -9187,6 +9180,7 @@ pub const OUTLINED_HELPERS_LARGE_PROGRAM: &[&str] = &[
     "get_area",
     "new_instance",
     "rti_test",
+    "list_takes",
 ];
 
 /// The list of out-of-line helpers: `DARTFORGE_OUTLINED_HELPERS` (a list

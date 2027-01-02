@@ -139,7 +139,7 @@ fn certified(ctx: &Context) -> bool {
 impl<'a, 'c> FnBuilder<'a, 'c> {
     /// Guards physical primitive classes before bypassing canonical multiplication dispatch.
     /// Changed SDK bodies keep the generic selector path, including conversion methods.
-    /// The existing Smi specialization calls this only on its slow edge.
+    /// The cases of two small ints and of two doubles come before it (`operate_number`).
     pub(super) fn certified_primitive_multiply(
         &mut self,
         op: BinaryOp,

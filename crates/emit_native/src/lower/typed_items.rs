@@ -22,11 +22,12 @@
 //! one word each starting at `a+22`, with the shape in its `flags` (§2.16):
 //! `REFS` (each word a `Ref`) or compact of `int`, `double` or `bool`
 //! (the unboxed bits). The read checks the shape (except in the N13 iterations,
-//! which check it before); a direct write only with `E` equal to `int`,
-//! `double` or `bool` (which no class extends; with another `E`, the list may
-//! be of a subtype and the SDK `[]=` checks the value), into a `_List` or
+//! which check it before); a direct write with `E` equal to `int`,
+//! `double` or `bool` (which no class extends), into a `_List` or
 //! `_GrowableList` (the `_ImmutableList` does not accept it) of the compact shape of `E`
-//! (`@df.core_len_writable`): a scalar without a barrier.
+//! (`@df.core_len_writable`): a scalar without a barrier. With another `E` the list may be
+//! of a subtype: the general shape, and the element type of the list asked before the
+//! write with its barrier (`store_reference`; not under ARC).
 
 use super::fn_builder::FnBuilder;
 use crate::hir::*;
@@ -114,8 +115,8 @@ impl FnBuilder<'_, '_> {
 #[derive(Debug, Clone, Copy)]
 pub enum Indexable {
     Typed(TypedList),
-    /// `List<E>`: the representation of the element that is written directly (`E`
-    /// equal to `int` or `double`), or `None` (direct read only).
+    /// `List<E>`: the representation of the element that is written unboxed (`E`
+    /// equal to `int`, `double` or `bool`), or `None` (a reference).
     Core {
         write_op: Option<Type>,
     },
@@ -865,15 +866,153 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             || (element.is_vector() && self.simd_type(ty) == Some(element))
     }
 
+    /// The type of every value that `target[i] = value` writes, for a `List<E>`: `E`, unless
+    /// the static type of `value` is `dynamic`, which promises nothing. `None` also when
+    /// `target` is no `List` by its static type, and through an extension type, which may
+    /// show the list as one of a wider element ([`Self::stores_directly`]).
+    pub(super) fn values_written(
+        &self,
+        target: dartforge_frontend::ast::ExprId,
+        value: dartforge_frontend::ast::ExprId,
+    ) -> Option<TypeId> {
+        let of = self.ctx.get_type(self.unit_id, value)?;
+        let shown = self.ctx.get_type_raw(self.unit_id, target)?;
+        if matches!(self.ctx.table.get(shown), T::ExtensionType { .. }) {
+            return None;
+        }
+        let list = self.ctx.get_type(self.unit_id, target)?;
+        match self.ctx.table.get(list) {
+            T::Interface { class, args, .. }
+                if Some(*class) == self.ctx.core.list_class
+                    && !matches!(self.ctx.table.get(of), T::Dynamic) =>
+            {
+                args.first().copied()
+            }
+            _ => None,
+        }
+    }
+
+    /// `list[index] = value` of a `List<E>` whose elements are references: in a `_List` or
+    /// `_GrowableList` of the general shape, with the index in range, the reference written
+    /// with the element barrier. Before it, what the list takes (`dartforge_list_takes`):
+    /// every value of the type `values` (`None`: any value at all), or only those that pass
+    /// the test against its own element type, which covariance leaves open. The rest goes
+    /// to the SDK `[]=`, which throws what there is to throw.
+    fn store_reference(
+        &mut self,
+        list: Operand,
+        index: Operand,
+        value: Operand,
+        values: Option<TypeId>,
+    ) {
+        let list = self.coerce(list, Type::Ref);
+        // A type of the program's variables has another id each time.
+        let known = values.map(|ty| self.type_recipe(ty));
+        let recipe = (known.filter(|r| !r.variables)).map_or_else(|| "D".into(), |r| r.text);
+        let n = self.core_writable_length(&list, SHAPE_GENERAL);
+        let inside = self.emit(Instruction::ICmp(ICmpOp::Ult, index.clone(), n), Type::I1);
+        let asks = self.new_block();
+        let tests = self.new_block();
+        let writes = self.new_block();
+        let slow = self.new_block();
+        let join = self.new_block();
+        self.terminate(Terminator::CondBranch {
+            cond: inside,
+            then_block: asks,
+            else_block: slow,
+        });
+
+        self.set_block(asks);
+        let v = self.coerce(value.clone(), Type::Ref);
+        let recipe = Operand::Constant(Constant::String(recipe));
+        let element = self.typed_helper(
+            "dartforge_list_takes",
+            vec![(list.clone(), Type::Ref), (recipe, Type::Ref)],
+            Type::I64,
+        );
+        let every = self.emit(
+            Instruction::ICmp(
+                ICmpOp::Eq,
+                element.clone(),
+                Operand::Constant(Constant::Int(-1)),
+            ),
+            Type::I1,
+        );
+        self.terminate(Terminator::CondBranch {
+            cond: every,
+            then_block: writes,
+            else_block: tests,
+        });
+
+        self.set_block(tests);
+        let is = self.test_rti(v.clone(), element);
+        self.terminate(Terminator::CondBranch {
+            cond: is,
+            then_block: writes,
+            else_block: slow,
+        });
+
+        self.set_block(writes);
+        let storage = self.typed_helper(
+            "df.core_storage",
+            vec![(list.clone(), Type::Ref)],
+            Type::I64,
+        );
+        self.typed_helper(
+            "df.list_write_ref",
+            vec![
+                (storage, Type::I64),
+                (index.clone(), Type::I64),
+                (v, Type::Ref),
+            ],
+            Type::Void,
+        );
+        self.terminate(Terminator::Branch(join));
+
+        self.set_block(slow);
+        self.store_by_sdk(list, index, value);
+        if !self.is_terminated() {
+            self.terminate(Terminator::Branch(join));
+        }
+        self.set_block(join);
+    }
+
+    /// `list[index] = value` by the `[]=` of the list, which has a static type.
+    fn store_by_sdk(&mut self, list: Operand, index: Operand, value: Operand) {
+        // An unboxed SIMD vector is only boxed here, on the slow path.
+        let value = if self.operand_type(&value).is_vector() {
+            self.coerce(value, Type::Ref)
+        } else {
+            value
+        };
+        self.call_by_name_with_typed_receiver(
+            list,
+            true,
+            super::sdk_source::AccessKind::Call,
+            "[]=",
+            &[(None, index), (None, value)],
+        );
+    }
+
     /// `list[index] = value`. `false` when there is no fast path (the
-    /// caller does the dispatch).
+    /// caller does the dispatch). `values`: the type of everything that this place writes
+    /// ([`Self::values_written`]).
     pub(super) fn store_indexed(
         &mut self,
         list: Operand,
         index: Operand,
         value: Operand,
         ix: Indexable,
+        values: Option<TypeId>,
     ) -> bool {
+        if matches!(ix, Indexable::Core { write_op: None })
+            && !self.ctx.arc_memory
+            && self.operand_type(&index) == Type::I64
+        {
+            self.access_proven = None;
+            self.store_reference(list, index, value, values);
+            return true;
+        }
         let direct = match ix {
             Indexable::Typed(l) => l.direct_write(),
             Indexable::Core { write_op } => write_op.is_some(),
@@ -956,19 +1095,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Operand::Constant(Constant::Int(0))
         };
         let mut slow = |s: &mut Self| {
-            // An unboxed SIMD vector is only boxed here, on the slow path.
-            let value = if s.operand_type(&value).is_vector() {
-                s.coerce(value.clone(), Type::Ref)
-            } else {
-                value.clone()
-            };
-            s.call_by_name_with_typed_receiver(
-                list2.clone(),
-                true,
-                super::sdk_source::AccessKind::Call,
-                "[]=",
-                &[(None, index2.clone()), (None, value)],
-            );
+            s.store_by_sdk(list2.clone(), index2.clone(), value.clone());
             Operand::Constant(Constant::Int(0))
         };
         self.branch_indexed(&list, &index, ix, true, Type::I64, &mut fast, &mut slow);

@@ -1909,14 +1909,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         )
     }
 
-    /// Operator of a compound assignment (`a op= b`). `right_int`: the static type
-    /// of `b` is `int`.
+    /// Operator of a compound assignment (`a op= b`). Of the static type of `b`:
+    /// `numbers` are those that it admits, and `right_int` says that it is `int`.
     pub fn lower_binary_op_helper(
         &mut self,
         op: BinaryOp,
         lop: Operand,
         rop: Operand,
-        admits_smi: bool,
+        numbers: super::operators::Numbers,
         right_int: bool,
     ) -> Operand {
         // The current value in `Ref` may be a `String`, a nullable number or
@@ -1941,12 +1941,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         } else {
             rop
         };
-        self.operate_with_smi(
+        // The type of what was read is not known here (a getter, an index).
+        self.operate_with(
             op,
             lop,
             rop,
             false,
-            admits_smi,
+            [super::operators::Numbers::ANY, numbers],
             dartforge_diagnostics::Span { start: 0, end: 0 },
         )
     }

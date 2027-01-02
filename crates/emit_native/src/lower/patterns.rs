@@ -443,10 +443,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     }
                     // The operator of the matched value, which may be
                     // `dynamic` (`dynamic_invocation.rs`).
-                    b.note_dynamic_invocation("relational pattern");
-                    let v = b.coerce(val_ref, Type::Ref);
-                    let c = b.coerce(c, Type::Ref);
-                    let ok = b.operate_dynamic(op, v, c, span);
+                    let constant = b.ctx.get_type(b.unit_id, *operand);
+                    let sides = [
+                        (val_ref.clone(), b.numbers_of(of)),
+                        (c.clone(), b.numbers_of(constant)),
+                    ];
+                    let mut dispatch = |b: &mut Self| {
+                        b.note_dynamic_invocation("relational pattern");
+                        let v = b.coerce(val_ref.clone(), Type::Ref);
+                        let c = b.coerce(c.clone(), Type::Ref);
+                        b.operate_dynamic(op, v, c, span)
+                    };
+                    let ok = match b.ctx.arc_memory {
+                        true => dispatch(b),
+                        false => b.operate_number(op, sides, Type::I1, span, &mut dispatch),
+                    };
                     b.to_bool(ok)
                 });
                 if negated {

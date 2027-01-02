@@ -49,6 +49,7 @@ const CAB_CLOSURE: u64 = layout::header_word(state::YOUNG, flags::INSTANCE, 4, c
 /// * `@df.num_to_double`: a `num` in a `Ref` as a `double` (`Smi` and `_Mint`
 ///   converted; the rest through `@df.unbox_double`): the right operand
 ///   of `d op= n` with `d` a `double` and `n` a `num`.
+/// * `@df.double_value`: the value of what is known to be a `_Double`.
 /// * `@df.box_bool`: a `select` between the statics; `@df.unbox_bool`
 ///   compares with them, and the rest goes to the runtime.
 /// * `@df.identical`: `identical` (§2.10) — the same handle, or two `_Mint`/
@@ -130,6 +131,12 @@ ler:\n\
 lento:\n\
   %h = call double @dartforge_unbox_double(i64 %r)\n\
   ret double %h\n\
+}\n\
+define internal double @df.double_value(i64 %r) alwaysinline {\n\
+  %p = inttoptr i64 %r to ptr\n\
+  %vp = getelementptr inbounds i8, ptr %p, i64 14\n\
+  %x = load double, ptr %vp, align 8\n\
+  ret double %x\n\
 }\n\
 define internal double @df.num_to_double(i64 %r) alwaysinline {\n\
   %b = and i64 %r, 1\n\
@@ -408,6 +415,7 @@ pub(super) const HELPER_EFFECTS: &[(&str, bool, bool)] = &[
     ("df.box_bool", false, false),
     ("df.unbox_int", true, true),
     ("df.unbox_double", true, true),
+    ("df.double_value", false, false),
     ("df.num_to_double", true, true),
     ("df.unbox_bool", true, true),
     ("df.identical", false, false),

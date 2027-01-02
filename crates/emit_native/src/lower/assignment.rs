@@ -182,19 +182,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             (ast::AssignOp::Compound(b), Some(cur)) => {
                 let ty = self.operand_type(&cur);
-                // One side excluding int is enough for the Smi join to be impossible.
-                // The destination may be a getter/index without a type known here.
-                let (admits_smi, int) = match value {
+                let (numbers, int) = match value {
                     Rhs::Expr(e) => {
                         let t = self.ctx.get_type(self.unit_id, e);
                         let int = t.is_some_and(|t| self.ctx.is_int(self.bound_of(t)));
-                        (self.type_admits_smi(t), int)
+                        (self.numbers_of(t), int)
                     }
-                    Rhs::One | Rhs::Value(_) => (true, true),
+                    Rhs::One | Rhs::Value(_) => (super::operators::Numbers::ANY, true),
                 };
                 let rhs = self.lower_rhs(ast, value, ty);
                 self.cast_operand(value, &rhs);
-                let v = self.lower_binary_op_helper(b, cur, rhs, admits_smi, int);
+                let v = self.lower_binary_op_helper(b, cur, rhs, numbers, int);
                 self.check_compound_operator(&v);
                 self.written_result(op, value, v)
             }
@@ -1084,7 +1082,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         self.access_proven = self.proven_of(ast, *t, Some(*index));
                         let stored = list.is_some_and(|l| {
                             self.stores_directly(*t, None, &v, l)
-                                && self.store_indexed(t_op.clone(), i_op, v.clone(), l)
+                                && self.store_indexed(t_op.clone(), i_op, v.clone(), l, None)
                         });
                         self.access_proven = None;
                         if !stored {
@@ -1141,8 +1139,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         Rhs::Expr(e) if !composite => self.ctx.get_type(self.unit_id, e),
                         _ => self.ctx.get_type(self.unit_id, target),
                     };
+                    let values = match value {
+                        Rhs::Expr(e) if !composite => self.values_written(*t, e),
+                        _ => None,
+                    };
                     let stored = self.stores_directly(*t, written, &v, l)
-                        && self.store_indexed(t_op.clone(), i_op.clone(), v.clone(), l);
+                        && self.store_indexed(t_op.clone(), i_op.clone(), v.clone(), l, values);
                     self.access_proven = None;
                     self.access_fixed = None;
                     if stored {

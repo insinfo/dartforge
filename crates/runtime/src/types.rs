@@ -2145,59 +2145,67 @@ pub extern "C" fn dartforge_rti_set(obj: i64, ty: i64) {
     }
 }
 
-/// Is the element type of the list `list` exactly the type `s`? Its metadata
-/// is the reified type of its concrete class (`_GrowableList<E>`, stored by
-/// [`dartforge_rti_set`]); types are interned, so equal ids are equal types.
-/// Generated code then writes a statically checked `S` with no covariance
-/// check (`lower/intrinsics.rs`, `list_add_ref`). Only reads.
-#[unsafe(no_mangle)]
-pub extern "C" fn dartforge_list_elem_exact(list: i64, s: i64) -> i64 {
-    i64::from(list_meta_exact(list, s).is_some())
-}
-
-/// [`dartforge_list_elem_exact`] through the cache of a use site: on a yes,
-/// stores the list's metadata and `s` in the two words of `cache`, which the
-/// generated code compares before calling (`llvm`, `emit_list_elem_exact`).
+/// What a value has to be to go into `list`, for a place whose values all have the type of
+/// `recipe`: -1 when the list takes each of them, otherwise the element type, which
+/// [`dartforge_rti_e`] tests. Its metadata is the reified type of its concrete class
+/// (`_GrowableList<E>`, stored by [`dartforge_rti_set`]), or 0 for the raw list, whose
+/// element type is `dynamic`; types are interned, so equal ids are equal types.
+///
+/// Generated code asks it in `@df.list_takes`, which answers from `cache` while the lists
+/// have the same metadata: the metadata plus one (an empty cache has 0), and the answer.
+/// `read` keeps the type of `recipe` plus one, which is read only the first time. Only
+/// reads the heap.
 ///
 /// # Safety
-/// `cache` points to two writable words of the area of this isolate.
+/// `list` is a live `_List` or `_GrowableList`, `cache` and `read` point to two writable
+/// words each of the area of this isolate, and `recipe` to `len` bytes of UTF-8.
 #[unsafe(no_mangle)]
 #[allow(unsafe_code)]
-pub unsafe extern "C" fn dartforge_list_elem_exact_cache(
+pub unsafe extern "C" fn dartforge_list_takes(
     cache: *mut i64,
+    read: *mut i64,
     list: i64,
-    s: i64,
+    recipe: *const u8,
+    len: i64,
 ) -> i64 {
-    match list_meta_exact(list, s) {
-        Some(meta) => {
-            // SAFETY: the contract above; only the isolate's thread writes the area.
-            unsafe {
-                *cache = meta;
-                *cache.add(1) = s;
+    let header = (list - crate::layout::HANDLE_OFFSET) as *const crate::layout::Header;
+    // SAFETY: the contract above; only the isolate's thread writes the area.
+    unsafe {
+        let metadata = i64::from((*header).metadata);
+        let s = match *read {
+            0 => {
+                let text = std::slice::from_raw_parts(recipe, len as usize);
+                let text = std::str::from_utf8(text).expect("a type recipe is UTF-8");
+                let s = units_recipe(text.encode_utf16().collect());
+                *read = s + 1;
+                s
             }
-            1
-        }
-        None => 0,
+            s => s - 1,
+        };
+        let answer = element_to_test(metadata, s);
+        *cache = metadata + 1;
+        *cache.add(1) = answer;
+        answer
     }
 }
 
-/// The metadata of `list` when its single type argument is `s`.
-fn list_meta_exact(list: i64, s: i64) -> Option<i64> {
-    if !crate::layout::is_object(list) {
-        return None;
-    }
-    let header = (list - crate::layout::HANDLE_OFFSET) as *const crate::layout::Header;
-    // SAFETY: the handle of a live object points to its header.
-    #[allow(unsafe_code)]
-    let meta = i64::from(unsafe { (*header).metadata });
-    if meta == 0 {
-        return None;
+/// The answer of [`dartforge_list_takes`] for a list with `metadata` and values of type `s`.
+fn element_to_test(metadata: i64, s: i64) -> i64 {
+    if metadata == 0 {
+        return -1;
     }
     RTI.with(|u| {
         let u = u.borrow();
-        match u.get_value(meta - 1) {
-            Some(Type::Interface(_, args)) if args.len() == 1 && args[0] == s => Some(meta),
-            _ => None,
+        match u.get_value(metadata - 1) {
+            Some(Type::Interface(_, args)) if args.len() == 1 => {
+                if args[0] == s || u.is_top(args[0]) {
+                    -1
+                } else {
+                    args[0]
+                }
+            }
+            // Not the type of a list: no value passes, and the `[]=` of the list answers.
+            _ => T_NEVER,
         }
     })
 }

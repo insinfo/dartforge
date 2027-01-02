@@ -4,6 +4,7 @@
 //! through the dynamic class of the receiver (`FnBuilder::property_by_selector`).
 
 use super::fn_builder::FnBuilder;
+use super::operators::Numbers;
 use crate::hir::*;
 use dartforge_frontend::ast::{self, BinaryOp, ExprId, ExprKind, UnaryOp};
 use dartforge_types::resolved::ExtensionSite;
@@ -1038,13 +1039,19 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     if self.is_terminated() {
                         return lop;
                     }
-                    let lop = self.coerce(lop, Type::Ref);
-                    return self.call_by_name(
-                        lop,
-                        super::sdk_source::AccessKind::Call,
-                        name_str,
-                        &[(None, rop)],
-                    );
+                    let sides = [
+                        (lop.clone(), Numbers::ANY),
+                        (rop.clone(), self.numbers_of(self.ctx.get_type(self.unit_id, *right))),
+                    ];
+                    let mut dispatch = |s: &mut Self| {
+                        let lop = s.coerce(lop.clone(), Type::Ref);
+                        let args = [(None, rop.clone())];
+                        s.call_by_name(lop, super::sdk_source::AccessKind::Call, name_str, &args)
+                    };
+                    if self.ctx.arc_memory {
+                        return dispatch(self);
+                    }
+                    return self.operate_number(*op, sides, Type::Ref, expr.span, &mut dispatch);
                 }
                 // Extension operator (P4): a direct call to the member.
                 if let Some(fid) = self.extension_operator(expr_id) {
@@ -1146,18 +1153,26 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     && let Some((name_str, _)) = super::dispatch::operator(*op)
                     && self.all_checked(&[(None, lop.clone())])
                 {
-                    let lop = self.coerce(lop, Type::Ref);
-                    let r = self.call_by_name(
-                        lop,
-                        super::sdk_source::AccessKind::Call,
-                        name_str,
-                        &[(None, rop)],
-                    );
+                    let sides = [
+                        (lop.clone(), Numbers::ANY),
+                        (rop.clone(), self.numbers_of(r_ty)),
+                    ];
+                    let mut dispatch = |s: &mut Self| {
+                        let lop = s.coerce(lop.clone(), Type::Ref);
+                        let args = [(None, rop.clone())];
+                        s.call_by_name(lop, super::sdk_source::AccessKind::Call, name_str, &args)
+                    };
+                    let r = match self.ctx.arc_memory {
+                        true => dispatch(self),
+                        false => {
+                            self.operate_number(*op, sides, Type::Ref, expr.span, &mut dispatch)
+                        }
+                    };
                     let repr = self.expression_repr(expr_id).unwrap_or(Type::Ref);
                     return self.coerce(r, repr);
                 }
-                let admits_smi = self.type_admits_smi(l_ty) && self.type_admits_smi(r_ty);
-                self.operate_with_smi(*op, lop, rop, text_str, admits_smi, expr.span)
+                let numbers = [self.numbers_of(l_ty), self.numbers_of(r_ty)];
+                self.operate_with(*op, lop, rop, text_str, numbers, expr.span)
             }
             ExprKind::Unary { op, operand } => {
                 match op {
@@ -1248,7 +1263,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 };
                 match op {
                     UnaryOp::Neg | UnaryOp::BitNot if self.operand_type(&sub_op) == Type::Ref => {
-                        self.dynamic_unary(*op, sub_op)
+                        if self.ctx.arc_memory {
+                            return self.dynamic_unary(*op, sub_op);
+                        }
+                        let op = *op;
+                        let numbers = self.numbers_of(self.ctx.get_type(self.unit_id, *operand));
+                        let side = [(sub_op.clone(), numbers)];
+                        let mut compute = |s: &mut Self, x: &[Operand]| {
+                            let x = x[0].clone();
+                            match s.operand_type(&x) {
+                                Type::F64 => s.emit(Instruction::FNeg(x), Type::F64),
+                                _ if op == UnaryOp::Neg => s.emit(Instruction::Neg(x), Type::I64),
+                                _ => s.emit(Instruction::Not(x), Type::I64),
+                            }
+                        };
+                        let cases = (true, op == UnaryOp::Neg);
+                        self.for_numbers(&side, cases, Type::Ref, &mut compute, &mut |s| {
+                            s.dynamic_unary(op, sub_op.clone())
+                        })
                     }
                     UnaryOp::Neg if self.operand_type(&sub_op) == Type::F64 => {
                         self.emit(Instruction::FNeg(sub_op), Type::F64)
