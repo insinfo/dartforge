@@ -3207,21 +3207,11 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             if declared && fields.iter().any(|f| f.name == name) {
                 continue;
             }
-            let (key, write, read) = if name.starts_with('_') {
-                let key = format!("[{}]", m.private_sym(ctx, stub.library, name));
-                (key.clone(), key.clone(), key)
-            } else {
-                let this_ty = ctx.this_ty(c);
-                let access = |setter| se.member_access(&this_ty, name, setter);
-                (sig_key(name, &se, c), access(true), access(false))
-            };
-            cw.line(&format!(
-                "set {key}(v) {{ {}[_as](v); super{write} = v; }}",
-                se.rti(&stub.ty)
-            ));
+            let (set, get) = setter_stub_accessors(ctx, m, &se, c, stub);
+            cw.line(&set);
             let own = declared && getter_sigs.iter().any(|(n, _)| n == name);
             if stub.getter && !own {
-                cw.line(&format!("get {key}() {{ return super{read}; }}"));
+                cw.line(&get);
             }
         }
     }
@@ -3230,66 +3220,18 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     // check a parameter this class's interface makes covariant.
     if !is_mixin {
         let mut se = FnEmitter::new(ctx, m, unit, Some(c), false);
-        let this_ty = ctx.this_ty(c);
         for stub in crate::own_sdk::covariance_stubs(ctx, c) {
             if !ctx.selector_live(&stub.name) {
                 continue;
             }
-            let data = &ctx.outline.functions[stub.implementation.0 as usize];
-            let offset = if crate::own_sdk::no_reify_generic_fn(ctx, stub.implementation) {
-                0
-            } else {
-                data.type_params.len()
-            };
-            // The call gives the type arguments of the method first.
-            se.fn_type_params = (data.type_params.iter().take(offset).enumerate())
-                .map(|(i, &p)| (ctx.ty_param_of(p).id, format!("args[{i}]")))
-                .collect();
-            let positional = data
-                .parameters
-                .iter()
-                .filter(|p| p.kind != ast::ParameterKind::Named)
-                .count();
-            let mut checks = String::new();
-            for check in stub.checks.iter().filter(|check| check.tested) {
-                let rti = se.rti(&check.ty);
-                match &check.param {
-                    crate::own_sdk::StubParam::Positional(i) => {
-                        let a = format!("args[{}]", offset + i);
-                        if data.parameters[*i].kind == ast::ParameterKind::Required {
-                            checks.push_str(&format!("{rti}[_as]({a}); "));
-                        } else {
-                            checks.push_str(&format!("if ({a} !== void 0) {rti}[_as]({a}); "));
-                        }
-                    }
-                    crate::own_sdk::StubParam::Named(n) => {
-                        let o = format!("args[{}]", offset + positional);
-                        let k = js::prop_access(&ctx.named_key(n));
-                        checks.push_str(&format!(
-                            "if ({o} != null && {o}{k} !== void 0) {rti}[_as]({o}{k}); "
-                        ));
-                    }
-                }
-            }
-            let foreign = stub.name.starts_with('_') && stub.library != class.library;
-            let (jsname, access) = if foreign {
-                let key = format!("[{}]", se.private_sym(stub.library, &stub.name));
-                let name = &stub.name;
-                (format!("{RAW_SIG_KEY}{name}{RAW_SIG_KEY}{key}"), key)
-            } else {
-                let access = se.member_access(&this_ty, &stub.name, false);
-                (js_member_name(&stub.name), access)
-            };
+            let (jsname, method) = covariance_stub_method(ctx, &mut se, c, &stub);
             // Without a test, only the type of the tear-off changes.
-            if !checks.is_empty() {
-                cw.line(&format!(
-                    "{}(...args) {{ {checks}return super{access}(...args); }}",
-                    if access.starts_with('[') {
-                        access.clone()
-                    } else {
-                        js::prop_key(&jsname)
-                    }
-                ));
+            if let Some(method) = method {
+                // The symbol of the SDK has the method that checks too.
+                if natives.contains(&stub.name) {
+                    ext_methods.push(jsname.clone());
+                }
+                cw.line(&method);
             }
             // Reified with the checked parameters as `Object?`.
             let object_q = ctx.t_object_q();
@@ -5420,6 +5362,105 @@ pub(crate) fn inherited_native_fields(ctx: &Ctx, c: ClassId) -> impl Iterator<It
         .filter_map(|fid| ctx.program.function(fid).variable)
 }
 
+/// The setter that `stub` gives to class `c`, or to an application of a mixin of `c`, and
+/// the getter that forwards beside it. `se` emits in `c`. The implementation is in a class
+/// of the program, which declares the name; its symbol of the SDK, if any, is an alias.
+fn setter_stub_accessors(
+    ctx: &Ctx,
+    m: &ModState,
+    se: &FnEmitter,
+    c: ClassId,
+    stub: &crate::own_sdk::SetterStub,
+) -> (String, String) {
+    let name = ctx.name(stub.name);
+    let (key, access) = if name.starts_with('_') {
+        let key = format!("[{}]", m.private_sym(ctx, stub.library, name));
+        (key.clone(), key)
+    } else {
+        let access = js::prop_access(&js_member_name(name));
+        (sig_key(name, se, c), access)
+    };
+    let set = format!(
+        "set {key}(v) {{ {}[_as](v); super{access} = v; }}",
+        se.rti(&stub.ty)
+    );
+    (set, format!("get {key}() {{ return super{access}; }}"))
+}
+
+/// The name in the signatures of the method that `stub` gives to class `c`, or to an
+/// application of a mixin of `c`, and its code, when it tests some argument. `se` emits
+/// in `c`. The method has the name of the declarations: its symbol of the SDK, if any, is
+/// an alias that `defineExtensionMethods` copies from that name.
+fn covariance_stub_method(
+    ctx: &Ctx,
+    se: &mut FnEmitter,
+    c: ClassId,
+    stub: &crate::own_sdk::CovarianceStub,
+) -> (String, Option<String>) {
+    let data = &ctx.outline.functions[stub.implementation.0 as usize];
+    let offset = if crate::own_sdk::no_reify_generic_fn(ctx, stub.implementation) {
+        0
+    } else {
+        data.type_params.len()
+    };
+    // The call gives the type arguments of the method first.
+    se.fn_type_params = (data.type_params.iter().take(offset).enumerate())
+        .map(|(i, &p)| (ctx.ty_param_of(p).id, format!("args[{i}]")))
+        .collect();
+    let positional = data
+        .parameters
+        .iter()
+        .filter(|p| p.kind != ast::ParameterKind::Named)
+        .count();
+    let mut checks = String::new();
+    // `==` with `null` is false before any check.
+    if stub.name == "==" {
+        checks.push_str("if (args[0] == null) return false; ");
+    }
+    for check in stub.checks.iter().filter(|check| check.tested) {
+        let rti = se.rti(&check.ty);
+        match &check.param {
+            crate::own_sdk::StubParam::Positional(i) => {
+                let a = format!("args[{}]", offset + i);
+                if data.parameters[*i].kind == ast::ParameterKind::Required {
+                    checks.push_str(&format!("{rti}[_as]({a}); "));
+                } else {
+                    checks.push_str(&format!("if ({a} !== void 0) {rti}[_as]({a}); "));
+                }
+            }
+            crate::own_sdk::StubParam::Named(n) => {
+                let o = format!("args[{}]", offset + positional);
+                let k = js::prop_access(&ctx.named_key(n));
+                checks.push_str(&format!(
+                    "if ({o} != null && {o}{k} !== void 0) {rti}[_as]({o}{k}); "
+                ));
+            }
+        }
+    }
+    let (jsname, key, access) = if stub.name.starts_with('_') {
+        let key = format!("[{}]", se.private_sym(stub.library, &stub.name));
+        let name = match stub.library == ctx.lib_of_class(c) {
+            true => stub.name.clone(),
+            false => format!("{RAW_SIG_KEY}{}{RAW_SIG_KEY}{key}", stub.name),
+        };
+        (name, key.clone(), key)
+    } else {
+        let name = js_member_name(&stub.name);
+        // A class of the browser has only the symbol.
+        let native = (ctx.program.function(stub.implementation).class)
+            .is_some_and(|owner| ctx.native_set.contains(&owner));
+        let access = match native {
+            true => se.member_access(&ctx.this_ty(c), &stub.name, false),
+            false => js::prop_access(&name),
+        };
+        let key = js::prop_key(&name);
+        (name, key, access)
+    };
+    let method = (stub.checks.iter().any(|check| check.tested))
+        .then(|| format!("{key}(...args) {{ {checks}return super{access}(...args); }}"));
+    (jsname, method)
+}
+
 /// JS reference to the superclass (with the mixin applications emitted before it).
 fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String {
     let class = ctx.program.class(c);
@@ -5463,13 +5504,60 @@ fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String 
         } else {
             Vec::new()
         };
-        let copy = if own_fields.is_empty() {
+        // The methods that check what `super` gives to those of the application, in a
+        // later mixin: in a class above the copied ones and above those pairs.
+        let mut checks = Writer {
+            indent: 1,
+            ..Writer::default()
+        };
+        let (mut methods, mut accessors): (Vec<String>, Vec<String>) = Default::default();
+        let mut natives: Option<HashSet<String>> = None;
+        let mut native = |name: &str| {
+            (natives.get_or_insert_with(|| native_member_names(ctx, c))).contains(name)
+        };
+        let unit = class.decl.map_or(UnitId(0), |d| d.unit);
+        let mut se = FnEmitter::new(ctx, m, unit, Some(c), false);
+        for stub in crate::own_sdk::application_stubs(ctx, c, &mixins, i) {
+            if !ctx.selector_live(&stub.name) {
+                continue;
+            }
+            let (name, method) = covariance_stub_method(ctx, &mut se, c, &stub);
+            if let Some(method) = method {
+                checks.line(&method);
+                if native(&stub.name) {
+                    methods.push(js::string_literal(&name));
+                }
+            }
+        }
+        for stub in ctx.setter_stubs().of_application(c, i) {
+            let (set, get) = setter_stub_accessors(ctx, m, &se, c, stub);
+            checks.line(&set);
+            if stub.getter {
+                checks.line(&get);
+            }
+            if native(ctx.name(stub.name)) {
+                accessors.push(js::string_literal(ctx.name(stub.name)));
+            }
+        }
+        let copy = if own_fields.is_empty() && checks.out.is_empty() {
             app.clone()
         } else {
             format!("{app}$copy")
         };
+        // The class with the pairs, and the one under the checks.
+        let pairs_class = match checks.out.is_empty() {
+            true => app.clone(),
+            false => format!("{app}$fields"),
+        };
+        let below = match own_fields.is_empty() {
+            true => &copy,
+            false => &pairs_class,
+        };
         let fields_init = if own_fields.is_empty() {
             crate::emit_line!(w, "const {copy} = class {copy} extends {base} {{}};");
+            if copy != app {
+                crate::emit_line!(w, "dart.applyMixin({copy}, {mref});");
+            }
             format!("if ({mref}[dart.mixinNew]) {mref}[dart.mixinNew].call(this);")
         } else {
             // `super` in these accessors is above the copied methods, which are in
@@ -5506,7 +5594,10 @@ fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String 
                 crate::emit_line!(w, "const {home} = {copy};");
             }
             crate::emit_line!(w, "dart.applyMixin({copy}, {mref});");
-            crate::emit_line!(w, "const {app} = class {app} extends {copy} {{");
+            crate::emit_line!(
+                w,
+                "const {pairs_class} = class {pairs_class} extends {copy} {{"
+            );
             w.push_raw(&pairs);
             w.line("};");
             // The symbols that the mixin gives read the storages of the first
@@ -5515,7 +5606,7 @@ fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String 
                 let names: Vec<String> = aliases.iter().map(|n| js::string_literal(n)).collect();
                 crate::emit_line!(
                     w,
-                    "dart.defineExtensionAccessors({app}, [{}]);",
+                    "dart.defineExtensionAccessors({pairs_class}, [{}]);",
                     names.join(", ")
                 );
             }
@@ -5526,6 +5617,17 @@ fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String 
             emit_field_inits(ctx, m, mx, &own_fields, &HashSet::default(), &mut init);
             format!("{{\n{}}}", init.out)
         };
+        if !checks.out.is_empty() {
+            crate::emit_line!(w, "const {app} = class {app} extends {below} {{");
+            w.push_raw(&checks.out);
+            w.line("};");
+        }
+        for (names, define) in [(methods, "Methods"), (accessors, "Accessors")] {
+            if !names.is_empty() {
+                let names = names.join(", ");
+                crate::emit_line!(w, "dart.defineExtension{define}({app}, [{names}]);");
+            }
+        }
         // Forwarding constructors to the superclass, which may be an
         // application too: it has the constructors that it forwards.
         let declares = base_class.map(|b| ctx.program.constructors_class(b).unwrap_or(b));
@@ -5559,7 +5661,7 @@ fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String 
             };
             w.line(&constructor_assignment(ctx, c, &app, name, &n, &text));
         }
-        if own_fields.is_empty() {
+        if copy == app {
             crate::emit_line!(w, "dart.applyMixin({app}, {mref});");
         }
         base = app;

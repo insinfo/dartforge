@@ -344,13 +344,21 @@ pub fn covariant_field(ctx: &Ctx, c: ClassId, vid: VariableId) -> bool {
         || overrides_covariant_setter(ctx, c, ctx.program.variable(vid).name, ctx.lib_of_class(c))
 }
 
+/// The field `vid` is written with the word `covariant`.
+fn has_covariant_word(ctx: &Ctx, vid: VariableId) -> bool {
+    matches!(
+        ctx.program.variable(vid).node,
+        VariableRef::Field { unit, member, .. }
+            if matches!(
+                &ctx.program.unit(unit).ast.member(member).kind,
+                ast::MemberKind::Field(list) if list.covariant
+            )
+    )
+}
+
 /// The declaration of the field `vid` of `c` alone makes it covariant.
 fn declares_covariant_field(ctx: &Ctx, c: ClassId, vid: VariableId) -> bool {
-    let v = ctx.program.variable(vid);
-    if let VariableRef::Field { unit, member, .. } = v.node
-        && let ast::MemberKind::Field(list) = &ctx.program.unit(unit).ast.member(member).kind
-        && list.covariant
-    {
+    if has_covariant_word(ctx, vid) {
         return true;
     }
     let ids: HashSet<u32> = ctx.covariant_param_ids(c);
@@ -1556,6 +1564,161 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
     out
 }
 
+/// The superclass of `c` with the mixins `applied`, in the order of the search for an
+/// implementation.
+fn application_chain(ctx: &Ctx, c: ClassId, applied: &[ClassId]) -> Vec<ClassId> {
+    let mut chain: Vec<ClassId> = applied.iter().rev().copied().collect();
+    for k in std::iter::successors(ctx.superclass_of(c), |&k| ctx.superclass_of(k)) {
+        chain.push(k);
+        chain.extend(ctx.applied_mixins(k).into_iter().rev());
+    }
+    chain
+}
+
+/// Every type of the superclass of `c` with the mixins `applied`, without `Object`.
+fn application_types(ctx: &Ctx, c: ClassId, applied: &[ClassId]) -> Vec<ClassId> {
+    (ctx.superclass_of(c).iter().chain(applied))
+        .flat_map(|&k| with_supertypes(ctx, k))
+        .collect()
+}
+
+/// The [`CovarianceStub`]s of the application `i` of `mixins`, the applied mixins of
+/// `c`: a class of its own in the CFE, with its stubs. That of `c` is above the later
+/// mixins, and `super` in their bodies does not reach it (`class C extends A with P, M`,
+/// with `A.m(covariant Object? x)`, `P.m(int x)` and `super.m(x)` in `M`). Only the
+/// keyword makes a parameter take less than `super.m` lets through: the type arguments of
+/// the `on` types of `M` are those of `c`.
+pub(crate) fn application_stubs(
+    ctx: &Ctx,
+    c: ClassId,
+    mixins: &[ClassId],
+    i: usize,
+) -> Vec<CovarianceStub> {
+    let (applied, later) = mixins.split_at(i + 1);
+    if later.is_empty() || ctx.libs[ctx.lib_of_class(c).0 as usize].is_sdk {
+        return Vec::new();
+    }
+    // What `super` may name in a later mixin: the methods of its `on` types.
+    let mut names: Vec<(SymbolId, LibraryId)> = Vec::new();
+    for &mixin in later {
+        for k in with_supertypes(ctx, mixin) {
+            if k == mixin {
+                continue;
+            }
+            for (&sym, &g) in &ctx.program.class(k).instance_members {
+                let f = ctx.program.function(g);
+                if matches!(f.kind, FunctionKind::Function | FunctionKind::Operator) && !f.static_ {
+                    let private = ctx.name(sym).starts_with('_');
+                    names.push((sym, ctx.lib_of_class(if private { k } else { c })));
+                }
+            }
+        }
+    }
+    names.sort_by_key(|(s, library)| (s.as_u32(), library.0));
+    names.dedup();
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let chain = application_chain(ctx, c, applied);
+    let (own, below) = (
+        application_types(ctx, c, applied),
+        application_types(ctx, c, &applied[..i]),
+    );
+    let implicit = crate::checks::Checks::level_default(ctx).parameters;
+    let mut out = Vec::new();
+    for (sym, library) in names {
+        // Some declaration in `classes` of the parameter `p`, the `n`-th one, has the
+        // word `covariant`.
+        let written = |classes: &[ClassId], p: &dartforge_types::ParameterTypeData, n: usize| {
+            classes.iter().any(|&k| {
+                ctx.declared_for(k, sym, library).is_some_and(|g| {
+                    let gp = &ctx.outline.functions[g.0 as usize].parameters;
+                    matching_param(gp, p, n)
+                        .is_some_and(|j| ast_params(ctx, g).get(j).is_some_and(|q| q.covariant))
+                })
+            })
+        };
+        let Some((owner, fid)) = chain.iter().find_map(|&k| {
+            let g = ctx.declared_for(k, sym, library)?;
+            let f = ctx.program.function(g);
+            let method = matches!(f.kind, FunctionKind::Function | FunctionKind::Operator);
+            (method && !f.abstract_).then_some((k, g))
+        }) else {
+            continue;
+        };
+        // `Object` has no parameter to check.
+        if Some(owner) == ctx.object {
+            continue;
+        }
+        // The method of the application below is this one: it has the stub.
+        let same = owner != applied[i];
+        // Without parameter checks (`-O3`, `-O4`), `dart2js` keeps the stub of the CFE,
+        // and a method of a mixin has none: it is copied into the application.
+        if !implicit && !same {
+            continue;
+        }
+        let asts = ast_params(ctx, fid);
+        let params = &ctx.outline.functions[fid.0 as usize].parameters;
+        let checked = |n: usize, p: &dartforge_types::ParameterTypeData| {
+            if !written(&own, p, n) || same && written(&below, p, n) {
+                return false;
+            }
+            if !implicit {
+                return !written(&with_supertypes(ctx, owner), p, n);
+            }
+            !param_covariant_in(ctx, owner, fid, n)
+                && !(asts.get(n)).is_some_and(|q| overrides_covariant(ctx, owner, fid, n, q))
+        };
+        let wanted: Vec<usize> = (params.iter().enumerate())
+            .filter(|&(n, p)| checked(n, p))
+            .map(|(n, _)| n)
+            .collect();
+        if wanted.is_empty() {
+            continue;
+        }
+        // The types of the implementation, in the parameters of `c`.
+        let Some(seen) = ctx.as_super(&ctx.this_ty(c), owner) else {
+            continue;
+        };
+        let ids = ctx.class_params[owner.0 as usize].iter().map(|q| q.id);
+        let subst = ids.zip(seen.args().iter().cloned()).collect();
+        let Ty::Fn {
+            pos, opt, named, ..
+        } = ctx.fn_ty(fid).subst(&subst)
+        else {
+            continue;
+        };
+        let checks: Vec<StubCheck> = (wanted.into_iter())
+            .filter_map(|n| {
+                let p = &params[n];
+                let (param, ty) = if p.kind == ast::ParameterKind::Named {
+                    let name = ctx.name(p.external_name?).to_string();
+                    let (_, ty, _) = named.iter().find(|(m, _, _)| *m == name)?;
+                    (StubParam::Named(name), ty)
+                } else {
+                    (StubParam::Positional(n), pos.iter().chain(&opt).nth(n)?)
+                };
+                (!is_top(ctx, ty)).then(|| StubCheck {
+                    param,
+                    ty: ty.clone(),
+                    tested: true,
+                })
+            })
+            .collect();
+        if !checks.is_empty() {
+            out.push(CovarianceStub {
+                name: ctx.name(sym).to_string(),
+                library,
+                implementation: fid,
+                // The tear-off `super.m` has the signature of the class of its object.
+                signature: Ty::Dynamic,
+                checks,
+            });
+        }
+    }
+    out
+}
+
 /// A setter that a program class inherits from a superclass or an applied
 /// mixin that does not check its value, although a supertype of the class
 /// makes it covariant (`class S extends F implements G<num>`, with `num g` in
@@ -1579,6 +1742,8 @@ pub(crate) struct SetterStub {
 #[derive(Default)]
 pub(crate) struct SetterStubs {
     by_class: HashMap<ClassId, Vec<SetterStub>>,
+    /// Those of the applications of a class: by its index in [`Ctx::applied_mixins`].
+    by_application: HashMap<(ClassId, usize), Vec<SetterStub>>,
     /// The implementations under a stub: their class and their name.
     overridden: HashSet<(ClassId, SymbolId)>,
     /// The classes with a stub, by the name of the member.
@@ -1588,6 +1753,11 @@ pub(crate) struct SetterStubs {
 impl SetterStubs {
     pub fn of(&self, c: ClassId) -> &[SetterStub] {
         self.by_class.get(&c).map_or(&[], Vec::as_slice)
+    }
+    /// The stubs that `super` reaches in the mixins after the application `i` of `c`, as
+    /// [`application_stubs`] for methods.
+    pub fn of_application(&self, c: ClassId, i: usize) -> &[SetterStub] {
+        self.by_application.get(&(c, i)).map_or(&[], Vec::as_slice)
     }
     /// The stub of `c` over the member that a declaration `name` of `c`
     /// overrides: a private name of another library is another member.
@@ -1707,6 +1877,91 @@ pub(crate) fn compute_setter_stubs(ctx: &Ctx) -> SetterStubs {
                 ty,
                 getter,
             });
+        }
+        // The applications under a mixin whose `super` may write the member.
+        let mixins = ctx.applied_mixins(c);
+        for i in 0..mixins.len().saturating_sub(1) {
+            let (applied, later) = mixins.split_at(i + 1);
+            let own = application_types(ctx, c, applied);
+            let mut names: Vec<(SymbolId, LibraryId)> = Vec::new();
+            for k in &own {
+                for &name in covariant.get(k).into_iter().flatten() {
+                    let private = ctx.name(name).starts_with('_');
+                    names.push((name, ctx.lib_of_class(if private { *k } else { c })));
+                }
+            }
+            names.sort_unstable_by_key(|(name, lib)| (ctx.name(*name), lib.0));
+            names.dedup();
+            if names.is_empty() {
+                continue;
+            }
+            let below = application_types(ctx, c, &applied[..i]);
+            let chain = application_chain(ctx, c, applied);
+            for (name, library) in names {
+                let text = ctx.name(name);
+                let private = text.starts_with('_');
+                let key = ctx.sym(&format!("{text}_="));
+                let setter = |k: ClassId| ctx.declared_for(k, key?, library);
+                // Only the word makes the setter take less than `super.name = v` lets
+                // through, as in `application_stubs`.
+                let word = |k: ClassId| {
+                    setter(k).is_some_and(|g| match ctx.program.function(g).variable {
+                        Some(field) => has_covariant_word(ctx, field),
+                        None => ast_params(ctx, g).first().is_some_and(|p| p.covariant),
+                    })
+                };
+                if !own.iter().any(|&k| word(k))
+                    || !(later.iter()).any(|&m| {
+                        (with_supertypes(ctx, m).into_iter()).any(|k| k != m && setter(k).is_some())
+                    })
+                {
+                    continue;
+                }
+                let Some((owner, ty)) = chain.iter().find_map(|&k| {
+                    Some((
+                        k,
+                        crate::module::own_concrete_setter(ctx, k, library, text)?,
+                    ))
+                }) else {
+                    continue;
+                };
+                // Under the mixin `i` the stub is there already.
+                if is_sdk(owner)
+                    || covers(owner, name, library, private)
+                    || owner != applied[i] && below.iter().any(|&k| word(k))
+                {
+                    continue;
+                }
+                let Some(seen) = ctx.as_super(&ctx.this_ty(c), owner) else {
+                    continue;
+                };
+                let ids = ctx.class_params[owner.0 as usize].iter().map(|q| q.id);
+                let ty = ty.subst(&ids.zip(seen.args().iter().cloned()).collect());
+                if is_top(ctx, &ty) {
+                    continue;
+                }
+                let getter = chain.iter().any(|&k| {
+                    ctx.declared_for(k, name, library).is_some_and(|g| {
+                        let g = ctx.program.function(g);
+                        let read = matches!(
+                            g.kind,
+                            FunctionKind::Getter | FunctionKind::ImplicitAccessor
+                        );
+                        read && !g.abstract_
+                    })
+                });
+                out.overridden.insert((owner, name));
+                out.classes.entry(name).or_default().push(c);
+                out.by_application
+                    .entry((c, i))
+                    .or_default()
+                    .push(SetterStub {
+                        name,
+                        library,
+                        ty,
+                        getter,
+                    });
+            }
         }
     }
     out
