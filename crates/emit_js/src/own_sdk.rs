@@ -1780,11 +1780,125 @@ fn declared_covariant_setters(ctx: &Ctx, k: ClassId) -> Vec<SymbolId> {
     out
 }
 
+/// Why `classes` make the setter `name` covariant: the word, and a type parameter of the
+/// class. The front end compares each with that of the superclass
+/// (`ForwardingNode.finalize`).
+fn setter_reasons(ctx: &Ctx, classes: &[ClassId], name: SymbolId, library: LibraryId) -> [bool; 2] {
+    let key = ctx.sym(&format!("{}_=", ctx.name(name)));
+    let private = ctx.name(name).starts_with('_');
+    let mut out = [false; 2];
+    for &k in classes {
+        if private && ctx.lib_of_class(k) != library {
+            continue;
+        }
+        let mut add = |word: bool, ty: &Ty| {
+            out[0] |= word;
+            out[1] |= occurs_covariantly(ty, &ctx.covariant_param_ids(k), true);
+        };
+        if let Some(g) = key.and_then(|key| ctx.declared_for(k, key, library))
+            && ctx.program.function(g).kind == FunctionKind::Setter
+            && let Some(p) = ctx.outline.functions[g.0 as usize].parameters.first()
+        {
+            let word = ast_params(ctx, g).first().is_some_and(|p| p.covariant);
+            add(word, &ctx.ty_of(p.ty));
+        }
+        for &v in &ctx.program.class(k).fields {
+            let field = ctx.program.variable(v);
+            if field.name == name && !field.static_ && crate::module::assignable_field(ctx, v) {
+                add(has_covariant_word(ctx, v), &ctx.var_ty(v));
+            }
+        }
+    }
+    out
+}
+
+/// The setter `name` that the class `c` inherits, its class and its type in `c`, where the
+/// front end writes a cast over it in `c` itself or, without `whole`, in the application of
+/// the last mixin of `applied`. Without parameter checks (`-O3`, `-O4`) `dart2js` keeps that
+/// cast only, as for a method ([`covariance_stubs`]).
+fn setter_cast(
+    ctx: &Ctx,
+    c: ClassId,
+    applied: &[ClassId],
+    whole: bool,
+    name: SymbolId,
+    library: LibraryId,
+) -> Option<(ClassId, Ty)> {
+    let text = ctx.name(name);
+    let key = ctx.sym(&format!("{text}_="))?;
+    // No cast in an abstract declaration of `c` itself: the front end gives it a body and
+    // the types of the implementation.
+    if whole && ctx.declared_for(c, key, library).is_some() {
+        return None;
+    }
+    let under = &applied[..applied.len() - usize::from(!whole)];
+    let closure = match whole {
+        true => with_supertypes(ctx, c),
+        false => application_types(ctx, c, applied),
+    };
+    let all = setter_reasons(ctx, &closure, name, library);
+    // Without the word, the types of the supertypes let through no value of another type.
+    if !all[0] {
+        return None;
+    }
+    let (owner, ty) = (application_chain(ctx, c, applied).into_iter()).find_map(|k| {
+        let ty = crate::module::own_concrete_setter(ctx, k, library, text)?;
+        Some((k, ty))
+    })?;
+    // The member of a mixin is copied into the application, with no stub over it there.
+    if !whole && applied.last() == Some(&owner)
+        || ctx.libs[ctx.lib_of_class(owner).0 as usize].is_sdk
+    {
+        return None;
+    }
+    let own = setter_reasons(ctx, &with_supertypes(ctx, owner), name, library);
+    let there = setter_reasons(ctx, &application_types(ctx, c, under), name, library);
+    if !(0..2).any(|r| all[r] && !own[r] && !there[r]) {
+        return None;
+    }
+    let this = ctx.this_ty(c);
+    let seen = ctx.as_super(&this, owner)?;
+    let ids = ctx.class_params[owner.0 as usize].iter().map(|q| q.id);
+    let ty = ty.subst(&ids.zip(seen.args().iter().cloned()).collect());
+    // The type of the setter in the interface: the one that takes the values of all.
+    let supers: Vec<Ty> = match whole {
+        true => ctx.class_supers[c.0 as usize].clone(),
+        false => (ctx.superclass_of(c).iter().chain(applied))
+            .filter_map(|&k| ctx.as_super(&this, k))
+            .collect(),
+    };
+    let given: Vec<Ty> = (supers.iter())
+        .filter_map(|st| ctx.lookup_member(st, text, true, library))
+        .map(|m| ctx.member_ty(&m))
+        .collect();
+    let given = (given.iter())
+        .find(|t| given.iter().all(|u| ctx.proves_subtype(u, t)))
+        .or_else(|| (given.iter()).find(|t| given.iter().all(|u| ctx.fits_with_check(u, t))))
+        .or_else(|| given.first())?;
+    (!ctx.proves_subtype(given, &ty)).then_some((owner, ty))
+}
+
+/// The [`setter_cast`] that a write of the setter `name` of `c` reaches first: in `c`, or in
+/// the application of one of its `mixins` with no setter of its own over it.
+fn inherited_setter_cast(
+    ctx: &Ctx,
+    c: ClassId,
+    mixins: &[ClassId],
+    name: SymbolId,
+    library: LibraryId,
+) -> Option<(ClassId, Ty)> {
+    let own = |k| crate::module::own_concrete_setter(ctx, k, library, ctx.name(name)).is_some();
+    setter_cast(ctx, c, mixins, true, name, library).or_else(|| {
+        // The mixins from the last one, down to the one whose setter is the implementation.
+        let over = mixins.iter().rev().take_while(|&&k| !own(k)).count();
+        (0..over)
+            .find_map(|i| setter_cast(ctx, c, &mixins[..mixins.len() - i], false, name, library))
+    })
+}
+
 pub(crate) fn compute_setter_stubs(ctx: &Ctx) -> SetterStubs {
     let mut out = SetterStubs::default();
-    if !crate::checks::Checks::level_default(ctx).parameters {
-        return out;
-    }
+    let implicit = crate::checks::Checks::level_default(ctx).parameters;
     let classes = || (0..ctx.program.classes.len() as u32).map(ClassId);
     let covariant: HashMap<ClassId, Vec<SymbolId>> = classes()
         .map(|k| (k, declared_covariant_setters(ctx, k)))
@@ -1818,21 +1932,28 @@ pub(crate) fn compute_setter_stubs(ctx: &Ctx) -> SetterStubs {
             }
         }
         names.sort_unstable_by_key(|(name, lib)| (ctx.name(*name), lib.0));
+        let mixins = ctx.applied_mixins(c);
         for (name, library) in names {
             let text = ctx.name(name);
             let private = text.starts_with('_');
             if crate::module::own_concrete_setter(ctx, c, library, text).is_some() {
                 continue;
             }
-            let Some((owner, ty)) = crate::module::inherited_setter(ctx, c, None, library, text)
-            else {
+            let found = match implicit {
+                true => crate::module::inherited_setter(ctx, c, None, library, text),
+                false => inherited_setter_cast(ctx, c, &mixins, name, library),
+            };
+            let Some((owner, ty)) = found else {
                 continue;
             };
-            if is_sdk(owner) || is_top(ctx, &ty) || covers(owner, name, library, private) {
+            if implicit
+                && (is_sdk(owner) || is_top(ctx, &ty) || covers(owner, name, library, private))
+            {
                 continue;
             }
             // The superclass has the stub already.
-            if !ctx.mixins_of(c).contains(&owner)
+            if implicit
+                && !ctx.mixins_of(c).contains(&owner)
                 && ctx
                     .superclass_of(c)
                     .is_some_and(|sc| !is_sdk(sc) && covers(sc, name, library, private))
@@ -1855,7 +1976,6 @@ pub(crate) fn compute_setter_stubs(ctx: &Ctx) -> SetterStubs {
             });
         }
         // The applications under a mixin whose `super` may write the member.
-        let mixins = ctx.applied_mixins(c);
         for i in 0..mixins.len().saturating_sub(1) {
             let (applied, later) = mixins.split_at(i + 1);
             let own = application_types(ctx, c, applied);
@@ -1894,29 +2014,29 @@ pub(crate) fn compute_setter_stubs(ctx: &Ctx) -> SetterStubs {
                 {
                     continue;
                 }
-                let Some((owner, ty)) = chain.iter().find_map(|&k| {
-                    Some((
-                        k,
-                        crate::module::own_concrete_setter(ctx, k, library, text)?,
-                    ))
-                }) else {
+                let found = match implicit {
+                    false => setter_cast(ctx, c, applied, false, name, library),
+                    true => (chain.iter())
+                        .find_map(|&k| {
+                            let ty = crate::module::own_concrete_setter(ctx, k, library, text)?;
+                            Some((k, ty))
+                        })
+                        // Under the mixin `i` the stub is there already.
+                        .filter(|&(owner, _)| {
+                            !is_sdk(owner)
+                                && !covers(owner, name, library, private)
+                                && (owner == applied[i] || !below.iter().any(|&k| word(k)))
+                        })
+                        .and_then(|(owner, ty)| {
+                            let seen = ctx.as_super(&ctx.this_ty(c), owner)?;
+                            let ids = ctx.class_params[owner.0 as usize].iter().map(|q| q.id);
+                            let ty = ty.subst(&ids.zip(seen.args().iter().cloned()).collect());
+                            (!is_top(ctx, &ty)).then_some((owner, ty))
+                        }),
+                };
+                let Some((owner, ty)) = found else {
                     continue;
                 };
-                // Under the mixin `i` the stub is there already.
-                if is_sdk(owner)
-                    || covers(owner, name, library, private)
-                    || owner != applied[i] && below.iter().any(|&k| word(k))
-                {
-                    continue;
-                }
-                let Some(seen) = ctx.as_super(&ctx.this_ty(c), owner) else {
-                    continue;
-                };
-                let ids = ctx.class_params[owner.0 as usize].iter().map(|q| q.id);
-                let ty = ty.subst(&ids.zip(seen.args().iter().cloned()).collect());
-                if is_top(ctx, &ty) {
-                    continue;
-                }
                 let getter = chain.iter().any(|&k| {
                     ctx.declared_for(k, name, library).is_some_and(|g| {
                         let g = ctx.program.function(g);
