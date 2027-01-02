@@ -226,6 +226,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP266 | dartdevc | resultado errado sem aviso | `super.m == m` dá `true` quando uma interface torna `covariant` o parâmetro do método herdado, cujo tipo é o parâmetro de tipo da classe: a classe tem um método próprio, e os dois não são o mesmo | corrigido no 3.14.5 | não buscado |
 | UP267 | dartdevc | resultado errado sem aviso | um método genérico de um *mixin* não confere o argumento de tipo contra o limite que a interface torna covariante: `o.make<String>()` roda com `S extends num` | continua no 3.14.5 quando a superclasse também tem o método | não buscado |
 | UP192 | dart2js | resultado errado sem aviso | `List.generate(n, (i) async => e)` guarda o valor de `e` na lista, e não o futuro: `Future.wait` da lista cai com `TypeError` | continua no 3.14.5 | não buscado |
+| UP263 | dartdevc | resultado errado sem aviso | um conjunto ou mapa constante não lança em sete membros que mudam a coleção (`removeAll`, `retainAll`, `removeWhere` e `retainWhere` do conjunto; `update`, `updateAll` e `removeWhere` do mapa) quando nada mudaria, e chama as funções recebidas | continua no 3.14.5 | não buscado |
+| UP271 | dartdevc | resultado errado sem aviso | `first =` e `last =` de uma lista vazia lançam `RangeError`, e não o `StateError` de `first` e `last` | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -4462,6 +4464,43 @@ void main() {
 - **Actual:** dartdevc 3.6.2 prints `Base String`, `Mixed String` and `Mixed String`; dartdevc 3.14.5 prints `TypeError`, `TypeError` and `Mixed String`. The VM 3.6.2 prints `Base String` and then `TypeError` twice.
 - **Notes:** the same family as UP222, with the bound in the place of the type of the parameter.
 - *Origem:* `corpus/js/1353_a_bound_that_only_the_interface_makes_covariant`, 02/01/2027.
+
+### UP263
+
+**dartdevc: a constant set or map runs `removeWhere`, `update` and others instead of throwing**
+
+```dart
+void main() {
+  const {1, 2}.removeWhere((e) => false);
+  const {1, 2}.removeAll([]);
+  const {'a': 1}.updateAll((k, v) => v);
+  const {'a': 1}.update('b', (v) => v, ifAbsent: () => 0);
+}
+```
+
+- **Expected:** each statement throws `UnsupportedError` before it calls a function, as on the VM and in dart2js.
+- **Actual:** dartdevc 3.6.2 and 3.14.5 run the first two without an error, because nothing changes; `updateAll` and `update` call the function and throw only when they store the value. `update` of an absent key without `ifAbsent` throws `ArgumentError`.
+- **Notes:** `ImmutableSet` and `ImmutableMap` (`js_dev_runtime/private/linked_hash_set.dart` and `linked_hash_map.dart`) do not override `removeAll`, `retainAll`, `removeWhere` and `retainWhere`, nor `update`, `updateAll` and `removeWhere`.
+- *Origem:* matriz da biblioteca principal (JS405), 02/01/2027.
+
+### UP271
+
+**dartdevc: `first =` and `last =` of an empty list throw the error of an index**
+
+```dart
+void main() {
+  try {
+    <int>[].first = 1;
+  } on StateError catch (e) {
+    print(e);
+  }
+}
+```
+
+- **Expected:** `Bad state: No element`, as on the VM and in dart2js, and as the getter does.
+- **Actual:** dartdevc 3.6.2 and 3.14.5 throw an `IndexError`, a `RangeError`, which the handler does not take.
+- **Notes:** `set first` and `set last` of `js_dev_runtime/private/js_array.dart` throw `IndexError.withLength`.
+- *Origem:* matriz da biblioteca principal (JS406), 02/01/2027.
 
 ## Como repetir
 
