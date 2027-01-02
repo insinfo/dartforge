@@ -652,6 +652,10 @@ mod tests {
             function("df.lib.C.m$inner$e0000ffff").stack_trace_name(),
             "C.m.inner"
         );
+        assert_eq!(
+            function("dart_main$inner$d1271341e").stack_trace_name(),
+            "main.inner"
+        );
     }
 
     #[test]

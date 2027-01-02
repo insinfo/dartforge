@@ -919,7 +919,7 @@ impl Function {
     /// symbol `df.<library>.<class>.<member>`, with the parts that the
     /// lowering adds replaced as the VM writes them: `$clo<k>` becomes
     /// `.<anonymous closure>`, `$<name>` of a local function becomes `.<name>`, and the
-    /// fingerprints and the body suffixes (`$e…`, `$q…`, `$async`,
+    /// fingerprints and the body suffixes (`$e…`, `$d…`, `$q…`, `$async`,
     /// `$ent`, `$new`, the repetition `$<k>`) are dropped.
     pub fn stack_trace_name(&self) -> String {
         if let Some(name) = self
@@ -950,6 +950,7 @@ impl Function {
                 || p == "ent"
                 || p == "new"
                 || printing(p, 'e')
+                || printing(p, 'd')
                 || printing(p, 'q')
                 || p.bytes().all(|b| b.is_ascii_digit())
             {
