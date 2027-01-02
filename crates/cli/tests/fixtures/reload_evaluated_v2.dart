@@ -14,8 +14,8 @@ class A {
 extension type const Id(String it) {}
 
 class C {
-  final String x;
-  const C(this.x);
+  final Object x;
+  const C(String this.x);
 }
 
 String f(int x) => '$x';

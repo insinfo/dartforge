@@ -14,8 +14,8 @@ class A implements B {
 extension type const Id(int it) {}
 
 class C {
-  final int x;
-  const C(this.x);
+  final Object x;
+  const C(int this.x);
 }
 
 int f(int x) => x;

@@ -24,7 +24,10 @@ Future<String> inAnotherIsolate(List<Object> objects) async {
 
 bool asking = false;
 
-void main() => Timer.periodic(const Duration(milliseconds: 100), (_) => tick());
+void main() {
+  print('main');
+  Timer.periodic(const Duration(milliseconds: 100), (_) => tick());
+}
 
 Future<void> tick() async {
   if (asking) return;
