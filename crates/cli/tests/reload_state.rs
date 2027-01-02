@@ -955,6 +955,31 @@ fn cli_old_code_uses_the_super_members_of_the_new_text() {
     );
 }
 
+/// Closures and a suspended body of an earlier version leave arguments out: the function
+/// takes the default values that it has now, also when it gained an optional parameter or
+/// lost the one that is left out. A call with an argument that it does not take any more
+/// (`leaves 2`) runs the last version that did, and one that leaves out what is required
+/// now passes the last default value that there was (`needs`), or throws if it is a
+/// constructor (`must`).
+#[test]
+fn cli_old_code_takes_the_default_values_of_the_new_text() {
+    check_live_versions(
+        "defaults",
+        &[
+            "v1 named 1 2, one 1 5, order 1 9, positional 1 2, empty null, leaves leaves 1, \
+             leaves 2 leaves 2, comes 1, more 1 2, wider 1 2, result 1, needs needs 1 1, \
+             must Must 1, object K a 1, generic num 1 1, list [1], K K c 1, C C 4, C.at C 2, C.of of 1, \
+             D D 4, D.at D 2, G [1], G.of [1], A A 4 4, X 5, T 5, T.of 1, member 3; \
+             1 2 1 2 C 4 K a 1",
+            "v2 named 11 12, one 11 5, order 11 9, positional 1 20, empty 5, leaves leaves, \
+             leaves 2 leaves 2, comes 1 7, more 1 3 4, wider 1 3, result TypeError, \
+             needs needs now 1 1, must NoSuchMethodError, object K b 2, generic num 1 2, list [1, 2], K K c 2, C C 40, \
+             C.at C 3, C.of of 2, D D 40, D.at D 3, G [1, 1], G.of [1, 1], A A 40 40, X 6, \
+             T 6, T.of 2, member 30; 11 12 1 20 C 40 K a 2",
+        ],
+    );
+}
+
 /// An exhaustive `switch` with an object of a class, or a value of an enum, that left
 /// the program: it goes on where that is sound, and throws where the code after it counts
 /// on one of the cases.

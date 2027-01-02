@@ -195,6 +195,10 @@ pub struct Context<'a> {
     pub previous_super: Vec<crate::lower::reload_super::SuperEntry>,
     /// What the signature of each function adds to its path ([`Context::function_suffix`]).
     function_suffixes: std::sync::OnceLock<std::collections::HashMap<usize, String>>,
+    /// The calls of this generation that leave arguments out, by the symbol that they call:
+    /// the function and the parameters that get one (`lower/reload_functions.rs`).
+    pub(crate) call_shapes:
+        std::sync::Mutex<std::collections::BTreeMap<String, (usize, Vec<usize>)>>,
     /// The closed world of the program (`native_world.rs`): a program function or
     /// global outside it becomes a body that throws. `None`: no pruning
     /// (the SDK modules, `DARTFORGE_NO_PROGRAM_PRUNING=1`).
@@ -567,6 +571,7 @@ impl<'a> Context<'a> {
             previous_variables: Vec::new(),
             variable_suffixes: std::sync::OnceLock::new(),
             previous_functions: Vec::new(),
+            call_shapes: Default::default(),
             previous_super: Vec::new(),
             previous_function_places: std::collections::HashMap::new(),
             function_suffixes: std::sync::OnceLock::new(),

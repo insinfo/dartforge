@@ -7,6 +7,10 @@
 //! signature, each generation defines that entry again ([`lower`]): it converts the
 //! arguments and the result, and throws a `TypeError` for one that is not of the type that
 //! the other side knows. When it does not, the entry stays with the last body it had.
+//!
+//! A call that leaves arguments out does not know the default values that the function will
+//! have. It goes to an entry of its own, for the parameters that it passes and no other
+//! ([`LeftOut`]), which each generation defines again with the values of its text.
 
 use super::fn_builder::FnBuilder;
 use super::reload_variables::{letter_of, type_of};
@@ -43,9 +47,18 @@ pub struct FunctionEntry {
     recipe: String,
 }
 
+/// What the symbol of the entry of a call that leaves arguments out adds to the path, before
+/// the number of its signature.
+const SHAPE: &str = ".0c";
+
 impl FunctionEntry {
     pub(crate) fn path(&self) -> &str {
         &self.path
+    }
+
+    /// It takes the calls that leave arguments out ([`LeftOut`]).
+    fn of_shape(&self) -> bool {
+        self.suffix.starts_with(SHAPE)
     }
 
     fn symbol(&self) -> String {
@@ -156,9 +169,16 @@ fn receiver(ctx: &Context, fid: usize) -> Option<ClassId> {
     f.class.filter(|_| constructor || member)
 }
 
-/// A number for the signature of `fid`, as its callers see it: the kind, the receiver, the
-/// parameters with their types, and the type of the result.
-fn identity(ctx: &Context, fid: usize) -> i64 {
+/// The parameters of `fid` whose arguments a call passes, in the order of the entry: that
+/// of the declaration.
+fn all_passed(ctx: &Context, fid: usize) -> Vec<usize> {
+    (0..parameters(ctx, fid).len()).collect()
+}
+
+/// A number for the signature of `fid`, as the callers that pass the parameters `passed`
+/// see it: the kind, the receiver, these parameters with their types, and the type of the
+/// result.
+fn identity(ctx: &Context, fid: usize, passed: &[usize]) -> i64 {
     let f = &ctx.program.functions[fid];
     let text = |ty| {
         ctx.layout_type_identity(ty)
@@ -170,7 +190,7 @@ fn identity(ctx: &Context, fid: usize) -> i64 {
     }
     if let Some(data) = ctx.outline.functions.get(fid) {
         write!(all, " {}", data.type_params.len()).unwrap();
-        for p in &data.parameters {
+        for p in passed.iter().map(|&i| &data.parameters[i]) {
             let name = (p.external_name)
                 .filter(|_| p.kind == ParameterKind::Named)
                 .map_or("", |n| ctx.symbol_name(n));
@@ -214,11 +234,12 @@ pub(crate) fn suffixes(ctx: &Context) -> HashMap<usize, String> {
             continue;
         }
         let path = super::function_path(ctx, fid);
-        let mut had = ctx.previous_functions_of(&path).peekable();
+        let had = ctx.previous_functions_of(&path);
+        let mut had = had.filter(|e| !e.of_shape()).peekable();
         if had.peek().is_none() {
             continue;
         }
-        let now = identity(ctx, fid);
+        let now = identity(ctx, fid, &all_passed(ctx, fid));
         let suffix = match had.find(|e| e.identity == now) {
             Some(e) => e.suffix.clone(),
             None => format!(".0s{now:x}"),
@@ -231,7 +252,7 @@ pub(crate) fn suffixes(ctx: &Context) -> HashMap<usize, String> {
 }
 
 /// The position among the parameters of `fid` of each one of `old`, when the function
-/// serves the calls compiled for `old`, which pass all of its parameters.
+/// serves the calls compiled for `old`, which pass all the parameters that it has.
 fn positions(ctx: &Context, fid: usize, old: &FunctionEntry) -> Option<Vec<usize>> {
     let now = parameters(ctx, fid);
     let mut positional = (0..now.len()).filter(|&i| now[i].kind != ParameterKind::Named);
@@ -249,31 +270,85 @@ fn positions(ctx: &Context, fid: usize, old: &FunctionEntry) -> Option<Vec<usize
     (0..now.len()).all(|i| passed(&i)).then_some(found)
 }
 
-/// The earlier signatures whose calls the function `fid` takes, in this generation.
+/// The earlier signatures whose calls the function `fid` takes, in this generation, with
+/// the parameters that they pass.
 fn served<'c>(ctx: &'c Context, fid: usize) -> Vec<(&'c FunctionEntry, Vec<usize>)> {
-    if ctx.previous_functions.is_empty() || !has_entry(ctx, fid) || !plain(ctx, fid) {
+    if ctx.previous_functions.is_empty() || !has_entry(ctx, fid) {
         return Vec::new();
     }
     let path = super::function_path(ctx, fid);
-    let now = identity(ctx, fid);
+    let plain = plain(ctx, fid);
+    let now = identity(ctx, fid, &all_passed(ctx, fid));
     let has_this = receiver(ctx, fid).is_some() || extended(ctx, fid).is_some();
     let constructor = super::generative_constructor(ctx, fid);
     let getter = ctx.program.functions[fid].kind == FunctionKind::Getter;
     ctx.previous_functions_of(&path)
-        .filter(|e| e.identity != now && e.plain && e.this.is_some() == has_this)
-        .filter(|e| e.getter == getter)
+        .filter(|e| e.of_shape() || e.identity != now)
+        .filter(|e| e.this.is_some() == has_this && e.getter == getter)
         .filter(|e| !constructor || e.result == Type::Void)
         .filter_map(|e| Some((e, positions(ctx, fid, e)?)))
+        .filter(|(e, passed)| (plain && e.plain) || e.identity == identity(ctx, fid, passed))
         .collect()
 }
 
-/// The symbols of the constructor `fid` that run its body of this generation: its own, and
-/// those of the earlier signatures that it serves.
-pub(super) fn constructor_symbols(ctx: &Context, fid: usize) -> Vec<String> {
+/// The symbols of the constructor `fid` that run its body of this generation: its own,
+/// those of the earlier signatures that it serves, and `shapes`, those of the calls of this
+/// generation that leave arguments out ([`function_shapes`]).
+pub(super) fn constructor_symbols(ctx: &Context, fid: usize, shapes: &[String]) -> Vec<String> {
     let earlier = served(ctx, fid).into_iter().map(|(e, _)| e.symbol());
     std::iter::once(super::symbol_of(ctx, fid))
         .chain(earlier)
+        .chain(shapes.iter().cloned())
         .collect()
+}
+
+/// The entries of the calls that leave arguments out, by function. After [`lower`].
+pub(super) fn function_shapes(ctx: &Context) -> HashMap<usize, Vec<String>> {
+    let mut all: HashMap<usize, Vec<String>> = HashMap::new();
+    for (symbol, (fid, _)) in shapes(ctx).iter() {
+        all.entry(*fid).or_default().push(symbol.clone());
+    }
+    all
+}
+
+/// The entries of the calls of this generation that leave arguments out.
+fn shapes<'c>(
+    ctx: &'c Context,
+) -> std::sync::MutexGuard<'c, std::collections::BTreeMap<String, (usize, Vec<usize>)>> {
+    ctx.call_shapes.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A call of the program function `fid` that leaves arguments out.
+pub(crate) struct LeftOut {
+    fid: usize,
+    /// All the arguments, with the default values of this generation.
+    args: Vec<Operand>,
+    /// The parameters that the call passes: the positional ones and then the named ones by
+    /// name, so that the order of the declaration is not in the signature.
+    passed: Vec<usize>,
+}
+
+impl LeftOut {
+    /// The entry of the call, which the generation has to define.
+    pub(super) fn symbol(&self, ctx: &Context) -> String {
+        let path = super::function_path(ctx, self.fid);
+        let symbol = format!("{path}{}", shape_suffix(ctx, self.fid, &self.passed));
+        shapes(ctx)
+            .entry(symbol.clone())
+            .or_insert_with(|| (self.fid, self.passed.clone()));
+        symbol
+    }
+
+    /// Of `args`, those of a call of the function, the ones that the entry takes.
+    pub(super) fn passed_of(&self, args: Vec<Operand>) -> Vec<Operand> {
+        let passed = self.passed.iter().map(|&i| &args[i]);
+        // The type arguments of a class, which a factory takes after its parameters.
+        passed.chain(&args[self.args.len()..]).cloned().collect()
+    }
+}
+
+fn shape_suffix(ctx: &Context, fid: usize, passed: &[usize]) -> String {
+    format!("{SHAPE}{:x}", identity(ctx, fid, passed))
 }
 
 /// The functions of the program for the next generation, and the entries of the signatures
@@ -283,6 +358,7 @@ pub(super) fn lower(ctx: &Context, module: &mut Module) {
         return;
     }
     let mut written = std::collections::HashSet::new();
+    let mut defined = std::collections::HashSet::new();
     for fid in 0..ctx.program.functions.len() {
         if !has_entry(ctx, fid) {
             continue;
@@ -296,42 +372,76 @@ pub(super) fn lower(ctx: &Context, module: &mut Module) {
         if !written.insert(symbol) {
             continue;
         }
-        let b = FnBuilder::new(ctx, unit, String::new(), String::new(), Type::Void);
-        let this = match extended(ctx, fid) {
-            Some(on) => Some(b.repr(on)),
-            None => receiver(ctx, fid).map(|_| Type::Ref),
-        };
-        let named = |p: &ParameterTypeData| {
-            (p.external_name)
-                .filter(|_| p.kind == ParameterKind::Named)
-                .map(|n| ctx.symbol_name(n).to_string())
-        };
-        let plain = plain(ctx, fid);
-        let result = ctx.outline.functions.get(fid).map(|d| d.return_type);
-        let checked = result.filter(|&t| {
-            plain && !super::generative_constructor(ctx, fid) && !super::typed_entry::is_top(ctx, t)
-        });
-        module.function_entries.push(FunctionEntry {
-            path,
-            suffix,
-            identity: identity(ctx, fid),
-            plain,
-            getter: ctx.program.functions[fid].kind == FunctionKind::Getter,
-            this,
-            parameters: (parameters(ctx, fid).iter())
-                .map(|p| (named(p), b.repr(p.ty)))
-                .collect(),
-            result: b.return_repr(fid),
-            recipe: checked.map_or_else(String::new, |t| b.type_recipe(t).text),
-        });
+        let entry = entry(ctx, unit, fid, &all_passed(ctx, fid), suffix);
+        module.function_entries.push(entry);
         for (old, positions) in served(ctx, fid) {
+            defined.insert(old.symbol());
             adapter(ctx, module, unit, fid, old, &positions);
+        }
+    }
+    // A default value may be an object whose constructor has default values too.
+    loop {
+        let used: Vec<(String, usize, Vec<usize>)> = (shapes(ctx).iter())
+            .filter(|(symbol, _)| !written.contains(*symbol))
+            .map(|(symbol, (fid, passed))| (symbol.clone(), *fid, passed.clone()))
+            .collect();
+        if used.is_empty() {
+            break;
+        }
+        for (symbol, fid, passed) in used {
+            let unit = unit_of(ctx, fid).expect("the function has an entry");
+            let suffix = shape_suffix(ctx, fid, &passed);
+            let entry = entry(ctx, unit, fid, &passed, suffix);
+            if defined.insert(symbol.clone()) {
+                adapter(ctx, module, unit, fid, &entry, &passed);
+            }
+            module.function_entries.push(entry);
+            written.insert(symbol);
         }
     }
     for e in &ctx.previous_functions {
         if written.insert(e.symbol()) {
             module.function_entries.push(e.clone());
         }
+    }
+}
+
+/// The entry of `fid` for the calls that pass the parameters `passed`.
+fn entry(
+    ctx: &Context,
+    unit: UnitId,
+    fid: usize,
+    passed: &[usize],
+    suffix: String,
+) -> FunctionEntry {
+    let b = FnBuilder::new(ctx, unit, String::new(), String::new(), Type::Void);
+    let this = match b.static_this_repr(fid) {
+        Some(extended) => Some(extended),
+        None => receiver(ctx, fid).map(|_| Type::Ref),
+    };
+    let named = |p: &ParameterTypeData| {
+        (p.external_name)
+            .filter(|_| p.kind == ParameterKind::Named)
+            .map(|n| ctx.symbol_name(n).to_string())
+    };
+    let plain = plain(ctx, fid);
+    let result = ctx.outline.functions.get(fid).map(|d| d.return_type);
+    let checked = result.filter(|&t| {
+        plain && !super::generative_constructor(ctx, fid) && !super::typed_entry::is_top(ctx, t)
+    });
+    let all = parameters(ctx, fid);
+    FunctionEntry {
+        path: super::function_path(ctx, fid),
+        suffix,
+        identity: identity(ctx, fid, passed),
+        plain,
+        getter: ctx.program.functions[fid].kind == FunctionKind::Getter,
+        this,
+        parameters: (passed.iter().map(|&i| &all[i]))
+            .map(|p| (named(p), b.repr(p.ty)))
+            .collect(),
+        result: b.return_repr(fid),
+        recipe: checked.map_or_else(String::new, |t| b.type_recipe(t).text),
     }
 }
 
@@ -344,7 +454,8 @@ fn unit_of(ctx: &Context, fid: usize) -> Option<UnitId> {
     }
 }
 
-/// The entry `old` over the function `fid`, whose parameters `positions` are those of `old`.
+/// The entry `old` over the function `fid`, whose parameters `positions` are those of `old`
+/// and whose other ones take their default values.
 fn adapter(
     ctx: &Context,
     module: &mut Module,
@@ -356,7 +467,10 @@ fn adapter(
     let f = &ctx.program.functions[fid];
     let symbol = old.symbol();
     let name = ctx.symbol_name(f.name).to_string();
+    // The same types on both sides, which may mention type parameters.
+    let same = old.identity == identity(ctx, fid, positions);
     let mut b = FnBuilder::new(ctx, unit, symbol.clone(), name, old.result);
+    b.gives_defaults = true;
     if ctx.arc_memory && old.result == Type::Ref {
         b.dart_ref_returns.insert(symbol);
     }
@@ -364,8 +478,15 @@ fn adapter(
     let values: Vec<Operand> = (old.parameters.iter())
         .map(|(_, t)| Operand::Val(b.add_param_dart("arg".to_string(), *t)))
         .collect();
+    let constructed = f.class.filter(|&c| {
+        matches!(f.node, FunctionRef::Constructor { .. })
+            && (f.factory || ctx.is_extension_type(c))
+            && b.generic_class(c)
+    });
+    let tuple = (b.generic_function(fid) || constructed.is_some())
+        .then(|| Operand::Val(b.add_param_rti("$types".to_string())));
     let this = match (this, extended(ctx, fid)) {
-        (Some(v), Some(on)) => {
+        (Some(v), Some(on)) if !same => {
             let v = b.checked_argument(v, on);
             let repr = b.repr(on);
             Some(b.coerce(v, repr))
@@ -377,13 +498,24 @@ fn adapter(
     for (value, &i) in values.into_iter().zip(positions) {
         let p = &now[i];
         let name = p.external_name.filter(|_| p.kind == ParameterKind::Named);
-        evaluated.push((name, b.checked_argument(value, p.ty)));
+        let value = if same {
+            value
+        } else {
+            b.checked_argument(value, p.ty)
+        };
+        evaluated.push((name, value));
     }
-    let args = b.match_args(fid, &evaluated);
+    let mut args = b.match_args(fid, &evaluated);
+    match tuple {
+        Some(t) if constructed.is_some() => args.push(t),
+        t => b.armed_tuple = t,
+    }
     let value = b.call_direct(fid, this, args);
     if !b.is_terminated() {
         let value = if old.result == Type::Void {
             None
+        } else if same {
+            Some(b.coerce(value, old.result))
         } else {
             let value = b.coerce(value, Type::Ref);
             if !old.recipe.is_empty() {
@@ -401,6 +533,39 @@ fn adapter(
 }
 
 impl FnBuilder<'_, '_> {
+    /// The call of `fid` with the arguments `args` passes only the parameters `passed`, and
+    /// the others have default values: the next [`Self::call_direct`] leaves them out.
+    pub(super) fn leave_out(&mut self, fid: usize, mut passed: Vec<usize>, args: &[Operand]) {
+        self.left_out = None;
+        if !self.ctx.open_text
+            || self.gives_defaults
+            || passed.len() == args.len()
+            || !has_entry(self.ctx, fid)
+            || unit_of(self.ctx, fid).is_none()
+        {
+            return;
+        }
+        let all = parameters(self.ctx, fid);
+        passed.sort_by_key(|&i| {
+            let named = all[i].external_name;
+            let named = named.filter(|_| all[i].kind == ParameterKind::Named);
+            (named.map(|n| self.ctx.symbol_name(n)), i)
+        });
+        self.left_out = Some(LeftOut {
+            fid,
+            args: args.to_vec(),
+            passed,
+        });
+    }
+
+    /// `left_out` is the call of `fid` with `args`. A member with a copy for each class that
+    /// applies its mixin has no entry of this kind.
+    pub(super) fn is_call_of(&self, left_out: &LeftOut, fid: usize, args: &[Operand]) -> bool {
+        left_out.fid == fid
+            && args.starts_with(&left_out.args)
+            && self.application_of.is_none_or(|(f, _)| f != fid)
+    }
+
     /// `value`, which code of an earlier generation passes, for a parameter of type `ty`.
     fn checked_argument(&mut self, value: Operand, ty: TypeId) -> Operand {
         let value = self.coerce(value, Type::Ref);

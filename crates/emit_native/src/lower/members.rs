@@ -1853,6 +1853,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             .filter(|(n, _)| n.is_none())
             .map(|(_, v)| v.clone());
         let mut exit = Vec::with_capacity(params.len());
+        let mut passed = Vec::with_capacity(params.len());
         for (i, (name_str, ty, kind)) in params.into_iter().enumerate() {
             let datum = if kind == ParameterKind::Named {
                 evaluated
@@ -1864,13 +1865,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             };
             let repr = self.repr(ty);
             let v = match datum {
-                Some(v) => v,
+                Some(v) => {
+                    passed.push(i);
+                    v
+                }
                 None => self
                     .default_value(fid, i)
                     .unwrap_or_else(|| Self::zero_value(repr)),
             };
             exit.push(self.coerce(v, repr));
         }
+        self.leave_out(fid, passed, &exit);
         exit
     }
 
@@ -1910,6 +1915,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         this: Option<Operand>,
         args: Vec<Operand>,
     ) -> Operand {
+        let left_out = self.left_out.take();
         if let Some((target, shape)) = self.redirected_ffi_call(fid) {
             // `Pointer.fromFunction`, `NativeCallable.*`, `Struct.create`: the
             // helper of the overlay has the same parameters
@@ -1942,7 +1948,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if let Some(r) = self.call_external(fid, this.clone(), &args) {
             return r;
         }
-        let symbol = self.target_symbol(fid);
+        let (symbol, args) = match left_out.filter(|l| self.is_call_of(l, fid, &args)) {
+            Some(l) => (l.symbol(self.ctx), l.passed_of(args)),
+            None => (self.target_symbol(fid), args),
+        };
         let ret_ty = self.return_repr(fid);
         let mut all = Vec::with_capacity(args.len() + 2);
         all.extend(this);
@@ -2512,7 +2521,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 None
             };
             let rti = rti.unwrap_or(Operand::Constant(Constant::Int(0)));
-            let constructor = super::reload_objects::constructor_key(self.ctx, fid);
+            let called = match self
+                .left_out
+                .as_ref()
+                .filter(|l| self.is_call_of(l, fid, &args))
+            {
+                Some(l) => l.symbol(self.ctx),
+                None => super::symbol_of(self.ctx, fid),
+            };
+            let constructor = super::reload_functions::symbol_number(&called);
             let obj = self.emit_call_with_check(
                 Instruction::CallStatic {
                     symbol,

@@ -1518,9 +1518,12 @@ fn lower_globals_and_rest(ctx: &Context, mut module: Module) -> Module {
         sdk_source::lower_global_or_reject(ctx, &mut module, vid, unit, repr);
     }
     reload_variables::lower(ctx, &mut module);
-    reload_objects::lower(ctx, &mut module);
-    reload_functions::lower(ctx, &mut module);
     reload_super::lower(ctx, &mut module);
+    // What makes the objects asks for the entries of the constructors, and the last code
+    // that calls one is in the two before.
+    let makers = reload_objects::lower(ctx);
+    reload_functions::lower(ctx, &mut module);
+    reload_objects::finish(ctx, &mut module, makers);
 
     keep_first_definitions(&mut module);
 

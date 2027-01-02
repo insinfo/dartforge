@@ -19,7 +19,7 @@ use std::collections::HashMap;
 
 /// The function that makes the objects of `cid`, before the constructor: it takes the type
 /// of the object, or 0 for a class without type parameters, and the constructor
-/// ([`constructor_key`]). `None` where no edit can change the class, and for the values of
+/// (`reload_functions::symbol_number` of its entry). `None` where no edit can change the class, and for the values of
 /// an enum, which only their own getters make.
 ///
 /// Also an abstract class has one: the code of an earlier generation makes objects of it
@@ -42,12 +42,6 @@ pub(super) fn maker(ctx: &Context, cid: ClassId) -> Option<String> {
     })
 }
 
-/// The entry of the constructor `fid`, whose symbol says its parameters too
-/// (`reload_functions.rs`).
-pub(super) fn constructor_key(ctx: &Context, fid: usize) -> Operand {
-    reload_functions::symbol_number(&super::symbol_of(ctx, fid))
-}
-
 /// The class whose constructor makes the objects of `cid`: a named mixin application
 /// forwards those of its superclass (`FnBuilder::forwarded_constructor`).
 fn constructed(ctx: &Context, cid: ClassId) -> ClassId {
@@ -64,20 +58,22 @@ fn constructed(ctx: &Context, cid: ClassId) -> ClassId {
     }
 }
 
-/// The functions of [`maker`].
-pub(super) fn lower(ctx: &Context, module: &mut Module) {
+/// A function of [`maker`] without its start, which looks for the constructor.
+pub(super) struct Maker<'a, 'c> {
+    b: FnBuilder<'a, 'c>,
+    /// The class that declares the constructors, and the name of the one that it makes.
+    of: ClassId,
+    name: String,
+    constructor: ValueId,
+    /// The block that makes the object.
+    make: BlockId,
+}
+
+/// The functions of [`maker`], for [`finish`].
+pub(super) fn lower<'a, 'c>(ctx: &'c Context<'a>) -> Vec<Maker<'a, 'c>> {
+    let mut makers = Vec::new();
     if !ctx.open_text {
-        return;
-    }
-    let mut constructors: HashMap<ClassId, Vec<usize>> = HashMap::new();
-    for (fid, f) in ctx.program.functions.iter().enumerate() {
-        let constructor = matches!(
-            f.kind,
-            FunctionKind::Constructor | FunctionKind::SyntheticConstructor
-        );
-        if let Some(class) = f.class.filter(|_| constructor && !f.factory) {
-            constructors.entry(class).or_default().push(fid);
-        }
+        return makers;
     }
     for i in 0..ctx.program.classes.len() {
         let cid = ClassId(i as u32);
@@ -99,9 +95,51 @@ pub(super) fn lower(ctx: &Context, module: &mut Module) {
             b.dart_ref_returns.insert(symbol);
         }
         let of = constructed(ctx, cid);
-        let known = constructors.get(&of).map_or(&[][..], Vec::as_slice);
+        let start = b.current_block;
         let make = b.new_block();
-        let symbols = (known.iter()).flat_map(|&f| reload_functions::constructor_symbols(ctx, f));
+        b.set_block(make);
+        b.make_object(cid, of, rti);
+        b.set_block(start);
+        makers.push(Maker {
+            b,
+            of,
+            name,
+            constructor,
+            make,
+        });
+    }
+    makers
+}
+
+/// Completes `makers`, when the entries of the constructors are known.
+pub(super) fn finish(ctx: &Context, module: &mut Module, makers: Vec<Maker>) {
+    if makers.is_empty() {
+        return;
+    }
+    let mut constructors: HashMap<ClassId, Vec<usize>> = HashMap::new();
+    for (fid, f) in ctx.program.functions.iter().enumerate() {
+        let constructor = matches!(
+            f.kind,
+            FunctionKind::Constructor | FunctionKind::SyntheticConstructor
+        );
+        if let Some(class) = f.class.filter(|_| constructor && !f.factory) {
+            constructors.entry(class).or_default().push(fid);
+        }
+    }
+    let shapes = reload_functions::function_shapes(ctx);
+    for maker in makers {
+        let Maker {
+            mut b,
+            of,
+            name,
+            constructor,
+            make,
+        } = maker;
+        let known = constructors.get(&of).map_or(&[][..], Vec::as_slice);
+        let symbols = (known.iter()).flat_map(|f| {
+            let shapes = shapes.get(f).map_or(&[][..], Vec::as_slice);
+            reload_functions::constructor_symbols(ctx, *f, shapes)
+        });
         for symbol in symbols {
             let key = reload_functions::symbol_number(&symbol);
             let next = b.new_block();
@@ -118,8 +156,6 @@ pub(super) fn lower(ctx: &Context, module: &mut Module) {
         }
         let none = b.throw_nsm(&name);
         b.terminate(Terminator::Return(Some(none)));
-        b.set_block(make);
-        b.make_object(cid, of, rti);
         b.finish(module);
     }
 }

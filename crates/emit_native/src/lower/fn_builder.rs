@@ -308,6 +308,11 @@ pub struct FnBuilder<'a, 'c> {
     /// matched last (`lower/js_members.rs`: dart2wasm passes only those to
     /// JavaScript); the next `call_external` of that function takes it.
     pub(crate) call_shape: Option<(usize, super::js_members::CallShape)>,
+    /// The arguments that `match_args` filled in last, in a session that gets edits; the
+    /// next `call_direct` of that function takes them out (`lower/reload_functions.rs`).
+    pub(super) left_out: Option<super::reload_functions::LeftOut>,
+    /// This is an entry that gives the function its default values.
+    pub(super) gives_defaults: bool,
     /// The generic function `arm_tuple_with_receiver` armed last and where its
     /// argument list starts (the key of its inferred type arguments).
     pub(crate) call_site: Option<(usize, usize)>,
@@ -569,6 +574,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             creation_type: None,
             armed_tuple: None,
             call_shape: None,
+            left_out: None,
+            gives_defaults: false,
             call_site: None,
             instantiating: None,
             nsm_on_mismatch: None,
