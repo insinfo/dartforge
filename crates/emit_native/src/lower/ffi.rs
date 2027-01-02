@@ -1611,16 +1611,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
-    /// Write of an `@Native` variable (`false`: it is not one).
+    /// Write of an `@Native` variable (`false`: it is not one, or it is a getter that
+    /// calls a function; every variable has the code that writes it, the final ones too).
     pub fn store_native_variable(
         &mut self,
         vid: dartforge_elements::model::VariableId,
         val: Operand,
         span: dartforge_diagnostics::Span,
     ) -> bool {
-        let Some((unit, metadata, _)) = self.native_variable(vid) else {
+        let Some((unit, metadata, native)) = self.native_variable(vid) else {
             return false;
         };
+        if matches!(self.ctx.table.get(native.native_type), T::Function { .. }) {
+            return false;
+        }
         let name = self.ctx.program.variables[vid.0 as usize].name;
         let Some(r) = self.native_data(unit, metadata, name) else {
             return false;
