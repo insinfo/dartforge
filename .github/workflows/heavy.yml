@@ -507,7 +507,7 @@ jobs:
         with:
           name: native-arc${{ matrix.stress && '-gc-stress' || '' }}
           title: Native with ARC memory${{ matrix.stress && ' under --gc-stress' || ' (audit at every synchronization)' }}
-          args: --native --jobs 4 ${{ matrix.stress && '--gc-stress --exec-limit 120' || '' }}
+          args: --native --jobs 4 --exec-limit 120${{ matrix.stress && ' --gc-stress' || '' }}
           native: 'true'
           accept-partial-scoreboard: 'true'
 
@@ -754,7 +754,7 @@ jobs:
             echo "$1: code $c"
             echo "$1 $(grep -E '^DartForge native: ' "reports/native-$1.txt" || echo 'no scoreboard')" >> reports/modes.txt
           done
-          c=0; DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 ./target/release/dartforge-differential --native --jobs 3 > reports/native-arc.txt 2>&1 || c=$?
+          c=0; DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 ./target/release/dartforge-differential --native --jobs 3 --exec-limit 120 > reports/native-arc.txt 2>&1 || c=$?
           echo "arc: code $c"
           echo "ARC $(grep -E '^DartForge native: ' reports/native-arc.txt || echo 'no scoreboard')" >> reports/modes.txt
           io=$(grep -E '^DartForge native: ' reports/io.txt || true)

@@ -306,7 +306,8 @@ jobs:
           case ${{ matrix.part }} in
             jit) mode=--jit-aot ;;
             gc-stress) mode='--native --gc-stress --exec-limit 120' ;;
-            arc) export DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 ;;
+            # The audit takes most of the time of a program.
+            arc) mode='--native --exec-limit 120'; export DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 ;;
             optimized) mode='--native --optimize --exec-limit 120' ;;
             optimized-gc-stress) mode='--native --optimize --gc-stress --exec-limit 120' ;;
             optimized-arc) mode='--native --optimize --exec-limit 120'; export DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 ;;

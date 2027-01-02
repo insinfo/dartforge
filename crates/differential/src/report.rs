@@ -16,7 +16,7 @@ use std::fmt::Write;
 use dartforge_emit_native::summary::IrSummary;
 
 use crate::corpus::Program;
-use crate::process::Output;
+use crate::process::{Output, TIMEOUT_CODE};
 
 /// Result of a program across the executors. `forge` is `None` with
 /// `--no-forge`; `production` only exists with `--production`.
@@ -579,7 +579,13 @@ pub fn format_report(results: &[ProgramResult]) -> String {
                 }
             }
             Some(d) => {
-                let _ = writeln!(out, "FAIL   {name}  ({})", describe(d));
+                // What is missing may only be late.
+                let late = if forge.code == TIMEOUT_CODE {
+                    ", timed out"
+                } else {
+                    ""
+                };
+                let _ = writeln!(out, "FAIL   {name}  ({}{late})", describe(d));
                 let mut columns: Vec<(&str, &str)> = if native {
                     vec![
                         ("dart run", &r.dart.stdout),
@@ -901,7 +907,6 @@ pub fn constructs_section(programs: &[(&str, Vec<String>)]) -> String {
 /// (`execute_ns`): DLL loading, session, IR parsing and code generation —
 /// what corresponds to AOT's Clang + linking.
 fn jit_aot_section(results: &[ProgramResult]) -> String {
-    use crate::process::TIMEOUT_CODE;
     let pairs: Vec<(&ProgramResult, &Output, &JitRun, &AotFromSameIr)> = results
         .iter()
         .filter_map(|r| {
@@ -1432,6 +1437,29 @@ mod tests {
         assert!(t.contains("DartForge development:     1/3 ok"), "{t}");
         assert!(t.contains("   2  erro: X"), "{t}");
         assert!(t.contains("b, c"), "{t}");
+    }
+
+    #[test]
+    fn a_program_that_the_time_limit_ends_is_reported_as_such() {
+        let mut result = ProgramResult {
+            program: Program::test("slow"),
+            dart: s("1\n2\n", 0),
+            ddc: s("1\n2\n", 0),
+            forge: Some(s("1\n", TIMEOUT_CODE)),
+            native: true,
+            production: None,
+            production_oracle: None,
+            jit: None,
+            alternative: None,
+        };
+        let text = format_report(std::slice::from_ref(&result));
+        assert!(
+            text.contains("FAIL   slow  (stdout line 2, timed out)"),
+            "{text}"
+        );
+        result.forge = Some(s("1\n", 255));
+        let text = format_report(&[result]);
+        assert!(text.contains("FAIL   slow  (stdout line 2)"), "{text}");
     }
 
     #[test]
