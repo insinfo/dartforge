@@ -3837,9 +3837,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     let mut se = FnEmitter::new(ctx, m, unit, Some(c), false);
     se.sig_mode = true;
     // SDK mode: the base of `Object`'s signatures is an empty object
-    // (`compiler.dart:1568-1572`); and a native interface member of an SDK Dart
-    // class also shows up under the `dartx` key (`:1702-1720`), which is the one
-    // that `bind`/`dsend` on the symbol looks for.
+    // (`compiler.dart:1568-1572`).
     let base_sig = |kind: &str| {
         if ctx.sdk.is_some() && Some(c) == ctx.object {
             "Object.create(null)".to_string()
@@ -3865,17 +3863,16 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             )
         }
     };
-    let duplicate = ctx.sdk.is_some() && !native_class && ctx.libs[class.library.0 as usize].is_sdk;
+    // A native interface member of a Dart class also shows up under the `dartx` key
+    // (`compiler.dart:1702-1720`), which is the one that a tear-off or a dynamic call
+    // through the symbol looks for: without it, it finds the signature of a superclass.
     // Production profile: outside a native peer's prototype chain the `dartx`
     // key is only read by a tear-off through the symbol
     // (`Liveness::symbol_signature`).
     let symbol_read =
         |n: &str| !ctx.production() || ctx.in_native_chain(c) || ctx.symbol_signature_live(n);
     let with_dartx = |items: &mut Vec<String>, n: &str, value: &str| {
-        if (duplicate || (ctx.sdk.is_some() && inherited_native_aliases.contains(n)))
-            && natives.contains(n)
-            && symbol_read(n)
-        {
+        if !native_class && natives.contains(n) && symbol_read(n) {
             items.push(format!("{}: {value}", crate::own_sdk::native_key(m, n)));
         }
     };
