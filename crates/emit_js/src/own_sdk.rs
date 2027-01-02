@@ -1414,11 +1414,13 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
     }
     let implicit = crate::checks::Checks::level_default(ctx).parameters;
     // An enum extends a class of the SDK, whose members are checked.
-    let sc = class.supertype_class;
+    let sc = ctx.superclass_of(c).filter(|&s| Some(s) != ctx.object);
     if sc.is_none() && class.mixin_classes.is_empty() {
         return Vec::new();
     }
     let closure = with_supertypes(ctx, c);
+    // What `c` inherits from, in the order of the search for an implementation.
+    let above_c = application_chain(ctx, c, &ctx.applied_mixins(c));
     // A private name is a member of each library that declares it.
     let mut names: Vec<(SymbolId, LibraryId)> = Vec::new();
     for &k in &closure {
@@ -1443,44 +1445,33 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
         {
             continue;
         }
-        // The implementation: from the last applied mixin that declares it
-        // concretely, otherwise from the superclass.
-        let from_mixin = class.mixin_classes.iter().rev().find_map(|&mx| {
-            let g = ctx.declared_for(mx, sym, library)?;
-            if ctx.program.function(g).abstract_ {
+        // The implementation, with its types in the parameters of `c` (`class H<T>
+        // extends G<T>`: `G<H.T>`). An abstract declaration on the way does not hide it.
+        let Some(imp) = above_c.iter().find_map(|&k| {
+            let g = ctx.declared_for(k, sym, library)?;
+            let f = ctx.program.function(g);
+            if f.abstract_ || !matches!(f.kind, FunctionKind::Function | FunctionKind::Operator) {
                 return None;
             }
-            let sup = ctx.as_super(&ctx.this_ty(c), mx)?;
-            let subst: HashMap<u32, Ty> = ctx.class_params[mx.0 as usize]
+            let sup = ctx.as_super(&ctx.this_ty(c), k)?;
+            let subst: HashMap<u32, Ty> = ctx.class_params[k.0 as usize]
                 .iter()
                 .map(|q| q.id)
                 .zip(sup.args().iter().cloned())
                 .collect();
             Some(crate::ctx::Member {
-                class: mx,
+                class: k,
                 kind: crate::ctx::MemberKind::Method(g),
                 subst,
             })
-        });
-        // The superclass as `c` instantiates it (`class H<T> extends G<T>`:
-        // `G<H.T>`), so the implementation's types are in `c`'s parameters.
-        let from_superclass = || {
-            let sc = sc?;
-            let sc_ty = ctx
-                .as_super(&ctx.this_ty(c), sc)
-                .unwrap_or_else(|| ctx.this_ty(sc));
-            ctx.lookup_member(&sc_ty, &name, false, library)
-        };
-        let Some(imp) = from_mixin.or_else(from_superclass) else {
+        }) else {
             continue;
         };
         let crate::ctx::MemberKind::Method(imp_fid) = imp.kind else {
             continue;
         };
         let owner = imp.class;
-        if ctx.program.function(imp_fid).abstract_
-            || ctx.libs[ctx.lib_of_class(owner).0 as usize].is_sdk
-        {
+        if ctx.libs[ctx.lib_of_class(owner).0 as usize].is_sdk {
             continue;
         }
         let imp_params = &ctx.outline.functions[imp_fid.0 as usize].parameters;

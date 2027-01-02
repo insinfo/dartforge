@@ -3249,18 +3249,31 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     nullable,
                 } => {
                     // The parameters the implementation already checks
-                    // (`covariant` there) are `Object?` too.
+                    // (covariant there, by the word or by the class) are `Object?` too.
+                    let owner = ctx.program.function(stub.implementation).class;
                     let mut positional = 0;
                     let own: Vec<crate::own_sdk::StubParam> =
                         crate::own_sdk::ast_params(ctx, stub.implementation)
                             .iter()
-                            .filter_map(|p| {
+                            .enumerate()
+                            .filter_map(|(i, p)| {
                                 let named = p.kind == ast::ParameterKind::Named;
                                 let index = positional;
                                 if !named {
                                     positional += 1;
                                 }
-                                if !p.covariant {
+                                if !crate::own_sdk::param_covariant_in(
+                                    ctx,
+                                    owner?,
+                                    stub.implementation,
+                                    i,
+                                ) && !crate::own_sdk::overrides_covariant(
+                                    ctx,
+                                    owner?,
+                                    stub.implementation,
+                                    i,
+                                    p,
+                                ) {
                                     return None;
                                 }
                                 Some(if named {
