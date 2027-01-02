@@ -3229,7 +3229,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     // Covariance forwarding stubs: an inherited implementation that does not
     // check a parameter this class's interface makes covariant.
     if !is_mixin {
-        let se = FnEmitter::new(ctx, m, unit, Some(c), false);
+        let mut se = FnEmitter::new(ctx, m, unit, Some(c), false);
         let this_ty = ctx.this_ty(c);
         for stub in crate::own_sdk::covariance_stubs(ctx, c) {
             if !ctx.selector_live(&stub.name) {
@@ -3241,6 +3241,10 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             } else {
                 data.type_params.len()
             };
+            // The call gives the type arguments of the method first.
+            se.fn_type_params = (data.type_params.iter().take(offset).enumerate())
+                .map(|(i, &p)| (ctx.ty_param_of(p).id, format!("args[{i}]")))
+                .collect();
             let positional = data
                 .parameters
                 .iter()
