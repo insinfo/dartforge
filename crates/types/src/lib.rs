@@ -28,6 +28,7 @@ pub mod constant;
 pub mod constraints;
 pub mod display;
 pub mod dump;
+pub mod evaluated;
 pub mod extension_types;
 pub mod field_promotion;
 pub mod hierarchy;

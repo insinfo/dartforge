@@ -14,6 +14,7 @@ use dartforge_elements::model::{
 use dartforge_frontend::ast::{
     self, AssignOp, BinaryOp, CollectionElement, ExprId, ExprKind, UnaryOp,
 };
+use dartforge_types::evaluated::{Evaluated, Place};
 use dartforge_types::resolved::{MemberRef, Resolved, WrittenFunction};
 use rustc_hash::FxHashMap as HashMap;
 
@@ -29,6 +30,33 @@ pub(crate) use dartforge_types::resolved::ExtensionSite;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ExtensionAccess(pub ExtensionId, pub ExtensionSite);
+
+impl Place for FnEmitter<'_, '_> {
+    fn resolved(&self, e: ExprId) -> Option<&Resolved> {
+        self.common_resolution(e)
+    }
+
+    fn names_constant_local(&self, name: dartforge_intern::SymbolId) -> bool {
+        self.lookup_local(name).is_some_and(|l| l.constant)
+    }
+
+    fn closed_types(&self, types: &[ast::TypeId]) -> bool {
+        (types.iter()).all(|&t| !self.resolve_type(t).mentions_params())
+    }
+
+    /// The dev compiler reads from its variable a constant that is an object or a text
+    /// of 32 units or more (`shouldInlineConstant`, `dev_compiler/lib/src/kernel/constants.dart`).
+    fn inlines(&self, e: ExprId) -> bool {
+        use dartforge_types::const_eval::value::InstanceState;
+        self.ctx.production()
+            || (self.ctx.compilation_constant(self.unit, e)).is_some_and(|v| match &v.state {
+                InstanceState::Bool(_) | InstanceState::Int(_) | InstanceState::Double(_) => true,
+                InstanceState::Null { invalid } => !invalid,
+                InstanceState::Str(_) => v.as_text().is_some_and(|text| text.len() < 32),
+                _ => false,
+            })
+    }
+}
 
 /// The index of a compound assignment, evaluated once
 /// ([`FnEmitter::emit_compound_index`]).
@@ -2026,7 +2054,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 const_,
             } => {
                 let saved = self.in_const;
-                self.in_const |= *const_;
+                self.in_const = saved || *const_ || self.is_evaluated(e);
                 let record = self.emit_record(e, positional, named, expected);
                 self.in_const = saved;
                 record
@@ -3527,6 +3555,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     pub fn recipe_plain(&self, t: &Ty) -> String {
         let _ = t;
         String::new()
+    }
+
+    /// The official compilers put a constant in the place of `e`, written without
+    /// `const` ([`dartforge_types::evaluated`]).
+    fn is_evaluated(&self, e: ExprId) -> bool {
+        let evaluated = Evaluated {
+            program: self.ctx.program,
+            interner: self.ctx.interner,
+            table: self.ctx.table,
+            core: self.ctx.core,
+            bodies: self.ctx.bodies,
+            unit: self.unit,
+            place: self,
+        };
+        evaluated.is_evaluated(e)
     }
 
     fn emit_record(

@@ -192,18 +192,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
-    /// The field of `record` that `e` gives takes its value through an implicit downcast.
-    pub(super) fn field_is_cast(
-        &self,
-        record: ExprId,
-        name: Option<&str>,
-        i: usize,
-        e: ExprId,
-    ) -> bool {
-        self.dynamic_field_type(record, name, i, e)
-            .is_some_and(|t| t != self.ctx.core.dynamic_)
-    }
-
     /// The shapes with field `name` (`$k` or named): (id, index).
     pub fn shapes_with_field(&self, name: &str) -> Vec<(i64, usize)> {
         let positional = dartforge_frontend::ast::record_position(name);
