@@ -30,6 +30,10 @@ pub(crate) fn inert(code: &str) -> bool {
         && digits.bytes().all(|b| b.is_ascii_digit() || b == b'.')
 }
 
+/// Before the index of a read that may run a getter: the dot is what
+/// [`reads_no_property`] looks for. The minifier removes comments.
+pub(crate) const GETTER: &str = "/*.*/";
+
 /// A text that computes with names, numbers and elements of arrays only: it runs
 /// no code of the program, not even a getter.
 pub(crate) fn reads_no_property(code: &str) -> bool {
@@ -106,8 +110,19 @@ mod tests {
         for x in ["x", "x + 1", "(x & 3) * 2", "x[i]", "1.5"] {
             assert!(reads_no_property(x), "{x}");
         }
-        for x in ["x.y", "x + this.y", "x[this.y]", "f(x)", "x = 1"] {
+        for x in [
+            "x[/*.*/i]",
+            "x.y",
+            "x + this.y",
+            "x[this.y]",
+            "f(x)",
+            "x = 1",
+        ] {
             assert!(!reads_no_property(x), "{x}");
         }
+        assert!(crate::expr::is_pure_operand(&format!(
+            "x[{}i]",
+            super::GETTER
+        )));
     }
 }
