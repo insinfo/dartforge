@@ -94,9 +94,9 @@ const FIXED_CIDS_BY_POSITION: [i32; 32] = {
         cid::IMMUTABLE_LIST,
         cid::CLOSURE,
         cid::RECORD,
-        cid::FIRST_TYPED + 1,  // _Uint8List
-        cid::FIRST_VIEW + 1,   // _Uint8ArrayView
-        cid::FIRST_TYPED + 7,  // _Int64List
+        cid::FIRST_TYPED + 1, // _Uint8List
+        cid::FIRST_VIEW + 1,  // _Uint8ArrayView
+        cid::FIRST_TYPED + 7, // _Int64List
         cid::FLOAT32X4,
         cid::INT32X4,
         cid::FLOAT64X2,
@@ -130,8 +130,22 @@ const _: () = {
     assert!(FIXED_CIDS_BY_POSITION[CID_CAPABILITY] == crate::layout::cid::CAPABILITY);
     assert!(CID_MINT + CID_DOUBLE + CID_BOOL + CID_ONE_BYTE_STRING + CID_TWO_BYTE_STRING > 0);
     assert!(CID_GROWABLE_LIST + CID_LIST + CID_IMMUTABLE_LIST + CID_CLOSURE + CID_RECORD > 0);
-    assert!(CID_UINT8_CLAMPED_LIST + CID_INT16_LIST + CID_UINT16_LIST + CID_INT32_LIST + CID_UINT32_LIST > 0);
-    assert!(CID_UINT64_LIST + CID_FLOAT32_LIST + CID_FLOAT64_LIST + CID_INT32X4_LIST + CID_FLOAT32X4_LIST > 0);
+    assert!(
+        CID_UINT8_CLAMPED_LIST
+            + CID_INT16_LIST
+            + CID_UINT16_LIST
+            + CID_INT32_LIST
+            + CID_UINT32_LIST
+            > 0
+    );
+    assert!(
+        CID_UINT64_LIST
+            + CID_FLOAT32_LIST
+            + CID_FLOAT64_LIST
+            + CID_INT32X4_LIST
+            + CID_FLOAT32X4_LIST
+            > 0
+    );
 };
 
 /// The `[hash, input]` pairs of a class, in runtime memory.
@@ -190,7 +204,9 @@ pub extern "C" fn dartforge_register_table(cid: i64, f: extern "C" fn() -> *cons
 /// ```
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dartforge_register_tables(getters: *const u8, count: i64) {
-    if count <= 0 { return; }
+    if count <= 0 {
+        return;
+    }
     type Getter = extern "C" fn() -> *const i64;
     // SAFETY: the caller supplies an immutable array of valid getter pointers.
     let getters = unsafe { std::slice::from_raw_parts(getters.cast::<Getter>(), count as usize) };
@@ -198,7 +214,9 @@ pub unsafe extern "C" fn dartforge_register_tables(getters: *const u8, count: i6
         let table = getter();
         // SAFETY: a generated getter returns the complete immutable table.
         let cid = unsafe { *table };
-        if already_registered(cid) && !REPUBLISHING.with(|r| r.get()) { continue; }
+        if already_registered(cid) && !REPUBLISHING.with(|r| r.get()) {
+            continue;
+        }
         // SAFETY: the count and complete pair array are part of the table contract.
         let pairs = unsafe { copy_table(table.add(2), *table.add(1) as usize) };
         METHODS.with(|methods| methods.borrow_mut().insert(cid, pairs));
@@ -214,12 +232,23 @@ mod tests_batch_tables {
     static FIRST: [i64; 4] = [62000, 1, 11, 101];
     static REPLACEMENT: [i64; 4] = [62000, 1, 22, 202];
     static SECOND: [i64; 4] = [62001, 1, 33, 303];
-    extern "C" fn first() -> *const i64 { FIRST.as_ptr() }
-    extern "C" fn replacement() -> *const i64 { REPLACEMENT.as_ptr() }
-    extern "C" fn second() -> *const i64 { SECOND.as_ptr() }
+    extern "C" fn first() -> *const i64 {
+        FIRST.as_ptr()
+    }
+    extern "C" fn replacement() -> *const i64 {
+        REPLACEMENT.as_ptr()
+    }
+    extern "C" fn second() -> *const i64 {
+        SECOND.as_ptr()
+    }
     fn snapshot() -> Vec<(i64, Vec<[i64; 2]>)> {
-        let mut result: Vec<_> = METHODS.with(|methods| methods.borrow().iter()
-            .map(|(cid, table)| (*cid, table.to_vec())).collect());
+        let mut result: Vec<_> = METHODS.with(|methods| {
+            methods
+                .borrow()
+                .iter()
+                .map(|(cid, table)| (*cid, table.to_vec()))
+                .collect()
+        });
         result.sort();
         result
     }
@@ -227,13 +256,20 @@ mod tests_batch_tables {
     fn batch_matches_sequential_first_registration_and_publishes_context() {
         std::thread::spawn(|| {
             let getters: [Getter; 3] = [first, replacement, second];
-            unsafe { dartforge_register_tables(getters.as_ptr().cast(), getters.len() as i64); }
+            unsafe {
+                dartforge_register_tables(getters.as_ptr().cast(), getters.len() as i64);
+            }
             let batch = snapshot();
-            assert_eq!(batch, vec![(62000, vec![[11, 101]]), (62001, vec![[33, 303]])]);
+            assert_eq!(
+                batch,
+                vec![(62000, vec![[11, 101]]), (62001, vec![[33, 303]])]
+            );
             assert!(already_registered(62000) && already_registered(62001));
             crate::heap::CONTEXT.with(|context| {
                 assert!(context.n_registered.get() > 62001);
-                unsafe { assert_eq!(*context.registered.get().add(62001), 1); }
+                unsafe {
+                    assert_eq!(*context.registered.get().add(62001), 1);
+                }
             });
             METHODS.with(|methods| methods.borrow_mut().clear());
             REGISTERED.with(|registered| registered.borrow_mut().fill(false));
@@ -241,7 +277,9 @@ mod tests_batch_tables {
             dartforge_register_table(62000, replacement);
             dartforge_register_table(62001, second);
             assert_eq!(snapshot(), batch);
-        }).join().unwrap();
+        })
+        .join()
+        .unwrap();
     }
     #[test]
     fn batch_republishes_existing_tables_in_order() {
@@ -249,21 +287,29 @@ mod tests_batch_tables {
             dartforge_register_table(62000, first);
             REPUBLISHING.with(|flag| flag.set(true));
             let getters: [Getter; 2] = [first, replacement];
-            unsafe { dartforge_register_tables(getters.as_ptr().cast(), 2); }
+            unsafe {
+                dartforge_register_tables(getters.as_ptr().cast(), 2);
+            }
             REPUBLISHING.with(|flag| flag.set(false));
             assert_eq!(snapshot(), vec![(62000, vec![[22, 202]])]);
             dartforge_register_table(62000, first);
             assert_eq!(snapshot(), vec![(62000, vec![[22, 202]])]);
-        }).join().unwrap();
+        })
+        .join()
+        .unwrap();
     }
     #[test]
     fn empty_batch_does_not_read_a_pointer() {
         std::thread::spawn(|| {
             for count in [0, -1] {
-                unsafe { dartforge_register_tables(std::ptr::null(), count); }
+                unsafe {
+                    dartforge_register_tables(std::ptr::null(), count);
+                }
             }
             assert!(snapshot().is_empty());
-        }).join().unwrap();
+        })
+        .join()
+        .unwrap();
     }
 }
 
@@ -284,7 +330,9 @@ fn publish_registered(r: &[bool]) {
 /// Does class `cid` already have a registered table?
 fn already_registered(cid: i64) -> bool {
     match usize::try_from(cid) {
-        Ok(i) if i < REGISTERED_UP_TO => REGISTERED.with(|r| r.borrow().get(i).copied().unwrap_or(false)),
+        Ok(i) if i < REGISTERED_UP_TO => {
+            REGISTERED.with(|r| r.borrow().get(i).copied().unwrap_or(false))
+        }
         _ => METHODS.with(|m| m.borrow().contains_key(&cid)),
     }
 }
@@ -321,9 +369,11 @@ thread_local! {
 /// to the retired one); redoes the program's registrations (`register`, the
 /// generation's `df.register.program`: names, subtype edges and method tables,
 /// which now REPLACE those of the previous generation — a class may have gained
-/// methods) and the RTI's supertype rules (`rti`). The registrations that add
-/// (edges, rules) do not duplicate. At the end, the constants already read take the
-/// value they have in the new code (`constants`, its `df.prepare_constants`).
+/// methods) and the RTI's supertype rules (`rti`). The edges and the rules of each
+/// class of the new text replace those it had; those of a class that left the program,
+/// which live objects may still have, follow its superclasses
+/// ([`settle_left_classes`]). At the end, the constants already read take the value
+/// they have in the new code (`constants`, its `df.prepare_constants`).
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_publish_generation(
     area: Option<extern "C" fn()>,
@@ -336,6 +386,7 @@ pub extern "C" fn dartforge_publish_generation(
     if let Some(f) = area {
         f();
     }
+    let before = take_supertype_edges();
     REPUBLISHING.with(|r| r.set(true));
     // While the registrations are redone, every allocation goes through the
     // runtime, which registers again (`dartforge_object_new_t`).
@@ -343,10 +394,13 @@ pub extern "C" fn dartforge_publish_generation(
     if let Some(f) = register {
         f();
     }
+    let now = restore_supertype_edges(&before);
     REPUBLISHING.with(|r| r.set(false));
     REGISTERED.with(|r| publish_registered(&r.borrow()));
     if let Some(f) = rti {
+        expect_rti_classes();
         f();
+        settle_left_classes(&before, &now);
     }
     // Nothing of this isolate points to the memory of the previous generations anymore.
     if area.is_some() {
@@ -363,7 +417,11 @@ pub extern "C" fn dartforge_publish_generation(
 /// `dartforge_object_new` that registers the class's method table on the first
 /// allocation (SDK from source).
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_object_new_t(cid: i64, fields: i64, f: extern "C" fn() -> *const i64) -> i64 {
+pub extern "C" fn dartforge_object_new_t(
+    cid: i64,
+    fields: i64,
+    f: extern "C" fn() -> *const i64,
+) -> i64 {
     dartforge_register_table(cid, f);
     dartforge_object_new(cid, fields)
 }
@@ -372,7 +430,12 @@ pub extern "C" fn dartforge_object_new_t(cid: i64, fields: i64, f: extern "C" fn
 /// first 32 fields (`dartforge_object_new_m`, fragment `core.rs`): the slow path
 /// of the inline allocation of a class whose layout the module declares.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_object_new_mt(cid: i64, fields: i64, map: i64, f: extern "C" fn() -> *const i64) -> i64 {
+pub extern "C" fn dartforge_object_new_mt(
+    cid: i64,
+    fields: i64,
+    map: i64,
+    f: extern "C" fn() -> *const i64,
+) -> i64 {
     dartforge_register_table(cid, f);
     dartforge_object_new_m(cid, fields, map)
 }
@@ -391,11 +454,18 @@ pub unsafe extern "C" fn dartforge_register_cids(ids: *const i64, n: i64) {
     // SAFETY: the emitter passes a module constant with `n` words.
     let v = unsafe { std::slice::from_raw_parts(ids, usize::try_from(n).unwrap_or(0)) };
     let expected: Vec<i64> = if v.len() == crate::layout::cid::SDK_CLASSES.len() {
-        crate::layout::cid::SDK_CLASSES.iter().map(|&(c, _, _)| i64::from(c)).collect()
+        crate::layout::cid::SDK_CLASSES
+            .iter()
+            .map(|&(c, _, _)| i64::from(c))
+            .collect()
     } else {
-        FIXED_CIDS_BY_POSITION.iter().map(|&c| i64::from(c)).collect()
+        FIXED_CIDS_BY_POSITION
+            .iter()
+            .map(|&c| i64::from(c))
+            .collect()
     };
-    let checks = v.len() == expected.len() && v.iter().zip(&expected).all(|(&m, &r)| m == r || m == -1);
+    let checks =
+        v.len() == expected.len() && v.iter().zip(&expected).all(|(&m, &r)| m == r || m == -1);
     if !checks {
         use std::io::Write;
         let _ = crate::console::stdout().flush();
@@ -420,7 +490,8 @@ fn class_method(cid: i64, hash: i64) -> Option<usize> {
 /// The names of the named arguments, by the descriptor's hash (the same in every
 /// module and every isolate).
 fn argument_names() -> &'static std::sync::RwLock<HashMap<i64, String>> {
-    static N: std::sync::OnceLock<std::sync::RwLock<HashMap<i64, String>>> = std::sync::OnceLock::new();
+    static N: std::sync::OnceLock<std::sync::RwLock<HashMap<i64, String>>> =
+        std::sync::OnceLock::new();
     N.get_or_init(Default::default)
 }
 
@@ -434,7 +505,11 @@ pub unsafe extern "C" fn dartforge_register_argument_name(name: *const u8, len: 
     let bytes = unsafe { std::slice::from_raw_parts(name, len as usize) };
     let name = String::from_utf8_lossy(bytes).into_owned();
     let h = name_hash(&name);
-    argument_names().write().unwrap_or_else(|e| e.into_inner()).entry(h).or_insert(name);
+    argument_names()
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(h)
+        .or_insert(name);
 }
 
 /// 64-bit FNV-1a (`lower/closures.rs::hash_nome`).
@@ -499,11 +574,18 @@ fn nsm_selector_borrowed(recv: i64, args: *const i64, desc: *const i64) -> i64 {
     let npos = value_list.len() - hashes.len();
     let names: Vec<String> = {
         let table = argument_names().read().unwrap_or_else(|e| e.into_inner());
-        hashes.iter().map(|h| table.get(h).cloned().unwrap_or_default()).collect()
+        hashes
+            .iter()
+            .map(|h| table.get(h).cloned().unwrap_or_default())
+            .collect()
     };
-    let n = with_roots(&[recv], || HEAP.with(|h| h.borrow_mut().allocate_str(&member)));
+    let n = with_roots(&[recv], || {
+        HEAP.with(|h| h.borrow_mut().allocate_str(&member))
+    });
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    if let Some(r) = with_roots(&[n], || invoke_no_such_method(recv, code, n, &value_list, npos, &names, tuple)) {
+    if let Some(r) = with_roots(&[n], || {
+        invoke_no_such_method(recv, code, n, &value_list, npos, &names, tuple)
+    }) {
         return r;
     }
     let n = HEAP.with(|h| h.borrow_mut().allocate_str(name));
@@ -521,7 +603,13 @@ fn nsm_selector_borrowed(recv: i64, args: *const i64, desc: *const i64) -> i64 {
 /// `args` and `desc` are the vector and descriptor of a uniform call (the
 /// tuple slot after the arguments included).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dartforge_nsm_mismatch(recv: i64, name: i64, code: i64, args: *const i64, desc: *const i64) -> i64 {
+pub unsafe extern "C" fn dartforge_nsm_mismatch(
+    recv: i64,
+    name: i64,
+    code: i64,
+    args: *const i64,
+    desc: *const i64,
+) -> i64 {
     // SAFETY: the call's descriptor and vector.
     let (value_list, hashes, tuple) = unsafe {
         let (npos, n_named) = (*desc as usize, *desc.add(1) as usize);
@@ -534,10 +622,15 @@ pub unsafe extern "C" fn dartforge_nsm_mismatch(recv: i64, name: i64, code: i64,
     let npos = value_list.len() - hashes.len();
     let names: Vec<String> = {
         let table = argument_names().read().unwrap_or_else(|e| e.into_inner());
-        hashes.iter().map(|h| table.get(h).cloned().unwrap_or_default()).collect()
+        hashes
+            .iter()
+            .map(|h| table.get(h).cloned().unwrap_or_default())
+            .collect()
     };
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    if let Some(r) = with_roots(&[recv, name], || invoke_no_such_method(recv, code, name, &value_list, npos, &names, tuple)) {
+    if let Some(r) = with_roots(&[recv, name], || {
+        invoke_no_such_method(recv, code, name, &value_list, npos, &names, tuple)
+    }) {
         return r;
     }
     let error = with_roots(&[name], || dartforge_no_such_method_error_new(name));
@@ -549,7 +642,10 @@ pub unsafe extern "C" fn dartforge_nsm_mismatch(recv: i64, name: i64, code: i64,
 /// tuple `tuple` (the runtime's `TypeArguments`), as a fixed list. The mirrors
 /// the runtime builds already carry the list (`_InvocationMirror._withType`).
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_InvocationMirror_unpackTypeArguments(tuple: i64, _count: i64) -> i64 {
+pub extern "C" fn dartforge_native_InvocationMirror_unpackTypeArguments(
+    tuple: i64,
+    _count: i64,
+) -> i64 {
     let types = tuple_arguments(tuple);
     let frame = HEAP.with(|h| h.borrow_mut().push_frame_with_slots(types.len() + 1));
     let objects: Vec<i64> = types
@@ -580,12 +676,23 @@ fn tuple_arguments(tuple: i64) -> Vec<i64> {
 /// `receiver_obj.noSuchMethod(Invocation)` through `_dartforgeNoSuchMethod`
 /// (`code`: 0 method, 1 getter, 2 setter, 3 setter that the class does not have):
 /// `value_list` are the positionals and then the named ones, in the order of `names`. `None` without the SDK from source.
-fn invoke_no_such_method(recv: i64, code: i64, name: i64, value_list: &[i64], npos: usize, names: &[&str], tuple: i64) -> Option<i64> {
+fn invoke_no_such_method(
+    recv: i64,
+    code: i64,
+    name: i64,
+    value_list: &[i64],
+    npos: usize,
+    names: &[&str],
+    tuple: i64,
+) -> Option<i64> {
     let f = helper("_dartforgeNoSuchMethod")?;
     let types = tuple_arguments(tuple);
     // Everything allocated here stays in a root frame until the call (each
     // allocation may collect).
-    let frame = HEAP.with(|h| h.borrow_mut().push_frame_with_slots(value_list.len() + names.len() + types.len() + 7));
+    let frame = HEAP.with(|h| {
+        h.borrow_mut()
+            .push_frame_with_slots(value_list.len() + names.len() + types.len() + 7)
+    });
     let mut next_offset = 0;
     let mut root_it = |x: i64| {
         HEAP.with(|h| h.borrow_mut().set_root(frame, next_offset, x));
@@ -598,14 +705,25 @@ fn invoke_no_such_method(recv: i64, code: i64, name: i64, value_list: &[i64], np
         root_it(v);
     }
     let pos = root_it(dart_fixed_list(&value_list[..npos]));
-    let text: Vec<i64> = names.iter().map(|t| root_it(HEAP.with(|h| h.borrow_mut().allocate_str(t)))).collect();
+    let text: Vec<i64> = names
+        .iter()
+        .map(|t| root_it(HEAP.with(|h| h.borrow_mut().allocate_str(t))))
+        .collect();
     let names = root_it(dart_fixed_list(&text));
     let vals = root_it(dart_fixed_list(&value_list[npos..]));
-    let objects: Vec<i64> = types.iter().map(|&t| root_it(dartforge_rti_object_type(t))).collect();
+    let objects: Vec<i64> = types
+        .iter()
+        .map(|&t| root_it(dartforge_rti_object_type(t)))
+        .collect();
     let types = root_it(dart_fixed_list(&objects));
     // SAFETY: registered by `dart:core` with the signature
     // (Object?, int, String, List, List, List, List) -> Object?.
-    let g = { let dart_target: usize = f; move |a0: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64| -> i64 { dart_r7(dart_target, a0, a1, a2, a3, a4, a5, a6) } };
+    let g = {
+        let dart_target: usize = f;
+        move |a0: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64| -> i64 {
+            dart_r7(dart_target, a0, a1, a2, a3, a4, a5, a6)
+        }
+    };
     let r = g(recv, code, name, pos, names, vals, types);
     HEAP.with(|h| h.borrow_mut().pop_frame(frame));
     Some(r)
@@ -616,7 +734,15 @@ fn invoke_no_such_method(recv: i64, code: i64, name: i64, value_list: &[i64], np
 /// `env` has the `npos` positionals, the `n_named` named ones (all of them, with the
 /// defaults) and then their names, in declaration order.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_forward_nsm(recv: i64, code: i64, name: i64, env: i64, npos: i64, n_named: i64, tuple: i64) -> i64 {
+pub extern "C" fn dartforge_forward_nsm(
+    recv: i64,
+    code: i64,
+    name: i64,
+    env: i64,
+    npos: i64,
+    n_named: i64,
+    tuple: i64,
+) -> i64 {
     let (npos, n_named) = (npos as usize, n_named as usize);
     // The forwarder's `_Contexto` (`lower/sdk_fonte.rs`, `gerar_encaminhador_nsm`)
     // keeps all the values as `Ref` (boxed by the compiler) and then the names.
@@ -641,7 +767,10 @@ pub extern "C" fn dartforge_forward_nsm(recv: i64, code: i64, name: i64, env: i6
     let value_list: Vec<i64> = fields[..npos + n_named].to_vec();
     let names: Vec<String> = HEAP.with(|h| {
         let h = h.borrow();
-        fields[npos + n_named..].iter().map(|&t| h.text(t).map(|t| t.to_dart_string()).unwrap_or_default()).collect()
+        fields[npos + n_named..]
+            .iter()
+            .map(|&t| h.text(t).map(|t| t.to_dart_string()).unwrap_or_default())
+            .collect()
     });
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let r = invoke_no_such_method(recv, code, name, &value_list, npos, &names, tuple).unwrap_or(0);
@@ -656,7 +785,13 @@ pub extern "C" fn dartforge_forward_nsm(recv: i64, code: i64, name: i64, env: i6
 /// `cache` points to two writable words of the module; `name` to `len` readable
 /// bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dartforge_selector(cache: *mut i64, recv: i64, hash: i64, name: *const u8, len: i64) -> usize {
+pub unsafe extern "C" fn dartforge_selector(
+    cache: *mut i64,
+    recv: i64,
+    hash: i64,
+    name: *const u8,
+    len: i64,
+) -> usize {
     let cid = dartforge_value_class(recv);
     // SAFETY: the cache is a `[2 x i64]` private to the call site.
     unsafe {
@@ -696,9 +831,12 @@ pub unsafe extern "C" fn dartforge_selector(cache: *mut i64, recv: i64, hash: i6
             f
         }
         None => {
-            let text = String::from_utf8_lossy(if typed_one { &bytes[1..] } else { bytes }).into_owned();
+            let text =
+                String::from_utf8_lossy(if typed_one { &bytes[1..] } else { bytes }).into_owned();
             if debug() {
-                let class = CLASS_NAMES.with(|m| m.borrow().get(&cid).cloned()).unwrap_or_default();
+                let class = CLASS_NAMES
+                    .with(|m| m.borrow().get(&cid).cloned())
+                    .unwrap_or_default();
                 eprintln!("[debug] missing selector: {text} in class {cid} {class}");
             }
             MISSING_SELECTOR.with(|s| *s.borrow_mut() = text);
@@ -721,10 +859,18 @@ pub extern "C" fn dartforge_dynamic_invocation() {}
 /// the reason, and the process exits with 254 (the harness's "compile error" code).
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_member_rejected(text: i64) {
-    let t = HEAP.with(|heap| heap.borrow().text(text).map(|t| t.to_dart_string()).unwrap_or_default());
+    let t = HEAP.with(|heap| {
+        heap.borrow()
+            .text(text)
+            .map(|t| t.to_dart_string())
+            .unwrap_or_default()
+    });
     use std::io::Write;
     let _ = crate::console::stdout().flush();
-    let _ = writeln!(crate::console::stderr(), "error: SDK member not supported by the native backend: {t}");
+    let _ = writeln!(
+        crate::console::stderr(),
+        "error: SDK member not supported by the native backend: {t}"
+    );
     crate::console::exit(254);
 }
 
@@ -772,9 +918,11 @@ fn show_trace() {
 
 /// The migration of the object layouts of the last structural reload (J03), with
 /// its epoch: per class, the old position of each new field (`-1`: none).
-fn pending_migration() -> &'static std::sync::Mutex<Option<(u64, std::sync::Arc<HashMap<i64, Vec<i64>>>)>> {
-    static M: std::sync::OnceLock<std::sync::Mutex<Option<(u64, std::sync::Arc<HashMap<i64, Vec<i64>>>)>>> =
-        std::sync::OnceLock::new();
+fn pending_migration()
+-> &'static std::sync::Mutex<Option<(u64, std::sync::Arc<HashMap<i64, Vec<i64>>>)>> {
+    static M: std::sync::OnceLock<
+        std::sync::Mutex<Option<(u64, std::sync::Arc<HashMap<i64, Vec<i64>>>)>>,
+    > = std::sync::OnceLock::new();
     M.get_or_init(Default::default)
 }
 
@@ -792,28 +940,40 @@ pub unsafe extern "C" fn dartforge_set_migration(data: *const i64, n: i64) {
     let mut plan: HashMap<i64, Vec<i64>> = HashMap::default();
     let mut i = 1;
     for _ in 0..v.first().copied().unwrap_or(0) {
-        let (Some(&class), Some(&len)) = (v.get(i), v.get(i + 1)) else { break };
+        let (Some(&class), Some(&len)) = (v.get(i), v.get(i + 1)) else {
+            break;
+        };
         let len = usize::try_from(len).unwrap_or(0);
-        let Some(origin) = v.get(i + 2..i + 2 + len) else { break };
+        let Some(origin) = v.get(i + 2..i + 2 + len) else {
+            break;
+        };
         // The runtime classes (cid < 128) have a fixed layout, the same in every
         // generation: a plan that changes them is rejected (§2.13).
         if class < crate::layout::FIRST_FREE_CID {
             use std::io::Write;
-            let _ = writeln!(crate::console::stderr(), "error: migration rejected for the runtime class {class}");
+            let _ = writeln!(
+                crate::console::stderr(),
+                "error: migration rejected for the runtime class {class}"
+            );
         } else {
             plan.insert(class, origin.to_vec());
         }
         i += 2 + len;
     }
     let epoch = crate::heap::LAYOUT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
-    *pending_migration().lock().unwrap_or_else(|e| e.into_inner()) = Some((epoch, std::sync::Arc::new(plan)));
+    *pending_migration()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some((epoch, std::sync::Arc::new(plan)));
 }
 
 /// Applies the pending migration to this isolate's heap, if it is not at its epoch
 /// yet. A heap created after the migration is already born at the new epoch.
 fn apply_pending_migration() {
     let current = crate::heap::LAYOUT_EPOCH.load(std::sync::atomic::Ordering::Acquire);
-    let plan = pending_migration().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let plan = pending_migration()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     HEAP.with(|h| {
         let mut h = h.borrow_mut();
         if h.layout_epoch >= current {

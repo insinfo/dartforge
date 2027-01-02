@@ -508,9 +508,14 @@ fn register_program_classes(ctx: &Context, module: &mut Module) {
         {
             module.pruning_class_ids.insert(class_id);
         }
-        module.subtyping_edges.push((class_id, 0)); // Every nominal type inherits from Object
-        if let Some(sup) = class.supertype_class.and_then(|s| ctx.class_id_of(s)) {
-            module.subtyping_edges.push((class_id, sup));
+        // The superclass comes first: the publication of a reload knows it by that
+        // (`superclasses_of`, in the runtime). Every nominal type inherits from Object.
+        let superclass = class.supertype_class.and_then(|s| ctx.class_id_of(s));
+        module
+            .subtyping_edges
+            .push((class_id, superclass.unwrap_or(0)));
+        if superclass.is_some_and(|s| s != 0) {
+            module.subtyping_edges.push((class_id, 0));
         }
         // A program enum is a subtype of the SDK `Enum` (specification §13):
         // without the edge, `value is Enum` answered false. The superclass of the

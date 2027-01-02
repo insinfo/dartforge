@@ -673,16 +673,25 @@ pub(crate) fn instantiation_parts(heap: &Heap, c: &crate::boxes::ClosureRef) -> 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_register_subclass(sub_id: i64, super_id: i64) {
     SUBCLASSES.with(|map| {
-        // Without duplicating: the publication of a reload redoes the registrations.
+        // Without duplicating.
         let mut supers = map.borrow_mut();
         let list = supers.entry(sub_id).or_default();
         if !list.contains(&super_id) {
             list.push(super_id);
-            SUBTYPE_COMPUTED.with(|c| c.borrow_mut().clear());
-            SUBTYPE_FAST.with(|c| c.set([(0, 0, 0); FAST_SUBTYPE_SLOTS]));
-            SUBTYPE_MAPS.with(|m| m.borrow_mut().discard());
+            // The publication of a reload asks nothing between its registrations and
+            // `restore_supertype_edges`.
+            if !REPUBLISHING.with(std::cell::Cell::get) {
+                forget_subtype_answers();
+            }
         }
     });
+}
+
+/// The subtype graph changed: the stored answers go.
+fn forget_subtype_answers() {
+    SUBTYPE_COMPUTED.with(|c| c.borrow_mut().clear());
+    SUBTYPE_FAST.with(|c| c.set([(0, 0, 0); FAST_SUBTYPE_SLOTS]));
+    SUBTYPE_MAPS.with(|m| m.borrow_mut().discard());
 }
 
 /// Registers class names and subtype edges from the data a WebAssembly link
@@ -777,6 +786,48 @@ fn is_subclass(class_id: i64, target_class: i64) -> u8 {
     // SAFETY: as in the read above.
     SUBTYPE_FAST.with(|x| unsafe { (*x.as_ptr())[slot] = (class_id, target_class, r) });
     r
+}
+
+/// The direct supertypes of each class, the superclass first
+/// (`register_program_classes`, `emit_native/src/lower/mod.rs`).
+pub(crate) type SupertypeEdges = HashMap<i64, Vec<i64>>;
+
+/// Takes the direct supertypes, for the publication of a reload to register those of
+/// the new text.
+pub(crate) fn take_supertype_edges() -> SupertypeEdges {
+    SUBCLASSES.with(|map| std::mem::take(&mut *map.borrow_mut()))
+}
+
+/// After those registrations: the classes that the new text does not register (those
+/// that left the program, and those of the SDK) have the supertypes of `before`. The
+/// result is the whole graph, as it is now.
+pub(crate) fn restore_supertype_edges(before: &SupertypeEdges) -> SupertypeEdges {
+    forget_subtype_answers();
+    SUBCLASSES.with(|map| {
+        let mut map = map.borrow_mut();
+        for (&class, direct) in before {
+            map.entry(class).or_insert_with(|| direct.clone());
+        }
+        map.clone()
+    })
+}
+
+/// The superclasses of `class` in `edges`, from the nearest one.
+pub(crate) fn superclasses_of(class: i64, edges: &SupertypeEdges) -> Vec<i64> {
+    let above = |c: &i64| edges.get(c)?.first().copied().filter(|s| s != c);
+    std::iter::successors(above(&class), above).collect()
+}
+
+/// `class` and the classes above it in `edges`.
+pub(crate) fn supertypes_of(class: i64, edges: &SupertypeEdges) -> HashSet<i64> {
+    let mut seen = HashSet::default();
+    let mut pending = vec![class];
+    while let Some(c) = pending.pop() {
+        if seen.insert(c) {
+            pending.extend(edges.get(&c).into_iter().flatten());
+        }
+    }
+    seen
 }
 
 /// The search of [`is_subclass`] in the graph of direct supertypes.

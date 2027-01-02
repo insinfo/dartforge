@@ -82,6 +82,15 @@ struct RuntimeClasses {
     type_: i64,
 }
 
+/// A class that left the program in a reload ([`Universe::retired`]).
+#[derive(Clone)]
+struct Retired {
+    /// The supertype rules of its last text.
+    rules: Vec<(i64, i64)>,
+    /// The superclasses it had then.
+    superclasses: Vec<i64>,
+}
+
 #[derive(Default)]
 struct Universe {
     /// Local copy (without lock) of the types of the [`GlobalUniverse`] that
@@ -98,6 +107,12 @@ struct Universe {
     /// (`in`), 3 invariant (`inout`) — the codes of DDC's
     /// `addTypeParameterVariances`. A class without an entry is covariant.
     variances: HashMap<i64, Vec<u8>>,
+    /// During the publication of a reload, the classes that the table of the new
+    /// text has not named yet: in the end, those that left the program.
+    left: HashSet<i64>,
+    /// What the last text of each class that left the program said of it. Its `rules`
+    /// are derived from this and from the current text of the others.
+    retired: HashMap<i64, Retired>,
     /// RTI class of a heap class id that is not the same number (the
     /// runtime's error classes 1000–1012).
     from_heap: HashMap<i64, i64>,
@@ -617,6 +632,84 @@ impl Universe {
         let id = self.interface(class, vec![T_DYNAMIC; n]);
         self.raws.insert(class, (n, id));
         id
+    }
+
+    /// The rules of `class`, which left the program, with the direct supertypes that
+    /// the program has `now` ([`settle_left_classes`]).
+    fn settle_rules(&mut self, class: i64, now: &SupertypeEdges) {
+        type Level = (i64, Vec<(i64, i64)>, Option<Vec<i64>>);
+        let of = |rules: &[(i64, i64)], sup: i64| {
+            let rule = rules.iter().find(|(c, _)| *c == sup);
+            rule.map(|&(_, model)| model)
+        };
+        let Some(own) = self.retired.get(&class).cloned() else {
+            return;
+        };
+        // What the edges cannot say: the class itself and what has no edges.
+        let mut rules = own.rules.clone();
+        rules.retain(|(sup, _)| *sup == class || !now.contains_key(sup));
+        // The class and its superclasses, with the rules of their own text and their
+        // type arguments in the parameters of `class` (`None`: the class itself).
+        let mut levels: Vec<Level> = vec![(class, own.rules.clone(), None)];
+        for sup in superclasses_of(class, now) {
+            let (_, text, args) = levels.last().expect("the class itself");
+            let model = match of(&own.rules, sup) {
+                Some(model) if own.superclasses.contains(&sup) => model,
+                _ => match of(text, sup) {
+                    Some(model) => self.model_within(model, args.as_deref()),
+                    None => continue,
+                },
+            };
+            rules.push((sup, model));
+            levels.push((sup, self.text_rules(sup), Some(self.arguments_of(model))));
+        }
+        for (level, text, args) in &levels {
+            let mut direct = Vec::new();
+            for &sup in now.get(level).into_iter().flatten().skip(1) {
+                if let Some(model) = of(text, sup) {
+                    direct.push((sup, self.model_within(model, args.as_deref())));
+                }
+            }
+            // What the text says of the class itself comes before what it inherits.
+            let mut found = direct.clone();
+            for (sup, model) in direct {
+                let args = self.arguments_of(model);
+                for (above, model) in self.rules.get(&sup).cloned().unwrap_or_default() {
+                    found.push((above, self.model_within(model, Some(&args))));
+                }
+            }
+            for (sup, model) in found {
+                if of(&rules, sup).is_none() {
+                    rules.push((sup, model));
+                }
+            }
+        }
+        self.rules.insert(class, rules);
+    }
+
+    /// The rules of `class` as its own text has them.
+    fn text_rules(&self, class: i64) -> Vec<(i64, i64)> {
+        match self.retired.get(&class) {
+            Some(retired) => retired.rules.clone(),
+            None => self.rules.get(&class).cloned().unwrap_or_default(),
+        }
+    }
+
+    /// `model`, a rule of a class with the type arguments `args`; without them, a rule
+    /// as it was written.
+    fn model_within(&mut self, model: i64, args: Option<&[i64]>) -> i64 {
+        match args {
+            Some(args) => self.substitute(model, args, &[]),
+            None => model,
+        }
+    }
+
+    /// The type arguments of the interface type `t`.
+    fn arguments_of(&self, t: i64) -> Vec<i64> {
+        match self.ty(t) {
+            Type::Interface(_, args) => args.clone(),
+            _ => Vec::new(),
+        }
     }
 
     /// Replaces the recipe variables with the environment types.
@@ -1819,7 +1912,16 @@ fn register_rti_table(bytes: &[u8]) {
                 let n: usize = n.parse().unwrap_or(0);
                 RTI.with(|u| {
                     let mut u = u.borrow_mut();
-                    u.classes.insert(id, (name.to_string(), n));
+                    // A reload redoes the table: the lines of a class that come after
+                    // this one replace those of the previous text. The answers go at
+                    // the end (`settle_left_classes`).
+                    if u.classes.insert(id, (name.to_string(), n)).is_some() {
+                        u.left.remove(&id);
+                        u.retired.remove(&id);
+                        u.rules.remove(&id);
+                        u.variances.remove(&id);
+                        NOT_SENDABLE.with(|n| n.borrow_mut().remove(&id));
+                    }
                     u.forget_memos();
                 });
             }
@@ -1849,6 +1951,52 @@ fn register_rti_table(bytes: &[u8]) {
     }
 }
 
+/// Before the publication of a reload registers the types of the new text again.
+fn expect_rti_classes() {
+    RTI.with(|u| {
+        let mut u = u.borrow_mut();
+        u.left = u.classes.keys().copied().collect();
+    });
+}
+
+/// After it: the supertypes of the classes that left the program, which live objects
+/// may still have, follow those of their superclasses, whose text may have changed
+/// (the direct supertypes were `before` and are `now`). A superclass that the last text
+/// of the class had and that is still one keeps its type arguments, which the object
+/// has had since it was created; the interfaces and the mixins are those of the new
+/// text. Nothing depends on the edits in between.
+fn settle_left_classes(before: &SupertypeEdges, now: &SupertypeEdges) {
+    RTI.with(|u| {
+        let mut u = u.borrow_mut();
+        let u = &mut *u;
+        let mut left = std::mem::take(&mut u.left);
+        left.retain(|class| now.contains_key(class));
+        for &class in &left {
+            let rules = u.rules.get(&class);
+            u.retired.entry(class).or_insert_with(|| Retired {
+                rules: rules.cloned().unwrap_or_default(),
+                superclasses: superclasses_of(class, before),
+            });
+        }
+        let mut settled = HashSet::default();
+        for &class in &left {
+            // Each one after those above it that left too.
+            let mut above: Vec<(usize, i64)> = supertypes_of(class, now)
+                .into_iter()
+                .filter(|c| left.contains(c) && settled.insert(*c))
+                .map(|c| (supertypes_of(c, now).len(), c))
+                .collect();
+            above.sort_unstable();
+            for (_, c) in above {
+                u.settle_rules(c, now);
+            }
+        }
+        u.cache_sub.clear();
+        u.eval_cache.clear();
+        u.forget_memos();
+    });
+}
+
 /// Registers a supertype rule: `class` has the supertype `model` (an
 /// already read recipe, in `P<i>` of the parameters of `class`).
 #[unsafe(no_mangle)]
@@ -1859,12 +2007,10 @@ pub extern "C" fn dartforge_rti_rule(class: i64, model: i64) {
             Type::Interface(c, _) => *c,
             _ => return,
         };
-        // Without duplicating: publishing a reload redoes the rules.
         let rules = u.rules.entry(class).or_default();
         if !rules.contains(&(sup, model)) {
             rules.push((sup, model));
-            // A new rule (the new generation of a reload) can change an
-            // already stored answer.
+            // A new rule can change an already stored answer.
             u.cache_sub.clear();
             u.forget_memos();
         }

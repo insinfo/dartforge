@@ -276,6 +276,69 @@ fn cli_reloads_the_running_program() {
     );
 }
 
+/// An edit changes the superclass, the mixins and the interfaces of classes whose
+/// objects are alive: `is`, `as`, `catch`, generic tests and the type arguments seen
+/// from a superclass follow the new text, also in the code that did not change.
+#[test]
+fn cli_the_supertypes_of_a_live_object_follow_the_edit() {
+    check_live_versions(
+        "hierarchy",
+        &[
+            "v1 t f f f t f A added A; t f f f t f A added A; f t t f f t error error other; t f f f t f A added A; int t f 3; t t",
+            "v2 f f f f f f error error other; f f f f f f error error other; f f f t f f error error other; f f f f f f error error other; int t f 0; f f",
+        ],
+    );
+}
+
+/// The same for the objects of a class that left the program: they follow the new
+/// text of its superclasses, which may lose a supertype or gain one.
+#[test]
+fn cli_the_supertypes_of_a_removed_class_follow_its_superclasses() {
+    check_live_versions(
+        "subclasses",
+        &[
+            "v1 t t t t t t f f f f f f; f f f f f f t f t f t t; 1 1",
+            "v2 f f t t t t f f f f f f; f f f f f f t f t f t t; 0 1",
+        ],
+    );
+    check_live_versions(
+        "supertypes",
+        &[
+            "v1 f f f f f f f f f f; f f f f f f f f f f; f f f f f f f f f f; 0 0",
+            "v2 t t t t t t f f f f; t t t t t t f f f f; f f f f f f f f t t; 2 3",
+        ],
+    );
+}
+
+/// The type arguments of an object of a class that left the program: those of its
+/// superclasses are the ones it was created with, and those of the interfaces and the
+/// mixins of its superclasses are the ones of the new text.
+#[test]
+fn cli_the_type_arguments_of_a_removed_class_follow_its_superclasses() {
+    check_live_versions(
+        "arguments",
+        &[
+            "v1 t f f f f f f f f f -; t f f f f f f f f f -; f f f f f f f f t f -; f f f f f f f f t f -; f f t f f f f f f f -; f f f f t f t f f f t f; f f f f t f t f f f t f",
+            "v2 f t f f f f f f f f -; f t f f f f f f f f -; f f f f f f f f f t -; f f f f f f f f f t -; f f f t f f f f f f -; f f f f t f t f f f t f; f f f f t f t f f f t f",
+        ],
+    );
+}
+
+/// The supertypes of an object of a class that left the program come from the last text
+/// of its class and from the current text of the others: what an edit in between said
+/// does not stay, nor what the `on` of a mixin that changed said.
+#[test]
+fn cli_the_supertypes_of_a_removed_class_do_not_depend_on_the_edits_in_between() {
+    check_live_versions(
+        "generations",
+        &[
+            "v1 t f f t f f; f f t f t t; t f f t f f; 1 0",
+            "v2 3",
+            "v3 t f f t f f; f f f f f t; f t f t f f; 0 1",
+        ],
+    );
+}
+
 /// Structural reload (J03): a new class inserted before a class with a live
 /// object (in name order, which used to number the classes) is accepted —
 /// the same class keeps the same id in the new generation — and the live
