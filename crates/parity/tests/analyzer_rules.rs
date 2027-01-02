@@ -506,6 +506,24 @@ const CASES: &[AnalyzerCase] = &[
             ("recursive_constant_constructor", 2, 27, 1),
         ],
     ),
+    // The type arguments of the literal of a class (3.6.2 and 3.14.5).
+    (
+        "arguments_of_a_type_literal.dart",
+        "class E<X> { const E(); }\nclass C<T> {\n  static Object? m() => [E<List<T>>, E<T Function()>, (E<T>).hashCode, E<int, T>];\n}\nenum D<T> { a; static final b = E<T>; }\nextension X<T> on List<T> { static final a = E<T>; }\nvoid main() => print([E<Foo>, E<main>, E<E<int, int>>, E<E<Foo>>, C.m(), D.b, X.a]);\n",
+        &[
+            ("type_parameter_referenced_by_static", 3, 33, 1),
+            ("type_parameter_referenced_by_static", 3, 40, 1),
+            ("type_parameter_referenced_by_static", 3, 58, 1),
+            ("wrong_number_of_type_arguments", 3, 73, 8),
+            ("type_parameter_referenced_by_static", 3, 79, 1),
+            ("type_parameter_referenced_by_static", 5, 35, 1),
+            ("type_parameter_referenced_by_static", 6, 48, 1),
+            ("non_type_as_type_argument", 7, 25, 3),
+            ("non_type_as_type_argument", 7, 33, 4),
+            ("wrong_number_of_type_arguments", 7, 42, 11),
+            ("non_type_as_type_argument", 7, 60, 3),
+        ],
+    ),
     // The constructors that a mixin application forwards are links of the graph (3.6.2 and 3.14.5).
     // A cycle that ends is an error too; for a compiler it is not (`cfe_3_6_2.txt`).
     (

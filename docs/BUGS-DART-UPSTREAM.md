@@ -181,6 +181,9 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP205 | dart2js `-O0`, `-O1` | programa válido que não roda | um campo exportado com um nome que não é identificador, `@JSExport('not an identifier')`, dá o nome a uma variável do JavaScript gerado (`_not an identifierMapping`), e o arquivo inteiro não carrega: `SyntaxError` | corrigido no 3.14.5 | não buscado |
 | UP202 | dart2js | programa válido derruba o compilador | uma referência fraca (`@pragma('weak-tearoff-reference')`) a uma função que nada mais usa, num programa com `import … deferred` | continua no 3.14.5 | não buscado |
 | UP212 | dart2js | resultado errado sem aviso | `x as Object`, com `x` de um tipo `T` que aceita `null`, não confere nada: com `null`, dá `null` onde a VM e o dartdevc lançam `TypeError` | continua no 3.14.5 | não buscado |
+| UP207 | Compilador comum (CFE), dart2js | programa inválido aceito, e parada do compilador | `enum C<T> { a; static final b = <T>[]; }`, com a variável de tipo num membro estático de um enum: a VM compila e usa `dynamic`, e o dart2js termina com "Internal Error"; o `dart analyze` recusa. No campo estático de uma extension também é aceito, sem a parada | continua no 3.14.5 | não buscado |
+| UP208 | Compilador comum (CFE) | programa inválido aceito | `extension type Z(int i) { const Z.b(int i) : this(i); }`, um construtor `const` que redireciona para um que não é `const`: o `dart analyze` recusa, e o compilador só quando a constante é usada | continua no 3.14.5 | não buscado |
+| UP209 | analyzer | programa inválido aceito | `static Object? m() => E<T>.new;` numa `class C<T>`: o compilador recusa, o `dart analyze` não | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -3533,6 +3536,64 @@ void main() {
 - **Actual:** dart2js 3.6.2 and 3.14.5, `-O0` to `-O4`, print `null`: a variable of the type `Object` holds `null`. The same with `T extends Object?` and with `T extends num?`. `x as num` with `T extends num?` throws, and so does `x as Object` with an `int? x`.
 - **Notes:** `visitAsExpression` (`pkg/compiler/lib/src/ssa/builder.dart`) leaves the cast out when the type of the operand is a subtype of the target. In `DartTypes.isSubtype` (`pkg/compiler/lib/src/elements/types.dart`), the rule "Right Object" answers `s is! NullableType` for any `s` that is left, and a type variable whose bound is nullable gets there, after the rule of its bound has failed: `T <: Object` comes out true.
 - *Origem:* JS253 e JS317, `corpus/js/1183`, 01/01/2027; o dartforge lança `TypeError` em todos os níveis.
+
+### UP207
+
+**CFE: a type parameter in a static member of an enum is accepted, and dart2js crashes**
+
+```dart
+enum C<T> {
+  a;
+
+  static final b = <T>[];
+}
+
+void main() {
+  print(C.b.runtimeType);
+}
+```
+
+- **Expected:** a compile-time error, as in a class ("Type variables can't be used in static members"). `dart analyze` reports it.
+- **Actual:** the VM prints `List<dynamic>`. `dart compile js` ends with "Internal Error: Unexpected type variable in static context." The same in a static method, and with a type parameter in the type of a static field.
+- **Notes:** The initializer of a static field of an extension is accepted too (`extension X<T> on List<T> { static final a = <T>[]; }`); there dart2js compiles it, and a static method reports the error.
+- *Origem:* FE141, 01/01/2027.
+
+### UP208
+
+**CFE: a constant constructor of an extension type may redirect to one that is not constant**
+
+```dart
+extension type Z(int i) {
+  const Z.b(int i) : this(i);
+}
+
+void main() {
+  print(Z.b(1));
+}
+```
+
+- **Expected:** a compile-time error, as in a class ("A constant constructor can't call a non-constant constructor"). `dart analyze` reports REDIRECT_TO_NON_CONST_CONSTRUCTOR.
+- **Actual:** the program compiles and prints `1`. Only a constant that uses it, `const Z.b(1)`, is refused.
+- *Origem:* FE125, 01/01/2027.
+
+### UP209
+
+**analyzer: a type parameter of the class in the constructor tear-off of a static member is not reported**
+
+```dart
+class E<X> {}
+
+class C<T> {
+  static Object? m() => E<T>.new;
+}
+
+void main() => print(C.m());
+```
+
+- **Expected:** TYPE_PARAMETER_REFERENCED_BY_STATIC, as for `E<T>` and `E<T>.new()`. The compiler refuses the program ("Type variables can't be used in static members").
+- **Actual:** no issue.
+- **Notes:** `ErrorVerifier.visitConstructorReference` does not visit the children of the node.
+- *Origem:* FE141, 01/01/2027.
 
 ## Como repetir
 

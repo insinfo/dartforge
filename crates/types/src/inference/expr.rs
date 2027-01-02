@@ -2613,17 +2613,18 @@ pub(crate) fn infer_at(
             }
         }
         ExprKind::TypeArguments { target, type_args } => {
-            if type_reference(inf, cx, e).is_some() {
+            if let Some(reference) = type_reference(inf, cx, e) {
                 check_literal_arguments(inf, cx, e, false);
                 // The `NamedType.type` of each argument (the constant verifier reads
-                // that of `const (List<T>)`); the reports already came out in the check
-                // above.
-                let before = inf.diagnostics.len();
-                for &x in type_args.iter() {
-                    inf.type_argument_type(cx, x);
+                // that of `const (List<T>)`). Those of an alias were read above.
+                if matches!(reference, TypeRef::Class(..)) {
+                    let static_member = cx.static_member;
+                    cx.static_member &= !cx.keeps_type_parameters(inf);
+                    for &x in type_args.iter() {
+                        inf.type_argument_type(cx, x);
+                    }
+                    cx.static_member = static_member;
                 }
-                inf.diagnostics.truncate(before);
-                inf.warning_units.truncate(before);
                 record_type_ref(inf, cx, e);
                 inf.core.type_
             } else if alias_without_class(inf, cx, *target) {

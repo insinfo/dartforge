@@ -8663,3 +8663,48 @@ class A {
   final Object? y;
 }
 void main() { print(Z.f()); }
+=== refused 2
+class E<X> { const E(); }
+void main() => print(E<Foo>);
+=== refused 2
+class E<X> { const E(); }
+void main() => print(E<main>);
+=== refused 2
+class E<X> { const E(); }
+void main() => print(E<E<int, int>>);
+=== refused 2
+class E<X> { const E(); }
+void main() => print(E<E<Foo>>);
+=== refused 2
+class E<X> { const E(); }
+void main() => print(E<int, Foo>);
+=== refused 2
+class E<X> { const E(); }
+void main() => print([1, (E<Foo>).hashCode]);
+=== every 3 4 5
+class E<X> { const E(); }
+class C<T> {
+  static Object? m() => [E<List<T>>, E<T Function()>, E<(T,)>];
+  static final Object a = E<T>;
+  static Object? n() => (E<T>).hashCode; }
+void main() => print([C.m(), C.a, C.n()]);
+=== refused 2
+class E<X> { const E(); }
+mixin M<T> { static final a = E<T>; }
+void main() => print(M.a);
+=== refused 2
+class E<X> { const E(); }
+extension type Z<T>(int i) { static final a = E<T>; }
+void main() => print(Z.a);
+=== refused 2
+class E<X> { const E(); }
+extension X<T> on List<T> { static Object? m() => E<T>; }
+void main() => print(X.m());
+=== accepted
+class E<X> { const E(); }
+extension X<T> on List<T> { static final a = E<T>; static const b = E<T>; }
+void main() => print([X.a, X.b]);
+=== accepted
+class E<X> { const E(); }
+enum C<T> { a<int>(); const C(); static final b = E<T>; static Object? c() => E<List<T>>; }
+void main() => print([C.b, C.c()]);

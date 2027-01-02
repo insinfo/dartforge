@@ -465,6 +465,16 @@ impl Body {
         cx
     }
 
+    /// Whether the front end lets this static member name the type parameters of its
+    /// declaration, which are `dynamic` there: in an enum, and in the initializer of a
+    /// field of an extension. The analyzer never does.
+    pub(crate) fn keeps_type_parameters(&self, inf: &BodyInferrer<'_>) -> bool {
+        let of_enum = self.class.is_some_and(|c| {
+            inf.program.class(c).kind == dartforge_elements::model::ClassKind::Enum
+        });
+        inf.table.for_compile && (of_enum || self.extension.is_some() && self.variable_initializer)
+    }
+
     pub fn push_scope(&mut self) {
         self.scopes.push(Vec::new());
     }
