@@ -1170,7 +1170,7 @@ mod tests_event_errors {
                 }));
                 with_state(|e| {
                     e.errors_fatal = false;
-                    e.error_listeners.push(listener);
+                    e.error_listeners.add(listener, ());
                 });
                 for code in [1, 2, 3, 6, 7, 8] {
                     dartforge_native_DartForge_Timer_new(ms, closure(code), u8::from(code == 1));
@@ -1602,8 +1602,8 @@ mod tests_event_deadline_snapshot {
                 termination: 0,
                 errors_fatal: true,
                 pauses: vec![1],
-                exit_listeners: vec![],
-                error_listeners: vec![],
+                exit_listeners: Listeners::default(),
+                error_listeners: Listeners::default(),
                 shut_down: false,
                 shut_down_now: false,
                 before_next_event: Default::default(),

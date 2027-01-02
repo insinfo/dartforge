@@ -78,6 +78,58 @@ pub extern "C" fn dartforge_register_isolates(
         .unwrap_or_else(|e| e.into_inner()) = call.map(|call| IsolateEntrypoints { prepare, call });
 }
 
+/// Who hears the end or the errors of an isolate: the port of each one and the response
+/// it asked for. As in the VM (`Isolate::AddExitListener`, `AddErrorListener`), one that
+/// leaves frees its place, the next to come takes the first free one, and they are told
+/// in the order of their places.
+struct Listeners<T>(Vec<Option<(i64, T)>>);
+
+impl<T> Default for Listeners<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T> Listeners<T> {
+    /// One that is already there stays in its place, with the new response.
+    fn add(&mut self, port: i64, response: T) {
+        let mut place = self.0.len();
+        for (i, l) in self.0.iter().enumerate() {
+            match l {
+                Some((p, _)) if *p == port => {
+                    place = i;
+                    break;
+                }
+                None => place = place.min(i),
+                _ => {}
+            }
+        }
+        if place == self.0.len() {
+            self.0.push(None);
+        }
+        self.0[place] = Some((port, response));
+    }
+
+    /// The free places at the end go away: one that comes would take them in order anyway,
+    /// and an empty list stays so for who looks.
+    fn remove(&mut self, port: i64) {
+        if let Some(l) = self
+            .0
+            .iter_mut()
+            .find(|l| l.as_ref().is_some_and(|(p, _)| *p == port))
+        {
+            *l = None;
+            while matches!(self.0.last(), Some(None)) {
+                self.0.pop();
+            }
+        }
+    }
+
+    fn ports(&self) -> Vec<i64> {
+        self.0.iter().flatten().map(|(port, _)| *port).collect()
+    }
+}
+
 /// The control state of an isolate.
 struct IsolateState {
     control: i64,
@@ -86,9 +138,8 @@ struct IsolateState {
     errors_fatal: bool,
     /// The resume capabilities of the requested pauses (paused if there are any).
     pauses: Vec<i64>,
-    /// (port, response) of each exit listener.
-    exit_listeners: Vec<(i64, Graph)>,
-    error_listeners: Vec<i64>,
+    exit_listeners: Listeners<Graph>,
+    error_listeners: Listeners<()>,
     /// A `kill` was accepted: the isolate ends on its next return to the loop.
     shut_down: bool,
     /// The accepted `kill` is immediate (`Isolate.immediate`): a loop's safepoint
@@ -125,8 +176,8 @@ fn with_state<R>(f: impl FnOnce(&mut IsolateState) -> R) -> R {
                 termination: dartforge_native_DartForge_capability_new(),
                 errors_fatal: true,
                 pauses: Vec::new(),
-                exit_listeners: Vec::new(),
-                error_listeners: Vec::new(),
+                exit_listeners: Listeners::default(),
+                error_listeners: Listeners::default(),
                 shut_down: false,
                 shut_down_now: false,
                 before_next_event: std::collections::VecDeque::new(),
@@ -684,26 +735,19 @@ fn handle_control_message(msg: Graph) {
                 return;
             };
             let response = msg.part(response);
-            with_state(|e| {
-                e.exit_listeners.retain(|(p, _)| *p != port);
-                e.exit_listeners.push((port, response));
-            });
+            with_state(|e| e.exit_listeners.add(port, response));
         }
         OOB_UNLISTEN_EXIT => {
             let Some(port) = id(2) else { return };
-            with_state(|e| e.exit_listeners.retain(|(p, _)| *p != port));
+            with_state(|e| e.exit_listeners.remove(port));
         }
         OOB_LISTEN_ERROR => {
             let Some(port) = id(2) else { return };
-            with_state(|e| {
-                if !e.error_listeners.contains(&port) {
-                    e.error_listeners.push(port);
-                }
-            });
+            with_state(|e| e.error_listeners.add(port, ()));
         }
         OOB_UNLISTEN_ERROR => {
             let Some(port) = id(2) else { return };
-            with_state(|e| e.error_listeners.retain(|&p| p != port));
+            with_state(|e| e.error_listeners.remove(port));
         }
         OOB_ERRORS_FATAL => {
             let Some(cap) = id(2) else { return };
@@ -751,7 +795,7 @@ fn with_unhandled_error<R>(handle_it: impl FnOnce(i64, i64, i64) -> R) -> R {
 
 /// Describes and distributes the error already protected by the handling frame.
 fn report_error_guarded(error: i64, trace: i64, frame: i64) -> bool {
-    let (fatal, listeners) = with_state(|e| (e.errors_fatal, e.error_listeners.clone()));
+    let (fatal, listeners) = with_state(|e| (e.errors_fatal, e.error_listeners.ports()));
     // SAFETY: registered by the `dart:isolate` overlay with the signature
     // (`Object?`, `Object?`) → `List<String>`.
     let describe = {
@@ -828,7 +872,7 @@ fn shut_down_isolate() {
     close_isolate_ports();
     // Exit observers must not receive a callback pointer before its owner's
     // roots have been retired and its late-call tombstone is published.
-    for (port, response) in listeners {
+    for (port, response) in listeners.0.into_iter().flatten() {
         post(port, response);
     }
 }
@@ -860,7 +904,7 @@ fn goes_on_after_error() -> bool {
         && ISOLATE.with(|i| {
             i.borrow()
                 .as_ref()
-                .is_some_and(|e| !e.errors_fatal || !e.error_listeners.is_empty())
+                .is_some_and(|e| !e.errors_fatal || !e.error_listeners.0.is_empty())
         });
     reports && !in_native_scope_if_arc(report_unhandled_error)
 }
@@ -937,9 +981,11 @@ fn run_isolate(p: IsolateRequest) {
             e.pauses.push(e.pause);
         }
         if let Some(port) = p.exit_listener {
-            e.exit_listeners.push((port, Graph::null_val()));
+            e.exit_listeners.add(port, Graph::null_val());
         }
-        e.error_listeners.extend(p.error_listener);
+        if let Some(port) = p.error_listener {
+            e.error_listeners.add(port, ());
+        }
         (e.control, e.pause, e.termination)
     });
     isolate_names().insert(control, p.name.clone());
