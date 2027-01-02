@@ -1685,14 +1685,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     }
 
     /// The instantiation of the generic function `f` with the type arguments
-    /// `rtis`; that of `null`, which a `nullable` one may be, is `null`.
+    /// `rtis`; that of `null`, which a `nullable` one may be, is `null`. In a constant
+    /// expression the one of a `nullable` function is a constant too; outside, the CFE
+    /// tests a variable, which is none, whatever it holds.
     fn instantiated(&mut self, f: Js, nullable: bool, rtis: &[String], constant: bool) -> Js {
         if nullable {
             let t = self.temp();
             let code = format!(
-                "{t} = {}, {t} == null ? null : dart.gbind({t}, {})",
+                "{t} = {}, {t} == null ? null : {}",
                 f.at(P_ASSIGN),
-                rtis.join(", ")
+                self.instantiation(&Js::prim(t.clone()), rtis, constant && self.in_const)
             );
             return Js::new(code, P_COMMA).paren();
         }

@@ -4204,13 +4204,8 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 .map(|c| ctx.name(c.sym).to_string())
                 .unwrap_or_default();
             let mut args: Vec<String> = vec![i.to_string(), js::string_literal(&n)];
-            if let Some(a) = &ec.arguments {
-                let (pos, named, _) = e.emit_args_plain(a);
-                args.extend(pos);
-                if let Some(nm) = named {
-                    args.push(nm);
-                }
-            }
+            // The type parameters of the enum, as this value has them.
+            let mut types = HashMap::default();
             let jsname = if ctor_name.is_empty() {
                 "new".to_string()
             } else {
@@ -4241,12 +4236,26 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 while tys.len() < params.len() {
                     tys.push(Ty::Dynamic);
                 }
+                types.extend(params.iter().map(|p| p.id).zip(tys.iter().cloned()));
                 let t = Ty::Iface {
                     class: c,
                     args: tys,
                     nullable: false,
                 };
-                args.insert(2, e.rti(&t));
+                args.push(e.rti(&t));
+            }
+            if let Some(a) = &ec.arguments {
+                // The type of the parameter says which function a generic one is.
+                let signature =
+                    e.initializer_signature(c, c, ctx.constructor_symbol(ec.constructor));
+                let (given, _, _) = e.emit_args_for(&signature.subst(&types), a, None);
+                args.extend(given);
+            }
+            // What the arguments need before the value.
+            let temps = std::mem::take(&mut e.temps);
+            let mut before = std::mem::take(&mut e.w.out);
+            if !temps.is_empty() {
+                before = format!("let {};\n{before}", temps.join(", "));
             }
             // Production: a value of a plain enum (no arguments, no type
             // parameters, outside the SDK) is created with the class, as
@@ -4288,7 +4297,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 continue;
             }
             let entry = format!(
-                "get {}() {{ return dart.const(new {cref}.{jsname}({})); }}",
+                "get {}() {{ {before}return dart.const(new {cref}.{jsname}({})); }}",
                 js::prop_key(&key),
                 args.join(", ")
             );
