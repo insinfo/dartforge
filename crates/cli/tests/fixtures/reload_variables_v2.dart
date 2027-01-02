@@ -20,6 +20,8 @@ String run(String name) => t(old[name]!);
 num shared = 0;
 String misfit = 'a';
 num three = 0;
+String split = 'a';
+String? given;
 final num kept = 6.5;
 late final Object fixed;
 late num unread;

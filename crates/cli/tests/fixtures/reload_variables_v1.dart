@@ -21,6 +21,8 @@ int shared = 1;
 int misfit = 6;
 int back = 6;
 int three = 5;
+int split = 6;
+int? given;
 final kept = 5;
 late final int fixed;
 late int unread;
@@ -40,6 +42,10 @@ void first() {
     'misfit': () => misfit,
     'back': () => back,
     'three': () => three,
+    'split': () => split,
+    'split++': () => ++split,
+    'given': () => given,
+    'given=': () => given = 5,
     'final': () => kept + fixed,
     'unread=': () => unread = 7,
     'unread': () => unread,
@@ -61,7 +67,9 @@ String state() => r1 ??= 'v1 ${[
       run('unread'),
       run('started'),
       run('items'),
-      run('count')
+      run('count'),
+      run('split++'),
+      run('given='),
     ].join(', ')}';
 
 void worker(SendPort main) {

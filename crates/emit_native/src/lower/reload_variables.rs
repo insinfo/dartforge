@@ -9,7 +9,8 @@
 //!
 //! At the publication `df.move_variables` takes the value to the slot of the new type. One
 //! that is not of that type stays where it was: the code of the earlier generations goes
-//! on with it, and the new code starts from the initializer.
+//! on with it, and the new code starts from the initializer. A later text whose type fits
+//! finds it there.
 
 use super::fn_builder::FnBuilder;
 use super::rti::{CastContext, Recipe};
@@ -393,33 +394,54 @@ impl FnBuilder<'_, '_> {
             self.store_flag(&now.slot, 1);
             return;
         }
+        // The last text first. When it has no value, or one that does not fit, the value may
+        // have stayed with the code of an earlier text, the most recent one first.
         let end = self.new_block();
-        self.empty_slot(now.id, &now.slot);
-        if !last.started {
-            let (has, never) = self.branch_on_flag(&last.flag());
-            self.set_block(never);
-            self.terminate(Terminator::Branch(end));
+        for slot in std::iter::once(last).chain(old.iter().filter(|o| !o.last)) {
+            let (has, next) = self.branch_on_flag(&slot.flag());
             self.set_block(has);
+            if slot.suffix == now.slot.suffix {
+                self.terminate(Terminator::Branch(end));
+            } else {
+                self.move_if_it_fits(now, slot, end, next);
+            }
+            self.set_block(next);
         }
-        let value = self.load_slot(last);
+        // Without an initializer and never written, the value is `null`.
+        if last.started {
+            let stays = self.new_block();
+            self.move_if_it_fits(now, last, end, stays);
+            self.set_block(stays);
+            self.store_flag(last, 1);
+        }
+        self.terminate(Terminator::Branch(end));
+        self.set_block(end);
+    }
+
+    /// Takes the value of `from` to the slot of `now` and goes to `moved`, or to `stays`,
+    /// without changes, when it is not of the type of `now`.
+    fn move_if_it_fits(
+        &mut self,
+        now: &Current,
+        from: &VariableSlot,
+        moved: crate::hir::BlockId,
+        stays: crate::hir::BlockId,
+    ) {
+        let value = self.load_slot(from);
         let value = self.coerce(value, Type::Ref);
         let ty = self.recipe_rti(&now.slot.recipe());
         let fits = self.test_rti(value.clone(), ty);
-        let (moves, stays) = (self.new_block(), self.new_block());
+        let moves = self.new_block();
         self.terminate(Terminator::CondBranch {
             cond: fits,
             then_block: moves,
             else_block: stays,
         });
-        self.set_block(stays);
-        self.store_flag(last, 1);
-        self.terminate(Terminator::Branch(end));
         self.set_block(moves);
         let value = self.coerce(value, now.slot.repr);
         self.store_slot(now.id, &now.slot, value);
         self.store_flag(&now.slot, 1);
-        self.empty_slot(now.id, last);
-        self.terminate(Terminator::Branch(end));
-        self.set_block(end);
+        self.empty_slot(now.id, from);
+        self.terminate(Terminator::Branch(moved));
     }
 }

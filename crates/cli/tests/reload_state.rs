@@ -1125,7 +1125,8 @@ fn cli_evaluated_constants_follow_the_edit() {
 /// A variable that changes its type keeps the value that is of the new type, and the code of
 /// the earlier versions reads and writes the same variable: here `shared` and `three` (also
 /// when the type comes back), one that is `final`, `late`, static, never read or that gains
-/// an initializer. In `same`, another isolate has the same answers.
+/// an initializer. `split` and `given` go to a type that their values do not fit and come
+/// back. In `same`, another isolate has the same answers.
 ///
 /// Three answers are not those of the VM, which does not check the types: a value that is
 /// not of the new type stays with the old code, and the new one starts from the initializer
@@ -1136,13 +1137,13 @@ fn cli_a_variable_that_changes_its_type_keeps_its_value() {
     check_live_versions(
         "variables",
         &[
-            "v1 2, 2, 7, 7, 6, 5, 9, LateInitializationError, null, 1, 4 | same",
+            "v1 2, 2, 7, 7, 6, 5, 9, LateInitializationError, null, 1, 4, 7, 5 | same",
             "v2 [3, 3, 3, 1.5, TypeError, TypeError, 1.5] [a, 8, 8, b, 8, 9, b] [6] \
              [5, 5, 9, 9] [5, 4, 9, LateInitializationError] \
              [LateInitializationError, LateInitializationError, 7, 7, 7] [null, null] \
              [[1], 1] [4, 5, 5] | same",
-            "v3 [1, 1, 2, 2] [9, 9, 10, 10] | same",
-            "v4 [2, x] [10, null] | same",
+            "v3 [1, 1, 2, 2] [9, 9, 10, 10] [7, 8, 8] [5, 5] | same",
+            "v4 [2, x] [10, null] [8, 9, 9, 5, 5] | same",
         ],
     );
 }

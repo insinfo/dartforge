@@ -21,6 +21,8 @@ num shared = 0;
 String misfit = 'a';
 String back = 'x';
 String? three;
+num split = 0;
+num? given = 1;
 final num kept = 6.5;
 late final Object fixed;
 late num unread;
@@ -37,6 +39,7 @@ String? r4;
 String state() => r4 ??= 'v4 ${[
       [run('back'), t(() => back)],
       [run('three'), t(() => three)],
+      [split, run('split++'), split, given, run('given')],
     ].join(' ')}';
 
 void worker(SendPort main) {
