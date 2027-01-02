@@ -378,7 +378,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         },
                         Type::Ref,
                     ),
-                    "noSuchMethod" => s.throw_nsm("noSuchMethod"),
                     _ => {
                         let access = AccessKind::Call;
                         s.super_beyond_program(this, name, access, evaluated, site, span)
@@ -423,6 +422,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     s.use_forwarded(this, made, AccessKind::Read, &[])
                 }
                 SuperMember::Forwarded(c, made) => s.forwarded_tearoff(this, c, made, span),
+                // The `toString` of `Object` is not the one that `_Enum` has.
+                SuperMember::Enum(_) if s.ctx.symbol_name(name) == "toString" => {
+                    s.unsupported("`super.toString` of an enum as a value", span)
+                }
                 SuperMember::Sdk | SuperMember::Enum(_) => {
                     s.super_beyond_program(this, name, AccessKind::Read, &[], None, span)
                 }
@@ -643,7 +646,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         };
         let func = &self.ctx.program.functions[f];
         match (access, func.kind) {
-            (AccessKind::Read, FunctionKind::Function) => self.method_tearoff(this, f, span),
+            (AccessKind::Read, FunctionKind::Function) => self.super_method_tearoff(this, f, span),
             (AccessKind::Call, FunctionKind::Getter | FunctionKind::ImplicitAccessor) => {
                 let v = self.call_direct(f, Some(this), Vec::new());
                 self.call_function_value(v, evaluated)
@@ -663,7 +666,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// mixes in).
     fn sdk_super_implementation(&self, key: SymbolId) -> Option<usize> {
         let cid = self.enclosing_class?;
-        let mut current = self.ctx.program.classes[cid.0 as usize].supertype_class;
+        // An enum has no superclass in the model, and a mixin has none: what they do not
+        // find is in `Object` (`index` and `toString` of an enum: [`SuperMember::Enum`]).
+        let declared = self.ctx.program.classes[cid.0 as usize].supertype_class;
+        let mut current = declared.or(self.ctx.core.object_class);
         let mut seen = 0;
         while let Some(c) = current {
             seen += 1;
