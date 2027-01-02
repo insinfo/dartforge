@@ -1326,10 +1326,9 @@ pub struct StubCheck {
     pub param: StubParam,
     /// The type of the implementation, in the parameters of `c`.
     pub ty: Ty,
-    /// The stub tests the value. Without parameter checks (`-O3`, `-O4`)
-    /// `dart2js` keeps the test of a parameter written `covariant` in the
-    /// interface alone, a cast in the stub of the CFE, and drops the one that
-    /// comes from the type parameters of a class (JS126).
+    /// The stub tests the value. Without parameter checks (`-O3`, `-O4`) `dart2js` keeps
+    /// only the cast that the front end writes in the stub: of an argument that may not
+    /// have the type of the implementation (`_createForwardingImplIfNeeded`).
     pub tested: bool,
 }
 
@@ -1510,9 +1509,12 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId, application: Option<usize>) -> Ve
                     .filter_map(|st| ctx.lookup_member(st, &name, false, library))
                     .map(|m| ctx.member_ty(&m))
                     .collect();
-                // Two generic functions are not proved to agree.
+                let proved = |t: &Ty, u: &Ty| {
+                    let (t, u) = Ty::with_same_params(t, u);
+                    ctx.proves_subtype(&t, &u)
+                };
                 sigs.iter()
-                    .find(|t| sigs.iter().all(|u| ctx.proves_subtype(t, u)))
+                    .find(|t| sigs.iter().all(|u| proved(t, u)))
                     .or_else(|| {
                         sigs.iter()
                             .find(|t| sigs.iter().all(|u| ctx.fits_with_check(t, u)))
@@ -1563,6 +1565,8 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId, application: Option<usize>) -> Ve
             [written(classes, p, i), by_class(classes, p, i)]
         };
         let mut checks = Vec::new();
+        // The parameters that the implementation already has covariant.
+        let mut others = Vec::new();
         // A parameter that takes anything needs no check, but the front end makes the
         // method: `super.m == m` is false.
         let mut made = false;
@@ -1572,22 +1576,15 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId, application: Option<usize>) -> Ve
             let already = own_reasons.contains(&true);
             let all = reasons(&closure, p, i);
             let added = [0, 1].map(|r| all[r] && !own_reasons[r]);
-            if !added.contains(&true) {
+            if !all.contains(&true) {
                 continue;
             }
-            made = true;
-            inherited &= below.is_some_and(|below| {
-                let there = reasons(below, p, i);
-                (0..2).all(|r| !added[r] || there[r])
-            });
-            // The implementation makes no test of its own at the levels without `implicit`.
-            // That of a mixin is copied into the application, and has no stub over it there.
-            let tested = match implicit {
-                true => !already,
-                false => here != Some(owner) && added[0],
-            };
-            if already && !tested {
-                continue;
+            if added.contains(&true) {
+                made = true;
+                inherited &= below.is_some_and(|below| {
+                    let there = reasons(below, p, i);
+                    (0..2).all(|r| !added[r] || there[r])
+                });
             }
             // Checked against the implementation's type (in `c`): the
             // interface only makes the parameter covariant.
@@ -1607,7 +1604,15 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId, application: Option<usize>) -> Ve
             if is_top(ctx, &ty) {
                 continue;
             }
-            checks.push(StubCheck { param, ty, tested });
+            let check = StubCheck {
+                param,
+                ty,
+                tested: implicit && !already,
+            };
+            match already {
+                true => others.push(check),
+                false => checks.push(check),
+            }
         }
         // The bounds of the type parameters, as the parameters.
         let bounded = |classes: &[ClassId], i: usize| {
@@ -1632,6 +1637,17 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId, application: Option<usize>) -> Ve
         }
         if made && !inherited {
             let signature = signature();
+            // No cast in an abstract declaration of `c` itself: the front end gives it a body
+            // and the types of the implementation. The member of a mixin is copied into
+            // the application, and has no stub over it there.
+            if !implicit && declared.is_none() && here != Some(owner) {
+                let (_, given) = Ty::with_same_params(&ctx.member_ty(&imp), &signature);
+                for check in checks.iter_mut().chain(&mut others) {
+                    check.tested = (given.parameter(&check.param))
+                        .is_some_and(|given| !ctx.proves_subtype(given, &check.ty));
+                }
+                checks.extend(others.into_iter().filter(|check| check.tested));
+            }
             out.push(CovarianceStub {
                 name,
                 library,
@@ -1644,6 +1660,22 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId, application: Option<usize>) -> Ve
         }
     }
     out
+}
+
+impl Ty {
+    /// The type that the function type has for `param`.
+    fn parameter(&self, param: &StubParam) -> Option<&Ty> {
+        let Ty::Fn {
+            pos, opt, named, ..
+        } = self
+        else {
+            return None;
+        };
+        match param {
+            StubParam::Positional(i) => pos.iter().chain(opt).nth(*i),
+            StubParam::Named(name) => (named.iter().find(|(n, _, _)| n == name)).map(|p| &p.1),
+        }
+    }
 }
 
 /// The superclass of `c` with the mixins `applied`, in the order of the search for an
