@@ -505,6 +505,7 @@ fn emit_generation(
                 guards: reload_guards::of_ir(ir),
                 variables: lower::reload_variables::of_ir(ir),
                 functions: lower::reload_functions::of_ir(ir),
+                super_entries: lower::reload_super::of_ir(ir),
                 environment: ir_environment(ir)?,
                 flags: ir_dart_flags(ir)?,
             })
@@ -576,6 +577,7 @@ struct PreviousGeneration {
     guards: Vec<reload_guards::Guard>,
     variables: Vec<lower::reload_variables::VariableSlot>,
     functions: Vec<lower::reload_functions::FunctionEntry>,
+    super_entries: Vec<lower::reload_super::SuperEntry>,
     environment: Option<dartforge_elements::environment::CompilationEnvironment>,
     flags: Option<DartFlags>,
 }
@@ -668,6 +670,7 @@ fn emit_ir_internal(
         previous_guards,
         previous_variables,
         previous_functions,
+        previous_super,
     ) = match previous {
         Some(previous) => (
             previous.area,
@@ -683,10 +686,12 @@ fn emit_ir_internal(
             previous.guards,
             previous.variables,
             previous.functions,
+            previous.super_entries,
         ),
         None => (
             None,
             None,
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -977,7 +982,8 @@ fn emit_ir_internal(
     let ctx = ctx
         .with_enum_names(llvm::refresh::EnumNames::new(&previous_enum_values))
         .with_previous_variables(previous_variables)
-        .with_previous_functions(previous_functions);
+        .with_previous_functions(previous_functions)
+        .with_previous_super(previous_super);
     let front_duration = t_front.elapsed();
     let cpu_hir = dartforge_instrument::cpu_time();
 

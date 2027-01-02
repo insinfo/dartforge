@@ -48,6 +48,7 @@ mod primitive_multiply;
 pub mod records;
 pub mod reload_functions;
 mod reload_objects;
+pub mod reload_super;
 pub mod reload_variables;
 pub mod rti;
 pub mod runtime_errors;
@@ -1485,6 +1486,7 @@ fn lower_globals_and_rest(ctx: &Context, mut module: Module) -> Module {
     reload_variables::lower(ctx, &mut module);
     reload_objects::lower(ctx, &mut module);
     reload_functions::lower(ctx, &mut module);
+    reload_super::lower(ctx, &mut module);
 
     keep_first_definitions(&mut module);
 

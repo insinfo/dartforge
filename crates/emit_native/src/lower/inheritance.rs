@@ -236,7 +236,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// [`Self::made_in_superclass`], for the enclosing class.
-    fn made_above(&self, member: SuperMember) -> Option<MadeOver> {
+    pub(super) fn made_above(&self, member: SuperMember) -> Option<MadeOver> {
         let c = self.enclosing_class?;
         let all = full_linearization(self.ctx, c);
         self.made_in_superclass(member, c, all.get(1..)?)
@@ -364,6 +364,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let Some(this) = self.this_for_super(span) else {
             return Operand::Constant(Constant::Null);
         };
+        let call = AccessKind::Call;
+        if let Some(r) = self.super_by_selector(&this, name, call, evaluated, site) {
+            return r;
+        }
         self.with_super_target(
             this,
             name,
@@ -431,6 +435,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let Some(this) = self.this_for_super(span) else {
             return Operand::Constant(Constant::Null);
         };
+        if let Some(r) = self.super_by_selector(&this, name, AccessKind::Read, &[], None) {
+            return r;
+        }
         self.with_super_target(
             this,
             name,
@@ -475,6 +482,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let Some(this) = self.this_for_super(span) else {
             return Operand::Constant(Constant::Null);
         };
+        let written = [(None, value.clone())];
+        if (self.super_by_selector(&this, name, AccessKind::Write, &written, None)).is_some() {
+            return value;
+        }
         let v2 = value.clone();
         self.with_super_target(
             this,
@@ -667,7 +678,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// The concrete implementation of `key` in the superclass chain of the
     /// enclosing class beyond the program (the SDK classes it extends or
     /// mixes in).
-    fn sdk_super_implementation(&self, key: SymbolId) -> Option<usize> {
+    pub(super) fn sdk_super_implementation(&self, key: SymbolId) -> Option<usize> {
         let cid = self.enclosing_class?;
         // An enum has no superclass in the model, and a mixin has none: what they do not
         // find is in `Object` (`index` and `toString` of an enum: [`SuperMember::Enum`]).
@@ -701,6 +712,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let Some(sym) = self.ctx.interner.lookup(op_name_str) else {
             return self.unsupported(&format!("`super {op_name_str}`"), span);
         };
+        let argument = [(None, right.clone())];
+        if let Some(r) = self.super_by_selector(&this, sym, AccessKind::Call, &argument, None) {
+            return r;
+        }
         let equality = op_name_str == "==";
         let op_name = op_name_str.to_string();
         let ctx = self.ctx;

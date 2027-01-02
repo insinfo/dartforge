@@ -1574,7 +1574,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// Ends the current block, in a uniform entry, for a call whose arguments or type
     /// arguments the function cannot take.
-    fn refuse_arguments(&mut self, args: &Operand, desc: &Operand) {
+    pub(super) fn refuse_arguments(&mut self, args: &Operand, desc: &Operand) {
         let Some((recv, name, code)) = self.nsm_on_mismatch.clone() else {
             return self.refuse_call();
         };

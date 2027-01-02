@@ -2022,7 +2022,7 @@ impl Adapter {
 }
 
 /// The base symbol of an instance field: `df.<lib>.<Class>.<field>`.
-fn field_symbol(ctx: &Context, vid: VariableId) -> String {
+pub(super) fn field_symbol(ctx: &Context, vid: VariableId) -> String {
     let v = &ctx.program.variables[vid.0 as usize];
     let owner = v
         .class
@@ -2079,9 +2079,6 @@ fn method_table_and_created(
     ctx: &Context,
     cid: ClassId,
 ) -> (Vec<(String, String)>, Vec<(usize, usize)>) {
-    let mut created = Vec::new();
-    let mut seen_set = std::collections::HashSet::new();
-    let mut exit = Vec::new();
     let mut chain = super::members::full_linearization(ctx, cid);
     // The hierarchy of certain synthetic elements (notably enums) does not
     // include `Object` in `supertype_class`. Their members keep inheriting
@@ -2091,8 +2088,51 @@ fn method_table_and_created(
     {
         chain.push(object);
     }
-    for (pos, &c) in chain.iter().enumerate() {
-        let class = &ctx.program.classes[c.0 as usize];
+    let all = 0..chain.len();
+    members_of_chain(ctx, cid, &chain, all, true)
+}
+
+/// The entries of the mixin at position `applied` of `chain`, the linearization of `cid`,
+/// without those of the classes after it.
+pub(super) fn applied_members(
+    ctx: &Context,
+    cid: ClassId,
+    chain: &[ClassId],
+    applied: usize,
+) -> Vec<(String, String)> {
+    members_of_chain(ctx, cid, chain, applied..applied + 1, false).0
+}
+
+/// The method table of `cid`, a class whose own table this module does not have, with the
+/// entries that only this class has added to `module`.
+pub(super) fn table_of_superclass(
+    ctx: &Context,
+    module: &mut Module,
+    cid: ClassId,
+) -> Vec<(String, String)> {
+    let (table, created) = method_table_and_created(ctx, cid);
+    for (fid, application) in created {
+        adapters_or_reject(ctx, module, |m| {
+            lower_function_adapters_at(ctx, m, fid, application, Some(cid));
+        });
+    }
+    table
+}
+
+/// The entries of the classes at `positions` of `chain`, the linearization of `cid`, as in
+/// [`method_table_and_created`]. Without `checks`, no entry is of `cid` itself.
+fn members_of_chain(
+    ctx: &Context,
+    cid: ClassId,
+    chain: &[ClassId],
+    positions: std::ops::Range<usize>,
+    checks: bool,
+) -> (Vec<(String, String)>, Vec<(usize, usize)>) {
+    let mut created = Vec::new();
+    let mut seen_set = std::collections::HashSet::new();
+    let mut exit = Vec::new();
+    for pos in positions {
+        let class = &ctx.program.classes[chain[pos].0 as usize];
         let mut members: Vec<(&str, usize)> = class
             .instance_members
             .iter()
@@ -2119,9 +2159,9 @@ fn method_table_and_created(
             let live = !ctx.pruned_member(fid);
             // An inherited implementation that `cid`'s interface makes
             // covariant: the class has its entries, as the VM's forwarding stub.
-            let stub = super::typed_entry::covariance_stub(ctx, cid, fid);
+            let stub = checks && super::typed_entry::covariance_stub(ctx, cid, fid);
             let of_sdk = ctx.program.library(f.library).is_sdk;
-            let application = super::members::application_found(ctx, fid, &chain, pos);
+            let application = super::members::application_found(ctx, fid, chain, pos);
             let mut by = |ty: AccessKind, a: Adapter, base: &str| {
                 let s = selector_string(ctx, ty, name_str, f.library);
                 if seen_set.insert(s.clone()) && live {

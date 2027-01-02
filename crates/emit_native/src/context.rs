@@ -190,6 +190,8 @@ pub struct Context<'a> {
     /// session, and where those of each path are.
     pub previous_functions: Vec<crate::lower::reload_functions::FunctionEntry>,
     previous_function_places: std::collections::HashMap<String, Vec<usize>>,
+    /// On a reload, what `super` found in the objects of the live generation.
+    pub previous_super: Vec<crate::lower::reload_super::SuperEntry>,
     /// What the signature of each function adds to its path ([`Context::function_suffix`]).
     function_suffixes: std::sync::OnceLock<std::collections::HashMap<usize, String>>,
     /// The closed world of the program (`native_world.rs`): a program function or
@@ -564,6 +566,7 @@ impl<'a> Context<'a> {
             previous_variables: Vec::new(),
             variable_suffixes: std::sync::OnceLock::new(),
             previous_functions: Vec::new(),
+            previous_super: Vec::new(),
             previous_function_places: std::collections::HashMap::new(),
             function_suffixes: std::sync::OnceLock::new(),
             debug_info: None,
@@ -805,6 +808,15 @@ impl<'a> Context<'a> {
                 .push(i);
         }
         self.previous_functions = functions;
+        self
+    }
+
+    /// On a reload, what `super` found in the objects of the live generation.
+    pub fn with_previous_super(
+        mut self,
+        entries: Vec<crate::lower::reload_super::SuperEntry>,
+    ) -> Self {
+        self.previous_super = entries;
         self
     }
 

@@ -1477,6 +1477,9 @@ pub struct Module {
     /// The functions of the program with the signatures that they had in the session, only
     /// in one that gets edits (`; df.function …`, `lower/reload_functions.rs`).
     pub function_entries: Vec<crate::lower::reload_functions::FunctionEntry>,
+    /// What `super` finds in the objects of each class, only in a session that gets edits
+    /// (`; df.super …`, `lower/reload_super.rs`).
+    pub super_entries: Vec<crate::lower::reload_super::SuperEntry>,
     /// The functions that the next generation may define again with another body, which may
     /// throw: the accessors of `variable_slots` and, in a session that gets edits, all
     /// those of the program (`lower::mark_replaceable`).

@@ -932,6 +932,29 @@ fn cli_old_code_calls_functions_with_another_signature() {
     );
 }
 
+/// Closures and a suspended body of an earlier version use `super`: they reach the member
+/// that the superclass has now, with its default values, and the last method it had when it
+/// has none (`gone`). A field that left has no value to give (`left`).
+#[test]
+fn cli_old_code_uses_the_super_members_of_the_new_text() {
+    check_live_versions(
+        "super",
+        &[
+            "v1 m B.m, defaults B.defaults 1, named B.named 1, dropped B.dropped, gone B.gone, \
+             required B.required 2, becomes B.becomes, getter 1, field 1, left 9, accessors 5, \
+             setter B.setter 3, + B+4, generic B.generic int, tear-off B.m, toString B, kept 7, \
+             mixin m B.m, mixin defaults B.defaults 1, mixin field 1, mixin kind 0, A kind S, \
+             forwarded G; B.m B.defaults 1 1 1",
+            "v2 m C.m, defaults B2.defaults 2, named B2.named 2 3, dropped B2.dropped, gone B.gone, \
+             required NoSuchMethodError, becomes NoSuchMethodError, getter 2, field 1, \
+             left NoSuchMethodError, accessors 6, setter B2.setter 3, + B2+4, \
+             generic B2.generic int, tear-off C.m, toString B2, kept 7, mixin m C.m, \
+             mixin defaults B2.defaults 2, mixin field 1, mixin kind 0, A kind S, \
+             forwarded G2; C.m B2.defaults 2 1 2",
+        ],
+    );
+}
+
 /// An exhaustive `switch` with an object of a class, or a value of an enum, that left
 /// the program: it goes on where that is sound, and throws where the code after it counts
 /// on one of the cases.
