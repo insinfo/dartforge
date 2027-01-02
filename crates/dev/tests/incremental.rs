@@ -473,6 +473,45 @@ fn interop_annotations_have_the_values_of_their_constants() {
     ]);
 }
 
+/// An annotation that an extension type makes: the name comes from its constructor, which
+/// is in a library that the caller does not import.
+#[test]
+fn an_interop_annotation_is_what_an_extension_type_is_made_of() {
+    let marks = |name: &str| {
+        format!(
+            "import 'dart:js_interop';\n\
+             extension type const Mark(JS value) {{\n\
+             const Mark.fixed() : value = const JS('{name}'); }}\n"
+        )
+    };
+    let a = |name: &str| {
+        format!(
+            "import 'dart:js_interop';\nimport 'marks.dart';\n\
+             @Mark(JS('{name}')) external int first();\n\
+             @Mark.fixed() external int second();\n"
+        )
+    };
+    let main = |value: u32| {
+        format!(
+            "import 'a.dart';\nvoid main() {{ print(first()); print(second()); print({value}); }}\n"
+        )
+    };
+    scenario(&[
+        (
+            &[
+                ("main.dart", &main(1)),
+                ("a.dart", &a("one")),
+                ("marks.dart", &marks("two")),
+            ],
+            Loaded,
+        ),
+        (&[("main.dart", &main(2))], Kept),
+        (&[("a.dart", &a("eins"))], Kept),
+        (&[("marks.dart", &marks("zwei"))], Kept),
+        (&[("main.dart", &main(3))], Kept),
+    ]);
+}
+
 /// The `override` of an annotated member is the constant of its class.
 #[test]
 fn a_constant_of_the_class_hides_the_annotation_of_the_sdk() {

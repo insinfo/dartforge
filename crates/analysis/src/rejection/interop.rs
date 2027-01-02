@@ -230,7 +230,11 @@ impl Checks<'_> {
             (e, _) => e,
         };
         match element {
-            Some(Element::Class(c)) => self.annotation_kind(c) != 0,
+            // An extension type is worth what it is made of.
+            Some(Element::Class(c)) => {
+                self.annotation_kind(c) != 0
+                    || self.program.class(c).kind == ClassKind::ExtensionType
+            }
             Some(Element::Typedef(_)) => true,
             _ => false,
         }

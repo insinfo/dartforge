@@ -2266,3 +2266,15 @@ void main() {}
 //! 6:5: Function converted via 'toJS' contains invalid types in its function signature: '*Future<void>* Function()'.
 //! 7:5: Function converted via 'toJS' contains invalid types in its function signature: '*Future<int>* Function()'.
 //! 8:5: Function converted via 'toJS' contains invalid types in its function signature: '*Future<void>* Function(int?)'.
+=== refused 1
+import 'dart:js_interop'; extension type const N(JS n) {} @N(JS('x')) class A { int f() => 1; } void main() {}
+//! 1:77: The '@JS' annotation from 'dart:js_interop' can only be used for static interop, either through extension types or '@staticInterop' classes.
+//! 1:85: This JS interop member must be annotated with `external`. Only factories and static methods can be non-external.
+=== refused 1
+import 'dart:js_interop'; extension type const P(String s) {} @P('Math.abs') external int f(int x); void main() { f(1); }
+//! 1:91: Only JS interop members may be 'external'.
+=== refused 1
+import 'dart:js_interop'; extension type const N<T>._(T n) { const N.second(Object o, this.n); } typedef A = N<Object>; @A.second(JS('x'), staticInterop) class B {} @A.second(1, JS('Math.abs')) external int f(int x); void main() { f(1); }
+//! 1:161: `@staticInterop` classes should also have the `@JS` annotation.
+=== accepted
+import 'dart:js_interop'; extension type const N<T>._(T n) { const N.second(Object o, this.n); } typedef A = N<Object>; @A.second(1, JS('Math.abs')) external int f(int x); void main() { f(1); }

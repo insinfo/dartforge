@@ -101,6 +101,7 @@ impl Citations {
         for source in sources {
             match *source {
                 Source::Constant(v) => self.variable(program, v),
+                Source::Constructors(c) => self.cite(program, Cited::Class(c)),
                 Source::Written(unit, Span { start, end }) => {
                     self.cite(program, Cited::Annotation { unit, start, end });
                 }

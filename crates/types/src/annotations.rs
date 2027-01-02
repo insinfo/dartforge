@@ -906,8 +906,8 @@ pub(crate) fn extension_static_field(
 /// The variable whose value is the annotation `m`, written in unit `u` on a
 /// declaration of the library or, with `owner`, on a member of that class or extension:
 /// `@x`, `@p.x`, `@C.x`, `@p.C.x` and the static `@x` of the owner itself, where `C` may
-/// also be an extension or a `typedef` of a class. `None` when `m` calls a constructor or
-/// its name is not one of a variable.
+/// also be an extension or a `typedef` of a class or of an extension type. `None` when `m`
+/// calls a constructor or its name is not one of a variable.
 pub fn annotated_constant(
     program: &Program,
     outline: &crate::OutlineTypes,
@@ -933,7 +933,8 @@ pub fn annotated_constant(
         Element::Class(c) => of_class(c, name),
         Element::Extension(e) => extension_static_field(program, e, name),
         Element::Typedef(t) => match table.get(outline.typedefs[t.0 as usize].target_type) {
-            crate::Type::Interface { class, .. } => of_class(*class, name),
+            crate::Type::Interface { class, .. }
+            | crate::Type::ExtensionType { decl: class, .. } => of_class(*class, name),
             _ => None,
         },
         _ => None,

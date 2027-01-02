@@ -3,8 +3,8 @@
 //!
 //! As in `pkg/_js_interop_checks/lib/src/js_interop.dart` of the SDK, an annotation
 //! counts by its value: the class may be written in place, with a prefix or by a
-//! `typedef`, and the value may be that of a constant. Another class of the same name
-//! is none of them.
+//! `typedef`, and the value may be that of a constant or what an extension type is made
+//! of (`@Mark(JS('name'))`). Another class of the same name is none of them.
 
 use crate::annotations::{annotated_constant, written_element};
 use crate::const_eval::evaluation::Engine;
@@ -12,8 +12,8 @@ use crate::const_eval::value::{Field, InstanceState};
 use crate::{BodyTypes, CoreTypes, OutlineTypes, Type, TypeTable};
 use dartforge_diagnostics::Span;
 use dartforge_elements::model::{
-    ClassId, Element, FunctionElementId, FunctionRef, LibraryId, Program, UnitId, VariableId,
-    VariableRef,
+    ClassId, ClassKind, Element, FunctionElementId, FunctionRef, LibraryId, Program, UnitId,
+    VariableId, VariableRef,
 };
 use dartforge_frontend::ast;
 use dartforge_intern::{Interner, SymbolId};
@@ -45,7 +45,11 @@ pub fn declares_them(uri: &str) -> bool {
 /// caller first asks whether a constant of its class has the name.
 pub fn may_be_one(program: &Program, unit: UnitId, a: &ast::Annotation) -> bool {
     let (library, constant) = match written_element(program, unit, a) {
-        Some(Element::Class(c)) => (program.class(c).library, a.arguments.is_none()),
+        Some(Element::Class(c)) => {
+            let class = program.class(c);
+            let other = a.arguments.is_none() || class.kind == ClassKind::ExtensionType;
+            (class.library, other)
+        }
         Some(Element::Variable(v)) => (program.variable(v).library, true),
         Some(Element::Function(f)) => (program.function(f).library, true),
         // A `typedef` or a static of an extension.
@@ -127,6 +131,8 @@ pub enum Source {
     Written(UnitId, Span),
     /// The value of a constant.
     Constant(VariableId),
+    /// The `const` constructors of an extension type that an annotation calls.
+    Constructors(ClassId),
 }
 
 /// What [`Annotations::read`] evaluates, outside the SDK: it needs the bodies of those
@@ -147,11 +153,17 @@ pub fn sources(
         outline,
     };
     (marks.all(false).into_iter())
-        .filter_map(|(_, unit, mark)| match mark {
-            Mark::Known(..) => None,
-            Mark::Call(a) => Some(Source::Written(unit, a.span)),
-            Mark::Constant(v) => Some(Source::Constant(v)),
+        .flat_map(|(_, unit, mark)| match mark {
+            Mark::Known(..) => [None, None],
+            Mark::Call(a) => {
+                let class = marks.created(unit, a);
+                let class = class.filter(|&c| marks.is_extension_type(c));
+                let written = Source::Written(unit, a.span);
+                [Some(written), class.map(Source::Constructors)]
+            }
+            Mark::Constant(v) => [Some(Source::Constant(v)), None],
         })
+        .flatten()
         .collect()
 }
 
@@ -291,7 +303,8 @@ impl Annotations {
 enum Mark<'a> {
     /// Of this kind and with this text, as the source shows.
     Known(u8, Option<String>),
-    /// A call of a constructor of one of the classes, with a text to evaluate.
+    /// A call of a constructor of one of the classes, with a text to evaluate, or of an
+    /// extension type, whose value is what it is made of.
     Call(&'a ast::Annotation),
     /// The value of a constant.
     Constant(VariableId),
@@ -412,6 +425,27 @@ impl<'a> Marks<'a> {
         Some(c.library) == self.program.core && self.interner.resolve(c.name) == "Object"
     }
 
+    fn is_extension_type(&self, class: ClassId) -> bool {
+        self.program.class(class).kind == ClassKind::ExtensionType
+    }
+
+    /// The class or the extension type whose constructor the annotation `a` calls.
+    fn created(&self, unit: UnitId, a: &ast::Annotation) -> Option<ClassId> {
+        match written_element(self.program, unit, a)? {
+            Element::Class(c) => Some(c),
+            Element::Typedef(t) => {
+                let target = self.outline.typedefs[t.0 as usize].target_type;
+                match self.table.get(target) {
+                    Type::Interface { class, .. } | Type::ExtensionType { decl: class, .. } => {
+                        Some(*class)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// The annotation `a`, written in `unit`, if by what its name refers to it may be
     /// one of interop. `owner` is the class or the extension of an annotated member.
     fn of(&self, unit: UnitId, owner: Option<Element>, a: &'a ast::Annotation) -> Option<Mark<'a>> {
@@ -423,14 +457,10 @@ impl<'a> Marks<'a> {
         if owner.is_some_and(|o| has_member(program, o, a.name.first().map(|n| n.sym))) {
             return None;
         }
-        let class = match written_element(program, unit, a)? {
-            Element::Class(c) => c,
-            Element::Typedef(t) => match table.get(outline.typedefs[t.0 as usize].target_type) {
-                Type::Interface { class, .. } => *class,
-                _ => return None,
-            },
-            _ => return None,
-        };
+        let class = self.created(unit, a)?;
+        if self.is_extension_type(class) {
+            return Some(Mark::Call(a));
+        }
         let kind = self.kind(class);
         if kind == 0 {
             return None;
