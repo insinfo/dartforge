@@ -240,11 +240,18 @@ fn actual_format_widened_booleans_preserve_all_eight_checked_return_rewrites() {
             module.arc_fixed_ancestry = true;
             let counts = |module: &crate::hir::Module| {
                 let f = module.functions.iter().find(|f| f.name == "convertFormatValue").unwrap();
+                // An operator on two numbers has boxes of its own: only those of a
+                // checked `double` are counted.
+                let checked: std::collections::HashSet<_> = (f.blocks.iter())
+                    .flat_map(|b| &b.instructions)
+                    .filter(|(_, inst, _)| matches!(inst, crate::hir::Instruction::Unbox { to: crate::hir::Type::F64, .. }))
+                    .map(|(value, _, _)| *value)
+                    .collect();
                 let mut boxes = 0;
                 let mut unboxes = 0;
                 let mut widened_or = 0;
                 for (_, inst, ty) in f.blocks.iter().flat_map(|b| &b.instructions) {
-                    if matches!(inst, crate::hir::Instruction::Box { from: crate::hir::Type::F64, .. }) { boxes += 1; }
+                    if matches!(inst, crate::hir::Instruction::Box { from: crate::hir::Type::F64, op: crate::hir::Operand::Val(value) } if checked.contains(value)) { boxes += 1; }
                     if matches!(inst, crate::hir::Instruction::Unbox { to: crate::hir::Type::F64, .. }) { unboxes += 1; }
                     if matches!(inst, crate::hir::Instruction::Or(..)) && *ty == crate::hir::Type::I1
                         && crate::llvm::LlvmEmitter::result_type(inst, *ty) == crate::hir::Type::I64 { widened_or += 1; }

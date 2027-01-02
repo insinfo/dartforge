@@ -8,7 +8,7 @@ const big = 0x7fffffffffffffff, smi = 0x3fffffffffffffff;
 String show(Object? v) => v is double && v == 0
     ? (v.isNegative ? '-0.0' : '0.0')
     : v is double && !v.isNaN
-    ? '$v:${(ByteData(8)..setFloat64(0, v)).getUint32(0).toRadixString(16)}'
+    ? '$v:${(ByteData(8)..setFloat64(0, v)).getUint64(0).toRadixString(16)}'
     : '$v';
 
 String attempt(Object? Function() f) {
@@ -178,6 +178,13 @@ void main() {
     print('$name ${text.length} $h');
   }
   print(compared);
+  for (final name in operators.keys) {
+    for (final odd in <dynamic>[null, true]) {
+      for (final v in <dynamic>[0, smi + 1, -2.5]) {
+        print('$name ${attempt(() => operators[name]!(v, odd))} ${attempt(() => operators[name]!(odd, v))}');
+      }
+    }
+  }
   for (final v in [...values, null, 'x', true, [1], Loud()]) {
     print(literals(v));
   }

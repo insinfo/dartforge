@@ -274,7 +274,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         other: &mut dyn FnMut(&mut Self) -> Operand,
     ) -> Operand {
         let small = !self.ctx.arc_memory || Self::arc_smi_op(op);
-        let double = !Self::int_operator(op);
+        // The product of two `double`s has a proof of its own.
+        let double = match op {
+            BinaryOp::Mul => super::primitive_multiply::certified(self.ctx),
+            _ => !Self::int_operator(op),
+        };
         let mut compute = |s: &mut Self, sides: &[Operand]| {
             s.operate(op, sides[0].clone(), sides[1].clone(), false, span)
         };

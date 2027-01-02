@@ -127,7 +127,7 @@ pub(super) fn certify(ctx: &Context) -> bool {
     true
 }
 
-fn certified(ctx: &Context) -> bool {
+pub(super) fn certified(ctx: &Context) -> bool {
     ctx.primitive_multiply_enabled
         && !ctx.arc_memory
         && std::env::var("DARTFORGE_NO_PRIMITIVE_MULTIPLY").as_deref() != Ok("1")
