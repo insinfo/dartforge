@@ -1,5 +1,66 @@
 # Programs and what the CFE of Dart 3.6.2 (`vm` target) says of them, in the format of
 # `cfe_3_6_2.txt`: the constants of a native target are not those of the web.
+=== refused 1
+const m = {1: 'a', if (identical(double.nan, 0.0 / 0.0)) 1: 'b'}; void main() {}
+=== accepted
+const m = {1: 'a', if (identical(0.0, -0.0)) 1: 'b'}; void main() {}
+=== accepted
+const m = {1: 'a', if (identical(1, 1.0)) 1: 'b'}; void main() {}
+=== refused 3 14
+class A { const A(bool b) : assert(b); }
+const big = 86400000000, day = Duration.microsecondsPerDay;
+const all = [
+  A(big * big > 0), A(day * day > 0), A(big | 0 == 500654080), A(60 << 32 == 0),
+  A((9007199254740992 + 1) - 9007199254740992 == 0),
+  A(identical((9007199254740992 + 1) - 9007199254740992, 0.0)),
+  A(0x8000000000000000 == 9223372036854775808.0),
+  A(-9223372036854775808 < 0), A(~0 == 4294967295), A(-1 >> 4 == 4294967295),
+  A(-1 >>> 4 == 268435455), A(-1 & 255 == 255), A(-2 ^ 1 == 4294967295),
+  A(1 << 31 << 1 == 0), A(1.0 / (0 * -1) < 0), A(1.0 / -0 < 0), A(1.0 / (-1 ~/ 2) > 0),
+  A(big * big ~/ big == big), A(big * big | 0 == 1677721600), A(1e300 ~/ 1 > 1e299),
+  A('${4.0}' == '4'), A('${big * 2.0}' == '172800000000'), A(big * big is int),
+];
+const m = {
+  1: 'first',
+  if ((Duration.secondsPerMinute << 32) != 0) 1: 'second',
+  day | 0: 'a', day: 'b', big * big: 'c', big * big + 1e6: 'd',
+};
+void main() {}
+=== refused 1
+const n = 0x8000000000000000; const result = n is double ? 42 : 1 ~/ 0; void main() {}
+=== refused 1
+const Object r = (0 * -1,); const i = r as (int,); const d = r as (double,); void main() {}
+=== accepted
+const x = 1.0 % 0.0; void main() {}
+=== accepted
+const m = {86400000000 | 0: 1, 500654080: 2}; void main() {}
+=== accepted
+const m = {1 << 32: 1, 0: 2}; void main() {}
+=== accepted
+const m = {'${4.0}': 1, '4': 2}; void main() {}
+=== accepted
+const m = {~0: 1, 4294967295: 2}; void main() {}
+=== accepted
+class A { const A(int x) : assert(x > 0); } const a = A(1 << 32); void main() {}
+=== refused 2
+class A { const A(int x) : assert(x > 0); }
+const a = A(Duration.microsecondsPerDay * Duration.microsecondsPerDay);
+void main() => print('ok');
+=== refused 1
+const m = {
+  1: 'first',
+  if ((Duration.secondsPerMinute << 32) != 0)
+    1: 'second',
+};
+void main() => print(m);
+=== refused 2
+class A { const A() : assert(identical((9007199254740992 + 1) - 9007199254740992, 0.0)); }
+const a = A();
+void main() => print('ok');
+=== refused 2
+class A { const A() : assert(identical(0x8000000000000000, 9223372036854775808.0)); }
+const a = A();
+void main() => print('ok');
 === accepted
 const r = (double.infinity > 0 ? true : null,); const yes = r is (bool,); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
 === accepted

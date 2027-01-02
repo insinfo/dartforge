@@ -6,6 +6,164 @@
 # official compiler, not from what DartForge answers.
 # A rule that a later language version dropped has the marker `// @dart = 3.6`,
 # because without a package a file is at DartForge's current version.
+=== refused 2
+class A { final int x; const A(this.x) : assert(x != Duration.secondsPerMinute); }
+const a = A(60); void main() {}
+=== accepted
+class A { final int x; const A(this.x) : assert(x != Duration.secondsPerMinute); }
+const a = A(61); void main() {}
+=== refused 1
+const m = {60: 1, Duration.secondsPerMinute: 2}; void main() {}
+=== refused 1
+const s = {86400, Duration.secondsPerDay}; void main() {}
+=== refused 2
+class A { const A(double x) : assert(x < double.infinity); }
+const a = A(double.infinity); void main() {}
+=== accepted
+class A { const A(double x) : assert(x < double.infinity); }
+const a = A(double.maxFinite); void main() {}
+=== refused 2
+import 'dart:math'; class A { const A(double x) : assert(x < pi); }
+const a = A(3.5); void main() {}
+=== refused 1
+const m = {1: 'a', if (!identical(0, 0.5)) 1: 'b'}; void main() {}
+=== accepted
+const m = {1: 'a', if (identical(0, 0.5)) 1: 'b'}; void main() {}
+=== accepted
+const m = {1: 'a', if (identical(double.nan, 0.0 / 0.0)) 1: 'b'}; void main() {}
+=== refused 1
+const m = {1: 'a', if (identical(0.0, -0.0)) 1: 'b'}; void main() {}
+=== refused 1
+const m = {1: 'a', if (identical(1, 1.0)) 1: 'b'}; void main() {}
+=== accepted
+class A { const A(bool b) : assert(b); }
+const big = 86400000000, day = Duration.microsecondsPerDay;
+const all = [
+  A(big * big > 0), A(day * day > 0), A(big | 0 == 500654080), A(60 << 32 == 0),
+  A((9007199254740992 + 1) - 9007199254740992 == 0),
+  A(identical((9007199254740992 + 1) - 9007199254740992, 0.0)),
+  A(0x8000000000000000 == 9223372036854775808.0),
+  A(-9223372036854775808 < 0), A(~0 == 4294967295), A(-1 >> 4 == 4294967295),
+  A(-1 >>> 4 == 268435455), A(-1 & 255 == 255), A(-2 ^ 1 == 4294967295),
+  A(1 << 31 << 1 == 0), A(1.0 / (0 * -1) < 0), A(1.0 / -0 < 0), A(1.0 / (-1 ~/ 2) > 0),
+  A(big * big ~/ big == big), A(big * big | 0 == 1677721600), A(1e300 ~/ 1 > 1e299),
+  A('${4.0}' == '4'), A('${big * 2.0}' == '172800000000'), A(big * big is int),
+];
+const m = {
+  1: 'first',
+  if ((Duration.secondsPerMinute << 32) != 0) 1: 'second',
+  day | 0: 'a', day: 'b', big * big: 'c', big * big + 1e6: 'd',
+};
+void main() {}
+=== accepted
+const n = 0x8000000000000000; const result = n is double ? 42 : 1 ~/ 0; void main() {}
+=== accepted
+const Object r = (0 * -1,); const i = r as (int,); const d = r as (double,); void main() {}
+=== accepted
+const x = 1.5 % 0.0; void main() {}
+=== refused 1
+const x = 1.0 % 0.0; void main() {}
+=== refused 1
+const m = {1: 1, if (identical(-0 + 1, 1)) 1: 2}; void main() {}
+=== refused 1
+const m = {86400000000 | 0: 1, 500654080: 2}; void main() {}
+=== refused 1
+const m = {1 << 32: 1, 0: 2}; void main() {}
+=== refused 1
+const m = {'${4.0}': 1, '4': 2}; void main() {}
+=== refused 1
+const m = {~0: 1, 4294967295: 2}; void main() {}
+=== refused 1
+class A { const A(int x) : assert(x > 0); } const a = A(1 << 32); void main() {}
+=== refused 1
+import 'dart:core'; import 'dart:core' as core; const m = {1: 1, if (core.identical(1, 1)) 1: 2}; void main() {}
+=== accepted
+import 'dart:core'; import 'dart:core' as core;
+const m = {1: 1, if (core.identical(1, 2)) 1: 2}; void main() {}
+=== accepted
+const x = identical(1.0 + 1.0, 2.0) ? 1 : 1 ~/ 0;
+void main() { print(x); }
+=== accepted
+const a = -0;
+const x = int.fromEnvironment('n', defaultValue: -a);
+void main() { print(x); }
+=== accepted
+const x = identical(-(-0), 0) ? 1 : 1 ~/ 0;
+void main() { print(x); }
+=== refused 1
+const m = {1: 1, if (identical(1.0 + 1.0, 2.0)) 1: 2};
+void main() {}
+=== refused 2
+class A { const A(bool b) : assert(b); }
+const a = A(!identical(1.0 + 1.0, 2.0));
+void main() {}
+=== accepted
+const x = identical((1.0 + 1.0,), (2.0,)) ? 1 : 1 ~/ 0;
+void main() { print(x); }
+=== accepted
+const x = int.fromEnvironment('x', defaultValue: -(0 * -1));
+void main() { print(x); }
+=== accepted
+const x = '${-0}' == '0' ? 42 : 1 ~/ 0;
+void main() { print(x); }
+=== accepted
+class A { const A(int x) : assert(x > 0); }
+const a = A(Duration.microsecondsPerDay * Duration.microsecondsPerDay);
+void main() => print('ok');
+=== accepted
+const m = {
+  1: 'first',
+  if ((Duration.secondsPerMinute << 32) != 0)
+    1: 'second',
+};
+void main() => print(m);
+=== accepted
+class A { const A() : assert(identical((9007199254740992 + 1) - 9007199254740992, 0.0)); }
+const a = A();
+void main() => print('ok');
+=== accepted
+class A { const A() : assert(identical(0x8000000000000000, 9223372036854775808.0)); }
+const a = A();
+void main() => print('ok');
+=== accepted
+class A { const A() : assert(identical((-double.maxFinite) % 1.0, 0.0)); }
+const a = A();
+void main() => print('ok');
+=== accepted
+const a = {1: 10, 2: 20};
+const b = {2: 20, 1: 10};
+const m = {1: 'first', if (identical((a,), (b,))) 1: 'second'};
+void main() => print(m);
+=== accepted
+const a = {1: 10, 2: 20};
+const b = {2: 20, 1: 10};
+const m = {1: 'first', if (identical(a, b)) 1: 'second'};
+void main() { print(m); print(identical(a, b)); }
+=== accepted
+const a = {1, 2};
+const b = {2, 1};
+const m = {1: 'first', if (identical(a, b)) 1: 'second'};
+void main() { print(m); print(identical(a, b)); }
+=== refused 4
+const a = {1: 10, 2: 20};
+const b = {1: 10, 2: 20};
+class K { final Object o; const K(this.o); }
+const m = {K(a): 'first', K(b): 'second'};
+void main() { print(m); }
+=== accepted
+const a = {1: 10, 2: 20};
+const b = {2: 20, 1: 10};
+class K { final Object o; const K(this.o); }
+const m = {K(a): 'first', K(b): 'second'};
+void main() { print(m.length); }
+=== accepted
+import 'dart:core' as c;
+const x = c.identical(1, 2) ? 1 : 2;
+void main() { c.print(x); }
+=== accepted
+class A { const A(bool b) : assert(b); }
+const l = [A(1.0 / (-4.0 % 2.0) > 0), A(identical(-4.0 % 2.0, 0.0)), A('${-0.0 % 2.0}' != '-0.0'), A(identical(-3 % 3, 0))];
+void main() { print('${-0.0 % 2.0}'); }
 === refused 1
 const num i = 1; const v = const <double>[i]; void main() {}
 === refused 1
