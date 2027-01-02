@@ -223,6 +223,41 @@ const PATCHES: &[Patch] = &[
         "    String uri = Primitives.currentUri();",
         "    String? uri = Primitives.currentUri();",
     ),
+    // `int` and `double` have one prototype here, with the members of both. In
+    // dart2js those of `JSInt` alone (`js_runtime/lib/js_number.dart`) do not
+    // exist on a number that is not an integer; an infinity is one. The last two
+    // are of Dart 3.13. `null` is the answer for a member that is not there.
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "_canonicalMember(obj, name) {\n",
+        r##"bool _isOnlyOfInt(n) => JS<bool>(
+    '!',
+    r'''# === "isEven" || # === "isOdd" || # === "bitLength" || # === "~" ||
+        # === "toSigned" || # === "toUnsigned" || # === "gcd" || # === "modPow" ||
+        # === "modInverse" || # === "oneBitCount" || # === "trailingZeroBitCount"''',
+    n, n, n, n, n, n, n, n, n, n, n);
+
+_canonicalMember(obj, name) {
+  if (JS<bool>('!', 'typeof # == "number" && Math.floor(#) !== #', obj, obj, obj) &&
+      _isOnlyOfInt(name)) {
+    return null;
+  }
+"##,
+    ),
+    // That call fails with all its arguments.
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "    return noSuchMethod(obj, InvocationImpl(displayName, args, isMethod: true));\n",
+        r##"    return noSuchMethod(
+        obj,
+        InvocationImpl(displayName, args,
+            namedArguments: named,
+            typeArguments: JS('!', '# || []', typeArgs),
+            isMethod: true));
+"##,
+    ),
     // The native class of an object whose constructor the runtime did not find
     // among the globals (`native_class_by_tag`). `WEB_PEERS` is `true` in a
     // program with a web library or with JavaScript interop, the only ones with

@@ -1473,6 +1473,8 @@ pub fn require_supported_sdk(sdk: &dartforge_elements::sdk::SdkLayout) -> Result
 ///   constructors of a class may also differ. The key has the fields in one order,
 ///   that of their first use, and the reified type, which already tells `$ti`
 ///   (JS230; the production profile writes the SDK with one shape).
+/// * a member that only `int` has does not exist on a dynamic number that is not
+///   an integer (JS150; the production profile patches `operations.dart`).
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
@@ -1483,6 +1485,21 @@ pub fn require_supported_sdk(sdk: &dartforge_elements::sdk::SdkLayout) -> Result
 /// ```
 pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
     const EDITS: &[(&str, &str)] = &[
+        (
+            "dart._canonicalMember = function _canonicalMember(obj, name) {\n",
+            r#"dart._isOnlyOfInt = function _isOnlyOfInt(n) {
+  return n === "isEven" || n === "isOdd" || n === "bitLength" || n === "~" ||
+    n === "toSigned" || n === "toUnsigned" || n === "gcd" || n === "modPow" ||
+    n === "modInverse" || n === "oneBitCount" || n === "trailingZeroBitCount";
+};
+dart._canonicalMember = function _canonicalMember(obj, name) {
+  if (typeof obj == "number" && Math.floor(obj) !== obj && dart._isOnlyOfInt(name)) return null;
+"#,
+        ),
+        (
+            "(args), {isMethod: true}));\n  }\n  let f = obj != null ? obj[symbol] : null;",
+            "(args), {namedArguments: named, typeArguments: typeArgs || [], isMethod: true}));\n  }\n  let f = obj != null ? obj[symbol] : null;",
+        ),
         (
             r#"genericContext[$add]("T" + dart.strSafe(offset + i));"#,
             r#"genericContext[$add](offset === 0 ? "Y" + dart.strSafe(i - 1) : "F" + dart.strSafe(offset) + "Y" + dart.strSafe(i - 1));"#,
