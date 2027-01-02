@@ -766,3 +766,32 @@ fn homonym_in_other_library_stays_intact() {
         "{r}"
     );
 }
+
+/// The compound write reads the renamed getter, and writes the setter of another
+/// interface, which keeps its name, as in `dart language-server` 3.14.5.
+#[test]
+fn getter_renames_the_compound_writes_that_read_it() {
+    let mut p = Project::new("renomear-getter-composto");
+    let source = "abstract class Reads { int get va▮lue; }
+abstract class Writes { set value(int v); }
+abstract class Cell implements Reads, Writes {}
+void f(Cell c) {
+  c.value += 1;
+  c.value = 2;
+}
+";
+    let (text, l, c) = open(&mut p, "lib/a.dart", source);
+    let uri = p.uri("lib/a.dart");
+    let r = rename(&mut p, "lib/a.dart", l, c, "total");
+    assert_eq!(
+        apply(&r["result"], &uri, &text),
+        "abstract class Reads { int get total; }
+abstract class Writes { set value(int v); }
+abstract class Cell implements Reads, Writes {}
+void f(Cell c) {
+  c.total += 1;
+  c.value = 2;
+}
+"
+    );
+}

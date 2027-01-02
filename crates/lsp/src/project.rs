@@ -130,6 +130,27 @@ pub(crate) struct UnitOccurrences {
     pub(crate) constructor_calls: std::collections::HashMap<ast::ExprId, FunctionElementId>,
 }
 
+impl UnitOccurrences {
+    /// The name at `span` uses what `resolved` declares.
+    fn uses(&mut self, resolved: &Resolved, span: Span) {
+        match resolved {
+            Resolved::Element(r) => self.elements.entry(*r).or_default().push(span),
+            Resolved::Member {
+                member: MemberRef::Function(f),
+                ..
+            }
+            | Resolved::ExtensionMember { member: f, .. } => {
+                self.functions.entry(*f).or_default().push(span)
+            }
+            Resolved::Member {
+                member: MemberRef::Variable(v),
+                ..
+            } => self.variables.entry(*v).or_default().push(span),
+            _ => {}
+        }
+    }
+}
+
 /// What a unit cites of constructor parameters ([`Project::unit_parameter_uses`]).
 #[derive(Debug, Default)]
 pub(crate) struct UnitParameterUses {
@@ -3029,20 +3050,15 @@ impl Project {
                 }
                 continue;
             }
-            match bodies.get_resolved(id) {
-                Some(Resolved::Element(r)) => index.elements.entry(*r).or_default().push(s),
-                Some(Resolved::Member {
-                    member: MemberRef::Function(f),
-                    ..
-                })
-                | Some(Resolved::ExtensionMember { member: f, .. }) => {
-                    index.functions.entry(*f).or_default().push(s)
-                }
-                Some(Resolved::Member {
-                    member: MemberRef::Variable(v),
-                    ..
-                }) => index.variables.entry(*v).or_default().push(s),
-                _ => {}
+            let resolved = bodies.get_resolved(id);
+            if let Some(resolved) = resolved {
+                index.uses(resolved, s);
+            }
+            // A compound assignment reads one declaration and writes another.
+            if let Some(read) = bodies.read_accessor(id)
+                && resolved != Some(read)
+            {
+                index.uses(read, s);
             }
         }
         // Object-pattern selectors are member reads too. A shorthand selector

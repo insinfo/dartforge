@@ -1169,3 +1169,61 @@ extension type T(Box b) implements Box {
         assert_eq!(lines, [8, 9], "from the name {n}");
     }
 }
+
+/// A compound write reads a getter and writes a setter that two unrelated
+/// interfaces declare: it is a use of both, in every form.
+#[test]
+fn compound_write_uses_the_getter_and_the_setter_of_two_interfaces() {
+    let mut p = Project::new("nav-accessors-of-two-interfaces");
+    let a = "abstract class Reads { int get value; }
+abstract class Writes { set value(int v); }
+abstract class Cell implements Reads, Writes {}
+abstract class Own extends Cell {
+  void bump() {
+    value += 1;
+    this.value++;
+  }
+}
+int use(Cell c) {
+  c.value += 1;
+  c.value = 2;
+  return c.value;
+}
+";
+    p.open("lib/a.dart", a);
+    for (n, uses) in [(0, [5, 6, 10, 12]), (1, [5, 6, 10, 11])] {
+        let mut lines = reference_lines(&mut p, a, "value", n);
+        lines.sort_unstable();
+        assert_eq!(lines, uses, "from the name {n}");
+    }
+}
+
+/// The getter may be the one of a field.
+#[test]
+fn compound_write_uses_the_field_and_the_setter_of_two_interfaces() {
+    let mut p = Project::new("nav-field-and-setter-of-two-interfaces");
+    let a = "class Reads {
+  final int value = 0;
+}
+abstract class Writes {
+  set value(int v);
+}
+abstract class Cell implements Reads, Writes {}
+class Concrete extends Cell {
+  int value = 0;
+}
+void bump(Cell c) {
+  c.value += 1;
+  c.value ??= 1;
+  ++c.value;
+  c?.value++;
+  c..value += 1;
+}
+";
+    p.open("lib/a.dart", a);
+    for n in 0..3 {
+        let mut lines = reference_lines(&mut p, a, "value", n);
+        lines.sort_unstable();
+        assert_eq!(lines, [11, 12, 13, 14, 15], "from the name {n}");
+    }
+}

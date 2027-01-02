@@ -2705,8 +2705,9 @@ fn package_configuration_stamp(root: &Path, entry: &Path) -> Option<PackageConfi
 }
 
 /// The version of [`ReferenceIndex::encode`]'s format (in the header).
-// Earlier versions did not bind complete indexes to their package map.
-const FORMAT: u32 = 8;
+// Version 8 did not have the getter that a compound assignment reads among the
+// uses; earlier ones did not bind complete indexes to their package map.
+const FORMAT: u32 = 9;
 
 /// A little-endian LEB128 writer. The counting pass shares the format's
 /// traversal but computes lengths without allocating or copying payloads.
