@@ -2883,7 +2883,7 @@ pub(crate) fn the_call(
                 // The `methodName` keeps the type parameter as its element:
                 // `visitSimpleIdentifier` reports the class's one in a static member
                 // (`error_verifier.dart:1421`).
-                if cx.static_member
+                if cx.declared_types == super::body::DeclaredTypes::OutOfReach
                     && let Some(super::body::MemberName::TypeParam(p)) = cx.lookup(n.sym)
                     && crate::resolve::class_param(inf.table, p)
                 {
@@ -3635,7 +3635,7 @@ fn creation_without_class(inf: &mut BodyInferrer<'_>, cx: &Body, name: &[ast::Na
     // `ErrorVerifier`'s `visitNamedType` reports the class's one in a
     // static member (`error_verifier.dart:1266-1275`, `:5419-5434`).
     if name.len() == 1
-        && cx.static_member
+        && cx.declared_types == super::body::DeclaredTypes::OutOfReach
         && let Some(&p) = cx.visible_type_parameters().get(&first.sym)
         && crate::resolve::class_param(inf.table, p)
     {

@@ -2031,10 +2031,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if let Some(Resolved::Element(dartforge_elements::model::Element::Class(c))) =
                     self.resolution_or_name(ast, *target) =>
             {
-                let written = &self.ctx.program.unit(self.unit_id).ast;
                 let dynamic = || self.type_recipe(self.ctx.core.dynamic_);
                 let args = (type_args.iter())
-                    .map(|a| self.annotation_recipe(written.ty(*a)).unwrap_or_else(dynamic))
+                    .map(|a| self.written_recipe(*a).unwrap_or_else(dynamic))
                     .collect();
                 let recipe = self.class_recipe(c, args);
                 let t = self.recipe_rti(&recipe);

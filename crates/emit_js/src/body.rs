@@ -1114,6 +1114,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     None => self.ctx.program.lookup_in_unit(self.unit, sym),
                 };
                 let element = binding.and_then(|b| b.getter);
+                // In a static member the type parameters of the class are `dynamic`, which
+                // only the inference knows.
+                let types = &self.ctx.bodies.units[self.unit.0 as usize].annotation_types;
+                let recorded = types.get(&t).map(|&t| self.ctx.table.get(t));
+                if matches!(recorded, Some(dartforge_types::table::Type::Dynamic)) {
+                    return Ty::Dynamic;
+                }
                 if lib.is_none()
                     && let Some(p) = self.type_param_by_name(n)
                 {

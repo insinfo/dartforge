@@ -1996,6 +1996,33 @@ const CASES: &[AnalyzerCase] = &[
             ("unchecked_use_of_nullable_value", 11, 26, 1),
         ],
     ),
+    // A type parameter without a value in an `is` or an `as` of a constant is an error at the type,
+    // `T` or `T?`. A constructor tear-off in a static member may name one (3.6.2).
+    (
+        "types_tested_in_constants.dart",
+        "class E<X> {\n  const E();\n}\ntypedef Q<X> = int;\nclass C<T> {\n  final Object? v;\n  const C() : v = const [1 is T];\n  Object? a([Object? o = 1 is T, Object? p = 1 as T?]) => [o, p];\n  Object? b() => const [1 is! T, null as T, 1 is Q<T>, 1 is List<T>, E<T>, '${1 is T}'];\n}\nclass F<T> {\n  const F();\n  final Object? v = 1 is T;\n}\nclass G<T> {\n  final Object? v;\n  const G() : v = 1 is T;\n  const G.cast() : v = 1 as T;\n}\nenum N<T> {\n  a<int>();\n  final Object? v = (E<T>, 1 is T);\n}\nvoid f<T extends Object>() {\n  const a = 1 is T?;\n  const b = <Object>[if (1 is T) 2];\n  print([a, b, const G<int>(), const G<num>.cast()]);\n}\nenum S<T> {\n  a<int>();\n  static final x = E<T>.new;\n  static final y = List<T>.filled;\n  static final z = E<T>;\n}\nextension X<T> on List<T> {\n  static final x = E<T>.new;\n  static Object? m() => [List<T>.filled, E<T>];\n}\nvoid main() {}\n",
+        &[
+            ("const_type_parameter", 7, 31, 1),
+            ("const_type_parameter", 8, 31, 1),
+            ("const_type_parameter", 8, 51, 2),
+            ("const_type_parameter", 9, 31, 1),
+            ("const_type_parameter", 9, 42, 1),
+            ("unnecessary_type_check", 9, 45, 9),
+            ("const_type_parameter", 9, 84, 1),
+            (
+                "const_constructor_with_field_initialized_by_non_const",
+                12,
+                3,
+                5,
+            ),
+            ("const_type_parameter", 13, 26, 1),
+            ("const_type_parameter", 22, 33, 1),
+            ("const_type_parameter", 25, 18, 2),
+            ("const_type_parameter", 26, 31, 1),
+            ("type_parameter_referenced_by_static", 33, 22, 1),
+            ("type_parameter_referenced_by_static", 37, 44, 1),
+        ],
+    ),
 ];
 
 #[test]

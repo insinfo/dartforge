@@ -188,6 +188,10 @@ pub(crate) struct Body {
     /// Body of a static method or static field initializer: the class's type
     /// parameters do not apply there (`TYPE_PARAMETER_REFERENCED_BY_STATIC`).
     pub static_member: bool,
+    /// What the type parameters of the declaration are here. They are out of reach in a
+    /// static member, and for a compiler also in the default values of
+    /// [`Body::hides_types_in_defaults`].
+    pub declared_types: DeclaredTypes,
     /// Stack of `break`/`continue` targets (labels and loops): flow models
     /// accumulated at the jumps.
     pub jumps: Vec<JumpTarget>,
@@ -298,6 +302,16 @@ pub(crate) enum Base {
     Local(LocalId),
 }
 
+/// What the type parameters of a class or an extension are in some part of its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeclaredTypes {
+    Usable,
+    /// Each one is `dynamic`.
+    Dynamic,
+    /// An error (`TYPE_PARAMETER_REFERENCED_BY_STATIC`).
+    OutOfReach,
+}
+
 /// Top-level body being inferred.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Root {
@@ -368,6 +382,7 @@ impl Body {
             matching: None,
             switch_scrutinee: None,
             static_member: false,
+            declared_types: DeclaredTypes::Usable,
             jumps: Vec::new(),
             at_end: false,
             this_type: None,
@@ -444,6 +459,9 @@ impl Body {
             cx.root = Root::Initializer(init);
         }
         cx.static_member = v.static_ && (class.is_some() || extension.is_some());
+        if cx.static_member {
+            cx.declared_types = DeclaredTypes::OutOfReach;
+        }
         cx.variable_initializer =
             (class.is_some() || extension.is_some()) && (v.static_ || !v.late);
         if !v.static_ && v.late {
@@ -483,17 +501,66 @@ impl Body {
             && (class.is_some() || extension.is_some());
         let mut cx = Body::new(inf, unit, class, extension, static_);
         cx.static_member = static_member;
+        if static_member {
+            cx.declared_types = DeclaredTypes::OutOfReach;
+        }
         cx
     }
 
-    /// Whether the front end lets this static member name the type parameters of its
-    /// declaration, which are `dynamic` there: in an enum, and in the initializer of a
-    /// field of an extension. The analyzer never does.
-    pub(crate) fn keeps_type_parameters(&self, inf: &BodyInferrer<'_>) -> bool {
+    /// Whether the front end takes the default values of the parameters that this instance
+    /// method or constructor declares as those of a static member: in a class and in a
+    /// mixin, and in a constructor of an extension type (`NamedTypeBuilder.bind`, 3.14.5
+    /// `named_type_builder.dart:372,386`). Since the SDK 3.14, not in a factory.
+    pub(crate) fn hides_types_in_defaults(&self, inf: &BodyInferrer<'_>) -> bool {
+        use dartforge_elements::model::ClassKind;
+        let Some(class) = self.class.filter(|_| inf.table.for_compile) else {
+            return false;
+        };
+        let constructor = match self.root {
+            Root::Constructor(m) => match &inf.program.unit(self.unit).ast.member(m).kind {
+                ast::MemberKind::Constructor(k) => Some(k.factory),
+                _ => None,
+            },
+            _ => None,
+        };
+        let since_3_14 = dartforge_frontend::LanguageVersion::DART_3_14;
+        if constructor == Some(true) && inf.program.platform_since(since_3_14) {
+            return false;
+        }
+        match inf.program.class(class).kind {
+            ClassKind::Class | ClassKind::Mixin | ClassKind::MixinApplication => true,
+            ClassKind::ExtensionType => constructor.is_some(),
+            ClassKind::Enum => false,
+        }
+    }
+
+    /// What the type parameters of the declaration are in the type literal or tear-off `e`.
+    /// The front end lets a static member name them there in an enum, and in the
+    /// initializer of a field of an extension: each one is `dynamic`. In a constant of an
+    /// enum it is still a type variable, which the constant refuses if it needs it. The
+    /// analyzer never lets.
+    pub(crate) fn declared_types_in(
+        &self,
+        inf: &mut BodyInferrer<'_>,
+        e: ast::ExprId,
+    ) -> DeclaredTypes {
+        if self.declared_types != DeclaredTypes::OutOfReach || !inf.table.for_compile {
+            return self.declared_types;
+        }
+        if self.extension.is_some() && self.variable_initializer {
+            return DeclaredTypes::Dynamic;
+        }
         let of_enum = self.class.is_some_and(|c| {
             inf.program.class(c).kind == dartforge_elements::model::ClassKind::Enum
         });
-        inf.table.for_compile && (of_enum || self.extension.is_some() && self.variable_initializer)
+        if !of_enum {
+            return DeclaredTypes::OutOfReach;
+        }
+        if self.const_context || inf.in_constant_context(self.unit, e) {
+            DeclaredTypes::Usable
+        } else {
+            DeclaredTypes::Dynamic
+        }
     }
 
     pub fn push_scope(&mut self) {

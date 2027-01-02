@@ -904,8 +904,8 @@ impl<'a> Engine<'a> {
         else {
             return Constant::Value(val);
         };
-        if self.instantiation_with_parameter(cx, e) {
-            return self.inv(u, e, c::CONST_WITH_TYPE_PARAMETERS_FUNCTION_TEAROFF);
+        if let Some(error) = self.instantiation_with_parameter(cx, e) {
+            return error;
         }
         let InstanceState::Function {
             element: Function::Element(f) | Function::Forwarded { constructor: f, .. },
@@ -988,7 +988,7 @@ impl<'a> Engine<'a> {
 
     /// The value of the constructor tear-off `e` (`visitConstructorReference`):
     /// `C.new`, `C<int>.new`, or through a type alias.
-    fn constructor_reference(&mut self, cx: &Ctx, e: ExprId, element: Function) -> Value {
+    fn constructor_reference(&mut self, cx: &Ctx, e: ExprId, element: Function) -> R {
         let t = self.the_static(cx.unit, e);
         let (mut args, mut alias) = (None, None);
         if let Type::Function {
@@ -1000,17 +1000,20 @@ impl<'a> Engine<'a> {
             } else if let Type::Interface { args: a, .. } | Type::ExtensionType { args: a, .. } =
                 self.table.get(ret).clone()
             {
+                if let Some(error) = self.variable_left(cx, e, &a) {
+                    return error;
+                }
                 args = self.instantiation(cx, &a);
             }
         }
-        self.value(
+        Constant::Value(self.value(
             t,
             InstanceState::Function {
                 element,
                 args,
                 alias,
             },
-        )
+        ))
     }
 
     /// The type alias that the tear-off `e` goes through, unless it is only
@@ -1097,10 +1100,15 @@ impl<'a> Engine<'a> {
             }
             ExprKind::Parenthesized(x) => self.evaluate(cx, *x, in_const),
             ExprKind::List {
-                const_, elements, ..
+                const_,
+                elements,
+                type_args,
             } => {
                 if !(*const_ || in_const) {
                     return self.inv(u, e, c::MISSING_CONST_IN_LIST_LITERAL);
+                }
+                if let Some(error) = self.written_variable(cx, e, type_args) {
+                    return error;
                 }
                 let typ = self.the_static(u, e);
                 let element = match self.table.get(typ) {
@@ -1126,8 +1134,15 @@ impl<'a> Engine<'a> {
                 ))
             }
             ExprKind::SetOrMap {
-                const_, elements, ..
+                const_,
+                elements,
+                type_args,
             } => {
+                if (*const_ || in_const)
+                    && let Some(error) = self.written_variable(cx, e, type_args)
+                {
+                    return error;
+                }
                 let typ = self.the_static(u, e);
                 let (cls, args) = match self.table.get(typ) {
                     Type::Interface { class, args, .. } => (Some(*class), args.to_vec()),
@@ -1229,6 +1244,9 @@ impl<'a> Engine<'a> {
                         return self.generic(u, e, false);
                     }
                 }
+                if let Some(error) = self.variable_in_creation(cx, e) {
+                    return error;
+                }
                 let Some(Resolved::Constructor(f)) = self.resolved(u, e) else {
                     // The forwarded constructor of a mixin application.
                     if let Some((f, typ)) = self.forwarded_constructor(u, e, name.map(|n| n.sym)) {
@@ -1263,6 +1281,9 @@ impl<'a> Engine<'a> {
                     if !const_ && !(self.any_form(cx) && self.is_called(f)) {
                         return self.generic(u, e, false);
                     }
+                    if let Some(error) = self.variable_in_creation(cx, e) {
+                        return error;
+                    }
                     let keyword = self.creation_keyword(u, e, explicit_const);
                     let r = self.call_constructor(cx, e, (f, None), arguments, keyword, const_);
                     return self.format_constructor_error(u, e, r);
@@ -1280,6 +1301,9 @@ impl<'a> Engine<'a> {
                     if !self.forwards_const(typ) {
                         return self.inv(u, e, c::CONST_WITH_NON_CONST);
                     }
+                    if let Some(error) = self.variable_in_creation(cx, e) {
+                        return error;
+                    }
                     let keyword = self.creation_keyword(u, e, explicit_const);
                     let r = self.call_constructor(cx, e, (f, Some(typ)), arguments, keyword, true);
                     return self.format_constructor_error(u, e, r);
@@ -1292,6 +1316,9 @@ impl<'a> Engine<'a> {
                     let const_ = in_const || explicit_const;
                     if !const_ && !(self.any_form(cx) && primary.1) {
                         return self.generic(u, e, false);
+                    }
+                    if let Some(error) = self.variable_in_creation(cx, e) {
+                        return error;
                     }
                     let keyword = self.creation_keyword(u, e, explicit_const);
                     return self.extension_primary(cx, e, primary, arguments, keyword, const_);
@@ -1338,6 +1365,12 @@ impl<'a> Engine<'a> {
                     Constant::Value(v) => match v.state {
                         InstanceState::Type(_) => {
                             let t = self.instantiated_literal(cx, *target, type_args);
+                            // A type that is known has no variable left.
+                            if t.is_none()
+                                && let Some(error) = self.written_variable(cx, e, type_args)
+                            {
+                                return error;
+                            }
                             Constant::Value(Value::new(self.core.type_, InstanceState::Type(t)))
                         }
                         InstanceState::Function { element, alias, .. } => {
@@ -1346,9 +1379,14 @@ impl<'a> Engine<'a> {
                             // the constructor's lexical environment (`_getConstantValue`
                             // gives `CONST_TYPE_PARAMETER`, with constructor tear-offs)
                             // is `CONST_WITH_TYPE_PARAMETERS_FUNCTION_TEAROFF`.
+                            // A compiler looks at the types that are worth something.
+                            if let Some(error) = self.written_variable(cx, e, type_args) {
+                                return error;
+                            }
                             let lib = self.program.unit(u).library;
-                            if self.program.library(lib).features.version()
-                                >= dartforge_frontend::features::LanguageVersion::new(2, 15)
+                            if !self.table.for_compile
+                                && self.program.library(lib).features.version()
+                                    >= dartforge_frontend::features::LanguageVersion::new(2, 15)
                             {
                                 for &ty in type_args.iter() {
                                     let Some(t) = self.recorded_type(u, ty) else {
@@ -1457,6 +1495,12 @@ impl<'a> Engine<'a> {
                     Some(m) => crate::ops::substitute(tgt, m, self.table),
                     None => tgt,
                 };
+                if let Some(error) = self.parameter_as_tested(cx, ty) {
+                    return error;
+                }
+                if let Some(error) = self.variable_left(cx, e, &[tgt]) {
+                    return error;
+                }
                 // A type that still mentions a type parameter: the result is
                 // unknown (never proves an error).
                 if self.mentions_parameter(tgt) {
@@ -1481,6 +1525,12 @@ impl<'a> Engine<'a> {
                     Some(m) => crate::ops::substitute(tgt, m, self.table),
                     None => tgt,
                 };
+                if let Some(error) = self.parameter_as_tested(cx, ty) {
+                    return error;
+                }
+                if let Some(error) = self.variable_left(cx, e, &[tgt]) {
+                    return error;
+                }
                 if tgt == self.core.dynamic_ || self.mentions_parameter(tgt) {
                     // Outside a constant expression the type variable has a value,
                     // and the cast to it may fail. An unknown value is not enough:
@@ -1516,6 +1566,26 @@ impl<'a> Engine<'a> {
             }
             _ => self.generic(u, e, false),
         }
+    }
+
+    /// For the analyzer: the error of the type `ty` of an `is` or an `as`, when it is a type
+    /// parameter that has no value, `T` or `T?`. Inside another type it is not looked at
+    /// (`visitNamedType`, 3.6.2 `evaluation.dart:1066-1091, 1843-1860`).
+    fn parameter_as_tested(&self, cx: &Ctx, ty: ast::TypeId) -> Option<R> {
+        if self.table.for_compile {
+            return None;
+        }
+        let t = self.recorded_type(cx.unit, ty)?;
+        let Type::TypeParameter { param, .. } = self.table.get(t) else {
+            return None;
+        };
+        let known = (cx.types.as_ref()).is_some_and(|types| types.contains_key(param));
+        if known || self.table.decoration(t).is_some() {
+            return None;
+        }
+        let span = self.ast(cx.unit).ty(ty).span;
+        let error = self.error(cx.unit, span, c::CONST_TYPE_PARAMETER);
+        Some(Constant::Invalid(Box::new(error)))
     }
 
     /// The resolved type of the annotation `ty` written in `u` (the static type
@@ -3188,7 +3258,7 @@ impl<'a> Engine<'a> {
             return Constant::Invalid(i);
         }
         if let Some(k) = self.extension_primary_tearoff(u, e) {
-            return Constant::Value(self.constructor_reference(cx, e, Function::Primary(k)));
+            return self.constructor_reference(cx, e, Function::Primary(k));
         }
         if deferred
             && !self.table.for_compile
@@ -3949,24 +4019,88 @@ impl<'a> Engine<'a> {
     /// The implicit instantiation of tear-off `e` (`typeArgumentTypes` of a
     /// `FunctionReference` without written arguments) with some argument that
     /// mentions a type parameter after the constructor's lexical environment
-    /// (3.6.2 `evaluation.dart:862-876`).
-    fn instantiation_with_parameter(&mut self, cx: &Ctx, e: ExprId) -> bool {
+    /// (3.6.2 `evaluation.dart:862-876`): its error.
+    fn instantiation_with_parameter(&mut self, cx: &Ctx, e: ExprId) -> Option<R> {
         let inferred: Option<Vec<TypeId>> = self
             .body
             .units
             .get(cx.unit.0 as usize)
             .and_then(|b| b.tearoff_instantiation(e))
             .map(|a| a.to_vec());
-        let Some(args) = inferred else { return false };
+        let args = inferred?;
+        if self.table.for_compile {
+            return self.variable_left(cx, e, &args);
+        }
         // Only an argument that is itself a type parameter goes through
         // `_lexicalTypeEnvironment` (`:866-871`); `List<U>` stays as it is.
-        args.iter().any(|&a| {
+        let left = args.iter().any(|&a| {
             let a = match (self.table.get(a), &cx.types) {
                 (Type::TypeParameter { param, .. }, Some(m)) => m.get(param).copied().unwrap_or(a),
                 _ => a,
             };
             self.mentions_parameter(a)
+        });
+        left.then(|| self.inv(cx.unit, e, c::CONST_WITH_TYPE_PARAMETERS_FUNCTION_TEAROFF))
+    }
+
+    /// For a compiler: the error of `e`, a constant that needs `types`, when one of them
+    /// still names a type variable as a type of the run time, with the extension types
+    /// erased and the type parameters of the constructor's environment replaced
+    /// (`_evaluateDartType`, 3.14.5 `constant_evaluator.dart:5879-5900`). The variable that
+    /// an alias or an extension type does not use is not in the type, and neither is the
+    /// one that a function type declares itself.
+    fn variable_left(&mut self, cx: &Ctx, e: ExprId, types: &[TypeId]) -> Option<R> {
+        if !self.table.for_compile {
+            return None;
+        }
+        let types = self.instantiation(cx, types)?;
+        let left = (types.iter()).any(|&t| !crate::ops::is_closed(self.table, t));
+        left.then(|| {
+            let span = self.span(cx.unit, e);
+            let mut error = self.error(cx.unit, span, c::CONST_TYPE_PARAMETER);
+            error.at_the_node = true;
+            Constant::Invalid(Box::new(error))
         })
+    }
+
+    /// [`Self::variable_left`] of the types `written` as the type arguments of `e`. The
+    /// inferred ones of a constant have none.
+    pub(super) fn written_variable(
+        &mut self,
+        cx: &Ctx,
+        e: ExprId,
+        written: &[ast::TypeId],
+    ) -> Option<R> {
+        let types = written.iter();
+        let types = types.filter_map(|&ty| self.recorded_type(cx.unit, ty));
+        let types: Vec<TypeId> = types.collect();
+        self.variable_left(cx, e, &types)
+    }
+
+    /// [`Self::variable_left`] of the type arguments of the constant creation `e`, if it
+    /// writes them: those of the class, after the alias that it may go through.
+    fn variable_in_creation(&mut self, cx: &Ctx, e: ExprId) -> Option<R> {
+        let a = self.ast(cx.unit);
+        let instantiated = |x: ExprId| matches!(a.expr(x).kind, ExprKind::TypeArguments { .. });
+        let written = match &a.expr(e).kind {
+            ExprKind::InstanceCreation { ty, .. } => {
+                matches!(&a.ty(*ty).kind, ast::TypeKind::Named { args, .. } if !args.is_empty())
+            }
+            ExprKind::Call { target, arguments } => {
+                !arguments.type_args.is_empty()
+                    || instantiated(*target)
+                    || matches!(a.expr(*target).kind, ExprKind::Property { target, .. } if instantiated(target))
+            }
+            _ => false,
+        };
+        if !written {
+            return None;
+        }
+        let args = match self.table.get(self.the_static(cx.unit, e)) {
+            Type::Interface { args, .. } | Type::ExtensionType { args, .. } => args.to_vec(),
+            _ => return None,
+        };
+        self.variable_left(cx, e, &args)
     }
 
     /// `_getConstantValue` of the element that `e` resolves to (`error_at` is the
@@ -3990,8 +4124,10 @@ impl<'a> Engine<'a> {
                 // A variable holding a generic function, implicitly instantiated:
                 // the value first, then the arguments.
                 let r = self.variable_reference_value(cx, error_at, v);
-                if matches!(r, Constant::Value(_)) && self.instantiation_with_parameter(cx, e) {
-                    return self.inv(u, e, c::CONST_WITH_TYPE_PARAMETERS_FUNCTION_TEAROFF);
+                if matches!(r, Constant::Value(_))
+                    && let Some(error) = self.instantiation_with_parameter(cx, e)
+                {
+                    return error;
                 }
                 return r;
             }
@@ -4022,8 +4158,8 @@ impl<'a> Engine<'a> {
                     // `evaluation.dart:862-876`): an inferred argument that mentions a
                     // type parameter (after the constructor's lexical environment) is
                     // `CONST_WITH_TYPE_PARAMETERS_FUNCTION_TEAROFF`.
-                    if self.instantiation_with_parameter(cx, e) {
-                        return self.inv(u, e, c::CONST_WITH_TYPE_PARAMETERS_FUNCTION_TEAROFF);
+                    if let Some(error) = self.instantiation_with_parameter(cx, e) {
+                        return error;
                     }
                     let t = self
                         .outline
@@ -4053,7 +4189,7 @@ impl<'a> Engine<'a> {
                 }
             }
             Some(Resolved::Constructor(f)) => {
-                return Constant::Value(self.constructor_reference(cx, e, Function::Element(f)));
+                return self.constructor_reference(cx, e, Function::Element(f));
             }
             Some(Resolved::ForwardedConstructor {
                 application,
@@ -4063,7 +4199,7 @@ impl<'a> Engine<'a> {
                     application,
                     constructor,
                 };
-                return Constant::Value(self.constructor_reference(cx, e, element));
+                return self.constructor_reference(cx, e, element);
             }
             Some(Resolved::Element(Element::Class(k))) => {
                 // A raw class takes the default types, as for the CFE and the analyzer 3.14;
@@ -4112,7 +4248,10 @@ impl<'a> Engine<'a> {
                         InstanceState::Type(Some(t)),
                     ));
                 }
-                return self.inv(u, error_at, c::CONST_TYPE_PARAMETER);
+                let span = self.span(u, error_at);
+                let mut error = self.error(u, span, c::CONST_TYPE_PARAMETER);
+                error.at_the_node = self.table.for_compile;
+                return Constant::Invalid(Box::new(error));
             }
             Some(Resolved::Local(_)) => {
                 if let Some(r) = self.local_value(cx, e, error_at) {

@@ -188,6 +188,11 @@ pub fn non_nullable(ty: TypeId, table: &mut TypeTable) -> TypeId {
     }
 }
 
+/// No type variable is left in `t`; the ones that a function type declares itself are not.
+pub fn is_closed(table: &TypeTable, t: TypeId) -> bool {
+    !mentions_free(table, t, &Default::default())
+}
+
 /// `t` mentions a type parameter that is not in `allowed` and is not a
 /// formal of a function type inside `t`. The walk takes a component of the type
 /// at each step, at any nesting.

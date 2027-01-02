@@ -87,3 +87,30 @@ void main() {}
 class C { const C.named(this.v); final int v; }
 void f(C c) { if (<C, int>{c: 1} case {.named(1): _}) print('y'); }
 void main() {}
+=== accepted
+class E<X> { const E(); } typedef Q<X> = int;
+class const Cw28<T>() { final Object? v = E<Q<T>>; }
+class Cw29<T>(final int a) { final Object? v = const [E<Q<T>>]; }
+Object? w38<T>() { const E<List<T>> a = .new(); return a; }
+Object? w39<T>() { const List<E<T>> a = [.new()]; return a; }
+class Cw40<T> { Object? m() { const E<T> a = .new(); return a; } }
+class const Cy05<T>(final int a) { final Object? v = const [E<Q<T>>]; }
+class const Cy06<T>(final int a) { final Object? v = E<T>; }
+enum Cy07<T>() { a<int>(); final Object? v = const [E<Q<T>>]; }
+enum Cy08<T>() { a<int>(); final Object? v = E<T>; }
+class Cy10<T>(final Object? a) { final Object? v; this : v = const [E<Q<T>>]; }
+class const Cy14<T>(final Object? a) { final Object? v = 1 is Q<T>; const Cy14.n() : this(1); }
+void main() {}
+=== every 2 3 4 5 6 7 8 9 10 11
+class E<X> { const E(); } typedef Q<X> = int;
+class const Cw26<T>([final Object? v = E<Q<T>>]);
+class Cw27<T>([final Object? v = E<T>]);
+class Cy01<T>(final int a) { final Object? v = const <Q<T>>[]; }
+class Cy02<T>(final int a) { final Object? v = const E<T>(); }
+class Cy03<T>(final int a) { Object? m() => const [E<Q<T>>]; }
+class Cy04<T>(final int a) { late final Object? v = const [E<Q<T>>]; }
+enum Cy09<T>() { a<int>(); Object? m() => const [E<Q<T>>]; }
+class Cy11<T>(final Object? a) { final Object? v; this : v = const <Q<T>>[]; }
+class Cy12<T>(final Object? a) { final Object? v = (([Object? o = const <Q<T>>[]]) => o)(); }
+class Cy13<T>(final Object? a) { this { print(const <Q<T>>[]); } }
+void main() {}

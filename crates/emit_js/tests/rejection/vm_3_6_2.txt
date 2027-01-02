@@ -363,3 +363,28 @@ const u = identical(Duration.zero, const Duration()); const dynamic d = u ? true
 const u = identical(Duration.zero, const Duration()); const dynamic d = (u ? true : null,); const l = <(bool,)>[d]; void main() => print(l);
 === accepted
 const u = identical(Duration.zero, const Duration()); const int a = u ? 1 : 2; const yes = !identical(a, 1.0) || 1.0 is int; int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
+=== accepted
+class E<X> { const E(); } typedef Q<X> = int; typedef S<X> = List<X>; typedef I<X> = X Function(X);
+extension Xg11<T> on List<T> { static final a = E<T>; }
+enum Ck29<T> { a<int>(E<Q<int>>); const Ck29(this.v); final Object? v; static final b = E<Q<T>>; }
+enum Cn04<T> { a<int>(); const Cn04(); static final b = E<T>; }
+enum Cn05<T> { a<int>(); const Cn05(); static Object? b() => E<T>; }
+enum Cn06<T> { a<int>(); const Cn06(); static Object? b() => E<Q<T>>; }
+extension Xn13<T> on List<T> { static const a = E<T>; }
+enum Cv34<T> { a<int>(); const Cv34(); static Object? f([Object? o = E<Q<T>>]) => o; }
+enum Cw02<T> { a<int>(); const Cw02(); static final b = S<T>; }
+enum Cw03<T> { a<int>(); const Cw03(); static final b = I<T>; }
+extension Xw04<T> on List<T> { static final b = S<T>; }
+extension Xw05<T> on List<T> { static final b = I<T>; }
+enum Cw16<T> { a<int>(); const Cw16(); static final b = (E<T>, 1); }
+extension Xw17<T> on List<T> { static final b = (E<T>, 1); }
+extension Xw19<T> on List<T> { static final b = const [E<T>]; }
+extension Xw21<T> on List<T> { static final b = const [E<Q<T>>]; }
+extension Xw42<T> on List<T> { static const b = (E<T>, E<Q<T>>); }
+extension Xw43<T> on List<T> { static const b = [E<T>]; }
+enum Cx01<T> { a<int>(); const Cx01(); static final b = S<T>.filled; }
+enum Cx02<T> { a<int>(); const Cx02(); static final b = E<T>.new; }
+extension Xx03<T> on List<T> { static final b = S<T>.filled; }
+extension Xx04<T> on List<T> { static final b = E<T>.new; }
+extension Xx07<T> on List<T> { static final b = () { const a = E<T>; return a; }; }
+void main() {}

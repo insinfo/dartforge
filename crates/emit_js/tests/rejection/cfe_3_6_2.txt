@@ -11542,3 +11542,374 @@ class A { const A(this.b) : x = b ? const A(false) : null; final bool b; final A
 const a = A(true);
 extension type const E(int v) {}
 void main() { if (a as Object case == E(1) || {E(2): _}) print(1); }
+=== accepted
+class E<X> { const E(); } class V { final Object? v; const V(this.v); } X id<X>(X x) => x; typedef Q<X> = int; extension type W<X>(int i) {} typedef G<X> = E<int>;
+class Cg13<T> { final Object? v; const Cg13(this.v); const Cg13.b() : this(E<T>); }
+class Bg15 { final Object? v; const Bg15(this.v); }
+class Cg15<T> extends Bg15 { const Cg15() : super(E<T>); }
+class Cg19 { Object? m<T>() => const <Q<T>>[]; }
+Object? g21() { Object? h<T>() => const <Q<T>>[]; return h<int>(); }
+class Cg25<T> { final Object? v; const Cg25(this.v) : assert(v is! T); }
+class Cg28<T> { Object? m() { switch (1 as Object) { case E<T>(): return 1; default: return 2; } } }
+class Cg29<T> { Object? m() { switch (<int>[] as Object) { case <Q<T>>[]: return 1; default: return 2; } } }
+class Cg30<T> { Object? m([List<T> o = const []]) => o; }
+class Cg32<T> { final Object? v; const Cg32() : v = 1 is Q<T>; }
+class Cg36<T> { final Object? v = E<T>; }
+void g39<T>() { print(const <(Q<T>, W<T>)>[]); }
+void g42<T>() { const List<T> a = []; print(a.runtimeType); }
+void g43<T>() { List<T> a = const []; print(a.runtimeType); }
+void g44<T>() { Map<T, List<T>> a = const {}; Set<T> b = const {}; print((a.runtimeType, b.runtimeType)); }
+class Cg45<T> { final List<T> v; const Cg45([this.v = const []]); }
+class Cg46<T> { final List<T> v; const Cg46() : v = const []; }
+void g49<T>() { const a = id<Q<T>>; print(a); }
+void g50<T>() { const int Function(int) a = id; print(a); }
+class Cg52<T> { final Object? v; const Cg52() : v = const V(E<Q<T>>); }
+void g55<T>() { h([Object? o = const <Q<T>>[]]) => o; print(h()); }
+void g60<T>() { print(const G<T>()); print(const [G<T>, G<T>.new]); }
+void main() {}
+=== accepted
+class E<X> { const E(); } X id<X>(X x) => x; typedef Q<X> = int;
+class Ck07<T> { Object? m() { h([Object? o = E<Q<T>>]) => o; return h(); } }
+extension type const Zk12<T>._(Object? i) { const Zk12.b() : this._(const E<Q<T>>()); }
+class Ck21<T> { final Object? v; const Ck21() : v = id<Q<T>>; }
+class Ck22<T> { final Object? v; const Ck22() : v = identical(id<Q<T>>, 1); }
+class Ck27<T> { final Object? v; Ck27() : v = const [E<Q<T>>]; }
+class Ck28<T> { final Object? v; Ck28() : v = E<T>(); }
+typedef Pk42<T> = void Function([Object? o]);
+class Ck42<T> { void Function([Q<T> o]) f = ([Q<T> o = 1]) {}; }
+class Ck43<T> { Object? f = ([Object? o = E<Q<T>>]) => o; }
+void main() {}
+=== accepted
+class E<X> { const E(); } typedef Q<X> = int; typedef G<X> = E<int>;
+class Cm01<T> { Object? m() => const G<T>(); }
+void m16<T>() { print(const <Object>[if (false) E<T>]); }
+class Cm22<T> { final Object? v; const Cm22([Object? a = 1]) : v = a is T; static const k = Cm22<int>(); }
+class Cm25<T> { const Cm25(); const factory Cm25.r() = Dm25<T>; Object? m() => const Cm25<int>.r(); }
+class Dm25<T> extends Cm25<T> { const Dm25(); }
+Object? m30<T>(Object? o) => switch (o) { E<T>() when const [1] == o => 1, const (Q<T>) => 2, _ => 3 };
+class Cm32<T> { Object? m(Object? o) => switch (o) { == (E<Q<T>>) => 2, _ => 3 }; }
+void main() {}
+=== accepted
+class E<X> { const E(); } typedef Q<X> = int; typedef G<X> = E<int>;
+extension Xn01<T> on List<T> { Object? m([Object? o = E<Q<T>>]) => o; }
+extension type Zn02<T>(int i) { Object? m([Object? o = E<Q<T>>]) => o; }
+class Cn03<T> { Object? m(Object? o) { switch (o) { case {E<Q<T>>: 1}: return 1; default: return 2; } } }
+class Cn21<T> { Object? m() => const [G<List<T>>()]; }
+class Cn23<T> { final Object? v; const Cn23() : v = const G<T>(); }
+void main() {}
+=== accepted
+class E<X> { const E(); } class V { final Object? v; const V(this.v); } typedef Q<X> = int; typedef G<X> = E<int>;
+void p11<T>() { print(const [false ? [E<T>] : 1]); }
+void p12<T>() { print(const [false ? <T>[] : 1]); }
+void p13<T>() { print(const [false ? <Object>{E<T>} : 1]); }
+void p14<T>() { print(const <Object>[if (false) [E<T>]]); }
+void p15<T>() { print(const [false ? V(E<T>) : 1]); }
+void p16<T>() { const a = false ? [E<T>] : 1; print(a); }
+void p17<T>() { h([Object? o = false ? const [E<T>] : 1]) => o; print(h()); }
+void p19<T>() { const List<List<T>> a = [[]]; print((a.runtimeType, a[0].runtimeType)); }
+void p20<T>() { List<List<T>> a = const [[]]; print((a.runtimeType, a[0].runtimeType)); }
+void p21<T>() { E<T> a = const E(); print(a); }
+void p22<T>() { List<E<T>> a = const [E()]; print(a); }
+extension Xp24<T> on List<T> { Object? m() => const [E<Q<T>>]; }
+void p25<T>() { print(const <U Function<U>(U)>[]); }
+class Dp27<X> implements Cp27<X> { const Dp27(); }
+class Cp27<T> { const factory Cp27() = Dp27<T>; }
+void p29<T>() { print(const [V(E<Q<T>>), G<T>()]); }
+void main() {}
+=== accepted
+class E<X> { const E(); } X id<X>(X x) => x; typedef Q<X> = int; typedef S<X> = List<X>; extension type W<X>(int i) {} typedef G<X> = E<int>;
+class Cv11<T> { Object? m() { h({Object? o = E<Q<T>>}) => o; return h(); } }
+class Cv14<T> { Object? m() { h([Object? o = E<List<Q<T>>>]) => o; return h(); } }
+class Cv15<T> { Object? m() { h([Object? o = Q<T>]) => o; return h(); } }
+class Cv17<T> { Cv17.x(); factory Cv17() { print(const <Q<T>>[]); return Cv17.x(); } }
+class Cv19<T> { Cv19.x(); factory Cv19() { print(const [E<Q<T>>]); return Cv19.x(); } }
+class Cv21<T> { Cv21.x(); factory Cv21() { const a = 1 is Q<T>; print(a); return Cv21.x(); } }
+enum Cv23<T> { a<int>(); const Cv23(); factory Cv23.f() { print(const <Q<T>>[]); return a as Cv23<T>; } }
+extension type Zv24<T>._(int i) { factory Zv24() { print(const <Q<T>>[]); return Zv24._(1); } }
+class Cv25<T> { Cv25.x(); factory Cv25() { h([Object? o = E<Q<T>>]) => o; print(h()); return Cv25.x(); } }
+enum Cv30<T> { a<int>(); final Object? v = E<Q<T>>; }
+enum Cv31<T> { a<int>(); const Cv31() : v = E<T>; final Object? v; }
+mixin Nv35<T> { final Object? v = E<Q<T>>; }
+class Cv35 extends Object with Nv35<int> {}
+class Cv37<T> { final Object? v = [E<Q<T>>]; Cv37(); }
+class Cv41<T> { var v = E<Q<T>>; Cv41(); }
+class Cv42<T> { final Object? v; const Cv42() : v = E<Q<T>>.new; }
+class Cv43<T> { final Object? v; const Cv43() : v = (1 as Q<T>); }
+class Cv47<T> { final Object? v; const Cv47() : v = const G<List<T>>(); }
+class Cv48<T> { final Object? v; const Cv48() : v = const [G<List<T>>.new]; }
+Object? v57<T>() => const {1: <Q<T>>{}};
+Object? v58<T>() => const <Object>[...<Q<T>>[1]];
+Object? v64<T>() { const a = [1]; return (a, E<T>); }
+Object? v67<T>() => const [null as Q<T>?];
+Object? v69<T>() => const ["a" is Q<T> Function(Q<T>)];
+Object? v72<T>() => const [Q<T>, W<T>];
+Object? v73<T>() => const [Q<T>];
+Object? v75<T>() => const [S<Q<T>>.filled];
+Object? v76<T>() => const [[E<Q<T>>.new, E<W<T>>.new]];
+Object? v79<T>() { T Function(T) a = id; return a; }
+Object? v81<T>() { const List<Object> a = [id<E<Q<T>>>]; return a; }
+Object? v83<T>() { h<U>() => const <Q<U>>[]; return h<int>(); }
+typedef Kv85<X> = E<void Function<U>(U)>;
+Object? v85<T>() => const [Kv85<T>];
+void main() {}
+=== accepted
+class E<X> { const E(); } typedef Q<X> = int; extension type W<X>(int i) {}
+Object? w08<T>() { E<T> Function() a = E.new; return a; }
+class Cw09<T> { Object? m<T>() => const [E<Q<T>>]; }
+class Cw10<T> { Object? m() => const <void Function<T>(T)>[]; }
+Object? w13<T>() => [W<Q<T>>.new, W<T>.new];
+enum Cw48<T> { a<int>(); final Object? v = (E<T>, 1 is T); }
+extension type Zw52<T>(int i) { Object? m() => const <Q<T>>[]; }
+void main() {}
+=== accepted
+class E<X> { const E(); } typedef Q<X> = int;
+class Cx06<T> { final Object? v = E<Q<T>>; Cx06(); const factory Cx06.r() = Dx06<T>; }
+class Dx06<T> implements Cx06<T> { const Dx06(); get v => 2; }
+class Cx21<T> { final List<E<T>> v; const Cx21() : v = const []; }
+class Cx22<T> { final List<T> v; const Cx22([this.v = const []]); }
+class Cx23<T> { final Object? v; const Cx23(T x) : v = x is List<T>; }
+class Cx24<T> { final Object? v; const Cx24(Object? x) : v = x as T; }
+class Cx26<T> { const Cx26(); const factory Cx26.r() = Dx26<T>; }
+class Dx26<T> extends Cx26<T> { final Object? v; const Dx26() : v = E<T>; }
+class Ax27<T> { final Object? v; const Ax27() : v = E<T>; }
+mixin Mx27 {}
+class Bx27<T> = Ax27<T> with Mx27;
+class Ax28<T> { final Object? v; const Ax28() : v = E<T>; }
+class Bx28<U> extends Ax28<List<U>> { const Bx28(); }
+class Ax29<T> { final Object? v; const Ax29() : v = E<T>; }
+Object? x29<U>() => const Ax29<Q<U>>().v;
+class Ax30<T> { final Object? v; const Ax30(this.v); }
+Ax30<T> f<T>() => const Ax30(1);
+extension type const Px31<X>(Object? i) { const Px31.n() : i = E<X>; }
+class Cx32<T> { final Object? v; const Cx32() : v = identical(E<T>, E<int>); }
+void main() {}
+=== every 2 3 4 5 6 7 8 9 10 11 12 14 15 16 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34
+class E<X> { const E(); } class V { final Object? v; const V(this.v); } void g<X>() {} typedef Q<X> = int; typedef GL<X> = E<List<X>>;
+class Cg01<T> { final Object? v; const Cg01() : v = const [E<T>]; }
+class Cg02<T> { static Object? m() => E<T>; }
+class Cg03<T> { static Object? m() => <T>[]; }
+class Cg04<T> { static List<T>? a; }
+class Cg05<T> { static Object? m() => const [E<T>]; }
+class Cg06<T> { static Object? m() => 1 is T; }
+class Cg07<T> { Object? v; Cg07([Object? o = E<T>]) { v = o; } }
+class Cg08<T> { Object? m([Object? o = E<T>]) => o; }
+class Cg09<T> { static Object? m([Object? o = E<T>]) => o; }
+extension type Zg10<T>(int i) { static final a = E<T>; }
+class Cg14<T> { final Object? v; const Cg14(this.v); const Cg14.b() : this(const E<T>()); }
+class Bg16 { final Object? v; const Bg16(this.v); }
+class Cg16<T> extends Bg16 { const Cg16() : super(const <Q<T>>[]); }
+class Cg20 { Object? m<T>() => const [E<T>]; }
+mixin Ng22<T> { Object? m() => const <Q<T>>[]; }
+class Cg22 extends Object with Ng22<int> {}
+enum Cg23<T> { a<int>(); const Cg23(); Object? m() => const <Q<T>>[]; }
+enum Cg24<T> { a<int>(); const Cg24(); Object? m() => const [E<T>]; }
+class Cg26<T> { late final Object? v = const <Q<T>>[]; }
+class Cg27<T> { Object? m() { switch (1 as Object) { case const (E<Q<T>>): return 1; default: return 2; } } }
+class Cg31<T> { Object? m([Object? o = const <Q<T>>[]]) => o; }
+class Cg35<T> { final Object? v = 1 is T; const Cg35(); }
+void g37<T>() { print(const <T Function(T)>[]); }
+void g38<T>() { print(const <(T,)>[]); }
+void g40<T>() { const a = g<T>; print(a); }
+void g41<T>() { const a = E<T>.new; print(a); }
+void g47<T>() { const a = <List<T> Function()>[]; print(a); }
+void g48<T extends Object>() { const a = 1 is T?; print(a); }
+class Cg51<T> { final Object? v; const Cg51() : v = const V(1 is T); }
+class Cg53<T> { Object? m() => const [1 as Q<T>]; }
+class Cg54<T> { Object? m() { const a = E<Q<T>>; return a; } }
+void g58<T>() { print(const [GL<T>]); }
+void g59<T>() { print(const GL<T>()); }
+void main() {}
+=== every 2 3 4 5 6 7 8 9 10
+class E<X> { const E(); } X id<X>(X x) => x; typedef S<X> = List<X>; typedef F<X> = void Function(X);
+class Ch10<T> { static Object? m() => F<T>; }
+class Ch11<T> { static Object? m() => E<T>.new; }
+class Ch12<T> { static Object? m() => S<T>.filled; }
+class Ch13<T> { static Object? m() => id<T>; }
+class Ch14<T> { static Object? m() => E<T>(); }
+class Ch15<T> { static Object? m() => [E<List<T>>, E<T Function()>, E<(T,)>]; }
+class Ch16<T> { static Object? m() => (E<T>).hashCode; }
+class Ch17<T> { static Object? m() => T; }
+class Ch9<T> { static Object? m() => S<T>; }
+void main() {}
+=== every 2 3 4 5 7 8 9 10 11 12 13 15 16 17 18 19 20 21 22 23 24 25 26 27
+class E<X> { const E(); } void g<X>() {} X id<X>(X x) => x; typedef Q<X> = int;
+extension Xk01<T> on List<T> { static Object? m() => E<T>; }
+extension Xk04<T> on List<T> { Object? m([Object? o = E<T>]) => o; }
+extension type Zk05<T>(int i) { Object? m([Object? o = E<T>]) => o; }
+mixin Nk06<T> { Object? m([Object? o = E<Q<T>>]) => o; }
+class Ck06 extends Object with Nk06<int> {}
+extension type Zk13<T>._(Object? i) { Zk13([Object? o = E<T>]) : this._(o); }
+class Ck17<T> { Object? m<U>([Object? o = E<U>]) => o; }
+class Ck19<T> { Object? m() => const [false ? E<T> : 1]; }
+class Ck20<T> { final Object? v; const Ck20() : v = false ? const <Q<T>>[] : 1; }
+class Ck25<T> { final Object? v; Ck25() : v = const <Q<T>>[]; }
+class Ck26<T> { final Object? v; Ck26() : v = const [E<T>]; }
+enum Ck30<T> { a<int>(1); const Ck30(this.v, [Object? w = E<Q<T>>]); final Object? v; }
+class Ck31<T> { factory Ck31([Object? o]) = Dk31<T>; Ck31.x(); }
+class Dk31<T> extends Ck31<T> { final Object? o; Dk31([this.o = E<T>]) : super.x(); }
+class Ck32<T> { static void m(T x) {} }
+class Ck33<T> { static T? m() => null; }
+class Ck34<T> { static Object? m() { T? x; return x; } }
+class Ck35<T> { static Object? m() { Object? h<U extends T>() => 1; return h(); } }
+class Ck36<T> { Object? m({Object? o = T}) => o; }
+class Ck37<T> { Object? m({Object? o = 1 is T}) => o; }
+class Ck38<T> { Object? m({Object? o = const E<T>()}) => o; }
+class Ck39<T> { Object? m({Function o = g<T>}) => o; }
+class Ck40<T> { Object? m({T Function(T)? o = id}) => 1; }
+class Ck41<T> { Object? m({T Function(T) o = id}) => 1; }
+class Ck44<T> { static const List<T> a = []; }
+class Ck45<T> { late final Object? a = ([Object? o = E<T>]) => o; }
+void main() {}
+=== every 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 19 20 21
+class E<X> { const E(); } void g<X>() {} X id<X>(X x) => x; typedef Q<X> = int; extension type W<X>(int i) {} typedef G<X> = E<int>; typedef I<X> = X Function(X);
+class Cm02<T> { Object? m() => const [G<T>]; }
+class Cm03<T> { Object? m() => const [G<T>.new]; }
+class Cm04<T> { Object? m() => const [E<Q<T>>.new]; }
+class Cm05<T> { Object? m() => const [g<W<T>>]; }
+class Cm10<T> { Object? m() => const [I<T>]; }
+void m11<T>() { print(const [I<T>]); }
+class Cm12<T> { Object? m() => const [[E<T>], {1: E<T>}]; }
+void m13<T>() { print(const [[E<T>], {1: E<T>}]); }
+void m15<T>() { print(const <Object>[if (1 is T) 2]); }
+void m17<T>() { print(const E<E<T>?>()); }
+void m18<T>() { print(const E<T?>()); }
+class Cm19<T> { Object? m() => const E<void Function({Q<T> a})>(); }
+class Cm20<T> { Object? m() => const E<void Function<U extends Q<T>>(U)>(); }
+void m21<T>() { print(const E<void Function<U extends List<T>>(U)>()); }
+class Cm23<T> { final Object? v; const Cm23() : v = null; Object? m() => const Cm23<T>(); }
+class Cm26<T> { const Cm26(); const factory Cm26.r() = Dm26<T>; }
+class Dm26<T> extends Cm26<T> { const Dm26(); }
+void m26<T>() { print(const Cm26<T>.r()); }
+class Cm29<T> { const Cm29(); T Function(T) get i => id; static const T? z = null; }
+class Cm31<T> { Object? m(Object? o) => switch (o) { const (Q<T>) => 2, _ => 3 }; }
+void main() {}
+=== every 2 3 4 5 6 7 8 9 11 12 13 14 15
+class E<X> { const E(); } typedef Q<X> = int; typedef G<X> = E<int>;
+enum Cn07<T> { a<int>(); const Cn07(); Object? b([Object? o = E<Q<T>>]) => o; }
+enum Cn08<T> { a<int>(); const Cn08(); static const b = E<Q<T>>; }
+mixin Cn11<T> { static final b = E<Q<T>>; }
+extension Xn12<T> on List<T> { static List<T>? a; }
+extension type Zn15<T>(int i) { static List<T>? a; }
+extension Xn19<T> on List<T> { static Object? m([Object? o = E<Q<T>>]) => o; }
+extension type Zn20<T>(int i) { static Object? m([Object? o = E<Q<T>>]) => o; }
+class Cn22<T> { Object? m() => const E<G<T>>(); }
+class Cn24<T> { final Object? v; const Cn24([this.v]); const factory Cn24.r([Object? v]) = Dn24<T>; }
+class Dn24<T> extends Cn24<T> { const Dn24([super.v = E<Q<T>>]); }
+class Cn25<T> { Object? call([Object? o = T]) => o; }
+class Cn26<T> { Object? m() { const a = 1 is Q<T> ? 1 : 2; const b = [a]; return b; } }
+class Cn27<T> { final v = [1, const E<Q<T>>()]; }
+class Cn28<T> { Object? m() { for (const a = E<Q<T>>; ;) { return a; } } }
+void main() {}
+=== every 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16
+class E<X> { const E(); } X id<X>(X x) => x; typedef Q<X> = int;
+class Cp01<T> { final Object? v = E<T>; const Cp01(); }
+class Cp02<T> { final Object? v = E<Q<T>>; const Cp02(); }
+class Cp03<T> { final Object? v = 1 is Q<T>; const Cp03(); }
+class Cp04<T> { final Object? v = 1 as Q<T>; const Cp04(); }
+class Cp05<T> { final Object? v = id<Q<T>>; const Cp05(); }
+class Cp06<T> { final Object? v = id<T>; const Cp06(); }
+class Cp07<T> { final Object? v = E<T>.new; const Cp07(); }
+class Cp08<T> { final Object? v = T; const Cp08(); }
+class Cp09<T> { final Object? v = const [E<Q<T>>]; const Cp09(); }
+class Cp10<T> { final Object? v = (E<Q<T>>, 1); const Cp10(); }
+class Cp23<T> { Object? m() => const [false ? [E<T>] : 1]; }
+void p26<T>() { print(const [E<void Function<U extends T>()>]); }
+void p28<T>() { print(const ['${1 is T}']); }
+extension Xp30<T> on List<T> { Object? m() => const <T>[]; }
+class Cp31<T> { final Object? v = 1 is T ? 1 : 2; final Object? w = const <Q<T>>[]; }
+void main() {}
+=== every 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 43 45
+class E<X> { const E(); } class V { final Object? v; const V(this.v); } void g<X>() {} X id<X>(X x) => x; typedef Q<X> = int; typedef S<X> = List<X>; extension type Y<X>(List<X> i) {}
+class Cv01<T> { Object? m() { h([Object? o = 1 is Q<T>]) => o; return h(); } }
+class Cv02<T> { Object? m() { h([Object? o = (E<Q<T>>, 1)]) => o; return h(); } }
+class Cv03<T> { Object? m() { h([Object? o = const <Q<T>>[]]) => o; return h(); } }
+class Cv04<T> { Object? m() { h([Object? o = const E<Q<T>>()]) => o; return h(); } }
+class Cv05<T> { Object? m() { h([Object? o = g<Q<T>>]) => o; return h(); } }
+class Cv06<T> { Object? m() { h([Object? o = E<Q<T>>.new]) => o; return h(); } }
+class Cv07<T> { Object? m() { h([Object? o = (E<Q<T>>)]) => o; return h(); } }
+class Cv08<T> { Object? m() { h([Object? o = true ? E<Q<T>> : 1]) => o; return h(); } }
+class Cv09<T> { Object? m() { h([Object? o = E<Q<T>> == int]) => o; return h(); } }
+class Cv10<T> { Object? m() { h([Object? o = identical(E<Q<T>>, int)]) => o; return h(); } }
+class Cv12<T> { Object? m() => (([Object? o = 1 as Q<T>]) => o)(); }
+class Cv13<T> { Object? m() { h([Object? o = E<T>]) => o; return h(); } }
+class Cv16<T> { Object? m() { h([Object? o = "${1 is Q<T>}"]) => o; return h(); } }
+class Cv18<T> { Cv18.x(); factory Cv18() { print(const <T>[]); return Cv18.x(); } }
+class Cv22<T> { Cv22() { print(const <Q<T>>[]); } }
+enum Cv26<T> { a<int>(E<Q<T>>); const Cv26(this.v); final Object? v; }
+enum Cv27<T> { a<int>(E<T>); const Cv27(this.v); final Object? v; }
+enum Cv32<T> { a<int>(); const Cv32(); static Object? f() => const <Q<T>>[]; }
+enum Cv33<T> { a<int>(); const Cv33(); static Object? f() => const [E<T>]; }
+mixin class Cv36<T> { const Cv36(); Object? get v => E<Q<T>>; final Object? w = E<Q<T>>; }
+class Cv39<T> { static final Object? v = const <Q<T>>[]; }
+class Cv44<T> { final Object? v; const Cv44() : v = const [1 is T]; }
+class Cv45<T> { final Object? v; const Cv45() : v = const [E<T>]; }
+class Cv46<T> { final Object? v; const Cv46() : v = const [id<T>]; }
+class Cv50<T> { Object? m(Object? o) => switch (o) { const [E<Q<T>>] => 1, _ => 2 }; }
+class Cv51<T> { Object? m(Object? o) => switch (o) { == const <Q<T>>[] => 1, _ => 2 }; }
+class Cv52<T> { Object? m(Object? o) => switch (o) { const (1 is Q<T>) => 1, _ => 2 }; }
+Object? v54<T>(Object? o) => switch (o) { {E<T>: 1} => 1, _ => 2 };
+Object? v60<T>() => const <Y<T>>[];
+Object? v61<T>() => const [Y<T>];
+Object? v62<T>() => const (1, E<T>);
+Object? v63<T>() { const a = (1, E<T>); return a; }
+Object? v65<T>() => const V(1 is! T);
+Object? v66<T>() => const [null as T];
+Object? v68<T>() => const ["a" is T Function(T)];
+Object? v70<T>() => const ["a" is (T, int)];
+Object? v71<T>() => const [T];
+Object? v74<T>() => const [S<T>.filled];
+Object? v78<T>() { const T Function(T) a = id; return a; }
+Object? v82<T>() { h<U>() => const [E<U>]; return h<int>(); }
+typedef Kv84<X extends num> = E<X>;
+Object? v84<T extends num>() => const [Kv84<T>];
+typedef Kv86<X> = void Function<U extends X>(U);
+Object? v86<T>() => const [Kv86<T>];
+void main() {}
+=== every 2 4 5 6 8 9 10 11 12 13 14 15 16 17 18
+class E<X> { const E(); } typedef Q<X> = int; extension type W<X>(int i) {}
+enum Cw01<T> { a<int>(); const Cw01(); static Object? f([Object? o = E<T>]) => o; }
+typedef Kw06<X> = E<List<X>>;
+class Cw06<T> { final Object? v; const Cw06() : v = const Kw06<T>(); }
+Object? w07<T>() { const E<T> Function() a = E.new; return a; }
+Object? w11<T>() => const [1 is List<T>];
+extension type const Pw12<X>(int i) {}
+Object? w12<T>() => const Pw12<T>(1);
+Object? w14<T>() => const [W<T>.new];
+enum Cw15<T> { a<int>(); const Cw15(); static const b = E<T>; }
+extension Xw23<T> on List<T> { static Object? f() => E<Q<T>>; }
+enum Cw25<T> { a<int>(); const Cw25(); static Object? f() { h([Object? o = E<T>]) => o; return h(); } }
+enum Cw44<T> { a<int>(1 is Q<T>); const Cw44(this.v); final Object? v; }
+enum Cw47<T> { a<int>(); const Cw47(); final Object? v = const <Q<T>>[]; }
+enum Cw49<T> { a<int>(); final Object? v = const <Q<T>>[]; }
+enum Cw50<T> { a<int>(); final Object? v = const E<T>(); }
+extension type Zw53<T>(int i) { Object? m() => const [E<T>]; }
+extension type const Zw54<T>(int i) { static final a = E<Q<T>>; }
+void main() {}
+=== every 2 3 4 5 7
+class E<X> { const E(); } typedef Q<X> = int;
+enum Cx05<T> { a<int>(); const Cx05(); static Object? f([Object? o = (E<Q<T>>, 1)]) => o; }
+extension type Zx10<T>(int i) { Zx10.f([Object? o = E<Q<T>>]) : i = 1 { print(o); } }
+class Cx19<T> { const Cx19([Object? o = 1]); static Object? f([Object? o = E<Q<T>>]) => o; }
+mixin Mx20<T> { Object? m() { h([Object? o = const <Q<T>>[]]) => o; return h(); } }
+class Cx20 with Mx20<int> {}
+class Cx25<T> { final Object? v; const Cx25() : v = <T>[]; }
+void main() {}
+=== accepted
+class E<X> { const E(); } typedef Q<X> = int;
+enum Cv28<T> { a<int>(); const Cv28(); final Object? v = E<T>; }
+enum Cv29<T> { a<int>(); const Cv29(); final Object? v = E<Q<T>>; }
+enum Cw45<T> { a<int>(); const Cw45(); final Object? v = 1 is Q<T>; }
+enum Cw46<T> { a<int>(); const Cw46(); final Object? v = (E<Q<T>>, 1); }
+enum Cw51<T> { a<int>.n(); const Cw51.n(); final Object? v = E<Q<T>>; }
+void main() {}
+=== every 2 3 4 5
+class E<X> { const E(); } typedef Q<X> = int;
+class Cv20<T> { Cv20.x(); factory Cv20([Object? o = E<Q<T>>]) { print(o); return Cv20.x(); } }
+extension type Zx09<T>(int i) { factory Zx09.f([Object? o = E<Q<T>>]) { print(o); return Zx09(1); } }
+enum Cx11<T> { a<int>(); const Cx11(); factory Cx11.f([Object? o = E<Q<T>>]) { print(o); return a as Cx11<T>; } }
+class Cx12<T> { Cx12.x(); factory Cx12.f([Object? o = E<Q<T>>]) { print(o); return Cx12.x(); } }
+void main() {}
+=== missed
+class E<X> { const E(); } typedef Q<X> = int;
+class Ck18<T> { Object? m<U>([Object? o = E<Q<U>>]) => o; }
+void main() {}

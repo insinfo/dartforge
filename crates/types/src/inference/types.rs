@@ -3,7 +3,7 @@
 //! bodies.
 
 use super::BodyInferrer;
-use super::body::Body;
+use super::body::{Body, DeclaredTypes};
 use crate::bounds;
 use crate::ops::{non_nullable, nullable, substitute};
 use crate::subtyping::{SubtypeEnv, is_subtype};
@@ -589,13 +589,13 @@ impl<'a> BodyInferrer<'a> {
         let lib = cx.lib;
         let scope = cx.visible_type_parameters();
         let before = std::mem::replace(&mut self.type_container, (cx.class, cx.extension));
-        let static_before = std::mem::replace(&mut self.in_static_member, cx.static_member);
+        let types_before = std::mem::replace(&mut self.declared_types, cx.declared_types);
         let locals = cx.visible_locals(self.interner);
         let locals_before = std::mem::replace(&mut self.locals_as_type, locals);
         let r = self.resolve_annotation(unit, lib, t, &scope);
         self.locals_as_type = locals_before;
         self.type_container = before;
-        self.in_static_member = static_before;
+        self.declared_types = types_before;
         // The analyzer's `TypeAnnotation.type`, for the rules that read it.
         self.body_types.units[unit.0 as usize]
             .annotation_types
@@ -726,12 +726,16 @@ impl<'a> BodyInferrer<'a> {
                         if !args.is_empty() {
                             self.report_type_arguments(&text, 0, args.len(), span);
                         }
-                        if self.in_static_member && crate::resolve::class_param(self.table, pid) {
-                            self.warning_with_code(
-                                dartforge_diagnostics::codes::compile_time_error::TYPE_PARAMETER_REFERENCED_BY_STATIC,
-                                range,
-                                &[],
-                            );
+                        if crate::resolve::class_param(self.table, pid) {
+                            match self.declared_types {
+                                DeclaredTypes::Usable => {}
+                                DeclaredTypes::Dynamic => return self.core.dynamic_,
+                                DeclaredTypes::OutOfReach => self.warning_with_code(
+                                    dartforge_diagnostics::codes::compile_time_error::TYPE_PARAMETER_REFERENCED_BY_STATIC,
+                                    range,
+                                    &[],
+                                ),
+                            }
                         }
                         let tp = self.table.intern(Type::TypeParameter {
                             param: pid,

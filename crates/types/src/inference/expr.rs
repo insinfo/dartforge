@@ -6,7 +6,7 @@
 //! ([`infer_at`] returns whether the chain is short-circuiting).
 
 use super::BodyInferrer;
-use super::body::{Base, Body, CompoundIndex, Local, MemberName};
+use super::body::{Base, Body, CompoundIndex, DeclaredTypes, Local, MemberName};
 use super::calls;
 use super::collections;
 use super::flow::Flow;
@@ -1003,6 +1003,21 @@ pub(crate) fn type_reference(inf: &mut BodyInferrer<'_>, cx: &Body, e: ExprId) -
     }
 }
 
+/// Reads the type arguments of the type literal `e` ([`Body::declared_types_in`]).
+fn literal_argument_types(
+    inf: &mut BodyInferrer<'_>,
+    cx: &mut Body,
+    e: ExprId,
+    types: &[ast::TypeId],
+) {
+    let declared_types = cx.declared_types_in(inf, e);
+    let outside = std::mem::replace(&mut cx.declared_types, declared_types);
+    for &x in types {
+        inf.type_argument_type(cx, x);
+    }
+    cx.declared_types = outside;
+}
+
 /// `e` names (with or without a prefix) a generic type alias whose target is
 /// neither a class nor an extension type.
 pub(crate) fn alias_without_class(inf: &mut BodyInferrer<'_>, cx: &Body, e: ExprId) -> bool {
@@ -1497,7 +1512,9 @@ fn identifier(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, n: ast::Name
             resolver(inf, cx, e, Resolved::TypeParameter(p));
             // `_checkForTypeParameterReferencedByStatic` of
             // `visitSimpleIdentifier` (3.6.2, `error_verifier.dart:5419-5434`).
-            if cx.static_member && crate::resolve::class_param(inf.table, p) {
+            if cx.declared_types == DeclaredTypes::OutOfReach
+                && crate::resolve::class_param(inf.table, p)
+            {
                 inf.warning_with_code(dartforge_diagnostics::codes::compile_time_error::TYPE_PARAMETER_REFERENCED_BY_STATIC, n.span, &[]);
             }
             inf.core.type_
@@ -2905,17 +2922,16 @@ pub(crate) fn infer_at(
             }
         }
         ExprKind::TypeArguments { target, type_args } => {
-            if let Some(reference) = type_reference(inf, cx, e) {
+            let declared_types = cx.declared_types_in(inf, e);
+            let outside = std::mem::replace(&mut cx.declared_types, declared_types);
+            let reference = type_reference(inf, cx, e);
+            cx.declared_types = outside;
+            if let Some(reference) = reference {
                 check_literal_arguments(inf, cx, e, false);
                 // The `NamedType.type` of each argument (the constant verifier reads
                 // that of `const (List<T>)`). Those of an alias were read above.
                 if matches!(reference, TypeRef::Class(..)) {
-                    let static_member = cx.static_member;
-                    cx.static_member &= !cx.keeps_type_parameters(inf);
-                    for &x in type_args.iter() {
-                        inf.type_argument_type(cx, x);
-                    }
-                    cx.static_member = static_member;
+                    literal_argument_types(inf, cx, e, type_args);
                 }
                 record_type_ref(inf, cx, e);
                 inf.core.type_
@@ -2923,9 +2939,7 @@ pub(crate) fn infer_at(
                 // `Cb<String>` with `Cb` an alias of a type that is not a class
                 // (`typedef Cb<T> = void Function()`): also a `TypeLiteral`.
                 check_literal_arguments(inf, cx, e, false);
-                for &x in type_args.iter() {
-                    inf.type_argument_type(cx, x);
-                }
+                literal_argument_types(inf, cx, e, type_args);
                 record_type_ref(inf, cx, e);
                 inf.core.type_
             } else {
@@ -4209,14 +4223,24 @@ fn property(
         return (inf.table.invalid(inf.core.dynamic_), false);
     }
     // `C.x`: static, enum constant or constructor tear-off.
+    let declared_types = if !inf.table.for_compile && tears_off_instantiated(inf, cx, target, name)
+    {
+        DeclaredTypes::Usable
+    } else {
+        cx.declared_types_in(inf, e)
+    };
+    let outside = std::mem::replace(&mut cx.declared_types, declared_types);
     if let Some(rt) = type_reference(inf, cx, target) {
         record_type_ref(inf, cx, target);
         if null_aware {
             null_operator_on_type(inf, cx, target);
         }
         let short_circuit = null_aware && !shortening_waived(inf, cx, target, &rt);
-        return (static_access(inf, cx, e, rt, name), short_circuit);
+        let t = static_access(inf, cx, e, rt, name);
+        cx.declared_types = outside;
+        return (t, short_circuit);
     }
+    cx.declared_types = outside;
     // `super.x`. With `super?.x` (`INVALID_OPERATOR_QUESTIONMARK_PERIOD_FOR_SUPER`
     // in the parser), the access is still null-aware: the type comes out
     // nullable at the end of the chain (`int y = super?.x` is an
@@ -4517,6 +4541,30 @@ pub(crate) fn check_literal_arguments(
         span,
         &[&text, &p, &n],
     );
+}
+
+/// `target.name` is the tear-off of a constructor of a class with type arguments, as
+/// `E<T>.new`. The analyzer does not look for the type parameters of a static member there
+/// (`visitConstructorReference` of the `ErrorVerifier`).
+fn tears_off_instantiated(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    target: ExprId,
+    name: ast::Name,
+) -> bool {
+    let ExprKind::TypeArguments { target: named, .. } = ast(inf, cx).expr(target).kind else {
+        return false;
+    };
+    let Some(TypeRef::Class(c, _) | TypeRef::Alias(c, _, _)) = type_reference(inf, cx, named)
+    else {
+        return false;
+    };
+    let key = if Some(name.sym) == inf.sym.new_ {
+        inf.sym.empty
+    } else {
+        Some(name.sym)
+    };
+    key.is_some_and(|k| inf.constructor_or_primary(c, k).is_some())
 }
 
 /// Static access `C.x` / `E.x` / `C.new`.

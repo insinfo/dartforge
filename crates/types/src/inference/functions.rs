@@ -75,12 +75,17 @@ fn declare_parameters(
 ) {
     let dynamic = inf.core.dynamic_;
     let type_of = |i: usize| types.get(i).copied().unwrap_or(dynamic);
+    let outside = cx.declared_types;
+    if cx.hides_types_in_defaults(inf) {
+        cx.declared_types = super::body::DeclaredTypes::OutOfReach;
+    }
     for (i, p) in params.iter().enumerate() {
         if let Some(d) = p.default_value {
             let td = super::collections::infer_constant(inf, cx, d, type_of(i));
             assignable_default_value(inf, cx, d, td, type_of(i));
         }
     }
+    cx.declared_types = outside;
     for (i, p) in params.iter().enumerate() {
         let t = type_of(i);
         if skip_initializers && (p.this_ || p.super_) {
@@ -3002,9 +3007,9 @@ fn function_literal(
             // Inside a static member (`_inStaticMethod` goes up through the elements
             // enclosing the closure), the class's type parameter in the parameter's
             // type is `TYPE_PARAMETER_REFERENCED_BY_STATIC`.
-            let static_before = std::mem::replace(&mut inf.in_static_member, cx.static_member);
+            let types_before = std::mem::replace(&mut inf.declared_types, cx.declared_types);
             let written = inf.written_parameter_type(cx.unit, cx.lib, p, &scope);
-            inf.in_static_member = static_before;
+            inf.declared_types = types_before;
             let from_ctx = match p.kind {
                 ast::ParameterKind::Named => p.name.and_then(|n| {
                     cnamed

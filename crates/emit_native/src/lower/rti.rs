@@ -34,6 +34,7 @@ use dartforge_abi::image_symbols::RTI_START;
 use dartforge_elements::model::{ClassId, Element};
 use dartforge_frontend::ast::{self, TypeKind};
 use dartforge_intern::SymbolId;
+use dartforge_types::ops::mentions_parameters;
 use dartforge_types::override_checks::Forwarder;
 use dartforge_types::table::{Type as T, TypeId, TypeParamId, TypeParamOwner};
 use std::collections::{BTreeSet, HashMap};
@@ -527,6 +528,36 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         dartforge_types::resolve::names_nothing(program, interner, self.unit_id, sym)
     }
 
+    /// The recipe of the written type argument `t`.
+    pub fn written_recipe(&self, t: ast::TypeId) -> Option<Recipe> {
+        let mut r = Recipe {
+            text: String::new(),
+            variables: false,
+        };
+        self.write_part(t, &mut Vec::new(), &mut r)?;
+        Some(r)
+    }
+
+    /// Writes `t`, a part of a written type. In a static member the type parameters of the
+    /// class are `dynamic`, which only the type that the inference gave tells: the name may
+    /// be that of a declaration of the library too.
+    fn write_part(
+        &self,
+        t: ast::TypeId,
+        linked_set: &mut Vec<SymbolId>,
+        r: &mut Recipe,
+    ) -> Option<()> {
+        let recorded = self.ctx.bodies.units[self.unit_id.0 as usize]
+            .annotation_types
+            .get(&t);
+        if recorded.is_some_and(|&t| matches!(self.ctx.table.get(t), T::Dynamic)) {
+            r.text.push('D');
+            return Some(());
+        }
+        let written = self.ctx.program.unit(self.unit_id).ast.ty(t);
+        self.write_annotation(written, linked_set, r)
+    }
+
     /// Recipe of a type variable in scope, by name: of the function (and of the
     /// extension), then of the class. `None` when `sym` is none of them. A
     /// member's own parameter shadows the extension's of the same name (the
@@ -593,7 +624,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         linked_set: &mut Vec<SymbolId>,
         r: &mut Recipe,
     ) -> Option<()> {
-        let unit_ast = &self.ctx.program.unit(self.unit_id).ast;
         match &a.kind {
             TypeKind::Void => r.text.push('V'),
             TypeKind::Named { name, args } => {
@@ -614,7 +644,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 } else if core_name == "FutureOr" {
                     r.text.push_str("O<");
                     match args.first() {
-                        Some(x) => self.write_annotation(unit_ast.ty(*x), linked_set, r)?,
+                        Some(x) => self.write_part(*x, linked_set, r)?,
                         None => r.text.push('D'),
                     }
                     r.text.push('>');
@@ -636,29 +666,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                                 .get(c.0 as usize)?
                                 .type_params
                                 .clone();
-                            let mut sub = Recipe {
-                                text: String::new(),
-                                variables: false,
-                            };
-                            let mut strings = Vec::new();
-                            for x in args.iter() {
-                                sub.text.clear();
-                                self.write_annotation(unit_ast.ty(*x), linked_set, &mut sub)?;
-                                strings.push(sub.text.clone());
-                            }
-                            r.variables |= sub.variables;
+                            let this = self.ctx.erase(this);
+                            let mut strings =
+                                self.expanded_arguments(args, &params, this, linked_set, r)?;
                             if args.is_empty() {
                                 for b in self.raw_arguments(&params, linked_set.len()) {
                                     r.variables |= b.variables;
                                     strings.push(b.text);
                                 }
                             }
-                            let mut target = self.type_recipe_under(
-                                self.ctx.erase(this),
-                                &params,
-                                &strings,
-                                linked_set.len(),
-                            );
+                            let mut target =
+                                self.type_recipe_under(this, &params, &strings, linked_set.len());
                             r.variables |= target.variables;
                             if a.nullable && !target.text.ends_with('?') {
                                 target.text.push('?');
@@ -677,7 +695,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                                     if i > 0 {
                                         r.text.push(',');
                                     }
-                                    self.write_annotation(unit_ast.ty(*x), linked_set, r)?;
+                                    self.write_part(*x, linked_set, r)?;
                                 }
                                 // `C` for `C<num>`, with `C<T extends num>`.
                                 if args.is_empty() {
@@ -697,17 +715,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                             let data = self.ctx.outline.typedefs.get(td.0 as usize)?;
                             // The arguments of the typedef enter through the recipe of
                             // each one (sub-recipes written as text).
-                            let mut sub = Recipe {
-                                text: String::new(),
-                                variables: false,
-                            };
-                            let mut strings = Vec::new();
-                            for x in args.iter() {
-                                sub.text.clear();
-                                self.write_annotation(unit_ast.ty(*x), linked_set, &mut sub)?;
-                                strings.push(sub.text.clone());
-                            }
-                            r.variables |= sub.variables;
+                            let params = &data.type_params;
+                            let target = self.ctx.erase(data.target_type);
+                            let mut strings =
+                                self.expanded_arguments(args, params, target, linked_set, r)?;
                             // Without arguments, the instantiation to bounds
                             // (`TEST_TYPEDEF` for `TEST_TYPEDEF<T Function<T>(T)>`).
                             if args.is_empty() && !data.type_params.is_empty() {
@@ -750,14 +761,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                             r.text.push(',');
                         }
                         match p.bound {
-                            Some(b) => self.write_annotation(unit_ast.ty(b), linked_set, r)?,
+                            Some(b) => self.write_part(b, linked_set, r)?,
                             None => r.text.push_str(&top),
                         }
                     }
                 }
                 r.text.push(';');
                 match return_type {
-                    Some(x) => self.write_annotation(unit_ast.ty(*x), linked_set, r)?,
+                    Some(x) => self.write_part(*x, linked_set, r)?,
                     None => r.text.push('D'),
                 }
                 let oblig = parameters
@@ -775,7 +786,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     }
                     first_one = false;
                     match p.ty {
-                        Some(x) => self.write_annotation(unit_ast.ty(x), linked_set, r)?,
+                        Some(x) => self.write_part(x, linked_set, r)?,
                         None => r.text.push('D'),
                     }
                 }
@@ -792,7 +803,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     r.text.push_str(self.ctx.symbol_name(p.name?.sym));
                     r.text.push(':');
                     match p.ty {
-                        Some(x) => self.write_annotation(unit_ast.ty(x), linked_set, r)?,
+                        Some(x) => self.write_part(x, linked_set, r)?,
                         None => r.text.push('D'),
                     }
                     if p.required {
@@ -808,7 +819,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     if i > 0 {
                         r.text.push(',');
                     }
-                    self.write_annotation(unit_ast.ty(*x), linked_set, r)?;
+                    self.write_part(*x, linked_set, r)?;
                 }
                 r.text.push(';');
                 let mut fields: Vec<&(ast::Name, ast::TypeId)> = named.iter().collect();
@@ -819,7 +830,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     }
                     r.text.push_str(self.ctx.symbol_name(n.sym));
                     r.text.push(':');
-                    self.write_annotation(unit_ast.ty(*x), linked_set, r)?;
+                    self.write_part(*x, linked_set, r)?;
                 }
                 r.text.push('>');
             }
@@ -834,6 +845,38 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             r.text.push('?');
         }
         Some(())
+    }
+
+    /// The recipes of the written arguments `args` of a type alias or an extension type
+    /// with the parameters `params`, which stands for `target`. An argument that `target`
+    /// does not use is not looked at: in a constant it may name a type variable that the
+    /// code of the constant does not reach (`E<Q<T>>` with `typedef Q<X> = int`).
+    fn expanded_arguments(
+        &self,
+        args: &[ast::TypeId],
+        params: &[TypeParamId],
+        target: TypeId,
+        linked_set: &mut Vec<SymbolId>,
+        r: &mut Recipe,
+    ) -> Option<Vec<String>> {
+        let mut strings = Vec::with_capacity(args.len());
+        for (i, x) in args.iter().enumerate() {
+            let mut sub = Recipe {
+                text: String::new(),
+                variables: false,
+            };
+            let used = params
+                .get(i)
+                .is_none_or(|&p| mentions_parameters(target, &[p], self.ctx.table));
+            if used {
+                self.write_part(*x, linked_set, &mut sub)?;
+                r.variables |= sub.variables;
+            } else {
+                sub.text.push('D');
+            }
+            strings.push(sub.text);
+        }
+        Some(strings)
     }
 
     /// The type arguments of a generic type written without them, under

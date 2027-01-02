@@ -181,7 +181,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP205 | dart2js `-O0`, `-O1` | programa válido que não roda | um campo exportado com um nome que não é identificador, `@JSExport('not an identifier')`, dá o nome a uma variável do JavaScript gerado (`_not an identifierMapping`), e o arquivo inteiro não carrega: `SyntaxError` | corrigido no 3.14.5 | não buscado |
 | UP202 | dart2js | programa válido derruba o compilador | uma referência fraca (`@pragma('weak-tearoff-reference')`) a uma função que nada mais usa, num programa com `import … deferred` | continua no 3.14.5 | não buscado |
 | UP212 | dart2js | resultado errado sem aviso | `x as Object`, com `x` de um tipo `T` que aceita `null`, não confere nada: com `null`, dá `null` onde a VM e o dartdevc lançam `TypeError` | continua no 3.14.5 | não buscado |
-| UP207 | Compilador comum (CFE), dart2js | programa inválido aceito, e parada do compilador | `enum C<T> { a; static final b = <T>[]; }`, com a variável de tipo num membro estático de um enum: a VM compila e usa `dynamic`, e o dart2js termina com "Internal Error"; o `dart analyze` recusa. No campo estático de uma extension também é aceito, sem a parada | continua no 3.14.5 | não buscado |
+| UP207 | Compilador comum (CFE), dart2js | programa inválido aceito, e parada do compilador | `enum C<T> { a; static final b = <T>[]; }`, com a variável de tipo num membro estático de um enum: a VM compila e usa `dynamic`, e o dart2js termina com "Internal Error"; o `dart analyze` recusa. No campo estático de uma extension também é aceito, e ali quem para é o dartdevc, com um literal de tipo (`E<T>`) | continua no 3.14.5 | não buscado |
 | UP208 | Compilador comum (CFE) | programa inválido aceito | `extension type Z(int i) { const Z.b(int i) : this(i); }`, um construtor `const` que redireciona para um que não é `const`: o `dart analyze` recusa, e o compilador só quando a constante é usada | continua no 3.14.5 | não buscado |
 | UP209 | analyzer | programa inválido aceito | `static Object? m() => E<T>.new;` numa `class C<T>`: o compilador recusa, o `dart analyze` não | continua no 3.14.5 | não buscado |
 | UP214 | dartdevc | programa válido lança | chamar um campo ou *getter* cujo tipo é um parâmetro de tipo com uma classe que tem `call` no limite: `greeter()`, com `G extends Greeter`, vira uma chamada de função do JavaScript sobre o objeto, e dá `TypeError` | continua no 3.14.5 | não buscado |
@@ -3590,7 +3590,7 @@ void main() {
 
 - **Expected:** a compile-time error, as in a class ("Type variables can't be used in static members"). `dart analyze` reports it.
 - **Actual:** the VM prints `List<dynamic>`. `dart compile js` ends with "Internal Error: Unexpected type variable in static context." The same in a static method, and with a type parameter in the type of a static field.
-- **Notes:** The initializer of a static field of an extension is accepted too (`extension X<T> on List<T> { static final a = <T>[]; }`); there dart2js compiles it, and a static method reports the error.
+- **Notes:** The initializer of a static field of an extension is accepted too (`extension X<T> on List<T> { static final a = <T>[]; }`); there dart2js compiles it, and a static method reports the error. With a type literal (`static final a = E<T>;`) the VM and dart2js print `E<dynamic>`, and dartdevc 3.6.2 and 3.14.5 ends with "Unsupported operation: Unsupported invalid type InvalidType(<invalid>)".
 - *Origem:* FE141, 01/01/2027.
 
 ### UP208

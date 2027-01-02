@@ -92,6 +92,13 @@ struct Verifier<'m, 'a> {
     /// initializer of an instance field of a class with a `const` generative
     /// constructor (a constant expression without a constant context).
     in_constant_expression: bool,
+    /// In the initializers of a constructor, and in those of the fields of a class with a
+    /// primary one. For a compiler a type literal, a tear-off, an `is` or an `as` may name
+    /// the type variables of the class there.
+    in_initializers: bool,
+    /// For a compiler, in a factory or in an annotation: the type variables of the class are
+    /// as those of a function there.
+    class_variables_free: bool,
     evaluated: Evaluated,
 }
 
@@ -187,6 +194,8 @@ pub fn creation_can_be_const(
         the_default_values: HashMap::new(),
         key_values: HashMap::new(),
         in_constant_expression: false,
+        in_initializers: false,
+        class_variables_free: false,
         evaluated: Evaluated::Apart,
     };
     v.constant_creation(a, e, args_list);
@@ -216,6 +225,8 @@ fn standalone_verifier<'v, 'm>(
         the_default_values: HashMap::new(),
         key_values: HashMap::new(),
         in_constant_expression: false,
+        in_initializers: false,
+        class_variables_free: false,
         evaluated: Evaluated::Apart,
     }
 }
@@ -308,7 +319,7 @@ pub fn constructor_can_be_const(
             }
         }
     }
-    v.default_values(a, &k.parameters);
+    v.default_values(a, &k.parameters, true);
     !v.output.iter().any(|(_, d)| {
         d.code
             .is_some_and(|c| CONSTANT_ERRORS.contains(&c.info().unique))
@@ -370,6 +381,8 @@ pub(super) fn verify_without_graph(
         the_default_values: HashMap::new(),
         key_values: HashMap::new(),
         in_constant_expression: false,
+        in_initializers: false,
+        class_variables_free: false,
         evaluated: Evaluated::Apart,
     };
     for &u in &program.library(lib).units {
@@ -604,9 +617,11 @@ impl Verifier<'_, '_> {
         let Some(args) = &m.arguments else { return };
         // `super.visitAnnotation`: the creations and the literals inside.
         let a = self.m.ast(self.unit);
+        let before = std::mem::replace(&mut self.class_variables_free, true);
         for x in args.args.iter() {
             self.constant(a, x.value, true);
         }
+        self.class_variables_free = before;
         let cls = match el {
             dartforge_elements::model::Element::Class(c) => c,
             dartforge_elements::model::Element::Typedef(td) => match self
@@ -675,6 +690,13 @@ impl Verifier<'_, '_> {
 
     /// An error [`Invalid::at_the_node`]: in its own unit, the first time.
     fn report_at_the_node(&mut self, i: &Invalid) {
+        // The name of the variable says it better than the expression around it.
+        let inside = i.span.start..i.span.end;
+        if i.code == c::CONST_TYPE_PARAMETER
+            && (self.m.reported_nodes.iter()).any(|(u, at)| *u == i.unit && inside.contains(at))
+        {
+            return;
+        }
         if self.m.reported_nodes.insert((i.unit, i.span.start)) {
             let d = Diagnostic::with_code(i.code, i.span, i.args.clone());
             self.output.push((i.unit, d));
@@ -738,7 +760,7 @@ impl Verifier<'_, '_> {
                     }
                 }
             }
-            DeclKind::Function(f) => self.function(a, *f),
+            DeclKind::Function(f) => self.function(a, *f, false),
             DeclKind::Class(k) => self.members(a, &k.members),
             DeclKind::Mixin(k) => self.members(a, &k.members),
             DeclKind::Enum(k) => {
@@ -914,19 +936,23 @@ impl Verifier<'_, '_> {
                         let Some(init) = var.initializer else {
                             continue;
                         };
+                        let class = self.member_class.get(&(self.unit, mid)).copied();
                         let const_class = !l.static_
-                            && self
-                                .member_class
-                                .get(&(self.unit, mid))
-                                .copied()
-                                .is_some_and(|k| {
-                                    self.m.program.class(k).kind
-                                        == dartforge_elements::model::ClassKind::Class
-                                        && self.has_const_generative_constructor(k)
-                                });
+                            && class.is_some_and(|k| {
+                                if self.m.table.for_compile {
+                                    return self.fields_are_constant(a, k, members);
+                                }
+                                self.m.program.class(k).kind
+                                    == dartforge_elements::model::ClassKind::Class
+                                    && self.has_const_generative_constructor(k)
+                            });
                         let before =
                             std::mem::replace(&mut self.in_constant_expression, const_class);
+                        // With a primary constructor the field is as in its list.
+                        let of_primary = !(l.static_ || l.late) && Self::with_primary(a, mid);
+                        let initializers = std::mem::replace(&mut self.in_initializers, of_primary);
                         self.initializer(a, init, l.const_);
+                        self.in_initializers = initializers;
                         self.in_constant_expression = before;
                         // A compiler evaluates the field of an object with the object.
                         if !(l.const_ || l.final_ && !self.m.table.for_compile) {
@@ -954,15 +980,18 @@ impl Verifier<'_, '_> {
                         };
                         if !l.static_ {
                             let cls = self.member_class.get(&(self.unit, mid)).copied();
-                            let has = cls.is_some_and(|k| self.has_const_generative_constructor(k));
-                            let is_class = cls.is_some_and(|k| {
-                                self.m.program.class(k).kind
-                                    == dartforge_elements::model::ClassKind::Class
+                            // Every constructor of an enum is constant. Since the SDK 3.14
+                            // its field is not evaluated apart from the enum constants.
+                            let evaluated = cls.is_some_and(|k| {
+                                let since_3_14 = dartforge_frontend::LanguageVersion::DART_3_14;
+                                let kind = self.m.program.class(k).kind;
+                                if kind == dartforge_elements::model::ClassKind::Enum {
+                                    !self.m.program.platform_since(since_3_14)
+                                } else {
+                                    self.has_const_generative_constructor(k)
+                                }
                             });
-                            if is_class && !has {
-                                continue;
-                            }
-                            if !has {
+                            if !evaluated {
                                 continue;
                             }
                         } else if !l.const_ {
@@ -971,7 +1000,10 @@ impl Verifier<'_, '_> {
                         self.variable_result(v, l.const_);
                     }
                 }
-                MemberKind::Method(f) => self.function(a, *f),
+                MemberKind::Method(f) => {
+                    let of_instance = !a.function(*f).static_;
+                    self.function(a, *f, of_instance);
+                }
                 MemberKind::Constructor(k) => self.constructor(a, mid, k),
             }
         }
@@ -984,6 +1016,32 @@ impl Verifier<'_, '_> {
     fn class_member_with_primary(a: &ast::Ast, mid: ast::MemberId) -> bool {
         a.decls.iter().any(|d| match &d.kind {
             DeclKind::Class(x) => x.primary_constructor.is_some() && x.members.contains(&mid),
+            _ => false,
+        })
+    }
+
+    /// Member `mid` belongs to a class or an enum with a primary constructor.
+    fn with_primary(a: &ast::Ast, mid: ast::MemberId) -> bool {
+        a.decls.iter().any(|d| match &d.kind {
+            DeclKind::Class(x) => x.primary_constructor.is_some() && x.members.contains(&mid),
+            DeclKind::Enum(x) => x.primary_constructor.is_some() && x.members.contains(&mid),
+            _ => false,
+        })
+    }
+
+    /// For a compiler, whether the fields of `k`, which has `members`, count as constants
+    /// where they name a type variable: when its body writes a `const` constructor
+    /// (3.14.5 `source_property_builder.dart:222`). Those of an enum, since the SDK 3.14.
+    fn fields_are_constant(&self, a: &ast::Ast, k: ClassId, members: &[ast::MemberId]) -> bool {
+        use dartforge_elements::model::ClassKind;
+        let since_3_14 = dartforge_frontend::LanguageVersion::DART_3_14;
+        let kind = match self.m.program.class(k).kind {
+            ClassKind::Class => true,
+            ClassKind::Enum => self.m.program.platform_since(since_3_14),
+            _ => false,
+        };
+        kind && members.iter().any(|&mid| match &a.member(mid).kind {
+            MemberKind::Constructor(k) => k.const_ && !k.factory && !self.is_primary(a, mid, k),
             _ => false,
         })
     }
@@ -1306,7 +1364,13 @@ impl Verifier<'_, '_> {
         {
             self.potentially_constant_initializers(k);
         }
-        self.default_values(a, &k.parameters);
+        let free = self.class_variables_free;
+        let factory = self.m.table.for_compile && k.factory;
+        let since_3_14 = dartforge_frontend::LanguageVersion::DART_3_14;
+        self.class_variables_free |= factory && self.m.program.platform_since(since_3_14);
+        self.default_values(a, &k.parameters, true);
+        self.class_variables_free |= factory;
+        let initializers = std::mem::replace(&mut self.in_initializers, true);
         for init in k.initializers.iter() {
             match init {
                 ast::Initializer::Field { value, .. } => self.expr(a, *value, false),
@@ -1326,7 +1390,9 @@ impl Verifier<'_, '_> {
                 }
             }
         }
+        self.in_initializers = initializers;
         self.body(a, &k.body);
+        self.class_variables_free = free;
     }
 
     /// `_validateFieldInitializers`: instance fields with an initializer that is
@@ -1436,21 +1502,29 @@ impl Verifier<'_, '_> {
         None
     }
 
-    fn function(&mut self, a: &ast::Ast, f: ast::FunctionId) {
+    /// `of_instance`: an instance method.
+    fn function(&mut self, a: &ast::Ast, f: ast::FunctionId, of_instance: bool) {
         let func = a.function(f);
         if let Some(ps) = &func.parameters {
-            self.default_values(a, ps);
+            self.default_values(a, ps, of_instance);
         }
         self.body(a, &func.body);
     }
 
-    /// `_validateDefaultValues`.
-    fn default_values(&mut self, a: &ast::Ast, ps: &[ast::Parameter]) {
+    /// `_validateDefaultValues`. `of_instance`: of an instance method or a constructor.
+    fn default_values(&mut self, a: &ast::Ast, ps: &[ast::Parameter], of_instance: bool) {
         for p in ps {
             let Some(d) = p.default_value else { continue };
-            let before = std::mem::replace(&mut self.in_constant_expression, true);
-            self.constant(a, d, false);
-            self.in_constant_expression = before;
+            // For a compiler, the default value of another function may be a type literal
+            // that names a type variable of the class (`[Object? o = E<Q<T>>]`).
+            let literal = self.m.table.for_compile
+                && matches!(a.expr(d).kind, ExprKind::TypeArguments { .. })
+                && self.m.the_static(self.unit, d) == self.m.core.type_;
+            if of_instance || !literal {
+                let before = std::mem::replace(&mut self.in_constant_expression, true);
+                self.constant(a, d, false);
+                self.in_constant_expression = before;
+            }
             // `defaultValue.typeOrThrow is InvalidType` (3.6.2
             // `constant_verifier.dart:825-826`): the error was already reported
             // (the undefined name, for example).
@@ -1515,7 +1589,7 @@ impl Verifier<'_, '_> {
                 self.expr(a, *value, false);
                 self.pattern(a, *pattern);
             }
-            StmtKind::Function(f) => self.function(a, *f),
+            StmtKind::Function(f) => self.function(a, *f, false),
             StmtKind::Expression(e) => self.expr(a, *e, false),
             StmtKind::If {
                 condition,
@@ -1846,7 +1920,8 @@ impl Verifier<'_, '_> {
                 // (`isTypeLiteralInConstantPattern`, 3.6.2
                 // `evaluation.dart:1066-1072`, `:3197-3201`) that mentions a
                 // type parameter is `CONST_TYPE_PARAMETER` at the type.
-                if let ExprKind::Parenthesized(x) = a.expr(*e).kind
+                if !self.m.table.for_compile
+                    && let ExprKind::Parenthesized(x) = a.expr(*e).kind
                     && let ExprKind::TypeArguments { target, type_args } = &a.expr(x).kind
                     && matches!(
                         self.m.body.units[self.unit.0 as usize].get_resolved(*target),
@@ -1908,8 +1983,10 @@ impl Verifier<'_, '_> {
                             let mut d = Diagnostic::with_code(dartforge_diagnostics::codes::warning::CONSTANT_PATTERN_NEVER_MATCHES_VALUE_TYPE, a.pattern(p).span, texts);
                             d.context.extend(context);
                             self.output.push((self.unit, d));
-                            self.the_default_values.insert(p, v);
-                            return;
+                            if !self.m.table.for_compile {
+                                self.the_default_values.insert(p, v);
+                                return;
+                            }
                         }
                     }
                     self.the_default_values.insert(p, v);
@@ -2058,7 +2135,13 @@ impl Verifier<'_, '_> {
                 // without a keyword in a constant context).
                 if const_ || (keyword.is_none() && in_const) {
                     self.deferred_creation(a, *ty, *constructor);
-                    self.without_type_parameters(a, *ty, c::CONST_WITH_TYPE_PARAMETERS, &[]);
+                    if !self.m.table.for_compile {
+                        self.without_type_parameters(a, *ty, c::CONST_WITH_TYPE_PARAMETERS, &[]);
+                    } else if let ast::TypeKind::Named { args, .. } = &a.ty(*ty).kind
+                        && !self.creates_by_alias(a, e)
+                    {
+                        self.class_variables(a, args);
+                    }
                 }
                 if const_ {
                     if creates {
@@ -2091,8 +2174,12 @@ impl Verifier<'_, '_> {
                         };
                         self.report(c::CONST_DEFERRED_CLASS, span, Vec::new());
                     }
-                    for x in written_ones {
-                        self.without_type_parameters(a, x, c::CONST_WITH_TYPE_PARAMETERS, &[]);
+                    if !self.m.table.for_compile {
+                        for x in written_ones {
+                            self.without_type_parameters(a, x, c::CONST_WITH_TYPE_PARAMETERS, &[]);
+                        }
+                    } else if !self.creates_by_alias(a, e) {
+                        self.class_variables(a, &written_ones);
                     }
                     self.constant_creation(a, e, arguments);
                     return;
@@ -2111,7 +2198,9 @@ impl Verifier<'_, '_> {
                 for el in elements.iter() {
                     self.child_element(a, el, c);
                 }
-                if c {
+                if c && self.m.table.for_compile {
+                    self.literal_types(a, e, type_args);
+                } else if c {
                     for &x in type_args.iter() {
                         self.const_type_argument(a, x, c::INVALID_TYPE_ARGUMENT_IN_CONST_LIST);
                     }
@@ -2157,7 +2246,9 @@ impl Verifier<'_, '_> {
                     } else {
                         None
                     };
-                    if let Some(code) = code {
+                    if self.m.table.for_compile {
+                        self.literal_types(a, e, type_args);
+                    } else if let Some(code) = code {
                         for &x in type_args.iter() {
                             self.const_type_argument(a, x, code);
                         }
@@ -2216,7 +2307,7 @@ impl Verifier<'_, '_> {
                     }
                 }
             }
-            ExprKind::FunctionExpression(f) => self.function(a, *f),
+            ExprKind::FunctionExpression(f) => self.function(a, *f, false),
             ExprKind::String(lit) => {
                 for p in lit.parts.iter() {
                     if let ast::StringPart::Interpolation(x) = p {
@@ -2229,7 +2320,8 @@ impl Verifier<'_, '_> {
             }
             ExprKind::Property { target, name, .. } => {
                 // `visitConstructorReference`: `C<T>.the_name` of a constructor.
-                if (in_const || self.in_constant_expression)
+                if !self.m.table.for_compile
+                    && (in_const || self.in_constant_expression)
                     && let ExprKind::TypeArguments {
                         target: base,
                         type_args,
@@ -2256,7 +2348,9 @@ impl Verifier<'_, '_> {
             ExprKind::TypeArguments { target, type_args } => {
                 // `visitFunctionReference`: the instantiation of a function (not
                 // the type literal, of type `Type`).
-                if (in_const || self.in_constant_expression)
+                if self.m.table.for_compile {
+                    self.class_variables_in(a, type_args, in_const);
+                } else if (in_const || self.in_constant_expression)
                     && self.m.the_static(u, e) != self.m.core.type_
                 {
                     for &x in type_args.iter() {
@@ -2292,7 +2386,9 @@ impl Verifier<'_, '_> {
             ExprKind::Is { value, ty, .. } | ExprKind::As { value, ty } => {
                 // `visitGenericFunctionType` under `is`/`as` in a constant
                 // context.
-                if in_const && matches!(a.ty(*ty).kind, ast::TypeKind::Function { .. }) {
+                if self.m.table.for_compile {
+                    self.class_variables_in(a, &[*ty], in_const);
+                } else if in_const && matches!(a.ty(*ty).kind, ast::TypeKind::Function { .. }) {
                     self.without_type_parameters(a, *ty, c::CONST_WITH_TYPE_PARAMETERS, &[]);
                 }
                 self.expr(a, *value, in_const)
@@ -2334,6 +2430,14 @@ impl Verifier<'_, '_> {
                 let start = a.expr(e).span.start;
                 let pos: Vec<usize> = cases.iter().map(|k| self.case_arrow(a, k)).collect();
                 self.exhaustiveness(a, *value, start, &the_cases, &pos, true);
+            }
+            ExprKind::Identifier(name) => {
+                if self.names_class_variable(in_const)
+                    && let Some(&Resolved::TypeParameter(p)) = self.m.resolved(u, e)
+                    && self.of_a_class(p)
+                {
+                    self.class_variable(name.span);
+                }
             }
             _ => {}
         }
@@ -2775,6 +2879,149 @@ impl Verifier<'_, '_> {
                     }
                 }
             }
+        }
+    }
+
+    /// The creation `e` names an alias, whose type arguments the front end does not look at.
+    fn creates_by_alias(&self, a: &ast::Ast, e: ExprId) -> bool {
+        let (program, u) = (self.m.program, self.unit);
+        let name_of = |x: ExprId| match &a.expr(x).kind {
+            ExprKind::Identifier(n) => Some(*n),
+            _ => None,
+        };
+        let without_arguments = |x: ExprId| match a.expr(x).kind {
+            ExprKind::TypeArguments { target, .. } => target,
+            _ => x,
+        };
+        let (first, second) = match &a.expr(e).kind {
+            ExprKind::InstanceCreation { ty, .. } => match &a.ty(*ty).kind {
+                ast::TypeKind::Named { name, .. } => (name.first().copied(), name.get(1).copied()),
+                _ => return false,
+            },
+            ExprKind::Call { target, .. } => {
+                let mut named = without_arguments(*target);
+                // `G<T>.id(…)`.
+                if let ExprKind::Property { target: of, .. } = a.expr(named).kind
+                    && let ExprKind::TypeArguments { target, .. } = a.expr(of).kind
+                {
+                    named = target;
+                }
+                match a.expr(named).kind {
+                    ExprKind::Property { target, name, .. } => (name_of(target), Some(name)),
+                    _ => (name_of(named), None),
+                }
+            }
+            _ => return false,
+        };
+        let Some(first) = first else { return false };
+        // `p.G`, or `G.id`.
+        let binding = second
+            .and_then(|n| program.lookup_prefixed_in_unit(u, first.sym, n.sym))
+            .or_else(|| program.lookup_in_unit(u, first.sym));
+        matches!(
+            binding.and_then(|b| b.getter),
+            Some(dartforge_elements::model::Element::Typedef(_))
+        )
+    }
+
+    /// For a compiler, whether a type variable of the class is an error in a type literal, a
+    /// tear-off, an `is` or an `as` of this place (`allowPotentiallyConstantType`, 3.14.5
+    /// `body_builder.dart:11427-11500`).
+    fn names_class_variable(&self, in_const: bool) -> bool {
+        self.m.table.for_compile
+            && (in_const || self.in_constant_expression)
+            && !self.in_initializers
+    }
+
+    /// [`Self::class_variables`] where [`Self::names_class_variable`] says that they count.
+    fn class_variables_in(&mut self, a: &ast::Ast, types: &[ast::TypeId], in_const: bool) {
+        if self.names_class_variable(in_const) {
+            self.class_variables(a, types);
+        }
+    }
+
+    /// The written type arguments `types` of the constant literal `e`, for a compiler: no
+    /// name of a type variable of the class, and no type variable left in what they are.
+    fn literal_types(&mut self, a: &ast::Ast, e: ExprId, types: &[ast::TypeId]) {
+        self.class_variables(a, types);
+        let cx = self.cx();
+        if self.evaluated != Evaluated::Never
+            && let Some(Constant::Invalid(i)) = self.m.written_variable(&cx, e, types)
+        {
+            self.report_at_the_node(&i);
+        }
+    }
+
+    /// Reports the type variables of a class, a mixin or an enum that are written in
+    /// `types`, wherever they are: also in what an alias does not use, or the evaluation does
+    /// not reach. Those of a function or an extension count only where the constant needs
+    /// them ([`Engine::variable_left`]).
+    fn class_variables(&mut self, a: &ast::Ast, types: &[ast::TypeId]) {
+        if self.class_variables_free {
+            return;
+        }
+        for &x in types {
+            let written = a.ty(x);
+            match &written.kind {
+                ast::TypeKind::Named { args, .. } if args.is_empty() => {
+                    let named = self.annotation_type(x).map(|t| self.m.table.get(t));
+                    if let Some(&Type::TypeParameter { param, .. }) = named
+                        && self.of_a_class(param)
+                    {
+                        self.class_variable(written.span);
+                    }
+                }
+                ast::TypeKind::Named { args, .. } => self.class_variables(a, args),
+                ast::TypeKind::Function {
+                    return_type,
+                    type_params,
+                    parameters,
+                } => {
+                    self.class_variables_in_bounds(a, type_params);
+                    self.class_variables(a, return_type.as_slice());
+                    self.class_variables_in_parameters(a, parameters);
+                }
+                ast::TypeKind::Record { positional, named } => {
+                    self.class_variables(a, positional);
+                    for (_, x) in named.iter() {
+                        self.class_variables(a, &[*x]);
+                    }
+                }
+                ast::TypeKind::Void => {}
+            }
+        }
+    }
+
+    fn class_variables_in_bounds(&mut self, a: &ast::Ast, parameters: &[ast::TypeParameter]) {
+        for p in parameters {
+            self.class_variables(a, p.bound.as_slice());
+        }
+    }
+
+    fn class_variables_in_parameters(&mut self, a: &ast::Ast, parameters: &[ast::Parameter]) {
+        for p in parameters {
+            self.class_variables_in_bounds(a, &p.function_type_params);
+            self.class_variables(a, p.ty.as_slice());
+            if let Some(inner) = &p.function_parameters {
+                self.class_variables_in_parameters(a, inner);
+            }
+        }
+    }
+
+    fn of_a_class(&self, p: crate::table::TypeParamId) -> bool {
+        use dartforge_elements::model::ClassKind;
+        match self.m.table.param(p).owner {
+            crate::table::TypeParamOwner::Class(k) => {
+                self.m.program.class(k).kind != ClassKind::ExtensionType
+            }
+            _ => false,
+        }
+    }
+
+    /// Reports the type variable of a class named at `span`, once.
+    fn class_variable(&mut self, span: Span) {
+        if !self.class_variables_free && self.m.reported_nodes.insert((self.unit, span.start)) {
+            self.report(c::CONST_TYPE_PARAMETER, span, Vec::new());
         }
     }
 

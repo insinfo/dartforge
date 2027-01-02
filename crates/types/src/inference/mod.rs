@@ -481,8 +481,9 @@ pub struct BodyInferrer<'a> {
     ),
     /// Extension ambiguity of the last member lookup: `(name, list)`.
     pub(crate) extension_ambiguity: Option<ExtensionAmbiguity>,
-    /// The annotation being resolved is in a static method or field.
-    pub(crate) in_static_member: bool,
+    /// What the type parameters of the class or extension are in the annotation being
+    /// resolved.
+    pub(crate) declared_types: body::DeclaredTypes,
     /// The `InheritanceManager3` (the classes' interfaces), with the types of
     /// the fields inferred on demand.
     pub(crate) inheritance: crate::inheritance::InheritanceManager,
@@ -756,7 +757,7 @@ impl<'a> BodyInferrer<'a> {
             locals_as_type: HashMap::new(),
             type_container: (None, None),
             extension_ambiguity: None,
-            in_static_member: false,
+            declared_types: body::DeclaredTypes::Usable,
         }
     }
 
@@ -1374,13 +1375,22 @@ impl<'a> BodyInferrer<'a> {
         u: UnitId,
         e: ast::ExprId,
     ) -> dartforge_frontend::parents::Parent {
+        self.parents_in(u).parent(e)
+    }
+
+    /// Whether `e` is part of a constant (`Expression.inConstantContext`).
+    pub(crate) fn in_constant_context(&mut self, u: UnitId, e: ast::ExprId) -> bool {
         let program = self.program;
-        let parents = self
-            .parents
-            .entry(u)
-            .or_insert_with(|| Rc::new(crate::typed_lints::unit_parents(program, u)))
-            .clone();
-        parents.parent(e)
+        self.parents_in(u)
+            .in_constant_context(&program.unit(u).ast, e)
+    }
+
+    fn parents_in(&mut self, u: UnitId) -> Rc<dartforge_frontend::parents::Parents> {
+        let program = self.program;
+        let parents = self.parents.entry(u);
+        let parents =
+            parents.or_insert_with(|| Rc::new(crate::typed_lints::unit_parents(program, u)));
+        parents.clone()
     }
 
     pub(crate) fn warning(&mut self, msg: String, span: Span) {

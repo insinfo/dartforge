@@ -146,3 +146,18 @@ class E extends A with M { const E(); }
 class Z { static const r2 = Q(true); }
 class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const E() : null; }
 void main() { print(Z.r2.b); }
+=== every 2 3 4 5 6
+class E<X> { const E(); } typedef Q<X> = int;
+enum Cv28<T> { a<int>(); const Cv28(); final Object? v = E<T>; }
+enum Cv29<T> { a<int>(); const Cv29(); final Object? v = E<Q<T>>; }
+enum Cw45<T> { a<int>(); const Cw45(); final Object? v = 1 is Q<T>; }
+enum Cw46<T> { a<int>(); const Cw46(); final Object? v = (E<Q<T>>, 1); }
+enum Cw51<T> { a<int>.n(); const Cw51.n(); final Object? v = E<Q<T>>; }
+void main() {}
+=== accepted
+class E<X> { const E(); } typedef Q<X> = int;
+class Cv20<T> { Cv20.x(); factory Cv20([Object? o = E<Q<T>>]) { print(o); return Cv20.x(); } }
+extension type Zx09<T>(int i) { factory Zx09.f([Object? o = E<Q<T>>]) { print(o); return Zx09(1); } }
+enum Cx11<T> { a<int>(); const Cx11(); factory Cx11.f([Object? o = E<Q<T>>]) { print(o); return a as Cx11<T>; } }
+class Cx12<T> { Cx12.x(); factory Cx12.f([Object? o = E<Q<T>>]) { print(o); return Cx12.x(); } }
+void main() {}

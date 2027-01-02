@@ -2634,7 +2634,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// The recipes of the written type arguments (`<int, T>`), joined by
     /// commas (`dynamic` for what does not resolve).
     pub fn type_argument_recipes(&self, args: &[ast::TypeId]) -> super::rti::Recipe {
-        let unit_ast = &self.ctx.program.unit(self.unit_id).ast;
         let mut r = super::rti::Recipe {
             text: String::new(),
             variables: false,
@@ -2643,7 +2642,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             if i > 0 {
                 r.text.push(',');
             }
-            match self.annotation_recipe(unit_ast.ty(*a)) {
+            match self.written_recipe(*a) {
                 Some(x) => {
                     r.text.push_str(&x.text);
                     r.variables |= x.variables;
