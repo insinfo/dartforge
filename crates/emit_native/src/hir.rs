@@ -1375,6 +1375,12 @@ pub struct Module {
     /// (§13.14): `(class id, "Class.field", position)`, registered at
     /// startup with the symbolic stack trace.
     pub trace_fields: Vec<(u32, String, usize)>,
+    /// The classes that extend the `Error` of `dart:core`, whose objects keep the
+    /// trace of their first `throw` in field 0, in ascending order; those of the
+    /// SDK too. The program registers them at startup.
+    pub error_classes: Vec<u32>,
+    /// The `_StackTrace` of `dart:core`, whose objects the runtime creates.
+    pub trace_class: Option<u32>,
     /// The tear-off entries that the stack trace recognizes in the stream branches
     /// (§13.14): `(entry symbol, kind)`, kind 1 for
     /// `_StreamIterator._onData` and 2 for `_StreamController._add`.

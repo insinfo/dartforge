@@ -73,18 +73,59 @@ pub fn exception_trace_text() -> String {
         // §13.14: with no `StackTrace` requested, the addresses of the throw (empty
         // without the stack trace table).
         let returns = throw_returns();
-        return if returns.is_empty() { String::new() } else { symbolize_returns(&returns) };
+        return if returns.is_empty() {
+            String::new()
+        } else {
+            symbolize_returns(&returns)
+        };
     };
     trace_text(h).unwrap_or_default()
 }
 
+thread_local! {
+    /// The classes whose objects have the `_stackTrace` of `Error` in field 0,
+    /// in ascending order ([`dartforge_register_error_classes`]).
+    static ERROR_CLASSES: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
+    /// The `_StackTrace` of `dart:core`, if the program has it.
+    static TRACE_CLASS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+/// The classes that extend the `Error` of `dart:core` (`n` at `ids`, in
+/// ascending order) and the one of the traces that the runtime creates (0:
+/// none). The program registers them by declaration: a class that only
+/// implements `Error`, or that has the same name, has fields of its own. A new
+/// generation of the program replaces the previous ones.
+///
+/// # Safety
+/// `ids` points to `n` readable words of 32 bits.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dartforge_register_error_classes(ids: *const i32, n: i64, trace: i64) {
+    let n = usize::try_from(n).expect("invalid length");
+    // SAFETY: the function's contract.
+    let ids = if n == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(ids, n) }
+    };
+    ERROR_CLASSES.with(|classes| *classes.borrow_mut() = ids.to_vec());
+    TRACE_CLASS.with(|class| class.set(trace));
+}
+
+/// Whether the objects of class `cid` keep the trace of their first `throw`.
+fn keeps_trace(cid: i64) -> bool {
+    i32::try_from(cid)
+        .is_ok_and(|cid| ERROR_CLASSES.with(|classes| classes.borrow().binary_search(&cid).is_ok()))
+}
+
+/// The class of the traces that the runtime creates: the SDK's, in a program that
+/// registers it.
 fn stack_trace_class_id() -> i64 {
-    CLASS_NAMES.with(|map| {
-        let map = map.borrow();
-        map.iter().find(|(_, name)| *name == "_StackTrace")
-            .or_else(|| map.iter().find(|(_, name)| *name == "StackTrace"))
-            .map(|(&id, _)| id)
-    }).unwrap_or(1006)
+    let cid = TRACE_CLASS.with(std::cell::Cell::get);
+    if cid != 0 && CLASS_NAMES.with(|names| names.borrow().contains_key(&cid)) {
+        cid
+    } else {
+        1006
+    }
 }
 
 /// A `StackTrace` object with the given text (two allocations, the first rooted
@@ -104,12 +145,19 @@ fn allocate_error_with_trace(class_id: i64, mut fields: Vec<(i64, bool)>) -> i64
     with_roots(&roots, || {
         let st = dartforge_stack_trace_get();
         fields.push((st, true));
-        with_roots(&[st], || HEAP.with(|h| h.borrow_mut().new_object(class_id, &fields)))
+        with_roots(&[st], || {
+            HEAP.with(|h| h.borrow_mut().new_object(class_id, &fields))
+        })
     })
 }
 
 /// An allocated, rooted message, and the error with it and the stack trace.
-fn allocate_error_with_message(class_id: i64, message: &str, before: Vec<(i64, bool)>, after: Vec<(i64, bool)>) -> i64 {
+fn allocate_error_with_message(
+    class_id: i64,
+    message: &str,
+    before: Vec<(i64, bool)>,
+    after: Vec<(i64, bool)>,
+) -> i64 {
     let msg = error_text(message);
     with_roots(&[msg], || {
         let mut fields = before;
@@ -275,14 +323,16 @@ pub extern "C" fn dartforge_exception_throw(bits: i64, tag: u8) {
     let reference = exception_ref(value).unwrap_or(0);
     if reference != 0 {
         // The SDK from source reserves the first field of `Error` for
-        // `_stackTrace`; subclasses keep that prefix in the R7 layout. The
+        // `_stackTrace`; the classes that extend it keep that prefix in the R7
+        // layout. Like the VM (`Exceptions::Throw`), any other object, also one
+        // that implements `Error`, is thrown as it is. The
         // internal errors (ids 1000–1012) keep their own indices. The stack trace
         // is allocated WITHOUT an open mutable borrow of the heap (G6).
-        let sdk_error = CLASS_NAMES.with(|map| {
-            map.borrow().iter().find(|(_, name)| *name == "Error").map(|(&id, _)| id)
-        });
         let needs = HEAP.with(|heap| match heap.borrow().object(reference) {
-            Some(fields) if (1000..=1012).contains(&fields.class_id) && dartforge_is_subclass(fields.class_id, 1007) != 0 => {
+            Some(fields)
+                if (1000..=1012).contains(&fields.class_id)
+                    && dartforge_is_subclass(fields.class_id, 1007) != 0 =>
+            {
                 let st_idx = match fields.class_id {
                     1003 => 5,
                     1004 => 7,
@@ -291,11 +341,15 @@ pub extern "C" fn dartforge_exception_throw(bits: i64, tag: u8) {
                 // Without the stack trace field, nothing (an out-of-line body only
                 // appears on a JIT reload: production code reads the body once per
                 // object, `llvm/mod.rs`, `ajudante_do_corpo`).
-                fields.get(st_idx).is_some_and(|f| f.0 == 0).then_some(st_idx)
+                fields
+                    .get(st_idx)
+                    .is_some_and(|f| f.0 == 0)
+                    .then_some(st_idx)
             }
-            Some(fields) if sdk_error.is_some_and(|cid| dartforge_is_subclass(fields.class_id, cid) != 0) => {
-                fields.first().is_some_and(|(value_ref, _)| value_ref == 0).then_some(0)
-            }
+            Some(fields) if keeps_trace(fields.class_id) => fields
+                .first()
+                .is_some_and(|(value_ref, _)| value_ref == 0)
+                .then_some(0),
             _ => None,
         });
         if let Some(st_idx) = needs {
@@ -310,8 +364,14 @@ pub extern "C" fn dartforge_exception_throw(bits: i64, tag: u8) {
         }
     }
     if debug() {
-        let cid = if exception_ref(value).is_some() { dartforge_value_class(reference) } else { -100 };
-        let name = CLASS_NAMES.with(|m| m.borrow().get(&cid).cloned()).unwrap_or_default();
+        let cid = if exception_ref(value).is_some() {
+            dartforge_value_class(reference)
+        } else {
+            -100
+        };
+        let name = CLASS_NAMES
+            .with(|m| m.borrow().get(&cid).cloned())
+            .unwrap_or_default();
         eprintln!("[debug] throw: class {cid} {name}");
         show_trace();
     }
@@ -336,7 +396,9 @@ pub extern "C" fn dartforge_exception_clear() {
     }
     // Without an exception or a stored stack trace (the case of every `return`):
     // nothing to clear, and the heap is not touched.
-    if CONTEXT.with(|c| c.pending.get()) == 0 && CURRENT_STACK_TRACE.with(|slot| slot.borrow().is_none()) {
+    if CONTEXT.with(|c| c.pending.get()) == 0
+        && CURRENT_STACK_TRACE.with(|slot| slot.borrow().is_none())
+    {
         return;
     }
     take_exception();
@@ -359,7 +421,8 @@ fn allocate_format_exception(message: &str) -> i64 {
     with_roots(&[msg], || {
         HEAP.with(|h| {
             // FormatException
-            h.borrow_mut().new_object(1001, &[(msg, true), (0, true), (-1, false)])
+            h.borrow_mut()
+                .new_object(1001, &[(msg, true), (0, true), (-1, false)])
         })
     })
 }
@@ -369,21 +432,37 @@ fn allocate_format_exception(message: &str) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_exception_new(msg_bits: i64, is_ref: u8) -> i64 {
     HEAP.with(|h| {
-        let fields: &[crate::heap::Field] = if msg_bits == 0 && is_ref == 0 { &[] } else { &[(msg_bits, is_ref != 0)] };
+        let fields: &[crate::heap::Field] = if msg_bits == 0 && is_ref == 0 {
+            &[]
+        } else {
+            &[(msg_bits, is_ref != 0)]
+        };
         h.borrow_mut().new_object(1000, fields)
     })
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_format_exception_new(msg_handle: i64, src_handle: i64, offset: i64) -> i64 {
+pub extern "C" fn dartforge_format_exception_new(
+    msg_handle: i64,
+    src_handle: i64,
+    offset: i64,
+) -> i64 {
     if let Some(f) = helper("_dartforgeFormatError") {
         // SAFETY: registered by `dart:core` with the signature
         // `(String, Object?, int) -> Object`.
-        let g = { let dart_target: usize = f; move |a0: i64, a1: i64, a2: i64| -> i64 { dart_r3(dart_target, a0, a1, a2) } };
-        return with_roots(&[msg_handle, src_handle], || g(msg_handle, src_handle, offset));
+        let g = {
+            let dart_target: usize = f;
+            move |a0: i64, a1: i64, a2: i64| -> i64 { dart_r3(dart_target, a0, a1, a2) }
+        };
+        return with_roots(&[msg_handle, src_handle], || {
+            g(msg_handle, src_handle, offset)
+        });
     }
     HEAP.with(|h| {
-        h.borrow_mut().new_object(1001, &[(msg_handle, true), (src_handle, true), (offset, false)])
+        h.borrow_mut().new_object(
+            1001,
+            &[(msg_handle, true), (src_handle, true), (offset, false)],
+        )
     })
 }
 
@@ -391,7 +470,10 @@ pub extern "C" fn dartforge_format_exception_new(msg_handle: i64, src_handle: i6
 pub extern "C" fn dartforge_state_error_new(msg_handle: i64) -> i64 {
     if let Some(f) = helper("_dartforgeStateError") {
         // SAFETY: registered by `dart:core` with the signature `(String) -> Object`.
-        let g = { let dart_target: usize = f; move |a0: i64| -> i64 { dart_r1(dart_target, a0) } };
+        let g = {
+            let dart_target: usize = f;
+            move |a0: i64| -> i64 { dart_r1(dart_target, a0) }
+        };
         return with_roots(&[msg_handle], || g(msg_handle));
     }
     allocate_error_with_trace(1002, vec![(msg_handle, true)])
@@ -402,22 +484,57 @@ pub extern "C" fn dartforge_argument_error_new(msg_handle: i64, name_handle: i64
     if let Some(f) = helper("_dartforgeArgumentError") {
         // SAFETY: registered by `dart:core` with the signature
         // `(String?, String?) -> Object`.
-        let g = { let dart_target: usize = f; move |a0: i64, a1: i64| -> i64 { dart_r2(dart_target, a0, a1) } };
+        let g = {
+            let dart_target: usize = f;
+            move |a0: i64, a1: i64| -> i64 { dart_r2(dart_target, a0, a1) }
+        };
         return with_roots(&[msg_handle, name_handle], || g(msg_handle, name_handle));
     }
-    allocate_error_with_trace(1003, vec![(msg_handle, true), (name_handle, true), (0, false), (0, false), (0, false)])
+    allocate_error_with_trace(
+        1003,
+        vec![
+            (msg_handle, true),
+            (name_handle, true),
+            (0, false),
+            (0, false),
+            (0, false),
+        ],
+    )
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_argument_error_value(val_bits: i64, val_is_ref: u8, name_handle: i64, msg_handle: i64) -> i64 {
+pub extern "C" fn dartforge_argument_error_value(
+    val_bits: i64,
+    val_is_ref: u8,
+    name_handle: i64,
+    msg_handle: i64,
+) -> i64 {
     if let Some(f) = helper("_dartforgeArgumentErrorValue") {
         // SAFETY: registered by `dart:core` with the signature
         // `(Object?, String?, String?) -> Object`.
-        let g = { let dart_target: usize = f; move |a0: i64, a1: i64, a2: i64| -> i64 { dart_r3(dart_target, a0, a1, a2) } };
-        let value = if val_is_ref != 0 { val_bits } else { HEAP.with(|h| h.borrow_mut().box_int(val_bits)) };
-        return with_roots(&[value, name_handle, msg_handle], || g(value, name_handle, msg_handle));
+        let g = {
+            let dart_target: usize = f;
+            move |a0: i64, a1: i64, a2: i64| -> i64 { dart_r3(dart_target, a0, a1, a2) }
+        };
+        let value = if val_is_ref != 0 {
+            val_bits
+        } else {
+            HEAP.with(|h| h.borrow_mut().box_int(val_bits))
+        };
+        return with_roots(&[value, name_handle, msg_handle], || {
+            g(value, name_handle, msg_handle)
+        });
     }
-    allocate_error_with_trace(1003, vec![(msg_handle, true), (name_handle, true), (val_bits, val_is_ref != 0), (1, false), (0, false)])
+    allocate_error_with_trace(
+        1003,
+        vec![
+            (msg_handle, true),
+            (name_handle, true),
+            (val_bits, val_is_ref != 0),
+            (1, false),
+            (0, false),
+        ],
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -432,22 +549,60 @@ pub extern "C" fn dartforge_argument_error_not_null(name_handle: i64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_range_error_new(msg_handle: i64) -> i64 {
-    allocate_error_with_trace(1004, vec![(msg_handle, true), (0, false), (0, false), (0, false), (0, false), (0, false), (0, false)])
+    allocate_error_with_trace(
+        1004,
+        vec![
+            (msg_handle, true),
+            (0, false),
+            (0, false),
+            (0, false),
+            (0, false),
+            (0, false),
+            (0, false),
+        ],
+    )
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_range_error_range(val: i64, min: i64, max: i64, name_handle: i64, msg_handle: i64) -> i64 {
+pub extern "C" fn dartforge_range_error_range(
+    val: i64,
+    min: i64,
+    max: i64,
+    name_handle: i64,
+    msg_handle: i64,
+) -> i64 {
     if let Some(f) = helper("_dartforgeRangeError") {
         // SAFETY: registered by `dart:core`: `(int, int, int, String?) -> Object`.
-        let g = { let dart_target: usize = f; move |a0: i64, a1: i64, a2: i64, a3: i64| -> i64 { dart_r4(dart_target, a0, a1, a2, a3) } };
+        let g = {
+            let dart_target: usize = f;
+            move |a0: i64, a1: i64, a2: i64, a3: i64| -> i64 {
+                dart_r4(dart_target, a0, a1, a2, a3)
+            }
+        };
         let _ = msg_handle;
         return with_roots(&[name_handle], || g(val, min, max, name_handle));
     }
-    allocate_error_with_trace(1004, vec![(msg_handle, true), (name_handle, true), (val, false), (min, false), (max, false), (1, false), (1, false)])
+    allocate_error_with_trace(
+        1004,
+        vec![
+            (msg_handle, true),
+            (name_handle, true),
+            (val, false),
+            (min, false),
+            (max, false),
+            (1, false),
+            (1, false),
+        ],
+    )
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_range_error_index(index: i64, indexable_or_len: i64, name_handle: i64, msg_handle: i64) -> i64 {
+pub extern "C" fn dartforge_range_error_index(
+    index: i64,
+    indexable_or_len: i64,
+    name_handle: i64,
+    msg_handle: i64,
+) -> i64 {
     // The length is read and the borrow released BEFORE asking for the stack trace
     // (G6: the previous version called another extern with `borrow_mut` open).
     // `indexable_or_len` is a list, a string or the length itself (a raw `int`,
@@ -465,7 +620,15 @@ pub extern "C" fn dartforge_range_error_index(index: i64, indexable_or_len: i64,
     });
     allocate_error_with_trace(
         1004,
-        vec![(msg_handle, true), (name_handle, true), (index, false), (0, false), (len, false), (2, false), (1, false)],
+        vec![
+            (msg_handle, true),
+            (name_handle, true),
+            (index, false),
+            (0, false),
+            (len, false),
+            (2, false),
+            (1, false),
+        ],
     )
 }
 
@@ -473,7 +636,10 @@ pub extern "C" fn dartforge_range_error_index(index: i64, indexable_or_len: i64,
 pub extern "C" fn dartforge_unsupported_error_new(msg_handle: i64) -> i64 {
     if let Some(f) = helper("_dartforgeUnsupportedError") {
         // SAFETY: registered by `dart:core` with the signature `(String?) -> Object`.
-        let g = { let dart_target: usize = f; move |a0: i64| -> i64 { dart_r1(dart_target, a0) } };
+        let g = {
+            let dart_target: usize = f;
+            move |a0: i64| -> i64 { dart_r1(dart_target, a0) }
+        };
         return with_roots(&[msg_handle], || g(msg_handle));
     }
     allocate_error_with_trace(1005, vec![(msg_handle, true)])
@@ -488,8 +654,15 @@ pub extern "C" fn dartforge_unimplemented_error_new(msg_handle: i64) -> i64 {
 pub extern "C" fn dartforge_assertion_error_new(msg_bits: i64, is_ref: u8) -> i64 {
     if let Some(f) = helper("_dartforgeAssertionError") {
         // SAFETY: registered by `dart:core` with the signature `(Object?) -> Object`.
-        let g = { let dart_target: usize = f; move |a0: i64| -> i64 { dart_r1(dart_target, a0) } };
-        let m = if is_ref != 0 { msg_bits } else { HEAP.with(|h| h.borrow_mut().to_ref(crate::heap::Value::Int(msg_bits))) };
+        let g = {
+            let dart_target: usize = f;
+            move |a0: i64| -> i64 { dart_r1(dart_target, a0) }
+        };
+        let m = if is_ref != 0 {
+            msg_bits
+        } else {
+            HEAP.with(|h| h.borrow_mut().to_ref(crate::heap::Value::Int(msg_bits)))
+        };
         return with_roots(&[m], || g(m));
     }
     allocate_error_with_trace(1009, vec![(msg_bits, is_ref != 0)])
@@ -513,10 +686,18 @@ pub extern "C" fn dartforge_type_error_new() -> i64 {
 pub extern "C" fn dartforge_late_error_new(name: i64, code: i64) -> i64 {
     if let Some(f) = helper("_dartforgeLateError") {
         // SAFETY: helper registered by dart:_internal as (String, int) -> Object.
-        let g = { let dart_target: usize = f; move |a0: i64, a1: i64| -> i64 { dart_r2(dart_target, a0, a1) } };
+        let g = {
+            let dart_target: usize = f;
+            move |a0: i64, a1: i64| -> i64 { dart_r2(dart_target, a0, a1) }
+        };
         return with_roots(&[name], || g(name, code));
     }
-    let n = HEAP.with(|h| h.borrow().text(name).map(|t| t.to_dart_string()).unwrap_or_default());
+    let n = HEAP.with(|h| {
+        h.borrow()
+            .text(name)
+            .map(|t| t.to_dart_string())
+            .unwrap_or_default()
+    });
     let (location, message) = match code {
         0 => ("Field", "has not been initialized"),
         1 => ("Field", "has already been initialized"),
@@ -538,7 +719,10 @@ pub extern "C" fn dartforge_late_error_new(name: i64, code: i64) -> i64 {
 pub extern "C" fn dartforge_stack_overflow_error_new() -> i64 {
     if let Some(f) = helper("_dartforgeStackOverflowError") {
         // SAFETY: helper registered by dart:_internal as () -> Object.
-        let g = { let dart_target: usize = f; move || -> i64 { dart_r0(dart_target) } };
+        let g = {
+            let dart_target: usize = f;
+            move || -> i64 { dart_r0(dart_target) }
+        };
         return g();
     }
     let msg = error_text("Stack Overflow");
@@ -557,7 +741,10 @@ pub extern "C" fn dartforge_no_such_method_error_new(name: i64) -> i64 {
     if let Some(f) = helper("_dartforgeCallError") {
         // The SDK from source provides the concrete NoSuchMethodError instance.
         // The name is rooted while the Dart constructors allocate.
-        let g = { let dart_target: usize = f; move |a0: i64| -> i64 { dart_r1(dart_target, a0) } };
+        let g = {
+            let dart_target: usize = f;
+            move |a0: i64| -> i64 { dart_r1(dart_target, a0) }
+        };
         return with_roots(&[name], || g(name));
     }
     allocate_error_with_trace(1012, vec![(name, true)])
@@ -583,7 +770,9 @@ pub extern "C" fn dartforge_native_NoSuchMethodError_existingMethodSignature(
 fn field_as_ref(handle: i64, ix: usize) -> i64 {
     let field = HEAP.with(|heap| {
         let heap = heap.borrow();
-        let Some(fields) = heap.object(handle) else { return None; };
+        let Some(fields) = heap.object(handle) else {
+            return None;
+        };
         fields.get(ix)
     });
     match field {
@@ -593,13 +782,15 @@ fn field_as_ref(handle: i64, ix: usize) -> i64 {
     }
 }
 
-
 /// SDK from source: the error built by the registered Dart function `name(text)`
 /// (`identical_patch.dart`), or `None` without it.
 fn source_error_with_text(name: &str, text: &str) -> Option<i64> {
     let f = helper(name)?;
     // SAFETY: registered by `dart:core` with the signature `(String) -> Object`.
-    let g = { let dart_target: usize = f; move |a0: i64| -> i64 { dart_r1(dart_target, a0) } };
+    let g = {
+        let dart_target: usize = f;
+        move |a0: i64| -> i64 { dart_r1(dart_target, a0) }
+    };
     let t = error_text(text);
     Some(with_roots(&[t], || g(t)))
 }
@@ -647,7 +838,11 @@ pub extern "C" fn dartforge_arc_argument_error_new_owned_v1(msg: i64, name: i64)
 
 /// `ArgumentError.value(value_ref, name, msg)` under ARC, with a code owner ([`dartforge_argument_error_value`]).
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_arc_argument_error_value_owned_v1(value_ref: i64, name: i64, msg: i64) -> i64 {
+pub extern "C" fn dartforge_arc_argument_error_value_owned_v1(
+    value_ref: i64,
+    name: i64,
+    msg: i64,
+) -> i64 {
     owner_in_native_scope(|| dartforge_argument_error_value(value_ref, 1, name, msg))
 }
 
@@ -659,7 +854,13 @@ pub extern "C" fn dartforge_arc_argument_error_not_null_owned_v1(name: i64) -> i
 
 /// `RangeError.range(...)` under ARC, with a code owner ([`dartforge_range_error_range`]).
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_arc_range_error_range_owned_v1(value_ref: i64, min: i64, max: i64, name: i64, msg: i64) -> i64 {
+pub extern "C" fn dartforge_arc_range_error_range_owned_v1(
+    value_ref: i64,
+    min: i64,
+    max: i64,
+    name: i64,
+    msg: i64,
+) -> i64 {
     owner_in_native_scope(|| dartforge_range_error_range(value_ref, min, max, name, msg))
 }
 

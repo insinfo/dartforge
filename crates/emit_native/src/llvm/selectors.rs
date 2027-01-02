@@ -477,6 +477,26 @@ impl LlvmEmitter<'_> {
             body.push_str(&c);
             body.push_str(&self.trace_field_registration_calls());
         }
+        // Which objects keep the trace of a `throw` (`lower::error_classes`).
+        if !module.sdk_library {
+            let ids: Vec<String> = (module.error_classes.iter())
+                .map(|c| format!("i32 {c}"))
+                .collect();
+            writeln!(
+                self.out,
+                "@df.error_classes = private unnamed_addr constant [{} x i32] [{}]",
+                ids.len(),
+                ids.join(", ")
+            )
+            .unwrap();
+            writeln!(
+                body,
+                "  call void @dartforge_register_error_classes(ptr @df.error_classes, i64 {}, i64 {})",
+                ids.len(),
+                module.trace_class.unwrap_or(0)
+            )
+            .unwrap();
+        }
         // The program classes (and the record shapes) register their table
         // at startup. The SDK's `_StackTrace` needs it too: the runtime creates the
         // first trace directly, without going through `object_new_t`, which is the

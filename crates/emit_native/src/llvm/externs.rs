@@ -175,6 +175,16 @@ pub const EXTERNS: &[Extern] = &[
         },
     },
     Extern {
+        // The classes whose objects keep the trace of a `throw`: neither allocates
+        // on the collector heap nor throws.
+        decl: "declare void @dartforge_register_error_classes(ptr, i64, i64)",
+        effects: Effects {
+            allocates: false,
+            throws: false,
+            calls_dart: false,
+        },
+    },
+    Extern {
         // The position of a `dart:async` field that the stack trace walks
         // (§13.14): neither allocates on the collector heap nor throws.
         decl: "declare void @dartforge_register_stack_trace_field(i64, ptr, i64, i64)",

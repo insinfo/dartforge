@@ -367,6 +367,7 @@ fn ownership_table(manifest: &std::path::Path, names: &[String], present: &[Stri
             ("u64:scalar", false) => ("u64", "ParamMode::Scalar"),
             ("i1:scalar", false) => ("bool", "ParamMode::ScalarI1"),
             ("words:native", false) => ("*const usize", "ParamMode::NativeAddress"),
+            ("ints:native", false) => ("*const i32", "ParamMode::NativeAddress"),
             ("stats:native", false) => ("*mut u64", "ParamMode::NativeAddress"),
             ("atomic:native", false) => (
                 "*const std::sync::atomic::AtomicI64",

@@ -870,6 +870,7 @@ dartforge_register_argument_name	bytes:native,i64:scalar	void:scalar	0	1	pending
 dartforge_register_cids	ptr:native,i64:scalar	void:scalar	0	1	pending
 dartforge_register_class_name	i64:native,bytes:native,i64:scalar	void:scalar	0	1	pending
 dartforge_register_classes	bytes:native,i64:scalar	void:scalar	0	1	pending
+dartforge_register_error_classes	ints:native,i64:scalar,i64:native	void:scalar	0	0	normal
 dartforge_register_helper	bytes:native,i64:scalar,usize:native	void:scalar	0	1	pending
 dartforge_register_image	bytes:native,bytes:native	void:scalar	0	0	normal
 dartforge_register_instantiation	bytes:native	void:scalar	0	0	normal

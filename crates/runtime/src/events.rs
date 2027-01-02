@@ -824,12 +824,20 @@ fn fire_timer(call: extern "C" fn(i64) -> i64, (deadline, seq, id): (i64, i64, i
 }
 
 /// `_trySetStackTrace(error, stackTrace)` (the VM's `Error_trySetStackTrace`):
-/// writes the stack trace into an `Error` that does not have one yet. Program
-/// and source errors keep the stack trace in their own layout (the source's
-/// `Error`, P5); the runtime's (ids 1000–1012) already receive it at `throw`.
-/// Until `Error` comes from source, there is nothing to write.
+/// writes the stack trace into an object that extends `Error` and does not have
+/// one yet. The runtime's own errors (ids 1000–1012) receive theirs at `throw`.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_Error_trySetStackTrace(_error: i64, _trace: i64) {}
+pub extern "C" fn dartforge_native_Error_trySetStackTrace(error: i64, trace: i64) {
+    HEAP.with(|heap| {
+        let mut heap = heap.borrow_mut();
+        let missing = heap.object(error).is_some_and(|o| {
+            keeps_trace(o.class_id) && o.first().is_some_and(|(bits, _)| bits == 0)
+        });
+        if missing {
+            heap.set_field(error, 0, trace, true);
+        }
+    });
+}
 
 #[cfg(test)]
 mod tests_event_loop_reentry {

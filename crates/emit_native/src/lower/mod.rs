@@ -351,6 +351,31 @@ fn trace_fields(ctx: &Context, module: &mut Module) {
     }
 }
 
+/// The classes that inherit the field `_stackTrace` of the `Error` of `dart:core`
+/// (the VM's `LookupStackTraceField`, `runtime/vm/exceptions.cc`), and that of the
+/// traces. By declaration: implementing `Error`, or a class of the program with the
+/// same name, gives no such field.
+fn error_classes(ctx: &Context, module: &mut Module) {
+    module.trace_class = (ctx.sdk_class("core", "_StackTrace")).and_then(|c| ctx.class_id_of(c));
+    let Some(error) = ctx.sdk_class("core", "Error") else {
+        return;
+    };
+    let first = members::layout(ctx, error).first().copied();
+    if first.is_none_or(|v| ctx.symbol_name(ctx.program.variable(v).name) != "_stackTrace") {
+        return;
+    }
+    let superclass = |c: &dartforge_elements::model::ClassId| ctx.program.class(*c).supertype_class;
+    for (i, _) in ctx.program.classes.iter().enumerate() {
+        let c = dartforge_elements::model::ClassId(i as u32);
+        if std::iter::successors(Some(c), superclass).any(|c| c == error)
+            && let Some(id) = ctx.class_id_of(c)
+        {
+            module.error_classes.push(id);
+        }
+    }
+    module.error_classes.sort_unstable();
+}
+
 /// The tear-off entries of the stream branches of the stack trace (§13.14) that this
 /// module defined: `_StreamIterator._onData` (the `await for`) and
 /// `_StreamController._add` (the `yield*`).
@@ -511,6 +536,9 @@ fn register_program_classes(ctx: &Context, module: &mut Module) {
 
 fn lower_classes_and_functions(ctx: &Context, mut module: Module) -> Module {
     trace_fields(ctx, &mut module);
+    if !ctx.sdk_library {
+        error_classes(ctx, &mut module);
+    }
     register_program_classes(ctx, &mut module);
 
     // 2. User functions
