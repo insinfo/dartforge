@@ -387,25 +387,30 @@ impl<'s, 'i> Parser<'s, 'i> {
         }
         self.enter_below(self.expression_depth, MAX_NESTED)?;
         self.expression_depth += 1;
-        let result = self.parse_expression_inner(true);
+        let result = self.parse_expression_inner(true, false);
         self.expression_depth -= 1;
         self.leave();
         result
     }
 
     /// The right-hand side of an assignment, which is part of the same
-    /// expression for [`MAX_NESTED`].
+    /// expression for [`MAX_NESTED`], and so is the operand of a `throw` there: the
+    /// parser of Dart 3.6.2 does not count it, and that of 3.14.5 does.
     fn parse_assigned_value(&mut self, allow_cascade: bool) -> PResult<ExprId> {
         self.enter()?;
-        let result = self.parse_expression_inner(allow_cascade);
+        let result = self.parse_expression_inner(allow_cascade, true);
         self.leave();
         result
     }
 
-    fn parse_expression_inner(&mut self, allow_cascade: bool) -> PResult<ExprId> {
+    /// `assigned` says that it was not counted ([`Self::parse_assigned_value`]).
+    fn parse_expression_inner(&mut self, allow_cascade: bool, assigned: bool) -> PResult<ExprId> {
         let start = self.span();
         if self.eat_kw(Keyword::Throw) {
-            let value = self.parse_expression_ex(allow_cascade)?;
+            let value = match assigned {
+                true => self.parse_assigned_value(allow_cascade)?,
+                false => self.parse_expression_ex(allow_cascade)?,
+            };
             return Ok(self.push(start, ExprKind::Throw(value)));
         }
         if self.eat_kw(Keyword::Rethrow) {
@@ -3300,6 +3305,10 @@ mod tests {
             assert!(accepted(&format!("[{}1]", "if (t) ".repeat(1500))));
             assert!(accepted(&format!("{}1", "() => ".repeat(500))));
             assert!(!accepted(&format!("{}1", "() => ".repeat(501))));
+            // `a = throw throw 1` is a valid program of any depth for Dart 3.6.2.
+            assert!(accepted(&format!("a = {}1", "throw ".repeat(1500))));
+            assert!(accepted(&format!("{}1", "throw ".repeat(500))));
+            assert!(!accepted(&format!("{}1", "throw ".repeat(501))));
         };
         let thread = std::thread::Builder::new().stack_size(1 << 30);
         thread.spawn(run).unwrap().join().unwrap();
