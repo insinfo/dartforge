@@ -1730,9 +1730,10 @@ const TAKE_ADDRESSES: &[&str] = &[
 
 static VERIFY: AtomicBool = AtomicBool::new(cfg!(debug_assertions));
 
-/// Makes the emitter look for a [`lost_address`] in each function, as debug
-/// builds and `DARTFORGE_HIR_VERIFY=1` do. The differential harness calls it
-/// before the first program.
+/// Makes the optimizer check what each pass leaves (`optimize/verify.rs`), and the
+/// emitter look for a [`lost_address`] in each function, as debug builds and
+/// `DARTFORGE_HIR_VERIFY=1` do. The differential harness calls it before the first
+/// program.
 pub fn verify_addresses() {
     VERIFY.store(true, Ordering::Relaxed);
 }

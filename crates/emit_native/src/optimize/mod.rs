@@ -43,9 +43,11 @@ pub(crate) mod shared_exits;
 mod string_lengths;
 #[cfg(test)]
 mod tests;
+pub(crate) mod verify;
 
 use crate::hir::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use verify::Entries::{All, Reached};
 
 /// Remove proven unreachable CFG edges before collecting symbol/selector roots.
 /// This performs no inlining, ownership insertion, or exception-table lowering.
@@ -66,25 +68,36 @@ pub(crate) fn specialize_constants(module: &mut Module, requested_table_exceptio
     if disabled() {
         return 0;
     }
-    let propagated = constant_args::propagate(module);
+    let mut watch = verify::Watch::start(module, "the pruning");
+    let none = HashSet::new();
+    let mut run = |name, pass: fn(&mut Module) -> usize| {
+        verify::module_pass(&mut watch, module, (name, All), &none, pass)
+    };
+    let propagated = run("constant_args", constant_args::propagate);
     if requested_table_exceptions {
         return propagated;
     }
-    let specialized = constant_specialize::rewrite(module);
-    propagated + specialized + primitive_clamp::rewrite(module)
+    let specialized = run("constant_specialize", constant_specialize::rewrite);
+    propagated + specialized + run("primitive_clamp", primitive_clamp::rewrite)
 }
 
 fn prune_constant_cfg(module: &mut Module) {
+    let watch = verify::Watch::start(module, "the lowering");
+    let none = HashSet::new();
     for function in &mut module.functions {
-        loop {
-            let mut changed = representation_constants::propagate_literals(function);
-            changed |= constant_args::fold_string_equality(function);
-            changed |= simplify::fold_constants(function);
-            changed |= simplify::remove_unreachable(function);
-            if !changed {
-                break;
+        let name = ("the constant branches", All);
+        let watch = watch.as_ref().filter(|_| valid(function));
+        verify::pass(watch, function, name, &none, |function| {
+            loop {
+                let mut changed = representation_constants::propagate_literals(function);
+                changed |= constant_args::fold_string_equality(function);
+                changed |= simplify::fold_constants(function);
+                changed |= simplify::remove_unreachable(function);
+                if !changed {
+                    break;
+                }
             }
-        }
+        });
     }
 }
 
@@ -100,9 +113,11 @@ pub(crate) fn prepare_for_emission(module: &mut Module, arc_memory: bool, by_tab
     optimize(module);
     if by_tables {
         let plan = tables::prepare(module);
+        verify::after(module, "tables (the landing pads)");
         // The insertion/verification of ownership is expected to happen here, over
         // the prepared exceptional CFG, before publishing LLVM tables.
         tables::materialize(module, plan);
+        verify::after(module, "tables (the exits)");
     }
 }
 
@@ -234,18 +249,24 @@ pub fn optimize(module: &mut Module) {
         stack_need::mark(module);
         return;
     }
+    let mut watch = verify::Watch::start(module, "the lowering or the pruning");
+    let none = HashSet::new();
     in_parallel(&mut module.functions, &|f| {
-        mem2reg::promote(f);
+        let name = ("mem2reg", Reached);
+        verify::pass(watch.as_ref(), f, name, &none, mem2reg::promote);
         false
     });
-    physical_devirtualize::rewrite_getters(module);
+    let name = ("physical_devirtualize", Reached);
+    let rewrite = physical_devirtualize::rewrite_getters;
+    verify::module_pass(&mut watch, module, name, &none, rewrite);
     // After the passes that add functions and direct calls, and before the first one
     // that drops the check after a call.
     stack_need::mark(module);
     for _ in 0..3 {
         let do_not_throw = effects::do_not_throw(module);
         in_parallel(&mut module.functions, &|f| {
-            clear(f, &do_not_throw);
+            let clear = |f: &mut Function| clear(f, &do_not_throw);
+            verify::pass(watch.as_ref(), f, ("clear", All), &do_not_throw, clear);
             false
         });
         // The cleanup may free SSA IDs that the next copies reuse.
@@ -273,6 +294,7 @@ pub fn optimize(module: &mut Module) {
                 )
             })
             .collect();
+        let bodies = watch.as_ref().map(|w| w.bodies(&copies, &do_not_throw));
         // Cleanup may remove an allocation and a later copy may reuse its ID.
         // Only certificates still bound to the original allocation survive.
         module.async_frame_layouts.retain(|(owner, site, _, size)| {
@@ -309,15 +331,20 @@ pub fn optimize(module: &mut Module) {
         let changed = in_parallel(&mut module.functions, &|f| {
             let mut sites = origins.get(&f.symbol).cloned().unwrap_or_default();
             let mut frames = frame_sources.get(&f.symbol).cloned().unwrap_or_default();
-            let changed = inline::inlining_with_metadata(
-                f,
-                &copies,
-                origins,
-                &mut sites,
-                &frame_sources,
-                &mut frames,
-                &call_sites,
-            );
+            let watch = watch.as_ref();
+            let watched = watch.zip(bodies.as_ref());
+            let replaced = verify::inlining(watched, f, &do_not_throw, |f| {
+                inline::inlining_with_metadata(
+                    f,
+                    &copies,
+                    origins,
+                    &mut sites,
+                    &frame_sources,
+                    &mut frames,
+                    &call_sites,
+                )
+            });
+            let changed = !replaced.is_empty();
             if arc_memory && !sites.is_empty() {
                 updated.lock().unwrap().insert(f.symbol.clone(), sites);
             }
@@ -330,8 +357,11 @@ pub fn optimize(module: &mut Module) {
             // The inlined body of a direct local function leaves the local that
             // it received by address with only `Load`/`Store`: promotable.
             if changed {
-                mem2reg::promote(f);
-                clear(f, &do_not_throw);
+                let name = ("mem2reg after inlining", Reached);
+                verify::pass(watch, f, name, &do_not_throw, mem2reg::promote);
+                let clear = |f: &mut Function| clear(f, &do_not_throw);
+                let name = ("clear after inlining", All);
+                verify::pass(watch, f, name, &do_not_throw, clear);
             }
             changed
         });
@@ -354,22 +384,35 @@ pub fn optimize(module: &mut Module) {
     }
     let do_not_throw = effects::do_not_throw(module);
     in_parallel(&mut module.functions, &|f| {
-        if escape::replace_objects(f) {
-            mem2reg::promote(f);
-            clear(f, &do_not_throw);
+        let (watch, quiet) = (watch.as_ref(), &do_not_throw);
+        if verify::pass(watch, f, ("escape", All), quiet, escape::replace_objects) {
+            let name = ("mem2reg after escape", Reached);
+            verify::pass(watch, f, name, quiet, mem2reg::promote);
+            let clear = |f: &mut Function| clear(f, quiet);
+            verify::pass(watch, f, ("clear after escape", All), quiet, clear);
         }
         false
     });
-    scalar_coalesce::rewrite(module);
-    checked_double_roundtrip::rewrite(module);
-    string_lengths::rewrite(module);
+    let mut run = |name, pass: fn(&mut Module) -> usize| {
+        verify::module_pass(&mut watch, module, (name, All), &do_not_throw, pass)
+    };
+    run("scalar_coalesce", scalar_coalesce::rewrite);
+    run(
+        "checked_double_roundtrip",
+        checked_double_roundtrip::rewrite,
+    );
+    run("string_lengths", string_lengths::rewrite);
     // Inlining and representation folding can expose literal class queries.
     // Fixed registration facts prove only the negative cases; the usual cleanup
     // removes their unreachable branches before tables or ownership plans exist.
-    if arc::fold_fixed_subtype_tests(module) {
+    let name = ("fold_fixed_subtype_tests", All);
+    let fold = arc::fold_fixed_subtype_tests;
+    if verify::module_pass(&mut watch, module, name, &do_not_throw, fold) {
         let do_not_throw = effects::do_not_throw(module);
         in_parallel(&mut module.functions, &|f| {
-            clear(f, &do_not_throw);
+            let clear = |f: &mut Function| clear(f, &do_not_throw);
+            let name = ("clear after fold_fixed_subtype_tests", All);
+            verify::pass(watch.as_ref(), f, name, &do_not_throw, clear);
             false
         });
     }

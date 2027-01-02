@@ -124,8 +124,8 @@ pub fn copyable_with_policy(f: &Function, policy: Option<InlinePolicy>) -> bool 
         })
 }
 
-/// Copies, in `func`, the calls to functions of `copies` (with whether the function
-/// may throw). Returns whether anything changed.
+/// Copies, in `func`, the functions of `copies` (with whether the function may throw) in
+/// place of their calls. Returns whether anything changed.
 #[cfg(test)]
 pub(super) fn inlining_with_origins(
     func: &mut Function,
@@ -133,7 +133,7 @@ pub(super) fn inlining_with_origins(
     sources: &HashMap<String, HashMap<ValueId, crate::optimize::arc::analysis::model::ArcSite>>,
     sites: &mut HashMap<ValueId, crate::optimize::arc::analysis::model::ArcSite>,
 ) -> bool {
-    inlining_with_metadata(
+    !inlining_with_metadata(
         func,
         copies,
         sources,
@@ -142,6 +142,7 @@ pub(super) fn inlining_with_origins(
         &mut HashMap::new(),
         &HashMap::new(),
     )
+    .is_empty()
 }
 
 /// Remaps frame-site certificates with exactly the SSA substitution used by
@@ -151,6 +152,8 @@ pub(super) fn inlining_with_origins(
 /// (`optimize::static_call_sites`); empty means unknown, which only keeps a
 /// callee above [`ARM_BODY_LIMIT`] out of the arms of a devirtualization
 /// `switch`. The copies stop at [`growth_ceiling`] of the original size.
+///
+/// The result is the calls that it replaced, with the function that each one called.
 pub(super) fn inlining_with_metadata(
     func: &mut Function,
     copies: &HashMap<String, (Function, bool)>,
@@ -159,11 +162,10 @@ pub(super) fn inlining_with_metadata(
     frame_sources: &HashMap<String, HashMap<ValueId, (String, usize)>>,
     frames: &mut HashMap<ValueId, (String, usize)>,
     call_sites: &HashMap<String, usize>,
-) -> bool {
-    let mut changed = false;
+) -> Vec<(ValueId, String)> {
+    let mut replaced = Vec::new();
     let ceiling = growth_ceiling(size(func)).min(CALLER_LIMIT);
-    let mut copied = 0;
-    while copied < COPIES_CEILING && size(func) < ceiling {
+    while replaced.len() < COPIES_CEILING && size(func) < ceiling {
         let types = function_types(func);
         let arms = devirtualization_arms(func);
         let room = ceiling - size(func);
@@ -210,6 +212,10 @@ pub(super) fn inlining_with_metadata(
                 })
         });
         let Some((bi, ii)) = found else { break };
+        if let (call, Instruction::CallStatic { symbol, .. }, _) = &func.blocks[bi].instructions[ii]
+        {
+            replaced.push((*call, symbol.clone()));
+        }
         copy(
             func,
             (bi, ii),
@@ -219,10 +225,8 @@ pub(super) fn inlining_with_metadata(
             frame_sources,
             frames,
         );
-        changed = true;
-        copied += 1;
     }
-    changed
+    replaced
 }
 
 fn copy(
@@ -570,15 +574,16 @@ mod frame_site_tests {
             HashMap::from([(ValueId(0), (body.clone(), 6))]),
         )]);
         let mut frames = HashMap::new();
-        assert!(inlining_with_metadata(
+        let replaced = inlining_with_metadata(
             &mut caller,
             &copies,
             &HashMap::new(),
             &mut HashMap::new(),
             &sources,
             &mut frames,
-            &HashMap::new()
-        ));
+            &HashMap::new(),
+        );
+        assert_eq!(replaced.len(), 2);
         assert_eq!(frames.len(), 2);
         assert!(
             !frames.contains_key(&ValueId(0)),

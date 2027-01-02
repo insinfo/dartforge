@@ -918,14 +918,20 @@ fn emit_ir_internal(
     if prune && !std::env::var("DARTFORGE_NO_HIR_PRUNING").is_ok_and(|v| v == "1") {
         let t_prune = Instant::now();
         optimize::prepare_for_pruning(&mut hir_module);
-        if let Some(e) = prune_program_hir(
-            &mut hir_module,
-            options.optimize,
-            &sdk_dir,
-            flags,
-            environment.as_deref(),
-            options.timings,
-        )? && options.timings
+        let prune_program = |module: &mut hir::Module| {
+            optimize::verify::around(module, "the pruning", |module| {
+                prune_program_hir(
+                    module,
+                    options.optimize,
+                    &sdk_dir,
+                    flags,
+                    environment.as_deref(),
+                    options.timings,
+                )
+            })
+        };
+        if let Some(e) = prune_program(&mut hir_module)?
+            && options.timings
         {
             eprintln!(
                 "  HIR pruning: {} of {} functions, {} of {} pairs, {} FFI signatures, {} reachability rounds ({:?})",
@@ -945,14 +951,7 @@ fn emit_ir_internal(
         if optimize::specialize_constants(&mut hir_module, table_exceptions) > 0 {
             // New bodies and folded branches change reachability. Reuse the
             // same SDK summaries before computing effect or escape facts.
-            prune_program_hir(
-                &mut hir_module,
-                options.optimize,
-                &sdk_dir,
-                flags,
-                environment.as_deref(),
-                options.timings,
-            )?;
+            prune_program(&mut hir_module)?;
         }
     }
     // 2b. HIR optimization (inlining, scalar replacement: `optimize/`).
@@ -1039,6 +1038,7 @@ fn emit_ir_internal(
         && !std::env::var("DARTFORGE_SHARED_EXITS").is_ok_and(|v| v == "0")
     {
         let removed = optimize::shared_exits::share_exits_in(&mut hir_module);
+        optimize::verify::after(&hir_module, "shared_exits");
         if options.timings {
             eprintln!("  Shared exits: {removed} return blocks joined");
         }
