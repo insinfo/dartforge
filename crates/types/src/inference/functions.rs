@@ -2865,39 +2865,7 @@ fn function_literal(
             flow_inside.capture(id);
         }
     }
-    if cx.written_in_body.is_none() {
-        let a = &inf.program.unit(cx.unit).ast;
-        cx.written_in_body = Some(match cx.root {
-            // The whole member, including writes to its own parameters (R-FLU-07
-            // rule 2; `base ??= const {}` and then the closure).
-            super::body::Root::Function(f) => {
-                statements::separately_written_names(inf, cx.unit, &a.function(f).body)
-            }
-            super::body::Root::Constructor(m) => match &a.member(m).kind {
-                ast::MemberKind::Constructor(c) => {
-                    statements::separately_written_names(inf, cx.unit, &c.body)
-                }
-                _ => Default::default(),
-            },
-            super::body::Root::Nothing => Default::default(),
-        });
-    }
-    // `functionExpression_begin`: `conservativeJoin(anywhere.written,
-    // anywhere.captured)`: a write anywhere in the member loses the
-    // promotions inside the literal but stays promotable; a write inside
-    // some literal of the member (before or after this one) is captured and
-    // does not promote (R-FLU-07 rule 2).
-    let (outside, inside) = cx.written_in_body.clone().unwrap_or_default();
-    for e in outside.iter() {
-        if let Some(id) = statements::write_local(cx, *e) {
-            flow_inside.conservative_join(&[id], &[]);
-        }
-    }
-    for e in inside.iter() {
-        if let Some(id) = statements::write_local(cx, *e) {
-            flow_inside.conservative_join(&[], &[id]);
-        }
-    }
+    statements::forget_written_anywhere(inf, cx, &mut flow_inside);
     // Only a write to a variable from outside the function is a capture:
     // that of its own parameters and locals (a declaration found in its scan)
     // is not.

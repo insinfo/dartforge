@@ -126,6 +126,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
             exits.extend(tgt.breaks);
             let base = cx.flow.clone();
             cx.flow = inf.join_all(cx, &base, &exits);
+            inf.inherit_tested(&mut cx.flow, &base);
             cx.flow.unsplit(around);
         }
         StmtKind::DoWhile { body, condition } => {
@@ -302,7 +303,9 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
             }
             let mut exits = vec![ff];
             exits.extend(tgt.breaks);
+            let body_end = cx.flow.clone();
             cx.flow = inf.join_all(cx, &base, &exits);
+            inf.inherit_tested(&mut cx.flow, &body_end);
             cx.flow.unsplit(around);
             // Without updates, the analyzer's `updaters.last` throws and the dead code
             // verifier does not go on into the body: the fragment stays open to its
@@ -794,6 +797,10 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
             before.unsplit(around);
             if let Some(fin) = finally_ {
                 let mut f = inf.join(cx, &after_catches, &before);
+                // With `catch` clauses, what comes before the `finally` is the whole
+                // `try`/`catch`: what they write counts too.
+                let (writes, captured) =
+                    writes_in(inf, cx, &[Part::Stmt(*body), Part::Catches(catches)]);
                 f.conservative_join(&writes, &captured);
                 let finally_start = f.clone();
                 cx.flow = f;
@@ -822,6 +829,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
                 cx.at_end = at_end;
                 infer_statement(inf, cx, *body);
             } else {
+                let splits = cx.flow.splits;
                 let around = cx.flow.split();
                 cx.jumps.push(JumpTarget {
                     labels: ls,
@@ -834,6 +842,10 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
                 cx.at_end = true;
                 infer_statement(inf, cx, *body);
                 let tgt = cx.jumps.pop().unwrap();
+                // The front end drops a label that no jump names.
+                if inf.table.for_compile && tgt.breaks.is_empty() && cx.flow.splits == splits + 1 {
+                    cx.flow.splits = splits;
+                }
                 let mut exits = vec![cx.flow.clone()];
                 exits.extend(tgt.breaks);
                 let base = cx.flow.clone();
@@ -1386,30 +1398,7 @@ fn late_initializer(
 ) -> TypeId {
     let before = cx.flow.clone();
     let mut inside = before.clone();
-    if cx.written_in_body.is_none() {
-        let a = &inf.program.unit(cx.unit).ast;
-        cx.written_in_body = Some(match cx.root {
-            super::body::Root::Function(f) => {
-                separately_written_names(inf, cx.unit, &a.function(f).body)
-            }
-            super::body::Root::Constructor(m) => match &a.member(m).kind {
-                ast::MemberKind::Constructor(c) => separately_written_names(inf, cx.unit, &c.body),
-                _ => Default::default(),
-            },
-            super::body::Root::Nothing => Default::default(),
-        });
-    }
-    let (outside, captured) = cx.written_in_body.clone().unwrap_or_default();
-    for e in outside.iter() {
-        if let Some(id) = write_local(cx, *e) {
-            inside.conservative_join(&[id], &[]);
-        }
-    }
-    for e in captured.iter() {
-        if let Some(id) = write_local(cx, *e) {
-            inside.conservative_join(&[], &[id]);
-        }
-    }
+    forget_written_anywhere(inf, cx, &mut inside);
     cx.flow = inside;
     let t = infer(inf, cx, init, ctx);
     // What the initializer writes, syntactically.
@@ -1802,7 +1791,7 @@ pub(crate) fn for_in_header(
 }
 
 /// The type that the variable of `for (x in e)` receives: that of the local
-/// (for the CFE the promoted one, as in any other write), or the write type of
+/// (the promoted one, as in any other write), or the write type of
 /// the name, which is not read (a setter may have no getter, or one of another
 /// type). `None` for what is not a name.
 fn existing_loop_variable(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId) -> Option<TypeId> {
@@ -1812,11 +1801,7 @@ fn existing_loop_variable(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId) 
     let n = *n;
     if let Some(MemberName::Local(id)) = cx.lookup(n.sym) {
         let declared = cx.local(id).ty;
-        return Some(if inf.table.for_compile {
-            cx.flow.current_type(id, declared)
-        } else {
-            declared
-        });
+        return Some(cx.flow.current_type(id, declared));
     }
     let t = expr::name_write_type(inf, cx, e, n);
     expr::record_type(inf, cx, e, t);
@@ -2191,6 +2176,8 @@ pub(crate) enum Part<'a> {
     /// The cases of a `switch` statement, without its scrutinee (the node of
     /// `AssignedVariablesVisitor.visitSwitchStatement`).
     SwitchCases(&'a [ast::SwitchCase]),
+    /// The `catch` clauses of a `try`.
+    Catches(&'a [ast::CatchClause]),
 }
 
 /// A write: the name and the name's offset in the declaration it refers to,
@@ -2252,6 +2239,7 @@ pub(crate) fn writes_in(
             Part::Stmt(s) => v.stmt(*s, false),
             Part::Element(el) => v.element(el, false),
             Part::SwitchCases(cases) => v.cases(cases, false),
+            Part::Catches(catches) => v.catches(catches, false),
         }
     }
     let ids = |es: &[Write]| -> Vec<LocalId> {
@@ -2288,23 +2276,93 @@ pub(crate) fn names_written_in_function(
     out
 }
 
-/// Writes in a body, separated: `(outside function literals, inside
-/// literals)`, the analyzer's `assignedVariables.anywhere.written` and
-/// `.captured`.
-pub(crate) fn separately_written_names(
-    inf: &BodyInferrer<'_>,
-    unit: UnitId,
-    body: &ast::FunctionBody,
-) -> (Vec<Write>, Vec<Write>) {
-    let a = &inf.program.unit(unit).ast;
+/// `functionExpression_begin` and `lateInitializer_begin`:
+/// `conservativeJoin(anywhere.written, anywhere.captured)` over `inside`, the
+/// state where the closure or the `late` initializer starts. A variable written
+/// anywhere in the member loses its promotions there but may be promoted again;
+/// one written inside some closure of the member (before or after this one) is
+/// captured and may not (R-FLU-07 rule 2).
+pub(crate) fn forget_written_anywhere(inf: &BodyInferrer<'_>, cx: &mut Body, inside: &mut Flow) {
+    if cx.written_in_body.is_none() {
+        cx.written_in_body = Some(written_anywhere(inf, cx));
+    }
+    let Some((outside, captured)) = &cx.written_in_body else {
+        return;
+    };
+    for e in outside {
+        if let Some(id) = write_local(cx, *e) {
+            inside.conservative_join(&[id], &[]);
+        }
+    }
+    for e in captured {
+        if let Some(id) = write_local(cx, *e) {
+            inside.conservative_join(&[], &[id]);
+        }
+    }
+}
+
+/// Everything written in what `cx` infers, separated: `(outside closures, inside
+/// closures)`, the analyzer's `assignedVariables.anywhere.written` and
+/// `.captured`. That is the whole body, with the writes to the member's own
+/// parameters (`base ??= const {}` and then the closure), the initializer list
+/// of a constructor together with its body, or the initializer of a variable.
+fn written_anywhere(inf: &BodyInferrer<'_>, cx: &Body) -> (Vec<Write>, Vec<Write>) {
+    use super::body::Root;
+    let a = &inf.program.unit(cx.unit).ast;
     let mut v = Sweep::new(a);
-    v.whole = match body {
+    let span_of = |body: &ast::FunctionBody| match body {
         ast::FunctionBody::Block(s) => Some(a.stmt(*s).span),
         ast::FunctionBody::Expression(x) => Some(a.expr(*x).span),
         _ => None,
     };
-    v.body(body, false);
+    match cx.root {
+        Root::Function(f) => {
+            let body = &a.function(f).body;
+            v.whole = span_of(body);
+            v.body(body, false);
+        }
+        Root::Constructor(m) => {
+            if let ast::MemberKind::Constructor(c) = &a.member(m).kind {
+                let first = c.initializers.first().map(initializer_span);
+                let last = c.initializers.last().map(initializer_span);
+                let body = span_of(&c.body);
+                v.whole = first.or(body).zip(body.or(last)).map(|(x, y)| Span {
+                    start: x.start,
+                    end: y.end,
+                });
+                for i in c.initializers.iter() {
+                    v.initializer(i);
+                }
+                let of_list = (v.outside.len(), v.inside.len());
+                v.body(&c.body, false);
+                // `x` is the parameter `this.x` in the list, and the field in the body.
+                let field = |w: &Write| {
+                    w.declared.is_none()
+                        && (c.parameters.iter().filter(|p| p.this_ || p.super_))
+                            .any(|p| p.name.is_some_and(|n| n.sym == w.name))
+                };
+                for (writes, of_list) in [(&mut v.outside, of_list.0), (&mut v.inside, of_list.1)] {
+                    let of_body = writes.split_off(of_list);
+                    writes.extend(of_body.into_iter().filter(|w| !field(w)));
+                }
+            }
+        }
+        Root::Initializer(e) => {
+            v.whole = Some(a.expr(e).span);
+            v.expr(e, false);
+        }
+        Root::Nothing => {}
+    }
     (v.outside, v.inside)
+}
+
+fn initializer_span(i: &ast::Initializer) -> Span {
+    match i {
+        ast::Initializer::Field { span, .. }
+        | ast::Initializer::Super { span, .. }
+        | ast::Initializer::Redirect { span, .. }
+        | ast::Initializer::Assert { span, .. } => *span,
+    }
 }
 
 /// Syntactic scan of the writes, with the lexical scopes declared inside the
@@ -2375,6 +2433,27 @@ impl<'a> Sweep<'a> {
         }
     }
 
+    /// An entry of a constructor's initializer list.
+    fn initializer(&mut self, i: &ast::Initializer) {
+        match i {
+            ast::Initializer::Field { value, .. } => self.expr(*value, false),
+            ast::Initializer::Super { arguments, .. }
+            | ast::Initializer::Redirect { arguments, .. } => {
+                for x in arguments.args.iter() {
+                    self.expr(x.value, false);
+                }
+            }
+            ast::Initializer::Assert {
+                condition, message, ..
+            } => {
+                self.expr(*condition, false);
+                if let Some(m) = message {
+                    self.expr(*m, false);
+                }
+            }
+        }
+    }
+
     fn with_scope(&mut self, f: impl FnOnce(&mut Self)) {
         self.scopes.push(Vec::new());
         f(self);
@@ -2392,10 +2471,18 @@ impl<'a> Sweep<'a> {
     /// Closure or local function: what it writes counts as written in a closure;
     /// its parameters are its own declarations.
     fn function(&mut self, f: &ast::Function) {
-        self.with_scope(|v| {
-            v.closures.push(v.scopes.len() - 1);
+        self.closure(|v| {
             v.declare_parameters(f);
             v.body(&f.body, true);
+        });
+    }
+
+    /// `f` scans something that runs later, or never: a write there to a variable
+    /// declared outside of it is a capture.
+    fn closure(&mut self, f: impl FnOnce(&mut Self)) {
+        self.with_scope(|v| {
+            v.closures.push(v.scopes.len() - 1);
+            f(v);
             v.closures.pop();
         });
     }
@@ -2643,8 +2730,11 @@ impl<'a> Sweep<'a> {
 
     fn variables(&mut self, vl: &ast::VariableList, inside: bool) {
         for x in vl.variables.iter() {
-            if let Some(i) = x.initializer {
-                self.expr(i, inside);
+            match x.initializer {
+                // Evaluated at the first read (`isClosureOrLateVariableInitializer`).
+                Some(i) if vl.late => self.closure(|v| v.expr(i, true)),
+                Some(i) => self.expr(i, inside),
+                None => {}
             }
             self.declare(x.name);
         }
@@ -2653,22 +2743,38 @@ impl<'a> Sweep<'a> {
     fn for_in_target(&mut self, target: &ast::ForInTarget, inside: bool) {
         match target {
             ast::ForInTarget::Declared { name, .. } => self.declare(*name),
+            ast::ForInTarget::Pattern { pattern, .. } => self.pattern(*pattern, inside, true),
             ast::ForInTarget::Expression(x) => self.write_target(*x, inside),
-            #[allow(unreachable_patterns)]
-            _ => {}
         }
     }
 
-    /// The guards and bodies of a `switch` statement's cases.
+    /// The cases of a `switch` statement.
     fn cases(&mut self, cases: &[ast::SwitchCase], inside: bool) {
         for c in cases.iter() {
             self.with_scope(|v| {
+                if let Some(p) = c.pattern {
+                    v.pattern(p, inside, true);
+                }
                 if let Some(g) = c.guard {
                     v.expr(g, inside);
                 }
                 for x in c.body.iter() {
                     v.stmt(*x, inside);
                 }
+            });
+        }
+    }
+
+    fn catches(&mut self, catches: &[ast::CatchClause], inside: bool) {
+        for c in catches.iter() {
+            self.with_scope(|v| {
+                if let Some(n) = c.exception {
+                    v.declare(n);
+                }
+                if let Some(n) = c.stack_trace {
+                    v.declare(n);
+                }
+                v.stmt(c.body, inside);
             });
         }
     }
@@ -2767,17 +2873,7 @@ impl<'a> Sweep<'a> {
                 finally_,
             } => {
                 self.stmt(*body, inside);
-                for c in catches.iter() {
-                    self.with_scope(|v| {
-                        if let Some(n) = c.exception {
-                            v.declare(n);
-                        }
-                        if let Some(n) = c.stack_trace {
-                            v.declare(n);
-                        }
-                        v.stmt(c.body, inside);
-                    });
-                }
+                self.catches(catches, inside);
                 if let Some(f) = finally_ {
                     self.stmt(*f, inside);
                 }

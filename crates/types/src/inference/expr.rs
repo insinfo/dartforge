@@ -617,10 +617,10 @@ fn instance_without_this_error(
         // Initializer of a non-`late` instance field or of a static variable
         // (3.6.2 `error_verifier.dart:3976-4038`); enum constant arguments and
         // annotations use the same body without a root and are left out.
-        super::body::Root::Nothing if cx.variable_initializer => {
+        super::body::Root::Initializer(_) if cx.variable_initializer => {
             Some(c::IMPLICIT_THIS_REFERENCE_IN_INITIALIZER)
         }
-        super::body::Root::Nothing => None,
+        super::body::Root::Nothing | super::body::Root::Initializer(_) => None,
     }
 }
 
@@ -814,7 +814,10 @@ fn is_synthetic_name(inf: &BodyInferrer<'_>, n: ast::Name) -> bool {
 /// ignored name or `UNDEFINED_IDENTIFIER`.
 pub(crate) fn undefined_name_without_this(inf: &mut BodyInferrer<'_>, cx: &Body, n: ast::Name) {
     let text = inf.interner.resolve(n.sym).to_string();
-    let in_function = !matches!(cx.root, super::body::Root::Nothing) || !cx.functions.is_empty();
+    let in_function = matches!(
+        cx.root,
+        super::body::Root::Function(_) | super::body::Root::Constructor(_)
+    ) || !cx.functions.is_empty();
     if text == "await" && in_function {
         inf.warning_with_code(
             dartforge_diagnostics::codes::compile_time_error::UNDEFINED_IDENTIFIER_AWAIT,
@@ -3194,14 +3197,23 @@ pub(crate) fn infer_at(
             // `nullAwareAccess_end`: the join with the path that skips the
             // sections, which knows nothing of what they promote or assign.
             let around = cx.flow.split;
+            // `cascadeExpression_afterTarget`: the temporary that holds the target.
+            cx.flow.splits += 1;
             let skipped = null_aware.then(|| {
                 cx.flow.split();
                 cx.flow.clone()
             });
-            if let Some(s) = &skipped
-                && matches!(inf.table.get(r), Type::Never)
-            {
-                cx.flow = s.unreachable();
+            if *null_aware {
+                // The sections see the target itself as not null too
+                // (`x?..f(x.isEven)`).
+                if let Some(id) = promotion_target(inf, cx, *target) {
+                    let mut f = std::mem::replace(&mut cx.flow, Flow::reachable());
+                    mark_non_null(inf, cx, &mut f, id);
+                    cx.flow = f;
+                }
+                if matches!(inf.table.get(r), Type::Never) {
+                    cx.flow.set_unreachable();
+                }
             }
             let secs = sections.to_vec();
             for s in secs {
@@ -3967,6 +3979,9 @@ pub(crate) fn the_receiver(
             let mut f = std::mem::replace(&mut cx.flow, Flow::reachable());
             mark_non_null(inf, cx, &mut f, id);
             cx.flow = f;
+        }
+        if inf.is_null_type(t) {
+            cx.flow.set_unreachable();
         }
         // `promoteToNonNull` of the target (a type parameter with a nullable
         // bound becomes `T & NonNull(bnd)`, also from `T?`:
@@ -5748,7 +5763,20 @@ fn binary(
             let around = cx.flow.split();
             let mut before = cx.flow.clone();
             if let Some(id) = promotion_target(inf, cx, left) {
+                // A property first read here is only known from now on. The front
+                // end of 3.6 loses the reference of any property before this point.
+                if !inf.table.for_compile
+                    || inf
+                        .program
+                        .platform_since(dartforge_frontend::LanguageVersion::DART_3_14)
+                {
+                    before = cx.flow.clone();
+                }
                 mark_non_null(inf, cx, &mut before, id);
+            }
+            // The path that skips the right side does not exist for a `null`.
+            if inf.is_null_type(t1) {
+                before.set_unreachable();
             }
             let t2 = infer_without_implicit_call(inf, cx, right, j);
             let after = cx.flow.clone();
@@ -7195,6 +7223,9 @@ fn assignment(
                 let mut before = before;
                 if let Some(id) = local {
                     mark_non_null(inf, cx, &mut before, id);
+                }
+                if inf.is_null_type(read) {
+                    before.set_unreachable();
                 }
                 cx.flow = inf.join(cx, &before, &after);
                 cx.flow.unsplit(around);
@@ -8766,13 +8797,23 @@ pub(crate) fn factor(inf: &mut BodyInferrer<'_>, t: TypeId, s: TypeId) -> TypeId
                     bound,
                     nullable: false,
                 }),
+                // The `T` that the front end takes out of `T?` is an `Object`, and
+                // nothing else that its bound does not say: after `x is! Null`,
+                // `Object i = x` is accepted. Another nullable bound cannot be written
+                // as an intersection without losing its members, and stays `T`.
+                Type::TypeParameter { param, .. }
+                    if inf.table.for_compile
+                        && inf.table.param(param).bound == inf.core.object_nullable =>
+                {
+                    inf.non_null_promotion(t)
+                }
                 _ => inf.non_null(t),
             };
             let f = factor(inf, r, s);
             if inf.sub(n, s) {
                 f
-            } else if f == r && matches!(inf.table.get(t), Type::Intersection { .. }) {
-                // Nothing left: the promotion stays.
+            } else if f == r {
+                // Nothing was taken away.
                 t
             } else {
                 inf.nullable(f)

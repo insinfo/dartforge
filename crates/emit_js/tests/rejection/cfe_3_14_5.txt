@@ -97,3 +97,7 @@ class A { final Object? x; const A([this.x = const Q(false)]); }
 class Z { static const r2 = Q(true); }
 class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const E() : null; }
 void main() { print(Z.r2.b); }
+=== accepted
+class C { final int? _f; C(this._f);
+  void a(C k) { k._f ?? (throw 0); k._f.isEven; } }
+void main() {}

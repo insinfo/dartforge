@@ -9073,3 +9073,224 @@ class V { int Function(int)? get call => null; V get f => this; } void main() { 
 class GC { int Function(int) get call => (x) => x; } class Hold { GC f = GC(); static GC s = GC(); GC m() => GC(); } GC top = GC(); void main() { int i = Hold().f(1); print(i); }
 === accepted
 class GC { int Function(int) get call => (x) => x; } class Hold { GC f = GC(); static GC s = GC(); GC m() => GC(); } GC top = GC(); extension type X(int i) { GC get call => GC(); } void main() { int i = X(1)(1); print(i); }
+=== accepted
+import 'dart:async';
+bool c() => true;
+Null nul() => null;
+void g(Object? o) {}
+class C { final int? _f; final Object? _o; C(this._f, this._o); C? get n => null; C m(Object? a) => this; }
+void b0(Object x) { Object o() => 's'; if (x is! int) return; while (c()) { x.isEven; switch (o()) { case var x: x = 1; g(x); } } }
+void b1(Object x) { Object o() => 's'; if (x is! int) return; while (c()) { x.isEven; switch (o()) { case Object x when x != 1: x = 1; g(x); } } }
+void b2(Object x) { Object o() => 's'; if (x is! int) return; while (c()) { x.isEven; for (var (x, _) in [(o(), 1)]) { x = 1; g(x); } } }
+void b3(Object x) { Object o() => 's'; if (x is! int) return; while (c()) { x.isEven; [for (var (x, _) in [(o(), 1)]) x = 1]; } }
+void b16(Object x) { Object o() => 's'; if (x is! int) return; do { x.isEven; switch (o()) { case var x: x = 1; g(x); } } while (c()); }
+void b32(Object x) { Object o() => 's'; if (x is! int) return; for (;c();) { x.isEven; switch (o()) { case var x: x = 1; g(x); } } }
+void b48(Object x) { Object o() => 's'; if (x is! int) return; for (;c(); () { switch (o()) { case var x: x = 1; g(x); } }()) { x.isEven; } }
+void b64(Object x) { Object o() => 's'; if (x is! int) return; for (var e in [1]) { x.isEven; switch (o()) { case var x: x = 1; g(x); } } }
+void b80(Object x) { Object o() => 's'; if (x is! int) return; [for (;c();) () { x.isEven; switch (o()) { case var x: x = 1; g(x); } }()]; }
+void b96(Object x) { Object o() => 's'; if (x is! int) return; [for (var e in [1]) () { x.isEven; switch (o()) { case var x: x = 1; g(x); } }()]; }
+void b112(Object x) { Object o() => 's'; if (x is! int) return; switch (c()) { L: case true: x.isEven; continue M; M: case false: switch (o()) { case var x: x = 1; g(x); } continue L; } }
+void b128(Object x) { Object o() => 's'; if (x is! int) return; try { switch (o()) { case var x: x = 1; g(x); } } catch (e) { x.isEven; } }
+void b144(Object x) { Object o() => 's'; if (x is! int) return; try { switch (o()) { case var x: x = 1; g(x); } } finally { x.isEven; } }
+void b145(Object x) { Object o() => 's'; if (x is! int) return; try { switch (o()) { case Object x when x != 1: x = 1; g(x); } } finally { x.isEven; } }
+void b146(Object x) { Object o() => 's'; if (x is! int) return; try { for (var (x, _) in [(o(), 1)]) { x = 1; g(x); } } finally { x.isEven; } }
+void b147(Object x) { Object o() => 's'; if (x is! int) return; try { [for (var (x, _) in [(o(), 1)]) x = 1]; } finally { x.isEven; } }
+void b176(Object x) { Object o() => 's'; if (x is! int) return; try { switch (o()) { case var x: x = 1; g(x); } } catch (e) { g(0); } finally { x.isEven; } }
+void b192(Object x) { Object o() => 's'; if (x is! int) return; var k = () { x.isEven; }; switch (o()) { case var x: x = 1; g(x); } k(); }
+void b193(Object x) { Object o() => 's'; if (x is! int) return; var k = () { x.isEven; }; switch (o()) { case Object x when x != 1: x = 1; g(x); } k(); }
+void b194(Object x) { Object o() => 's'; if (x is! int) return; var k = () { x.isEven; }; for (var (x, _) in [(o(), 1)]) { x = 1; g(x); } k(); }
+void b195(Object x) { Object o() => 's'; if (x is! int) return; var k = () { x.isEven; }; [for (var (x, _) in [(o(), 1)]) x = 1]; k(); }
+void b208(Object x) { Object o() => 's'; if (x is! int) return; late var k = x.isEven; switch (o()) { case var x: x = 1; g(x); } g(k); }
+void b209(Object x) { Object o() => 's'; if (x is! int) return; late var k = x.isEven; switch (o()) { case Object x when x != 1: x = 1; g(x); } g(k); }
+void b210(Object x) { Object o() => 's'; if (x is! int) return; late var k = x.isEven; for (var (x, _) in [(o(), 1)]) { x = 1; g(x); } g(k); }
+void b211(Object x) { Object o() => 's'; if (x is! int) return; late var k = x.isEven; [for (var (x, _) in [(o(), 1)]) x = 1]; g(k); }
+void d0(int? o, Object o2, List<int>? l) { int? x = o; g([for (; x == null;) x = 5]); x.isEven; }
+void d1(int? o, Object o2, List<int>? l) { int? x = o; g([for (; x == null || c();) x = 5]); x.isEven; }
+void d5(int? o, Object o2, List<int>? l) { int? x = o; g({for (; x == null;) 1: x = 5}); x.isEven; }
+void d6(int? o, Object o2, List<int>? l) { int? x = o; g(<int?>{for (; x == null;) x = 5}); x.isEven; }
+void d10(int? o, Object o2, List<int>? l) { int? x = o; g([if (c()) for (; x == null;) x = 5 else ...[x = 3]]); x.isEven; }
+void d13(int? o, Object o2, List<int>? l) { Object x = o2; while (c()) { if (x is int) g(0); x = 's'; } x = 3; x.isEven; }
+void d14(int? o, Object o2, List<int>? l) { Object x = o2; for (; c();) { if (x is int) g(0); x = 's'; } x = 3; x.isEven; }
+void d16(int? o, Object o2, List<int>? l) { Object x = o2; for (; c(); x is int ? g(0) : g(1)) { } x = 3; x.isEven; }
+void d19(int? o, Object o2, List<int>? l) { Object x = o2; while (c()) { if (x is int) g(0); return; } x = 3; x.isEven; }
+void d20(int? o, Object o2, List<int>? l) { Object x = o2; while (c()) { if (x is int) continue; return; } x = 3; x.isEven; }
+void d21(int? o, Object o2, List<int>? l) { Object x = o2; for (; c();) { if (x is int) continue; return; } x = 3; x.isEven; }
+void d23(int? o, Object o2, List<int>? l) { Object x = o2; g([for (; c();) x is int ? 1 : 2]); x = 3; x.isEven; }
+void d25(int? o, Object o2, List<int>? l) { Object x = o2; if (x is! num) return; while (c()) { if (x is int) g(0); } x = 3; x.isEven; }
+void d34(int? o, Object o2, List<int>? l) { int? x = o; x?..compareTo(x.isEven ? 1 : 2); }
+void d35(int? o, Object o2, List<int>? l) { int? x = o; x?..compareTo(1)..compareTo(x.isEven ? 1 : 2); }
+void d36(int? o, Object o2, List<int>? l) { final k = C(1, 2); k._f?..compareTo(k._f.isEven ? 1 : 2); }
+void e1(int? o, Object o2, C p) { late int k; final int q; final b = c() && (q = 1) == 1; if (b) q.isEven; }
+void e2(int? o, Object o2, C p) { final int q; final b = c() || (q = 1) == 1; if (!b) q.isEven; }
+void e5(int? o, Object o2, C p) { final k = C(1, 2); final b = c() && k._f != null; if (b) k._f.isEven; }
+void e6(int? o, Object o2, C p) { final k = C(1, 2); final b = c() || k._f == null; if (!b) k._f.isEven; }
+void e8(int? o, Object o2, C p) { final b = c() && p._f != null; if (b) p._f.isEven; }
+void e9(int? o, Object o2, C p) { bool b; b = c() && p._f != null; if (b) p._f.isEven; }
+void e10(int? o, Object o2, C p) { final b = p._f is int && p._o is int; if (b) { p._f.isEven; p._o.isEven; } }
+void h13<T, N extends num, M extends num?>(Object o, T? t, N? nn, M? mm, FutureOr<int?> fo, dynamic dy) { T? x = t; if (x is! Null) { Object i = x; } }
+void h16<T, N extends num, M extends num?>(Object o, T? t, N? nn, M? mm, FutureOr<int?> fo, dynamic dy) { T? x = t; if (x is Null) return; Object i = x; }
+void h17<T, N extends num, M extends num?>(Object o, T? t, N? nn, M? mm, FutureOr<int?> fo, dynamic dy) { T? x = t; if (x is! int?) { Object i = x; } }
+void h18<T, N extends num, M extends num?>(Object o, T? t, N? nn, M? mm, FutureOr<int?> fo, dynamic dy) { T? x = t; if (x case Null _) {} else { Object i = x; } }
+void a1() { int q; nul() ?? (q = 1); g(q); }
+Null n2(Object? o) => null;
+void a2(D c) { int q; c.n ??= n2(q = 1); g(q); }
+void a3() { final int q; nul()?.foo(q = 1); q = 2; g(q); }
+void a4(Never? z) { int q; z ?? (q = 1); g(q); }
+class D { Null n; }
+void main() {}
+=== every 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36
+import 'dart:async';
+bool c() => true;
+Null nul() => null;
+void g(Object? o) {}
+class C { final int? _f; final Object? _o; C(this._f, this._o); C? get n => null; C m(Object? a) => this; }
+void a200(Object x) { Object o() => 's'; if (x is! int) return; try { g(0); } catch (e) { x = o(); rethrow; } finally { x.isEven; } }
+void a201(Object x) { Object o() => 's'; if (x is! int) return; try { g(0); } catch (e) { (x, _) = (o(), 0); rethrow; } finally { x.isEven; } }
+void a206(Object x) { Object o() => 's'; if (x is! int) return; try { g(0); } catch (e) { (() { x = o(); })(); rethrow; } finally { x.isEven; } }
+void a207(Object x) { Object o() => 's'; if (x is! int) return; try { g(0); } catch (e) { late var z = (x = o()); g(z); rethrow; } finally { x.isEven; } }
+void a211(Object x) { Object o() => 's'; if (x is! int) return; try { g(0); } catch (e) { g('${x = o()}'); rethrow; } finally { x.isEven; } }
+void h0<T, N extends num, M extends num?>(Object o, T? t, N? nn, M? mm, FutureOr<int?> fo, dynamic dy) { Object x = o; if (x is! int) return; if (x is String) { x = 'a'; x.length; } }
+void h3<T, N extends num, M extends num?>(Object o, T? t, N? nn, M? mm, FutureOr<int?> fo, dynamic dy) { Object x = o; if (x is! int) return; x as String; x = 'a'; x.length; }
+void h7<T, N extends num, M extends num?>(Object o, T? t, N? nn, M? mm, FutureOr<int?> fo, dynamic dy) { FutureOr<int?> x = fo; if (x is! Future<int?>) { if (x != null) { x = Future<int?>.value(1); x = 3; x.isEven; } } }
+void h8<T, N extends num, M extends num?>(Object o, T? t, N? nn, M? mm, FutureOr<int?> fo, dynamic dy) { FutureOr<int?> x = fo; if (x is! Future<int?>) { x!; x = Future<int?>.value(1); x = 3; x.isEven; } }
+void i5(Object o, int? oq) { Object x = o; if (x is! int) return; try { g(0); } catch (e) { x = 's'; rethrow; } finally { x.isEven; } }
+void i9(Object o, int? oq) { final int x; try { if (c()) { x = 1; throw 2; } } finally { if (c()) g(0); } x = 5; g(x); }
+void i10(Object o, int? oq) { final int x; try { if (c()) { x = 1; throw 2; } } finally { g(c() && c()); } x = 5; g(x); }
+void i11(Object o, int? oq) { final int x; try { if (c()) { x = 1; throw 2; } } finally { o.toString()?.length; } x = 5; g(x); }
+void i12(Object o, int? oq) { final int x; try { if (c()) { x = 1; throw 2; } } finally { while (c()) {} } x = 5; g(x); }
+void i16(Object o, int? oq) { final int x; try { if (c()) { x = 1; throw 2; } } finally { try { g(0); } catch (e) {} } x = 5; g(x); }
+void i20(Object o, int? oq) { final int x; try { if (c()) { x = 1; throw 2; } } finally { assert(c()); } x = 5; g(x); }
+void i39(Object o, int? oq) { Object x = o; while (c()) { if (x is int) x.isEven; late int y = (x = 's').hashCode; g(y); } }
+void i40(Object o, int? oq) { Object x = o; var h = () { if (x is int) x.isEven; }; late int y = (x = 's').hashCode; g(y); h(); }
+void i42(Object o, int? oq) { Object x = o; late final h = (x is int ? x.isEven : 0); late int y = (x = 's').hashCode; g(y); g(h); }
+void i47(Object o, int? oq) { switch (o) { case var x: if (x is! int) return; var k = () => x.isEven; x = 's'; k(); } }
+final j0 = () { int? x = 1; final r = () => x.isEven; x = null; return r(); }();
+final j2 = () { int? x = 1; final r = () { if (x != null) { x.isEven; } }; (() { x = null; })(); return r; }();
+final j3 = () { int? x = 1; late final r = x.isEven; x = null; return r; }();
+class J5 { static final j = () { int? x = 1; final r = () => x.isEven; x = null; return r(); }(); }
+class J6 { final j = () { int? x = 1; final r = () => x.isEven; x = null; return r(); }(); }
+class J7 { late final j = () { int? x = 1; final r = () => x.isEven; x = null; return r(); }(); }
+class J8 { final Object j; J8() : j = (() { int? x = 1; final r = () => x.isEven; x = null; return r(); })(); }
+class J12 { final Object j, k; J12(int? x) : j = (x == null ? 0 : (() => x.isEven)()), k = (x = null) == 1; }
+enum J16 { a; static final j = () { int? x = 1; final r = () => x.isEven; x = null; return r(); }(); }
+extension J17 on int { static final j = () { int? x = 1; final r = () => x.isEven; x = null; return r(); }(); }
+extension type J18(int i) { static final j = () { int? x = 1; final r = () => x.isEven; x = null; return r(); }(); }
+void main() {}
+=== refused 2
+class C { final int? _f; C(this._f);
+  void a(C k) { k._f ?? (throw 0); k._f.isEven; } }
+void main() {}
+=== accepted
+import 'dart:async';
+class C { final int? _f = 1; final Object? _o = 1; int? get n => 1; void m() {} int? z; }
+void g(Object? o) {}
+void this_() {}
+void A9(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { c.n; } x = 5; g(x); }
+void A12(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { void h() {} h(); } x = 5; g(x); }
+void A13(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { void h() {} } x = 5; g(x); }
+void A14(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { int h() => 1; h(); } x = 5; g(x); }
+void A19(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { [...[1]]; } x = 5; g(x); }
+void A24(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { b; } x = 5; g(x); }
+void A33(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { try { } finally { } } x = 5; g(x); }
+void A34(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { try { g(1); } finally { g(2); } } x = 5; g(x); }
+void A36(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { L: { } } x = 5; g(x); }
+void A37(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { L: g(1); } x = 5; g(x); }
+void A40(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { { } } x = 5; g(x); }
+void A41(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { { g(1); } } x = 5; g(x); }
+void A44(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { g(b is bool); } x = 5; g(x); }
+void A45(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { g(1 is int); } x = 5; g(x); }
+void A46(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { b is! bool; } x = 5; g(x); }
+void A47(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { b!; } x = 5; g(x); }
+void A48(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { b as bool; } x = 5; g(x); }
+void A49(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { b as Object; } x = 5; g(x); }
+void A50(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { !b; } x = 5; g(x); }
+void A51(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { g(!b); } x = 5; g(x); }
+void A52(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { b == b; } x = 5; g(x); }
+void A53(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { b != null; } x = 5; g(x); }
+void A54(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { g(b != null); } x = 5; g(x); }
+void A64(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { (1, 2); } x = 5; g(x); }
+void A65(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { g((a: 1)); } x = 5; g(x); }
+void A66(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { '${b}'; } x = 5; g(x); }
+void A67(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { g(() { }); } x = 5; g(x); }
+void A68(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { g(() { b; }); } x = 5; g(x); }
+void A71(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { c._f is int; } x = 5; g(x); }
+void A72(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { c._f != null; } x = 5; g(x); }
+void A75(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { c._o as Object?; } x = 5; g(x); }
+void A79(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { (b); } x = 5; g(x); }
+void A80(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { c.toString(); } x = 5; g(x); }
+void A82(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { c.z = 1; } x = 5; g(x); }
+void A84(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { this_(); } x = 5; g(x); }
+void bA5<T>(T? x, T y) { if (x is! Object) { Null l = x; g(l); } }
+void bA13<T>(T? x, T y) { if (x is! int?) { Object l = x; g(l); } }
+class bD1 { int? x; final int Function()? f; bD1(this.x) : f = (x == null ? null : () => x + 1) { x = 0; } }
+class bD2 { int? x; final int Function()? f; bD2(this.x) : f = (x == null ? null : () => x + 1) { this.x = 0; } }
+class bD3 { int? x; final int Function()? f; bD3(this.x) : f = (x == null ? null : () => x + 1) { { int x = 0; x = 1; g(x); } } }
+class bD6 { int? x; final int Function()? f; bD6(this.x) : f = (x == null ? null : () => x + 1) { () { x = 0; }(); } }
+void cA15<T extends dynamic>(T? x) { if (x is! Null) { x.foo(); } }
+void cA16<T extends dynamic>(T x) { if (x is! Null) { x.foo(); } }
+class S { S(Object? o); }
+class bD5 extends S { final int Function()? f; bD5(super.x) : f = null { } }
+void main() {}
+=== every 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61
+import 'dart:async';
+class C { final int? _f = 1; final Object? _o = 1; int? get n => 1; void m() {} int? z; }
+void g(Object? o) {}
+void this_() {}
+void A1(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { c..n..n; } x = 5; g(x); }
+void A2(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { c..n; } x = 5; g(x); }
+void A3(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { c..m(); } x = 5; g(x); }
+void A4(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { c..z = 1; } x = 5; g(x); }
+void A5(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { c.._f; } x = 5; g(x); }
+void A6(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { c..m()..m(); } x = 5; g(x); }
+void A7(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { C()..m(); } x = 5; g(x); }
+void A8(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { g(c..m()); } x = 5; g(x); }
+void A10(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { c?..m(); } x = 5; g(x); }
+void A11(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { [c..m()]; } x = 5; g(x); }
+void A15(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { final h = () => 1; h(); } x = 5; g(x); }
+void A16(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { [if (b) 1]; } x = 5; g(x); }
+void A17(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { [if (true) 1]; } x = 5; g(x); }
+void A18(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { [for (;b;) 1]; } x = 5; g(x); }
+void A20(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { [...?c.z == null ? null : [1]]; } x = 5; g(x); }
+void A21(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { b ? 1 : 2; } x = 5; g(x); }
+void A22(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { b || b; } x = 5; g(x); }
+void A23(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { b && b; } x = 5; g(x); }
+void A25(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { c.n ?? 1; } x = 5; g(x); }
+void A26(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { c.z ??= 1; } x = 5; g(x); }
+void A27(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { c.n?.abs(); } x = 5; g(x); }
+void A28(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { c?.m(); } x = 5; g(x); }
+void A29(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { switch (1) { case 1: } } x = 5; g(x); }
+void A30(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { switch (1) { default: } } x = 5; g(x); }
+void A31(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { switch (1) { } } x = 5; g(x); }
+void A32(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { g(switch (1) { _ => 1 }); } x = 5; g(x); }
+void A35(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { try { g(1); } catch (_) { } } x = 5; g(x); }
+void A38(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { L: { break L; } } x = 5; g(x); }
+void A39(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { assert(b); } x = 5; g(x); }
+void A42(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { if (b) { } } x = 5; g(x); }
+void A43(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { if (b case true) { } } x = 5; g(x); }
+void A55(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { throw 1; } x = 5; g(x); }
+void A56(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { return; } x = 5; g(x); }
+void A57(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { for (;;) { } } x = 5; g(x); }
+void A58(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { for (;;) { break; } } x = 5; g(x); }
+void A59(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { do { } while (b); } x = 5; g(x); }
+void A60(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { while (b) { } } x = 5; g(x); }
+void A61(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { while (false) { } } x = 5; g(x); }
+void A62(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { for (var i in [1]) { } } x = 5; g(x); }
+void A63(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { for (final i in [1]) g(i); } x = 5; g(x); }
+void A69(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { late int y = 1; } x = 5; g(x); }
+void A70(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { late int y; } x = 5; g(x); }
+void A73(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { c._f!; } x = 5; g(x); }
+void A74(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { c._o as int; } x = 5; g(x); }
+void A76(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { const k = 1; } x = 5; g(x); }
+void A77(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { x; } x = 5; g(x); }
+void A78(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { g(c.._f..m()); } x = 5; g(x); }
+void A81(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { b = b; } x = 5; g(x); }
+void A83(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { c.z = b ? 1 : 2; } x = 5; g(x); }
+void A86(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { (_, _) = (1, 2); } x = 5; g(x); }
+void A87(bool b, C c) { final int x; try { if (b) { x = 1; throw 2; } } finally { (b, _) = (true, 2); } x = 5; g(x); }
+void bB1() { num x = 0; if (x is int) { for (x in [1.5]) {} } }
+void bB3() { Object x = 0; if (x is int) { for (x in ['a']) {} } }
+void bB6() async { num x = 0; if (x is int) { await for (x in Stream.fromIterable([1.5])) {} } }
+void bB7() { num x = 0; if (x is int) { g([for (x in [1.5]) x]); } }
+class bD4 { final int Function()? f; bD4(int? x) : f = (x == null ? null : () => x + 1) { x = 0; } }
+void bA1<T>(T? x, T y) { if (x is Object) return; var l = [x]; l.add(y); }
+void main() {}

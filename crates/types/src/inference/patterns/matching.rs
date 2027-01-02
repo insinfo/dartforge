@@ -195,7 +195,7 @@ fn scrutinee_type(cx: &Body, r: &MatchedRef, id: LocalId) -> TypeId {
 /// Promoting never makes the flow unreachable, not even to `Never`.
 fn promote_yes(inf: &mut BodyInferrer<'_>, f: &mut Flow, id: LocalId, s: TypeId, k: TypeId) {
     let reachable = (f.reachable, f.dead_at);
-    inf.promote_tested_from(f, id, s, k, k);
+    inf.promote_from(f, id, s, k);
     (f.reachable, f.dead_at) = reachable;
 }
 
@@ -203,15 +203,9 @@ fn promote_yes(inf: &mut BodyInferrer<'_>, f: &mut Flow, id: LocalId, s: TypeId,
 /// is `Never` or the current type itself (then only the type of interest
 /// stays).
 fn promote_not(inf: &mut BodyInferrer<'_>, f: &mut Flow, id: LocalId, s: TypeId, k: TypeId) {
-    let reachable = (f.reachable, f.dead_at);
-    let fat = expr::factor(inf, s, k);
-    let target = if fat == s || matches!(inf.table.get(fat), Type::Never) {
-        s
-    } else {
-        fat
-    };
-    inf.promote_tested_from(f, id, s, target, k);
-    (f.reachable, f.dead_at) = reachable;
+    let factored = expr::factor(inf, s, k);
+    let promotes = factored != s && !matches!(inf.table.get(factored), Type::Never);
+    inf.promote_factored(f, id, promotes.then_some(factored), k);
 }
 
 /// `promoteForPattern` (`:5191-5258`): returns whether `K` covers the
@@ -275,9 +269,8 @@ fn check_null(inf: &mut BodyInferrer<'_>, cx: &mut Body) -> Option<Flow> {
     if cls == Class::NonNull {
         return None;
     }
-    let nn = inf.non_null_promotion(t);
     let mut yes = cx.flow.clone();
-    promote_yes(inf, &mut yes, r.key, t, nn);
+    inf.mark_non_nullable(&mut yes, r.key, t);
     if let Some(id) = valid_target(cx, &r) {
         let s = scrutinee_type(cx, &r, id);
         inf.mark_non_nullable(&mut yes, id, s);

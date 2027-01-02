@@ -77,7 +77,7 @@ pub(crate) struct VarModel {
 static NEXT_TICK: AtomicU64 = AtomicU64::new(1);
 
 /// Flow state at a point (`FlowModel`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct Flow {
     pub reachable: bool,
     /// When the flow became unreachable (0 while it is reachable).
@@ -85,7 +85,20 @@ pub(crate) struct Flow {
     /// The innermost split point where the flow was already unreachable (0:
     /// none), which the deaths after it exceed ([`Flow::split`]).
     pub split: u64,
+    /// How many splits the path to this point went through, and temporaries of
+    /// cascades. Each gives a new `FlowModel` in Dart, even with nothing else
+    /// changed, and the end of a `finally` looks at that
+    /// ([`BodyInferrer::attach_finally`]).
+    pub splits: u32,
     pub vars: Vec<Option<VarModel>>,
+}
+
+/// What is known is the same. The number of splits does not count.
+impl PartialEq for Flow {
+    fn eq(&self, o: &Self) -> bool {
+        (self.reachable, self.dead_at, self.split) == (o.reachable, o.dead_at, o.split)
+            && self.vars == o.vars
+    }
 }
 
 impl Flow {
@@ -94,6 +107,7 @@ impl Flow {
             reachable: true,
             dead_at: 0,
             split: 0,
+            splits: 0,
             vars: Vec::new(),
         }
     }
@@ -104,6 +118,7 @@ impl Flow {
     /// so after the split around: it needs no mark.
     pub fn split(&mut self) -> u64 {
         let around = self.split;
+        self.splits += 1;
         if !self.reachable {
             self.split = NEXT_TICK.fetch_add(1, Ordering::Relaxed);
         }
@@ -237,13 +252,15 @@ impl<'a> BodyInferrer<'a> {
     /// favored).
     pub(crate) fn join(&mut self, cx: &mut Body, a: &Flow, b: &Flow) -> Flow {
         debug_assert_eq!(a.split, b.split, "paths of different splits");
-        match (a.locally_reachable(), b.locally_reachable()) {
-            (false, true) => return b.clone(),
-            (true, false) => return a.clone(),
-            _ => {}
-        }
-        if a == b {
-            return a.clone();
+        let one = match (a.locally_reachable(), b.locally_reachable()) {
+            (false, true) => Some(b),
+            (true, false) => Some(a),
+            _ => (a == b).then_some(a),
+        };
+        if let Some(one) = one {
+            let mut r = one.clone();
+            r.splits = a.splits.max(b.splits);
+            return r;
         }
         let n = a.vars.len().min(b.vars.len());
         let mut vars = Vec::with_capacity(n);
@@ -268,6 +285,7 @@ impl<'a> BodyInferrer<'a> {
                 a.dead_at.min(b.dead_at)
             },
             split: a.split,
+            splits: a.splits.max(b.splits),
             vars,
         };
         if !rejoined.is_empty() && !cx.fields.is_empty() {
@@ -309,6 +327,9 @@ impl<'a> BodyInferrer<'a> {
     /// `before_finally`/`after_finally` those around the `finally` block. A
     /// variable the `finally` does not write keeps the `try`'s promotions with
     /// the `finally`'s rebased onto them; one it writes takes the `finally`'s.
+    /// Only a `finally` with no effect at all, not even a split, is skipped:
+    /// after any other one a variable that the `try` writes is not definitely
+    /// unassigned.
     pub(crate) fn attach_finally(
         &mut self,
         cx: &mut Body,
@@ -317,7 +338,7 @@ impl<'a> BodyInferrer<'a> {
         before_finally: &Flow,
         after_finally: &Flow,
     ) -> Flow {
-        if before_finally == after_finally {
+        if cx.same_model(before_finally, after_finally) {
             return after_try.clone();
         }
         if before_finally == before_try && before_try == after_try {
@@ -345,7 +366,7 @@ impl<'a> BodyInferrer<'a> {
                 _ => continue,
             };
             let v2 = before_finally.model(id);
-            let (chain, version) = if v2.is_none_or(|v2| v2.version == v3.version) {
+            let (chain, version) = if !v3.captured && v2.is_none_or(|v2| v2.version == v3.version) {
                 if v1.version != v3.version {
                     reapply.push((id, v1.version, v3.version));
                 }
@@ -362,12 +383,7 @@ impl<'a> BodyInferrer<'a> {
                 version,
                 history: None,
             };
-            // `_identicalOrNew`.
-            if same_model(&m, v1) {
-                m.history = v1.history.clone();
-            } else if same_model(&m, v3) {
-                m.history = v3.history.clone();
-            }
+            m.history = history_of(&m, v1, v3);
             *flow_slot(&mut result, id) = Some(m);
         }
         for (id, to, from) in reapply {
@@ -465,56 +481,28 @@ impl<'a> BodyInferrer<'a> {
         base.to_vec()
     }
 
-    /// `promote(x, T)`: promotion by a type test (`is`, `as`, `!= null`).
+    /// `promote(x, T)`: promotion by a type test (`is`, `as`).
     pub(crate) fn promote(&mut self, flow: &mut Flow, id: LocalId, declared: TypeId, t: TypeId) {
-        self.promote_tested(flow, id, declared, t, t);
-    }
-
-    /// Promotes to `t` recording `the_tested` as a type of interest (the false
-    /// branch of `x is T` tests `T` and promotes to `factor(S, T)`; the
-    /// analyzer's `_finishTypeTest`).
-    pub(crate) fn promote_tested(
-        &mut self,
-        flow: &mut Flow,
-        id: LocalId,
-        declared: TypeId,
-        t: TypeId,
-        the_tested: TypeId,
-    ) {
         let s = flow.current_type(id, declared);
-        self.promote_tested_from(flow, id, s, t, the_tested);
+        self.promote_from(flow, id, s, t);
     }
 
-    /// [`Self::promote_tested`] of a reference whose type (`_Reference._type`)
-    /// is `s`, which is not always the variable's current one.
-    pub(crate) fn promote_tested_from(
-        &mut self,
-        flow: &mut Flow,
-        id: LocalId,
-        s: TypeId,
-        t: TypeId,
-        the_tested: TypeId,
-    ) {
+    /// [`Self::promote`] of a reference whose type (`_Reference._type`) is `s`,
+    /// which is not always the variable's current one: the true branch of
+    /// `tryPromoteForTypeCheck`, or `tryPromoteForTypeCast`.
+    pub(crate) fn promote_from(&mut self, flow: &mut Flow, id: LocalId, s: TypeId, t: TypeId) {
         // Also in unreachable code: the model's `tryPromoteForTypeCheck` does
         // not look at reachability (`flow_analysis.dart`), and dead code stays
         // resolved with the promotions.
-        let Some(m) = flow.model(id).cloned() else {
-            return;
-        };
-        if m.captured {
+        if flow.model(id).is_none_or(|m| m.captured) {
             return;
         }
         // `tryPromoteForTypeCheck` (3.6.2 `flow_analysis.dart:2534-2542`):
         // `tryPromoteToType` gives `T` when `T <: S`, and only does not promote
         // when the result is the previous type itself. Mutual and different
         // subtypes (`dynamic Function()` and `void Function()`) promote.
+        // A test that does not promote records no type of interest.
         if same_type(t, s, self.table) {
-            // The same type: does not promote, but records the type of interest.
-            if !contains_type(&m.tested, the_tested, self.table)
-                && let Some(Some(mm)) = flow.vars.get_mut(id.0 as usize)
-            {
-                mm.tested.push(the_tested);
-            }
             return;
         }
         let t1 = if self.sub(t, s) {
@@ -557,17 +545,14 @@ impl<'a> BodyInferrer<'a> {
                 _ => None,
             }
         };
+        let Some(t1) = t1 else { return };
         if let Some(Some(mm)) = flow.vars.get_mut(id.0 as usize) {
-            if !contains_type(&mm.tested, the_tested, self.table) {
-                mm.tested.push(the_tested);
+            if !contains_type(&mm.tested, t, self.table) {
+                mm.tested.push(t);
             }
-            if let Some(t1) = t1 {
-                mm.chain.push(t1);
-            }
+            mm.chain.push(t1);
         }
-        if let Some(t1) = t1
-            && matches!(self.table.get(t1), Type::Never)
-        {
+        if matches!(self.table.get(t1), Type::Never) {
             flow.set_unreachable();
         }
     }
@@ -598,12 +583,15 @@ impl<'a> BodyInferrer<'a> {
         }
     }
 
-    /// `promoteToNonNull(x)`.
+    /// `tryMarkNonNullable` of a variable: a check for `null` records no type of
+    /// interest. What is known to be `null` does not go on.
     pub(crate) fn promote_non_null(&mut self, flow: &mut Flow, id: LocalId, declared: TypeId) {
         let current = flow.current_type(id, declared);
-        let nn = self.non_null_promotion(current);
-        if nn != current {
-            self.promote(flow, id, declared, nn);
+        self.mark_non_nullable(flow, id, current);
+        if matches!(self.table.get(current), Type::Null)
+            && flow.model(id).is_some_and(|m| !m.captured)
+        {
+            flow.set_unreachable();
         }
     }
 
@@ -622,6 +610,11 @@ impl<'a> BodyInferrer<'a> {
         if !m.captured && m.chain.last() != Some(&nn) {
             m.chain.push(nn);
         }
+    }
+
+    /// `_isNullType`: a value of type `t` is certainly `null`.
+    pub(crate) fn is_null_type(&mut self, t: TypeId) -> bool {
+        !self.table.is_invalid(t) && !self.is_non_nullable(t) && self.sub(t, self.core.null)
     }
 
     /// **NonNull**(`T`) for promotion (`T?` of a type variable becomes `T`).
@@ -657,44 +650,64 @@ impl<'a> BodyInferrer<'a> {
         }
     }
 
-    /// `rebaseForward` (§7.10): the promotions stored in a condition variable
-    /// apply again over the current state, for the variables that were not
-    /// written since then (same version).
+    /// `rebaseForward` (§7.10): what a condition variable stored holds again over
+    /// the current state. The promotions only do for a variable not written since
+    /// then (same version); what was tested, assigned or captured there stays so.
     pub(crate) fn reapply(&mut self, current: &Flow, stored: &Flow) -> Flow {
-        // Of two paths of the same dead code, the stored one is not an exit.
-        if !stored.reachable && (current.reachable || stored.dead_at != current.dead_at) {
-            return current.unreachable();
-        }
         let mut r = current.clone();
+        // Of two paths of the same dead code, the stored one is not an exit.
+        if !stored.reachable
+            && current.locally_reachable()
+            && (current.reachable || stored.dead_at != current.dead_at)
+        {
+            r.set_unreachable();
+        }
         for (i, g) in stored.vars.iter().enumerate() {
             let Some(g) = g else { continue };
-            let Some(Some(c)) = r.vars.get(i) else {
+            let id = LocalId(i as u32);
+            let Some(c) = r.model(id) else {
+                // A property first read in the stored state.
+                *flow_slot(&mut r, id) = Some(g.clone());
                 continue;
             };
-            if g.version != c.version || c.captured {
+            if same_model(c, g) {
                 continue;
             }
-            let mut c = c.clone();
-            let before = (c.chain.len(), c.tested.len());
-            for &t in &g.chain {
-                if !contains_type(&c.chain, t, self.table)
-                    && c.chain.last().is_none_or(|&l| self.sub(t, l))
-                {
-                    c.chain.push(t);
-                }
-            }
-            for &t in &g.tested {
-                if !contains_type(&c.tested, t, self.table) {
-                    c.tested.push(t);
-                }
-            }
-            // `_identicalOrNew`: a new model does not carry the history.
-            if (c.chain.len(), c.tested.len()) != before {
-                c.history = None;
-            }
-            r.vars[i] = Some(c);
+            let c = c.clone();
+            let captured = g.captured || c.captured;
+            let chain = if captured {
+                Vec::new()
+            } else if g.version == c.version {
+                self.rebase_promotions(&g.chain, &c.chain)
+            } else {
+                c.chain.clone()
+            };
+            let mut m = VarModel {
+                chain,
+                tested: join_tested(&g.tested, &c.tested, self.table),
+                assigned: g.assigned || c.assigned,
+                unassigned: g.unassigned && c.unassigned,
+                captured,
+                version: c.version,
+                history: None,
+            };
+            m.history = history_of(&m, g, &c);
+            r.vars[i] = Some(m);
         }
         r
+    }
+
+    /// `inheritTested`: the types tested up to the end of a loop's body are of
+    /// interest after the loop, however it was left.
+    pub(crate) fn inherit_tested(&mut self, flow: &mut Flow, body_end: &Flow) {
+        for (m, o) in flow.vars.iter_mut().zip(&body_end.vars) {
+            let (Some(m), Some(o)) = (m, o) else { continue };
+            let before = m.tested.len();
+            add_tested(&mut m.tested, &o.tested, self.table);
+            if m.tested.len() != before {
+                m.history = None;
+            }
+        }
     }
 
     /// `assign(x, T)`: demotes and applies promotion by type of interest.
@@ -882,18 +895,37 @@ fn same_model(x: &VarModel, r: &VarModel) -> bool {
         && x.version == r.version
 }
 
+/// `_identicalOrNew`: a new model has no history, and one equal to one of the
+/// two it came from is that one.
+fn history_of(m: &VarModel, first: &VarModel, second: &VarModel) -> Option<Rc<History>> {
+    [first, second]
+        .into_iter()
+        .find(|x| same_model(x, m))
+        .and_then(|x| x.history.clone())
+}
+
+/// Adds the types of `more` that are not in `tested` yet.
+fn add_tested(tested: &mut Vec<TypeId>, more: &[TypeId], table: &TypeTable) {
+    for &t in more {
+        if !contains_type(tested, t, table) {
+            tested.push(t);
+        }
+    }
+}
+
+/// `joinTested`: the union.
+fn join_tested(a: &[TypeId], b: &[TypeId], table: &TypeTable) -> Vec<TypeId> {
+    let mut r = a.to_vec();
+    add_tested(&mut r, b, table);
+    r
+}
+
 /// `joinPM`: chains by the longest common subsequence, tested types by the
 /// union. The history is only kept when the result is one of the two models
 /// (`PromotionModel.join` returns `first` or `second` unchanged).
 fn join_model(a: &VarModel, b: &VarModel, table: &TypeTable) -> VarModel {
     let mut r = join_model_without_history(a, b, table);
-    r.history = if same_model(a, &r) {
-        a.history.clone()
-    } else if same_model(b, &r) {
-        b.history.clone()
-    } else {
-        None
-    };
+    r.history = history_of(&r, a, b);
     r
 }
 
@@ -904,15 +936,9 @@ fn join_model_without_history(a: &VarModel, b: &VarModel, table: &TypeTable) -> 
         .copied()
         .filter(|&t| contains_type(&b.chain, t, table))
         .collect();
-    let mut tested = a.tested.clone();
-    for t in &b.tested {
-        if !contains_type(&tested, *t, table) {
-            tested.push(*t);
-        }
-    }
     VarModel {
         chain,
-        tested,
+        tested: join_tested(&a.tested, &b.tested, table),
         assigned: a.assigned && b.assigned,
         unassigned: a.unassigned && b.unassigned,
         captured: a.captured || b.captured,

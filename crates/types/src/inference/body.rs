@@ -286,6 +286,8 @@ pub(crate) enum Base {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Root {
     Nothing,
+    /// The initializer of a top-level variable or of a field.
+    Initializer(ast::ExprId),
     Function(ast::FunctionId),
     Constructor(ast::MemberId),
 }
@@ -422,6 +424,9 @@ impl Body {
         // Instance field initializers do not see `this` (only the `late` ones do).
         let static_ = v.static_ || (class.is_none() && extension.is_none()) || !v.late;
         let mut cx = Body::new(inf, unit, class, extension, static_);
+        if let Some((_, init)) = inf.initializer(vid) {
+            cx.root = Root::Initializer(init);
+        }
         cx.static_member = v.static_ && (class.is_some() || extension.is_some());
         cx.variable_initializer =
             (class.is_some() || extension.is_some()) && (v.static_ || !v.late);
@@ -533,6 +538,23 @@ impl Body {
             self.flow.declare(id);
             self.flow.initialize(id);
         }
+    }
+
+    /// Whether nothing between `before` and `after` gives a new `FlowModel` in Dart.
+    /// There a local function is no variable, and a property that is only read has no
+    /// state of its own.
+    pub fn same_model(&self, before: &Flow, after: &Flow) -> bool {
+        let state = |f: &Flow| (f.reachable, f.dead_at, f.split, f.splits);
+        state(before) == state(after)
+            && (0..before.vars.len().max(after.vars.len())).all(|i| {
+                let id = LocalId(i as u32);
+                match (before.model(id), after.model(id)) {
+                    (None, Some(m)) if m.chain.is_empty() && m.tested.is_empty() => {
+                        self.local_functions.contains(&id) || self.is_property(id)
+                    }
+                    (x, y) => x == y,
+                }
+            })
     }
 
     /// What is promoted at this point.

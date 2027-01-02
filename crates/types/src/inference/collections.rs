@@ -1156,22 +1156,23 @@ fn visit(
             let (writes, captured) = super::statements::writes_in(inf, cx, &parts);
             let around = cx.flow.split();
             cx.flow.conservative_join(&writes, &captured);
-            let before = cx.flow.clone();
-            if let Some(c) = condition {
-                let (vf, _ff) = expr::checked_condition(inf, cx, *c);
-                cx.flow = vf;
-            }
+            let exit = match condition {
+                Some(c) => {
+                    let (vf, ff) = expr::checked_condition(inf, cx, *c);
+                    cx.flow = vf;
+                    ff
+                }
+                // The loop never ends (an element has no `break`): what follows the
+                // element is unreachable.
+                None => cx.flow.unreachable(),
+            };
             reborrow_visit(inf, cx, body, shape, ctxs, &mut gi);
             for u2 in updates.iter() {
                 infer_free(inf, cx, *u2);
             }
-            // Without a condition the loop never ends (an element has no
-            // `break`): what follows the element is unreachable.
-            cx.flow = if condition.is_none() {
-                before.unreachable()
-            } else {
-                before
-            };
+            // `for_end`: the loop is left where the condition is false.
+            let body_end = std::mem::replace(&mut cx.flow, exit);
+            inf.inherit_tested(&mut cx.flow, &body_end);
             cx.flow.unsplit(around);
             if dead_at_start {
                 cx.dead_code = if condition.is_some() && updates.is_empty() {
