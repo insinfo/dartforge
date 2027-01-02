@@ -4521,7 +4521,8 @@ pub(crate) fn async_return_value(
 /// is `FutureOr<value>`, which instantiates nothing (UP28); the front end of
 /// the compilers converts the whole returned expression to `value` afterwards
 /// (`_AsyncContext._checkValidReturn`, 3.14.5
-/// `body_inference_context.dart`). The analyzer flattens the context and has
+/// `body_inference_context.dart`). The branches of a `?:`, `??` or `switch` have
+/// that same context, so they stay refused. The analyzer flattens the context and has
 /// instantiated it already.
 fn instantiate_async_value(
     inf: &mut BodyInferrer<'_>,
@@ -4542,7 +4543,7 @@ fn instantiate_async_value(
     {
         return expr::instantiate_implicit_call(inf, cx, inner, t, value);
     }
-    expr::convert_value(inf, cx, e, t, value)
+    expr::convert_whole(inf, cx, e, t, value)
 }
 
 /// `=> e`: the analyzer's `verifyExpressionFunctionBody`: a return (after

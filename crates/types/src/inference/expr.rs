@@ -69,8 +69,26 @@ fn index_conversion(
 }
 
 /// The conversion to a function of the value `e`, of type `t`, written where `write`
-/// is expected, when `e` was inferred in another context.
+/// is expected, when `e` was inferred in another context. Where the front end of
+/// the compilers refuses the value of a `?:`, `??` or `switch`, its branches are
+/// instantiated ([`instantiate_refused_branches`]).
 pub(crate) fn convert_value(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    e: ExprId,
+    t: TypeId,
+    write: TypeId,
+) -> TypeId {
+    let converted = convert_whole(inf, cx, e, t, write);
+    if converted != t || !inf.table.for_compile {
+        return converted;
+    }
+    instantiate_refused_branches(inf, cx, e, t, write).unwrap_or(t)
+}
+
+/// [`convert_value`] of the whole value only, as the front end of the compilers
+/// does it: no branch of `e` is instantiated. Its context is not `write`.
+pub(crate) fn convert_whole(
     inf: &mut BodyInferrer<'_>,
     cx: &Body,
     e: ExprId,
@@ -89,8 +107,6 @@ pub(crate) fn convert_value(
 /// value of the whole expression (`ensureAssignable`, 3.14.5
 /// `inference_visitor_base.dart:930`). Only a tear-off is instantiated where it is
 /// written ([`instantiate_at_node`]), and its type is no longer a generic one here.
-/// Where that conversion refuses a `?:`, `??` or `switch`, its branches are
-/// instantiated ([`instantiate_refused_branches`]).
 fn instantiate_whole(
     inf: &mut BodyInferrer<'_>,
     cx: &Body,
@@ -104,7 +120,7 @@ fn instantiate_whole(
     let inner = inside_parentheses(inf, cx, e);
     let instantiated = instantiate_in_context(inf, cx, inner, t, ctx);
     if instantiated == t {
-        return instantiate_refused_branches(inf, cx, e, t, ctx).unwrap_or(t);
+        return t;
     }
     record_through_parentheses(inf, cx, e, instantiated);
     instantiated
@@ -2504,13 +2520,12 @@ fn instantiation_without_report(
 
 /// What [`branches_in_context`] changes once every branch fits: the generic
 /// function value of a branch instantiated, `(branch, its type, the instantiated
-/// type, the type arguments)`, the new type of an expression whose branches
-/// changed, and the new awaited type of an `await` among them.
+/// type, the type arguments)`, and the new type of an expression whose branches
+/// changed.
 #[derive(Default)]
 struct BranchPlan {
     instantiated: Vec<(ExprId, TypeId, TypeId, Box<[TypeId]>)>,
     retyped: Vec<(ExprId, TypeId)>,
-    awaits: Vec<(ExprId, (TypeId, bool))>,
 }
 
 /// The language specification ("Generic Function Instantiation") instantiates by
@@ -2539,7 +2554,7 @@ fn instantiate_refused_branches(
         return None;
     }
     let mut plan = BranchPlan::default();
-    let r = branches_in_context(inf, cx, e, write, write, &mut plan)?;
+    let r = branches_in_context(inf, cx, e, write, &mut plan)?;
     if plan.instantiated.is_empty() {
         return None;
     }
@@ -2553,27 +2568,19 @@ fn instantiate_refused_branches(
     for (node, r) in plan.retyped {
         record_through_parentheses(inf, cx, node, r);
     }
-    for (node, awaited) in plan.awaits {
-        inf.body_types.units[cx.unit.0 as usize]
-            .awaits
-            .insert(node, awaited);
-    }
     Some(r)
 }
 
 /// The type that `e`, a value converted by the front end as a whole, has once its
 /// branches are instantiated by their contexts ([`instantiate_refused_branches`]),
-/// with the changes in `plan`; `None` when it still does not fit `fits`. `k` is
-/// the context that instantiates a branch, and `fits` the type the branch must
-/// have: the same, except in the operand of `await`, which may also be a future
-/// of it (the context `FutureOr<k>`, flattened for the instantiation as the
-/// analyzer does). A branch that fits as it is stays as it is.
+/// with the changes in `plan`; `None` when it still does not fit its context `k`.
+/// A branch that fits as it is stays as it is. The operand of `await` is not
+/// entered: its context is `FutureOr<k>`, which instantiates nothing (UP28).
 fn branches_in_context(
     inf: &mut BodyInferrer<'_>,
     cx: &Body,
     e: ExprId,
     k: TypeId,
-    fits: TypeId,
     plan: &mut BranchPlan,
 ) -> Option<TypeId> {
     let t = inf.body_types.units[cx.unit.0 as usize].get_type(e)?;
@@ -2583,22 +2590,22 @@ fn branches_in_context(
     );
     if generic {
         let (r, args, failures) = instantiation_without_report(inf, cx, t, k)?;
-        if !failures.is_empty() || !inf.assignable(r, fits) {
+        if !failures.is_empty() || !inf.assignable(r, k) {
             return None;
         }
         plan.instantiated.push((e, t, r, args));
         return Some(r);
     }
-    if inf.assignable(t, fits) {
+    if inf.assignable(t, k) {
         return Some(t);
     }
     let inner = inside_parentheses(inf, cx, e);
     let r = match &ast(inf, cx).expr(inner).kind {
         ExprKind::Conditional { then, else_, .. } => {
             let (then, else_) = (*then, *else_);
-            let t1 = branches_in_context(inf, cx, then, k, fits, plan)?;
-            let t2 = branches_in_context(inf, cx, else_, k, fits, plan)?;
-            upper_bound_in_context(inf, cx, t1, t2, fits)
+            let t1 = branches_in_context(inf, cx, then, k, plan)?;
+            let t2 = branches_in_context(inf, cx, else_, k, plan)?;
+            upper_bound_in_context(inf, cx, t1, t2, k)
         }
         ExprKind::Binary {
             op: BinaryOp::IfNull,
@@ -2606,18 +2613,18 @@ fn branches_in_context(
             right,
         } => {
             let (left, right) = (*left, *right);
-            let (k_q, fits_q) = (inf.nullable(k), inf.nullable(fits));
-            let t1 = branches_in_context(inf, cx, left, k_q, fits_q, plan)?;
-            let t2 = branches_in_context(inf, cx, right, k, fits, plan)?;
+            let k_q = inf.nullable(k);
+            let t1 = branches_in_context(inf, cx, left, k_q, plan)?;
+            let t2 = branches_in_context(inf, cx, right, k, plan)?;
             let nn = inf.non_null_promotion(t1);
-            upper_bound_in_context(inf, cx, nn, t2, fits)
+            upper_bound_in_context(inf, cx, nn, t2, k)
         }
         ExprKind::Switch { cases, .. } if !cases.is_empty() => {
             let mut types = Vec::with_capacity(cases.len());
             for c in cases.iter() {
-                types.push(branches_in_context(inf, cx, c.body, k, fits, plan)?);
+                types.push(branches_in_context(inf, cx, c.body, k, plan)?);
             }
-            super::patterns::switch_type(inf, cx, &types, fits)
+            super::patterns::switch_type(inf, cx, &types, k)
         }
         // `e!` and `e..m()` have the type of `e` (non-null for `!`): the
         // analyzer passes the context on to `e`.
@@ -2626,22 +2633,14 @@ fn branches_in_context(
             operand,
         } => {
             let operand = *operand;
-            let (k_q, fits_q) = (inf.nullable(k), inf.nullable(fits));
-            let t1 = branches_in_context(inf, cx, operand, k_q, fits_q, plan)?;
+            let k_q = inf.nullable(k);
+            let t1 = branches_in_context(inf, cx, operand, k_q, plan)?;
             inf.non_null_promotion(t1)
         }
-        ExprKind::Cascade { target, .. } => branches_in_context(inf, cx, *target, k, fits, plan)?,
-        ExprKind::Await(operand) => {
-            let operand = *operand;
-            let future_or = inf.future_or(fits);
-            let t1 = branches_in_context(inf, cx, operand, k, future_or, plan)?;
-            let awaited = inf.await_type(t1);
-            plan.awaits.push((inner, awaited));
-            awaited.0
-        }
+        ExprKind::Cascade { target, .. } => branches_in_context(inf, cx, *target, k, plan)?,
         _ => return None,
     };
-    if !inf.assignable(r, fits) {
+    if !inf.assignable(r, k) {
         return None;
     }
     plan.retyped.push((e, r));

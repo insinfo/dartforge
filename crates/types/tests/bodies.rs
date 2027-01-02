@@ -432,6 +432,7 @@ Future<int Function(int)> w7(Future<X Function<X>(X)> f) async => f; // refused
 Future<X Function<X>(X)> w8() async => top<int>; // refused
 Future<FutureOr<int Function(int)>> w9() async => top; // refused
 Future<int Function(int)> w10(bool b) async => b ? top : only; // refused
+Future<int Function(int)> w12(bool b) async { int Function(int) f = await (b ? top : only); return f; } // refused
 "#;
     assert_refused_lines(source, &sdk);
 }
