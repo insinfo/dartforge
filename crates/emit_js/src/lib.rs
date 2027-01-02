@@ -1674,13 +1674,20 @@ dart._lateTearoff = function _lateTearoff(context, immediateMethodTargetOrLabel,
             "  let f = obj == null || typeof obj == \"function\" && (symbol == \"caller\" || symbol == \"arguments\") && !dart.isJsInterop(obj) ? null : obj[symbol];\n",
         ),
         (
-            "dart.dcall = function dcall(f, args, named = null) {\n",
-            r#"dart.dcall = function dcall(f, args, named = null, holder) {
-  if (holder !== void 0 && typeof f == "function" && f[dart._functionRti] == null) {
-    if (named != null) args.push(named);
-    return f.apply(holder, args);
-  }
-"#,
+            "function _checkAndCall(f, ftype, obj, typeArgs, args, named, displayName) {\n",
+            "function _checkAndCall(f, ftype, obj, typeArgs, args, named, displayName, holder = obj) {\n",
+        ),
+        (
+            "    if (named != null) args.push(named);\n    return f.apply(obj, args);\n  }\n  if (dart_rti.isGenericFunctionType(ftype)) {\n",
+            "    if (named != null) args.push(named);\n    return f.apply(holder, args);\n  }\n  if (dart_rti.isGenericFunctionType(ftype)) {\n",
+        ),
+        (
+            "dart.dcall = function dcall(f, args, named = null) {\n  return dart._checkAndCall(f, null, void 0, null, args, named, f.name);\n",
+            "dart.dcall = function dcall(f, args, named = null, holder) {\n  return dart._checkAndCall(f, null, void 0, null, args, named, f.name, holder);\n",
+        ),
+        (
+            "dart.dcall = function dcall(f, args, named = null) {\n  return dart._checkAndCall(f, null, void 0, null, args, named, f._boundName || f.name);\n",
+            "dart.dcall = function dcall(f, args, named = null, holder) {\n  return dart._checkAndCall(f, null, void 0, null, args, named, f._boundName || f.name, holder);\n",
         ),
         (
             "  if (!(f instanceof Function)) {\n",

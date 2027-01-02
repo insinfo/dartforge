@@ -1151,6 +1151,11 @@ impl<'a> Ctx<'a> {
         self.filter.is_some_and(|f| f.production())
     }
 
+    /// The development profile: neither the filter of production nor its SDK.
+    pub fn development(&self) -> bool {
+        !self.production() && self.sdk.is_none()
+    }
+
     pub fn fn_state(&self, f: FunctionElementId) -> crate::filter::State {
         self.filter
             .map_or(crate::filter::State::Live, |x| x.function(f))

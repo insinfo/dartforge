@@ -313,7 +313,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
                 if matches!(self.expr(inner).kind, ExprKind::Property { .. })
                     && inner != target
-                    && (self.ctx.production() || self.reads_javascript(inner))
+                    && (!self.ctx.development() || self.reads_javascript(inner))
                 {
                     let read = Js::prim(code.to_string());
                     fjs = self.without_receiver(read);
@@ -1277,12 +1277,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         // A promoted private field (`if (_a is B) _a(x)`): the
                         // type the common inference gave the read.
                         let read = implicit_this.or(node);
+                        let mut promoted = false;
                         let mty = match read.and_then(|n| self.common_type(n)) {
                             Some(t)
                                 if !t.is_dynamic()
                                     && t != mty
                                     && self.ctx.fits_with_check(&t, &mty) =>
                             {
+                                promoted = true;
                                 t
                             }
                             _ => mty,
@@ -1291,11 +1293,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         let member = mty;
                         let bound;
                         let mty = if matches!(member, Ty::Param { .. }) {
-                            let promoted = match read {
+                            let seen = match read {
                                 Some(n) => self.receiver_ty(n, member.clone()),
                                 None => member.clone(),
                             };
-                            bound = self.ctx.resolve_param_bound(&promoted);
+                            promoted |= seen != member;
+                            bound = self.ctx.resolve_param_bound(&seen);
                             &bound
                         } else {
                             &member
@@ -1346,9 +1349,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         // `this` changes: the DDC's `dart.dsend` would also give
                         // a call that the value refuses to the `noSuchMethod` of
                         // that object, which the VM and dart2js do not (UP194).
+                        // A promoted field is read before it is called there.
                         let gives_holder = explicit
                             && dynamic_call
-                            && !self.ctx.production()
+                            && !promoted
+                            && !on_receiver
+                            && self.ctx.development()
                             && arguments.type_args.is_empty();
                         if explicit
                             && (gives_holder || !arguments.args.is_empty())
@@ -1394,9 +1400,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                 || named.as_ref().is_some_and(|a| !crate::expr::is_simple(a));
                             {
                                 let mut seq = Vec::new();
-                                let receiver = if (!reorder || receiver_keeps)
-                                    && (!gives_holder || crate::expr::is_simple(&recv.code))
-                                {
+                                // The holder is read again after the getter, which
+                                // may change the variable too.
+                                let receiver = if receiver_keeps || !(reorder || gives_holder) {
                                     recv.code.clone()
                                 } else {
                                     let r = self.temp();
