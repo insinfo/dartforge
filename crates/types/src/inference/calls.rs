@@ -1078,11 +1078,13 @@ fn invoke_value(
             // (`function_expression_invocation_resolver.dart:80-95`). A call by name
             // or property (`tValue('')`) is rewritten by `MethodInvocationResolver`,
             // which takes it to the bound (`_rewriteAsFunctionExpressionInvocation`,
-            // `resolveToBound`).
-            if matches!(
-                inf.table.get(t_nn),
-                Type::TypeParameter { .. } | Type::Intersection { .. }
-            ) && let ExprKind::Call { target, .. } = &inf.program.unit(cx.unit).ast.expr(e).kind
+            // `resolveToBound`). The CFE takes all of them to the bound.
+            if !inf.table.for_compile
+                && matches!(
+                    inf.table.get(t_nn),
+                    Type::TypeParameter { .. } | Type::Intersection { .. }
+                )
+                && let ExprKind::Call { target, .. } = &inf.program.unit(cx.unit).ast.expr(e).kind
                 && !matches!(
                     inf.program.unit(cx.unit).ast.expr(*target).kind,
                     ExprKind::Identifier(_) | ExprKind::Property { .. }
