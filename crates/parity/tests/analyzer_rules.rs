@@ -8,6 +8,8 @@ use dartforge_elements::generated::key;
 use dartforge_parity::analysis::Engine;
 use dartforge_parity::corpus::{self, Group};
 use dartforge_parity::oracle::OracleSdk;
+#[cfg(unix)]
+use dartforge_parity::oracle::without_root;
 use dartforge_parity::{Execution, filters, run_ours};
 use std::path::PathBuf;
 
@@ -2464,6 +2466,10 @@ fn directive_addresses() {
             (x.file.clone(), x.code.clone(), shown)
         })
         .collect();
+    // A record has no path of this machine.
+    for (_, _, shown) in &mut expected {
+        *shown = shown.as_deref().map(|s| without_root(s, &root));
+    }
     found.sort();
     expected.sort();
     assert_eq!(found, expected);
