@@ -119,6 +119,46 @@ fn symbol_literal_uses_sdk_class_and_canonical_constant() {
     );
 }
 
+/// A reload keeps the slots and the getters of the constants that it does not change, whatever
+/// it edits around them: another name would add slots to the globals area and compile again
+/// every function that reads the constant, at each edit.
+#[test]
+fn the_name_of_an_evaluated_constant_follows_only_what_it_reads() {
+    let program = |before: &str, a: &str| {
+        format!(
+            "{before}\nconst a = {a};\nconst b = a * 2.0;\n\
+             class K {{ final Object v; const K(this.v); }}\n\
+             void main() {{\n  print(const K(1.5 + 2.0));\n  print(const K(b > 3.0 ? 1 : 'x'));\n  \
+             print(const K(1 is F));\n}}\n"
+        )
+    };
+    let names = |source: String| -> Option<Vec<String>> {
+        let ir = ir_of(&source)?;
+        let (_, main) = ir.split_once("define void @dart_main(")?;
+        let (main, _) = main.split_once("\n}\n")?;
+        let called = |l: &str| Some(l.split_once("@dfc.")?.1.split_once(".get")?.0.to_string());
+        // One name for each: the getter can be called, or copied into `main`.
+        let mut names: Vec<String> = main.lines().filter_map(called).collect();
+        names.dedup();
+        Some(names)
+    };
+    let Some(first) = names(program("typedef F = int;", "1.0")) else {
+        return;
+    };
+    assert_eq!(first.len(), 3, "{first:?}");
+    let more = "String added() => 'more text';\nclass Added extends Object { int x = 1; }";
+    let edited = names(program(&format!("typedef F = int; {more}"), "1.0")).unwrap();
+    assert_eq!(first[..2], edited[..2]);
+    // A new class can change what a name of a type means.
+    assert_ne!(first[2], edited[2]);
+    let changed = names(program("typedef F = int;", "4.0")).unwrap();
+    assert_eq!((&first[0], &first[2]), (&changed[0], &changed[2]));
+    assert_ne!(first[1], changed[1]);
+    let typed = names(program("typedef F = String;", "1.0")).unwrap();
+    assert_eq!(first[..2], typed[..2]);
+    assert_ne!(first[2], typed[2]);
+}
+
 /// The arity error of a closure must be the real SDK class and have a
 /// `toString` usable by the program; the detailed text of the VM still varies
 /// with the name and the signature of the function.

@@ -847,3 +847,19 @@ fn cli_reloads_with_a_changed_signature() {
         "{stderr}"
     );
 }
+
+/// A constant that the program evaluates: the new text reads the new value, and a body that
+/// was waiting goes on reading its own, whatever changed what the expression means.
+#[test]
+fn cli_evaluated_constants_follow_the_edit() {
+    check_live_versions(
+        "evaluated",
+        &[
+            "v1 [K(1.5), K(1.5), K(true), K(int), K(true), K(true), K(int), [yes], \
+             K(true), K(true)]",
+            "v2 [K(3.5), K(3.5), K(false), K(String), K(false), K(false), K(String), [no], \
+             K(false), K(false)] \
+             [K(1.5), K(true), K(int), K(true), K(true), K(int), [yes], K(true), K(true)]",
+        ],
+    );
+}

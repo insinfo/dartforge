@@ -80,11 +80,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// The structural key of the constant expression `e` (`in_const`: inside
     /// a constant context, where `C(…)` and `[…]` are implicitly const).
     pub fn constant_key(&self, ast: &ast::Ast, e: ExprId, in_const: bool) -> Option<String> {
-        let mut key = self.structural_key(ast, e, in_const)?;
+        let mut key = if self.is_operation(ast, e) {
+            self.operation_key(ast, e)?
+        } else {
+            self.structural_key(ast, e, in_const)?
+        };
         // A generic function that the context instantiates, also by the name of a
         // constant that holds it, is another constant for each instantiation.
         let units = &self.ctx.bodies.units;
         if let Some(types) = units[self.unit_id.0 as usize].tearoff_instantiation(e) {
+            self.reads_a_type();
             let types: Option<Vec<String>> = types.iter().map(|&t| self.stable_type(t)).collect();
             key = format!("inst<{}>({key})", types?.join(","));
         }
@@ -186,7 +191,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let a = self.constant_key(ast, *left, true)?;
                 let b = self.constant_key(ast, *right, true)?;
                 let int = |k: &str| k.strip_prefix("i:").and_then(|v| v.parse::<i64>().ok());
-                match (op, int(&a), int(&b)) {
+                let known = match (op, int(&a), int(&b)) {
                     (ast::BinaryOp::Add, Some(x), Some(y)) => {
                         Some(format!("i:{}", x.wrapping_add(y)))
                     }
@@ -206,7 +211,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         Some(format!("s:{:?}", ta + &tb))
                     }
                     _ => None,
-                }
+                };
+                known.or_else(|| self.reads_operations().then(|| format!("({a} {op:?} {b})")))
             }
             ExprKind::Identifier(_) | ExprKind::Property { .. } | ExprKind::DotShorthand { .. } => {
                 // The tear-off of a top-level or static function is a constant
@@ -223,11 +229,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     let f = &self.ctx.program.functions[fid];
                     if f.variable.is_none()
                         && f.kind == dartforge_elements::model::FunctionKind::Function
-                        && self.ctx.bodies.units[self.unit_id.0 as usize]
-                            .tearoff_instantiation(e)
-                            .is_none()
+                        && (self.reads_operations()
+                            || self.ctx.bodies.units[self.unit_id.0 as usize]
+                                .tearoff_instantiation(e)
+                                .is_none())
                     {
-                        return Some(format!("t:{}", super::symbol_of(self.ctx, fid)));
+                        let mut key = format!("t:{}", super::symbol_of(self.ctx, fid));
+                        if self.reads_operations() {
+                            key = format!("({key} {})", self.type_in_text(e));
+                        }
+                        return Some(key);
                     }
                 }
                 let vid = match self.ctx.get_resolved(self.unit_id, e) {
@@ -515,7 +526,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// The static type in the key (`const <int>[]` and `const <String>[]` are
     /// different constants).
-    fn type_in_key(&self, e: ExprId) -> Option<String> {
+    pub(super) fn type_in_key(&self, e: ExprId) -> Option<String> {
+        self.reads_a_type();
         self.ctx.get_type(self.unit_id, e).map_or_else(
             || Some(String::new()),
             |t| self.stable_type(t).map(|s| format!("<{s}>")),
@@ -779,8 +791,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if !explicit {
             return None;
         }
-        let Some(getter) = self.constant_getter(ast, e) else {
-            return self.canonical_without_key(ast, e);
+        let getter = match self.constant_getter(ast, e) {
+            Some(getter) => getter,
+            None => match self.evaluated_key(ast, e) {
+                Some(key) => self.getter_of_key(ast, e, &key),
+                None => return self.canonical_without_key(ast, e),
+            },
         };
         Some(self.emit_call_with_check(
             Instruction::CallStatic {
@@ -792,22 +808,41 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         ))
     }
 
-    /// A `const` creation, record or collection whose key is not known here (an
-    /// argument or a condition that the key does not cover): built at each
-    /// evaluation and replaced by the canonical object with the same contents
-    /// (`dartforge_canonical_constant`), so its identity is still the VM's.
-    fn canonical_without_key(&mut self, ast: &ast::Ast, e: ExprId) -> Option<Operand> {
+    /// `e` is a `const` creation, record or collection: it makes an object.
+    fn makes_a_constant(&self, ast: &ast::Ast, e: ExprId) -> bool {
         match &ast.expr(e).kind {
             ExprKind::InstanceCreation { .. }
             | ExprKind::Record { .. }
             | ExprKind::List { .. }
-            | ExprKind::SetOrMap { .. } => {}
-            ExprKind::Call { .. }
-                if matches!(
+            | ExprKind::SetOrMap { .. } => true,
+            ExprKind::Call { .. } => {
+                matches!(
                     self.ctx.get_resolved(self.unit_id, e),
                     Some(Resolved::Constructor(_))
-                ) || self.forwarded_creation(ast, e).is_some() => {}
-            _ => return None,
+                ) || self.forwarded_creation(ast, e).is_some()
+            }
+            _ => false,
+        }
+    }
+
+    /// The key of a constant that [`Self::constant_key`] does not know, because some
+    /// argument or condition is only evaluated in the program: the operation and the keys by
+    /// value of what it reads (`value_keys.rs`). With the getter the constant goes in a
+    /// message as itself. A type with a variable would be another one in each activation.
+    fn evaluated_key(&self, ast: &ast::Ast, e: ExprId) -> Option<String> {
+        let ty = self.ctx.get_type(self.unit_id, e)?;
+        if !self.makes_a_constant(ast, e) || self.type_recipe(ty).variables {
+            return None;
+        }
+        self.key_with_operations(ast, e)
+    }
+
+    /// A constant without any key: built at each evaluation and replaced by the canonical
+    /// object with the same contents (`dartforge_canonical_constant`), so its identity is
+    /// still the VM's.
+    fn canonical_without_key(&mut self, ast: &ast::Ast, e: ExprId) -> Option<Operand> {
+        if !self.makes_a_constant(ast, e) {
+            return None;
         }
         let saved = self.constant_in_progress.replace(e);
         let saved_context = std::mem::replace(&mut self.in_const_context, true);
@@ -852,7 +887,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return None;
         }
         let key = self.constant_key(ast, e, true)?;
-        let hash = super::closures::hash_name(&key) as u64;
+        Some(self.getter_of_key(ast, e, &key))
+    }
+
+    /// The getter of the constant `e`, whose key is `key`.
+    fn getter_of_key(&mut self, ast: &ast::Ast, e: ExprId, key: &str) -> String {
+        let hash = super::closures::hash_name(key) as u64;
         let value_symbol = format!("dfc.{hash:016x}");
         let getter = format!("{value_symbol}.get");
         if !self.done_entries.contains(&getter) {
@@ -882,7 +922,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 .extend(std::mem::take(&mut g.extra_globals));
             self.absorb(g);
         }
-        Some(getter)
+        getter
     }
 
     /// Body of the getter of a canonical constant.
