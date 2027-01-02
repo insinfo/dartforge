@@ -8002,7 +8002,7 @@ typedef A<X> = E<X>;
 const dynamic d = 3;
 const Object? a = E<int>.f(d);
 void main() => print(a);
-=== every 22 23 32 33 34 37 38 39 40 41 42 43 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96
+=== every 68 69 85 87 88 89 90 91
 import 'dart:async';
 typedef F = int Function(int);
 typedef G = T Function<T>(T);
@@ -8099,6 +8099,118 @@ main() async {
   for (F v3 = c ? alias : id; d;) {}
   for (F v4 in [c ? alias : id]) {}
   f = c ? alias : d ? alias : id;
+}
+=== missed 25 26 35 36 37 40 41 42 43 44 45 46 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91
+// UP63 (sdk-wrong): the CFE refuses these lines with "A value of type 'Function' can't be
+// assigned"; the language specification instantiates each branch of generic function type
+// by its context, as `dart analyze` does. They are the lines of the `every` program above
+// that DartForge accepts.
+typedef F = int Function(int);
+typedef G = T Function<T>(T);
+T id<T>(T x) => x;
+int inc(int x) => x + 1;
+const alias = id;
+final G fin = id;
+G get getter => id;
+G g() => id;
+F? n;
+G? ng;
+F? nf = inc;
+bool c = true, d = false;
+List<G> l = [id];
+List<F> lf = [inc];
+var rec = (id,);
+Object ob = id;
+class S { T sm<T>(T x) => x; G get sg => id; final G sf = id; }
+class O extends S {
+  G fld = id; T me<T>(T x) => x; G get og => id; static const sc = id; static T st<T>(T x) => x;
+  sup() {
+    F b = c ? super.sg : id;
+    F b2 = c ? sf : id;
+  }
+}
+O o = O();
+class Cg { const Cg(); T call<T>(T x) => x; }
+class Cm { const Cm(); int call(int x) => x; }
+const cg = Cg();
+extension E on O { T xm<T>(T x) => x; G get xg => id; }
+enum En { a(id), b(alias); const En(this.f); final G f; }
+F r1() => c ? alias : id;
+Iterable<F> r6() sync* { yield c ? alias : id; }
+Stream<F> r7() async* { yield c ? alias : id; }
+h(F f, {F? k}) {}
+R build<A, R>(R Function(A) make, A v) => make(v);
+F top1 = c ? alias : id;
+const F top2 = true ? alias : id;
+const F top4 = true ? id : alias;
+class W { final F f; const W(this.f); const W.d([this.f = true ? alias : id]); }
+const w1 = W(true ? alias : id);
+class Fi { F f = c ? alias : id; }
+class Ii { F f; Ii() : f = c ? alias : id; }
+main() async {
+  T loc<T>(T x) => x;
+  final G lv = id;
+  const lc = id;
+  F f;
+  f = c ? alias : inc;
+  f = c ? alias : id;
+  f = c ? id : alias;
+  f = c ? g() : id;
+  f = c ? l[0] : id;
+  f = c ? o.fld : id;
+  f = c ? o.og : id;
+  f = c ? (alias) : id;
+  f = c ? alias! : id;
+  f = c ? (ng = alias)! : id;
+  f = c ? (ob = alias) : id;
+  f = c ? (ob = id) : inc;
+  f = c ? (ob as G) : id;
+  f = c ? await Future.value(alias) : id;
+  f = c ? (alias..hashCode) : id;
+  f = c ? (d ? alias : alias) : id;
+  f = c ? (ng ?? alias) : id;
+  f = switch (c) { true => alias, _ => id };
+  f = n ?? alias;
+  f = (c ? alias : id)..hashCode;
+  f = (c ? alias : id);
+  h(c ? alias : id);
+  h(inc, k: c ? alias : id);
+  lf = [c ? alias : id];
+  (F,) rr = (c ? alias : id,);
+  late F la = c ? alias : id;
+  f = c ? O.sc : id;
+  f = c ? o.xg : id;
+  f = c ? lv : id;
+  f = c ? lc : id;
+  f = c ? fin : id;
+  f = c ? getter : id;
+  f = c ? rec.$1 : id;
+  f = c ? En.a.f : id;
+  f = c ? (<T>(T x) => x) : inc;
+  final (F v1,) = (c ? alias : id,);
+  final F v2 = c ? alias : id;
+  for (F v3 = c ? alias : id; d;) {}
+  for (F v4 in [c ? alias : id]) {}
+  f = c ? alias : d ? alias : id;
+}
+=== every 11 12 13 14 15 16 17
+typedef F = int Function(int);
+T bounded<T extends String>(T x) => x;
+T two<T>(T x, T y) => x;
+const b = bounded;
+const t2 = two;
+bool c = true;
+F? n;
+int same(int x) => x;
+void main() {
+  F f;
+  f = c ? b : same;
+  f = c ? t2 : same;
+  f = n ?? b;
+  f = n ?? t2;
+  f = switch (c) { true => b, _ => same };
+  f = switch (c) { true => t2, _ => same };
+  f = c ? (c ? b : same) : same;
 }
 === accepted
 import 'dart:async';

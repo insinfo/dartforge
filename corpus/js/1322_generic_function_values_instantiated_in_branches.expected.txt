@@ -1,0 +1,33 @@
+variable true true 0: 20 false true true
+variable false false 0: 20 false true true
+variable, other side true true 0: 20 false true true
+variable, other side false false 0: 20 false true true
+plain function true true 0: 20 false true true
+plain function false false 0: 21 false true true
+field true true 0: 20 false false true
+field false false 0: 20 false true true
+getter true true 0: 20 false false true
+getter false false 0: 20 false true true
+final true true 0: 20 false false true
+final false false 0: 20 false true true
+parentheses true true 0: 20 false true true
+parentheses false false 0: 20 false true true
+null assertion true true 0: 20 false false true
+null assertion false false 0: 20 false true true
+cast true true 0: 20 false false true
+cast false false 0: 20 false true true
+cascade true true 0: 20 false false true
+cascade false false 0: 20 false true true
+nested, same true true 0: 20 false false true
+nested, same false false 0: 20 false true true
+nested, else true false 0: 21 false true true
+nested, else false true 0: 20 false true true
+nested, else false false 0: 20 false true true
+if null true false 0: 20 false true true
+switch true false 0: 20 false true true
+switch true false 1: 20 false false true
+switch true false 2: 20 false true true
+same: 20 false false true
+constants: 1 2 true true
+await true: 20 false false true
+await false: 20 false true true

@@ -1196,6 +1196,18 @@ pub(crate) fn switch_expression(
     if types.is_empty() {
         return inf.core.never;
     }
+    let whole = switch_type(inf, cx, &types, ctx);
+    let branches: Vec<super::expr::Branch> = (cases.iter().zip(&types))
+        .map(|(c, &t)| (c.body, t, ctx))
+        .collect();
+    super::expr::instantiate_branches(inf, cx, &branches, whole, ctx, &|inf, cx, types| {
+        switch_type(inf, cx, types, ctx)
+    })
+}
+
+/// The type of a `switch` expression whose cases have the (non-empty) `types`: their
+/// upper bound, or the context where only the cases fit it (`inference-update-3`).
+fn switch_type(inf: &mut BodyInferrer<'_>, cx: &Body, types: &[TypeId], ctx: TypeId) -> TypeId {
     let mut acc = types[0];
     for &x in &types[1..] {
         acc = inf.up(acc, x);

@@ -2243,6 +2243,26 @@ fn instantiation_in_context(
     t: TypeId,
     ctx: TypeId,
 ) -> Option<(TypeId, Box<[TypeId]>)> {
+    let (r, args, failures) = instantiation_without_report(inf, cx, t, ctx)?;
+    let sp = inf.span_expr(cx.unit, e);
+    for (the_name, suffix) in failures {
+        inf.warning_with_code(
+            dartforge_diagnostics::codes::compile_time_error::COULD_NOT_INFER,
+            sp,
+            &[&the_name, &suffix],
+        );
+    }
+    Some((r, args))
+}
+
+/// [`instantiation_in_context`] without reporting: also gives the
+/// `COULD_NOT_INFER`s, `(type parameter name, message suffix)`.
+fn instantiation_without_report(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    t: TypeId,
+    ctx: TypeId,
+) -> Option<(TypeId, Box<[TypeId]>, Vec<(String, String)>)> {
     let Type::Function {
         type_params,
         ret,
@@ -2312,15 +2332,105 @@ fn instantiation_in_context(
         .collect();
     let r = crate::constraints::instantiate_function(t, &args, &mut env);
     drop(env);
-    let sp = inf.span_expr(cx.unit, e);
-    for (the_name, suffix) in failures {
-        inf.warning_with_code(
-            dartforge_diagnostics::codes::compile_time_error::COULD_NOT_INFER,
-            sp,
-            &[&the_name, &suffix],
-        );
+    Some((r, args.into_boxed_slice(), failures))
+}
+
+/// A branch, its type and its context, for [`instantiate_branches`].
+pub(crate) type Branch = (ExprId, TypeId, TypeId);
+
+/// The language specification ("Generic Function Instantiation") instantiates by
+/// the context any expression whose type is a generic function type; the front end
+/// of the compilers, only the name of a declared function, and converts the value
+/// of a `?:`, a `??` or a `switch` expression once, as a whole
+/// (docs/BUGS-DART-UPSTREAM.md, UP63). Where that whole would be refused, because
+/// its context is a function type that is not generic and the upper bound of the
+/// branches does not fit it (`c ? alias : id`, with `alias` a variable, gives
+/// `Function`), each branch whose type is a non-nullable generic function type is
+/// instantiated by its own context, as the specification says. A program that the
+/// front end accepts keeps its meaning: `c ? alias : alias` is still one
+/// instantiation of the whole. When instantiating does not help (a bound that the
+/// context does not satisfy, another number of parameters, the `call` of an
+/// object), nothing is recorded and the assignment is refused, as by the front
+/// end. `join` gives the type of the whole from those of the branches; returns
+/// the type of the whole. Only for a backend: the analyzer instantiates every
+/// node.
+pub(crate) fn instantiate_branches(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    branches: &[Branch],
+    whole: TypeId,
+    ctx: TypeId,
+    join: &dyn Fn(&mut BodyInferrer<'_>, &Body, &[TypeId]) -> TypeId,
+) -> TypeId {
+    if !inf.table.for_compile || !refused_as_a_whole(inf, whole, ctx) {
+        return whole;
     }
-    Some((r, args.into_boxed_slice()))
+    let mut types = Vec::with_capacity(branches.len());
+    let mut instantiated = Vec::new();
+    for &(branch, t, k) in branches {
+        let generic = matches!(
+            inf.table.get(t),
+            Type::Function { type_params, nullable: false, .. } if !type_params.is_empty()
+        );
+        if !generic {
+            types.push(t);
+            continue;
+        }
+        match instantiation_without_report(inf, cx, t, k) {
+            Some((r, args, failures)) if failures.is_empty() => {
+                types.push(r);
+                instantiated.push((branch, t, r, args));
+            }
+            _ => return whole,
+        }
+    }
+    if instantiated.is_empty() {
+        return whole;
+    }
+    let joined = join(inf, cx, &types);
+    if !inf.assignable(joined, ctx) {
+        return whole;
+    }
+    for (branch, t, r, args) in instantiated {
+        let inner = inside_parentheses(inf, cx, branch);
+        let unit = &mut inf.body_types.units[cx.unit.0 as usize];
+        unit.instantiated_functions.insert(inner, t);
+        unit.tearoff_instantiations.insert(inner, args);
+        let mut e = branch;
+        record_type(inf, cx, e, r);
+        while let ExprKind::Parenthesized(i) = &ast(inf, cx).expr(e).kind {
+            e = *i;
+            record_type(inf, cx, e, r);
+        }
+    }
+    joined
+}
+
+/// The front end refuses `whole` where `ctx` is expected, and the branches could be
+/// instantiated ([`instantiate_branches`]): `ctx` is a known function type without
+/// type parameters (`FutureOr` of one instantiates nothing in the front end, UP28),
+/// and `whole`, no generic function type, does not fit it.
+fn refused_as_a_whole(inf: &mut BodyInferrer<'_>, whole: TypeId, ctx: TypeId) -> bool {
+    if inf.the_is_unknown(ctx) {
+        return false;
+    }
+    let k = inf.non_null(ctx);
+    let function = matches!(
+        inf.table.get(k),
+        Type::Function { type_params, .. } if type_params.is_empty()
+    );
+    let generic_whole = matches!(
+        inf.table.get(whole),
+        Type::Function { type_params, .. } if !type_params.is_empty()
+    );
+    if !function || generic_whole {
+        return false;
+    }
+    let known = {
+        let env = inf.env();
+        !crate::bounds::has_unknown(k, &env)
+    };
+    known && !inf.assignable(whole, ctx)
 }
 
 /// The type with which the value of type `t` that `node` computes, and that no
@@ -2858,7 +2968,15 @@ pub(crate) fn infer_at(
             let after2 = std::mem::replace(&mut cx.flow, before);
             cx.flow = inf.join(cx, &after1, &after2);
             cx.flow.unsplit(around);
-            upper_bound_in_context(inf, cx, t1, t2, ctx)
+            let whole = upper_bound_in_context(inf, cx, t1, t2, ctx);
+            instantiate_branches(
+                inf,
+                cx,
+                &[(then, t1, ctx), (else_, t2, ctx)],
+                whole,
+                ctx,
+                &|inf, cx, types| upper_bound_in_context(inf, cx, types[0], types[1], ctx),
+            )
         }
         ExprKind::Is { value, ty, negated } => {
             // `isExpression_end` only records the expression's information: in a
@@ -5573,7 +5691,18 @@ fn binary(
             cx.flow.unsplit(around);
             // `promoteToNonNull`: with `T extends C?`, `t ?? c` is a `C`.
             let nn = inf.non_null_promotion(t1);
-            upper_bound_in_context(inf, cx, nn, t2, ctx)
+            let whole = upper_bound_in_context(inf, cx, nn, t2, ctx);
+            instantiate_branches(
+                inf,
+                cx,
+                &[(left, t1, k_q), (right, t2, j)],
+                whole,
+                ctx,
+                &|inf, cx, types| {
+                    let nn = inf.non_null_promotion(types[0]);
+                    upper_bound_in_context(inf, cx, nn, types[1], ctx)
+                },
+            )
         }
         _ => {
             let u = inf.core.unknown;
