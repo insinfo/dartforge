@@ -2,7 +2,8 @@
 //! `void` and bounds of type parameters, each longer than the fixed depth it
 //! used to have. `analyze` reports what `dart analyze` 3.6.2 and 3.14.5 report
 //! on the same programs: nothing, except the nullable iterator of the chain
-//! bounded by `dynamic`, which both report.
+//! bounded by `dynamic` and the `switch` without `case false`, which both
+//! report.
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -322,6 +323,33 @@ fn long_chains_in_valid_programs_give_no_false_error() {
             )],
             3,
             vec!["super_formal_parameter_type_is_not_subtype_of_associated"],
+        ),
+        // A type variable at the end of 600 bounds on `bool` is always
+        // exhaustive, as `bool` is: the `switch` needs no `default`, and one
+        // without `case false` is not exhaustive.
+        (
+            "switch over 600 bounds to bool",
+            vec![(
+                "main.dart",
+                format!(
+                    "class C<{}> {{ int go(X599 x) {{ switch (x) {{ case true: return 1; case false: return 2; }} }} }}\nvoid main() {{}}\n",
+                    bounds("bool", 600)
+                ),
+            )],
+            0,
+            vec![],
+        ),
+        (
+            "switch over 600 bounds to bool without a case",
+            vec![(
+                "main.dart",
+                format!(
+                    "class C<{}> {{ void go(X599 x) {{ switch (x) {{ case true: return; }} }} }}\nvoid main() {{}}\n",
+                    bounds("bool", 600)
+                ),
+            )],
+            3,
+            vec!["non_exhaustive_switch_statement"],
         ),
     ];
     for (name, files, exit, want) in cases {

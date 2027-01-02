@@ -2181,7 +2181,7 @@ impl Verifier<'_, '_> {
         let collect = self.m.witnesses.is_some();
         let mut ex = Exhaustiveness::new(self.m, self.lib);
         ex.collect_parts = collect;
-        let must = expression || ex.always_exhaustive(t, 0);
+        let must = expression || ex.always_exhaustive(t);
         let r = ex.verify(&entry, t, the_cases);
         drop(ex);
         self.the_default_values = the_default_values;

@@ -10,11 +10,12 @@ use super::functions;
 use super::patterns;
 use crate::codes::*;
 use crate::resolved::{LocalId, MemberRef, Resolved};
-use crate::table::{Type, TypeId};
+use crate::table::{Type, TypeId, TypeParamId};
 use dartforge_diagnostics::Span;
 use dartforge_elements::model::UnitId;
 use dartforge_frontend::ast::{self, AsyncModifier, ExprId, ExprKind, StmtId, StmtKind, UnaryOp};
 use dartforge_intern::SymbolId;
+use std::collections::HashSet;
 
 /// Infers a statement.
 pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: StmtId) {
@@ -1099,7 +1100,7 @@ fn exhaustive_switch(
     the_cases: &[ast::SwitchCase],
 ) -> bool {
     if inf.program.library(cx.lib).features.version().major >= 3 {
-        return always_exhaustive(inf, t, 0);
+        return always_exhaustive(inf, t, &mut HashSet::new());
     }
     let Type::Interface {
         class, nullable, ..
@@ -1159,10 +1160,17 @@ fn exhaustive_switch(
 /// `Null`, `bool`, enums and `sealed` classes; an extension type through its
 /// *erasure*; `FutureOr<T>` through `T`; a type parameter through its
 /// promoted or declared bound; a record when all its fields are.
-fn always_exhaustive(inf: &mut BodyInferrer<'_>, t: TypeId, prof: u32) -> bool {
-    if prof > crate::table::MAX_NESTING {
-        return false;
-    }
+///
+/// `bounds`: the type variables whose bound is being looked at, on the way
+/// here. Apart from the erasure, which is whole, only a bound leaves the
+/// structure of `t`; a type variable met again on the way (a cycle of
+/// bounds, directly or through a record) is not exhaustive. No chain length
+/// is a limit.
+fn always_exhaustive(
+    inf: &mut BodyInferrer<'_>,
+    t: TypeId,
+    bounds: &mut HashSet<TypeParamId>,
+) -> bool {
     match inf.table.get(t).clone() {
         Type::Null => true,
         Type::Interface { class, .. } => {
@@ -1171,27 +1179,15 @@ fn always_exhaustive(inf: &mut BodyInferrer<'_>, t: TypeId, prof: u32) -> bool {
                 || c.modifiers.sealed
                 || Some(class) == inf.core.bool_class
         }
-        Type::ExtensionType { decl, .. } => {
-            let Some(rep) = inf.program.class(decl).representation else {
-                return false;
-            };
-            let Some(d) = inf.outline.variables[rep.0 as usize].declared_type else {
-                return false;
-            };
-            let erased = inf.substitute_from_owner(t, decl, decl, d);
-            always_exhaustive(inf, erased, prof + 1)
+        Type::ExtensionType { .. } => {
+            let erased = inf.erase_extension(t);
+            erased != t && always_exhaustive(inf, erased, bounds)
         }
-        Type::FutureOr { arg, .. } => always_exhaustive(inf, arg, prof + 1),
+        Type::FutureOr { arg, .. } => always_exhaustive(inf, arg, bounds),
         Type::Intersection { param, bound, .. } => {
-            always_exhaustive(inf, bound, prof + 1) || {
-                let b = inf.table.param(param).bound;
-                always_exhaustive(inf, b, prof + 1)
-            }
+            always_exhaustive(inf, bound, bounds) || bound_always_exhaustive(inf, param, bounds)
         }
-        Type::TypeParameter { param, .. } => {
-            let b = inf.table.param(param).bound;
-            always_exhaustive(inf, b, prof + 1)
-        }
+        Type::TypeParameter { param, .. } => bound_always_exhaustive(inf, param, bounds),
         Type::Record {
             positional, named, ..
         } => positional
@@ -1200,9 +1196,25 @@ fn always_exhaustive(inf: &mut BodyInferrer<'_>, t: TypeId, prof: u32) -> bool {
             .chain(named.iter().map(|(_, c)| *c))
             .collect::<Vec<_>>()
             .into_iter()
-            .all(|c| always_exhaustive(inf, c, prof + 1)),
+            .all(|c| always_exhaustive(inf, c, bounds)),
         _ => false,
     }
+}
+
+/// [`always_exhaustive`] of the declared bound of `param`, unless `param` is
+/// already on the way (a cycle of bounds).
+fn bound_always_exhaustive(
+    inf: &mut BodyInferrer<'_>,
+    param: TypeParamId,
+    bounds: &mut HashSet<TypeParamId>,
+) -> bool {
+    if !bounds.insert(param) {
+        return false;
+    }
+    let b = inf.table.param(param).bound;
+    let exhaustive = always_exhaustive(inf, b, bounds);
+    bounds.remove(&param);
+    exhaustive
 }
 
 /// `_checkForYieldOfInvalidType` (`an611:src/dart/resolver/yield_statement_resolver.dart:

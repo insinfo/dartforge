@@ -15,7 +15,7 @@ use super::value::{InstanceState, Value, double_as_dart};
 use crate::table::{Type, TypeId, TypeParamId};
 use dartforge_elements::model::{ClassId, ClassKind, FunctionKind, LibraryId, VariableId};
 use dartforge_frontend::ast::{self, ExprId, ListPatternElement, PatternId, PatternKind};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 // -- Static types (`fe76:static_type.dart`, `fe76:types.dart`) ----------------
@@ -2572,10 +2572,16 @@ impl<'m, 'a> Exhaustiveness<'m, 'a> {
     }
 
     /// `isAlwaysExhaustive` (`an611:src/dart/element/type_system.dart:832-874`).
-    pub(crate) fn always_exhaustive(&mut self, t: TypeId, prof: u32) -> bool {
-        if prof > crate::table::MAX_NESTING {
-            return false;
-        }
+    pub(crate) fn always_exhaustive(&mut self, t: TypeId) -> bool {
+        self.always_exhaustive_on(t, &mut HashSet::new())
+    }
+
+    /// [`Self::always_exhaustive`]; `bounds`: the type variables whose bound is
+    /// being looked at, on the way here. Apart from the erasure, which is
+    /// whole, only a bound leaves the structure of `t`; a type variable met
+    /// again on the way (a cycle of bounds, directly or through a record) is
+    /// not exhaustive. No chain length is a limit.
+    fn always_exhaustive_on(&mut self, t: TypeId, bounds: &mut HashSet<TypeParamId>) -> bool {
         match self.m.table.get(t).clone() {
             Type::Null => true,
             Type::Interface { class, .. } => {
@@ -2586,19 +2592,14 @@ impl<'m, 'a> Exhaustiveness<'m, 'a> {
             }
             Type::ExtensionType { .. } => {
                 let a = self.m.erase(t);
-                a != t && self.always_exhaustive(a, prof + 1)
+                a != t && self.always_exhaustive_on(a, bounds)
             }
-            Type::FutureOr { arg, .. } => self.always_exhaustive(arg, prof + 1),
+            Type::FutureOr { arg, .. } => self.always_exhaustive_on(arg, bounds),
             Type::Intersection { param, bound, .. } => {
-                self.always_exhaustive(bound, prof + 1) || {
-                    let b = self.m.table.param(param).bound;
-                    self.m.table.param(param).explicit && self.always_exhaustive(b, prof + 1)
-                }
+                self.always_exhaustive_on(bound, bounds)
+                    || self.bound_always_exhaustive(param, bounds)
             }
-            Type::TypeParameter { param, .. } => {
-                let b = self.m.table.param(param).bound;
-                self.m.table.param(param).explicit && self.always_exhaustive(b, prof + 1)
-            }
+            Type::TypeParameter { param, .. } => self.bound_always_exhaustive(param, bounds),
             Type::Record {
                 positional, named, ..
             } => {
@@ -2607,10 +2608,30 @@ impl<'m, 'a> Exhaustiveness<'m, 'a> {
                     .copied()
                     .chain(named.iter().map(|(_, c)| *c))
                     .collect();
-                all.into_iter().all(|c| self.always_exhaustive(c, prof + 1))
+                all.into_iter()
+                    .all(|c| self.always_exhaustive_on(c, bounds))
             }
             _ => false,
         }
+    }
+
+    /// [`Self::always_exhaustive_on`] of the explicit bound of `param`, unless
+    /// `param` is already on the way (a cycle of bounds).
+    fn bound_always_exhaustive(
+        &mut self,
+        param: TypeParamId,
+        bounds: &mut HashSet<TypeParamId>,
+    ) -> bool {
+        let (explicit, b) = (
+            self.m.table.param(param).explicit,
+            self.m.table.param(param).bound,
+        );
+        if !explicit || !bounds.insert(param) {
+            return false;
+        }
+        let exhaustive = self.always_exhaustive_on(b, bounds);
+        bounds.remove(&param);
+        exhaustive
     }
 
     /// `_validateSwitchExhaustiveness` without the report: the unreachable cases
