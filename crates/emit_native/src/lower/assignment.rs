@@ -1227,6 +1227,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
+    /// The accessor `name` (`x`, or `x_=` for the setter), written in the library
+    /// `from`, that an object of class `c` has: what the superclass chain declares
+    /// first, or else what the interface of `c` has.
+    fn accessor_of(
+        &self,
+        c: dartforge_elements::model::ClassId,
+        name: &str,
+        from: dartforge_elements::model::LibraryId,
+    ) -> Option<dartforge_elements::model::FunctionElementId> {
+        self.member_in_class(c, name, from)
+            .map(|f| dartforge_elements::model::FunctionElementId(f as u32))
+            .or_else(|| interface_accessor(self.ctx, c, name, from))
+    }
+
     /// Writes into a member: a field (of `recv`, or of `this` when `recv` is
     /// None), a static global, or a setter. The class that comes with `recv` is
     /// that of its static type.
@@ -1245,14 +1259,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             None => (None, self.enclosing_class),
         };
         // The resolution kept the getter (`v += 1` in the class that declares the
-        // getter and inherits the setter): the write is of the setter.
+        // getter and inherits the setter): the write is of the setter, which a mixin
+        // has from its `on` types and an abstract class also from its interfaces.
         let member = match member {
             MemberRef::Function(f) => {
                 let function = &self.ctx.program.functions[f.0 as usize];
                 let setter = (function.kind == FunctionKind::Getter && !function.static_)
                     .then(|| format!("{}_=", self.ctx.symbol_name(function.name)))
-                    .and_then(|key| self.member_in_class(receiver_class?, &key, function.library))
-                    .map(|s| dartforge_elements::model::FunctionElementId(s as u32));
+                    .and_then(|key| self.accessor_of(receiver_class?, &key, function.library));
                 MemberRef::Function(setter.unwrap_or(f))
             }
             member => member,
@@ -1332,11 +1346,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     // from a class below the setter's (`class B extends A`
                     // with the setter in `A` and the getter in `B`): then it
                     // starts at the class of the receiver.
-                    let of = |c| {
-                        self.member_in_class(c, &name, func.library)
-                            .map(|fid| dartforge_elements::model::FunctionElementId(fid as u32))
-                            .or_else(|| interface_getter(self.ctx, c, &name, func.library))
-                    };
+                    let of = |c| self.accessor_of(c, &name, func.library);
                     of(cid).or_else(|| of(receiver_class?))
                 }
             });
@@ -1433,11 +1443,11 @@ impl FnBuilder<'_, '_> {
     }
 }
 
-/// The getter `name` of the interface of class `cid`: the class itself, the
-/// superclasses, the mixins and the superinterfaces, breadth-first (the first
-/// declaration found; in a well-formed interface the others have the same
-/// signature).
-fn interface_getter(
+/// The accessor `name` (`x`, or `x_=` for the setter) of the interface of class
+/// `cid`: the class itself, the superclasses, the mixins and the superinterfaces,
+/// breadth-first (the first declaration found; in a well-formed interface the
+/// others have the same signature).
+fn interface_accessor(
     ctx: &crate::context::Context,
     cid: dartforge_elements::model::ClassId,
     name: &str,
@@ -1451,9 +1461,7 @@ fn interface_getter(
             continue;
         }
         let class = &ctx.program.classes[c.0 as usize];
-        if let Some(f) = ctx.declared_for(c, sym, from)
-            && ctx.program.functions[f.0 as usize].kind != FunctionKind::Setter
-        {
+        if let Some(f) = ctx.declared_for(c, sym, from) {
             return Some(f);
         }
         queue.extend(class.supertype_class);
