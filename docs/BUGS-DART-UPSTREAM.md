@@ -180,6 +180,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP206 | Compilador comum (CFE) e analyzer | programa válido derruba o compilador | um `switch` de instrução sobre `x` de tipo `T extends (T, bool)`, com o parâmetro de tipo dentro de um registro no próprio limite: estouro de pilha no `dart run`, no `dart compile js`, no dartdevc e no `dart analyze`; o `switch` expressão e o `if case` aceitam; parente da UP204 | continua no 3.14.5 | não buscado |
 | UP205 | dart2js `-O0`, `-O1` | programa válido que não roda | um campo exportado com um nome que não é identificador, `@JSExport('not an identifier')`, dá o nome a uma variável do JavaScript gerado (`_not an identifierMapping`), e o arquivo inteiro não carrega: `SyntaxError` | corrigido no 3.14.5 | não buscado |
 | UP202 | dart2js | programa válido derruba o compilador | uma referência fraca (`@pragma('weak-tearoff-reference')`) a uma função que nada mais usa, num programa com `import … deferred` | continua no 3.14.5 | não buscado |
+| UP212 | dart2js | resultado errado sem aviso | `x as Object`, com `x` de um tipo `T` que aceita `null`, não confere nada: com `null`, dá `null` onde a VM e o dartdevc lançam `TypeError` | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -3515,6 +3516,23 @@ void run() => print('run');
 - **Actual:** `dart compile js` 3.6.2 and 3.14.5 stop with "The compiler crashed: type 'Null' is not a subtype of type 'FunctionEntity' in type cast", in `_ConstantConverter.visitFunction` (`pkg/compiler/lib/src/js_model/js_to_frontend_map.dart`), called from `JClosedWorldBuilder._convertOutputUnitData`.
 - **Notes:** The deferred loading gives a unit to the constant of the tear-off (`StaticUseKind.weakStaticTearOff`), but the closed world has no such function.
 - *Origem:* 01/01/2027, revisão da especificação JS267.
+
+### UP212
+
+**dart2js: `x as Object` is dropped when `x` is of a type variable that may be null**
+
+```dart
+Object boxed<T>(T x) => x as Object;
+
+void main() {
+  print(boxed<int?>(null));
+}
+```
+
+- **Expected:** a `TypeError`, as the VM and dartdevc of both versions throw.
+- **Actual:** dart2js 3.6.2 and 3.14.5, `-O0` to `-O4`, print `null`: a variable of the type `Object` holds `null`. The same with `T extends Object?` and with `T extends num?`. `x as num` with `T extends num?` throws, and so does `x as Object` with an `int? x`.
+- **Notes:** `visitAsExpression` (`pkg/compiler/lib/src/ssa/builder.dart`) leaves the cast out when the type of the operand is a subtype of the target. In `DartTypes.isSubtype` (`pkg/compiler/lib/src/elements/types.dart`), the rule "Right Object" answers `s is! NullableType` for any `s` that is left, and a type variable whose bound is nullable gets there, after the rule of its bound has failed: `T <: Object` comes out true.
+- *Origem:* JS253 e JS317, `corpus/js/1183`, 01/01/2027; o dartforge lança `TypeError` em todos os níveis.
 
 ## Como repetir
 
