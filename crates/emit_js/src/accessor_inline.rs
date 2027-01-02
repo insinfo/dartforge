@@ -48,6 +48,7 @@
 use crate::body::FnEmitter;
 use crate::checks::Checks;
 use crate::ctx::{Ctx, Member, MemberKind};
+use crate::field_holders;
 use crate::js::{Js, P_ASSIGN, P_PRIMARY};
 use crate::ty::Ty;
 use dartforge_elements::model::{
@@ -356,8 +357,9 @@ impl Count {
 }
 
 /// Whether the read of an instance member runs no code of the program: a plain
-/// field, or the only target of an inlinable getter whose reads are such.
-fn effect_free_read(ctx: &Ctx, member: MemberRef) -> bool {
+/// field that the receiver has (`holds`, asked of the class of the field), or the
+/// only target of an inlinable getter whose reads are such.
+fn effect_free_read(ctx: &Ctx, member: MemberRef, holds: impl FnOnce(ClassId) -> bool) -> bool {
     let (class, field, fid) = match member {
         MemberRef::Variable(v) => (ctx.program.variable(v).class, Some(v), None),
         MemberRef::Function(f) => {
@@ -367,7 +369,7 @@ fn effect_free_read(ctx: &Ctx, member: MemberRef) -> bool {
     };
     let Some(class) = class else { return false };
     if let Some(v) = field {
-        return plain_field(ctx, class, v);
+        return plain_field(ctx, class, v) && holds(class);
     }
     let Some(fid) = fid.filter(|&f| ctx.program.function(f).kind == FunctionKind::Getter) else {
         return false;
@@ -381,10 +383,35 @@ fn effect_free_read(ctx: &Ctx, member: MemberRef) -> bool {
         && single_target(ctx, &receiver, class, &[ctx.program.function(fid).name])
 }
 
-/// Checks the shape of a getter body: `Some(chain)` when it is inlinable, counting
-/// the nodes and the evaluations of `this`. A body that converts a value (to a
-/// function, or from `dynamic` to what an operator takes) is not.
-fn shape(ctx: &Ctx, unit: UnitId, e: ExprId, count: &mut Count) -> Option<bool> {
+/// Every object that the receiver `e` can be, in the body of a member of `class`,
+/// has the fields that `owner` declares.
+fn receiver_holds(
+    ctx: &Ctx,
+    unit: UnitId,
+    class: Option<ClassId>,
+    e: ExprId,
+    owner: ClassId,
+) -> bool {
+    match ctx.program.unit(unit).ast.expr(e).kind {
+        ExprKind::Parenthesized(x) => receiver_holds(ctx, unit, class, x, owner),
+        ExprKind::This => class.is_some_and(|c| field_holders::this_holds(ctx, c, owner)),
+        _ => (ctx.bodies.units.get(unit.0 as usize))
+            .and_then(|u| u.get_type(e))
+            .map(|t| ctx.resolve_param_bound(&ctx.ty_of(t)))
+            .is_some_and(|t| field_holders::receiver_holds(ctx, &t, owner)),
+    }
+}
+
+/// Checks the shape of the body of a getter of `class`: `Some(chain)` when it is
+/// inlinable, counting the nodes and the evaluations of `this`. A body that converts
+/// a value (to a function, or from `dynamic` to what an operator takes) is not.
+fn shape(
+    ctx: &Ctx,
+    unit: UnitId,
+    class: Option<ClassId>,
+    e: ExprId,
+    count: &mut Count,
+) -> Option<bool> {
     count.nodes += 1;
     if count.nodes > MAX_NODES {
         return None;
@@ -394,7 +421,7 @@ fn shape(ctx: &Ctx, unit: UnitId, e: ExprId, count: &mut Count) -> Option<bool> 
     }
     let ast = &ctx.program.unit(unit).ast;
     match &ast.expr(e).kind {
-        ExprKind::Parenthesized(x) => shape(ctx, unit, *x, count),
+        ExprKind::Parenthesized(x) => shape(ctx, unit, class, *x, count),
         ExprKind::This => {
             count.this();
             Some(true)
@@ -409,7 +436,9 @@ fn shape(ctx: &Ctx, unit: UnitId, e: ExprId, count: &mut Count) -> Option<bool> 
                     const_static(ctx, *member).then_some(false)
                 } else {
                     count.this();
-                    count.pure &= effect_free_read(ctx, *member);
+                    count.pure &= effect_free_read(ctx, *member, |owner| {
+                        class.is_some_and(|c| field_holders::this_holds(ctx, c, owner))
+                    });
                     Some(true)
                 }
             }
@@ -433,8 +462,10 @@ fn shape(ctx: &Ctx, unit: UnitId, e: ExprId, count: &mut Count) -> Option<bool> 
                     .then_some(false)
                 } else {
                     // The receiver of a read is itself a chain.
-                    let chain = shape(ctx, unit, *target, count)?;
-                    count.pure &= effect_free_read(ctx, *member);
+                    let chain = shape(ctx, unit, class, *target, count)?;
+                    count.pure &= effect_free_read(ctx, *member, |owner| {
+                        receiver_holds(ctx, unit, class, *target, owner)
+                    });
                     chain.then_some(true)
                 }
             }
@@ -451,8 +482,8 @@ fn shape(ctx: &Ctx, unit: UnitId, e: ExprId, count: &mut Count) -> Option<bool> 
             if OPERATORS.contains(op)
                 && !resolved(ctx, unit, e).is_some_and(|r| r.is_extension_member(ctx.program)) =>
         {
-            shape(ctx, unit, *left, count)?;
-            shape(ctx, unit, *right, count)?;
+            shape(ctx, unit, class, *left, count)?;
+            shape(ctx, unit, class, *right, count)?;
             let types = ctx.bodies.units.get(unit.0 as usize)?;
             let receiver = types.get_type(*left).map(|t| ctx.ty_of(t));
             // The operand of a number is converted where the operator is written.
@@ -480,7 +511,8 @@ fn getter(ctx: &Ctx, fid: FunctionElementId) -> Option<Getter> {
     ctx.accessor_memo.borrow_mut().getters.insert(fid, None);
     let found = body_expr(ctx, fid).and_then(|(unit, expr)| {
         let mut count = Count::new(ctx, fid);
-        let chain = shape(ctx, unit, expr, &mut count)?;
+        let class = ctx.program.function(fid).class;
+        let chain = shape(ctx, unit, class, expr, &mut count)?;
         // The object may have the type `int` where the caller sees a `T` as `Object?`
         // or `dynamic`, which takes anything (JS250).
         if count.downcasts
@@ -549,7 +581,8 @@ fn setter(ctx: &Ctx, fid: FunctionElementId) -> Option<Setter> {
                 null_aware: false,
                 ..
             } => {
-                if shape(ctx, unit, *chain, &mut Count::new(ctx, fid)) != Some(true) {
+                let class = ctx.program.function(fid).class;
+                if shape(ctx, unit, class, *chain, &mut Count::new(ctx, fid)) != Some(true) {
                     return why("target chain", name);
                 }
             }
@@ -625,7 +658,9 @@ fn why<T>(what: &str, name: &str) -> Option<T> {
 }
 
 /// A final instance field stored as a plain data property on every instance
-/// that has it: not `late`, not overridden, not overriding, not of a mixin.
+/// that has it: not `late`, not overridden, not overriding, not of a mixin. The
+/// object that is read may be one that only implements its class
+/// ([`crate::field_holders`]).
 pub(crate) fn stable_field(ctx: &Ctx, m: &Member) -> bool {
     let MemberKind::Field(v) = m.kind else {
         return false;
@@ -635,7 +670,8 @@ pub(crate) fn stable_field(ctx: &Ctx, m: &Member) -> bool {
 
 /// An instance field of `class` stored as a plain data property on every
 /// instance that has it (final or not): not `late`, not overridden, not
-/// overriding, not of a mixin. Reading it has no effect.
+/// overriding, not of a mixin. Reading it there has no effect; the object that is
+/// read may be one that only implements `class` ([`crate::field_holders`]).
 pub(crate) fn plain_field(ctx: &Ctx, class: ClassId, v: VariableId) -> bool {
     let var = ctx.program.variable(v);
     if var.late || var.static_ || var.external || !program_class(ctx, class) {
@@ -727,7 +763,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
         let this_recv = recv.code == "this" || recv.code == "t$this";
         if trusted {
-            if !this_recv && !single_target(self.ctx, recv_ty, class, &[var.name]) {
+            let held = if this_recv {
+                self.this_holds(class)
+            } else {
+                single_target(self.ctx, recv_ty, class, &[var.name])
+            };
+            if !held {
                 return None;
             }
         } else if !crate::expr::is_simple(&recv.code)
@@ -993,6 +1034,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             || !same_declaration(self.ctx, m.kind, *member)
             || !stable_field(self.ctx, &m)
             || self.checks_read(target, &m, true)
+            || !target.map_or_else(
+                || {
+                    this_ty
+                        .class()
+                        .is_some_and(|c| field_holders::this_holds(self.ctx, c, m.class))
+                },
+                |t| receiver_holds(self.ctx, self.unit, this_ty.class(), t, m.class),
+            )
         {
             return None;
         }
@@ -1086,6 +1135,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         Some(self.emit_member_get(&base, &base_ty, name, Some(m)))
     }
 
+    /// Every object that `this` can be here has the fields that `owner` declares.
+    pub(crate) fn this_holds(&self, owner: ClassId) -> bool {
+        match (&self.extension_this, self.class) {
+            (Some(t), _) => {
+                let t = self.ctx.resolve_param_bound(t);
+                field_holders::receiver_holds(self.ctx, &t, owner)
+            }
+            (None, Some(c)) => field_holders::this_holds(self.ctx, c, owner),
+            (None, None) => false,
+        }
+    }
+
     /// Starts collecting the reads of final fields of `this` of a synchronous
     /// instance method body ([`Self::finish_this_fields`] closes it).
     pub(crate) fn start_this_fields(&mut self) {
@@ -1106,7 +1167,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if recv.code != "this" || self.fn_depth != 0 || self.this_fields.is_none() {
             return None;
         }
-        if !stable_field(self.ctx, m) {
+        if !stable_field(self.ctx, m) || !self.this_holds(m.class) {
             return None;
         }
         let fields = self.this_fields.as_mut()?;

@@ -420,10 +420,10 @@ fn instance_member_named(ctx: &Ctx, c: ClassId, name: SymbolId) -> bool {
     false
 }
 
-/// `e` (`y` or `this.y`) accesses an instance field of `c` or of a
-/// superclass that nothing overrides and that overrides nothing, so the
-/// access stores or loads and runs no code of the program (but the read of a
-/// `late` field may run its initializer): `Some(late)`.
+/// `e` (`y` or `this.y`) accesses an instance field of `c` or of a superclass
+/// (not of a class that it implements) that nothing overrides and that overrides
+/// nothing, so the access stores or loads and runs no code of the program (but the
+/// read of a `late` field may run its initializer): `Some(late)`.
 fn plain_field(ctx: &Ctx, c: ClassId, unit: UnitId, e: ExprId) -> Option<bool> {
     let v = match resolved(ctx, unit, e)? {
         Resolved::Member {
@@ -440,7 +440,7 @@ fn plain_field(ctx: &Ctx, c: ClassId, unit: UnitId, e: ExprId) -> Option<bool> {
     };
     let var = ctx.program.variable(v);
     let owner = var.class?;
-    if var.static_ || ctx.as_super(&ctx.this_ty(c), owner).is_none() || !plain_class(ctx, owner) {
+    if var.static_ || !crate::field_holders::this_holds(ctx, c, owner) || !plain_class(ctx, owner) {
         return None;
     }
     let name = ctx.interner.resolve(var.name);

@@ -224,6 +224,8 @@ struct EmissionFacts {
     setter_stubs: std::sync::OnceLock<crate::own_sdk::SetterStubs>,
     /// The answers of `accessor_inline::single_target`.
     single_targets: std::sync::Mutex<HashMap<(ClassId, ClassId, SymbolId), bool>>,
+    /// What [`crate::field_holders`] computes on first use.
+    field_holders: crate::field_holders::Memo,
     /// [`Ctx::ssa_program`], computed on first use.
     ssa_program: std::sync::OnceLock<Option<crate::ssa::Program>>,
 }
@@ -1248,6 +1250,10 @@ impl<'a> Ctx<'a> {
         &self,
     ) -> &std::sync::Mutex<HashMap<(ClassId, ClassId, SymbolId), bool>> {
         &self.emission.single_targets
+    }
+
+    pub(crate) fn field_holders(&self) -> &crate::field_holders::Memo {
+        &self.emission.field_holders
     }
 
     /// Every class that `k` extends, mixes in, implements or is `on`

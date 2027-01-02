@@ -96,7 +96,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     let sup_ty = self.super_ty_for(&n, false, Some(target));
                     // A field stored on the instance (no accessors): its value
                     // is `this`'s, called (`super._f(x)`).
-                    let (receiver, is_super) = if self.super_field_storage(&sup_ty, &n, false) {
+                    let (receiver, is_super) = if self.super_field_storage(&n) {
                         ("this".to_string(), false)
                     } else {
                         ("super".to_string(), true)

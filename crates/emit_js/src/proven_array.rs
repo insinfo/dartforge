@@ -390,7 +390,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             if var.static_ || var.class.is_none() {
                 literal_list_variable(s.ctx, v)
             } else if plain {
-                s.this_field_array(MemberKind::Field(v))
+                s.held_field_array(MemberKind::Field(v))
             } else {
                 None
             }
@@ -398,8 +398,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     }
 
     /// The same for a read through the getter `f` of a receiver of static type
-    /// `recv` (`this`: of the `this` of the function, whose class extends the one
-    /// of the field).
+    /// `recv` (`this`: of the `this` of the function).
     pub(crate) fn proven_array_getter(
         &self,
         f: FunctionElementId,
@@ -414,8 +413,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             return self.proven_array_variable(v, false);
         }
         self.array_type(|s| {
-            (this || crate::accessor_inline::single_target(s.ctx, recv, var.class?, &[var.name]))
-                .then(|| s.this_field_array(MemberKind::Field(v)))?
+            let owner = var.class?;
+            ((this && s.this_holds(owner))
+                || crate::accessor_inline::single_target(s.ctx, recv, owner, &[var.name]))
+            .then(|| s.held_field_array(MemberKind::Field(v)))?
         })
     }
 
@@ -539,7 +540,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 if !crate::accessor_inline::single_target(self.ctx, &recv, class, &[var.name]) {
                     return None;
                 }
-                self.this_field_array(MemberKind::Field(v))
+                self.held_field_array(MemberKind::Field(v))
             }
             _ => None,
         }
@@ -614,12 +615,23 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         {
             return None;
         }
-        self.this_field_array(MemberKind::Field(v))
+        self.held_field_array(MemberKind::Field(v))
     }
 
-    /// A final instance field read from `this`, stored as a plain property
-    /// and initialized by a fresh list literal: the element type.
+    /// [`Self::held_field_array`] of a field read from `this`.
     fn this_field_array(&self, kind: MemberKind) -> Option<Ty> {
+        let v = match kind {
+            MemberKind::Field(v) => v,
+            MemberKind::Getter(f) => self.ctx.program.function(f).variable?,
+            _ => return None,
+        };
+        self.this_holds(self.ctx.program.variable(v).class?)
+            .then(|| self.held_field_array(kind))?
+    }
+
+    /// A final instance field stored as a plain property of the object that is
+    /// read and initialized by a fresh list literal: the element type.
+    fn held_field_array(&self, kind: MemberKind) -> Option<Ty> {
         let v = match kind {
             MemberKind::Field(v) => v,
             // The implicit getter of the field.

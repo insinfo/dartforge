@@ -33,8 +33,8 @@ fn refuse<T>(reason: &'static str) -> Built<T> {
 pub trait Host: World {
     /// Every value of the static type `receiver` but `null` has the field, as a
     /// property of the object: no accessor overrides or implements it. `this`:
-    /// only the values that extend the class of the function do.
-    fn is_plain(&self, v: VariableId, receiver: TypeId, this: bool) -> bool;
+    /// the values are only those that extend this class, the one of the function.
+    fn is_plain(&self, v: VariableId, receiver: TypeId, this: Option<ClassId>) -> bool;
     /// What the members of `t` are looked up in: `B`, of a type variable `X`
     /// promoted to `X & B`.
     fn promoted(&self, t: TypeId) -> TypeId;
@@ -1073,7 +1073,7 @@ impl Builder<'_, '_> {
                         if (self.cx.host).is_plain(
                             f,
                             self.static_ty(receiver),
-                            self.is_this(r),
+                            self.this_class(r),
                         ) && self.fits(r, receiver, f) =>
                     {
                         self.a.add(Op::FieldSet(f), &[r, v], void_);
@@ -1295,11 +1295,13 @@ impl Builder<'_, '_> {
         }
     }
 
-    /// `r` is the `this` of the function, of a class that extends its own.
-    fn is_this(&self, r: NodeId) -> bool {
-        self.a.graph.op(self.a.graph.unchecked(r)) == Op::This
-            && (self.a.graph.sources[0].body.this_class)
-                .is_some_and(|c| self.cx.host.extends_only(c))
+    /// The class of the function, when `r` is its `this`: an object of a class that
+    /// extends it.
+    fn this_class(&self, r: NodeId) -> Option<ClassId> {
+        let class = self.a.graph.sources[0].body.this_class;
+        (self.a.graph.op(self.a.graph.unchecked(r)) == Op::This)
+            .then_some(class?)
+            .filter(|&c| self.cx.host.extends_only(c))
     }
 
     /// What has the static type of the field `f` in `e`, whose value is `r`, may
@@ -1329,7 +1331,7 @@ impl Builder<'_, '_> {
         ty: TypeId,
     ) -> Built<NodeId> {
         let f = match target {
-            Member::Field(f) if self.cx.host.is_plain(f, receiver, self.is_this(r)) => {
+            Member::Field(f) if self.cx.host.is_plain(f, receiver, self.this_class(r)) => {
                 return Ok(self.a.field_get(f, r, receiver, ty));
             }
             Member::Field(f) => (self.cx.program.variable(f).getter)

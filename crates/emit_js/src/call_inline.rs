@@ -434,6 +434,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             MemberRef::Function(f) => self.ctx.program.function(*f).variable,
         };
         v.is_some_and(|v| crate::accessor_inline::plain_field(self.ctx, *class, v))
+            && self.this_holds(*class)
     }
 
     /// The arguments of a call of `fid` evaluated once, in order, as plain

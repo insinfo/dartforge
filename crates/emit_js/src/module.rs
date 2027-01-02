@@ -5097,8 +5097,9 @@ pub(crate) fn checks_in_setter(ctx: &Ctx, vid: VariableId) -> bool {
 }
 
 /// Whether the private field `name` of `c` is an accessor pair over its own
-/// storage: it overrides an inherited member, a subtype overrides it, or the
-/// class has a setter of that name.
+/// storage: it overrides an inherited member, a subtype overrides it, the
+/// class has a setter of that name, or a mixin reads it with the `super` of
+/// JavaScript ([`crate::field_holders::read_through_prototype`]).
 pub(crate) fn private_field_is_virtual(ctx: &Ctx, c: ClassId, name: &str) -> bool {
     setter_beside_final_field(ctx, c, name).is_some()
         || overrides_supertype_member(ctx, c, name)
@@ -5110,6 +5111,7 @@ pub(crate) fn private_field_is_virtual(ctx: &Ctx, c: ClassId, name: &str) -> boo
             crate::own_sdk::private_nsm_field_conflict(ctx, c, name)
                 || ctx.setter_stubs().overrides(c, name)
                 || ctx.setter_stubs().under(ctx, c, ctx.name(name)).is_some()
+                || crate::field_holders::read_through_prototype(ctx, c, name)
         })
 }
 

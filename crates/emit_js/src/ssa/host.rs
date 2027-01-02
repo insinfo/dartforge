@@ -150,7 +150,7 @@ impl World for ContextHost<'_, '_> {
 }
 
 impl Host for ContextHost<'_, '_> {
-    fn is_plain(&self, v: VariableId, receiver: TypeId, this: bool) -> bool {
+    fn is_plain(&self, v: VariableId, receiver: TypeId, this: Option<ClassId>) -> bool {
         let e = self.ctx.program.variable(v);
         let Some(c) = e.class else { return false };
         !e.static_
@@ -160,10 +160,11 @@ impl Host for ContextHost<'_, '_> {
             && !self.ctx.is_js_class(c)
             && !self.ctx.is_mixed_in(c)
             && crate::module::field_form(self.ctx, c, v) == FieldForm::Plain
-            && if this {
+            && if let Some(this) = this {
                 // Nothing that extends the class overrides it
                 // (`FieldForm::Plain`), nor checks what is written to it.
-                self.ctx.setter_stubs().classes_with(e.name).is_empty()
+                crate::field_holders::this_holds(self.ctx, this, c)
+                    && self.ctx.setter_stubs().classes_with(e.name).is_empty()
             } else {
                 let receiver = self.ctx.ty_of(receiver).non_null();
                 crate::accessor_inline::single_target(self.ctx, &receiver, c, &[e.name])

@@ -4934,7 +4934,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         .map(|m| self.ctx.member_ty(m))
                         .unwrap_or(Ty::Dynamic);
                     let access = self.member_access(&sup_ty, &n, false);
-                    if self.super_field_storage(&sup_ty, &n, false) {
+                    if self.super_field_storage(&n) {
                         return (Js::prim(format!("this{access}")), ty, vec![]);
                     }
                     // `super.m` of a method: the tear-off bound to `this` with
@@ -5247,20 +5247,20 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
-    /// The member `super.name` resolves to is a field stored directly on the
-    /// instance, without accessors on the prototype: a private field, or a
-    /// public one nobody overrides in the production profile
+    /// The member `super.name` is a field stored directly on the instance
+    /// ([`crate::field_holders::super_field`]), without accessors on the prototype:
+    /// a private field, or a public one nobody overrides in the production profile
     /// (`own_sdk::non_virtual_field`). Then `super.name` is `this.name`.
-    pub fn super_field_storage(&self, sup_ty: &Ty, name: &str, setter: bool) -> bool {
-        let Some(m) = self.ctx.lookup_member(sup_ty, name, setter, self.lib) else {
-            return false;
-        };
-        let MemberKind::Field(vid) = m.kind else {
+    pub fn super_field_storage(&self, name: &str) -> bool {
+        let field = self.class.zip(self.ctx.sym(name));
+        let Some((owner, vid)) =
+            field.and_then(|(c, name)| crate::field_holders::super_field(self.ctx, c, name))
+        else {
             return false;
         };
         // A plain property, `late` or not ([`crate::module::field_form`]).
         matches!(
-            crate::module::field_form(self.ctx, m.class, vid),
+            crate::module::field_form(self.ctx, owner, vid),
             crate::module::FieldForm::Plain | crate::module::FieldForm::PlainLate { .. }
         )
     }
@@ -7961,7 +7961,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 if let ExprKind::Super = self.expr(*recv).kind {
                     let sup_ty = self.super_ty_for(&n, true, Some(target));
                     let access = self.member_access(&sup_ty, &n, true);
-                    if self.super_field_storage(&sup_ty, &n, true) {
+                    if self.super_field_storage(&n) {
                         return (
                             Js::new(format!("this{access} = {}", v.at(P_ASSIGN)), P_ASSIGN),
                             Ty::Dynamic,
@@ -8808,7 +8808,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     let rt = m.map(|m| self.ctx.member_ty(&m)).unwrap_or(Ty::Dynamic);
                     let get = self.member_access(&sup_ty, &n, false);
                     let set = self.member_access(&sup_ty, &n, true);
-                    let storage = self.super_field_storage(&sup_ty, &n, false);
+                    let storage = self.super_field_storage(&n);
                     let read = if storage {
                         format!("this{get}")
                     } else {

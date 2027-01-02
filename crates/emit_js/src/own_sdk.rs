@@ -282,7 +282,9 @@ pub fn non_virtual_field(ctx: &Ctx, c: ClassId, name: dartforge_intern::SymbolId
     {
         return false;
     }
-    if ctx.setter_stubs().overrides(c, name) {
+    if ctx.setter_stubs().overrides(c, name)
+        || crate::field_holders::read_through_prototype(ctx, c, name)
+    {
         return false;
     }
     let text = ctx.interner.resolve(name);
