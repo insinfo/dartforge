@@ -1983,10 +1983,10 @@ pub(crate) fn compute_setter_stubs(ctx: &Ctx) -> SetterStubs {
     out
 }
 
-/// The reified type of the method `fid` of a program class `c` (its
-/// signature for tear-offs and dynamic calls): a covariant parameter is
-/// `Object?`, as the VM and the DDC reify it — the method checks it on entry
-/// (`user_covariance_checks`).
+/// The reified type of the method `fid` of the class `c` (its signature for
+/// tear-offs and dynamic calls): a covariant parameter is `Object?`, as the VM,
+/// dart2js and the DDC reify it. The method checks it on entry
+/// (`user_covariance_checks`, and `covariance_checks` for a method of the SDK).
 pub fn reified_method_type(
     ctx: &Ctx,
     c: ClassId,
@@ -1994,7 +1994,7 @@ pub fn reified_method_type(
     ty: Ty,
 ) -> Ty {
     let f = ctx.program.function(fid);
-    if f.static_ || ctx.libs[ctx.lib_of_class(c).0 as usize].is_sdk {
+    if f.static_ {
         return ty;
     }
     let FunctionRef::Function { unit, function } = f.node else {

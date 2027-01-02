@@ -3453,8 +3453,15 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 continue;
             };
             inherited_native_aliases.insert(name.clone());
-            let ty = forwarded_member_type(ctx, c, kind);
-            if matches!(kind, crate::ctx::MemberKind::Method(_)) {
+            let mut ty = forwarded_member_type(ctx, c, kind);
+            if let crate::ctx::MemberKind::Method(f) = kind {
+                // The inherited method checks them, or the one that the class has over it.
+                let params = crate::own_sdk::ast_params(ctx, f);
+                for (i, _) in covariant_parameters(ctx, c, f) {
+                    if let Some(t) = parameter_type(ctx, &mut ty, i, &params[i]) {
+                        *t = ctx.t_object_q();
+                    }
+                }
                 let jsname = js_member_name(&name);
                 ext_methods.push(jsname.clone());
                 inherited_native_method_signatures.insert(jsname.clone());
