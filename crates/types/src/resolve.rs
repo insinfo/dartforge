@@ -2392,6 +2392,36 @@ impl<'a> OutlineResolver<'a> {
         self.instantiate_to_bounds(&formals)
     }
 
+    /// The type that a name of the class `cid` means with the arguments `args`. `Null`
+    /// and the `FutureOr` of `dart:async` have a type of their own, through a prefix too.
+    fn class_type(&mut self, cid: ClassId, args: Vec<TypeId>, is_nullable: bool) -> TypeId {
+        let class = self.program.class(cid);
+        if Some(cid) == self.core.null_class {
+            return self.core.null;
+        }
+        if class.kind == ClassKind::ExtensionType {
+            return self.table.intern(Type::ExtensionType {
+                decl: cid,
+                args: args.into_boxed_slice(),
+                nullable: is_nullable,
+            });
+        }
+        if Some(class.library) == self.core.async_library
+            && self.interner.resolve(class.name) == "FutureOr"
+            && let [arg] = args[..]
+        {
+            return self.table.intern(Type::FutureOr {
+                arg,
+                nullable: is_nullable,
+            });
+        }
+        self.table.intern(Type::Interface {
+            class: cid,
+            args: args.into_boxed_slice(),
+            nullable: is_nullable,
+        })
+    }
+
     /// Instantiation to bounds of a raw class type: the parameters' default
     /// types ([`crate::ops::default_types`]).
     fn instantiate_to_bounds(&mut self, formals: &[TypeParamId]) -> Vec<TypeId> {
@@ -2925,21 +2955,7 @@ impl<'a> OutlineResolver<'a> {
                                         } else {
                                             self.args_or_bounds(cid, resolved_args)
                                         };
-                                    let is_ext =
-                                        self.program.class(cid).kind == ClassKind::ExtensionType;
-                                    if is_ext {
-                                        self.table.intern(Type::ExtensionType {
-                                            decl: cid,
-                                            args: resolved_args.into_boxed_slice(),
-                                            nullable: is_nullable,
-                                        })
-                                    } else {
-                                        self.table.intern(Type::Interface {
-                                            class: cid,
-                                            args: resolved_args.into_boxed_slice(),
-                                            nullable: is_nullable,
-                                        })
-                                    }
+                                    self.class_type(cid, resolved_args, is_nullable)
                                 }
                                 Some(Element::Typedef(tid))
                                     if self.self_referencing_typedef(tid) =>
@@ -3120,21 +3136,7 @@ impl<'a> OutlineResolver<'a> {
                                 } else {
                                     self.args_or_bounds(cid, resolved_args)
                                 };
-                                let is_ext =
-                                    self.program.class(cid).kind == ClassKind::ExtensionType;
-                                if is_ext {
-                                    self.table.intern(Type::ExtensionType {
-                                        decl: cid,
-                                        args: resolved_args.into_boxed_slice(),
-                                        nullable: is_nullable,
-                                    })
-                                } else {
-                                    self.table.intern(Type::Interface {
-                                        class: cid,
-                                        args: resolved_args.into_boxed_slice(),
-                                        nullable: is_nullable,
-                                    })
-                                }
+                                self.class_type(cid, resolved_args, is_nullable)
                             }
                             Some(Element::Typedef(tid)) if self.self_referencing_typedef(tid) => {
                                 self.core.dynamic_
