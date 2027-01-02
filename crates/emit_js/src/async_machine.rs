@@ -3113,10 +3113,14 @@ mod tests {
                     try { return async._asyncRethrow(t$res, t$completer); } \
                     catch (t$x) { async._undelivered = true; throw t$x; } }\n";
         assert!(out.contains(fail), "{out}");
-        let body = "(yield f());\ntry {\n  return g();\n} catch (e) {\n  return 2;\n}\n";
-        let out = lower(body).unwrap();
+        // A step with a handler gives it the error, and takes the mark first.
+        let out = lower("try {\n  (yield f());\n} catch (e) {\n  g();\n}\n").unwrap();
         let taken = "if (t$code === 1) { async._undelivered = false; t$err = t$res;";
         assert!(out.contains(taken), "{out}");
+        // A `try` without an `await` stays one of JavaScript: the function has no handler.
+        let body = "(yield f());\ntry {\n  return g();\n} catch (e) {\n  return 2;\n}\n";
+        let out = lower(body).unwrap();
+        assert!(out.contains(fail), "{out}");
         assert!(out.contains("{ t$ret = g(); t$goto = 2; break; }"), "{out}");
         assert!(
             out.contains("case 2:\nreturn async._asyncReturn(t$ret, t$completer);"),
