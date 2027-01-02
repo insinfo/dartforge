@@ -1585,7 +1585,9 @@ impl<'a> V<'a> {
         let (tgt, mem) = match &m.name[..] {
             [c] => (p.lookup_in_unit(u, c.sym).and_then(|b| b.getter), None),
             [x, y] => match p.lookup_in_unit(u, x.sym).and_then(|b| b.getter) {
-                Some(el @ (Element::Class(_) | Element::Typedef(_))) => (Some(el), Some(y.sym)),
+                Some(el @ (Element::Class(_) | Element::Typedef(_) | Element::Extension(_))) => {
+                    (Some(el), Some(y.sym))
+                }
                 _ => (
                     p.lookup_prefixed_in_unit(u, x.sym, y.sym)
                         .and_then(|b| b.getter),
@@ -1631,6 +1633,12 @@ impl<'a> V<'a> {
                     .copied()
                     .find(|v| p.variable(*v).name == n && p.variable(*v).static_)
                 {
+                    Some(v) => AnnotationTarget::Variable(v),
+                    None => AnnotationTarget::Other,
+                }
+            }
+            (Some(Element::Extension(e)), false, Some(n)) => {
+                match crate::annotations::extension_static_field(p, e, n) {
                     Some(v) => AnnotationTarget::Variable(v),
                     None => AnnotationTarget::Other,
                 }
