@@ -2084,6 +2084,10 @@ void main() {
             assert!(m.errors.is_empty(), "{:?}", m.errors);
             let mut seen = Vec::new();
             for f in &m.functions {
+                // What the compiler makes may have the digits in a number of its own.
+                if !f.symbol.starts_with("df.main$2edart") {
+                    continue;
+                }
                 // Only a loop whose bound moves has a safepoint in its iterations.
                 if f.symbol.contains("LateThat") {
                     let polls = (f.blocks.iter())
