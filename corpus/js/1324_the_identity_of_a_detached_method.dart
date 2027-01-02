@@ -1,3 +1,4 @@
+// ddc-wrong: dartdevc 3.6.2 and 3.14.5 do not check what the method of a mixin takes where the superclass has the parameter `covariant` (UP222), and give a method taken with `super` the type that the class of the object has for it (UP224); the VM and dart2js are right.
 // The function taken from a method is that of the method that the object runs: two of
 // them are equal when they run the same method for the same object, `super.m` too, and
 // arguments that it does not take are its own error, not a call of `noSuchMethod`.

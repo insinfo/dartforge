@@ -437,7 +437,7 @@ fn compile_here(
 ) -> Result<Production, String> {
     let sdk_text = std::fs::read_to_string(dart_sdk_js)
         .map_err(|e| format!("{}: {e}", dart_sdk_js.display()))?;
-    let sdk_text = dartforge_emit_js::patch_lazy_fields(&sdk_text);
+    let sdk_text = dartforge_emit_js::patch_what_the_code_needs(&sdk_text);
     // The runtime index depends only on the text and on the granularity: it
     // comes from the on-disk cache when there is a valid one (`cache.rs`).
     let t = Instant::now();

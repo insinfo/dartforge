@@ -1,3 +1,4 @@
+// ddc-wrong: dartdevc 3.6.2 and 3.14.5 give a method taken with `super` the type that the class of the object has for it (UP224), and with 3.14.5 `super.toString == toString` is true in a class with its own `toString` (UP248); the VM and dart2js are right.
 // `o.m` is the function of the member that the class of the object has, whoever asks for
 // it: a type, `dynamic`, `this` or `super`. A call of it with the wrong arguments throws,
 // and does not go to the `noSuchMethod` of the object. N339, N365.

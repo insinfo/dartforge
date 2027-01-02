@@ -192,6 +192,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP238 | dart2js `-O1` a `-O4` | resultado errado sem aviso | `o.missing.runtimeType == int` dá `true` para um texto que o `noSuchMethod` devolveu, quando outra classe tem um *getter* `missing` que dá `int` | continua no 3.14.5 | não buscado |
 | UP239 | dart2js e dartdevc | resultado errado sem aviso | uma `mixin class` com `noSuchMethod` aplicada sobre uma classe que implementa o método: a chamada vai ao `noSuchMethod`, e não ao método da superclasse. No dart2js, quando a própria `mixin class` também é instanciada | continua no 3.14.5 | não buscado |
 | UP240 | analyzer | programa válido recusado e programa inválido aceito | o que uma `mixin class` deixa ao seu `noSuchMethod` conta como implementado na classe que a aplica: recusa a aplicação sobre uma superclasse de tipo mais largo e aceita um `super.m()` que a VM e o dart2js recusam | continua no 3.14.5 | não buscado |
+| UP248 | dartdevc | resultado errado sem aviso | `super.toString == toString` dá `true` numa classe ou num enum com `toString` próprio, onde são dois métodos | só no 3.14.5 (o 3.6.2 está certo) | não buscado |
 | UP220 | dart2js `-O3`, `-O4` | programa válido derruba o compilador | uma função local genérica com a variável de tipo da função de fora no limite, `S extends T`: "Internal Error: Runtime type information not available for type_variable_local" | continua no 3.14.5 | não buscado |
 | UP221 | dartdevc | programa válido derruba o compilador | um método genérico herdado, que uma interface torna `covariant` num parâmetro cujo tipo usa a variável de tipo do método (`List<T> rest`): "Type parameter … was not found in the unbound parameters" | continua no 3.14.5 | não buscado |
 | UP222 | dartdevc | resultado errado sem aviso | o método de um *mixin*, com um tipo mais estreito que o do parâmetro `covariant` da superclasse, não confere o argumento, nem por `super` | continua no 3.14.5 | não buscado |
@@ -4228,6 +4229,43 @@ antes disso.
   (`parser_impl.dart`) não tem `=>`, `else` nem `==`. Falta conferir a gramática.
 - **Parâmetros nomeados `toString` e `constructor` no dartdevc:** a mesma causa do
   UP15 pode atingir esses nomes; o programa mínimo só cobre `hasOwnProperty`.
+
+### UP248
+
+**dartdevc 3.14.5: `super.toString == toString` is true in a class with its own `toString`**
+
+```dart
+class Base {
+  String read() => 'Base';
+}
+
+class Child extends Base {
+  @override
+  String read() => 'Child';
+  @override
+  String toString() => 'child';
+  bool get same => super.toString == toString;
+  bool get sameRead => super.read == read;
+}
+
+enum Level {
+  low;
+
+  @override
+  String toString() => 'level';
+  bool get same => super.toString == toString;
+}
+
+void main() {
+  print([Child().same, Child().sameRead]);
+  print(Level.low.same);
+}
+```
+
+- **Expected:** `[false, false]` and `false`, as `dart run` and `dart compile js`, 3.6.2 and 3.14.5, and dartdevc 3.6.2 print: the two functions run different methods.
+- **Actual:** the program compiled by dartdevc 3.14.5 prints `[true, false]` and `true`.
+- **Notes:** only `toString`; another method has the right answer. UP227 is the opposite error, in the same comparison.
+- *Origem:* `corpus/js/1176_the_function_of_a_member`, 02/01/2027.
 
 ### UP164
 

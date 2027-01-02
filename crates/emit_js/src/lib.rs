@@ -1686,6 +1686,9 @@ pub fn require_supported_sdk(sdk: &dartforge_elements::sdk::SdkLayout) -> Result
 ///   object that has the member, and a refused call has its named arguments in the
 ///   order of their names (JS386; the production profile patches
 ///   `operations.dart`).
+/// * a method taken with `super` has the type and the default type arguments of the
+///   superclass's, and not those of the one that the class of the object has (JS392; the
+///   production profile patches `operations.dart`).
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
@@ -2159,7 +2162,10 @@ dart._lateTearoff = function _lateTearoff(context, immediateMethodTargetOrLabel,
 "#,
         ),
     ];
-    steps_of_the_sdk(replace_each(text, EDITS.iter().chain(LAZY_FIELD_EDITS)))
+    steps_of_the_sdk(replace_each(
+        text,
+        EDITS.iter().chain(LAZY_FIELD_EDITS).chain(BIND_EDITS),
+    ))
 }
 
 /// The `async` functions of `dart_sdk.js` itself, with what the steps of ours do for the
@@ -2195,12 +2201,41 @@ const LAZY_FIELD_EDITS: &[(&str, &str)] = &[
     ),
 ];
 
-/// `dart_sdk.js` with the lazy static fields of [`patch_dart_sdk`] and no other
-/// correction, for the production profile over that file: the emitter writes an
-/// initialized `late final` static as an ordinary lazy field, which is only right
-/// when the field runs its initializer again (JS297).
-pub fn patch_lazy_fields(text: &str) -> std::borrow::Cow<'_, str> {
-    replace_each(text, LAZY_FIELD_EDITS)
+/// The edit of `dart.bind` in [`patch_dart_sdk`], for a `dart_sdk.js` that has one (that of
+/// 3.14 has none, and gets ours with its `dart.tearoff`).
+const BIND_EDITS: &[(&str, &str)] = &[(
+    r#"dart.bind = function bind(obj, name, method) {
+  if (obj == null) obj = _interceptors.jsNull;
+  if (method == null) method = obj[name];
+  let f = method.bind(obj);
+  f._boundObject = obj;
+  f._boundMethod = method;
+  let methodType = dart.getMethodType(obj, name);
+  if (methodType != null) {
+    if (dart_rti.isGenericFunctionType(methodType)) {
+      let defaultTypeArgs = dart.getMethodDefaultTypeArgs(obj, name);
+"#,
+    r#"dart.bind = function bind(obj, name, method, providedType, holder) {
+  if (obj == null) obj = _interceptors.jsNull;
+  if (method == null) method = obj[name];
+  let f = method.bind(obj);
+  f._boundObject = obj;
+  f._boundMethod = method;
+  if (holder == null) holder = dart.getTypeSignatureContainer(obj);
+  let methods = dart.getMethods(holder);
+  let methodType = providedType ?? (methods == null ? null : dart.rtiFromSignature(obj, methods[name]));
+  if (methodType != null) {
+    if (dart_rti.isGenericFunctionType(methodType)) {
+      let defaultTypeArgs = dart.rtiFromSignature(obj, dart.getMethodsDefaultTypeArgs(holder)[name]);
+"#,
+)];
+
+/// `dart_sdk.js` with the corrections of [`patch_dart_sdk`] that the emitted code counts on
+/// and no other, for the production profile over that file: an initialized `late final`
+/// static is an ordinary lazy field, which is only right when the field runs its
+/// initializer again (JS297), and `super.m` gives `dart.bind` the superclass (JS392).
+pub fn patch_what_the_code_needs(text: &str) -> std::borrow::Cow<'_, str> {
+    replace_each(text, LAZY_FIELD_EDITS.iter().chain(BIND_EDITS))
 }
 
 /// `text` with the first occurrence of the first text of each edit, when there is

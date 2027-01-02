@@ -218,6 +218,20 @@ fn function_type_names() {
     check("function_type_names");
 }
 
+/// `super.m` gives the superclass to `dart.bind`, which reads the type there (JS392): in
+/// the runtime of development, and in the one that `--sdk-ddc` takes as it is.
+#[test]
+fn bind_takes_the_class_of_super() {
+    let text = std::fs::read_to_string(dartforge_emit_js::default_dart_sdk_js()).unwrap();
+    for patched in [
+        dartforge_emit_js::patch_dart_sdk(&text),
+        dartforge_emit_js::patch_what_the_code_needs(&text),
+    ] {
+        assert!(patched.contains("function bind(obj, name, method, providedType, holder) {"));
+        assert!(!patched.contains("function bind(obj, name, method) {"));
+    }
+}
+
 /// `WeakReference` and `Finalizer` with the `WeakRef` and `FinalizationRegistry`
 /// of JavaScript and without them (Firefox 78, Safari 11), deleted before any
 /// module is loaded: dart2js answers the same in both.
