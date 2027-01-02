@@ -115,7 +115,13 @@ macro_rules! native_class_by_tag {
       first = Object.getPrototypeOf(object);
       if (list) return listed(object, list, first, known);
       if (first === null || first === Object.prototype || unknown.has(first) || own(object, key)) return known;
-      if (own(first, key) && more.every((name) => own(first, name))) return first[key];
+      if (own(first, key) && more.every((name) => own(first, name))) {
+        // In development the class is the one that the object itself reads, as in DDC: a
+        // proxy may answer with this prototype and not have its members. One that throws
+        // says nothing of the prototype.
+        list = !lists;
+        return lists || object[key] === first[key] ? first[key] : known;
+      }
       let tag = own(object, tagKey) ? null : object[tagKey];
       for (const proto of chain(first)) {
         if (proto === limit) break;
