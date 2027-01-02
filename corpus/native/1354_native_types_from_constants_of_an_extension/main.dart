@@ -32,7 +32,16 @@ final class Small extends Union {
   external int b;
 }
 
+@Types.packed
+final class Tight extends Struct {
+  @ofLibrary
+  external int a;
+  @OfClass.word
+  external int b;
+}
+
 void main() {
+  print(sizeOf<Tight>());
   print([sizeOf<Mixed>(), sizeOf<Small>()]);
   final small = Struct.create<Holder>().small;
   small.a = 0x1ff;
