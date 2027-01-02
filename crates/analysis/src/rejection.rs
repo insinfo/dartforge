@@ -711,8 +711,14 @@ fn library_errors(
                     .has(dartforge_frontend::features::Feature::Macros),
         ));
         let unit = ids[i];
-        here.extend(crate::operators::arity(*u, interner, &|t| {
-            crate::members::is_void_annotation(program, unit, u.ast, t)
+        here.extend(crate::operators::arity(*u, interner, &|scope, t| {
+            Some(crate::members::is_void_annotation(
+                program,
+                interner.lookup("_"),
+                unit,
+                scope,
+                t,
+            ))
         }));
         found.extend(here.into_iter().map(|d| (ids[i], d)));
     }

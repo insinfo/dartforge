@@ -2645,8 +2645,14 @@ impl Engine {
                 ));
                 found.extend(with_phase(
                     phase::ERROR_VERIFIER,
-                    dartforge_analysis::operators::arity(*u, interner, &|t| {
-                        dartforge_analysis::members::is_void_annotation(program, ids[i], u.ast, t)
+                    dartforge_analysis::operators::arity(*u, interner, &|scope, t| {
+                        Some(dartforge_analysis::members::is_void_annotation(
+                            program,
+                            interner.lookup("_"),
+                            ids[i],
+                            scope,
+                            t,
+                        ))
                     })
                     .into_iter()
                     .map(|d| (i, d)),

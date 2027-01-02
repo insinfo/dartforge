@@ -2367,6 +2367,28 @@ pub fn alias_head(program: &Program, tid: TypedefId, wildcard: Option<SymbolId>)
     expansion.alias(tid)
 }
 
+/// The head of the type `ty` written in `unit`, where the type parameters
+/// `scope` are in scope (those of the enclosing class, mixin, enum, extension
+/// or extension type), with the aliases it names expanded as in
+/// [`alias_head`]: an alias applied to arguments continues with the argument
+/// written here for the parameter at its head, a strictly smaller part of
+/// `ty`. `OwnParam { index }` is the parameter `index` of `scope`, which
+/// hides a declaration of the library with the same name.
+pub fn written_head(
+    program: &Program,
+    unit: UnitId,
+    ty: ast::TypeId,
+    scope: &[ast::TypeParameter],
+    wildcard: Option<SymbolId>,
+) -> AliasHead {
+    let mut expansion = Expansion {
+        program,
+        wildcard,
+        memo: HashMap::new(),
+    };
+    expansion.type_head(unit, ty, scope)
+}
+
 /// What [`alias_head`] expands: an alias's body, or the bound of a parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Expanded {

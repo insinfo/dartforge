@@ -21,6 +21,7 @@
 
 use dartforge_diagnostics::{Code, Diagnostic, Span, codes::compile_time_error as c};
 use dartforge_elements::model::{DeclRef, Element, LibraryId, Program, UnitId};
+use dartforge_elements::outline::{AliasHead, written_head};
 use dartforge_frontend::ast::{
     self, DeclKind, FunctionBody, FunctionKind, Initializer, MemberKind, Parameter, StmtId,
     StmtKind, TypeKind, TypedefKind,
@@ -40,48 +41,27 @@ struct Ctx<'a> {
     super_in_primary: bool,
 }
 
-/// `type is VoidType` for a written annotation in unit `u`: `void`, or an
-/// alias (`typedef V = void;`, declared here or imported) that expands to it,
-/// through a chain of aliases as long as the program declares it. Each step
-/// goes to another alias; one already passed is a circular alias (an error
-/// that stays in the model), which is not `void`.
-pub fn is_void_annotation(program: &Program, u: UnitId, ast_: &ast::Ast, t: ast::TypeId) -> bool {
-    let (mut u, mut ast_, mut t) = (u, ast_, t);
-    let mut seen = Vec::new();
-    loop {
-        let (name, args) = match &ast_.ty(t).kind {
-            TypeKind::Void => return true,
-            TypeKind::Named { name, args } => (name, args),
-            _ => return false,
-        };
-        if !args.is_empty() {
-            return false;
+/// `type is VoidType` for an annotation written in unit `u`, where the type
+/// parameters `scope` are in scope: `void`, or an alias (declared here or
+/// imported, applied to arguments or not) whose expansion has `void` at its
+/// head ([`written_head`]). A parameter of `scope` hides an alias with its
+/// name, and is not `void`; so are a circular alias (an error that stays in
+/// the model) and an ambiguous name.
+pub fn is_void_annotation(
+    program: &Program,
+    wildcard: Option<SymbolId>,
+    u: UnitId,
+    scope: &[ast::TypeParameter],
+    t: ast::TypeId,
+) -> bool {
+    match written_head(program, u, t, scope, wildcard) {
+        AliasHead::Written { unit, ty, .. } => {
+            matches!(program.unit(unit).ast.ty(ty).kind, TypeKind::Void)
         }
-        let b = match &name[..] {
-            [n] => program.lookup_in_unit(u, n.sym),
-            [p, n] => program.lookup_prefixed_in_unit(u, p.sym, n.sym),
-            _ => None,
-        };
-        let Some(Element::Typedef(tid)) = b.and_then(|b| b.getter) else {
-            return false;
-        };
-        if seen.contains(&tid) {
-            return false;
-        }
-        seen.push(tid);
-        let td = program.typedef(tid);
-        let ast_td = &program.unit(td.decl.unit).ast;
-        let DeclKind::Typedef(d) = &ast_td.decl(td.decl.decl).kind else {
-            return false;
-        };
-        match d.kind {
-            TypedefKind::Alias(body) => {
-                u = td.decl.unit;
-                ast_ = ast_td;
-                t = body;
-            }
-            TypedefKind::Legacy { .. } => return false,
-        }
+        AliasHead::OwnParam { .. }
+        | AliasHead::Dynamic { .. }
+        | AliasHead::Legacy
+        | AliasHead::Unknown => false,
     }
 }
 
@@ -184,15 +164,16 @@ impl Ctx<'_> {
 
     /// `_checkForWrongNumberOfParametersForSetter` and
     /// `_checkForNonVoidReturnTypeForSetter`. A setter without a parameter
-    /// list gets an empty one in the parser's recovery.
-    fn setter(&mut self, f: &ast::Function) {
+    /// list gets an empty one in the parser's recovery. `scope`: the type
+    /// parameters of the enclosing declaration (none at the top level).
+    fn setter(&mut self, f: &ast::Function, scope: &[ast::TypeParameter]) {
         let Some(name) = f.name else { return };
         let params = f.parameters.as_deref().unwrap_or(&[]);
         if params.len() != 1 || params[0].kind != ast::ParameterKind::Required {
             self.report(c::WRONG_NUMBER_OF_PARAMETERS_FOR_SETTER, name.span, &[]);
         }
         if let Some(t) = f.return_type
-            && !is_void_annotation(self.program, self.u, self.ast, t)
+            && !is_void_annotation(self.program, self.names.lookup("_"), self.u, scope, t)
         {
             self.report(c::NON_VOID_RETURN_FOR_SETTER, self.ast.ty(t).span, &[]);
         }
@@ -1044,7 +1025,7 @@ pub fn check(program: &Program, lib: LibraryId, names: &Interner) -> Vec<(UnitId
                 DeclKind::Function(f) => {
                     let f = ast_.function(*f);
                     if f.kind == FunctionKind::Setter {
-                        cx.setter(f);
+                        cx.setter(f, &[]);
                     }
                     continue;
                 }
@@ -1177,7 +1158,7 @@ pub fn check(program: &Program, lib: LibraryId, names: &Interner) -> Vec<(UnitId
                     MemberKind::Method(fid) => {
                         let f = ast_.function(*fid);
                         if f.kind == FunctionKind::Setter {
-                            cx.setter(f);
+                            cx.setter(f, tps);
                         }
                         let Some(m_name) = f.name else { continue };
                         let lex = lexeme(names, f).unwrap_or("");
@@ -1336,18 +1317,48 @@ mod tests {
 
     /// `(code, fragment, message)` of each diagnostic of `source`.
     fn run(name: &str, source: &str) -> Vec<(String, String, String)> {
+        run_with(name, &[], source, false)
+    }
+
+    /// [`run`] with the other files `files` next to `main.dart`; `operators`
+    /// adds the operator checks with [`is_void_annotation`], as the
+    /// declaration errors run them (`rejection.rs`).
+    fn run_with(
+        name: &str,
+        files: &[(&str, &str)],
+        source: &str,
+        operators: bool,
+    ) -> Vec<(String, String, String)> {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
             "../../target/tmp-agent/membros-{name}-{}",
             std::process::id()
         ));
         let sdk = sdk(&root);
+        for (file, text) in files {
+            fs::write(root.join(file), text).unwrap();
+        }
         let entry = root.join("main.dart");
         fs::write(&entry, source).unwrap();
         let mut names = Interner::new();
         let (program, _) = load_lenient(&entry, &sdk, None, &mut names);
-        let mut v: Vec<(String, String, String)> = check(&program, program.entry.unwrap(), &names)
+        let lib = program.entry.unwrap();
+        let mut found: Vec<Diagnostic> = (check(&program, lib, &names).into_iter())
+            .map(|(_, d)| d)
+            .collect();
+        if operators {
+            let u = program.library(lib).units[0];
+            let unit = crate::Unit {
+                ast: &program.unit(u).ast,
+                unit: &program.unit(u).unit,
+                source: &program.unit(u).source,
+            };
+            found.extend(crate::operators::arity(unit, &names, &|scope, t| {
+                Some(is_void_annotation(&program, names.lookup("_"), u, scope, t))
+            }));
+        }
+        let mut v: Vec<(String, String, String)> = found
             .into_iter()
-            .map(|(_, d)| {
+            .map(|d| {
                 (
                     d.code.map_or("", |c| c.info().name).to_string(),
                     source[d.span.start..d.span.end].to_string(),
@@ -1520,6 +1531,32 @@ mod tests {
                     "d",
                     "Setters must declare exactly one required positional parameter."
                 ),
+            ]
+        );
+    }
+
+    /// `void` through aliases (FE136): imported, behind a prefix, applied to
+    /// arguments (`W<int>` of `typedef W<T> = void`, `G<void>` of
+    /// `typedef G<T> = T`), and hidden by a type parameter with the alias's
+    /// name. What `dart analyze` 3.6.2 and 3.14.5 report on the same files.
+    #[test]
+    fn void_through_aliases() {
+        let v = run_with(
+            "aliases",
+            &[("lib.dart", "typedef V = void;\ntypedef G<T> = T;\n")],
+            "import 'lib.dart' as p;\nimport 'lib.dart';\ntypedef W<T> = void;\nV set a(int x) {}\np.V set b(int x) {}\nW<int> set c(int x) {}\nG<void> set d(int x) {}\np.G<int> set e(int x) {}\nclass C<V> {\n  V set f(V x) {}\n}\nextension type E<V>(int i) {\n  V set g(V x) {}\n}\nclass O {\n  V operator []=(a, b) {}\n}\nclass P {\n  p.G<void> operator []=(a, b) {}\n}\nclass Q {\n  W<int> operator []=(a, b) {}\n}\nclass R<V> {\n  V operator []=(a, b) {}\n}\nclass S {\n  G<int> operator []=(a, b) => 0;\n}\nvoid main() {}\n",
+            true,
+        );
+        let setter = "The return type of the setter must be 'void' or absent.";
+        let operator = "The return type of the operator []= must be 'void'.";
+        assert_eq!(
+            v,
+            vec![
+                t("non_void_return_for_operator", "G<int>", operator),
+                t("non_void_return_for_operator", "V", operator),
+                t("non_void_return_for_setter", "V", setter),
+                t("non_void_return_for_setter", "V", setter),
+                t("non_void_return_for_setter", "p.G<int>", setter),
             ]
         );
     }
