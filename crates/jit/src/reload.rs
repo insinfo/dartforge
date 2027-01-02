@@ -1344,7 +1344,7 @@ impl JitSession {
                 })
             },
         );
-        let swap = Box::new(move |on_program_thread: bool| {
+        let swap: ffi::Swap = Box::new(move |on_program_thread: bool| {
             let stopped_flag =
                 records.map(|(runtime, ..)| (runtime, runtime.stop_isolates(patience)));
             for copy in copies {
