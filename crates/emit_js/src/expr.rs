@@ -9193,15 +9193,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let mut copied = Vec::new();
         let mut written = Vec::new();
         let mut any_written = false;
+        let in_closure = |x: &ast::Expr| {
+            (closures.iter()).any(|c| x.span.start >= c.start && x.span.end <= c.end)
+        };
         for &i in &ids {
             let x = ast.expr(i);
             match &x.kind {
                 ExprKind::Identifier(n)
-                    if vars.contains(&n.sym)
-                        && !copied.contains(&n.sym)
-                        && closures
-                            .iter()
-                            .any(|c| x.span.start >= c.start && x.span.end <= c.end) =>
+                    if vars.contains(&n.sym) && !copied.contains(&n.sym) && in_closure(x) =>
                 {
                     copied.push(n.sym);
                 }
@@ -9214,7 +9213,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         | UnaryOp::PostfixDec,
                     operand,
                 } => written.extend(ident(*operand)),
-                ExprKind::PatternAssign { .. } => any_written = true,
+                ExprKind::PatternAssign { pattern, .. } => {
+                    any_written = true;
+                    // The names that the pattern writes are not expressions.
+                    if in_closure(x) {
+                        let mut names = Vec::new();
+                        self.pattern_var_names(*pattern, &mut names);
+                        copied.extend(names.iter().filter(|n| vars.contains(n)));
+                    }
+                }
                 ExprKind::List { elements, .. } | ExprKind::SetOrMap { elements, .. } => {
                     for el in elements.iter() {
                         for_in_targets(el, &ident, &mut written);

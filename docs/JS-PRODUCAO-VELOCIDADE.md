@@ -5447,7 +5447,9 @@ uma *closure* e um quadro de chamada. O gerador ainda impedia que o corpo
    `((t$5) => closure)(t$5)`. O parâmetro tem o nome do temporário, então o
    texto da *closure* não muda; dentro dela o nome é o parâmetro.
    - Quem decide é `FnEmitter::case_captures`: as variáveis do padrão citadas
-     dentro de uma `FunctionExpression` do caso.
+     dentro de uma `FunctionExpression` do caso. O nome que uma atribuição por
+     padrão escreve (`(x, _) = …`) também conta, embora não seja uma
+     expressão (JS271).
    - `FnEmitter::closure_copies` guarda essas variáveis e os seus
      temporários enquanto a guarda e o corpo são escritos. O ramo de
      `FunctionExpression` em `emit_expr` copia as que a *closure* cita
