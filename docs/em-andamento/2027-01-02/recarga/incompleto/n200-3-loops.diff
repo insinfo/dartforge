@@ -1,0 +1,2422 @@
+diff --git a/corpus/native/1106_loops_that_read_lists_and_stores_into_fields.dart b/corpus/native/1106_loops_that_read_lists_and_stores_into_fields.dart
+new file mode 100644
+index 000000000..7542103e8
+--- /dev/null
++++ b/corpus/native/1106_loops_that_read_lists_and_stores_into_fields.dart
+@@ -0,0 +1,326 @@
++// Loops that read lists, and stores into fields: the list may change in the
++// middle of a loop, come from a field, have any storage or be of the program.
++import 'dart:collection';
++
++class Node {
++  Object? a;
++  int n = 0;
++  double d = 0;
++  bool b = false;
++  Object? z;
++  Node(this.a);
++}
++
++/// More fields than the inline allocation takes, above and below `Node`'s.
++class Wide extends Node {
++  int f1 = 1, f2 = 2, f3 = 3, f4 = 4, f5 = 5, f6 = 6, f7 = 7, f8 = 8, f9 = 9;
++  Object? r1, r2, r3, r4, r5, r6, r7, r8, r9;
++  Wide(super.a);
++}
++
++mixin Tagged {
++  Object? tag;
++  int seen = 0;
++}
++
++class Mixed extends Node with Tagged {
++  Mixed(super.a);
++}
++
++enum Color { red, green }
++
++class Bag {
++  List<Object?> items;
++  List<Object?> other = [];
++  Bag(this.items);
++
++  int count() {
++    var n = 0;
++    for (var i = 0; i < items.length; i++) {
++      if (items[i] != null) n++;
++    }
++    return n;
++  }
++
++  String swapAtTwo() {
++    final out = [];
++    for (var i = 0; i < items.length; i++) {
++      out.add(items[i]);
++      if (i == 2) items = other;
++    }
++    return '$out';
++  }
++
++  String swapWithoutCalls() {
++    Object? last;
++    var turns = 0;
++    for (var i = 0; i < items.length; i++) {
++      last = items[i];
++      turns++;
++      if (i == 2) items = other;
++    }
++    return '$last $turns';
++  }
++}
++
++/// A list of the program, whose `length` and `[]` are its own.
++class Doubling extends ListBase<int> {
++  int reads = 0;
++  int _length = 4;
++  @override
++  int get length => _length;
++  @override
++  set length(int n) => _length = n;
++  @override
++  int operator [](int i) {
++    reads++;
++    return i * 2;
++  }
++
++  @override
++  void operator []=(int i, int v) {}
++}
++
++int sum(List<int> l) {
++  var s = 0;
++  for (var i = 0; i < l.length; i++) {
++    s += l[i];
++  }
++  return s;
++}
++
++int sumIn(List<int> l) {
++  var s = 0;
++  for (final v in l) {
++    if (v > 0) s += v * 3;
++  }
++  return s;
++}
++
++int sumWhile(List<int> l) {
++  var s = 0, i = 0;
++  while (i < l.length) {
++    s += l[i];
++    i += 2;
++  }
++  return s;
++}
++
++int past(List<int> l, int n) {
++  var s = 0;
++  try {
++    for (var i = 0; i < n; i++) {
++      s += l[i];
++    }
++  } on RangeError {
++    s = -s;
++  }
++  return s;
++}
++
++void mark(List<Node> l, Object? v) {
++  for (var i = 0; i < l.length; i++) {
++    l[i].a = v;
++    l[i].n++;
++    l[i].d += 0.5;
++    l[i].b = !l[i].b;
++  }
++}
++
++Object? lastOf(List<Object?> l) {
++  Object? last;
++  var at = -1;
++  for (var i = 0; i < l.length; i++) {
++    final x = l[i];
++    if (x == null) continue;
++    last = x;
++    at = i;
++    if (x == 'stop') break;
++  }
++  return '$last at $at';
++}
++
++T pick<T>(List<T> l, int Function(T) weight) {
++  var best = l[0];
++  for (final x in l) {
++    if (weight(x) > weight(best)) best = x;
++  }
++  return best;
++}
++
++void copy(List<int> from, List<int> to) {
++  for (var i = 0; i < from.length; i++) {
++    to[i] = from[i] + 1;
++  }
++}
++
++int primesBelow(int n) {
++  final out = List<bool>.filled(n, false);
++  var found = 0;
++  for (var i = 2; i < n; i++) {
++    if (out[i]) continue;
++    found++;
++    for (var j = i * i; j < out.length; j += i) {
++      out[j] = true;
++    }
++  }
++  return found;
++}
++
++/// The second loop reads and writes what the first one found.
++String spread(List<int> from, List<double> to) {
++  var largest = 0;
++  for (var i = 0; i < from.length; i++) {
++    if (from[i] > largest) largest = from[i];
++  }
++  for (var i = 1; i < to.length; i += 3) {
++    to[i] += largest / 2;
++    to[i - 1] = -to[i];
++  }
++  var s = 0.0;
++  for (var i = 0; i < to.length; i++) {
++    s += to[i] * largest;
++  }
++  return '$largest $s $to';
++}
++
++int store(List<Object?> l, Object? v) {
++  var done = 0;
++  try {
++    for (var i = 0; i < l.length; i++) {
++      l[i] = v;
++      done++;
++    }
++  } on TypeError {
++    done = -1 - done;
++  } on UnsupportedError {
++    done = -100;
++  }
++  return done;
++}
++
++void boxes(List<Node> l) {
++  for (var i = 0; i < l.length; i++) {
++    l[i].z = i * 0x123456789abcdef;
++    l[i].a = l[i].d + i;
++  }
++}
++
++Node? reverse(Node? at) {
++  Node? back;
++  while (at != null) {
++    final next = at.a as Node?;
++    at.a = back;
++    back = at;
++    at = next;
++  }
++  return back;
++}
++
++void main() {
++  final ints = [for (var i = 0; i < 10; i++) i];
++  final fixed = List<int>.filled(5, 7), none = <int>[];
++  final constant = const [1, 2, 3], view = UnmodifiableListView(ints);
++  for (final l in [ints, fixed, none, constant, view, Doubling(), <int>[9]]) {
++    print('${sum(l)} ${sumIn(l)} ${sumWhile(l)} ${past(l, 3)}');
++  }
++  final Object wide = <Object>[1, 2];
++  try {
++    print(sum((wide as List).cast<int>()));
++    print(sum(List<int>.from(wide)));
++  } catch (e) {
++    print(e.runtimeType);
++  }
++
++  // The list changes in the middle.
++  final grows = [1, 2, 3];
++  var turns = 0;
++  for (var i = 0; i < grows.length && i < 8; i++) {
++    grows.add(grows[i]);
++    turns++;
++  }
++  print('$turns $grows');
++  try {
++    for (final x in grows) {
++      if (x == 2) grows.removeLast();
++    }
++  } on ConcurrentModificationError {
++    print('changed ${grows.length}');
++  }
++  final shrinks = [1, 2, 3, 4, 5, 6];
++  for (var i = 0; i < shrinks.length; i++) {
++    if (shrinks[i].isEven) shrinks.removeAt(i);
++  }
++  print(shrinks);
++
++  // The same list twice, and a target that cannot be written.
++  final self = [1, 2, 3];
++  copy(self, self);
++  print(self);
++  for (final to in [List<int>.filled(2, 0), const [0, 0, 0]]) {
++    try {
++      copy(self, to);
++    } catch (e) {
++      print('${e is RangeError} ${e is UnsupportedError} $to');
++    }
++  }
++
++  // Loops that write.
++  print('${primesBelow(1000)} ${primesBelow(2)}');
++  print(spread([3, 9, 4], List<double>.filled(7, 1)));
++  print(spread([], [0.5, 2]));
++  for (final l in <List<Object?>>[
++    <int>[1, 2],
++    List<double>.filled(3, 0),
++    <Object?>[null, 1],
++    <String>[],
++    const [1],
++  ]) {
++    print('${store(l, 5)} $l ${store(l, 1.5)} $l ${store(l, null)} $l');
++  }
++
++  // Fields of every kind, with garbage in between.
++  final nodes = <Node>[Node(1), Wide('w'), Mixed(null), Node([1])];
++  for (var round = 0; round < 3000; round++) {
++    mark(nodes, 'v$round');
++    boxes(nodes);
++    for (final n in nodes) {
++      if (n is Wide) n.r9 = [round];
++      if (n is Mixed) {
++        n.tag = Color.values[round % 2];
++        n.seen += 2;
++      }
++    }
++  }
++  for (final n in nodes) {
++    print('${n.runtimeType} ${n.a} ${n.n} ${n.d} ${n.b} ${n.z}');
++  }
++  print('${(nodes[1] as Wide).r9} ${(nodes[1] as Wide).f9}');
++  print('${(nodes[2] as Mixed).tag} ${(nodes[2] as Mixed).seen}');
++
++  Node? chain;
++  for (var i = 0; i < 2000; i++) {
++    chain = Node(chain)..n = i;
++  }
++  for (var k = 0; k < 9; k++) {
++    chain = reverse(chain);
++  }
++  var total = 0, count = 0;
++  for (var at = chain; at != null; at = at.a as Node?) {
++    total = (total * 31 + at.n) & 0xffffff;
++    count++;
++  }
++  print('${chain!.n} $count $total');
++
++  print(Bag([1, null, 'x', 2.5, true]).count());
++  print(Bag([1, 2, 3, 4, 5]).swapAtTwo());
++  print(Bag([1, 2, 3, 4, 5]).swapWithoutCalls());
++  print((Bag([1, 2, 3, 4, 5])..other = [6, 7, 8, 9]).swapWithoutCalls());
++
++  print(lastOf([1, null, 2.5, 'stop', 4]));
++  print(lastOf([true, null]));
++  print(lastOf([]));
++  print(pick<String>(['a', 'ccc', 'bb'], (s) => s.length));
++  print(pick<double>([1.5, 0.5], (d) => (d * 2).toInt()));
++  print(pick<bool>([false, true], (b) => b ? 1 : 0));
++}
+diff --git a/crates/emit_native/src/hir.rs b/crates/emit_native/src/hir.rs
+index fce3a2737..d07900af9 100644
+--- a/crates/emit_native/src/hir.rs
++++ b/crates/emit_native/src/hir.rs
+@@ -260,7 +260,6 @@ pub struct FieldDeclaration {
+     pub storage_type: Type,
+ }
+ 
+-#[cfg(test)]
+ impl FieldDeclaration {
+     /// Semantic identity excludes flags and layout premises, which a proof must reconcile.
+     pub(crate) fn identity(&self) -> (&str, &str, &str) {
+@@ -1257,6 +1256,9 @@ pub struct Module {
+     /// The real ARC ([`crate::target::arc_prompt_death`]): the prepared code with
+     /// exact tokens over the pure ARC with prompt death.
+     pub arc_prompt_death: bool,
++    /// A loop that reads lists gets a copy for the usual ones
++    /// (`optimize/list_loops.rs`): production without ARC.
++    pub copies_list_loops: bool,
+     /// AOT registration keeps this image's ancestry facts fixed.
+     /// Reloadable images leave this false: older generations may add edges.
+     pub arc_fixed_ancestry: bool,
+diff --git a/crates/emit_native/src/lib.rs b/crates/emit_native/src/lib.rs
+index 854230916..d99a1854d 100644
+--- a/crates/emit_native/src/lib.rs
++++ b/crates/emit_native/src/lib.rs
+@@ -953,6 +953,7 @@ fn emit_ir_internal(
+     let t_optimize = Instant::now();
+     // The same pipeline prepares the SDK libraries and materializes tables
+     // only after the HIR transformations.
++    hir_module.copies_list_loops = options.optimize && !arc_memory;
+     optimize::prepare_for_emission(&mut hir_module, arc_memory, table_exceptions);
+     // The published ARC preparation (`DARTFORGE_ARC_PREPARED=1`): the program
+     // alone, calling the prepared SDK (`sdk_module`, the same option in the
+diff --git a/crates/emit_native/src/lower/statements.rs b/crates/emit_native/src/lower/statements.rs
+index 357ece1a6..1bc6c11fd 100644
+--- a/crates/emit_native/src/lower/statements.rs
++++ b/crates/emit_native/src/lower/statements.rs
+@@ -471,7 +471,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                     // `List<double>`, `List<bool>`; general for the others), and
+                     // read it at emission; a list of another shape goes to the usual
+                     // iterations, which check the shape at each access.
+-                    Some(Counted::CoreList { target, local }) => {
++                    // In production without ARC the copy is made after the inlining,
++                    // for any loop that changes no list (`optimize/list_loops.rs`),
++                    // but not in a function with debug information.
++                    Some(Counted::CoreList { target, local })
++                        if !self.ctx.production
++                            || self.ctx.arc_memory
++                            || self.ctx.debug_info.is_some() =>
++                    {
+                         let shape = match self.indexable(self.ctx.get_type(self.unit_id, target)) {
+                             Some(super::typed_items::Indexable::Core { write_op: Some(t) }) => {
+                                 super::typed_items::shape_code(t)
+@@ -571,7 +578,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                             *condition,
+                             updates,
+                             *body,
+-                            counted.is_some(),
++                            matches!(counted, Some(Counted::Simple)),
+                             &label_list,
+                         );
+                     }
+diff --git a/crates/emit_native/src/optimize/cfg.rs b/crates/emit_native/src/optimize/cfg.rs
+index 1e0043154..ef35b9664 100644
+--- a/crates/emit_native/src/optimize/cfg.rs
++++ b/crates/emit_native/src/optimize/cfg.rs
+@@ -63,6 +63,22 @@ impl Cfg {
+         self.idom[b] != usize::MAX
+     }
+ 
++    /// Does every path from the entry to `block` go through `ancestor`? No for a
++    /// block that no path reaches.
++    pub fn dominates(&self, ancestor: usize, mut block: usize) -> bool {
++        if !self.reachable(block) {
++            return false;
++        }
++        while block != ancestor {
++            let parent = self.idom[block];
++            if parent == block {
++                return false;
++            }
++            block = parent;
++        }
++        true
++    }
++
+     /// The dominance frontiers of each reachable block.
+     pub fn boundaries(&self) -> Vec<Vec<usize>> {
+         let n = self.idom.len();
+diff --git a/crates/emit_native/src/optimize/list_loops.rs b/crates/emit_native/src/optimize/list_loops.rs
+new file mode 100644
+index 000000000..afea21803
+--- /dev/null
++++ b/crates/emit_native/src/optimize/list_loops.rs
+@@ -0,0 +1,1351 @@
++//! A copy of a loop for the lists it reads, with their facts known.
++//!
++//! `l[i]` and `l.length` of a `List<E>` ask at each use whether the value is a
++//! list of the runtime, how long it is, where its elements are and how they are
++//! stored (`lower/typed_items.rs`). In a loop that changes no list, the answers
++//! are the same in every iteration, but LLVM cannot tell: a store into a field or
++//! the call of the safepoint could change them.
++//!
++//! This pass takes an innermost loop and the lists that come from outside it,
++//! asks the four questions once, before the loop, and, when every list is a
++//! non-empty one of the runtime with the storage the first use expects, runs a
++//! copy of the loop where the answers are constants or values computed before it.
++//! The original loop stays for everything else:
++//!
++//! ```text
++//! before:  n = len(l);      n != 0      ? ask    : other
++//! ask:     s = storage(l);  shape(s) == K ? copy : other
++//! other:   the original loop
++//! copy:    the same iterations, without the questions
++//! ```
++//!
++//! The copy is made only when nothing that can run in it changes the length, the
++//! storage or the shape of a list ([`keeps_lists`]): no call of Dart code other
++//! than the `[]` and `[]=` of the lists themselves, which read or write one
++//! element, or throw. The collector moves no object. A safepoint may run Dart code
++//! (the `hashCode` of a key in a control message), so when one is asked for the copy
++//! goes to the same point of the original loop, which runs it and the rest of the
++//! iterations.
++//!
++//! A list may also come from a field of an object defined outside, if the head of
++//! the loop reads it: the copy reads the field once, and must not write it.
++
++use super::{
++    cfg::Cfg,
++    operands::{
++        largest_ids, operand_type, operands, operands_mut, successors_mut, terminator_operands,
++        terminator_operands_mut,
++    },
++};
++use crate::hir::*;
++use std::collections::{HashMap, HashSet};
++
++/// The largest copy, in instructions.
++const COPY_LIMIT: usize = 1000;
++
++/// The runtime functions and helpers that do not run Dart code and do not change
++/// the length, the storage or the shape of a list. `df.list_write_ref` writes an
++/// element; the ones that replace the storage or the length are not here.
++const KEEPS_LISTS: &[&str] = &[
++    "dartforge_exception_clear",
++    "dartforge_exception_pending",
++    "dartforge_is_subclass",
++    "dartforge_object_get",
++    "dartforge_object_new",
++    "dartforge_object_set",
++    "dartforge_pending_interrupt",
++    "dartforge_value_class",
++    "df.bit_smi",
++    "df.box_int",
++    "df.core_len",
++    "df.core_len_writable",
++    "df.core_shape",
++    "df.core_storage",
++    "df.equal_double",
++    "df.equal_int",
++    "df.equal_ref",
++    "df.identical",
++    "df.int_eq_double",
++    "df.int_ge_double",
++    "df.int_gt_double",
++    "df.int_le_double",
++    "df.int_lt_double",
++    "df.keep_alive",
++    "df.list_capacity",
++    "df.list_len",
++    "df.list_read",
++    "df.list_shape",
++    "df.list_storage",
++    "df.list_write_ref",
++    "df.num_to_double",
++    "df.smi_value",
++    "df.string_code_unit",
++    "df.string_len",
++    "df.typed_base",
++    "df.typed_bytes",
++    "df.typed_cid",
++    "df.typed_data",
++    "df.typed_get_double",
++    "df.typed_get_int",
++    "df.typed_len",
++    "df.typed_len_any",
++    "df.typed_len_writable",
++    "df.typed_offset",
++    "df.unbox_double",
++    "df.unbox_int",
++    "df.word_ref",
++];
++
++/// The selectors of `list[index]` and `list[index] = value` (`typed_items.rs`, the
++/// slow paths).
++const INDEX: &[&str] = &["c:[]", "tc:[]", "c:[]=", "tc:[]="];
++
++/// The longest list, much more than the memory holds: an index below it plus a step
++/// up to it does not overflow (`lower/statements.rs`, `counted_loop`).
++const LONGEST: i64 = 1 << 60;
++
++/// Makes the copies in `function`. The caller clears the branches.
++pub(super) fn rewrite(function: &mut Function) -> bool {
++    if function.debug_info.is_some()
++        || function.blocks.first().is_none_or(|b| b.id != BlockId(0))
++        || !function
++            .blocks
++            .iter()
++            .flat_map(|b| &b.instructions)
++            .any(|(_, inst, _)| matches!(question(inst), Some(Question::Length(_))))
++    {
++        return false;
++    }
++    let mut cfg = Cfg::new(function);
++    let headers: Vec<BlockId> = cfg
++        .rpo
++        .iter()
++        .copied()
++        .filter(|&h| {
++            cfg.predecessors[h]
++                .iter()
++                .any(|&p| cfg.reachable(p) && cfg.dominates(h, p))
++        })
++        .map(|h| function.blocks[h].id)
++        .collect();
++    let mut changed = false;
++    for header in headers {
++        let Some(copy) = Loop::innermost(function, &cfg, header)
++            .filter(|l| l.asks_length(function))
++            .and_then(|l| plan(function, l))
++        else {
++            continue;
++        };
++        copy.insert(function);
++        // The next loop may read a value of this one: it must see the value, not
++        // the local it went through.
++        super::mem2reg::promote(function);
++        cfg = Cfg::new(function);
++        changed = true;
++    }
++    changed
++}
++
++/// What an instruction asks of a list: of the list itself, or (the shape) of its
++/// storage.
++enum Question {
++    Length(ValueId),
++    Storage(ValueId),
++    Shape(ValueId),
++    /// The length for a direct write in this shape.
++    Writable(ValueId, i64),
++}
++
++fn question(inst: &Instruction) -> Option<Question> {
++    let Instruction::CallRuntime { name, args, .. } = inst else {
++        return None;
++    };
++    let (Operand::Val(value), ty) = args.first()? else {
++        return None;
++    };
++    match (name.as_str(), *ty) {
++        // `df.list_len` of a storage (an `I64`) is its capacity.
++        ("df.core_len" | "df.list_len", Type::Ref) => Some(Question::Length(*value)),
++        ("df.core_storage" | "df.list_storage", Type::Ref) => Some(Question::Storage(*value)),
++        ("df.core_shape" | "df.list_shape", Type::I64) => Some(Question::Shape(*value)),
++        ("df.core_len_writable", Type::Ref) => match args.get(1) {
++            Some((Operand::Constant(Constant::Int(shape)), _)) => {
++                Some(Question::Writable(*value, *shape))
++            }
++            _ => None,
++        },
++        _ => None,
++    }
++}
++
++/// The read of a `Ref` field: the object and the declaration.
++fn field_read(inst: &Instruction) -> Option<(ValueId, &FieldDeclaration)> {
++    match inst {
++        Instruction::DeclaredFieldCall {
++            declaration,
++            name,
++            args,
++            ret_ty: Type::Ref,
++        } if name == "dartforge_object_get" && !declaration.is_late => match args.first() {
++            Some((Operand::Val(object), _)) => Some((*object, declaration)),
++            _ => None,
++        },
++        _ => None,
++    }
++}
++
++/// An innermost loop with one entry.
++struct Loop {
++    /// The blocks, by position in the function, in reverse post-order: the header
++    /// comes first and every edge inside goes forward, but those to the header.
++    members: Vec<usize>,
++    /// The block that enters, which only goes to the header.
++    before: usize,
++}
++
++impl Loop {
++    fn innermost(function: &Function, cfg: &Cfg, header: BlockId) -> Option<Loop> {
++        let h = function.blocks.iter().position(|b| b.id == header)?;
++        let (mut pending, outside): (Vec<usize>, Vec<usize>) = cfg.predecessors[h]
++            .iter()
++            .copied()
++            .filter(|&p| cfg.reachable(p))
++            .partition(|&p| cfg.dominates(h, p));
++        let [before] = outside[..] else { return None };
++        if !matches!(function.blocks[before].terminator, Terminator::Branch(b) if b == header) {
++            return None;
++        }
++        let mut inside = HashSet::from([h]);
++        while let Some(b) = pending.pop() {
++            if inside.insert(b) {
++                pending.extend(cfg.predecessors[b].iter().filter(|&&p| cfg.reachable(p)));
++            }
++        }
++        let members: Vec<usize> = cfg
++            .rpo
++            .iter()
++            .copied()
++            .filter(|b| inside.contains(b))
++            .collect();
++        let order: HashMap<usize, usize> =
++            members.iter().enumerate().map(|(i, &b)| (b, i)).collect();
++        let forward = members.iter().all(|b| {
++            cfg.successors[*b]
++                .iter()
++                .all(|s| *s == h || order.get(s).is_none_or(|s| *s > order[b]))
++        });
++        (members[0] == h && forward).then_some(Loop { members, before })
++    }
++
++    fn asks_length(&self, function: &Function) -> bool {
++        self.members
++            .iter()
++            .flat_map(|&b| &function.blocks[b].instructions)
++            .any(|(_, inst, _)| matches!(question(inst), Some(Question::Length(_))))
++    }
++}
++
++/// A list that the loop reads and the questions about it.
++struct List {
++    /// The list, defined before the loop.
++    value: ValueId,
++    /// Its length, asked before the loop: not 0 in the copy.
++    length: ValueId,
++    /// Lengths from before the loop that the loop compares with the one of now, and
++    /// ends when they differ (`for (x in l)`): equal in the copy.
++    same_length: Vec<ValueId>,
++    /// Its storage, when the loop needs it, and the shape that the copy is for.
++    storage: ValueId,
++    shape: Option<i64>,
++    /// The loop writes it directly.
++    writes: bool,
++}
++
++/// A field that holds a list, read before the loop.
++struct Field {
++    object: ValueId,
++    declaration: FieldDeclaration,
++    /// The value, and the instruction that reads it.
++    value: ValueId,
++    read: Instruction,
++}
++
++/// The iterations of `for (var i = a; i < bound; i += step)`, with a positive
++/// constant step that does not overflow before the test.
++struct Counted {
++    /// The blocks up to the test, which every iteration goes through.
++    up_to_test: Vec<BlockId>,
++    index: ValueId,
++    bound: Operand,
++    /// `a` is a constant from 0 on, so `i` is never negative.
++    from_zero: bool,
++    /// `bound` is the length of a list: a step larger than 1 does not overflow.
++    by_length: bool,
++}
++
++impl Counted {
++    /// From 0 to the length of a list: the iterations end soon, and need no
++    /// safepoint. With any other start or bound (`i = -4000000000000000000`) the one
++    /// of the original stays, if it has one: the lowering gives none to the `for`
++    /// loops that it counts.
++    fn short(&self) -> bool {
++        self.by_length && self.from_zero
++    }
++}
++
++/// One block of the copy, still with the values of the original.
++struct Body {
++    block: usize,
++    /// `None`: the value is known, and the instruction does not go to the copy.
++    instructions: Vec<(ValueId, Option<Instruction>, Type)>,
++    terminator: Terminator,
++}
++
++struct ListCopy {
++    of: Loop,
++    lists: Vec<List>,
++    fields: Vec<Field>,
++    body: Vec<Body>,
++    /// What each value of the original is in the copy, when it is known.
++    known: HashMap<ValueId, Operand>,
++    /// The values of the loop that are read where both loops arrive: after them,
++    /// and in the original one when the copy goes back to it.
++    shared: Vec<(ValueId, Type)>,
++    /// The copy goes back to the original loop for a safepoint.
++    returns: bool,
++    /// The next free ids of the function.
++    next: (u32, u32),
++}
++
++fn types_of(function: &Function) -> HashMap<ValueId, Type> {
++    function
++        .params
++        .iter()
++        .map(|(v, _, t)| (*v, *t))
++        .chain(
++            function
++                .blocks
++                .iter()
++                .flat_map(|b| &b.instructions)
++                .map(|(v, _, t)| (*v, *t)),
++        )
++        .collect()
++}
++
++/// The copy of `of`, if there is a list to ask about and the copy keeps it.
++fn plan(function: &Function, of: Loop) -> Option<ListCopy> {
++    let mut types = types_of(function);
++    let defined: HashSet<ValueId> = of
++        .members
++        .iter()
++        .flat_map(|&b| &function.blocks[b].instructions)
++        .map(|(v, _, _)| *v)
++        .collect();
++    let (mut next, next_block) = largest_ids(function);
++    let mut fresh = || {
++        next += 1;
++        ValueId(next)
++    };
++
++    // The fields that the head reads in every iteration before anything that could
++    // leave the loop or change them.
++    let mut fields: Vec<Field> = Vec::new();
++    for (_, inst, _) in &function.blocks[of.members[0]].instructions {
++        if let Some((object, declaration)) = field_read(inst) {
++            let seen = fields
++                .iter()
++                .any(|f| f.object == object && f.declaration.identity() == declaration.identity());
++            if !defined.contains(&object) && !seen {
++                fields.push(Field {
++                    object,
++                    declaration: declaration.clone(),
++                    value: fresh(),
++                    read: inst.clone(),
++                });
++            }
++        } else if question(inst).is_none()
++            && !matches!(
++                inst,
++                Instruction::Phi { .. } | Instruction::ICmp(..) | Instruction::Add(..)
++            )
++        {
++            break;
++        }
++    }
++    let mut known: HashMap<ValueId, Operand> = HashMap::new();
++    for (v, inst, _) in of
++        .members
++        .iter()
++        .flat_map(|&b| &function.blocks[b].instructions)
++    {
++        if let Some((object, declaration)) = field_read(inst)
++            && let Some(f) = fields
++                .iter()
++                .find(|f| f.object == object && f.declaration.identity() == declaration.identity())
++        {
++            known.insert(*v, Operand::Val(f.value));
++        }
++    }
++
++    // The lists, and the first shape each use tests.
++    let mut lists: Vec<List> = Vec::new();
++    let mut lengths: HashMap<ValueId, usize> = HashMap::new();
++    let mut storages: HashMap<ValueId, usize> = HashMap::new();
++    let mut shapes: HashMap<ValueId, usize> = HashMap::new();
++    // The tests that end the loop when they are false.
++    let inside: HashSet<BlockId> = of.members.iter().map(|&b| function.blocks[b].id).collect();
++    let stays_if: HashSet<ValueId> = of
++        .members
++        .iter()
++        .filter_map(|&b| match &function.blocks[b].terminator {
++            Terminator::CondBranch {
++                cond: Operand::Val(cond),
++                then_block,
++                else_block,
++            } if inside.contains(then_block) && !inside.contains(else_block) => Some(*cond),
++            _ => None,
++        })
++        .collect();
++    for (v, inst, _) in of
++        .members
++        .iter()
++        .flat_map(|&b| &function.blocks[b].instructions)
++    {
++        match (question(inst), inst) {
++            (Some(Question::Shape(s)), _) => {
++                if let Some(&l) = storages.get(&s) {
++                    shapes.insert(*v, l);
++                }
++            }
++            (Some(q), _) => {
++                let (Question::Length(l) | Question::Storage(l) | Question::Writable(l, _)) = q
++                else {
++                    continue;
++                };
++                let value = match known.get(&l) {
++                    Some(Operand::Val(field)) => *field,
++                    _ if defined.contains(&l) => continue,
++                    _ => l,
++                };
++                let at = lists
++                    .iter()
++                    .position(|l| l.value == value)
++                    .unwrap_or_else(|| {
++                        lists.push(List {
++                            value,
++                            length: fresh(),
++                            same_length: Vec::new(),
++                            storage: fresh(),
++                            shape: None,
++                            writes: false,
++                        });
++                        lists.len() - 1
++                    });
++                match q {
++                    Question::Length(_) => {
++                        lengths.insert(*v, at);
++                    }
++                    Question::Storage(_) => {
++                        storages.insert(*v, at);
++                    }
++                    Question::Writable(_, shape) => {
++                        lists[at].shape.get_or_insert(shape);
++                        lists[at].writes = true;
++                    }
++                    Question::Shape(_) => {}
++                }
++            }
++            (
++                None,
++                Instruction::ZExt {
++                    op: Operand::Val(s),
++                    ..
++                },
++            ) => {
++                if let Some(&l) = shapes.get(s) {
++                    shapes.insert(*v, l);
++                }
++            }
++            (
++                None,
++                Instruction::ICmp(
++                    ICmpOp::Eq,
++                    Operand::Val(s),
++                    Operand::Constant(Constant::Int(shape)),
++                ),
++            ) => {
++                if let Some(&l) = shapes.get(s) {
++                    lists[l].shape.get_or_insert(*shape);
++                }
++            }
++            (None, Instruction::ICmp(ICmpOp::Eq, Operand::Val(n), Operand::Val(earlier)))
++                if stays_if.contains(v) && !defined.contains(earlier) =>
++            {
++                if let Some(&l) = lengths.get(n)
++                    && !lists[l].same_length.contains(earlier)
++                {
++                    lists[l].same_length.push(*earlier);
++                }
++            }
++            _ => {}
++        }
++    }
++    if lists.is_empty() {
++        return None;
++    }
++    // A field that holds no list stays in the loop.
++    fields.retain(|f| lists.iter().any(|l| l.value == f.value));
++    known.retain(|_, o| matches!(o, Operand::Val(v) if fields.iter().any(|f| f.value == *v)));
++    for l in &lists {
++        types.insert(l.length, Type::I64);
++        types.insert(l.storage, Type::I64);
++    }
++    for f in &fields {
++        types.insert(f.value, Type::Ref);
++    }
++
++    let safepoints: HashSet<BlockId> = of
++        .members
++        .iter()
++        .map(|&b| &function.blocks[b])
++        .filter(|b| {
++            b.instructions.iter().any(|(_, inst, _)| {
++                matches!(inst, Instruction::CallRuntime { name, .. } if name == "dartforge_safepoint")
++            })
++        })
++        .map(|b| b.id)
++        .collect();
++    let facts = Facts {
++        safepoints: &safepoints,
++        function,
++        of: &of,
++        defined: &defined,
++        lists: &lists,
++        fields: &fields,
++        types: &types,
++    };
++    let (mut body, mut known_in_copy) = facts.specialize(known.clone(), None)?;
++    if let Some(counted) = facts.counted(&body) {
++        (body, known_in_copy) = facts.specialize(known, Some(counted))?;
++    }
++    if body.iter().map(|b| b.instructions.len()).sum::<usize>() > COPY_LIMIT {
++        return None;
++    }
++
++    let mut returns = false;
++    for b in &body {
++        successors_mut(&mut b.terminator.clone(), &mut |to| {
++            returns |= safepoints.contains(to);
++        });
++    }
++    // The safepoint has a block of its own, which only the test of the request
++    // enters (`FnBuilder::emit_safepoint`): nothing there depends on where it came
++    // from.
++    if returns
++        && function.blocks.iter().any(|b| {
++            safepoints.contains(&b.id)
++                && matches!(
++                    b.instructions.first(),
++                    Some((_, Instruction::Phi { .. }, _))
++                )
++        })
++    {
++        return None;
++    }
++    let block_of = definitions(function, &of);
++    let mut shared: Vec<ValueId> = Vec::new();
++    for b in &function.blocks {
++        if inside.contains(&b.id) && !returns {
++            continue;
++        }
++        let mut note = |o: &Operand, at: BlockId| {
++            if let Operand::Val(v) = o
++                && block_of.get(v).is_some_and(|d| *d != at)
++            {
++                shared.push(*v);
++            }
++        };
++        for (_, inst, _) in &b.instructions {
++            match inst {
++                Instruction::Phi { incoming, .. } => incoming
++                    .iter()
++                    .filter(|(from, _)| returns || !inside.contains(from))
++                    .for_each(|(from, o)| note(o, *from)),
++                inst => operands(inst, &mut |o| note(o, b.id)),
++            }
++        }
++        terminator_operands(&b.terminator, &mut |o| note(o, b.id));
++    }
++    shared.sort_by_key(|v| v.0);
++    shared.dedup();
++    let shared = shared
++        .into_iter()
++        .map(|v| {
++            let t = types[&v];
++            matches!(t, Type::Ref | Type::I64 | Type::F64 | Type::I1 | Type::I8).then_some((v, t))
++        })
++        .collect::<Option<Vec<_>>>()?;
++    Some(ListCopy {
++        of,
++        lists,
++        fields,
++        body,
++        known: known_in_copy,
++        shared,
++        returns,
++        next: (next, next_block),
++    })
++}
++
++/// The block of the loop that defines each value.
++fn definitions(function: &Function, of: &Loop) -> HashMap<ValueId, BlockId> {
++    of.members
++        .iter()
++        .map(|&b| &function.blocks[b])
++        .flat_map(|b| b.instructions.iter().map(|(v, _, _)| (*v, b.id)))
++        .collect()
++}
++
++struct Facts<'a> {
++    function: &'a Function,
++    of: &'a Loop,
++    defined: &'a HashSet<ValueId>,
++    lists: &'a [List],
++    fields: &'a [Field],
++    types: &'a HashMap<ValueId, Type>,
++    /// The blocks of the loop that run a safepoint.
++    safepoints: &'a HashSet<BlockId>,
++}
++
++fn resolve(known: &HashMap<ValueId, Operand>, o: &mut Operand) {
++    if let Operand::Val(v) = o
++        && let Some(k) = known.get(v)
++    {
++        *o = k.clone();
++    }
++}
++
++impl Facts<'_> {
++    /// The blocks of the copy that the facts leave reachable, with what is known
++    /// replaced; `None` when something in them may change a list.
++    fn specialize(
++        &self,
++        mut known: HashMap<ValueId, Operand>,
++        counted: Option<Counted>,
++    ) -> Option<(Vec<Body>, HashMap<ValueId, Operand>)> {
++        let header = self.function.blocks[self.of.members[0]].id;
++        // The edges that the copy keeps, by target.
++        let mut edges: HashMap<BlockId, Vec<BlockId>> = HashMap::new();
++        let mut body: Vec<Body> = Vec::new();
++        for &at in &self.of.members {
++            let block = &self.function.blocks[at];
++            let head = block.id == header;
++            let Some(from) = (if head {
++                Some(Vec::new())
++            } else {
++                edges.get(&block.id).cloned()
++            }) else {
++                continue;
++            };
++            let mut instructions = Vec::with_capacity(block.instructions.len());
++            for (v, inst, ty) in &block.instructions {
++                if known.contains_key(v) {
++                    instructions.push((*v, None, *ty));
++                    continue;
++                }
++                let mut inst = inst.clone();
++                if let Instruction::Phi { incoming, .. } = &mut inst
++                    && !head
++                {
++                    incoming.retain(|(b, _)| from.contains(b));
++                }
++                operands_mut(&mut inst, &mut |o| resolve(&known, o));
++                let tested = counted
++                    .as_ref()
++                    .filter(|c| !c.up_to_test.contains(&block.id));
++                let short = counted.as_ref().is_some_and(Counted::short);
++                if let Some(value) = self.fold(&inst, *ty, head, short, tested) {
++                    known.insert(*v, value);
++                    instructions.push((*v, None, *ty));
++                    continue;
++                }
++                if !self.keeps_lists(&inst) {
++                    return None;
++                }
++                instructions.push((*v, Some(inst), *ty));
++            }
++            let mut terminator = block.terminator.clone();
++            terminator_operands_mut(&mut terminator, &mut |o| resolve(&known, o));
++            terminator = match terminator {
++                Terminator::CondBranch {
++                    cond: Operand::Constant(Constant::Bool(c)),
++                    then_block,
++                    else_block,
++                } => Terminator::Branch(if c { then_block } else { else_block }),
++                Terminator::Switch {
++                    val: Operand::Constant(Constant::Int(n)),
++                    default,
++                    cases,
++                } => Terminator::Branch(
++                    cases
++                        .iter()
++                        .find(|(case, _)| *case == n)
++                        .map_or(default, |(_, b)| *b),
++                ),
++                t => t,
++            };
++            successors_mut(&mut terminator, &mut |b| {
++                if !self.safepoints.contains(b) {
++                    edges.entry(*b).or_default().push(block.id);
++                }
++            });
++            body.push(Body {
++                block: at,
++                instructions,
++                terminator,
++            });
++        }
++        // The values that come back to the header are known only now.
++        let back = edges.get(&header)?;
++        let before = self.function.blocks[self.of.before].id;
++        for (_, inst, _) in &mut body[0].instructions {
++            if let Some(Instruction::Phi { incoming, .. }) = inst {
++                incoming.retain(|(b, _)| *b == before || back.contains(b));
++                incoming.iter_mut().for_each(|(_, o)| resolve(&known, o));
++            }
++        }
++        Some((body, known))
++    }
++
++    /// The value of `inst` in the copy, when the facts give it. `short`:
++    /// [`Counted::short`]; `tested`: the iterations are counted, and this is after their
++    /// test.
++    fn fold(
++        &self,
++        inst: &Instruction,
++        ty: Type,
++        head: bool,
++        short: bool,
++        tested: Option<&Counted>,
++    ) -> Option<Operand> {
++        let int = |n: i64| Operand::Constant(Constant::Int(n));
++        let list = |v: ValueId| self.lists.iter().find(|l| l.value == v);
++        match question(inst) {
++            Some(Question::Length(l)) => return list(l).map(|l| Operand::Val(l.length)),
++            Some(Question::Storage(l)) => {
++                return list(l)
++                    .filter(|l| l.shape.is_some())
++                    .map(|l| Operand::Val(l.storage));
++            }
++            Some(Question::Shape(s)) => {
++                return self
++                    .lists
++                    .iter()
++                    .find(|l| l.storage == s)
++                    .and_then(|l| l.shape)
++                    .map(int);
++            }
++            Some(Question::Writable(l, shape)) => {
++                let l = list(l)?;
++                return Some(if l.shape? == shape {
++                    Operand::Val(l.length)
++                } else {
++                    int(0)
++                });
++            }
++            None => {}
++        }
++        match inst {
++            // No safepoint, as in every counted loop of the lowering
++            // (`lower/statements.rs`, `counted_loop`).
++            Instruction::CallRuntime { name, .. } if name == "dartforge_pending_interrupt" => {
++                short.then(|| int(0))
++            }
++            Instruction::ICmp(op, Operand::Constant(a), Operand::Constant(b)) => {
++                let (Constant::Int(a), Constant::Int(b)) = (a, b) else {
++                    return None;
++                };
++                Some(Operand::Constant(Constant::Bool(match op {
++                    ICmpOp::Eq => a == b,
++                    ICmpOp::Ne => a != b,
++                    ICmpOp::Slt => a < b,
++                    ICmpOp::Sle => a <= b,
++                    ICmpOp::Sgt => a > b,
++                    ICmpOp::Sge => a >= b,
++                    ICmpOp::Ult => (*a as u64) < (*b as u64),
++                })))
++            }
++            // The length is not 0.
++            Instruction::ICmp(
++                op @ (ICmpOp::Eq | ICmpOp::Ne),
++                Operand::Val(n),
++                Operand::Constant(Constant::Int(0)),
++            ) if self.lists.iter().any(|l| l.length == *n) => {
++                Some(Operand::Constant(Constant::Bool(*op == ICmpOp::Ne)))
++            }
++            Instruction::ICmp(ICmpOp::Eq, Operand::Val(n), Operand::Val(earlier))
++                if self
++                    .lists
++                    .iter()
++                    .any(|l| l.length == *n && l.same_length.contains(earlier)) =>
++            {
++                Some(Operand::Constant(Constant::Bool(true)))
++            }
++            // After the test, `0 <= index < bound`.
++            Instruction::ICmp(ICmpOp::Ult, Operand::Val(i), n)
++                if tested.is_some_and(|c| c.from_zero && c.index == *i && c.bound == *n) =>
++            {
++                Some(Operand::Constant(Constant::Bool(true)))
++            }
++            Instruction::ZExt {
++                op: Operand::Constant(c),
++                ..
++            } => match c {
++                Constant::Int(n) if *n >= 0 => Some(int(*n)),
++                Constant::Bool(b) => Some(int(i64::from(*b))),
++                _ => None,
++            },
++            Instruction::LNot(Operand::Constant(Constant::Bool(b))) => {
++                Some(Operand::Constant(Constant::Bool(!b)))
++            }
++            Instruction::Phi { incoming, .. } if !head => {
++                let (_, first) = incoming.first()?;
++                (incoming.iter().all(|(_, o)| o == first)
++                    && operand_type(first, self.types) == Some(ty))
++                .then(|| first.clone())
++            }
++            _ => None,
++        }
++    }
++
++    /// Does `inst` leave every list with its length, storage and shape, and every
++    /// field of [`Self::fields`] with its value?
++    fn keeps_lists(&self, inst: &Instruction) -> bool {
++        match inst {
++            Instruction::DeclaredFieldCall {
++                declaration, name, ..
++            } => {
++                KEEPS_LISTS.contains(&name.as_str())
++                    && (name != "dartforge_object_set"
++                        || !self
++                            .fields
++                            .iter()
++                            .any(|f| f.declaration.identity() == declaration.identity()))
++            }
++            // A store without the declaration could be to one of the fields.
++            Instruction::CallRuntime { name, .. } if name == "dartforge_object_set" => {
++                self.fields.is_empty()
++            }
++            Instruction::SetField { .. } => self.fields.is_empty(),
++            Instruction::CallRuntime { name, .. } => KEEPS_LISTS.contains(&name.as_str()),
++            // `[]` of a list of the runtime reads the element, and `[]=` writes it, or
++            // they throw: SDK code. A value of another type than the one of the list
++            // is refused before the write, so a compact list stays compact.
++            Instruction::CallSelector {
++                selector,
++                recv: Operand::Val(l),
++                ..
++            } => {
++                INDEX.contains(&selector.as_str())
++                    && self.lists.iter().any(|known| known.value == *l)
++            }
++            Instruction::Const(_)
++            | Instruction::Add(..)
++            | Instruction::Sub(..)
++            | Instruction::Mul(..)
++            | Instruction::SDiv(..)
++            | Instruction::SRem(..)
++            | Instruction::Shl(..)
++            | Instruction::AShr(..)
++            | Instruction::LShr(..)
++            | Instruction::And(..)
++            | Instruction::Or(..)
++            | Instruction::Xor(..)
++            | Instruction::Neg(_)
++            | Instruction::Not(_)
++            | Instruction::FAdd(..)
++            | Instruction::FSub(..)
++            | Instruction::FMul(..)
++            | Instruction::FDiv(..)
++            | Instruction::FNeg(_)
++            | Instruction::ICmp(..)
++            | Instruction::FCmp(..)
++            | Instruction::LNot(_)
++            | Instruction::IntToDouble(_)
++            | Instruction::DoubleToInt(_)
++            | Instruction::ZExt { .. }
++            | Instruction::Trunc { .. }
++            | Instruction::Bitcast { .. }
++            | Instruction::Box { .. }
++            | Instruction::Unbox { .. }
++            | Instruction::Simd { .. }
++            | Instruction::AllocRecord { .. }
++            | Instruction::AllocCell { .. }
++            | Instruction::AllocEnv { .. }
++            | Instruction::AllocClosure { .. }
++            | Instruction::AllocClosureTyped { .. }
++            | Instruction::TearOff { .. }
++            | Instruction::GetField { .. }
++            | Instruction::CellGet { .. }
++            | Instruction::CellSet { .. }
++            | Instruction::EnvGet { .. }
++            | Instruction::LoadGlobal { .. }
++            | Instruction::StoreGlobal { .. }
++            | Instruction::CheckNotNull(_)
++            | Instruction::IsClass { .. }
++            | Instruction::NativeLoad { .. }
++            | Instruction::NativeWrite { .. }
++            | Instruction::Phi { .. } => true,
++            _ => false,
++        }
++    }
++
++    /// `for (var i = a; i < bound; i += step)`, with a bound from before the loop.
++    /// The test is the first branch of an iteration.
++    fn counted(&self, body: &[Body]) -> Option<Counted> {
++        let id = |b: &Body| self.function.blocks[b.block].id;
++        let head = &body[0];
++        let mut up_to_test = vec![id(head)];
++        let mut test = head;
++        while let Terminator::Branch(next) = &test.terminator {
++            // Back at the header: no test at all.
++            if up_to_test.contains(next) {
++                return None;
++            }
++            test = body.iter().find(|b| id(b) == *next)?;
++            up_to_test.push(*next);
++        }
++        let inside = |id: BlockId| {
++            self.of
++                .members
++                .iter()
++                .any(|&b| self.function.blocks[b].id == id)
++        };
++        let Terminator::CondBranch {
++            cond: Operand::Val(cond),
++            then_block,
++            else_block,
++        } = &test.terminator
++        else {
++            return None;
++        };
++        if !inside(*then_block) || inside(*else_block) {
++            return None;
++        }
++        let definition = |v: ValueId| {
++            body.iter()
++                .flat_map(|b| &b.instructions)
++                .find(|(d, _, _)| *d == v)
++                .and_then(|(_, inst, _)| inst.as_ref())
++        };
++        let Some(Instruction::ICmp(ICmpOp::Slt, Operand::Val(index), bound)) = definition(*cond)
++        else {
++            return None;
++        };
++        let fixed = match bound {
++            Operand::Constant(Constant::Int(_)) => true,
++            Operand::Val(v) => !self.defined.contains(v),
++            Operand::Constant(_) => false,
++        };
++        let (_, Some(Instruction::Phi { incoming, .. }), _) =
++            head.instructions.iter().find(|(v, _, _)| v == index)?
++        else {
++            return None;
++        };
++        let before = self.function.blocks[self.of.before].id;
++        let by_length = matches!(bound, Operand::Val(n)
++            if self.lists.iter().any(|l| l.length == *n || l.same_length.contains(n)));
++        // `index < bound` holds before the step: 1 never overflows, and more only
++        // stays in range when the bound is a length.
++        let step = |o: &Operand| {
++            matches!(o, Operand::Constant(Constant::Int(n))
++                if *n == 1 || (by_length && (1..=LONGEST).contains(n)))
++        };
++        let mut from_zero = false;
++        for (from, value) in incoming {
++            if *from == before {
++                from_zero = matches!(value, Operand::Constant(Constant::Int(n)) if *n >= 0);
++                continue;
++            }
++            let Operand::Val(value) = value else {
++                return None;
++            };
++            let i = Operand::Val(*index);
++            let Some(Instruction::Add(a, b)) = definition(*value) else {
++                return None;
++            };
++            if !((*a == i && step(b)) || (step(a) && *b == i)) {
++                return None;
++            }
++        }
++        fixed.then(|| Counted {
++            up_to_test,
++            index: *index,
++            bound: bound.clone(),
++            from_zero,
++            by_length,
++        })
++    }
++}
++
++impl ListCopy {
++    fn insert(self, function: &mut Function) {
++        let ListCopy {
++            of,
++            lists,
++            fields,
++            body,
++            known,
++            shared,
++            returns,
++            next: (mut value, mut block),
++        } = self;
++        let mut fresh = || {
++            value += 1;
++            ValueId(value)
++        };
++        let mut fresh_block = || {
++            block += 1;
++            BlockId(block)
++        };
++        let header = function.blocks[of.members[0]].id;
++        let before = function.blocks[of.before].id;
++        let inside: HashSet<BlockId> = of.members.iter().map(|&b| function.blocks[b].id).collect();
++
++        // The new name of each block and value of the copy.
++        let blocks: HashMap<BlockId, BlockId> = body
++            .iter()
++            .map(|b| (function.blocks[b.block].id, fresh_block()))
++            .collect();
++        let values: HashMap<ValueId, ValueId> = body
++            .iter()
++            .flat_map(|b| &b.instructions)
++            .filter(|(_, inst, _)| inst.is_some())
++            .map(|(v, _, _)| (*v, fresh()))
++            .collect();
++        let in_copy = |o: &mut Operand| {
++            resolve(&known, o);
++            if let Operand::Val(v) = o
++                && let Some(n) = values.get(v)
++            {
++                *v = *n;
++            }
++        };
++
++        // A value that is read where both loops arrive goes through a local, which
++        // `mem2reg` turns into the `phi`s of the two.
++        let block_of = definitions(function, &of);
++        let locals: HashMap<ValueId, (ValueId, Type)> =
++            shared.iter().map(|&(v, t)| (v, (fresh(), t))).collect();
++        let store = |v: ValueId, val: Operand, id: ValueId| {
++            (
++                id,
++                Instruction::Store {
++                    ptr: Operand::Val(locals[&v].0),
++                    val,
++                },
++                Type::Void,
++            )
++        };
++
++        // The questions, one list after the other. Every "no" goes through one block
++        // to the original loop.
++        let other = fresh_block();
++        let call = |name: &str, args: Vec<(Operand, Type)>, ty: Type| Instruction::CallRuntime {
++            name: name.into(),
++            args,
++            ret_ty: ty,
++        };
++        let not_equal = |a: ValueId, n: i64| {
++            Instruction::ICmp(
++                ICmpOp::Ne,
++                Operand::Val(a),
++                Operand::Constant(Constant::Int(n)),
++            )
++        };
++        let mut questions: Vec<BasicBlock> = Vec::new();
++        let mut instructions: Vec<(ValueId, Instruction, Type)> = fields
++            .iter()
++            .map(|f| (f.value, f.read.clone(), Type::Ref))
++            .collect();
++        let mut at = before;
++        let mut close = |at: &mut BlockId,
++                         instructions: &mut Vec<(ValueId, Instruction, Type)>,
++                         cond: ValueId,
++                         yes: bool,
++                         next: BlockId| {
++            let (then_block, else_block) = if yes { (next, other) } else { (other, next) };
++            questions.push(BasicBlock {
++                id: *at,
++                instructions: std::mem::take(instructions),
++                terminator: Terminator::CondBranch {
++                    cond: Operand::Val(cond),
++                    then_block,
++                    else_block,
++                },
++            });
++            *at = next;
++        };
++        for l in &lists {
++            let list = (Operand::Val(l.value), Type::Ref);
++            instructions.push((
++                l.length,
++                call("df.core_len", vec![list.clone()], Type::I64),
++                Type::I64,
++            ));
++            let some = fresh();
++            instructions.push((some, not_equal(l.length, 0), Type::I1));
++            close(&mut at, &mut instructions, some, true, fresh_block());
++            for earlier in &l.same_length {
++                let same = fresh();
++                instructions.push((
++                    same,
++                    Instruction::ICmp(ICmpOp::Eq, Operand::Val(l.length), Operand::Val(*earlier)),
++                    Type::I1,
++                ));
++                close(&mut at, &mut instructions, same, true, fresh_block());
++            }
++            let Some(shape) = l.shape else { continue };
++            instructions.push((
++                l.storage,
++                call("df.core_storage", vec![list.clone()], Type::I64),
++                Type::I64,
++            ));
++            let found = fresh();
++            instructions.push((
++                found,
++                call(
++                    "df.core_shape",
++                    vec![(Operand::Val(l.storage), Type::I64)],
++                    Type::I64,
++                ),
++                Type::I64,
++            ));
++            let differs = fresh();
++            instructions.push((differs, not_equal(found, shape), Type::I1));
++            close(&mut at, &mut instructions, differs, false, fresh_block());
++            if l.writes {
++                // An unmodifiable list has no direct writes.
++                let writable = fresh();
++                let shape = Operand::Constant(Constant::Int(shape));
++                instructions.push((
++                    writable,
++                    call(
++                        "df.core_len_writable",
++                        vec![list, (shape, Type::I64)],
++                        Type::I64,
++                    ),
++                    Type::I64,
++                ));
++                let some = fresh();
++                instructions.push((some, not_equal(writable, 0), Type::I1));
++                close(&mut at, &mut instructions, some, true, fresh_block());
++            }
++        }
++        // `at` is the last "yes": it enters the copy.
++        questions.push(BasicBlock {
++            id: at,
++            instructions,
++            terminator: Terminator::Branch(blocks[&header]),
++        });
++
++        // The values that are an address inside the storage of a list. The collector
++        // only sees the list: whoever uses such an address keeps the list alive to
++        // the end of the block, so the list is alive wherever the address is.
++        let mut inside_storage: HashMap<ValueId, ValueId> =
++            lists.iter().map(|l| (l.storage, l.value)).collect();
++        let mut kept_by = |inst: &Instruction, v: ValueId, held: &mut Vec<ValueId>| {
++            let mut found = Vec::new();
++            operands(inst, &mut |o| {
++                if let Operand::Val(a) = o
++                    && let Some(list) = inside_storage.get(a)
++                {
++                    found.push(*list);
++                }
++            });
++            for list in found {
++                if matches!(
++                    inst,
++                    Instruction::Add(..) | Instruction::Sub(..) | Instruction::Phi { .. }
++                ) {
++                    inside_storage.insert(v, list);
++                }
++                if !held.contains(&list) {
++                    held.push(list);
++                }
++            }
++        };
++
++        // The copy.
++        let copies: Vec<BasicBlock> = body
++            .iter()
++            .map(|b| {
++                let mut held = Vec::new();
++                let mut instructions = Vec::with_capacity(b.instructions.len());
++                let mut stores = Vec::new();
++                for (v, inst, ty) in &b.instructions {
++                    let phi = matches!(inst, Some(Instruction::Phi { .. }));
++                    if let Some(inst) = inst {
++                        kept_by(inst, *v, &mut held);
++                        if !phi {
++                            instructions.append(&mut stores);
++                        }
++                        let mut inst = inst.clone();
++                        operands_mut(&mut inst, &mut |o| in_copy(o));
++                        if let Instruction::Phi { incoming, .. } = &mut inst {
++                            for (from, _) in incoming {
++                                *from = blocks.get(from).copied().unwrap_or(at);
++                            }
++                        }
++                        instructions.push((values[v], inst, *ty));
++                    }
++                    if locals.contains_key(v) {
++                        let mut val = Operand::Val(*v);
++                        in_copy(&mut val);
++                        stores.push(store(*v, val, fresh()));
++                    }
++                }
++                instructions.append(&mut stores);
++                for list in held {
++                    instructions.push((
++                        fresh(),
++                        call(
++                            "df.keep_alive",
++                            vec![(Operand::Val(list), Type::Ref)],
++                            Type::Void,
++                        ),
++                        Type::Void,
++                    ));
++                }
++                let mut terminator = b.terminator.clone();
++                terminator_operands_mut(&mut terminator, &mut |o| in_copy(o));
++                successors_mut(&mut terminator, &mut |to| {
++                    if let Some(n) = blocks.get(to) {
++                        *to = *n;
++                    }
++                });
++                BasicBlock {
++                    id: blocks[&function.blocks[b.block].id],
++                    instructions,
++                    terminator,
++                }
++            })
++            .collect();
++        // The edges by which the copy leaves the loop.
++        let mut leaves: HashMap<BlockId, Vec<(BlockId, BlockId)>> = HashMap::new();
++        for b in &body {
++            let from = function.blocks[b.block].id;
++            let mut terminator = b.terminator.clone();
++            successors_mut(&mut terminator, &mut |to| {
++                let edges = leaves.entry(*to).or_default();
++                if !inside.contains(to) && !edges.contains(&(from, blocks[&from])) {
++                    edges.push((from, blocks[&from]));
++                }
++            });
++        }
++
++        // Does `at` read `o` from the local? A block reads its own values directly,
++        // and the original loop all of them when the copy never comes back.
++        let from_local = |o: &Operand, at: BlockId| {
++            matches!(o, Operand::Val(v) if block_of.get(v).is_some_and(|d| *d != at))
++                && (returns || !inside.contains(&at))
++        };
++        // The original loop and the rest of the function.
++        let mut at_end: HashMap<BlockId, Vec<(ValueId, Instruction, Type)>> = HashMap::new();
++        for b in &mut function.blocks {
++            let mut instructions = Vec::with_capacity(b.instructions.len());
++            let mut stores = Vec::new();
++            for (v, mut inst, ty) in std::mem::take(&mut b.instructions) {
++                if let Instruction::Phi { incoming, .. } = &mut inst {
++                    let from_copy: Vec<(BlockId, Operand)> = leaves
++                        .get(&b.id)
++                        .into_iter()
++                        .flatten()
++                        .filter_map(|(old, new)| {
++                            let (_, o) = incoming.iter().find(|(from, _)| from == old)?;
++                            let mut o = o.clone();
++                            in_copy(&mut o);
++                            Some((*new, o))
++                        })
++                        .collect();
++                    // The value is read at the end of the block it comes from.
++                    for (from, o) in incoming.iter_mut() {
++                        if b.id == header && *from == before {
++                            *from = other;
++                        } else if from_local(o, *from) {
++                            load(o, &locals, &mut fresh, at_end.entry(*from).or_default());
++                        }
++                    }
++                    incoming.extend(from_copy);
++                } else {
++                    instructions.append(&mut stores);
++                    operands_mut(&mut inst, &mut |o| {
++                        if from_local(o, b.id) {
++                            load(o, &locals, &mut fresh, &mut instructions);
++                        }
++                    });
++                }
++                instructions.push((v, inst, ty));
++                if locals.contains_key(&v) {
++                    stores.push(store(v, Operand::Val(v), fresh()));
++                }
++            }
++            instructions.append(&mut stores);
++            terminator_operands_mut(&mut b.terminator, &mut |o| {
++                if from_local(o, b.id) {
++                    load(o, &locals, &mut fresh, &mut instructions);
++                }
++            });
++            b.instructions = instructions;
++        }
++        for b in &mut function.blocks {
++            if let Some(loads) = at_end.remove(&b.id) {
++                b.instructions.extend(loads);
++            }
++        }
++
++        // The first questions go to the block that entered the loop.
++        let mut questions = questions.into_iter();
++        let first = questions.next().expect("a list to ask about");
++        let entry = &mut function.blocks[of.before];
++        entry.instructions.extend(first.instructions);
++        entry.terminator = first.terminator;
++        function.blocks.extend(questions);
++        function.blocks.push(BasicBlock {
++            id: other,
++            instructions: Vec::new(),
++            terminator: Terminator::Branch(header),
++        });
++        function.blocks.extend(copies);
++        let allocas = shared
++            .iter()
++            .map(|(v, t)| (locals[v].0, Instruction::Alloca(*t), Type::Ptr));
++        function.blocks[0].instructions.splice(0..0, allocas);
++    }
++}
++
++/// Replaces a value of the loop with a load of its local.
++fn load(
++    o: &mut Operand,
++    locals: &HashMap<ValueId, (ValueId, Type)>,
++    fresh: &mut dyn FnMut() -> ValueId,
++    instructions: &mut Vec<(ValueId, Instruction, Type)>,
++) {
++    if let Operand::Val(v) = o
++        && let Some(&(local, ty)) = locals.get(v)
++    {
++        let id = fresh();
++        instructions.push((
++            id,
++            Instruction::Load {
++                ptr: Operand::Val(local),
++                ty,
++            },
++            ty,
++        ));
++        *o = Operand::Val(id);
++    }
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/crates/emit_native/src/optimize/list_loops/tests.rs b/crates/emit_native/src/optimize/list_loops/tests.rs
+new file mode 100644
+index 000000000..279b9277f
+--- /dev/null
++++ b/crates/emit_native/src/optimize/list_loops/tests.rs
+@@ -0,0 +1,554 @@
++use super::*;
++
++fn value(id: u32) -> Operand {
++    Operand::Val(ValueId(id))
++}
++
++fn int(n: i64) -> Operand {
++    Operand::Constant(Constant::Int(n))
++}
++
++fn call(name: &str, args: Vec<(Operand, Type)>, ret_ty: Type) -> Instruction {
++    Instruction::CallRuntime {
++        name: name.into(),
++        args,
++        ret_ty,
++    }
++}
++
++fn block(id: u32, instructions: Vec<(u32, Instruction, Type)>, end: Terminator) -> BasicBlock {
++    BasicBlock {
++        id: BlockId(id),
++        instructions: instructions
++            .into_iter()
++            .map(|(v, i, t)| (ValueId(v), i, t))
++            .collect(),
++        terminator: end,
++    }
++}
++
++fn branch(cond: u32, then_block: u32, else_block: u32) -> Terminator {
++    Terminator::CondBranch {
++        cond: value(cond),
++        then_block: BlockId(then_block),
++        else_block: BlockId(else_block),
++    }
++}
++
++fn phi(incoming: Vec<(u32, Operand)>, ty: Type) -> Instruction {
++    Instruction::Phi {
++        incoming: incoming.into_iter().map(|(b, o)| (BlockId(b), o)).collect(),
++        ty,
++    }
++}
++
++const LENGTH: &str = "df.core_len";
++
++/// `for (var i = 0; i < l.length; i++) { s = l[i]; <extra> } return s;`, as the
++/// lowering writes it, with two shapes of storage: `list` is the value of `l`, and
++/// `head` comes before the questions in the header.
++fn reads(list: u32, head: Vec<(u32, Instruction, Type)>, extra: Instruction) -> Function {
++    let l = || (value(list), Type::Ref);
++    let mut header = vec![
++        (
++            10,
++            phi(vec![(0, int(0)), (9, value(40))], Type::I64),
++            Type::I64,
++        ),
++        (
++            11,
++            phi(
++                vec![(0, Operand::Constant(Constant::Null)), (9, value(30))],
++                Type::Ref,
++            ),
++            Type::Ref,
++        ),
++    ];
++    header.extend(head);
++    header.push((12, call(LENGTH, vec![l()], Type::I64), Type::I64));
++    header.push((
++        13,
++        Instruction::ICmp(ICmpOp::Eq, value(12), int(0)),
++        Type::I1,
++    ));
++    let pending = |v: u32, c: u32| {
++        vec![
++            (
++                v,
++                call("dartforge_exception_pending", vec![], Type::I8),
++                Type::I8,
++            ),
++            (c, Instruction::ICmp(ICmpOp::Ne, value(v), int(0)), Type::I1),
++        ]
++    };
++    let index = |v: u32| {
++        (
++            v,
++            Instruction::CallSelector {
++                selector: "tc:[]".into(),
++                recv: value(list),
++                args: vec![value(10)],
++                names: vec![],
++                tuple_types: int(0),
++            },
++            Type::Ref,
++        )
++    };
++    let getter = (
++        14,
++        Instruction::CallSelector {
++            selector: "g:length".into(),
++            recv: value(list),
++            args: vec![],
++            names: vec![],
++            tuple_types: int(0),
++        },
++        Type::I64,
++    );
++    Function {
++        symbol: "reads".into(),
++        name: "reads".into(),
++        debug_info: None,
++        params: vec![
++            (ValueId(0), "l".into(), Type::Ref),
++            (ValueId(1), "o".into(), Type::Ref),
++        ],
++        return_ty: Type::Ref,
++        blocks: vec![
++            block(0, vec![], Terminator::Branch(BlockId(1))),
++            block(1, header, branch(13, 2, 3)),
++            block(2, vec![getter], Terminator::Branch(BlockId(3))),
++            block(
++                3,
++                vec![
++                    (
++                        15,
++                        phi(vec![(1, value(12)), (2, value(14))], Type::I64),
++                        Type::I64,
++                    ),
++                    (
++                        16,
++                        Instruction::ICmp(ICmpOp::Slt, value(10), value(15)),
++                        Type::I1,
++                    ),
++                ],
++                branch(16, 4, 20),
++            ),
++            block(
++                4,
++                vec![
++                    (17, call(LENGTH, vec![l()], Type::I64), Type::I64),
++                    (
++                        18,
++                        Instruction::ICmp(ICmpOp::Ult, value(10), value(17)),
++                        Type::I1,
++                    ),
++                ],
++                branch(18, 5, 7),
++            ),
++            block(
++                5,
++                vec![
++                    (19, call("df.core_storage", vec![l()], Type::I64), Type::I64),
++                    (
++                        20,
++                        call("df.core_shape", vec![(value(19), Type::I64)], Type::I64),
++                        Type::I64,
++                    ),
++                    (21, Instruction::Add(value(19), int(22)), Type::I64),
++                    (
++                        22,
++                        Instruction::ICmp(ICmpOp::Eq, value(20), int(4)),
++                        Type::I1,
++                    ),
++                ],
++                branch(22, 6, 7),
++            ),
++            block(
++                6,
++                vec![(
++                    23,
++                    call(
++                        "df.word_ref",
++                        vec![(value(21), Type::I64), (value(10), Type::I64)],
++                        Type::Ref,
++                    ),
++                    Type::Ref,
++                )],
++                Terminator::Branch(BlockId(8)),
++            ),
++            block(
++                7,
++                [vec![index(24)], pending(25, 26)].concat(),
++                branch(26, 21, 8),
++            ),
++            block(
++                8,
++                vec![
++                    (
++                        30,
++                        phi(vec![(6, value(23)), (7, value(24))], Type::Ref),
++                        Type::Ref,
++                    ),
++                    (31, extra, Type::Void),
++                ],
++                Terminator::Branch(BlockId(9)),
++            ),
++            block(
++                9,
++                vec![(40, Instruction::Add(value(10), int(1)), Type::I64)],
++                Terminator::Branch(BlockId(1)),
++            ),
++            block(20, vec![], Terminator::Return(Some(value(11)))),
++            block(
++                21,
++                vec![],
++                Terminator::Return(Some(Operand::Constant(Constant::Null))),
++            ),
++        ],
++    }
++}
++
++fn nothing() -> Instruction {
++    call("dartforge_exception_clear", vec![], Type::Void)
++}
++
++fn names(function: &Function, from: u32) -> Vec<String> {
++    function
++        .blocks
++        .iter()
++        .filter(|b| b.id.0 > from)
++        .flat_map(|b| &b.instructions)
++        .filter_map(|(_, i, _)| match i {
++            Instruction::CallRuntime { name, .. } => Some(name.clone()),
++            Instruction::CallSelector { selector, .. } => Some(selector.clone()),
++            _ => None,
++        })
++        .collect()
++}
++
++fn count(names: &[String], name: &str) -> usize {
++    names.iter().filter(|n| *n == name).count()
++}
++
++fn field(name: &str) -> FieldDeclaration {
++    FieldDeclaration {
++        library_uri: "package:x/x.dart".into(),
++        owner: "C".into(),
++        name: name.into(),
++        is_final: false,
++        is_late: false,
++        layout_index: 0,
++        storage_type: Type::Ref,
++    }
++}
++
++fn field_call(name: &str, declaration: FieldDeclaration) -> Instruction {
++    let mut args = vec![(value(1), Type::Ref), (int(0), Type::I64)];
++    let write = name == "dartforge_object_set";
++    if write {
++        args.extend([(value(1), Type::I64), (int(1), Type::I8)]);
++    }
++    call(name, args, if write { Type::Void } else { Type::Ref })
++        .with_field_declaration(Some(declaration))
++}
++
++/// The list is asked once, before the loop: the copy has no question, no slow
++/// path, and only keeps the list alive where it uses its storage.
++#[test]
++fn loop_that_changes_no_list_gets_a_copy_without_questions() {
++    let mut f = reads(0, vec![], nothing());
++    assert!(rewrite(&mut f));
++    assert!(crate::pruning::receiver_provenance::has_structural_ssa_shape(&f));
++    let after = names(&f, 21);
++    assert_eq!(count(&after, "df.core_shape"), 1, "{after:?}");
++    assert_eq!(count(&after, LENGTH), 0, "{after:?}");
++    assert_eq!(count(&after, "tc:[]") + count(&after, "g:length"), 0);
++    assert_eq!(count(&after, "df.word_ref"), 1, "{after:?}");
++    assert_eq!(count(&after, "df.keep_alive"), 2, "{after:?}");
++    // The original loop is whole.
++    assert_eq!(count(&names(&f, 0), "g:length"), 1);
++    // `s` is read after the loop: the local between the two loops became `phi`s.
++    assert!(!has_local(&f));
++}
++
++fn has_local(f: &Function) -> bool {
++    f.blocks
++        .iter()
++        .flat_map(|b| &b.instructions)
++        .any(|(_, i, _)| matches!(i, Instruction::Alloca(_)))
++}
++
++/// `[]=` of the list itself writes one element or throws: the copy keeps it. The
++/// one of another list could be a program class.
++#[test]
++fn loop_that_writes_its_list_has_a_copy() {
++    let write = |list: u32| Instruction::CallSelector {
++        selector: "c:[]=".into(),
++        recv: value(list),
++        args: vec![value(10), value(30)],
++        names: vec![],
++        tuple_types: int(0),
++    };
++    let mut f = reads(0, vec![], write(0));
++    assert!(rewrite(&mut f));
++    assert!(crate::pruning::receiver_provenance::has_structural_ssa_shape(&f));
++    assert_eq!(count(&names(&f, 21), "c:[]="), 1);
++    assert!(!rewrite(&mut reads(0, vec![], write(1))));
++}
++
++/// A second loop that reads a value of the first has a copy too: it sees the value,
++/// not the local between the two loops of the first.
++#[test]
++fn loop_after_another_has_a_copy() {
++    const SHIFT: u32 = 100;
++    let mut f = reads(0, vec![], nothing());
++    let mut second = reads(0, vec![], nothing());
++    let shift = |o: &mut Operand| {
++        if let Operand::Val(v) = o
++            && v.0 >= 10
++        {
++            v.0 += SHIFT;
++        }
++    };
++    for b in &mut second.blocks {
++        b.id.0 += SHIFT;
++        for (v, inst, _) in &mut b.instructions {
++            v.0 += SHIFT;
++            operands_mut(inst, &mut |o| shift(o));
++            if let Instruction::Phi { incoming, .. } = inst {
++                incoming.iter_mut().for_each(|(from, _)| from.0 += SHIFT);
++            }
++        }
++        terminator_operands_mut(&mut b.terminator, &mut |o| shift(o));
++        successors_mut(&mut b.terminator, &mut |to| to.0 += SHIFT);
++    }
++    // The result of the first loop, read in the second.
++    let extra = second
++        .blocks
++        .iter_mut()
++        .flat_map(|b| &mut b.instructions)
++        .find(|(v, _, _)| v.0 == 31 + SHIFT)
++        .unwrap();
++    extra.1 = call("df.keep_alive", vec![(value(11), Type::Ref)], Type::Void);
++    let end = f.blocks.iter_mut().find(|b| b.id == BlockId(20)).unwrap();
++    end.terminator = Terminator::Branch(BlockId(SHIFT));
++    f.blocks.extend(second.blocks);
++    assert!(rewrite(&mut f));
++    assert!(crate::pruning::receiver_provenance::has_structural_ssa_shape(&f));
++    assert!(!has_local(&f));
++    // The original loops, and one read in each copy.
++    assert_eq!(count(&names(&f, 0), "df.word_ref"), 4);
++    assert_eq!(count(&names(&f, 21 + SHIFT), "df.word_ref"), 2);
++}
++
++/// What may change a list leaves the loop as it is.
++#[test]
++fn loop_that_may_change_a_list_has_no_copy() {
++    let list = || (value(0), Type::Ref);
++    for extra in [
++        Instruction::CallStatic {
++            symbol: "user".into(),
++            args: vec![],
++            ret_ty: Type::Void,
++        },
++        call(
++            "df.list_write_len",
++            vec![list(), (int(0), Type::I64)],
++            Type::Void,
++        ),
++        call("dartforge_list_add", vec![list(), list()], Type::Void),
++        Instruction::CallSelector {
++            selector: "c:[]".into(),
++            recv: value(1),
++            args: vec![value(10)],
++            names: vec![],
++            tuple_types: int(0),
++        },
++    ] {
++        let mut f = reads(0, vec![], extra.clone());
++        assert!(!rewrite(&mut f), "{extra:?}");
++    }
++}
++
++/// A list in a field that the head reads: read once, unless the loop writes the
++/// field or may do it without saying which field it is.
++#[test]
++fn list_of_a_field_is_read_before_the_loop() {
++    let head = || vec![(5, field_call("dartforge_object_get", field("l")), Type::Ref)];
++    let mut f = reads(
++        5,
++        head(),
++        field_call("dartforge_object_set", field("other")),
++    );
++    assert!(rewrite(&mut f));
++    assert!(crate::pruning::receiver_provenance::has_structural_ssa_shape(&f));
++    for extra in [
++        field_call("dartforge_object_set", field("l")),
++        call(
++            "dartforge_object_set",
++            vec![
++                (value(1), Type::Ref),
++                (int(0), Type::I64),
++                (value(1), Type::I64),
++                (int(1), Type::I8),
++            ],
++            Type::Void,
++        ),
++    ] {
++        assert!(!rewrite(&mut reads(5, head(), extra)));
++    }
++}
++
++/// `for (x in l)` compares the length with the one from before the loop: once, in
++/// the questions, and the copy is counted.
++#[test]
++fn length_from_before_the_loop_is_compared_once() {
++    let mut f = reads(0, vec![], nothing());
++    f.blocks[0].instructions.push((
++        ValueId(2),
++        call("df.list_len", vec![(value(0), Type::Ref)], Type::I64),
++        Type::I64,
++    ));
++    // The header only compares the lengths, and the iterations end at block 3.
++    f.blocks[1].instructions[3].1 = Instruction::ICmp(ICmpOp::Eq, value(12), value(2));
++    f.blocks[1].terminator = branch(13, 3, 21);
++    f.blocks.remove(2);
++    f.blocks[2].instructions[0].1 = phi(vec![(1, value(12))], Type::I64);
++    f.blocks[3].instructions.push((
++        ValueId(50),
++        call("dartforge_pending_interrupt", vec![], Type::I8),
++        Type::I8,
++    ));
++    assert!(rewrite(&mut f));
++    assert!(crate::pruning::receiver_provenance::has_structural_ssa_shape(&f));
++    let after = names(&f, 21);
++    assert_eq!(count(&after, "dartforge_pending_interrupt"), 0, "{after:?}");
++    assert_eq!(count(&after, "df.list_len"), 0, "{after:?}");
++}
++
++/// A length compared with another number without ending the loop does not choose
++/// the lists of the copy.
++#[test]
++fn length_compared_inside_the_loop_is_not_a_question() {
++    let limit = value(3);
++    let mut f = reads(
++        0,
++        vec![],
++        Instruction::ICmp(ICmpOp::Eq, value(17), limit.clone()),
++    );
++    f.blocks[0]
++        .instructions
++        .push((ValueId(3), call("user_limit", vec![], Type::I64), Type::I64));
++    assert!(rewrite(&mut f));
++    let compares = |b: &BasicBlock, cond: &Operand| {
++        b.instructions.iter().any(|(v, i, _)| {
++            *cond == Operand::Val(*v)
++                && matches!(i, Instruction::ICmp(ICmpOp::Eq, _, o) if *o == limit)
++        })
++    };
++    assert!(!f.blocks.iter().any(
++        |b| matches!(&b.terminator, Terminator::CondBranch { cond, .. } if compares(b, cond))
++    ));
++}
++
++/// [`reads`] with the safepoint after the test, as the lowering writes it.
++fn reads_with_safepoint() -> Function {
++    let mut f = reads(0, vec![], nothing());
++    *end_of(&mut f, 3) = branch(16, 22, 20);
++    let flag = |name: &str, v: u32| {
++        vec![
++            (v, call(name, vec![], Type::I8), Type::I8),
++            (
++                v + 1,
++                Instruction::ICmp(ICmpOp::Ne, value(v), int(0)),
++                Type::I1,
++            ),
++        ]
++    };
++    f.blocks.push(block(
++        22,
++        flag("dartforge_pending_interrupt", 50),
++        branch(51, 23, 4),
++    ));
++    f.blocks.push(block(
++        23,
++        [
++            vec![(
++                52,
++                call("dartforge_safepoint", vec![], Type::Void),
++                Type::Void,
++            )],
++            flag("dartforge_exception_pending", 53),
++        ]
++        .concat(),
++        branch(54, 21, 4),
++    ));
++    f
++}
++
++fn end_of(f: &mut Function, id: u32) -> &mut Terminator {
++    let b = f.blocks.iter_mut().find(|b| b.id == BlockId(id)).unwrap();
++    &mut b.terminator
++}
++
++fn replace(f: &mut Function, id: u32, inst: Instruction) {
++    f.blocks
++        .iter_mut()
++        .flat_map(|b| &mut b.instructions)
++        .find(|(v, _, _)| *v == ValueId(id))
++        .unwrap()
++        .1 = inst;
++}
++
++/// Iterations that the length of a list does not count keep the request of the
++/// safepoint, and the copy goes back to the original loop to run it: another step,
++/// and a bound or a start that take forever (`while (i < 4000000000000000000)`).
++#[test]
++fn safepoint_returns_to_the_original_loop() {
++    let far = Instruction::ICmp(ICmpOp::Slt, value(10), int(4_000_000_000_000_000_000));
++    let start = phi(
++        vec![(0, int(-4_000_000_000_000_000_000)), (9, value(40))],
++        Type::I64,
++    );
++    for (id, inst) in [
++        (40, Instruction::Sub(value(10), int(2))),
++        (16, far),
++        (10, start),
++    ] {
++        let mut f = reads_with_safepoint();
++        replace(&mut f, id, inst);
++        assert!(rewrite(&mut f));
++        let after = names(&f, 23);
++        assert_eq!(count(&after, "dartforge_pending_interrupt"), 1, "{after:?}");
++        assert_eq!(count(&after, "dartforge_safepoint"), 0, "{after:?}");
++        let safepoint = BlockId(23);
++        let enters = f
++            .blocks
++            .iter()
++            .filter(|b| super::super::cfg::successors(&b.terminator).contains(&safepoint))
++            .count();
++        assert_eq!(enters, 2, "the original loop and the copy");
++        assert!(!has_local(&f));
++        assert!(crate::pruning::receiver_provenance::has_structural_ssa_shape(&f));
++    }
++}
++
++/// A loop that the length counts ends soon, also with a larger step: no safepoint
++/// and no test of the index in the copy. A step that could overflow is not counted.
++#[test]
++fn counted_loop_has_no_safepoint() {
++    for (step, requests) in [(1, 0), (2, 0), (1 << 60, 0), ((1 << 60) + 1, 1)] {
++        let mut f = reads_with_safepoint();
++        replace(&mut f, 40, Instruction::Add(value(10), int(step)));
++        assert!(rewrite(&mut f));
++        assert!(crate::pruning::receiver_provenance::has_structural_ssa_shape(&f));
++        let after = names(&f, 23);
++        assert_eq!(
++            count(&after, "dartforge_pending_interrupt"),
++            requests,
++            "{step}: {after:?}"
++        );
++        assert_eq!(count(&after, "tc:[]"), requests, "{step}: {after:?}");
++    }
++}
+diff --git a/crates/emit_native/src/optimize/mod.rs b/crates/emit_native/src/optimize/mod.rs
+index 00dbb2c70..36c2e2eee 100644
+--- a/crates/emit_native/src/optimize/mod.rs
++++ b/crates/emit_native/src/optimize/mod.rs
+@@ -22,6 +22,7 @@ mod direct_locals;
+ mod effects;
+ mod escape;
+ mod inline;
++mod list_loops;
+ mod mem2reg;
+ pub(crate) mod operands;
+ mod representation_constants;
+@@ -360,6 +361,14 @@ pub fn optimize(module: &mut Module) {
+         }
+         false
+     });
++    if module.copies_list_loops {
++        in_parallel(&mut module.functions, &|f| {
++            if list_loops::rewrite(f) {
++                clear(f, &do_not_throw);
++            }
++            false
++        });
++    }
+     scalar_coalesce::rewrite(module);
+     checked_double_roundtrip::rewrite(module);
+     string_lengths::rewrite(module);
+diff --git a/crates/emit_native/src/optimize/string_lengths.rs b/crates/emit_native/src/optimize/string_lengths.rs
+index ec49b9211..dde6d137c 100644
+--- a/crates/emit_native/src/optimize/string_lengths.rs
++++ b/crates/emit_native/src/optimize/string_lengths.rs
+@@ -38,21 +38,6 @@ fn receiver(instruction: &Instruction, ty: Type) -> Option<ValueId> {
+     }
+ }
+ 
+-/// Tests reachable dominance without accepting an unreachable sentinel as a node.
+-fn dominates(cfg: &Cfg, ancestor: usize, mut block: usize) -> bool {
+-    if !cfg.reachable(block) {
+-        return false;
+-    }
+-    while block != ancestor {
+-        let parent = cfg.idom[block];
+-        if parent == block {
+-            return false;
+-        }
+-        block = parent;
+-    }
+-    true
+-}
+-
+ fn rewrite_function(function: &mut Function) -> usize {
+     if function.debug_info.is_some()
+         || function.blocks.first().is_none_or(|b| b.id != BlockId(0))
+@@ -153,7 +138,7 @@ fn hoist_prefixes(
+     let mut loops: HashMap<usize, HashSet<usize>> = HashMap::new();
+     for &latch in &cfg.rpo {
+         for &header in &cfg.successors[latch] {
+-            if !dominates(cfg, header, latch) {
++            if !cfg.dominates(header, latch) {
+                 continue;
+             }
+             let members = loops
+@@ -205,7 +190,7 @@ fn hoist_prefixes(
+                     && match definitions.get(&value) {
+                         Some(None) => true,
+                         Some(Some(block)) => {
+-                            !members.contains(block) && dominates(cfg, *block, *preheader)
++                            !members.contains(block) && cfg.dominates(*block, *preheader)
+                         }
+                         None => false,
+                     }
+diff --git a/crates/emit_native/src/sdk_module.rs b/crates/emit_native/src/sdk_module.rs
+index dadf08341..c1a877024 100644
+--- a/crates/emit_native/src/sdk_module.rs
++++ b/crates/emit_native/src/sdk_module.rs
+@@ -569,6 +569,7 @@ fn emit_sdk_modules(
+         }
+         // The HIR optimizer (`optimize/`) also in the SDK: that is where the
+         // code of `List`, `Map`, `String`… that programs call the most lives.
++        module.copies_list_loops = production && !arc_memory;
+         crate::optimize::prepare_for_emission(&mut module, arc_memory, table_exceptions);
+         modules.push((uri, module));
+     }

@@ -1,0 +1,10 @@
+class const A(int x) { this : assert(x > 0); final Object? v = [x]; } void main() {}
+class const A(int x) { this : assert(x > 0); final Object? v = x + 1; } void main() {}
+enum A(final int x) { a(1); final Object? v = [x]; } void main() {}
+enum A(final int x) { a(1); final Object? v = x + 1; } void main() {}
+enum A(final int x) { a(0); final Object? v = 1 ~/ x; } void main() {}
+enum A<T>(final int x) { a<int>(0); final Object? v = T; } void main() {}
+enum A<T>(final int x) { a<String>(0); final Object? v = 1 as T; } void main() {}
+enum A(final List<int> x, [final Object y = const []]) { a([]); final Object? v = y; } void main() {}
+class const A(int x) { final Object? v = (x,); } void main() {}
+enum A(final int x) { a(1); final Object? v = true ? 1 : A.f(); static int f() => 1; } void main() {}

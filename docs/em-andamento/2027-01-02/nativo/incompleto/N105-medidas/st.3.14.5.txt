@@ -1,0 +1,24 @@
+top: 73:8 (1);
+class: 76:8 (1);
+class getter: 79:8 (1);
+class inside: 12:6 (1);
+mixin: 83:8 (1);
+enum: 86:8 (1);
+prefix: 89:8 (1);
+prefix class: 92:10 (1);
+prefix extension: 95:14 ;
+E: 98:10 );
+E no argument: 101:10 ;
+E blanks: 104:10 * ( */ ( 
+E long: 107:10  + 2 * (3
+E getter: 110:10 );
+E late: 113:10 );
+E generic: 116:12 nt>(1);
+E callable: 119:15 );
+E inside: 34:8 );
+E inside 2: 38:8 );
+X: 124:10 );
+X inside: 45:8 );
+E parenthesized: 128:10 (1);
+E call: 131:9 call(1);
+E null: 134:10 )?.isEven

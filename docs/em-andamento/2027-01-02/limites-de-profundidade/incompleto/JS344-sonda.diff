@@ -1,0 +1,89 @@
+diff --git a/sondas/js344/host.js b/sondas/js344/host.js
+new file mode 100644
+index 0000000..aa5f80b
+--- /dev/null
++++ b/sondas/js344/host.js
+@@ -0,0 +1,17 @@
++const fs = require('fs'), path = require('path'), vm = require('vm');
++globalThis.self = globalThis;
++self.scheduleImmediate = (f) => { Promise.resolve().then(f); };
++self.dartDeferredLibraryLoader = (uri, success, error) => {
++  try {
++    const file = path.join(__dirname, path.basename(String(uri)));
++    vm.runInThisContext(fs.readFileSync(file, 'utf8'), { filename: file });
++  } catch (e) {
++    error(e);
++    return;
++  }
++  success();
++};
++// dart2js finds its parts next to `document.currentScript`, read while it loads.
++globalThis.document = { currentScript: { src: 'file://' + __dirname + '/main.js' } };
++require('./main.js');
++delete globalThis.document;
+diff --git a/sondas/js344/lib.dart b/sondas/js344/lib.dart
+new file mode 100644
+index 0000000..2fd0202
+--- /dev/null
++++ b/sondas/js344/lib.dart
+@@ -0,0 +1,10 @@
++class C {
++  static int counter = 0;
++  static String m() => 'm${++counter}';
++  final String v;
++  C.named(this.v);
++  C(this.v);
++  static const k = 7;
++  static int get g => 40 + counter;
++}
++String top() => 'top';
+diff --git a/sondas/js344/main.dart b/sondas/js344/main.dart
+new file mode 100644
+index 0000000..64db987
+--- /dev/null
++++ b/sondas/js344/main.dart
+@@ -0,0 +1,22 @@
++import 'lib.dart' deferred as p;
++
++void tryIt(String label, Object? Function() f) {
++  try {
++    print('$label: ${f()}');
++  } catch (e) {
++    print('$label: throws ${e.runtimeType}');
++  }
++}
++
++Future<void> main() async {
++  tryIt('static before', () => p.C.m());
++  tryIt('named before', () => p.C.named('x').v);
++  tryIt('getter before', () => p.C.g);
++  tryIt('top before', () => p.top());
++  await p.loadLibrary();
++  tryIt('static after', () => p.C.m());
++  tryIt('named after', () => p.C.named('y').v);
++  tryIt('unnamed after', () => p.C('z').v);
++  tryIt('getter after', () => p.C.g);
++  tryIt('const after', () => p.C.k);
++}
+diff --git a/sondas/js344/run.sh b/sondas/js344/run.sh
+new file mode 100755
+index 0000000..3ecac34
+--- /dev/null
++++ b/sondas/js344/run.sh
+@@ -0,0 +1,16 @@
++#!/bin/bash
++# run.sh FILE.dart: VM, dart2js -O2 and our jsprod -O2 (3.6.2 / 3.14.5 official), deferred parts through host.js.
++H=/Volumes/ssd_dock/MyRustProjects/dartforge/target/tmp-apps/front/probe/js344; cd $H
++N=/Volumes/ssd_dock/tools/rea/node-v24.21.0-darwin-arm64/bin/node
++B=${B:-/Volumes/ssd_dock/MyRustProjects/dartforge/target/tmp-main/bin/f50d5d421}
++export DARTFORGE_DART_SDK=/Volumes/ssd_dock/tools/dart/3.6.2/dart-sdk DARTFORGE_SDK_LIB=/Volumes/ssd_dock/tools/dart/3.6.2/dart-sdk/lib
++f=$1; n=$(basename $f .dart)
++for v in 3.6.2 3.14.5; do D=/Volumes/ssd_dock/tools/dart/$v/dart-sdk
++  echo "-- vm $v"; $D/bin/dart run $f 2>&1
++  O=$H/o/$n-d2j-$v; rm -rf $O; mkdir -p $O; cp host.js $O/run.js
++  $D/bin/dart compile js -O2 -o $O/main.js $f >/dev/null 2>&1 || echo "dart2js compile fail"
++  echo "-- dart2js $v ($(ls $O | grep -c part.js\$) parts)"; (cd $O && $N run.js 2>&1 | head -20)
++done
++O=$H/o/$n-ours; rm -rf $O; mkdir -p $O; cp host.js $O/run.js
++$B/dartforge-jsprod -O2 -o $O/main.js $f > $O/log 2>&1 || { echo "ours compile fail"; head -5 $O/log; }
++echo "-- ours ($(ls $O | grep -c part\\.js\$) parts; $(ls $O | tr '\n' ' '))"; (cd $O && $N run.js 2>&1 | head -20)

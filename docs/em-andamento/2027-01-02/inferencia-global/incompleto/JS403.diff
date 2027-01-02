@@ -1,0 +1,472 @@
+diff --git a/corpus/js/1422_external_functions_as_values/js/lib/js.dart b/corpus/js/1422_external_functions_as_values/js/lib/js.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..28e6a5b7f5b1bb9d072de08e359e2cfaec7042a5
+--- /dev/null
++++ b/corpus/js/1422_external_functions_as_values/js/lib/js.dart
+@@ -0,0 +1,21 @@
++// Cópia mínima de package:js 0.6.7 (as anotações que o DDC reconhece pela
++// biblioteca `package:js`).
++library js;
++
++export 'dart:js' show allowInterop, allowInteropCaptureThis;
++
++class JS {
++  final String? name;
++  const JS([this.name]);
++}
++
++class _Anonymous {
++  const _Anonymous();
++}
++
++class _StaticInterop {
++  const _StaticInterop();
++}
++
++const _Anonymous anonymous = _Anonymous();
++const _StaticInterop staticInterop = _StaticInterop();
+diff --git a/corpus/js/1422_external_functions_as_values/main.dart b/corpus/js/1422_external_functions_as_values/main.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..a26a98bf78033c99595948f226d6554b7d739817
+--- /dev/null
++++ b/corpus/js/1422_external_functions_as_values/main.dart
+@@ -0,0 +1,179 @@
++// diverge-ddc: `package:js` only exists on the web; on the VM the program does not compile.
++// prod-follows-dart2js: DDC tears off the function of JavaScript, which passes as any function type.
++// JS403: an `external` function of `package:js`, of a library or static in a class, read as
++// a value is a function of Dart with the declared type: for `is` and `as`, in its
++// `runtimeType`, and in the number of arguments that a dynamic call takes. JavaScript gets
++// as many arguments as the call gives. The tear-off of an instance member is the function of
++// JavaScript itself.
++@JS()
++library values;
++
++import 'package:js/js.dart';
++
++@JS()
++external void eval(String code);
++@JS('Math.abs')
++external int jsAbs(int x);
++@JS('Math.max')
++external num most([num? a, num? b, num? c]);
++@JS('tools.count')
++external int count([Object? a, Object? b]);
++@JS('tools.list')
++external Object list(int a, [Object? b]);
++@JS('tools.none')
++external int none();
++@JS('tools.word')
++external int word(int x);
++@JS('tools.any')
++external Object? any(int x);
++@JS('tools.calls')
++external Object? calls(Function f);
++
++@JS('tools.Box')
++class Box {
++  external Box(int x);
++  external factory Box.made(int x);
++  external int get x;
++  external int twice(int y);
++  external static Box of(int x);
++  external static bool owner(int x);
++  external static int count([Object? a, Object? b]);
++  static int own(int x) => x + 1;
++}
++
++class Holder {
++  final int Function(int) f;
++  Holder(this.f);
++  int run(int x) => f(x);
++}
++
++Object? seen(Object? v) => v;
++
++void show(String name, Object? Function() f) {
++  try {
++    print('$name: ${f()}');
++  } catch (e) {
++    print(
++      '$name: ${e is TypeError ? 'TypeError' : e is NoSuchMethodError ? 'NoSuchMethodError' : 'another error'}',
++    );
++  }
++}
++
++String types(Object? v) => [
++      v is Function,
++      v is int Function(int),
++      v is int Function(),
++      v is int Function([int]),
++      v is String Function(int),
++      v is num Function(int),
++      v is Object? Function(Never),
++      v is num Function([num?, num?]),
++      v is T Function<T>(T),
++      v is void Function(String),
++      v is bool Function(int),
++    ].map((b) => b ? 1 : 0).join();
++
++int twice(int Function(int) f, int x) => f(f(x));
++
++const constant = jsAbs;
++const constants = [jsAbs, Box.owner];
++
++void main() {
++  eval('''
++globalThis.tools = {
++  count() { return arguments.length; },
++  none() { return arguments.length; },
++  list(a, b) { return String([a, b, arguments.length]); },
++  word(x) { return "w" + x; },
++  any(x) { return {a: x}; },
++  calls(f) { try { return String(f(-7)); } catch (e) { return "threw"; } },
++  Box: class {
++    constructor(x) { this.x = x; }
++    twice(y) { return this.x * y; }
++    static of(x) { return new this(x); }
++    static made(x) { return new this(x + 1); }
++    static owner(x) { return this === globalThis.tools.Box; }
++    static count() { return arguments.length; }
++  },
++};
++''');
++  show('jsAbs', () => types(seen(jsAbs)));
++  show('most', () => types(seen(most)));
++  show('count', () => types(seen(count)));
++  show('none', () => types(seen(none)));
++  show('Box.of', () => types(seen(Box.of)));
++  show('Box.owner', () => types(seen(Box.owner)));
++  show('Box.count', () => types(seen(Box.count)));
++  show('Box.own', () => types(seen(Box.own)));
++  show('Box.new', () => types(seen(Box.new)));
++  show('Box.made', () => types(seen(Box.made)));
++  show('constant', () => types(seen(constant)));
++  show('constants', () => constants.map(types).toList());
++  show('instance member', () => types(seen(Box(2).twice)));
++
++  show('cast', () => (seen(jsAbs) as int Function(int))(-2));
++  show('another result', () => (seen(jsAbs) as String Function(int))(1));
++  show('another number', () => (seen(jsAbs) as int Function())());
++  show('runtimeType', () => seen(jsAbs).runtimeType);
++  show('runtimeType of a static', () => seen(Box.owner).runtimeType);
++  show('runtimeType with optional', () => seen(most).runtimeType);
++  show('switch', () {
++    return switch (seen(jsAbs)) {
++      int Function() _ => 'none',
++      int Function(int) f => f(-10),
++      _ => 'another',
++    };
++  });
++
++  show(
++    'the same object',
++    () => [
++      identical(seen(jsAbs), seen(jsAbs)),
++      identical(seen(constant), seen(jsAbs)),
++      {seen(jsAbs), seen(jsAbs), seen(constant)}.length,
++      seen(Box.count) == seen(count),
++    ],
++  );
++
++  final dynamic abs = jsAbs, counted = count, listed = list;
++  show('dynamic', () => abs(-3));
++  show('dynamic without argument', () => abs());
++  show('dynamic with two', () => abs(1, 2));
++  show('dynamic optional', () => [counted(), counted(1), counted(1, 2)]);
++  show('dynamic optional with three', () => counted(1, 2, 3));
++  show('dynamic null', () => [listed(1), listed(1, null)]);
++  show('apply', () => Function.apply(seen(jsAbs) as Function, [-4]));
++  show('apply without argument', () => Function.apply(jsAbs, []));
++  show('apply optional', () => Function.apply(count, [1]));
++
++  show('optional', () {
++    final f = count, g = Box.count, h = list;
++    return [f(), f(1), f(1, 2), g(), g(1, null), h(1), h(1, null)];
++  });
++  show('numbers', () {
++    final f = most;
++    return [f(1), f(1, 5), f(1, 5, 9)];
++  });
++  show('no argument', () {
++    final f = none;
++    return f();
++  });
++  show('another value', () {
++    final f = word;
++    final Object? v = f(1);
++    return v;
++  });
++  show(
++      'argument',
++      () => [
++            twice(jsAbs, -5),
++            [1].map(any).first != null
++          ]);
++  show('constructor', () {
++    final f = Box.new;
++    return f(3).twice(2);
++  });
++  show('held', () => [Holder(jsAbs).f(-8), Holder(jsAbs).run(-9)]);
++  show('sorted', () => [3, -1, 2].map(jsAbs).toList()..sort());
++  show('given to JavaScript', () => calls(allowInterop(jsAbs)));
++}
+diff --git a/corpus/js/1423_generic_external_functions_as_values/js/lib/js.dart b/corpus/js/1423_generic_external_functions_as_values/js/lib/js.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..28e6a5b7f5b1bb9d072de08e359e2cfaec7042a5
+--- /dev/null
++++ b/corpus/js/1423_generic_external_functions_as_values/js/lib/js.dart
+@@ -0,0 +1,21 @@
++// Cópia mínima de package:js 0.6.7 (as anotações que o DDC reconhece pela
++// biblioteca `package:js`).
++library js;
++
++export 'dart:js' show allowInterop, allowInteropCaptureThis;
++
++class JS {
++  final String? name;
++  const JS([this.name]);
++}
++
++class _Anonymous {
++  const _Anonymous();
++}
++
++class _StaticInterop {
++  const _StaticInterop();
++}
++
++const _Anonymous anonymous = _Anonymous();
++const _StaticInterop staticInterop = _StaticInterop();
+diff --git a/corpus/js/1423_generic_external_functions_as_values/main.dart b/corpus/js/1423_generic_external_functions_as_values/main.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..0b2058b1aa634920641a48cd2cd49134b1d14896
+--- /dev/null
++++ b/corpus/js/1423_generic_external_functions_as_values/main.dart
+@@ -0,0 +1,102 @@
++// vm-wrong: `package:js` only exists on the web; dartdevc gives the type argument to JavaScript as the first one, and a static member without its class (UP270).
++// JS403: a generic `external` function of `package:js` read as a value takes its type
++// arguments, and JavaScript does not get them: in a call with its type, in the
++// instantiation that the context makes, in a call through `dynamic` and as an argument. A
++// static member is called on its class, and two declarations are two functions.
++@JS()
++library values;
++
++import 'package:js/js.dart';
++
++@JS()
++external void eval(String code);
++@JS('tools.same')
++external T same<T>(T x);
++@JS('tools.number')
++external T number<T extends num>(T x);
++@JS('tools.pair')
++external Object pair<K, V>(K k, [V? v]);
++@JS('Math.abs')
++external int jsAbs(int x);
++@JS('Math.abs')
++external int otherAbs(int x);
++
++@JS('tools.Box')
++class Box {
++  external int get x;
++  external static Box of(int x);
++  external static bool owner(int x);
++  external static T echo<T>(T x);
++}
++
++Object? seen(Object? v) => v;
++
++void show(String name, Object? Function() f) {
++  try {
++    print('$name: ${f()}');
++  } catch (e) {
++    print('$name: ${e is TypeError ? 'TypeError' : 'another error'}');
++  }
++}
++
++const int Function(int) constant = same;
++
++void main() {
++  eval('''
++globalThis.tools = {
++  same(x) { return x; },
++  number(x) { return x; },
++  pair() { return String([...arguments]); },
++  Box: class {
++    constructor(x) { this.x = x; }
++    static echo(x) { return x; }
++    static of(x) { return new this(x); }
++    static owner(x) { return this === globalThis.tools.Box; }
++  },
++};
++''');
++  show('called', () {
++    final f = same;
++    return [f<int>(1), f('a'), same(2)];
++  });
++  show('static', () {
++    final f = Box.echo;
++    return [f<int>(1), f('a'), Box.echo(2)];
++  });
++  show('two', () {
++    final f = pair;
++    return [f(1), f<int, int>(1), f(1, 2), pair(1, 2)];
++  });
++  show('bounded', () {
++    final f = number;
++    return [f(1), f<num>(2)];
++  });
++  show('instantiated', () {
++    final int Function(int) f = same, g = same;
++    final h = Box.echo<String>;
++    return [f(1), f == g, h('b'), constant(4)];
++  });
++  show('class', () {
++    final f = Box.of;
++    return [
++      f(5).x,
++      [6].map(Box.of).first.x,
++      [1].map(Box.owner).first
++    ];
++  });
++  show('two declarations', () => seen(jsAbs) == seen(otherAbs));
++  show('argument', () => [3].map<int>(same).first);
++  show('types', () {
++    final int Function(int) f = same;
++    return [
++      seen(same) is T Function<T>(T),
++      seen(same) is int Function(int),
++      seen(f) is int Function(int),
++      seen(f) is String Function(String),
++      seen(number) is T Function<T>(T),
++      seen(number) is T Function<T extends num>(T),
++    ];
++  });
++  final dynamic f = same, g = pair;
++  show('dynamic', () => [f(3), f<int>(4), g(1, null)]);
++}
+diff --git a/corpus/js/1423_generic_external_functions_as_values/main.expected.txt b/corpus/js/1423_generic_external_functions_as_values/main.expected.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..97e6d26284e876d6394b21e55301b5f846e8e0c8
+--- /dev/null
++++ b/corpus/js/1423_generic_external_functions_as_values/main.expected.txt
+@@ -0,0 +1,10 @@
++called: [1, a, 2]
++static: [1, a, 2]
++two: [1, 1, 1,2, 1,2]
++bounded: [1, 2]
++instantiated: [1, true, b, 4]
++class: [5, 6, true]
++two declarations: false
++argument: 3
++types: [true, false, true, false, false, true]
++dynamic: [3, 4, 1,]
+diff --git a/crates/emit_js/src/expr.rs b/crates/emit_js/src/expr.rs
+index 80b4473de80fb23025028af1c3dcedaeff760828..4e6b5b283e403a03eecc7968cfeb99b4da952bb4 100644
+--- a/crates/emit_js/src/expr.rs
++++ b/crates/emit_js/src/expr.rs
+@@ -4095,7 +4095,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+     /// Calling through the path preserves the JS receiver and the actual arity.
+     /// The function is one object for the whole program, whatever library tears
+     /// it off ([`Self::constant_tear_off`]), and two declarations of the same
+-    /// JavaScript function are two.
++    /// JavaScript function are two. In production it is a function of Dart with the
++    /// declared type, as in `dart2js` (`_buildExternalNativeFunctionNode`, 3.14.5
++    /// `ssa/builder.dart:2109`); in development, the one of JavaScript, as in the DDC,
++    /// except for a generic one: called with its type arguments, it would give them to
++    /// JavaScript (UP270).
+     fn js_static_tearoff(
+         &mut self,
+         fid: dartforge_elements::model::FunctionElementId,
+@@ -4103,8 +4107,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+     ) -> Js {
+         let check = self.ctx.js_null_checkable(&MemberKind::Method(fid));
+         let f = self.ctx.program.function(fid);
+-        let production = self.ctx.production();
+-        if !production
++        let ty = self.ctx.fn_ty(fid);
++        let generic = matches!(&ty, Ty::Fn { type_params, .. } if !type_params.is_empty());
++        let typed = self.ctx.production() || generic;
++        if !typed
+             && f.class.is_none()
+             && !self
+                 .ctx
+@@ -4120,10 +4126,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         {
+             return Js::prim(format!("dart.tearoffInterop({path}, {check})"));
+         }
+-        let mut closure = format!("(...args) => {path}(...args)");
+-        if !production {
+-            closure = format!("dart.tearoffInterop({closure}, {check})");
+-        }
++        let closure = if typed {
++            let function = self.function_over_javascript(fid, path, &ty);
++            self.tearoff_static(&function, &ty).code
++        } else {
++            format!("dart.tearoffInterop((...args) => {path}(...args), {check})")
++        };
+         let owner = match (f.class, f.extension) {
+             (Some(c), _) => Some(self.ctx.program.class(c).name),
+             (None, Some(x)) => self.ctx.program.extension(x).name,
+@@ -4135,6 +4143,61 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         self.constant_tear_off(f.library, &declared, name, &closure)
+     }
+ 
++    /// The function that calls `path`, the JavaScript function of the member `fid` with the
++    /// type `ty`, as a function of Dart is called: it takes the type arguments, which
++    /// JavaScript does not get, checks its arguments as any tear-off
++    /// ([`Self::tear_off_checks`]) and gives what a call of the member gives. With optional
++    /// parameters it passes on only the arguments that it got.
++    fn function_over_javascript(
++        &mut self,
++        fid: dartforge_elements::model::FunctionElementId,
++        path: &str,
++        ty: &Ty,
++    ) -> String {
++        let Ty::Fn {
++            type_params,
++            ret,
++            pos,
++            opt,
++            named,
++            ..
++        } = ty
++        else {
++            return format!("(...args) => {path}(...args)");
++        };
++        let own: Vec<(u32, String)> = (type_params.iter().enumerate())
++            .map(|(i, p)| (p.id, format!("T${i}")))
++            .collect();
++        let fixed = opt.is_empty() && named.is_empty();
++        let argument = |i: usize| match fixed {
++            true => format!("a{i}"),
++            false => format!("args[{i}]"),
++        };
++        let given: Vec<String> = match fixed {
++            true => (0..pos.len()).map(argument).collect(),
++            false => vec!["...args".to_string()],
++        };
++        // One object for the whole program: the code around a tear-off, or a constant
++        // with it, does not change its text.
++        let constant = std::mem::take(&mut self.in_const);
++        let level = crate::checks::Checks::level_default(self.ctx);
++        let around = std::mem::replace(&mut self.checks, level);
++        let scope = self.fn_type_params.len();
++        self.fn_type_params.extend(own.iter().cloned());
++        let checks = self.tear_off_checks(ty, &own, &argument);
++        let call = Js::prim(format!("{path}({})", given.join(", ")));
++        let result = self.js_null_check(call, &MemberKind::Method(fid), ret);
++        self.fn_type_params.truncate(scope);
++        self.checks = around;
++        self.in_const = constant;
++        let params: Vec<String> = own.into_iter().map(|(_, t)| t).chain(given).collect();
++        format!(
++            "({}) => {}",
++            params.join(", "),
++            crate::entry_checks::arrow_body(&checks, &result.code)
++        )
++    }
++
+     /// Tearoff of a static/top-level function: `dart.fn(f, rti)` or `dart.gFn`.
+     pub fn tearoff_static(&mut self, js: &str, ty: &Ty) -> Js {
+         match ty {

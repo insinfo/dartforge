@@ -1,0 +1,17 @@
+# browsers	program	pattern in the reference line	pattern in the line found	reason
+webkit	16_num_metodos_conversao	^0$	^1$	Math.round(0.49999999999999994) is 1 in this engine
+webkit	483_rounding_and_trimming	(?<=^4\.9999999999999994e-1: )0e\+0 0e\+0	(?<=^4\.9999999999999994e-1: )1e\+0 1e\+0	Math.round(0.49999999999999994) is 1 in this engine
+webkit	483_rounding_and_trimming	(?<=^-4\.9999999999999994e-1: )0e\+0 -0	(?<=^-4\.9999999999999994e-1: )-1e\+0 -1e\+0	Math.round(0.49999999999999994) is 1 in this engine
+webkit	483_rounding_and_trimming	^\[2, -2, 0\]$	^\[2, -2, 1\]$	Math.round(0.49999999999999994) is 1 in this engine
+webkit,firefox	795_values_and_errors_of_javascript	Cannot convert a Symbol value to a string	Cannot convert a symbol to a string|can't convert symbol to string	text of an error of the engine
+firefox	795_values_and_errors_of_javascript	Cannot convert object to primitive value	can't convert \w+ to string	text of an error of the engine
+webkit,firefox	795_values_and_errors_of_javascript	function \(\) \{ \[native code\] \}	function \(\) \{\n    \[native code\]\n\}	text of a function of the engine
+webkit,firefox	257_casts_de_iteraveis_dinamicos_e_await	^\[error\] Uncaught TypeError: \w+ is not iterable$	^\[error\] TypeError: (\w+ is not iterable|undefined is not a function \(near '\.\.\..* of \w+\.\.\.'\))$	text of an uncaught error of the engine
+webkit,firefox	421_cast_written_as_dynamic	^\[error\] Uncaught TypeError: \w+ is not iterable$	^\[error\] TypeError: (\w+ is not iterable|undefined is not a function \(near '\.\.\..* of \w+\.\.\.'\))$	text of an uncaught error of the engine
+webkit,firefox	298_identical_e_listas_de_outro_receptor	^\[error\] Uncaught TypeError: Cannot read properties of undefined \(reading '\w+'\)$	^\[error\] TypeError: (\S+ is undefined|undefined is not an object \(evaluating '[^']*'\))$	text of an uncaught error of the engine
+webkit,firefox	700_dynamic_values_in_every_place	^\[error\] Uncaught TypeError: \w+ is not a function$	^\[error\] TypeError: \w+ is not a function(\. \(In .*\))?$	text of an uncaught error of the engine
+webkit,firefox	353_auditoria_b17_proven_generic_other_receiver	^\[error\] Uncaught $	^\[error\] (load|: TypeError: null: type 'Null' is not a subtype of type 'String')$	the page is told of an uncaught Dart object in another way
+webkit,firefox	429_dynamic_operands_of_operators	^\[error\] Uncaught $	^\[error\] (load|: Out of Memory)$	the page is told of an uncaught Dart object in another way
+webkit,firefox	701_the_value_a_factory_returns	^\[error\] Uncaught $	^\[error\] (load|: NoSuchMethodError: '\w+'\nmethod not found\nReceiver: "text"\nArguments: \[\])$	the page is told of an uncaught Dart object in another way
+webkit,firefox	702_dynamic_objects_out_of_every_body	^\[error\] Uncaught $	^\[error\] (load|: Invalid argument \(object\): toString method returned 'null': Instance of '\w+')$	the page is told of an uncaught Dart object in another way
+webkit,firefox	704_type_of_a_parameter_that_writes_a_field	^\[error\] Uncaught $	^\[error\] (load|: NoSuchMethodError: '\w+'\nmethod not found\nReceiver: "text"\nArguments: \[\])$	the page is told of an uncaught Dart object in another way

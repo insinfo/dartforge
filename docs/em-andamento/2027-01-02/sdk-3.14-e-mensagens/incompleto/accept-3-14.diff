@@ -1,0 +1,703 @@
+diff --git a/.github/workflows/proof.yml b/.github/workflows/proof.yml
+index bc4263cf745452fe2d5c5df22d42aead592083f7..df35515ead9e94a4ca8066f77377b1cb164c49f8 100644
+--- a/.github/workflows/proof.yml
++++ b/.github/workflows/proof.yml
+@@ -129,9 +129,7 @@ jobs:
+           DARTFORGE_DART_SDK: ${{ env.DARTFORGE_DART_SDK_3_14 }}
+           DARTFORGE_SDK_LIB: ${{ env.DARTFORGE_DART_SDK_3_14 }}/lib
+           DART_SDK: ${{ env.DARTFORGE_DART_SDK_3_14 }}
+-          DARTFORGE_ANY_SDK: '1'
+         run: |
+-          pwsh scripts/generate-dart-sdk.ps1 -Sdk "$DARTFORGE_DART_SDK"
+           export DARTFORGE_BIN=$PWD/target/release/dartforge
+           bad=0
+           # corpus/sdk-3.14: programs that 3.6.2 cannot run.
+@@ -329,7 +327,6 @@ jobs:
+           DARTFORGE_DART_SDK: ${{ env.DARTFORGE_DART_SDK_3_14 }}
+           DARTFORGE_SDK_LIB: ${{ env.DARTFORGE_DART_SDK_3_14 }}/lib
+           DART_SDK: ${{ env.DARTFORGE_DART_SDK_3_14 }}
+-          DARTFORGE_ANY_SDK: '1'
+         run: |
+           set -uo pipefail
+           mode=${{ matrix.part == 'jit' && '--jit-aot' || '--native' }}
+diff --git a/README.md b/README.md
+index 3d5bac71ccd395ed16767758995c577d2679e058..e91b1033922c4d6b6ac39590d620485778f05db5 100644
+--- a/README.md
++++ b/README.md
+@@ -144,6 +144,12 @@ Machine: Intel Core i3-1215U, 7.7 GB RAM, Windows 11; Dart SDK 3.6.2 (stable) an
+ Rust is pinned in `rust-toolchain.toml`. The Dart 3.6.2 SDK is the oracle and provides the SDK
+ `lib/`; Node 24 runs the JavaScript output.
+ 
++The libraries of Dart 3.6.x and 3.14.x compile (tested with 3.6.2 and 3.14.5), to JavaScript and
++to native code: `--sdk <sdk>/lib` or `DARTFORGE_SDK_LIB` chooses. WebAssembly takes only those of
++3.6.x, and any other version is refused. Development JavaScript also needs the runtime of that
++SDK, which `scripts/generate-dart-sdk.ps1` writes; for 3.14.5, with `-Sdk <sdk>
++-Output runtime/ddc/3.14.5`.
++
+     pwsh scripts/generate-dart-sdk.ps1           # dart_sdk.js (once)
+     cargo build --release -p dartforge-cli
+     cargo run --release -p dartforge-cli -- compile-js examples/hello/main.dart -o dist/hello
+diff --git a/crates/cli/src/main.rs b/crates/cli/src/main.rs
+index f9163e733fbf0c347609b8fbad5982209bc32c6c..6fd9bc1b2f0ec31fa80e346b5df2a503e6bebfa9 100644
+--- a/crates/cli/src/main.rs
++++ b/crates/cli/src/main.rs
+@@ -178,6 +178,8 @@ fn run_compile_js(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error:
+     language
+         .defines
+         .push(dartforge_emit_js::DEVELOPMENT_DECLARATION.into());
++    // Before the work: an SDK without its runtime compiles to nothing that runs.
++    let dart_sdk_js = dartforge_emit_js::dart_sdk_js_for(sdk.as_deref())?;
+     // Deep bodies (long chains of `+`, widget trees) recurse deeply: own stack.
+     let (i2, s2, p2) = (input.clone(), sdk.clone(), packages.clone());
+     let (emitted, mut report, engine_report) = std::thread::Builder::new()
+@@ -216,8 +218,7 @@ fn run_compile_js(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error:
+         .join()
+         .map_err(|_| "the compilation aborted")??;
+     let t = std::time::Instant::now();
+-    let written =
+-        dartforge_emit_js::write(&emitted, &out, &dartforge_emit_js::default_dart_sdk_js())?;
++    let written = dartforge_emit_js::write(&emitted, &out, &dart_sdk_js)?;
+     report.phase("write", t);
+     println!(
+         "{} -> {} ({} modules, {} file(s) rewritten)",
+diff --git a/crates/cli/src/pack.rs b/crates/cli/src/pack.rs
+index da3045ac95d581381f75540fc4f7a1966d4f083b..57e0845358078b08cb203414b4e2fb8a310c828b 100644
+--- a/crates/cli/src/pack.rs
++++ b/crates/cli/src/pack.rs
+@@ -11,7 +11,8 @@
+ //! bin/dartforge-wasm-run[.exe]   independent Wasm executor, when built next to this executable
+ //! lib/dartforge-distribution.json
+ //! lib/runtime/                   the runtime staticlibs (emit_native's build.rs)
+-//! lib/ddc/dart_sdk.js            the DDC runtime, when it was generated
++//! lib/ddc/[<version>/]dart_sdk.js  the DDC runtime, when it was generated; in the folder
++//!                                of its version for an SDK after 3.6
+ //! lib/native_sdk/                the native backend overlay
+ //! lib/dart-sdk/{lib,version}     the Dart SDK libraries
+ //! lib/llvm/bin/                  lld (and Clang, if the build has no embedded generator)
+@@ -70,15 +71,19 @@ pub fn run(args: &[std::ffi::OsString]) -> Outcome {
+ 
+     // The DDC runtime that development JavaScript links; outside git, generated
+     // by `scripts/generate-dart-sdk.ps1`.
+-    let dart_sdk_js = dartforge_emit_js::default_dart_sdk_js();
+-    if dart_sdk_js.is_file() {
+-        std::fs::create_dir_all(lib.join("ddc"))?;
+-        copy(&dart_sdk_js, &lib.join("ddc").join("dart_sdk.js"))?;
+-    } else {
+-        eprintln!(
+-            "warning: {} is missing: compile-js, dev and serve will not work from the distribution",
+-            dart_sdk_js.display()
+-        );
++    let sdk = dartforge_emit_native::dart_sdk()?;
++    match dartforge_emit_js::dart_sdk_js_of(&sdk) {
++        Ok(file) if file.is_file() => {
++            let to = lib
++                .join("ddc")
++                .join(dartforge_emit_js::dart_sdk_js_name(&sdk));
++            std::fs::create_dir_all(to.parent().ok_or("a runtime without a folder")?)?;
++            copy(&file, &to)?;
++        }
++        missing => eprintln!(
++            "warning: {}: compile-js, dev and serve will not work from the distribution",
++            missing.map_or_else(|e| e, |file| format!("{} is missing", file.display()))
++        ),
+     }
+ 
+     // The overlay and the Dart SDK.
+@@ -86,7 +91,6 @@ pub fn run(args: &[std::ffi::OsString]) -> Outcome {
+         &dartforge_emit_native::sdk_module::overlay_dir(),
+         &lib.join("native_sdk"),
+     )?;
+-    let sdk = dartforge_emit_native::dart_sdk()?;
+     copy_tree(&sdk, &lib.join("dart-sdk").join("lib"))?;
+     if let Some(root) = sdk.parent() {
+         if root.join("version").is_file() {
+diff --git a/crates/dev/src/lib.rs b/crates/dev/src/lib.rs
+index b4f7deceb60cac4a22e1d4f0daa9273ffb42906a..d118ac7a9b57dd2c6a3be7b33a35e836a8634ebb 100644
+--- a/crates/dev/src/lib.rs
++++ b/crates/dev/src/lib.rs
+@@ -353,7 +353,7 @@ impl Session {
+             sdk,
+             packages: packages.map(|p| p.to_path_buf()),
+             output: output.to_path_buf(),
+-            dart_sdk_js: dartforge_emit_js::default_dart_sdk_js(),
++            dart_sdk_js: dartforge_emit_js::dart_sdk_js_of(&dir)?,
+             interner: Interner::new(),
+             units: AnalyzedUnitCache::new(),
+             hashes: HashMap::new(),
+diff --git a/crates/differential/src/oracles.rs b/crates/differential/src/oracles.rs
+index b687da4f70907a1131e80dee08983debb5c11cb0..f0c338056e355d1feb7d7a9bbfbf8e9b45ae8a4a 100644
+--- a/crates/differential/src/oracles.rs
++++ b/crates/differential/src/oracles.rs
+@@ -120,7 +120,8 @@ pub struct Environment {
+     pub root: PathBuf,
+     /// Root of the floor Dart SDK (`C:/tools/dartsdk-3.6.2`); `DARTFORGE_DART_SDK` overrides.
+     pub sdk: PathBuf,
+-    /// `runtime/ddc/dart_sdk.js` (the floor's, which is also the one DartForge links).
++    /// `runtime/ddc/dart_sdk.js`, or `runtime/ddc/<version>/dart_sdk.js` with a main SDK
++    /// after 3.6: the one that DartForge links.
+     pub dart_sdk_js: PathBuf,
+     /// The oracle SDKs, from smallest to largest: the floor and, if
+     /// configured, 3.13 (`DARTFORGE_DART_SDK_3_13`, default
+@@ -174,11 +175,17 @@ impl Environment {
+         let sdk = std::env::var("DARTFORGE_DART_SDK")
+             .map(PathBuf::from)
+             .unwrap_or_else(|_| PathBuf::from("E:/DartSDKs/3.6.2"));
+-        let dart_sdk_js = root.join("runtime/ddc/dart_sdk.js");
++        // Where `dartforge` looks for it (`dart_sdk_js_name` of `emit_js`).
++        let mut sdks = Vec::from_iter(OracleSdk::detect(sdk.clone(), PathBuf::new(), true));
++        let folder = match sdks.first() {
++            Some(s) if s.version != LanguageVersion::FLOOR => s.name.as_str(),
++            _ => "",
++        };
++        let dart_sdk_js = root.join("runtime/ddc").join(folder).join("dart_sdk.js");
+         generate_dart_sdk_js(&root, &sdk, &dart_sdk_js);
+-        let mut sdks: Vec<OracleSdk> = OracleSdk::detect(sdk.clone(), dart_sdk_js.clone(), true)
+-            .into_iter()
+-            .collect();
++        if let Some(s) = sdks.first_mut() {
++            s.dart_sdk_js = dart_sdk_js.clone();
++        }
+         // The second oracle: the SDK of the new features. Without it the
+         // programs that require it come out as a harness failure, with the
+         // message saying what to configure — never compared against the wrong
+diff --git a/crates/elements/src/distribution.rs b/crates/elements/src/distribution.rs
+index 5a14e4ce81ebc8dd3db003788b34e58b89b17a1c..e3eac3385d1f94ff41c96aa37c49b91a6fcd4679 100644
+--- a/crates/elements/src/distribution.rs
++++ b/crates/elements/src/distribution.rs
+@@ -8,7 +8,8 @@
+ //! <root>/lib/dart-sdk/lib/…                the Dart SDK libraries (source)
+ //! <root>/lib/native_sdk/…                  the native backend overlay
+ //! <root>/lib/runtime/…                     the precompiled runtime (staticlib)
+-//! <root>/lib/ddc/dart_sdk.js               the DDC runtime of development JavaScript
++//! <root>/lib/ddc/[<version>/]dart_sdk.js   the DDC runtime of development JavaScript; in the
++//!                                          folder of its version for an SDK after 3.6
+ //! <root>/lib/llvm/bin/…                    the LLVM linker (and Clang, without the embedded generator)
+ //! <root>/lib/sysroot/<triple>/…            what linking needs from the system
+ //! ```
+diff --git a/crates/elements/src/sdk.rs b/crates/elements/src/sdk.rs
+index bb64e3a7cadbaefe9d515955fbea46c03fbb1938..02ec8baf9cf566bd212e5a9c15ca16ab727a9c70 100644
+--- a/crates/elements/src/sdk.rs
++++ b/crates/elements/src/sdk.rs
+@@ -139,6 +139,31 @@ impl SdkVersion {
+             patch: field("PATCH")?.parse().ok()?,
+         })
+     }
++
++    /// Refuses the SDK at `lib_dir`, of this version, when `target` does not compile its
++    /// libraries: its patches and its runtime are written for each one.
++    /// `DARTFORGE_ANY_SDK=1` lets every one.
++    ///
++    /// # Errors
++    /// The version of the SDK, where it is and the versions that `target` takes.
++    pub fn require_supported(
++        self,
++        lib_dir: &Path,
++        target: &str,
++        supported: &[LanguageVersion],
++    ) -> Result<(), String> {
++        if supported.contains(&self.language)
++            || std::env::var("DARTFORGE_ANY_SDK").is_ok_and(|v| v == "1")
++        {
++            return Ok(());
++        }
++        let known: Vec<_> = supported.iter().map(|v| format!("{v}.x")).collect();
++        Err(format!(
++            "the Dart SDK {self} at {} is not supported by the {target} target: DartForge compiles the libraries of Dart {}",
++            lib_dir.display(),
++            known.join(" and ")
++        ))
++    }
+ }
+ 
+ impl std::fmt::Display for SdkVersion {
+@@ -164,8 +189,8 @@ pub struct SdkLayout {
+     /// The tool's **current** language version: that of a library without a
+     /// marker and outside a package, and the ceiling of the markers
+     /// (`docs/VERSOES-LINGUAGEM.md`, D2). Default 3.13; the CLI changes it with
+-    /// `--language-version`. The `dart:*` libraries always stay at the floor
+-    /// ([`LanguageVersion::FLOOR`]), because they are those of SDK 3.6.2 (D1).
++    /// `--language-version`. The `dart:*` libraries stay at the version of the SDK
++    /// ([`SdkLayout::platform_features`]).
+     pub current_version: LanguageVersion,
+     /// `--enable-experiment=…`: they only apply to libraries without a marker
+     /// whose default version is the current one.
+@@ -786,32 +811,19 @@ impl SdkLayout {
+         Ok(())
+     }
+ 
+-    /// Refuses an SDK whose libraries `target` does not compile, by its version:
+-    /// its patches and its runtime are written for each one. An SDK that does not
+-    /// declare a version is let through (a reduced one of a test), and
+-    /// `DARTFORGE_ANY_SDK=1` lets every one.
++    /// [`SdkVersion::require_supported`] for the version this SDK declares. One that
++    /// declares none is let through (a reduced one of a test).
+     ///
+     /// # Errors
+-    /// The version of the SDK, where it is and the versions that `target` takes.
++    /// Those of [`SdkVersion::require_supported`].
+     pub fn require_supported(
+         &self,
+         target: &str,
+         supported: &[LanguageVersion],
+     ) -> Result<(), String> {
+-        let Some(version) = self.version else {
+-            return Ok(());
+-        };
+-        if supported.contains(&version.language)
+-            || std::env::var("DARTFORGE_ANY_SDK").is_ok_and(|v| v == "1")
+-        {
+-            return Ok(());
+-        }
+-        let known: Vec<_> = supported.iter().map(|v| format!("{v}.x")).collect();
+-        Err(format!(
+-            "the Dart SDK {version} at {} is not supported by the {target} target: DartForge compiles the libraries of Dart {}",
+-            self.root.display(),
+-            known.join(" and ")
+-        ))
++        self.version.map_or(Ok(()), |version| {
++            version.require_supported(&self.root, target, supported)
++        })
+     }
+ 
+     /// The language features of the `dart:*` libraries, patches and parts: those
+diff --git a/crates/emit_js/examples/emit_corpus.rs b/crates/emit_js/examples/emit_corpus.rs
+index 6d95b99f8aee249c42595ed9d98c88b55de960ca..a3f9a615fe9e90feca96184fa7015183530e05ab 100644
+--- a/crates/emit_js/examples/emit_corpus.rs
++++ b/crates/emit_js/examples/emit_corpus.rs
+@@ -8,7 +8,7 @@
+ //! emitter's types against shared inference (`crates/emit_js/src/type_check.rs`).
+ //! With `EMIT_CORPUS_EXECUTABLE=1`, each program is also written ready for Node
+ //! in `<out_dir>/<name>/` (`node <out_dir>/<name>/main.mjs`), using the
+-//! `dart_sdk.js` from `DARTFORGE_DART_SDK_JS`.
++//! `dart_sdk.js` of the SDK, or the one of `DARTFORGE_DART_SDK_JS`.
+ 
+ use std::collections::HashSet;
+ use std::path::PathBuf;
+@@ -59,7 +59,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+             dartforge_emit_js::write(
+                 &emitted,
+                 &out_dir.join(&name),
+-                &dartforge_emit_js::default_dart_sdk_js(),
++                &dartforge_emit_js::dart_sdk_js_for(None)?,
+             )?;
+         }
+         let mut modules = emitted.modules;
+diff --git a/crates/emit_js/examples/memory_emit_js.rs b/crates/emit_js/examples/memory_emit_js.rs
+index 00e19ea1a67130bbb9ffff1d2d87581831b3147e..b95ed333080419ffb1bace386d7a0af2ec825060 100644
+--- a/crates/emit_js/examples/memory_emit_js.rs
++++ b/crates/emit_js/examples/memory_emit_js.rs
+@@ -175,7 +175,7 @@ fn main() {
+     let written = dartforge_emit_js::write(
+         &emitted,
+         &out_dir,
+-        &dartforge_emit_js::default_dart_sdk_js(),
++        &dartforge_emit_js::dart_sdk_js_of(&sdk_dir).expect("the DDC runtime of the SDK"),
+     )
+     .expect("write");
+     probe.phase("write");
+diff --git a/crates/emit_js/src/lib.rs b/crates/emit_js/src/lib.rs
+index 079cebe27d5dfc996a7773e9a37c1b8c449aea05..6f517ae34972144d2d5ccbf8f07abaacb7c0291e 100644
+--- a/crates/emit_js/src/lib.rs
++++ b/crates/emit_js/src/lib.rs
+@@ -1399,13 +1399,18 @@ pub fn write_with_options(
+     Ok(written)
+ }
+ 
++/// The versions of Dart whose libraries the JavaScript targets compile.
++const SUPPORTED_SDKS: &[dartforge_frontend::LanguageVersion] = &[
++    dartforge_frontend::LanguageVersion::FLOOR,
++    dartforge_frontend::LanguageVersion::DART_3_14,
++];
++
+ /// Refuses an SDK whose libraries the JavaScript targets do not compile.
+ ///
+ /// # Errors
+ /// Those of [`dartforge_elements::sdk::SdkLayout::require_supported`].
+ pub fn require_supported_sdk(sdk: &dartforge_elements::sdk::SdkLayout) -> Result<(), String> {
+-    use dartforge_frontend::LanguageVersion;
+-    sdk.require_supported("JavaScript", &[LanguageVersion::FLOOR])
++    sdk.require_supported("JavaScript", SUPPORTED_SDKS)
+ }
+ 
+ /// The development profile's corrections to DDC's `dart_sdk.js`, where its
+@@ -1789,16 +1794,109 @@ fn replace_each<'t>(
+     out
+ }
+ 
+-/// Path of the `dart_sdk.js` generated by `scripts/generate-dart-sdk.ps1`: the
+-/// distribution's (`dartforge_elements::distribution`), otherwise the repository's.
++/// Path of the `dart_sdk.js` of Dart 3.6 generated by `scripts/generate-dart-sdk.ps1`:
++/// the distribution's (`dartforge_elements::distribution`), otherwise the repository's.
+ pub fn default_dart_sdk_js() -> std::path::PathBuf {
++    dart_sdk_js_at("dart_sdk.js")
++}
++
++fn dart_sdk_js_at(file: &str) -> std::path::PathBuf {
+     if let Ok(p) = std::env::var("DARTFORGE_DART_SDK_JS") {
+         return std::path::PathBuf::from(p);
+     }
+-    if let Some(p) = dartforge_elements::distribution::in_lib("ddc/dart_sdk.js") {
++    if let Some(p) = dartforge_elements::distribution::in_lib(&format!("ddc/{file}")) {
+         return p;
+     }
+-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime/ddc/dart_sdk.js")
++    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
++        .join("../../runtime/ddc")
++        .join(file)
++}
++
++/// Where the `dart_sdk.js` of the SDK at `lib_dir` is, inside the folder `ddc`: that of
++/// Dart 3.6 at its root and any other in the folder of its version
++/// (`3.14.5/dart_sdk.js`).
++pub fn dart_sdk_js_name(lib_dir: &std::path::Path) -> String {
++    match dartforge_elements::sdk::SdkVersion::of_lib(lib_dir) {
++        Some(v) if v.language != dartforge_frontend::LanguageVersion::FLOOR => {
++            format!("{v}/dart_sdk.js")
++        }
++        _ => "dart_sdk.js".into(),
++    }
++}
++
++/// The `dart_sdk.js` that the modules compiled with the SDK at `lib_dir` link: the
++/// one the DDC of that SDK compiled, whose names and helpers the emitted code uses.
++///
++/// # Errors
++/// The JavaScript targets do not compile the libraries of this SDK; or the file of
++/// one after 3.6 is missing: where it goes and the command that writes it.
++pub fn dart_sdk_js_of(lib_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
++    let name = dart_sdk_js_name(lib_dir);
++    let path = dart_sdk_js_at(&name);
++    if name == "dart_sdk.js" || path.is_file() {
++        return Ok(path);
++    }
++    // The command would not help an SDK that is refused in any case.
++    if let Some(version) = dartforge_elements::sdk::SdkVersion::of_lib(lib_dir) {
++        version.require_supported(lib_dir, "JavaScript", SUPPORTED_SDKS)?;
++    }
++    let sdk = lib_dir.parent().unwrap_or(lib_dir);
++    Err(format!(
++        "{} is missing: the development JavaScript of this SDK links the runtime of its own DDC. \
++         Write it with: pwsh scripts/generate-dart-sdk.ps1 -Sdk \"{}\" -Output \"{}\"",
++        path.display(),
++        sdk.display(),
++        path.parent().unwrap_or(&path).display()
++    ))
++}
++
++/// [`dart_sdk_js_of`] for the `sdk_lib` that [`compile`] takes: without one, the SDK
++/// that it finds.
++///
++/// # Errors
++/// Those of [`dart_sdk_js_of`].
++pub fn dart_sdk_js_for(sdk_lib: Option<&std::path::Path>) -> Result<std::path::PathBuf, String> {
++    let found = match sdk_lib {
++        Some(lib) => Some(lib.to_path_buf()),
++        None => dartforge_elements::sdk::SdkLayout::discover(),
++    };
++    found.map_or_else(|| Ok(default_dart_sdk_js()), |lib| dart_sdk_js_of(&lib))
++}
++
++#[cfg(test)]
++mod dart_sdk_js_tests {
++    /// A program is never linked to the runtime of another SDK.
++    #[test]
++    fn each_sdk_has_the_runtime_of_its_version() {
++        let tmp = tempfile::tempdir().unwrap();
++        let lib = tmp.path().join("lib");
++        std::fs::create_dir_all(&lib).unwrap();
++        assert_eq!(super::dart_sdk_js_name(&lib), "dart_sdk.js");
++        std::fs::write(tmp.path().join("version"), "3.6.2").unwrap();
++        assert_eq!(super::dart_sdk_js_name(&lib), "dart_sdk.js");
++        assert_eq!(
++            super::dart_sdk_js_of(&lib).unwrap(),
++            super::default_dart_sdk_js()
++        );
++        std::fs::write(tmp.path().join("version"), "3.14.99").unwrap();
++        assert_eq!(super::dart_sdk_js_name(&lib), "3.14.99/dart_sdk.js");
++        if std::env::var_os("DARTFORGE_DART_SDK_JS").is_none() {
++            let error = super::dart_sdk_js_of(&lib).unwrap_err();
++            // A path may have a space: the command is to be pasted.
++            let sdk = format!("generate-dart-sdk.ps1 -Sdk \"{}\" ", tmp.path().display());
++            assert!(
++                error.contains(&sdk) && error.ends_with("3.14.99\""),
++                "{error}"
++            );
++            // Another version is refused, and the command is not for it.
++            std::fs::write(tmp.path().join("version"), "3.10.1").unwrap();
++            let error = super::dart_sdk_js_of(&lib).unwrap_err();
++            assert!(
++                error.contains("3.10.1") && error.contains("not supported"),
++                "{error}"
++            );
++        }
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/emit_js/tests/basic.rs b/crates/emit_js/tests/basic.rs
+index f27f47c8296c88a81164b4141558578854d7316a..052e9e829461dd8c893bc1ae567c0b67edb02883 100644
+--- a/crates/emit_js/tests/basic.rs
++++ b/crates/emit_js/tests/basic.rs
+@@ -34,7 +34,7 @@ fn compile_and_run(file: &Path) -> String {
+     dartforge_emit_js::write(
+         &emitted,
+         &out_dir,
+-        &dartforge_emit_js::default_dart_sdk_js(),
++        &dartforge_emit_js::dart_sdk_js_for(None).unwrap(),
+     )
+     .expect("write");
+     let out = Command::new("node")
+diff --git a/crates/emit_js_production/src/lib.rs b/crates/emit_js_production/src/lib.rs
+index 726ae8aa0fdb4918a33669182536aa4bb2c3b0ef..dd60994ac1b7fe5ca1a6aff1d3889674683ad5fc 100644
+--- a/crates/emit_js_production/src/lib.rs
++++ b/crates/emit_js_production/src/lib.rs
+@@ -406,14 +406,14 @@ fn compile_own_sdk_here(
+ 
+ /// Compiles `input` in the production profile.
+ ///
+-/// `dart_sdk_js` is the DDC runtime (`runtime/ddc/dart_sdk.js`); it is read,
++/// `dart_sdk_js` is the DDC runtime (`dartforge_emit_js::dart_sdk_js_for`); it is read,
+ /// pruned and **embedded** in the result. It has a stack of its own, whatever
+ /// the caller's.
+ ///
+ /// # Errors
+ ///
+-/// Failure to read `dart_sdk_js`, and those of loading, analyzing and
+-/// emitting the program.
++/// Those of [`require_ddc_runtime`], failure to read `dart_sdk_js`, and those of
++/// loading, analyzing and emitting the program.
+ pub fn compile(
+     input: &std::path::Path,
+     sdk_lib: Option<&std::path::Path>,
+@@ -435,6 +435,7 @@ fn compile_here(
+     op: Options,
+     language: &dartforge_elements::sdk::LanguageOptions,
+ ) -> Result<Production, String> {
++    require_ddc_runtime(sdk_lib)?;
+     let sdk_text = std::fs::read_to_string(dart_sdk_js)
+         .map_err(|e| format!("{}: {e}", dart_sdk_js.display()))?;
+     let sdk_text = dartforge_emit_js::patch_lazy_fields(&sdk_text);
+@@ -454,6 +455,32 @@ fn compile_here(
+     Ok(p)
+ }
+ 
++/// Refuses an SDK whose `dart_sdk.js` [`compile`] does not prune: the references of a
++/// unit are read in the text that the DDC of Dart 3.6 writes, and with that of 3.14
++/// some of them are lost. `DARTFORGE_ANY_SDK=1` lets every one.
++///
++/// # Errors
++/// The version of the SDK, where it is and the one that this takes.
++pub fn require_ddc_runtime(sdk_lib: Option<&std::path::Path>) -> Result<(), String> {
++    use dartforge_elements::sdk::{SdkLayout, SdkVersion};
++    let floor = dartforge_frontend::LanguageVersion::FLOOR;
++    let Some(lib) = (sdk_lib.map(std::path::Path::to_path_buf)).or_else(SdkLayout::discover) else {
++        return Ok(());
++    };
++    match SdkVersion::of_lib(&lib) {
++        Some(version)
++            if version.language != floor
++                && !std::env::var("DARTFORGE_ANY_SDK").is_ok_and(|v| v == "1") =>
++        {
++            Err(format!(
++                "--sdk-ddc and --verify-stub prune the runtime of the DDC of Dart {floor}.x only, and the SDK at {} is {version}: leave them out",
++                lib.display()
++            ))
++        }
++        _ => Ok(()),
++    }
++}
++
+ /// Roots of the user's world as seen from JS: `main` and the names that
+ /// `dart_sdk.js` calls by string (`sdk::dynamic_selectors`, stored in the
+ /// index).
+@@ -934,3 +961,23 @@ mod tests {
+         assert!(with.sdk_after < without.sdk_after);
+     }
+ }
++
++#[cfg(test)]
++mod ddc_runtime_tests {
++    #[test]
++    fn only_the_runtime_of_3_6_is_pruned() {
++        if std::env::var_os("DARTFORGE_ANY_SDK").is_some() {
++            return;
++        }
++        let root = std::env::temp_dir().join(format!("dartforge-ddc-{}", std::process::id()));
++        let lib = root.join("lib");
++        std::fs::create_dir_all(&lib).unwrap();
++        for (version, taken) in [("3.6.2", true), ("3.14.5", false), ("3.10.1", false)] {
++            std::fs::write(root.join("version"), version).unwrap();
++            let result = super::require_ddc_runtime(Some(&lib));
++            assert_eq!(result.is_ok(), taken, "{version}: {result:?}");
++            assert!(result.is_ok() || result.unwrap_err().contains(version));
++        }
++        std::fs::remove_dir_all(root).unwrap();
++    }
++}
+diff --git a/crates/emit_js_production/src/main.rs b/crates/emit_js_production/src/main.rs
+index 817c0f86e1eaa16c50132b016e7d643a2fa23f5d..c79001950741ec7fe6727b5b0b905082e0fbc80b 100644
+--- a/crates/emit_js_production/src/main.rs
++++ b/crates/emit_js_production/src/main.rs
+@@ -174,7 +174,15 @@ fn run() -> Result<(), String> {
+     let (Some(input), Some(output)) = (input, output) else {
+         return Err(USAGE.to_string());
+     };
+-    let runtime = dart_sdk_js.unwrap_or_else(dartforge_emit_js::default_dart_sdk_js);
++    // Only `--sdk-ddc` and `--verify-stub` read it.
++    let runtime = match dart_sdk_js {
++        Some(file) => file,
++        None if op.own_sdk => PathBuf::new(),
++        None => {
++            dartforge_emit_js_production::require_ddc_runtime(sdk.as_deref())?;
++            dartforge_emit_js::dart_sdk_js_for(sdk.as_deref())?
++        }
++    };
+ 
+     // Deep bodies recurse deeply, as in `compile-js`: a dedicated stack.
+     let (e2, s2, p2, r2) = (
+diff --git a/crates/emit_js_production/tests/environment_presence.rs b/crates/emit_js_production/tests/environment_presence.rs
+index 8a30b81a2e040e35688090abe3f868d98a431d62..3b39792a77f779d9813bb76da696396ee9dbac4b 100644
+--- a/crates/emit_js_production/tests/environment_presence.rs
++++ b/crates/emit_js_production/tests/environment_presence.rs
+@@ -145,6 +145,8 @@ fn successive_compilations_keep_their_own_sdk_declarations() {
+     absolute_sdk_paths(&mut libraries, &sdk_lib);
+     let layout = scratch.0.join("sdk-lib");
+     std::fs::create_dir(&layout).unwrap();
++    // The language version of the library.
++    std::fs::copy(sdk().join("version"), scratch.0.join("version")).unwrap();
+     let source = scratch.0.join("main.dart");
+     std::fs::write(
+         &source,
+@@ -171,7 +173,7 @@ void main() {
+         dartforge_emit_js::write(
+             &emitted,
+             &output_dir,
+-            &dartforge_emit_js::default_dart_sdk_js(),
++            &dartforge_emit_js::dart_sdk_js_of(&sdk_lib).unwrap(),
+         )
+         .unwrap();
+         let actual = successful(
+diff --git a/crates/emit_js_production/tests/js_runtime.rs b/crates/emit_js_production/tests/js_runtime.rs
+index 4a31575b3ac15270c928ca2a756a4fc7fb9c1928..f6f41683318b041c504fa6d2d9ae0676c9cdce7f 100644
+--- a/crates/emit_js_production/tests/js_runtime.rs
++++ b/crates/emit_js_production/tests/js_runtime.rs
+@@ -8,7 +8,7 @@ fn check(name: &str, source: &str, cases: &[(&str, &str, &str)]) {
+     std::fs::create_dir(&dir).unwrap();
+     let input = dir.join("main.dart");
+     std::fs::write(&input, source).unwrap();
+-    let runtime = dartforge_emit_js::default_dart_sdk_js();
++    let runtime = dartforge_emit_js::dart_sdk_js_for(None).unwrap();
+     let modules = dartforge_emit_js::compile(&input, None, None).unwrap();
+     dartforge_emit_js::write(&modules, &dir, &runtime).unwrap();
+     let production = dartforge_emit_js_production::compile_own_sdk(
+diff --git a/crates/emit_js_production/tests/web_number_keys.rs b/crates/emit_js_production/tests/web_number_keys.rs
+index 4761212b425f1240b82c2c924da33e296c511b03..0bcca794b0d23aa1889f65028e1e1b4178089602 100644
+--- a/crates/emit_js_production/tests/web_number_keys.rs
++++ b/crates/emit_js_production/tests/web_number_keys.rs
+@@ -79,7 +79,7 @@ fn integral_double_keys_print_what_dart2js_prints() {
+     dartforge_emit_js::write(
+         &emitted,
+         &development,
+-        &dartforge_emit_js::default_dart_sdk_js(),
++        &dartforge_emit_js::dart_sdk_js_for(None).unwrap(),
+     )
+     .unwrap();
+     let run = Command::new("node")
+diff --git a/crates/emit_native/src/sdk_module.rs b/crates/emit_native/src/sdk_module.rs
+index 681480651157bb34edcb8d7f50998f97365358be..5f955418c06cbb6168c776f601c9af1f183f6ac6 100644
+--- a/crates/emit_native/src/sdk_module.rs
++++ b/crates/emit_native/src/sdk_module.rs
+@@ -169,8 +169,10 @@ pub(crate) fn load_overlaid_sdk(lib_dir: &Path) -> Result<SdkLayout, String> {
+ }
+ 
+ /// The SDKs whose libraries the native target compiles.
+-const SUPPORTED_SDKS: &[dartforge_frontend::LanguageVersion] =
+-    &[dartforge_frontend::LanguageVersion::FLOOR];
++const SUPPORTED_SDKS: &[dartforge_frontend::LanguageVersion] = &[
++    dartforge_frontend::LanguageVersion::FLOOR,
++    dartforge_frontend::LanguageVersion::DART_3_14,
++];
+ /// The WebAssembly target's own overlay is only for these.
+ const WASM_SUPPORTED_SDKS: &[dartforge_frontend::LanguageVersion] =
+     &[dartforge_frontend::LanguageVersion::FLOOR];
+diff --git a/crates/world/tests/world.rs b/crates/world/tests/world.rs
+index 3d3d33631d7f2da959831f451649f39fd155e6df..21f6714409f28504e36cd3d241bef09bf0074e45 100644
+--- a/crates/world/tests/world.rs
++++ b/crates/world/tests/world.rs
+@@ -417,7 +417,8 @@ fn runtime_rules(js: &str) -> BTreeMap<String, BTreeSet<String>> {
+ fn hierarchy_matches_the_runtime() {
+     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+     let file = root.join("tests/programs/sdk_libraries.dart");
+-    let js = std::fs::read_to_string(root.join("../../runtime/ddc/dart_sdk.js")).expect("runtime");
++    let js = std::fs::read_to_string(dartforge_emit_js::dart_sdk_js_for(None).unwrap())
++        .expect("runtime");
+     let rules = runtime_rules(&js);
+     assert!(rules.len() > 1000, "only {} rules", rules.len());
+     let ((compared, wrong), _) =
+@@ -457,6 +458,11 @@ fn hierarchy_matches_the_runtime() {
+                     .collect();
+                 let none = BTreeSet::new();
+                 let theirs = rules.get(&name(c));
++                // The DDC of 3.14 writes no rule for this class, which its library
++                // declares as the one of 3.6 does.
++                if theirs.is_none() && name(c) == "_interceptors|LegacyJavaScriptObject" {
++                    continue;
++                }
+                 compared += usize::from(theirs.is_some());
+                 let theirs = theirs.unwrap_or(&none);
+                 let less: Vec<_> = theirs.difference(&ours).collect();
+diff --git a/docs/JS-PRODUCAO-SDK-PROPRIO.md b/docs/JS-PRODUCAO-SDK-PROPRIO.md
+index 1b2fa322c389ce99529fc5b35dd1bc53c70b7e82..bc942c39a36296ff35231788b7081acf9a1a82ee 100644
+--- a/docs/JS-PRODUCAO-SDK-PROPRIO.md
++++ b/docs/JS-PRODUCAO-SDK-PROPRIO.md
+@@ -518,7 +518,7 @@ lá é 97% do arquivo.
+ ## 12. Resultado (2026-10-01)
+ 
+ O SDK próprio é o **padrão** do `dartforge-jsprod`. `--sdk-ddc` (ou
+-`DARTFORGE_JSPROD_SDK=ddc`) volta ao `dart_sdk.js` podado, e
++`DARTFORGE_JSPROD_SDK=ddc`) volta ao `dart_sdk.js` podado (só com um SDK 3.6.x), e
+ `--verify-stub` também usa o caminho antigo: o *stub* não existe no SDK
+ próprio.
+ 
+diff --git a/docs/VERSOES-LINGUAGEM.md b/docs/VERSOES-LINGUAGEM.md
+index 48df44cdb1521f458d88105331fed37b2d536f82..45adb2846155d87d93fac2aa6ecae3912e5bf4e9 100644
+--- a/docs/VERSOES-LINGUAGEM.md
++++ b/docs/VERSOES-LINGUAGEM.md
+@@ -30,7 +30,17 @@ Fontes normativas, por ordem de precedência quando divergem:
+ | **D8** | Este desenho substitui `docs/historico/MACROS-ARQUITETURA.md` (fases "herdadas, transporte descartado" e Q4). |
+ | **D9** | Segue-se o CFE 3.6.2 e a spec de augmentations 1.46: sem `augmented()`, sem embrulho de corpo. |
+ 
+-**API de biblioteca mais nova que o 3.6.2 (D1).** A `dart:typed_data` continua
++**Bibliotecas do 3.14 (atualização da D1, 2027-01-01).** O SDK padrão e o
++oráculo continuam os do 3.6.2, e com ele vale o que a D1 diz. Com `--sdk` (ou
++`DARTFORGE_SDK_LIB`) apontando para a `lib/` de um SDK 3.14.x, o JavaScript de
++desenvolvimento, o de produção e o nativo (AOT e JIT) compilam as bibliotecas
++dele, com a API nova; a versão testada é a 3.14.5. **WebAssembly segue só com as
++do 3.6.x.** Qualquer outra versão é recusada com uma mensagem que diz a versão
++encontrada e as aceitas. O JavaScript de desenvolvimento liga o `dart_sdk.js` do
++DDC do mesmo SDK, em `runtime/ddc/<versão>/`, gerado por
++`scripts/generate-dart-sdk.ps1`.
++
++**API de biblioteca mais nova que o 3.6.2 (D1).** Com o 3.6.2, a `dart:typed_data` continua
+ a do 3.6.2 — um `Int32x4.equal` escrito contra ela é membro indefinido, como
+ qualquer `@Since` 3.7+. A API SIMD do Dart 3.14 (`Int32x4.lessThan`, `<<`,
+ `allTrue`, …) entra por outro caminho, sem mexer no SDK nem na versão de
+@@ -96,7 +106,8 @@ Regras (`accepted/2.8/language-versioning/feature-specification.md`):
+   acima da corrente ou com `languageVersion` que não é `x.y` também é erro;
+ * `--enable-experiment` só vale para bibliotecas sem marcador cuja versão
+   padrão é a corrente (`:159`);
+-* `dart:*` fica sempre no **piso 3.6** (D1).
++* `dart:*` fica na versão do SDK em uso: o **piso 3.6** com o 3.6.2 (D1), 3.14 com
++  um SDK 3.14.
+ 
+ Implementação:
+ 
+@@ -361,7 +372,7 @@ corrigido lá e vale este.
+   `references/dart-sdk/tests/language/{wildcard_variables,…}` (§6.2 do
+   plano): dependem de `package:expect`, que importa `dart:io` via
+   `package:smith`.
+-* A biblioteca de plataforma 3.13 (D1).
++* As bibliotecas dos SDKs 3.7 a 3.13 (D1); as do 3.14 são aceitas (§0).
+ * ~~Membros de extension type~~ (Dart 3.3): implementados em 2026-09-27
+   (JS04) no `emit_js` (`crates/emit_js/src/tipo_extensao.rs`): cada tipo de
+   extensão apagado vira um objeto de apoio com funções estáticas (membros de

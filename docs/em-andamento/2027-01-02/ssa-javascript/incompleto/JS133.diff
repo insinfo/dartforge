@@ -1,0 +1,459 @@
+diff --git a/corpus/js/855_generic_constants_that_are_only_instantiated.dart b/corpus/js/855_generic_constants_that_are_only_instantiated.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..52ddd56314a445770c3305bb5c8b3e1f697e5010
+--- /dev/null
++++ b/corpus/js/855_generic_constants_that_are_only_instantiated.dart
+@@ -0,0 +1,151 @@
++// A local generic constant that is only read with known type arguments needs no
++// declaration of its own; the one that a closure, a `late` initializer or type
++// arguments of the run time still read does.
++typedef IntFn = int Function(int);
++T id<T>(T value) => value;
++T other<T>(T value) => value;
++
++IntFn constant() {
++  const onlyInstantiated = id;
++  IntFn f = onlyInstantiated;
++  return f;
++}
++
++IntFn different() {
++  const onlyInstantiated = other;
++  return onlyInstantiated;
++}
++
++T Function(T) runtime<T>() {
++  const c = id;
++  return c;
++}
++
++// Blocks inside closures inside blocks, with `late`, `switch`, `yield` and `await`:
++// each text loses only its own declarations.
++int twice(int Function(int) f, int n) => f(f(n));
++
++int nested(int n) {
++  const dropped0 = id;
++  const kept0 = id;
++  IntFn a = dropped0;
++  late final int later = twice((x) {
++    const dropped1 = id;
++    IntFn b = dropped1;
++    {
++      const dropped2 = id;
++      const kept2 = id;
++      IntFn c = dropped2;
++      switch (x) {
++        case 1:
++          const dropped3 = id;
++          IntFn d = dropped3;
++          final inner = () {
++            const dropped4 = id;
++            IntFn e = dropped4;
++            {
++              const kept4 = id;
++              return [kept4, e(d(x))];
++            }
++          };
++          return (inner()[1] as int) + 1;
++        default:
++          const dropped5 = id;
++          IntFn d = dropped5;
++          return identical(kept2, id) ? d(c(b(x))) + 10 : -1;
++      }
++    }
++  }, n);
++  const dropped6 = id;
++  IntFn last = dropped6;
++  return last(a(later)) + (identical((() => kept0)(), id) ? 100 : 0);
++}
++
++Iterable<int> generated(int n) sync* {
++  for (int i = 0; i < n; i++) {
++    const dropped7 = id;
++    const kept7 = id;
++    IntFn f = dropped7;
++    yield f(i);
++    late final IntFn g = (() {
++      const dropped8 = id;
++      IntFn h = dropped8;
++      return identical(kept7, id) ? h : other<int>;
++    })();
++    yield g(i * 10);
++  }
++}
++
++Future<int> awaited(int n) async {
++  const dropped9 = id;
++  const kept9 = id;
++  IntFn f = dropped9;
++  switch (await Future.value(n)) {
++    case 1:
++      const dropped10 = id;
++      IntFn g = dropped10;
++      return g(f(await Future.value(n)));
++    default:
++      return (() => kept9(n))() + 1;
++  }
++}
++
++void main() {
++  print(identical(constant(), constant()));
++  print(identical(constant(), id<int>));
++  print(identical(constant(), different()));
++  print(runtime<int>()(42));
++  print(runtime<String>()('ok'));
++  print(identical(runtime<int>(), runtime<int>()));
++  final f = id;
++  IntFn a = f, b = f;
++  print(identical(a, b));
++  const keep = id;
++  IntFn fixed = keep;
++  print(identical(fixed, constant()));
++  print((() => keep<String>('captured'))());
++  const captured = id;
++  print(identical((() => captured)(), id));
++  late final IntFn lazy = (() {
++    print(captured('init'));
++    throw StateError('lazy');
++  })();
++  print('before');
++  try {
++    lazy(1);
++  } on StateError {
++    print('caught');
++  }
++
++  // In the blocks that have a scope of their own.
++  for (final n in [1, 2, 3]) {
++    const perTurn = other;
++    IntFn g = perTurn;
++    switch (n) {
++      case 1:
++        const inCase = id;
++        IntFn h = inCase;
++        print('${h(n)} ${identical(g, h)}');
++      case 2:
++        const inCase = other;
++        print('${inCase<int>(n)} ${identical(g, inCase<int>)}');
++      default:
++        {
++          const shadow = id;
++          print(shadow<int>(n));
++          {
++            const shadow = other;
++            IntFn inner = shadow;
++            print(identical(inner, g));
++          }
++          print(identical(shadow, id));
++        }
++    }
++  }
++  const first = id, second = first;
++  IntFn alias = second;
++  print('${alias(7)} first second');
++  print('${nested(1)} ${nested(5)} ${generated(3).toList()}');
++  awaited(1).then(print);
++  awaited(2).then(print);
++}
+diff --git a/crates/emit_js/src/body.rs b/crates/emit_js/src/body.rs
+index ee6780437fa2683e8eb7a604ef80d96bfd6e7a3e..6c86ebf69f4fced7d6c2a6793789fe539a16528e 100644
+--- a/crates/emit_js/src/body.rs
++++ b/crates/emit_js/src/body.rs
+@@ -1768,12 +1768,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                     self.push_scope();
+                     self.hoist_locals(stmts);
+                     self.fresh_list_append = self.fresh_lists(stmts);
+-                    for &st in stmts.iter() {
+-                        self.emit_stmt(st);
+-                        if self.always_exits(st) {
+-                            break;
+-                        }
+-                    }
++                    self.emit_statements(stmts, true);
+                     self.pop_scope();
+                     self.nonnegative = saved_nonnegative;
+                 } else {
+@@ -1999,16 +1994,11 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+             StmtKind::Block(stmts) => {
+                 self.w.open("{");
+                 self.push_scope();
+-                for &st in stmts.iter() {
+-                    self.emit_stmt(st);
+-                    if self.always_exits(st) {
+-                        break;
+-                    }
+-                }
++                self.emit_statements(stmts, true);
+                 self.pop_scope();
+                 self.w.close("}");
+             }
+-            StmtKind::Variables(list) => self.emit_var_list(list),
++            StmtKind::Variables(list) => self.emit_var_list(list, &mut Vec::new()),
+             StmtKind::PatternVariables { pattern, value, .. } => {
+                 let schema = self.pattern_schema(*pattern);
+                 let (vjs, vty) = self.emit_expr(*value, schema.as_ref());
+@@ -2487,7 +2477,31 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+         (js, ty)
+     }
+ 
+-    fn emit_var_list(&mut self, list: &ast::VariableList) {
++    /// The statements of a block, without the local constants that nobody reads:
++    /// a use of a generic one with known type arguments is the instantiation,
++    /// written there. Only the finished block tells, since a closure, a `late`
++    /// initializer or an instantiation with type arguments of the run time
++    /// still reads the function itself.
++    fn emit_statements(&mut self, stmts: &[StmtId], stop_at_exit: bool) {
++        let mut candidates = Vec::new();
++        for &st in stmts {
++            if let StmtKind::Variables(list) = &self.ast().stmt(st).kind {
++                self.emit_var_list(list, &mut candidates);
++            } else {
++                self.emit_stmt(st);
++            }
++            if stop_at_exit && self.always_exits(st) {
++                break;
++            }
++        }
++        crate::const_slots::drop_unread(&mut self.w.out, &candidates);
++    }
++
++    fn emit_var_list(
++        &mut self,
++        list: &ast::VariableList,
++        candidates: &mut Vec<(std::ops::Range<usize>, String)>,
++    ) {
+         let declared = list.ty.map(|t| self.resolve_type(t));
+         for v in list.variables.iter() {
+             // Another declaration with the same name in the same scope: the program
+@@ -2540,11 +2554,23 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                             l.late_final = list.final_;
+                         }
+                     } else {
++                        let start = self.w.out.len();
+                         crate::emit_line!(self.w, "let {jsn} = {};", js.code);
+                         let value = list
+                             .const_
+                             .then(|| self.closed_constant(&js.code))
+                             .flatten();
++                        // Only a bare tear-off of a declaration, or an alias
++                        // of one: its evaluation has no effect.
++                        if let Some(code) = &value
++                            && crate::const_slots::enabled(self.ctx)
++                            && code.starts_with("dart.gFn(")
++                            && self.is_constant_tear_off(code)
++                            && crate::const_slots::matching_paren(code.as_bytes(), "dart.gFn".len())
++                                == Some(code.len() - 1)
++                        {
++                            candidates.push((start..self.w.out.len(), jsn.clone()));
++                        }
+                         if list.const_
+                             && let Some(l) =
+                                 self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
+@@ -3164,9 +3190,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                     }
+                     self.w.open("{");
+                     self.push_scope();
+-                    for &s in c.body.iter() {
+-                        self.emit_stmt(s);
+-                    }
++                    self.emit_statements(&c.body, false);
+                     self.pop_scope();
+                     if !self.ends_with_jump(&c.body) {
+                         crate::emit_line!(self.w, "break {label};");
+@@ -3212,9 +3236,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                 if has_stmts {
+                     self.w.open("{");
+                     self.push_scope();
+-                    for &s in c.body.iter() {
+-                        self.emit_stmt(s);
+-                    }
++                    self.emit_statements(&c.body, false);
+                     self.pop_scope();
+                     // Dart 3: no implicit fallthrough.
+                     if !self.ends_with_jump(&c.body) {
+@@ -3379,9 +3401,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+             crate::open_block!(self.w, "if ({full}) {{");
+             // The body is a scope inside the pattern variables' one.
+             self.push_scope();
+-            for &s in body_case.body.iter() {
+-                self.emit_stmt(s);
+-            }
++            self.emit_statements(&body_case.body, false);
+             self.pop_scope();
+             if !self.ends_with_jump(&body_case.body) {
+                 crate::emit_line!(self.w, "break {label};");
+diff --git a/crates/emit_js/src/const_slots.rs b/crates/emit_js/src/const_slots.rs
+index b03b133902ddb327821ffee57e299cfb95a0d99d..976b638f645cf403c016393ecdb231985cc9ba87 100644
+--- a/crates/emit_js/src/const_slots.rs
++++ b/crates/emit_js/src/const_slots.rs
+@@ -312,6 +312,35 @@ fn closed(code: &str, known: &dyn Fn(&str) -> bool) -> bool {
+     true
+ }
+ 
++/// Removes from `text` the declarations whose name nothing after them mentions:
++/// each one is its range and its name, in the order of the text. A word inside a
++/// string or the name of a property counts as a mention, which only keeps the
++/// declaration. One pass over the text serves them all.
++pub(crate) fn drop_unread(text: &mut String, declarations: &[(std::ops::Range<usize>, String)]) {
++    let Some((first, _)) = declarations.first() else {
++        return;
++    };
++    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80;
++    let mut read = vec![false; declarations.len()];
++    let (bytes, mut at) = (text.as_bytes(), first.end);
++    while at < bytes.len() {
++        let start = at;
++        while at < bytes.len() && is_word(bytes[at]) {
++            at += 1;
++        }
++        if at > start {
++            for ((range, name), read) in declarations.iter().zip(&mut read) {
++                *read |= range.end <= start && name.as_bytes() == &bytes[start..at];
++            }
++        } else {
++            at += 1;
++        }
++    }
++    for ((range, _), _) in (declarations.iter().zip(&read).rev()).filter(|(_, read)| !**read) {
++        text.replace_range(range.clone(), "");
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -320,6 +349,33 @@ mod tests {
+         matches!(n, "dart" | "core" | "L$main" | "t$R" | "$length" | "K0$abc")
+     }
+ 
++    /// What is left of `let c = 1;`, `let d = 2;` and `after`.
++    fn left(after: &str) -> String {
++        let mut text = format!("before(c); let c = 1; let d = 2; {after}");
++        let declarations = [(11..22, "c".to_string()), (22..33, "d".to_string())];
++        drop_unread(&mut text, &declarations);
++        text
++    }
++
++    #[test]
++    fn a_declaration_goes_when_nothing_after_it_has_its_name() {
++        assert_eq!(left("f(c$1, $c, cc, é);"), "before(c); f(c$1, $c, cc, é);");
++        for read in [
++            "c",
++            "f(c)",
++            "() => c",
++            "gbind(c, T)",
++            "[...c]",
++            "`x${c}`",
++            "éc;c",
++        ] {
++            let kept = format!("before(c); let c = 1; {read}");
++            assert_eq!(left(read), kept, "{read}");
++        }
++        assert_eq!(left("f(d)"), "before(c); let d = 2; f(d)");
++        assert_eq!(left("f(d, c)"), "before(c); let c = 1; let d = 2; f(d, c)");
++    }
++
+     #[test]
+     fn closed_constants() {
+         assert!(closed("dart.const(new L$main.P.new(1, 2))", &lib));
+diff --git a/crates/emit_js/src/expr.rs b/crates/emit_js/src/expr.rs
+index 146546a6b30d3b4fdd2f5c66c1e8e6cf9d1838cc..b4ca3d5eefbfbc7f7029de1932e0fc35c44eb7c8 100644
+--- a/crates/emit_js/src/expr.rs
++++ b/crates/emit_js/src/expr.rs
+@@ -1485,7 +1485,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+ 
+     /// Whether `code` is the tear-off of a constructor or of a function that a
+     /// library, a class or an extension declares.
+-    fn is_constant_tear_off(&self, code: &str) -> bool {
++    pub(crate) fn is_constant_tear_off(&self, code: &str) -> bool {
+         use crate::module::TEAR_OFF_NAME;
+         code.starts_with(TEAR_OFF_NAME)
+             || code.starts_with("(K") && code.contains(TEAR_OFF_NAME)
+diff --git a/crates/emit_js_production/tests/const_record_cache.rs b/crates/emit_js_production/tests/const_record_cache.rs
+index a9e3ab36d150332ce6f2c0a193ff48810e846972..ad0993ea9a7e34ceeea9fa57ab4b6b81d2e224d1 100644
+--- a/crates/emit_js_production/tests/const_record_cache.rs
++++ b/crates/emit_js_production/tests/const_record_cache.rs
+@@ -174,7 +174,19 @@ fn constants_with_one_place_need_no_table() {
+ X top<X>(X x) => x;
+ const copy = top;
+ class Box<T> {{ Box(T value); }}
+-int Function(int) ofInt() => top;
++int Function(int) ofInt() {{
++  const onlyInstantiated = top;
++  int Function(int) f = onlyInstantiated;
++  return f;
++}}
++T Function(T) runtime<T>() {{
++  const local = top;
++  return local;
++}}
++bool captured() {{
++  const local = top;
++  return identical((() => local)(), top);
++}}
+ String Function(String) ofString() => top;
+ Box<int> Function(int) box() => Box.new;
+ int Function(int) other() => {other};
+@@ -183,6 +195,9 @@ void main() {{
+   print(identical(ofInt(), ofString()));
+   print(identical(box(), box()));
+   print(identical(ofInt(), other()));
++  print(identical(runtime<int>(), runtime<int>()));
++  print(runtime<String>()('ok'));
++  print(captured());
+ }}
+ "#
+         )
+@@ -203,7 +218,38 @@ void main() {{
+         .expect("production compilation");
+         assert_eq!(production.js.contains("t$constInstance"), tables, "{other}");
+         assert!(!production.js.contains("t$constTearOff"), "{other}");
+-        assert_eq!(node_output(&production.js), "true\nfalse\ntrue\ntrue\n");
++        assert!(!production.js.contains("let onlyInstantiated ="));
++        assert_eq!(
++            node_output(&production.js),
++            "true\nfalse\ntrue\ntrue\nfalse\nok\ntrue\n"
++        );
+     }
+     std::fs::remove_dir_all(directory).unwrap();
+ }
++
++/// A finished block loses its unread constants while the blocks and the closures
++/// around it are still being written: each text has its own positions.
++#[test]
++#[ignore = "requires Dart 3.6.2 and Node on PATH"]
++fn unread_constants_go_from_blocks_inside_closures_inside_blocks() {
++    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
++        .join("../../corpus/js/855_generic_constants_that_are_only_instantiated.dart");
++    let options = dartforge_emit_js_production::Options {
++        minify: false,
++        ..Default::default()
++    };
++    let production = dartforge_emit_js_production::compile_own_sdk(
++        &source,
++        None,
++        None,
++        options,
++        &Default::default(),
++    )
++    .expect("production compilation");
++    assert!(!production.js.contains("dropped"));
++    let output = node_output(&production.js);
++    assert!(
++        output.ends_with("112 125 [0, 0, 1, 10, 2, 20]\n1\n3\n"),
++        "{output}"
++    );
++}
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index af01403a27dd86c3dffa0a0221cfbcf671827756..e26b2315af590bd77ef6507b855583d7558706fe 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -296,7 +296,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | JS130 `call` de um objeto cujo tipo é uma variável de tipo | feito | Compilação errada silenciosa em desenvolvimento e em produção: `int Function(int) f<T extends Callable>(T c) => c;` devolvia o objeto, e não o seu `call`. O mesmo com `T` promovido por `is`. A conversão agora usa o limite da variável ou o tipo promovido. Corpus `630`. |
+ | JS131 tear-off de método de extensão | feito | O receptor relido a cada chamada, os parâmetros opcionais, nomeados e de tipo perdidos e o último receptor em todos os tear-offs de um laço são os defeitos do JS104 (b), que já os corrigiu. Aqui entra só o caso que os separa um a um: `corpus/js/633`. |
+ | JS132 `call` de um objeto num contexto `FutureOr` | feito | Compilação errada silenciosa, em desenvolvimento e em produção: `FutureOr<int Function(int)> f(Callable c) => c;` devolvia o objeto, e não o seu `call`; o mesmo em variável, lista, argumento e campo. Duas formas que a VM recusa eram aceitas em todos os alvos e agora são recusadas na compilação: um `FutureOr` dentro de outro, e o `call` genérico, que o contexto `FutureOr` não instancia. O nosso `analyze` continua como o oficial, que as aceita. Corpus `634`. |
+-| JS133 constante genérica local recriada em cada uso | aberto | Só tamanho e tempo; o resultado está certo. Com `T id<T>(T t) => t;` e, dentro de uma função, `const c = id; IntFn f = c;`, a instanciação `id<int>` já é criada uma vez só, numa posição de constante (JS181). Falta a declaração: `let c = dart.gFn(…)` continua na saída e roda a cada chamada, mesmo quando ninguém mais lê `c`; o dart2js 3.14.5 não a escreve. Caso: `corpus/js/263_instanciacao_de_locais_genericos_e_casts_em_padroes.dart`. |
++| JS133 constante genérica local recriada em cada uso | feito | Só tamanho e tempo: com `const c = id; IntFn f = c;` dentro de uma função, a instanciação já era criada uma vez só (JS181), mas `let c = dart.gFn(…)` continuava na saída e rodava a cada chamada, mesmo sem leitor. O bloco pronto é percorrido uma vez, e saem as declarações que nada depois delas cita; uma closure, um inicializador `late` ou argumentos de tipo da execução ainda leem a função e a mantêm. Só na produção. Caso: `corpus/js` 855. |
+ | JS134 elemento de `for`-`in` onde se espera uma função | feito | Compilação errada silenciosa, em desenvolvimento e em produção: com `for (int Function(int) f in <Callable>[c])`, `f` ficava com o objeto, e não com o seu `call`, e a chamada lançava. O mesmo na escrita de uma variável, campo, setter ou variável de topo já existente, nos literais de coleção e em `await for`. A inferência comum registra a conversão do elemento (`UnitBodyTypes::written_functions`), que nenhuma expressão tem. O SSA recusa a função com ela. Corpus `637` e `modern/640`. |
+ | JS135 resultado de atribuição composta onde se espera uma função | feito | Compilação errada silenciosa, em desenvolvimento e em produção: em `a[i] += b`, `x -= b`, `++x` e `x++`, um operador que devolve um objeto com `call` ou uma função genérica escrevia o valor sem conversão. Mesmo registro da JS134. Corpus `638` e `modern/640`. |
+ | JS136 função genérica escrita numa variável promovida | feito | Compilação errada silenciosa, em desenvolvimento e em produção: com `Object o` promovido a `int Function(int)`, `o = id;` guardava a função genérica, e `o is T Function<T>(T)` dava `true`. A VM instancia pelo tipo promovido. Corpus `639`. |

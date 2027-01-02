@@ -1,0 +1,1133 @@
+diff --git a/corpus/js/1128_what_changes_while_a_body_waits.dart b/corpus/js/1128_what_changes_while_a_body_waits.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..f21dbf811abeecb5de07144a77f5864f74d5ed83
+--- /dev/null
++++ b/corpus/js/1128_what_changes_while_a_body_waits.dart
+@@ -0,0 +1,253 @@
++// An `async` body and a generator stop in the middle, and other code runs before they
++// go on. What that code writes is among what the body reads afterwards: with a type
++// too narrow, a list that is not a JavaScript array is read as one.
++import 'dart:async';
++import 'dart:collection';
++
++/// Not an array: its elements are not properties of the object.
++class Doubled extends ListBase<int> {
++  Doubled(this.length);
++  @override
++  int length;
++  @override
++  int operator [](int i) => i * 2 + 1;
++  @override
++  void operator []=(int i, int value) => throw UnsupportedError('fixed');
++}
++
++class Holder {
++  List<int> items = [1, 2, 3];
++  static List<int> shared = [4, 5];
++  late List<int> set;
++}
++
++int sum(List<int> l) {
++  var s = 0;
++  for (var i = 0; i < l.length; i++) {
++    s += l[i];
++  }
++  return s;
++}
++
++Future<void> pause() async {}
++
++Future<int> variable() async {
++  List<int> items = [1, 2, 3];
++  void change() => items = Doubled(4);
++  final before = items[1] + items.length;
++  scheduleMicrotask(change);
++  await pause();
++  var s = before * 100;
++  for (var i = 0; i < items.length; i++) {
++    s += items[i];
++  }
++  return s;
++}
++
++Future<int> field(Holder h) async {
++  final before = h.items[0];
++  scheduleMicrotask(() => h.items = Doubled(3));
++  await pause();
++  return before * 100 + h.items[2] + h.items.length;
++}
++
++Future<int> ofClass() async {
++  scheduleMicrotask(() => Holder.shared = Doubled(5));
++  final before = Holder.shared.length;
++  await pause();
++  return before * 100 + Holder.shared[4];
++}
++
++Future<int> set(Holder h) async {
++  scheduleMicrotask(() => h.set = Doubled(2));
++  await pause();
++  return h.set[1];
++}
++
++Future<String> tested() async {
++  Object? value = 'text';
++  void change() => value = null;
++  scheduleMicrotask(change);
++  final read = value;
++  if (read is String && value != null) {
++    await pause();
++    return value == null ? 'null after ${read.length}' : 'kept $value';
++  }
++  return 'never';
++}
++
++Future<int> lateOne() async {
++  late List<int> items;
++  scheduleMicrotask(() => items = Doubled(6));
++  await pause();
++  return items[5] + items.length;
++}
++
++/// The closure is `async` too, and both write.
++Future<List<String>> both() async {
++  Object last = 0;
++  final log = <String>[];
++  Future<void> writer() async {
++    for (var i = 0; i < 2; i++) {
++      await pause();
++      last = i == 0 ? [i] : 'w$i';
++      log.add('writes $last');
++    }
++  }
++
++  final done = writer();
++  for (var i = 0; i < 3; i++) {
++    log.add('reads $last ${last is int} ${last is String}');
++    await null;
++    if (last is String) last = 2.5;
++  }
++  await done;
++  log.add('ends $last');
++  return log;
++}
++
++Future<String> thrown(Future<int> f) async {
++  List<int> items = [1];
++  var step = 'none';
++  try {
++    items = Doubled(3);
++    step = 'waits';
++    await f;
++    items = [7, 8];
++  } on StateError catch (e) {
++    step = '$step ${e.message} ${items[2]}';
++    items = [9];
++  } finally {
++    step = '$step ${items[0]} ${items.length}';
++    await pause();
++    items = [...items, 1];
++  }
++  return '$step ${sum(items)}';
++}
++
++/// `return` inside a `try` still runs the `finally`, which waits.
++Future<Object> returned(List<String> log) async {
++  Object value = [1, 2];
++  try {
++    return value;
++  } finally {
++    await pause();
++    value = 'later';
++    log.add('finally $value');
++  }
++}
++
++/// Canceled at a `yield`, only the `finally` blocks run.
++Stream<int> canceled(List<String> log) async* {
++  List<int> items = [1, 2];
++  try {
++    for (var i = 0;; i++) {
++      yield items[i];
++      items = Doubled(i + 9);
++    }
++  } finally {
++    log.add('canceled with ${items[3]} of ${items.length}');
++  }
++}
++
++Stream<Object> nested(int depth) async* {
++  Object before = 'before $depth';
++  yield before;
++  if (depth > 0) {
++    yield* nested(depth - 1);
++    before = depth;
++  }
++  yield before;
++}
++
++/// Each iterator has its own `n` and its own `items`.
++Iterable<int> counted(int n, List<int> items) sync* {
++  while (n > 0) {
++    yield items[n - 1] + items.length;
++    n--;
++    if (n == 1) items = Doubled(2);
++  }
++  yield* items.take(1);
++}
++
++Iterable<Object> around(List<Object> seen) sync* {
++  Object mine = 1;
++  void change() => mine = 'changed by ${seen.length}';
++  seen.add(change);
++  yield mine;
++  yield mine;
++  try {
++    mine = 2.5;
++    yield mine;
++  } finally {
++    seen.add('closed with $mine');
++  }
++}
++
++FutureOr<int> either(bool now) => now ? 3 : Future.value(4);
++Future<int> chained(bool now) async => either(now);
++Future<num> checked(dynamic d) async => d;
++Iterable<int> checkedItems(dynamic d) sync* {
++  yield d;
++  yield* d;
++}
++
++Future<List<int>> walked(Stream<int> s) async {
++  final l = <int>[];
++  int? last;
++  outer:
++  await for (final x in s) {
++    for (var i = 0; i < 2; i++) {
++      if (x == 2) continue outer;
++      if (x == 4) break outer;
++    }
++    last = x;
++    l.add(x);
++  }
++  return [...l, last ?? -1, await for (final x in Stream.fromIterable(l)) x * 10];
++}
++
++Future<void> main() async {
++  print(await variable());
++  final h = Holder();
++  print(await field(h));
++  print(await ofClass());
++  print(await set(h));
++  print(await tested());
++  print(await lateOne());
++  (await both()).forEach(print);
++  print(await thrown(Future.value(1)));
++  print(await thrown(Future.error(StateError('bad'))));
++  final log = <String>[];
++  print(await returned(log));
++  print(await canceled(log).take(2).toList());
++  print(log);
++  print(await nested(2).toList());
++  final twice = counted(3, [10, 20, 30]);
++  print('${twice.toList()} ${twice.toList()}');
++  final seen = <Object>[];
++  final it = around(seen).iterator;
++  it.moveNext();
++  print(it.current);
++  (seen.first as void Function())();
++  it.moveNext();
++  print(it.current);
++  while (it.moveNext()) {
++    print(it.current);
++  }
++  print(seen.last);
++  print(await chained(true) + await chained(false));
++  print(await checked(Future<int>.value(5)));
++  try {
++    print(await checked('no number'));
++  } on TypeError {
++    print('not a number');
++  }
++  print(checkedItems(1).take(1).toList());
++  try {
++    print(checkedItems('a').toList());
++  } on TypeError {
++    print('not an item');
++  }
++  print(await walked(Stream.fromIterable([1, 2, 3, 4, 5])));
++}
+diff --git a/crates/differential/production_levels.tsv b/crates/differential/production_levels.tsv
+index 948a9c0e4bb0bfd87d3bc2372ab1752db4570385..f96586bc0f39240e5cbaf0715b5461caf8ae864e 100644
+--- a/crates/differential/production_levels.tsv
++++ b/crates/differential/production_levels.tsv
+@@ -92,3 +92,4 @@
+ 3	1099_function_shaped_parameters	dynamic-call argument check	the lines with `refused` are dynamic calls with a function of another type, which no longer throw `TypeError`, as in dart2js
+ 3	699_checks_of_inlined_members	implicit downcast	a `dynamic` value read or written as another type by a getter, a setter, a method, a closure or an index is no longer checked
+ 3	700_dynamic_values_in_every_place	implicit downcast	the implicit conversion of a `dynamic` value is no longer checked; the explicit casts, the patterns and the tests still are
++3	1128_what_changes_while_a_body_waits	implicit downcast of `return d` and of `yield d`	catches the `TypeError` of a `String` where the function gives numbers; `dart2js -O3` checks neither
+diff --git a/crates/emit_js/src/ssa.rs b/crates/emit_js/src/ssa.rs
+index 5dcf4ce9432143699a74e23e114b43fc7edaa427..a7494166df9b80de453569f3cfd5fe6ae4dc9617 100644
+--- a/crates/emit_js/src/ssa.rs
++++ b/crates/emit_js/src/ssa.rs
+@@ -94,6 +94,7 @@ fn input<'c, 'a>(ctx: &'c Ctx<'a>, facts: &'c dyn Facts) -> Input<'c> {
+         outline: ctx.outline,
+         bodies: ctx.bodies,
+         facts,
++        asynchronous: false,
+     }
+ }
+ 
+diff --git a/crates/emit_js_production/src/infer.rs b/crates/emit_js_production/src/infer.rs
+index 6581ed2819a58ccf9253d7003a36b818cdecc8bc..3f10b13caacbed7e46b3dd59dcd47b31794712f7 100644
+--- a/crates/emit_js_production/src/infer.rs
++++ b/crates/emit_js_production/src/infer.rs
+@@ -217,6 +217,7 @@ pub(crate) fn infer(
+         outline: a.outline,
+         bodies: a.bodies,
+         facts: &facts,
++        asynchronous: true,
+     };
+     let lower = |o: Owner| {
+         lower_enum(input, o).unwrap_or_else(|| match o {
+diff --git a/crates/emit_js_production/tests/infer.rs b/crates/emit_js_production/tests/infer.rs
+index 4161f39295c9c3532d95d54dc167a420b61bb608..cf8a794ee284bfecb232674c7afa6fb2da51bb81 100644
+--- a/crates/emit_js_production/tests/infer.rs
++++ b/crates/emit_js_production/tests/infer.rs
+@@ -352,6 +352,119 @@ main() {
+     assert!(refused.is_empty(), "{refused:?}");
+ }
+ 
++/// What an `async` body and a generator give, and what they read after a stop. The first
++/// five functions are of `pkg/compiler/test/inference/data` (`async_marker.dart` and
++/// `await.dart`). `dart2js` adds the `0` to what `asyncMethodWithReturn` gives, and a call
++/// never gives it.
++#[test]
++fn what_an_asynchronous_body_reads_and_gives() {
++    let Some(lines) = infer(
++        "asynchronous",
++        r"
++import 'dart:async';
++asyncMethod() async {}
++asyncMethodWithReturn() async { return 0; }
++asyncStarMethod() async* {}
++syncStarMethod() sync* {}
++awaitOfInt() async { received(await 0); }
++received(o) {}
++
++class Kept { Object? field = 1; static Object? shared = 1; }
++afterVariable(x) => x;
++afterField(x) => x;
++afterShared(x) => x;
++afterAlone(x) => x;
++// The closure runs while the body waits, after the test.
++waits(Kept k) async {
++  Object? variable = 1;
++  scheduleMicrotask(() {
++    variable = '$k';
++    k.field = '$k';
++    Kept.shared = '$k';
++  });
++  if (variable is! int || k.field is! int || Kept.shared is! int) return;
++  await asyncMethod();
++  afterVariable(variable);
++  afterField(k.field);
++  afterShared(Kept.shared);
++}
++// Nobody else writes it.
++alone() async {
++  var n = 1;
++  await asyncMethod();
++  afterAlone(n);
++}
++inCatch(x) => x;
++inFinally(x) => x;
++atCancel(x) => x;
++throws() async {
++  Object? at = 1;
++  try {
++    at = '$at';
++    await asyncMethod();
++    at = null;
++  } catch (_) {
++    inCatch(at);
++  } finally {
++    inFinally(at);
++  }
++}
++// A subscription that is canceled at a `yield` only runs the `finally`.
++canceled() async* {
++  Object? at = 1;
++  try {
++    yield 1;
++    at = '$at';
++    yield 2;
++    at = null;
++  } finally {
++    atCancel(at);
++  }
++}
++Iterable<int> counted(n) sync* { while (n > 0) { yield n; n = n - 1; } }
++Stream<int> delegated() async* { yield* Stream.fromIterable(counted(2)); }
++eachOf(x) => x;
++listed(x) => x;
++walks() async {
++  await for (final x in delegated()) { eachOf(x); }
++  listed([await for (final x in delegated()) x]);
++}
++later() { final f = () async { return 1; }; return f(); }
++main() {
++  print([asyncMethod(), asyncMethodWithReturn(), asyncStarMethod(), syncStarMethod()]);
++  awaitOfInt(); waits(Kept()); alone(); throws(); canceled().listen(print); walks();
++  print(later());
++}
++",
++    ) else {
++        return;
++    };
++    has(
++        &lines,
++        &[
++            "asyncMethod() -> _Future",
++            "asyncMethodWithReturn() -> _Future",
++            "asyncStarMethod() -> _ControllerStream",
++            "syncStarMethod() -> _SyncStarIterable",
++            "received(o: int) -> null",
++            "afterVariable(x: uint31|String) -> uint31|String",
++            "afterField(x: uint31|String) -> uint31|String",
++            "afterShared(x: uint31|String) -> uint31|String",
++            "afterAlone(x: uint31) -> uint31",
++            "inCatch(x: uint31|String|null) -> uint31|String|null",
++            "inFinally(x: uint31|String|null) -> uint31|String|null",
++            "atCancel(x: uint31|String|null) -> uint31|String|null",
++            "eachOf(x: int) -> int",
++            "listed(x: growable<int>) -> growable<int>",
++            "later() -> _Future",
++        ],
++    );
++    let refused: Vec<_> = (lines.iter())
++        .filter(|l| l.contains("# async") || l.contains("# await"))
++        .collect();
++    assert!(refused.is_empty(), "{refused:?}");
++}
++
+ #[test]
+ fn enums_closures_and_constants() {
+     let Some(lines) = infer(
+@@ -1140,7 +1253,8 @@ void open(Opened o) {
+   take(readAlone as JSAny);
+ }
+ Future<void> unread(Held h) async {
+-  h.calledUnread('a');
++  // Nothing converts a pattern.
++  if (h case Held()) h.calledUnread('a');
+   final Object f = h.takenUnread;
+   take(f as JSAny);
+ }
+@@ -1206,7 +1320,7 @@ void checkingOne(String s) { print(s); }
+ void trustingOne(String s) { print(s); }
+ @pragma('dart2js:parameter:check')
+ void checkingLater(String s) { print(s); }
+-Future<void> later() async { take(checkingLater as JSAny); }
++Future<void> later() async { if (1 case int()) take(checkingLater as JSAny); }
+ @pragma('dart2js:parameter:trust')
+ void trustingAround(String s) { take(((String within) => print(within)) as JSAny); }
+ @pragma('dart2js:parameter:check')
+diff --git a/crates/js_infer/src/builder.rs b/crates/js_infer/src/builder.rs
+index f5d54f4d27c43a89b686aea3a7ebaf3732796664..e5467dd2747dbd934b10484a91d845f7ef6517a9 100644
+--- a/crates/js_infer/src/builder.rs
++++ b/crates/js_infer/src/builder.rs
+@@ -319,6 +319,14 @@ impl<'e, 'w, 'b> Builder<'e, 'w, 'b> {
+     /// `visitFunctionNode`.
+     fn function(&mut self) {
+         let function = self.body.function(self.context.function);
++        if matches!(
++            function.modifier,
++            AsyncModifier::Async | AsyncModifier::AsyncStar
++        ) {
++            // The start asks the zone of who calls, which may run any code
++            // (`_wrapJsFunctionForAsync`). The original leaves it out.
++            self.engine.add_side_effects(SideEffects::ALL);
++        }
+         self.parameters();
+         if let Some(body) = function.body {
+             self.stmt(body);
+@@ -559,8 +567,15 @@ impl<'e, 'w, 'b> Builder<'e, 'w, 'b> {
+                     Some(e) => self.visit(e),
+                     None => self.concrete(Value::NULL),
+                 };
+-                self.engine.add_return(self.context.member, n);
+-                self.context.has_return = true;
++                let function = self.body.function(self.context.function);
++                if function.modifier == AsyncModifier::None {
++                    self.engine.add_return(self.context.member, n);
++                    self.context.has_return = true;
++                } else {
++                    // It goes to who awaits the future, and a call never gives it.
++                    // The original adds it to what the call gives (builder.dart:848).
++                    self.engine.register_yield(n);
++                }
+                 self.flow.set_return_or_throw(self.state);
+                 self.flow.return_from(self.state);
+             }
+diff --git a/crates/js_infer/src/program.rs b/crates/js_infer/src/program.rs
+index e5a3c0736c9b7cab48a02d15c06dea77a8548f01..12951e0a3b04b12ca4853c6437842fb012c5a2c5 100644
+--- a/crates/js_infer/src/program.rs
++++ b/crates/js_infer/src/program.rs
+@@ -166,6 +166,9 @@ pub struct Elements<'a> {
+     /// The classes of the literals of sets and of maps.
+     sets: Vec<ClassId>,
+     maps: Vec<ClassId>,
++    /// What the runtime makes for a call of an `async` function, of an `async*` and of
++    /// a `sync*` one.
++    asynchronous: [Vec<ClassId>; 3],
+     values: RefCell<FxHashMap<TypeId, Declared>>,
+     declared: usize,
+     pub mentions: OnceCell<Mentions>,
+@@ -349,16 +352,19 @@ impl<'a> Elements<'a> {
+             self.classes.objects(c, ConeKind::Exact)
+         }
+     }
+-    /// The object that a call of an `async` function or of a generator gives.
++    /// The object that a call of an `async` function or of a generator gives
++    /// (`asyncFutureType`, `asyncStarStreamType` and `syncStarIterableType`,
++    /// masks.dart:209).
+     pub fn async_result(&self, modifier: AsyncModifier) -> Value {
+         let core = self.input.core;
+-        let class = match modifier {
+-            AsyncModifier::Async => core.future_class,
+-            AsyncModifier::AsyncStar => core.stream_class,
+-            AsyncModifier::SyncStar => core.iterable_class,
+-            AsyncModifier::None => None,
++        let (class, made) = match modifier {
++            AsyncModifier::Async => (core.future_class, &self.asynchronous[0]),
++            AsyncModifier::AsyncStar => (core.stream_class, &self.asynchronous[1]),
++            AsyncModifier::SyncStar => (core.iterable_class, &self.asynchronous[2]),
++            AsyncModifier::None => return self.classes.any(),
+         };
+-        class.map_or(self.classes.any(), |c| self.classes.instances(c))
++        let any = class.map_or(self.classes.any(), |c| self.classes.instances(c));
++        self.literal(made, any)
+     }
+     fn literal(&self, classes: &[ClassId], declared: Value) -> Value {
+         let mut v = Value::EMPTY;
+@@ -1257,6 +1263,8 @@ pub fn prepare<'a>(
+             .map(|i| LibraryId(i as u32)),
+         sets: of_literals(&["LinkedSet", "IdentitySet"]),
+         maps: of_literals(&["LinkedMap", "IdentityMap"]),
++        asynchronous: ["_Future", "_ControllerStream", "_SyncStarIterable"]
++            .map(|n| find_class(&input, "dart:async", n).into_iter().collect()),
+         values: RefCell::default(),
+         declared: 0,
+         mentions: OnceCell::new(),
+diff --git a/crates/js_ir/src/dump.rs b/crates/js_ir/src/dump.rs
+index 08a7b771e583fc974dbbf711a28c4ef0a139104d..c3e070f8f9162f76ecdf173a8cf7693f8e5560e8 100644
+--- a/crates/js_ir/src/dump.rs
++++ b/crates/js_ir/src/dump.rs
+@@ -516,9 +516,10 @@ impl<'a> Dumper<'a> {
+                 var,
+                 iterable,
+                 body,
+-                ..
++                is_async,
+             } => format!(
+-                "for {} in {} {}",
++                "{}for {} in {} {}",
++                if is_async { "await " } else { "" },
+                 self.var(var),
+                 self.expr(iterable),
+                 self.stmt(body)
+@@ -565,7 +566,10 @@ impl<'a> Dumper<'a> {
+                 }
+                 s
+             }
+-            Stmt::Yield { value, .. } => format!("yield {};", self.expr(value)),
++            Stmt::Yield { value, star } => {
++                let star = if star { "*" } else { "" };
++                format!("yield{star} {};", self.expr(value))
++            }
+             Stmt::Variable { var, value } => {
+                 debug_assert!(self.body.var(var).kind != VarKind::LocalFunction);
+                 format!("var {} {};", self.var(var), self.optional(value))
+diff --git a/crates/js_ir/src/lower.rs b/crates/js_ir/src/lower.rs
+index 0aee8770dbcc8fcd8e7dc7d73b90ef68de8e8b2e..95994e4a1d26cbed307270299879b05b6cea491b 100644
+--- a/crates/js_ir/src/lower.rs
++++ b/crates/js_ir/src/lower.rs
+@@ -32,7 +32,7 @@ mod members;
+ mod place;
+ mod statements;
+ 
+-use lookup::ElementType;
++use lookup::{ElementType, Walked};
+ pub use members::{is_enum_name, is_enum_to_string, lower_enum, lower_field};
+ use place::{Operand, Operator, Use, operator_text};
+ 
+@@ -66,6 +66,9 @@ pub struct Input<'a> {
+     pub outline: &'a OutlineTypes,
+     pub bodies: &'a BodyTypes,
+     pub facts: &'a dyn Facts,
++    /// Converts the `async` bodies and the generators too. The inference reads them;
++    /// the SSA pipeline has no state machine and would refuse each one later.
++    pub asynchronous: bool,
+ }
+ 
+ /// The body of a top-level function, method, accessor, operator or constructor.
+@@ -90,7 +93,7 @@ pub fn lower_function(input: Input<'_>, f: FunctionElementId) -> Lowered<Body> {
+         return refuse("extension type member");
+     }
+     let source = input.program.unit(unit).ast.function(function);
+-    if source.modifier != ast::AsyncModifier::None {
++    if source.modifier != ast::AsyncModifier::None && !input.asynchronous {
+         return refuse("async or generator");
+     }
+     let data = &input.outline.functions[f.0 as usize];
+@@ -103,6 +106,7 @@ pub fn lower_function(input: Input<'_>, f: FunctionElementId) -> Lowered<Body> {
+         data.return_type,
+     )?;
+     l.body.functions[0].generic = !data.type_params.is_empty();
++    l.set_modifier(source.modifier);
+     l.parameters(
+         source.parameters.as_deref().unwrap_or(&[]),
+         f,
+@@ -142,6 +146,7 @@ struct Lower<'a> {
+     tries: u32,
+     /// How many `catch` clauses of [`Self::function`] are open.
+     catches: u32,
++    /// What `return` takes ([`Self::set_modifier`]).
+     return_type: TypeId,
+     uses_this: bool,
+     /// The index and the name that a generative constructor of an enum gets
+@@ -874,7 +879,13 @@ impl<'a> Lower<'a> {
+             }
+             ExprKind::PatternAssign { .. } => refuse("pattern"),
+             ExprKind::Switch { value, cases } => self.switch_expression(e, *value, cases),
+-            ExprKind::Await(_) => refuse("await"),
++            // Anywhere else it is an error of the program.
++            ExprKind::Await(_) if !self.is_asynchronous() => refuse("await"),
++            ExprKind::Await(x) => {
++                let value = self.expr(*x)?;
++                let ty = self.type_of(e)?;
++                Ok(self.body.add_expr(Expr::Await(value), ty, offset))
++            }
+             // Only the clause of the same function: a closure has none.
+             ExprKind::Rethrow if self.catches == 0 => refuse("rethrow outside a catch"),
+             ExprKind::Rethrow => Ok(self.body.add_expr(Expr::Rethrow, core.never, offset)),
+diff --git a/crates/js_ir/src/lower/collections.rs b/crates/js_ir/src/lower/collections.rs
+index f9ad15ade6bb659e62e8b570ff995eb23709ba6a..d5768afcd806af8bb41a1fb2fec8a9d03779c220 100644
+--- a/crates/js_ir/src/lower/collections.rs
++++ b/crates/js_ir/src/lower/collections.rs
+@@ -179,8 +179,10 @@ impl<'a> Lower<'a> {
+                     },
+                 },
+             },
+-            CollectionElement::For { await_: true, .. }
+-            | CollectionElement::ForIn { await_: true, .. } => return refuse("await for"),
++            CollectionElement::For { await_: true, .. } => return refuse("await for"),
++            CollectionElement::ForIn { await_: true, .. } if !self.is_asynchronous() => {
++                return refuse("await for");
++            }
+             CollectionElement::For {
+                 init,
+                 condition,
+@@ -193,15 +195,13 @@ impl<'a> Lower<'a> {
+                 })
+             })?,
+             CollectionElement::ForIn {
++                await_,
+                 target,
+                 iterable,
+                 body,
+-                ..
+             } => {
+-                let (iterable, dynamic) = self.iterable(*iterable)?;
+-                self.inside_loop(|l| {
+-                    l.for_in(target, iterable, dynamic, &mut |l| l.in_literal(body, leaf))
+-                })?
++                let source = self.iterable(*iterable, *await_)?;
++                self.inside_loop(|l| l.for_in(target, source, &mut |l| l.in_literal(body, leaf)))?
+             }
+             CollectionElement::Expression(_)
+             | CollectionElement::NullAwareExpression(_)
+@@ -226,7 +226,9 @@ impl<'a> Lower<'a> {
+             }
+             CollectionElement::Spread { value, null_aware } => {
+                 let value = l.expr(*value)?;
+-                match l.element_type(l.body.ty(value)) {
++                let iterable = l.input.core.iterable_class;
++                let iterable = iterable.ok_or(Refusal("name not in the program"))?;
++                match l.element_type(l.body.ty(value), iterable) {
+                     Some(ElementType::Is(t)) => l.check_spread(t, element)?,
+                     Some(ElementType::Composite) => {}
+                     None => return refuse("spread of dynamic"),
+diff --git a/crates/js_ir/src/lower/lookup.rs b/crates/js_ir/src/lower/lookup.rs
+index 94a6752b7df01e394466959191bcd22d7ca7c363..373530e7fe488dd7ab95cfe76d339a49a20d3e08 100644
+--- a/crates/js_ir/src/lower/lookup.rs
++++ b/crates/js_ir/src/lower/lookup.rs
+@@ -12,6 +12,16 @@ pub(super) enum ElementType {
+     Composite,
+ }
+ 
++/// What a `for`-in goes through.
++#[derive(Clone, Copy)]
++pub(super) struct Walked {
++    pub iterable: ExprId,
++    /// Its elements are `dynamic`.
++    pub dynamic: bool,
++    /// It is a stream.
++    pub is_async: bool,
++}
++
+ impl<'a> Lower<'a> {
+     pub(super) fn symbol(&self, text: &str) -> Lowered<SymbolId> {
+         self.input
+@@ -85,17 +95,17 @@ impl<'a> Lower<'a> {
+         }
+     }
+ 
+-    /// The `E` of the `Iterable<E>` that `t` implements.
+-    pub(super) fn element_type(&self, t: TypeId) -> Option<ElementType> {
++    /// The `E` of the `of<E>` that `t` implements: an `Iterable` or a `Stream`.
++    pub(super) fn element_type(&self, t: TypeId, of: ClassId) -> Option<ElementType> {
+         let (class, args) = match self.get(t) {
+             Type::Interface { class, args, .. } => (*class, args),
+             Type::TypeParameter { param, .. } => {
+-                return self.element_type(self.input.table.param(*param).bound);
++                return self.element_type(self.input.table.param(*param).bound, of);
+             }
+-            Type::Intersection { bound, .. } => return self.element_type(*bound),
++            Type::Intersection { bound, .. } => return self.element_type(*bound, of),
+             _ => return None,
+         };
+-        if Some(class) == self.input.core.iterable_class {
++        if class == of {
+             return args.first().map(|&a| ElementType::Is(a));
+         }
+         let data = &self.input.outline.classes[class.0 as usize];
+@@ -105,7 +115,7 @@ impl<'a> Lower<'a> {
+             .chain(data.mixins.iter())
+             .chain(data.interfaces.iter())
+             .chain(data.on.iter())
+-            .find_map(|&s| self.element_type(s))?;
++            .find_map(|&s| self.element_type(s, of))?;
+         let ElementType::Is(e) = found else {
+             return Some(found);
+         };
+diff --git a/crates/js_ir/src/lower/statements.rs b/crates/js_ir/src/lower/statements.rs
+index dd256efc83e825f9e0d187b1baec68659df8e81e..911b47880c789a83af79c0278b48ba92a17985bd 100644
+--- a/crates/js_ir/src/lower/statements.rs
++++ b/crates/js_ir/src/lower/statements.rs
+@@ -82,7 +82,9 @@ impl<'a> Lower<'a> {
+                 },
+             },
+             StmtKind::For { await_: true, .. } => return refuse("await for"),
+-            StmtKind::ForIn { await_: true, .. } => return refuse("await for"),
++            StmtKind::ForIn { await_: true, .. } if !self.is_asynchronous() => {
++                return refuse("await for");
++            }
+             StmtKind::For { .. }
+             | StmtKind::ForIn { .. }
+             | StmtKind::While { .. }
+@@ -93,11 +95,14 @@ impl<'a> Lower<'a> {
+             StmtKind::Labeled { labels, body } => {
+                 let names = labels.iter().map(|n| n.sym).collect();
+                 return match &self.ast.stmt(*body).kind {
+-                    StmtKind::For { await_: false, .. }
+-                    | StmtKind::ForIn { await_: false, .. }
++                    StmtKind::For { await_: true, .. } => refuse("await for"),
++                    StmtKind::ForIn { await_: true, .. } if !self.is_asynchronous() => {
++                        refuse("await for")
++                    }
++                    StmtKind::For { .. }
++                    | StmtKind::ForIn { .. }
+                     | StmtKind::While { .. }
+                     | StmtKind::DoWhile { .. } => self.a_loop(*body, names),
+-                    StmtKind::ForIn { .. } | StmtKind::For { .. } => refuse("await for"),
+                     StmtKind::Switch { value, cases } => self.a_switch(*value, cases, names),
+                     _ => {
+                         let leave = (self.body.add_label(), false);
+@@ -152,7 +157,10 @@ impl<'a> Lower<'a> {
+             StmtKind::Empty => Stmt::Empty,
+             StmtKind::PatternVariables { .. } => return refuse("pattern"),
+             StmtKind::Function(f) => self.local_function(*f)?,
+-            StmtKind::Yield { .. } => return refuse("async or generator"),
++            StmtKind::Yield { star, value } => Stmt::Yield {
++                value: self.coerced(*value, self.yielded_type(*star))?,
++                star: *star,
++            },
+             StmtKind::Try {
+                 body,
+                 catches,
+@@ -178,7 +186,9 @@ impl<'a> Lower<'a> {
+     fn a_loop(&mut self, s: ast::StmtId, names: Vec<SymbolId>) -> Lowered<StmtId> {
+         // It runs before the loop, outside its scope.
+         let source = match &self.ast.stmt(s).kind {
+-            StmtKind::ForIn { iterable, .. } => Some(self.iterable(*iterable)?),
++            StmtKind::ForIn {
++                iterable, await_, ..
++            } => Some(self.iterable(*iterable, *await_)?),
+             _ => None,
+         };
+         let leave = (self.body.add_label(), false);
+@@ -217,7 +227,7 @@ impl<'a> Lower<'a> {
+     }
+ 
+     /// `source` is the iterable of a `for`-in.
+-    fn loop_stmt(&mut self, s: ast::StmtId, source: Option<(ExprId, bool)>) -> Lowered<Stmt> {
++    fn loop_stmt(&mut self, s: ast::StmtId, source: Option<Walked>) -> Lowered<Stmt> {
+         Ok(match &self.ast.stmt(s).kind {
+             StmtKind::While { condition, body } => Stmt::While {
+                 condition: self.condition(*condition)?,
+@@ -240,8 +250,8 @@ impl<'a> Lower<'a> {
+                 l.loop_body(*body)
+             })?,
+             StmtKind::ForIn { target, body, .. } => {
+-                let (iterable, dynamic) = source.ok_or(Refusal("loop"))?;
+-                self.for_in(target, iterable, dynamic, &mut |l| l.loop_body(*body))?
++                let source = source.ok_or(Refusal("loop"))?;
++                self.for_in(target, source, &mut |l| l.loop_body(*body))?
+             }
+             _ => return refuse("loop"),
+         })
+@@ -286,8 +296,8 @@ impl<'a> Lower<'a> {
+         })
+     }
+ 
+-    /// The iterable of a `for`-in, and whether its elements are `dynamic`.
+-    pub(super) fn iterable(&mut self, e: ast::ExprId) -> Lowered<(ExprId, bool)> {
++    /// What a `for`-in goes through: a stream in an `await for`.
++    pub(super) fn iterable(&mut self, e: ast::ExprId, is_async: bool) -> Lowered<Walked> {
+         // Each element becomes a function before the variable takes it.
+         if self.types.written_functions.contains_key(&e) {
+             return refuse("converted loop element");
+@@ -295,12 +305,19 @@ impl<'a> Lower<'a> {
+         let value = self.expr(e)?;
+         self.body.add_walk(e, value);
+         let ty = self.body.ty(value);
++        let walked = |iterable, dynamic| Walked {
++            iterable,
++            dynamic,
++            is_async,
++        };
++        let core = self.input.core;
++        let class = if is_async {
++            core.stream_class
++        } else {
++            core.iterable_class
++        };
++        let class = class.ok_or(Refusal("name not in the program"))?;
+         if self.is_dynamic(ty) {
+-            let class = self
+-                .input
+-                .core
+-                .iterable_class
+-                .ok_or(Refusal("name not in the program"))?;
+             let iterable = self
+                 .input
+                 .table
+@@ -310,11 +327,11 @@ impl<'a> Lower<'a> {
+                     nullable: false,
+                 })
+                 .ok_or(Refusal("type of a dynamic iterable"))?;
+-            return Ok((self.coerce(value, iterable), true));
++            return Ok(walked(self.coerce(value, iterable), true));
+         }
+-        match self.element_type(ty) {
+-            Some(ElementType::Is(t)) => Ok((value, self.is_dynamic(t))),
+-            Some(ElementType::Composite) => Ok((value, false)),
++        match self.element_type(ty, class) {
++            Some(ElementType::Is(t)) => Ok(walked(value, self.is_dynamic(t))),
++            Some(ElementType::Composite) => Ok(walked(value, false)),
+             None => refuse("for-in over something else"),
+         }
+     }
+@@ -322,10 +339,14 @@ impl<'a> Lower<'a> {
+     pub(super) fn for_in(
+         &mut self,
+         target: &'a ForInTarget,
+-        iterable: ExprId,
+-        dynamic: bool,
++        source: Walked,
+         body: &mut dyn FnMut(&mut Self) -> Lowered<StmtId>,
+     ) -> Lowered<Stmt> {
++        let Walked {
++            iterable,
++            dynamic,
++            is_async,
++        } = source;
+         // The variable written, its type, and the one the source declares.
+         let (written, ty, declared) = match target {
+             ForInTarget::Declared {
+@@ -349,7 +370,7 @@ impl<'a> Lower<'a> {
+                         var,
+                         iterable,
+                         body,
+-                        is_async: false,
++                        is_async,
+                     });
+                 }
+                 (var, ty, true)
+@@ -409,12 +430,71 @@ impl<'a> Lower<'a> {
+             var: element,
+             iterable,
+             body: self.body.add_stmt(Stmt::Block(both)),
+-            is_async: false,
++            is_async,
+         })
+     }
+ 
+     // --- Functions ----------------------------------------------------------
+ 
++    /// Says that the function being lowered has `modifier`. Its `return` and its `yield`
++    /// then take something else than the declared type (`BodyInferenceContext` of the
++    /// front end); what is not written as a `Future`, a `Stream` or an `Iterable`
++    /// (`Object`, `dynamic`) takes any value.
++    pub(super) fn set_modifier(&mut self, modifier: ast::AsyncModifier) {
++        let core = self.input.core;
++        let class = match modifier {
++            ast::AsyncModifier::None => return,
++            ast::AsyncModifier::Async => core.future_class,
++            ast::AsyncModifier::AsyncStar => core.stream_class,
++            ast::AsyncModifier::SyncStar => core.iterable_class,
++        };
++        let emitted = match self.get(self.return_type) {
++            Type::FutureOr { arg, .. } if modifier == ast::AsyncModifier::Async => *arg,
++            Type::Interface { class: c, args, .. } if Some(*c) == class && args.len() == 1 => {
++                args[0]
++            }
++            _ => core.dynamic_,
++        };
++        let function = &mut self.body.functions[self.function.index()];
++        function.modifier = modifier;
++        function.emitted_type = emitted;
++        // A value or a future of it. Without that type in the table nobody checks the
++        // value here: less is said of it.
++        let either = self.input.table.intern_lookup(Type::FutureOr {
++            arg: emitted,
++            nullable: false,
++        });
++        self.return_type = match either {
++            Some(t) if !self.is_top(emitted) => t,
++            _ => core.dynamic_,
++        };
++    }
++
++    /// Whether the function being lowered may `await`.
++    pub(super) fn is_asynchronous(&self) -> bool {
++        matches!(
++            self.body.function(self.function).modifier,
++            ast::AsyncModifier::Async | ast::AsyncModifier::AsyncStar
++        )
++    }
++
++    /// What `yield`, or `yield*` with `star`, takes in the function being lowered.
++    fn yielded_type(&self, star: bool) -> TypeId {
++        let function = self.body.function(self.function);
++        if !star {
++            return function.emitted_type;
++        }
++        let core = self.input.core;
++        match self.get(function.return_type) {
++            Type::Interface { class, .. }
++                if [core.iterable_class, core.stream_class].contains(&Some(*class)) =>
++            {
++                self.non_null(function.return_type)
++            }
++            _ => core.dynamic_,
++        }
++    }
++
+     fn local_function(&mut self, f: ast::FunctionId) -> Lowered<Stmt> {
+         let name = self
+             .ast
+@@ -434,7 +514,7 @@ impl<'a> Lower<'a> {
+     /// A closure or local function of static type `ty`.
+     pub(super) fn closure(&mut self, f: ast::FunctionId, ty: TypeId) -> Lowered<FuncId> {
+         let source = self.ast.function(f);
+-        if source.modifier != ast::AsyncModifier::None {
++        if source.modifier != ast::AsyncModifier::None && !self.input.asynchronous {
+             return refuse("async or generator");
+         }
+         let Type::Function {
+@@ -466,6 +546,7 @@ impl<'a> Lower<'a> {
+         );
+         let targets = std::mem::take(&mut self.targets);
+         let guards = std::mem::take(&mut self.guards);
++        self.set_modifier(source.modifier);
+         let body = self.scoped(|l| {
+             l.closure_parameters(source.parameters.as_deref().unwrap_or(&[]))?;
+             l.function_body(&source.body)
+diff --git a/crates/js_ir/tests/kernel/dump.dart b/crates/js_ir/tests/kernel/dump.dart
+index a0e782b89fc8f7855c2809b9cf6e0b217b340d7e..917ea613871f19d684e983af57f3fb3ef5973327 100644
+--- a/crates/js_ir/tests/kernel/dump.dart
++++ b/crates/js_ir/tests/kernel/dump.dart
+@@ -302,7 +302,7 @@ class Dumper {
+       case ForStatement():
+         return 'for (${s.variableInitializations.map(declaration).join(' ')}) ${opt(s.condition)} (${exprs(s.updates).trimLeft()}) ${stmt(s.body)}';
+       case ForInStatement():
+-        return 'for ${name(s.variable)} in ${expr(s.iterable)} ${stmt(s.body)}';
++        return '${s.isAsync ? 'await ' : ''}for ${name(s.variable)} in ${expr(s.iterable)} ${stmt(s.body)}';
+       case SwitchStatement():
+         switches.add(s);
+         final t = StringBuffer('switch ${expr(s.expression)} {');
+@@ -326,7 +326,7 @@ class Dumper {
+             ' catch (${[for (final v in [c.exception, c.stackTrace]) if (v != null && name(v) != '#') name(v)].join(' ')}) ${stmt(c.body)}'
+         ].join()}';
+       case YieldStatement():
+-        return 'yield ${expr(s.expression)};';
++        return 'yield${s.isYieldStar ? '*' : ''} ${expr(s.expression)};';
+       case FunctionDeclaration():
+         return 'def ${name(s.variable)} ${function(s.function)}';
+       case VariableStatement():
+diff --git a/crates/js_ir/tests/kernel/order.dart b/crates/js_ir/tests/kernel/order.dart
+index ca2fe07b80ab0984afacecec44d83aa6a26904bd..45a614dc603c8cfc7224a80b69aba214cd4ec046 100644
+--- a/crates/js_ir/tests/kernel/order.dart
++++ b/crates/js_ir/tests/kernel/order.dart
+@@ -120,6 +120,19 @@ int wideOld(Wide w, dynamic d) => w[d.x]++;
+ void wideNull(Blank w, dynamic d) { w[d.x] ??= next(); }
+ int? wideNullValue(Blank w, dynamic d) => w[d.x] ??= next();
+ 
++int? waited;
++Future<int> ready(int x) async => x;
++Future<void> nobody() async { if (waited == null) return; waited = 1; }
++Stream<int> counted(int n) async* { for (var i = 0; i < n; i++) { yield i; } yield* counted(n - 1); }
++Iterable<int> upTo(int n) sync* { yield 0; if (n > 0) yield* upTo(n - 1); }
++Future<int> summed(Stream<int> s) async { var sum = 0; await for (final x in s) { if (x < 0) break; sum += await ready(x); } return sum; }
++Future<int> skipped(Stream<int> s) async { var n = 0; outer: await for (final x in s) { for (var i = 0; i < x; i++) { if (i == 3) continue outer; n++; } } return n; }
++Future<List<int>> collected(Stream<int> s) async => [0, await for (final x in s) x + 1];
++Future<void> cleaned(Stream<int> s) async { int? last; try { await for (last in s) { next(); } } finally { waited = last; await ready(1); } }
++Future<int> nestedBody() async { final f = () async { return next(); }; return await f() + 1; }
++Future<int> unsure(dynamic d) async { await for (final int x in d) { next(); } return d; }
++Iterable<int> unsureItems(dynamic d) sync* { yield d; yield* d; }
++
+ void main() {}
+ 
+ enum Side { left, right, both }
+diff --git a/crates/js_ir/tests/kernel/order.txt b/crates/js_ir/tests/kernel/order.txt
+index 7b6777d2b2b5c4be15c6f09f959bda8127bbefe3..7be27894a107021f115133aa74ce7a7a45c2398a 100644
+--- a/crates/js_ir/tests/kernel/order.txt
++++ b/crates/js_ir/tests/kernel/order.txt
+@@ -43,6 +43,17 @@ wideValue	(fn (w d) return (let # w (let # (dget x d) (let # (call + (call [] #
+ wideOld	(fn (w d) return (let # w (let # (dget x d) (let # (call [] # (dynamic #)) (seq (call []= # (dynamic #) (call + # K)) #))));)
+ wideNull	(fn (w d) {(let # w (let # (dget x d) (if (null? (call [] # #)) (call []= # (dynamic #) (static next)) K)));})
+ wideNullValue	(fn (w d) return (let # w (let # (dget x d) (let # (call [] # #) (if (null? #) (let # (static next) (seq (call []= # (dynamic #) #) #)) #))));)
++ready	(fn (x) return x;)
++nobody	(fn () {if (null? (sget waited)) return none; (sput waited K);})
++counted	(fn (n) {for (var i K;) (call < i n) ((set i (call + i K))) {yield i;} yield* (static counted (call - n K));})
++upTo	(fn (n) {yield K; if (call > n K) yield* (static upTo (call - n K));})
++summed	(fn (s) {var sum K; label await for x in s {if (call < x K) break 0; (set sum (call + sum (await (static ready x))));} return sum;})
++skipped	(fn (s) {var n K; await for x in s label {for (var i K;) (call < i x) ((set i (call + i K))) {if (== i K) break 0; (set n (call + n K));}} return n;})
++collected	(fn (s) return (let # (list K) (seq await for x in s (call add # (call + x K)); #));)
++cleaned	(fn (s) {var last none; try {await for # in s {(set last #); (static next);}} finally {(sput waited last); (await (static ready K));}})
++nestedBody	(fn () {var f (fn () {return (static next);}); return (call + (await (fcall f)) K);})
++unsure	(fn (d) {await for # in (dynamic d) {var x (dynamic #); (static next);} return (dynamic d);})
++unsureItems	(fn (d) {yield (dynamic d); yield* (dynamic d);})
+ main	(fn () {})
+ sideOf	(fn (s) return (seq var # none; (seq switch s { case K:{(set # (static next));} case K:{(set # K);} case K:{(set # K);}} #));)
+ nameOf	(fn (i) return (seq var # none; (seq switch i { case K:{(set # K);} case K:{(set # K);} case default:{(set # K);}} #));)
+@@ -60,6 +71,7 @@ field total	K
+ field counter	(static next)
+ field unset	none
+ field lazy2	(call + (static next) K)
++field waited	none
+ field Node.count	K
+ field Node.next	none
+ field Node._f	none
+diff --git a/crates/js_ir/tests/lower.rs b/crates/js_ir/tests/lower.rs
+index e182048c4390ea289d45e7a71dfd4003fd2e7fa1..4f55932940f9892be81dd4edc2211037bde165e7 100644
+--- a/crates/js_ir/tests/lower.rs
++++ b/crates/js_ir/tests/lower.rs
+@@ -53,6 +53,7 @@ fn is_the_kernel_of_the_front_end() {
+         outline: &w.outline,
+         bodies: &bodies,
+         facts: &NoFacts,
++        asynchronous: true,
+     };
+     let text = |name: &str, body| match body {
+         Err(Refusal(reason)) => format!("REFUSED {reason}"),
+diff --git a/docs/JS-IR-E-INFERENCIA.md b/docs/JS-IR-E-INFERENCIA.md
+index cf7dd85c04326212e6e59eaf6a3cda1293656aa4..8beb1330592a98880d72ecc3ccf5c61ad421b269 100644
+--- a/docs/JS-IR-E-INFERENCIA.md
++++ b/docs/JS-IR-E-INFERENCIA.md
+@@ -201,7 +201,7 @@ por isso quase não custa.
+ | Objeto de *factory*, de `enum` ou de tipo de extensão | a forma de criar é do emissor direto |
+ | `super`, acesso dinâmico, chamada de um getter | sem nó no grafo |
+ | Membro de extensão ou de tipo de extensão | falta o lowering, com as regras de interoperabilidade |
+-| `async`, `sync*` | precisam da máquina de estados |
++| `async`, `sync*` | precisam da máquina de estados, que é do emissor direto. A inferência lê o corpo deles (`Input::asynchronous`) |
+ | Chamada que o emissor trata de modo próprio | a forma de chamar é do emissor direto |
+ | `ssa: order` | o texto não roda na ordem do grafo. É um defeito do SSA, não uma falta: nenhum caso conhecido |
+ 
+@@ -335,13 +335,15 @@ quantos testes foram escritos e quantas vezes rodaram: zero reprova.
+   Quando os dois JavaScripts concordam e a VM não, o `dart2js -O2` do mesmo SDK desempata,
+   chamada por chamada. Igual a nós (`vm-differs`): só é relatado. Igual à VM
+   (`both-wrong`), ou diferente dos dois (`three-differ`): reprova.
+-- `scripts/mutate-js-ssa.py` põe 38 defeitos, um por vez: 34 no SSA e quatro na
++- `scripts/mutate-js-ssa.py` põe 39 defeitos, um por vez: 34 no SSA e cinco na
+   inferência global. O 39 é um consumidor que não olha a resposta, e o caso `1019` o
+   mostra em `-O4` (abaixo disso a leitura sem elemento chama o membro outra vez); o 42
+   toma por gravável a lista que não é, no mesmo caso. Os dois têm de ser acusados também
+   pelo teste de cada receptor (`--receivers`), que os vê em qualquer nível. O 40 e
+   o 41 são fatos errados, que mudam pouco o texto: quem tem de os acusar é a conferência
+-  em execução, nos casos `1061` e `1031`. O gerador só
++  em execução, nos casos `1061` e `1031`. O 43 é o fato errado dos corpos que param: o
++  que uma closure escreve durante um `await` não entra no que o corpo lê depois. Quem o
++  acusa é o teste de cada receptor, no caso `1128`. O gerador só
+   serve de prova enquanto acusa todos. O 36 aparece em poucos programas: em 4 de
+   30 com uma semente e em nenhum de 30 com outra. A taxa dele numa amostra maior
+   não foi medida, porque há um caso fixo do corpus, o `413`, que o acusa com
+diff --git a/scripts/mutate-js-ssa.py b/scripts/mutate-js-ssa.py
+index 9793a36c43ecc0f1a8a136dc188e8c615087326a..67caae4cbf06e7e1627abad753443ffbd5d3fdb8 100755
+--- a/scripts/mutate-js-ssa.py
++++ b/scripts/mutate-js-ssa.py
+@@ -64,6 +64,7 @@ DEFECTS = {
+     40: "the inference forgets what the last test of a loop assigns",
+     41: "the inference forgets the calls of a closure that it does not follow",
+     42: "an array that cannot be written taken for one that can",
++    43: "the inference forgets what a closure writes while a body waits",
+ }
+ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ 
+@@ -131,6 +132,8 @@ pub mod assemble;''')
+     sub('js_infer/src/engine.rs','''            // The arguments stay, for when the closure is traced.
+             return Some(false);''','''            // The arguments stay, for when the closure is traced.
+             return if dartforge_js_ir::mutant(41) { None } else { Some(false) };''')
++    sub('js_infer/src/builder.rs','Some(m) => self.engine.record_field(m, n),','Some(m) => { if dartforge_js_ir::mutant(43) { self.flow.set_local(self.engine, state, v, n); } self.engine.record_field(m, n) }')
++    sub('js_infer/src/builder.rs','if let Some(m) = self.boxed(v) {','if let Some(m) = self.boxed(v).filter(|_| !dartforge_js_ir::mutant(43) || self.flow.local(self.state, v).is_none()) {')
+     sub(a,'if self.world.is_uninhabited(t) {','if self.world.is_uninhabited(t) || crate::mutant(32) {')
+ 
+ 
+@@ -144,10 +147,12 @@ FIXED = {
+     # Below `-O3`, a write is always a call.
+     42: ("1019_known_list_receivers.dart", "-O4"),
+ }
+-# The programs whose run has a value out of what the inference says.
++# The programs whose run has a value out of what the inference says, and the option of
++# the check that looks there: the other looks at no local variable.
+ CHECKED = {
+-    40: "1061_assignments_that_the_flow_must_keep.dart",
+-    41: "1031_functions_that_lose_their_type.dart",
++    40: ("1061_assignments_that_the_flow_must_keep.dart",),
++    41: ("1031_functions_that_lose_their_type.dart",),
++    43: ("1128_what_changes_while_a_body_waits.dart", "--receivers"),
+ }
+ # Those of the consumers, which the test of each receiver must tell too, at any level.
+ RECEIVERS = {39, 42}
+@@ -214,7 +219,8 @@ def main():
+     for n in map(int, a.only.split(",")):
+         if n in INFERRED:
+             if n in CHECKED:
+-                shown = violates(CHECKED[n], target, out, n)
++                program, *options = CHECKED[n]
++                shown = violates(program, target, out, n, *options)
+             else:
+                 shown = differs(*FIXED[n], target, out, n, not a.no_verify) and violates(FIXED[n][0], target, out, n, "--receivers")
+             print(f"defect {n:2}: {'shown' if shown else 'NOT SHOWN'}  {DEFECTS[n]}", flush=True)
+@@ -231,7 +237,7 @@ def main():
+         shown = [f for f in fixed if differs(*f, target, out, n, not a.no_verify)]
+         print(f"defect {n:2}: {len(seen):3} of {a.count} programs  {DEFECTS[n]}" + f", {len(shown)} of {len(fixed)} of the corpus" * bool(fixed), flush=True)
+         if n == 0:
+-            shown += [f for f in CHECKED.values() if violates(f, target, out, n)]
++            shown += [f for f, *options in CHECKED.values() if violates(f, target, out, n, *options)]
+             shown += [f for f in {FIXED[k][0] for k in RECEIVERS} if violates(f, target, out, n, "--receivers")]
+         if not ran or bool(seen or shown) != (n != 0) or n and len(shown) < len(fixed):
+             missed.append(n)

@@ -1,0 +1,56 @@
+record method: 86:7 boom2(
+record getter: 89:7 fun(1)
+record toString: 92:7 toStri
+record hashCode: 95:12 boom2(
+record named: 98:7 a(1);
+record positional: 101:7 $1(1);
+record nullable: 104:39 $1(1);
+constructor final: 28:9 += 1;
+constructor: 31:9 += 1;
+formal: 33:32 += 1);
+formal2: 34:36 += 1);
+constructor initializer: 35:39 += 1);
+factory: 37:9 += 1;
+super formal: 51:26 += 1);
+extension type constructor: 56:33 += 1);
+for in element: 115:33 += 1];
+for in element var: 118:31 += 1];
+for element: 121:37 += 1];
+for element var: 124:35 += 1];
+for in pattern: 127:41 += 1];
+for in pattern var: 130:39 += 1];
+for pattern: 133:45 += 1];
+for in set: 136:34 += 1})
+for in map: 139:37 += 1})
+for nested: 142:63 += 1];
+if case: 145:40 += 1];
+if case var: 148:38 += 1];
+for statement in: 151:32 += 1;
+closure parameter: 154:25 += 1)(
+E.f: 157:7 f(1);
+E.g: 160:7 g(1);
+E.h: 163:7 h(1);
+E.m: 166:7 m(1);
+X.f: 169:7 f(1);
+spread element: 175:5 <int>[
+spread set element: 178:5 <int>{
+spread map key: 181:5 <int, 
+spread map value: 184:5 <Strin
+spread nullable: 187:5 <int>[
+spread of a call: nothing
+for in cast: 193:5 for (f
+for in existing: 199:5 for (v
+for in dynamic list: 204:5 for (f
+for in element cast: 209:5 [for (
+pattern cast: 212:5 final 
+pattern list: 216:5 final 
+pattern list 2: 220:5 final 
+pattern map: 224:5 final 
+pattern assignment: 229:5 (a, _)
+pattern object: 233:5 final 
+pattern for in: 237:5 for (f
+pattern as: 242:5 final 
+pattern null assert: 247:5 final 
+pattern count: 251:5 final 
+assert: 256:5 assert
+assert call: 259:5 assert

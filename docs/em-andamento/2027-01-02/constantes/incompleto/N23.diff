@@ -1,0 +1,692 @@
+diff --git a/corpus/native/1066_globals_that_nothing_reads.dart b/corpus/native/1066_globals_that_nothing_reads.dart
+new file mode 100644
+index 00000000..dba61e81
+--- /dev/null
++++ b/corpus/native/1066_globals_that_nothing_reads.dart
+@@ -0,0 +1,117 @@
++// A global that nothing reads loses its stores, and the lists and objects that
++// only it held. What the stored value does stays: output, exceptions, casts.
++import 'dart:ffi';
++
++Object? sink;
++int? narrow;
++late final int once;
++late int again;
++Future<Resource>? keep;
++
++final class Resource implements Finalizable {}
++
++class Box {
++  Object? held;
++  Box(this.held);
++}
++
++class Counter {
++  static Object? last;
++  static int made = 0;
++  final int number;
++  Counter() : number = ++made {
++    last = this;
++  }
++}
++
++@pragma('vm:never-inline')
++int step(int n) {
++  print('step $n');
++  if (n == 2) throw StateError('two');
++  return n;
++}
++
++@pragma('vm:never-inline')
++dynamic text() => 'text';
++
++String attempt(void Function() run) {
++  try {
++    run();
++    return 'done';
++  } on StateError catch (e) {
++    return e.message;
++  } on TypeError {
++    return 'TypeError';
++  } catch (e) {
++    return '${e.runtimeType}'.replaceAll('_', '').replaceAll('Impl', '');
++  }
++}
++
++int nested(int n) {
++  var s = 0;
++  for (var i = 0; i < n; i++) {
++    sink = [
++      [
++        [i],
++        'x$i'
++      ]
++    ];
++    sink = (first: [i], second: i + 0.5);
++    sink = Box(Box([i]));
++    s += i;
++  }
++  return s;
++}
++
++int cycles(int n) {
++  var s = 0;
++  for (var i = 0; i < n; i++) {
++    final box = Box(null);
++    final list = <Object?>[box, i];
++    box.held = list;
++    s += i;
++  }
++  return s;
++}
++
++/// The inner list is read through the outer one: both stay.
++int read(int n) {
++  var s = 0;
++  for (var i = 0; i < n; i++) {
++    final inner = [i, i + 1];
++    final box = Box([inner]);
++    sink = box;
++    s += ((box.held as List)[0] as List<int>)[1];
++  }
++  return s;
++}
++
++List<Object?> escaped(int n) {
++  final out = <Object?>[];
++  for (var i = 0; i < n; i++) {
++    final inner = [i];
++    sink = [inner];
++    out.add(inner);
++  }
++  return out;
++}
++
++void main() {
++  print(attempt(() => sink = step(1)));
++  print(attempt(() => sink = [step(1), step(2), step(3)]));
++  print(attempt(() => sink = (a: step(4), b: step(2))));
++  print(attempt(() => narrow = text()));
++  print(attempt(() => once = step(5)));
++  print(attempt(() => once = step(6)));
++  print(attempt(() => again = step(7)));
++  print(attempt(() => again = step(8)));
++  print(sink = [1, 2]);
++  print(nested(1000));
++  print(cycles(1000));
++  print(read(1000));
++  print(escaped(3));
++  Counter();
++  Counter();
++  print(Counter().number);
++  keep = Future.value(Resource());
++}
+diff --git a/corpus/native/211_typed_list_of_a_loop_that_collects.dart b/corpus/native/211_typed_list_of_a_loop_that_collects.dart
+index cce5212f..18b12822 100644
+--- a/corpus/native/211_typed_list_of_a_loop_that_collects.dart
++++ b/corpus/native/211_typed_list_of_a_loop_that_collects.dart
+@@ -243,4 +243,6 @@ Future<void> main() async {
+   }
+   print(codeUnits(7));
+   printed();
++  // A global that nothing reads would lose its stores, and the lists with them.
++  if (sink == null) print('nothing was allocated');
+ }
+diff --git a/corpus/native/213_ffi_memory_of_an_object_that_died.dart b/corpus/native/213_ffi_memory_of_an_object_that_died.dart
+index db1a4980..ee2c8454 100644
+--- a/corpus/native/213_ffi_memory_of_an_object_that_died.dart
++++ b/corpus/native/213_ffi_memory_of_an_object_that_died.dart
+@@ -94,4 +94,6 @@ void main() {
+   for (final n in [3, 40]) {
+     print('${structs(n)} ${external(n)}');
+   }
++  // A global that nothing reads would lose its stores, and the lists with them.
++  if (sink == null) print('nothing was allocated');
+ }
+diff --git a/crates/emit_native/src/lib.rs b/crates/emit_native/src/lib.rs
+index 85423091..fb547b81 100644
+--- a/crates/emit_native/src/lib.rs
++++ b/crates/emit_native/src/lib.rs
+@@ -948,6 +948,9 @@ fn emit_ir_internal(
+                 options.timings,
+             )?;
+         }
++        if !optimize::disabled() {
++            optimize::unread_globals::remove(&mut hir_module, &lower::droppable_globals(&ctx));
++        }
+     }
+     // 2b. HIR optimization (inlining, scalar replacement: `optimize/`).
+     let t_optimize = Instant::now();
+diff --git a/crates/emit_native/src/lower/mod.rs b/crates/emit_native/src/lower/mod.rs
+index 14cd6a7b..94a6b684 100644
+--- a/crates/emit_native/src/lower/mod.rs
++++ b/crates/emit_native/src/lower/mod.rs
+@@ -229,6 +229,31 @@ pub fn global_value_symbol(ctx: &Context, vid: VariableId) -> String {
+     format!("dfg.{}", variable_path(ctx, vid))
+ }
+ 
++/// The globals of the program (value symbols) whose stores may leave when
++/// nothing reads them: not those that hold a `Finalizable`, or a future of one,
++/// which keep their object alive on purpose (`isFinalizable` in the official
++/// `transformations/ffi/finalizable.dart`).
++pub fn droppable_globals(ctx: &Context) -> std::collections::HashSet<String> {
++    (0..ctx.program.variables.len() as u32)
++        .map(VariableId)
++        .filter(|&vid| {
++            ctx.library_in_module(ctx.program.variables[vid.0 as usize].library)
++                && is_global(ctx, vid)
++                && !holds_finalizable(ctx, members::variable_type(ctx, vid))
++        })
++        .map(|vid| global_value_symbol(ctx, vid))
++        .collect()
++}
++
++/// A value of static type `ty` may be a `Finalizable` or a future of one. An
++/// extension type counts both as itself, which may implement `Finalizable`, and
++/// as what it represents.
++fn holds_finalizable(ctx: &Context, ty: dartforge_types::TypeId) -> bool {
++    [ty, ctx.erase(ty)]
++        .into_iter()
++        .any(|ty| ctx.classify_finalizable(ty) != Some(false))
++}
++
+ /// Dedicated getter of a `late` instance field with an initializer. The field of a
+ /// mixin applied more than once in some chain has one more getter per `application`
+ /// (`FnBuilder::field_application`), for its own slot; the one without a number is
+diff --git a/crates/emit_native/src/optimize/mod.rs b/crates/emit_native/src/optimize/mod.rs
+index 00dbb2c7..d471897a 100644
+--- a/crates/emit_native/src/optimize/mod.rs
++++ b/crates/emit_native/src/optimize/mod.rs
+@@ -29,6 +29,7 @@ pub(crate) mod scc;
+ pub(crate) mod simplify;
+ pub(crate) mod stack_need;
+ mod tables;
++pub(crate) mod unread_globals;
+ 
+ mod checked_double_roundtrip;
+ mod constant_args;
+@@ -138,6 +139,9 @@ fn clear(func: &mut Function, do_not_throw: &std::collections::HashSet<String>)
+     // String constants may become visible through local CFG simplification or
+     // inlining, even when no parameter remains for interprocedural propagation.
+     constant_args::fold(func);
++    if simplify::remove_unread_allocations(func) {
++        simplify::remove_dead(func);
++    }
+ }
+ 
+ /// The entry is the first block in all the rest of the compiler.
+diff --git a/crates/emit_native/src/optimize/simplify.rs b/crates/emit_native/src/optimize/simplify.rs
+index b9dac490..c49875f9 100644
+--- a/crates/emit_native/src/optimize/simplify.rs
++++ b/crates/emit_native/src/optimize/simplify.rs
+@@ -488,6 +488,8 @@ fn pure(inst: &Instruction) -> bool {
+                 "dartforge_object_new" | "dartforge_exception_pending" | "dartforge_value_class"
+             ) || pure_helper(name)
+         }
++        // The getter of a constant type only fills its cache.
++        Instruction::CallStatic { symbol, .. } => symbol.starts_with("df.rti."),
+         _ => false,
+     }
+ }
+@@ -508,39 +510,156 @@ pub(crate) fn pure_helper(name: &str) -> bool {
+         && !crate::llvm::externs::effects_of(name).throws
+ }
+ 
+-/// Removes the pure values that nobody uses.
++/// Removes the pure values that nobody uses, and then those that only they used.
+ pub fn remove_dead(func: &mut Function) -> bool {
+-    let mut changed = false;
+-    loop {
+-        let mut used_set: HashSet<ValueId> = HashSet::new();
+-        for b in &func.blocks {
+-            for (v, inst, _) in &b.instructions {
+-                operands(inst, &mut |o| {
+-                    if let Operand::Val(u) = o
+-                        && u != v
+-                    {
+-                        used_set.insert(*u);
+-                    }
+-                });
+-            }
+-            terminator_operands(&b.terminator, &mut |o| {
+-                if let Operand::Val(u) = o {
+-                    used_set.insert(*u);
++    // How many operands each value is, its own instruction aside.
++    let mut uses: HashMap<ValueId, usize> = HashMap::new();
++    for b in &func.blocks {
++        for (v, inst, _) in &b.instructions {
++            operands(inst, &mut |o| {
++                if let Operand::Val(u) = o
++                    && u != v
++                {
++                    *uses.entry(*u).or_default() += 1;
+                 }
+             });
+         }
+-        let mut removed_done = false;
+-        for b in &mut func.blocks {
+-            let before = b.instructions.len();
+-            b.instructions
+-                .retain(|(v, inst, _)| used_set.contains(v) || !pure(inst));
+-            removed_done |= b.instructions.len() != before;
++        terminator_operands(&b.terminator, &mut |o| {
++            if let Operand::Val(u) = o {
++                *uses.entry(*u).or_default() += 1;
++            }
++        });
++    }
++    // The pure instructions nobody uses, and where the used ones are.
++    let mut dead: Vec<(usize, usize)> = Vec::new();
++    let mut used: HashMap<ValueId, (usize, usize)> = HashMap::new();
++    for (i, b) in func.blocks.iter().enumerate() {
++        for (j, (v, inst, _)) in b.instructions.iter().enumerate() {
++            if pure(inst) {
++                if uses.contains_key(v) {
++                    used.insert(*v, (i, j));
++                } else {
++                    dead.push((i, j));
++                }
++            }
+         }
+-        if !removed_done {
+-            return changed;
++    }
++    if dead.is_empty() {
++        return false;
++    }
++    let mut leaves: HashSet<ValueId> = HashSet::new();
++    while let Some((i, j)) = dead.pop() {
++        let (v, inst, _) = &func.blocks[i].instructions[j];
++        leaves.insert(*v);
++        operands(inst, &mut |o| {
++            if let Operand::Val(u) = o
++                && u != v
++                && let Some(n) = uses.get_mut(u)
++            {
++                *n -= 1;
++                if *n == 0
++                    && let Some(at) = used.remove(u)
++                {
++                    dead.push(at);
++                }
++            }
++        });
++    }
++    for b in &mut func.blocks {
++        b.instructions.retain(|(v, _, _)| !leaves.contains(v));
++    }
++    true
++}
++
++/// Removes the allocations that nothing reads, with what fills them in: their
++/// elements, fields and runtime type. An allocation is live when anything else
++/// uses it, or when a live one holds it; so a chain or a cycle of unread ones
++/// leaves at once.
++pub fn remove_unread_allocations(func: &mut Function) -> bool {
++    /// The object that the instruction only writes into.
++    fn filled(inst: &Instruction) -> Option<ValueId> {
++        let object = match inst {
++            Instruction::SetField { object, .. } => object,
++            Instruction::CallRuntime { name, args, .. }
++            | Instruction::DeclaredFieldCall { name, args, .. }
++                if matches!(
++                    name.as_str(),
++                    "dartforge_rti_set"
++                        | "dartforge_rti_named_record"
++                        | "dartforge_object_set"
++                        | "dartforge_late_field_mark_initialized"
++                ) =>
++            {
++                &args.first()?.0
++            }
++            _ => return None,
++        };
++        match object {
++            Operand::Val(v) => Some(*v),
++            Operand::Constant(_) => None,
+         }
+-        changed = true;
+     }
++    let candidates: HashSet<ValueId> = func
++        .blocks
++        .iter()
++        .flat_map(|b| &b.instructions)
++        .filter(|(_, inst, _)| match inst {
++            Instruction::AllocList { .. } | Instruction::AllocRecord { .. } => true,
++            Instruction::CallRuntime { name, .. } => name == "dartforge_object_new",
++            _ => false,
++        })
++        .map(|(v, _, _)| *v)
++        .collect();
++    if candidates.is_empty() {
++        return false;
++    }
++    // Who holds whom, and what something else uses.
++    let mut held: HashMap<ValueId, Vec<ValueId>> = HashMap::new();
++    let mut live: Vec<ValueId> = Vec::new();
++    for b in &func.blocks {
++        for (v, inst, _) in &b.instructions {
++            let holder = if candidates.contains(v) {
++                Some(*v)
++            } else {
++                filled(inst).filter(|o| candidates.contains(o))
++            };
++            operands(inst, &mut |o| {
++                if let Operand::Val(u) = o
++                    && candidates.contains(u)
++                {
++                    match holder {
++                        // The object filled in is not a use of it, and an
++                        // object that holds itself does not keep itself.
++                        Some(h) if h == *u => {}
++                        Some(h) => held.entry(h).or_default().push(*u),
++                        None => live.push(*u),
++                    }
++                }
++            });
++        }
++        terminator_operands(&b.terminator, &mut |o| {
++            if let Operand::Val(u) = o
++                && candidates.contains(u)
++            {
++                live.push(*u);
++            }
++        });
++    }
++    let mut stays: HashSet<ValueId> = HashSet::new();
++    while let Some(v) = live.pop() {
++        if stays.insert(v) {
++            live.extend(held.get(&v).into_iter().flatten());
++        }
++    }
++    if stays.len() == candidates.len() {
++        return false;
++    }
++    let leaves = |v: &ValueId| candidates.contains(v) && !stays.contains(v);
++    for b in &mut func.blocks {
++        b.instructions
++            .retain(|(v, inst, _)| !leaves(v) && !filled(inst).is_some_and(|o| leaves(&o)));
++    }
++    true
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/emit_native/src/optimize/tests.rs b/crates/emit_native/src/optimize/tests.rs
+index 618f2f80..935ea3d3 100644
+--- a/crates/emit_native/src/optimize/tests.rs
++++ b/crates/emit_native/src/optimize/tests.rs
+@@ -754,3 +754,133 @@ fn constant_null_comparison_folds() {
+         "{text}"
+     );
+ }
++
++/// What is left of `instructions` in a function that returns `result`.
++fn left_of(instructions: Vec<Instruction>, result: Option<u32>) -> Vec<u32> {
++    let mut f = Function {
++        symbol: "f".into(),
++        name: "f".into(),
++        debug_info: None,
++        params: vec![],
++        return_ty: Type::Ref,
++        blocks: vec![BasicBlock {
++            id: BlockId(0),
++            instructions: (0..)
++                .map(ValueId)
++                .zip(instructions)
++                .map(|(v, inst)| (v, inst, Type::Ref))
++                .collect(),
++            terminator: Terminator::Return(result.map(|v| Operand::Val(ValueId(v)))),
++        }],
++    };
++    simplify::remove_unread_allocations(&mut f);
++    f.blocks[0]
++        .instructions
++        .iter()
++        .map(|(v, _, _)| v.0)
++        .collect()
++}
++
++#[test]
++fn allocations_that_nothing_reads_leave_with_what_fills_them() {
++    let v = |n| Operand::Val(ValueId(n));
++    let list = |elements: &[u32]| Instruction::AllocList {
++        elements: elements.iter().map(|&e| (v(e), 1)).collect(),
++    };
++    let call = |name: &str, args: &[Operand]| Instruction::CallRuntime {
++        name: name.into(),
++        args: args.iter().map(|a| (a.clone(), Type::Ref)).collect(),
++        ret_ty: Type::Ref,
++    };
++    let object = || call("dartforge_object_new", &[c(128), c(1)]);
++    let filled = |n, value: Operand| call("dartforge_object_set", &[v(n), c(0), value, c(1)]);
++    // `[[]]`, both with a runtime type: the two leave at once.
++    let nested = || {
++        vec![
++            list(&[]),
++            call("dartforge_rti_set", &[v(0), c(7)]),
++            list(&[0]),
++            call("dartforge_rti_set", &[v(2), c(7)]),
++        ]
++    };
++    assert!(left_of(nested(), None).is_empty());
++    // The inner one is returned: only the outer one leaves.
++    assert_eq!(left_of(nested(), Some(0)), [0, 1]);
++    // The outer one is returned: it holds the inner one.
++    assert_eq!(left_of(nested(), Some(2)), [0, 1, 2, 3]);
++    // A cycle, and an object that holds itself.
++    let cycle = || vec![object(), list(&[0]), filled(0, v(1)), filled(0, v(0))];
++    assert!(left_of(cycle(), None).is_empty());
++    assert_eq!(left_of(cycle(), Some(1)), [0, 1, 2, 3]);
++    // A record with and without named fields, and an object whose late field is
++    // marked. The names of the fields are an operand like any other.
++    let record = Instruction::AllocRecord {
++        elements: vec![(c(1), 0)],
++    };
++    let marked = "dartforge_late_field_mark_initialized";
++    assert!(
++        left_of(
++            vec![
++                record,
++                object(),
++                filled(1, v(0)),
++                call("dartforge_rti_named_record", &[v(1), c(0), c(3)]),
++                object(),
++                call(marked, &[v(4), c(0)]),
++            ],
++            None
++        )
++        .is_empty()
++    );
++    // Any other call may read the object, and the value filled in is evaluated.
++    let read = vec![object(), call("dartforge_print", &[v(0)])];
++    assert_eq!(left_of(read, None), [0, 1]);
++    let evaluated = vec![object(), call("dartforge_print", &[c(1)]), filled(0, v(1))];
++    assert_eq!(left_of(evaluated, None), [1]);
++}
++
++/// Two operands of one instruction, a chain, a value that only itself uses, and
++/// two `phi`s that use each other, which stay.
++#[test]
++fn dead_values_leave_with_what_only_they_used() {
++    let v = |n| Operand::Val(ValueId(n));
++    let call = |args: &[Operand]| Instruction::CallRuntime {
++        name: "dartforge_print".into(),
++        args: args.iter().map(|a| (a.clone(), Type::I64)).collect(),
++        ret_ty: Type::I64,
++    };
++    let phi = |values: &[u32]| Instruction::Phi {
++        incoming: values.iter().map(|&n| (BlockId(0), v(n))).collect(),
++        ty: Type::I64,
++    };
++    let mut f = Function {
++        symbol: "f".into(),
++        name: "f".into(),
++        debug_info: None,
++        params: vec![],
++        return_ty: Type::I64,
++        blocks: vec![BasicBlock {
++            id: BlockId(0),
++            instructions: [
++                call(&[c(1)]),
++                Instruction::Add(v(0), v(0)),
++                Instruction::Mul(v(1), v(1)),
++                Instruction::Sub(v(2), v(1)),
++                phi(&[4]),
++                phi(&[6]),
++                phi(&[5]),
++                Instruction::Add(v(0), c(1)),
++                Instruction::Add(v(7), c(1)),
++            ]
++            .into_iter()
++            .enumerate()
++            .map(|(n, inst)| (ValueId(n as u32), inst, Type::I64))
++            .collect(),
++            terminator: Terminator::Return(Some(v(7))),
++        }],
++    };
++    assert!(simplify::remove_dead(&mut f));
++    let left: Vec<u32> = f.blocks[0].instructions.iter().map(|i| i.0.0).collect();
++    assert_eq!(left, [0, 5, 6, 7]);
++    assert!(!simplify::remove_dead(&mut f));
++}
+diff --git a/crates/emit_native/src/optimize/unread_globals.rs b/crates/emit_native/src/optimize/unread_globals.rs
+new file mode 100644
+index 00000000..5d466bba
+--- /dev/null
++++ b/crates/emit_native/src/optimize/unread_globals.rs
+@@ -0,0 +1,135 @@
++//! Globals that nothing reads.
++//!
++//! After the pruning of the program, a top-level variable or static field whose
++//! value no function loads only costs its stores, and the objects they keep:
++//! both leave (the write-only fields of TFA, `retainField` in
++//! `type_flow/transformer.dart`). The stored value is still evaluated.
++//!
++//! The initialized flag (`$ok`) of a global is a global of its own here: a
++//! `late final` loads it before each store, so it stays and the second
++//! assignment still throws.
++
++use super::operands::{operands, terminator_operands};
++use crate::hir::{Constant, Instruction, Module, Operand};
++use std::collections::HashSet;
++
++/// Removes from `module`, which is the whole program, the stores into the
++/// globals of `candidates` (their value symbols) that nothing loads. Returns
++/// how many stores left.
++pub(crate) fn remove(module: &mut Module, candidates: &HashSet<String>) -> usize {
++    if candidates.is_empty() {
++        return 0;
++    }
++    let mut read: HashSet<String> = HashSet::new();
++    for block in module.functions.iter().flat_map(|f| &f.blocks) {
++        for (_, inst, _) in &block.instructions {
++            match inst {
++                Instruction::LoadGlobal { symbol, .. }
++                | Instruction::Const(Constant::Function(symbol)) => {
++                    read.insert(symbol.clone());
++                }
++                _ => {}
++            }
++        }
++        // A symbol used as an address may be read through it.
++        let mut named = |o: &Operand| {
++            if let Operand::Constant(Constant::Function(symbol)) = o {
++                read.insert(symbol.clone());
++            }
++        };
++        for (_, inst, _) in &block.instructions {
++            operands(inst, &mut named);
++        }
++        terminator_operands(&block.terminator, &mut named);
++    }
++    let mut removed = 0;
++    for block in module.functions.iter_mut().flat_map(|f| &mut f.blocks) {
++        block.instructions.retain(|(_, inst, _)| {
++            let Instruction::StoreGlobal { symbol, .. } = inst else {
++                return true;
++            };
++            let value = symbol.strip_suffix("$ok").unwrap_or(symbol);
++            let leaves = candidates.contains(value) && !read.contains(symbol);
++            removed += usize::from(leaves);
++            !leaves
++        });
++    }
++    removed
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::hir::{BasicBlock, BlockId, Function, Terminator, Type, ValueId};
++
++    fn store(symbol: &str, val: Operand) -> Instruction {
++        Instruction::StoreGlobal {
++            symbol: symbol.into(),
++            val,
++            ty: Type::Ref,
++            root: None,
++        }
++    }
++
++    fn load(symbol: &str) -> Instruction {
++        Instruction::LoadGlobal {
++            symbol: symbol.into(),
++            ty: Type::Ref,
++        }
++    }
++
++    /// The globals that `instructions` still writes after the pass.
++    fn stores_left(instructions: Vec<Instruction>, candidates: &[&str]) -> Vec<String> {
++        let mut module = Module::new();
++        module.functions.push(Function {
++            symbol: "f".into(),
++            name: "f".into(),
++            debug_info: None,
++            params: vec![],
++            return_ty: Type::Void,
++            blocks: vec![BasicBlock {
++                id: BlockId(0),
++                instructions: (0..)
++                    .map(ValueId)
++                    .zip(instructions)
++                    .map(|(v, inst)| (v, inst, Type::Ref))
++                    .collect(),
++                terminator: Terminator::Return(None),
++            }],
++        });
++        let before = module.functions[0].blocks[0].instructions.len();
++        let candidates = candidates.iter().map(|s| s.to_string()).collect();
++        let removed = remove(&mut module, &candidates);
++        let left = &module.functions[0].blocks[0].instructions;
++        assert_eq!(before - left.len(), removed);
++        left.iter()
++            .filter_map(|(_, inst, _)| match inst {
++                Instruction::StoreGlobal { symbol, .. } => Some(symbol.clone()),
++                _ => None,
++            })
++            .collect()
++    }
++
++    #[test]
++    fn only_the_stores_nothing_reads_leave() {
++        let null = || Operand::Constant(Constant::Null);
++        // The value and the flag of an unread global.
++        let both = || vec![store("dfg.a$ok", null()), store("dfg.a", null())];
++        assert!(stores_left(both(), &["dfg.a"]).is_empty());
++        // Not a candidate: a cache, a `Finalizable`, a global of another module.
++        assert_eq!(stores_left(both(), &["dfg.b"]), ["dfg.a$ok", "dfg.a"]);
++        // `late final`: the flag is read before the store, the value never.
++        let mut late = both();
++        late.insert(0, load("dfg.a$ok"));
++        assert_eq!(stores_left(late, &["dfg.a"]), ["dfg.a$ok"]);
++        // Read after the store.
++        let mut read = both();
++        read.push(load("dfg.a"));
++        assert_eq!(stores_left(read, &["dfg.a"]), ["dfg.a"]);
++        // The address of the global is a value: it may be read through it.
++        let address = Operand::Constant(Constant::Function("dfg.a".into()));
++        let mut named = both();
++        named.push(store("dfg.other", address));
++        assert_eq!(stores_left(named, &["dfg.a"]), ["dfg.a", "dfg.other"]);
++    }
++}

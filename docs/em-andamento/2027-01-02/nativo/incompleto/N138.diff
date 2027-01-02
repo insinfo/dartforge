@@ -1,0 +1,561 @@
+diff --git a/corpus/native/373_copies_between_core_lists.dart b/corpus/native/373_copies_between_core_lists.dart
+new file mode 100644
+index 000000000..c48cfd4d8
+--- /dev/null
++++ b/corpus/native/373_copies_between_core_lists.dart
+@@ -0,0 +1,135 @@
++// The operations of a list that copy or fill a range: `addAll`, `setRange`, `setAll`,
++// `insert`, `insertAll`, `removeAt`, `removeRange`, `replaceRange`, `fillRange`,
++// `sublist` and `+`, for each storage of a list, over the same list and from one
++// storage to another, and their errors.
++import 'dart:collection';
++import 'dart:typed_data';
++
++String attempt(Object? Function() f) {
++  try {
++    return '${f()}';
++  } on TypeError {
++    return 'TypeError';
++  } on ConcurrentModificationError {
++    return 'ConcurrentModificationError';
++  } catch (e) {
++    return '${e.runtimeType}: $e';
++  }
++}
++
++void operations<T>(List<T> Function(int) make, T other) {
++  final five = make(5);
++  final fixed = List<T>.of(five, growable: false);
++  final constant = List<T>.unmodifiable(five);
++  for (final source in <List<T>>[five, fixed, constant, UnmodifiableListView(five)]) {
++    print([
++      make(2)..addAll(source),
++      make(8)..setRange(2, 6, source, 1),
++      make(8)..setAll(3, source),
++      make(3)..insertAll(1, source),
++      make(6)..replaceRange(1, 4, source),
++      make(6)..replaceRange(1, 6, source),
++      List<T>.of(make(8), growable: false)..setRange(0, 5, source),
++      List<T>.of(make(8), growable: false)..setAll(3, source),
++      source + make(2),
++      make(2) + source,
++      source.sublist(1, 4),
++      source.sublist(5),
++    ]);
++  }
++  final l = make(6);
++  l.setRange(0, 4, l, 2);
++  print(l);
++  l.setRange(2, 6, l);
++  print(l);
++  l.setRange(1, 5, l, 1);
++  print(l);
++  print([(l..insert(0, other)), (l..insert(3, other)), (l..insert(8, other))].last);
++  print([l.removeAt(0), l.removeAt(2), l.removeAt(l.length - 1), l]);
++  print([l..removeRange(1, 3), l..removeRange(0, 0), l..fillRange(1, 3, other)].last);
++  final f = List<T>.of(make(6), growable: false);
++  f.setRange(1, 6, f);
++  print(f);
++  f.fillRange(4, 6, other);
++  print([f, f.sublist(2), f + f, f.runtimeType, (f + f).runtimeType, f.sublist(1).runtimeType]);
++  (f + f).add(other);
++  print(attempt(() => l..addAll(l)));
++  for (final target in [make(4), List<T>.of(make(4), growable: false)]) {
++    print(attempt(() => target.setRange(1, 9, five)));
++    print(attempt(() => target.setRange(-1, 2, five)));
++    print(attempt(() => target.setRange(3, 2, five)));
++    print(attempt(() => target.setRange(0, 4, five, -1)));
++    print(attempt(() => target.setRange(0, 4, five, 0x7fffffffffffffff)));
++    print(attempt(() => target.setRange(2, 2, five, 9)));
++    print(attempt(() => target.setAll(2, five)));
++    print(attempt(() => target.fillRange(2, 7, other)));
++    print(attempt(() => target.fillRange(2, 2, other)));
++    print(attempt(() => target.sublist(2, 9)));
++    print(attempt(() => (target as dynamic).setRange(0, 1, [#a])));
++    print(attempt(() => (target as dynamic).fillRange(0, 1, #a)));
++    print(attempt(() => (target as dynamic).addAll([#a])));
++    print(attempt(() => (target as dynamic) + [#a]));
++    print(target);
++  }
++  print(attempt(() => constant.setRange(0, 1, five)));
++  print(attempt(() => constant.fillRange(0, 1, other)));
++  print(attempt(() => make(3)..insertAll(7, five)));
++  print(attempt(() => make(3)..removeRange(1, 7)));
++}
++
++class Loud extends ListBase<int> {
++  final List<int> l;
++  Loud(this.l);
++  @override
++  int get length => l.length;
++  @override
++  set length(int n) => l.length = n;
++  @override
++  int operator [](int i) {
++    print('read $i');
++    return l[i];
++  }
++
++  @override
++  void operator []=(int i, int v) {
++    print('write $i');
++    l[i] = v;
++  }
++}
++
++void main() {
++  operations<int>((n) => [for (var i = 0; i < n; i++) i * 0x3fffffffffffff], -1);
++  operations<double>((n) => [for (var i = 0; i < n; i++) i / 2], -0.0);
++  operations<bool>((n) => [for (var i = 0; i < n; i++) i.isEven], true);
++  operations<String>((n) => [for (var i = 0; i < n; i++) 'text $i'], 'other');
++  operations<int?>((n) => [for (var i = 0; i < n; i++) i % 3 == 0 ? null : i], null);
++  operations<num>((n) => [for (var i = 0; i < n; i++) i.isEven ? i : i / 2], 1 << 62);
++
++  // From a list of a subtype, which has another storage.
++  final numbers = <num>[0.5, 1, 1 << 62];
++  final List<num> ints = <int>[7, 1 << 62], doubles = <double>[0.25];
++  print([numbers + ints, numbers..addAll(ints), numbers..setAll(0, doubles), numbers.sublist(1)]);
++  print(<Object?>[null, 'a']..addAll(ints)..setRange(0, 1, doubles)..insertAll(1, [true, false]));
++  print(attempt(() => ints + doubles));
++  print(attempt(() => ints..addAll(numbers)));
++  print(attempt(() => ints..setRange(0, 1, numbers)));
++  print(attempt(() => ints..fillRange(0, 1, 0.5)));
++  print(attempt(() => ints..fillRange(0, 1)));
++  print(ints);
++
++  // From what is not a core list.
++  final bytes = Uint8List.fromList([1, 2, 3]);
++  print([<int>[9]..addAll(bytes), <int>[9, 9, 9]..setRange(0, 2, bytes, 1), <int>[9] + bytes]);
++  print([<int>[9]..addAll({4, 5}), <int>[9, 9]..setRange(0, 2, {4, 5, 6}, 1), bytes..setRange(1, 3, [8, 7])]);
++  print([1, 2]..addAll(Loud([3, 4])));
++  Loud([1, 2, 3]).setRange(0, 2, [5, 6]);
++
++  // References that only the copy holds, with a collector that runs meanwhile.
++  var all = <List<int>>[];
++  for (var i = 0; i < 2000; i++) {
++    final next = [for (var k = 0; k < 3; k++) List.filled(k + 1, i)];
++    all = i % 3 == 0 ? all + next : (all..insertAll(all.length ~/ 2, next));
++    if (all.length > 300) all.removeRange(10, 200);
++  }
++  print([all.length, all.fold<int>(0, (s, l) => s + l.length * l.last)]);
++}
+diff --git a/crates/emit_native/src/lower/double_identity/selected_sdk_manifest.json b/crates/emit_native/src/lower/double_identity/selected_sdk_manifest.json
+index 33547af93..4bbb62563 100644
+--- a/crates/emit_native/src/lower/double_identity/selected_sdk_manifest.json
++++ b/crates/emit_native/src/lower/double_identity/selected_sdk_manifest.json
+@@ -1,6 +1,6 @@
+ {
+   "baseline": "Reviewed SDK3.6.2 selected sources with DartForge native overlays; no version/path check substitutes these content hashes.",
+-  "core_fingerprint": "6557e33b6b5138e8223e84341c45fbe0267490ac098fd8f9a385a0ef53039e1c",
++  "core_fingerprint": "816ba475d5814e1b4fa7759ee1d894bd3fdc935449e54e035d4cc1355818d375",
+   "schema": 1,
+   "units": [
+     {
+@@ -588,6 +588,11 @@
+       "role": 2,
+       "source_blake3": "fb474c7cf01a5c6e5fc2e421bd5ac38f9e866464ff3251acb86c9291786caf52"
+     },
++    {
++      "library": "dart:core",
++      "role": 3,
++      "source_blake3": "08a8e347a8f55a1a3fdb340d1a8efd84bae6a689755e47cbf010dd507fed03fe"
++    },
+     {
+       "library": "dart:core",
+       "role": 3,
+@@ -698,11 +703,6 @@
+       "role": 3,
+       "source_blake3": "c4af8b95cefc29c5ebf712203b48aab15f895e1a267de0085106404b02f55cab"
+     },
+-    {
+-      "library": "dart:core",
+-      "role": 3,
+-      "source_blake3": "c603aa8e85c7b65f61ae531463da1d65bd8d0f5c50d83fdc88f9f5856a7fd70e"
+-    },
+     {
+       "library": "dart:core",
+       "role": 3,
+@@ -716,12 +716,12 @@
+     {
+       "library": "dart:core",
+       "role": 3,
+-      "source_blake3": "d030494ff0dd6ea053443b0ce784306640cf22edac2e39ff2b20a00f4a1dcbf6"
++      "source_blake3": "d2fb8e08c9e64942ffd91a1c5d19ac519f3d74454f2bbbb8e636ded2d2d01072"
+     },
+     {
+       "library": "dart:core",
+       "role": 3,
+-      "source_blake3": "d2fb8e08c9e64942ffd91a1c5d19ac519f3d74454f2bbbb8e636ded2d2d01072"
++      "source_blake3": "d39836274e03d752bf125d63b51812e33843001a8b7565f1cc147df3a4634e07"
+     },
+     {
+       "library": "dart:core",
+diff --git a/crates/emit_native/src/natives.rs b/crates/emit_native/src/natives.rs
+index 12002d7cf..18ce0a93f 100644
+--- a/crates/emit_native/src/natives.rs
++++ b/crates/emit_native/src/natives.rs
+@@ -219,7 +219,9 @@ pub const NATIVES: &[NativeEntry] = &[
+     runtime("DartApiDLMinorVersion"),
+     runtime("DartForge_GrowableList_reserve"),
+     runtime("DartForge_List_copy"),
++    runtime("DartForge_List_copyRange"),
+     runtime("DartForge_List_fill"),
++    runtime("DartForge_List_fillRange"),
+     runtime("DartForge_Timer_cancel"),
+     runtime("DartForge_Timer_new"),
+     runtime("DartForge_Timer_tick"),
+@@ -845,6 +847,8 @@ pub fn in_unified_space(name: &str) -> Option<(Package, bool)> {
+         | "GrowableList_allocate"
+         | "DartForge_List_fill"
+         | "DartForge_List_copy"
++        | "DartForge_List_copyRange"
++        | "DartForge_List_fillRange"
+         | "DartForge_GrowableList_reserve"
+         | "Internal_makeListFixedLength"
+         | "Internal_makeFixedListUnmodifiable"
+diff --git a/crates/runtime/effects.tsv b/crates/runtime/effects.tsv
+index a39891ce5..7264867e7 100644
+--- a/crates/runtime/effects.tsv
++++ b/crates/runtime/effects.tsv
+@@ -220,7 +220,9 @@ dartforge_native_DartApiDLMajorVersion	1	1	0
+ dartforge_native_DartApiDLMinorVersion	1	1	0
+ dartforge_native_DartForge_GrowableList_reserve	1	1	0
+ dartforge_native_DartForge_List_copy	1	1	0
++dartforge_native_DartForge_List_copyRange	1	1	0
+ dartforge_native_DartForge_List_fill	1	1	0
++dartforge_native_DartForge_List_fillRange	1	1	0
+ dartforge_native_DartForge_Timer_cancel	1	1	0
+ dartforge_native_DartForge_Timer_new	1	1	0
+ dartforge_native_DartForge_Timer_tick	1	1	0
+diff --git a/crates/runtime/ownership.tsv b/crates/runtime/ownership.tsv
+index 1b4a8eefa..fd64c489d 100644
+--- a/crates/runtime/ownership.tsv
++++ b/crates/runtime/ownership.tsv
+@@ -353,7 +353,9 @@ dartforge_native_Uri_isWindowsPlatform	-	u8:scalar	0	1	pending
+ # that counts edges).
+ dartforge_native_DartForge_GrowableList_reserve	ref:borrow,i64:scalar	void:scalar	1	1	pending
+ dartforge_native_DartForge_List_copy	ref:borrow,ref:borrow,i64:scalar	void:scalar	1	1	pending
++dartforge_native_DartForge_List_copyRange	ref:borrow,i64:scalar,ref:borrow,i64:scalar,i64:scalar	void:scalar	1	1	pending
+ dartforge_native_DartForge_List_fill	ref:borrow,ref:borrow	void:scalar	1	1	pending
++dartforge_native_DartForge_List_fillRange	ref:borrow,i64:scalar,i64:scalar,ref:borrow	void:scalar	1	1	pending
+ dartforge_native_DartForge_Timer_cancel	i64:scalar	void:scalar	0	1	pending
+ dartforge_native_DartForge_class_not_sendable	ref:borrow	void:scalar	1	1	pending
+ dartforge_native_DartForge_class_transferable	ref:borrow	void:scalar	1	1	pending
+diff --git a/crates/runtime/src/lists.rs b/crates/runtime/src/lists.rs
+index b4e7921d0..5ce041db9 100644
+--- a/crates/runtime/src/lists.rs
++++ b/crates/runtime/src/lists.rs
+@@ -555,11 +555,20 @@ impl Heap {
+         let (fd, fp) = (self.list_shape(of), self.list_shape(to));
+         let (ad, ap) = (self.list_data(of), self.list_data(to));
+         if fd == fp {
+-            let source: Vec<i64> = self.words(ad)[1 + start..1 + start + n].to_vec();
+             if fp == Element::General {
++                let source: Vec<i64> = self.words(ad)[1 + start..1 + start + n].to_vec();
+                 self.write_refs(ap, 1 + dest, &source);
+             } else {
+-                self.words_mut(ap)[1 + dest..1 + dest + n].copy_from_slice(&source);
++                // The pointer to the destination first: under ARC it takes a snapshot.
++                let destination = self.words_mut(ap)[1 + dest..1 + dest + n].as_mut_ptr();
++                let source = self.words(ad)[1 + start..1 + start + n].as_ptr();
++                // SAFETY: both ranges were checked and hold no reference; nothing
++                // allocates nor collects between the pointers and the copy, which
++                // takes ranges of the same storage that overlap.
++                #[allow(unsafe_code)]
++                unsafe {
++                    std::ptr::copy(source, destination, n);
++                }
+             }
+             return;
+         }
+@@ -600,17 +609,26 @@ impl Heap {
+     /// the compact one does not hold `v`), and the same words into the others — the
+     /// same object in every position, as in the VM. May collect.
+     pub fn list_fill(&mut self, h: Ref, v: Value) {
+-        let n = self.list_len(h);
++        self.list_fill_range(h, 0..self.list_len(h), v);
++    }
++
++    /// [`Self::list_fill`] of the positions `range`, which are inside the list.
++    pub fn list_fill_range(&mut self, h: Ref, range: std::ops::Range<usize>, v: Value) {
++        assert!(
++            range.end <= self.list_len(h),
++            "runtime bug: fill outside the list"
++        );
++        let n = range.len();
+         if n == 0 {
+             return;
+         }
+-        self.list_set(h, 0, v);
++        self.list_set(h, range.start, v);
+         let a = self.list_data(h);
+-        let w = self.words(a)[1];
++        let w = self.words(a)[1 + range.start];
+         if self.list_shape(h) == Element::General {
+-            self.write_refs(a, 1, &vec![w; n]);
++            self.write_refs(a, 1 + range.start, &vec![w; n]);
+         } else {
+-            self.words_mut(a)[1..1 + n].fill(w);
++            self.words_mut(a)[1 + range.start..1 + range.end].fill(w);
+         }
+     }
+ 
+diff --git a/crates/runtime/src/natives_lists.rs b/crates/runtime/src/natives_lists.rs
+index 986536229..7fce3589c 100644
+--- a/crates/runtime/src/natives_lists.rs
++++ b/crates/runtime/src/natives_lists.rs
+@@ -555,6 +555,44 @@ pub extern "C" fn dartforge_native_DartForge_List_copy(dest: i64, origin: i64, n
+     });
+ }
+ 
++/// The overlay's `_copyRange(dest, to, origin, from, n)` (`array.dart`): the elements
++/// `[from, from + n)` of `origin` to `dest` from `to` on, with the rules of
++/// [`dartforge_native_DartForge_List_copy`]. The two may be the same list.
++///
++/// # Panics
++/// A range outside one of the lists: the overlay checks both.
++#[unsafe(no_mangle)]
++pub extern "C" fn dartforge_native_DartForge_List_copyRange(
++    dest: i64,
++    to: i64,
++    origin: i64,
++    from: i64,
++    n: i64,
++) {
++    let position = |x: i64| usize::try_from(x).expect("overlay bug: negative list position");
++    HEAP.with(|heap| {
++        heap.borrow_mut()
++            .list_copy(origin, position(from), dest, position(to), position(n));
++    });
++}
++
++/// The overlay's `_fillRange(list, start, end, value)` (`array.dart`): `value`, of the
++/// `E` of `list`, in the positions `[start, end)`, which are inside it.
++#[unsafe(no_mangle)]
++pub extern "C" fn dartforge_native_DartForge_List_fillRange(
++    list: i64,
++    start: i64,
++    end: i64,
++    value: i64,
++) {
++    let position = |x: i64| usize::try_from(x).expect("overlay bug: negative list position");
++    let range = position(start)..position(end);
++    HEAP.with(|heap| {
++        heap.borrow_mut()
++            .list_fill_range(list, range, crate::heap::Value::Ref(value));
++    });
++}
++
+ /// The overlay's `_GrowableList._grow(capacity)`
+ /// (`native_sdk/core/growable_array.dart`): a storage of `capacity`, of the same
+ /// shape, with the elements up to the length (the VM's `_grow`, which copied through
+diff --git a/crates/runtime/tests/ownership.rs b/crates/runtime/tests/ownership.rs
+index 56d9214eb..f4a550e61 100644
+--- a/crates/runtime/tests/ownership.rs
++++ b/crates/runtime/tests/ownership.rs
+@@ -321,7 +321,9 @@ const SCALAR_NATIVES: &[&str] = &[
+ const NATIVES_WITHOUT_RESULT: &[&str] = &[
+     "dartforge_native_DartForge_GrowableList_reserve",
+     "dartforge_native_DartForge_List_copy",
++    "dartforge_native_DartForge_List_copyRange",
+     "dartforge_native_DartForge_List_fill",
++    "dartforge_native_DartForge_List_fillRange",
+     "dartforge_native_DartForge_Timer_cancel",
+     "dartforge_native_DartForge_class_not_sendable",
+     "dartforge_native_DartForge_class_transferable",
+diff --git a/native_sdk/core/array.dart b/native_sdk/core/array.dart
+index 12b51ac61..d6a47fbb7 100644
+--- a/native_sdk/core/array.dart
++++ b/native_sdk/core/array.dart
+@@ -203,12 +203,12 @@ class _List<E> extends _Array<E> {
+     int length = end - start;
+     if (length == 0) return;
+     if (identical(this, iterable)) {
+-      Lists.copy(this, skipCount, this, start, length);
++      _copyList(this, skipCount, this, start, length);
+     } else if (ClassID.getID(iterable) == ClassID.cidArray) {
+       final _List<E> iterableAsList = unsafeCast<_List<E>>(iterable);
+-      Lists.copy(iterableAsList, skipCount, this, start, length);
++      _copyList(iterableAsList, skipCount, this, start, length);
+     } else if (iterable is List<E>) {
+-      Lists.copy(iterable, skipCount, this, start, length);
++      _copyList(iterable, skipCount, this, start, length);
+     } else {
+       Iterator<E> it = iterable.iterator;
+       while (skipCount > 0) {
+@@ -243,7 +243,28 @@ class _List<E> extends _Array<E> {
+     if (index + length > this.length) {
+       throw new RangeError.range(index + length, 0, this.length);
+     }
+-    Lists.copy(iterableAsList, 0, this, index, length);
++    _copyList(iterableAsList, 0, this, index, length);
++  }
++
++  // DartForge: `ListBase.fillRange`, at once.
++  void fillRange(int start, int end, [E? fill]) {
++    if (0 <= start && start < end && end <= this.length && fill is E) {
++      _fillRange(this, start, end, fill);
++    } else {
++      super.fillRange(start, end, fill);
++    }
++  }
++
++  // DartForge: `ListBase.operator +`, with both copies at once.
++  List<E> operator +(List<E> other) {
++    if (!_isCoreList(other)) return super + other;
++    final int n = this.length;
++    final int m = other.length;
++    if (n + m == 0) return <E>[];
++    final result = new _GrowableList<E>(n + m);
++    if (n > 0) _copyRange(result, 0, this, 0, n);
++    if (m > 0) _copyRange(result, n, other, 0, m);
++    return result;
+   }
+ 
+   List<E> sublist(int start, [int? end]) {
+@@ -308,3 +329,39 @@ external void _fillList(Object items, Object val);
+ // and between two compact scalar lists (N14) the bits pass straight through.
+ @pragma("vm:external-name", "DartForge_List_copy")
+ external void _copyElements(Object destination, Object origin, int n);
++
++// DartForge: is `o` a `_List`, an `_ImmutableList` or a `_GrowableList`?
++@pragma("vm:prefer-inline")
++bool _isCoreList(Object? o) {
++  final int cid = ClassID.getID(o);
++  return cid == ClassID.cidArray ||
++      cid == ClassID.cidGrowableObjectArray ||
++      cid == ClassID.cidImmutableArray;
++}
++
++// DartForge: the elements `[from, from + n)` of `origin` to the positions from `to`
++// on of `destination`, as if they were all read before the first is written. The
++// rules are those of `_copyElements`, and both ranges are inside the lists.
++@pragma("vm:external-name", "DartForge_List_copyRange")
++external void _copyRange(
++    Object destination, int to, Object origin, int from, int n);
++
++// DartForge: `value`, an `E` of `list`, in the positions `[start, end)`.
++@pragma("vm:external-name", "DartForge_List_fillRange")
++external void _fillRange(Object list, int start, int end, Object? value);
++
++// DartForge: `Lists.copy(source, sourceStart, target, targetStart, count)` for a
++// `target` that is a core list with room for `count` elements from `targetStart` on:
++// at once from another core list. Out of the range of `source`, the loop of the VM,
++// which copies up to the first element that does not exist.
++void _copyList(
++    List source, int sourceStart, List target, int targetStart, int count) {
++  if (count > 0 &&
++      sourceStart >= 0 &&
++      count <= source.length - sourceStart &&
++      _isCoreList(source)) {
++    _copyRange(target, targetStart, source, sourceStart, count);
++  } else {
++    Lists.copy(source, sourceStart, target, targetStart, count);
++  }
++}
+diff --git a/native_sdk/core/growable_array.dart b/native_sdk/core/growable_array.dart
+index 74d7fe459..bf6ebc38a 100644
+--- a/native_sdk/core/growable_array.dart
++++ b/native_sdk/core/growable_array.dart
+@@ -3,7 +3,9 @@
+ // builds the larger storage in the runtime in a single copy (in the compact
+ // shape of `E`, if that is the case), `filled`, which fills in the runtime,
+ // and the copies `_ofArray`/`_ofGrowableList`/`toList`, which copy in the
+-// runtime (`_copyElements`, `array.dart`). The representation is the VM's: the
++// runtime (`_copyElements`, `array.dart`), as do `sublist`, `+`, `addAll`,
++// `setRange`, `insert` and `removeRange` (`_copyRange`), and `fillRange`, which
++// fills there. The representation is the VM's: the
+ // length and the data `_List` (docs/NATIVO-ESPACO-UNIFICADO.md §2.5).
+ // Copyright (c) 2012, the Dart project authors.  Please see the AUTHORS file
+ // for details. All rights reserved. Use of this source code is governed by a
+@@ -22,7 +24,7 @@ class _GrowableList<T> extends ListBase<T> {
+     if (index == oldLength) {
+       return;
+     }
+-    Lists.copy(this, index, this, index + 1, oldLength - index);
++    _copyList(this, index, this, index + 1, oldLength - index);
+     this[index] = element;
+   }
+ 
+@@ -30,7 +32,7 @@ class _GrowableList<T> extends ListBase<T> {
+     var result = this[index];
+     int newLength = this.length - 1;
+     if (index < newLength) {
+-      Lists.copy(this, index + 1, this, index, newLength - index);
++      _copyList(this, index + 1, this, index, newLength - index);
+     }
+     this.length = newLength;
+     return result;
+@@ -83,7 +85,7 @@ class _GrowableList<T> extends ListBase<T> {
+ 
+   void removeRange(int start, int end) {
+     RangeError.checkValidRange(start, end, this.length);
+-    Lists.copy(this, end, this, start, this.length - end);
++    _copyList(this, end, this, start, this.length - end);
+     this.length = this.length - (end - start);
+   }
+ 
+@@ -91,12 +93,45 @@ class _GrowableList<T> extends ListBase<T> {
+     final int actualEnd = RangeError.checkValidRange(start, end, this.length);
+     int length = actualEnd - start;
+     if (length == 0) return <T>[];
+-    final list = new _List(length);
+-    for (int i = 0; i < length; i++) {
+-      list[i] = this[start + i];
++    // DartForge: the list already with its `T`, and the elements at once.
++    final result = new _GrowableList<T>(length);
++    _copyRange(result, 0, this, start, length);
++    return result;
++  }
++
++  // DartForge: `ListBase.setRange`, at once from another core list. A range that is
++  // not valid goes to the common one, which has the errors.
++  void setRange(int start, int end, Iterable<T> iterable, [int skipCount = 0]) {
++    if (_isCoreList(iterable) &&
++        0 <= start &&
++        start < end &&
++        end <= this.length &&
++        skipCount >= 0 &&
++        end - start <= iterable.length - skipCount) {
++      _copyRange(this, start, iterable, skipCount, end - start);
++    } else {
++      super.setRange(start, end, iterable, skipCount);
++    }
++  }
++
++  // DartForge: `ListBase.fillRange`, at once.
++  void fillRange(int start, int end, [T? fill]) {
++    if (0 <= start && start < end && end <= this.length && fill is T) {
++      _fillRange(this, start, end, fill);
++    } else {
++      super.fillRange(start, end, fill);
+     }
+-    final result = new _GrowableList<T>._withData(list);
+-    result._setLength(length);
++  }
++
++  // DartForge: `ListBase.operator +`, with both copies at once.
++  List<T> operator +(List<T> other) {
++    if (!_isCoreList(other)) return super + other;
++    final int n = this.length;
++    final int m = other.length;
++    if (n + m == 0) return <T>[];
++    final result = new _GrowableList<T>(n + m);
++    if (n > 0) _copyRange(result, 0, this, 0, n);
++    if (m > 0) _copyRange(result, n, other, 0, m);
+     return result;
+   }
+ 
+@@ -315,10 +350,8 @@ class _GrowableList<T> extends ListBase<T> {
+           throw new ConcurrentModificationError(this);
+         }
+         this._setLength(newLen);
+-        final ListBase<T> iterableAsList = iterable as ListBase<T>;
+-        for (int i = 0; i < iterLen; i++) {
+-          this[len++] = iterableAsList[i];
+-        }
++        // DartForge: the elements at once (`array.dart`).
++        _copyRange(this, len, iterable, 0, iterLen);
+         return;
+       }
+     }

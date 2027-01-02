@@ -1,0 +1,539 @@
+diff --git a/corpus/native/957_numbers_out_of_their_box_once.dart b/corpus/native/957_numbers_out_of_their_box_once.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..f840a54cd392ef5d96002116e51b6f5c8b3b1ca0
+--- /dev/null
++++ b/corpus/native/957_numbers_out_of_their_box_once.dart
+@@ -0,0 +1,161 @@
++// N252: a value that is already out of its box is not taken out of it again. The
++// first time has to be on every path and to have succeeded, and a variable that
++// changed is another value.
++
++String cases(int? x) {
++  switch (x) {
++    case null:
++      return 'null';
++    case 1:
++      return 'one';
++    case 2 || 3:
++      return 'two or three';
++    case 4611686018427387904:
++      return '2^62';
++    case -9223372036854775808:
++      return 'smallest';
++    case > 100 && < 200:
++      return 'above 100: ${x + 1}';
++    default:
++      return 'other $x';
++  }
++}
++
++String doubles(double? x) => switch (x) {
++      null => 'null',
++      0.0 => 'zero ${1 / x}',
++      1.5 => '1.5',
++      > 10 => 'big ${x * 2}',
++      double.infinity => 'never',
++      _ => 'other $x',
++    };
++
++String bools(bool? b) => switch (b) { null => 'null', true => 'yes', false => 'no' };
++
++int depth = 0;
++bool fails(int k) => ++depth > k;
++
++// The first `case` may succeed without looking at the number.
++String guarded(Object? o) {
++  switch (o) {
++    case null || 7 when fails(2):
++      return 'guard';
++    case int v when fails(1) && v > 3:
++      return 'int $v';
++    case int v && (7 || 8):
++      return 'seven or eight $v';
++    case num n when n == 7:
++      return 'num $n';
++    case null:
++      return 'null';
++  }
++  return 'rest';
++}
++
++// A variable that changes between two uses.
++int changed(List<int?> xs) {
++  var s = 0;
++  int? x = xs[0];
++  for (var i = 0; i < xs.length; i++) {
++    if (x != null) s += x;
++    if (x != null && x > 2) {
++      s += x * 10;
++      x = xs[i];
++      if (x != null) s += x * 100;
++    }
++    x = xs[i];
++    if (x == 5) x = null;
++    if (x is int) s += x;
++  }
++  return s;
++}
++
++// Every attempt fails, each with its own error.
++String attempts(dynamic d) {
++  final log = <String>[];
++  try {
++    int a = d;
++    log.add('a $a');
++  } on TypeError {
++    log.add('no a');
++    try {
++      int b = d;
++      log.add('b $b');
++    } on TypeError {
++      log.add('no b');
++    }
++  }
++  try {
++    log.add('${(d as int) + 1}');
++    log.add('${(d as int) + 2}');
++  } on TypeError {
++    log.add('no cast');
++  } finally {
++    if (d is int) log.add('finally ${d + 3}');
++  }
++  return log.join(', ');
++}
++
++Future<int> suspended(int? x) async {
++  if (x == null) return -1;
++  var s = x + 1;
++  await null;
++  s += x * 2;
++  for (var i = 0; i < 2; i++) {
++    await Future<void>.value();
++    s += x;
++  }
++  return s;
++}
++
++Iterable<int> generated(int? x) sync* {
++  if (x == null) return;
++  yield x;
++  yield x + 1;
++  for (var i = 0; i < 2; i++) yield x * i;
++}
++
++int Function() closure(int? x) {
++  if (x == null) return () => 0;
++  final y = x + 1;
++  return () => x + y;
++}
++
++T twice<T extends num>(T? v) => v == null ? (0 as T) : (v + v) as T;
++
++int count(List<int?> xs) {
++  var s = 0;
++  for (var i = 0; i < xs.length; i++) {
++    switch (xs[i]) {
++      case null:
++        s += 1;
++      case 1:
++        s += 2;
++      case 2 || 3:
++        s += 3;
++      default:
++        s += 4;
++    }
++  }
++  return s;
++}
++
++Future<void> main() async {
++  for (final x in [null, 0, 1, 2, 3, 150, 100, 200, -5, 4611686018427387904, 4611686018427387905, -9223372036854775807 - 1]) {
++    print('$x: ${cases(x)}; ${attempts(x)}; ${await suspended(x)}; ${generated(x).toList()}; ${closure(x)()}');
++  }
++  for (final x in [null, 0.0, -0.0, 1.5, 11.0, double.infinity, double.nan, -3.25]) {
++    print('$x: ${doubles(x)}; ${attempts(x)}');
++  }
++  print([for (final b in [null, true, false]) bools(b)]);
++  print(attempts('text'));
++  for (final o in [null, 7, 8, 2, 7.0, 'x']) {
++    for (var k = 0; k < 4; k++) {
++      depth = k;
++      print('$o after $k: ${guarded(o)}, $depth');
++    }
++  }
++  print(changed([3, null, 5, 4, 7, 1]));
++  print([twice<int>(4), twice<double>(1.5), twice<int>(null), twice<num>(2)]);
++  print(count([for (var i = 0; i < 1000; i++) i % 5 == 0 ? null : i * 7 % 6]));
++}
+diff --git a/crates/emit_native/src/optimize/mod.rs b/crates/emit_native/src/optimize/mod.rs
+index 4ea8c013e7ec659391fc63301fab3ae35cfad44b..41716047423cb18997631155530871f8e97db939 100644
+--- a/crates/emit_native/src/optimize/mod.rs
++++ b/crates/emit_native/src/optimize/mod.rs
+@@ -39,6 +39,7 @@ mod physical_devirtualize;
+ #[cfg(test)]
+ mod pre_prune_tests;
+ pub(crate) mod primitive_clamp;
++mod repeated_unbox;
+ mod scalar_coalesce;
+ pub(crate) mod shared_exits;
+ mod string_lengths;
+@@ -374,6 +375,9 @@ pub fn optimize(module: &mut Module) {
+             false
+         });
+     }
++    in_parallel(&mut module.functions, &|f| {
++        repeated_unbox::rewrite(f, &do_not_throw) > 0
++    });
+     // Last: what it leaves is for LLVM, and no later pass has to keep `-0.0` apart.
+     in_parallel(&mut module.functions, &|f| conditional_sums::rewrite(f) > 0);
+     if module.arc_memory {
+diff --git a/crates/emit_native/src/optimize/repeated_unbox.rs b/crates/emit_native/src/optimize/repeated_unbox.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f2444fa930348e6d6d18d3b69c82ce50a1c8a87d
+--- /dev/null
++++ b/crates/emit_native/src/optimize/repeated_unbox.rs
+@@ -0,0 +1,148 @@
++//! A number leaves its box once: an [`Instruction::Unbox`] of a value that an
++//! earlier one already took out of its box is the result of the earlier one.
++//!
++//! The cases of `switch (x) { case 1: … case 2: … }` over an `int?`, and the
++//! uses of a value that a type test promoted, unbox the same value one after the
++//! other. LLVM keeps every one: the slow path of each is an opaque call, with a
++//! check of the pending exception after it.
++//!
++//! The earlier one has to come before on every path and to have succeeded: what
++//! counts is the block where its check goes on without an exception. A handler
++//! that unboxes the same value again still fails as the first time did. A box of
++//! a number never changes, so nothing between the two matters.
++
++use super::cfg::Cfg;
++use super::effects::{checks_all, is_check};
++use super::operands::replace;
++use super::simplify;
++use crate::hir::*;
++use std::collections::{HashMap, HashSet};
++
++type Key = (ValueId, Type);
++
++/// The value and the representation of a scalar unboxing.
++fn unboxed(inst: &Instruction) -> Option<Key> {
++    match inst {
++        Instruction::Unbox {
++            op: Operand::Val(v),
++            to: to @ (Type::I64 | Type::F64 | Type::I1),
++        } => Some((*v, *to)),
++        _ => None,
++    }
++}
++
++/// The unboxing that ends `b`, and the block where it succeeded: the tail of
++/// `FnBuilder::check_exception`.
++fn checked(b: &BasicBlock) -> Option<(Key, ValueId, BlockId)> {
++    let [
++        ..,
++        (value, unbox, _),
++        (pending, check, _),
++        (raised, compare, _),
++    ] = &b.instructions[..]
++    else {
++        return None;
++    };
++    let key = unboxed(unbox)?;
++    let Terminator::CondBranch {
++        cond,
++        then_block,
++        else_block,
++    } = &b.terminator
++    else {
++        return None;
++    };
++    (is_check(check)
++        && matches!(compare, Instruction::ICmp(ICmpOp::Ne, Operand::Val(v), Operand::Constant(Constant::Int(0))) if v == pending)
++        && *cond == Operand::Val(*raised)
++        && then_block != else_block)
++        .then_some((key, *value, *else_block))
++}
++
++/// Removes the repeated unboxings of `f`; how many.
++pub(super) fn rewrite(f: &mut Function, do_not_throw: &HashSet<String>) -> usize {
++    if f.debug_info.is_some() {
++        return 0;
++    }
++    let mut seen = HashSet::new();
++    let repeats = f
++        .blocks
++        .iter()
++        .flat_map(|b| &b.instructions)
++        .filter_map(|(_, i, _)| unboxed(i))
++        .any(|key| !seen.insert(key));
++    if !repeats {
++        return 0;
++    }
++    let (values, checks) = repeated(f, checks_all(f, do_not_throw));
++    if values.is_empty() {
++        return 0;
++    }
++    for b in &mut f.blocks {
++        b.instructions
++            .retain(|(v, _, _)| !values.contains_key(v) && !checks.contains(v));
++    }
++    replace(f, &|v| {
++        if checks.contains(&v) {
++            return Some(Operand::Constant(Constant::Int(0)));
++        }
++        values.get(&v).map(|&first| Operand::Val(first))
++    });
++    simplify::fold_constants(f);
++    simplify::remove_unreachable(f);
++    values.len()
++}
++
++/// The repeated unboxings with the earlier result of each, and the exception
++/// checks that were only for them (`every_check`: what may throw in the function
++/// is checked right after, so a check says nothing of an earlier instruction).
++fn repeated(f: &Function, every_check: bool) -> (HashMap<ValueId, ValueId>, HashSet<ValueId>) {
++    let cfg = Cfg::new(f);
++    let children = cfg.children();
++    let tails: Vec<_> = f.blocks.iter().map(checked).collect();
++    let mut values = HashMap::new();
++    let mut checks = HashSet::new();
++    // What is out of its box at the block of the walk down the dominator tree.
++    let mut available: HashMap<Key, ValueId> = HashMap::new();
++    enum Step {
++        Enter(usize),
++        Leave(Key),
++    }
++    let mut pending = vec![Step::Enter(0)];
++    while let Some(step) = pending.pop() {
++        let block = match step {
++            Step::Enter(block) => block,
++            Step::Leave(key) => {
++                available.remove(&key);
++                continue;
++            }
++        };
++        let b = &f.blocks[block];
++        if let [from] = cfg.predecessors[block][..]
++            && let Some((key, value, success)) = tails[from]
++            && success == b.id
++            && !values.contains_key(&value)
++            && !available.contains_key(&key)
++        {
++            available.insert(key, value);
++            pending.push(Step::Leave(key));
++        }
++        for (at, (id, inst, _)) in b.instructions.iter().enumerate() {
++            let Some(&first) = unboxed(inst).and_then(|key| available.get(&key)) else {
++                continue;
++            };
++            values.insert(*id, first);
++            if every_check
++                && let Some((check, next, _)) = b.instructions.get(at + 1)
++                && is_check(next)
++            {
++                checks.insert(*check);
++            }
++        }
++        pending.extend(children[block].iter().map(|&c| Step::Enter(c)));
++    }
++    (values, checks)
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/crates/emit_native/src/optimize/repeated_unbox/tests.rs b/crates/emit_native/src/optimize/repeated_unbox/tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..04c86d56543987162a06af1a6bef0ac5ec0f1ff4
+--- /dev/null
++++ b/crates/emit_native/src/optimize/repeated_unbox/tests.rs
+@@ -0,0 +1,178 @@
++//! Which unboxings are the result of an earlier one.
++use super::*;
++
++fn v(n: u32) -> Operand {
++    Operand::Val(ValueId(n))
++}
++
++fn when(cond: u32, then: u32, other: u32) -> Terminator {
++    Terminator::CondBranch {
++        cond: v(cond),
++        then_block: BlockId(then),
++        else_block: BlockId(other),
++    }
++}
++
++/// A block that unboxes `of` into `id`, checks it (`id + 1`, `id + 2`) and goes
++/// to `next`, or to `fail` with an exception.
++fn unbox(block: u32, id: u32, of: u32, to: Type, next: u32, fail: u32) -> BasicBlock {
++    let check = Instruction::CallRuntime {
++        name: "dartforge_exception_pending".into(),
++        args: vec![],
++        ret_ty: Type::I8,
++    };
++    let zero = Operand::Constant(Constant::Int(0));
++    BasicBlock {
++        id: BlockId(block),
++        instructions: vec![
++            (ValueId(id), Instruction::Unbox { op: v(of), to }, to),
++            (ValueId(id + 1), check, Type::I8),
++            (
++                ValueId(id + 2),
++                Instruction::ICmp(ICmpOp::Ne, v(id + 1), zero),
++                Type::I1,
++            ),
++        ],
++        terminator: when(id + 2, fail, next),
++    }
++}
++
++fn block(id: u32, terminator: Terminator) -> BasicBlock {
++    BasicBlock {
++        id: BlockId(id),
++        instructions: vec![],
++        terminator,
++    }
++}
++
++fn returns(id: u32, value: u32) -> BasicBlock {
++    block(id, Terminator::Return(Some(v(value))))
++}
++
++/// The parameters: two values in boxes (0 and 1) and a condition (2).
++fn function(blocks: Vec<BasicBlock>) -> Function {
++    let parameter = |n, t| (ValueId(n), format!("p{n}"), t);
++    Function {
++        symbol: "f".into(),
++        name: "f".into(),
++        params: vec![
++            parameter(0, Type::Ref),
++            parameter(1, Type::Ref),
++            parameter(2, Type::I1),
++        ],
++        return_ty: Type::I64,
++        blocks,
++        debug_info: None,
++    }
++}
++
++fn unboxings(f: &Function) -> usize {
++    f.blocks
++        .iter()
++        .flat_map(|b| &b.instructions)
++        .filter(|(_, i, _)| unboxed(i).is_some())
++        .count()
++}
++
++fn failed() -> BasicBlock {
++    block(
++        9,
++        Terminator::Return(Some(Operand::Constant(Constant::Int(0)))),
++    )
++}
++
++#[test]
++fn the_second_one_and_its_check_leave() {
++    let mut f = function(vec![
++        unbox(0, 10, 0, Type::I64, 1, 9),
++        unbox(1, 20, 0, Type::I64, 2, 9),
++        returns(2, 20),
++        failed(),
++    ]);
++    assert_eq!(rewrite(&mut f, &HashSet::new()), 1);
++    assert_eq!(unboxings(&f), 1);
++    let text = format!("{:?}", f.blocks);
++    assert_eq!(text.matches("exception_pending").count(), 1, "{text}");
++    let last = f.blocks.iter().find(|b| b.id == BlockId(2)).unwrap();
++    assert!(matches!(&last.terminator, Terminator::Return(Some(o)) if *o == v(10)));
++}
++
++#[test]
++fn another_value_or_representation_stays() {
++    for second in [
++        unbox(1, 20, 1, Type::I64, 2, 9),
++        unbox(1, 20, 0, Type::F64, 2, 9),
++    ] {
++        let mut f = function(vec![
++            unbox(0, 10, 0, Type::I64, 1, 9),
++            second,
++            returns(2, 20),
++            failed(),
++        ]);
++        assert_eq!(rewrite(&mut f, &HashSet::new()), 0);
++        assert_eq!(unboxings(&f), 2);
++    }
++}
++
++#[test]
++fn one_that_did_not_run_on_every_path_or_failed_does_not_count() {
++    // Only one side of a branch unboxes before the other use.
++    let mut f = function(vec![
++        block(0, when(2, 1, 2)),
++        unbox(1, 10, 0, Type::I64, 2, 9),
++        unbox(2, 20, 0, Type::I64, 3, 9),
++        returns(3, 20),
++        failed(),
++    ]);
++    assert_eq!(rewrite(&mut f, &HashSet::new()), 0);
++    // The handler of the exception unboxes the value again, and fails again.
++    let mut f = function(vec![
++        unbox(0, 10, 0, Type::I64, 1, 2),
++        returns(1, 10),
++        unbox(2, 20, 0, Type::I64, 3, 9),
++        returns(3, 20),
++        failed(),
++    ]);
++    assert_eq!(rewrite(&mut f, &HashSet::new()), 0);
++    assert_eq!(unboxings(&f), 2);
++}
++
++#[test]
++fn sides_of_a_branch_do_not_see_each_other() {
++    let mut f = function(vec![
++        block(0, when(2, 1, 3)),
++        unbox(1, 10, 0, Type::I64, 2, 9),
++        returns(2, 10),
++        unbox(3, 20, 0, Type::I64, 4, 9),
++        unbox(4, 30, 0, Type::I64, 5, 9),
++        returns(5, 30),
++        failed(),
++    ]);
++    assert_eq!(rewrite(&mut f, &HashSet::new()), 1);
++    assert_eq!(unboxings(&f), 2);
++    let last = f.blocks.iter().find(|b| b.id == BlockId(5)).unwrap();
++    assert!(matches!(&last.terminator, Terminator::Return(Some(o)) if *o == v(20)));
++}
++
++/// What a call left pending is still seen where no check follows the call.
++#[test]
++fn a_check_that_may_be_of_an_earlier_call_stays() {
++    let call = Instruction::CallStatic {
++        symbol: "g".into(),
++        args: vec![],
++        ret_ty: Type::Void,
++    };
++    let mut second = unbox(1, 20, 0, Type::I64, 2, 9);
++    second
++        .instructions
++        .insert(0, (ValueId(40), call, Type::Void));
++    let mut f = function(vec![
++        unbox(0, 10, 0, Type::I64, 1, 9),
++        second,
++        returns(2, 20),
++        failed(),
++    ]);
++    assert_eq!(rewrite(&mut f, &HashSet::new()), 1);
++    let text = format!("{:?}", f.blocks);
++    assert_eq!(text.matches("exception_pending").count(), 2, "{text}");
++}
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index df1df1887ed7d67df41d74aa83882685ad2ed4f0..218c804533e094a6c69a16b764995fbe1ec04c85 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -134,6 +134,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N237 `case` com texto constante | feito | Desempenho: `case 'texto'` ia pelo `==` geral de dois objetos. Usa agora a comparação da expressão `s == 'texto'`: identidade, comprimento, hash e só então as unidades, lidas de oito em oito bytes. Um laço sobre uma lista de textos cujo corpo só os compara entra na versão rápida. Caso: `corpus/native` 951. |
+ | N245 padrão sobre valor promovido a número | feito | Desempenho: em `case int v && > 5` sobre um `Object?`, o valor de `> 5` já é um `int`, mas continuava na caixa, e o operador era achado por despacho dinâmico. O valor sai agora da caixa quando o tipo casado do padrão, que a inferência registra com a promoção, é `int` ou `double` e o outro lado é um número. Um `||`, uma constante ou um padrão sem tipo não promove nada, e o operador de uma classe do programa continua a ser chamado. Caso: `corpus/native` 954. |
+ | N240 soma condicional de `double` | feito | Desempenho: em `if (c) s += v`, com `s` e `v` do tipo `double`, o LLVM troca o desvio por uma seleção entre `s + v` e `s`, e a cadeia do laço fica com uma soma e uma seleção por elemento. A soma sai agora do desvio, sobre `v` ou `-0.0` (`0.0` na subtração), e a seleção deixa a cadeia. Só quando o desvio não faz mais nada, e só quando `s` vem de constantes e contas: um NaN sinalizador lido de bytes perderia os seus bits na soma com zero. Caso: `corpus/native` 952; testes em `optimize/conditional_sums`. |
++| N252 número tirado da caixa mais de uma vez | feito | Desempenho: cada `case` de um `switch` sobre `int?` tirava de novo o mesmo número da caixa, com uma conferência de exceção depois, e o LLVM não junta as leituras porque o caminho lento é uma chamada. O otimizador usa agora o resultado da primeira, quando ela vem antes em todos os caminhos e deu certo; um tratador de exceção que tenta de novo falha de novo. Caso: `corpus/native` 957; testes em `optimize/repeated_unbox`. |
+ | N183 atribuição a setter estático de extensão | feito | Queda em programa válido: em `E.x = v`, com `x` setter estático da extensão `E`, o valor ia ao setter sem a conversão para o tipo do parâmetro, e `E.x += 1` era recusado (`read without a static getter`). A atribuição usa agora o mesmo caminho da feita sem o nome da extensão. Caso: `corpus/js` 822. |
+ | N184 `+` com texto à direita | feito | Queda em programa válido: `a + 'x'` com `a` do tipo `dynamic`, ou de uma classe com o seu `operator +`, era tratado como junção de textos pelo tipo do lado direito, e o programa abortava em `dartforge_string_concat`. Decide o tipo da esquerda. Um valor conhecido lido como `dynamic` (`(1 as dynamic) + 'x'`) também ia ao operador sem a conferência do argumento. Casos: `corpus/native` 324 e 823. |
+ | N185 `for` com padrão tinha uma só variável | feito | Resultado errado sem aviso: em `for (var (i, n) = (0, 3); i < n; i++)`, a closure criada no corpo via a variável da última volta, no comando e em literais de coleção. Cada volta ganha as suas variáveis, como no `for` comum. Caso: `corpus/js` 824. |

@@ -1,0 +1,1066 @@
+diff --git a/crates/emit_native/src/derived.rs b/crates/emit_native/src/derived.rs
+index 483dc032fb2db7d9487465843fb6a8a2a8a6bc03..daa8a00b812b738da89f04fdda9c40d44685facc 100644
+--- a/crates/emit_native/src/derived.rs
++++ b/crates/emit_native/src/derived.rs
+@@ -343,9 +343,9 @@ pub(crate) struct Lasting {
+     /// The loops that contain each block.
+     around: Vec<Vec<usize>>,
+     /// What each loop gives to the code after it ([`Self::counted`]) and where it
+-    /// ends ([`Self::exits`]), once asked.
++    /// ends ([`Self::ends`]), once asked.
+     counted: FxHashMap<usize, Rc<(bool, Vec<ValueId>)>>,
+-    exits: FxHashMap<usize, Rc<Exits>>,
++    exits: FxHashMap<usize, Exits>,
+     /// A cycle that is no natural loop.
+     irreducible: bool,
+     /// The addresses of the function and their owners ([`owners`]).
+@@ -373,6 +373,9 @@ pub(crate) struct Lasting {
+     fates: FxHashMap<Option<Vec<ValueId>>, FxHashMap<Node, Option<bool>>>,
+     /// Whether a path forwards from each block goes through a collection.
+     ahead: Vec<bool>,
++    /// The [`Groups`] of the values of each largest loop, by its header, for the
++    /// objects of a read.
++    groups: FxHashMap<(Vec<ValueId>, usize), Groups>,
+ }
+ 
+ /// A value, and whether it may be that of an object of another turn of a loop.
+@@ -391,12 +394,17 @@ struct Exits {
+     collecting: Vec<bool>,
+     /// Whether every path to that block comes from inside the loop.
+     entered: Vec<bool>,
+-    /// Which of them come before each block of the largest loop around it, or
+-    /// before every block when the function has another kind of cycle.
+-    before: FxHashMap<usize, Vec<usize>>,
+-    /// Which of them come before the blocks where that loop ends, by the place in
+-    /// the order: no path from there comes back.
+-    beyond: Arms,
++    /// The paths from each of them, once they were followed to the end.
++    after: Vec<Option<After>>,
++}
++
++/// The blocks after an exit of a loop.
++struct After {
++    /// Those of the largest loop around it, or all of them when the function has
++    /// another kind of cycle.
++    inside: FxHashSet<usize>,
++    /// The first ones after that loop: no path from there comes back.
++    beyond: Vec<usize>,
+ }
+ 
+ /// The paths of a function that only go forwards and stop at every effect but the
+@@ -496,12 +504,43 @@ struct Parts {
+     limit: usize,
+ }
+ 
+-/// What a number of a loop reaches: the values defined in the largest loop around
+-/// it, the first ones after that loop, and whether the function returns one of
+-/// them or one that it chose.
++/// The values of a largest loop, by those that reach each other: a sum that goes
++/// round it through every loop inside is one group, looked at once.
++#[derive(Default)]
++struct Groups {
++    of: FxHashMap<Node, usize>,
++    all: Vec<Group>,
++    /// The groups with a use in each block of the largest loop.
++    used_in: FxHashMap<usize, Vec<usize>>,
++}
++
++/// What the values of a group find, by themselves.
++#[derive(Default)]
++struct Group {
++    /// One of them has a use that no pin helps.
++    fails: bool,
++    returned: bool,
++    /// The blocks where a collection finds the object without a root while one of
++    /// them lives, or before what a branch on it decides.
++    gone: FxHashSet<usize>,
++    /// The branches whose collections are those of [`Parts`], and whether the
++    /// value may be that of another turn.
++    branches: Vec<(Rc<Decided>, bool)>,
++    /// How many blocks of the largest loop use them, and the blocks after it.
++    used: usize,
++    beyond: Vec<usize>,
++    /// The groups of what is computed from them, and the values defined after the
++    /// largest loop.
++    next: FxHashSet<usize>,
++    values: Vec<ValueId>,
++}
++
++/// What a number of a loop reaches: the groups, the blocks and the values after the
++/// largest loop, and whether the function returns one of them or one that it chose.
+ struct Reached {
+-    values: FxHashSet<ValueId>,
+-    beyond: Vec<ValueId>,
++    groups: FxHashSet<usize>,
++    beyond: Vec<usize>,
++    values: Vec<ValueId>,
+     returned: bool,
+ }
+ 
+@@ -513,16 +552,9 @@ struct Question {
+     /// that of another object. A value goes from one turn to the next through a
+     /// `phi` of the header, and no root counts for it from there on.
+     remade: FxHashSet<usize>,
+-    /// Where a collection counts.
+-    place: Place,
+-}
+-
+-#[derive(Clone, Copy, PartialEq)]
+-enum Place {
+-    Everywhere,
+-    Loop(usize),
+-    /// No collection counts, only the uses that no pin before them helps.
+-    Nowhere,
++    /// Whether the collections count, or only the uses that no pin before them
++    /// helps.
++    collections: bool,
+ }
+ 
+ /// A collection point: a block and an instruction of it, or the end of the block.
+@@ -635,6 +667,7 @@ impl Lasting {
+             gone: FxHashMap::default(),
+             fates: FxHashMap::default(),
+             ahead,
++            groups: FxHashMap::default(),
+         }
+     }
+ 
+@@ -668,7 +701,7 @@ impl Lasting {
+         roots: Option<&Roots>,
+         v: ValueId,
+     ) -> (Pins, bool) {
+-        let mut asked = self.question(f, types, v);
++        let asked = self.question(f, types, v);
+         if let Some(returned) = self.fate(f, roots, &asked, (v, self.irreducible)) {
+             return (Pins::None, returned);
+         }
+@@ -677,9 +710,8 @@ impl Lasting {
+         let mut around = self.around[home].clone();
+         around.sort_by_key(|l| (std::cmp::Reverse(self.loops[*l].blocks.len()), *l));
+         for l in around {
+-            asked.place = Place::Loop(l);
+             if let Some(reached) = self.reaches(f, roots, &asked, v, l)
+-                && let Some(blocks) = self.ends(f, l, home, &reached)
++                && let Some(blocks) = self.ends(f, &asked, l, home, &reached)
+             {
+                 return (Pins::After(blocks), reached.returned);
+             }
+@@ -693,38 +725,87 @@ impl Lasting {
+     fn ends(
+         &mut self,
+         f: &Function,
++        asked: &Question,
+         l: usize,
+         home: usize,
+         reached: &Reached,
+     ) -> Option<Vec<usize>> {
+-        let exits = self.exits(l);
++        let mut exits = match self.exits.remove(&l) {
++            Some(known) => known,
++            None => self.exits_of(l),
++        };
++        let collecting = || (0..exits.blocks.len()).filter(|k| exits.collecting[*k]);
+         // The exits with a use of the value after them.
+-        let mut used = BTreeSet::new();
++        let mut used: BTreeSet<usize> = BTreeSet::new();
+         if reached.returned {
+-            used.extend(0..exits.blocks.len());
++            used.extend(collecting());
+         } else {
+-            let mut beyond = Vec::new();
+-            for v in &reached.values {
+-                for b in self.used_in(*v) {
+-                    step(1);
+-                    match exits.before.get(&b) {
+-                        Some(before) => used.extend(before),
+-                        None if self.loops[l].blocks.contains(&b) => {}
+-                        None => beyond.push(b),
++            let mut beyond = Arms::new();
++            for k in collecting().collect::<Vec<_>>() {
++                if self.used_after(l, &mut exits, k, asked, reached) {
++                    used.insert(k);
++                } else if let Some(after) = &exits.after[k] {
++                    for b in &after.beyond {
++                        beyond.entry(self.order[*b]).or_default().insert(k);
+                     }
+                 }
+             }
+-            self.used_beyond(f, &exits, beyond, &reached.beyond, &mut used);
++            self.used_beyond(f, beyond, reached, &mut used);
+         }
+         let mut pinned = Vec::new();
+-        for k in used.into_iter().filter(|k| exits.collecting[*k]) {
++        let mut kept = true;
++        for k in used {
+             let exit = exits.blocks[k];
+-            if !exits.entered[k] || !self.tree.dominates(home, exit) {
+-                return None;
+-            }
++            kept &= exits.entered[k] && self.tree.dominates(home, exit);
+             pinned.push(exit);
+         }
+-        (!pinned.is_empty()).then_some(pinned)
++        self.exits.insert(l, exits);
++        (kept && !pinned.is_empty()).then_some(pinned)
++    }
++
++    /// Whether a path from exit `k` of loop `l` finds a use of what was `reached`
++    /// before the end of the largest loop. A path stops at the first one; with
++    /// none, all of them were followed, and `exits` keeps their blocks.
++    fn used_after(
++        &self,
++        l: usize,
++        exits: &mut Exits,
++        k: usize,
++        asked: &Question,
++        reached: &Reached,
++    ) -> bool {
++        let largest = self.largest(l);
++        let groups = &self.groups[&self.key(asked, l)];
++        let uses = |b: &usize| {
++            step(1);
++            let of = groups.used_in.get(b).into_iter().flatten();
++            of.into_iter().any(|g| reached.groups.contains(g))
++        };
++        if let Some(after) = &exits.after[k] {
++            return after.inside.iter().any(uses);
++        }
++        let inside = &self.loops[l].blocks;
++        let mut after = After {
++            inside: FxHashSet::default(),
++            beyond: Vec::new(),
++        };
++        let mut pending = vec![exits.blocks[k]];
++        while let Some(b) = pending.pop() {
++            step(1);
++            if inside.contains(&b) {
++                continue;
++            }
++            if largest.as_ref().is_some_and(|l| !l.contains(&b)) {
++                after.beyond.push(b);
++            } else if after.inside.insert(b) {
++                if uses(&b) {
++                    return true;
++                }
++                pending.extend(self.cfg.successors[b].iter().copied());
++            }
++        }
++        exits.after[k] = Some(after);
++        false
+     }
+ 
+     /// The blocks that read `v`, with those of its `phi`s.
+@@ -736,35 +817,41 @@ impl Lasting {
+             .collect()
+     }
+ 
+-    /// Adds to `used` the exits with a path to one of the `blocks`, or to a use of
+-    /// one of the `values` or of what is computed from them: all after the largest
+-    /// loop. The blocks are taken in order, each with the exits before it, until
+-    /// what is left says nothing more.
++    /// Adds to `used` the exits with a path to a use of what was `reached`, or of what
++    /// is computed from it, after the largest loop: `waiting` has the blocks where
++    /// the paths leave it, each with its exits. The blocks are taken in order, each
++    /// with the exits before it, until what is left says nothing more. The exits
++    /// without a collection, or with a use already found, do not wait: what is left
++    /// may come after one of those alone. So only a block that dominates some of it
++    /// says that its exits come before that, and a value defined where no path went
++    /// is still followed at the end, since what is computed from it may be used on
++    /// another path.
+     fn used_beyond(
+         &mut self,
+         f: &Function,
+-        exits: &Exits,
+-        mut blocks: Vec<usize>,
+-        values: &[ValueId],
++        mut waiting: Arms,
++        reached: &Reached,
+         used: &mut BTreeSet<usize>,
+     ) {
+         let nowhere = Question::nowhere();
+-        let mut waiting = exits.beyond.clone();
+         // How many blocks wait with each exit.
+-        let mut live = vec![0_usize; exits.blocks.len()];
++        let mut live: FxHashMap<usize, usize> = FxHashMap::default();
+         for k in waiting.values().flatten() {
+             step(1);
+-            live[*k] += 1;
++            *live.entry(*k).or_default() += 1;
+         }
+-        let mut open: BTreeSet<usize> = (0..live.len())
+-            .filter(|k| exits.collecting[*k] && live[*k] > 0 && !used.contains(k))
+-            .collect();
++        let mut open: BTreeSet<usize> = live.keys().copied().collect();
++        // Those with no path left to follow, and no use found so far.
++        let mut followed: Vec<usize> = Vec::new();
++        let mut ended = false;
+         let mut before: FxHashMap<usize, BTreeSet<usize>> = FxHashMap::default();
+-        // The uses in blocks still to come, and the values with uses defined there.
+-        let mut marked: FxHashSet<usize> = FxHashSet::default();
+-        let mut later: FxHashMap<usize, Vec<ValueId>> = FxHashMap::default();
+-        let mut seen: FxHashSet<ValueId> = values.iter().copied().collect();
++        // The uses in blocks still to come, and the values with uses defined there, by
++        // the number of the block in the dominator tree.
++        let mut marked: BTreeSet<usize> = BTreeSet::new();
++        let mut later: BTreeMap<usize, Vec<ValueId>> = BTreeMap::new();
++        let mut seen: FxHashSet<ValueId> = reached.values.iter().copied().collect();
+         let mut values: Vec<ValueId> = seen.iter().copied().collect();
++        let mut blocks = reached.beyond.clone();
+         loop {
+             while let Some(v) = values.pop() {
+                 step(1);
+@@ -772,12 +859,13 @@ impl Lasting {
+                     continue;
+                 }
+                 let home = self.definition[&v].0;
+-                if !before.contains_key(&home) {
+-                    later.entry(home).or_default().push(v);
++                if !ended && !before.contains_key(&home) {
++                    let number = self.tree.span[home].0;
++                    later.entry(number).or_default().push(v);
+                     continue;
+                 }
+                 blocks.extend(self.used_in(v));
+-                let (_, made) = (self.look(f, None, &nowhere, (v, false)))
++                let (_, made) = (self.look(f, &nowhere, (v, false)))
+                     .expect("a value that goes on has no use that needs the pin");
+                 values.extend(made.into_iter().map(|(x, _)| x).filter(|x| seen.insert(*x)));
+             }
+@@ -786,41 +874,56 @@ impl Lasting {
+                 match before.get(&b) {
+                     Some(k) => used.extend(k),
+                     None => {
+-                        marked.insert(b);
++                        marked.insert(self.tree.span[b].0);
+                     }
+                 }
+             }
+-            open.retain(|k| live[*k] > 0 && !used.contains(k));
+-            if open.is_empty() || marked.is_empty() && later.is_empty() {
++            open.retain(|k| {
++                let lives = live[k] > 0;
++                if !lives && !used.contains(k) {
++                    followed.push(*k);
++                }
++                lives && !used.contains(k)
++            });
++            if ended || marked.is_empty() && later.is_empty() {
+                 return;
+             }
+-            let Some((at, arms)) = waiting.pop_first() else {
+-                return;
+-            };
+-            if waiting.is_empty() {
+-                // Every path to what is left goes through here.
+-                used.extend(arms);
+-                return;
++            if open.is_empty() {
++                followed.retain(|k| !used.contains(k));
++                if followed.is_empty() || later.is_empty() {
++                    return;
++                }
++                ended = true;
++                values.extend(std::mem::take(&mut later).into_values().flatten());
++                continue;
+             }
++            let (at, arms) = waiting.pop_first().expect("an exit waits");
+             let b = self.cfg.rpo[at];
++            let (number, end) = self.tree.span[b];
++            if marked.range(number..end).next().is_some()
++                || later.range(number..end).next().is_some()
++            {
++                // Every path to one of those goes through here.
++                used.extend(&arms);
++            }
+             for &s in &self.cfg.successors[b] {
+                 if self.order[s] > at {
+                     let next = waiting.entry(self.order[s]).or_default();
+                     for k in &arms {
+                         step(1);
+-                        live[*k] += next.insert(*k) as usize;
++                        if next.insert(*k) {
++                            *live.entry(*k).or_default() += 1;
++                        }
+                     }
+                 }
+             }
+             for k in &arms {
+                 step(1);
+-                live[*k] -= 1;
+-            }
+-            if marked.remove(&b) {
+-                used.extend(&arms);
++                *live.get_mut(k).expect("counted when it came") -= 1;
+             }
++            marked.remove(&number);
+             before.insert(b, arms);
+-            values.extend(later.remove(&b).into_iter().flatten());
++            values.extend(later.remove(&number).into_iter().flatten());
+         }
+     }
+ 
+@@ -834,52 +937,56 @@ impl Lasting {
+             .cloned()
+     }
+ 
+-    fn exits(&mut self, l: usize) -> Rc<Exits> {
+-        if let Some(known) = self.exits.get(&l) {
+-            return known.clone();
+-        }
++    /// Where loop `l` ends.
++    fn exits_of(&self, l: usize) -> Exits {
+         let inside = &self.loops[l].blocks;
+         let largest = self.largest(l);
+-        let ends: BTreeSet<usize> = (inside.iter())
++        step(inside.len());
++        let blocks: BTreeSet<usize> = (inside.iter())
+             .flat_map(|b| &self.cfg.successors[*b])
+             .copied()
+             .filter(|b| !inside.contains(b))
+             .collect();
+-        let mut found = Exits {
+-            blocks: ends.iter().copied().collect(),
+-            collecting: Vec::new(),
+-            entered: Vec::new(),
+-            before: FxHashMap::default(),
+-            beyond: Arms::new(),
+-        };
+-        for (k, exit) in ends.into_iter().enumerate() {
++        let collects = |exit: &usize| {
+             let mut after = FxHashSet::default();
+-            let mut pending = vec![exit];
+-            let mut collecting = false;
++            let mut pending = vec![*exit];
+             while let Some(b) = pending.pop() {
+                 step(1);
+-                if inside.contains(&b) {
++                if inside.contains(&b) || !after.insert(b) {
+                     continue;
+                 }
+                 if largest.as_ref().is_some_and(|l| !l.contains(&b)) {
+-                    collecting |= self.ahead[b];
+-                    let before = found.beyond.entry(self.order[b]).or_default();
+-                    before.insert(k);
+-                } else if after.insert(b) {
+-                    collecting |= !self.collections[b].is_empty();
++                    if self.ahead[b] {
++                        return true;
++                    }
++                } else if !self.collections[b].is_empty() {
++                    return true;
++                } else {
+                     pending.extend(self.cfg.successors[b].iter().copied());
+                 }
+             }
+-            for b in after {
+-                found.before.entry(b).or_default().push(k);
+-            }
+-            let entered = (self.cfg.predecessors[exit].iter()).all(|p| inside.contains(p));
+-            found.entered.push(entered);
+-            found.collecting.push(collecting);
++            false
++        };
++        let entered = |exit: &usize| {
++            self.cfg.predecessors[*exit]
++                .iter()
++                .all(|p| inside.contains(p))
++        };
++        Exits {
++            collecting: blocks.iter().map(collects).collect(),
++            entered: blocks.iter().map(entered).collect(),
++            after: blocks.iter().map(|_| None).collect(),
++            blocks: blocks.into_iter().collect(),
+         }
+-        let found = Rc::new(found);
+-        self.exits.insert(l, found.clone());
+-        found
++    }
++
++    /// The groups of loop `l` for the question `asked`.
++    fn key(&self, asked: &Question, l: usize) -> (Vec<ValueId>, usize) {
++        let around = self.around[self.loops[l].header].iter();
++        let largest = (around.map(|l| &self.loops[*l]))
++            .max_by_key(|l| l.blocks.len())
++            .filter(|_| !self.irreducible);
++        (asked.objects.clone(), largest.map_or(NONE, |l| l.header))
+     }
+ 
+     /// The question about the read `v`, for the collections of the whole function.
+@@ -893,7 +1000,7 @@ impl Lasting {
+         Question {
+             objects,
+             remade,
+-            place: Place::Everywhere,
++            collections: true,
+         }
+     }
+ 
+@@ -908,71 +1015,114 @@ impl Lasting {
+         asked: &Question,
+         start: Node,
+     ) -> Option<bool> {
+-        /// A value on the way to the one in hand.
+-        struct Open {
+-            node: Node,
+-            /// The number of the first value it reaches among those with no answer.
+-            low: usize,
+-            made: Vec<Node>,
+-            returned: bool,
+-        }
+-        let of = (asked.place != Place::Nowhere).then(|| asked.objects.clone());
++        let of = asked.collections.then(|| asked.objects.clone());
+         let mut known = self.fates.remove(&of).unwrap_or_default();
+-        let mut number: FxHashMap<Node, usize> = FxHashMap::default();
+-        let mut unanswered: Vec<Node> = Vec::new();
+-        let mut way: Vec<Open> = Vec::new();
+-        let mut next = Some(start).filter(|n| !known.contains_key(n));
+-        while next.is_some() || !way.is_empty() {
+-            if let Some(node) = next.take() {
+-                let Some((returned, made)) = self.look(f, roots, asked, node) else {
+-                    // Every value without an answer reaches this one.
+-                    known.insert(node, None);
+-                    known.extend(unanswered.drain(..).map(|n| (n, None)));
+-                    break;
+-                };
+-                let low = number.len();
+-                number.insert(node, low);
+-                unanswered.push(node);
+-                way.push(Open {
+-                    node,
+-                    low,
+-                    made,
+-                    returned,
+-                });
+-            }
+-            let last = way.last_mut().expect("a value is in hand");
+-            if let Some(x) = last.made.pop() {
+-                step(1);
+-                match (known.get(&x), number.get(&x)) {
+-                    (Some(Some(returned)), _) => last.returned |= returned,
+-                    (Some(None), _) => {
+-                        known.extend(unanswered.drain(..).map(|n| (n, None)));
+-                        break;
++        if !known.contains_key(&start) {
++            let mut alone: FxHashMap<Node, (bool, Vec<Node>)> = FxHashMap::default();
++            let (groups, fail) = components(start, &mut |node| {
++                let (returned, mut made) = self.look(f, asked, node)?;
++                if asked.collections {
++                    let (gone, branches) = self.gone_at(f, roots, asked, node);
++                    let gone_in = |(d, old): &(Rc<Decided>, bool)| {
++                        self.gone_under(f, roots, d, &asked.objects, *old, None)
++                    };
++                    if !gone.is_empty() || branches.iter().any(gone_in) {
++                        return None;
+                     }
+-                    (None, Some(n)) => last.low = last.low.min(*n),
+-                    (None, None) => next = Some(x),
+                 }
+-                continue;
+-            }
+-            let done = way.pop().expect("a value is in hand");
+-            if done.low == number[&done.node] {
+-                while let Some(n) = unanswered.pop() {
+-                    known.insert(n, Some(done.returned));
+-                    if n == done.node {
+-                        break;
+-                    }
++                if made.iter().any(|x| known.get(x) == Some(&None)) {
++                    return None;
+                 }
++                alone.insert(node, (returned, made.clone()));
++                made.retain(|x| !known.contains_key(x));
++                Some(made)
++            });
++            for group in groups {
++                let returned = group.iter().any(|n| {
++                    let (returned, made) = &alone[n];
++                    *returned || made.iter().any(|x| known.get(x) == Some(&Some(true)))
++                });
++                known.extend(group.into_iter().map(|n| (n, Some(returned))));
+             }
+-            if let Some(before) = way.last_mut() {
+-                before.low = before.low.min(done.low);
+-                before.returned |= done.returned;
+-            }
++            known.extend(fail.into_iter().map(|n| (n, None)));
+         }
+         let found = known[&start];
+         self.fates.insert(of, known);
+         found
+     }
+ 
++    /// The group of the value `start` of loop `l`.
++    fn group(
++        &mut self,
++        f: &Function,
++        roots: Option<&Roots>,
++        asked: &Question,
++        start: Node,
++        l: usize,
++    ) -> usize {
++        let key = self.key(asked, l);
++        let mut groups = self.groups.remove(&key).unwrap_or_default();
++        if !groups.of.contains_key(&start) {
++            let largest = self.largest(l);
++            let outside = |b: &usize| largest.as_ref().is_some_and(|l| !l.contains(b));
++            let nowhere = Question::nowhere();
++            let mut alone: FxHashMap<Node, (Group, Vec<usize>, Vec<Node>)> = FxHashMap::default();
++            let (closed, _) = components(start, &mut |node| {
++                let mut found = Group::default();
++                let mut blocks = Vec::new();
++                let mut made = Vec::new();
++                if outside(&self.definition[&node.0].0) {
++                    // No collection of the loop comes after it.
++                    let fate = self.fate(f, roots, &nowhere, (node.0, false));
++                    found.fails = fate.is_none();
++                    found.returned = fate == Some(true);
++                    found.values.push(node.0);
++                } else if let Some((returned, next)) = self.look(f, asked, node) {
++                    found.returned = returned;
++                    let (gone, branches) = self.gone_at(f, roots, asked, node);
++                    found.gone.extend(gone);
++                    found.branches = branches;
++                    (found.beyond, blocks) = self.used_in(node.0).into_iter().partition(outside);
++                    made = next;
++                } else {
++                    found.fails = true;
++                }
++                let mut next = made.clone();
++                next.retain(|x| !groups.of.contains_key(x));
++                alone.insert(node, (found, blocks, made));
++                Some(next)
++            });
++            for nodes in closed {
++                let g = groups.all.len();
++                let mut group = Group::default();
++                let mut blocks = FxHashSet::default();
++                for n in &nodes {
++                    let (one, used, made) = alone.remove(n).expect("each value has one group");
++                    group.fails |= one.fails;
++                    group.returned |= one.returned;
++                    group.gone.extend(one.gone);
++                    group.branches.extend(one.branches);
++                    group.beyond.extend(one.beyond);
++                    group.values.extend(one.values);
++                    blocks.extend(used);
++                    // Those of the same group have none yet.
++                    group
++                        .next
++                        .extend(made.iter().filter_map(|x| groups.of.get(x)));
++                }
++                group.used = blocks.len();
++                for b in blocks {
++                    groups.used_in.entry(b).or_default().push(g);
++                }
++                groups.of.extend(nodes.into_iter().map(|n| (n, g)));
++                groups.all.push(group);
++            }
++        }
++        let found = groups.of[&start];
++        self.groups.insert(key, groups);
++        found
++    }
++
+     /// What the read `v` of loop `l` reaches, for the collections of that loop;
+     /// `None` as in [`Self::fate`].
+     fn reaches(
+@@ -983,70 +1133,80 @@ impl Lasting {
+         v: ValueId,
+         l: usize,
+     ) -> Option<Reached> {
+-        let largest = self.largest(l);
+-        let nowhere = Question::nowhere();
+-        let mut beyond = Vec::new();
+-        let mut returned = false;
+-        let mut pending = vec![(v, self.irreducible)];
+-        let mut seen: FxHashSet<Node> = pending.iter().copied().collect();
+-        let mut values = FxHashSet::default();
+-        while let Some((v, old)) = pending.pop() {
+-            let home = self.definition[&v].0;
+-            if largest.as_ref().is_some_and(|l| !l.contains(&home)) {
+-                // No collection of the loop comes after it.
+-                returned |= self.fate(f, roots, &nowhere, (v, false))?;
+-                beyond.push(v);
+-                continue;
+-            }
+-            values.insert(v);
+-            let (returns, made) = self.look(f, roots, asked, (v, old))?;
+-            returned |= returns;
+-            for (x, old) in made {
+-                if !seen.contains(&(x, true)) && seen.insert((x, old)) {
+-                    pending.push((x, old));
+-                }
++        let start = self.group(f, roots, asked, (v, self.irreducible), l);
++        let key = self.key(asked, l);
++        let groups = self.groups.remove(&key).expect("the read has a group");
++        let found = self.reaches_in(f, roots, asked, &groups, start, l);
++        self.groups.insert(key, groups);
++        found
++    }
++
++    fn reaches_in(
++        &mut self,
++        f: &Function,
++        roots: Option<&Roots>,
++        asked: &Question,
++        groups: &Groups,
++        start: usize,
++        l: usize,
++    ) -> Option<Reached> {
++        let place = self.loops[l].blocks.clone();
++        let mut found = Reached {
++            groups: FxHashSet::from_iter([start]),
++            beyond: Vec::new(),
++            values: Vec::new(),
++            returned: false,
++        };
++        let mut pending = vec![start];
++        while let Some(g) = pending.pop() {
++            let group = &groups.all[g];
++            step(1 + group.branches.len());
++            // The smaller of the two in the other one, up to the first in both.
++            let (few, many) = match place.len() < group.gone.len() {
++                true => (&*place, &group.gone),
++                false => (&group.gone, &*place),
++            };
++            let gone = few.iter().inspect(|_| step(1)).any(|b| many.contains(b));
++            let gone_in = |(d, old): &(Rc<Decided>, bool)| {
++                self.gone_under(f, roots, d, &asked.objects, *old, Some(l))
++            };
++            if group.fails || gone || group.branches.iter().any(gone_in) {
++                return None;
+             }
++            found.returned |= group.returned;
++            found.beyond.extend(&group.beyond);
++            found.values.extend(&group.values);
++            step(group.next.len() + group.beyond.len() + group.values.len());
++            pending.extend(group.next.iter().filter(|g| found.groups.insert(**g)));
+         }
+-        Some(Reached {
+-            values,
+-            beyond,
+-            returned,
+-        })
++        Some(found)
++    }
++
++    /// Whether a collection at `p` finds one of `objects` without a root.
++    fn unrooted(
++        &self,
++        f: &Function,
++        roots: Option<&Roots>,
++        objects: &[ValueId],
++        p: &Point,
++    ) -> bool {
++        let block = &f.blocks[p.0];
++        let live = roots.and_then(|r| match block.instructions.get(p.1) {
++            Some((inst, _, _)) => r.live_at.get(inst),
++            None => r.live_at_end.get(&block.id),
++        });
++        objects.is_empty() || !live.is_some_and(|l| objects.iter().all(|o| l.contains(o)))
+     }
+ 
+     /// What `v` alone gives: whether the function returns it or a value that it
+-    /// chose, and the values computed from it; `None` as in [`Self::fate`].
++    /// chose, and the values computed from it; `None` for a use that no pin before
++    /// the collections helps.
+     fn look(
+         &mut self,
+         f: &Function,
+-        roots: Option<&Roots>,
+         asked: &Question,
+         (v, old): Node,
+     ) -> Option<(bool, Vec<Node>)> {
+-        let objects = &asked.objects;
+-        let rooted = |(b, k): Point| {
+-            let block = &f.blocks[b];
+-            let live = roots.and_then(|r| match block.instructions.get(k) {
+-                Some((inst, _, _)) => r.live_at.get(inst),
+-                None => r.live_at_end.get(&block.id),
+-            });
+-            !objects.is_empty() && live.is_some_and(|l| objects.iter().all(|o| l.contains(o)))
+-        };
+-        let (within, place) = match asked.place {
+-            Place::Loop(l) => (Some(l), Some(self.loops[l].blocks.clone())),
+-            _ => (None, None),
+-        };
+-        let anywhere = asked.place != Place::Nowhere;
+-        let gone = |p: &Point| {
+-            anywhere && place.as_ref().is_none_or(|l| l.contains(&p.0)) && (old || !rooted(*p))
+-        };
+-        if anywhere {
+-            let crossed = self.crossed(v);
+-            step(crossed.len());
+-            if crossed.iter().any(gone) {
+-                return None;
+-            }
+-        }
+         let mut returned = false;
+         let mut made = self.phis.get(&v).cloned().unwrap_or_default();
+         let uses = self.uses.get(&v).cloned().unwrap_or_default();
+@@ -1055,9 +1215,6 @@ impl Lasting {
+             let block = &f.blocks[b];
+             if let Some((result, inst, ty)) = block.instructions.get(k) {
+                 let inside = self.collections[b].binary_search(&k).is_ok();
+-                if inside && gone(&(b, k)) {
+-                    return None;
+-                }
+                 match use_of(inst) {
+                     // An allocation with the object alive.
+                     Use::Outlasts if inside && !matches!(inst, Instruction::Store { .. }) => {}
+@@ -1067,10 +1224,8 @@ impl Lasting {
+                 }
+                 continue;
+             }
+-            let mut read = false;
+-            terminator_operands(&block.terminator, &mut |o| read |= *o == Operand::Val(v));
+-            if !read {
+-                // The entry of a `phi`, already in `made`.
++            // The entry of a `phi` is already in `made`.
++            if !reads(&block.terminator, v) {
+                 continue;
+             }
+             match &block.terminator {
+@@ -1078,14 +1233,8 @@ impl Lasting {
+                 Terminator::Throw(_) => return None,
+                 Terminator::CondBranch { .. } | Terminator::Switch { .. } => {
+                     let decided = self.decided_by(f, b);
+-                    let chooses = decided.returned || !decided.values.is_empty();
+-                    step(decided.points.len() + decided.values.len());
+-                    if decided.stored
+-                        || anywhere
+-                            && chooses
+-                            && (decided.points.iter().any(gone)
+-                                || self.gone_under(&decided, objects, old, within, &gone))
+-                    {
++                    step(decided.values.len());
++                    if decided.stored {
+                         return None;
+                     }
+                     returned |= decided.returned;
+@@ -1105,6 +1254,47 @@ impl Lasting {
+         Some((returned, made))
+     }
+ 
++    /// The blocks where a collection finds an object of the question without a root
++    /// while `v` lives, or on the way to what a branch on it decides; and the
++    /// branches for [`Self::gone_under`].
++    fn gone_at(
++        &mut self,
++        f: &Function,
++        roots: Option<&Roots>,
++        asked: &Question,
++        (v, old): Node,
++    ) -> (Vec<usize>, Vec<(Rc<Decided>, bool)>) {
++        let mut found = Vec::new();
++        let mut branches = Vec::new();
++        let crossed = self.crossed(v);
++        let gone = |p: &&Point| old || self.unrooted(f, roots, &asked.objects, p);
++        step(crossed.len());
++        found.extend(crossed.iter().filter(gone).map(|p| p.0));
++        for (b, k) in self.uses.get(&v).cloned().unwrap_or_default() {
++            let gone = |p: &&Point| old || self.unrooted(f, roots, &asked.objects, p);
++            if k < f.blocks[b].instructions.len() {
++                if self.collections[b].binary_search(&k).is_ok() && gone(&&(b, k)) {
++                    found.push(b);
++                }
++            } else if let t @ (Terminator::CondBranch { .. } | Terminator::Switch { .. }) =
++                &f.blocks[b].terminator
++                && reads(t, v)
++            {
++                let decided = self.decided_by(f, b);
++                if !decided.returned && decided.values.is_empty() {
++                    continue;
++                }
++                let gone = |p: &&Point| old || self.unrooted(f, roots, &asked.objects, p);
++                step(decided.points.len());
++                found.extend(decided.points.iter().filter(gone).map(|p| p.0));
++                if decided.parts.is_some() {
++                    branches.push((decided, old));
++                }
++            }
++        }
++        (found, branches)
++    }
++
+     /// The collection points after the definition of `v` and before a use of it.
+     fn crossed(&mut self, v: ValueId) -> Rc<Vec<Point>> {
+         if let Some(known) = self.crossed.get(&v) {
+@@ -1490,15 +1680,16 @@ impl Lasting {
+         (found, stops)
+     }
+ 
+-    /// Whether some collection point of `decided.parts` is `gone`, for the read of
+-    /// `objects`; `old` and `within` as in [`Self::look`].
++    /// Whether some collection point of `decided.parts`, in loop `within` if given,
++    /// finds one of `objects` without a root; none counts for an `old` value.
+     fn gone_under(
+         &mut self,
++        f: &Function,
++        roots: Option<&Roots>,
+         decided: &Decided,
+         objects: &[ValueId],
+         old: bool,
+         within: Option<usize>,
+-        gone: &dyn Fn(&Point) -> bool,
+     ) -> bool {
+         let Some(parts) = &decided.parts else {
+             return false;
+@@ -1506,9 +1697,13 @@ impl Lasting {
+         let asked = (objects.to_vec(), old, within, parts.shared.clone());
+         let mut known = self.gone.remove(&asked).unwrap_or_default();
+         let inside = within.map_or((0, NONE), |l| self.loops[l].span);
++        let gone = |p: &Point| {
++            within.is_none_or(|l| self.loops[l].blocks.contains(&p.0))
++                && (old || self.unrooted(f, roots, objects, p))
++        };
+         let found = parts.blocks.iter().any(|&(x, whole)| match whole {
+-            true => self.gone_from(parts, x, inside, gone, &mut known),
+-            false => self.order[x] <= parts.limit && self.gone_in(x, &parts.shared, gone),
++            true => self.gone_from(parts, x, inside, &gone, &mut known),
++            false => self.order[x] <= parts.limit && self.gone_in(x, &parts.shared, &gone),
+         });
+         self.gone.insert(asked, known);
+         found
+@@ -1618,7 +1813,70 @@ impl Question {
+         Question {
+             objects: Vec::new(),
+             remade: FxHashSet::default(),
+-            place: Place::Nowhere,
++            collections: false,
++        }
++    }
++}
++
++fn reads(terminator: &Terminator, v: ValueId) -> bool {
++    let mut found = false;
++    terminator_operands(terminator, &mut |o| found |= *o == Operand::Val(v));
++    found
++}
++
++/// The values from `start` on, by those that reach each other, each group after the
++/// ones it reaches: `made` gives what is computed from a value. When it gives
++/// `None`, the search ends, and the second list has the values that reach that one.
++fn components(
++    start: Node,
++    made: &mut dyn FnMut(Node) -> Option<Vec<Node>>,
++) -> (Vec<Vec<Node>>, Vec<Node>) {
++    /// A value on the way to the one in hand.
++    struct Open {
++        node: Node,
++        /// The number of the first value it reaches among those without a group.
++        low: usize,
++        made: Vec<Node>,
++    }
++    let mut groups = Vec::new();
++    // By the order of discovery; [`NONE`] for those that have a group.
++    let mut number: FxHashMap<Node, usize> = FxHashMap::default();
++    let mut without: Vec<Node> = Vec::new();
++    let mut way: Vec<Open> = Vec::new();
++    let mut next = Some(start);
++    loop {
++        if let Some(node) = next.take() {
++            without.push(node);
++            let Some(made) = made(node) else {
++                return (groups, without);
++            };
++            let low = number.len();
++            number.insert(node, low);
++            way.push(Open { node, low, made });
++        }
++        let Some(last) = way.last_mut() else {
++            return (groups, without);
++        };
++        if let Some(x) = last.made.pop() {
++            step(1);
++            match number.get(&x) {
++                Some(&n) => last.low = last.low.min(n),
++                None => next = Some(x),
++            }
++            continue;
++        }
++        let done = way.pop().expect("a value is in hand");
++        if done.low == number[&done.node] {
++            let first = without.iter().rposition(|n| *n == done.node);
++            let group = without.split_off(first.expect("it has no group yet"));
++            for n in &group {
++                step(1);
++                number.insert(*n, NONE);
++            }
++            groups.push(group);
++        }
++        if let Some(before) = way.last_mut() {
++            before.low = before.low.min(done.low);
+         }
+     }
+ }
+@@ -2565,7 +2823,7 @@ mod tests {
+     ) -> Pins {
+         let v = ValueId(v);
+         let types = crate::optimize::operands::function_types(f);
+-        let mut asked = lasting.question(f, &types, v);
++        let asked = lasting.question(f, &types, v);
+         if (lasting.fate(f, roots, &asked, (v, lasting.irreducible))).is_some() {
+             return Pins::None;
+         }
+@@ -2573,7 +2831,6 @@ mod tests {
+         let mut around = lasting.around[home].clone();
+         around.sort_by_key(|l| (std::cmp::Reverse(lasting.loops[*l].blocks.len()), *l));
+         for l in around {
+-            asked.place = Place::Loop(l);
+             let Some(reached) = lasting.reaches(f, roots, &asked, v, l) else {
+                 continue;
+             };
+@@ -2582,7 +2839,7 @@ mod tests {
+             let mut uses = HashSet::new();
+             while let Some(v) = pending.pop() {
+                 uses.extend(lasting.used_in(v));
+-                let (_, made) = (lasting.look(f, None, &Question::nowhere(), (v, false)))
++                let (_, made) = (lasting.look(f, &Question::nowhere(), (v, false)))
+                     .expect("what the loop reaches goes on");
+                 pending.extend(made.iter().map(|(x, _)| *x).filter(|x| seen.insert(*x)));
+             }
+@@ -2812,8 +3069,9 @@ mod tests {
+         /// a `break`, whether a collection follows each loop, and whether the sum
+         /// goes from each one to the next.
+         Loops(u32, bool, bool, bool),
+-        /// The same loops, of depth 1, inside another one.
+-        Inside,
++        /// The same loops, of depth 1, inside another one; whether the sum goes from
++        /// each one to the next, and around the outer one.
++        Inside(bool),
+     }
+ 
+     fn shape(kind: Kind, size: u32) -> Shape {
+@@ -2874,14 +3132,18 @@ mod tests {
+                     sum = s.nest(depth, from, leaves, collects);
+                 }
+             }
+-            Kind::Inside => {
+-                s.block(vec![nothing(), read(), below(3)], end());
++            Kind::Inside(carries) => {
++                s.block(vec![phi(Vec::new()), read(), below(3)], end());
++                let mut inner = val(2);
+                 while s.next() < size {
+-                    s.nest(1, int(0), true, true);
++                    let from = if carries { inner } else { int(0) };
++                    inner = s.nest(1, from, true, true);
+                 }
+                 let last = s.next();
+                 s.block(Vec::new(), Terminator::Branch(BlockId(1)));
+                 s.blocks[1].1 = branch(4, 2, last + 1);
++                s.blocks[1].0[0] = phi(vec![(0, int(0)), (last, inner)]);
++                sum = val(2);
+             }
+         }
+         s.block(vec![gc()], Terminator::Return(Some(sum)));
+@@ -2917,7 +3179,8 @@ mod tests {
+         let mut kinds = vec![
+             (Kind::Breaks, 48.0),
+             (Kind::Sum, 48.0),
+-            (Kind::Inside, 48.0),
++            (Kind::Inside(false), 48.0),
++            (Kind::Inside(true), 48.0),
+         ];
+         for other in 0..3 {
+             kinds.extend([false, true].map(|second| (Kind::Branches(other, second), 48.0)));

@@ -1,0 +1,648 @@
+diff --git a/crates/emit_native/src/context.rs b/crates/emit_native/src/context.rs
+index 03ccb79aa..18ced661b 100644
+--- a/crates/emit_native/src/context.rs
++++ b/crates/emit_native/src/context.rs
+@@ -120,6 +120,10 @@ pub struct Context<'a> {
+     /// SDK has none.
+     pub ffi_annotations:
+         std::collections::HashMap<(UnitId, usize), dartforge_types::phase_ffi::LayoutAnnotation>,
++    /// The classes that declare an instance member of each name.
++    pub declaring_classes: std::sync::OnceLock<
++        std::collections::HashMap<SymbolId, Vec<dartforge_elements::model::ClassId>>,
++    >,
+     /// The mixins that some concrete class applies more than once, with the
+     /// largest number of applications (`lower::members::applied_more_than_once`).
+     pub repeated_mixins:
+@@ -438,6 +442,7 @@ impl<'a> Context<'a> {
+             with_source_body: std::sync::OnceLock::new(),
+             ffi_composites: std::sync::OnceLock::new(),
+             ffi_annotations: Default::default(),
++            declaring_classes: std::sync::OnceLock::new(),
+             repeated_mixins: std::sync::OnceLock::new(),
+             implementations_memo: Default::default(),
+             void_value_memo: Default::default(),
+@@ -697,6 +702,21 @@ impl<'a> Context<'a> {
+             .then_some(f)
+     }
+ 
++    /// The classes that declare an instance member `name`.
++    pub fn classes_that_declare(&self, name: SymbolId) -> &[dartforge_elements::model::ClassId] {
++        let all = self.declaring_classes.get_or_init(|| {
++            let mut all: std::collections::HashMap<_, Vec<_>> = Default::default();
++            for (c, class) in self.program.classes.iter().enumerate() {
++                for &name in class.instance_members.keys() {
++                    let c = dartforge_elements::model::ClassId(c as u32);
++                    all.entry(name).or_default().push(c);
++                }
++            }
++            all
++        });
++        all.get(&name).map_or(&[], Vec::as_slice)
++    }
++
+     /// The instance field `name` that class `c` declares, for a name written in
+     /// library `from`.
+     pub fn field_for(
+diff --git a/crates/emit_native/src/lower/members.rs b/crates/emit_native/src/lower/members.rs
+index 8b7fb39d9..1b58732b1 100644
+--- a/crates/emit_native/src/lower/members.rs
++++ b/crates/emit_native/src/lower/members.rs
+@@ -39,20 +39,49 @@ pub fn fields_positioned_by_application(ctx: &Context, cid: ClassId) -> bool {
+ /// the linearization of `B` — the order in which a member is looked up. Stops at the
+ /// SDK. The element does not synthesize the class `B&M1`: the application is read here.
+ pub fn linearization(ctx: &Context, cid: ClassId) -> Vec<ClassId> {
+-    let mut exit = Vec::new();
++    let mut exit = Seen::default();
+     let mut current = Some(cid);
+     while let Some(c) = current {
+         let class_ref = &ctx.program.classes[c.0 as usize];
+-        if !ctx.compiled_library(class_ref.library) || exit.contains(&c) {
++        if !ctx.compiled_library(class_ref.library) || !exit.insert(c) {
+             break;
+         }
+-        exit.push(c);
+         for &m in class_ref.mixin_classes.iter().rev() {
+             push_mixin(ctx, m, &mut exit);
+         }
+         current = class_ref.supertype_class;
+     }
+-    exit
++    exit.order
++}
++
++/// The classes of a chain, each one once, in order. A short chain is looked up by
++/// itself; a long one has a set.
++#[derive(Default)]
++struct Seen {
++    order: Vec<ClassId>,
++    set: rustc_hash::FxHashSet<ClassId>,
++}
++
++impl Seen {
++    const SHORT: usize = 16;
++
++    /// Adds `c`; false if it was there.
++    fn insert(&mut self, c: ClassId) -> bool {
++        if self.order.len() < Self::SHORT {
++            if self.order.contains(&c) {
++                return false;
++            }
++        } else {
++            if self.set.is_empty() {
++                self.set.extend(&self.order);
++            }
++            if !self.set.insert(c) {
++                return false;
++            }
++        }
++        self.order.push(c);
++        true
++    }
+ }
+ 
+ /// The mixins that `cid` itself applies, the outermost first, each one before the
+@@ -60,6 +89,9 @@ pub fn linearization(ctx: &Context, cid: ClassId) -> Vec<ClassId> {
+ /// number of the application in the chain ([`application_at`]). Their fields are
+ /// initialized in this order. `with M, M` has `M` twice.
+ pub fn own_applications(ctx: &Context, cid: ClassId) -> Vec<(ClassId, usize)> {
++    if (ctx.program.classes[cid.0 as usize].mixin_classes).is_empty() {
++        return Vec::new();
++    }
+     let chain = full_linearization(ctx, cid);
+     let superclass = ctx.program.classes[cid.0 as usize].supertype_class;
+     let below = superclass.map_or(0, |s| full_linearization(ctx, s).len());
+@@ -71,12 +103,11 @@ pub fn own_applications(ctx: &Context, cid: ClassId) -> Vec<(ClassId, usize)> {
+ /// The mixin `m` in a linearization, then the mixins `m` itself applies (a
+ /// legacy mixin that is a mixin application, `class A = Object with M;`
+ /// mixed into `B`, brings `M`'s members too), closest first.
+-fn push_mixin(ctx: &Context, m: ClassId, exit: &mut Vec<ClassId>) {
++fn push_mixin(ctx: &Context, m: ClassId, exit: &mut Seen) {
+     let class_ref = &ctx.program.classes[m.0 as usize];
+-    if !ctx.compiled_library(class_ref.library) || exit.contains(&m) {
++    if !ctx.compiled_library(class_ref.library) || !exit.insert(m) {
+         return;
+     }
+-    exit.push(m);
+     for &inner in class_ref.mixin_classes.iter().rev() {
+         push_mixin(ctx, inner, exit);
+     }
+@@ -99,14 +130,13 @@ pub fn full_linearization(ctx: &Context, cid: ClassId) -> Vec<ClassId> {
+         }
+     }
+     let mut exit = Vec::new();
+-    let mut classes = Vec::new();
++    let mut classes = Seen::default();
+     let mut current = Some(cid);
+     while let Some(c) = current {
+         let class_ref = &ctx.program.classes[c.0 as usize];
+-        if !ctx.compiled_library(class_ref.library) || classes.contains(&c) {
++        if !ctx.compiled_library(class_ref.library) || !classes.insert(c) {
+             break;
+         }
+-        classes.push(c);
+         exit.push(c);
+         for &m in class_ref.mixin_classes.iter().rev() {
+             push_all(ctx, m, &mut exit, 0);
+diff --git a/crates/emit_native/src/lower/typed_entry.rs b/crates/emit_native/src/lower/typed_entry.rs
+index 4e4bdb3fd..0539930a0 100644
+--- a/crates/emit_native/src/lower/typed_entry.rs
++++ b/crates/emit_native/src/lower/typed_entry.rs
+@@ -301,16 +301,32 @@ fn overridden_with(
+     let Some(key) = key else { return false };
+     // `c` itself counts with a declaration of its own other than `fid` (an
+     // abstract redeclaration over an inherited implementation).
+-    data.supertypes.keys().chain(std::iter::once(&c)).any(|&s| {
++    let overrides = |s: ClassId| {
+         ctx.declared_for(s, key, f.library).is_some_and(|g| {
+             let g = g.0 as usize;
+             g != fid
+                 && (s != c || ctx.program.functions[g].abstract_)
+                 && corresponding(ctx, fid, i, g).is_some_and(|j| test(ctx, g, j))
+         })
+-    })
++    };
++    // Each class of a long chain asks this for each member it inherits: there are
++    // fewer classes with a member of that name than supertypes.
++    if data.supertypes.len() > MANY_SUPERTYPES {
++        let declare = ctx.classes_that_declare(key);
++        if declare.len() < data.supertypes.len() {
++            return (declare.iter().copied())
++                .filter(|s| *s == c || data.supertypes.contains_key(s))
++                .any(overrides);
++        }
++    }
++    (data.supertypes.keys().copied())
++        .chain(std::iter::once(c))
++        .any(overrides)
+ }
+ 
++/// From how many supertypes on the classes that declare a name are looked at instead.
++const MANY_SUPERTYPES: usize = 24;
++
+ /// Class `cid` inherits the implementation `fid` from another class while its
+ /// own interface makes some parameter of it covariant that `fid` does not
+ /// check (`class D extends C implements I<B>` with `C.f(B x)` and
+diff --git a/corpus/native/956_long_class_chain.dart b/corpus/native/956_long_class_chain.dart
+new file mode 100644
+index 000000000..e4bfd5632
+--- /dev/null
++++ b/corpus/native/956_long_class_chain.dart
+@@ -0,0 +1,458 @@
++// A chain of 70 classes, longer than what the compiler looks up by walking it: mixins
++// applied more than once along it, fields between them, `super` through the
++// applications, and parameters that are covariant because of an interface or a
++// redeclaration far from the implementation (N249).
++mixin Count {
++  int count = 1;
++  void Function(String)? log;
++  int step(int x) => x + count;
++}
++
++mixin Twice on Base {
++  final int twice = 2;
++  @override
++  int walk(int x) => super.walk(x) * twice % 10007;
++}
++
++abstract interface class Takes<T> {
++  void take(T value);
++  void named({T? value});
++}
++
++abstract interface class Also<T> {
++  void take(T value);
++  void named({T? value});
++}
++
++abstract interface class Wide<T> {
++  void narrow(T value);
++  void fewer({T value});
++}
++
++class Base {
++  void narrow(int value) => print('narrow ${value.isEven}');
++  void fewer({int value = 8}) => print('fewer ${value.isEven}');
++  int walk(int x) => x;
++  void take(num value) => print('take $value');
++  void named({num? value}) => print('named $value');
++  void put(num value) => print('put $value');
++  set level(num value) => print('level $value');
++  String where() => 'Base';
++}
++
++class C0 extends Base {
++  final int f0 = 0;
++  int m0(int x) => x + f0;
++}
++
++class C1 extends C0 {
++  final int f1 = 1;
++  int m1(int x) => x + f1;
++}
++
++class C2 extends C1 {
++  final int f2 = 2;
++  int m2(int x) => x + f2;
++}
++
++class C3 extends C2 with Count {
++  final int f3 = 3;
++  int m3(int x) => x + f3;
++}
++
++class C4 extends C3 {
++  final int f4 = 4;
++  int m4(int x) => x + f4;
++  @override
++  int walk(int x) => super.walk(x + f4) + f1;
++}
++
++class C5 extends C4 with Twice {
++  final int f5 = 5;
++  int m5(int x) => x + f5;
++}
++
++class C6 extends C5 {
++  final int f6 = 6;
++  int m6(int x) => x + f6;
++}
++
++class C7 extends C6 {
++  final int f7 = 7;
++  int m7(int x) => x + f7;
++}
++
++class C8 extends C7 {
++  final int f8 = 8;
++  int m8(int x) => x + f8;
++}
++
++class C9 extends C8 {
++  final int f9 = 9;
++  int m9(int x) => x + f9;
++}
++
++class C10 extends C9 {
++  final int f10 = 10;
++  int m10(int x) => x + f10;
++}
++
++class C11 extends C10 {
++  final int f11 = 11;
++  int m11(int x) => x + f11;
++}
++
++class C12 extends C11 {
++  final int f12 = 12;
++  int m12(int x) => x + f12;
++}
++
++class C13 extends C12 with Count {
++  final int f13 = 13;
++  int m13(int x) => x + f13;
++  @override
++  int walk(int x) => super.walk(x + f13) + f10;
++}
++
++class C14 extends C13 {
++  final int f14 = 14;
++  int m14(int x) => x + f14;
++}
++
++class C15 extends C14 {
++  final int f15 = 15;
++  int m15(int x) => x + f15;
++}
++
++class C16 extends C15 {
++  final int f16 = 16;
++  int m16(int x) => x + f16;
++}
++
++class C17 extends C16 {
++  final int f17 = 17;
++  int m17(int x) => x + f17;
++}
++
++class C18 extends C17 {
++  final int f18 = 18;
++  int m18(int x) => x + f18;
++}
++
++class C19 extends C18 with Twice {
++  final int f19 = 19;
++  int m19(int x) => x + f19;
++}
++
++class C20 extends C19 implements Takes<num> {
++  final int f20 = 20;
++  int m20(int x) => x + f20;
++}
++
++class C21 extends C20 {
++  final int f21 = 21;
++  int m21(int x) => x + f21;
++}
++
++class C22 extends C21 {
++  final int f22 = 22;
++  int m22(int x) => x + f22;
++  @override
++  int walk(int x) => super.walk(x + f22) + f19;
++}
++
++class C23 extends C22 with Count {
++  final int f23 = 23;
++  int m23(int x) => x + f23;
++}
++
++class C24 extends C23 {
++  final int f24 = 24;
++  int m24(int x) => x + f24;
++}
++
++class C25 extends C24 {
++  final int f25 = 25;
++  int m25(int x) => x + f25;
++}
++
++class C26 extends C25 {
++  final int f26 = 26;
++  int m26(int x) => x + f26;
++}
++
++class C27 extends C26 {
++  final int f27 = 27;
++  int m27(int x) => x + f27;
++}
++
++class C28 extends C27 {
++  final int f28 = 28;
++  int m28(int x) => x + f28;
++}
++
++class C29 extends C28 {
++  final int f29 = 29;
++  int m29(int x) => x + f29;
++}
++
++abstract class C30 extends C29 {
++  final int f30 = 30;
++  int m30(int x) => x + f30;
++  @override
++  void put(covariant int value);
++}
++
++class C31 extends C30 {
++  final int f31 = 31;
++  int m31(int x) => x + f31;
++  @override
++  int walk(int x) => super.walk(x + f31) + f28;
++}
++
++class C32 extends C31 {
++  final int f32 = 32;
++  int m32(int x) => x + f32;
++}
++
++class C33 extends C32 with Count, Twice {
++  final int f33 = 33;
++  int m33(int x) => x + f33;
++}
++
++class C34 extends C33 {
++  final int f34 = 34;
++  int m34(int x) => x + f34;
++}
++
++class C35 extends C34 {
++  final int f35 = 35;
++  int m35(int x) => x + f35;
++}
++
++class C36 extends C35 {
++  final int f36 = 36;
++  int m36(int x) => x + f36;
++}
++
++class C37 extends C36 {
++  final int f37 = 37;
++  int m37(int x) => x + f37;
++}
++
++class C38 extends C37 {
++  final int f38 = 38;
++  int m38(int x) => x + f38;
++}
++
++class C39 extends C38 {
++  final int f39 = 39;
++  int m39(int x) => x + f39;
++}
++
++class C40 extends C39 implements Wide<int> {
++  final int f40 = 40;
++  int m40(int x) => x + f40;
++  @override
++  int walk(int x) => super.walk(x + f40) + f37;
++}
++
++class C41 extends C40 {
++  final int f41 = 41;
++  int m41(int x) => x + f41;
++}
++
++class C42 extends C41 {
++  final int f42 = 42;
++  int m42(int x) => x + f42;
++}
++
++class C43 extends C42 with Count {
++  final int f43 = 43;
++  int m43(int x) => x + f43;
++}
++
++class C44 extends C43 {
++  final int f44 = 44;
++  int m44(int x) => x + f44;
++}
++
++class C45 extends C44 implements Also<int> {
++  final int f45 = 45;
++  int m45(int x) => x + f45;
++}
++
++class C46 extends C45 {
++  final int f46 = 46;
++  int m46(int x) => x + f46;
++}
++
++class C47 extends C46 with Twice {
++  final int f47 = 47;
++  int m47(int x) => x + f47;
++}
++
++class C48 extends C47 {
++  final int f48 = 48;
++  int m48(int x) => x + f48;
++}
++
++class C49 extends C48 {
++  final int f49 = 49;
++  int m49(int x) => x + f49;
++  @override
++  int walk(int x) => super.walk(x + f49) + f46;
++}
++
++abstract class C50 extends C49 {
++  final int f50 = 50;
++  int m50(int x) => x + f50;
++  @override
++  set level(covariant int value);
++}
++
++class C51 extends C50 {
++  final int f51 = 51;
++  int m51(int x) => x + f51;
++}
++
++class C52 extends C51 {
++  final int f52 = 52;
++  int m52(int x) => x + f52;
++}
++
++class C53 extends C52 with Count {
++  final int f53 = 53;
++  int m53(int x) => x + f53;
++}
++
++class C54 extends C53 {
++  final int f54 = 54;
++  int m54(int x) => x + f54;
++}
++
++class C55 extends C54 {
++  final int f55 = 55;
++  int m55(int x) => x + f55;
++}
++
++class C56 extends C55 {
++  final int f56 = 56;
++  int m56(int x) => x + f56;
++}
++
++class C57 extends C56 {
++  final int f57 = 57;
++  int m57(int x) => x + f57;
++}
++
++class C58 extends C57 {
++  final int f58 = 58;
++  int m58(int x) => x + f58;
++  @override
++  int walk(int x) => super.walk(x + f58) + f55;
++}
++
++class C59 extends C58 {
++  final int f59 = 59;
++  int m59(int x) => x + f59;
++}
++
++class C60 extends C59 {
++  final int f60 = 60;
++  int m60(int x) => x + f60;
++  @override
++  String where() => 'C60 over ${super.where()}';
++}
++
++class C61 extends C60 with Twice {
++  final int f61 = 61;
++  int m61(int x) => x + f61;
++}
++
++class C62 extends C61 {
++  final int f62 = 62;
++  int m62(int x) => x + f62;
++}
++
++class C63 extends C62 with Count {
++  final int f63 = 63;
++  int m63(int x) => x + f63;
++}
++
++class C64 extends C63 {
++  final int f64 = 64;
++  int m64(int x) => x + f64;
++}
++
++class C65 extends C64 {
++  final int f65 = 65;
++  int m65(int x) => x + f65;
++}
++
++class C66 extends C65 {
++  final int f66 = 66;
++  int m66(int x) => x + f66;
++}
++
++class C67 extends C66 {
++  final int f67 = 67;
++  int m67(int x) => x + f67;
++  @override
++  int walk(int x) => super.walk(x + f67) + f64;
++}
++
++class C68 extends C67 {
++  final int f68 = 68;
++  int m68(int x) => x + f68;
++}
++
++class C69 extends C68 {
++  final int f69 = 69;
++  int m69(int x) => x + f69;
++}
++
++void tell(String what, void Function() f) {
++  try {
++    f();
++  } on TypeError {
++    print('$what: TypeError');
++  }
++}
++
++void main() {
++  final List<Base> all = [Base(), C4(), C19(), C20(), C29(), C31(), C44(), C45(), C49(), C51(), C69()];
++  for (final b in all) {
++    print('-- ${b.runtimeType} ${b.walk(7)} ${b.where()}');
++    for (final num x in [1, 1.5]) {
++      tell('take $x', () => b.take(x));
++      tell('named $x', () => b.named(value: x));
++      tell('put $x', () => b.put(x));
++      tell('level $x', () => b.level = x);
++      final dynamic d = b;
++      tell('dynamic take $x', () => d.take(x));
++    }
++    if (b is Count) {
++      final c = b as Count;
++      c.count += 3;
++      print('${c.step(1)} ${c.count}');
++    }
++    if (b is Wide<num>) {
++      // The implementation takes an `int`, and only this class says that a `num` may come.
++      final wide = b as Wide<num>;
++      for (final num x in [2, 2.5]) {
++        tell('narrow $x', () => wide.narrow(x));
++        tell('fewer $x', () => wide.fewer(value: x));
++      }
++      wide.fewer();
++    }
++    if (b is Takes<num>) print('Takes<num>');
++    if (b is Also<int>) print('Also<int>');
++  }
++  final last = C69();
++  print([last.m0(0), last.m7(7), last.m14(14), last.m21(21), last.m28(28), last.m35(35), last.m42(42), last.m49(49), last.m56(56), last.m63(63)]);
++  print([last.f0, last.f35, last.f69, last.twice, last.count]);
++  dynamic d = last;
++  print(d.m12(5));
++  tell('dynamic put', () => d.put('x'));
++}

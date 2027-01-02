@@ -1,0 +1,626 @@
+diff --git a/corpus/js/1317_tests_and_casts_of_values_of_a_json.dart b/corpus/js/1317_tests_and_casts_of_values_of_a_json.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..64ce5b4b1871ca48c28a19c1c6690bbc563d584d
+--- /dev/null
++++ b/corpus/js/1317_tests_and_casts_of_values_of_a_json.dart
+@@ -0,0 +1,135 @@
++// What a `fromJson` does with values whose type is not known: each value in each test
++// and each cast (JS246).
++import 'dart:collection';
++import 'dart:convert';
++
++class ByAny {
++  Object? operator [](Object? key) => 'any $key';
++}
++
++class ByType<T> {
++  Object? operator [](T key) => '$T $key';
++}
++
++class Own extends MapBase<String, Object?> {
++  @override
++  Object? operator [](Object? key) => key;
++  @override
++  void operator []=(String key, Object? value) {}
++  @override
++  Iterable<String> get keys => const ['own'];
++  @override
++  Object? remove(Object? key) => null;
++  @override
++  void clear() {}
++}
++
++String attempt(Object? Function() f) {
++  try {
++    return '${f()}';
++  } on TypeError {
++    return 'TypeError';
++  } on NoSuchMethodError {
++    return 'NoSuchMethodError';
++  } on RangeError {
++    return 'RangeError';
++  } on UnsupportedError {
++    return 'UnsupportedError';
++  }
++}
++
++String kinds(Object? v) => [
++      v is String,
++      v is int,
++      v is num,
++      v is bool,
++      v is Map,
++      v is Map<String, dynamic>,
++      v is Map<String, int>,
++      v is Map<Object?, Object?>,
++      v is List,
++      v is List<String>,
++      v is Iterable,
++      v is Comparable,
++      v is Comparable<String>,
++      v is Comparable<num>,
++      v is Pattern,
++      v is Function,
++      v is Record,
++      v is ByAny,
++      v is ByType<int>,
++      v is ByType,
++      v is Map?,
++      v is Comparable?,
++      v is Pattern?,
++      v is Object,
++    ].map((b) => b ? '1' : '0').join();
++
++String casts(Object? v) => [
++      attempt(() => v as String),
++      attempt(() => v as String?),
++      attempt(() => v as int),
++      attempt(() => v as int?),
++      attempt(() => v as num),
++      attempt(() => v as num?),
++      attempt(() => v as bool),
++      attempt(() => v as bool?),
++      attempt(() => (v as double).isNaN),
++      attempt(() => (v as double?)?.isNaN),
++      attempt(() => (v as Map).length),
++      attempt(() => (v as List).length),
++      attempt(() => (v as List?)?.length),
++      attempt(() => (v as List<Object?>).cast<Object?>().length),
++      attempt(() => (v as Map<String, dynamic>).length),
++      attempt(() => (v as Comparable).runtimeType == v.runtimeType),
++    ].join(', ');
++
++T generic<T>(Object? v) => v as T;
++
++void main() {
++  final json = jsonDecode('{"id": 1, "name": "n", "price": 1.5, "ok": true, '
++      '"none": null, "tags": ["a", "b"], "inner": {"x": [1, {"y": 2}]}}');
++  final values = <Object?>[
++    1,
++    1.5,
++    'text',
++    true,
++    null,
++    [1],
++    ['a'],
++    <String>['b'],
++    {'a': 1},
++    <String, int>{'a': 1},
++    <int, int>{},
++    json,
++    json['tags'],
++    main,
++    (1, 2),
++    ByAny(),
++    Own(),
++    ByType<int>(),
++    ByType<String>(),
++    #symbol,
++    DateTime(2020),
++    2,
++    'z',
++    false,
++    -0.5,
++    BigInt.one,
++    const Duration(seconds: 1),
++  ];
++  for (var round = 0; round < 2; round++) {
++    for (final v in values) {
++      print('${kinds(v)} ${v is double || v is int ? '' : casts(v)}');
++    }
++  }
++  print(casts(1).split(', ').take(8).join(', '));
++  print(casts(1.5).split(', ').take(10).join(', '));
++  print([
++    attempt(() => generic<int>('a')),
++    attempt(() => generic<int?>(null)),
++    attempt(() => generic<String>('b')),
++    attempt(() => generic<Map<String, dynamic>>(json).length),
++    attempt(() => generic<List<int>>(json['tags'])),
++  ].join(', '));
++}
+diff --git a/crates/emit_js/src/body.rs b/crates/emit_js/src/body.rs
+index 25bf70f9600587d3e493548455808b1f8b77d42b..3c9c6d6b819386cad7795eebeb1a968540e832a4 100644
+--- a/crates/emit_js/src/body.rs
++++ b/crates/emit_js/src/body.rs
+@@ -1676,25 +1676,27 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         if matches!(t, Ty::Dynamic | Ty::Void) {
+             return always_true(value);
+         }
+-        // Production: a class whose subtypes are all its subclasses is
+-        // tested by the prototype chain, as `dart2js` does, without
+-        // evaluating its rti (`null instanceof C` is false, as `null is C`).
++        // Production: when one class is above every object of the type, the
++        // prototype chain answers, as `dart2js` does, without evaluating the
++        // rti (`null instanceof C` is false, as `null is C`).
+         // `DARTFORGE_JSPROD_INSTANCEOF=0` keeps the rti test.
+         if let Ty::Iface {
+             class,
+             args,
+             nullable: false,
+         } = t
+-            && args.is_empty()
+             && self.ctx.production()
+-            && self.ctx.nominal_class(*class)
+             && dartforge_elements::env_switch!("DARTFORGE_JSPROD_INSTANCEOF")
+                 .is_none_or(|v| v != "0")
++            && let Some(class) = self.ctx.class_of_every_instance(*class, args, self.lib)
+         {
+-            self.m.note_class(*class);
+-            let mut reference = self.class_ref(*class);
+-            if crate::module::unit_markers(self.ctx) {
+-                reference = crate::module::marked_class(*class, &reference);
++            self.m.note_class(class);
++            let mut reference = self.class_ref(class);
++            // The libraries of the SDK are always loaded, and their text has no marks.
++            if crate::module::unit_markers(self.ctx)
++                && !self.ctx.libs[self.ctx.lib_of_class(class).0 as usize].is_sdk
++            {
++                reference = crate::module::marked_class(class, &reference);
+             }
+             return Js::new(
+                 format!("{} instanceof {reference}", value.at(crate::js::P_REL + 1)),
+@@ -1749,7 +1751,40 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 return value.clone();
+             }
+         }
+-        Js::prim(format!("{}[_as]({})", self.rti(t), value.code))
++        Js::prim(format!("{}({})", self.check_function(t), value.code))
++    }
++
++    /// The function that checks that a value is a `t`: `f` in `f(x)`. In production the
++    /// types that have one of their own in `dart:_rti` call it, as dart2js does
++    /// (`findAsCheck` of `js_backend/specialized_checks.dart`): through the object of the
++    /// type a check reads two properties and calls two functions.
++    /// `DARTFORGE_JSPROD_PRIMITIVE_CASTS=0` always goes through the object.
++    pub(crate) fn check_function(&self, t: &Ty) -> String {
++        if let Ty::Iface {
++            class,
++            args,
++            nullable,
++        } = t
++            && self.ctx.production()
++            && self.ctx.sdk.is_some()
++            && args.iter().all(Ty::is_dynamic)
++            && dartforge_elements::env_switch!("DARTFORGE_JSPROD_PRIMITIVE_CASTS")
++                .is_none_or(|v| v != "0")
++        {
++            let named = [
++                (self.ctx.int_, "Int"),
++                (self.ctx.num_, "Num"),
++                (self.ctx.double_, "Double"),
++                (self.ctx.string_, "String"),
++                (self.ctx.bool_, "Bool"),
++                (self.ctx.list_, "List"),
++            ];
++            if let Some((_, name)) = named.iter().find(|(c, _)| *c == Some(*class)) {
++                let or_null = if *nullable { "Q" } else { "" };
++                return format!("dart_rti._as{name}{or_null}");
++            }
++        }
++        format!("{}[_as]", self.rti(t))
+     }
+ 
+     // -----------------------------------------------------------------------
+diff --git a/crates/emit_js/src/ctx.rs b/crates/emit_js/src/ctx.rs
+index d76dba8b3a2582be8edf117555200b133e091424..a70c9dee5e793fab043ce233a56a462b5e929f53 100644
+--- a/crates/emit_js/src/ctx.rs
++++ b/crates/emit_js/src/ctx.rs
+@@ -3296,6 +3296,63 @@ impl<'a> Ctx<'a> {
+             .contains(&c)
+     }
+ 
++    /// The class whose JavaScript `instanceof` is the test `is c<args>` written in
++    /// `library`: the lowest one above (`extends`) every object that the program
++    /// creates of type `c`, when it is a `c` itself. The answer of a class does not
++    /// depend on its type arguments where `args` take any. dart2js:
++    /// `findIsTestSpecialization` (`js_backend/specialized_checks.dart`).
++    pub fn class_of_every_instance(
++        &self,
++        c: ClassId,
++        args: &[Ty],
++        library: LibraryId,
++    ) -> Option<ClassId> {
++        if args.is_empty() && self.nominal_class(c) {
++            return Some(c);
++        }
++        // The private libraries of the runtime run while it loads, and the class may
++        // not be there yet.
++        if !args.iter().all(|a| crate::own_sdk::is_top(self, a))
++            || self.program.class(c).kind == ClassKind::ExtensionType
++            || self.program.library(library).uri.starts_with("dart:_")
++        {
++            return None;
++        }
++        let mut common: Option<Vec<ClassId>> = None;
++        for k in self.filter?.created_below(c)? {
++            let above = self.superclasses_of_dart(k)?;
++            match &mut common {
++                Some(common) => common.retain(|s| above.contains(s)),
++                None => common = Some(above),
++            }
++        }
++        // A library of the SDK loads before the program, and does not name its classes.
++        let is_sdk = |library: LibraryId| self.libs[library.0 as usize].is_sdk;
++        common?.into_iter().find(|&s| {
++            Some(s) != self.object
++                && (!is_sdk(library) || is_sdk(self.lib_of_class(s)))
++                && self.is_subclass(s, c)
++        })
++    }
++
++    /// `c` and the classes above it, when the chain of prototypes of its objects has
++    /// them all: none is a class of JavaScript or of the browser.
++    fn superclasses_of_dart(&self, c: ClassId) -> Option<Vec<ClassId>> {
++        let mut out = Vec::new();
++        let mut at = Some(c);
++        while let Some(k) = at.filter(|k| !out.contains(k)) {
++            if self.native_set.contains(&k)
++                || self.js_classes.contains_key(&k)
++                || self.program.library(self.lib_of_class(k)).uri == "dart:_interceptors"
++            {
++                return None;
++            }
++            out.push(k);
++            at = self.superclass_of(k);
++        }
++        Some(out)
++    }
++
+     /// The getters and setters that the `noSuchMethod` forwarders of each
+     /// concrete program class with a user `noSuchMethod` define (its
+     /// unimplemented abstract accessors). They are emitted after the fields
+diff --git a/crates/emit_js/src/expr.rs b/crates/emit_js/src/expr.rs
+index 0742ea03fb98c761f0a17d35097b2a0114509759..40d34917555514b2c3cc0d7122da793d644e91bb 100644
+--- a/crates/emit_js/src/expr.rs
++++ b/crates/emit_js/src/expr.rs
+@@ -5443,7 +5443,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         if member.is_none() || crate::own_sdk::is_top(self.ctx, result) {
+             return js;
+         }
+-        Js::prim(format!("{}[_as]({})", self.rti(result), js.code))
++        Js::prim(format!("{}({})", self.check_function(result), js.code))
+     }
+ 
+     /// [`Self::contravariant_read_check`] of `js`, what the call `e` of an object,
+diff --git a/crates/emit_js/src/filter.rs b/crates/emit_js/src/filter.rs
+index 3d6e1c58028723cf699169785bb9fb77d60edfe8..9fd6900e641f05cefd82d49417ff45c0ed6d8d0f 100644
+--- a/crates/emit_js/src/filter.rs
++++ b/crates/emit_js/src/filter.rs
+@@ -193,6 +193,11 @@ pub trait Liveness {
+     fn every_instance(&self, _c: ClassId, _test: &dyn Fn(ClassId) -> bool) -> bool {
+         false
+     }
++    /// The classes of the objects that the program creates below `c`, when the closed
++    /// world lists them all. Without a filter, never.
++    fn created_below(&self, _c: ClassId) -> Option<Vec<ClassId>> {
++        None
++    }
+     /// Whether the program can have a value that the scripts of the page choose,
+     /// such as a `Proxy` (`dartforge_world::World::host_values_seen`).
+     fn host_values(&self) -> bool {
+diff --git a/crates/emit_js/src/sdk_patches.rs b/crates/emit_js/src/sdk_patches.rs
+index b09ff6ed383a041333921d4ad2b229d6b286049a..def11621e998801f4f9712b9b2ee996da176e771 100644
+--- a/crates/emit_js/src/sdk_patches.rs
++++ b/crates/emit_js/src/sdk_patches.rs
+@@ -3849,6 +3849,62 @@ void _markRecord(record) {
+   JS('', '#.set(#, #)', _records, shapeKey, newRecord);
+ "##,
+     ),
++    // The test of a type with arguments (`x is Map<String, dynamic>`) asked for the type
++    // of an object of Dart through two functions that ask again what the object is. The
++    // first looks for functions only, which are no objects of Dart.
++    (
++        Some("DARTFORGE_JSPROD_TYPE_OF_OBJECTS"),
++        "_internal/js_shared/lib/rti.dart",
++        "  Rti objectRti = instanceOrFunctionType(object, testRti);\n",
++        r##"  Rti objectRti;
++  if (_isDartObject(object)) {
++    objectRti = _instanceType(object);
++  } else if (!JS_GET_FLAG('HOST_VALUES') && _Utils.isArray(object)) {
++    objectRti = _arrayInstanceType(object);
++  } else {
++    objectRti = instanceOrFunctionType(object, testRti);
++  }
++"##,
++    ),
++    // `as List`: an array is one, and its type says nothing more. The emitter calls the
++    // function (`FnEmitter::check_function`), as those of `int` and `String`.
++    (
++        Some("DARTFORGE_JSPROD_PRIMITIVE_CASTS"),
++        "_internal/js_shared/lib/rti.dart",
++        "/// Specialization for 'as int'.\n",
++        r##"bool _isArrayOfDart(Object? object) {
++  if (!_Utils.isArray(object)) return false;
++  if (!JS_GET_FLAG('HOST_VALUES')) return true;
++  // An array of another window gets its class in the general test.
++  try {
++    return JS<bool>('!', '# instanceof Array', object);
++  } catch (_) {
++    return false;
++  }
++}
++
++/// Specialization for 'as List'.
++Object? _asList(Object? object) {
++  if (_isArrayOfDart(object)) return object;
++  return Rti._asCheck(TYPE_REF<List<dynamic>>(), object);
++}
++
++/// Specialization for 'as List?'.
++Object? _asListQ(Object? object) {
++  if (object == null || _isArrayOfDart(object)) return object;
++  return Rti._asCheck(TYPE_REF<List<dynamic>?>(), object);
++}
++
++/// Specialization for 'as int'.
++"##,
++    ),
++    // The body of `List.castFrom`, which made the type of the new list twice.
++    (
++        Some("DARTFORGE_JSPROD_PRIMITIVE_CASTS"),
++        "_internal/js_dev_runtime/private/js_array.dart",
++        "  List<R> cast<R>() => List.castFrom<E, R>(this);\n",
++        "  List<R> cast<R>() => CastList<E, R>(this);\n",
++    ),
+     // `_children` is this text, whose class its annotation already says.
+     (
+         HOST_OBJECTS,
+diff --git a/crates/emit_js_production/src/filter.rs b/crates/emit_js_production/src/filter.rs
+index 5802810ee5540397c9a1a855dbcfacb3e7444a57..1f68243e51ac897e6cb6efef84abdc4a733fa815 100644
+--- a/crates/emit_js_production/src/filter.rs
++++ b/crates/emit_js_production/src/filter.rs
+@@ -218,13 +218,7 @@ impl Adapter<'_> {
+     /// own objects have no class in the world's list, so nothing is proved
+     /// about `Object`, `Function` and `Record`.
+     fn instances_all(&self, c: ClassId, test: impl Fn(ClassId) -> bool) -> bool {
+-        let class = self.program.class(c);
+-        if Some(class.library) == self.program.core
+-            && matches!(
+-                self.interner.resolve(class.name),
+-                "Object" | "Function" | "Record"
+-            )
+-        {
++        if !self.lists_instances(c) {
+             return false;
+         }
+         let subs = self.world.instantiated_subtypes(c);
+@@ -233,6 +227,16 @@ impl Adapter<'_> {
+                 .iter()
+                 .all(|&k| test(k) || self.without_own_instances(k))
+     }
++
++    /// Whether the objects below `c` all have a class in the world's list.
++    fn lists_instances(&self, c: ClassId) -> bool {
++        let class = self.program.class(c);
++        Some(class.library) != self.program.core
++            || !matches!(
++                self.interner.resolve(class.name),
++                "Object" | "Function" | "Record"
++            )
++    }
+ }
+ 
+ impl Liveness for Adapter<'_> {
+@@ -400,6 +404,13 @@ impl Liveness for Adapter<'_> {
+     fn every_instance(&self, c: ClassId, test: &dyn Fn(ClassId) -> bool) -> bool {
+         self.instances_all(c, test)
+     }
++    fn created_below(&self, c: ClassId) -> Option<Vec<ClassId>> {
++        self.lists_instances(c).then(|| {
++            (self.world.instantiated_subtypes(c).iter().copied())
++                .filter(|&k| !self.without_own_instances(k))
++                .collect()
++        })
++    }
+     fn host_values(&self) -> bool {
+         self.host_values
+     }
+diff --git a/crates/emit_js_production/tests/conversions_in_accessors.rs b/crates/emit_js_production/tests/conversions_in_accessors.rs
+index 6a93d4b007421a90cbba0e759052676e301ca153..6574a6f30e25d6b8196a240c428442090192834b 100644
+--- a/crates/emit_js_production/tests/conversions_in_accessors.rs
++++ b/crates/emit_js_production/tests/conversions_in_accessors.rs
+@@ -83,7 +83,7 @@ fn only_the_getters_that_convert_a_value_are_called() {
+                 let called = body.contains(getter);
+                 if converts && downcasts {
+                     assert!(
+-                        called || body.contains("[_as]("),
++                        called || body.contains("[_as](") || body.contains("dart_rti._as"),
+                         "{level} ssa {ssa}: {name}"
+                     );
+                 } else {
+diff --git a/crates/emit_js_production/tests/production_forms.rs b/crates/emit_js_production/tests/production_forms.rs
+index 6b863a74c0a117c480bf7d47d954f11bc105d071..287d0d9098d1f5b3eb252cb748d68a4f23c6c5e4 100644
+--- a/crates/emit_js_production/tests/production_forms.rs
++++ b/crates/emit_js_production/tests/production_forms.rs
+@@ -24,6 +24,7 @@ const SWITCHES: &[&str] = &[
+     "DARTFORGE_JSPROD_CONST_SLOTS",
+     "DARTFORGE_JSPROD_NON_NULL_CASTS",
+     "DARTFORGE_JSPROD_INSTANCEOF",
++    "DARTFORGE_JSPROD_PRIMITIVE_CASTS",
+     "DARTFORGE_JSPROD_PRIMITIVE_SORT",
+     "DARTFORGE_JSPROD_NUMBER_TESTS",
+     "DARTFORGE_JSPROD_IDENTICAL_LITERALS",
+diff --git a/crates/emit_js_production/tests/tests_by_prototype.rs b/crates/emit_js_production/tests/tests_by_prototype.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f5e61a6463eb66c63cfcc44c154b93aa44f38609
+--- /dev/null
++++ b/crates/emit_js_production/tests/tests_by_prototype.rs
+@@ -0,0 +1,144 @@
++//! `x is Map` is one `instanceof` where one class is above every map that the program
++//! creates, and the test of the runtime where a map only implements the type (JS246).
++
++use std::path::Path;
++use std::process::Command;
++
++#[path = "support/dart2js.rs"]
++mod dart2js;
++
++const TESTS: &str = r"
++String kinds(Object? v) => [
++      v is Map,
++      v is Map<Object?, Object?>,
++      v is Map<String, dynamic>,
++      v is Map<String, int>,
++      v is Map?,
++      v is MapBase,
++      v is Iterable,
++    ].map((b) => b ? '1' : '0').join();
++
++@pragma('dart2js:never-inline')
++bool isMap(Object? v) => v is Map;
++
++void show(List<Object?> others) {
++  final values = [
++    jsonDecode('{\"a\": [1]}'), {1: 2}, <String, int>{}, const {'a': 1}, HashMap<int, int>(),
++    SplayTreeMap<int, int>(), Map<Object?, int>.identity(), {1: 2}.cast<num, num>(),
++    null, 1, 1.5, 'a', true, [1], {1}, main, (1, 2), #a, Object(), ...others,
++  ];
++  for (final v in values) {
++    print('${kinds(v)} ${isMap(v)}');
++  }
++}
++";
++
++/// The name, the program after the imports, and whether the prototype answers.
++const PROGRAMS: [(&str, &str, bool); 4] = [
++    ("plain", "void main() => show([]);", true),
++    (
++        "below",
++        "class Below<K, V> extends MapBase<K, V> {
++  @override
++  V? operator [](Object? key) => null;
++  @override
++  void operator []=(K key, V value) {}
++  @override
++  Iterable<K> get keys => const [];
++  @override
++  V? remove(Object? key) => null;
++  @override
++  void clear() {}
++}
++void main() => show([Below<String, int>()]);",
++        true,
++    ),
++    (
++        "mixed",
++        "class Mixed with MapBase<String, int> {
++  @override
++  int? operator [](Object? key) => null;
++  @override
++  void operator []=(String key, int value) {}
++  @override
++  Iterable<String> get keys => const [];
++  @override
++  int? remove(Object? key) => null;
++  @override
++  void clear() {}
++}
++void main() => show([Mixed()]);",
++        false,
++    ),
++    (
++        "view",
++        "void main() => show([UnmodifiableMapView({'a': 1})]);",
++        false,
++    ),
++];
++
++#[test]
++#[ignore = "requires Dart 3.6.2 and Node on PATH"]
++fn a_map_is_found_by_its_prototype_where_every_map_has_one() {
++    let directory =
++        std::env::temp_dir().join(format!("dartforge-by-prototype-{}", std::process::id()));
++    std::fs::create_dir_all(&directory).unwrap();
++    for (name, main, by_prototype) in PROGRAMS {
++        let source = directory.join(format!("{name}.dart"));
++        let imports = "import 'dart:collection';\nimport 'dart:convert';\n";
++        std::fs::write(&source, format!("{imports}{TESTS}\n{main}\n")).unwrap();
++        let expected = dart2js::printed(&source);
++        for level in ["-O1", "-O2", "-O3", "-O4"] {
++            for ssa in ["0", "1"] {
++                let text = compile(&source, level, ssa);
++                let artifact = directory.join("out.js");
++                std::fs::write(&artifact, &text).unwrap();
++                if level == "-O1" {
++                    let start = text.find("function isMap(").expect("isMap");
++                    let body = &text[start..];
++                    let body = &body[..body.find("\n}").unwrap_or(body.len())];
++                    assert_eq!(
++                        body.contains("instanceof collection.MapBase"),
++                        by_prototype,
++                        "{name} ssa={ssa}: {body}"
++                    );
++                }
++                assert_eq!(run(&artifact), expected, "{name} {level} ssa={ssa}");
++            }
++        }
++    }
++    std::fs::remove_dir_all(directory).unwrap();
++}
++
++fn compile(source: &Path, level: &str, ssa: &str) -> String {
++    let artifact = source.with_extension("js");
++    let mut command = Command::new(env!("CARGO_BIN_EXE_dartforge-jsprod"));
++    command.arg(source).arg("-o").arg(&artifact).arg(level);
++    if level == "-O1" {
++        command.arg("--no-minify");
++    }
++    let result = command.env("DARTFORGE_JSPROD_SSA", ssa).output().unwrap();
++    assert!(
++        result.status.success(),
++        "{}{}",
++        String::from_utf8_lossy(&result.stdout),
++        String::from_utf8_lossy(&result.stderr)
++    );
++    std::fs::read_to_string(&artifact).unwrap()
++}
++
++fn run(artifact: &Path) -> String {
++    let result = Command::new("node")
++        .args(["-e", "globalThis.self=globalThis;require(process.argv[1])"])
++        .arg(artifact)
++        .output()
++        .unwrap();
++    assert!(
++        result.status.success(),
++        "{}",
++        String::from_utf8_lossy(&result.stderr)
++    );
++    String::from_utf8(result.stdout)
++        .unwrap()
++        .replace("\r\n", "\n")
++}
+diff --git a/docs/JS-PRODUCAO-VELOCIDADE.md b/docs/JS-PRODUCAO-VELOCIDADE.md
+index fd3ea6f2129af06d7a71d948dc012276e3d0a2d8..0f55322c38ac2a601af41f3363e9ee93f5e1679a 100644
+--- a/docs/JS-PRODUCAO-VELOCIDADE.md
++++ b/docs/JS-PRODUCAO-VELOCIDADE.md
+@@ -826,6 +826,8 @@ sua chave (`=0` desliga). Programa de teste:
+ | `for (x in it)` com `it` que não é *array* provado → `for (t = it[$iterator]; t.moveNext();) { x = t.current; … }`, o protocolo do Dart e o que o `dart2js` escreve. Uma `List` que pode não ser *array* pergunta antes se é um (§16.32). Só as bibliotecas privadas do runtime (`dart:_…`), que rodam enquanto o runtime carrega, ficam com o `for…of` | `emit_js/src/body.rs` (`open_array_walk`) | — |
+ | `v as T` com `v: S?` e `S <: T` (o `_current as E` dos iteradores) → `(t = v) != null ? t : T._as(t)`: um valor não nulo já tem o tipo; `null` continua checado | `emit_js/src/expr.rs` | `DARTFORGE_JSPROD_NON_NULL_CASTS` |
+ | `x is C`, `C` classe do programa sem parâmetros de tipo cujos subtipos são todos subclasses por `extends` (ninguém a implementa, mistura ou usa em `on`) → `x instanceof C` | `emit_js/src/ctx.rs` (`nominal_class`), `body.rs` | `DARTFORGE_JSPROD_INSTANCEOF` |
++| `x is C` com outra classe, também do SDK, ou com argumentos que aceitam tudo (`is Map`) → `x instanceof S`, com `S` a classe mais baixa que está, por `extends`, acima de todo `C` que o programa cria, se `S` é um `C` (JS246). Não num programa que cria um `C` que só implementa o tipo | `emit_js/src/ctx.rs` (`class_of_every_instance`), `body.rs` | `DARTFORGE_JSPROD_INSTANCEOF` |
++| `x as int`, `num`, `double`, `String`, `bool` e `List`, com e sem `?` → a função do tipo em `dart:_rti` (`_asInt(x)`), e não a do objeto do tipo (JS246) | `emit_js/src/body.rs` (`check_function`) | `DARTFORGE_JSPROD_PRIMITIVE_CASTS` |
+ | `is num`/`is double` → `typeof x == "number"`; `is int` (de um nome) → `typeof x == "number" && Math.floor(x) === x`, os testes do próprio rti | `emit_js/src/body.rs` | `DARTFORGE_JSPROD_NUMBER_TESTS` |
+ | `identical(x, literal)` (`bool`, número, *string* simples, `null`) → `x === literal` (`x == null`), o que o `identical` do runtime calcula | `emit_js/src/call.rs` | `DARTFORGE_JSPROD_IDENTICAL_LITERALS` |
+ | `List.sort()` sem comparador com todos os elementos números (ou todos *strings*) → `Array.prototype.sort` com o comparador de `num.compareTo` (`-0.0` antes de `0.0`, `NaN` por último) ou de `String.compareTo`. Dois elementos só comparam 0 quando são o mesmo valor: a lista ordenada é uma só, estável ou não. O resto (`null`, `bool`, objetos) vai ao `Sort.sort` como antes | remendo de `js_array.dart` (`emit_js/src/sdk_patches.rs`) | `DARTFORGE_JSPROD_PRIMITIVE_SORT` |

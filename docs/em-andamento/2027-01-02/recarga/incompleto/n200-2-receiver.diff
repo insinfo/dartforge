@@ -1,0 +1,215 @@
+diff --git a/crates/emit_native/src/llvm/mod.rs b/crates/emit_native/src/llvm/mod.rs
+index 76190d8c1..8d6926739 100644
+--- a/crates/emit_native/src/llvm/mod.rs
++++ b/crates/emit_native/src/llvm/mod.rs
+@@ -50,6 +50,15 @@ pub(crate) fn context_parameter_enabled() -> bool {
+     *ON.get_or_init(|| std::env::var_os("DARTFORGE_CONTEXT_PARAMETER").is_none_or(|v| v != "0"))
+ }
+ 
++/// `DARTFORGE_CHECK_FIELDS=1`: every access to a declared field whose address
++/// comes straight from the receiver ([`LlvmEmitter::declared_receiver`]) traps
++/// first when the receiver is not an object. A test build; the SDK cache keys
++/// on it.
++pub(crate) fn check_fields() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("DARTFORGE_CHECK_FIELDS").is_some_and(|v| v == "1"))
++}
++
+ /// The stack pointer register the stack check reads (`llvm.read_register`,
+ /// [`LlvmEmitter::emit_stack_check`]) on a native target. WebAssembly has no
+ /// register to read: its stack pointer is the `__stack_pointer` global of the
+@@ -1356,6 +1365,11 @@ impl<'a> LlvmEmitter<'a> {
+         self.out.push_str(&value_class);
+         self.out
+             .push_str(&space_helpers(usize::from(self.module.arc_prompt_death)));
++        if check_fields() {
++            self.out.push_str(CHECK_RECEIVER);
++            self.externals
++                .insert("llvm.trap".into(), "declare void @llvm.trap()".into());
++        }
+         self.out.push_str(&body_helper(
+             self.fields_per_call,
+             self.production,
+@@ -2678,7 +2692,8 @@ impl<'a> LlvmEmitter<'a> {
+                             unreachable!()
+                         };
+                         let only = self.coerce(&args[0].0, Type::I64);
+-                        let direct = self.direct_body(&args[0].0);
++                        let direct = self.direct_body(&args[0].0)
++                            || self.emit_declared_receiver(inst, &only);
+                         self.emit_field_addresses_of(v, &only, direct);
+                         writeln!(
+                             self.out,
+@@ -2712,7 +2727,8 @@ impl<'a> LlvmEmitter<'a> {
+                         };
+                         let fresh = self.fresh(&args[0].0);
+                         let known = self.fresh_map(&args[0].0);
+-                        let direct = self.direct_body(&args[0].0);
++                        let direct = self.direct_body(&args[0].0)
++                            || self.emit_declared_receiver(inst, &only);
+                         if self.module.arc_memory && !fresh {
+                             self.emit_nursery_split(v, &only, *i as usize, &sv, &is_ref);
+                         }
+@@ -7187,6 +7203,36 @@ impl<'a> LlvmEmitter<'a> {
+         self.fresh(op) || matches!(op, Operand::Val(x) if self.this_object == Some(x.0))
+     }
+ 
++    /// The receiver of this access to a declared field is always an object, so
++    /// the address of the field is `handle - 2 + 16`, as for `this`.
++    ///
++    /// The lowering only produces a `DeclaredFieldCall` after resolving the
++    /// field in the class of the receiver: a static type that is a non-nullable
++    /// class (`?.` and `!` branch before), a pattern after its type test, `this`,
++    /// or a dispatch on the class of the value. No pass moves the access above
++    /// that test, and LLVM does not execute a load early when it cannot prove
++    /// the address valid. Without an outside body, in production only;
++    /// WebAssembly keeps the select, since address 14 of its memory is readable
++    /// and a wrong receiver would go unnoticed.
++    fn declared_receiver(&self, inst: &Instruction) -> bool {
++        matches!(inst, Instruction::DeclaredFieldCall { .. })
++            && self.production
++            && self.body_without_outside
++            && !self.module.arc_memory
++            && !self.fields_per_call
++            && !crate::target::is_wasm()
++    }
++
++    /// [`Self::declared_receiver`], with the test of the check build before the
++    /// access ([`check_fields`]).
++    fn emit_declared_receiver(&mut self, inst: &Instruction, only: &str) -> bool {
++        let yes = self.declared_receiver(inst);
++        if yes && check_fields() {
++            writeln!(self.out, "  call void @df.check_receiver(i64 {only})").unwrap();
++        }
++        yes
++    }
++
+     /// [`Self::emit_field_addresses`]; `direct`: the body is the block
+     /// itself ([`Self::direct_body`], `handle − 2`), without the select of
+     /// null/`Smi` or the outside body.
+@@ -8760,6 +8806,7 @@ const MAP_LEAVES: &[&str] = &[
+     arc_tag_guards::RELEASE_CALL,
+     "df.body",
+     "df.barrier",
++    "df.check_receiver",
+     "df.element_barrier",
+     "df.is_object",
+     "df.mark_field",
+@@ -9949,6 +9996,20 @@ runtime:\n\
+     )
+ }
+ 
++/// Stops the program when the receiver of a declared field is not an object
++/// ([`check_fields`]).
++const CHECK_RECEIVER: &str =
++    "define internal void @df.check_receiver(i64 %h) alwaysinline \"gc-leaf-function\" {
++  %o = call i1 @df.is_object(i64 %h)
++  br i1 %o, label %ok, label %bad
++ok:
++  ret void
++bad:
++  call void @llvm.trap()
++  unreachable
++}
++";
++
+ /// `extra`: the in-object ARC word's word of each block (`layout::arc_word`), 0 or 1.
+ fn space_helpers(extra: usize) -> String {
+     use layout::{context, flags, offsets, state};
+diff --git a/crates/emit_native/src/llvm/tests.rs b/crates/emit_native/src/llvm/tests.rs
+index c2c6bee38..5737e2f02 100644
+--- a/crates/emit_native/src/llvm/tests.rs
++++ b/crates/emit_native/src/llvm/tests.rs
+@@ -2342,6 +2342,66 @@ fn field_address_without_outside_body() {
+     );
+ }
+ 
++/// A declared field in production without outside bodies: the receiver is an
++/// object, and the address has no null/`Smi` select. The raw access keeps it.
++#[test]
++fn declared_field_address_comes_from_the_receiver() {
++    let field = FieldDeclaration {
++        library_uri: "package:x/x.dart".into(),
++        owner: "C".into(),
++        name: "r".into(),
++        is_final: false,
++        is_late: false,
++        layout_index: 2,
++        storage_type: Type::Ref,
++    };
++    let read = |declaration: Option<FieldDeclaration>| {
++        let mut m = Module::new();
++        m.functions.push(function(
++            "read",
++            vec![(ValueId(0), "o".into(), Type::Ref)],
++            Type::Ref,
++            vec![BasicBlock {
++                id: BlockId(0),
++                instructions: vec![(
++                    ValueId(1),
++                    Instruction::CallRuntime {
++                        name: "dartforge_object_get".into(),
++                        args: vec![
++                            (Operand::Val(ValueId(0)), Type::Ref),
++                            (Operand::Constant(Constant::Int(2)), Type::I64),
++                        ],
++                        ret_ty: Type::Ref,
++                    }
++                    .with_field_declaration(declaration),
++                    Type::Ref,
++                )],
++                terminator: Terminator::Return(Some(Operand::Val(ValueId(1)))),
++            }],
++        ));
++        m
++    };
++    let declared = read(Some(field));
++    let raw = read(None);
++    let body = |m: &Module, production: bool| {
++        let ir = LlvmEmitter::new(m)
++            .with_body_without_outside(production)
++            .with_production(production)
++            .emit_all();
++        body_of(&ir, "read").to_string()
++    };
++    let text = body(&declared, true);
++    assert!(
++        text.contains("%fxa1 = add i64 %v0, -2")
++            && text.contains("%fcb1 = inttoptr i64 %fxa1 to ptr")
++            && !text.contains("select"),
++        "{text}"
++    );
++    for text in [body(&raw, true), body(&declared, false)] {
++        assert!(text.contains("%fxo1 = icmp eq i64 %fxk1, 2"), "{text}");
++    }
++}
++
+ /// The call of a function value reads the entry of a `_Closure` inline (class
+ /// `CLOSURE`, field 0) and only goes to `dartforge_closure_entry` for any
+ /// other value; a null entry still falls to `@df_clo_invalido`.
+diff --git a/crates/emit_native/src/llvm/verify_shadow.rs b/crates/emit_native/src/llvm/verify_shadow.rs
+index a9c26f71c..18387fff7 100644
+--- a/crates/emit_native/src/llvm/verify_shadow.rs
++++ b/crates/emit_native/src/llvm/verify_shadow.rs
+@@ -119,6 +119,7 @@ fn collection(line: &str, helpers: &HashMap<&str, bool>) -> bool {
+                 name,
+                 "df.body"
+                     | "df.barrier"
++                    | "df.check_receiver"
+                     | "df.element_barrier"
+                     | "df.is_object"
+                     | "df.mark_field"
+diff --git a/crates/emit_native/src/sdk_module.rs b/crates/emit_native/src/sdk_module.rs
+index acd588ec8..dadf08341 100644
+--- a/crates/emit_native/src/sdk_module.rs
++++ b/crates/emit_native/src/sdk_module.rs
+@@ -866,6 +866,9 @@ fn sdk_key_with_overlay(
+     if !crate::llvm::context_parameter_enabled() {
+         h.update(b"context_parameter=disabled_v1\0");
+     }
++    if crate::llvm::check_fields() {
++        h.update(b"fields=check_v1\0");
++    }
+     // The debug trace changes the code (`llvm/mod.rs`).
+     h.update(
+         std::env::var("DARTFORGE_CALL_TRACE")

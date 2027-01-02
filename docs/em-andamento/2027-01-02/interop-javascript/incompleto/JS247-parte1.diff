@@ -1,0 +1,1893 @@
+diff --git a/corpus/js/1040_every_dynamic_use.dart b/corpus/js/1040_every_dynamic_use.dart
+new file mode 100644
+index 000000000..b9d24fcf5
+--- /dev/null
++++ b/corpus/js/1040_every_dynamic_use.dart
+@@ -0,0 +1,189 @@
++// Every kind of dynamic use on every kind of receiver: what answers, what does
++// not accept the use, and the order of the parts. Uses that fail a check of a
++// type are in 1049.
++int arg(int x) {
++  print('arg $x');
++  return x;
++}
++
++String text(String x) {
++  print('text $x');
++  return x;
++}
++
++class A {
++  int n = 1;
++  late int later;
++  final int fixed = 4;
++  int f(int a) => a + n;
++  String opt(int a, [String b = 'b', num? c]) => '$a $b $c';
++  String named(int a, {required String b, int c = 3}) => '$a $b $c';
++  String id<T>(T a) => '$T $a';
++  String bounded<T extends num>(T a) => '$T $a';
++  int get p {
++    print('get p');
++    return n;
++  }
++
++  set p(int v) {
++    print('set p');
++    n = v;
++  }
++
++  int Function(int) get g {
++    print('get g');
++    return (a) => a * 2;
++  }
++
++  Function untyped = ({int? x}) => 'untyped $x';
++  Call callable = Call();
++  A operator +(int o) => this..n += o;
++  int operator [](int i) => i + n;
++  void operator []=(int i, int v) => n = i + v;
++  A operator -() => this..n = -n;
++  int operator ~() => 77;
++  bool operator <(int o) => n < o;
++}
++
++class Call {
++  String call(int a, [int b = 0]) => 'call $a $b';
++}
++
++/// Overrides with wider and narrower types, and a field over a getter.
++class B extends A {
++  @override
++  int f(covariant num a, [int extra = 10]) => a.toInt() + extra;
++  @override
++  String opt(covariant int a, [Object b = 'B', Object? c = 1]) => 'B $a $b $c';
++  @override
++  int get p => 9;
++  @override
++  int Function(int) g = (a) => a * 3;
++}
++
++class C<T> {
++  T? last;
++  void add(T x) => last = x;
++  List<T> both(T a, {T? b}) => [a, if (b != null) b];
++}
++
++class S {
++  int real(int a) => a;
++  @override
++  dynamic noSuchMethod(Invocation i) =>
++      '${i.memberName} ${i.positionalArguments} ${i.namedArguments} ${i.typeArguments} '
++      '${i.isGetter}${i.isSetter}${i.isMethod}';
++}
++
++mixin M {
++  String mixed(int a) => 'mixed $a ${this is A}';
++}
++
++class D extends A with M {}
++
++T same<T>(T a) => a;
++T small<T extends num>(T a) => a;
++String names({required int a, String b = 'b'}) => '$a $b';
++String constructor({Object? constructor, Object? toString}) => '$constructor $toString';
++
++void attempt(String what, Object? Function() f) {
++  try {
++    print('$what: ${f()}');
++  } on NoSuchMethodError {
++    print('$what: NoSuchMethodError');
++  } on TypeError {
++    print('$what: TypeError');
++  }
++}
++
++void all(String who, dynamic o) {
++  print('== $who');
++  attempt('f', () => o.f(arg(7)));
++  attempt('f none', () => o.f());
++  attempt('f two', () => o.f(arg(1), arg(2)));
++  attempt('f named', () => o.f(1, x: arg(2)));
++  attempt('opt 1', () => o.opt(1));
++  attempt('opt 2', () => o.opt(1, 'c'));
++  attempt('opt 3', () => o.opt(1, 'c', 2.5));
++  attempt('named', () => o.named(1, b: 'x'));
++  attempt('named order', () => o.named(b: text('y'), arg(6), c: arg(5)));
++  attempt('named missing', () => o.named(1, c: 2));
++  attempt('id', () => o.id(1));
++  attempt('id<int>', () => o.id<int>(2));
++  attempt('id<String>', () => o.id<String>(2));
++  attempt('id two', () => o.id<int, int>(2));
++  attempt('bounded', () => o.bounded(2));
++  attempt('p', () => o.p);
++  attempt('p=', () => o.p = arg(3));
++  attempt('fixed=', () => o.fixed = 1);
++  attempt('later', () => o.later = 8);
++  attempt('p++', () => o.p++);
++  attempt('p()', () => o.p(arg(1)));
++  attempt('g', () => o.g(arg(4)));
++  attempt('g two', () => o.g(1, 2));
++  attempt('untyped', () => o.untyped(x: 5));
++  attempt('callable', () => o.callable(1, 2));
++  attempt('o()', () => o(arg(5)));
++  attempt('o.call', () => o.call(5, 6));
++  attempt('+', () => (o + arg(1)).n);
++  attempt('[]', () => o[arg(0)]);
++  attempt('[]=', () => o[arg(1)] = arg(2));
++  attempt('-', () => (-o).n);
++  // `~` of a number has 32 bits on the web.
++  if (o is! num) attempt('~', () => ~o);
++  attempt('<', () => o < 3);
++  attempt('zzz', () => o.zzz(arg(1), b: arg(2)));
++  attempt('zzz get', () => o.zzz);
++  attempt('zzz=', () => o.zzz = arg(1));
++  attempt('real', () => o.real(1));
++  attempt('real two', () => o.real(1, 2));
++  attempt('mixed', () => o.mixed(1));
++  attempt('tear f', () => (o.f as Function)(3));
++  attempt('tear id', () => (o.id as Function)(3));
++  attempt('length', () => o.length);
++  attempt('add', () {
++    o.add(1);
++    return 'added';
++  });
++  attempt('toString', () => o.toString == o.toString);
++}
++
++void main() {
++  all('A', A());
++  all('B', B());
++  all('D', D());
++  all('S', S());
++  all('Call', Call());
++  all('closure', (int a) => a + 1);
++  all('generic', same);
++  all('list', <int>[3, 4]);
++  all('strings', <String>['a', 'b']);
++  all('map', <int, String>{0: 'zero'});
++  all('string', 'abc');
++  all('int', 5);
++  all('double', 2.5);
++  all('bool', true);
++  all('record', (1, p: 2));
++  all('null', null);
++  dynamic f = small;
++  attempt('small', () => f(1));
++  attempt('small<int>', () => f<int>(1));
++  attempt('small<double>', () => f<double>(1.5));
++  f = names;
++  for (var i = 0; i < 3; i++) {
++    attempt('names', () => f(a: arg(i), b: 'c'));
++    attempt('names order', () => f(b: 'd', a: i));
++    attempt('names missing', () => f(b: 'd'));
++  }
++  f = constructor;
++  attempt('constructor', () => f(constructor: 1, toString: 2));
++  attempt('constructor none', () => f());
++  attempt('constructor wrong', () => f(valueOf: 1));
++  dynamic c = C<int>();
++  attempt('add', () => (c..add(1)).last);
++  attempt('both', () => c.both(1, b: 2));
++  dynamic many = <dynamic>[A(), B(), D()];
++  for (var i = 0; i < 6; i++) {
++    attempt('many', () => many[i % 3].f(1));
++  }
++}
+diff --git a/corpus/js/1048_dynamic_uses_of_javascript_objects.dart b/corpus/js/1048_dynamic_uses_of_javascript_objects.dart
+new file mode 100644
+index 000000000..6b22641ee
+--- /dev/null
++++ b/corpus/js/1048_dynamic_uses_of_javascript_objects.dart
+@@ -0,0 +1,62 @@
++// diverge-ddc: `dart:js_interop` only exists on the web; the reference is the DDC.
++// Dynamic uses of objects that are not of Dart, in the same functions that use a
++// record, `null`, functions and an object with `noSuchMethod`. An object of
++// JavaScript answers with its own property (dart2js: `NoSuchMethodError`), also
++// when it has no prototype.
++import 'dart:js_interop';
++import 'dart:js_interop_unsafe';
++
++@pragma('dart2js:noInline')
++dynamic get(dynamic o) => o.size;
++@pragma('dart2js:noInline')
++dynamic send(dynamic o) => o.push(7);
++@pragma('dart2js:noInline')
++void put(dynamic o) => o.size = 3;
++@pragma('dart2js:noInline')
++dynamic record(dynamic o) => o.$1;
++@pragma('dart2js:noInline')
++dynamic typed(dynamic o) => o<int>(7);
++@pragma('dart2js:noInline')
++dynamic untyped(dynamic o) => o(7);
++@pragma('dart2js:noInline')
++dynamic missingNamed(dynamic o) => o.zzz(1, b: 2);
++
++class S {
++  @override
++  dynamic noSuchMethod(Invocation i) =>
++      '${i.memberName} ${i.positionalArguments} ${i.namedArguments} ${i.typeArguments} ${i.isMethod}';
++}
++
++/// The members that the objects of JavaScript have too.
++class Sized {
++  int size = 9;
++  int push(int x) => x * 2;
++}
++
++T same<T>(T a) => a;
++T num2<T extends num>(T a) => a;
++
++String attempt(Object? Function() f) {
++  try {
++    return '${f()}';
++  } on NoSuchMethodError {
++    return 'NoSuchMethodError';
++  } on TypeError {
++    return 'TypeError';
++  }
++}
++
++void main() {
++  final js = globalContext.callMethod<JSObject>('eval'.toJS, '({size: 4, push(x) { return x + this.size; }})'.toJS);
++  final bare = globalContext.callMethod<JSObject>('eval'.toJS,
++      'Object.assign(Object.create(null), {size: 5, push(x) { return x + this.size; }})'.toJS);
++  for (final dynamic o in [js, bare, Sized(), (1, a: 2), null, same, num2, S(), (int a) => a + 1]) {
++    print([
++      for (final f in [get, send, record, typed, untyped, missingNamed]) attempt(() => f(o)),
++      attempt(() {
++        put(o);
++        return 'ok';
++      }),
++    ]);
++  }
++}
+diff --git a/corpus/js/1049_dynamic_uses_that_fail_a_check.dart b/corpus/js/1049_dynamic_uses_that_fail_a_check.dart
+new file mode 100644
+index 000000000..3fcf4aef9
+--- /dev/null
++++ b/corpus/js/1049_dynamic_uses_that_fail_a_check.dart
+@@ -0,0 +1,121 @@
++// Dynamic calls and writes with a value of the wrong type, on a class, a
++// subclass with wider and narrower types, generic classes and natives: each one
++// is a `TypeError`, after the arguments are evaluated and without an effect.
++int arg(int x) {
++  print('arg $x');
++  return x;
++}
++
++class A {
++  int n = 1;
++  late int later;
++  int f(int a) => a + n;
++  String opt(int a, [String b = 'b', num? c]) => '$a $b $c';
++  String named(int a, {required String b, int c = 3}) => '$a $b $c';
++  String bounded<T extends num>(T a) => 'bounded $a';
++  int get p => n;
++  set p(int v) => n = v;
++  int Function(int) g = (a) => a * 2;
++  A operator +(int o) => this..n += o;
++  int operator [](int i) => i + n;
++  void operator []=(int i, int v) => n = i + v;
++}
++
++/// Wider and narrower types than those of [A].
++class B extends A {
++  @override
++  int f(covariant num a) => a.toInt();
++  @override
++  String opt(covariant int a, [Object b = 'B', Object? c = 1]) => 'B $a $b $c';
++  @override
++  set p(num v) => n = v.toInt() + 100;
++}
++
++class C<T> {
++  T? last;
++  List<T> all = [];
++  void add(T x) => all.add(x);
++  int both(T a, {T? b}) => 2;
++}
++
++class D extends C<int> {}
++
++mixin M<T> {
++  T? kept;
++  void keep(T x) => kept = x;
++}
++
++class E with M<String> {}
++
++void attempt(String what, Object? Function() f) {
++  try {
++    print('$what: ${f()}');
++  } on NoSuchMethodError {
++    print('$what: NoSuchMethodError');
++  } on TypeError {
++    print('$what: TypeError');
++  }
++}
++
++void ofA(String who, dynamic o) {
++  print('== $who');
++  attempt('f', () => o.f('x'));
++  attempt('f double', () => o.f(2.5));
++  attempt('f null', () => o.f(null));
++  attempt('opt', () => o.opt(1, 2));
++  attempt('opt last', () => o.opt(arg(1), 'c', 'd'));
++  attempt('opt null', () => o.opt(1, null));
++  attempt('named', () => o.named(1, b: 2));
++  attempt('named null', () => o.named(1, b: 'x', c: null));
++  attempt('named last', () => o.named(arg(1), b: 'x', c: 'y'));
++  attempt('bounded', () => o.bounded('x'));
++  attempt('p', () => o.p = 'x');
++  attempt('p double', () => o.p = 2.5);
++  attempt('later', () => o.later = 'x');
++  attempt('n', () => o.n = 'x');
++  attempt('g', () => o.g('x'));
++  attempt('+', () => (o + 'x').n);
++  attempt('[]', () => o['x']);
++  attempt('[]=', () => o[arg(1)] = 'x');
++  attempt('[]= index', () => o['x'] = arg(1));
++  attempt('n after', () => o.n);
++}
++
++void ofC(String who, dynamic o, Object? good, Object? bad) {
++  print('== $who');
++  attempt('add', () => o.add(good));
++  attempt('add wrong', () => o.add(bad));
++  attempt('last', () => o.last = good);
++  attempt('last wrong', () => o.last = bad);
++  attempt('both', () => o.both(good, b: good));
++  attempt('both wrong', () => o.both(bad, b: good));
++  attempt('both named', () => o.both(good, b: bad));
++  attempt('all', () => '${o.all} ${o.last}');
++}
++
++void main() {
++  ofA('A', A());
++  ofA('B', B());
++  ofC('C<int>', C<int>(), 1, 'x');
++  ofC('C<String>', C<String>(), 'x', 1);
++  ofC('D', D(), 1, 'x');
++  dynamic e = E();
++  attempt('keep', () => e.keep('x'));
++  attempt('keep wrong', () => e.keep(1));
++  attempt('kept wrong', () => e.kept = 1);
++  attempt('kept', () => e.kept);
++  dynamic l = <int>[1, 2];
++  attempt('list add', () => l.add('x'));
++  attempt('list set', () => l[0] = 'x');
++  attempt('list index', () => l['x']);
++  attempt('list length', () => l.length = 'x');
++  attempt('list', () => l);
++  dynamic s = 'abc';
++  attempt('string +', () => s + 1);
++  attempt('string []', () => s['x']);
++  attempt('string contains', () => s.contains(1));
++  dynamic n = 5;
++  attempt('number +', () => n + 'x');
++  attempt('number gcd', () => n.gcd('x'));
++  attempt('number <', () => n < 'x');
++}
+diff --git a/crates/differential/production_levels.tsv b/crates/differential/production_levels.tsv
+index 2cdb1d5d9..310494ab9 100644
+--- a/crates/differential/production_levels.tsv
++++ b/crates/differential/production_levels.tsv
+@@ -89,3 +89,5 @@
+ 3	1013_await_whose_continuation_is_cast	dynamic-call argument check	the continuation of the `await` takes any value, as in dart2js: its cast to a function of anything no longer throws `TypeError`, and the code after it runs
+ 3	699_checks_of_inlined_members	implicit downcast	a `dynamic` value read or written as another type by a getter, a setter, a method, a closure or an index is no longer checked
+ 3	700_dynamic_values_in_every_place	implicit downcast	the implicit conversion of a `dynamic` value is no longer checked; the explicit casts, the patterns and the tests still are
++3	1040_every_dynamic_use	dynamic-call argument check	a wrong value or type argument given to a dynamic call is no longer checked: the operators and `add` of natives take it, and `o.p++` of an object with `noSuchMethod` writes the text it got
++3	1049_dynamic_uses_that_fail_a_check	dynamic-call argument check	every line passes a value of the wrong type to a method, a setter, an operator or a field through `dynamic`, which is no longer checked, as in dart2js
+diff --git a/crates/emit_js/src/body.rs b/crates/emit_js/src/body.rs
+index 78e468312..aef37ae2f 100644
+--- a/crates/emit_js/src/body.rs
++++ b/crates/emit_js/src/body.rs
+@@ -1,6 +1,7 @@
+ //! Body emitter: scopes, local types, rti environment and statements.
+ 
+ use crate::ctx::{Ctx, Member, MemberKind};
++use crate::dynamic_uses::{Use, plain_name};
+ use crate::js::{self, Js, P_ASSIGN, P_COND, P_UNARY, Writer};
+ use crate::module::ModState;
+ use crate::ty::{ParameterTypes, Ty};
+@@ -691,6 +692,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         let key = self.dynamic_member_key(name);
+         let access = self.ctx.dynamic_interop(name, value.is_some());
+         let Some(access) = access else {
++            let (how, values) = match value {
++                Some(v) => (Use::Set, vec![v.at(P_ASSIGN).into_owned()]),
++                None => (Use::Get, Vec::new()),
++            };
++            let stub = plain_name(&key)
++                .filter(|_| self.ctx.names_a_member(name))
++                .and_then(|n| self.dynamic_use(recv, n, how, &values));
++            if let Some(js) = stub {
++                return js;
++            }
+             return Js::prim(match value {
+                 Some(v) => format!("dart.dput({}, {key}, {})", recv.code, v.code),
+                 None => format!("dart.dload({}, {key})", recv.code),
+diff --git a/crates/emit_js/src/call.rs b/crates/emit_js/src/call.rs
+index afff91e41..695b74ee5 100644
+--- a/crates/emit_js/src/call.rs
++++ b/crates/emit_js/src/call.rs
+@@ -2,6 +2,7 @@
+ 
+ use crate::body::{AsyncKind, FnEmitter, static_member_name};
+ use crate::ctx::MemberKind;
++use crate::dynamic_uses::{Use, named_object, plain_name};
+ use crate::expr::{ExtensionAccess, ExtensionSite, Guard, IdentTarget};
+ use crate::js::{self, Js, P_ASSIGN, P_COMMA, P_PRIMARY};
+ use crate::ty::{ParameterTypes, Ty, TyParam};
+@@ -450,6 +451,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         &mut self,
+         arguments: &ast::Arguments,
+     ) -> (Vec<String>, Option<String>, Vec<Ty>) {
++        let (pos, named, tys) = self.emit_args_apart(arguments);
++        let named = named_object(named.iter().map(|(n, v)| (n, v)));
++        (pos, named, tys)
++    }
++
++    /// Like [`Self::emit_args_plain`], with the key and the value of each named
++    /// argument.
++    fn emit_args_apart(
++        &mut self,
++        arguments: &ast::Arguments,
++    ) -> (Vec<String>, Vec<(String, String)>, Vec<Ty>) {
+         let mut pos = Vec::new();
+         let mut named = Vec::new();
+         let mut tys = Vec::new();
+@@ -471,11 +483,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                     } else {
+                         js.into_at(P_ASSIGN)
+                     };
+-                    named.push(format!(
+-                        "{}: {}",
+-                        js::prop_key(&self.ctx.named_key(self.name(n.sym))),
+-                        value
+-                    ))
++                    named.push((self.ctx.named_key(self.name(n.sym)), value))
+                 }
+                 None if pending.is_empty() => pos.push(js.into_at(P_ASSIGN)),
+                 None => {
+@@ -485,12 +493,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 }
+             }
+         }
+-        let named_obj = if named.is_empty() {
+-            None
+-        } else {
+-            Some(format!("{{{}}}", named.join(", ")))
+-        };
+-        (pos, named_obj, tys)
++        (pos, named, tys)
+     }
+ 
+     /// `code`, the text of `e`, has the same value after the expressions that
+@@ -1439,8 +1442,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 Ty::Dynamic,
+             );
+         }
+-        let (args, named, _) = self.emit_args_plain(arguments);
+-        let named_js = named.map(|n| format!(", {n}")).unwrap_or_default();
++        let (args, named, _) = self.emit_args_apart(arguments);
++        let named_js = named_object(named.iter().map(|(n, v)| (n, v)))
++            .map(|n| format!(", {n}"))
++            .unwrap_or_default();
+         let key = self.dynamic_member_key(name);
+         if arguments.type_args.is_empty()
+             && named_js.is_empty()
+@@ -1457,6 +1462,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 Ty::Dynamic,
+             );
+         }
++        if arguments.type_args.is_empty()
++            && self.ctx.names_a_member(name)
++            && let Some(n) = plain_name(&key)
++        {
++            let positional = args.len();
++            let (named, values): (Vec<String>, Vec<String>) = named.iter().cloned().unzip();
++            let how = Use::Call { positional, named };
++            if let Some(js) = self.dynamic_use(recv, n, how, &[args.clone(), values].concat()) {
++                return (js, Ty::Dynamic);
++            }
++        }
+         if !arguments.type_args.is_empty() {
+             let targs: Vec<String> = arguments
+                 .type_args
+diff --git a/crates/emit_js/src/ctx.rs b/crates/emit_js/src/ctx.rs
+index a39a3e35e..c2ad63aa2 100644
+--- a/crates/emit_js/src/ctx.rs
++++ b/crates/emit_js/src/ctx.rs
+@@ -1051,7 +1051,21 @@ impl<'a> Ctx<'a> {
+     /// (`JSNoSuchMethodError`, a `NoSuchMethodError`); a JavaScript object
+     /// with that method runs it, as `dart.dsend` does.
+     pub fn unanswered_selector(&self, name: &str) -> bool {
+-        let (names, nsm) = self.member_names.get_or_init(|| {
++        !self.member_names().1 && !self.names_a_member(name)
++    }
++
++    /// Whether a class of the program (SDK included) has an instance member
++    /// `name`.
++    pub(crate) fn names_a_member(&self, name: &str) -> bool {
++        let names = &self.member_names().0;
++        let lookup = |n: &str| self.sym(n).is_some_and(|s| names.contains(&s));
++        lookup(name) || lookup(&format!("{name}=")) || lookup(&format!("{name}_="))
++    }
++
++    /// The names of the instance members of the classes of the program, and
++    /// whether one other than `Object` declares `noSuchMethod`.
++    fn member_names(&self) -> &(HashSet<SymbolId>, bool) {
++        self.member_names.get_or_init(|| {
+             let mut names = HashSet::default();
+             let mut nsm = false;
+             let object = self.object;
+@@ -1085,12 +1099,7 @@ impl<'a> Ctx<'a> {
+                 }
+             }
+             (names, nsm)
+-        });
+-        if *nsm {
+-            return false;
+-        }
+-        let lookup = |n: &str| self.sym(n).is_some_and(|s| names.contains(&s));
+-        !lookup(name) && !lookup(&format!("{name}=")) && !lookup(&format!("{name}_="))
++        })
+     }
+ 
+     /// The production profile's emission choices that are not pruning
+@@ -1392,6 +1401,15 @@ impl<'a> Ctx<'a> {
+         self.filter.is_none_or(|x| x.symbol_signature(name))
+     }
+ 
++    /// The dynamic uses of the member `name` that get stubs
++    /// ([`crate::filter::Liveness::dynamic_uses`]).
++    pub(crate) fn dynamic_uses(
++        &self,
++        name: &str,
++    ) -> Option<&std::collections::BTreeSet<crate::dynamic_uses::Use>> {
++        self.filter.and_then(|x| x.dynamic_uses(name))
++    }
++
+     /// Label of a pruned element for the *stub* (`dart_podado("…")`).
+     pub fn pruned_label(&self, lib: LibraryId, class: Option<ClassId>, name: &str) -> String {
+         let uri = &self.program.library(lib).uri;
+diff --git a/crates/emit_js/src/dynamic_uses.rs b/crates/emit_js/src/dynamic_uses.rs
+new file mode 100644
+index 000000000..9db3df117
+--- /dev/null
++++ b/crates/emit_js/src/dynamic_uses.rs
+@@ -0,0 +1,472 @@
++//! Dynamic uses in the production profile: the calls, reads and writes of a
++//! member of a `dynamic` receiver, and the stubs of the classes that answer them.
++//!
++//! The runtime resolves `dart.dsend(o, "m", [a])` by name at each call: it looks
++//! up the signature, compares the arguments with it and applies the method.
++//! dart2js decides all that when it compiles: the name of a dynamic call has the
++//! number of its arguments and their names (`o.m$1(a)`, `js_backend/namer.dart`,
++//! `invocationName`), a class has a stub for each such name its members accept
++//! (`ssa/builder.dart`, `_buildParameterStub`), and `Object` answers the others.
++//! Here it is the same, with a symbol in the place of the name:
++//!
++//! * the emitter writes the look-up itself, `(o ?? t$dn)[t$dcm$3a1](a)`, and
++//!   notes the use in the module ([`crate::module::ModState::dynamic_use`]), from
++//!   where it goes to [`crate::EmittedWithSdk::dynamic_uses`];
++//! * the *bootstrap* defines the symbol of each use noted, and under it, on
++//!   `Object.prototype`, the function that makes the same use through the
++//!   runtime ([`definitions`]): an object without a stub behaves as before, and
++//!   the readers of the text (signatures, selectors, verifier) still find
++//!   `dart.dsend(o, "m", …)`. `t$dn` stands for `null`;
++//! * a class writes one stub for each use that its own members accept
++//!   ([`stubs`]). The uses come from the emission before
++//!   ([`crate::filter::Liveness::dynamic_uses`]); the closed world is only done
++//!   when an emission shows no new one.
++//!
++//! So a missing stub is never an error, only the slow path. A name that no class
++//! of the program has keeps the call of the runtime. What has no stub:
++//! generic methods, calls with type arguments, calls of a value (`f(x)`, or
++//! `o.f(x)` with `f` a getter), tear-offs, and private names of the SDK, whose
++//! key is a symbol. The development profile has none of this.
++//! `DARTFORGE_JSPROD_DYNAMIC_STUBS=0` turns it off.
++
++use crate::body::FnEmitter;
++use crate::ctx::Ctx;
++use crate::expr::is_simple;
++use crate::js::{self, Js, P_ASSIGN, P_UNARY};
++use crate::own_sdk::is_top;
++use crate::ty::Ty;
++use std::collections::{BTreeMap, BTreeSet};
++
++/// Whether the emission writes look-ups and stubs: the single file of the
++/// production profile, whose *bootstrap* defines the symbols.
++pub(crate) fn enabled(ctx: &Ctx) -> bool {
++    ctx.production()
++        && ctx.sdk.is_some()
++        && dartforge_elements::env_switch!("DARTFORGE_JSPROD_DYNAMIC_STUBS")
++            .is_none_or(|v| v != "0")
++}
++
++/// What a dynamic use does with the member it names.
++#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
++pub enum Use {
++    Get,
++    Set,
++    Call {
++        positional: usize,
++        /// The keys of the named arguments, in the order the call writes them.
++        named: Vec<String>,
++    },
++}
++
++/// The dynamic uses of each member, by its JavaScript name.
++pub type Uses = BTreeMap<String, BTreeSet<Use>>;
++
++/// Adds `new` to `all`; whether something was not there.
++pub fn add(all: &mut Uses, new: &Uses) -> bool {
++    let mut grown = false;
++    for (name, uses) in new {
++        let known = all.entry(name.clone()).or_default();
++        for how in uses {
++            grown |= known.insert(how.clone());
++        }
++    }
++    grown
++}
++
++impl Use {
++    /// The constant that holds the symbol of this use of `name`. Two uses never
++    /// have the same one: what is not a letter, a digit or `_` is `$` and two
++    /// hexadecimal digits. `t$` is a prefix reserved by the emitter
++    /// ([`crate::js::ident`]).
++    pub fn constant(&self, name: &str) -> String {
++        let mut text = name.to_string();
++        let kind = match self {
++            Use::Get => 'g',
++            Use::Set => 's',
++            Use::Call { positional, named } => {
++                text.push_str(&format!(":{positional}"));
++                for n in named {
++                    text.push(':');
++                    text.push_str(n);
++                }
++                'c'
++            }
++        };
++        let mut out = format!("t$d{kind}");
++        for b in text.bytes() {
++            if b.is_ascii_alphanumeric() || b == b'_' {
++                out.push(char::from(b));
++            } else {
++                out.push_str(&format!("${b:02x}"));
++            }
++        }
++        out
++    }
++
++    /// The parameters of a stub, and the arguments that a method takes from
++    /// `values`, one for each.
++    fn parameters(&self) -> Vec<String> {
++        let count = match self {
++            Use::Get => 0,
++            Use::Set => 1,
++            Use::Call { positional, named } => positional + named.len(),
++        };
++        (0..count).map(|i| format!("a{i}")).collect()
++    }
++}
++
++/// `{b: v}`, the named arguments of a call; `None` without any.
++pub(crate) fn named_object<'t>(
++    pairs: impl IntoIterator<Item = (&'t String, &'t String)>,
++) -> Option<String> {
++    let pairs: Vec<String> = (pairs.into_iter())
++        .map(|(n, v)| format!("{}: {v}", js::prop_key(n)))
++        .collect();
++    (!pairs.is_empty()).then(|| format!("{{{}}}", pairs.join(", ")))
++}
++
++/// The stand-in of `null` and the function that makes a symbol whose look-up, in
++/// an object without a stub, gives `f`, with the receiver as first argument. A
++/// strict function: the receiver may be a number or a string.
++const PRELUDE: &str = "const t$dn = {}, t$do = Object.prototype, t$d = function(f) {
++  \"use strict\";
++  const k = Symbol();
++  Object.defineProperty(t$do, k, {value: function(...a) { return f(this === t$dn ? null : this, ...a); }, configurable: true, writable: true});
++  return k;
++};
++";
++
++/// The definitions of the symbols of `uses`, for the *bootstrap*.
++pub(crate) fn definitions(uses: &Uses) -> String {
++    let mut out = String::new();
++    if !uses.is_empty() {
++        out.push_str(PRELUDE);
++    }
++    for (name, how) in uses
++        .iter()
++        .flat_map(|(n, all)| all.iter().map(move |h| (n, h)))
++    {
++        let key = js::string_literal(name);
++        let values = how.parameters();
++        let call = match how {
++            Use::Get => format!("dart.dload(o, {key})"),
++            Use::Set => format!("dart.dput(o, {key}, a0)"),
++            Use::Call { positional, named } => {
++                let object = named_object(named.iter().zip(&values[*positional..]));
++                format!(
++                    "dart.dsend(o, {key}, [{}]{})",
++                    values[..*positional].join(", "),
++                    object.map(|n| format!(", {n}")).unwrap_or_default()
++                )
++            }
++        };
++        let parameters = [vec!["o".to_string()], values].concat().join(", ");
++        out.push_str(&format!(
++            "const {} = t$d(({parameters}) => {call});\n",
++            how.constant(name)
++        ));
++    }
++    out
++}
++
++/// The name in `key`, the text of a member's key, when it is a string without
++/// escapes and not a symbol.
++pub(crate) fn plain_name(key: &str) -> Option<&str> {
++    let name = key.strip_prefix('"')?.strip_suffix('"')?;
++    (!name.is_empty() && !name.contains(['"', '\\'])).then_some(name)
++}
++
++impl FnEmitter<'_, '_> {
++    /// The use `how` of the member `name` (its JavaScript name) of the dynamic
++    /// `recv`, with `values` (positional, then named, each an argument as text)
++    /// in the order the program evaluates them. `None` where there are no stubs.
++    ///
++    /// As in dart2js, the member is read before the arguments are evaluated; the
++    /// look-up has no effect, and `null` does not fail in it, so the error still
++    /// comes after them.
++    pub(crate) fn dynamic_use(
++        &mut self,
++        recv: &Js,
++        name: &str,
++        how: Use,
++        values: &[String],
++    ) -> Option<Js> {
++        let sdk = self.ctx.sdk.as_ref()?;
++        // The runtime also reads objects that are not of Dart.
++        if !enabled(self.ctx) || sdk.runtime == Some(self.lib) {
++            return None;
++        }
++        let symbol = self.m.dynamic_use(name, how);
++        if !self.ctx.javascript_functions {
++            let object = self.or_stand_in(recv);
++            return Some(Js::prim(format!(
++                "{object}[{symbol}]({})",
++                values.join(", ")
++            )));
++        }
++        // An object of another page, or without a prototype, lacks this page's
++        // `Object.prototype`: the look-up is tested.
++        let simple = values.iter().all(|v| is_simple(v));
++        let mut parts = Vec::new();
++        let object = if simple && is_simple(&recv.code) {
++            recv.code.clone()
++        } else {
++            let t = self.temp();
++            parts.push(format!("{t} = {}", recv.at(P_ASSIGN)));
++            t
++        };
++        let member = self.temp();
++        let look = self.or_stand_in(&Js::prim(object.clone()));
++        parts.push(format!("{member} = {look}[{symbol}]"));
++        let mut all = vec![object];
++        for v in values {
++            if simple {
++                all.push(v.clone());
++            } else {
++                let t = self.temp();
++                parts.push(format!("{t} = {v}"));
++                all.push(t);
++            }
++        }
++        let all = all.join(", ");
++        parts.push(format!(
++            "{member} !== void 0 ? {member}.call({all}) : t$do[{symbol}].call({all})"
++        ));
++        Some(Js::prim(format!("({})", parts.join(", "))))
++    }
++
++    /// The call of the operator of the dynamic `recv` whose JavaScript name is
++    /// the string `key`.
++    pub(crate) fn dynamic_operator(&mut self, recv: &Js, key: &str, values: &[String]) -> Js {
++        let how = Use::Call {
++            positional: values.len(),
++            named: Vec::new(),
++        };
++        (self.dynamic_use(recv, key.trim_matches(['"', '\'']), how, values)).unwrap_or_else(|| {
++            let recv = recv.at(P_ASSIGN);
++            Js::prim(format!(
++                "dart.dsend({recv}, {key}, [{}])",
++                values.join(", ")
++            ))
++        })
++    }
++
++    /// `recv`, or the stand-in of `null`, in parentheses.
++    fn or_stand_in(&mut self, recv: &Js) -> String {
++        if !self.ctx.legacy_browsers() {
++            return format!("({} ?? t$dn)", recv.at(P_UNARY));
++        }
++        if is_simple(&recv.code) {
++            return format!("({0} == null ? t$dn : {0})", recv.code);
++        }
++        let t = self.temp();
++        format!("(({t} = {}) == null ? t$dn : {t})", recv.at(P_ASSIGN))
++    }
++}
++
++/// The members of a class that its signature tables have, which are those a
++/// dynamic use finds.
++pub(crate) struct Members<'t> {
++    /// Keys as in the tables ([`crate::module`]'s `sig_key`).
++    pub methods: &'t [(String, Ty)],
++    pub getters: &'t [(String, Ty)],
++    pub setters: &'t [(String, Ty)],
++    /// The fields stored under their name; whether each can be written.
++    pub fields: &'t [(String, Ty, bool)],
++    /// The class is `JSNumber`, which has the members of `int` and of `double`.
++    pub number: bool,
++}
++
++/// The members that only `int` has: `JSInt` in the dart2js runtime
++/// (`js_runtime/lib/js_number.dart`), in the class of both types in this one.
++/// The last two exist since Dart 3.13.
++const INT_MEMBERS: &[&str] = &[
++    "isEven",
++    "isOdd",
++    "bitLength",
++    "~",
++    "toSigned",
++    "toUnsigned",
++    "gcd",
++    "modPow",
++    "modInverse",
++    "oneBitCount",
++    "trailingZeroBitCount",
++];
++
++/// The stubs of a class, one line each. `e` is an emitter of the class and
++/// `property` gives, for an entry of a table, the access to the member from
++/// `this` (`.m`, `["m"]`, `[$m]`) and its name in a dynamic use.
++pub(crate) fn stubs(
++    e: &FnEmitter,
++    members: &Members,
++    property: impl Fn(&str) -> Option<(String, String)>,
++) -> Vec<String> {
++    let mut out = Vec::new();
++    let mut done: BTreeSet<String> = BTreeSet::new();
++    let mut write = |name: &str, how: &Use, body: String| {
++        let symbol = how.constant(name);
++        if !done.insert(symbol.clone()) {
++            return;
++        }
++        // The symbol must be defined even if no text of this emission uses it.
++        e.m.dynamic_use(name, how.clone());
++        let parameters = how.parameters().join(", ");
++        // A fraction does not have the members of `int`: the runtime says what
++        // happens to it.
++        let test = if members.number && INT_MEMBERS.contains(&name) {
++            let all = [vec!["this".to_string()], how.parameters()].concat();
++            format!(
++                "if (Math.floor(this) !== this) return t$do[{symbol}].call({}); ",
++                all.join(", ")
++            )
++        } else {
++            String::new()
++        };
++        out.push(format!("[{symbol}]({parameters}) {{ {test}{body} }}"));
++    };
++    let uses = |name: &str| e.ctx.dynamic_uses(name).into_iter().flatten();
++    for (entry, ty) in members.methods {
++        let Some((access, name)) = property(entry) else {
++            continue;
++        };
++        for how in uses(&name) {
++            if let Some(body) = call(e, &access, ty, how) {
++                write(&name, how, body);
++            }
++        }
++    }
++    let readable =
++        (members.getters.iter().map(|(n, _)| n)).chain(members.fields.iter().map(|f| &f.0));
++    for entry in readable {
++        let Some((access, name)) = property(entry) else {
++            continue;
++        };
++        if uses(&name).any(|how| *how == Use::Get) {
++            write(&name, &Use::Get, format!("return this{access};"));
++        }
++    }
++    let writable = (members.setters.iter().map(|(n, t)| (n, t)))
++        .chain((members.fields.iter()).filter_map(|(n, t, w)| w.then_some((n, t))));
++    for (entry, ty) in writable {
++        let Some((access, name)) = property(entry) else {
++            continue;
++        };
++        if uses(&name).any(|how| *how == Use::Set) {
++            let body = format!("return this{access} = {};", checked(e, "a0", ty));
++            write(&name, &Use::Set, body);
++        }
++    }
++    out
++}
++
++/// `value`, a name, checked against the parameter type `ty` as the runtime does
++/// for a dynamic call at this level (`-O3` and `-O4` do not).
++fn checked(e: &FnEmitter, value: &str, ty: &Ty) -> String {
++    if !e.checks.parameters || is_top(e.ctx, ty) {
++        return value.to_string();
++    }
++    e.as_cast(&Js::prim(value.to_string()), ty).code
++}
++
++/// The body of the stub of a call of a method of type `ty`; `None` when the
++/// method does not take these arguments, or is generic.
++fn call(e: &FnEmitter, access: &str, ty: &Ty, how: &Use) -> Option<String> {
++    let Use::Call {
++        positional,
++        named: written,
++    } = how
++    else {
++        return None;
++    };
++    let Ty::Fn {
++        type_params,
++        pos,
++        opt,
++        named,
++        ..
++    } = ty
++    else {
++        return None;
++    };
++    if !type_params.is_empty() || *positional < pos.len() || *positional > pos.len() + opt.len() {
++        return None;
++    }
++    let keys: Vec<String> = named.iter().map(|(n, _, _)| e.ctx.named_key(n)).collect();
++    if (named.iter().zip(&keys)).any(|((_, _, required), k)| *required && !written.contains(k)) {
++        return None;
++    }
++    let mut expected: Vec<&Ty> = pos.iter().chain(opt).take(*positional).collect();
++    for n in written {
++        expected.push(&named[keys.iter().position(|k| k == n)?].1);
++    }
++    let values: Vec<String> = (how.parameters().iter().zip(expected))
++        .map(|(v, t)| checked(e, v, t))
++        .collect();
++    let mut all = values[..*positional].to_vec();
++    all.extend(named_object(written.iter().zip(&values[*positional..])));
++    Some(format!("return this{access}({});", all.join(", ")))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn call_of(positional: usize, named: &[&str]) -> Use {
++        Use::Call {
++            positional,
++            named: named.iter().map(|n| n.to_string()).collect(),
++        }
++    }
++
++    #[test]
++    fn each_use_has_its_constant() {
++        assert_eq!(call_of(1, &[]).constant("f"), "t$dcf$3a1");
++        assert_eq!(
++            call_of(1, &["b", "$a"]).constant("f"),
++            "t$dcf$3a1$3ab$3a$24a"
++        );
++        assert_eq!(call_of(1, &[]).constant("+"), "t$dc$2b$3a1");
++        assert_eq!(Use::Get.constant("$1"), "t$dg$241");
++        assert_eq!(Use::Set.constant("_n$1c"), "t$ds_n$241c");
++        // A name that looks like an escape, or like another use.
++        assert_ne!(Use::Get.constant("$241"), Use::Get.constant("$1"));
++        assert_ne!(call_of(0, &[]).constant("f"), Use::Get.constant("f$3a0"));
++    }
++
++    #[test]
++    fn the_definitions_use_the_runtime() {
++        let mut uses = Uses::new();
++        assert_eq!(definitions(&uses), "");
++        let more = Uses::from([
++            (
++                "f".to_string(),
++                BTreeSet::from([Use::Get, call_of(1, &["b"]), call_of(0, &[])]),
++            ),
++            ("+".to_string(), BTreeSet::from([call_of(1, &[])])),
++            ("p".to_string(), BTreeSet::from([Use::Set])),
++        ]);
++        assert!(add(&mut uses, &more));
++        assert!(!add(&mut uses, &more));
++        let text = definitions(&uses);
++        let (prelude, rest) = text.split_at(PRELUDE.len());
++        assert_eq!(prelude, PRELUDE);
++        assert_eq!(
++            rest,
++            "const t$dc$2b$3a1 = t$d((o, a0) => dart.dsend(o, \"+\", [a0]));\n\
++             const t$dgf = t$d((o) => dart.dload(o, \"f\"));\n\
++             const t$dcf$3a0 = t$d((o) => dart.dsend(o, \"f\", []));\n\
++             const t$dcf$3a1$3ab = t$d((o, a0, a1) => dart.dsend(o, \"f\", [a0], {b: a1}));\n\
++             const t$dsp = t$d((o, a0) => dart.dput(o, \"p\", a0));\n"
++        );
++    }
++
++    #[test]
++    fn a_name_is_a_string_without_escapes() {
++        assert_eq!(plain_name("\"f\""), Some("f"));
++        assert_eq!(plain_name("\"_n$1c\""), Some("_n$1c"));
++        for key in ["$P1_f", "\"\"", "\"a\\\"b\"", "dartx.f"] {
++            assert_eq!(plain_name(key), None, "{key}");
++        }
++    }
++}
+diff --git a/crates/emit_js/src/expr.rs b/crates/emit_js/src/expr.rs
+index 85a6f37e6..469e8686d 100644
+--- a/crates/emit_js/src/expr.rs
++++ b/crates/emit_js/src/expr.rs
+@@ -5792,10 +5792,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         node: Option<ExprId>,
+     ) -> (Js, Ty) {
+         if recv_ty.is_dynamic() && self.forced_ext.is_none() {
+-            return (
+-                Js::prim(format!("dart.dsend({}, '_get', [{}])", recv.code, idx.code)),
+-                Ty::Dynamic,
+-            );
++            let values = [idx.at(P_ASSIGN).into_owned()];
++            return (self.dynamic_operator(recv, "'_get'", &values), Ty::Dynamic);
+         }
+         // `Ext(x)[i]`: the explicit extension's operator.
+         let class_member = if self.forced_ext.is_some() {
+@@ -5970,10 +5968,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                     return (Js::new(negation(&v), P_UNARY), vty.non_null());
+                 }
+                 if vty.is_dynamic() && self.forced_ext.is_none() {
+-                    return (
+-                        Js::prim(format!("dart.dsend({}, '_negate', [])", v.code)),
+-                        Ty::Dynamic,
+-                    );
++                    return (self.dynamic_operator(&v, "'_negate'", &[]), Ty::Dynamic);
+                 }
+                 let class_member = if self.forced_ext.is_some() {
+                     None
+@@ -6011,10 +6006,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                     );
+                 }
+                 if vty.is_dynamic() {
+-                    return (
+-                        Js::prim(format!("dart.dsend({}, '~', [])", v.code)),
+-                        Ty::Dynamic,
+-                    );
++                    return (self.dynamic_operator(&v, "'~'", &[]), Ty::Dynamic);
+                 }
+                 let class_member = if self.forced_ext.is_some() {
+                     None
+@@ -6460,15 +6452,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+             _ => {
+                 let name = binop_name(op);
+                 if lt.is_dynamic() {
+-                    return (
+-                        Js::prim(format!(
+-                            "dart.dsend({}, {}, [{}])",
+-                            l.code,
+-                            js::string_literal(&crate::body::js_member_name(name)),
+-                            r.code
+-                        )),
+-                        Ty::Dynamic,
+-                    );
++                    let key = js::string_literal(&crate::body::js_member_name(name));
++                    let values = [r.at(P_ASSIGN).into_owned()];
++                    return (self.dynamic_operator(&l, &key, &values), Ty::Dynamic);
+                 }
+                 match self.access_member(node, lt, name, false) {
+                     Some(m) => {
+@@ -7619,10 +7605,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+             let index = idx.at(P_ASSIGN).into_owned();
+             let recv_js = recv.at(P_PRIMARY).into_owned();
+             let call = if dynamic {
+-                format!(
+-                    "dart.dsend({}, '_set', [{index}, {value}])",
+-                    recv.at(P_ASSIGN)
+-                )
++                self.dynamic_operator(recv, "'_set'", &[index, value]).code
+             } else if member.is_some() {
+                 let access = self.member_access(recv_ty, "[]=", false);
+                 format!("{recv_js}{access}({index}, {value})")
+diff --git a/crates/emit_js/src/filter.rs b/crates/emit_js/src/filter.rs
+index 3ff1d3167..7c7ce353d 100644
+--- a/crates/emit_js/src/filter.rs
++++ b/crates/emit_js/src/filter.rs
+@@ -75,6 +75,12 @@ pub trait Liveness {
+     fn symbol_signature(&self, _name: &str) -> bool {
+         true
+     }
++    /// The dynamic uses of the member `name` (its JavaScript name) that the
++    /// emission before this one had, for which a class writes stubs
++    /// ([`crate::dynamic_uses`]). None by default.
++    fn dynamic_uses(&self, _name: &str) -> Option<&BTreeSet<crate::dynamic_uses::Use>> {
++        None
++    }
+     /// The short recipe id of each class (index: `ClassId`), when the
+     /// caller ranks them ([`crate::recipe_ids_ranked`]); `None`: the
+     /// program's own order ([`crate::recipe_ids`]).
+diff --git a/crates/emit_js/src/lib.rs b/crates/emit_js/src/lib.rs
+index 399fdfc80..f2d5d816d 100644
+--- a/crates/emit_js/src/lib.rs
++++ b/crates/emit_js/src/lib.rs
+@@ -18,6 +18,7 @@ mod const_slots;
+ mod counter_loops;
+ pub mod ctx;
+ mod deferred;
++pub mod dynamic_uses;
+ pub mod expr;
+ pub mod extension_type;
+ mod field_writes;
+@@ -402,6 +403,8 @@ pub struct Emitted {
+     pub entry: String,
+     /// The module of every library of the program, emitted this time or not.
+     pub paths: std::sync::Arc<std::collections::BTreeSet<String>>,
++    /// The dynamic uses that the modules look up by symbol ([`dynamic_uses`]).
++    pub dynamic_uses: dynamic_uses::Uses,
+ }
+ 
+ /// The analyzed program (elements, outline, bodies), handed to callers compiling
+@@ -503,8 +506,8 @@ impl<'a> Analysis<'a> {
+             .filter(|t| t.jobs > 1 && ctx.type_check.is_none())
+             .map(|t| module::emit_fragments(&ctx, only, t.jobs, t.filter))
+             .map(std::cell::RefCell::new);
+-        let emitted = module::emit_with_cache(&ctx, only, fragments.as_ref()).map_err(join)?;
+-        let (sdk, mut dartx) = own_sdk::emit_sdk_module(&ctx, fragments.as_ref());
++        let mut emitted = module::emit_with_cache(&ctx, only, fragments.as_ref()).map_err(join)?;
++        let (sdk, mut dartx, sdk_uses) = own_sdk::emit_sdk_module(&ctx, fragments.as_ref());
+         let errors = std::mem::take(&mut *ctx.errors.borrow_mut());
+         if !errors.is_empty() {
+             return Err(join(errors));
+@@ -536,12 +539,19 @@ impl<'a> Analysis<'a> {
+                 .modules
+                 .iter()
+                 .any(|(_, t)| t.contains("dart.lateFields("));
+-        let bootstrap = own_sdk::bootstrap(&ctx, &dartx, late_fields);
++        let mut dynamic_uses = std::mem::take(&mut emitted.dynamic_uses);
++        dynamic_uses::add(&mut dynamic_uses, &sdk_uses);
++        if let Some(p) = part {
++            dynamic_uses::add(&mut dynamic_uses, &p.dynamic_uses);
++        }
++        let mut bootstrap = own_sdk::bootstrap(&ctx, &dartx, late_fields);
++        bootstrap.push_str(&dynamic_uses::definitions(&dynamic_uses));
+         Ok(EmittedWithSdk {
+             emitted,
+             sdk,
+             bootstrap,
+             late_fields,
++            dynamic_uses,
+         })
+     }
+ }
+@@ -556,6 +566,8 @@ pub struct EmittedWithSdk {
+     pub bootstrap: String,
+     /// Whether the *bootstrap* defines `dart.lateFields`.
+     pub late_fields: bool,
++    /// The dynamic uses whose symbols the *bootstrap* defines.
++    pub dynamic_uses: dynamic_uses::Uses,
+ }
+ 
+ /// What the emissions of one program share ([`Analysis::emit_part_with_sdk`]):
+@@ -586,6 +598,8 @@ pub struct Part {
+     /// A module left out calls `dart.lateFields`, which the *bootstrap* defines
+     /// on demand.
+     pub late_fields: bool,
++    /// The dynamic uses of the modules left out.
++    pub dynamic_uses: dynamic_uses::Uses,
+ }
+ 
+ /// Emits one module per non-SDK library of the program, plus `main.mjs`.
+diff --git a/crates/emit_js/src/module.rs b/crates/emit_js/src/module.rs
+index a03a50463..ef95af049 100644
+--- a/crates/emit_js/src/module.rs
++++ b/crates/emit_js/src/module.rs
+@@ -4,6 +4,7 @@
+ use crate::Emitted;
+ use crate::body::{AsyncKind, FnEmitter, js_member_name, static_member_name};
+ use crate::ctx::Ctx;
++use crate::dynamic_uses::{Use, Uses};
+ use crate::js::{self, Js, P_ASSIGN, Writer};
+ use crate::ty::Ty;
+ use dartforge_diagnostics::Diagnostic;
+@@ -42,6 +43,8 @@ pub struct ModState {
+     pub const_slots: RefCell<BTreeMap<String, u32>>,
+     /// Private descriptor guards required by emitted typed-array loop versions.
+     pub typed_read_guard_libraries: RefCell<BTreeSet<u32>>,
++    /// The dynamic uses whose symbols the text cites ([`crate::dynamic_uses`]).
++    pub dynamic_uses: RefCell<Uses>,
+ }
+ 
+ impl ModState {
+@@ -60,8 +63,17 @@ impl ModState {
+             instantiation_libraries: RefCell::new(BTreeSet::new()),
+             const_slots: RefCell::new(BTreeMap::new()),
+             typed_read_guard_libraries: RefCell::new(BTreeSet::new()),
++            dynamic_uses: RefCell::new(Uses::new()),
+         }
+     }
++    /// Notes the use `how` of the member `name`; gives the constant of its
++    /// symbol.
++    pub(crate) fn dynamic_use(&self, name: &str, how: Use) -> String {
++        let constant = how.constant(name);
++        let mut uses = self.dynamic_uses.borrow_mut();
++        uses.entry(name.to_string()).or_default().insert(how);
++        constant
++    }
+     pub fn use_sdk(&self, name: &str) {
+         self.sdk_used.borrow_mut().insert(name.to_string());
+     }
+@@ -204,6 +216,10 @@ impl ModState {
+         self.typed_read_guard_libraries
+             .borrow_mut()
+             .extend(other.typed_read_guard_libraries.borrow().iter().copied());
++        crate::dynamic_uses::add(
++            &mut self.dynamic_uses.borrow_mut(),
++            &other.dynamic_uses.borrow(),
++        );
+     }
+ }
+ 
+@@ -223,6 +239,7 @@ pub struct Fragment {
+     pub instantiation_libraries: BTreeSet<u32>,
+     pub const_slots: BTreeMap<String, u32>,
+     pub typed_read_guard_libraries: BTreeSet<u32>,
++    pub dynamic_uses: Uses,
+ }
+ 
+ impl Fragment {
+@@ -240,6 +257,7 @@ impl Fragment {
+             instantiation_libraries: m.instantiation_libraries.into_inner(),
+             const_slots: m.const_slots.into_inner(),
+             typed_read_guard_libraries: m.typed_read_guard_libraries.into_inner(),
++            dynamic_uses: m.dynamic_uses.into_inner(),
+         }
+     }
+     fn apply_to(&self, m: &ModState) {
+@@ -276,6 +294,7 @@ impl Fragment {
+         m.typed_read_guard_libraries
+             .borrow_mut()
+             .extend(self.typed_read_guard_libraries.iter().copied());
++        crate::dynamic_uses::add(&mut m.dynamic_uses.borrow_mut(), &self.dynamic_uses);
+     }
+ }
+ 
+@@ -542,6 +561,7 @@ pub fn emit_with_cache(
+         "production filter with a fragment cache"
+     );
+     let mut modules = Vec::new();
++    let mut dynamic_uses = Uses::new();
+     let mut entry_ident = String::from("main");
+     let mut entry_path = String::from("main.js");
+     let mut main_async = false;
+@@ -553,8 +573,9 @@ pub fn emit_with_cache(
+         let info = &ctx.libs[group.representative.0 as usize];
+         let group = group.libraries;
+         if group_is_emitted(&group, only) {
+-            let text = emit_group(ctx, &group, cache);
++            let (text, uses) = emit_group(ctx, &group, cache);
+             modules.push((info.module_path.clone(), text));
++            crate::dynamic_uses::add(&mut dynamic_uses, &uses);
+         }
+         for &g in &group {
+             if Some(g) == main_library {
+@@ -590,6 +611,7 @@ pub fn emit_with_cache(
+         modules,
+         entry,
+         paths: ctx.module_paths.clone(),
++        dynamic_uses,
+     })
+ }
+ 
+@@ -721,7 +743,12 @@ fn group_classes(ctx: &Ctx, group: &[LibraryId]) -> Vec<ClassId> {
+     classes
+ }
+ 
+-fn emit_group(ctx: &Ctx, group: &[LibraryId], cache: Option<&RefCell<FragmentCache>>) -> String {
++/// The module of `group` and the dynamic uses it looks up.
++fn emit_group(
++    ctx: &Ctx,
++    group: &[LibraryId],
++    cache: Option<&RefCell<FragmentCache>>,
++) -> (String, Uses) {
+     let cache = cache.filter(|c| group.len() > 1 || c.borrow().one_emission);
+     let lib = group[0];
+     let mut m = ModState::new(lib);
+@@ -864,7 +891,7 @@ fn emit_group(ctx: &Ctx, group: &[LibraryId], cache: Option<&RefCell<FragmentCac
+         js::string_literal(&info.ident),
+         tracked.join(",\n")
+     ));
+-    out
++    (out, m.dynamic_uses.into_inner())
+ }
+ 
+ /// Keep the development prelude stable; production caches only serve the
+@@ -3387,6 +3414,110 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
+         }
+     }
+ 
++    // Production profile: only the entries that dynamic dispatch and the
++    // *tear-off* read (`Liveness::signature`); without a filter, all of them.
++    // Newly bridged native-interface aliases require their actual substituted
++    // signature: retaining only an older superclass signature loses generic
++    // function information during dynamic calls of the bound method.
++    // Production profile: a bridged alias is read like any other entry, by
++    // dynamic dispatch or a tear-off of its name
++    // (`DARTFORGE_JSPROD_ALIAS_SIGNATURES=0` keeps them all).
++    let keep_aliases = !ctx.production()
++        || dartforge_elements::env_switch!("DARTFORGE_JSPROD_ALIAS_SIGNATURES")
++            .is_some_and(|v| v == "0");
++    let alias_method = |n: &str| keep_aliases && inherited_native_method_signatures.contains(n);
++    let alias_accessor = |n: &str| keep_aliases && inherited_native_aliases.contains(n);
++    method_sigs.retain(|(n, _)| ctx.signature_live(signature_name(n)) || alias_method(n));
++    generic_methods.retain(|(n, _)| ctx.signature_live(n) || alias_method(n));
++    // Late fields and virtual private fields use a separate storage key.
++    // Dynamic accesses need the accessor's public/library-private key too.
++    for f in fields
++        .iter()
++        .filter(|f| (f.late || f.name.starts_with('_')) && f.virtual_ && !f.helper)
++    {
++        getter_sigs.push((f.name.clone(), f.ty.clone()));
++        if !f.final_ || (f.late && f.init.is_none()) {
++            setter_sigs.push((f.name.clone(), f.ty.clone()));
++        }
++    }
++    // A final field that overrides an assignable member keeps the inherited
++    // setter (the forwarding one above). Its field entry says `isFinal`, and
++    // `dput` reads the setter entries before the field entries: without an
++    // entry under the setter's own type a dynamic write
++    // (`dynamic b = B(); b.x = 5`) is a `NoSuchMethodError`. A setter that
++    // the class declares itself already has its entry.
++    for f in fields.iter().filter(|f| {
++        f.final_
++            && f.virtual_
++            && !f.helper
++            && !(f.late && f.init.is_none())
++            && ctx.declared_member(c, &f.name, true).is_none()
++    }) {
++        if let Some(ty) = inherited_setter_ty(ctx, c, None, class.library, &f.name) {
++            setter_sigs.push((f.name.clone(), ty));
++        }
++    }
++    // The same for a final field of an applied mixin (`mixin MF on A { final
++    // int x = 2; }`, `class C extends A with MF {}`): the setter is the one
++    // below that mixin in `c`'s chain, so the entry goes in `c`'s signature.
++    // A member of the same name in `c` or in a later mixin hides the field,
++    // and a setter the mixin declares already has the mixin's own entry. A
++    // private field of a mixin from another library is left out: its key
++    // belongs to that library.
++    let mixins = ctx.mixins_of(c);
++    for (i, &mx) in mixins.iter().enumerate() {
++        let mx_lib = ctx.program.class(mx).library;
++        for &vid in ctx.program.class(mx).fields.iter() {
++            let var = ctx.program.variable(vid);
++            if var.static_ || !var.final_ || (var.late && !field_has_initializer(ctx, vid)) {
++                continue;
++            }
++            let name = ctx.name(var.name);
++            if (name.starts_with('_') && mx_lib != class.library)
++                || ctx.declared_member(mx, name, true).is_some()
++            {
++                continue;
++            }
++            // A private name of another library is another member: it does
++            // not hide this one.
++            let hidden = |k: ClassId| {
++                (!name.starts_with('_') || ctx.program.class(k).library == mx_lib)
++                    && (ctx.declared_member(k, name, false).is_some()
++                        || ctx.declared_member(k, name, true).is_some())
++            };
++            if hidden(c) || mixins[i + 1..].iter().any(|&later| hidden(later)) {
++                continue;
++            }
++            if let Some(ty) = inherited_setter_ty(ctx, c, Some(i), mx_lib, name) {
++                setter_sigs.push((name.to_string(), ty));
++            }
++        }
++    }
++    getter_sigs.retain(|(n, _)| ctx.signature_live(signature_name(n)) || alias_accessor(n));
++    setter_sigs.retain(|(n, _)| ctx.signature_live(signature_name(n)) || alias_accessor(n));
++    let fields_sig: Vec<&FieldInfo> = fields
++        .iter()
++        .filter(|f| ctx.signature_live(&f.name))
++        .collect();
++    if Some(c) != ctx.object && crate::dynamic_uses::enabled(ctx) {
++        // The fields that a dynamic use finds under their own name.
++        let plain: Vec<(String, Ty, bool)> = (fields_sig.iter())
++            .filter(|f| !f.late && !f.helper)
++            .map(|f| (f.name.clone(), f.ty.clone(), !f.final_))
++            .collect();
++        let members = crate::dynamic_uses::Members {
++            methods: &method_sigs,
++            getters: &getter_sigs,
++            setters: &setter_sigs,
++            fields: &plain,
++            number: Some(c) == ctx.jsnumber,
++        };
++        let e = FnEmitter::new(ctx, m, unit, Some(c), false);
++        for line in crate::dynamic_uses::stubs(&e, &members, |n| dynamic_member(n, &e, c)) {
++            cw.line(&line);
++        }
++    }
++
+     // Class declaration.
+     ext_methods.sort();
+     ext_methods.dedup();
+@@ -3800,91 +3931,6 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
+             items.push(format!("{}: {value}", crate::own_sdk::native_key(m, n)));
+         }
+     };
+-    // Production profile: only the entries that dynamic dispatch and the
+-    // *tear-off* read (`Liveness::signature`); without a filter, all of them.
+-    // Newly bridged native-interface aliases require their actual substituted
+-    // signature: retaining only an older superclass signature loses generic
+-    // function information during dynamic calls of the bound method.
+-    // Production profile: a bridged alias is read like any other entry, by
+-    // dynamic dispatch or a tear-off of its name
+-    // (`DARTFORGE_JSPROD_ALIAS_SIGNATURES=0` keeps them all).
+-    let keep_aliases = !ctx.production()
+-        || dartforge_elements::env_switch!("DARTFORGE_JSPROD_ALIAS_SIGNATURES")
+-            .is_some_and(|v| v == "0");
+-    let alias_method = |n: &str| keep_aliases && inherited_native_method_signatures.contains(n);
+-    let alias_accessor = |n: &str| keep_aliases && inherited_native_aliases.contains(n);
+-    method_sigs.retain(|(n, _)| ctx.signature_live(signature_name(n)) || alias_method(n));
+-    generic_methods.retain(|(n, _)| ctx.signature_live(n) || alias_method(n));
+-    // Late fields and virtual private fields use a separate storage key.
+-    // Dynamic accesses need the accessor's public/library-private key too.
+-    for f in fields
+-        .iter()
+-        .filter(|f| (f.late || f.name.starts_with('_')) && f.virtual_ && !f.helper)
+-    {
+-        getter_sigs.push((f.name.clone(), f.ty.clone()));
+-        if !f.final_ || (f.late && f.init.is_none()) {
+-            setter_sigs.push((f.name.clone(), f.ty.clone()));
+-        }
+-    }
+-    // A final field that overrides an assignable member keeps the inherited
+-    // setter (the forwarding one above). Its field entry says `isFinal`, and
+-    // `dput` reads the setter entries before the field entries: without an
+-    // entry under the setter's own type a dynamic write
+-    // (`dynamic b = B(); b.x = 5`) is a `NoSuchMethodError`. A setter that
+-    // the class declares itself already has its entry.
+-    for f in fields.iter().filter(|f| {
+-        f.final_
+-            && f.virtual_
+-            && !f.helper
+-            && !(f.late && f.init.is_none())
+-            && ctx.declared_member(c, &f.name, true).is_none()
+-    }) {
+-        if let Some(ty) = inherited_setter_ty(ctx, c, None, class.library, &f.name) {
+-            setter_sigs.push((f.name.clone(), ty));
+-        }
+-    }
+-    // The same for a final field of an applied mixin (`mixin MF on A { final
+-    // int x = 2; }`, `class C extends A with MF {}`): the setter is the one
+-    // below that mixin in `c`'s chain, so the entry goes in `c`'s signature.
+-    // A member of the same name in `c` or in a later mixin hides the field,
+-    // and a setter the mixin declares already has the mixin's own entry. A
+-    // private field of a mixin from another library is left out: its key
+-    // belongs to that library.
+-    let mixins = ctx.mixins_of(c);
+-    for (i, &mx) in mixins.iter().enumerate() {
+-        let mx_lib = ctx.program.class(mx).library;
+-        for &vid in ctx.program.class(mx).fields.iter() {
+-            let var = ctx.program.variable(vid);
+-            if var.static_ || !var.final_ || (var.late && !field_has_initializer(ctx, vid)) {
+-                continue;
+-            }
+-            let name = ctx.name(var.name);
+-            if (name.starts_with('_') && mx_lib != class.library)
+-                || ctx.declared_member(mx, name, true).is_some()
+-            {
+-                continue;
+-            }
+-            // A private name of another library is another member: it does
+-            // not hide this one.
+-            let hidden = |k: ClassId| {
+-                (!name.starts_with('_') || ctx.program.class(k).library == mx_lib)
+-                    && (ctx.declared_member(k, name, false).is_some()
+-                        || ctx.declared_member(k, name, true).is_some())
+-            };
+-            if hidden(c) || mixins[i + 1..].iter().any(|&later| hidden(later)) {
+-                continue;
+-            }
+-            if let Some(ty) = inherited_setter_ty(ctx, c, Some(i), mx_lib, name) {
+-                setter_sigs.push((name.to_string(), ty));
+-            }
+-        }
+-    }
+-    getter_sigs.retain(|(n, _)| ctx.signature_live(signature_name(n)) || alias_accessor(n));
+-    setter_sigs.retain(|(n, _)| ctx.signature_live(signature_name(n)) || alias_accessor(n));
+-    let fields_sig: Vec<&FieldInfo> = fields
+-        .iter()
+-        .filter(|f| ctx.signature_live(&f.name))
+-        .collect();
+     // Production profile: a signature that does not depend on the instance's
+     // type arguments is the rti itself, not a `_ti => rti` function
+     // (`rtiFromSignature` and the other readers of the runtime only call the
+@@ -5188,6 +5234,21 @@ fn sig_key(name: &str, e: &FnEmitter, c: ClassId) -> String {
+     }
+ }
+ 
++/// The access from `this` to the member of the signature entry `name` of `c`
++/// and the name a dynamic use gives it; `None` when that is a symbol (a private
++/// name of the SDK).
++fn dynamic_member(name: &str, e: &FnEmitter, c: ClassId) -> Option<(String, String)> {
++    let key = sig_key(name, e, c);
++    let private = name.starts_with('_') && !matches!(name, "_equals" | "_get" | "_set" | "_negate");
++    if crate::own_sdk::is_native_class(e.ctx, c) && !name.starts_with(RAW_SIG_KEY) {
++        return (!private).then(|| (key, js_member_name(name)));
++    }
++    match key.strip_prefix('[').and_then(|k| k.strip_suffix(']')) {
++        Some(text) => crate::dynamic_uses::plain_name(text).map(|n| (key.clone(), n.to_string())),
++        None => Some((format!(".{key}"), key)),
++    }
++}
++
+ /// Public instance member names of supertypes that are native interfaces.
+ fn native_member_names(ctx: &Ctx, c: ClassId) -> HashSet<String> {
+     let mut names = HashSet::default();
+diff --git a/crates/emit_js/src/own_sdk.rs b/crates/emit_js/src/own_sdk.rs
+index 9ec6407ca..adaeb5cc3 100644
+--- a/crates/emit_js/src/own_sdk.rs
++++ b/crates/emit_js/src/own_sdk.rs
+@@ -2788,18 +2788,18 @@ fn eager_field(e: &FnEmitter, init: Option<ExprId>) -> bool {
+ /// The SDK module: everything the filter leaves live of the `dart:` libraries, in
+ /// the order loading requires (`docs/JS-PRODUCAO-SDK-PROPRIO.md` §5.6): the
+ /// runtime's functions and eager fields → classes (superclass first) → the rest
+-/// of each library → rti rules. Returns the text and the `dartx` names it uses
+-/// (for the *bootstrap*).
++/// of each library → rti rules. Returns the text, and the `dartx` names and the
++/// dynamic uses it has (for the *bootstrap*).
+ ///
+ /// The fragments of `cache` ([`crate::module::FragmentCache::of_one_emission`])
+ /// are not emitted again.
+ pub(crate) fn emit_sdk_module(
+     ctx: &Ctx,
+     cache: Option<&std::cell::RefCell<crate::module::FragmentCache>>,
+-) -> (String, BTreeSet<String>) {
++) -> (String, BTreeSet<String>, crate::dynamic_uses::Uses) {
+     let libs = sdk_libraries(ctx);
+     let Some(&first) = libs.first() else {
+-        return (String::new(), BTreeSet::new());
++        return Default::default();
+     };
+     let mut m = ModState::new(first);
+     m.group = libs.clone();
+@@ -2882,7 +2882,7 @@ pub(crate) fn emit_sdk_module(
+     } else {
+         out.push_str(&format!("dart_rti.findType(\"{object_recipe}?\");\n"));
+     }
+-    (out, dartx_names)
++    (out, dartx_names, m.dynamic_uses.into_inner())
+ }
+ 
+ /// The classes of the SDK module, in declaration order.
+diff --git a/crates/emit_js_production/src/filter.rs b/crates/emit_js_production/src/filter.rs
+index 7c57317b3..b7ea2d07d 100644
+--- a/crates/emit_js_production/src/filter.rs
++++ b/crates/emit_js_production/src/filter.rs
+@@ -47,6 +47,8 @@ pub struct Round<'m> {
+     /// the `dartx` signature entries of Dart classes outside the native
+     /// chains; `None`: all of them.
+     pub symbol_signatures: Option<&'m rustc_hash::FxHashSet<String>>,
++    /// The dynamic uses that get stubs (`dartforge_emit_js::dynamic_uses`).
++    pub dynamic_uses: Option<&'m dartforge_emit_js::dynamic_uses::Uses>,
+     /// The short recipe ids ranked by the world (`recipe_ids`); `None`: the
+     /// program's order.
+     pub recipe_ids: Option<&'m [String]>,
+@@ -264,6 +266,12 @@ impl Liveness for Adapter<'_> {
+                     || s.contains(dartforge_emit_js::body::js_member_name(name).as_str())
+             })
+     }
++    fn dynamic_uses(
++        &self,
++        name: &str,
++    ) -> Option<&std::collections::BTreeSet<dartforge_emit_js::dynamic_uses::Use>> {
++        self.dynamic_uses?.get(name)
++    }
+     fn recipe_ids(&self) -> Option<&[String]> {
+         self.recipe_ids
+     }
+diff --git a/crates/emit_js_production/src/lib.rs b/crates/emit_js_production/src/lib.rs
+index b15787bdb..b1c45ff0a 100644
+--- a/crates/emit_js_production/src/lib.rs
++++ b/crates/emit_js_production/src/lib.rs
+@@ -518,6 +518,7 @@ pub fn emit_with_world(
+             stub: op.stub,
+             signatures: None,
+             symbol_signatures: None,
++            dynamic_uses: None,
+             recipe_ids: None,
+             named_args: None,
+             omit_implicit_checks: false,
+@@ -804,6 +805,7 @@ mod tests {
+             ],
+             entry: "import { main as m } from './main.js';\nm.main();\n".into(),
+             paths: Default::default(),
++            dynamic_uses: Default::default(),
+         }
+     }
+ 
+diff --git a/crates/emit_js_production/src/own_sdk.rs b/crates/emit_js_production/src/own_sdk.rs
+index 6267358f1..9e17a0b46 100644
+--- a/crates/emit_js_production/src/own_sdk.rs
++++ b/crates/emit_js_production/src/own_sdk.rs
+@@ -510,7 +510,7 @@ fn write_units(
+ /// The [`dynamic_names`] of an emission.
+ fn names_of(e: &EmittedWithSdk, jobs: usize) -> SignatureNames {
+     let texts: Vec<&str> = (e.emitted.modules.iter().map(|(_, t)| t.as_str()))
+-        .chain([e.sdk.as_str()])
++        .chain([e.bootstrap.as_str(), e.sdk.as_str()])
+         .collect();
+     let mut out = dynamic_names([]);
+     for names in dartforge_elements::parallel::map(jobs, &texts, |t| dynamic_names([*t])) {
+@@ -911,6 +911,9 @@ fn fixed_point(
+         Signatures::Found => Some(dynamic_names([])),
+         _ => None,
+     };
++    // The dynamic uses of the emissions so far, for which the classes write
++    // stubs (`dartforge_emit_js::dynamic_uses`).
++    let mut uses = dartforge_emit_js::dynamic_uses::Uses::new();
+     for round in 1..=max_rounds {
+         let t = Instant::now();
+         computation.seed(&roots);
+@@ -961,6 +964,7 @@ fn fixed_point(
+             recipe_ids: ids.as_deref(),
+             signatures: signatures.map(|s| &s.names),
+             symbol_signatures: signatures.map(|s| &s.symbols),
++            dynamic_uses: Some(&uses),
+             named_args: named_args.as_ref(),
+             omit_implicit_checks: op.omit_implicit_checks,
+             trust_primitives: op.trust_primitives,
+@@ -996,10 +1000,12 @@ fn fixed_point(
+                     .map(|i| i as u32)
+                     .collect(),
+                 late_fields: k.late_fields,
++                dynamic_uses: uses.clone(),
+             }),
+             (None, Some(libraries)) => Some(dartforge_emit_js::Part {
+                 libraries: libraries.clone(),
+                 late_fields: false,
++                dynamic_uses: uses.clone(),
+             }),
+             (None, None) => None,
+         };
+@@ -1143,13 +1149,15 @@ fn fixed_point(
+                 eprintln!("[jsprod]   {d}");
+             }
+         }
+-        // The names this emission had no signature entries for.
++        // The names this emission had no signature entries for, and the dynamic
++        // uses it had no stubs for.
+         let grown = found.as_mut().is_some_and(|names| {
+             let new = names_of(&e, jobs);
+             let grown = !new.is_subset(names);
+             names.extend(new);
+             grown
+         });
++        let grown = dartforge_emit_js::dynamic_uses::add(&mut uses, &e.dynamic_uses) || grown;
+         if missing.is_empty() && (grown || part.is_some()) {
+             // `kept` stays empty: the next round emits everything, or the
+             // sample again with the signatures it lacked.
+diff --git a/crates/emit_js_production/tests/dynamic_uses.rs b/crates/emit_js_production/tests/dynamic_uses.rs
+new file mode 100644
+index 000000000..93fd1b975
+--- /dev/null
++++ b/crates/emit_js_production/tests/dynamic_uses.rs
+@@ -0,0 +1,143 @@
++//! The text of dynamic uses in production (`dartforge_emit_js::dynamic_uses`):
++//! look-ups by symbol in the callers, stubs in the classes, and the calls of the
++//! runtime only in the definitions. The behavior is in `corpus/js` (1040, 1048
++//! and 1049).
++use std::process::Command;
++
++const PROGRAM: &str = r#"
++class A {
++  int n = 1;
++  int f(int a, {int b = 2}) => a + b;
++  int get p => n;
++  set p(int v) => n = v;
++}
++class B {
++  T f<T>(T a) => a;
++  late int p;
++}
++@pragma('dart2js:noInline')
++void use(dynamic o) {
++  print(o.f(7));
++  print(o.f(7, b: 1));
++  o.p = 3;
++  print(o.p);
++  print(o + 1);
++  print(o.nobodyHasThis(4));
++}
++void main(List<String> arguments) {
++  for (final dynamic o in [A(), B()]) {
++    try {
++      use(o);
++    } on NoSuchMethodError {
++      print('none');
++    }
++  }
++}
++"#;
++
++const INTEROP: &str = "import 'dart:js_interop';\n";
++
++/// What the compiler writes for `source` at `level`, without shortening.
++fn output(name: &str, source: &str, level: &str, switch: &str) -> String {
++    let directory = std::env::temp_dir().join(format!(
++        "dartforge-dynamic-uses-{name}-{}-{}",
++        std::process::id(),
++        std::time::SystemTime::now()
++            .duration_since(std::time::UNIX_EPOCH)
++            .unwrap()
++            .as_nanos()
++    ));
++    std::fs::create_dir_all(&directory).unwrap();
++    let main = directory.join("main.dart");
++    std::fs::write(&main, source).unwrap();
++    let artifact = directory.join("main.js");
++    let result = Command::new(env!("CARGO_BIN_EXE_dartforge-jsprod"))
++        .arg(&main)
++        .args([level, "--no-minify", "-o"])
++        .arg(&artifact)
++        .env("DARTFORGE_JSPROD_DYNAMIC_STUBS", switch)
++        .output()
++        .unwrap();
++    assert!(
++        result.status.success(),
++        "{}",
++        String::from_utf8_lossy(&result.stderr)
++    );
++    let text = std::fs::read_to_string(&artifact).unwrap();
++    let _ = std::fs::remove_dir_all(&directory);
++    text
++}
++
++/// The text of `name = function …` or `name = class …`, up to its last brace.
++fn definition<'t>(text: &'t str, name: &str) -> &'t str {
++    let start = text.find(name).unwrap_or_else(|| panic!("no {name}"));
++    let end = text[start..].find("\n};").unwrap_or(text.len() - start);
++    &text[start..start + end]
++}
++
++#[test]
++#[ignore = "requires the Dart 3.6.2 SDK"]
++fn callers_look_up_a_symbol_and_classes_answer() {
++    for level in ["-O1", "-O2", "-O3", "-O4"] {
++        let text = output("plain", PROGRAM, level, "1");
++        for call in [
++            "(o ?? t$dn)[t$dcf$3a1](7)",
++            "(o ?? t$dn)[t$dcf$3a1$3ab](7, 1)",
++            "(o ?? t$dn)[t$dsp](3)",
++            "(o ?? t$dn)[t$dgp]()",
++            "(o ?? t$dn)[t$dc$2b$3a1](1)",
++            // No class has the name.
++            "dart.dsend(o, \"nobodyHasThis\", [4])",
++        ] {
++            assert!(text.contains(call), "{level}: no {call}");
++        }
++        let class = definition(&text, ".A = class A ");
++        for stub in [
++            "[t$dcf$3a1](a0) {",
++            "[t$dcf$3a1$3ab](a0, a1) {",
++            "[t$dgp]() {",
++            "[t$dsp](a0) {",
++        ] {
++            assert!(class.contains(stub), "{level}: no {stub} in {class}");
++        }
++        assert_eq!(
++            class.contains("[t$dcf$3a1](a0) { return this.f(a0); }"),
++            matches!(level, "-O3" | "-O4"),
++            "{level}: {class}"
++        );
++        // A generic method has no stub: the runtime gives it its types.
++        let class = definition(&text, ".B = class B ");
++        assert!(!class.contains("[t$dcf"), "{level}: {class}");
++        assert!(class.contains("[t$dgp]() {"), "{level}: {class}");
++        for definition in [
++            "const t$dcf$3a1 = t$d((o, a0) => dart.dsend(o, \"f\", [a0]));",
++            "const t$dcf$3a1$3ab = t$d((o, a0, a1) => dart.dsend(o, \"f\", [a0], {b: a1}));",
++            "const t$dgp = t$d((o) => dart.dload(o, \"p\"));",
++            "const t$dsp = t$d((o, a0) => dart.dput(o, \"p\", a0));",
++        ] {
++            assert!(text.contains(definition), "{level}: no {definition}");
++        }
++    }
++}
++
++#[test]
++#[ignore = "requires the Dart 3.6.2 SDK"]
++fn a_program_with_javascript_objects_tests_the_look_up() {
++    let text = output("interop", &format!("{INTEROP}{PROGRAM}"), "-O2", "1");
++    let caller = definition(&text, ".use = function use(");
++    assert!(
++        caller.contains("?? t$dn)[t$dcf$3a1]") && caller.contains(" : t$do[t$dcf$3a1].call(o, 7)"),
++        "{caller}"
++    );
++}
++
++#[test]
++#[ignore = "requires the Dart 3.6.2 SDK"]
++fn the_switch_and_a_program_without_dynamic_uses_have_none() {
++    let text = output("off", PROGRAM, "-O2", "0");
++    assert!(!text.contains("t$d"), "the switch leaves look-ups");
++    let caller = definition(&text, ".use = function use(");
++    assert!(caller.contains("dart.dsend(o, \"f\", [7])"), "{caller}");
++    let text = output("none", "void main() => print('a');\n", "-O2", "1");
++    assert!(!text.contains("t$dn"), "definitions without a dynamic use");
++}
+diff --git a/docs/JS-PRODUCAO-VELOCIDADE.md b/docs/JS-PRODUCAO-VELOCIDADE.md
+index 64e16a930..46d34d21d 100644
+--- a/docs/JS-PRODUCAO-VELOCIDADE.md
++++ b/docs/JS-PRODUCAO-VELOCIDADE.md
+@@ -5576,3 +5576,35 @@ do *mixin* ficava com o texto velho. Agora ela guarda, por biblioteca, um resumo
+ dessas aplicações e implementações (`crates/dev/src/placements.rs`), feito só
+ quando o programa é recarregado, porque a hierarquia não muda nas outras
+ edições. Teste: `a_library_follows_who_uses_its_classes`.
++
++## 17. Usos de `dynamic` sem procurar o membro a cada chamada
++
++`o.f(7)`, com `o` `dynamic`, era `dart.dsend(o, "f", [7])`: a cada chamada o
++runtime procurava a assinatura pelo nome, comparava os argumentos com ela e
++chamava com `apply`. O dart2js decide isso ao compilar: o nome da chamada traz a
++quantidade de argumentos e os nomes dos nomeados (`o.f$1(7)`), cada classe tem um
++método com esse nome, e `Object` responde pelos que não têm. Aqui é o mesmo, com
++um símbolo no lugar do nome (`emit_js/src/dynamic_uses.rs`):
++
++* quem chama: `(o ?? t$dn)[t$dcf$3a1](7)`. `t$dn` faz o papel de `null`;
++* a classe: `[t$dcf$3a1](a0) { return this.f(…a0…); }`, só para as formas que o
++  programa usa e o membro aceita, com a checagem do tipo que o runtime fazia
++  (`-O3` e `-O4` não a fazem). `JSArray`, `JSString` e `JSNumber` levam as suas
++  para os protótipos do JavaScript, como os outros membros;
++* o resto: o símbolo tem em `Object.prototype` uma função que faz a chamada pelo
++  runtime. Falta de método na classe nunca é erro, só o caminho de antes.
++
++Um objeto do JavaScript pode não ter o nosso `Object.prototype` (outra página,
++`Object.create(null)`). O programa que importa `dart:js*`, `dart:html` e as
++parecidas testa a busca: `(f = (o ?? t$dn)[k], f !== void 0 ? f.call(o, 7) :
++t$do[k].call(o, 7))`.
++
++Quem escreve a chamada registra o uso (`ModState::dynamic_use`); os usos de uma
++emissão dão os métodos das classes da seguinte, e o mundo fechado só termina
++quando uma emissão não mostra uso novo. Ficam no caminho de antes: método
++genérico, chamada com argumentos de tipo, chamada de um valor (`f(7)`, ou `o.f(7)`
++com `f` um getter), membro arrancado e nome privado do SDK. Um nome que nenhuma
++classe tem nem chega à busca: o texto é o de antes.
++
++`DARTFORGE_JSPROD_DYNAMIC_STUBS=0` volta a `dart.dsend`, `dart.dload` e
++`dart.dput`. Testes: `dynamic_uses.rs` (o texto) e `corpus/js` 1040, 1048 e 1049.

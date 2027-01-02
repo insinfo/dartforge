@@ -1,0 +1,15 @@
+g10_bool  exe10:0.8s/135MB  exe14:1.1s/140MB  exe17:1.0s/141MB
+g11_objects  exe10:1.0s/146MB  exe14:1.0s/147MB  exe17:1.0s/147MB
+g12_switch  exe10:0.9s/135MB  exe14:0.9s/142MB  exe17:0.9s/143MB
+g13_local_empty_spread  exe10:0.8s/134MB  exe14:0.8s/140MB  exe17:0.9s/140MB
+g14_map_empty_spread  exe10:0.7s/135MB  exe14:0.9s/141MB  exe17:0.9s/141MB
+g15_conditional  exe10:1.2s/134MB  exe14:0.9s/141MB  exe17:0.9s/141MB
+g1_empty_spread  exe10:0.9s/135MB  exe14:0.9s/141MB  exe17:0.9s/140MB
+g2_local_sum  exe10:1.2s/157MB  exe14:>60s
+g3_crossed  exe10:2.4s/182MB  exe14:3.5s/832MB  exe17:21.2s/2121MB
+g4_crossed_lists  exe10:1.5s/208MB  exe14:3.3s/1435MB  exe17:12.6s/1964MB!1
+g5_global_lists  exe10:1.8s/134MB  exe14:1.8s/142MB  exe17:2.2s/143MB
+g6_local_lists  exe10:2.1s/134MB  exe14:3.4s/142MB  exe17:4.2s/169MB
+g7_global_sum  exe10:2.7s/135MB  exe14:4.8s/141MB  exe17:34.7s/139MB
+g8_empty_text  exe10:3.6s/126MB  exe14:2.4s/140MB  exe17:2.5s/141MB
+g9_local_text  exe10:2.1s/126MB  exe14:2.5s/135MB  exe17:1.9s/138MB

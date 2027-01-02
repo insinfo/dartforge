@@ -1,0 +1,17 @@
+enum A { a; final int x = 1 ~/ 0; } void main() {}
+enum A { a; final Object x = [1]; } void main() {}
+enum A { a; final Object x = (A.a, 1); } void main() {}
+enum A { a, b; final Object x = A.b; } void main() {}
+enum A { a; final Object? x = true ? 1 : A.f(); static int f() => 1; } void main() {}
+enum A<T> { a<int>(), b<String>(); final T x = 1 as dynamic; } void main() {}
+enum A<T> { a<int>(); final T x = 1 as dynamic; final Object? y = <T>[] is List; } void main() {}
+enum A { a; factory A.n() => a; final int x = 1 ~/ 0; } void main() {}
+enum A { a; final x = A.values; } void main() {}
+int y = 1; @@ enum A { a; final int x = y; } void main() {}
+enum A { a; final int x = 1 ~/ 0; } @@ void main() {} @@ final z = A.a;
+enum A<T> { a<int>(); final Object? v = B<Q<T>>; } class B<X> {} typedef Q<X> = List<X>; void main() {}
+enum A { a, b; final int x = 1; static const c = {a: 1, b: 2}; } void main() {}
+enum A { a, b; final int x = 1; static const c = {a, a}; } void main() {}
+enum A { a; static final int x = 1 ~/ 0; final y = const [1]; final z = 1 + 2; } void main() {}
+enum A<T extends num> { a<int>(), b<double>(); final T? x = null; final Type y = T; final bool z = 1 is T; } void main() {}
+enum A { a.new(); final Object x = [1]; } void main() {}

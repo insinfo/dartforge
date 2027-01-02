@@ -1,0 +1,15 @@
+#!/bin/bash
+# clang (LLVM 22 without Clang): the only thing dartforge asks of it, `clang -x ir -c ... in.ll -o out`,
+# done by the opt and llc of the MacPorts llvm-22. Not a C compiler.
+L=/opt/local/libexec/llvm-22/bin
+[ "$1" = --version ] && { echo "clang version 22.1.8 (opt+llc of $("$L/llvm-config" --prefix), wrapper 1)"; echo "Target: x86_64-apple-darwin"; exit 0; }
+O=0 LTO= CPU=x86-64 IN= OUT= PIC=
+while [ $# -gt 0 ]; do case $1 in
+  -x) [ "$2" = ir ] || { echo "clang wrapper: only -x ir" >&2; exit 1; }; shift ;;
+  -c) ;; -O*) O=${1#-O} ;; -flto=thin) LTO=1 ;; -march=native) CPU=native ;; -march=*) CPU=${1#-march=} ;;
+  -fPIC) ;; --target=x86_64-apple-darwin*|--target=x86_64-apple-macos*) ;;
+  -o) OUT=$2; shift ;; -*) echo "clang wrapper: unknown option $1" >&2; exit 1 ;; *) IN=$1 ;; esac; shift; done
+T=-mtriple=x86_64-apple-macosx${MACOSX_DEPLOYMENT_TARGET:-10.12}.0
+if [ -n "$LTO" ]; then exec "$L/opt" $T -mcpu=$CPU -passes="thinlto-pre-link<O$O>" -module-summary -module-hash "$IN" -o "$OUT"; fi
+"$L/opt" $T -mcpu=$CPU -passes="default<O$O>" "$IN" -o "$OUT.opt.bc" && "$L/llc" $T -mcpu=$CPU -O$O -relocation-model=pic -filetype=obj "$OUT.opt.bc" -o "$OUT"
+r=$?; rm -f "$OUT.opt.bc"; exit $r

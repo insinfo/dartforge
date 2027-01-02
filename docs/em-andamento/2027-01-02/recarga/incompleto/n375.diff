@@ -1,0 +1,1342 @@
+diff --git a/crates/emit_native/src/context.rs b/crates/emit_native/src/context.rs
+index 4e07ac8058..aea8f91139 100644
+--- a/crates/emit_native/src/context.rs
++++ b/crates/emit_native/src/context.rs
+@@ -193,6 +193,9 @@ pub struct Context<'a> {
+     previous_function_places: std::collections::HashMap<String, Vec<usize>>,
+     /// On a reload, what `super` found in the objects of the live generation.
+     pub previous_super: Vec<crate::lower::reload_super::SuperEntry>,
++    /// On a reload, the classes of the program that an object can have, with the members
++    /// and the fields of the last text with each one (`lower/reload_classes.rs`).
++    pub previous_class_texts: Vec<crate::lower::reload_classes::ClassText>,
+     /// What the signature of each function adds to its path ([`Context::function_suffix`]).
+     function_suffixes: std::sync::OnceLock<std::collections::HashMap<usize, String>>,
+     /// The calls of this generation that leave arguments out, by the symbol that they call:
+@@ -573,6 +576,7 @@ impl<'a> Context<'a> {
+             previous_functions: Vec::new(),
+             call_shapes: Default::default(),
+             previous_super: Vec::new(),
++            previous_class_texts: Vec::new(),
+             previous_function_places: std::collections::HashMap::new(),
+             function_suffixes: std::sync::OnceLock::new(),
+             debug_info: None,
+@@ -826,6 +830,15 @@ impl<'a> Context<'a> {
+         self
+     }
+ 
++    /// On a reload, the classes of the live generation and those that left before it.
++    pub fn with_previous_class_texts(
++        mut self,
++        texts: Vec<crate::lower::reload_classes::ClassText>,
++    ) -> Self {
++        self.previous_class_texts = texts;
++        self
++    }
++
+     /// The signatures that the function of this path had in the session.
+     pub(crate) fn previous_functions_of(
+         &self,
+@@ -898,35 +911,45 @@ impl<'a> Context<'a> {
+             .filter(|&c| !self.program.library(self.program.class(c).library).is_sdk)
+             .filter_map(|c| {
+                 let id = self.class_id_of(c)?;
+-                let fields = crate::lower::members::layout(self, c)
+-                    .into_iter()
+-                    .map(|v| {
+-                        let var = &self.program.variables[v.0 as usize];
+-                        let t = crate::lower::members::variable_type(self, v);
+-                        let nullable =
+-                            matches!(self.table.get(t), Type::Dynamic | Type::Void | Type::Null)
+-                                || self.table.get(t).is_declared_nullable();
+-                        crate::hir::LayoutField {
+-                            name: self.symbol_name(var.name).to_string(),
+-                            owner: var.class.map(|class| {
+-                                format!(
+-                                    "{}:{}",
+-                                    escape_str(&self.library_name(var.library)),
+-                                    escape_str(self.symbol_name(self.program.class(class).name))
+-                                )
+-                            }),
+-                            nullable,
+-                            late: var.late,
+-                            ty: self.table.format(t, self.interner, self.program),
+-                            type_identity: self.layout_type_identity(t),
+-                        }
+-                    })
+-                    .collect();
++                let fields = self.layout_fields(c);
+                 Some((id, crate::lower::enums::layout_base(self, c), fields))
+             })
+             .collect()
+     }
+ 
++    /// The fields of the objects of the class `c`, in their order.
++    pub(crate) fn layout_fields(
++        &self,
++        c: dartforge_elements::model::ClassId,
++    ) -> Vec<crate::hir::LayoutField> {
++        let fields = crate::lower::members::layout(self, c).into_iter();
++        fields.map(|v| self.layout_field(v)).collect()
++    }
++
++    pub(crate) fn layout_field(
++        &self,
++        v: dartforge_elements::model::VariableId,
++    ) -> crate::hir::LayoutField {
++        let var = &self.program.variables[v.0 as usize];
++        let t = crate::lower::members::variable_type(self, v);
++        let nullable = matches!(self.table.get(t), Type::Dynamic | Type::Void | Type::Null)
++            || self.table.get(t).is_declared_nullable();
++        crate::hir::LayoutField {
++            name: self.symbol_name(var.name).to_string(),
++            owner: var.class.map(|class| {
++                format!(
++                    "{}:{}",
++                    escape_str(&self.library_name(var.library)),
++                    escape_str(self.symbol_name(self.program.class(class).name))
++                )
++            }),
++            nullable,
++            late: var.late,
++            ty: self.table.format(t, self.interner, self.program),
++            type_identity: self.layout_type_identity(t),
++        }
++    }
++
+     /// The parameter whose default the `super.x` parameter `i` of the constructor
+     /// `f`, without one of its own, inherits
+     /// ([`dartforge_types::super_parameters`]).
+diff --git a/crates/emit_native/src/hir.rs b/crates/emit_native/src/hir.rs
+index 2a15cf8d0d..b94b468d69 100644
+--- a/crates/emit_native/src/hir.rs
++++ b/crates/emit_native/src/hir.rs
+@@ -996,7 +996,8 @@ pub(crate) fn path_in_library(symbol: &str) -> Option<&str> {
+ /// `path` without the numbers that a session that gets edits adds to the name of a member:
+ /// `.0`, a letter and hexadecimal digits. The letter is `s` for another signature than at
+ /// first, `c` for a call that leaves arguments out (`lower/reload_functions.rs`), `t` for the
+-/// type of a variable and `x` for a constant.
++/// type of a variable, `x` for a constant and `p` for the place of a field
++/// (`lower/reload_classes.rs`).
+ fn without_numbers(path: &str) -> String {
+     let mut parts = path.split(".0");
+     let mut name = parts.next().unwrap_or_default().to_string();
+@@ -1564,6 +1565,9 @@ pub struct Module {
+     /// What `super` finds in the objects of each class, only in a session that gets edits
+     /// (`; df.super …`, `lower/reload_super.rs`).
+     pub super_entries: Vec<crate::lower::reload_super::SuperEntry>,
++    /// The classes of the program and those that left it, only in a session that gets edits
++    /// (`; df.class-text …`, `lower/reload_classes.rs`).
++    pub class_texts: Vec<crate::lower::reload_classes::ClassText>,
+     /// The functions that the next generation may define again with another body, which may
+     /// throw: the accessors of `variable_slots` and, in a session that gets edits, all
+     /// those of the program (`lower::mark_replaceable`).
+diff --git a/crates/emit_native/src/lib.rs b/crates/emit_native/src/lib.rs
+index 5f12514772..71a81a5941 100644
+--- a/crates/emit_native/src/lib.rs
++++ b/crates/emit_native/src/lib.rs
+@@ -506,6 +506,7 @@ fn emit_generation(
+                 variables: lower::reload_variables::of_ir(ir),
+                 functions: lower::reload_functions::of_ir(ir),
+                 super_entries: lower::reload_super::of_ir(ir),
++                class_texts: lower::reload_classes::of_ir(ir),
+                 environment: ir_environment(ir)?,
+                 flags: ir_dart_flags(ir)?,
+             })
+@@ -578,6 +579,7 @@ struct PreviousGeneration {
+     variables: Vec<lower::reload_variables::VariableSlot>,
+     functions: Vec<lower::reload_functions::FunctionEntry>,
+     super_entries: Vec<lower::reload_super::SuperEntry>,
++    class_texts: Vec<lower::reload_classes::ClassText>,
+     environment: Option<dartforge_elements::environment::CompilationEnvironment>,
+     flags: Option<DartFlags>,
+ }
+@@ -671,6 +673,7 @@ fn emit_ir_internal(
+         previous_variables,
+         previous_functions,
+         previous_super,
++        previous_class_texts,
+     ) = match previous {
+         Some(previous) => (
+             previous.area,
+@@ -687,6 +690,7 @@ fn emit_ir_internal(
+             previous.variables,
+             previous.functions,
+             previous.super_entries,
++            previous.class_texts,
+         ),
+         None => (
+             None,
+@@ -697,6 +701,7 @@ fn emit_ir_internal(
+             Vec::new(),
+             Vec::new(),
+             Vec::new(),
++            Vec::new(),
+         ),
+     };
+     if let Some(v) = options.language_version {
+@@ -983,7 +988,8 @@ fn emit_ir_internal(
+         .with_enum_names(llvm::refresh::EnumNames::new(&previous_enum_values))
+         .with_previous_variables(previous_variables)
+         .with_previous_functions(previous_functions)
+-        .with_previous_super(previous_super);
++        .with_previous_super(previous_super)
++        .with_previous_class_texts(previous_class_texts);
+     let front_duration = t_front.elapsed();
+     let cpu_hir = dartforge_instrument::cpu_time();
+ 
+@@ -1007,6 +1013,8 @@ fn emit_ir_internal(
+         );
+     }
+     hir_module.program_fields = ctx.program_fields();
++    let left = lower::reload_classes::left_fields(&hir_module.class_texts);
++    hir_module.program_fields.extend(left);
+     hir_module.sdk_records = sdk_module::sdk_records_of(ctx.program);
+     hir_module.runtime_cids = sdk_module::runtime_cids(&ctx);
+     hir_module.since_3_14 = ctx.since_3_14;
+diff --git a/crates/emit_native/src/llvm/mod.rs b/crates/emit_native/src/llvm/mod.rs
+index 405f832a67..822b54736b 100644
+--- a/crates/emit_native/src/llvm/mod.rs
++++ b/crates/emit_native/src/llvm/mod.rs
+@@ -1217,6 +1217,7 @@ impl<'a> LlvmEmitter<'a> {
+         crate::lower::reload_variables::write(&mut self.out, &self.module.variable_slots);
+         crate::lower::reload_functions::write(&mut self.out, &self.module.function_entries);
+         crate::lower::reload_super::write(&mut self.out, &self.module.super_entries);
++        crate::lower::reload_classes::write(&mut self.out, &self.module.class_texts);
+         for (positional, names) in &self.module.program_shapes {
+             writeln!(self.out, "; df.shape {positional} {}", names.join(",")).unwrap();
+         }
+diff --git a/crates/emit_native/src/lower/fn_builder.rs b/crates/emit_native/src/lower/fn_builder.rs
+index 763bd1cfca..22cf532ba2 100644
+--- a/crates/emit_native/src/lower/fn_builder.rs
++++ b/crates/emit_native/src/lower/fn_builder.rs
+@@ -223,6 +223,9 @@ pub struct FnBuilder<'a, 'c> {
+     /// the mixin and its application (counted from the base), whose own
+     /// slots the initializers write (`members::mixin_field_indices`).
+     pub field_application: Option<(dartforge_elements::model::ClassId, usize)>,
++    /// The place of a field in the objects that this code gets, those of a class that left
++    /// the program in a reload (`lower/reload_classes.rs`).
++    pub(super) field_place: Option<(dartforge_elements::model::VariableId, usize)>,
+     /// Inside a constant context (a `const` initializer, a default value,
+     /// arguments of a `const C(…)`): `C(…)`, `[…]` and `{…}` are constants.
+     pub in_const_context: bool,
+@@ -547,6 +550,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             application_of: None,
+             extension_access: None,
+             field_application: None,
++            field_place: None,
+             in_const_context: false,
+             local_consts: super::locals::LocalConsts::default(),
+             level: 0,
+diff --git a/crates/emit_native/src/lower/members.rs b/crates/emit_native/src/lower/members.rs
+index 3bfa4b5721..96d6df663b 100644
+--- a/crates/emit_native/src/lower/members.rs
++++ b/crates/emit_native/src/lower/members.rs
+@@ -236,6 +236,17 @@ pub fn layout(ctx: &Context, cid: ClassId) -> Vec<VariableId> {
+     fields
+ }
+ 
++/// The place of a field in the objects of the class that declares it and of its subclasses.
++/// `None` for that of a mixin, which each class that applies it has somewhere else.
++pub(super) fn declared_place(ctx: &Context, vid: VariableId) -> Option<usize> {
++    let owner = ctx.program.variables[vid.0 as usize].class?;
++    if fields_positioned_by_application(ctx, owner) {
++        return None;
++    }
++    let place = layout(ctx, owner).iter().position(|&v| v == vid)?;
++    Some(place + super::enums::layout_base(ctx, owner))
++}
++
+ /// Declaration and layout premises of one resolved managed field, independent of its values.
+ pub(super) fn declared_field_metadata(
+     ctx: &Context,
+@@ -391,17 +402,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+     /// a subclass extends that of the superclass, so the index holds for
+     /// any receiver whose static class is a subtype of the declaring one.
+     pub fn field_index(&self, vid: VariableId) -> Option<usize> {
+-        let owner = self.ctx.program.variables[vid.0 as usize].class?;
+-        if fields_positioned_by_application(self.ctx, owner) {
+-            // The index of a mixin field depends on the class that applies it
+-            // (`mixin_field_indices`).
+-            return None;
++        if let Some((_, place)) = self.field_place.filter(|&(field, _)| field == vid) {
++            return Some(place);
+         }
+-        let base = super::enums::layout_base(self.ctx, owner);
+-        layout(self.ctx, owner)
+-            .iter()
+-            .position(|&v| v == vid)
+-            .map(|i| i + base)
++        declared_place(self.ctx, vid)
+     }
+ 
+     /// Representation of a field in the object: that of the type (R1), except the scalar
+@@ -1483,6 +1487,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+     /// The getter that a read of `vid` calls here: that of the application whose slot
+     /// is read, when its mixin is applied more than once, else the virtual one.
+     fn late_getter_of_read(&self, vid: VariableId) -> String {
++        if let Some((_, place)) = self.field_place.filter(|&(field, _)| field == vid) {
++            return super::reload_classes::late_getter_symbol(self.ctx, vid, place);
++        }
+         let repeated = self.ctx.program.variables[vid.0 as usize]
+             .class
+             .is_some_and(|c| repeated_mixins(self.ctx).contains_key(&c));
+@@ -1609,8 +1616,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         // The initializer reads the other fields as any member does, not those of
+         // this application.
+         let application = self.field_application.take();
++        let place = self.field_place.take();
+         let val_ref = self.lower_initializer_of(unit, init, variable_type(self.ctx, vid));
+         self.field_application = application;
++        self.field_place = place;
+         self.exception_targets.pop();
+         let val_ref = self.coerce(val_ref, self.field_repr(vid));
+         // A `late final` initialized while its initializer ran:
+diff --git a/crates/emit_native/src/lower/mod.rs b/crates/emit_native/src/lower/mod.rs
+index 73fe3a87ed..5d526f7fa1 100644
+--- a/crates/emit_native/src/lower/mod.rs
++++ b/crates/emit_native/src/lower/mod.rs
+@@ -46,6 +46,7 @@ mod primitive_clamp;
+ pub mod primitive_const;
+ mod primitive_multiply;
+ pub mod records;
++pub mod reload_classes;
+ pub mod reload_functions;
+ mod reload_objects;
+ pub mod reload_super;
+@@ -1511,7 +1512,9 @@ fn lower_globals_and_rest(ctx: &Context, mut module: Module) -> Module {
+         sdk_source::lower_global_or_reject(ctx, &mut module, vid, unit, repr);
+     }
+     reload_variables::lower(ctx, &mut module);
+-    reload_super::lower(ctx, &mut module);
++    if let Some(mut supers) = reload_super::lower(ctx, &mut module) {
++        reload_classes::lower(ctx, &mut module, &mut supers);
++    }
+     // What makes the objects asks for the entries of the constructors, and the last code
+     // that calls one is in the two before.
+     let makers = reload_objects::lower(ctx);
+diff --git a/crates/emit_native/src/lower/reload_classes.rs b/crates/emit_native/src/lower/reload_classes.rs
+new file mode 100644
+index 0000000000..cc969c1575
+--- /dev/null
++++ b/crates/emit_native/src/lower/reload_classes.rs
+@@ -0,0 +1,548 @@
++//! The objects of the classes that left the program (JIT reload).
++//!
++//! The method table of a class has what it inherits too. In a session that gets edits an
++//! object may have a class that is not in the text any more, and its superclasses go on
++//! changing. Each generation therefore writes, for each class, its superclass and the
++//! entries that are its own ([`ClassText`]), and the next ones make the table of a class
++//! that left from those and from the table that its superclass has now ([`lower`]).
++//!
++//! The fields of such an object keep their places, as the code of the class counts on them.
++//! Those that the superclasses gained come after them. A field that is not where the code
++//! of its class has it gets accessors for its place.
++
++use super::reload_functions::PLACE;
++use super::reload_super::Supers;
++use super::{members, reload_objects, sdk_source, unsendable};
++use crate::context::{Context, escape_str, unescape};
++use crate::hir::{LayoutField, Module, Operand, Type};
++use dartforge_elements::model::{ClassId, VariableId, VariableRef};
++use std::collections::{HashMap, HashSet};
++use std::fmt::Write;
++use std::rc::Rc;
++
++const LINE: &str = "; df.class-text ";
++
++/// For an entry of `super`: the one that the superclass has for the member.
++const SUPERCLASS: &str = "^";
++
++/// A class of the program in the last text that had it.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct ClassText {
++    /// The number of its objects; `None` for an abstract class.
++    id: Option<u32>,
++    /// The library and the name, as in the symbols.
++    path: String,
++    /// The URI of the library.
++    uri: String,
++    /// The superclass, if it is of the program.
++    superclass: Option<String>,
++    /// The entries of its method table that the one of the superclass does not have: the
++    /// selector and the symbol, or [`SUPERCLASS`].
++    own: Vec<(String, String)>,
++    /// The fields of its objects, after the first `base` ones. Those of a class that is in
++    /// the program are not here, but in [`Module::program_fields`].
++    base: usize,
++    fields: Vec<LayoutField>,
++    /// It is not in the program any more.
++    left: bool,
++}
++
++/// The classes written in the IR of a generation.
++pub(crate) fn of_ir(ir: &str) -> Vec<ClassText> {
++    let mut all: Vec<ClassText> = ir
++        .lines()
++        .filter_map(|l| {
++            let mut parts = l.strip_prefix(LINE)?.split(' ');
++            Some(ClassText {
++                id: parts.next()?.parse().ok(),
++                path: parts.next()?.to_string(),
++                uri: unescape(parts.next()?)?,
++                superclass: parts.next().filter(|s| *s != "-").map(str::to_string),
++                own: parts
++                    .map(|p| {
++                        let (selector, symbol) = p.split_once(':')?;
++                        Some((unescape(selector)?, symbol.to_string()))
++                    })
++                    .collect::<Option<_>>()?,
++                base: 0,
++                fields: Vec::new(),
++                left: false,
++            })
++        })
++        .collect();
++    if all.is_empty() {
++        return all;
++    }
++    let mut layouts: HashMap<u32, (usize, Vec<LayoutField>)> = ir
++        .lines()
++        .filter_map(|l| {
++            let mut parts = l.strip_prefix("; df.fields ")?.splitn(3, ' ');
++            let id = parts.next()?.parse().ok()?;
++            let base = parts.next()?.parse().ok()?;
++            let fields = parts.next().unwrap_or_default().split(',');
++            let fields = fields.filter(|f| !f.is_empty()).map(field_of_ir);
++            Some((id, (base, fields.collect::<Option<_>>()?)))
++        })
++        .collect();
++    for text in &mut all {
++        if let Some((base, fields)) = text.id.and_then(|id| layouts.remove(&id)) {
++            (text.base, text.fields) = (base, fields);
++        }
++    }
++    all
++}
++
++/// A field as `llvm/mod.rs` writes it.
++fn field_of_ir(text: &str) -> Option<LayoutField> {
++    let mut parts = text.split(':');
++    let name = unescape(parts.next()?)?;
++    let flags = parts.next()?;
++    let ty = unescape(parts.next()?)?;
++    let mut optional = || {
++        let text = parts.next().and_then(unescape);
++        text.filter(|t| !t.is_empty())
++    };
++    Some(LayoutField {
++        name,
++        owner: optional(),
++        nullable: flags.contains('a'),
++        late: flags.contains('l'),
++        ty,
++        type_identity: optional(),
++    })
++}
++
++/// Writes `texts` into the IR `out`, for the next generation ([`of_ir`]).
++pub(crate) fn write(out: &mut String, texts: &[ClassText]) {
++    for text in texts {
++        out.push_str(LINE);
++        match text.id {
++            Some(id) => write!(out, "{id}").unwrap(),
++            None => out.push('-'),
++        }
++        let superclass = text.superclass.as_deref().unwrap_or("-");
++        write!(out, " {} {} {superclass}", text.path, escape_str(&text.uri)).unwrap();
++        for (selector, symbol) in &text.own {
++            write!(out, " {}:{symbol}", escape_str(selector)).unwrap();
++        }
++        out.push('\n');
++    }
++}
++
++/// The fields of the objects of the classes that left, for the lines of the layouts.
++pub(crate) fn left_fields(texts: &[ClassText]) -> Vec<(u32, usize, Vec<LayoutField>)> {
++    (texts.iter().filter(|t| t.left))
++        .filter_map(|t| Some((t.id?, t.base, t.fields.clone())))
++        .collect()
++}
++
++/// The lines of the classes that left in the registration of the types: what a message does
++/// with the objects, when their superclasses decide it (`lower/unsendable.rs`).
++pub(super) fn message_marks(ctx: &Context) -> Vec<(i64, String)> {
++    let classes = Classes::new(ctx);
++    let mut all = Vec::new();
++    for text in classes.left() {
++        let (Some(id), Some(above)) = (text.id, classes.nearest(text)) else {
++            continue;
++        };
++        let mut lines = String::new();
++        for line in unsendable::line(ctx, above).iter().flat_map(|l| l.lines()) {
++            let Some((_, mark)) = line.split_once(' ') else {
++                continue;
++            };
++            match mark.split(' ').next() {
++                Some("M") => {
++                    let uri = text.uri.replace(' ', "%20");
++                    writeln!(lines, "U{id} M {uri} {}", text.name()).unwrap();
++                }
++                Some("B" | "Q") => writeln!(lines, "U{id} {mark}").unwrap(),
++                _ => {}
++            }
++        }
++        if !lines.is_empty() {
++            all.push((i64::from(id), lines));
++        }
++    }
++    all
++}
++
++/// The classes of the program for the next generation, and the method tables of those that
++/// left it.
++pub(super) fn lower<'c, 'p>(
++    ctx: &'c Context<'p>,
++    module: &mut Module,
++    supers: &mut Supers<'c, 'p>,
++) {
++    let classes = Classes::new(ctx);
++    let mut tables = Tables {
++        ctx,
++        classes: &classes,
++        supers,
++        present: HashMap::new(),
++        left: HashMap::new(),
++        fields: None,
++        placed: HashSet::new(),
++    };
++    for &(ref path, class) in &classes.order {
++        let declared = ctx.program.class(class);
++        let superclass = (declared.supertype_class).map(|s| (s, path_of(ctx, s)));
++        let superclass =
++            superclass.filter(|(s, path)| classes.present.get(path).is_some_and(|c| c == s));
++        let table = tables.of_present(module, class);
++        let above = (superclass.as_ref()).map(|(s, _)| tables.of_present(module, *s));
++        let mut own = Vec::new();
++        for (selector, symbol) in &*table {
++            if above.is_some() && tables.supers.is_of_superclass(class, selector) {
++                own.push((selector.clone(), SUPERCLASS.to_string()));
++            } else if above.as_ref().and_then(|a| a.get(selector)) != Some(symbol) {
++                own.push((selector.clone(), symbol.clone()));
++            }
++        }
++        own.sort_unstable();
++        let id = ctx.class_id_of(class);
++        module.class_texts.push(ClassText {
++            id: id.filter(|&id| module.method_tables.iter().any(|(c, _, _)| *c == id)),
++            path: path.clone(),
++            uri: ctx.program.library(declared.library).uri.clone(),
++            superclass: superclass.map(|(_, path)| path),
++            own,
++            base: 0,
++            fields: Vec::new(),
++            left: false,
++        });
++    }
++    for text in classes.left() {
++        let table = tables.of_left(module, text);
++        let above = classes.nearest(text);
++        let fields = tables.fields_of(text);
++        let own = (text.own.iter())
++            .filter_map(|(selector, symbol)| {
++                let symbol = match symbol.as_str() {
++                    SUPERCLASS => SUPERCLASS.to_string(),
++                    _ => table.get(selector)?.clone(),
++                };
++                Some((selector.clone(), symbol))
++            })
++            .collect();
++        if let Some(id) = text.id {
++            let mut pairs: Vec<(String, String)> = (table.iter())
++                .map(|(selector, symbol)| (selector.clone(), symbol.clone()))
++                .collect();
++            pairs.sort_unstable();
++            let symbol = format!("df.mt.{}", text.path);
++            module.method_tables.push((id, symbol, pairs));
++            // The constructors of the superclasses write the fields where the objects of
++            // these have them.
++            let unit = above.and_then(|c| sdk_source::unit_of(ctx, c));
++            if let (Some(class), Some(unit)) = (above, unit)
++                && !begins_with(text, &ctx.layout_fields(class))
++            {
++                reload_objects::refuse(ctx, module, unit, &text.path, &text.name());
++            }
++        }
++        module.class_texts.push(ClassText {
++            own,
++            fields,
++            left: true,
++            ..text.clone()
++        });
++    }
++}
++
++/// The objects of `text` begin with the fields `above`.
++fn begins_with(text: &ClassText, above: &[LayoutField]) -> bool {
++    text.base == 0
++        && above.len() <= text.fields.len()
++        && (above.iter().zip(&text.fields)).all(|(a, b)| key(a) == key(b))
++}
++
++/// What a field is known by from one text to another.
++fn key(field: &LayoutField) -> (Option<&str>, &str) {
++    (field.owner.as_deref(), &field.name)
++}
++
++fn path_of(ctx: &Context, class: ClassId) -> String {
++    let c = ctx.program.class(class);
++    format!(
++        "{}.{}",
++        escape_str(&ctx.library_name(c.library)),
++        escape_str(ctx.symbol_name(c.name))
++    )
++}
++
++/// The symbol of the getter that a read of the `late` field `vid` calls in the objects that
++/// have it at `place`.
++pub(super) fn late_getter_symbol(ctx: &Context, vid: VariableId, place: usize) -> String {
++    let getter = super::late_field_getter_symbol(ctx, vid, None);
++    format!("{getter}{PLACE}{place}")
++}
++
++impl ClassText {
++    fn name(&self) -> String {
++        let name = self.path.split_once('.').map_or(&*self.path, |(_, n)| n);
++        unescape(name).unwrap_or_else(|| name.to_string())
++    }
++}
++
++/// The classes of the program, and those that it had.
++struct Classes<'c> {
++    /// The classes that an object can have, or a superclass of it.
++    order: Vec<(String, ClassId)>,
++    present: HashMap<String, ClassId>,
++    /// All the declarations of the program that are a class in the front end.
++    declared: HashSet<String>,
++    previous: HashMap<&'c str, &'c ClassText>,
++    texts: &'c [ClassText],
++}
++
++impl<'c> Classes<'c> {
++    fn new(ctx: &'c Context) -> Self {
++        let mut all = Classes {
++            order: Vec::new(),
++            present: HashMap::new(),
++            declared: HashSet::new(),
++            previous: HashMap::new(),
++            texts: &ctx.previous_class_texts,
++        };
++        if !ctx.open_text {
++            return all;
++        }
++        for (i, c) in ctx.program.classes.iter().enumerate() {
++            let class = ClassId(i as u32);
++            if ctx.program.library(c.library).is_sdk || c.decl.is_none() {
++                continue;
++            }
++            let path = path_of(ctx, class);
++            all.declared.insert(path.clone());
++            if ctx.library_in_module(c.library)
++                && !members::is_mixin(ctx, class)
++                && !super::enums::is_enum(ctx, class)
++                && !ctx.is_extension_type(class)
++            {
++                all.order.push((path.clone(), class));
++                all.present.insert(path, class);
++            }
++        }
++        all.previous = (all.texts.iter()).map(|t| (&*t.path, t)).collect();
++        all
++    }
++
++    /// The classes that left the program.
++    fn left(&self) -> impl Iterator<Item = &'c ClassText> {
++        (self.texts.iter()).filter(move |t| !self.declared.contains(&t.path))
++    }
++
++    /// The first class above `text` that is in the program.
++    fn nearest(&self, text: &ClassText) -> Option<ClassId> {
++        let mut above = text.superclass.as_deref();
++        while let Some(path) = above {
++            if let Some(&class) = self.present.get(path) {
++                return Some(class);
++            }
++            above = self.previous.get(path)?.superclass.as_deref();
++        }
++        None
++    }
++}
++
++type Table = Rc<HashMap<String, String>>;
++
++/// The declared fields of the program: by the symbol of their accessors, and by [`key`].
++struct Fields {
++    by_symbol: HashMap<String, VariableId>,
++    by_key: HashMap<(Option<String>, String), LayoutField>,
++}
++
++/// The method tables of the classes of the session.
++struct Tables<'t, 's, 'c, 'p> {
++    ctx: &'c Context<'p>,
++    classes: &'t Classes<'c>,
++    supers: &'s mut Supers<'c, 'p>,
++    present: HashMap<ClassId, Table>,
++    left: HashMap<String, Table>,
++    fields: Option<Rc<Fields>>,
++    /// The accessors of a field at a place that the module has, and the getters of `late`
++    /// fields.
++    placed: HashSet<String>,
++}
++
++impl Tables<'_, '_, '_, '_> {
++    fn of_present(&mut self, module: &mut Module, class: ClassId) -> Table {
++        if let Some(table) = self.present.get(&class) {
++            return table.clone();
++        }
++        let table = Rc::new(self.supers.whole_table(module, class));
++        self.present.insert(class, table.clone());
++        table
++    }
++
++    /// The table of a class that left: what its superclass has now, and its own entries.
++    fn of_left(&mut self, module: &mut Module, text: &ClassText) -> Table {
++        if let Some(table) = self.left.get(&text.path) {
++            return table.clone();
++        }
++        let classes = self.classes;
++        let above = text.superclass.as_deref();
++        let above = above.and_then(|path| match classes.present.get(path) {
++            Some(&class) => Some(self.of_present(module, class)),
++            None => Some(self.of_left(module, classes.previous.get(path)?)),
++        });
++        let mut table = above.as_deref().cloned().unwrap_or_default();
++        for (selector, symbol) in &text.own {
++            let symbol = if symbol == SUPERCLASS {
++                let member = selector.rsplit_once('^').map_or(&**selector, |(m, _)| m);
++                match above.as_ref().and_then(|a| a.get(member)) {
++                    Some(symbol) => symbol.clone(),
++                    None => self.supers.last_or_lost(module, text.id, selector),
++                }
++            } else {
++                symbol.clone()
++            };
++            table.insert(selector.clone(), symbol);
++        }
++        if text.id.is_some() {
++            let fields = self.fields_of(text);
++            let mut entries: Vec<(String, String)> = table.into_iter().collect();
++            entries.sort_unstable();
++            table = entries
++                .into_iter()
++                .filter_map(|(s, symbol)| Some((s, self.placed(module, text, &fields, symbol)?)))
++                .collect();
++        }
++        let table = Rc::new(table);
++        self.left.insert(text.path.clone(), table.clone());
++        table
++    }
++
++    /// The fields of the objects of a class that left: those that they have, as the program
++    /// declares them now, and then those that the superclasses gained.
++    fn fields_of(&mut self, text: &ClassText) -> Vec<LayoutField> {
++        if text.id.is_none() {
++            return Vec::new();
++        }
++        let declared = self.declared_fields();
++        let mut fields = text.fields.clone();
++        for field in &mut fields {
++            let key = (field.owner.clone(), field.name.clone());
++            if let Some(now) = declared.by_key.get(&key) {
++                *field = now.clone();
++            }
++        }
++        let Some(above) = self.classes.nearest(text) else {
++            return fields;
++        };
++        // A mixin that the chain has twice has its fields twice.
++        let count = |fields: &[LayoutField], field: &LayoutField| {
++            fields.iter().filter(|f| key(f) == key(field)).count()
++        };
++        let above = self.ctx.layout_fields(above);
++        for (i, field) in above.iter().enumerate() {
++            if count(&above[..=i], field) > count(&fields, field) {
++                fields.push(field.clone());
++            }
++        }
++        fields
++    }
++
++    fn declared_fields(&mut self) -> Rc<Fields> {
++        let ctx = self.ctx;
++        let fields = self.fields.get_or_insert_with(|| {
++            let mut all = Fields {
++                by_symbol: HashMap::new(),
++                by_key: HashMap::new(),
++            };
++            for (i, v) in ctx.program.variables.iter().enumerate() {
++                if v.class.is_none() || v.static_ || ctx.program.library(v.library).is_sdk {
++                    continue;
++                }
++                let vid = VariableId(i as u32);
++                let field = ctx.layout_field(vid);
++                let symbol = sdk_source::field_symbol(ctx, vid);
++                all.by_symbol.insert(symbol, vid);
++                let key = (field.owner.clone(), field.name.clone());
++                all.by_key.insert(key, field);
++            }
++            Rc::new(all)
++        });
++        fields.clone()
++    }
++
++    /// The entry `symbol` for the objects of `text`, which have `fields`: an accessor of a
++    /// field is the one for the place that they have it at. `None` for the setter of a field
++    /// that has none any more.
++    fn placed(
++        &mut self,
++        module: &mut Module,
++        text: &ClassText,
++        fields: &[LayoutField],
++        symbol: String,
++    ) -> Option<String> {
++        let ctx = self.ctx;
++        let Some((stem, access)) = symbol.rsplit_once('$') else {
++            return Some(symbol);
++        };
++        let number = |t: &str| t.parse::<usize>().ok();
++        let stem = match stem.rsplit_once(PLACE) {
++            Some((before, n)) if number(n).is_some() => before,
++            _ => stem,
++        };
++        let (stem, application) = match stem.rsplit_once("$app") {
++            Some((before, n)) if number(n).is_some() => (before, number(n)),
++            _ => (stem, None),
++        };
++        let found = self.declared_fields().by_symbol.get(stem).copied();
++        let Some(vid) = found.filter(|_| matches!(access, "g" | "c" | "s")) else {
++            return Some(symbol);
++        };
++        let v = &ctx.program.variables[vid.0 as usize];
++        if access == "s" && v.setter.is_none() {
++            return None;
++        }
++        let field = ctx.layout_field(vid);
++        let places: Vec<usize> = (0..fields.len())
++            .filter(|&i| key(&fields[i]) == key(&field))
++            .collect();
++        // Without a number, the entry is of the outermost application.
++        let place = match application {
++            Some(n) => n.checked_sub(1).and_then(|n| places.get(n)),
++            None => places.last(),
++        };
++        let Some(place) = place.map(|i| i + text.base) else {
++            return Some(symbol);
++        };
++        if members::declared_place(ctx, vid) == Some(place) {
++            return Some(format!("{stem}${access}"));
++        }
++        let base = sdk_source::application_field_symbol(ctx, vid, application);
++        let base = format!("{base}{PLACE}{place}");
++        if self.placed.insert(base.clone()) {
++            sdk_source::lower_field_adapters_in(ctx, module, vid, place, &base);
++            self.late_getter(module, vid, place);
++        }
++        Some(format!("{base}${access}"))
++    }
++
++    /// The getter of a `late` field with an initializer, for the objects that have it at
++    /// `place`.
++    fn late_getter(&mut self, module: &mut Module, vid: VariableId, place: usize) {
++        let ctx = self.ctx;
++        let v = &ctx.program.variables[vid.0 as usize];
++        let VariableRef::Field { unit, member, .. } = v.node else {
++            return;
++        };
++        let symbol = late_getter_symbol(ctx, vid, place);
++        let name = ctx.symbol_name(v.name).to_string();
++        let mut b = super::fn_builder::FnBuilder::new(ctx, unit, symbol.clone(), name, Type::Ref);
++        if !v.late || b.variable_initializer_in(vid).is_none() || !self.placed.insert(symbol) {
++            return;
++        }
++        let object = Operand::Val(b.add_param("this".to_string(), Type::Ref));
++        b.this_param = Some(object.clone());
++        b.finalizable_this = v.class.and_then(|c| ctx.classify_finalizable_class(c));
++        b.enclosing_class = v.class;
++        b.field_place = Some((vid, place));
++        let span = ctx.program.unit(unit).ast.member(member).span;
++        b.lower_late_field_getter(object, vid, span);
++        b.finish(module);
++    }
++}
+diff --git a/crates/emit_native/src/lower/reload_functions.rs b/crates/emit_native/src/lower/reload_functions.rs
+index 7545458177..e850df62d6 100644
+--- a/crates/emit_native/src/lower/reload_functions.rs
++++ b/crates/emit_native/src/lower/reload_functions.rs
+@@ -52,6 +52,10 @@ pub struct FunctionEntry {
+ /// the number of its signature.
+ const SHAPE: &str = ".0c";
+ 
++/// What the symbol of an accessor of a field adds before the place that the field has in the
++/// objects that the accessor serves (`reload_classes`).
++pub(super) const PLACE: &str = ".0p";
++
+ impl FunctionEntry {
+     pub(crate) fn path(&self) -> &str {
+         &self.path
+diff --git a/crates/emit_native/src/lower/reload_objects.rs b/crates/emit_native/src/lower/reload_objects.rs
+index 1aee3e52fc..57f9677548 100644
+--- a/crates/emit_native/src/lower/reload_objects.rs
++++ b/crates/emit_native/src/lower/reload_objects.rs
+@@ -14,7 +14,7 @@ use super::fn_builder::FnBuilder;
+ use super::reload_functions;
+ use crate::context::Context;
+ use crate::hir::*;
+-use dartforge_elements::model::{ClassId, ClassKind, FunctionKind};
++use dartforge_elements::model::{ClassId, ClassKind, FunctionKind, UnitId};
+ use std::collections::HashMap;
+ 
+ /// The function that makes the objects of `cid`, before the constructor: it takes the type
+@@ -84,16 +84,7 @@ pub(super) fn lower<'a, 'c>(ctx: &'c Context<'a>) -> Vec<Maker<'a, 'c>> {
+             continue;
+         };
+         let name = ctx.symbol_name(ctx.program.class(cid).name).to_string();
+-        let mut b = FnBuilder::new(ctx, unit, symbol.clone(), name.clone(), Type::Ref);
+-        let rti = Operand::Val(b.add_param_rti("rti".to_string()));
+-        let constructor = b.add_param("constructor".to_string(), Type::I64);
+-        if ctx.arc_memory {
+-            b.dart_scalar_parameters
+-                .entry(symbol.clone())
+-                .or_default()
+-                .insert(constructor);
+-            b.dart_ref_returns.insert(symbol);
+-        }
++        let (mut b, rti, constructor) = declare(ctx, unit, symbol, &name);
+         let of = constructed(ctx, cid);
+         let start = b.current_block;
+         let make = b.new_block();
+@@ -111,6 +102,36 @@ pub(super) fn lower<'a, 'c>(ctx: &'c Context<'a>) -> Vec<Maker<'a, 'c>> {
+     makers
+ }
+ 
++/// The function `symbol` that makes the objects of the class `name`, without its code: the
++/// type of the object and the number of the constructor are its parameters.
++fn declare<'a, 'c>(
++    ctx: &'c Context<'a>,
++    unit: UnitId,
++    symbol: String,
++    name: &str,
++) -> (FnBuilder<'a, 'c>, Operand, ValueId) {
++    let mut b = FnBuilder::new(ctx, unit, symbol.clone(), name.to_string(), Type::Ref);
++    let rti = Operand::Val(b.add_param_rti("rti".to_string()));
++    let constructor = b.add_param("constructor".to_string(), Type::I64);
++    if ctx.arc_memory {
++        b.dart_scalar_parameters
++            .entry(symbol.clone())
++            .or_default()
++            .insert(constructor);
++        b.dart_ref_returns.insert(symbol);
++    }
++    (b, rti, constructor)
++}
++
++/// The function of [`maker`] for the class `name` of `path`, which left the program: it makes
++/// no object.
++pub(super) fn refuse(ctx: &Context, module: &mut Module, unit: UnitId, path: &str, name: &str) {
++    let (mut b, _, _) = declare(ctx, unit, format!("df.{path}$new"), name);
++    let none = b.throw_nsm(name);
++    b.terminate(Terminator::Return(Some(none)));
++    b.finish(module);
++}
++
+ /// Completes `makers`, when the entries of the constructors are known.
+ pub(super) fn finish(ctx: &Context, module: &mut Module, makers: Vec<Maker>) {
+     if makers.is_empty() {
+diff --git a/crates/emit_native/src/lower/reload_super.rs b/crates/emit_native/src/lower/reload_super.rs
+index 8c74b3de2c..6bae20d424 100644
+--- a/crates/emit_native/src/lower/reload_super.rs
++++ b/crates/emit_native/src/lower/reload_super.rs
+@@ -242,25 +242,25 @@ impl FnBuilder<'_, '_> {
+ }
+ 
+ /// The entries of `super` in the method tables of the program, for the calls of this
+-/// generation and of the earlier ones.
+-pub(super) fn lower(ctx: &Context, module: &mut Module) {
++/// generation and of the earlier ones. `None` outside a session that gets edits.
++pub(super) fn lower<'c, 'p>(ctx: &'c Context<'p>, module: &mut Module) -> Option<Supers<'c, 'p>> {
+     if !ctx.open_text {
+-        return;
++        return None;
+     }
+-    let selectors = used(ctx, module);
+-    if selectors.is_empty() {
+-        return;
+-    }
+-    let mut above = Above {
+-        ctx,
+-        tables: HashMap::new(),
+-        fields: (0..ctx.program.variables.len())
+-            .filter(|&v| ctx.program.variables[v].class.is_some())
+-            .map(|v| sdk_source::field_symbol(ctx, VariableId(v as u32)))
+-            .collect(),
+-        made: HashSet::new(),
++    let mut supers = Supers {
++        selectors: used(ctx, module),
++        above: Above {
++            ctx,
++            tables: HashMap::new(),
++            fields: (0..ctx.program.variables.len())
++                .filter(|&v| ctx.program.variables[v].class.is_some())
++                .map(|v| sdk_source::field_symbol(ctx, VariableId(v as u32)))
++                .collect(),
++            made: HashSet::new(),
++        },
++        thrown: HashSet::new(),
++        of_superclass: HashSet::new(),
+     };
+-    let mut thrown = HashSet::new();
+     let mut present = BTreeSet::new();
+     for i in 0..ctx.program.classes.len() {
+         let kid = ClassId(i as u32);
+@@ -271,48 +271,129 @@ pub(super) fn lower(ctx: &Context, module: &mut Module) {
+             continue;
+         };
+         present.insert(id);
++        for (selector, symbol, lasts) in supers.entries(module, kid) {
++            module.super_entries.push(SuperEntry {
++                class: id,
++                selector: selector.clone(),
++                symbol: if lasts { symbol.clone() } else { String::new() },
++            });
++            module.method_tables[place].2.push((selector, symbol));
++        }
++    }
++    // The next generation may need the last entry of a class that left the program.
++    let left = ctx.previous_super.iter();
++    let left = left.filter(|e| !present.contains(&e.class)).cloned();
++    module.super_entries.extend(left);
++    Some(supers)
++}
++
++/// What `super` finds in the classes of the program.
++pub(super) struct Supers<'c, 'p> {
++    above: Above<'c, 'p>,
++    selectors: Vec<(String, Vec<String>)>,
++    /// The functions of [`lost`] that the module has.
++    thrown: HashSet<String>,
++    /// The entries that the superclass of the class has for the member.
++    of_superclass: HashSet<(ClassId, String)>,
++}
++
++impl Supers<'_, '_> {
++    /// The entries of `super` in the objects of class `kid`: the selector, the symbol and
++    /// whether a later generation may use it when it finds no member.
++    fn entries(&mut self, module: &mut Module, kid: ClassId) -> Vec<(String, String, bool)> {
++        let Supers {
++            above,
++            selectors,
++            thrown,
++            of_superclass,
++        } = self;
++        let ctx = above.ctx;
++        let id = ctx.class_id_of(kid);
++        let mut all = Vec::new();
+         let chain = members::full_linearization(ctx, kid);
+         let bodies: Vec<String> = (0..chain.len())
+             .map(|p| body_path(ctx, chain[p], members::application_at(&chain, p)))
+             .collect();
+-        for (path, members) in &selectors {
++        for (path, members) in &*selectors {
+             let of = bodies.iter().position(|b| b == path);
+             for member in members {
+                 let selector = format!("{member}^{path}");
+                 let found = of.and_then(|of| above.entry(module, kid, &chain, of, member));
+-                let same = |e: &&SuperEntry| e.class == id && e.selector == selector;
+-                let earlier = ctx.previous_super.iter().find(same);
++                let earlier = last_entry(ctx, id, &selector);
++                if found.as_ref().is_some_and(|f| f.of_superclass) {
++                    of_superclass.insert((kid, selector.clone()));
++                }
+                 let (symbol, lasts) = match (found, earlier) {
+                     (Some(found), _) => (found.symbol, !found.of_field),
+                     (None, Some(e)) if !e.symbol.is_empty() => (e.symbol.clone(), true),
+                     (None, None) if of.is_none() => continue,
+-                    (None, _) => {
+-                        let symbol = format!("df.super.lost.{}", escape_str(member));
+-                        if thrown.insert(symbol.clone()) {
+-                            lost(ctx, module, kid, member, symbol.clone());
+-                        }
+-                        (symbol, false)
+-                    }
++                    (None, _) => (lost(ctx, module, thrown, member), false),
+                 };
+-                module.super_entries.push(SuperEntry {
+-                    class: id,
+-                    selector: selector.clone(),
+-                    symbol: if lasts { symbol.clone() } else { String::new() },
+-                });
+-                module.method_tables[place].2.push((selector, symbol));
++                all.push((selector, symbol, lasts));
+             }
+         }
++        all
+     }
+-    // Objects of a class that left the program keep the table that they have.
+-    let left = ctx.previous_super.iter();
+-    let left = left.filter(|e| !present.contains(&e.class)).cloned();
+-    module.super_entries.extend(left);
++
++    /// The entry of `selector` in the objects of `kid` is the one that its superclass has
++    /// for the member.
++    pub(super) fn is_of_superclass(&self, kid: ClassId, selector: &str) -> bool {
++        self.of_superclass.contains(&(kid, selector.to_string()))
++    }
++
++    /// The method table of a class of the program with the entries of `super`. An abstract
++    /// class has the one that its objects would have.
++    pub(super) fn whole_table(
++        &mut self,
++        module: &mut Module,
++        class: ClassId,
++    ) -> HashMap<String, String> {
++        let id = self.above.ctx.class_id_of(class);
++        if let Some((_, _, pairs)) = (module.method_tables.iter()).find(|(c, _, _)| Some(*c) == id)
++        {
++            return pairs.iter().cloned().collect();
++        }
++        let mut table = self.above.table(module, class).clone();
++        let entries = self.entries(module, class).into_iter();
++        table.extend(entries.map(|(selector, symbol, _)| (selector, symbol)));
++        table
++    }
++
++    /// What the call of `selector` by `super` runs in the objects of the class of number
++    /// `id` when its superclass does not have the member: the last one that it had.
++    pub(super) fn last_or_lost(
++        &mut self,
++        module: &mut Module,
++        id: Option<u32>,
++        selector: &str,
++    ) -> String {
++        let ctx = self.above.ctx;
++        match last_entry(ctx, id, selector) {
++            Some(e) if !e.symbol.is_empty() => e.symbol.clone(),
++            _ => {
++                let member = selector.rsplit_once('^').map_or(selector, |(m, _)| m);
++                lost(ctx, module, &mut self.thrown, member)
++            }
++        }
++    }
++}
++
++/// The entry of `selector` in the objects of the class of number `id` in the last generation.
++fn last_entry<'c>(ctx: &'c Context, id: Option<u32>, selector: &str) -> Option<&'c SuperEntry> {
++    let same = |e: &&SuperEntry| Some(e.class) == id && e.selector == selector;
++    ctx.previous_super.iter().find(same)
+ }
+ 
+-/// Writes the entry `symbol`, for a class whose superclasses do not have `member`: the
+-/// object, one of class `kid` or of another, gets the call as an `Invocation`.
+-fn lost(ctx: &Context, module: &mut Module, kid: ClassId, member: &str, symbol: String) {
+-    let unit = sdk_source::unit_of(ctx, kid).expect("a class of the program");
++/// The entry for a class whose superclasses do not have `member`: the object gets the call
++/// as an `Invocation`. The module has those in `thrown`.
++fn lost(ctx: &Context, module: &mut Module, thrown: &mut HashSet<String>, member: &str) -> String {
++    let symbol = format!("df.super.lost.{}", escape_str(member));
++    if !thrown.insert(symbol.clone()) {
++        return symbol;
++    }
++    let unit = (ctx.entry_lib)
++        .and_then(|l| ctx.program.library(l).units.first().copied())
++        .expect("the library of `main`");
+     let (access, name) = member.split_once(':').unwrap_or(("c", member));
+     let code = match access {
+         "g" => 1,
+@@ -327,7 +408,7 @@ fn lost(ctx: &Context, module: &mut Module, kid: ClassId, member: &str, symbol:
+         }
+         None => name.to_string(),
+     };
+-    let mut b = FnBuilder::new(ctx, unit, symbol, name.clone(), Type::Ref);
++    let mut b = FnBuilder::new(ctx, unit, symbol.clone(), name.clone(), Type::Ref);
+     let this = Operand::Val(b.add_param("this".to_string(), Type::Ref));
+     let args = Operand::Val(b.add_param_vector(DartEntryVector::Arguments));
+     let desc = Operand::Val(b.add_param_vector(DartEntryVector::Descriptor));
+@@ -335,6 +416,7 @@ fn lost(ctx: &Context, module: &mut Module, kid: ClassId, member: &str, symbol:
+     b.nsm_on_mismatch = Some((this, name, code));
+     b.refuse_arguments(&args, &desc);
+     b.finish(module);
++    symbol
+ }
+ 
+ /// The selectors of `super` that the code of the session calls: the members, by the path
+@@ -370,6 +452,8 @@ struct Found {
+     symbol: String,
+     /// It is a field: the entry counts on its place in the object.
+     of_field: bool,
++    /// It is the entry of the superclass of the class of the object.
++    of_superclass: bool,
+ }
+ 
+ /// The members above a class, by selector.
+@@ -417,13 +501,20 @@ impl Above<'_, '_> {
+         }
+         let superclass = superclass.or(ctx.core.object_class)?;
+         let symbol = self.table(module, superclass).get(member).cloned()?;
+-        Some(self.found(symbol))
++        Some(Found {
++            of_superclass: class == kid,
++            ..self.found(symbol)
++        })
+     }
+ 
+     fn found(&self, symbol: String) -> Found {
+         let base = symbol.rsplit_once('$').map(|(base, _)| base);
+         let of_field = base.is_some_and(|b| self.fields.contains(b));
+-        Found { symbol, of_field }
++        Found {
++            symbol,
++            of_field,
++            of_superclass: false,
++        }
+     }
+ 
+     /// The entry of a member that no method table has as `super` uses it: the text of a value
+@@ -481,6 +572,7 @@ impl Above<'_, '_> {
+                 return Some(Found {
+                     symbol: format!("{base}${access}"),
+                     of_field: true,
++                    of_superclass: false,
+                 });
+             }
+             SuperMember::Function(f) => (f, 1),
+diff --git a/crates/emit_native/src/lower/rti.rs b/crates/emit_native/src/lower/rti.rs
+index 415353f83d..bd04525693 100644
+--- a/crates/emit_native/src/lower/rti.rs
++++ b/crates/emit_native/src/lower/rti.rs
+@@ -3119,6 +3119,13 @@ pub fn register_universe(ctx: &Context, module: &mut Module) {
+         entry.cites.dedup();
+         table.classes.push(entry);
+     }
++    for (id, lines) in super::reload_classes::message_marks(ctx) {
++        table.classes.push(RtiClass {
++            id,
++            lines,
++            cites: Vec::new(),
++        });
++    }
+     // The error classes that the runtime represents (ids 1000–1012).
+     for (heap_id, name_str) in [
+         (1000, "Exception"),
+diff --git a/crates/emit_native/src/lower/sdk_source.rs b/crates/emit_native/src/lower/sdk_source.rs
+index 2bf559ac96..2f59e6f847 100644
+--- a/crates/emit_native/src/lower/sdk_source.rs
++++ b/crates/emit_native/src/lower/sdk_source.rs
+@@ -2977,6 +2977,35 @@ pub(super) fn lower_field_adapters_at(
+     module: &mut Module,
+     vid: VariableId,
+     application: Option<usize>,
++) {
++    let base = application_field_symbol(ctx, vid, application);
++    let owner = ctx.program.variables[vid.0 as usize].class;
++    lower_field_adapters_with(ctx, module, vid, &base, &|b| {
++        b.field_application = owner.zip(application);
++    });
++}
++
++/// [`lower_field_adapters`], for the objects that have the field at `place`. The symbols of
++/// the entries begin with `base`.
++pub(super) fn lower_field_adapters_in(
++    ctx: &Context,
++    module: &mut Module,
++    vid: VariableId,
++    place: usize,
++    base: &str,
++) {
++    adapters_or_reject(ctx, module, |m| {
++        lower_field_adapters_with(ctx, m, vid, base, &|b| b.field_place = Some((vid, place)));
++    });
++}
++
++/// The entries of the field `vid`, in functions that `prepare` tells where it is.
++fn lower_field_adapters_with(
++    ctx: &Context,
++    module: &mut Module,
++    vid: VariableId,
++    base: &str,
++    prepare: &dyn Fn(&mut FnBuilder),
+ ) {
+     let v = &ctx.program.variables[vid.0 as usize];
+     let Some(cid) = v.class else { return };
+@@ -2986,7 +3015,6 @@ pub(super) fn lower_field_adapters_at(
+     let Some(unit) = unit_of(ctx, cid) else {
+         return;
+     };
+-    let base = application_field_symbol(ctx, vid, application);
+     let span = Span { start: 0, end: 0 };
+     let mut types = vec![Adapter::Read, Adapter::Call];
+     if v.setter.is_some() {
+@@ -3001,7 +3029,7 @@ pub(super) fn lower_field_adapters_at(
+             Type::Ref,
+         );
+         b.in_adapter = true;
+-        b.field_application = application.map(|n| (cid, n));
++        prepare(&mut b);
+         let recv = Operand::Val(b.add_param("this".to_string(), Type::Ref));
+         let args = Operand::Val(b.add_param_vector(DartEntryVector::Arguments));
+         let desc = Operand::Val(b.add_param_vector(DartEntryVector::Descriptor));
+diff --git a/crates/jit/src/migration.rs b/crates/jit/src/migration.rs
+index 6038645f3e..61b716c02c 100644
+--- a/crates/jit/src/migration.rs
++++ b/crates/jit/src/migration.rs
+@@ -140,6 +140,8 @@ pub(crate) fn plan_fn(
+             continue;
+         };
+         let class = name(old_gen.class);
++        // Each field stays where it is, as in the objects of a class that left the program.
++        let grows = new.base == old_gen.base && new.fields.starts_with(&old_gen.fields);
+         let refreshed = old_gen.base > 0
+             && new.base == old_gen.base
+             && !with_deleted_values.contains(&old_gen.class);
+@@ -181,7 +183,7 @@ pub(crate) fn plan_fn(
+         // inherited private fields (or shadowed public fields) can share it.
+         // Owner-less field keys remain usable when unambiguous, but every
+         // preserved field still requires the versioned semantic type identity.
+-        for layout in [old_gen, new] {
++        for layout in [old_gen, new].into_iter().filter(|_| !grows) {
+             let mut seen = HashSet::new();
+             if layout
+                 .fields
+@@ -216,12 +218,14 @@ pub(crate) fn plan_fn(
+             });
+             continue;
+         }
+-        for c in &new.fields {
+-            match old_gen
+-                .fields
+-                .iter()
+-                .position(|v| v.name == c.name && v.owner == c.owner)
+-            {
++        for (place, c) in new.fields.iter().enumerate() {
++            let found = if grows {
++                Some(place).filter(|&i| i < old_gen.fields.len())
++            } else {
++                let same = |v: &Field| v.name == c.name && v.owner == c.owner;
++                old_gen.fields.iter().position(same)
++            };
++            match found {
+                 Some(i) => {
+                     let v = &old_gen.fields[i];
+                     if v.late != c.late {
+diff --git a/crates/jit/src/reload.rs b/crates/jit/src/reload.rs
+index bddce5a07e..6022edf338 100644
+--- a/crates/jit/src/reload.rs
++++ b/crates/jit/src/reload.rs
+@@ -856,7 +856,8 @@ impl JitSession {
+             message,
+         })?;
+         let class_name = |id: i64| {
+-            class_names.iter().find(|(c, _)| *c == id).map_or_else(
++            let mut known = class_names.iter().chain(previous_names);
++            known.find(|(c, _)| *c == id).map_or_else(
+                 || format!("the class with id {id}"),
+                 |(_, n)| format!("class {n}"),
+             )

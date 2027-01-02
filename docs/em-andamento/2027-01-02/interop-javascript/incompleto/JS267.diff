@@ -1,0 +1,438 @@
+diff --git a/corpus/js/1079_members_with_the_names_of_library_functions/base.dart b/corpus/js/1079_members_with_the_names_of_library_functions/base.dart
+new file mode 100644
+index 000000000..5e58e6593
+--- /dev/null
++++ b/corpus/js/1079_members_with_the_names_of_library_functions/base.dart
+@@ -0,0 +1,7 @@
++String _private() => 'other library private';
++
++class Base {
++  String inherited() => 'base inherited';
++  String onlyInBase() => 'base only ${_private()}';
++  String _private() => 'base private';
++}
+diff --git a/corpus/js/1079_members_with_the_names_of_library_functions/late.dart b/corpus/js/1079_members_with_the_names_of_library_functions/late.dart
+new file mode 100644
+index 000000000..416dc9a44
+--- /dev/null
++++ b/corpus/js/1079_members_with_the_names_of_library_functions/late.dart
+@@ -0,0 +1,8 @@
++String loaded() => 'late library loaded';
++
++class Late {
++  String loaded() => 'late member loaded';
++  String use() => '${loaded()} ${other()}';
++}
++
++String other() => loaded();
+diff --git a/corpus/js/1079_members_with_the_names_of_library_functions/main.dart b/corpus/js/1079_members_with_the_names_of_library_functions/main.dart
+new file mode 100644
+index 000000000..add419e97
+--- /dev/null
++++ b/corpus/js/1079_members_with_the_names_of_library_functions/main.dart
+@@ -0,0 +1,121 @@
++// A name without a receiver is looked up in the members declared in the class
++// before the library, and an inherited member only after it. What a member hides
++// is not used, and what it does not hide still is.
++import 'base.dart';
++import 'late.dart' deferred as late_;
++
++part 'piece.dart';
++
++String called(String s) => 'library called $s';
++String read = 'library read';
++String get both => 'library both';
++set both(String s) => print('library both = $s');
++String inherited() => 'library inherited';
++String _private() => 'library private';
++String torn() => 'library torn';
++String onlyInLibrary() => 'library only';
++String byDynamic() => 'library by dynamic';
++String fromExtension() => 'library from extension';
++String fromType() => 'library from type';
++String fromMixin() => 'library from mixin';
++String fromPart() => 'library from part';
++String kept() => 'library kept';
++String shadowed() => 'library shadowed';
++String counter = 'library counter';
++
++class Members extends Base {
++  String read = 'member read';
++  String _both = 'member both';
++  int counter = 0;
++  String get both => _both;
++  set both(String s) => _both = 'member $s';
++  String called(String s) => 'member called $s';
++  String torn() => 'member torn';
++  String byDynamic() => 'member by dynamic';
++  static String shadowed() => 'static shadowed';
++
++  void all() {
++    print(called('1'));
++    print(read);
++    both = '2';
++    both += '3';
++    print(both);
++    counter++;
++    counter += 2;
++    print(counter);
++    print(shadowed());
++    // Declared in the superclass only: the library comes first.
++    print(inherited());
++    print(this.inherited());
++    print(super.inherited());
++    print(_private());
++    final f = torn;
++    print(f());
++    print([torn, onlyInLibrary].map((f) => f()).join(' '));
++    final dynamic self = this;
++    print(self.byDynamic());
++    print(self.inherited());
++    print('${read.length} $read ${fromPart()}');
++  }
++
++  void local() {
++    String called(String s) => 'local called $s';
++    print(called('4'));
++  }
++
++  @override
++  dynamic noSuchMethod(Invocation i) => 'missing ${i.memberName == #called2}';
++}
++
++mixin Mixed on Base {
++  String fromMixin() => 'mixin member';
++  void mixed() {
++    print(fromMixin());
++    print(inherited());
++    print(onlyInBase());
++  }
++}
++
++class WithMixin extends Base with Mixed {}
++
++extension Extended on Members {
++  String fromExtension() => 'extension member';
++  void extended() {
++    print(fromExtension());
++    print(called('5'));
++    print(read);
++    print(onlyInBase());
++  }
++}
++
++extension type Typed(int value) {
++  String fromType() => 'type member $value';
++  void typed() {
++    print(fromType());
++    print(onlyInLibrary());
++  }
++}
++
++class Hides {
++  String kept() => 'member kept';
++  String use() => kept();
++}
++
++Future<void> main() async {
++  final m = Members()
++    ..all()
++    ..local();
++  m.extended();
++  print((m as dynamic).called2());
++  WithMixin().mixed();
++  Typed(6).typed();
++  print(Hides().use());
++  print(Piece().use());
++  await late_.loadLibrary();
++  print(late_.Late().use());
++  // What the members hide is still there for the library itself.
++  print('${called('7')} $read $both $counter ${shadowed()}');
++  both = '8';
++  print('${inherited()} ${torn()} ${byDynamic()} ${fromExtension()}');
++  print('${fromType()} ${fromMixin()} ${fromPart()} ${kept()}');
++}
+diff --git a/corpus/js/1079_members_with_the_names_of_library_functions/piece.dart b/corpus/js/1079_members_with_the_names_of_library_functions/piece.dart
+new file mode 100644
+index 000000000..6ed5ffac9
+--- /dev/null
++++ b/corpus/js/1079_members_with_the_names_of_library_functions/piece.dart
+@@ -0,0 +1,6 @@
++part of 'main.dart';
++
++class Piece {
++  String fromPart() => 'part member';
++  String use() => '${fromPart()} ${onlyInLibrary()}';
++}
+diff --git a/corpus/js/1150_what_a_member_hides_and_what_it_does_not/base.dart b/corpus/js/1150_what_a_member_hides_and_what_it_does_not/base.dart
+new file mode 100644
+index 000000000..07881faa4
+--- /dev/null
++++ b/corpus/js/1150_what_a_member_hides_and_what_it_does_not/base.dart
+@@ -0,0 +1,8 @@
++class Base {
++  String one() => 'base one';
++  String two() => 'base two';
++  String six() => 'base six';
++  String seven() => 'base seven';
++  String eight = 'base eight';
++  String nine = 'base nine';
++}
+diff --git a/corpus/js/1150_what_a_member_hides_and_what_it_does_not/main.dart b/corpus/js/1150_what_a_member_hides_and_what_it_does_not/main.dart
+new file mode 100644
+index 000000000..fe5e0a6ef
+--- /dev/null
++++ b/corpus/js/1150_what_a_member_hides_and_what_it_does_not/main.dart
+@@ -0,0 +1,106 @@
++// Each name of the library is used once, where a member of the same name is near:
++// inherited, of the extended type, of `Enum` or of `Object`, or a local function
++// of another block. The library comes before all of them, so none may be left out.
++import 'base.dart';
++
++String one() => 'library one';
++String two() => 'library two';
++String three() => 'library three';
++String four() => 'library four';
++String five() => 'library five';
++String six() => 'library six';
++String seven() => 'library seven';
++String eight = 'library eight';
++String nine = 'library nine';
++int get index => 42;
++int get hashCode => 7;
++String length = 'library length';
++// What a member hides, and nothing uses.
++String hidden() => throw 'hidden';
++final String hiddenValue = throw 'hidden value';
++
++class Child extends Base {
++  final String start;
++  late final String later = six();
++  final String Function() torn = six;
++  Child() : start = seven();
++  String useOne() => one();
++  String hidden() => 'member hidden';
++  String get hiddenValue => 'member value';
++  String useHidden() => '${hidden()} $hiddenValue';
++  void write() {
++    eight = '${eight.length} written';
++    nine += ' and more';
++  }
++
++  int hash() => hashCode;
++}
++
++mixin Mixed on Base {
++  String useTwo() => [two].map((f) => f()).join();
++}
++
++class WithMixin extends Base with Mixed {}
++
++class Three {
++  String three() => 'member three';
++}
++
++extension OnThree on Three {
++  String useThree() => three();
++}
++
++extension type Four(Three value) implements Three {
++  String useFour() => '${four()} ${length.length}';
++  String four2() => this.three();
++}
++
++extension OnString on String {
++  String useLength() => length;
++}
++
++enum Choice {
++  a,
++  b;
++
++  String useIndex() => '$index ${this.index}';
++}
++
++// The library function is used only as a default value that noSuchMethod gets, and
++// the class that answers has a member with its name.
++int passed() => 42;
++
++abstract class Api {
++  int deliver([int Function() call = passed]);
++}
++
++class Answers implements Api {
++  int passed() => 1;
++  int read() => passed();
++
++  @override
++  dynamic noSuchMethod(Invocation i) => (i.positionalArguments[0] as int Function())();
++}
++
++String useFive() {
++  {
++    String five() => 'local five';
++    print(five());
++  }
++  return five();
++}
++
++void main() {
++  final c = Child();
++  print('${c.useOne()} ${c.start} ${c.later} ${c.torn()} ${c.useHidden()} ${c.hash()}');
++  c.write();
++  print('$eight $nine ${c.eight} ${c.nine}');
++  print(WithMixin().useTwo());
++  print(Three().useThree());
++  final f = Four(Three());
++  print('${f.useFour()} ${f.four2()}');
++  print('text'.useLength());
++  print(Choice.b.useIndex());
++  print(useFive());
++  print('${Answers().read()} ${(Answers() as Api).deliver()}');
++}
+diff --git a/crates/world/src/impact.rs b/crates/world/src/impact.rs
+index f29a95f11..77ead5e8b 100644
+--- a/crates/world/src/impact.rs
++++ b/crates/world/src/impact.rs
+@@ -2570,16 +2570,24 @@ fn uses(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
+                 }
+                 NameTarget::Skip => {}
+             }
+-            // A local or a parameter shadows the statics and top-level
+-            // members with its name (`int hash = …` in `Object.hashAll` is
+-            // not `Object.hash`); the fallback by name is for the rest.
+-            let local = m.local_names_resolved()
++            // A local, a parameter or an instance member declared around the
++            // name shadows the statics and top-level members with it (`int
++            // hash = …` in `Object.hashAll` is not `Object.hash`, and
++            // `_runZoned(…)` in a `Zone` is not the function of `dart:async`); the
++            // fallback by name is for the rest, also where the inference
++            // recorded nothing.
++            let shadows = m.local_names_resolved()
+                 && e.bodies
+                     .units
+                     .get(ctx.unit.0 as usize)
+                     .and_then(|u| u.get_resolved(id))
+-                    .is_some_and(|r| matches!(r, Resolved::Local(_) | Resolved::Parameter { .. }));
+-            if !local {
++                    .is_some_and(|r| match r {
++                        Resolved::Local(_) | Resolved::Parameter { .. } => true,
++                        Resolved::Member { member, .. } => is_instance_member(m, member),
++                        Resolved::ExtensionMember { member, .. } => !p.function(*member).static_,
++                        _ => false,
++                    });
++            if !shadows {
+                 m.use_name(ctx, n.sym);
+             }
+         }
+diff --git a/crates/world/src/lib.rs b/crates/world/src/lib.rs
+index 4d92a8051..e1b123075 100644
+--- a/crates/world/src/lib.rs
++++ b/crates/world/src/lib.rs
+@@ -2097,8 +2097,8 @@ impl<'a> Engine<'a> {
+         self.static_access
+     }
+ 
+-    /// An identifier resolved to a local or a parameter does not keep the
+-    /// statics and top-level members of the same name live;
++    /// An identifier resolved to a local, a parameter or an instance member does
++    /// not keep the statics and top-level members of the same name live;
+     /// `DARTFORGE_JSPROD_LOCAL_NAMES=0` goes back to keeping them.
+     pub(crate) fn local_names_resolved(&self) -> bool {
+         self.local_names
+diff --git a/crates/world/tests/programs/cases.dart b/crates/world/tests/programs/cases.dart
+index ab224b59b..e68f43b72 100644
+--- a/crates/world/tests/programs/cases.dart
++++ b/crates/world/tests/programs/cases.dart
+@@ -168,7 +168,32 @@ extension type SilentHeir(int n) implements Silent {}
+ const usada = ConstUsada();
+ const morta = ConstMorta();
+ 
++// The members of `Nomes` hide `oculta`, `lida` and `guardada` of the library.
++String oculta() => 'library';
++String get lida => 'library';
++String vista() => 'library';
++String solta() => 'library';
++String guardada = 'library';
++
++class AcimaDeNomes {
++  String vista() => 'base';
++}
++
++class Nomes extends AcimaDeNomes {
++  String oculta() => 'member';
++  String lida = 'member';
++  String guardada() => 'member';
++  String usa() => '${oculta()} $lida ${guardada()} ${vista()}';
++}
++
++extension NomesDeExtensao on Nomes {
++  String solta() => 'extension';
++  String usaSolta() => solta();
++}
++
+ void main() {
++  final nomes = Nomes();
++  print('${nomes.usa()} ${nomes.usaSolta()}');
+   dynamic d = A();
+   d.f();
+   B().f();
+diff --git a/crates/world/tests/programs/forwarders.dart b/crates/world/tests/programs/forwarders.dart
+index 7534c9d63..d52b7745a 100644
+--- a/crates/world/tests/programs/forwarders.dart
++++ b/crates/world/tests/programs/forwarders.dart
+@@ -44,6 +44,10 @@ class Full implements Complete {
+ }
+ 
+ class Answers extends Above with M implements Api {
++  /// Hides the function of the library that the default value of `call1` names.
++  int passed() => 2;
++  int read() => passed();
++
+   @override
+   dynamic noSuchMethod(Invocation i) => 1;
+ }
+@@ -72,6 +76,6 @@ enum E implements Other {
+ void main() {
+   print([passed(null), alwaysNull(null)]);
+   final a = Answers();
+-  print([a.call1(), a.call2(), a.call3()]);
++  print([a.read(), a.call1(), a.call2(), a.call3()]);
+   print([E.e.call4(), Full().call5(), Both().call7()]);
+ }
+diff --git a/crates/world/tests/world.rs b/crates/world/tests/world.rs
+index 30f4cc805..dbc2e8a31 100644
+--- a/crates/world/tests/world.rs
++++ b/crates/world/tests/world.rs
+@@ -252,6 +252,31 @@ fn closed_world_cases() {
+             c.level("Flauta") == ClassLevel::Instantiated,
+             "Flauta instantiated even with its members pruned",
+         );
++        // a member declared in the class or the extension hides the function of
++        // the library; an inherited one does not
++        check(
++            c.live("Nomes.oculta") && c.live("Nomes.lida") && c.live("ext:solta"),
++            "the members called by name live",
++        );
++        check(
++            !c.live("oculta") && !c.live("lida") && !c.live("solta"),
++            "the functions of the library that they hide are dead",
++        );
++        let hidden = (0..a.program.variables.len())
++            .map(|i| VariableId(i as u32))
++            .find(|v| {
++                let variable = a.program.variable(*v);
++                variable.class.is_none() && a.interner.resolve(variable.name) == "guardada"
++            })
++            .expect("guardada");
++        check(
++            c.live("Nomes.guardada") && !m.is_live_variable(hidden),
++            "the variable of the library that a member hides is dead",
++        );
++        check(
++            c.live("vista") && !c.live("AcimaDeNomes.vista"),
++            "the function of the library comes before an inherited member",
++        );
+         // dry-run check and determinism
+         let inc = check_consistency(e, &roots, &m);
+         check(inc.is_empty(), &format!("consistency check: {inc:?}"));

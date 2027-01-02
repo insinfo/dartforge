@@ -1,0 +1,982 @@
+diff --git a/corpus/js/1127_what_an_enum_holds.dart b/corpus/js/1127_what_an_enum_holds.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..a95683d2068b90e18793cc23730373324b23927e
+--- /dev/null
++++ b/corpus/js/1127_what_an_enum_holds.dart
+@@ -0,0 +1,181 @@
++// What the objects of an enum hold: the arguments of each constant, also through a
++// constructor that redirects, the index and the name. The inference reads them, and a
++// field of which it missed a value would have a type too narrow: a test for `null` that
++// is always true, an array that is none.
++import 'dart:math' as math;
++
++const int base = 40;
++
++enum Planet {
++  first(1, 2.5, label: 'a'),
++  second(base + 2, 3, note: 'big', moons: ['m']),
++  third.twice(4),
++  fourth.of('x'),
++  ;
++
++  const Planet(this.mass, this.radius, {this.label = 'none', this.note, this.moons}) : area = radius * 2;
++  const Planet.twice(int mass) : this(mass * 2, 1.5, label: 'twice');
++  const Planet.of(String text)
++      : mass = text.length,
++        radius = 0.25,
++        label = text,
++        note = null,
++        moons = const [],
++        area = -1.5;
++
++  final int mass;
++  final double radius;
++  final double area;
++  final String label;
++  final String? note;
++  final List<String>? moons;
++  final List<int> parts = const [1, 2, 3];
++
++  factory Planet.at(int i) => values[i];
++  static Planet heaviest() => values.reduce((a, b) => a.mass > b.mass ? a : b);
++  double get weight => mass * radius;
++}
++
++mixin Named {
++  String get shout => toString().toUpperCase();
++}
++
++enum Level with Named implements Comparable<Level> {
++  low,
++  high;
++
++  @override
++  int compareTo(Level other) => index - other.index;
++}
++
++enum Box<T extends Object> {
++  number<int>(7),
++  text<String>('seven'),
++  list<List<int>>([7]),
++  inferred(7.5);
++
++  const Box(this.value);
++  final T value;
++  Type get type => T;
++}
++
++enum Call {
++  plus(add),
++  limit(math.max);
++
++  const Call(this.run);
++  final int Function(int, int) run;
++}
++
++int add(int a, int b) => a + b;
++
++/// The `name` of the value is of an extension, and any member of the class hides it.
++abstract class Labelled {
++  String? get name;
++}
++
++mixin Nameless {
++  String? get name => null;
++}
++
++mixin Numbered {
++  int get name => 42;
++}
++
++enum Hidden with Nameless implements Labelled { one }
++
++enum Forwarded implements Labelled {
++  two;
++
++  @override
++  dynamic noSuchMethod(Invocation invocation) => null;
++}
++
++enum Counted with Numbered { three }
++
++enum Labels implements Labelled {
++  four('its own');
++
++  const Labels(this.name);
++  @override
++  final String name;
++}
++
++/// The constructor has a form that no body of the inference has yet.
++enum Chained {
++  five(5);
++
++  const Chained(int n) : this._(n, const ['a', ...['b']]);
++  const Chained._(this.n, this.parts);
++  final int n;
++  final List<String> parts;
++}
++
++@pragma('dart2js:noInline')
++String labelOf(Labelled l) {
++  final name = l.name;
++  return name == null ? 'no label' : 'label $name';
++}
++
++abstract class Shape {
++  int get index;
++}
++
++enum Side implements Shape { left, right }
++
++@pragma('dart2js:noInline')
++int indexOf(Shape s) => s.index;
++
++@pragma('dart2js:noInline')
++Object? dynamicIndex(dynamic d) => d.index;
++
++@pragma('dart2js:noInline')
++bool big(int i) => i > 0x7FFFFFFF;
++
++@pragma('dart2js:noInline')
++String noteOf(Planet p) => p.note == null ? 'nothing' : p.note!.toUpperCase();
++
++@pragma('dart2js:noInline')
++int moonsOf(Planet p) {
++  final moons = p.moons;
++  return moons == null ? -1 : moons.length;
++}
++
++void main() {
++  for (final p in Planet.values) {
++    print('${noteOf(p)} ${moonsOf(p)}');
++    print('${p.index} ${p.name} $p ${p.mass} ${p.radius} ${p.area} ${p.label} ${p.parts.length} ${p.weight}');
++  }
++  print(Planet.heaviest());
++  print(Planet.at(3).label);
++  for (final l in Level.values) {
++    print('${l.shout} ${l.compareTo(Level.high)} ${l.index}');
++  }
++  for (final b in Box.values) {
++    print('${b.value} ${b.type} ${b.runtimeType}');
++  }
++  for (final c in Call.values) {
++    print(c.run(3, 4));
++  }
++  for (final l in [Hidden.one, Forwarded.two, Labels.four]) {
++    print(labelOf(l as Labelled));
++  }
++  print('${Hidden.one.name} ${Forwarded.two.name} ${Counted.three.name + 1} ${Labels.four.name}');
++  for (final e in <Enum>[Hidden.one, Forwarded.two, Counted.three, Labels.four]) {
++    print('${e.name} $e');
++  }
++  print('${Chained.five.n + 1} ${Chained.five.parts.length} ${Chained.five.name}');
++  print(indexOf(Side.right));
++  print(dynamicIndex(Side.right));
++  print(dynamicIndex(Level.high));
++  print(big(Planet.fourth.index));
++  try {
++    Planet.values.add(Planet.first);
++  } catch (e) {
++    print(e is UnsupportedError);
++  }
++  print(Planet.values.length);
++  print(identical(Planet.values, Planet.values));
++  print(Enum.compareByIndex(Side.left, Side.right));
++  print(Level.values.byName('high').index);
++}
+diff --git a/crates/emit_js_production/src/infer.rs b/crates/emit_js_production/src/infer.rs
+index 2b2919146830c624848e201ce66e833a3c863858..6581ed2819a58ccf9253d7003a36b818cdecc8bc 100644
+--- a/crates/emit_js_production/src/infer.rs
++++ b/crates/emit_js_production/src/infer.rs
+@@ -16,7 +16,7 @@ use dartforge_js_ir::dump;
+ use dartforge_js_ir::effects::SideEffects;
+ use dartforge_js_ir::global::GlobalInference;
+ use dartforge_js_ir::kernel::{Member, Owner};
+-use dartforge_js_ir::lower::{Facts, Input, lower_field, lower_function};
++use dartforge_js_ir::lower::{Facts, Input, lower_enum, lower_field, lower_function};
+ use dartforge_js_ir::value::{Classes, RuntimeClasses};
+ use dartforge_world::{ClassLevel, Constants, Roots, World};
+ use rustc_hash::{FxHashMap, FxHashSet};
+@@ -83,6 +83,11 @@ impl WorldReach<'_> {
+             return uri == "dart:core" && name.starts_with('_');
+         };
+         let class_name = self.a.interner.resolve(program.class(class).name);
++        // The constructors that run are in the bodies (`lower_enum`), and no text
++        // writes the fields, whose names it may have for others (`match.index`).
++        if (uri, class_name) == ("dart:core", "_Enum") && matches!(name, "" | "index" | "_name") {
++            return false;
++        }
+         EMITTED.contains(&(uri, class_name))
+             // The text of the program is in the bodies.
+             || uri.starts_with("dart:") && self.names.contains(name)
+@@ -213,9 +218,11 @@ pub(crate) fn infer(
+         bodies: a.bodies,
+         facts: &facts,
+     };
+-    let lower = |o: Owner| match o {
+-        Owner::Function(f) => lower_function(input, f),
+-        Owner::Field(v) => lower_field(input, v),
++    let lower = |o: Owner| {
++        lower_enum(input, o).unwrap_or_else(|| match o {
++            Owner::Function(f) => lower_function(input, f),
++            Owner::Field(v) => lower_field(input, v),
++        })
+     };
+     // The last emission left blocks of other sizes than the graph's.
+     crate::timing::give_back();
+diff --git a/crates/emit_js_production/tests/infer.rs b/crates/emit_js_production/tests/infer.rs
+index ccf3e6d57bb0c5829c2a166b2a6ff68175762444..b9196a8edf4ab69c755d9035e10fc1d31c9ef699 100644
+--- a/crates/emit_js_production/tests/infer.rs
++++ b/crates/emit_js_production/tests/infer.rs
+@@ -247,37 +247,116 @@ Object? refused(dynamic box, List<Object?> l) {
+ }
+ 
+ #[test]
+-fn constants_and_enums_are_not_read() {
++fn constants_are_not_read() {
+     let Some(lines) = infer(
+         "constants",
+         r"
+-enum Color {
+-  red(1), green(2);
+-  final Object? code;
+-  const Color(this.code);
+-}
+ class Pair { final Object? a; final Object? b; const Pair(this.a, this.b); }
+ const pair = Pair(1, 'x');
+ Object? first(Pair p) => p.a;
+ main() {
+   print(first(pair));
+   print(pair.b);
+-  for (final c in Color.values) { print(c.code); print(c.index); print(c.name); }
+ }
+ ",
+     ) else {
+         return;
+     };
+     // TODO: the constants have the values of their fields.
++    has(
++        &lines,
++        &["Pair.a -> any", "Pair.b -> any", "first(p: Pair) -> any"],
++    );
++}
++
++/// The values, the constructors and the members of an enum. The first five functions
++/// are `pkg/compiler/test/inference/data/enum.dart`, with what `dart2js` expects.
++#[test]
++fn what_an_enum_is() {
++    let Some(lines) = infer(
++        "enums",
++        r"
++enum Enum1 { a }
++enumValue() => Enum1.a;
++enum Enum2 { a }
++enumIndex() => Enum2.a.index;
++enum Enum3 { a, b }
++enumValues() => Enum3.values;
++enum Enum4 { a }
++enumToString1() => Enum4.a.toString();
++enum Enum5 { a, b }
++enumToString2() { Enum5.b.toString(); return Enum5.a.toString(); }
++
++const base = 40;
++enum Planet {
++  first(1, 2.5, label: 'a'),
++  second(base + 2, 3, note: 'n'),
++  third.twice(4);
++  const Planet(this.mass, this.radius, {this.label = 'none', this.note});
++  const Planet.twice(int mass) : this(mass * 2, 1.5, label: 'twice');
++  factory Planet.at(int i) => values[i];
++  final int mass;
++  final double radius;
++  final String label;
++  final String? note;
++  final parts = const [1, 2];
++}
++enum Box<T> {
++  number<int>(7), text('x');
++  const Box(this.value);
++  final T value;
++}
++mixin Loud { String get loud => toString(); }
++enum Level with Loud { low }
++mixin Nameless { String? get name => null; }
++abstract class Named { String? get name; }
++enum Quiet with Nameless implements Named { only }
++nameOf(Named n) => n.name;
++main() {
++  print(nameOf(Quiet.only));
++  print([enumValue(), enumIndex(), enumValues(), enumToString1(), enumToString2()]);
++  for (final p in Planet.values) {
++    print([p.mass, p.radius, p.label, p.note, p.parts, p.name, p.index]);
++  }
++  print(Planet.at(1));
++  for (final b in Box.values) { print(b.value); }
++  print(Level.low.loud);
++}
++",
++    ) else {
++        return;
++    };
+     has(
+         &lines,
+         &[
+-            "Pair.a -> any",
+-            "Pair.b -> any",
+-            "first(p: Pair) -> any",
+-            "Color.code -> any",
++            "enumValue() -> Enum1",
++            "enumIndex() -> uint31",
++            "enumValues() -> unmodifiable<Enum3>[2]",
++            "enumToString1() -> String",
++            "enumToString2() -> String",
++            "Planet.index() -> uint31",
++            "Planet.label -> String",
++            // One value of the enum has it, and the others do not.
++            "Planet.note -> String=\"n\"|null",
++            "Planet.parts -> unmodifiable<uint31>[2]",
++            "Planet.values() -> unmodifiable<Planet>[3]",
++            "Planet.at(i: uint31) -> Planet",
++            "Level.low -> Level",
++            "Loud.loud() -> String",
++            // The object has the `name` of the mixin, and not that of the value.
++            "nameOf(n: Quiet) -> null",
+         ],
+     );
++    // `base + 2` and `mass * 2` are constants that nobody computes here.
++    has(
++        &lines,
++        &["Planet.mass -> int", "Planet.radius -> uint31|fraction"],
++    );
++    // Everything of an enum is read.
++    let refused: Vec<_> = (lines.iter())
++        .filter(|l| l.contains("# enum") || l.contains("# variable"))
++        .collect();
++    assert!(refused.is_empty(), "{refused:?}");
+ }
+ 
+ #[test]
+diff --git a/crates/js_infer/src/builder.rs b/crates/js_infer/src/builder.rs
+index 3584b9a1bad51ae9bff6e0b26fe63b75febe10d3..f5d54f4d27c43a89b686aea3a7ebaf3732796664 100644
+--- a/crates/js_infer/src/builder.rs
++++ b/crates/js_infer/src/builder.rs
+@@ -1732,6 +1732,25 @@ impl<'e, 'w, 'b> Builder<'e, 'w, 'b> {
+             ConstValue::String(s) => self.engine.domain.text(s.clone()),
+             ConstValue::Type => Value::of(kind::TYPE),
+             ConstValue::Symbol => self.static_value(e),
++            ConstValue::EnumValues { class } => {
++                let values = &self.elements.input.program.class(*class).enum_constants;
++                let mut phi = None;
++                for &v in values {
++                    let get = SelectorKind::Getter;
++                    let n = self.static_call(Member::Field(v), get, None, 0, NO_SITE);
++                    match phi {
++                        None => phi = Some(self.engine.phi(0, n, false)),
++                        Some(p) => self.engine.add_phi_input(p, n),
++                    }
++                }
++                let element = match phi {
++                    Some(p) => self.engine.simplify_phi(p),
++                    None => self.concrete(Value::EMPTY),
++                };
++                let length = Some(values.len() as u32);
++                let list = Value::of(kind::UNMODIFIABLE_ARRAY);
++                return self.engine.allocate_list(list, element, length, e.0);
++            }
+             ConstValue::TearOff { target } => {
+                 let target = Member::Function(*target);
+                 return self.static_call(target, SelectorKind::Getter, None, 0, e.0);
+diff --git a/crates/js_infer/src/program.rs b/crates/js_infer/src/program.rs
+index 65bc077696612182aa27dc0c3bd46d8774260023..d8fe2dbad1829c2d2488b67b11dacca59a87eadd 100644
+--- a/crates/js_infer/src/program.rs
++++ b/crates/js_infer/src/program.rs
+@@ -29,7 +29,7 @@ use dartforge_js_ir::global::RecordShape;
+ use dartforge_js_ir::kernel::{
+     self, Body, ExprId, FuncId, Owner, SourceAccess, Stmt, SwitchId, VarFlags, VarId,
+ };
+-use dartforge_js_ir::lower::{Input, Refusal};
++use dartforge_js_ir::lower::{Input, Refusal, is_enum_name, is_enum_to_string};
+ use dartforge_js_ir::numbers;
+ use dartforge_js_ir::value::{Classes, ConeKind, RuntimeClasses, Value, kind};
+ use dartforge_types::constant::{integer_literal, real_literal};
+@@ -618,7 +618,7 @@ pub fn initializer_of(input: &Input, v: VariableId) -> Option<(UnitId, ast::Expr
+ fn has_declaration(input: &Input, v: VariableId) -> bool {
+     matches!(
+         input.program.variable(v).node,
+-        VariableRef::TopLevel { .. } | VariableRef::Field { .. }
++        VariableRef::TopLevel { .. } | VariableRef::Field { .. } | VariableRef::EnumConstant { .. }
+     )
+ }
+ 
+@@ -787,7 +787,12 @@ impl<'a> Preparation<'a> {
+                 )
+             });
+         let initializer = initializer.filter(|_| !is_null);
+-        flags.set(MemberFlags::INITIALIZED, initializer.is_some());
++        // The lowering writes what a value of an enum is.
++        let is_enum_value = matches!(element.node, VariableRef::EnumConstant { .. });
++        flags.set(
++            MemberFlags::INITIALIZED,
++            initializer.is_some() || is_enum_value,
++        );
+         flags.set(MemberFlags::LATE, element.late);
+         let lazy = initializer.is_some_and(|(unit, e)| {
+             !element.const_ && (is_static || element.late) && !is_eager(&self.input, unit, e)
+@@ -844,7 +849,11 @@ impl<'a> Preparation<'a> {
+                 || is_extension_type);
+         let mut flags = MemberFlags::EMPTY;
+         flags.set(MemberFlags::STATIC, is_static);
+-        flags.set(MemberFlags::ABSTRACT, element.abstract_ && !body.external);
++        let is_abstract = element.abstract_ && !body.external;
++        flags.set(
++            MemberFlags::ABSTRACT,
++            is_abstract && !is_enum_to_string(self.input, f),
++        );
+         let (is_native, modifier) = match body.node {
+             FunctionRef::Function { unit, function } => {
+                 let a = program.unit(unit).ast.function(function);
+@@ -928,6 +937,15 @@ impl<'a> Preparation<'a> {
+                 positional.push((None, ty, ParameterFlags::EMPTY));
+             }
+         }
++        // The index and the name of an enum, which the lowering adds
++        // (`lower_enum`).
++        let is_of_enum = |c: ClassId| program.class(c).kind == ClassKind::Enum;
++        if kind == MemberKind::Constructor && element.class.is_some_and(is_of_enum) {
++            let core = self.input.core;
++            required = 2;
++            positional.push((None, core.int, ParameterFlags::EMPTY));
++            positional.push((None, core.string, ParameterFlags::EMPTY));
++        }
+         // A redirecting factory gives its arguments to another constructor as they are.
+         let redirects = match body.node {
+             FunctionRef::Constructor { unit, member } => matches!(
+@@ -1298,7 +1316,7 @@ pub fn prepare<'a>(
+             continue;
+         }
+         // A patch is the member it replaces.
+-        if f.public_declaration.is_some() {
++        if f.public_declaration.is_some() || is_enum_name(input, id) {
+             continue;
+         }
+         let is_live = reach.function(id) || f.patched_by.is_some_and(|p| reach.function(p));
+@@ -1318,8 +1336,7 @@ pub fn prepare<'a>(
+         let m = MemberId(i as u32);
+         let member = p.members[i];
+         let owner = p.owners[i].expect("the members of the program have one");
+-        // A constant of an `enum` and the field of an extension type have a value
+-        // that no initializer writes.
++        // The field of an extension type is the value that has the type.
+         let has_body = match owner {
+             Owner::Field(v) if !has_declaration(&input, v) => {
+                 sources.push(None);
+diff --git a/crates/js_ir/src/kernel.rs b/crates/js_ir/src/kernel.rs
+index f0f4d8bcd555418041069ac80b512df5bf2499dc..c7b239ed4c7b979c021f6f441ec9a0540a9af4f0 100644
+--- a/crates/js_ir/src/kernel.rs
++++ b/crates/js_ir/src/kernel.rs
+@@ -770,6 +770,10 @@ pub enum ConstValue {
+     Instance {
+         class: ClassId,
+     },
++    /// The list of the objects that the constants of the enum hold.
++    EnumValues {
++        class: ClassId,
++    },
+     /// Static function, constructor or instantiation.
+     TearOff {
+         target: FunctionElementId,
+diff --git a/crates/js_ir/src/lower.rs b/crates/js_ir/src/lower.rs
+index 3512e63025ea51b80fe701d40215e5af828645da..2d443b4534e0c8db5ca0ecd3b540ab008f5509f1 100644
+--- a/crates/js_ir/src/lower.rs
++++ b/crates/js_ir/src/lower.rs
+@@ -33,7 +33,7 @@ mod place;
+ mod statements;
+ 
+ use lookup::ElementType;
+-pub use members::lower_field;
++pub use members::{is_enum_name, is_enum_to_string, lower_enum, lower_field};
+ use place::{Operand, Operator, Use, operator_text};
+ 
+ /// Why a member keeps the direct emitter: a construct or a missing fact. The
+@@ -144,6 +144,9 @@ struct Lower<'a> {
+     catches: u32,
+     return_type: TypeId,
+     uses_this: bool,
++    /// The index and the name that a generative constructor of an enum gets
++    /// before its own parameters.
++    enum_parameters: Option<[VarId; 2]>,
+ }
+ 
+ impl<'a> Lower<'a> {
+diff --git a/crates/js_ir/src/lower/lookup.rs b/crates/js_ir/src/lower/lookup.rs
+index 94a6752b7df01e394466959191bcd22d7ca7c363..4c4951f6e221872cad39bf6688257569dadfe341 100644
+--- a/crates/js_ir/src/lower/lookup.rs
++++ b/crates/js_ir/src/lower/lookup.rs
+@@ -51,6 +51,7 @@ impl<'a> Lower<'a> {
+             let c = program.class(queue[next]);
+             if let Some(&f) = c.instance_members.get(&key)
+                 && (!private || c.library == library)
++                && !members::is_enum_name(self.input, f)
+             {
+                 return Ok(self.function_member(f));
+             }
+diff --git a/crates/js_ir/src/lower/members.rs b/crates/js_ir/src/lower/members.rs
+index 0b4c3fb74ae641bb5733c3ed32f313d9ea7d3edb..514f1a27acf5359f7db4e78e5fa0837b9307af32 100644
+--- a/crates/js_ir/src/lower/members.rs
++++ b/crates/js_ir/src/lower/members.rs
+@@ -44,6 +44,7 @@ impl<'a> Lower<'a> {
+             catches: 0,
+             return_type,
+             uses_this: false,
++            enum_parameters: None,
+         })
+     }
+ 
+@@ -99,6 +100,210 @@ pub fn lower_field(input: Input<'_>, v: VariableId) -> Lowered<Body> {
+     Ok(l.body)
+ }
+ 
++/// The members of an enum that the source does not have in full, as the front end
++/// of Dart writes them (`source_enum_builder.dart`): the values, which are calls of
++/// a constructor; the constructors, which get the index and the name first; and
++/// `index`, `values` and `_enumToString`. `None`: it is no such member.
++///
++/// Apart from [`lower_function`] because only the inference reads them: the emitter
++/// writes the class of an enum itself.
++pub fn lower_enum(input: Input<'_>, owner: Owner) -> Option<Lowered<Body>> {
++    let program = input.program;
++    let is_enum = |c: &ClassId| program.class(*c).kind == ClassKind::Enum;
++    match owner {
++        Owner::Field(v) => match program.variable(v).node {
++            VariableRef::EnumConstant { unit, decl, index } => {
++                Some(enum_value(input, v, unit, decl, index))
++            }
++            _ => None,
++        },
++        Owner::Function(f) => {
++            let element = program.function(f);
++            let class = element.class?;
++            match element.node {
++                FunctionRef::Constructor { unit, member } if is_enum(&class) => {
++                    Some(constructor_of(input, f, unit, member, true))
++                }
++                FunctionRef::None if is_enum(&class) && element.variable.is_none() => {
++                    Some(enum_getter(input, f, class))
++                }
++                FunctionRef::Function { unit, .. } if is_enum_to_string(input, f) => {
++                    Some(enum_to_string(input, f, class, unit))
++                }
++                _ => None,
++            }
++        }
++    }
++}
++
++/// `_Enum`, the superclass of every enum.
++fn enum_base(input: Input<'_>) -> Lowered<ClassId> {
++    let program = input.program;
++    let name = input.interner.lookup("_Enum");
++    let declared = name.zip(program.core).and_then(|(name, core)| {
++        let bindings = &program.library(core).declared;
++        bindings.get(&name)?.getter
++    });
++    match declared {
++        Some(Element::Class(c)) => Ok(c),
++        _ => refuse("the SDK lacks a name of the language"),
++    }
++}
++
++/// `_Enum._enumToString`, which is abstract: the emitter writes one in each enum.
++pub fn is_enum_to_string(input: Input<'_>, f: FunctionElementId) -> bool {
++    let element = input.program.function(f);
++    element.abstract_
++        && input.interner.resolve(element.name) == "_enumToString"
++        && enum_base(input).is_ok_and(|c| element.class == Some(c))
++}
++
++/// The `name` that the elements give to each enum and that no object has: what reads
++/// it is the extension `EnumName`, and a class or a mixin of the program may have
++/// another one.
++pub fn is_enum_name(input: Input<'_>, f: FunctionElementId) -> bool {
++    let element = input.program.function(f);
++    let of_enum = |c: ClassId| input.program.class(c).kind == ClassKind::Enum;
++    matches!(element.node, FunctionRef::None)
++        && element.variable.is_none()
++        && element.class.is_some_and(of_enum)
++        && input.interner.resolve(element.name) == "name"
++}
++
++/// `a` of `enum E { a(…) }`: `E(0, "a", …)`. Each argument is a constant.
++fn enum_value(
++    input: Input<'_>,
++    v: VariableId,
++    unit: UnitId,
++    decl: ast::DeclId,
++    index: usize,
++) -> Lowered<Body> {
++    let element = input.program.variable(v);
++    let class = element
++        .class
++        .ok_or(Refusal("enum constant without a class"))?;
++    let ast::DeclKind::Enum(e) = &input.program.unit(unit).ast.decl(decl).kind else {
++        return refuse("enum constant without a declaration");
++    };
++    let constant = e
++        .constants
++        .get(index)
++        .ok_or(Refusal("enum constant without a declaration"))?;
++    // Not the position in the declaration: an augmentation adds to the others.
++    let values = &input.program.class(class).enum_constants;
++    let index = values
++        .iter()
++        .position(|&x| x == v)
++        .ok_or(Refusal("enum constant without a class"))?;
++    let data = &input.outline.variables[v.0 as usize];
++    let ty = data
++        .declared_type
++        .or(data.inferred)
++        .ok_or(Refusal("variable without a type"))?;
++    let mut l = Lower::new(input, Owner::Field(v), unit, None, ty)?;
++    let core = input.core;
++    let name = input.interner.resolve(element.name);
++    let mut source = vec![
++        (
++            None,
++            l.constant(ConstValue::Int(index as i64), None, core.int),
++        ),
++        (
++            None,
++            l.constant(ConstValue::String(name.into()), None, core.string),
++        ),
++    ];
++    let written: &[ast::Argument] = constant.arguments.as_ref().map_or(&[], |a| &a.args);
++    for a in written {
++        let of = l.type_of(a.value)?;
++        let value = l.constant(ConstValue::Opaque, Some(a.value), of);
++        let value = match l.types.parameter_types.get(&a.value) {
++            Some(&to) => l.coerce(value, to),
++            None if l.is_dynamic(of) => return refuse("argument without parameter type"),
++            None => value,
++        };
++        source.push((a.name.map(|n| n.sym), value));
++    }
++    let offset = constant.span.start as u32;
++    let generative = l.find_constructor(class, constant.constructor);
++    let generative = generative.filter(|&f| !input.program.function(f).factory);
++    let value = match generative {
++        Some(target) => {
++            let types: &[TypeId] = match l.get(ty) {
++                Type::Interface { class: c, args, .. } if *c == class => args,
++                _ => return refuse("enum constant without a type"),
++            };
++            let c = l.body.add_call_args(l.function, None, types, &source);
++            let call = Expr::ConstructorInvocation {
++                target,
++                args: c.args,
++            };
++            let call = l.body.add_expr(call, ty, offset);
++            l.body.wrap_lets(&c.lets, call)
++        }
++        // Without a constructor in the source the one that the front end adds only
++        // calls that of the superclass.
++        None if constant.constructor.is_none() && written.is_empty() => {
++            let (_, target) = l.enum_super()?;
++            let c = l.body.add_call_args(l.function, None, &[], &source);
++            let call = Expr::ConstructorInvocation {
++                target,
++                args: c.args,
++            };
++            let value = l.body.add_expr(call, core.object, offset);
++            let var = l.synthetic(value);
++            let body = l.constant(ConstValue::Instance { class }, None, ty);
++            l.body.add_expr(Expr::Let { var, value, body }, ty, offset)
++        }
++        None => return refuse("constructor not recorded"),
++    };
++    l.body.value = Some(value);
++    Ok(l.body)
++}
++
++/// `index` reads what the constructor of `_Enum` wrote; `values` is a constant list.
++fn enum_getter(input: Input<'_>, f: FunctionElementId, class: ClassId) -> Lowered<Body> {
++    let element = input.program.function(f);
++    let unit = input.program.class(class).decl;
++    let unit = unit.ok_or(Refusal("enum without a declaration"))?.unit;
++    let ty = input.outline.functions[f.0 as usize].return_type;
++    let this_class = (!element.static_).then_some(class);
++    let mut l = Lower::new(input, Owner::Function(f), unit, this_class, ty)?;
++    let value = match (input.interner.resolve(element.name), element.static_) {
++        ("values", true) => l.constant(ConstValue::EnumValues { class }, None, ty),
++        ("index", false) => l.enum_field("index", ty)?,
++        _ => return refuse("no body"),
++    };
++    let s = l.body.add_stmt(Stmt::Return(Some(value)));
++    Ok(l.finish(s))
++}
++
++/// `"E." + this._name`, in the superclass: the text before the name is of each enum.
++fn enum_to_string(
++    input: Input<'_>,
++    f: FunctionElementId,
++    class: ClassId,
++    unit: UnitId,
++) -> Lowered<Body> {
++    let ty = input.core.string;
++    let mut l = Lower::new(input, Owner::Function(f), unit, Some(class), ty)?;
++    let name = input.interner.lookup("_name");
++    let name = name.ok_or(Refusal("the SDK lacks a name of the language"))?;
++    let target = Member::Field(l.own_field(class, name)?);
++    let receiver = l.implicit_this(0)?;
++    let get = Expr::InstanceGet {
++        receiver,
++        target,
++        kind: Access::Instance,
++    };
++    let before = l.constant(ConstValue::Opaque, None, ty);
++    let name = l.body.add_expr(get, ty, 0);
++    let parts = l.body.add_list(&[before, name]);
++    let value = l.body.add_expr(Expr::StringConcatenation(parts), ty, 0);
++    let s = l.body.add_stmt(Stmt::Return(Some(value)));
++    Ok(l.finish(s))
++}
++
+ /// The constructor that the elements give to a class without one.
+ pub(super) fn synthetic_constructor(input: Input<'_>, f: FunctionElementId) -> Lowered<Body> {
+     let class = input.program.function(f).class;
+@@ -118,6 +323,16 @@ pub(super) fn constructor(
+     f: FunctionElementId,
+     unit: UnitId,
+     member: ast::MemberId,
++) -> Lowered<Body> {
++    constructor_of(input, f, unit, member, false)
++}
++
++fn constructor_of(
++    input: Input<'_>,
++    f: FunctionElementId,
++    unit: UnitId,
++    member: ast::MemberId,
++    of_enum: bool,
+ ) -> Lowered<Body> {
+     let element = input.program.function(f);
+     let class = element
+@@ -125,7 +340,7 @@ pub(super) fn constructor(
+         .ok_or(Refusal("constructor without a class"))?;
+     match input.program.class(class).kind {
+         ClassKind::ExtensionType => return refuse("extension type member"),
+-        ClassKind::Enum => return refuse("enum constructor"),
++        ClassKind::Enum if !of_enum => return refuse("enum constructor"),
+         _ => {}
+     }
+     let ast::MemberKind::Constructor(k) = &input.program.unit(unit).ast.member(member).kind else {
+@@ -153,6 +368,9 @@ pub(super) fn constructor(
+         return Ok(l.finish(body));
+     }
+     l.uses_this = true;
++    if of_enum {
++        l.add_enum_parameters();
++    }
+     l.initializers(class, k)?;
+     // The body sees the fields that `this.x` and `super.x` name, not them.
+     let hidden: Vec<SymbolId> = k
+@@ -182,10 +400,63 @@ fn source_is_async(program: &Program, unit: UnitId, k: &ast::Constructor) -> boo
+ }
+ 
+ impl<'a> Lower<'a> {
++    /// `#index` and `#name`, before the parameters of the source
++    /// (`EnumConstructorEncodingStrategy.createFormals`).
++    fn add_enum_parameters(&mut self) {
++        let core = self.input.core;
++        let [index, name] = [core.int, core.string].map(|ty| {
++            self.body.add_var(Var {
++                name: None,
++                ty,
++                kind: VarKind::Positional,
++                flags: VarFlags::FINAL,
++                function: self.function,
++                default: None,
++                offset: 0,
++            })
++        });
++        let function = self.body.functions[0];
++        let mut positional = vec![index, name];
++        positional.extend(self.body.list(function.positional));
++        let named = self.body.list(function.named).to_vec();
++        self.set_parameters(&positional, function.required + 2, &named);
++        self.enum_parameters = Some([index, name]);
++    }
++
++    /// What [`Self::add_enum_parameters`] added, for the next constructor.
++    fn enum_arguments(&mut self) -> Vec<(Option<SymbolId>, ExprId)> {
++        let vars = self.enum_parameters.into_iter().flatten();
++        vars.map(|v| {
++            let ty = self.body.var(v).ty;
++            (None, self.read(v, ty, 0))
++        })
++        .collect()
++    }
++
++    /// The superclass of an enum, and its constructor: the elements give none to the
++    /// enum, whose source may not call one.
++    fn enum_super(&self) -> Lowered<(ClassId, FunctionElementId)> {
++        let base = enum_base(self.input)?;
++        let target = self.find_constructor(base, None);
++        Ok((base, target.ok_or(Refusal("constructor not recorded"))?))
++    }
++
++    /// The field `name` of `_Enum`, on `this`: by name it would be the getter that
++    /// the elements give to each enum.
++    fn enum_field(&mut self, name: &str, ty: TypeId) -> Lowered<ExprId> {
++        let base = enum_base(self.input)?;
++        let name = self.input.interner.lookup(name);
++        let name = name.ok_or(Refusal("the SDK lacks a name of the language"))?;
++        let target = Member::Field(self.own_field(base, name)?);
++        self.uses_this = true;
++        Ok(self.body.add_expr(Expr::SuperGet { target }, ty, 0))
++    }
++
+     fn initializers(&mut self, class: ClassId, k: &'a ast::Constructor) -> Lowered<()> {
+         let positional = self.body.functions[0].positional;
+         let named = self.body.functions[0].named;
+-        let mut vars: Vec<VarId> = self.body.list(positional).to_vec();
++        let added = self.enum_parameters.map_or(0, |p| p.len());
++        let mut vars: Vec<VarId> = self.body.list(positional)[added..].to_vec();
+         vars.extend(self.body.list(named));
+         // The positional parameters come first in the source too.
+         let parameters: Vec<(&ast::Parameter, VarId)> = k.parameters.iter().zip(vars).collect();
+@@ -237,7 +508,8 @@ impl<'a> Lower<'a> {
+                     let target = self
+                         .find_constructor(class, *constructor)
+                         .ok_or(Refusal("constructor not recorded"))?;
+-                    let source = self.arguments(arguments, true)?;
++                    let mut source = self.enum_arguments();
++                    source.extend(self.arguments(arguments, true)?);
+                     let args = self.initializer_args(&source);
+                     let i = Initializer::Redirecting { target, args };
+                     self.body.initializers.push(i);
+@@ -280,6 +552,17 @@ impl<'a> Lower<'a> {
+         args: Option<&'a ast::Arguments>,
+         supers: &[(&ast::Parameter, VarId)],
+     ) -> Lowered<()> {
++        if self.enum_parameters.is_some() {
++            let (class, target) = self.enum_super()?;
++            let source = self.enum_arguments();
++            let args = self.initializer_args(&source);
++            self.body.initializers.push(Initializer::Super {
++                class,
++                target: Some(target),
++                args,
++            });
++            return Ok(());
++        }
+         // `Object` has no superclass.
+         let Some(class) = self.input.program.class(class).supertype_class else {
+             return Ok(());
+diff --git a/crates/js_ir/tests/kernel/order.dart b/crates/js_ir/tests/kernel/order.dart
+index 7dbd877d050bb6afb2d942742cae77d8d9100ee2..ca2fe07b80ab0984afacecec44d83aa6a26904bd 100644
+--- a/crates/js_ir/tests/kernel/order.dart
++++ b/crates/js_ir/tests/kernel/order.dart
+@@ -123,6 +123,17 @@ int? wideNullValue(Blank w, dynamic d) => w[d.x] ??= next();
+ void main() {}
+ 
+ enum Side { left, right, both }
++enum Rank {
++  low(1),
++  high.twice(2, label: 'h');
++
++  const Rank(this.size, {this.label = ''}) : half = size / 2;
++  const Rank.twice(int size, {String label = ''}) : this(size * 2, label: label);
++  factory Rank.at(int i) => values[i];
++  final int size;
++  final double half;
++  final String label;
++}
+ int sideOf(Side s) => switch (s) { Side.left => next(), Side.right => 2, Side.both => 3 };
+ String nameOf(int i) => switch (i) { 0 => 'zero', 1 => 'one', _ => 'many' };
+ int inside(Side s, int i) => switch (s) { Side.left => switch (i) { 0 => 1, _ => next() }, _ => 0 };
+diff --git a/crates/js_ir/tests/kernel/order.txt b/crates/js_ir/tests/kernel/order.txt
+index e5ab189b5ffc815514bbbabe2926bfc92e60a068..7b6777d2b2b5c4be15c6f09f959bda8127bbefe3 100644
+--- a/crates/js_ir/tests/kernel/order.txt
++++ b/crates/js_ir/tests/kernel/order.txt
+@@ -125,3 +125,13 @@ field Side.both	K
+ field Side.values	K
+ new Side.new	(fn (# #) super new # #; {})
+ Side._enumToString	(fn () return (str K (get _name this));)
++field Rank.low	K
++field Rank.high	K
++field Rank.size	none
++field Rank.half	none
++field Rank.label	none
++field Rank.values	K
++new Rank.new	(fn (# # size label) size = size; label = label; half = (call / size K); super new # #; {})
++new Rank.twice	(fn (# # size label) this new # # (call * size K) label:label; {})
++Rank._enumToString	(fn () return (str K (get _name this));)
++Rank.at	(fn (i) return (call [] K i);)
+diff --git a/crates/js_ir/tests/lower.rs b/crates/js_ir/tests/lower.rs
+index a5f91ffe43d824a78838606957554accf32a05ff..e182048c4390ea289d45e7a71dfd4003fd2e7fa1 100644
+--- a/crates/js_ir/tests/lower.rs
++++ b/crates/js_ir/tests/lower.rs
+@@ -10,7 +10,8 @@ use dartforge_elements::model::{
+ };
+ use dartforge_frontend::ast;
+ use dartforge_js_ir::dump::Dumper;
+-use dartforge_js_ir::lower::{Facts, Input, Refusal, lower_field, lower_function};
++use dartforge_js_ir::kernel::Owner;
++use dartforge_js_ir::lower::{Facts, Input, Refusal, lower_enum, lower_field, lower_function};
+ use dartforge_js_ir::verify::verify;
+ 
+ struct NoFacts;
+@@ -84,14 +85,18 @@ fn is_the_kernel_of_the_front_end() {
+         if f.kind == FunctionKind::Setter {
+             name += "=";
+         }
+-        let body = lower_function(input, FunctionElementId(i as u32));
++        let f = FunctionElementId(i as u32);
++        let body = lower_enum(input, Owner::Function(f));
++        let body = body.unwrap_or_else(|| lower_function(input, f));
+         let text = text(&name, body);
+         ours.insert(name, text);
+     }
+     for (i, v) in w.program.variables.iter().enumerate() {
+         if v.library == entry {
+             let name = format!("field {}{}", class(v.class), w.interner.resolve(v.name));
+-            let body = lower_field(input, VariableId(i as u32));
++            let v = VariableId(i as u32);
++            let body = lower_enum(input, Owner::Field(v));
++            let body = body.unwrap_or_else(|| lower_field(input, v));
+             let text = text(&name, body);
+             ours.insert(name, text);
+         }
+@@ -101,18 +106,27 @@ fn is_the_kernel_of_the_front_end() {
+         let (name, kernel) = line.split_once('\t').unwrap();
+         let ours = ours.get(name).map_or("MISSING", |t| &**t);
+         // What is not converted yet, and the constructors that the elements do
+-        // not have.
++        // not have. A value of an enum is the call that gives the constant; without
++        // a constructor, that of the superclass and the object.
++        let plain = "(let # (new new K K) K)";
+         let known = [
+             ("new Point3.new", "REFUSED inherited default value"),
+             ("Pair.other", "REFUSED annotation without type"),
+             ("new Applied.new", "MISSING"),
+             ("new Shape.new", "MISSING"),
+             ("new Side.new", "MISSING"),
++            // One for all, in `_Enum`.
+             ("Side._enumToString", "MISSING"),
++            ("Rank._enumToString", "MISSING"),
++            // Getters: reading `values` is not the constant itself.
++            ("Rank.at", "(fn (i) return (call [] (sget values) i);)"),
+             ("field Side.values", "MISSING"),
+-            ("field Side.left", "REFUSED enum constant"),
+-            ("field Side.right", "REFUSED enum constant"),
+-            ("field Side.both", "REFUSED enum constant"),
++            ("field Rank.values", "MISSING"),
++            ("field Side.left", plain),
++            ("field Side.right", plain),
++            ("field Side.both", plain),
++            ("field Rank.low", "(new new K K K)"),
++            ("field Rank.high", "(new twice K K K label:K)"),
+         ];
+         if ours != kernel && ours != "REFUSED extension member" && !known.contains(&(name, ours)) {
+             different += 1;

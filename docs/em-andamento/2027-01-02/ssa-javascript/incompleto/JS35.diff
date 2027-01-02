@@ -1,0 +1,956 @@
+diff --git a/corpus/js/1271_casts_before_a_literal_with_a_loop.dart b/corpus/js/1271_casts_before_a_literal_with_a_loop.dart
+new file mode 100644
+index 000000000..9857fc4d3
+--- /dev/null
++++ b/corpus/js/1271_casts_before_a_literal_with_a_loop.dart
+@@ -0,0 +1,60 @@
++// The implicit cast of an argument, an operand or the value of a compound write comes
++// before the elements of a literal written after it: when it throws, no element runs.
++var log = <Object?>[];
++int mark(int x) {
++  log.add(x);
++  return x;
++}
++
++class Shelf {
++  final int size;
++  Shelf(this.size, List<int> l);
++  int take(int a, List<int> l) => a * 10 + l.length;
++}
++
++int taken(int a, List<int> l) => a * 10 + l.length;
++String any(dynamic a, List<int> l) => '$a ${l.length}';
++
++extension on dynamic {
++  int asFirst() => taken(this, [for (var i = 0; i < 2; i++) mark(i)]);
++}
++
++String attempt(Object? Function() f) {
++  log = [];
++  try {
++    return '${f()} $log';
++  } on TypeError {
++    return 'TypeError $log';
++  }
++}
++
++void casts(dynamic x, List<int> xs) {
++  print(attempt(() => taken(x, [for (final y in xs) mark(y)])));
++  print(attempt(() {
++    final r = taken(x, [if (x != 0) mark(1)]);
++    return r;
++  }));
++  print(attempt(() {
++    taken(x, [...xs, mark(3)]);
++    return null;
++  }));
++  print(attempt(() => Shelf(x, [for (final y in xs) mark(y)]).size));
++  print(attempt(() => Shelf(1, xs).take(x, [for (final y in xs) mark(y)])));
++  print(attempt(() => (x as Object).asFirst()));
++  print(attempt(() => any(x, [for (final y in xs) mark(y)])));
++  print(attempt(() {
++    if (x is int) return taken(x, [for (final y in xs) mark(y)]);
++    return taken(1, [x, for (final y in xs) mark(y)]);
++  }));
++  print(attempt(() {
++    dynamic n = x;
++    n += [for (final y in xs) mark(y)].length;
++    return n;
++  }));
++  print(attempt(() => x * [for (final y in xs) mark(y)].length));
++}
++
++void main() {
++  casts(3, [1, 2]);
++  casts('a', [1, 2]);
++}
+diff --git a/corpus/js/857_collection_literals_written_before_their_statement.dart b/corpus/js/857_collection_literals_written_before_their_statement.dart
+new file mode 100644
+index 000000000..b9984734f
+--- /dev/null
++++ b/corpus/js/857_collection_literals_written_before_their_statement.dart
+@@ -0,0 +1,265 @@
++import 'dart:collection';
++
++// A collection literal with `if`, `for` or spread elements, in every place of a
++// statement: what runs before it, how many times it runs and which variables
++// its closures capture.
++
++int mark(int x) {
++  print('mark $x');
++  return x;
++}
++
++List<int> log = [];
++
++bool note(int x) {
++  log.add(x);
++  return true;
++}
++
++class Backwards extends ListBase<int> {
++  final List<int> items;
++  Backwards(this.items);
++  @override
++  int get length => items.length;
++  @override
++  set length(int n) => items.length = n;
++  @override
++  int operator [](int i) => items[i];
++  @override
++  void operator []=(int i, int value) => items[i] = value;
++  @override
++  Iterator<int> get iterator {
++    print('iterator');
++    return items.reversed.iterator;
++  }
++}
++
++List<int> above(List<int> xs, int k) => [
++      for (final x in xs)
++        if (x > k) x
++    ];
++
++List<int> shrinking(List<int> xs) => [
++      for (final x in xs)
++        if (xs.remove(x)) x
++    ];
++
++Set<int> setOf(Iterable<int> xs) {
++  return {for (final x in xs) x % 3};
++}
++
++Map<int, String> mapOf(Iterable<int> xs) {
++  return {for (final x in xs) x: 'v$x', if (xs.isEmpty) 0: 'none'};
++}
++
++void pair(int a, List<int> b, {int c = 0}) => print([a, b, c]);
++
++void Function(List<int>) get chosen {
++  print('getter');
++  return (xs) => print(xs);
++}
++
++class Box {
++  List<int> items;
++  Box(this.items);
++  Box.sized(int n, {required this.items}) {
++    items.add(n);
++  }
++  static int total(List<int> xs) => xs.fold(0, (a, b) => a + b);
++  int first(List<int> xs) => xs.first + items.length;
++  int run(int n) {
++    items = [for (var i = 0; i < n; i++) i + items.length];
++    this.items = [...items, for (final i in items) i * 2];
++    return first([if (n > 1) n, ...items]);
++  }
++
++  set watched(List<int> xs) {
++    print('watched $xs');
++  }
++
++  void assign() {
++    watched = [for (final x in items) mark(x)];
++  }
++}
++
++Iterable<List<int>> generated(List<int> xs) sync* {
++  for (var round = 0; round < 2; round++) {
++    yield [for (final x in xs) mark(x + round)];
++  }
++  yield* [
++    for (final x in xs) [x]
++  ];
++}
++
++List<int> failing(List<int> xs) {
++  var ys = [0];
++  try {
++    ys = [for (final x in xs) 6 ~/ x];
++  } on UnsupportedError {
++    print('failed with $ys');
++  } finally {
++    ys = [...ys, for (final x in xs) x];
++  }
++  return ys;
++}
++
++void places(List<int> xs) {
++  var copied = <int>[];
++  copied = [for (final x in xs) mark(x)];
++  print(copied);
++  // The literal reads the variable that it replaces.
++  copied = [for (final x in copied) x + copied.length, ...copied];
++  print(copied);
++  final n = [for (final x in xs) mark(x)].length;
++  print(n);
++  print([for (final x in xs) x][mark(1)]);
++  print([for (final x in xs) x].map((x) => x + 1).toList());
++  pair(1, [for (final x in xs) mark(x)], c: mark(7));
++  pair(mark(1), [for (final x in xs) mark(x)]);
++  pair(c: mark(8), 2, [for (final x in xs) mark(x)]);
++  chosen([for (final x in xs) mark(x)]);
++  print(Box.total([for (final x in xs) x, if (xs.length > 1) 100]));
++  print(Box([...xs, 9]).run(3));
++  print(Box.sized(4, items: [for (final x in xs) x]).items);
++  Box(xs).assign();
++  final rows = <List<int>>[[]];
++  rows[mark(0)] = [for (final x in xs) mark(x)];
++  print(rows);
++  print(mark(0) > 0 ? [for (final x in xs) mark(x)] : <int>[]);
++  print(mark(0) > 0 && [for (final x in xs) mark(x)].isEmpty);
++  late final lazy = [for (final x in xs) mark(x)];
++  print('before');
++  print(lazy);
++  print(lazy);
++  for (var i = 0; i < 2; i++) [for (final x in xs) note(x + i)];
++  if (xs.length > 1) [for (final x in xs) note(-x)];
++  print(log);
++  switch (xs.length) {
++    case 2:
++      final t = [for (final x in xs) x * 2];
++      print(t);
++    case _:
++      final t = [for (final x in xs) x * 3];
++      print(t);
++  }
++}
++
++void captured(List<int> xs) {
++  final fs = [for (var i = 0, f = () => i; i < 3; i++) [f, () => i++]];
++  print([for (final pair in fs) pair.last()]);
++  print([for (final pair in fs) pair.first()]);
++  final ps = [for (var (i, j) = (0, 10); i < 3; i++, j++) () => i + j];
++  print([for (final p in ps) p()]);
++  final gs = <int Function()>[];
++  for (var round = 0; round < 2; round++) {
++    final own = [for (var x in xs) () => x += round];
++    gs.addAll(own);
++  }
++  print([for (final g in gs) g()]);
++  print([for (final g in gs) g()]);
++  outer:
++  for (var i = 0, j = 10; i < 3; i++, j++) {
++    inner:
++    for (final x in xs) {
++      final list = [for (final y in xs) x + y + j];
++      if (i == 0) continue outer;
++      if (x == 2) continue inner;
++      print(list);
++      if (i == 1) break inner;
++    }
++  }
++  int depth(List<int> path) =>
++      path.length > 3 ? path.length : depth([...path, for (final p in path) p]);
++  print(depth([1]));
++}
++
++Object nested(List<int> xs) => {
++      for (final x in xs)
++        x: [
++          for (final y in xs)
++            if (y != x) {for (final z in xs) x + y + z}
++        ]
++    };
++
++int joined(int a, int b) => a * 100 + b;
++
++/// Literals that are an operand: what is read before them keeps its value.
++void operations(List<int> xs) {
++  var total = 1;
++  total += [for (final x in xs) x].length;
++  total -= [for (final x in xs) x * 2].last;
++  print(total);
++  print(total * [for (final x in xs) x].length);
++  print([for (final x in xs) x].length - total);
++  print(joined(total, [for (final x in xs) x].last));
++  total += [for (final x in xs) total = total * 2 + x].last;
++  print(total);
++  print(total + [for (final x in xs) total += x].first);
++  int bump() => total += 10;
++  total += [for (final _ in xs) bump()].length;
++  print(total);
++  print(joined(total, [for (final _ in xs) bump()].first));
++  print(total > 0 && [for (final x in xs) mark(x)].isEmpty);
++  print(total < 0 && [for (final x in xs) mark(x)].isEmpty);
++  int? none;
++  none ??= [for (final x in xs) x].length;
++  none ??= [for (final x in xs) mark(x)].length;
++  print(none);
++}
++
++class Shelf {
++  List<int> items = [];
++}
++
++/// The value is evaluated only when there is an object.
++extension on Shelf? {
++  void fill(List<int> xs) {
++    this?.items = [for (final x in xs) mark(x)];
++    this?.items += [for (final x in xs) mark(x + 10)];
++  }
++}
++
++Future<List<int>> waited(List<int> xs) async =>
++    [for (final x in xs) await Future.value(mark(x)), ...xs];
++
++Stream<List<int>> streamed(List<int> xs) async* {
++  yield [for (final x in xs) await Future.value(x + 1)];
++  yield [await for (final x in Stream.fromIterable(xs)) x * 5];
++}
++
++Future<void> main() async {
++  print(above([1, 2, 3], 1));
++  print(above(Backwards([1, 2, 3]), 1));
++  try {
++    print(shrinking([1, 2, 3]));
++  } on ConcurrentModificationError {
++    print('changed');
++  }
++  print(setOf([1, 2, 3, 4]));
++  print(mapOf([1, 2]));
++  print(mapOf([]));
++  places([2, 3]);
++  captured([2, 3]);
++  print(nested([1, 2]));
++  print(generated([2, 3]).toList());
++  final twice = generated([2]);
++  print([twice.first, twice.length]);
++  operations([2, 3]);
++  final shelf = Shelf();
++  for (final s in [null, shelf]) {
++    log.clear();
++    s.fill([2, 3]);
++    print(log);
++  }
++  print(shelf.items);
++  print(failing([1, 2]));
++  print(failing([1, 0]));
++  print(await waited([2, 3]));
++  await for (final xs in streamed([1, 2])) {
++    print(xs);
++  }
++  List<int>? none;
++  print([...?none, if (none case null) 1 else 2]);
++  const fixed = [if (1 > 0) 1, ...[2, 3]];
++  print(identical(fixed, const [1, 2, 3]));
++}
+diff --git a/crates/differential/production_levels.tsv b/crates/differential/production_levels.tsv
+index 09fc05c63..50a0169cd 100644
+--- a/crates/differential/production_levels.tsv
++++ b/crates/differential/production_levels.tsv
+@@ -103,3 +103,4 @@
+ 3	1243_adds_into_lists_typed_by_overrides_promotions_and_other_objects	parameter check	the `add` of a `String` through a wider static type no longer throws `TypeError`, and the lists print it, as in dart2js
+ 3	1238_checked_read_inside_an_accessor_written_in_place	implicit downcast	the reads of `_cell` through a wider static type no longer throw `TypeError`, as in dart2js
+ 3	1124_sync_star_operands_and_current_are_checked	implicit downcast	the `dynamic` operand of a `yield*` is no longer checked, and a value that is not an `Iterable` gives no values instead of a `TypeError`
++3	1271_casts_before_a_literal_with_a_loop	implicit downcast	the `dynamic` argument before a literal is no longer checked: the call goes on and prints a value instead of `TypeError`, as in dart2js
+diff --git a/crates/emit_js/src/body.rs b/crates/emit_js/src/body.rs
+index 9073bbbbf..dae2baf1f 100644
+--- a/crates/emit_js/src/body.rs
++++ b/crates/emit_js/src/body.rs
+@@ -266,6 +266,9 @@ pub struct FnEmitter<'m, 'a> {
+     /// The list literal that a `for-in` iterates directly (production): it
+     /// never escapes the loop, so it is a bare JavaScript array.
+     pub(crate) bare_list: Option<ExprId>,
++    /// The collection literal that the current statement evaluates first
++    /// (production, [`crate::statement_literal`]).
++    pub(crate) statement_literal: Option<crate::statement_literal::StatementLiteral>,
+     /// Nesting of inlined accessor bodies ([`crate::accessor_inline`]).
+     pub inline_depth: u32,
+     /// The values of the parameters of the inlined calls being written that
+@@ -433,6 +436,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+             counter_modulo: HashSet::default(),
+             nonnegative: None,
+             bare_list: None,
++            statement_literal: None,
+             inline_depth: 0,
+             inline_pure: Vec::new(),
+             fn_depth: 0,
+@@ -616,7 +620,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+     /// A name as [`Self::temp`]'s, for who declares it: a temporary of the
+     /// function is read through the context where a function inside it uses it
+     /// (the elements of a literal are written in one), at every step of a loop.
+-    fn loop_temp(&mut self) -> String {
++    pub(crate) fn loop_temp(&mut self) -> String {
+         let n = format!("t${}", self.temp_counter);
+         self.temp_counter += 1;
+         n
+@@ -1935,10 +1939,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 // The value is checked against `FutureOr<T>`, not the
+                 // function's `Future<T>`.
+                 let (js, ty) = match future {
+-                    Some(ctx) => {
+-                        self.with_shorthand_context(*e, &ctx, |s| s.emit_expr(*e, Some(&ctx)))
+-                    }
+-                    None => self.emit_expr(*e, Some(&expected)),
++                    Some(ctx) => self.with_statement_literal(*e, |s| {
++                        s.with_shorthand_context(*e, &ctx, |s| s.emit_expr(*e, Some(&ctx)))
++                    }),
++                    None => self.with_statement_literal(*e, |s| s.emit_expr(*e, Some(&expected))),
+                 };
+                 let (js, ty) = self.convert_async_value(*e, js, ty, &expected);
+                 self.returns.push(ty);
+@@ -2241,7 +2245,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                         return;
+                     }
+                 }
+-                let js = self.emit_discarded(*e);
++                let (js, _) = self.with_statement_literal(*e, |s| (s.emit_discarded(*e), Ty::Void));
+                 // A call with nothing to do (`crate::accessor_inline`) leaves
+                 // an empty statement.
+                 if js.code == "void 0" {
+@@ -2515,7 +2519,8 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                         (AsyncKind::Async, Ty::FutureOr { .. }) => expected.clone(),
+                         _ => expected,
+                     };
+-                    let (js, ty) = self.emit_expr(*e, Some(&expected));
++                    let (js, ty) =
++                        self.with_statement_literal(*e, |s| s.emit_expr(*e, Some(&expected)));
+                     let (js, ty) = self.convert_async_value(*e, js, ty, &expected);
+                     self.returns.push(ty);
+                     crate::emit_line!(self.w, "return {};", js.code);
+@@ -2531,7 +2536,8 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                     (true, Some(_)) => Some(self.ret_ty.non_null()),
+                     _ => None,
+                 };
+-                let (mut js, ty) = self.emit_expr(*value, context.as_ref());
++                let (mut js, ty) =
++                    self.with_statement_literal(*value, |s| s.emit_expr(*value, context.as_ref()));
+                 // `yield* e` where the function is `dynamic` or `Object`: `e` is still
+                 // converted to `Iterable<dynamic>`, as the CFE does; the runtime of a
+                 // `sync*` trusts it.
+@@ -2756,7 +2762,9 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+             }
+             match v.initializer {
+                 Some(e) => {
+-                    let (js, ty) = self.emit_initializer(list, e, declared.as_ref());
++                    let (js, ty) = self.with_statement_literal(e, |s| {
++                        s.emit_initializer(list, e, declared.as_ref())
++                    });
+                     let ty = match &declared {
+                         Some(d) => d.clone(),
+                         None => ty,
+diff --git a/crates/emit_js/src/expr.rs b/crates/emit_js/src/expr.rs
+index 518eaaf7b..6737b5f50 100644
+--- a/crates/emit_js/src/expr.rs
++++ b/crates/emit_js/src/expr.rs
+@@ -1877,7 +1877,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 } else {
+                     None
+                 };
+-                self.emit_set_or_map(*const_, type_args, elements, expected, common.as_ref())
++                self.emit_set_or_map(*const_, type_args, elements, expected, common.as_ref(), e)
+             }
+             ExprKind::Record {
+                 positional,
+@@ -2486,7 +2486,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+             );
+         }
+         // General form: an IIFE that builds the list.
+-        let t = self.temp();
++        let (before, t, let_) = self.literal_variable(const_, node);
+         let saved_w = std::mem::take(&mut self.w);
+         let jsarr = self
+             .ctx
+@@ -2498,7 +2498,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         if const_ {
+             crate::emit_line!(self.w, "{t} = [];");
+         } else {
+-            crate::emit_line!(self.w, "{t} = _interceptors.JSArray.of({rti}, []);");
++            crate::emit_line!(self.w, "{let_}{t} = _interceptors.JSArray.of({rti}, []);");
+         }
+         let t2 = t.clone();
+         for el in elements {
+@@ -2509,11 +2509,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         if const_ {
+             let er = self.rti(&elem_ty);
+             crate::emit_line!(self.w, "return dart.constList({er}, {t});");
+-        } else {
+-            crate::emit_line!(self.w, "return {t};");
+         }
+         let body = std::mem::replace(&mut self.w, saved_w).out;
+-        (self.iife(&body), list_ty)
++        (self.built_literal(const_, before, t, body), list_ty)
+     }
+ 
+     fn infer_elements_ty(&mut self, elements: &[CollectionElement]) -> Ty {
+@@ -3003,6 +3001,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         elements: &[CollectionElement],
+         expected: Option<&Ty>,
+         common: Option<&Ty>,
++        node: ExprId,
+     ) -> (Js, Ty) {
+         let const_ = const_ || self.in_const;
+         let saved_const = self.in_const;
+@@ -3012,7 +3011,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         let common = common
+             .filter(|t| t.is_class(self.ctx.map_) || t.is_class(self.ctx.set_))
+             .cloned();
+-        let r = self.emit_set_or_map_inner(const_, type_args, elements, expected, common);
++        let r = self.emit_set_or_map_inner(const_, type_args, elements, expected, common, node);
+         self.in_const = saved_const;
+         r
+     }
+@@ -3024,6 +3023,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         elements: &[CollectionElement],
+         expected: Option<&Ty>,
+         common: Option<Ty>,
++        node: ExprId,
+     ) -> (Js, Ty) {
+         let is_map = if type_args.len() == 2 {
+             true
+@@ -3103,12 +3103,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 );
+             }
+             let (cls, rti) = self.map_impl(&kt, &vt);
+-            let t = self.temp();
++            let (before, t, let_) = self.literal_variable(const_, node);
+             let saved_w = std::mem::take(&mut self.w);
+             if const_ {
+                 crate::emit_line!(self.w, "{t} = [];");
+             } else {
+-                crate::emit_line!(self.w, "{t} = new {cls}.new({rti});");
++                crate::emit_line!(self.w, "{let_}{t} = new {cls}.new({rti});");
+             }
+             let set = self.member_access(&map_ty, "[]=", false);
+             let t2 = t.clone();
+@@ -3126,11 +3126,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 let kr = self.rti(&kt);
+                 let vr = self.rti(&vt);
+                 crate::emit_line!(self.w, "return dart.constMap({kr}, {vr}, {t});");
+-            } else {
+-                crate::emit_line!(self.w, "return {t};");
+             }
+             let body = std::mem::replace(&mut self.w, saved_w).out;
+-            return (self.iife(&body), map_ty);
++            return (self.built_literal(const_, before, t, body), map_ty);
+         }
+         // Set
+         let et = if let Some(t) = type_args.first() {
+@@ -3189,12 +3187,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 set_ty,
+             );
+         }
+-        let t = self.temp();
++        let (before, t, let_) = self.literal_variable(const_, node);
+         let saved_w = std::mem::take(&mut self.w);
+         if const_ {
+             crate::emit_line!(self.w, "{t} = [];");
+         } else {
+-            crate::emit_line!(self.w, "{t} = collection.LinkedHashSet.new({rti});");
++            crate::emit_line!(self.w, "{let_}{t} = collection.LinkedHashSet.new({rti});");
+         }
+         let t2 = t.clone();
+         for el in elements {
+@@ -3209,11 +3207,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         if const_ {
+             let er = self.rti(&et);
+             crate::emit_line!(self.w, "return dart.constSet({er}, {t});");
+-        } else {
+-            crate::emit_line!(self.w, "return {t};");
+         }
+         let body = std::mem::replace(&mut self.w, saved_w).out;
+-        (self.iife(&body), set_ty)
++        (self.built_literal(const_, before, t, body), set_ty)
+     }
+ 
+     /// Marks whether the element indicates a map (an entry) or a set (an expression).
+diff --git a/crates/emit_js/src/lib.rs b/crates/emit_js/src/lib.rs
+index 982c0a37e..136fba0ac 100644
+--- a/crates/emit_js/src/lib.rs
++++ b/crates/emit_js/src/lib.rs
+@@ -35,6 +35,7 @@ pub use dartforge_analysis::rejection;
+ pub mod sdk_patches;
+ mod settled;
+ mod ssa;
++mod statement_literal;
+ pub mod static_slots;
+ mod super_parameters;
+ pub mod type_check;
+diff --git a/crates/emit_js/src/statement_literal.rs b/crates/emit_js/src/statement_literal.rs
+new file mode 100644
+index 000000000..b4e9c87e7
+--- /dev/null
++++ b/crates/emit_js/src/statement_literal.rs
+@@ -0,0 +1,348 @@
++//! Production profile: a collection literal with `if`, `for` or spread
++//! elements written as statements before the statement that uses it.
++//!
++//! Such a literal is a run of statements (`t = []; for (…) t.push(…);`). In the
++//! middle of an expression it goes into a function called on the spot, which
++//! costs its creation and call, and the variables of the outer function that
++//! the loop reads are kept in a context instead of registers. `dart2js` builds
++//! the literal in the flow of the function; here, this happens when the literal
++//! is the first thing that the statement evaluates, always and once:
++//!
++//! * it is the value of a `return`, a `yield`, a local variable that is not
++//!   `late` nor `const`, an expression statement or an `=>` body, or the value
++//!   assigned there to a plain name or to a field of `this` (Dart evaluates
++//!   nothing before such a value);
++//! * or the first operation on that value uses it as its receiver (`[…].length`,
++//!   `[…][i]`, `[…] as T`) or as an argument of a call of a known function or
++//!   constructor, after nothing but literals. A call through a value (a getter,
++//!   a variable) evaluates it first, and a call through a deferred prefix
++//!   checks the prefix first: those keep the function.
++//!
++//! In an operation with two operands, the second one may be that literal when the
++//! first one is a literal without effects or a local variable that nothing changes
++//! before the end of the statement; so may the value of `n += e`. The variable is not
++//! a `dynamic` one: its implicit cast may throw, and comes before the literal.
++//! Anything else (the second operand of `&&` or `??`, one of `? :`, an argument after
++//! a call) also keeps it. `DARTFORGE_JSPROD_STATEMENT_LITERALS=0` turns it off.
++
++use crate::body::FnEmitter;
++use crate::js::Js;
++use crate::ty::Ty;
++use dartforge_elements::model::{Element, FunctionElementId, FunctionKind, UnitId};
++use dartforge_frontend::ast::{self, CollectionElement, ExprId, ExprKind};
++use dartforge_types::resolved::{MemberRef, Resolved};
++
++/// The literal that the statement being emitted evaluates first.
++pub(crate) struct StatementLiteral {
++    /// Inlined bodies are of other units.
++    unit: UnitId,
++    node: ExprId,
++    /// The variable and the statements of each time it was emitted.
++    written: Vec<(String, String)>,
++}
++
++fn on() -> bool {
++    dartforge_elements::env_switch!("DARTFORGE_JSPROD_STATEMENT_LITERALS").is_none_or(|v| v != "0")
++}
++
++/// Whether the elements need statements.
++fn needs_statements(elements: &[CollectionElement]) -> bool {
++    elements.iter().any(|e| {
++        !matches!(
++            e,
++            CollectionElement::Expression(_)
++                | CollectionElement::MapEntry {
++                    null_aware_key: false,
++                    null_aware_value: false,
++                    ..
++                }
++        )
++    })
++}
++
++/// Whether `code` reads the variable `name`.
++fn cites(code: &str, name: &str) -> bool {
++    let part = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
++    code.match_indices(name)
++        .any(|(i, _)| !code[..i].ends_with(part) && !code[i + name.len()..].starts_with(part))
++}
++
++/// Evaluating `e` has no effect, and nothing changes its value.
++fn is_literal(ast: &ast::Ast, e: ExprId) -> bool {
++    match &ast.expr(e).kind {
++        ExprKind::Parenthesized(x) => is_literal(ast, *x),
++        ExprKind::Int(_)
++        | ExprKind::Double(_)
++        | ExprKind::Bool(_)
++        | ExprKind::Null
++        | ExprKind::Symbol(_) => true,
++        ExprKind::Unary {
++            op: ast::UnaryOp::Neg,
++            operand,
++        } => matches!(
++            ast.expr(*operand).kind,
++            ExprKind::Int(_) | ExprKind::Double(_)
++        ),
++        _ => false,
++    }
++}
++
++impl FnEmitter<'_, '_> {
++    /// Emits the expression `e` of a statement with `emit`. The literal that it
++    /// evaluates first, if there is one, comes out before, in the current
++    /// writer.
++    pub(crate) fn with_statement_literal(
++        &mut self,
++        e: ExprId,
++        emit: impl Fn(&mut Self) -> (Js, Ty),
++    ) -> (Js, Ty) {
++        let Some(node) = self.literal_before(e) else {
++            return emit(self);
++        };
++        let start = self.w.out.len();
++        let (temps, temp_counter) = (self.temps.len(), self.temp_counter);
++        let (returns, label_counter) = (self.returns.len(), self.label_counter);
++        let errors = self.ctx.errors.borrow().len();
++        let saved = self.statement_literal.replace(StatementLiteral {
++            unit: self.unit,
++            node,
++            written: Vec::new(),
++        });
++        let r = emit(self);
++        let written = std::mem::replace(&mut self.statement_literal, saved)
++            .map(|l| l.written)
++            .unwrap_or_default();
++        match written.as_slice() {
++            [] => r,
++            [(name, text)] if self.w.out.len() == start && cites(&r.0.code, name) => {
++                self.w.push_raw(text);
++                r
++            }
++            // Written twice, or written and dropped: only the expression says
++            // how many times it runs.
++            _ => {
++                self.w.out.truncate(start);
++                self.temps.truncate(temps);
++                self.temp_counter = temp_counter;
++                self.returns.truncate(returns);
++                self.label_counter = label_counter;
++                self.ctx.errors.borrow_mut().truncate(errors);
++                emit(self)
++            }
++        }
++    }
++
++    /// The variable of the literal `node`, built by statements: whether they go
++    /// before the current statement, the name and what declares it there.
++    pub(crate) fn literal_variable(
++        &mut self,
++        const_: bool,
++        node: ExprId,
++    ) -> (bool, String, &'static str) {
++        if !const_ && self.goes_before(|_, n| n == node) {
++            (true, self.loop_temp(), "let ")
++        } else {
++            (false, self.temp(), "")
++        }
++    }
++
++    /// The literal being emitted, the node that `is` recognizes, goes before the
++    /// current statement.
++    pub(crate) fn goes_before(&self, is: impl Fn(&Self, ExprId) -> bool) -> bool {
++        self.speculating == 0
++            && self
++                .statement_literal
++                .as_ref()
++                .is_some_and(|l| l.unit == self.unit && is(self, l.node))
++    }
++
++    /// The value of a literal built by the statements `body` in the variable
++    /// `name` ([`Self::literal_variable`]): the variable, or a function called on
++    /// the spot, where a constant one has its own `return`.
++    pub(crate) fn built_literal(
++        &mut self,
++        const_: bool,
++        before: bool,
++        name: String,
++        mut body: String,
++    ) -> Js {
++        if before && let Some(l) = &mut self.statement_literal {
++            l.written.push((name.clone(), body));
++            return Js::prim(name);
++        }
++        if !const_ {
++            body.push_str(&format!("return {name};\n"));
++        }
++        self.iife(&body)
++    }
++
++    fn literal_before(&self, e: ExprId) -> Option<ExprId> {
++        if !self.ctx.production() || self.in_const || self.speculating != 0 {
++            return None;
++        }
++        let root = match &self.expr(e).kind {
++            ExprKind::Assign {
++                op: ast::AssignOp::Assign,
++                target,
++                value,
++            } if self.plain_target(*target) => *value,
++            // `n += e` reads `n` first.
++            ExprKind::Assign {
++                op: ast::AssignOp::Compound(op),
++                target,
++                value,
++            } if *op != ast::BinaryOp::IfNull
++                && matches!(self.expr(*target).kind, ExprKind::Identifier(_))
++                && self.is_settled(*target, *value) =>
++            {
++                *value
++            }
++            _ => e,
++        };
++        let node = self.first_literal(root)?;
++        on().then_some(node)
++    }
++
++    /// An assignment to `target` evaluates nothing before its value.
++    fn plain_target(&self, target: ExprId) -> bool {
++        match &self.expr(target).kind {
++            ExprKind::Identifier(n) => !self.lookup_local(n.sym).is_some_and(|l| l.late_final),
++            // `this?.x = e`, in an extension, evaluates `e` only if there is an object.
++            ExprKind::Property {
++                target,
++                null_aware: false,
++                ..
++            } => matches!(self.expr(*target).kind, ExprKind::This),
++            _ => false,
++        }
++    }
++
++    /// The literal that the expression `root` evaluates first.
++    fn first_literal(&self, root: ExprId) -> Option<ExprId> {
++        let mut e = root;
++        loop {
++            e = match &self.expr(e).kind {
++                ExprKind::List {
++                    const_: false,
++                    elements,
++                    ..
++                }
++                | ExprKind::SetOrMap {
++                    const_: false,
++                    elements,
++                    ..
++                } => return needs_statements(elements).then_some(e),
++                ExprKind::Parenthesized(x)
++                | ExprKind::Property { target: x, .. }
++                | ExprKind::Index { target: x, .. }
++                | ExprKind::As { value: x, .. }
++                | ExprKind::Is { value: x, .. } => *x,
++                ExprKind::InstanceCreation {
++                    keyword, arguments, ..
++                } if *keyword != Some(ast::CreationKeyword::Const)
++                    && !self.checks_functions(e)
++                    && self.deferred_access(e).is_none() =>
++                {
++                    self.first_argument(arguments, root)?
++                }
++                ExprKind::Call { target, arguments } => {
++                    if self.calls_known_function(*target) && self.deferred_access(e).is_none() {
++                        self.first_argument(arguments, root)?
++                    } else if let ExprKind::Property { target, .. } = &self.expr(*target).kind {
++                        *target
++                    } else {
++                        return None;
++                    }
++                }
++                ExprKind::Binary { op, left, right } => {
++                    let always = !matches!(
++                        op,
++                        ast::BinaryOp::And | ast::BinaryOp::Or | ast::BinaryOp::IfNull
++                    );
++                    match always && self.is_settled(*left, root) {
++                        true => *right,
++                        false => *left,
++                    }
++                }
++                _ => return None,
++            };
++        }
++    }
++
++    /// The first argument that is not a literal without effect.
++    fn first_argument(&self, arguments: &ast::Arguments, root: ExprId) -> Option<ExprId> {
++        arguments
++            .args
++            .iter()
++            .map(|a| a.value)
++            .find(|a| !self.is_settled(*a, root))
++    }
++
++    /// Evaluating `e` has no effect, its conversion included, and nothing evaluated
++    /// from there to the end of `root` changes its value.
++    fn is_settled(&self, e: ExprId, root: ExprId) -> bool {
++        match &self.expr(e).kind {
++            ExprKind::Parenthesized(x) => self.is_settled(*x, root),
++            ExprKind::Identifier(n) => {
++                let local = self.lookup_local(n.sym).filter(|l| l.late.is_none());
++                local.is_some_and(|l| self.keeps_type(e, &l.ty)) && {
++                    let later = self.expr(e).span.end..self.expr(root).span.end;
++                    let own = self.declared_in_this_function(n.sym);
++                    !(self.ctx.unit_facts(self.unit)).may_change(self.ast(), n.sym, later, own)
++                }
++            }
++            // In an extension, `this` has the type that the extension is on.
++            ExprKind::This => (self.extension_this.as_ref()).is_none_or(|t| self.keeps_type(e, t)),
++            _ => is_literal(self.ast(), e),
++        }
++    }
++
++    /// The value of the variable `e`, of type `declared`, has no implicit cast, whatever
++    /// the type that its place expects: only a `dynamic` one has it.
++    fn keeps_type(&self, e: ExprId, declared: &Ty) -> bool {
++        !self.checks.downcasts
++            || !(self.common_type(e).as_ref())
++                .unwrap_or(declared)
++                .is_dynamic()
++    }
++
++    /// `e` calls a constructor of JavaScript, which checks each function that it
++    /// receives before it evaluates the next argument.
++    fn checks_functions(&self, e: ExprId) -> bool {
++        matches!(self.common_resolution(e),
++            Some(Resolved::Constructor(f)) if self.ctx.is_js_member(*f))
++    }
++
++    /// `target(…)` evaluates nothing before the arguments: a top-level
++    /// function, a static method, a constructor, or a method of `this`.
++    fn calls_known_function(&self, target: ExprId) -> bool {
++        let function = |f: FunctionElementId| {
++            let f = self.ctx.program.function(f);
++            f.kind == FunctionKind::Function && !f.external
++        };
++        let receiver = match &self.expr(target).kind {
++            ExprKind::Identifier(_) => None,
++            ExprKind::Property {
++                target,
++                null_aware: false,
++                ..
++            } => Some(*target),
++            _ => return false,
++        };
++        match self.common_resolution(target) {
++            Some(Resolved::Element(Element::Function(f))) => function(*f),
++            Some(Resolved::Element(Element::Class(c))) => !self.ctx.is_js_class(*c),
++            Some(Resolved::Constructor(f)) => !self.ctx.is_js_member(*f),
++            Some(Resolved::Member {
++                member: MemberRef::Function(f),
++                via_super: false,
++                ..
++            }) => {
++                function(*f)
++                    && (self.ctx.program.function(*f).static_
++                        || receiver.is_none_or(|r| matches!(self.expr(r).kind, ExprKind::This)))
++            }
++            _ => false,
++        }
++    }
++}
+diff --git a/docs/JS-PRODUCAO-VELOCIDADE.md b/docs/JS-PRODUCAO-VELOCIDADE.md
+index f82910605..0a2f610fe 100644
+--- a/docs/JS-PRODUCAO-VELOCIDADE.md
++++ b/docs/JS-PRODUCAO-VELOCIDADE.md
+@@ -5612,3 +5612,15 @@ do *mixin* ficava com o texto velho. Agora ela guarda, por biblioteca, um resumo
+ dessas aplicações e implementações (`crates/dev/src/placements.rs`), feito só
+ quando o programa é recarregado, porque a hierarquia não muda nas outras
+ edições. Teste: `a_library_follows_who_uses_its_classes`.
++
++### 16.36 Literais com laço escritos antes do comando que os usa
++
++**Literal com `for`, `if` ou `...` (JS35).** Ele é uma sequência de comandos. No meio de uma expressão, ia para uma função chamada ali (`(() => { … })()`): custa a função e a chamada, e cada variável da função de fora que o laço lê passa a viver num contexto. Quando o literal é a primeira coisa que o comando avalia, sempre e uma vez, os comandos saem antes do comando:
++
++```js
++let t$0 = JSArray.of(rti, []);
++for (…) if (…) t$0.push(x);
++return t$0;
++```
++
++Vale para o valor de `return`, `yield`, `=>`, de uma variável que não é `late` nem `const`, de um comando de expressão e de uma atribuição a um nome ou a `this.campo`; e para o receptor, o argumento ou o segundo operando de uma operação, quando antes dele só há literais e variáveis locais que nada muda até o fim do comando (`UnitFacts::may_change`). Uma variável `dynamic` não serve: a conversão implícita dela pode lançar, e vem antes do literal. O segundo operando de `&&` e `??`, os dois de `? :` e o que vem depois de uma chamada continuam na função. Se o texto do literal aparece duas vezes ou nenhuma, a expressão é escrita de novo, da forma antiga.
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index 29036f4a2..c964edc6c 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -245,7 +245,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | JS43 *record* `const` não canônico | feito | Um *record* constante só era único quando todos os campos eram literais (pelo `$C` da biblioteca, com o texto JavaScript como chave); com um objeto `const`, uma lista ou um campo nomeado, `identical((1, C(2)), (1, C(2)))` dava `false`, e um *record* `const` num valor padrão de parâmetro lia um temporário fora do escopo (`Cannot access 't$0' before initialization`). Agora o módulo com *record* `const` declara a variável `t$constRecord` (`RECORD_CONSTANT_HELPER`, `module.rs`; o prefixo `t$` é reservado ao emissor, então nenhum nome do usuário a esconde), que canoniza pelo valor: uma árvore de `Map` por campo, pendurada no objeto de forma do *record* (`dart.shapeProperty`), com a forma como chave final; `-0.0` usa a forma como chave própria, para não se fundir com `0.0`. Os campos de um *record* `const` saem sem temporários. Módulo sem *record* `const` não ganha nada: os seis apps saem iguais byte a byte. No caminho quente o *record* `const` de produção fica no *slot* do módulo (`(K ??= t$constRecord(…))`) e só passa pelo auxiliar na primeira avaliação. `corpus/js/452_canonical_record_constants`: literais, objetos, listas, campos nomeados, aninhados, valor padrão, entre bibliotecas e por import `deferred`. Igual à VM 3.6.2 e ao dart2js 3.6.2 e 3.14.5 (`-O1`, `-O2`, `-O4`), em dev e em produção (`-O1`, `-O2`, `-O4`, SSA desligado e ligado). |
+ | JS45 constante com `-0.0` vira a de `0.0` | feito | Erro calado em dev e em produção (e no DDC: o caso leva `ddc-wrong`). `const C(-0.0)` criado depois de `const C(0.0)` era o mesmo objeto, e `1 / c.d` dava `Infinity`; o mesmo em listas, valores de mapa, conjuntos e chaves de mapa com objetos. `dart._lookupNonTerminal` (que `dart.const`, `constList`, `constMap` e `constSet` usam) canoniza por `Map` do JavaScript, cujas chaves não separam `-0` de `0`. A chave `-0` agora vira a sentinela `constants`, que nenhum valor Dart alcança: em produção pela correção do fonte do SDK (`sdk_patches.rs`), em dev pela edição do `dart_sdk.js` (`patch_dart_sdk`, `lib.rs`). `NaN` continua uma constante só (o `Map` já o junta). Os *records* `const` (`$R`, JS43) têm a sentinela própria. `corpus/js/454_negative_zero_constants.dart`. Igual à VM 3.6.2 e ao dart2js 3.6.2 e 3.14.5, em dev e em produção (`-O1`, `-O2`, `-O4`, SSA desligado e ligado). |
+ | JS46 número de ponto flutuante como chave constante na web | feito | Na 2d2ed28d o `dartforge-jsprod` e o `compile-js` já recusavam `const {0.0: 1}`, mas pela regra da VM, que recusa todo *double*. O `dart2js` e o `dartdevc` 3.6.2 seguem a regra da web: um número é um número do JavaScript, e o CFE de lá dá igualdade primitiva a todo *double* finito sem fração (`JsConstantIntFolder.isInt`, com `-0.0` e `1e300` incluídos). Com isso, aceitam `const {0.0: 1}`, `const {1.0}`, `const {(0.0, 1): 2}` e `case 1.0:` numa biblioteca 2.19. Pela mesma regra, recusam como repetição `const {1.0, 1}`, `const {0.0: 1, 0: 2}`, `const {(1.0,), (1,)}`, `const {C(1), C(1.0)}` e `const {[1]: 0, [1.0]: 0}` (chaves `List<num>`). O dartforge recusava os primeiros e aceitava os dois últimos. Agora, quando `web_target`, `KeyIndex::for_constants` e `Engine::equal_in` (`crates/types/src/const_eval/evaluation.rs`) comparam as chaves de um literal constante pelo valor JavaScript, e `key_primitive_equality` dá a igualdade primitiva da web aos elementos de conjunto, às chaves de mapa e ao `case` sem padrões. `0.5`, `NaN` e os infinitos continuam recusados, como nos dois. Um *double* de valor desconhecido (constante de biblioteca não inferida, como `double.nan` ou `double.maxFinite` do SDK) continua recusado como na HEAD; o `dartdevc` aceita `double.maxFinite`, que é inteiro, e só esse caso fica de fora. O compilador nativo não muda: com `web_target` desligado, a regra é a da VM. `const {-0.0: 1, 0: 2}` passa, como no `dart2js`, porque o CFE compara dois *doubles* com `identical`. Os veredictos do `dartdevc` estão em `crates/emit_js/tests/rejection/cfe_3_6_2.txt`. `corpus/js/455_web_number_duplicate_in_a_constant_set.dart` é uma recusa comum à VM e à web, na mesma linha. Os programas aceitos só na web não entram no corpus, que compara com a VM: `crates/emit_js_production/tests/web_number_keys.rs` os compila em produção (com e sem minificação) e em desenvolvimento, e compara a saída com a do `dart2js` 3.6.2. |
+-| JS35 `for` dentro de literal de lista | aberto | mais lento que o dart2js 3.14.5 quando a `List` não é *array* provado. `[for (final x in l) if (x.v > k) x]`, Node, `-O4`, 10 rodadas com cópia A/A: 30,3 contra 18,4 ns com 3 elementos, 75,2 contra 58,1 com 30, 2203 contra 1953 com 1000 (nesse último a faixa toca o zero). A causa é a função interna em que o literal é escrito: sem ela, no mesmo texto, 18,1, 58,8 e 1844 ns. Com dois laços, um para *array* e outro com iterador, 18,9, 59,1 e 1742. Declarar a lista dentro da função interna quase não ajuda (29,1, 75,2 e 2094). Proposta: escrever o literal como comandos antes do comando que o usa, sem a função interna, quando nada observável roda antes dele na expressão; depois, dois laços quando o corpo é curto |
++| JS35 `for` dentro de literal de lista | feito | Só velocidade, em produção: um literal com `for`, `if` ou `...` era escrito numa função chamada no lugar, e as variáveis da função de fora que o laço lê ficavam num contexto em vez de registradores. Com `[for (final x in l) if (x.v > k) x]` numa `List` qualquer, Node, `-O4`: 30,3 ns contra 18,4 do dart2js 3.14.5 com 3 elementos, 75,2 contra 58,1 com 30; sem a função, 18,1 e 58,8. Quando o literal é a primeira coisa que o comando avalia, sempre e uma vez, ele é agora escrito como comandos antes do comando (`crates/emit_js/src/statement_literal.rs`); nos outros lugares a função continua. Chave: `DARTFORGE_JSPROD_STATEMENT_LITERALS=0`. Casos: `corpus/js` 857 e 1271. Detalhes em `docs/JS-PRODUCAO-VELOCIDADE.md` §16.36. |
+ | JS37 SSA: a escrita direta de um campo covariante não checa o valor | feito | O SSA aceitava valor errado sem erro (`DARTFORGE_JSPROD_SSA=1`, desligado por padrão). `Host::is_plain` (`emit_js/src/ssa/host.rs`) servia à leitura e à escrita e não consultava `covariant_field`; em `Expr::InstanceSet` (`js_ir/src/build.rs`) o campo virava `Op::FieldSet`, que gravava sem passar pelo *setter* que checa. Programa: `class G<T> { T _w; G(this._w); }`, `void set(G<Object> g, Object v) => g._w = v;` e, no `main`, `final x = G<int>(1);` e `set(x, 's');` dentro de um `try` que imprime `accepted` ou `TypeError`. VM 3.6.2, dart2js 3.6.2 e 3.14.5 `-O2`, e dartforge em dev, `-O1` e `-O2` com o SSA desligado: `TypeError`. Com o SSA ligado, em `-O1` e `-O2`, saía `accepted`. Em `-O4` a checagem sai nos dois, como as outras. Falhava em campo privado comum, anulável e `late`, com receptor de tipo parâmetro, `?.`, `??=`, cascata e receptor promovido; campo público e campo de *mixin* saíam certos. Agora a escrita de um campo covariante checa o valor também no SSA. Casos: `corpus/js/415` e `416`. |
+ | JS36 elemento `dynamic` num literal percorrido por `for`-`in` com padrão | feito | O contexto que um padrão dá em parte a um literal (`(String a, _)`) converte cada elemento `dynamic`; a inferência agora grava o tipo em `parameter_types` (`record_partial_cast`, `crates/types/src/inference/collections.rs`) e o emissor e o SSA o leem ao emitir o elemento, a chave e o valor. Valia para `for`-`in`, declaração e atribuição com padrão de lista, mapa e conjunto, e dentro de `if`, `for` e `...` do literal: a exceção era `StateError` em vez de `TypeError`. Caso: `corpus/js/432` (as linhas que contam com a conversão ficam fora de `-O3` e `-O4`). |
+ | JS40 atribuição composta a um *setter* de topo | feito | Achado pelo caso da JS38. `pair += 3`, `pair++` e as outras formas, com `pair` um par *getter*/*setter* de topo, liam o *getter* com tipo `dynamic`, porque a resolução comum do alvo é a do *setter*: a operação saía como `dart.dsend(…, "+", …)`, e em produção, sem outro uso dinâmico do operador, ele não existe em `int` e o programa parava com `NoSuchMethodError: '+'`. Com o *getter* numa biblioteca e o *setter* em outra (`import` das duas, com ou sem prefixo), a leitura ia à biblioteca do *setter* e dava `null`. Dentro de uma extensão, `held += 2` sobre um par estático dela parava com `TypeError`, porque lia o *setter* como função. Agora a leitura é a do *getter* que o nome tem no escopo, com o tipo dele (`compound_getter`, `crates/emit_js/src/expr.rs`), e a soma de inteiros sai como `+`. Caso: `corpus/js/448`. |

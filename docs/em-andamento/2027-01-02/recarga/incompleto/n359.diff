@@ -1,0 +1,725 @@
+diff --git a/crates/cli/tests/fixtures/reload_captures_v1.dart b/crates/cli/tests/fixtures/reload_captures_v1.dart
+new file mode 100644
+index 000000000..cf303b520
+--- /dev/null
++++ b/crates/cli/tests/fixtures/reload_captures_v1.dart
+@@ -0,0 +1,86 @@
++import 'dart:async';
++
++class Named {
++  final int number;
++  final Object name;
++  Named(this.number, this.name);
++}
++
++extension type Wrapped(String value) {}
++
++extension Lengths on String {
++  Object Function() get later => () => length;
++}
++
++/// What the closures capture keeps its name, its place and its representation in
++/// the next version, and has another type.
++Object Function() declared() {
++  String x = 'text';
++  return () => x.length;
++}
++
++Object Function() tested(Object x) {
++  if (x is String) return () => x.length;
++  return () => 'other';
++}
++
++Object Function() wrapped() {
++  final x = Wrapped('text');
++  return () => x.value.length;
++}
++
++Object Function() bounded<T extends String>(T x) => () => x.length;
++
++Object Function() cast<T extends String>(Object o) => () => (o as T).length;
++
++Object Function() lazily() {
++  late final String x = 'text';
++  return () => x.length;
++}
++
++class Holder {
++  final Object? _field;
++  Holder(this._field);
++
++  Object Function() get property {
++    if (_field is String) return () => _field.length;
++    return () => 'other';
++  }
++}
++
++/// A local function that is only called, by code that waits since the old version.
++Future<Object> waiting() async {
++  String x = 'text';
++  Object length() => x.length;
++  await gate.future;
++  return length();
++}
++
++final gate = Completer<void>();
++Object? waited;
++
++final kept = <Object Function()>[
++  declared(),
++  tested('text'),
++  wrapped(),
++  bounded('text'),
++  cast<String>('text'),
++  lazily(),
++  Holder('text').property,
++  'text'.later,
++];
++final Function called = (String x) => x.length;
++
++void main() {
++  print('main');
++  kept.length;
++  called;
++  waiting().then((value) => waited = value);
++  Timer.periodic(Duration(milliseconds: 25), (t) => tick());
++}
++
++void tick() {
++  final fresh = [declared(), tested('text'), wrapped(), bounded('text'), lazily()];
++  print('v1 ${[for (final f in kept) f()]} ${called('text')} $waited '
++      '${[for (final f in fresh) f()]}');
++}
+diff --git a/crates/cli/tests/fixtures/reload_captures_v2.dart b/crates/cli/tests/fixtures/reload_captures_v2.dart
+new file mode 100644
+index 000000000..6a7b0c45a
+--- /dev/null
++++ b/crates/cli/tests/fixtures/reload_captures_v2.dart
+@@ -0,0 +1,89 @@
++import 'dart:async';
++
++class Named {
++  final int number;
++  final Object name;
++  Named(this.number, this.name);
++}
++
++extension type Wrapped(Named value) {}
++
++extension Lengths on Named {
++  Object Function() get later => () => name;
++}
++
++/// What the closures capture keeps its name, its place and its representation in
++/// the next version, and has another type.
++Object Function() declared() {
++  Named x = Named(1, 'declared');
++  return () => x.name;
++}
++
++Object Function() tested(Object x) {
++  if (x is Named) return () => x.name;
++  return () => 'other';
++}
++
++Object Function() wrapped() {
++  final x = Wrapped(Named(1, 'wrapped'));
++  return () => x.value.name;
++}
++
++Object Function() bounded<T extends Named>(T x) => () => x.name;
++
++Object Function() cast<T extends Named>(Object o) => () => (o as T).name;
++
++Object Function() lazily() {
++  late final Named x = Named(1, 'lazily');
++  return () => x.name;
++}
++
++class Holder {
++  final Object? _field;
++  Holder(this._field);
++
++  Object Function() get property {
++    if (_field is Named) return () => _field.name;
++    return () => 'other';
++  }
++}
++
++/// A local function that is only called, by code that waits since the old version.
++Future<Object> waiting() async {
++  Named x = Named(1, 'waiting');
++  Object length() => x.name;
++  await gate.future;
++  return length();
++}
++
++final gate = Completer<void>();
++Object? waited;
++
++final kept = <Object Function()>[
++  declared(),
++  tested(Named(1, 'tested')),
++  wrapped(),
++  bounded(Named(1, 'bounded')),
++  cast<Named>(Named(1, 'cast')),
++  lazily(),
++  Holder(Named(1, 'property')).property,
++  Named(1, 'later').later,
++];
++final Function called = (Named x) => x.name;
++
++void main() {
++  print('main');
++  kept.length;
++  called;
++  waiting().then((value) => waited = value);
++  Timer.periodic(Duration(milliseconds: 25), (t) => tick());
++}
++
++void tick() {
++  if (!gate.isCompleted) gate.complete();
++  if (waited == null) return;
++  final named = Named(1, 'named');
++  final fresh = [declared(), tested(named), wrapped(), bounded(named), lazily()];
++  print('v2 ${[for (final f in kept) f()]} ${called('text')} $waited '
++      '${[for (final f in fresh) f()]}');
++}
+diff --git a/crates/cli/tests/reload_state.rs b/crates/cli/tests/reload_state.rs
+index 96664501e..d1c304cef 100644
+--- a/crates/cli/tests/reload_state.rs
++++ b/crates/cli/tests/reload_state.rs
+@@ -528,6 +528,19 @@ fn cli_a_removed_function_still_chooses_by_the_enum_value() {
+     check_live_versions("enums", &["v1 [LRT, LRT] 0", "v2 [LRT, LRT] 2"]);
+ }
+ 
++/// A closure keeps the code that it was created with when what it captures has
++/// another type in the new text, also when only a test before it gives the type.
++#[test]
++fn cli_closures_keep_the_types_of_what_they_captured() {
++    check_live_versions(
++        "captures",
++        &[
++            "v1 [4, 4, 4, 4, 4, 4, 4, 4] 4 null [4, 4, 4, 4, 4]",
++            "v2 [4, 4, 4, 4, 4, 4, 4, 4] 4 4 [declared, named, wrapped, named, lazily]",
++        ],
++    );
++}
++
+ /// Structural reload (J03): a removed field, a new nullable field (before an
+ /// existing one) and a new `late` field with an initializer. The live object
+ /// migrates by name: `valor` carries on, `rotulo` is `null` and `dobro` runs
+diff --git a/crates/emit_native/src/lower/closures.rs b/crates/emit_native/src/lower/closures.rs
+index 538ac8c5a..13ab7ed6b 100644
+--- a/crates/emit_native/src/lower/closures.rs
++++ b/crates/emit_native/src/lower/closures.rs
+@@ -204,6 +204,86 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         (abi.0.len() == params.len()).then_some(abi)
+     }
+ 
++    /// What the code of the local function `fid`, of type `typ`, takes for granted about
++    /// the values that reach it: the types of the captures (and those that tests around
++    /// the function gave to them and to properties), of `this` in an extension, of the
++    /// parameters and of the result. It enters the name of the code, because a closure
++    /// that lives through a reload holds values of the old types, and an old caller
++    /// passes them. Empty in a program that cannot be reloaded.
++    ///
++    /// Two types of the same representation are not the same here: the code reads the
++    /// fields of a class without looking at the class of the object.
++    pub(super) fn types_taken_for_granted<'l>(
++        &self,
++        fid: FunctionId,
++        typ: Option<TypeId>,
++        captures: impl Iterator<Item = (SymbolId, &'l super::locals::Local)>,
++    ) -> String {
++        if !self.ctx.reloadable {
++            return String::new();
++        }
++        // Every type parameter in scope, used in a type here or not: the code may test
++        // a value of any type against one and then use it as its bound.
++        let of_class = (self.enclosing_class)
++            .and_then(|c| self.ctx.outline.classes.get(c.0 as usize))
++            .map(|class| &class.type_params[..])
++            .unwrap_or_default();
++        let of_closures = self.local_params.iter().map(|&(_, p, _)| p);
++        let mut parameters: Option<Vec<_>> = Some(
++            (of_class.iter().chain(&self.function_type_params).copied())
++                .chain(of_closures)
++                .collect(),
++        );
++        let mut text_of = |t: TypeId| {
++            self.type_text(t, &mut parameters)
++                .expect("with a list of parameters, every type has a text")
++        };
++        let mut text = String::new();
++        let mut names = std::collections::HashSet::new();
++        for (sym, local) in captures {
++            names.insert(sym);
++            let late = match &local.late {
++                Some(late) if late.final_ => "late final ",
++                Some(_) => "late ",
++                None => "",
++            };
++            let ty = local.static_type.map(&mut text_of).unwrap_or_default();
++            text.push_str(&format!("{late}{}:{ty};", self.ctx.symbol_name(sym)));
++        }
++        let unit = &self.ctx.bodies.units[self.unit_id.0 as usize];
++        if let Some(known) = unit.entry_promotions.get(&fid) {
++            let locals = known.locals.iter().filter(|(sym, _)| names.contains(sym));
++            let mut promoted: Vec<String> = (locals.chain(&known.properties))
++                .map(|&(sym, t)| format!("{} is {};", self.ctx.symbol_name(sym), text_of(t)))
++                .collect();
++            promoted.sort();
++            text.extend(promoted);
++        }
++        if let Some(this) = self.implicit_receiver() {
++            text.push_str(&format!("this:{};", text_of(this)));
++        }
++        if let Some(typ) = typ {
++            text.push_str(&format!("{};", text_of(typ)));
++        }
++        // The type arguments come by position. A bound may name other parameters, which
++        // join the list.
++        let mut bounds = Vec::new();
++        while let Some(&p) = parameters.as_ref().and_then(|list| list.get(bounds.len())) {
++            let (name, bound) = match self.ctx.table.get_param(p) {
++                Some(data) => (
++                    self.ctx.symbol_name(data.name),
++                    self.type_text(data.bound, &mut parameters),
++                ),
++                None => ("", None),
++            };
++            let place = self.place_of_type_parameter(p);
++            bounds.push(format!("{place} {name}:{};", bound.unwrap_or_default()));
++        }
++        bounds.sort();
++        text.extend(bounds);
++        text
++    }
++
+     /// `(params) => e`, `(params) { … }` or the value of a local function.
+     /// `ty`: the static type of the closure expression (the context one), from
+     /// which the value type of an `async`/generator body comes.
+@@ -309,6 +389,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         if let Some((ps, r, code)) = &abi {
+             shape.push_str(&format!("abi:{code}:{ps:?}:{r:?};"));
+         }
++        shape.push_str(&self.types_taken_for_granted(
++            fid,
++            typ,
++            captures.iter().map(|(sym, local)| (*sym, local)),
++        ));
+         let (reprs, ret_repr) = match &abi {
+             Some((ps, r, _)) => (Some(ps.clone()), *r),
+             None => (None, Type::Ref),
+diff --git a/crates/emit_native/src/lower/constants.rs b/crates/emit_native/src/lower/constants.rs
+index d0e347fe6..21fbca8ef 100644
+--- a/crates/emit_native/src/lower/constants.rs
++++ b/crates/emit_native/src/lower/constants.rs
+@@ -17,7 +17,7 @@ use dartforge_frontend::ast::{
+     self, CollectionElement, CreationKeyword, ExprId, ExprKind, UnaryOp,
+ };
+ use dartforge_types::resolved::{MemberRef, Resolved};
+-use dartforge_types::table::{Type as DartType, TypeId};
++use dartforge_types::table::{Type as DartType, TypeId, TypeParamId};
+ 
+ #[cfg(test)]
+ mod cache_failure_tests;
+@@ -527,9 +527,53 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+     /// If the type depends on a generic parameter, the expression gets no
+     /// canonical getter until there is an identity independent of the instance.
+     fn stable_type(&self, t: TypeId) -> Option<String> {
+-        let parts = |xs: &[TypeId]| -> Option<Vec<String>> {
+-            xs.iter().map(|&x| self.stable_type(x)).collect()
+-        };
++        self.type_text(t, &mut None)
++    }
++
++    /// [`Self::stable_type`]. With a list, each type parameter goes by its place and
++    /// enters the list, and an extension type also tells its representation: there is
++    /// always a text.
++    pub(super) fn type_text(
++        &self,
++        t: TypeId,
++        parameters: &mut Option<Vec<TypeParamId>>,
++    ) -> Option<String> {
++        let declared = self.declared_type_text(t, parameters)?;
++        let erased = self.ctx.erase(t);
++        if parameters.is_none() || erased == t {
++            return Some(declared);
++        }
++        let value = self.declared_type_text(erased, parameters)?;
++        Some(format!("{declared}={value}"))
++    }
++
++    fn type_texts(
++        &self,
++        types: &[TypeId],
++        parameters: &mut Option<Vec<TypeParamId>>,
++    ) -> Option<String> {
++        let texts: Option<Vec<String>> =
++            (types.iter().map(|&t| self.type_text(t, parameters))).collect();
++        Some(texts?.join(","))
++    }
++
++    fn parameter_text(
++        &self,
++        p: TypeParamId,
++        parameters: &mut Option<Vec<TypeParamId>>,
++    ) -> Option<String> {
++        let list = parameters.as_mut()?;
++        if !list.contains(&p) {
++            list.push(p);
++        }
++        Some(self.place_of_type_parameter(p))
++    }
++
++    fn declared_type_text(
++        &self,
++        t: TypeId,
++        parameters: &mut Option<Vec<TypeParamId>>,
++    ) -> Option<String> {
+         match self.ctx.table.get(t) {
+             DartType::Dynamic => Some("dynamic".into()),
+             DartType::Void => Some("void".into()),
+@@ -550,12 +594,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 Some(format!(
+                     "{lib:?}.{}<{}>{nullable}",
+                     self.ctx.symbol_name(c.name),
+-                    parts(args)?.join(",")
++                    self.type_texts(args, parameters)?
+                 ))
+             }
+-            DartType::FutureOr { arg, nullable } => {
+-                Some(format!("FutureOr<{}>{nullable}", self.stable_type(*arg)?))
+-            }
++            DartType::FutureOr { arg, nullable } => Some(format!(
++                "FutureOr<{}>{nullable}",
++                self.type_text(*arg, parameters)?
++            )),
+             DartType::Record {
+                 positional,
+                 named,
+@@ -564,13 +609,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 let mut fields: Vec<_> = named
+                     .iter()
+                     .map(|(n, t)| {
+-                        Some((self.ctx.symbol_name(*n).to_owned(), self.stable_type(*t)?))
++                        Some((
++                            self.ctx.symbol_name(*n).to_owned(),
++                            self.type_text(*t, parameters)?,
++                        ))
+                     })
+                     .collect::<Option<_>>()?;
+                 fields.sort();
+                 Some(format!(
+                     "record({};{:?}){nullable}",
+-                    parts(positional)?.join(","),
++                    self.type_texts(positional, parameters)?,
+                     fields
+                 ))
+             }
+@@ -581,29 +629,43 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 optional,
+                 named,
+                 nullable,
+-            } if type_params.is_empty() => {
++            } => {
++                let own: Option<Vec<String>> = (type_params.iter())
++                    .map(|&p| self.parameter_text(p, parameters))
++                    .collect();
++                let own = own?.join(",");
+                 let mut fields: Vec<_> = named
+                     .iter()
+                     .map(|(n, t, req)| {
+                         Some((
+                             self.ctx.symbol_name(*n).to_owned(),
+-                            self.stable_type(*t)?,
++                            self.type_text(*t, parameters)?,
+                             req,
+                         ))
+                     })
+                     .collect::<Option<_>>()?;
+                 fields.sort();
+                 Some(format!(
+-                    "fn({};{};{:?})->{}{nullable}",
+-                    parts(positional)?.join(","),
+-                    parts(optional)?.join(","),
++                    "fn{own}({};{};{:?})->{}{nullable}",
++                    self.type_texts(positional, parameters)?,
++                    self.type_texts(optional, parameters)?,
+                     fields,
+-                    self.stable_type(*ret)?
++                    self.type_text(*ret, parameters)?
+                 ))
+             }
+-            DartType::Function { .. }
+-            | DartType::TypeParameter { .. }
+-            | DartType::Intersection { .. } => None,
++            DartType::TypeParameter { param, nullable } => {
++                let place = self.parameter_text(*param, parameters)?;
++                Some(format!("{place}{nullable}"))
++            }
++            DartType::Intersection {
++                param,
++                bound,
++                nullable,
++            } => {
++                let place = self.parameter_text(*param, parameters)?;
++                let bound = self.type_text(*bound, parameters)?;
++                Some(format!("{place}&{bound}{nullable}"))
++            }
+         }
+     }
+ 
+diff --git a/crates/emit_native/src/lower/direct_functions.rs b/crates/emit_native/src/lower/direct_functions.rs
+index 82be97b14..100b717c6 100644
+--- a/crates/emit_native/src/lower/direct_functions.rs
++++ b/crates/emit_native/src/lower/direct_functions.rs
+@@ -182,6 +182,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             ));
+         }
+         shape.push_str(&format!("{reprs:?}->{ret:?}"));
++        shape.push_str(&self.types_taken_for_granted(
++            fid,
++            ty,
++            captures.iter().map(|c| (c.sym, &c.local)),
++        ));
+         let base = format!(
+             "{}${}",
+             self.func.symbol,
+diff --git a/crates/emit_native/src/lower/fn_builder.rs b/crates/emit_native/src/lower/fn_builder.rs
+index 416defb7e..dae8bc461 100644
+--- a/crates/emit_native/src/lower/fn_builder.rs
++++ b/crates/emit_native/src/lower/fn_builder.rs
+@@ -269,8 +269,8 @@ pub struct FnBuilder<'a, 'c> {
+     /// Body of the current `async` function: the frame, the resumptions.
+     pub async_state: Option<Box<super::async_sm::AsyncState>>,
+     // --- RTI (`rti.rs`) ---
+-    /// The type parameters of the current function (`M<i>`), by name.
+-    pub function_type_params: Vec<SymbolId>,
++    /// The type parameters of the current function (`M<i>`).
++    pub function_type_params: Vec<dartforge_types::table::TypeParamId>,
+     /// The type parameters of the enclosing generic closures (the local function
+     /// `T f<T>()`, the expression `<T>(x) => …`) and the current one: name, parameter and
+     /// position in the tuple (`M<i>`), after those of their creators
+diff --git a/crates/emit_native/src/lower/mod.rs b/crates/emit_native/src/lower/mod.rs
+index 10e76928c..a609b23a3 100644
+--- a/crates/emit_native/src/lower/mod.rs
++++ b/crates/emit_native/src/lower/mod.rs
+@@ -979,11 +979,7 @@ fn lower_one_function(ctx: &Context, module: &mut Module, f_idx: usize, applicat
+                 if builder.generic_function(f_idx) {
+                     let t = builder.add_param_rti("$types".to_string());
+                     builder.type_tuple = Some(Operand::Val(t));
+-                    builder.function_type_params = builder
+-                        .type_params_of(f_idx)
+-                        .iter()
+-                        .map(|&p| ctx.table.param(p).name)
+-                        .collect();
++                    builder.function_type_params = builder.type_params_of(f_idx);
+                 }
+ 
+                 // Outside the closed world of the program (C7, `native_world.rs`):
+diff --git a/crates/emit_native/src/lower/rti.rs b/crates/emit_native/src/lower/rti.rs
+index 458c0f95b..155fb3899 100644
+--- a/crates/emit_native/src/lower/rti.rs
++++ b/crates/emit_native/src/lower/rti.rs
+@@ -238,6 +238,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         }
+     }
+ 
++    /// Where the current code finds the argument of `p`, or the name of `p` when it is
++    /// not one of the parameters of this code (that of a generic function type).
++    pub(super) fn place_of_type_parameter(&self, p: TypeParamId) -> String {
++        match (self.ctx.table.get_param(p), self.variable_of(p)) {
++            (_, Some((letter, i))) => format!("{letter}{i}"),
++            (Some(data), None) => self.ctx.symbol_name(data.name).to_string(),
++            (None, None) => "?".to_string(),
++        }
++    }
++
+     /// Recipe of a type from `crates/types`.
+     pub fn type_recipe(&self, t: TypeId) -> Recipe {
+         let mut r = Recipe {
+@@ -419,6 +429,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             .map(|&(_, _, i)| i)
+     }
+ 
++    /// The position in the tuple (`M<i>`) of the type parameter `sym` of the current
++    /// function (the last with that name).
++    pub(super) fn function_type_index(&self, sym: SymbolId) -> Option<usize> {
++        (self.function_type_params.iter()).rposition(|&p| self.ctx.table.param(p).name == sym)
++    }
++
+     /// How many type arguments the current tuple carries: those of the function
+     /// (and of the extension), those of the class in a factory, those of the enclosing generic
+     /// closures. Zero without a tuple.
+@@ -510,7 +526,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+     pub fn type_variable_recipe(&self, sym: SymbolId) -> Option<Recipe> {
+         let text = if let Some(i) = self.local_type_index(sym) {
+             format!("M{i}")
+-        } else if let Some(i) = self.function_type_params.iter().rposition(|s| *s == sym) {
++        } else if let Some(i) = self.function_type_index(sym) {
+             format!("M{i}")
+         } else {
+             let i = self.class_params().iter().position(|s| *s == sym)?;
+@@ -578,12 +594,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 } else if simple && let Some(i) = self.local_type_index(last_one.sym) {
+                     r.text.push_str(&format!("M{i}"));
+                     r.variables = true;
+-                } else if simple
+-                    && let Some(i) = self
+-                        .function_type_params
+-                        .iter()
+-                        .rposition(|s| *s == last_one.sym)
+-                {
++                } else if simple && let Some(i) = self.function_type_index(last_one.sym) {
+                     r.text.push_str(&format!("M{i}"));
+                     r.variables = true;
+                 } else if simple
+@@ -1634,7 +1645,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         );
+         if let Some(t) = tuple {
+             self.type_tuple = Some(t);
+-            let params = match self.combined_type(fid) {
++            self.function_type_params = match self.combined_type(fid) {
+                 // The combined type may have type parameters of its own, which no
+                 // declaration has: they are read by identity.
+                 Some(_) => {
+@@ -1646,10 +1657,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 }
+                 None => self.type_params_of(fid),
+             };
+-            self.function_type_params = params
+-                .iter()
+-                .map(|&p| self.ctx.table.param(p).name)
+-                .collect();
+         }
+         self.this_param = recv;
+         if let Some((class, _)) = self.combined_type(fid) {
+@@ -2783,7 +2790,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                     return false;
+                 };
+                 if name.len() == 1
+-                    && (self.function_type_params.contains(&last_one.sym)
++                    && (self.function_type_index(last_one.sym).is_some()
+                         || self.local_type_index(last_one.sym).is_some()
+                         || self.class_params().contains(&last_one.sym))
+                     || self.core_type_name(name) == "FutureOr"
+diff --git a/crates/emit_native/src/lower/sdk_source.rs b/crates/emit_native/src/lower/sdk_source.rs
+index be0894c1f..fdd07de22 100644
+--- a/crates/emit_native/src/lower/sdk_source.rs
++++ b/crates/emit_native/src/lower/sdk_source.rs
+@@ -1068,7 +1068,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         if in_sdk
+             && !self.cast_by_class_only
+             && args.is_empty()
+-            && (self.function_type_params.contains(&last_one.sym)
++            && (self.function_type_index(last_one.sym).is_some()
+                 || self.local_type_index(last_one.sym).is_some()
+                 || self.class_params().contains(&last_one.sym))
+         {
+diff --git a/crates/types/src/inference/body.rs b/crates/types/src/inference/body.rs
+index c3a1da758..03ac67ece 100644
+--- a/crates/types/src/inference/body.rs
++++ b/crates/types/src/inference/body.rs
+@@ -501,6 +501,22 @@ impl Body {
+         }
+     }
+ 
++    /// What is promoted at this point.
++    pub fn promotions(&self) -> crate::resolved::EntryPromotions {
++        let promoted = |id: LocalId| self.flow.model(id).and_then(|m| m.chain.last().copied());
++        let locals = (self.locals.iter().enumerate())
++            .map(|(i, local)| (LocalId(i as u32), local.name))
++            .filter_map(|(id, name)| Some((id, name, promoted(id)?)))
++            .filter(|&(id, _, _)| !self.is_property(id))
++            .map(|(_, name, t)| (name, t))
++            .collect();
++        let properties = (self.fields.iter())
++            .filter(|((base, version, _), _)| *version == self.base_version(*base))
++            .filter_map(|(&(_, _, name), &id)| Some((name, promoted(id)?)))
++            .collect();
++        crate::resolved::EntryPromotions { locals, properties }
++    }
++
+     /// The write version of a property's base: the local's (its SSA node);
+     /// `this`, `super` and stable properties do not change.
+     pub fn base_version(&self, base: Base) -> u32 {
+diff --git a/crates/types/src/inference/functions.rs b/crates/types/src/inference/functions.rs
+index a8962499e..bcd621498 100644
+--- a/crates/types/src/inference/functions.rs
++++ b/crates/types/src/inference/functions.rs
+@@ -2886,6 +2886,14 @@ fn function_literal(
+         .collect();
+     cx.written_in_closure.extend(resolved);
+     cx.flow = flow_inside;
++    let known = cx.promotions();
++    let table = &mut inf.body_types.units[cx.unit.0 as usize].entry_promotions;
++    if known == Default::default() {
++        // A function inferred again, in another context.
++        table.remove(&fid);
++    } else {
++        table.insert(fid, known);
++    }
+     cx.push_scope();
+     // Type parameters of the function literal.
+     let mut tps: Vec<TypeParamId> = Vec::new();
+diff --git a/crates/types/src/resolved.rs b/crates/types/src/resolved.rs
+index eb364e0e7..146574d70 100644
+--- a/crates/types/src/resolved.rs
++++ b/crates/types/src/resolved.rs
+@@ -23,6 +23,15 @@ pub enum ExtensionSite {
+     Lexical,
+ }
+ 
++/// The promoted types of the variables and of the properties from outside a function
++/// where its code starts, in no particular order.
++#[derive(Debug, Clone, Default, PartialEq, Eq)]
++pub struct EntryPromotions {
++    pub locals: Vec<(SymbolId, TypeId)>,
++    /// By the name of the property, whatever its receiver.
++    pub properties: Vec<(SymbolId, TypeId)>,
++}
++
+ /// Reference to a class or extension member (function/method or field/variable).
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+ pub enum MemberRef {
+@@ -241,6 +250,9 @@ pub struct UnitBodyTypes {
+     /// of the promoted type instead of the `writeType` (the analyzer's rule;
+     /// the CFE uses the declared type).
+     pub promoted_contexts: std::collections::HashSet<ast::ExprId>,
++    /// What the code of a literal or local function knows when it starts, where it
++    /// knows something (`if (x is String) return () => x.length;`).
++    pub entry_promotions: std::collections::HashMap<ast::FunctionId, EntryPromotions>,
+     /// The `PatternField.element` of each object pattern field that found a
+     /// member, by the field's subpattern.
+     pub field_elements: std::collections::HashMap<ast::PatternId, Resolved>,
+@@ -310,6 +322,7 @@ impl UnitBodyTypes {
+             write_types: std::collections::HashMap::new(),
+             index_write_types: std::collections::HashMap::new(),
+             promoted_contexts: std::collections::HashSet::new(),
++            entry_promotions: std::collections::HashMap::new(),
+             field_elements: std::collections::HashMap::new(),
+             relational_operators: std::collections::HashMap::new(),
+             double_increments: std::collections::HashSet::new(),
+@@ -350,6 +363,7 @@ impl UnitBodyTypes {
+             && self.write_types.is_empty()
+             && self.index_write_types.is_empty()
+             && self.promoted_contexts.is_empty()
++            && self.entry_promotions.is_empty()
+             && self.field_elements.is_empty()
+             && self.relational_operators.is_empty()
+             && self.double_increments.is_empty()
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index 8c8f46eb4..b2255031a 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -183,6 +183,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N288 `switch` antigo depois de recarregar um enum com outra ordem | feito | Resultado errado sem aviso, na recarga: uma função que continuava viva depois da edição (guardada num campo, ou suspensa num `await`) escolhia o caso pelo índice do enum, que a edição tinha mudado. Código que pode ser recarregado agora compara a identidade do valor. O executável não muda. Teste `cli_a_removed_function_still_chooses_by_the_enum_value`. Issue #312. |
+ | N323 parâmetro opcional omitido num método sem implementação | feito | No executável e no JIT, `mock.m()`, com `String m([String n]);` abstrato e `mock` de uma classe só com `noSuchMethod`, lançava `TypeError`: o método que repassa a chamada conferia o `null` do parâmetro omitido contra `String`. Esse parâmetro aceita `null`, também no tipo de `mock.m`, como no CFE. Caso `corpus/native/1140`. |
+ | N283 campo que substitui um setter da superclasse não recebia a escrita | feito | No executável e no JIT, com `class B extends A { int x = 0; }` e um `set x` em `A`, `a.x = 42` num `A` que é um `B` chamava o setter de `A`: resultado errado sem aviso. A escrita por `this`, a composta e a de um campo vindo de mixin faziam o mesmo, e com um campo `late` a leitura seguinte lançava `LateInitializationError`. A busca dos destinos só via setters com corpo; agora, quando alguma classe guarda o nome num campo, a escrita vai pela tabela de métodos, como já ia a leitura. Caso `corpus/native/1034`. |
++| N359 Closure guardada lê o que capturou com o tipo novo | feito | Processo que para, na recarga: uma variável capturada que muda de tipo mantendo o nome, o lugar e a representação fazia a closure antiga rodar o corpo novo. O nome do corpo agora leva os tipos das capturas, dos testes em volta da função (`if (x is String) return () => x.length;`), do `this` de uma extensão, dos parâmetros, do resultado e dos limites. Vale também para função local chamada direto. O executável não muda. Teste `cli_closures_keep_the_types_of_what_they_captured`. Issue #476. |
+ | N188 tipo genérico sem argumentos dentro de um tipo | feito | Resultado errado sem aviso: `Box`, com `class Box<T extends num>`, valia `Box<dynamic>` dentro de um tipo de função, e um tipo de extensão sem argumentos em `is`, `as` e padrões também, em vez de usar o limite do parâmetro. Caso: `corpus/js` 840. |
+ | N190 tipo padrão de um limite em posição de parâmetro | feito | Resultado errado: com `class C<T extends void Function(T)>`, `C` valia `C<(dynamic) => void>`; o certo é `C<(Never) => void>`. A chamada dinâmica de função genérica sem argumentos de tipo usa o mesmo tipo padrão e confere o limite, com `TypeError`. Caso: `corpus/js` 841. |
+ | N257 tipo padrão num método de extensão guardado como valor | feito | Resultado errado sem aviso no executável e no JIT: com `void list<Y extends List<Z>>()` em `extension type T<Z>`, a chamada dinâmica de `T<int>(0).list` sem argumentos de tipo passava `List<int>`. O tipo padrão é o da declaração, em que `Z` vale `dynamic`: `List<dynamic>`, e `TypeError` quando o limite não o aceita. O mesmo nas extensões. Caso: `corpus/js` 964. |

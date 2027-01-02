@@ -1,0 +1,2817 @@
+diff --git a/corpus/native/955_values_far_apart_in_long_functions.dart b/corpus/native/955_values_far_apart_in_long_functions.dart
+new file mode 100644
+index 000000000..57d101852
+--- /dev/null
++++ b/corpus/native/955_values_far_apart_in_long_functions.dart
+@@ -0,0 +1,1604 @@
++// Functions of more than 400 blocks where values computed in one place are used
++// far from it: after hundreds of calls that may throw, in `catch` and `finally`, after
++// a suspension, and in loops (N248).
++import 'dart:async';
++
++class Box {
++  Box(this.n);
++  int n;
++  @override
++  String toString() => 'Box($n)';
++}
++
++int calls = 0;
++
++/// Throws at the step [at]; makes garbage, so a collection may come at any step.
++int step(int value, int k, int at) {
++  calls++;
++  if (k == at) throw StateError('step $k with $value');
++  final trash = [value, k, 'text $k'];
++  return (value * 31 + k + trash.length) & 0xffffff;
++}
++
++Future<int> later(int value, int k, int at) async {
++  if (k.isOdd) await null;
++  return step(value, k, at);
++}
++
++void plain(int at) {
++  final first = Box(at + 1), list = [at, 2, 3], name = 'run $at';
++  final box = Box(0), third = at / 3;
++  var s = at, odd = 0, half = 0.5;
++  try {
++    final inside = Box(at * 2), ratio = third + 1;
++    try {
++      s = step(s, 0, at);
++      if (s.isOdd) odd++;
++      s = step(s, 1, at);
++      if (s.isOdd) odd++;
++      s = step(s, 2, at);
++      if (s.isOdd) odd++;
++      s = step(s, 3, at);
++      if (s.isOdd) odd++;
++      s = step(s, 4, at);
++      if (s.isOdd) odd++;
++      s = step(s, 5, at);
++      if (s.isOdd) odd++;
++      final b5 = Box(s), d5 = s / 7;
++      s = step(s, 6, at);
++      if (s.isOdd) odd++;
++      s = step(s, 7, at);
++      if (s.isOdd) odd++;
++      s = step(s, 8, at);
++      if (s.isOdd) odd++;
++      s = step(s, 9, at);
++      if (s.isOdd) odd++;
++      s = step(s, 10, at);
++      if (s.isOdd) odd++;
++      s = step(s, 11, at);
++      if (s.isOdd) odd++;
++      s = step(s, 12, at);
++      if (s.isOdd) odd++;
++      s = step(s, 13, at);
++      if (s.isOdd) odd++;
++      s = step(s, 14, at);
++      if (s.isOdd) odd++;
++      s = step(s, 15, at);
++      if (s.isOdd) odd++;
++      s = step(s, 16, at);
++      if (s.isOdd) odd++;
++      s = step(s, 17, at);
++      if (s.isOdd) odd++;
++      s = step(s, 18, at);
++      if (s.isOdd) odd++;
++      s = step(s, 19, at);
++      if (s.isOdd) odd++;
++      s = step(s, 20, at);
++      if (s.isOdd) odd++;
++      for (var i = 0; i < list.length; i++) s ^= list[i] + first.n;
++      s = step(s, 21, at);
++      if (s.isOdd) odd++;
++      final b21 = Box(s), d21 = s / 7;
++      s = step(s, 22, at);
++      if (s.isOdd) odd++;
++      s = step(s, 23, at);
++      if (s.isOdd) odd++;
++      s = step(s, 24, at);
++      if (s.isOdd) odd++;
++      s = step(s, 25, at);
++      if (s.isOdd) odd++;
++      half += d5;
++      box.n += b5.n & 15;
++      s = step(s, 26, at);
++      if (s.isOdd) odd++;
++      s = step(s, 27, at);
++      if (s.isOdd) odd++;
++      s = step(s, 28, at);
++      if (s.isOdd) odd++;
++      s = step(s, 29, at);
++      if (s.isOdd) odd++;
++      s = step(s, 30, at);
++      if (s.isOdd) odd++;
++      s = step(s, 31, at);
++      if (s.isOdd) odd++;
++      s = step(s, 32, at);
++      if (s.isOdd) odd++;
++      s = step(s, 33, at);
++      if (s.isOdd) odd++;
++      s = step(s, 34, at);
++      if (s.isOdd) odd++;
++      s = step(s, 35, at);
++      if (s.isOdd) odd++;
++      s = step(s, 36, at);
++      if (s.isOdd) odd++;
++      s = step(s, 37, at);
++      if (s.isOdd) odd++;
++      final b37 = Box(s), d37 = s / 7;
++      s = step(s, 38, at);
++      if (s.isOdd) odd++;
++      s = step(s, 39, at);
++      if (s.isOdd) odd++;
++      s = step(s, 40, at);
++      if (s.isOdd) odd++;
++      s = step(s, 41, at);
++      if (s.isOdd) odd++;
++      half += d21;
++      box.n += b21.n & 15;
++      s = step(s, 42, at);
++      if (s.isOdd) odd++;
++      s = step(s, 43, at);
++      if (s.isOdd) odd++;
++      s = step(s, 44, at);
++      if (s.isOdd) odd++;
++      s = step(s, 45, at);
++      if (s.isOdd) odd++;
++      s = step(s, 46, at);
++      if (s.isOdd) odd++;
++      s = step(s, 47, at);
++      if (s.isOdd) odd++;
++      s = step(s, 48, at);
++      if (s.isOdd) odd++;
++      s = step(s, 49, at);
++      if (s.isOdd) odd++;
++      s = step(s, 50, at);
++      if (s.isOdd) odd++;
++      s = step(s, 51, at);
++      if (s.isOdd) odd++;
++      s = step(s, 52, at);
++      if (s.isOdd) odd++;
++      for (var i = 0; i < list.length; i++) s ^= list[i] + first.n;
++      s = step(s, 53, at);
++      if (s.isOdd) odd++;
++      final b53 = Box(s), d53 = s / 7;
++      s = step(s, 54, at);
++      if (s.isOdd) odd++;
++      s = step(s, 55, at);
++      if (s.isOdd) odd++;
++      s = step(s, 56, at);
++      if (s.isOdd) odd++;
++      s = step(s, 57, at);
++      if (s.isOdd) odd++;
++      half += d37;
++      box.n += b37.n & 15;
++      s = step(s, 58, at);
++      if (s.isOdd) odd++;
++      s = step(s, 59, at);
++      if (s.isOdd) odd++;
++      s = step(s, 60, at);
++      if (s.isOdd) odd++;
++      s = step(s, 61, at);
++      if (s.isOdd) odd++;
++      s = step(s, 62, at);
++      if (s.isOdd) odd++;
++      s = step(s, 63, at);
++      if (s.isOdd) odd++;
++      s = step(s, 64, at);
++      if (s.isOdd) odd++;
++      s = step(s, 65, at);
++      if (s.isOdd) odd++;
++      s = step(s, 66, at);
++      if (s.isOdd) odd++;
++      s = step(s, 67, at);
++      if (s.isOdd) odd++;
++      s = step(s, 68, at);
++      if (s.isOdd) odd++;
++      s = step(s, 69, at);
++      if (s.isOdd) odd++;
++      final b69 = Box(s), d69 = s / 7;
++      s = step(s, 70, at);
++      if (s.isOdd) odd++;
++      s = step(s, 71, at);
++      if (s.isOdd) odd++;
++      s = step(s, 72, at);
++      if (s.isOdd) odd++;
++      s = step(s, 73, at);
++      if (s.isOdd) odd++;
++      half += d53;
++      box.n += b53.n & 15;
++      s = step(s, 74, at);
++      if (s.isOdd) odd++;
++      s = step(s, 75, at);
++      if (s.isOdd) odd++;
++      s = step(s, 76, at);
++      if (s.isOdd) odd++;
++      s = step(s, 77, at);
++      if (s.isOdd) odd++;
++      s = step(s, 78, at);
++      if (s.isOdd) odd++;
++      s = step(s, 79, at);
++      if (s.isOdd) odd++;
++      s = step(s, 80, at);
++      if (s.isOdd) odd++;
++      s = step(s, 81, at);
++      if (s.isOdd) odd++;
++      s = step(s, 82, at);
++      if (s.isOdd) odd++;
++      s = step(s, 83, at);
++      if (s.isOdd) odd++;
++      s = step(s, 84, at);
++      if (s.isOdd) odd++;
++      for (var i = 0; i < list.length; i++) s ^= list[i] + first.n;
++      s = step(s, 85, at);
++      if (s.isOdd) odd++;
++      final b85 = Box(s), d85 = s / 7;
++      s = step(s, 86, at);
++      if (s.isOdd) odd++;
++      s = step(s, 87, at);
++      if (s.isOdd) odd++;
++      s = step(s, 88, at);
++      if (s.isOdd) odd++;
++      s = step(s, 89, at);
++      if (s.isOdd) odd++;
++      half += d69;
++      box.n += b69.n & 15;
++      s = step(s, 90, at);
++      if (s.isOdd) odd++;
++      s = step(s, 91, at);
++      if (s.isOdd) odd++;
++      s = step(s, 92, at);
++      if (s.isOdd) odd++;
++      s = step(s, 93, at);
++      if (s.isOdd) odd++;
++      s = step(s, 94, at);
++      if (s.isOdd) odd++;
++      s = step(s, 95, at);
++      if (s.isOdd) odd++;
++      s = step(s, 96, at);
++      if (s.isOdd) odd++;
++      s = step(s, 97, at);
++      if (s.isOdd) odd++;
++      s = step(s, 98, at);
++      if (s.isOdd) odd++;
++      s = step(s, 99, at);
++      if (s.isOdd) odd++;
++      s = step(s, 100, at);
++      if (s.isOdd) odd++;
++      s = step(s, 101, at);
++      if (s.isOdd) odd++;
++      final b101 = Box(s), d101 = s / 7;
++      s = step(s, 102, at);
++      if (s.isOdd) odd++;
++      s = step(s, 103, at);
++      if (s.isOdd) odd++;
++      s = step(s, 104, at);
++      if (s.isOdd) odd++;
++      s = step(s, 105, at);
++      if (s.isOdd) odd++;
++      half += d85;
++      box.n += b85.n & 15;
++      s = step(s, 106, at);
++      if (s.isOdd) odd++;
++      s = step(s, 107, at);
++      if (s.isOdd) odd++;
++      s = step(s, 108, at);
++      if (s.isOdd) odd++;
++      s = step(s, 109, at);
++      if (s.isOdd) odd++;
++      s = step(s, 110, at);
++      if (s.isOdd) odd++;
++      s = step(s, 111, at);
++      if (s.isOdd) odd++;
++      s = step(s, 112, at);
++      if (s.isOdd) odd++;
++      s = step(s, 113, at);
++      if (s.isOdd) odd++;
++      s = step(s, 114, at);
++      if (s.isOdd) odd++;
++      s = step(s, 115, at);
++      if (s.isOdd) odd++;
++      s = step(s, 116, at);
++      if (s.isOdd) odd++;
++      for (var i = 0; i < list.length; i++) s ^= list[i] + first.n;
++      s = step(s, 117, at);
++      if (s.isOdd) odd++;
++      final b117 = Box(s), d117 = s / 7;
++      s = step(s, 118, at);
++      if (s.isOdd) odd++;
++      s = step(s, 119, at);
++      if (s.isOdd) odd++;
++      s = step(s, 120, at);
++      if (s.isOdd) odd++;
++      s = step(s, 121, at);
++      if (s.isOdd) odd++;
++      half += d101;
++      box.n += b101.n & 15;
++      s = step(s, 122, at);
++      if (s.isOdd) odd++;
++      s = step(s, 123, at);
++      if (s.isOdd) odd++;
++      s = step(s, 124, at);
++      if (s.isOdd) odd++;
++      s = step(s, 125, at);
++      if (s.isOdd) odd++;
++      s = step(s, 126, at);
++      if (s.isOdd) odd++;
++      s = step(s, 127, at);
++      if (s.isOdd) odd++;
++      s = step(s, 128, at);
++      if (s.isOdd) odd++;
++      s = step(s, 129, at);
++      if (s.isOdd) odd++;
++      print('end $inside $ratio $s');
++    } on StateError catch (e, trace) {
++      s = step(s, -1, at);
++      print('caught ${e.message} $first $inside $ratio $s $odd $half $box $list ${trace.toString().isEmpty}');
++      if (at == 77) rethrow;
++    } finally {
++      print('finally $first $inside $third $name $odd $half');
++    }
++    print('after $name $first $box $third $half');
++  } catch (e) {
++    print('outer $e $first $third $name $list $s $odd $half $box');
++  }
++}
++
++Future<String> waits(int at) async {
++  final first = Box(at + 1), list = [at, 2, 3], name = 'run $at';
++  final box = Box(0), third = at / 3;
++  var s = at, odd = 0, half = 0.5;
++  try {
++    final inside = Box(at * 2), ratio = third + 1;
++    try {
++      s = step(s, 0, at);
++      if (s.isOdd) odd++;
++      s = step(s, 1, at);
++      if (s.isOdd) odd++;
++      s = step(s, 2, at);
++      if (s.isOdd) odd++;
++      s = step(s, 3, at);
++      if (s.isOdd) odd++;
++      s = await later(s, 4, at);
++      if (s.isOdd) odd++;
++      s = step(s, 5, at);
++      if (s.isOdd) odd++;
++      final b5 = Box(s), d5 = s / 7;
++      s = step(s, 6, at);
++      if (s.isOdd) odd++;
++      s = step(s, 7, at);
++      if (s.isOdd) odd++;
++      s = step(s, 8, at);
++      if (s.isOdd) odd++;
++      s = step(s, 9, at);
++      if (s.isOdd) odd++;
++      s = step(s, 10, at);
++      if (s.isOdd) odd++;
++      s = step(s, 11, at);
++      if (s.isOdd) odd++;
++      s = step(s, 12, at);
++      if (s.isOdd) odd++;
++      s = await later(s, 13, at);
++      if (s.isOdd) odd++;
++      s = step(s, 14, at);
++      if (s.isOdd) odd++;
++      s = step(s, 15, at);
++      if (s.isOdd) odd++;
++      s = step(s, 16, at);
++      if (s.isOdd) odd++;
++      s = step(s, 17, at);
++      if (s.isOdd) odd++;
++      s = step(s, 18, at);
++      if (s.isOdd) odd++;
++      s = step(s, 19, at);
++      if (s.isOdd) odd++;
++      s = step(s, 20, at);
++      if (s.isOdd) odd++;
++      for (var i = 0; i < list.length; i++) s ^= list[i] + first.n;
++      s = step(s, 21, at);
++      if (s.isOdd) odd++;
++      final b21 = Box(s), d21 = s / 7;
++      s = await later(s, 22, at);
++      if (s.isOdd) odd++;
++      s = step(s, 23, at);
++      if (s.isOdd) odd++;
++      s = step(s, 24, at);
++      if (s.isOdd) odd++;
++      s = step(s, 25, at);
++      if (s.isOdd) odd++;
++      half += d5;
++      box.n += b5.n & 15;
++      s = step(s, 26, at);
++      if (s.isOdd) odd++;
++      s = step(s, 27, at);
++      if (s.isOdd) odd++;
++      s = step(s, 28, at);
++      if (s.isOdd) odd++;
++      s = step(s, 29, at);
++      if (s.isOdd) odd++;
++      s = step(s, 30, at);
++      if (s.isOdd) odd++;
++      s = await later(s, 31, at);
++      if (s.isOdd) odd++;
++      s = step(s, 32, at);
++      if (s.isOdd) odd++;
++      s = step(s, 33, at);
++      if (s.isOdd) odd++;
++      s = step(s, 34, at);
++      if (s.isOdd) odd++;
++      s = step(s, 35, at);
++      if (s.isOdd) odd++;
++      s = step(s, 36, at);
++      if (s.isOdd) odd++;
++      s = step(s, 37, at);
++      if (s.isOdd) odd++;
++      final b37 = Box(s), d37 = s / 7;
++      s = step(s, 38, at);
++      if (s.isOdd) odd++;
++      s = step(s, 39, at);
++      if (s.isOdd) odd++;
++      s = await later(s, 40, at);
++      if (s.isOdd) odd++;
++      s = step(s, 41, at);
++      if (s.isOdd) odd++;
++      half += d21;
++      box.n += b21.n & 15;
++      s = step(s, 42, at);
++      if (s.isOdd) odd++;
++      s = step(s, 43, at);
++      if (s.isOdd) odd++;
++      s = step(s, 44, at);
++      if (s.isOdd) odd++;
++      s = step(s, 45, at);
++      if (s.isOdd) odd++;
++      s = step(s, 46, at);
++      if (s.isOdd) odd++;
++      s = step(s, 47, at);
++      if (s.isOdd) odd++;
++      s = step(s, 48, at);
++      if (s.isOdd) odd++;
++      s = await later(s, 49, at);
++      if (s.isOdd) odd++;
++      s = step(s, 50, at);
++      if (s.isOdd) odd++;
++      s = step(s, 51, at);
++      if (s.isOdd) odd++;
++      s = step(s, 52, at);
++      if (s.isOdd) odd++;
++      for (var i = 0; i < list.length; i++) s ^= list[i] + first.n;
++      s = step(s, 53, at);
++      if (s.isOdd) odd++;
++      final b53 = Box(s), d53 = s / 7;
++      s = step(s, 54, at);
++      if (s.isOdd) odd++;
++      s = step(s, 55, at);
++      if (s.isOdd) odd++;
++      s = step(s, 56, at);
++      if (s.isOdd) odd++;
++      s = step(s, 57, at);
++      if (s.isOdd) odd++;
++      half += d37;
++      box.n += b37.n & 15;
++      s = await later(s, 58, at);
++      if (s.isOdd) odd++;
++      s = step(s, 59, at);
++      if (s.isOdd) odd++;
++      s = step(s, 60, at);
++      if (s.isOdd) odd++;
++      s = step(s, 61, at);
++      if (s.isOdd) odd++;
++      s = step(s, 62, at);
++      if (s.isOdd) odd++;
++      s = step(s, 63, at);
++      if (s.isOdd) odd++;
++      s = step(s, 64, at);
++      if (s.isOdd) odd++;
++      s = step(s, 65, at);
++      if (s.isOdd) odd++;
++      s = step(s, 66, at);
++      if (s.isOdd) odd++;
++      s = await later(s, 67, at);
++      if (s.isOdd) odd++;
++      s = step(s, 68, at);
++      if (s.isOdd) odd++;
++      s = step(s, 69, at);
++      if (s.isOdd) odd++;
++      final b69 = Box(s), d69 = s / 7;
++      s = step(s, 70, at);
++      if (s.isOdd) odd++;
++      s = step(s, 71, at);
++      if (s.isOdd) odd++;
++      s = step(s, 72, at);
++      if (s.isOdd) odd++;
++      s = step(s, 73, at);
++      if (s.isOdd) odd++;
++      half += d53;
++      box.n += b53.n & 15;
++      s = step(s, 74, at);
++      if (s.isOdd) odd++;
++      s = step(s, 75, at);
++      if (s.isOdd) odd++;
++      s = await later(s, 76, at);
++      if (s.isOdd) odd++;
++      s = step(s, 77, at);
++      if (s.isOdd) odd++;
++      s = step(s, 78, at);
++      if (s.isOdd) odd++;
++      s = step(s, 79, at);
++      if (s.isOdd) odd++;
++      s = step(s, 80, at);
++      if (s.isOdd) odd++;
++      s = step(s, 81, at);
++      if (s.isOdd) odd++;
++      s = step(s, 82, at);
++      if (s.isOdd) odd++;
++      s = step(s, 83, at);
++      if (s.isOdd) odd++;
++      s = step(s, 84, at);
++      if (s.isOdd) odd++;
++      for (var i = 0; i < list.length; i++) s ^= list[i] + first.n;
++      s = await later(s, 85, at);
++      if (s.isOdd) odd++;
++      final b85 = Box(s), d85 = s / 7;
++      s = step(s, 86, at);
++      if (s.isOdd) odd++;
++      s = step(s, 87, at);
++      if (s.isOdd) odd++;
++      s = step(s, 88, at);
++      if (s.isOdd) odd++;
++      s = step(s, 89, at);
++      if (s.isOdd) odd++;
++      half += d69;
++      box.n += b69.n & 15;
++      s = step(s, 90, at);
++      if (s.isOdd) odd++;
++      s = step(s, 91, at);
++      if (s.isOdd) odd++;
++      s = step(s, 92, at);
++      if (s.isOdd) odd++;
++      s = step(s, 93, at);
++      if (s.isOdd) odd++;
++      s = await later(s, 94, at);
++      if (s.isOdd) odd++;
++      s = step(s, 95, at);
++      if (s.isOdd) odd++;
++      s = step(s, 96, at);
++      if (s.isOdd) odd++;
++      s = step(s, 97, at);
++      if (s.isOdd) odd++;
++      s = step(s, 98, at);
++      if (s.isOdd) odd++;
++      s = step(s, 99, at);
++      if (s.isOdd) odd++;
++      s = step(s, 100, at);
++      if (s.isOdd) odd++;
++      s = step(s, 101, at);
++      if (s.isOdd) odd++;
++      final b101 = Box(s), d101 = s / 7;
++      s = step(s, 102, at);
++      if (s.isOdd) odd++;
++      s = await later(s, 103, at);
++      if (s.isOdd) odd++;
++      s = step(s, 104, at);
++      if (s.isOdd) odd++;
++      s = step(s, 105, at);
++      if (s.isOdd) odd++;
++      half += d85;
++      box.n += b85.n & 15;
++      s = step(s, 106, at);
++      if (s.isOdd) odd++;
++      s = step(s, 107, at);
++      if (s.isOdd) odd++;
++      s = step(s, 108, at);
++      if (s.isOdd) odd++;
++      s = step(s, 109, at);
++      if (s.isOdd) odd++;
++      s = step(s, 110, at);
++      if (s.isOdd) odd++;
++      s = step(s, 111, at);
++      if (s.isOdd) odd++;
++      s = await later(s, 112, at);
++      if (s.isOdd) odd++;
++      s = step(s, 113, at);
++      if (s.isOdd) odd++;
++      s = step(s, 114, at);
++      if (s.isOdd) odd++;
++      s = step(s, 115, at);
++      if (s.isOdd) odd++;
++      s = step(s, 116, at);
++      if (s.isOdd) odd++;
++      for (var i = 0; i < list.length; i++) s ^= list[i] + first.n;
++      s = step(s, 117, at);
++      if (s.isOdd) odd++;
++      final b117 = Box(s), d117 = s / 7;
++      s = step(s, 118, at);
++      if (s.isOdd) odd++;
++      s = step(s, 119, at);
++      if (s.isOdd) odd++;
++      s = step(s, 120, at);
++      if (s.isOdd) odd++;
++      s = await later(s, 121, at);
++      if (s.isOdd) odd++;
++      half += d101;
++      box.n += b101.n & 15;
++      s = step(s, 122, at);
++      if (s.isOdd) odd++;
++      s = step(s, 123, at);
++      if (s.isOdd) odd++;
++      s = step(s, 124, at);
++      if (s.isOdd) odd++;
++      s = step(s, 125, at);
++      if (s.isOdd) odd++;
++      s = step(s, 126, at);
++      if (s.isOdd) odd++;
++      s = step(s, 127, at);
++      if (s.isOdd) odd++;
++      s = step(s, 128, at);
++      if (s.isOdd) odd++;
++      s = step(s, 129, at);
++      if (s.isOdd) odd++;
++      print('end $inside $ratio $s');
++    } on StateError catch (e, trace) {
++      s = await later(s, -1, at);
++      print('caught ${e.message} $first $inside $ratio $s $odd $half $box $list ${trace.toString().isEmpty}');
++      if (at == 77) rethrow;
++    } finally {
++      print('finally $first $inside $third $name $odd $half');
++    }
++    print('after $name $first $box $third $half');
++  } catch (e) {
++    print('outer $e $first $third $name $list $s $odd $half $box');
++  }
++  await null;
++  return '$name $first $third $s';
++}
++
++Iterable<String> gives(int at) sync* {
++  final first = Box(at + 1), list = [at, 2, 3], name = 'run $at';
++  final box = Box(0), third = at / 3;
++  var s = at, odd = 0, half = 0.5;
++  try {
++    final inside = Box(at * 2), ratio = third + 1;
++    try {
++      s = step(s, 0, at);
++      if (s.isOdd) odd++;
++      s = step(s, 1, at);
++      if (s.isOdd) odd++;
++      s = step(s, 2, at);
++      if (s.isOdd) odd++;
++      s = step(s, 3, at);
++      if (s.isOdd) odd++;
++      s = step(s, 4, at);
++      if (s.isOdd) odd++;
++      s = step(s, 5, at);
++      if (s.isOdd) odd++;
++      final b5 = Box(s), d5 = s / 7;
++      s = step(s, 6, at);
++      if (s.isOdd) odd++;
++      s = step(s, 7, at);
++      if (s.isOdd) odd++;
++      s = step(s, 8, at);
++      if (s.isOdd) odd++;
++      s = step(s, 9, at);
++      if (s.isOdd) odd++;
++      s = step(s, 10, at);
++      if (s.isOdd) odd++;
++      s = step(s, 11, at);
++      if (s.isOdd) odd++;
++      s = step(s, 12, at);
++      if (s.isOdd) odd++;
++      s = step(s, 13, at);
++      if (s.isOdd) odd++;
++      s = step(s, 14, at);
++      if (s.isOdd) odd++;
++      s = step(s, 15, at);
++      if (s.isOdd) odd++;
++      s = step(s, 16, at);
++      if (s.isOdd) odd++;
++      s = step(s, 17, at);
++      if (s.isOdd) odd++;
++      s = step(s, 18, at);
++      if (s.isOdd) odd++;
++      s = step(s, 19, at);
++      if (s.isOdd) odd++;
++      s = step(s, 20, at);
++      if (s.isOdd) odd++;
++      for (var i = 0; i < list.length; i++) s ^= list[i] + first.n;
++      s = step(s, 21, at);
++      if (s.isOdd) odd++;
++      final b21 = Box(s), d21 = s / 7;
++      s = step(s, 22, at);
++      if (s.isOdd) odd++;
++      s = step(s, 23, at);
++      if (s.isOdd) odd++;
++      s = step(s, 24, at);
++      if (s.isOdd) odd++;
++      s = step(s, 25, at);
++      if (s.isOdd) odd++;
++      half += d5;
++      box.n += b5.n & 15;
++      yield '25 $name $s';
++      s = step(s, 26, at);
++      if (s.isOdd) odd++;
++      s = step(s, 27, at);
++      if (s.isOdd) odd++;
++      s = step(s, 28, at);
++      if (s.isOdd) odd++;
++      s = step(s, 29, at);
++      if (s.isOdd) odd++;
++      s = step(s, 30, at);
++      if (s.isOdd) odd++;
++      s = step(s, 31, at);
++      if (s.isOdd) odd++;
++      s = step(s, 32, at);
++      if (s.isOdd) odd++;
++      s = step(s, 33, at);
++      if (s.isOdd) odd++;
++      s = step(s, 34, at);
++      if (s.isOdd) odd++;
++      s = step(s, 35, at);
++      if (s.isOdd) odd++;
++      s = step(s, 36, at);
++      if (s.isOdd) odd++;
++      s = step(s, 37, at);
++      if (s.isOdd) odd++;
++      final b37 = Box(s), d37 = s / 7;
++      s = step(s, 38, at);
++      if (s.isOdd) odd++;
++      s = step(s, 39, at);
++      if (s.isOdd) odd++;
++      s = step(s, 40, at);
++      if (s.isOdd) odd++;
++      s = step(s, 41, at);
++      if (s.isOdd) odd++;
++      half += d21;
++      box.n += b21.n & 15;
++      s = step(s, 42, at);
++      if (s.isOdd) odd++;
++      s = step(s, 43, at);
++      if (s.isOdd) odd++;
++      s = step(s, 44, at);
++      if (s.isOdd) odd++;
++      s = step(s, 45, at);
++      if (s.isOdd) odd++;
++      s = step(s, 46, at);
++      if (s.isOdd) odd++;
++      s = step(s, 47, at);
++      if (s.isOdd) odd++;
++      s = step(s, 48, at);
++      if (s.isOdd) odd++;
++      s = step(s, 49, at);
++      if (s.isOdd) odd++;
++      s = step(s, 50, at);
++      if (s.isOdd) odd++;
++      s = step(s, 51, at);
++      if (s.isOdd) odd++;
++      s = step(s, 52, at);
++      if (s.isOdd) odd++;
++      for (var i = 0; i < list.length; i++) s ^= list[i] + first.n;
++      s = step(s, 53, at);
++      if (s.isOdd) odd++;
++      final b53 = Box(s), d53 = s / 7;
++      s = step(s, 54, at);
++      if (s.isOdd) odd++;
++      s = step(s, 55, at);
++      if (s.isOdd) odd++;
++      s = step(s, 56, at);
++      if (s.isOdd) odd++;
++      s = step(s, 57, at);
++      if (s.isOdd) odd++;
++      half += d37;
++      box.n += b37.n & 15;
++      yield '57 $name $s';
++      s = step(s, 58, at);
++      if (s.isOdd) odd++;
++      s = step(s, 59, at);
++      if (s.isOdd) odd++;
++      s = step(s, 60, at);
++      if (s.isOdd) odd++;
++      s = step(s, 61, at);
++      if (s.isOdd) odd++;
++      s = step(s, 62, at);
++      if (s.isOdd) odd++;
++      s = step(s, 63, at);
++      if (s.isOdd) odd++;
++      s = step(s, 64, at);
++      if (s.isOdd) odd++;
++      s = step(s, 65, at);
++      if (s.isOdd) odd++;
++      s = step(s, 66, at);
++      if (s.isOdd) odd++;
++      s = step(s, 67, at);
++      if (s.isOdd) odd++;
++      s = step(s, 68, at);
++      if (s.isOdd) odd++;
++      s = step(s, 69, at);
++      if (s.isOdd) odd++;
++      final b69 = Box(s), d69 = s / 7;
++      s = step(s, 70, at);
++      if (s.isOdd) odd++;
++      s = step(s, 71, at);
++      if (s.isOdd) odd++;
++      s = step(s, 72, at);
++      if (s.isOdd) odd++;
++      s = step(s, 73, at);
++      if (s.isOdd) odd++;
++      half += d53;
++      box.n += b53.n & 15;
++      s = step(s, 74, at);
++      if (s.isOdd) odd++;
++      s = step(s, 75, at);
++      if (s.isOdd) odd++;
++      s = step(s, 76, at);
++      if (s.isOdd) odd++;
++      s = step(s, 77, at);
++      if (s.isOdd) odd++;
++      s = step(s, 78, at);
++      if (s.isOdd) odd++;
++      s = step(s, 79, at);
++      if (s.isOdd) odd++;
++      s = step(s, 80, at);
++      if (s.isOdd) odd++;
++      s = step(s, 81, at);
++      if (s.isOdd) odd++;
++      s = step(s, 82, at);
++      if (s.isOdd) odd++;
++      s = step(s, 83, at);
++      if (s.isOdd) odd++;
++      s = step(s, 84, at);
++      if (s.isOdd) odd++;
++      for (var i = 0; i < list.length; i++) s ^= list[i] + first.n;
++      s = step(s, 85, at);
++      if (s.isOdd) odd++;
++      final b85 = Box(s), d85 = s / 7;
++      s = step(s, 86, at);
++      if (s.isOdd) odd++;
++      s = step(s, 87, at);
++      if (s.isOdd) odd++;
++      s = step(s, 88, at);
++      if (s.isOdd) odd++;
++      s = step(s, 89, at);
++      if (s.isOdd) odd++;
++      half += d69;
++      box.n += b69.n & 15;
++      yield '89 $name $s';
++      s = step(s, 90, at);
++      if (s.isOdd) odd++;
++      s = step(s, 91, at);
++      if (s.isOdd) odd++;
++      s = step(s, 92, at);
++      if (s.isOdd) odd++;
++      s = step(s, 93, at);
++      if (s.isOdd) odd++;
++      s = step(s, 94, at);
++      if (s.isOdd) odd++;
++      s = step(s, 95, at);
++      if (s.isOdd) odd++;
++      s = step(s, 96, at);
++      if (s.isOdd) odd++;
++      s = step(s, 97, at);
++      if (s.isOdd) odd++;
++      s = step(s, 98, at);
++      if (s.isOdd) odd++;
++      s = step(s, 99, at);
++      if (s.isOdd) odd++;
++      s = step(s, 100, at);
++      if (s.isOdd) odd++;
++      s = step(s, 101, at);
++      if (s.isOdd) odd++;
++      final b101 = Box(s), d101 = s / 7;
++      s = step(s, 102, at);
++      if (s.isOdd) odd++;
++      s = step(s, 103, at);
++      if (s.isOdd) odd++;
++      s = step(s, 104, at);
++      if (s.isOdd) odd++;
++      s = step(s, 105, at);
++      if (s.isOdd) odd++;
++      half += d85;
++      box.n += b85.n & 15;
++      s = step(s, 106, at);
++      if (s.isOdd) odd++;
++      s = step(s, 107, at);
++      if (s.isOdd) odd++;
++      s = step(s, 108, at);
++      if (s.isOdd) odd++;
++      s = step(s, 109, at);
++      if (s.isOdd) odd++;
++      s = step(s, 110, at);
++      if (s.isOdd) odd++;
++      s = step(s, 111, at);
++      if (s.isOdd) odd++;
++      s = step(s, 112, at);
++      if (s.isOdd) odd++;
++      s = step(s, 113, at);
++      if (s.isOdd) odd++;
++      s = step(s, 114, at);
++      if (s.isOdd) odd++;
++      s = step(s, 115, at);
++      if (s.isOdd) odd++;
++      s = step(s, 116, at);
++      if (s.isOdd) odd++;
++      for (var i = 0; i < list.length; i++) s ^= list[i] + first.n;
++      s = step(s, 117, at);
++      if (s.isOdd) odd++;
++      final b117 = Box(s), d117 = s / 7;
++      s = step(s, 118, at);
++      if (s.isOdd) odd++;
++      s = step(s, 119, at);
++      if (s.isOdd) odd++;
++      s = step(s, 120, at);
++      if (s.isOdd) odd++;
++      s = step(s, 121, at);
++      if (s.isOdd) odd++;
++      half += d101;
++      box.n += b101.n & 15;
++      yield '121 $name $s';
++      s = step(s, 122, at);
++      if (s.isOdd) odd++;
++      s = step(s, 123, at);
++      if (s.isOdd) odd++;
++      s = step(s, 124, at);
++      if (s.isOdd) odd++;
++      s = step(s, 125, at);
++      if (s.isOdd) odd++;
++      s = step(s, 126, at);
++      if (s.isOdd) odd++;
++      s = step(s, 127, at);
++      if (s.isOdd) odd++;
++      s = step(s, 128, at);
++      if (s.isOdd) odd++;
++      s = step(s, 129, at);
++      if (s.isOdd) odd++;
++      yield 'end $inside $ratio $s';
++    } on StateError catch (e, trace) {
++      s = step(s, -1, at);
++      yield 'caught ${e.message} $first $inside $ratio $s $odd $half $box $list ${trace.toString().isEmpty}';
++      if (at == 77) rethrow;
++    } finally {
++      yield 'finally $first $inside $third $name $odd $half';
++    }
++    yield 'after $name $first $box $third $half';
++  } catch (e) {
++    yield 'outer $e $first $third $name $list $s $odd $half $box';
++  }
++  yield 'done $name $first';
++}
++
++Stream<String> sends(int at) async* {
++  final first = Box(at + 1), list = [at, 2, 3], name = 'run $at';
++  final box = Box(0), third = at / 3;
++  var s = at, odd = 0, half = 0.5;
++  try {
++    final inside = Box(at * 2), ratio = third + 1;
++    try {
++      s = step(s, 0, at);
++      if (s.isOdd) odd++;
++      s = step(s, 1, at);
++      if (s.isOdd) odd++;
++      s = step(s, 2, at);
++      if (s.isOdd) odd++;
++      s = step(s, 3, at);
++      if (s.isOdd) odd++;
++      s = await later(s, 4, at);
++      if (s.isOdd) odd++;
++      s = step(s, 5, at);
++      if (s.isOdd) odd++;
++      final b5 = Box(s), d5 = s / 7;
++      s = step(s, 6, at);
++      if (s.isOdd) odd++;
++      s = step(s, 7, at);
++      if (s.isOdd) odd++;
++      s = step(s, 8, at);
++      if (s.isOdd) odd++;
++      s = step(s, 9, at);
++      if (s.isOdd) odd++;
++      s = step(s, 10, at);
++      if (s.isOdd) odd++;
++      s = step(s, 11, at);
++      if (s.isOdd) odd++;
++      s = step(s, 12, at);
++      if (s.isOdd) odd++;
++      s = await later(s, 13, at);
++      if (s.isOdd) odd++;
++      s = step(s, 14, at);
++      if (s.isOdd) odd++;
++      s = step(s, 15, at);
++      if (s.isOdd) odd++;
++      s = step(s, 16, at);
++      if (s.isOdd) odd++;
++      s = step(s, 17, at);
++      if (s.isOdd) odd++;
++      s = step(s, 18, at);
++      if (s.isOdd) odd++;
++      s = step(s, 19, at);
++      if (s.isOdd) odd++;
++      s = step(s, 20, at);
++      if (s.isOdd) odd++;
++      for (var i = 0; i < list.length; i++) s ^= list[i] + first.n;
++      s = step(s, 21, at);
++      if (s.isOdd) odd++;
++      final b21 = Box(s), d21 = s / 7;
++      s = await later(s, 22, at);
++      if (s.isOdd) odd++;
++      s = step(s, 23, at);
++      if (s.isOdd) odd++;
++      s = step(s, 24, at);
++      if (s.isOdd) odd++;
++      s = step(s, 25, at);
++      if (s.isOdd) odd++;
++      half += d5;
++      box.n += b5.n & 15;
++      yield '25 $name $s';
++      s = step(s, 26, at);
++      if (s.isOdd) odd++;
++      s = step(s, 27, at);
++      if (s.isOdd) odd++;
++      s = step(s, 28, at);
++      if (s.isOdd) odd++;
++      s = step(s, 29, at);
++      if (s.isOdd) odd++;
++      s = step(s, 30, at);
++      if (s.isOdd) odd++;
++      s = await later(s, 31, at);
++      if (s.isOdd) odd++;
++      s = step(s, 32, at);
++      if (s.isOdd) odd++;
++      s = step(s, 33, at);
++      if (s.isOdd) odd++;
++      s = step(s, 34, at);
++      if (s.isOdd) odd++;
++      s = step(s, 35, at);
++      if (s.isOdd) odd++;
++      s = step(s, 36, at);
++      if (s.isOdd) odd++;
++      s = step(s, 37, at);
++      if (s.isOdd) odd++;
++      final b37 = Box(s), d37 = s / 7;
++      s = step(s, 38, at);
++      if (s.isOdd) odd++;
++      s = step(s, 39, at);
++      if (s.isOdd) odd++;
++      s = await later(s, 40, at);
++      if (s.isOdd) odd++;
++      s = step(s, 41, at);
++      if (s.isOdd) odd++;
++      half += d21;
++      box.n += b21.n & 15;
++      s = step(s, 42, at);
++      if (s.isOdd) odd++;
++      s = step(s, 43, at);
++      if (s.isOdd) odd++;
++      s = step(s, 44, at);
++      if (s.isOdd) odd++;
++      s = step(s, 45, at);
++      if (s.isOdd) odd++;
++      s = step(s, 46, at);
++      if (s.isOdd) odd++;
++      s = step(s, 47, at);
++      if (s.isOdd) odd++;
++      s = step(s, 48, at);
++      if (s.isOdd) odd++;
++      s = await later(s, 49, at);
++      if (s.isOdd) odd++;
++      s = step(s, 50, at);
++      if (s.isOdd) odd++;
++      s = step(s, 51, at);
++      if (s.isOdd) odd++;
++      s = step(s, 52, at);
++      if (s.isOdd) odd++;
++      for (var i = 0; i < list.length; i++) s ^= list[i] + first.n;
++      s = step(s, 53, at);
++      if (s.isOdd) odd++;
++      final b53 = Box(s), d53 = s / 7;
++      s = step(s, 54, at);
++      if (s.isOdd) odd++;
++      s = step(s, 55, at);
++      if (s.isOdd) odd++;
++      s = step(s, 56, at);
++      if (s.isOdd) odd++;
++      s = step(s, 57, at);
++      if (s.isOdd) odd++;
++      half += d37;
++      box.n += b37.n & 15;
++      yield '57 $name $s';
++      s = await later(s, 58, at);
++      if (s.isOdd) odd++;
++      s = step(s, 59, at);
++      if (s.isOdd) odd++;
++      s = step(s, 60, at);
++      if (s.isOdd) odd++;
++      s = step(s, 61, at);
++      if (s.isOdd) odd++;
++      s = step(s, 62, at);
++      if (s.isOdd) odd++;
++      s = step(s, 63, at);
++      if (s.isOdd) odd++;
++      s = step(s, 64, at);
++      if (s.isOdd) odd++;
++      s = step(s, 65, at);
++      if (s.isOdd) odd++;
++      s = step(s, 66, at);
++      if (s.isOdd) odd++;
++      s = await later(s, 67, at);
++      if (s.isOdd) odd++;
++      s = step(s, 68, at);
++      if (s.isOdd) odd++;
++      s = step(s, 69, at);
++      if (s.isOdd) odd++;
++      final b69 = Box(s), d69 = s / 7;
++      s = step(s, 70, at);
++      if (s.isOdd) odd++;
++      s = step(s, 71, at);
++      if (s.isOdd) odd++;
++      s = step(s, 72, at);
++      if (s.isOdd) odd++;
++      s = step(s, 73, at);
++      if (s.isOdd) odd++;
++      half += d53;
++      box.n += b53.n & 15;
++      s = step(s, 74, at);
++      if (s.isOdd) odd++;
++      s = step(s, 75, at);
++      if (s.isOdd) odd++;
++      s = await later(s, 76, at);
++      if (s.isOdd) odd++;
++      s = step(s, 77, at);
++      if (s.isOdd) odd++;
++      s = step(s, 78, at);
++      if (s.isOdd) odd++;
++      s = step(s, 79, at);
++      if (s.isOdd) odd++;
++      s = step(s, 80, at);
++      if (s.isOdd) odd++;
++      s = step(s, 81, at);
++      if (s.isOdd) odd++;
++      s = step(s, 82, at);
++      if (s.isOdd) odd++;
++      s = step(s, 83, at);
++      if (s.isOdd) odd++;
++      s = step(s, 84, at);
++      if (s.isOdd) odd++;
++      for (var i = 0; i < list.length; i++) s ^= list[i] + first.n;
++      s = await later(s, 85, at);
++      if (s.isOdd) odd++;
++      final b85 = Box(s), d85 = s / 7;
++      s = step(s, 86, at);
++      if (s.isOdd) odd++;
++      s = step(s, 87, at);
++      if (s.isOdd) odd++;
++      s = step(s, 88, at);
++      if (s.isOdd) odd++;
++      s = step(s, 89, at);
++      if (s.isOdd) odd++;
++      half += d69;
++      box.n += b69.n & 15;
++      yield '89 $name $s';
++      s = step(s, 90, at);
++      if (s.isOdd) odd++;
++      s = step(s, 91, at);
++      if (s.isOdd) odd++;
++      s = step(s, 92, at);
++      if (s.isOdd) odd++;
++      s = step(s, 93, at);
++      if (s.isOdd) odd++;
++      s = await later(s, 94, at);
++      if (s.isOdd) odd++;
++      s = step(s, 95, at);
++      if (s.isOdd) odd++;
++      s = step(s, 96, at);
++      if (s.isOdd) odd++;
++      s = step(s, 97, at);
++      if (s.isOdd) odd++;
++      s = step(s, 98, at);
++      if (s.isOdd) odd++;
++      s = step(s, 99, at);
++      if (s.isOdd) odd++;
++      s = step(s, 100, at);
++      if (s.isOdd) odd++;
++      s = step(s, 101, at);
++      if (s.isOdd) odd++;
++      final b101 = Box(s), d101 = s / 7;
++      s = step(s, 102, at);
++      if (s.isOdd) odd++;
++      s = await later(s, 103, at);
++      if (s.isOdd) odd++;
++      s = step(s, 104, at);
++      if (s.isOdd) odd++;
++      s = step(s, 105, at);
++      if (s.isOdd) odd++;
++      half += d85;
++      box.n += b85.n & 15;
++      s = step(s, 106, at);
++      if (s.isOdd) odd++;
++      s = step(s, 107, at);
++      if (s.isOdd) odd++;
++      s = step(s, 108, at);
++      if (s.isOdd) odd++;
++      s = step(s, 109, at);
++      if (s.isOdd) odd++;
++      s = step(s, 110, at);
++      if (s.isOdd) odd++;
++      s = step(s, 111, at);
++      if (s.isOdd) odd++;
++      s = await later(s, 112, at);
++      if (s.isOdd) odd++;
++      s = step(s, 113, at);
++      if (s.isOdd) odd++;
++      s = step(s, 114, at);
++      if (s.isOdd) odd++;
++      s = step(s, 115, at);
++      if (s.isOdd) odd++;
++      s = step(s, 116, at);
++      if (s.isOdd) odd++;
++      for (var i = 0; i < list.length; i++) s ^= list[i] + first.n;
++      s = step(s, 117, at);
++      if (s.isOdd) odd++;
++      final b117 = Box(s), d117 = s / 7;
++      s = step(s, 118, at);
++      if (s.isOdd) odd++;
++      s = step(s, 119, at);
++      if (s.isOdd) odd++;
++      s = step(s, 120, at);
++      if (s.isOdd) odd++;
++      s = await later(s, 121, at);
++      if (s.isOdd) odd++;
++      half += d101;
++      box.n += b101.n & 15;
++      yield '121 $name $s';
++      s = step(s, 122, at);
++      if (s.isOdd) odd++;
++      s = step(s, 123, at);
++      if (s.isOdd) odd++;
++      s = step(s, 124, at);
++      if (s.isOdd) odd++;
++      s = step(s, 125, at);
++      if (s.isOdd) odd++;
++      s = step(s, 126, at);
++      if (s.isOdd) odd++;
++      s = step(s, 127, at);
++      if (s.isOdd) odd++;
++      s = step(s, 128, at);
++      if (s.isOdd) odd++;
++      s = step(s, 129, at);
++      if (s.isOdd) odd++;
++      yield 'end $inside $ratio $s';
++    } on StateError catch (e, trace) {
++      s = await later(s, -1, at);
++      yield 'caught ${e.message} $first $inside $ratio $s $odd $half $box $list ${trace.toString().isEmpty}';
++      if (at == 77) rethrow;
++    } finally {
++      yield 'finally $first $inside $third $name $odd $half';
++    }
++    yield 'after $name $first $box $third $half';
++  } catch (e) {
++    yield 'outer $e $first $third $name $list $s $odd $half $box';
++  }
++  yield 'done $name $first';
++}
++
++int mix(int value, int k) => k > 1000 ? throw value : (value * 33 + k) & 0xffffff;
++
++/// Calls itself from the middle, with values of both halves alive, until the stack
++/// ends.
++double deep(int level) {
++  var s = level, odd = 0;
++  final start = level * 3;
++  s = mix(s, 0);
++  if (s.isOdd) odd++;
++  s = mix(s, 1);
++  if (s.isOdd) odd++;
++  s = mix(s, 2);
++  if (s.isOdd) odd++;
++  s = mix(s, 3);
++  if (s.isOdd) odd++;
++  s = mix(s, 4);
++  if (s.isOdd) odd++;
++  s = mix(s, 5);
++  if (s.isOdd) odd++;
++  s = mix(s, 6);
++  if (s.isOdd) odd++;
++  s = mix(s, 7);
++  if (s.isOdd) odd++;
++  final d7 = s / 3;
++  s = mix(s, 8);
++  if (s.isOdd) odd++;
++  s = mix(s, 9);
++  if (s.isOdd) odd++;
++  s = mix(s, 10);
++  if (s.isOdd) odd++;
++  s = mix(s, 11);
++  if (s.isOdd) odd++;
++  s = mix(s, 12);
++  if (s.isOdd) odd++;
++  s = mix(s, 13);
++  if (s.isOdd) odd++;
++  s = mix(s, 14);
++  if (s.isOdd) odd++;
++  s = mix(s, 15);
++  if (s.isOdd) odd++;
++  s = mix(s, 16);
++  if (s.isOdd) odd++;
++  s = mix(s, 17);
++  if (s.isOdd) odd++;
++  s = mix(s, 18);
++  if (s.isOdd) odd++;
++  s = mix(s, 19);
++  if (s.isOdd) odd++;
++  s = mix(s, 20);
++  if (s.isOdd) odd++;
++  s = mix(s, 21);
++  if (s.isOdd) odd++;
++  s = mix(s, 22);
++  if (s.isOdd) odd++;
++  s = mix(s, 23);
++  if (s.isOdd) odd++;
++  s = mix(s, 24);
++  if (s.isOdd) odd++;
++  s = mix(s, 25);
++  if (s.isOdd) odd++;
++  s = mix(s, 26);
++  if (s.isOdd) odd++;
++  s = mix(s, 27);
++  if (s.isOdd) odd++;
++  final d27 = s / 3;
++  s = mix(s, 28);
++  if (s.isOdd) odd++;
++  s = mix(s, 29);
++  if (s.isOdd) odd++;
++  s = mix(s, 30);
++  if (s.isOdd) odd++;
++  s = mix(s, 31);
++  if (s.isOdd) odd++;
++  s = mix(s, 32);
++  if (s.isOdd) odd++;
++  s = mix(s, 33);
++  if (s.isOdd) odd++;
++  s = mix(s, 34);
++  if (s.isOdd) odd++;
++  s = mix(s, 35);
++  if (s.isOdd) odd++;
++  s = mix(s, 36);
++  if (s.isOdd) odd++;
++  s = mix(s, 37);
++  if (s.isOdd) odd++;
++  s = mix(s, 38);
++  if (s.isOdd) odd++;
++  s = mix(s, 39);
++  if (s.isOdd) odd++;
++  s = mix(s, 40);
++  if (s.isOdd) odd++;
++  s = mix(s, 41);
++  if (s.isOdd) odd++;
++  s = mix(s, 42);
++  if (s.isOdd) odd++;
++  s = mix(s, 43);
++  if (s.isOdd) odd++;
++  s = mix(s, 44);
++  if (s.isOdd) odd++;
++  s = mix(s, 45);
++  if (s.isOdd) odd++;
++  s = mix(s, 46);
++  if (s.isOdd) odd++;
++  s = mix(s, 47);
++  if (s.isOdd) odd++;
++  final d47 = s / 3;
++  s = mix(s, 48);
++  if (s.isOdd) odd++;
++  s = mix(s, 49);
++  if (s.isOdd) odd++;
++  s = mix(s, 50);
++  if (s.isOdd) odd++;
++  s = mix(s, 51);
++  if (s.isOdd) odd++;
++  s = mix(s, 52);
++  if (s.isOdd) odd++;
++  s = mix(s, 53);
++  if (s.isOdd) odd++;
++  s = mix(s, 54);
++  if (s.isOdd) odd++;
++  s = mix(s, 55);
++  if (s.isOdd) odd++;
++  s = mix(s, 56);
++  if (s.isOdd) odd++;
++  s = mix(s, 57);
++  if (s.isOdd) odd++;
++  s = mix(s, 58);
++  if (s.isOdd) odd++;
++  s = mix(s, 59);
++  if (s.isOdd) odd++;
++  s = mix(s, 60);
++  if (s.isOdd) odd++;
++  s = mix(s, 61);
++  if (s.isOdd) odd++;
++  s = mix(s, 62);
++  if (s.isOdd) odd++;
++  s = mix(s, 63);
++  if (s.isOdd) odd++;
++  s = mix(s, 64);
++  if (s.isOdd) odd++;
++  s = mix(s, 65);
++  if (s.isOdd) odd++;
++  s = mix(s, 66);
++  if (s.isOdd) odd++;
++  s = mix(s, 67);
++  if (s.isOdd) odd++;
++  final d67 = s / 3;
++  s = mix(s, 68);
++  if (s.isOdd) odd++;
++  s = mix(s, 69);
++  if (s.isOdd) odd++;
++  s = mix(s, 70);
++  if (s.isOdd) odd++;
++  s = mix(s, 71);
++  if (s.isOdd) odd++;
++  s = mix(s, 72);
++  if (s.isOdd) odd++;
++  s = mix(s, 73);
++  if (s.isOdd) odd++;
++  s = mix(s, 74);
++  if (s.isOdd) odd++;
++  final below = deep(level + 1);
++  s = mix(s, 75);
++  if (s.isOdd) odd++;
++  s = mix(s, 76);
++  if (s.isOdd) odd++;
++  s = mix(s, 77);
++  if (s.isOdd) odd++;
++  s = mix(s, 78);
++  if (s.isOdd) odd++;
++  s = mix(s, 79);
++  if (s.isOdd) odd++;
++  s = mix(s, 80);
++  if (s.isOdd) odd++;
++  s = mix(s, 81);
++  if (s.isOdd) odd++;
++  s = mix(s, 82);
++  if (s.isOdd) odd++;
++  s = mix(s, 83);
++  if (s.isOdd) odd++;
++  s = mix(s, 84);
++  if (s.isOdd) odd++;
++  s = mix(s, 85);
++  if (s.isOdd) odd++;
++  s = mix(s, 86);
++  if (s.isOdd) odd++;
++  s = mix(s, 87);
++  if (s.isOdd) odd++;
++  final d87 = s / 3;
++  s = mix(s, 88);
++  if (s.isOdd) odd++;
++  s = mix(s, 89);
++  if (s.isOdd) odd++;
++  s = mix(s, 90);
++  if (s.isOdd) odd++;
++  s = mix(s, 91);
++  if (s.isOdd) odd++;
++  s = mix(s, 92);
++  if (s.isOdd) odd++;
++  s = mix(s, 93);
++  if (s.isOdd) odd++;
++  s = mix(s, 94);
++  if (s.isOdd) odd++;
++  s = mix(s, 95);
++  if (s.isOdd) odd++;
++  s = mix(s, 96);
++  if (s.isOdd) odd++;
++  s = mix(s, 97);
++  if (s.isOdd) odd++;
++  s = mix(s, 98);
++  if (s.isOdd) odd++;
++  s = mix(s, 99);
++  if (s.isOdd) odd++;
++  s = mix(s, 100);
++  if (s.isOdd) odd++;
++  s = mix(s, 101);
++  if (s.isOdd) odd++;
++  s = mix(s, 102);
++  if (s.isOdd) odd++;
++  s = mix(s, 103);
++  if (s.isOdd) odd++;
++  s = mix(s, 104);
++  if (s.isOdd) odd++;
++  s = mix(s, 105);
++  if (s.isOdd) odd++;
++  s = mix(s, 106);
++  if (s.isOdd) odd++;
++  s = mix(s, 107);
++  if (s.isOdd) odd++;
++  final d107 = s / 3;
++  s = mix(s, 108);
++  if (s.isOdd) odd++;
++  s = mix(s, 109);
++  if (s.isOdd) odd++;
++  s = mix(s, 110);
++  if (s.isOdd) odd++;
++  s = mix(s, 111);
++  if (s.isOdd) odd++;
++  s = mix(s, 112);
++  if (s.isOdd) odd++;
++  s = mix(s, 113);
++  if (s.isOdd) odd++;
++  s = mix(s, 114);
++  if (s.isOdd) odd++;
++  s = mix(s, 115);
++  if (s.isOdd) odd++;
++  s = mix(s, 116);
++  if (s.isOdd) odd++;
++  s = mix(s, 117);
++  if (s.isOdd) odd++;
++  s = mix(s, 118);
++  if (s.isOdd) odd++;
++  s = mix(s, 119);
++  if (s.isOdd) odd++;
++  s = mix(s, 120);
++  if (s.isOdd) odd++;
++  s = mix(s, 121);
++  if (s.isOdd) odd++;
++  s = mix(s, 122);
++  if (s.isOdd) odd++;
++  s = mix(s, 123);
++  if (s.isOdd) odd++;
++  s = mix(s, 124);
++  if (s.isOdd) odd++;
++  s = mix(s, 125);
++  if (s.isOdd) odd++;
++  s = mix(s, 126);
++  if (s.isOdd) odd++;
++  s = mix(s, 127);
++  if (s.isOdd) odd++;
++  final d127 = s / 3;
++  s = mix(s, 128);
++  if (s.isOdd) odd++;
++  s = mix(s, 129);
++  if (s.isOdd) odd++;
++  s = mix(s, 130);
++  if (s.isOdd) odd++;
++  s = mix(s, 131);
++  if (s.isOdd) odd++;
++  s = mix(s, 132);
++  if (s.isOdd) odd++;
++  s = mix(s, 133);
++  if (s.isOdd) odd++;
++  s = mix(s, 134);
++  if (s.isOdd) odd++;
++  s = mix(s, 135);
++  if (s.isOdd) odd++;
++  s = mix(s, 136);
++  if (s.isOdd) odd++;
++  s = mix(s, 137);
++  if (s.isOdd) odd++;
++  s = mix(s, 138);
++  if (s.isOdd) odd++;
++  s = mix(s, 139);
++  if (s.isOdd) odd++;
++  s = mix(s, 140);
++  if (s.isOdd) odd++;
++  s = mix(s, 141);
++  if (s.isOdd) odd++;
++  s = mix(s, 142);
++  if (s.isOdd) odd++;
++  s = mix(s, 143);
++  if (s.isOdd) odd++;
++  s = mix(s, 144);
++  if (s.isOdd) odd++;
++  s = mix(s, 145);
++  if (s.isOdd) odd++;
++  s = mix(s, 146);
++  if (s.isOdd) odd++;
++  s = mix(s, 147);
++  if (s.isOdd) odd++;
++  final d147 = s / 3;
++  s = mix(s, 148);
++  if (s.isOdd) odd++;
++  s = mix(s, 149);
++  if (s.isOdd) odd++;  return below + start + odd + d7 + d27 + d47 + d67 + d87 + d107 + d127 + d147;
++}
++
++Future<void> main() async {
++  for (final at in [-5, 0, 3, 31, 64, 77, 100, 129]) {
++    print('-- $at');
++    plain(at);
++    print(await waits(at));
++    gives(at).forEach(print);
++    await sends(at).forEach(print);
++  }
++  // A generator left in the middle still runs its `finally`.
++  print(await sends(-9).take(2).toList());
++  print(calls);
++  for (var i = 0; i < 3; i++) {
++    try {
++      print(deep(i));
++    } on StackOverflowError {
++      print('the stack ended');
++    }
++  }
++}
+diff --git a/crates/emit_native/src/llvm/long_lives.rs b/crates/emit_native/src/llvm/long_lives.rs
+new file mode 100644
+index 000000000..ddd48641d
+--- /dev/null
++++ b/crates/emit_native/src/llvm/long_lives.rs
+@@ -0,0 +1,634 @@
++//! The values that live through a long function, kept in its frame.
++//!
++//! LLVM joins and assigns registers by the whole life of each value, and does
++//! much of it again each time a life changes. In a function with thousands of
++//! blocks where a value goes from one end to the other (a list read by each of a
++//! thousand loops, the sum they add to, a thousand variables used at the end),
++//! that grows with the square of the function: minutes for a source that the
++//! official compiler takes two seconds for.
++//!
++//! So the text of a long function is seen as parts of [`STEP`] blocks. What one
++//! part computes and another uses is stored once, where it is computed, and
++//! loaded where it is used:
++//! * out of the loops, once in each block that uses it;
++//! * for a loop (with those inside it), once in the block that enters it.
++//!
++//! No loop loads or stores for this, so its code does not change, and what both
++//! sides of a part boundary keep in registers is next to nothing already: calls
++//! are everywhere in such a function. Values computed in a loop stay as they are,
++//! as well as the use of any value in a loop with more than one way in.
++//!
++//! What the collector and the counts see does not change. The roots and the
++//! retains were decided before, on the HIR: a reference has its slot for as long as
++//! it is used, and the array has a copy of its bits, good because objects do not
++//! move. Two things are left alone:
++//! * an address into an object, and any other value that the HIR does not have
++//!   (`kept` of [`through_frame`]): nothing says for how long it is good;
++//! * every function when the roots come from stack maps, which LLVM makes from what
++//!   lives in registers at each call: it does not see the array.
++//!
++//! A value is stored where it is computed, so a handler that it reaches, from any
++//! part, has it stored. The result of a call with a handler is stored where the
++//! call goes when it returns.
++
++use crate::optimize::cfg::{NONE, dominators};
++use rustc_hash::FxHashMap;
++use std::fmt::Write;
++use std::ops::Range;
++
++/// How many blocks a part has.
++const STEP: usize = 400;
++
++/// The array with the values, in the frame.
++const ARRAY: &str = "%df.long";
++
++/// Gives the address of the array away, or LLVM would make values of it again: any
++/// call may write to it, as far as it knows. It has no code.
++pub(crate) const ESCAPE: &str =
++    "call void asm sideeffect \"\", \"r\"(ptr %df.long) nounwind willreturn \"gc-leaf-function\"";
++
++/// How many blocks each part of a function has: [`STEP`], or what
++/// `DARTFORGE_LONG_LIVES` says (for tests; 0 turns this off).
++pub(super) fn step() -> Option<usize> {
++    match std::env::var("DARTFORGE_LONG_LIVES") {
++        Ok(n) => n.parse().ok().filter(|n| *n > 0),
++        Err(_) => Some(STEP),
++    }
++}
++
++/// A block of the text: its name and its instructions, each one with all of its
++/// lines.
++struct Block<'t> {
++    name: &'t str,
++    /// The line with the name; none at the start of a function without it.
++    label: &'t str,
++    code: Vec<&'t str>,
++}
++
++/// Where a value is used: in an instruction, or at the end of the block that a
++/// `phi` takes it from.
++#[derive(Clone, Copy)]
++struct Use {
++    block: usize,
++    instruction: usize,
++    from: Option<usize>,
++}
++
++struct Value<'t> {
++    name: &'t str,
++    /// The block and the instruction; no instruction for a parameter.
++    block: usize,
++    instruction: Option<usize>,
++    /// `i64` or `double`; the others stay in registers.
++    ty: Option<&'t str>,
++    /// Computed from constants only.
++    constant: bool,
++    uses: Vec<Use>,
++}
++
++/// The graph of the blocks of a function.
++struct Graph {
++    /// The loop of each block, without regard to those inside it.
++    around: Vec<Option<usize>>,
++    /// For each loop, the block that enters it, when there is only one and it is in
++    /// no other loop.
++    entry: Vec<Option<usize>>,
++    /// The part of each block, [`NONE`] for one that nothing reaches.
++    part: Vec<usize>,
++    /// The part where what a `phi` takes at the end of each block is used: the
++    /// next one for the last block of a part, or the `phi`s would join the values
++    /// of both.
++    end: Vec<usize>,
++    /// For a block that ends in an `invoke`, the one that it returns to, when nothing
++    /// else goes there.
++    returns: Vec<Option<usize>>,
++}
++
++/// The function `text` (from its `define` to the brace that ends it) with what
++/// lives through its parts of `step` blocks in the frame; `None` when it has
++/// nothing to change. Only the values whose names `kept` takes go to the frame. Also
++/// gives the bytes of the array.
++pub(super) fn through_frame(
++    text: &str,
++    step: usize,
++    kept: &dyn Fn(&str) -> bool,
++) -> Option<(String, usize)> {
++    let start = match text.starts_with("define ") {
++        true => 0,
++        false => text.find("\ndefine ")? + 1,
++    };
++    let body = start + text[start..].find('\n')? + 1;
++    let end = body + text[body..].find("\n}\n")? + 1;
++    // No name that the scan does not understand.
++    if text[body..end].contains("%\"") {
++        return None;
++    }
++    let blocks = blocks(&text[body..end])?;
++    let index: FxHashMap<&str, usize> = (blocks.iter().enumerate())
++        .map(|(k, b)| (b.name, k))
++        .collect();
++    let graph = Graph::new(&blocks, &index, step)?;
++    let signature = &text[start..body];
++    let values = values(signature, &blocks, &index)?;
++    let mut edits = Edits::default();
++    let mut count = 0;
++    for value in values.iter().filter(|v| kept(v.name)) {
++        count += usize::from(edits.keep(value, count, &blocks, &graph));
++    }
++    (count > 0).then(|| {
++        let mut out = String::with_capacity(text.len() + text.len() / 8);
++        out.push_str(&text[..body]);
++        edits.write(&mut out, &blocks, count);
++        out.push_str(&text[end..]);
++        (out, 8 * count)
++    })
++}
++
++/// The blocks of the body of a function; `None` if one has no end.
++fn blocks(body: &str) -> Option<Vec<Block<'_>>> {
++    let mut found: Vec<Block<'_>> = Vec::new();
++    // The `switch` in hand: where its lines start.
++    let mut open: Option<usize> = None;
++    let mut at = 0;
++    for line in body.split_inclusive('\n') {
++        let here = at;
++        at += line.len();
++        if let Some(from) = open {
++            if line.trim_start().starts_with(']') {
++                found.last_mut()?.code.push(&body[from..at]);
++                open = None;
++            }
++            continue;
++        }
++        if !line.starts_with([' ', '\t', ';', '\n'])
++            && let Some(name) = line.trim_end().strip_suffix(':')
++        {
++            found.push(Block {
++                name,
++                label: line,
++                code: Vec::new(),
++            });
++            continue;
++        }
++        if found.is_empty() {
++            found.push(Block {
++                name: "0",
++                label: "",
++                code: Vec::new(),
++            });
++        }
++        if line.trim_start().starts_with("switch ") && !line.contains(']') {
++            open = Some(here);
++            continue;
++        }
++        found.last_mut()?.code.push(line);
++    }
++    (open.is_none() && found.iter().all(|b| b.end().is_some())).then_some(found)
++}
++
++impl Block<'_> {
++    /// The instruction that ends the block: only comments come after it.
++    fn end(&self) -> Option<usize> {
++        let last = self.code.iter().rposition(|i| !is_comment(i))?;
++        let code = self.code[last].trim_start();
++        let code = match defined(code) {
++            Some((_, rest)) => rest,
++            None => code,
++        };
++        [
++            "br ",
++            "ret ",
++            "switch ",
++            "unreachable",
++            "invoke ",
++            "resume ",
++        ]
++        .iter()
++        .any(|t| code.starts_with(t))
++        .then_some(last)
++    }
++
++    /// Where the `phi`s end, and the `landingpad` that has to come right after them.
++    fn after_phis(&self) -> usize {
++        let first = |i: &&str| {
++            defined(i).is_some_and(|(_, code)| {
++                code.starts_with("phi ") || code.starts_with("landingpad ")
++            })
++        };
++        (self.code.iter().rposition(|i| first(&i))).map_or(0, |k| k + 1)
++    }
++}
++
++fn is_comment(instruction: &str) -> bool {
++    let code = instruction.trim_start();
++    code.is_empty() || code.starts_with(';')
++}
++
++/// The name that `instruction` defines and the rest of it.
++fn defined(instruction: &str) -> Option<(&str, &str)> {
++    let rest = instruction.trim_start().strip_prefix('%')?;
++    rest.split_once(" = ")
++}
++
++fn in_name(c: u8) -> bool {
++    c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'$' | b'-')
++}
++
++/// The places of the names (after their `%`) in `text`.
++fn names(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
++    let bytes = text.as_bytes();
++    let mut at = 0;
++    std::iter::from_fn(move || {
++        let start = at + bytes.get(at..)?.iter().position(|c| *c == b'%')? + 1;
++        at = start + (bytes[start..].iter().take_while(|c| in_name(**c))).count();
++        Some(start..at)
++    })
++}
++
++/// The type of the result of `code`, when it is one that goes to the frame.
++fn result_type(code: &str) -> Option<&'static str> {
++    let (operation, mut rest) = code.split_once(' ')?;
++    match operation {
++        "zext" | "sext" | "ptrtoint" | "fptosi" | "sitofp" | "bitcast" => {
++            rest = rest.split_once(" to ")?.1;
++        }
++        "select" => rest = rest.split_once(", ")?.1,
++        "add" | "sub" | "mul" | "sdiv" | "srem" | "udiv" | "urem" | "and" | "or" | "xor"
++        | "shl" | "ashr" | "lshr" | "load" | "phi" | "call" | "fadd" | "fsub" | "fmul" | "fdiv"
++        | "frem" | "fneg" | "invoke" => {
++            while let Some(next) = ["nsw ", "nuw ", "exact ", "atomic ", "noundef "]
++                .iter()
++                .find_map(|w| rest.strip_prefix(w))
++            {
++                rest = next;
++            }
++        }
++        _ => return None,
++    }
++    (["i64", "double"].into_iter()).find(|t| {
++        rest.strip_prefix(t)
++            .is_some_and(|after| !after.starts_with(|c: char| c == '*' || in_name(c as u8)))
++    })
++}
++
++/// The values of the function that `signature` starts, with their uses.
++fn values<'t>(
++    signature: &'t str,
++    blocks: &[Block<'t>],
++    index: &FxHashMap<&str, usize>,
++) -> Option<Vec<Value<'t>>> {
++    let mut found: Vec<Value<'t>> = Vec::new();
++    let mut numbers: FxHashMap<&str, usize> = FxHashMap::default();
++    for name in names(signature) {
++        let ty = signature[..name.start - 1].trim_end();
++        let ty = ["i64", "double"].into_iter().find(|t| ty.ends_with(t));
++        numbers.insert(&signature[name.clone()], found.len());
++        found.push(Value {
++            name: &signature[name],
++            block: 0,
++            instruction: None,
++            ty,
++            constant: false,
++            uses: Vec::new(),
++        });
++    }
++    for (block, b) in blocks.iter().enumerate() {
++        for (k, instruction) in b.code.iter().enumerate() {
++            if let Some((name, code)) = defined(instruction) {
++                numbers.insert(name, found.len());
++                found.push(Value {
++                    name,
++                    block,
++                    instruction: Some(k),
++                    ty: result_type(code),
++                    constant: !code.starts_with("call ")
++                        && !code.starts_with("invoke ")
++                        && names(code).next().is_none(),
++                    uses: Vec::new(),
++                });
++            }
++        }
++    }
++    for (block, b) in blocks.iter().enumerate() {
++        for (instruction, text) in b.code.iter().enumerate() {
++            if is_comment(text) {
++                continue;
++            }
++            let code = defined(text).map_or(*text, |(_, code)| code);
++            if !code.starts_with("phi ") {
++                for name in names(code) {
++                    if let Some(&v) = numbers.get(&code[name]) {
++                        found[v].uses.push(Use {
++                            block,
++                            instruction,
++                            from: None,
++                        });
++                    }
++                }
++                continue;
++            }
++            // `[ value, %block ]`: a constant has no name.
++            for entry in code.split('[').skip(1) {
++                let (value, from) = entry.split_once(", %")?;
++                let from = &from[..from.bytes().take_while(|c| in_name(*c)).count()];
++                let from = Some(*index.get(from)?);
++                if let Some(name) = value.trim().strip_prefix('%')
++                    && let Some(&v) = numbers.get(name)
++                {
++                    found[v].uses.push(Use {
++                        block,
++                        instruction,
++                        from,
++                    });
++                }
++            }
++        }
++    }
++    Some(found)
++}
++
++impl Graph {
++    fn new(blocks: &[Block<'_>], index: &FxHashMap<&str, usize>, step: usize) -> Option<Graph> {
++        let n = blocks.len();
++        let mut to: Vec<Vec<usize>> = Vec::with_capacity(n);
++        let mut from: Vec<Vec<usize>> = vec![Vec::new(); n];
++        for (b, block) in blocks.iter().enumerate() {
++            let end = block.code[block.end()?];
++            let mut next = Vec::new();
++            for label in end.split("label %").skip(1) {
++                let name = &label[..label.bytes().take_while(|c| in_name(*c)).count()];
++                let s = *index.get(name)?;
++                if !next.contains(&s) {
++                    next.push(s);
++                    from[s].push(b);
++                }
++            }
++            to.push(next);
++        }
++        let (around, size) = components(&to);
++        // The components come from the last one to the first: in this order each
++        // block comes after those that go to it, and a loop is not parted.
++        let in_loop = |b: usize| size[around[b]] > 1 || to[b].contains(&b);
++        let (parent, post_order) = dominators(0..1, &to, &from);
++        let mut order: Vec<usize> = post_order.iter().rev().copied().collect();
++        order.sort_by_key(|b| std::cmp::Reverse(around[*b]));
++        let mut under = vec![1_usize; n];
++        for &b in &post_order {
++            if parent[b] != NONE {
++                under[parent[b]] += under[b];
++            }
++        }
++        let mut part = vec![NONE; n];
++        let mut end = part.clone();
++        let (mut current, mut last) = (0, 0);
++        for (k, &b) in order.iter().enumerate() {
++            part[b] = current;
++            // A part ends where the paths are together again: most of what comes
++            // next goes through this block.
++            if k - last >= step && !in_loop(b) && 2 * under[b] >= order.len() - k {
++                current += 1;
++                last = k;
++            }
++            end[b] = current;
++        }
++        if current == 0 {
++            return None;
++        }
++        // Each loop and the blocks that enter it.
++        let mut entry: Vec<Option<(usize, usize)>> = vec![None; size.len()];
++        let mut several = vec![false; size.len()];
++        for b in (0..n).filter(|b| in_loop(*b)) {
++            for &p in from[b].iter().filter(|p| around[**p] != around[b]) {
++                let way = (p, b);
++                several[around[b]] |= entry[around[b]].is_some_and(|known| known != way);
++                entry[around[b]] = Some(way);
++            }
++        }
++        Some(Graph {
++            part,
++            end,
++            returns: (blocks.iter())
++                .map(|b| {
++                    let (_, to) = b.code[b.end()?].split_once(" to label %")?;
++                    let name = &to[..to.bytes().take_while(|c| in_name(*c)).count()];
++                    (index.get(name).copied()).filter(|s| from[*s].len() == 1)
++                })
++                .collect(),
++            entry: (entry.into_iter().zip(several))
++                .map(|(way, several)| way.filter(|(p, _)| !several && !in_loop(*p)))
++                .map(|way| way.map(|(p, _)| p))
++                .collect(),
++            around: (0..n).map(|b| in_loop(b).then_some(around[b])).collect(),
++        })
++    }
++}
++
++/// The strongly connected component of each block, and how many blocks each one
++/// has (Tarjan): a component has a greater number than those it goes to.
++fn components(to: &[Vec<usize>]) -> (Vec<usize>, Vec<usize>) {
++    let n = to.len();
++    let mut number = vec![NONE; n];
++    let mut low = vec![0; n];
++    let mut of = vec![NONE; n];
++    let mut size = Vec::new();
++    let mut open = Vec::new();
++    let mut next = 0;
++    for root in 0..n {
++        if number[root] != NONE {
++            continue;
++        }
++        let mut way = vec![(root, 0_usize)];
++        while let Some((b, k)) = way.pop() {
++            match k.checked_sub(1).map(|k| to[b][k]) {
++                None => {
++                    number[b] = next;
++                    low[b] = next;
++                    next += 1;
++                    open.push(b);
++                }
++                // One whose component is known has none of this way.
++                Some(s) if of[s] == NONE => low[b] = low[b].min(low[s]),
++                Some(_) => {}
++            }
++            if let Some(&s) = to[b].get(k) {
++                way.push((b, k + 1));
++                if number[s] == NONE {
++                    way.push((s, 0));
++                }
++            } else if low[b] == number[b] {
++                let from = open.iter().rposition(|x| *x == b).expect("it is open");
++                for x in open.drain(from..) {
++                    of[x] = size.len();
++                }
++                size.push(0);
++            }
++        }
++    }
++    for c in &of {
++        size[*c] += 1;
++    }
++    (of, size)
++}
++
++/// What changes in the text of a function.
++#[derive(Default)]
++struct Edits {
++    /// Code before and after an instruction.
++    before: FxHashMap<(usize, usize), String>,
++    after: FxHashMap<(usize, usize), String>,
++    /// Code at the start of the function: the stores of the parameters.
++    first: String,
++    /// Code at the start of a block: the stores of what the `invoke` before it gave.
++    start: FxHashMap<usize, String>,
++    /// The new names of values in an instruction, for a `phi` with the block
++    /// they come from.
++    names: FxHashMap<(usize, usize), Vec<(String, String, Option<usize>)>>,
++    loads: usize,
++}
++
++impl Edits {
++    /// Keeps `value` in the place `slot` of the array, if another part uses it.
++    fn keep(&mut self, value: &Value, slot: usize, blocks: &[Block<'_>], graph: &Graph) -> bool {
++        let Some(ty) = value.ty else {
++            return false;
++        };
++        let part = graph.part[value.block];
++        if value.constant || part == NONE || graph.around[value.block].is_some() {
++            return false;
++        }
++        // What an `invoke` gives is there only after it, where it returns.
++        let at_end = value.instruction.is_some() && value.instruction == blocks[value.block].end();
++        let stored = match graph.returns[value.block] {
++            _ if !at_end => value.block,
++            Some(block) => block,
++            None => return false,
++        };
++        // Each use in another part, with the block and the loop where it is.
++        let far = |u: &&Use| {
++            if at_end && u.from == Some(value.block) {
++                return false;
++            }
++            let at = match u.from {
++                Some(from) => graph.end[from],
++                None => graph.part[u.block],
++            };
++            at != NONE && at != part
++        };
++        // Where each block that uses it has the load: before its first use.
++        let mut loads: FxHashMap<(usize, usize), String> = FxHashMap::default();
++        let mut first: FxHashMap<usize, usize> = FxHashMap::default();
++        for u in value.uses.iter().filter(far) {
++            let (block, at) = match u.from {
++                Some(from) => (from, blocks[from].end().expect("checked")),
++                None => (u.block, u.instruction),
++            };
++            let known = first.entry(block).or_insert(at);
++            *known = at.min(*known);
++        }
++        for u in value.uses.iter().filter(far) {
++            let at = u.from.unwrap_or(u.block);
++            let place = match graph.around[at] {
++                None => (at, first[&at]),
++                Some(l) => match graph.entry[l] {
++                    Some(enters) => (enters, blocks[enters].end().expect("checked")),
++                    None => continue,
++                },
++            };
++            let name = loads.entry(place).or_insert_with(|| {
++                let n = self.loads;
++                self.loads += 1;
++                let code = self.before.entry(place).or_default();
++                // With no call since the store, LLVM would take the value itself.
++                let kind = if place.0 == stored { "volatile " } else { "" };
++                writeln!(
++                    code,
++                    "  {ARRAY}.p{n} = getelementptr inbounds i64, ptr {ARRAY}, i64 {slot}\n  \
++                     {ARRAY}.{n} = load {kind}{ty}, ptr {ARRAY}.p{n}, align 8"
++                )
++                .unwrap();
++                format!("{}.{n}", &ARRAY[1..])
++            });
++            (self.names.entry((u.block, u.instruction)).or_default()).push((
++                value.name.to_string(),
++                name.clone(),
++                u.from,
++            ));
++        }
++        if loads.is_empty() {
++            return false;
++        }
++        let code = match value.instruction {
++            None => &mut self.first,
++            Some(_) if at_end => self.start.entry(stored).or_default(),
++            Some(k) => {
++                let k = k.max((blocks[value.block].after_phis()).saturating_sub(1));
++                self.after.entry((value.block, k)).or_default()
++            }
++        };
++        writeln!(code, "  {ARRAY}.s{slot} = getelementptr inbounds i64, ptr {ARRAY}, i64 {slot}\n  store {ty} %{}, ptr {ARRAY}.s{slot}, align 8", value.name).unwrap();
++        true
++    }
++
++    fn write(&self, out: &mut String, blocks: &[Block<'_>], count: usize) {
++        for (b, block) in blocks.iter().enumerate() {
++            out.push_str(block.label);
++            if b == 0 {
++                writeln!(
++                    out,
++                    "  {ARRAY} = alloca [{count} x i64], align 8\n  {ESCAPE}"
++                )
++                .unwrap();
++                out.push_str(&self.first);
++            }
++            let begins = self.start.get(&b).map(|code| (block.after_phis(), code));
++            for (k, instruction) in block.code.iter().enumerate() {
++                if let Some((_, code)) = begins.filter(|(at, _)| *at == k) {
++                    out.push_str(code);
++                }
++                if let Some(code) = self.before.get(&(b, k)) {
++                    out.push_str(code);
++                }
++                match self.names.get(&(b, k)) {
++                    None => out.push_str(instruction),
++                    Some(new) => rename(out, instruction, new, blocks),
++                }
++                if let Some(code) = self.after.get(&(b, k)) {
++                    out.push_str(code);
++                }
++            }
++        }
++    }
++}
++
++/// `instruction` with other names for the values of `new`.
++fn rename(
++    out: &mut String,
++    instruction: &str,
++    new: &[(String, String, Option<usize>)],
++    blocks: &[Block<'_>],
++) {
++    let code = defined(instruction).map_or(0, |(_, code)| instruction.len() - code.len());
++    let mut done = 0;
++    for name in names(&instruction[code..]) {
++        let name = name.start + code..name.end + code;
++        let rest = &instruction[name.end..];
++        let other = new.iter().find(|(old, _, from)| {
++            *old == instruction[name.clone()]
++                && from.is_none_or(|from| {
++                    (rest
++                        .strip_prefix(", %")
++                        .and_then(|r| r.strip_prefix(blocks[from].name)))
++                    .is_some_and(|r| !r.starts_with(|c: char| in_name(c as u8)))
++                })
++        });
++        if let Some((_, other, _)) = other {
++            out.push_str(&instruction[done..name.start]);
++            out.push_str(other);
++            done = name.end;
++        }
++    }
++    out.push_str(&instruction[done..]);
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/crates/emit_native/src/llvm/long_lives/tests.rs b/crates/emit_native/src/llvm/long_lives/tests.rs
+new file mode 100644
+index 000000000..75e43352c
+--- /dev/null
++++ b/crates/emit_native/src/llvm/long_lives/tests.rs
+@@ -0,0 +1,415 @@
++use super::*;
++use std::collections::{BTreeMap, BTreeSet};
++
++/// A generator of the same numbers each time.
++fn random(mut state: u64) -> impl FnMut(usize) -> usize {
++    move |n| {
++        state ^= state << 13;
++        state ^= state >> 7;
++        state ^= state << 17;
++        (state >> 33) as usize % n
++    }
++}
++
++/// Which blocks each one dominates: those that nothing reaches without it.
++fn dominated(to: &[Vec<usize>]) -> Vec<BTreeSet<usize>> {
++    let reached = |but: usize| {
++        let mut seen = BTreeSet::new();
++        let mut pending = vec![0];
++        while let Some(b) = pending.pop() {
++            if b != but && seen.insert(b) {
++                pending.extend(&to[b]);
++            }
++        }
++        seen
++    };
++    let all = reached(NONE);
++    (0..to.len())
++        .map(|b| all.difference(&reached(b)).copied().collect())
++        .collect()
++}
++
++/// The pass with every name.
++fn in_parts(text: &str, step: usize) -> Option<String> {
++    through_frame(text, step, &|_| true).map(|(text, _)| text)
++}
++
++/// A function of any graph where each use comes after the value. Some blocks end in
++/// an `invoke`, whose result is there only where it returns.
++fn function(next: &mut impl FnMut(usize) -> usize) -> String {
++    let n = 2 + next(24);
++    let near = |next: &mut dyn FnMut(usize) -> usize, b: usize| match next(6) {
++        0 => 1 + next(n - 1),
++        _ => (b + 1 + next(3)).min(n - 1),
++    };
++    let to: Vec<Vec<usize>> = (0..n)
++        .map(|b| match next(8) {
++            _ if b + 1 == n => Vec::new(),
++            0 if b > 0 => Vec::new(),
++            1 | 2 => vec![near(next, b)],
++            3 => vec![near(next, b), near(next, b), near(next, b)],
++            _ => vec![near(next, b), near(next, b)],
++        })
++        .collect();
++    let under = dominated(&to);
++    let mut from: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
++    for (b, next) in to.iter().enumerate() {
++        next.iter().for_each(|s| drop(from[*s].insert(b)));
++    }
++    // What each block defines, in order: two or three `phi`s, then other values.
++    let names: Vec<Vec<String>> = (0..n)
++        .map(|b| (0..1 + next(4)).map(|k| format!("v{b}{k}")).collect())
++        .collect();
++    let phis: Vec<usize> = (0..n)
++        .map(|b| {
++            if b > 0 && !from[b].is_empty() {
++                next(3).min(names[b].len())
++            } else {
++                0
++            }
++        })
++        .collect();
++    let invokes: Vec<bool> = (0..n)
++        .map(|b| to[b].len() == 2 && to[b][0] != to[b][1] && next(2) == 0)
++        .collect();
++    // All that goes to `s` comes from `d`, or back from a loop that begins in `s`.
++    let only = |d: usize, s: usize| {
++        from[s]
++            .iter()
++            .all(|p| *p == d || *p == s || under[s].contains(p))
++    };
++    // A value to read in block `b` after `k` of its own, or on the way `b` to `way`.
++    let value = |next: &mut dyn FnMut(usize) -> usize, b: usize, k: usize, way: usize| {
++        let mut all: Vec<&str> = vec!["v", "w", "7"];
++        let results: Vec<String> = (0..n).map(|d| format!("r{d}")).collect();
++        for d in (0..n).filter(|d| invokes[*d]) {
++            let s = to[d][0];
++            if d == b && s == way || only(d, s) && (s == b || under[s].contains(&b)) {
++                all.push(&results[d]);
++            }
++        }
++        for (d, names) in names.iter().enumerate() {
++            let many = if d == b { k } else { names.len() };
++            if d == b || under[d].contains(&b) {
++                all.extend(names[..many].iter().map(|s| s.as_str()));
++            }
++        }
++        let name = all[next(all.len())];
++        match name {
++            "7" => name.to_string(),
++            _ => format!("%{name}"),
++        }
++    };
++    let mut text = String::from("; f\ndefine i64 @f(i64 %v, ptr %ctx, i64 %w) nounwind {\n");
++    for b in 0..n {
++        writeln!(text, "b{b}:").unwrap();
++        let pad = from[b].iter().any(|p| invokes[*p] && to[*p][1] == b);
++        for (k, name) in names[b].iter().enumerate() {
++            if k < phis[b] {
++                let entries: Vec<String> = (from[b].iter())
++                    .map(|p| format!("[ {}, %b{p} ]", value(next, *p, names[*p].len(), b)))
++                    .collect();
++                writeln!(text, "  %{name} = phi i64 {}", entries.join(", ")).unwrap();
++                continue;
++            }
++            if k == phis[b] && pad {
++                writeln!(text, "  %p{b} = landingpad {{ ptr, i32 }} cleanup").unwrap();
++            }
++            let (x, y) = (value(next, b, k, NONE), value(next, b, k, NONE));
++            let code = match next(4) {
++                0 => format!("call i64 @g(i64 {x}, i64 {y})"),
++                1 => format!("load atomic i64, ptr %ctx monotonic, align 8 ; %{name}"),
++                2 => format!("select i1 true, i64 {x}, i64 {y}"),
++                _ => format!("add i64 {x}, {y}"),
++            };
++            writeln!(text, "  %{name} = {code}").unwrap();
++        }
++        if phis[b] == names[b].len() && pad {
++            writeln!(text, "  %p{b} = landingpad {{ ptr, i32 }} cleanup").unwrap();
++        }
++        let x = value(next, b, names[b].len(), NONE);
++        match &to[b][..] {
++            [s, t] if invokes[b] => writeln!(
++                text,
++                "  %r{b} = invoke i64 @g(i64 {x}) to label %b{s} unwind label %b{t}"
++            )
++            .unwrap(),
++            [] => writeln!(text, "  ret i64 {x}").unwrap(),
++            [s] => writeln!(text, "  br label %b{s}").unwrap(),
++            [s, t] => writeln!(
++                text,
++                "  br i1 true, label %b{s}, label %b{t}, !prof !{{i32 1}}"
++            )
++            .unwrap(),
++            all => {
++                writeln!(text, "  switch i64 {x}, label %b{} [", all[0]).unwrap();
++                for (k, s) in all[1..].iter().enumerate() {
++                    writeln!(text, "    i64 {k}, label %b{s}").unwrap();
++                }
++                writeln!(text, "  ]").unwrap();
++            }
++        }
++    }
++    text.push_str("}\n\n");
++    text
++}
++
++/// What the text with the array has to do with the one before it: the same code,
++/// each load after its store and before the uses of its name, all out of the
++/// loops. Gives the number of loads.
++fn check(before: &str, after: &str) -> usize {
++    let body = |text: &str| {
++        let at = text.find("{\n").unwrap() + 2;
++        let end = text.find("\n}\n").unwrap() + 1;
++        (at, end)
++    };
++    let (at, end) = body(after);
++    let blocks = blocks(&after[at..end]).unwrap();
++    let index: FxHashMap<&str, usize> = blocks
++        .iter()
++        .enumerate()
++        .map(|(k, b)| (b.name, k))
++        .collect();
++    let values = values(&after[..at], &blocks, &index).unwrap();
++    let to: Vec<Vec<usize>> = (blocks.iter())
++        .map(|b| {
++            let end = b.code[b.end().unwrap()];
++            (end.split("label %b").skip(1))
++                .map(|l| {
++                    let digits = l.bytes().take_while(u8::is_ascii_digit).count();
++                    index[format!("b{}", &l[..digits]).as_str()]
++                })
++                .collect()
++        })
++        .collect();
++    let under = dominated(&to);
++    for block in &blocks {
++        let pad = (block.code.iter()).position(|c| c.contains(" = landingpad "));
++        assert!(
++            pad.is_none_or(|k| block.code[..k].iter().all(|c| c.contains(" = phi "))),
++            "code before a landing pad: {after}"
++        );
++    }
++    let turns = |b: usize| {
++        let mut seen = BTreeSet::new();
++        let mut pending = to[b].clone();
++        while let Some(x) = pending.pop() {
++            if seen.insert(x) {
++                pending.extend(&to[x]);
++            }
++        }
++        seen.contains(&b)
++    };
++    // The value and the store of each place of the array, and that of each load.
++    let mut stored: BTreeMap<&str, (&str, (usize, usize))> = BTreeMap::new();
++    let mut loaded: BTreeMap<&str, (&str, (usize, usize))> = BTreeMap::new();
++    let mut place: BTreeMap<&str, &str> = BTreeMap::new();
++    for (b, block) in blocks.iter().enumerate() {
++        for (k, code) in block.code.iter().enumerate() {
++            let words: Vec<&str> = code
++                .split([' ', ',', '\n'])
++                .filter(|w| !w.is_empty() && *w != "volatile")
++                .collect();
++            if words[0] == "store" && words[4].starts_with(ARRAY) {
++                assert!(!turns(b), "a store in a loop: {after}");
++                let known = stored.insert(place[words[4]], (words[2], (b, k)));
++                assert!(known.is_none(), "{after}");
++            } else if words[0].starts_with(ARRAY) && words[2] == "getelementptr" {
++                place.insert(words[0], words[words.len() - 1]);
++            } else if words[0].starts_with(ARRAY) && words[2] == "load" {
++                assert!(!turns(b), "a load in a loop: {after}");
++                loaded.insert(words[0], (place[words[5]], (b, k)));
++            }
++        }
++    }
++    let precedes = |a: (usize, usize), b: (usize, usize)| match a.0 == b.0 {
++        true => a.1 < b.1,
++        false => under[a.0].contains(&b.0),
++    };
++    // Each store comes after its value: that of an `invoke`, where it returns.
++    for (name, at) in stored.values() {
++        let v = (values.iter()).find(|v| v.name == &name[1..]).unwrap();
++        let from = (v.block, v.instruction.unwrap_or(0));
++        if v.instruction.is_some() && v.instruction == blocks[v.block].end() {
++            let ways = to.iter().flatten().filter(|s| **s == at.0).count();
++            assert!(at.0 == to[v.block][0] && ways == 1, "{after}");
++        } else {
++            assert!(v.instruction.is_none() || precedes(from, *at), "{after}");
++        }
++    }
++    for (_, (slot, at)) in &loaded {
++        assert!(
++            precedes(stored[slot].1, *at),
++            "load before its store: {after}"
++        );
++    }
++    for v in &values {
++        if let Some((_, at)) = loaded.get(format!("%{}", v.name).as_str()) {
++            for u in &v.uses {
++                let to = match u.from {
++                    Some(from) => (from, usize::MAX),
++                    None => (u.block, u.instruction),
++                };
++                assert!(precedes(*at, to), "use before its load: {after}");
++            }
++        }
++    }
++    // The old code, without the array.
++    let mut old = String::new();
++    for line in after.split_inclusive('\n') {
++        let code = line.trim_start();
++        let made = code.starts_with(ARRAY)
++            || code.contains("\"r\"(ptr %df.long)")
++            || code.starts_with("store ") && code.contains(ARRAY);
++        if !made {
++            let mut done = 0;
++            for name in names(line) {
++                if let Some((slot, _)) = loaded.get(&line[name.start - 1..name.end]) {
++                    old.push_str(&line[done..name.start - 1]);
++                    old.push_str(stored[slot].0);
++                    done = name.end;
++                }
++            }
++            old.push_str(&line[done..]);
++        }
++    }
++    assert_eq!(old, before);
++    loaded.len()
++}
++
++/// Any function keeps its meaning, in parts of any size.
++#[test]
++fn the_code_is_the_same_but_for_where_the_values_are() {
++    let mut next = random(0x9e37_79b9_7f4a_7c15);
++    let (mut changed, mut loads, mut results, mut fewer) = (0, 0, 0, 0);
++    for _ in 0..20_000 {
++        let text = function(&mut next);
++        let step = 1 + next(6);
++        if let Some((after, bytes)) = through_frame(&text, step, &|_| true) {
++            changed += 1;
++            loads += check(&text, &after);
++            let places = after.matches("  store ").count();
++            assert_eq!(bytes, 8 * places);
++            assert!(after.contains(&format!("alloca [{places} x i64]")));
++            results += usize::from(after.contains("  store i64 %r"));
++            // The same text each time.
++            assert_eq!(in_parts(&text, step), Some(after));
++        }
++        // What is not for the frame is not there.
++        if let Some((after, _)) = through_frame(&text, step, &|name| !name.ends_with('1')) {
++            check(&text, &after);
++            let stores = after.lines().filter(|l| l.starts_with("  store "));
++            for line in stores {
++                let name = line.split([' ', ',']).nth(4).unwrap();
++                assert!(!name.ends_with('1'), "{line}");
++            }
++            fewer += 1;
++        }
++    }
++    assert!(changed > 5_000 && loads > 20_000, "{changed} {loads}");
++    assert!(results > 500 && fewer > 4_000, "{results} {fewer}");
++}
++
++/// `n` loops one after the other that read `%v` and add to the same sum, which
++/// begins as a parameter, with a way around each loop.
++fn loops(n: usize) -> String {
++    let mut text = String::from("define i64 @f(i64 %v, i64 %s0) {\nentry:\n  br label %a0\n");
++    for k in 0..n {
++        let before = if k == 0 { "s0".into() } else { format!("s{k}") };
++        write!(
++            text,
++            "a{k}:\n  %c{k} = call i1 @c(i64 %v)\n  br i1 %c{k}, label %h{k}, label %x{k}\n\
++             h{k}:\n  %i{k} = phi i64 [ 0, %a{k} ], [ %j{k}, %b{k} ]\n  \
++             %t{k} = phi i64 [ %{before}, %a{k} ], [ %u{k}, %b{k} ]\n  \
++             %d{k} = icmp slt i64 %i{k}, 9\n  br i1 %d{k}, label %b{k}, label %x{k}\n\
++             b{k}:\n  %e{k} = call i64 @g(i64 %v, i64 %i{k})\n  %u{k} = add i64 %t{k}, %e{k}\n  \
++             %j{k} = add i64 %i{k}, 1\n  br label %h{k}\n\
++             x{k}:\n  %s{} = phi i64 [ %{before}, %a{k} ], [ %t{k}, %h{k} ]\n  br label %a{}\n",
++            k + 1,
++            k + 1
++        )
++        .unwrap();
++    }
++    writeln!(text, "a{n}:\n  ret i64 %s{n}\n}}\n").unwrap();
++    text
++}
++
++/// How many blocks the longest life goes through, joining the values that a `phi`
++/// joins.
++fn longest(text: &str) -> usize {
++    let at = text.find("{\n").unwrap() + 2;
++    let blocks = blocks(&text[at..text.find("\n}\n").unwrap() + 1]).unwrap();
++    let index: FxHashMap<&str, usize> = blocks
++        .iter()
++        .enumerate()
++        .map(|(k, b)| (b.name, k))
++        .collect();
++    let values = values(&text[..at], &blocks, &index).unwrap();
++    let number: BTreeMap<&str, usize> = values
++        .iter()
++        .enumerate()
++        .map(|(k, v)| (v.name, k))
++        .collect();
++    let mut of: Vec<usize> = (0..values.len()).collect();
++    fn first(of: &[usize], mut v: usize) -> usize {
++        while of[v] != v {
++            v = of[v];
++        }
++        v
++    }
++    for (k, v) in values.iter().enumerate() {
++        for u in v.uses.iter().filter(|u| u.from.is_some()) {
++            let phi = number[defined(blocks[u.block].code[u.instruction]).unwrap().0];
++            let (a, b) = (first(&of, k), first(&of, phi));
++            of[a.max(b)] = a.min(b);
++        }
++    }
++    let mut span: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
++    // The array itself is a place of the frame, in no register.
++    for (k, v) in values
++        .iter()
++        .enumerate()
++        .filter(|(_, v)| v.name != &ARRAY[1..])
++    {
++        let last = (v.uses.iter().map(|u| u.from.unwrap_or(u.block)))
++            .max()
++            .unwrap_or(v.block);
++        let all = span.entry(first(&of, k)).or_insert((v.block, last));
++        *all = (all.0.min(v.block), all.1.max(last));
++    }
++    span.values().map(|(a, b)| b - a).max().unwrap()
++}
++
++/// The list that all the loops read and the sum they make live no longer in a
++/// longer function.
++#[test]
++fn no_life_goes_through_the_whole_function() {
++    for n in [1_000, 4_000] {
++        let text = loops(n);
++        assert!(longest(&text) >= 4 * n, "{}", longest(&text));
++        let after = in_parts(&text, STEP).unwrap();
++        assert!(longest(&after) <= STEP + 8, "{}", longest(&after));
++        // At most one load for each loop, and the sum at each part.
++        let loads = after.matches(" = load ").count();
++        assert!((n..n + n / 50).contains(&loads) || loads < n + n, "{loads}");
++    }
++}
++
++/// A short function, one in a single loop and one with names that the scan does
++/// not know stay as they are.
++#[test]
++fn what_has_no_parts_does_not_change() {
++    assert_eq!(in_parts(&loops(90), STEP), None);
++    let around = loops(200)
++        .replace(
++            "  ret i64 %s200",
++            "  br i1 %c0, label %a0, label %z\nz:\n  ret i64 0",
++        )
++        .replace(
++            "a0:\n",
++            "a0:\n  %z0 = phi i64 [ 0, %entry ], [ 1, %a200 ]\n",
++        );
++    assert_eq!(in_parts(&around, STEP), None);
++    assert!(in_parts(&loops(200), STEP).is_some());
++    assert_eq!(in_parts(&loops(200).replace("%c7", "%\"c 7\""), STEP), None);
++}
+diff --git a/crates/emit_native/src/llvm/mod.rs b/crates/emit_native/src/llvm/mod.rs
+index 8ba18433c..ce92e8a72 100644
+--- a/crates/emit_native/src/llvm/mod.rs
++++ b/crates/emit_native/src/llvm/mod.rs
+@@ -9,6 +9,7 @@ mod numeric_vectors;
+ pub(crate) mod roots;
+ pub(crate) use numeric_vectors::numeric_vector_pooling_enabled;
+ mod context_helpers;
++pub(crate) mod long_lives;
+ pub(crate) mod object_reads;
+ mod simd;
+ mod stack_trace;
+@@ -4001,6 +4002,26 @@ impl<'a> LlvmEmitter<'a> {
+             }
+         }
+         writeln!(self.out, "}}\n").unwrap();
++        // Not with the roots in stack maps, which do not see the array, nor where no
++        // check of the stack would count it: `UNCHECKED_CHAIN` bounds those functions.
++        let mut in_array = 0;
++        if self.production
++            && !self.maps
++            && !self.cannot_throw.contains(&func.symbol)
++            && let Some(step) = long_lives::step().filter(|n| func.blocks.len() > *n)
++        {
++            let addresses = crate::derived::owners(func);
++            let kept = |name: &str| {
++                (name.strip_prefix('v').and_then(|n| n.parse().ok()))
++                    .is_some_and(|v| !addresses.contains_key(&ValueId(v)))
++            };
++            let text = &self.out[function_start..];
++            if let Some((text, bytes)) = long_lives::through_frame(text, step, &kept) {
++                self.out.truncate(function_start);
++                self.out.push_str(&text);
++                in_array = bytes;
++            }
++        }
+         // §13.14: the stack trace labels, before the DWARF (which consumes the
+         // position markers).
+         if (func.debug_info.is_some() || shared)
+@@ -4028,7 +4049,7 @@ impl<'a> LlvmEmitter<'a> {
+         // WebAssembly counts the real frames (`wasm_frames.rs`). A function whose
+         // callers expect no failure has none to give: it was under
+         // `UNCHECKED_CHAIN` before the inliner copied others into it.
+-        let frame = crate::optimize::stack_need::frame(func);
++        let frame = crate::optimize::stack_need::frame(func) + in_array;
+         if frame > crate::optimize::stack_need::OWN_FRAME
+             && !wasm
+             && !self.cannot_throw.contains(&func.symbol)
+diff --git a/crates/emit_native/src/pruning/allocation_inventory/closure/context_lookup.rs b/crates/emit_native/src/pruning/allocation_inventory/closure/context_lookup.rs
+index ec5ab2a2c..0f0d2c94b 100644
+--- a/crates/emit_native/src/pruning/allocation_inventory/closure/context_lookup.rs
++++ b/crates/emit_native/src/pruning/allocation_inventory/closure/context_lookup.rs
+@@ -66,6 +66,7 @@ fn opaque_assembly(line: &str) -> bool {
+     };
+     if !line.contains("asm")
+         || line.trim() == REVIEWED_TSD_READ
++        || line.trim() == crate::llvm::long_lives::ESCAPE
+         || crate::llvm::object_reads::is_empty_use(line)
+     {
+         return false;
+diff --git a/crates/emit_native/src/pruning/allocation_inventory/images/census.rs b/crates/emit_native/src/pruning/allocation_inventory/images/census.rs
+index cc9f8b7ce..8320b50be 100644
+--- a/crates/emit_native/src/pruning/allocation_inventory/images/census.rs
++++ b/crates/emit_native/src/pruning/allocation_inventory/images/census.rs
+@@ -178,6 +178,7 @@ pub(crate) fn observe(ir: &str) -> Census {
+             .any(|token| *token == Token::Word("asm".into()))
+             && line != "module asm \".no_dead_strip __LLVM_StackMaps\""
+             && line != crate::sdk_module::MACOS_ARM64_TSD_READ
++            && line != crate::llvm::long_lives::ESCAPE
+             && !crate::llvm::object_reads::is_empty_use(line)
+         {
+             obligations.insert(format!("unreviewed_assembly:{}", index + 1));
+@@ -479,13 +480,15 @@ mod tests {
+         use crate::hir::Type;
+         use crate::llvm::object_reads::{hold, pin};
+         let function = |body: &str| format!("define void @f() {{\n{body}\n ret void\n}}\n");
+-        for use_ in [hold(), pin(7, Type::I64), pin(8, Type::F64)] {
++        let escape = format!("  {}\n", crate::llvm::long_lives::ESCAPE);
++        for use_ in [hold(), pin(7, Type::I64), pin(8, Type::F64), escape] {
+             assert!(observe(&function(&use_)).is_clean(), "{use_}");
+             for altered in [
+                 use_.replace("sideeffect \"\"", "sideeffect \".pushsection dfimg\""),
+                 use_.replace("sideeffect ", "sideeffect alignstack "),
+                 use_.replace("nounwind ", ""),
+                 use_.replace("%v7", "ptrtoint (ptr @g to i64)"),
++                use_.replace("%df.long", "@g"),
+                 use_.replace("\"\"()", "\"~{memory}\"()"),
+                 use_.replace("\"r\"", "\"r,~{memory}\""),
+                 format!("{} ; asm", use_.trim_end()),
+diff --git a/crates/emit_native/src/sdk_module.rs b/crates/emit_native/src/sdk_module.rs
+index acd588ec8..12edaab65 100644
+--- a/crates/emit_native/src/sdk_module.rs
++++ b/crates/emit_native/src/sdk_module.rs
+@@ -938,9 +938,10 @@ fn sdk_key_with_overlay(
+         h.update(b"effects=check\0");
+     }
+     // The measurement switches of the emitter (`DARTFORGE_NO_…`, which turn off an
+-    // optimization to compare before and after) change the code.
++    // optimization to compare before and after) change the code, and so does the
++    // number of blocks of the parts of a long function (`llvm/long_lives.rs`).
+     let mut keys: Vec<(String, String)> = std::env::vars()
+-        .filter(|(k, _)| k.starts_with("DARTFORGE_NO_"))
++        .filter(|(k, _)| k.starts_with("DARTFORGE_NO_") || k == "DARTFORGE_LONG_LIVES")
+         .chain(std::iter::once((
+             "DARTFORGE_PRIMITIVE_MULTIPLY".into(),
+             std::env::var("DARTFORGE_PRIMITIVE_MULTIPLY").unwrap_or_else(|_| "1".into()),
+@@ -2583,6 +2584,39 @@ mod selected_source_cache_tests {
+             }
+         }
+     }
++    /// An SDK made with other parts for the long functions, for a test, is not the one
++    /// that the next compilation takes.
++    #[test]
++    fn the_parts_of_long_functions_have_their_own_sdk_key() {
++        const OUTPUT: &str = "DARTFORGE_TEST_LONG_LIVES_OUTPUT";
++        let directory = tempfile::tempdir().unwrap();
++        if let Some(output) = std::env::var_os(OUTPUT) {
++            let keys = policy_keys(Path::new(&output).parent().unwrap());
++            std::fs::write(output, serde_json::to_vec(&keys).unwrap()).unwrap();
++            return;
++        }
++        let keys: Vec<serde_json::Value> = [None, Some("2"), Some("0"), None]
++            .into_iter()
++            .enumerate()
++            .map(|(index, parts)| {
++                let output = directory.path().join(index.to_string());
++                let mut command = std::process::Command::new(std::env::current_exe().unwrap());
++                command.args(["--exact", "sdk_module::selected_source_cache_tests::the_parts_of_long_functions_have_their_own_sdk_key", "--nocapture"])
++                    .env(OUTPUT, &output).env_remove("DARTFORGE_LONG_LIVES");
++                if let Some(parts) = parts {
++                    command.env("DARTFORGE_LONG_LIVES", parts);
++                }
++                let result = command.output().unwrap();
++                assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
++                serde_json::from_slice(&std::fs::read(output).unwrap()).unwrap()
++            })
++            .collect();
++        assert_eq!(keys[0], keys[3]);
++        for (a, b) in [(0, 1), (0, 2), (1, 2)] {
++            assert_ne!(keys[a]["production"], keys[b]["production"]);
++        }
++    }
++
+     #[test]
+     fn hir_policy_separates_both_sdk_profiles_without_changing_source_keys() {
+         const OUTPUT: &str = "DARTFORGE_TEST_HIR_POLICY_OUTPUT";

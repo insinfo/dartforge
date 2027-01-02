@@ -1,0 +1,1337 @@
+diff --git a/corpus/native/1391_who_keeps_an_object_that_isolates_share.dart b/corpus/native/1391_who_keeps_an_object_that_isolates_share.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..97ced71ff228cb311a1c8b68aac06ecc0b545793
+--- /dev/null
++++ b/corpus/native/1391_who_keeps_an_object_that_isolates_share.dart
+@@ -0,0 +1,341 @@
++// An object that cannot change is one object in all the isolates of a program: it lives while
++// one of them, or a message on its way, holds it. Who only observes it, with a `WeakReference`,
++// an `Expando` or a `Finalizer`, sees it alive (N422).
++import 'dart:async';
++import 'dart:io';
++import 'dart:isolate';
++import 'dart:typed_data';
++
++@pragma('vm:deeply-immutable')
++final class Deep {
++  Deep(this.n, [this.inner]);
++  final int n;
++  final Deep? inner;
++}
++
++StackTrace trace() {
++  try {
++    throw 1;
++  } catch (_, s) {
++    return s;
++  }
++}
++
++final kinds = <String, Object Function()>{
++  'object': () => Deep(1),
++  'pattern': () => RegExp('a+' * 3),
++  'port': () => (RawReceivePort()..close()).sendPort,
++  'capability': () => Capability(),
++  'trace': trace,
++  'vector': () => Float32x4(1, 2, 3, 4),
++};
++
++/// Time for the collector.
++Future<void> collect() async {
++  for (var i = 0; i < 100; i++) {
++    Uint8List(1 << 21);
++  }
++  await Future<void>.delayed(Duration.zero);
++}
++
++/// Observes an object without holding it.
++class Observer {
++  WeakReference<Object>? weak;
++  final marks = Expando<int>();
++  var finalized = 0;
++  late final finalizer = Finalizer<int>((n) => finalized += n);
++
++  void observe(Object o) {
++    weak = WeakReference(o);
++    marks[o] = 7;
++    finalizer.attach(o, 1);
++  }
++
++  Future<String> look() async {
++    await collect();
++    return weak!.target != null && finalized == 0 ? 'alive' : 'dead';
++  }
++
++  String knows(Object o) => '${marks[o]} ${identical(o, weak!.target)}';
++}
++
++void worker(SendPort out) {
++  final port = ReceivePort();
++  out.send(port.sendPort);
++  final observer = Observer();
++  Object? held;
++  port.listen((message) async {
++    final [what as String, ...rest] = message as List;
++    final Object? answer;
++    switch (what) {
++      case 'hold':
++        held = rest[0];
++        answer = 'ok';
++      case 'observe':
++        observer.observe(rest[0]!);
++        answer = 'ok';
++      case 'observe the inner':
++        observer.observe((rest[0] as Deep).inner!);
++        answer = 'ok';
++      case 'look':
++        answer = await observer.look();
++      case 'knows':
++        answer = observer.knows(rest[0]!);
++      case 'look at nothing':
++        await collect();
++        answer = 'ok';
++      case 'take':
++        held = observer.weak!.target;
++        answer = held != null;
++      case 'give':
++        answer = held;
++      case 'fail':
++        out.send('ok');
++        throw StateError('the end');
++      case 'exit':
++        Isolate.exit(out, held);
++      case 'sleep':
++        out.send('ok');
++        sleep(const Duration(milliseconds: 300));
++        return;
++      default:
++        port.close();
++        answer = 'bye';
++    }
++    out.send(answer);
++  });
++}
++
++class Peer {
++  Peer(this.inbox) : answers = StreamIterator(inbox);
++  late final Isolate isolate;
++  final end = ReceivePort();
++  final ReceivePort inbox;
++  final StreamIterator<dynamic> answers;
++  late final SendPort to;
++
++  static Future<Peer> start() async {
++    final peer = Peer(ReceivePort());
++    peer.isolate = await Isolate.spawn(
++      worker,
++      peer.inbox.sendPort,
++      onError: peer.end.sendPort,
++      onExit: peer.end.sendPort,
++    );
++    await peer.answers.moveNext();
++    peer.to = peer.answers.current as SendPort;
++    return peer;
++  }
++
++  Future<dynamic> ask(String what, [Object? o]) async {
++    to.send([what, o]);
++    await answers.moveNext();
++    return answers.current;
++  }
++
++  /// Waits for the end, which tells the error first, if there is one.
++  Future<String> ended() async {
++    final told = await end.firstWhere((m) => m == null || m is List);
++    inbox.close();
++    return told == null ? 'exit' : 'error';
++  }
++
++  Future<String> stop() async {
++    await ask('stop');
++    return ended();
++  }
++}
++
++Object? kept;
++
++Future<void> theSenderHolds(String kind) async {
++  final peer = await Peer.start();
++  kept = kinds[kind]!();
++  await peer.ask('observe', kept);
++  print('$kind, the sender holds: ${await peer.ask('look')} ${await peer.ask('look')}');
++  print('$kind, sent again: ${await peer.ask('knows', kept)}');
++  await peer.stop();
++}
++
++Future<void> theReceiverHolds(String kind) async {
++  final peer = await Peer.start();
++  final observer = Observer();
++  await () async {
++    final o = kinds[kind]!();
++    observer.observe(o);
++    await peer.ask('hold', o);
++  }();
++  print('$kind, the receiver holds: ${await observer.look()} ${await observer.look()}');
++  print('$kind, back: ${observer.knows(await peer.ask('give') as Object)}');
++  await peer.stop();
++}
++
++Future<void> aThirdHolds(String kind) async {
++  final observer = await Peer.start(), holder = await Peer.start();
++  await () async {
++    final o = kinds[kind]!();
++    await observer.ask('observe', o);
++    await holder.ask('hold', o);
++  }();
++  await collect();
++  print('$kind, a third holds: ${await observer.ask('look')}');
++  await observer.stop();
++  await holder.stop();
++}
++
++Future<void> onItsWay(String kind) async {
++  final peer = await Peer.start();
++  final observer = Observer();
++  await peer.ask('sleep');
++  final answer = () {
++    final o = kinds[kind]!();
++    observer.observe(o);
++    return peer.ask('hold', o);
++  }();
++  print('$kind, on its way: ${await observer.look()}');
++  await answer;
++  print('$kind, arrived: ${await observer.look()}');
++  await peer.stop();
++}
++
++/// The other isolate takes the object from its weak reference, and then only it holds it.
++Future<void> takenThere(String kind) async {
++  final peer = await Peer.start();
++  final observer = Observer();
++  kept = kinds[kind]!();
++  observer.observe(kept!);
++  await peer.ask('observe', kept);
++  await peer.ask('look');
++  final taken = await peer.ask('take');
++  kept = null;
++  print('$kind, taken there: $taken ${await observer.look()} ${await observer.look()}');
++  print('$kind, back: ${observer.knows(await peer.ask('give') as Object)}');
++  await peer.stop();
++}
++
++/// A holder ends. The object goes on while another one holds it.
++Future<void> aHolderEnds(String kind, String how) async {
++  final ends = await Peer.start(), holder = await Peer.start();
++  final observer = Observer();
++  await () async {
++    final o = kinds[kind]!();
++    observer.observe(o);
++    await ends.ask('observe', o);
++    await ends.ask('hold', o);
++    await holder.ask('hold', o);
++  }();
++  if (how == 'kill') {
++    ends.isolate.kill(priority: Isolate.immediate);
++  } else {
++    await ends.ask(how);
++  }
++  final told = await ends.ended();
++  print('$kind, a holder ends by $how ($told): ${await observer.look()} ${await observer.look()}');
++  print('$kind, back: ${observer.knows(await holder.ask('give') as Object)}');
++  await holder.stop();
++}
++
++/// The last message of an isolate carries the object, which nobody else holds.
++Future<void> theLastMessage(String kind) async {
++  final peer = await Peer.start();
++  final observer = Observer();
++  await () async {
++    final o = kinds[kind]!();
++    observer.observe(o);
++    await peer.ask('hold', o);
++  }();
++  peer.to.send(['exit']);
++  await peer.end.first;
++  // The isolate is over, and nobody asked for its message yet.
++  print('$kind, in the last message: ${await observer.look()}');
++  await peer.answers.moveNext();
++  final back = peer.answers.current as Object;
++  print('$kind, back: ${observer.knows(back)} ${await observer.look()}');
++  peer.inbox.close();
++}
++
++/// Only the `Expando` of this isolate has the value, and only another isolate the key.
++Future<void> theValueOfAnExpando(String kind) async {
++  final holder = await Peer.start(), watcher = await Peer.start();
++  final values = Expando<Object>();
++  await () async {
++    final key = kinds[kind]!(), value = kinds[kind]!();
++    values[key] = value;
++    await holder.ask('hold', key);
++    await watcher.ask('observe', value);
++  }();
++  await collect();
++  print('$kind, value of an Expando: ${await watcher.ask('look')}');
++  await collect();
++  final value = values[await holder.ask('give') as Object];
++  print('$kind, back: ${await watcher.ask('knows', value)}');
++  await holder.stop();
++  await watcher.stop();
++}
++
++/// All that observe an object agree on whether it is alive.
++Future<void> theObserversAgree(String kind) async {
++  final peer = await Peer.start();
++  late final WeakReference<Object> first, second;
++  await () async {
++    final o = kinds[kind]!();
++    first = WeakReference(o);
++    second = WeakReference(o);
++    await peer.ask('hold', o);
++  }();
++  await collect();
++  await peer.ask('hold', 1);
++  await peer.ask('look at nothing');
++  await collect();
++  final Object? a = first.target, b = second.target;
++  print('$kind, the observers agree: ${identical(a, b)}');
++  await peer.stop();
++}
++
++/// The sender holds only the object that holds the observed one.
++Future<void> inside() async {
++  final peer = await Peer.start();
++  kept = Deep(1, Deep(2));
++  await peer.ask('observe the inner', kept);
++  print('inner: ${await peer.ask('look')} ${await peer.ask('knows', (kept as Deep).inner)}');
++  await peer.stop();
++}
++
++/// The key of a `Finalizer.detach` is still the same object when it comes back.
++Future<void> detachKey() async {
++  final peer = await Peer.start();
++  var finalized = 0;
++  final finalizer = Finalizer<int>((n) => finalized += n);
++  await () async {
++    final key = Deep(3);
++    finalizer.attach(Object(), 0, detach: Object());
++    kept = [1];
++    finalizer.attach(kept!, 1, detach: key);
++    await peer.ask('hold', key);
++  }();
++  await collect();
++  finalizer.detach(await peer.ask('give') as Object);
++  kept = null;
++  await collect();
++  await collect();
++  print('detached: $finalized');
++  await peer.stop();
++}
++
++Future<void> main() async {
++  for (final kind in kinds.keys) {
++    await theSenderHolds(kind);
++    await theReceiverHolds(kind);
++    await aThirdHolds(kind);
++    await onItsWay(kind);
++    await takenThere(kind);
++    await aHolderEnds(kind, 'fail');
++    await aHolderEnds(kind, 'kill');
++    await aHolderEnds(kind, 'stop');
++    await theLastMessage(kind);
++    await theValueOfAnExpando(kind);
++    await theObserversAgree(kind);
++  }
++  await inside();
++  await detachKey();
++}
+diff --git a/corpus/native/1391_who_keeps_an_object_that_isolates_share.expected.txt b/corpus/native/1391_who_keeps_an_object_that_isolates_share.expected.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..b9a9fdfc94015beadb508e226ed1a926d2c28ca4
+--- /dev/null
++++ b/corpus/native/1391_who_keeps_an_object_that_isolates_share.expected.txt
+@@ -0,0 +1,122 @@
++object, the sender holds: alive alive
++object, sent again: 7 true
++object, the receiver holds: alive alive
++object, back: 7 true
++object, a third holds: alive
++object, on its way: alive
++object, arrived: alive
++object, taken there: true alive alive
++object, back: 7 true
++object, a holder ends by fail (error): alive alive
++object, back: 7 true
++object, a holder ends by kill (exit): alive alive
++object, back: 7 true
++object, a holder ends by stop (exit): alive alive
++object, back: 7 true
++object, in the last message: alive
++object, back: 7 true alive
++object, value of an Expando: alive
++object, back: 7 true
++object, the observers agree: true
++pattern, the sender holds: alive alive
++pattern, sent again: 7 true
++pattern, the receiver holds: alive alive
++pattern, back: 7 true
++pattern, a third holds: alive
++pattern, on its way: alive
++pattern, arrived: alive
++pattern, taken there: true alive alive
++pattern, back: 7 true
++pattern, a holder ends by fail (error): alive alive
++pattern, back: 7 true
++pattern, a holder ends by kill (exit): alive alive
++pattern, back: 7 true
++pattern, a holder ends by stop (exit): alive alive
++pattern, back: 7 true
++pattern, in the last message: alive
++pattern, back: 7 true alive
++pattern, value of an Expando: alive
++pattern, back: 7 true
++pattern, the observers agree: true
++port, the sender holds: alive alive
++port, sent again: 7 true
++port, the receiver holds: alive alive
++port, back: 7 true
++port, a third holds: alive
++port, on its way: alive
++port, arrived: alive
++port, taken there: true alive alive
++port, back: 7 true
++port, a holder ends by fail (error): alive alive
++port, back: 7 true
++port, a holder ends by kill (exit): alive alive
++port, back: 7 true
++port, a holder ends by stop (exit): alive alive
++port, back: 7 true
++port, in the last message: alive
++port, back: 7 true alive
++port, value of an Expando: alive
++port, back: 7 true
++port, the observers agree: true
++capability, the sender holds: alive alive
++capability, sent again: 7 true
++capability, the receiver holds: alive alive
++capability, back: 7 true
++capability, a third holds: alive
++capability, on its way: alive
++capability, arrived: alive
++capability, taken there: true alive alive
++capability, back: 7 true
++capability, a holder ends by fail (error): alive alive
++capability, back: 7 true
++capability, a holder ends by kill (exit): alive alive
++capability, back: 7 true
++capability, a holder ends by stop (exit): alive alive
++capability, back: 7 true
++capability, in the last message: alive
++capability, back: 7 true alive
++capability, value of an Expando: alive
++capability, back: 7 true
++capability, the observers agree: true
++trace, the sender holds: alive alive
++trace, sent again: 7 true
++trace, the receiver holds: alive alive
++trace, back: 7 true
++trace, a third holds: alive
++trace, on its way: alive
++trace, arrived: alive
++trace, taken there: true alive alive
++trace, back: 7 true
++trace, a holder ends by fail (error): alive alive
++trace, back: 7 true
++trace, a holder ends by kill (exit): alive alive
++trace, back: 7 true
++trace, a holder ends by stop (exit): alive alive
++trace, back: 7 true
++trace, in the last message: alive
++trace, back: 7 true alive
++trace, value of an Expando: alive
++trace, back: 7 true
++trace, the observers agree: true
++vector, the sender holds: alive alive
++vector, sent again: 7 true
++vector, the receiver holds: alive alive
++vector, back: 7 true
++vector, a third holds: alive
++vector, on its way: alive
++vector, arrived: alive
++vector, taken there: true alive alive
++vector, back: 7 true
++vector, a holder ends by fail (error): alive alive
++vector, back: 7 true
++vector, a holder ends by kill (exit): alive alive
++vector, back: 7 true
++vector, a holder ends by stop (exit): alive alive
++vector, back: 7 true
++vector, in the last message: alive
++vector, back: 7 true alive
++vector, value of an Expando: alive
++vector, back: 7 true
++vector, the observers agree: true
++inner: alive 7 true
++detached: 0
+diff --git a/crates/runtime/src/heap.rs b/crates/runtime/src/heap.rs
+index c515583692ddaef42064aa2c20401b91540673f1..68328e1a7c9d09f230769c50c00d0120c45e957e 100644
+--- a/crates/runtime/src/heap.rs
++++ b/crates/runtime/src/heap.rs
+@@ -1985,20 +1985,55 @@ struct DrainScratch {
+     dead_rc: Vec<Ref>,
+ }
+ 
++/// An object that is one object in several isolates.
++///
++/// In the VM it lives while one of them holds it. Here each has its copy, and the strong count
++/// of the number says who holds the object: each isolate where something does, and each message
++/// on its way. At zero it is dead in all of them, for ever: whoever still has a copy only
++/// observes it.
++struct SharedObject {
++    id: u64,
++    /// Of this isolate. A collection that finds that nothing here holds the object takes it.
++    /// The program never has an object without it.
++    held: Option<std::sync::Arc<u64>>,
++    known: std::sync::Weak<u64>,
++}
++
++impl SharedObject {
++    /// Something that is not this isolate holds the object. Under [`shared_decision`], a no
++    /// is for ever: a count only goes up by who has the object, or there.
++    fn elsewhere(&self) -> bool {
++        self.known.strong_count() > usize::from(self.held.is_some())
++    }
++}
++
++/// What an isolate says of the objects that it shares, when it lets go of some or holds again
++/// those that it only observed, is one step to the others. No other lock is taken under this one.
++pub(crate) fn shared_decision() -> std::sync::MutexGuard<'static, ()> {
++    static DECISION: std::sync::Mutex<()> = std::sync::Mutex::new(());
++    DECISION.lock().unwrap_or_else(|e| e.into_inner())
++}
++
+ /// The objects of [`Heap`] that are one object in several isolates, by a number of the process.
+ /// The tables do not keep them alive.
+ #[derive(Default)]
+ struct SharedMaps {
+-    ids: crate::hash::HashMap<i64, u64>,
++    ids: crate::hash::HashMap<i64, SharedObject>,
+     objects: crate::hash::HashMap<u64, i64>,
+     /// Those that can still be young: a minor collection looks only at them.
+     new: Vec<i64>,
++    /// An object of `ids` may be one that this isolate only observes.
++    only_observed: bool,
++    /// Under ARC, the objects of `ids` that something observes (`WeakReference`, `Expando`,
++    /// `Finalizer`): each has an owning root, so that it does not die at its last release
++    /// while another isolate holds it. [`Heap::arc_review_shared`] takes it away.
++    kept: crate::hash::HashSet<i64>,
+ }
+ 
+ impl SharedMaps {
+     fn forget(&mut self, h: i64) {
+-        if let Some(id) = self.ids.remove(&h) {
+-            self.objects.remove(&id);
++        if let Some(shared) = self.ids.remove(&h) {
++            self.objects.remove(&shared.id);
+         }
+     }
+ 
+@@ -2008,10 +2043,10 @@ impl SharedMaps {
+             return;
+         }
+         let objects = &mut self.objects;
+-        self.ids.retain(|h, id| {
++        self.ids.retain(|h, shared| {
+             let stays = !dead(h);
+             if !stays {
+-                objects.remove(id);
++                objects.remove(&shared.id);
+             }
+             stays
+         });
+@@ -2310,6 +2345,15 @@ impl Heap {
+     /// ended: the VM guarantees `NativeFinalizer`s at shutdown) and
+     /// discards the `Finalizer` ones.
+     pub fn shutdown_finalizers(&mut self) {
++        // The isolate holds nothing any more.
++        let shared = std::mem::take(&mut self.shared);
++        for h in shared.kept {
++            self.arc_swap_owning_root(0, h);
++        }
++        if !shared.ids.is_empty() {
++            let _decided = shared_decision();
++            drop(shared.ids);
++        }
+         let attachments = std::mem::take(&mut self.attachments);
+         self.attachments_by_owner.clear();
+         while self.finish_ready_finalization().is_some() {}
+@@ -2939,6 +2983,7 @@ impl Heap {
+             .chain(self.tearoffs.values().copied())
+             .chain(self.enum_values.values().copied())
+             .chain(self.message_owners.values().copied())
++            .chain(self.shared.kept.iter().copied())
+             .chain(
+                 self.code_owners
+                     .iter()
+@@ -4298,33 +4343,118 @@ impl Heap {
+         mark
+     }
+     /// The number that the object `h`, which cannot change, has in every isolate, if another
+-    /// one may have it.
+-    pub fn shared_id(&self, h: i64) -> Option<u64> {
+-        self.shared.ids.get(&h).copied()
++    /// one may have it. Who has the number holds the object ([`SharedObject`]).
++    pub fn shared_id(&self, h: i64) -> Option<std::sync::Arc<u64>> {
++        self.shared.ids.get(&h)?.held.clone()
+     }
+     /// [`Self::shared_id`] of `h`, which another isolate is about to get. Its identity hash is
+     /// read now, because it goes along.
+-    pub fn share_object(&mut self, h: i64) -> u64 {
++    pub fn share_object(&mut self, h: i64) -> std::sync::Arc<u64> {
+         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+         if let Some(id) = self.shared_id(h) {
+             return id;
+         }
+-        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++        let id = std::sync::Arc::new(next);
+         self.identity_hash(h);
+-        self.take_shared(h, id);
++        self.take_shared(h, &id);
+         id
+     }
+     /// `h` is, in this isolate, the object that has the number `id` in every one.
+-    pub fn take_shared(&mut self, h: i64, id: u64) {
+-        self.shared.ids.insert(h, id);
+-        self.shared.objects.insert(id, h);
++    pub fn take_shared(&mut self, h: i64, id: &std::sync::Arc<u64>) {
++        self.shared.forget(h);
++        let shared = SharedObject {
++            id: **id,
++            held: Some(id.clone()),
++            known: std::sync::Arc::downgrade(id),
++        };
++        self.shared.ids.insert(h, shared);
++        self.shared.objects.insert(**id, h);
+         self.shared.new.push(h);
+-        self.arc_observe(h, crate::layout::arc_word::INDEXED);
++        self.arc_observe(h, arc_word::INDEXED);
++        if self.arc.is_some() && self.is_observed(h) {
++            self.keep_shared(h);
++        }
+     }
+     /// The object of this isolate with the number `id`, which nothing else may hold: the
+     /// caller roots it.
+-    pub fn shared_object(&self, id: u64) -> Option<i64> {
+-        self.shared.objects.get(&id).copied()
++    pub fn shared_object(&mut self, id: &std::sync::Arc<u64>) -> Option<i64> {
++        let h = *self.shared.objects.get(&**id)?;
++        self.shared.ids.get_mut(&h)?.held = Some(id.clone());
++        Some(h)
++    }
++    /// The target of the `WeakReference` `this`, or 0 if it died. The program gets it, so an
++    /// object that this isolate only observed is one that it holds from now on.
++    pub fn weak_target(&mut self, this: i64) -> i64 {
++        // The real ARC: a target whose last owner dropped reads null at once.
++        self.arc_settle();
++        let Some(&target) = self.weak_refs.get(&this) else {
++            return 0;
++        };
++        let observed = self.shared.only_observed
++            && (self.shared.ids.get(&target)).is_some_and(|shared| shared.held.is_none());
++        if !observed {
++            return target;
++        }
++        self.hold_observed();
++        self.weak_refs[&this]
++    }
++    /// This isolate holds from now on the objects that it only observed, because the program
++    /// gets one of them and what it reaches, also by an `Expando`. Those that died leave the
++    /// weak objects.
++    pub fn hold_observed(&mut self) {
++        if !std::mem::take(&mut self.shared.only_observed) {
++            return;
++        }
++        let mut dead = crate::hash::HashSet::default();
++        {
++            let _decided = shared_decision();
++            for (&h, shared) in &mut self.shared.ids {
++                if shared.held.is_none() {
++                    shared.held = shared.known.upgrade();
++                    if shared.held.is_none() {
++                        dead.insert(h);
++                    }
++                }
++            }
++        }
++        if dead.is_empty() {
++            return;
++        }
++        for &h in &dead {
++            self.shared.forget(h);
++        }
++        for target in (self.weak_refs.values_mut()).filter(|h| dead.contains(&**h)) {
++            *target = 0;
++        }
++        for entry in (self.ephemerons.values_mut()).filter(|(key, _)| dead.contains(key)) {
++            *entry = (0, 0);
++        }
++    }
++    /// Gives the shared object `h`, which something observes, its root under ARC
++    /// ([`SharedMaps::kept`]).
++    fn keep_shared(&mut self, h: i64) {
++        if self.arc.is_some() && self.shared.ids.contains_key(&h) && self.shared.kept.insert(h) {
++            self.arc_swap_owning_root(h, 0);
++        }
++    }
++    /// A `WeakReference`, an `Expando` or a `Finalizer` observes the object `h`. The answer
++    /// may be out of date, and `true`.
++    fn is_observed(&self, h: i64) -> bool {
++        match self.arc.as_ref().and_then(|arc| arc.state.word_of(h)) {
++            // SAFETY: the in-object word of a block of the space.
++            #[allow(unsafe_code)]
++            Some(word) => unsafe {
++                *word & (arc_word::WEAK | arc_word::EPHEMERON | arc_word::FINALIZER) != 0
++            },
++            None => self.observed().any(|observed| observed == h),
++        }
++    }
++    /// What the weak objects and the finalizers of this isolate observe.
++    fn observed(&self) -> impl Iterator<Item = i64> + '_ {
++        (self.weak_refs.values().copied())
++            .chain(self.ephemerons.values().map(|(key, _)| *key))
++            .chain(self.attachments.iter().flat_map(|a| [a.value, a.detach]))
+     }
+     /// Writes the metadata of a live handle.
+     pub fn set_metadata(&mut self, handle: i64, value: i64) {
+@@ -4560,6 +4690,108 @@ impl Heap {
+             is_ref,
+         );
+     }
++    /// Ephemerons: the value of a live holder is reached when the key is — which may make
++    /// other keys live, up to the fixed point. The keys in `elsewhere` live without a mark.
++    /// Returns how many objects it marked.
++    fn mark_ephemerons(
++        &mut self,
++        minor: bool,
++        kept: u8,
++        elsewhere: &crate::hash::HashSet<i64>,
++    ) -> usize {
++        let mut live = 0;
++        if self.ephemerons.is_empty() {
++            return live;
++        }
++        loop {
++            let objects = &self.objects;
++            let marked = |h: i64| marked_in_collection(objects, minor, kept, h);
++            let before = self.pending.len();
++            for (&holder, &(key, value)) in &self.ephemerons {
++                if marked(holder)
++                    && (marked(key) || !smi::e_handle(key) || elsewhere.contains(&key))
++                    && smi::e_handle(value)
++                    && !marked(value)
++                {
++                    self.pending.push(value);
++                }
++            }
++            if self.pending.len() == before {
++                return live;
++            }
++            live += self.mark_pending();
++        }
++    }
++
++    /// After the marking of what this isolate holds: marks the objects that it only observes
++    /// and another isolate or a message holds ([`SharedObject`]), with what they reach, and
++    /// lets go of them. The value that an `Expando` of this isolate gives to such an object is
++    /// one that this isolate holds: nobody else knows of it. Returns how many objects it marked.
++    fn mark_shared(&mut self, minor: bool, kept: u8) -> usize {
++        let _decided = shared_decision();
++        let marked = |objects: &ObjectSpace, h: i64| marked_in_collection(objects, minor, kept, h);
++        let elsewhere = |h: &i64| {
++            !marked(&self.objects, *h)
++                && (self.shared.ids.get(h)).is_some_and(SharedObject::elsewhere)
++        };
++        // A minor one decides nothing about the old ones.
++        let mut elsewhere: crate::hash::HashSet<i64> = if minor {
++            self.shared.new.iter().copied().filter(elsewhere).collect()
++        } else {
++            self.shared.ids.keys().copied().filter(elsewhere).collect()
++        };
++        let mut live = 0;
++        if !elsewhere.is_empty() {
++            live += self.mark_ephemerons(minor, kept, &elsewhere);
++            // What is marked by now, this isolate holds.
++            elsewhere.retain(|&h| !marked(&self.objects, h));
++        }
++        if minor {
++            for h in &self.shared.new {
++                if !marked(&self.objects, *h)
++                    && !elsewhere.contains(h)
++                    && let Some(shared) = self.shared.ids.get_mut(h)
++                {
++                    shared.held = None;
++                }
++            }
++        } else {
++            for (h, shared) in &mut self.shared.ids {
++                if !marked(&self.objects, *h) {
++                    shared.held = None;
++                } else if shared.held.is_none() {
++                    shared.held = shared.known.upgrade();
++                }
++            }
++            self.shared.only_observed = !elsewhere.is_empty();
++        }
++        if elsewhere.is_empty() {
++            return live;
++        }
++        let objects = &self.objects;
++        let pending = &mut self.pending;
++        let mut look = |observer: i64, h: i64| {
++            if elsewhere.contains(&h)
++                && !marked(objects, h)
++                && (observer == 0 || marked(objects, observer))
++            {
++                pending.push(h);
++            }
++        };
++        for (&weak, &target) in &self.weak_refs {
++            look(weak, target);
++        }
++        for (&entry, &(key, _)) in &self.ephemerons {
++            look(entry, key);
++        }
++        for a in &self.attachments {
++            look(a.owner, a.value);
++            look(a.owner, a.detach);
++        }
++        live += self.mark_pending();
++        live + self.mark_ephemerons(minor, kept, &elsewhere)
++    }
++
+     /// Marks roots and typed edges iteratively and frees even unreachable cycles.
+     /// Marks everything reachable from `pending`; returns how many
+     /// objects it marked.
+@@ -5031,6 +5263,7 @@ impl Heap {
+             }
+         }
+         dest.extend(self.message_owners.values().copied());
++        dest.extend(self.shared.kept.iter().copied());
+         dest.extend(self.code_owners.keys().copied());
+         dest.extend(self.enum_values.values().copied());
+         dest.extend(self.tearoffs.values().copied());
+@@ -5254,28 +5487,11 @@ impl Heap {
+         } else {
+             OLD
+         };
+-        let mut live = self.mark_pending();
+-        // Ephemerons: the value of a live holder is reached when the
+-        // key is — which may make other keys live, up to the fixed point.
+-        if !self.ephemerons.is_empty() {
+-            loop {
+-                let objects = &self.objects;
+-                let marked = |h: i64| marked_in_collection(objects, minor, kept, h);
+-                let before = self.pending.len();
+-                for (&holder, &(key, value)) in &self.ephemerons {
+-                    if marked(holder)
+-                        && (marked(key) || !smi::e_handle(key))
+-                        && smi::e_handle(value)
+-                        && !marked(value)
+-                    {
+-                        self.pending.push(value);
+-                    }
+-                }
+-                if self.pending.len() == before {
+-                    break;
+-                }
+-                live += self.mark_pending();
+-            }
++        let mut live = self.mark_pending()
++            + self.mark_ephemerons(minor, kept, &crate::hash::HashSet::default());
++        // Under ARC they have a root (`SharedMaps::kept`).
++        if self.arc.is_none() && !self.shared.ids.is_empty() {
++            live += self.mark_shared(minor, kept);
+         }
+         // Side tables: only the handles that survived stay (G6).
+         // Verification walks the whole live heap: under `--gc-stress` (one
+@@ -6945,14 +7161,59 @@ mod object_space {
+             let (kept_id, dead_id) = (heap.share_object(kept), heap.share_object(dead));
+             assert_eq!(heap.share_object(kept), kept_id);
+             heap.run_collection(minor);
+-            assert_eq!(heap.shared_object(kept_id), Some(kept));
+-            assert_eq!(heap.shared_object(dead_id), None);
++            assert_eq!(heap.shared_object(&kept_id), Some(kept));
++            assert_eq!(heap.shared_object(&dead_id), None);
+             heap.set_root(frame, 0, 0);
+             heap.run_collection(false);
+             assert!(heap.shared.ids.is_empty() && heap.shared.objects.is_empty());
+         }
+     }
+ 
++    /// `other` is what another isolate or a message has.
++    #[test]
++    fn an_object_that_another_isolate_holds_stays_while_something_observes_it() {
++        for minor in [false, true] {
++            let mut heap = Heap::new(false);
++            let frame = heap.push_frame_with_slots(2);
++            let weak = heap.allocate_object(1, 1);
++            heap.set_root(frame, 0, weak);
++            let inner = heap.allocate_object(1, 1);
++            let object = heap.allocate_object(1, 1);
++            heap.set_field(object, 0, inner, true);
++            let other = heap.share_object(object);
++            heap.set_weak_target(weak, object);
++            let second_weak = heap.allocate_object(1, 1);
++            heap.set_root(frame, 1, second_weak);
++            let second = heap.allocate_object(1, 1);
++            let second_other = heap.share_object(second);
++            heap.set_weak_target(second_weak, second);
++            // `expando[object] = value`: here it is this isolate that holds the value.
++            let entry = heap.allocate_object(1, 1);
++            heap.set_field(weak, 0, entry, true);
++            let value = heap.allocate_object(1, 1);
++            heap.set_ephemeron(entry, object, value);
++            let value_other = heap.share_object(value);
++            heap.run_collection(minor);
++            heap.run_collection(false);
++            assert!(heap.is_live_object(object) && heap.is_live_object(inner));
++            assert_eq!(std::sync::Arc::strong_count(&value_other), 2);
++            drop(value_other);
++            assert!(heap.shared.ids[&object].held.is_none());
++            // The program takes it, and then it is this isolate that holds it.
++            assert_eq!(heap.weak_target(weak), object);
++            assert_eq!(std::sync::Arc::strong_count(&other), 2);
++            heap.run_collection(false);
++            assert_eq!(std::sync::Arc::strong_count(&other), 1);
++            // Dead everywhere before this isolate collects.
++            drop((other, second_other));
++            assert_eq!(heap.weak_target(weak), 0);
++            assert_eq!(heap.weak_target(second_weak), 0);
++            heap.run_collection(false);
++            assert!(heap.shared.ids.is_empty() && heap.shared.objects.is_empty());
++            assert_eq!(heap.stats().live_objects, 3);
++        }
++    }
++
+     #[test]
+     fn minor_collection_follows_remembered_and_releases_dead_young() {
+         let mut heap = Heap::new(false);
+@@ -9003,7 +9264,7 @@ impl Heap {
+         if !arc.check {
+             arc.state.publish_pages();
+         }
+-        let reached_set = self.reachable_by_tracing(Vec::new());
++        let reached_set = self.reachable_by_tracing(Vec::new(), &crate::hash::HashSet::default());
+         for &x in &reached_set {
+             arc.state
+                 .register_live_at(x, arc_geometry(&self.objects, x));
+@@ -9046,6 +9307,61 @@ impl Heap {
+                 *p |= flag;
+             }
+         }
++        if flag != arc_word::INDEXED {
++            self.keep_shared(h);
++        }
++    }
++
++    /// Under ARC, looks again at the objects that other isolates have and this one observes
++    /// ([`SharedMaps::kept`]): one that nothing else here holds lives while something
++    /// elsewhere holds it. `roots`: the roots and what else protects a zero, with
++    /// repetitions. A `full` collection follows the references, which also finds the objects
++    /// that only dead cycles hold.
++    fn arc_review_shared(&mut self, arc: &mut HeapArc, roots: &[Ref], full: bool) {
++        if self.shared.kept.is_empty() {
++            return;
++        }
++        let observed: crate::hash::HashSet<Ref> = self.observed().collect();
++        let kept = std::mem::take(&mut self.shared.kept);
++        let mut times: crate::hash::HashMap<Ref, usize> = crate::hash::HashMap::default();
++        for h in roots.iter().filter(|h| kept.contains(*h)) {
++            *times.entry(*h).or_insert(0) += 1;
++        }
++        let _decided = shared_decision();
++        let elsewhere: crate::hash::HashSet<Ref> = (kept.intersection(&observed).copied())
++            .filter(|h| (self.shared.ids.get(h)).is_some_and(SharedObject::elsewhere))
++            .collect();
++        let reached: Option<crate::hash::HashSet<Ref>> = full.then(|| {
++            let owned = if arc.pure && self.prompt_death && !self.code_inventory() {
++                self.externally_owned(arc, &kept)
++            } else {
++                Vec::new()
++            };
++            (self.reachable_by_tracing(owned, &elsewhere).into_iter()).collect()
++        });
++        for h in kept {
++            let held = match &reached {
++                Some(reached) => reached.contains(&h),
++                // The root of `kept`, and its occurrence in the count.
++                None => {
++                    times.get(&h).is_some_and(|n| *n > 1)
++                        || arc.state.meta(h).is_none_or(|m| m.rc > 1)
++                }
++            };
++            if let Some(shared) = self.shared.ids.get_mut(&h) {
++                if !held {
++                    shared.held = None;
++                    self.shared.only_observed |= elsewhere.contains(&h);
++                } else if shared.held.is_none() {
++                    shared.held = shared.known.upgrade();
++                }
++            }
++            if elsewhere.contains(&h) || held && observed.contains(&h) {
++                self.shared.kept.insert(h);
++            } else {
++                arc.state.release(h).unwrap_or_else(|e| arc_failure(e));
++            }
++        }
+     }
+ 
+     /// `WeakReference` `this` now points to `target` (`weak_refs`).
+@@ -9087,9 +9403,15 @@ impl Heap {
+     /// target alive; a negative rest means a count is wrong, and stops the program as
+     /// in the cycle round (`ArcHeapState::collect_cycles`).
+     ///
+-    /// Called in the drain after the zeros, when the snapshots and the ephemeron
++    /// `roots`: objects with one occurrence more that is known, in a root.
++    ///
++    /// Called in the drain when the snapshots and the ephemeron
+     /// entries are counted and the dead young objects have released their edges.
+-    fn externally_owned(&mut self, arc: &mut HeapArc) -> Vec<Ref> {
++    fn externally_owned(
++        &mut self,
++        arc: &mut HeapArc,
++        roots: &crate::hash::HashSet<Ref>,
++    ) -> Vec<Ref> {
+         let live = self.arc_live_handles(arc);
+         let HeapArc {
+             state, ephemerons, ..
+@@ -9117,6 +9439,7 @@ impl Heap {
+                 *n -= 1;
+             }
+         };
++        roots.iter().for_each(|&h| leave(h));
+         // The walk of the audit and of the cycle round, so that the three agree on what
+         // an occurrence is. A dead object released its own.
+         let graph = HeapGraph {
+@@ -9143,9 +9466,13 @@ impl Heap {
+     }
+ 
+     /// The objects of the space reachable from the roots and from `stack`, with the
+-    /// ephemeron rule (the value when the holder and the key are reached), without
+-    /// marks.
+-    fn reachable_by_tracing(&self, mut stack: Vec<Ref>) -> Vec<Ref> {
++    /// ephemeron rule (the value when the holder and the key are reached, or the key is in
++    /// `elsewhere`), without marks.
++    fn reachable_by_tracing(
++        &self,
++        mut stack: Vec<Ref>,
++        elsewhere: &crate::hash::HashSet<Ref>,
++    ) -> Vec<Ref> {
+         self.root_list(&mut stack);
+         let mut seen: crate::hash::HashSet<Ref> = crate::hash::HashSet::default();
+         let mut out = Vec::new();
+@@ -9167,7 +9494,7 @@ impl Heap {
+             let reached =
+                 |h: &Ref| !smi::e_handle(*h) || seen.contains(h) || self.space_block(*h).is_none();
+             for (p, (k, v)) in &self.ephemerons {
+-                if reached(p) && reached(k) && !reached(v) {
++                if reached(p) && (reached(k) || elsewhere.contains(k)) && !reached(v) {
+                     stack.push(*v);
+                 }
+             }
+@@ -9251,12 +9578,14 @@ impl Heap {
+     fn arc_fixpoint(&mut self, arc: &mut HeapArc) {
+         let (l, reached) = if arc.pure {
+             let owned = if self.prompt_death && !self.code_inventory() {
+-                self.externally_owned(arc)
++                self.externally_owned(arc, &crate::hash::HashSet::default())
+             } else {
+                 Vec::new()
+             };
+-            let l: crate::hash::HashSet<Ref> =
+-                self.reachable_by_tracing(owned).into_iter().collect();
++            let l: crate::hash::HashSet<Ref> = (self
++                .reachable_by_tracing(owned, &crate::hash::HashSet::default())
++                .into_iter())
++            .collect();
+             let n = l.len();
+             (Some(l), n)
+         } else {
+@@ -9457,6 +9786,7 @@ impl Heap {
+         // protected like the roots' until the survivor is promoted or dies.
+         root_list.extend(referenced_by_young);
+         root_list.extend(held_by_uncounted);
++        self.arc_review_shared(&mut arc, &root_list, full);
+         root_list.sort_unstable();
+         root_list.dedup();
+         let protected = |h: Ref| root_list.binary_search(&h).is_ok();
+@@ -10108,8 +10438,7 @@ impl Heap {
+         let mut arc = self.arc.take().expect("ARC ligado");
+         let mut root_list = Vec::new();
+         self.root_list(&mut root_list);
+-        let protected_set: crate::hash::HashSet<Ref> = root_list
+-            .into_iter()
++        let protected_set: crate::hash::HashSet<Ref> = (root_list.iter().copied())
+             .filter(|&h| smi::e_handle(h))
+             .collect();
+         if let Some(start) = start {
+@@ -10241,6 +10570,7 @@ impl Heap {
+         let mut fresh = std::mem::take(&mut self.drain_scratch.fresh);
+         let mut first_one = true;
+         arc.state.resume_deferred();
++        self.arc_review_shared(&mut arc, &root_list, full);
+         // The loop in parts, for the trace: zeros, cycles, ephemeron fixed
+         // point, side tables (µs).
+         let mut run_loop = [0u128; 4];
+diff --git a/crates/runtime/src/isolates.rs b/crates/runtime/src/isolates.rs
+index 2ce26fd0c093e34b54db630ba017c435dde33e18..dcd3cf30454911c044906e98263b2bfc74d5f2aa 100644
+--- a/crates/runtime/src/isolates.rs
++++ b/crates/runtime/src/isolates.rs
+@@ -558,7 +558,7 @@ mod tests_control_owner {
+         HEAP.with(|h| h.borrow_mut().enable_arc());
+         let input = Portable::Str("input error".into()).to_graph();
+         let message = Portable::Str("discarded argument".into()).to_graph();
+-        let (input, message) = with_isolate_entry(&input, &message, |input, message, _| {
++        let (input, message) = with_isolate_entry(input, message, |input, message, _| {
+             dartforge_exception_throw(input, 3);
+             (input, message)
+         })
+@@ -588,7 +588,7 @@ mod tests_control_owner {
+         let input = Portable::Str("input".into()).to_graph();
+         let message = Portable::Str("argumento".into()).to_graph();
+         let (input, message, ready_flag) =
+-            with_isolate_entry(&input, &message, |input, message, frame| {
++            with_isolate_entry(input, message, |input, message, frame| {
+                 let ready_flag = HEAP.with(|h| {
+                     let mut h = h.borrow_mut();
+                     h.collect();
+@@ -1053,21 +1053,22 @@ struct IsolateRequest {
+     name: String,
+ }
+ 
+-/// Materializes the entry and the argument keeping owners until the call returns.
++/// Materializes the entry and the argument keeping owners until the call returns. Their
++/// messages end here: they hold the objects that isolates share.
+ /// The third slot belongs to the ready message produced by the handling.
+ ///
+ /// # Errors
+ /// What did not arrive, in the words of the VM: a `hashCode` of the program that a hash table
+ /// of the message asked for threw, and its error is pending.
+ fn with_isolate_entry<R>(
+-    input: &Graph,
+-    message: &Graph,
++    input: Graph,
++    message: Graph,
+     handle_it: impl FnOnce(i64, i64, i64) -> R,
+ ) -> Result<R, &'static str> {
+     let frame = HEAP.with(|h| h.borrow_mut().push_owning_frame(3));
+     let mut values = [0; 2];
+     for (slot, graph) in [input, message].into_iter().enumerate() {
+-        values[slot] = materialize(graph);
++        values[slot] = materialize(&graph);
+         HEAP.with(|h| h.borrow_mut().set_root(frame, slot, values[slot]));
+         if dartforge_exception_pending() != 0 {
+             HEAP.with(|h| h.borrow_mut().pop_frame(frame));
+@@ -1113,18 +1114,18 @@ fn run_isolate(p: IsolateRequest) {
+     }
+     // The isolate's entry and loop in a native scope (prepared ARC images): the
+     // owners of the Dart ports called by the runtime.
+-    in_native_scope_if_arc(|| run_entry_and_loop(&p, call, control, pause, termination));
++    in_native_scope_if_arc(|| run_entry_and_loop(p, call, control, pause, termination));
+     shut_down_isolate();
+ }
+ 
+ fn run_entry_and_loop(
+-    p: &IsolateRequest,
++    p: IsolateRequest,
+     call: extern "C" fn(i64) -> i64,
+     control: i64,
+     pause: i64,
+     termination: i64,
+ ) {
+-    let entered = with_isolate_entry(&p.input, &p.message, |input, message, frame| {
++    let entered = with_isolate_entry(p.input, p.message, |input, message, frame| {
+         // SAFETY: registered by the `dart:isolate` overlay with the signatures
+         // (`int`, `int`, `int`) → `List` and (`Function`, `Object?`) → `void`.
+         let ready_flag = {
+diff --git a/crates/runtime/src/natives_system.rs b/crates/runtime/src/natives_system.rs
+index d2b15ab91832dea2959ee896e6aa3f9690df937c..d97da5064cacae3e75e6e84ec50743524e62f808 100644
+--- a/crates/runtime/src/natives_system.rs
++++ b/crates/runtime/src/natives_system.rs
+@@ -171,12 +171,7 @@ pub extern "C" fn dartforge_native_Object_runtimeType(this: i64) -> i64 {
+ /// was collected.
+ #[unsafe(no_mangle)]
+ pub extern "C" fn dartforge_native_WeakReference_getTarget(this: i64) -> i64 {
+-    HEAP.with(|h| {
+-        let mut h = h.borrow_mut();
+-        // The real ARC: a target whose last owner dropped reads null at once.
+-        h.arc_settle();
+-        h.weak_refs.get(&this).copied().unwrap_or(0)
+-    })
++    HEAP.with(|h| h.borrow_mut().weak_target(this))
+ }
+ 
+ /// `_WeakReference._target =` (`WeakReference_setTarget`).
+diff --git a/crates/runtime/src/ports.rs b/crates/runtime/src/ports.rs
+index 958e515d63d0ff2a91d45aa82e49a9a073f1cc03..f8c3b96fa86016f540fe089f521a3ad86a8e7934 100644
+--- a/crates/runtime/src/ports.rs
++++ b/crates/runtime/src/ports.rs
+@@ -163,6 +163,20 @@ impl GNode {
+     }
+ }
+ 
++/// The nodes of a message that are objects that isolates share, each with its number. The
++/// message holds the objects, and lets go of all in one step ([`crate::heap::shared_decision`]).
++#[derive(Clone, Default, Debug)]
++struct SharedNodes(Vec<(usize, std::sync::Arc<u64>)>);
++
++impl Drop for SharedNodes {
++    fn drop(&mut self) {
++        if !self.0.is_empty() {
++            let _decided = crate::heap::shared_decision();
++            self.0.clear();
++        }
++    }
++}
++
+ /// A copied message: the nodes (with the RTI metadata of each) and the root.
+ #[derive(Clone)]
+ pub struct Graph {
+@@ -188,7 +202,7 @@ pub struct Graph {
+     /// The other objects that the isolates of the VM share ([`shared_in_the_vm`]), by node,
+     /// with the number that each has in every isolate: a destination that has the object takes
+     /// it, and not a copy ([`crate::heap::Heap::share_object`]).
+-    shared: Vec<(usize, u64)>,
++    shared: SharedNodes,
+     /// What the weak objects hold, which the heap also keeps outside them.
+     weak: Vec<WeakEdge>,
+     /// The identity hashes already read of the objects that are the same in the destination:
+@@ -1115,10 +1129,10 @@ impl Reached {
+     /// The copies that go to another isolate get the marks and the numbers of the objects that
+     /// the isolates of the VM share, by which a copy of a copy is still the same object. An
+     /// isolate that ends gives no new one: nobody has what it did not send.
+-    fn share(&mut self, heap: &mut Heap) -> Vec<(usize, u64)> {
++    fn share(&mut self, heap: &mut Heap) -> SharedNodes {
+         use crate::layout::cid;
+         let moved = self.carry == Carry::Move;
+-        let mut shared = Vec::new();
++        let mut shared = SharedNodes::default();
+         let mut last = (0, false);
+         for (&h, &i) in &self.map {
+             let (no, meta) = &mut self.nodes[i];
+@@ -1147,9 +1161,9 @@ impl Reached {
+                 continue;
+             }
+             if moved {
+-                shared.extend(heap.shared_id(h).map(|id| (i, id)));
++                shared.0.extend(heap.shared_id(h).map(|id| (i, id)));
+             } else {
+-                shared.push((i, heap.share_object(h)));
++                shared.0.push((i, heap.share_object(h)));
+             }
+         }
+         shared
+@@ -1196,7 +1210,11 @@ fn graph_of(root: i64, carry: Carry) -> Result<Graph, IllegalMessage> {
+     let moved = carry == Carry::Move;
+     if moved {
+         // A weak object must not bring back what already died.
+-        HEAP.with(|heap| heap.borrow_mut().arc_settle());
++        HEAP.with(|heap| {
++            let mut heap = heap.borrow_mut();
++            heap.arc_settle();
++            heap.hold_observed();
++        });
+     }
+     let r = HEAP.with(|heap| reached.value(&heap.borrow(), root));
+     if let Some(h) = reached.refused {
+@@ -1234,7 +1252,7 @@ fn graph_of(root: i64, carry: Carry) -> Result<Graph, IllegalMessage> {
+     let shared = if matches!(carry, Carry::Copy | Carry::Move) {
+         HEAP.with(|heap| reached.share(&mut heap.borrow_mut()))
+     } else {
+-        Vec::new()
++        SharedNodes::default()
+     };
+     let hashes: Vec<(GValue, u32)> = HEAP.with(|heap| {
+         let heap = heap.borrow();
+@@ -1337,7 +1355,7 @@ impl Graph {
+             tables: Vec::new(),
+             lates: Vec::new(),
+             instantiations: Vec::new(),
+-            shared: Vec::new(),
++            shared: SharedNodes::default(),
+             weak: Vec::new(),
+             hashes: Vec::new(),
+             moved: false,
+@@ -1517,7 +1535,7 @@ impl Graph {
+             values.into_iter().for_each(&moved);
+             true
+         });
+-        self.shared.retain_mut(|(i, _)| match place[*i] {
++        self.shared.0.retain_mut(|(i, _)| match place[*i] {
+             Some(new) => {
+                 *i = new;
+                 true
+@@ -1993,15 +2011,15 @@ fn materialize(g: &Graph) -> i64 {
+     // heap borrow, last until the edges are linked and the indices rebuilt.
+     let frame = HEAP.with(|heap| heap.borrow_mut().push_owning_frame(g.nodes.len()));
+     // Rooted at once: nothing else may hold them.
+-    if !g.shared.is_empty() {
++    if !g.shared.0.is_empty() {
+         HEAP.with(|heap| {
+             let mut heap = heap.borrow_mut();
+             // As in `WeakReference.target`: what already died must not come back.
+             heap.arc_settle();
+-            for &(i, id) in &g.shared {
++            for (i, id) in &g.shared.0 {
+                 if let Some(h) = heap.shared_object(id) {
+-                    heap.set_root(frame, i, h);
+-                    canonical_nodes.insert(i, h);
++                    heap.set_root(frame, *i, h);
++                    canonical_nodes.insert(*i, h);
+                 }
+             }
+         });
+@@ -2104,9 +2122,9 @@ fn materialize(g: &Graph) -> i64 {
+                 heap.set_metadata(h, meta);
+             }
+         }
+-        for &(i, id) in &g.shared {
+-            if !canonical_nodes.contains_key(&i) {
+-                heap.take_shared(handles[i], id);
++        for (i, id) in &g.shared.0 {
++            if !canonical_nodes.contains_key(i) {
++                heap.take_shared(handles[*i], id);
+             }
+         }
+         for &(i, k) in &g.lates {
+@@ -2298,7 +2316,10 @@ mod tests_owners_materialization {
+                 WeakEdge::Entry(5, GValue::No(3), GValue::Word(0)),
+                 WeakEdge::Entry(5, GValue::Constant(0), GValue::No(8)),
+             ],
+-            shared: vec![(1, 31), (5, 32)],
++            shared: SharedNodes(vec![
++                (1, std::sync::Arc::new(31)),
++                (5, std::sync::Arc::new(32)),
++            ]),
+             hashes: vec![(GValue::No(1), 21), (GValue::No(4), 22)],
+             ..Graph::bare(Vec::new(), GValue::No(0))
+         };
+@@ -2322,7 +2343,7 @@ mod tests_owners_materialization {
+         assert_eq!(part.nodes.len(), 6);
+         assert_eq!(part.lates, [(0, 1), (2, 0)]);
+         assert_eq!(part.instantiations, [(2, (12, 13))]);
+-        assert_eq!(part.shared, [(2, 32)]);
++        assert_eq!(part.shared.0, [(2, std::sync::Arc::new(32))]);
+         assert!(matches!(
+             part.weak[..],
+             [
+@@ -2559,7 +2580,7 @@ mod tests_owners_materialization {
+             assert!(copies[1] != deep && copies[2] != plain);
+         });
+         let graph = copy_to_graph(list, Carry::Copy).ok().unwrap();
+-        let [(_, id)] = graph.shared[..] else {
++        let [(_, id)] = &graph.shared.0[..] else {
+             panic!("{:?}", graph.shared);
+         };
+         let copy = materialize(&graph);

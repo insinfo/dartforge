@@ -1,0 +1,34 @@
+[1] enum A { a; final int x = 1 ~/ 0; } void main() {}
+      :1:6: Error: Constant evaluation error:
+[2] enum A { a; final Object x = [1]; } void main() {}
+      :1:30: Error: Non-constant list literal is not a constant expression.
+[3] enum A { a; final Object x = (A.a, 1); } void main() {}
+      :1:10: Error: Constant evaluation error:
+[4] enum A { a, b; final Object x = A.b; } void main() {}
+      :1:13: Error: Constant evaluation error:
+[5] enum A { a; final Object? x = true ? 1 : A.f(); static int f() => 1; } void main() {}
+      
+[6] enum A<T> { a<int>(), b<String>(); final T x = 1 as dynamic; } void main() {}
+      :1:6: Error: Constant evaluation error:
+[7] enum A<T> { a<int>(); final T x = 1 as dynamic; final Object? y = <T>[] is List; } void main() {}
+      :1:70: Error: Non-constant list literal is not a constant expression.
+[8] enum A { a; factory A.n() => a; final int x = 1 ~/ 0; } void main() {}
+      :1:6: Error: Constant evaluation error:
+[9] enum A { a; final x = A.values; } void main() {}
+      :1:6: Error: Constant evaluation error:
+[10] int y = 1; @@ enum A { a; final int x = y; } void main() {}
+      :2:6: Error: Constant evaluation error:
+[11] enum A { a; final int x = 1 ~/ 0; } @@ void main() {} @@ final z = A.a;
+      :1:6: Error: Constant evaluation error:
+[12] enum A<T> { a<int>(); final Object? v = B<Q<T>>; } class B<X> {} typedef Q<X> = List<X>; void main() {}
+      
+[13] enum A { a, b; final int x = 1; static const c = {a: 1, b: 2}; } void main() {}
+      
+[14] enum A { a, b; final int x = 1; static const c = {a, a}; } void main() {}
+      :1:50: Error: Constant evaluation error:
+[15] enum A { a; static final int x = 1 ~/ 0; final y = const [1]; final z = 1 + 2; } void main() {}
+      
+[16] enum A<T extends num> { a<int>(), b<double>(); final T? x = null; final Type y = T; final bool z = 1 is T; } void main() {}
+      
+[17] enum A { a.new(); final Object x = [1]; } void main() {}
+      :1:36: Error: Non-constant list literal is not a constant expression.

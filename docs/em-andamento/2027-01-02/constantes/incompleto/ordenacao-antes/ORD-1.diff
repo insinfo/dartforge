@@ -1,0 +1,435 @@
+diff --git a/corpus/native/1077_compare_numbers.dart b/corpus/native/1077_compare_numbers.dart
+new file mode 100644
+index 00000000..7481c8a1
+--- /dev/null
++++ b/corpus/native/1077_compare_numbers.dart
+@@ -0,0 +1,98 @@
++// `compareTo` of two numbers: the order of the values, -0.0 before 0.0 and
++// every NaN after all the others, with an `int` compared exactly with a `double`.
++import 'dart:typed_data';
++
++const two53 = 9007199254740992;
++
++final double otherNaN = (ByteData(8)..setUint64(0, 0xFFF8000000000001)).getFloat64(0);
++
++final doubles = <double>[
++  double.nan,
++  otherNaN,
++  double.negativeInfinity,
++  -9223372036854775808.0,
++  -9007199254740994.0,
++  -9007199254740992.0,
++  -1.5,
++  -double.minPositive,
++  -0.0,
++  0.0,
++  double.minPositive,
++  1.0,
++  1.5,
++  9007199254740992.0,
++  9007199254740994.0,
++  4611686018427387904.0,
++  9223372036854775808.0,
++  double.maxFinite,
++  double.infinity,
++];
++
++final ints = <int>[
++  -9223372036854775808,
++  -4611686018427387905,
++  -4611686018427387904,
++  -two53 - 1,
++  -two53,
++  -1,
++  0,
++  1,
++  two53,
++  two53 + 1,
++  two53 + 2,
++  4611686018427387903,
++  4611686018427387904,
++  9223372036854775807,
++];
++
++int ofDoubles(double a, double b) => a.compareTo(b);
++int ofInts(int a, int b) => a.compareTo(b);
++int ofNums(num a, num b) => a.compareTo(b);
++int numWithInt(num a, int b) => a.compareTo(b);
++int intWithNum(int a, num b) => a.compareTo(b);
++int doubleWithInt(double a, int b) => a.compareTo(b);
++int intWithDouble(int a, double b) => a.compareTo(b);
++int ofDynamic(dynamic a, dynamic b) => a.compareTo(b) as int;
++int? maybe(num? a, num b) => a?.compareTo(b);
++
++String sign(int r) => r == 0 ? '=' : (r == 1 ? '>' : (r == -1 ? '<' : '?'));
++
++void main() {
++  for (final a in doubles) {
++    print('$a ${[for (final b in doubles) sign(ofDoubles(a, b))].join()}');
++  }
++  for (final a in ints) {
++    print('$a ${[for (final b in ints) sign(ofInts(a, b))].join()}'
++        ' ${[for (final b in doubles) sign(intWithDouble(a, b))].join()}');
++  }
++  final all = <num>[...doubles, ...ints];
++  for (final a in all) {
++    print('$a ${[for (final b in all) sign(ofNums(a, b))].join()}');
++  }
++  var different = 0;
++  for (final a in all) {
++    for (final b in all) {
++      final r = ofDynamic(a, b);
++      if (r != ofNums(a, b) || r != -ofNums(b, a) || r != maybe(a, b)) different++;
++      if (b is int && r != numWithInt(a, b)) different++;
++      if (a is int && r != intWithNum(a, b)) different++;
++      if (a is double && b is int && r != doubleWithInt(a, b)) different++;
++      if (a is double && b is double && r != ofDoubles(a, b)) different++;
++      if (a is int && b is int && r != ofInts(a, b)) different++;
++    }
++  }
++  print('$different ${maybe(null, 1)}');
++  print((doubles.toList()..sort((a, b) => a.compareTo(b))).join(' '));
++  print((doubles.toList()..sort()).join(' '));
++  print((all.sublist(2).toList()..sort((a, b) => b.compareTo(a))).length);
++  try {
++    ofDynamic(1.5, 'x');
++  } on TypeError {
++    print('TypeError');
++  }
++  try {
++    ofNums(double.nan, 1) > 0 ? throw StateError('after') : null;
++  } on StateError catch (e) {
++    print(e.message);
++  }
++}
+diff --git a/crates/emit_native/src/llvm/ir_boxes.rs b/crates/emit_native/src/llvm/ir_boxes.rs
+index b726871e..133a4348 100644
+--- a/crates/emit_native/src/llvm/ir_boxes.rs
++++ b/crates/emit_native/src/llvm/ir_boxes.rs
+@@ -62,6 +62,15 @@ const CAB_CLOSURE: u64 = layout::header_word(state::YOUNG, flags::INSTANCE, 4, c
+ ///   (a number on the other side by value, whatever else `false`).
+ /// * `@df.equal_ref`: `a == b` when a small `int` on the left or a null side
+ ///   decides it (1 or 0); 2 when the `==` of the class of `a` has to run.
++/// * `@df.compare_double`: `a.compareTo(b)` of two `double`s, -1, 0 or 1. The
++///   order is that of an integer key (`@df.double_key`): the bits, with those
++///   below the sign inverted in a negative number, so that -0.0 comes just
++///   before 0.0; and the largest integer for every NaN, which is after all the
++///   numbers and equal to any other NaN.
++/// * `@df.compare_num`: `a.compareTo(b)` of two non-null `num`s when both are
++///   small `int`s, or each is a `double` or an `int` within 2^53 (exact as a
++///   `double`); 2 when the member of the SDK has to compare. The part with a
++///   box is out of line (`@df.compare_boxed_num`): each call site stays small.
+ /// * `@df.arg_index(desc, hash)`: the position, among the named arguments of the
+ ///   call descriptor `[n_pos, n_named, hash…]`, of the one named `hash`, or −1
+ ///   (`dartforge_arg_index`, done inline by the uniform entries of functions
+@@ -375,6 +384,90 @@ null:\n\
+ other:\n\
+   ret i64 2\n\
+ }\n\
++define internal i64 @df.double_key(double %d) alwaysinline {\n\
++  %b = bitcast double %d to i64\n\
++  %s = ashr i64 %b, 63\n\
++  %m = lshr i64 %s, 1\n\
++  %k = xor i64 %b, %m\n\
++  %n = fcmp uno double %d, %d\n\
++  %r = select i1 %n, i64 9223372036854775807, i64 %k\n\
++  ret i64 %r\n\
++}\n\
++define internal i64 @df.compare_int(i64 %a, i64 %b) alwaysinline {\n\
++  %g = icmp sgt i64 %a, %b\n\
++  %l = icmp slt i64 %a, %b\n\
++  %gi = zext i1 %g to i64\n\
++  %li = zext i1 %l to i64\n\
++  %r = sub i64 %gi, %li\n\
++  ret i64 %r\n\
++}\n\
++define internal i64 @df.compare_double(double %a, double %b) alwaysinline {\n\
++  %ka = call i64 @df.double_key(double %a)\n\
++  %kb = call i64 @df.double_key(double %b)\n\
++  %r = call i64 @df.compare_int(i64 %ka, i64 %kb)\n\
++  ret i64 %r\n\
++}\n\
++define internal i64 @df.compare_num(i64 %a, i64 %b) alwaysinline {\n\
++  %t = and i64 %a, %b\n\
++  %s = and i64 %t, 1\n\
++  %e = icmp ne i64 %s, 0\n\
++  br i1 %e, label %smis, label %other\n\
++smis:\n\
++  %rs = call i64 @df.compare_int(i64 %a, i64 %b)\n\
++  ret i64 %rs\n\
++other:\n\
++  %ro = call i64 @df.compare_boxed_num(i64 %a, i64 %b)\n\
++  ret i64 %ro\n\
++}\n\
++define internal i64 @df.compare_boxed_num(i64 %a, i64 %b) noinline nounwind \"gc-leaf-function\" {\n\
++entry:\n\
++  %ta = and i64 %a, 1\n\
++  %sa = icmp ne i64 %ta, 0\n\
++  br i1 %sa, label %asmi, label %aobj\n\
++asmi:\n\
++  %ia = ashr i64 %a, 1\n\
++  %ja = add i64 %ia, 9007199254740992\n\
++  %ea = icmp ule i64 %ja, 18014398509481984\n\
++  %fa = sitofp i64 %ia to double\n\
++  br i1 %ea, label %right, label %no\n\
++aobj:\n\
++  %pa = inttoptr i64 %a to ptr\n\
++  %cpa = getelementptr inbounds i8, ptr %pa, i64 2\n\
++  %ca = load i32, ptr %cpa, align 4, !invariant.load !{}\n\
++  %da = icmp eq i32 %ca, 4\n\
++  br i1 %da, label %adbl, label %no\n\
++adbl:\n\
++  %vpa = getelementptr inbounds i8, ptr %pa, i64 14\n\
++  %va = load double, ptr %vpa, align 8\n\
++  br label %right\n\
++right:\n\
++  %x = phi double [ %fa, %asmi ], [ %va, %adbl ]\n\
++  %tb = and i64 %b, 1\n\
++  %sb = icmp ne i64 %tb, 0\n\
++  br i1 %sb, label %bsmi, label %bobj\n\
++bsmi:\n\
++  %ib = ashr i64 %b, 1\n\
++  %jb = add i64 %ib, 9007199254740992\n\
++  %eb = icmp ule i64 %jb, 18014398509481984\n\
++  %fb = sitofp i64 %ib to double\n\
++  br i1 %eb, label %both, label %no\n\
++bobj:\n\
++  %pb = inttoptr i64 %b to ptr\n\
++  %cpb = getelementptr inbounds i8, ptr %pb, i64 2\n\
++  %cb = load i32, ptr %cpb, align 4, !invariant.load !{}\n\
++  %db = icmp eq i32 %cb, 4\n\
++  br i1 %db, label %bdbl, label %no\n\
++bdbl:\n\
++  %vpb = getelementptr inbounds i8, ptr %pb, i64 14\n\
++  %vb = load double, ptr %vpb, align 8\n\
++  br label %both\n\
++both:\n\
++  %y = phi double [ %fb, %bsmi ], [ %vb, %bdbl ]\n\
++  %r = call i64 @df.compare_double(double %x, double %y)\n\
++  ret i64 %r\n\
++no:\n\
++  ret i64 2\n\
++}\n\
+ define internal i64 @df.arg_index(ptr %d, i64 %h) alwaysinline nounwind {\n\
+ entry:\n\
+   %np = getelementptr inbounds i64, ptr %d, i64 1\n\
+@@ -419,6 +512,8 @@ pub(super) const HELPER_EFFECTS: &[(&str, bool, bool)] = &[
+     ("df.equal_int", false, false),
+     ("df.equal_double", false, false),
+     ("df.equal_ref", false, false),
++    ("df.compare_double", false, false),
++    ("df.compare_num", false, false),
+     ("df.bit_smi", false, false),
+     ("df.smi_value", false, false),
+     ("df.arg_index", false, false),
+@@ -927,6 +1022,9 @@ mod tests {
+                 "{name} without a definition"
+             );
+         }
++        // The integers that `@df.compare_boxed_num` converts to a `double`.
++        assert_eq!(1_i64 << f64::MANTISSA_DIGITS, 9007199254740992);
++        assert_eq!(2_i64 << f64::MANTISSA_DIGITS, 18014398509481984);
+         assert_eq!(CAB_CELL >> 32, cid::CELL as u64);
+         assert_eq!(CAB_CLOSURE >> 16 & 0xFFFF, 4);
+     }
+diff --git a/crates/emit_native/src/lower/intrinsics.rs b/crates/emit_native/src/lower/intrinsics.rs
+index 72e54b81..78fb737d 100644
+--- a/crates/emit_native/src/lower/intrinsics.rs
++++ b/crates/emit_native/src/lower/intrinsics.rs
+@@ -1,7 +1,7 @@
+ //! Members of `int` and `double` inline, when the static type of the
+ //! receiver is exactly `int` or `double` (non-nullable) — the `compareTo`
+-//! of `int` with an `int` argument included —, and the unboxed `add` of
+-//! `List<int>`/`List<double>`/`List<bool>`.
++//! of two numbers of the same type included, also of two `num`s —, and the
++//! unboxed `add` of `List<int>`/`List<double>`/`List<bool>`.
+ //!
+ //! The two classes cannot be extended nor implemented outside the
+ //! core: the value is always the number, and the member is the SDK one. Without this, an
+@@ -108,7 +108,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         if let Some(r) = self.fill_typed(ast, e) {
+             return Some(r);
+         }
+-        if let Some(r) = self.compare_to_int(ast, e) {
++        if let Some(r) = self.compare_numbers(ast, e) {
+             return Some(r);
+         }
+         if let Some(r) = self.num_to_int(ast, e) {
+@@ -160,17 +160,40 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         })
+     }
+ 
+-    /// `a.compareTo(b)` with `a` and `b` exactly `int` (non-nullable): the
+-    /// VM's `_IntegerImplementation.compareTo` with an integer `other` is `-1`
+-    /// if `a < b`, `1` if `a > b`, otherwise `0`; here, `(a > b) - (a < b)`
+-    /// inline. Without this, both numbers went boxed (a new `_Mint`
+-    /// for each outside the `Smi` range) to dispatch by selector and to the uniform
+-    /// entry, which checked the argument through the RTI, and the `this < other` of the
+-    /// body (`num other`) went to dynamic dispatch for every `_Mint` — the
+-    /// comparator `(a, b) => a.compareTo(b)` of `sort` paid all of that on
+-    /// every comparison. `double` (and `num`) keep the SDK member:
+-    /// NaN and `-0.0` have their own rules.
+-    fn compare_to_int(&mut self, ast: &ast::Ast, e: ExprId) -> Option<Operand> {
++    /// The representation of a non-nullable number: an unboxed `int` or
++    /// `double`, or the object of a `num`.
++    fn number_repr(&self, e: ExprId) -> Option<Type> {
++        match self.primitive(e) {
++            Some(PrimitiveKind::Int) => return Some(Type::I64),
++            Some(PrimitiveKind::Double) => return Some(Type::F64),
++            None => {}
++        }
++        let T::Interface {
++            class,
++            nullable: false,
++            ..
++        } = self.ctx.table.get(self.ctx.get_type(self.unit_id, e)?)
++        else {
++            return None;
++        };
++        (Some(*class) == self.ctx.core.num_class).then_some(Type::Ref)
++    }
++
++    /// `a.compareTo(b)` of two non-nullable numbers: -1, 0 or 1, as the members
++    /// of `_IntegerImplementation` and `_Double` in the VM.
++    ///
++    /// * Two `int`s: `(a > b) - (a < b)` inline.
++    /// * Two `double`s: the same of an integer key (`@df.compare_double`).
++    /// * A `num` and another `num` or an `int`: `@df.compare_num`, and the member
++    ///   of the SDK for the pairs that it leaves (an `int` outside 2^53 with
++    ///   another class of number).
++    ///
++    /// Through the member, each number went boxed to the dispatch by selector,
++    /// and the body (`num other`) looked at the classes again: the comparator
++    /// `(a, b) => a.compareTo(b)` of `sort` paid all of that on every
++    /// comparison. A `double` with an `int` or a `num` keeps the member: it
++    /// would need a box here too.
++    fn compare_numbers(&mut self, ast: &ast::Ast, e: ExprId) -> Option<Operand> {
+         let ExprKind::Call { target, arguments } = &ast.expr(e).kind else {
+             return None;
+         };
+@@ -192,21 +215,35 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             return None;
+         }
+         let arg = arguments.args[0].value;
+-        if self.primitive(*recv) != Some(PrimitiveKind::Int)
+-            || self.primitive(arg) != Some(PrimitiveKind::Int)
+-        {
+-            return None;
+-        }
++        let repr = match (self.number_repr(*recv)?, self.number_repr(arg)?) {
++            (a, b) if a == b => a,
++            (Type::F64, _) | (_, Type::F64) => return None,
++            _ => Type::Ref,
++        };
+         let a = self.lower_target(ast, *recv);
+         if self.is_terminated() {
+             return Some(Operand::Constant(Constant::Null));
+         }
+-        let a = self.coerce(a, Type::I64);
++        let a = self.coerce(a, repr);
+         let b = self.lower_expr(ast, arg);
+         if self.is_terminated() {
+             return Some(Operand::Constant(Constant::Null));
+         }
+-        let b = self.coerce(b, Type::I64);
++        let b = self.coerce(b, repr);
++        match repr {
++            Type::F64 => {
++                return Some(self.emit(
++                    Instruction::CallRuntime {
++                        name: "df.compare_double".to_string(),
++                        args: vec![(a, Type::F64), (b, Type::F64)],
++                        ret_ty: Type::I64,
++                    },
++                    Type::I64,
++                ));
++            }
++            Type::Ref => return Some(self.compare_nums(a, b)),
++            _ => {}
++        }
+         let larger = self.emit(
+             Instruction::ICmp(ICmpOp::Sgt, a.clone(), b.clone()),
+             Type::I1,
+@@ -231,6 +268,53 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         Some(self.emit(Instruction::Sub(larger, smaller), Type::I64))
+     }
+ 
++    /// `a.compareTo(b)` of two objects of static type `num` or `int`.
++    fn compare_nums(&mut self, a: Operand, b: Operand) -> Operand {
++        let known = self.emit(
++            Instruction::CallRuntime {
++                name: "df.compare_num".to_string(),
++                args: vec![(a.clone(), Type::Ref), (b.clone(), Type::Ref)],
++                ret_ty: Type::I64,
++            },
++            Type::I64,
++        );
++        let undecided = self.emit(Instruction::ICmp(ICmpOp::Eq, known.clone(), c(2)), Type::I1);
++        let decided = self.new_block();
++        let member = self.new_block();
++        let join = self.new_block();
++        self.terminate(Terminator::CondBranch {
++            cond: undecided,
++            then_block: member,
++            else_block: decided,
++        });
++        self.set_block(decided);
++        self.terminate(Terminator::Branch(join));
++        self.set_block(member);
++        // The static type already proves the parameter `num other`.
++        self.mark_checked(&b);
++        let r = self.call_by_name_with_typed_receiver(
++            a,
++            true,
++            super::sdk_source::AccessKind::Call,
++            "compareTo",
++            &[(None, b)],
++        );
++        let mut incoming = vec![(decided, known)];
++        if !self.is_terminated() {
++            let r = self.coerce(r, Type::I64);
++            incoming.push((self.current_block, r));
++            self.terminate(Terminator::Branch(join));
++        }
++        self.set_block(join);
++        self.emit(
++            Instruction::Phi {
++                incoming,
++                ty: Type::I64,
++            },
++            Type::I64,
++        )
++    }
++
+     /// `n.toInt()` (and `truncate()`) with `n` statically `num`
+     /// (non-nullable): `num` is sealed, so the value is an `int` — a `Smi` or
+     /// a `_Mint`, the result itself — or a `_Double`, which takes the guarded
+diff --git a/crates/emit_native/src/optimize/arc/contracts.rs b/crates/emit_native/src/optimize/arc/contracts.rs
+index d4908826..e52e4957 100644
+--- a/crates/emit_native/src/optimize/arc/contracts.rs
++++ b/crates/emit_native/src/optimize/arc/contracts.rs
+@@ -121,6 +121,24 @@ pub const HELPER_CONTRACTS: &[Contract] = &[
+         may_fail: false,
+         calls_dart: false,
+     },
++    Contract {
++        name: "df.compare_double",
++        parameters: &[ParamMode::ScalarF64, ParamMode::ScalarF64],
++        result: ResultMode::ScalarI64,
++        persistent_retention: false,
++        invalidates_borrows: false,
++        may_fail: false,
++        calls_dart: false,
++    },
++    Contract {
++        name: "df.compare_num",
++        parameters: &[ParamMode::Borrow, ParamMode::Borrow],
++        result: ResultMode::ScalarI64,
++        persistent_retention: false,
++        invalidates_borrows: false,
++        may_fail: false,
++        calls_dart: false,
++    },
+     Contract {
+         name: "df.core_len",
+         parameters: &[ParamMode::Borrow],

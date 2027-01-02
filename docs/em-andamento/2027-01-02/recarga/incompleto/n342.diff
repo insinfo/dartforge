@@ -1,0 +1,706 @@
+diff --git a/crates/emit_native/src/optimize/list_loops/ranges.rs b/crates/emit_native/src/optimize/list_loops/ranges.rs
+new file mode 100644
+index 0000000000..e087f4d7f4
+--- /dev/null
++++ b/crates/emit_native/src/optimize/list_loops/ranges.rs
+@@ -0,0 +1,700 @@
++//! The proof that a loop never leaves its typed lists.
++//!
++//! `p[i * 4 + 1]` tests the index in every iteration, and the test keeps LLVM from
++//! vectorizing the loop. When every iteration adds the same to the index, the first and
++//! the last one say it all, and they are known before the loop.
++//!
++//! The iterations of the copy are numbered `0, 1, … last`. The left side of the test of
++//! the loop is `a + step * k` in iteration `k`, with a constant `step > 0`, and the right
++//! side `bound` does not change, so `last = (bound - 1 - a) / step`. An index is
++//! `b + c + s * k`, with `b` computed before the loop and `c` and `s` constant. All the
++//! sums are made modulo 2^64, as `int` does, so the formula is exact whatever `a`, `b`
++//! and `bound` are. What has to be proved is that nothing wraps **between** the first and
++//! the last iteration:
++//!
++//! * `last * |s| < 2^63`, by a test of `last` (or because it starts at 0 or above and `|s|`
++//!   is not more than `step`);
++//! * the lowest and the highest index, computed modulo 2^64, are both in `0..length`. They
++//!   are less than 2^63 + 2^60 apart and a length is less than 2^60, so an index that had
++//!   wrapped between the two would put one of them outside;
++//! * the left side does not wrap in the iteration after the last: `bound` is at least
++//!   `step` below the largest `int`.
++//!
++//! When something is not proved, the original loop runs: it throws at the same index,
++//! after the same writes.
++
++use super::*;
++use std::collections::BTreeMap;
++
++/// An index stays less than this away from the first one.
++const NEAR: i64 = 1 << 61;
++/// The largest distance between two constants of the same group, and the limit of a length.
++const CLOSE: i64 = 1 << 60;
++/// The largest step, of the loop and of an index.
++const LARGEST_STEP: i64 = 1 << 32;
++/// The most groups in a proof: each one costs up to two tests before the loop.
++const GROUPS: usize = 8;
++/// The most products in a sum, and factors in a product.
++const PRODUCTS: usize = 6;
++const FACTORS: usize = 3;
++
++/// A typed list that the loop reads, and what is asked about it once.
++pub(super) struct Typed {
++    /// The list, defined before the loop.
++    pub value: ValueId,
++    pub data: ValueId,
++    pub length: ValueId,
++    /// The length for writes: 0 in the unmodifiable view, of this class.
++    pub writable: Option<(i64, ValueId)>,
++}
++
++impl Typed {
++    fn has_length(&self, v: ValueId) -> bool {
++        self.length == v || self.writable.is_some_and(|(_, w)| w == v)
++    }
++}
++
++/// What an instruction asks of a typed list.
++pub(super) enum TypedQuestion {
++    Data,
++    Length,
++    Writable(i64),
++}
++
++pub(super) fn typed_question(inst: &Instruction) -> Option<(ValueId, TypedQuestion)> {
++    let Instruction::CallRuntime { name, args, .. } = inst else {
++        return None;
++    };
++    let (Operand::Val(list), Type::Ref) = args.first()? else {
++        return None;
++    };
++    let what = match name.as_str() {
++        "df.typed_data" => TypedQuestion::Data,
++        "df.typed_len" => TypedQuestion::Length,
++        "df.typed_len_writable" => match args.get(1)? {
++            (Operand::Constant(Constant::Int(class)), _) => TypedQuestion::Writable(*class),
++            _ => return None,
++        },
++        _ => return None,
++    };
++    Some((*list, what))
++}
++
++/// One step before the loop.
++pub(super) enum Ask {
++    Compute(ValueId, Instruction, Type),
++    /// The original loop runs when this is false.
++    Require(ValueId),
++}
++
++/// The accesses that need no test in the copy.
++pub(super) struct Proof {
++    pub asks: Vec<Ask>,
++    /// The tests that are always true.
++    pub tests: Vec<ValueId>,
++    /// The test of the loop, written as `left != end`: LLVM counts the iterations of a
++    /// step larger than 1 only when it knows that the left side does not wrap.
++    pub test: Option<(ValueId, Instruction)>,
++    /// There are no more iterations than elements in a list: the copy needs no safepoint.
++    pub short: bool,
++}
++
++/// A sum of products of values, modulo 2^64: the factor of each product. The empty
++/// product is the constant.
++#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
++struct Sum(BTreeMap<Vec<u32>, i64>);
++
++impl Sum {
++    fn constant(n: i64) -> Sum {
++        Sum::default().plus(&Sum(BTreeMap::from([(Vec::new(), 1)])), n)
++    }
++
++    fn value(v: ValueId) -> Sum {
++        Sum(BTreeMap::from([(vec![v.0], 1)]))
++    }
++
++    /// `self + other * factor`.
++    fn plus(mut self, other: &Sum, factor: i64) -> Sum {
++        for (product, n) in &other.0 {
++            let at = self.0.entry(product.clone()).or_default();
++            *at = at.wrapping_add(n.wrapping_mul(factor));
++        }
++        self.0.retain(|_, n| *n != 0);
++        self
++    }
++
++    fn times(&self, other: &Sum) -> Sum {
++        let mut all = Sum::default();
++        for (a, n) in &self.0 {
++            for (b, m) in &other.0 {
++                let mut product = [&a[..], b].concat();
++                product.sort_unstable();
++                all = all.plus(&Sum(BTreeMap::from([(product, 1)])), n.wrapping_mul(*m));
++            }
++        }
++        all
++    }
++
++    fn small(self) -> Option<Sum> {
++        let small = self.0.len() <= PRODUCTS && self.0.keys().all(|p| p.len() <= FACTORS);
++        small.then_some(self)
++    }
++
++    /// The sum without its constant, and the constant.
++    fn split(mut self) -> (Sum, i64) {
++        let n = self.0.remove(&Vec::new()).unwrap_or(0);
++        (self, n)
++    }
++
++    fn as_constant(&self) -> Option<i64> {
++        match self.clone().split() {
++            (rest, n) if rest.0.is_empty() => Some(n),
++            _ => None,
++        }
++    }
++}
++
++/// The instructions before the loop.
++struct Asks<'a> {
++    list: Vec<Ask>,
++    fresh: &'a mut dyn FnMut() -> ValueId,
++}
++
++impl Asks<'_> {
++    fn compute(&mut self, inst: Instruction, ty: Type) -> ValueId {
++        let v = (self.fresh)();
++        self.list.push(Ask::Compute(v, inst, ty));
++        v
++    }
++
++    fn require(&mut self, op: ICmpOp, a: &Operand, b: &Operand) {
++        let test = self.compute(Instruction::ICmp(op, a.clone(), b.clone()), Type::I1);
++        self.list.push(Ask::Require(test));
++    }
++
++    /// `a * n`.
++    fn scaled(&mut self, a: Operand, n: i64) -> Operand {
++        if n == 1 {
++            return a;
++        }
++        Operand::Val(self.compute(Instruction::Mul(a, int(n)), Type::I64))
++    }
++
++    fn added(&mut self, a: Operand, b: Operand) -> Operand {
++        Operand::Val(self.compute(Instruction::Add(a, b), Type::I64))
++    }
++
++    fn sum(&mut self, sum: &Sum) -> Operand {
++        let (rest, constant) = sum.clone().split();
++        let mut all: Option<Operand> = None;
++        for (product, n) in &rest.0 {
++            let mut values = product.iter().map(|v| Operand::Val(ValueId(*v)));
++            let first = values.next().expect("a product of values");
++            let value = values.fold(first, |a, b| {
++                Operand::Val(self.compute(Instruction::Mul(a, b), Type::I64))
++            });
++            let value = self.scaled(value, *n);
++            all = Some(match all {
++                Some(a) => self.added(a, value),
++                None => value,
++            });
++        }
++        match all {
++            None => int(constant),
++            Some(a) if constant == 0 => a,
++            Some(a) => self.added(a, int(constant)),
++        }
++    }
++}
++
++fn int(n: i64) -> Operand {
++    Operand::Constant(Constant::Int(n))
++}
++
++/// A value that every iteration changes by the same amount.
++struct Turn {
++    first: Sum,
++    step: i64,
++}
++
++/// The accesses to one list whose indices only differ by a constant.
++struct Group {
++    low: i64,
++    high: i64,
++    writes: bool,
++    tests: Vec<ValueId>,
++}
++
++/// An access with a test of the index against the length of a typed list.
++struct Access {
++    test: ValueId,
++    /// In the list of typed lists.
++    list: usize,
++    writes: bool,
++    /// The index in iteration `k`: `base + add + step * k`.
++    base: Sum,
++    add: i64,
++    step: i64,
++    /// It runs in every iteration that comes back to the test of the loop.
++    always: bool,
++}
++
++/// The loop as it is in the copy, for the sums.
++struct Reader<'a> {
++    definitions: HashMap<ValueId, &'a Instruction>,
++    /// The `I64` values that come around the loop.
++    around: HashSet<ValueId>,
++    defined: &'a HashSet<ValueId>,
++    types: &'a HashMap<ValueId, Type>,
++}
++
++impl Reader<'_> {
++    /// `o` as a sum of values from before the loop and of [`Self::around`].
++    fn sum(&self, o: &Operand, depth: u32) -> Option<Sum> {
++        let v = match o {
++            Operand::Constant(Constant::Int(n)) => return Some(Sum::constant(*n)),
++            Operand::Val(v) => *v,
++            Operand::Constant(_) => return None,
++        };
++        if self.around.contains(&v)
++            || (!self.defined.contains(&v) && self.types.get(&v) == Some(&Type::I64))
++        {
++            return Some(Sum::value(v));
++        }
++        if depth == 0 {
++            return None;
++        }
++        let of = |o: &Operand| self.sum(o, depth - 1);
++        match self.definitions.get(&v)? {
++            Instruction::Const(Constant::Int(n)) => Some(Sum::constant(*n)),
++            Instruction::Add(a, b) => of(a)?.plus(&of(b)?, 1).small(),
++            Instruction::Sub(a, b) => of(a)?.plus(&of(b)?, -1).small(),
++            Instruction::Mul(a, b) => of(a)?.times(&of(b)?).small(),
++            Instruction::Neg(a) => Some(Sum::default().plus(&of(a)?, -1)),
++            Instruction::Shl(a, b) => {
++                let by = of(b)?.as_constant().filter(|n| (0..64).contains(n))?;
++                Some(Sum::default().plus(&of(a)?, 1 << by))
++            }
++            _ => None,
++        }
++    }
++
++    /// `sum` in iteration `k`: what it is in the first one, and what each adds.
++    fn along(&self, sum: &Sum, turns: &HashMap<u32, Turn>) -> Option<(Sum, i64)> {
++        let (mut first, mut step) = (Sum::default(), 0i64);
++        for (product, n) in &sum.0 {
++            match &product[..] {
++                [v] if turns.contains_key(v) => {
++                    let turn = &turns[v];
++                    first = first.plus(&turn.first, *n);
++                    step = step.wrapping_add(turn.step.wrapping_mul(*n));
++                }
++                _ if product.iter().any(|v| self.around.contains(&ValueId(*v))) => return None,
++                _ => first = first.plus(&Sum(BTreeMap::from([(product.clone(), 1)])), *n),
++            }
++        }
++        (-LARGEST_STEP..=LARGEST_STEP)
++            .contains(&step)
++            .then_some((first, step))
++    }
++}
++
++impl Facts<'_> {
++    /// The accesses of `body` to the lists of `typed` that two tests before the loop
++    /// prove. `asked`: the list of each question of the loop; `first_branch`: the
++    /// condition of the first branch of the original loop, when a field is read before the
++    /// loop because the iteration reads it after that branch.
++    pub(super) fn proof(
++        &self,
++        body: &[Body],
++        typed: &[Typed],
++        asked: &HashMap<ValueId, usize>,
++        first_branch: Option<ValueId>,
++        fresh: &mut dyn FnMut() -> ValueId,
++    ) -> Option<Proof> {
++        let (up_to_test, test, compare) = self.test(body)?;
++        let Instruction::ICmp(op @ (ICmpOp::Slt | ICmpOp::Sle), left, right) = compare else {
++            return None;
++        };
++        if first_branch.is_some_and(|b| b != test) {
++            return None;
++        }
++        let strict = *op == ICmpOp::Slt;
++        let head = &body[0];
++        let reader = Reader {
++            definitions: body
++                .iter()
++                .flat_map(|b| &b.instructions)
++                .filter_map(|(v, inst, _)| Some((*v, inst.as_ref()?)))
++                .collect(),
++            around: head
++                .instructions
++                .iter()
++                .filter(|(_, inst, ty)| {
++                    *ty == Type::I64 && matches!(inst, Some(Instruction::Phi { .. }))
++                })
++                .map(|(v, _, _)| *v)
++                .collect(),
++            defined: self.defined,
++            types: self.types,
++        };
++        let before = self.function.blocks[self.of.before].id;
++        let mut turns: HashMap<u32, Turn> = HashMap::new();
++        for (v, inst, _) in &head.instructions {
++            if let Some(Instruction::Phi { incoming, .. }) = inst
++                && reader.around.contains(v)
++                && let Some(turn) = turn(&reader, *v, incoming, before)
++            {
++                turns.insert(v.0, turn);
++            }
++        }
++        let along = |o: &Operand| reader.along(&reader.sum(o, 16)?, &turns);
++        let (first, step) = along(left).filter(|(_, step)| *step > 0)?;
++        let (bound, 0) = along(right)? else {
++            return None;
++        };
++
++        // The accesses after the test, and the groups that the proof is about.
++        let mut accesses = Vec::new();
++        for b in body {
++            let id = self.function.blocks[b.block].id;
++            if up_to_test.contains(&id) {
++                continue;
++            }
++            for (v, inst, _) in &b.instructions {
++                let Some(Instruction::ICmp(ICmpOp::Ult, index, Operand::Val(n))) = inst else {
++                    continue;
++                };
++                let Some(list) = typed.iter().position(|t| t.has_length(*n)) else {
++                    continue;
++                };
++                let Some((index, step)) = along(index) else {
++                    continue;
++                };
++                let (base, add) = index.split();
++                accesses.push(Access {
++                    test: *v,
++                    list,
++                    writes: typed[list].length != *n,
++                    base,
++                    add,
++                    step,
++                    always: self.runs_always(body, id),
++                });
++            }
++        }
++        let counter = first.clone().split();
++        let groups = groups(&accesses, |a| {
++            a.step == step && a.add == counter.1 && a.base == counter.0
++        });
++        if groups.is_empty() {
++            return None;
++        }
++
++        let mut asks = Asks {
++            list: Vec::new(),
++            fresh,
++        };
++        // At least one iteration: what it reads first can be read before the loop.
++        let (from, to) = (asks.sum(&first), asks.sum(&bound));
++        asks.require(*op, &from, &to);
++        for f in self.fields.iter().filter(|f| f.after_test) {
++            asks.list.push(Ask::Compute(f.value, f.read.clone(), f.ty));
++        }
++        let certain = self.certain(body, asked, test, &accesses);
++        for (i, t) in typed.iter().enumerate() {
++            let list = || (Operand::Val(t.value), Type::Ref);
++            if !certain.contains(&i) {
++                // The loop may only ask after a test of its own (`if (p != null)`).
++                let class = asks.compute(call("dartforge_value_class", vec![list()]), Type::I64);
++                let kind = asks.added(Operand::Val(class), int(-FIRST_TYPED));
++                asks.require(ICmpOp::Ult, &kind, &int(TYPED_CLASSES));
++            }
++            let mut ask = |v: ValueId, name: &str, more: Option<i64>| {
++                let mut args = vec![list()];
++                args.extend(more.map(|n| (int(n), Type::I64)));
++                asks.list.push(Ask::Compute(v, call(name, args), Type::I64));
++            };
++            ask(t.data, "df.typed_data", None);
++            ask(t.length, "df.typed_len", None);
++            if let Some((class, v)) = t.writable {
++                ask(v, "df.typed_len_writable", Some(class));
++            }
++        }
++
++        // The left side does not wrap in the iteration after the last.
++        let highest = i64::MAX - step + i64::from(strict);
++        let is_length = |v: ValueId| {
++            typed.iter().any(|t| t.has_length(v)) || self.lists.iter().any(|l| l.length == v)
++        };
++        let low_enough = match bound.clone().split() {
++            (rest, n) if rest.0.is_empty() => n <= highest,
++            (rest, n) => {
++                n.unsigned_abs() < CLOSE.unsigned_abs()
++                    && rest.0.iter().all(|(p, n)| *n == 1 && is_length(ValueId(p[0])) && p.len() == 1)
++                    && rest.0.len() == 1
++            }
++        };
++        if !(low_enough || (strict && step == 1)) {
++            asks.require(ICmpOp::Sle, &to, &int(highest));
++        }
++        // The distance from the first left side to the last one, from 0 on.
++        let distance = bound
++            .clone()
++            .plus(&first, -1)
++            .plus(&Sum::constant(1), -i64::from(strict));
++        let distance = asks.sum(&distance);
++        let fastest = groups.iter().map(|(k, _)| k.step.abs()).max().unwrap_or(0);
++        if fastest > step || first.as_constant().is_none_or(|n| n < 0) {
++            asks.require(ICmpOp::Ult, &distance, &int(NEAR / fastest.max(1)));
++        }
++        let last = if step == 1 {
++            distance
++        } else {
++            let n = if step.count_ones() == 1 {
++                Instruction::LShr(distance, int(i64::from(step.trailing_zeros())))
++            } else {
++                Instruction::SDiv(distance, int(step))
++            };
++            Operand::Val(asks.compute(n, Type::I64))
++        };
++        let test = (step > 1).then(|| {
++            let covered = asks.scaled(last.clone(), step);
++            let end = asks.added(from, covered);
++            let end = asks.added(end, int(step));
++            (test, Instruction::ICmp(ICmpOp::Ne, left.clone(), end))
++        });
++        for (key, group) in &groups {
++            let t = &typed[key.list];
++            let length = match t.writable {
++                Some((_, v)) if group.writes => v,
++                _ => t.length,
++            };
++            let length = Operand::Val(length);
++            let base = asks.sum(&key.base);
++            let (at_first, at_last) = if key.step < 0 {
++                (group.high, group.low)
++            } else {
++                (group.low, group.high)
++            };
++            let at = |asks: &mut Asks, n: i64| match &base {
++                Operand::Constant(Constant::Int(b)) => int(b.wrapping_add(n)),
++                _ if n == 0 => base.clone(),
++                _ => asks.added(base.clone(), int(n)),
++            };
++            let start = at(&mut asks, at_first);
++            // From a constant up, the last index is the only one that can be outside.
++            let known = key.step >= 0
++                && matches!(start, Operand::Constant(Constant::Int(n)) if n >= 0);
++            if !known {
++                asks.require(ICmpOp::Ult, &start, &length);
++            }
++            if known || key.step != 0 || at_first != at_last {
++                let mut end = at(&mut asks, at_last);
++                if key.step != 0 {
++                    let covered = asks.scaled(last.clone(), key.step);
++                    end = asks.added(end, covered);
++                }
++                asks.require(ICmpOp::Ult, &end, &length);
++            }
++        }
++        Some(Proof {
++            asks: asks.list,
++            tests: groups.iter().flat_map(|(_, g)| &g.tests).copied().collect(),
++            test,
++            short: groups.iter().any(|(k, _)| k.step != 0),
++        })
++    }
++
++    /// Does every way from the head back to it go through block `at`?
++    fn runs_always(&self, body: &[Body], at: BlockId) -> bool {
++        let id = |b: &Body| self.function.blocks[b.block].id;
++        let head = id(&body[0]);
++        let mut seen = HashSet::from([head]);
++        let mut pending = vec![head];
++        let mut comes_back = false;
++        while let Some(block) = pending.pop() {
++            let Some(b) = body.iter().find(|b| id(b) == block) else {
++                continue;
++            };
++            successors_mut(&mut b.terminator.clone(), &mut |to| {
++                comes_back |= *to == head;
++                if *to != at && seen.insert(*to) {
++                    pending.push(*to);
++                }
++            });
++        }
++        !comes_back
++    }
++
++    /// The lists that every iteration asks about before anything of the loop could tell
++    /// what they are: they are typed lists before the loop too. After the test of the loop
++    /// only the tests of other accesses come before, whose other side throws.
++    fn certain(
++        &self,
++        body: &[Body],
++        asked: &HashMap<ValueId, usize>,
++        test: ValueId,
++        accesses: &[Access],
++    ) -> HashSet<usize> {
++        let mut found = HashSet::new();
++        let mut at = Some(&body[0]);
++        let mut left = body.len();
++        while let Some(b) = at {
++            for (v, inst, _) in &b.instructions {
++                if let Some(list) = asked.get(v) {
++                    found.insert(*list);
++                } else if !inst.as_ref().is_none_or(quiet) {
++                    return found;
++                }
++            }
++            let next = match &b.terminator {
++                Terminator::Branch(to) => *to,
++                Terminator::CondBranch {
++                    cond: Operand::Val(c),
++                    then_block,
++                    ..
++                } if *c == test || accesses.iter().any(|a| a.test == *c) => *then_block,
++                _ => return found,
++            };
++            left -= 1;
++            at = body
++                .iter()
++                .find(|b| left > 0 && self.function.blocks[b.block].id == next);
++        }
++        found
++    }
++}
++
++/// The classes of the typed lists and views, one after the other.
++const FIRST_TYPED: i64 = dartforge_runtime::layout::cid::FIRST_TYPED as i64;
++const TYPED_CLASSES: i64 =
++    dartforge_runtime::layout::cid::UNMODIFIABLE_BYTE_DATA_VIEW as i64 - FIRST_TYPED + 1;
++
++fn call(name: &str, args: Vec<(Operand, Type)>) -> Instruction {
++    Instruction::CallRuntime {
++        name: name.into(),
++        args,
++        ret_ty: Type::I64,
++    }
++}
++
++/// The start and the step of the value `v`, which gets `incoming` at the head.
++fn turn(
++    reader: &Reader,
++    v: ValueId,
++    incoming: &[(BlockId, Operand)],
++    before: BlockId,
++) -> Option<Turn> {
++    let mut first = None;
++    let mut step = None;
++    for (from, o) in incoming {
++        let value = reader.sum(o, 16)?;
++        if *from == before {
++            first = Some(value);
++            continue;
++        }
++        let added = value.plus(&Sum::value(v), -1).as_constant()?;
++        if *step.get_or_insert(added) != added {
++            return None;
++        }
++    }
++    Some(Turn {
++        first: first?,
++        step: step?,
++    })
++}
++
++#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
++struct Key {
++    list: usize,
++    step: i64,
++    base: Sum,
++}
++
++/// The groups worth a proof. An access that an iteration may skip only joins: the
++/// program may skip it because its index is outside, and the proof would fail every time.
++/// It joins when its index is between two that always run, when it is in the same run of
++/// `step` elements as one of them (the channels of a pixel), or when it is the counter
++/// itself (`is_counter`).
++fn groups(accesses: &[Access], is_counter: impl Fn(&Access) -> bool) -> Vec<(Key, Group)> {
++    let mut groups: BTreeMap<Key, Group> = BTreeMap::new();
++    let mut join = |a: &Access, groups: &mut BTreeMap<Key, Group>| {
++        let key = Key {
++            list: a.list,
++            step: a.step,
++            base: a.base.clone(),
++        };
++        let g = groups.entry(key).or_insert_with(|| Group {
++            low: a.add,
++            high: a.add,
++            writes: false,
++            tests: Vec::new(),
++        });
++        let (low, high) = (g.low.min(a.add), g.high.max(a.add));
++        if high.checked_sub(low).is_some_and(|n| n < CLOSE) {
++            (g.low, g.high) = (low, high);
++            g.writes |= a.writes;
++            g.tests.push(a.test);
++        }
++    };
++    for a in accesses.iter().filter(|a| a.always) {
++        join(a, &mut groups);
++    }
++    let sure: Vec<(Key, i64, i64)> = groups
++        .iter()
++        .map(|(k, g)| (k.clone(), g.low, g.high))
++        .collect();
++    for a in accesses.iter().filter(|a| !a.always) {
++        let run = |n: i64| n.div_euclid(a.step.abs().max(1));
++        let beside = sure.iter().any(|(k, low, high)| {
++            k.list == a.list
++                && k.step == a.step
++                && k.base == a.base
++                && (run(*low)..=run(*high)).contains(&run(a.add))
++        });
++        if beside || is_counter(a) {
++            join(a, &mut groups);
++        }
++    }
++    // An index below 0 from the start on: the loop throws, or never gets there.
++    let below = |k: &Key, g: &Group| k.step >= 0 && k.base.0.is_empty() && g.low < 0;
++    let mut groups: Vec<(Key, Group)> = groups.into_iter().collect();
++    groups.retain(|(k, g)| !below(k, g));
++    groups.truncate(GROUPS);
++    groups
++}
++
++/// `inst` tells nothing about a list, does not throw and always goes on.
++fn quiet(inst: &Instruction) -> bool {
++    matches!(
++        inst,
++        Instruction::Phi { .. }
++            | Instruction::Const(_)
++            | Instruction::Add(..)
++            | Instruction::Sub(..)
++            | Instruction::Mul(..)
++            | Instruction::Shl(..)
++            | Instruction::AShr(..)
++            | Instruction::LShr(..)
++            | Instruction::And(..)
++            | Instruction::Or(..)
++            | Instruction::Xor(..)
++            | Instruction::Neg(_)
++            | Instruction::Not(_)
++            | Instruction::FAdd(..)
++            | Instruction::FSub(..)
++            | Instruction::FMul(..)
++            | Instruction::FDiv(..)
++            | Instruction::FNeg(_)
++            | Instruction::ICmp(..)
++            | Instruction::FCmp(..)
++            | Instruction::LNot(_)
++            | Instruction::IntToDouble(_)
++            | Instruction::ZExt { .. }
++            | Instruction::Trunc { .. }
++            | Instruction::NativeLoad { .. }
++            | Instruction::NativeWrite { .. }
++            | Instruction::Simd { .. }
++    )
++}

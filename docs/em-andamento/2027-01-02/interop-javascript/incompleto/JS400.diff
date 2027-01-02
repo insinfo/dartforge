@@ -1,0 +1,466 @@
+diff --git a/crates/emit_js/src/body.rs b/crates/emit_js/src/body.rs
+index 9927f97ae..bd27985f1 100644
+--- a/crates/emit_js/src/body.rs
++++ b/crates/emit_js/src/body.rs
+@@ -760,7 +760,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+             });
+         };
+         let r = self.temp();
+-        let receiver = recv.at(P_ASSIGN);
++        let receiver = self.with_native_class(recv);
+         Js::prim(match value {
+             Some(v) => {
+                 let t = self.temp();
+@@ -922,6 +922,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         Js::prim(format!("dart.adoptNative({})", recv.at(P_ASSIGN)))
+     }
+ 
++    /// `recv` where the code then asks whether it is an object that no class of Dart
++    /// describes: one of the browser has its class only from its first use on.
++    pub(crate) fn with_native_class(&self, recv: &Js) -> String {
++        let recv = recv.at(P_ASSIGN);
++        if self.ctx.finds_native_classes() {
++            format!("dart.adoptNative({recv})")
++        } else {
++            recv.into_owned()
++        }
++    }
++
+     /// `recv` as first read, and again. A name without a property is its own text, and
+     /// anything else goes through a temporary.
+     fn read_twice(&mut self, recv: &Js) -> (String, String) {
+diff --git a/crates/emit_js/src/call.rs b/crates/emit_js/src/call.rs
+index 37fe2f972..0fe8726d0 100644
+--- a/crates/emit_js/src/call.rs
++++ b/crates/emit_js/src/call.rs
+@@ -1914,7 +1914,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+             return (
+                 Js::prim(format!(
+                     "({r} = {}, {a} = [{}], dart.isJsInterop({r}) ? {r}{access}(...{a}) : {other})",
+-                    recv.at(P_ASSIGN),
++                    self.with_native_class(recv),
+                     args.join(", ")
+                 )),
+                 Ty::Dynamic,
+diff --git a/crates/emit_js/src/own_sdk.rs b/crates/emit_js/src/own_sdk.rs
+index a1b3cd7c2..6de1af20b 100644
+--- a/crates/emit_js/src/own_sdk.rs
++++ b/crates/emit_js/src/own_sdk.rs
+@@ -3105,7 +3105,9 @@ fn gives_page_value(e: &FnEmitter) -> bool {
+ }
+ 
+ /// Lines that close the declaration of an SDK class (`compiler.dart:1108-1117`):
+-/// `Object` installs identity equality; each native *peer* is registered.
++/// `Object` installs identity equality; each native *peer* is registered. In
++/// production a class of the browser is only recorded, and its first object installs
++/// it (`sdk_patches::native_class_by_tag`).
+ pub fn class_epilogue(ctx: &Ctx, c: ClassId, cref: &str) -> String {
+     let Some(s) = ctx.sdk.as_ref() else {
+         return String::new();
+@@ -3129,9 +3131,15 @@ pub fn class_epilogue(ctx: &Ctx, c: ClassId, cref: &str) -> String {
+                 "dart.definePrimitiveHashCode({cref}.prototype);\n"
+             ));
+         }
++        let by_object = ctx.finds_native_classes() && ctx.is_web_library(ctx.lib_of_class(c));
++        let register = if by_object {
++            "registerNative"
++        } else {
++            "registerExtension"
++        };
+         for t in tags {
+             out.push_str(&format!(
+-                "dart.registerExtension({}, {cref});\n",
++                "dart.{register}({}, {cref});\n",
+                 js::string_literal(t)
+             ));
+         }
+diff --git a/crates/emit_js/src/sdk_patches.rs b/crates/emit_js/src/sdk_patches.rs
+index dfd361b4c..a1513182e 100644
+--- a/crates/emit_js/src/sdk_patches.rs
++++ b/crates/emit_js/src/sdk_patches.rs
+@@ -38,10 +38,13 @@ mod tokens;
+ mod v3_14;
+ 
+ /// The JavaScript function that finds the native class of an object by its
+-/// tag, as dart2js does (`getNativeInterceptor`). The runtime installs each
+-/// `@Native` class on the constructor that is a global of this page, which
++/// tag, as dart2js does (`getNativeInterceptor`). In development the runtime installs
++/// each `@Native` class on the constructor that is a global of this page, which
+ /// misses a host interface without one (`DOMFileSystem`) and every object of
+-/// another frame. It runs only after the usual lookup finds nothing.
++/// another frame. In production (`lists`) it only records the class
++/// (`registerNative`), and the first object of it installs it: reading the
++/// constructor makes the browser build an interface that the program may not use.
++/// The function runs only after the usual lookup finds nothing.
+ ///
+ /// The class goes onto the prototype that has the tag, so the usual lookup
+ /// answers from then on; a prototype without a class is remembered. An object
+@@ -65,7 +68,7 @@ mod v3_14;
+ macro_rules! native_class_by_tag {
+     () => {
+         r##"((classes, key, install, lists, ...more) => {
+-  const unknown = new WeakSet(), made = new WeakSet(), frozen = new WeakMap(), bare = {}, tagKey = Symbol.toStringTag, peers = new Map(), shared = new Set(), guards = new WeakSet();
++  const unknown = new WeakSet(), made = new WeakSet(), frozen = new WeakMap(), bare = {}, tagKey = Symbol.toStringTag, peers = new Map(), shared = new Set(), guards = new WeakSet(), guarded = new WeakMap(), classOf = new WeakMap();
+   // The prototypes with a class of above that `registered` may still add members to. An
+   // engine without `WeakRef` keeps those of a window that is gone.
+   const weak = (proto) => globalThis.WeakRef ? new WeakRef(proto) : {deref: () => proto};
+@@ -131,21 +134,53 @@ macro_rules! native_class_by_tag {
+       }
+       let tag = own(object, tagKey) ? null : object[tagKey];
+       for (const proto of chain(first)) {
+-        if (proto === limit) break;
++        if (proto === limit) {
++          if (lists) settle(first, proto, classOf.get(proto));
++          break;
++        }
+         if (proto !== first) tag = own(proto, tagKey) ? proto[tagKey] : null;
+         const found = typeof tag == "string" && Object.isExtensible(proto) && !/^(Array|BigInt|Boolean|Error|Function|Number|RangeError|String|Symbol|TypeError)$/.test(tag) && classes.get(tag);
+         if (found) {
+-          mark(proto, found);
++          if (lists) settle(first, proto, found);
++          else mark(proto, found);
+           return found;
+         }
+       }
+     } catch (_) {}
+-    if (first !== null && !list) unknown.add(first);
++    if (first !== null && !list && !(lists && limit)) unknown.add(first);
+     return known;
+   };
+-  // The names of the members that the classes from `type` up to `base` declare.
+-  const declared = (type, base, names) => {
+-    for (; typeof type == "function" && type !== base; type = Object.getPrototypeOf(type)) {
++  // In production the first object of a class installs it, and those above it before,
++  // each with its own members. An object whose class the program does not have gets on
++  // its prototype what the one above would look for at each use.
++  const settle = (first, proto, found) => {
++    const all = [];
++    for (const each of chain(proto)) {
++      if (own(each, key)) break;
++      const type = each === proto ? found : own(each, tagKey) && Object.isExtensible(each) && classes.get(each[tagKey]);
++      if (type && (each === proto || type.isPrototypeOf(found))) all.push([each, type]);
++    }
++    for (const [each, type] of all.reverse()) mark(each, type);
++    if (first !== proto && !own(first, key) && Object.isExtensible(first)) {
++      shield(first);
++      look(first, found);
++    }
++  };
++  // Puts on `proto` the members that a guard of above (`guard`) has for it.
++  const shield = (proto) => {
++    const below = [proto];
++    for (const each of chain(Object.getPrototypeOf(proto))) {
++      for (const [name, had] of guarded.get(each) || []) {
++        if (!below.some((other) => own(other, name))) Object.defineProperty(proto, name, had);
++      }
++      below.push(each);
++    }
++  };
++  // The names of the members that the classes from `type` up to `base` declare. `seen`:
++  // the classes that `names` already has.
++  const declared = (type, base, names, seen = new Set()) => {
++    for (; typeof type == "function" && type !== base && !seen.has(type); type = Object.getPrototypeOf(type)) {
++      seen.add(type);
+       for (const name of Object.getOwnPropertySymbols(type.prototype)) names.add(name);
+     }
+     return names;
+@@ -172,6 +207,8 @@ macro_rules! native_class_by_tag {
+         return member.get ? member.get.call(this) : member.value;
+       };
+       guards.add(get);
++      if (!guarded.has(proto)) guarded.set(proto, []);
++      guarded.get(proto).push([name, had]);
+       Object.defineProperty(proto, name, {
+         get,
+         set(value) {
+@@ -191,10 +228,11 @@ macro_rules! native_class_by_tag {
+       if (!list) define(proto, "constructor", peer);
+     }
+     install(peer, found);
++    if (lists && !list) shield(proto);
+     look(proto, found);
+     if (!list) {
+-      const names = new Set();
+-      for (const type of classes.values()) if (found.isPrototypeOf(type)) declared(type, found, names);
++      const names = new Set(), seen = new Set();
++      for (const type of classes.values()) if (found.isPrototypeOf(type)) declared(type, found, names, seen);
+       if (names.size) guard(proto, names);
+       if (marked.push([weak(proto), found]) > limit) {
+         marked = marked.filter(([above]) => above.deref());
+@@ -203,6 +241,7 @@ macro_rules! native_class_by_tag {
+     }
+   };
+   const look = (proto, found) => {
++    classOf.set(proto, found);
+     for (const marker of [key, ...more]) Object.defineProperty(proto, marker, {
+       get() {
+         return this === proto || Object.getPrototypeOf(this) === proto ? found : find(this, proto, found);
+@@ -1500,6 +1539,111 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object?
+         "  // Now that we know the signature matches, we can perform type checks.\n  for (var i = 0; i < requiredCount; ++i) {",
+         "  // Now that we know the signature matches, we can perform type checks.\n  if (JS_GET_FLAG('OMIT_IMPLICIT_CHECKS')) return null;\n  for (var i = 0; i < requiredCount; ++i) {",
+     ),
++    // In production the classes of the browser come with their first object
++    // (`native_class_by_tag`): a member of `Object` that is not there is asked again
++    // after the class was looked for. Where the page gives values of its own choice
++    // (`HOST_VALUES`), the class is asked first and nothing is read of the object.
++    (
++        None,
++        "_internal/js_dev_runtime/private/ddc_runtime/classes.dart",
++        r##"registerExtension(name, dartExtType) {
++"##,
++        r##"registerNative(name, type) {
++  // An engine without the tags of the browser (Firefox before 78) finds no class later.
++  if (JS<bool>('!', '!!#.EventTarget && !(Symbol.toStringTag in #.EventTarget.prototype)',
++      global_, global_)) {
++    return registerExtension(name, type);
++  }
++  JS('', '#.set(#, #)', _extensionMap, name, type);
++}
++
++/// What [obj] has as [member] once its native class, if it has one, is there.
++_withClass(obj, member) =>
++    JS('', '#(#) != null ? #[#] : void 0', _nativeClassByTag, obj, obj, member);
++
++registerExtension(name, dartExtType) {
++"##,
++    ),
++    (
++        None,
++        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
++        r##"  var probe = JS('', '#[#]', x, extensionSymbol('_equals'));
++"##,
++        r##"  var probe = JS('', '#[#]', x, extensionSymbol('_equals'));
++  if (!JS_GET_FLAG('HOST_VALUES') &&
++      JS_GET_FLAG('WEB_PEERS') &&
++      JS<bool>('!', '# === void 0', probe)) {
++    probe = JS('', '#', _withClass(x, extensionSymbol('_equals')));
++  }
++"##,
++    ),
++    (
++        None,
++        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
++        r##"  var probe = JS('', '#[#]', obj, extensionSymbol('hashCode'));
++"##,
++        r##"  var probe = JS('', '#[#]', obj, extensionSymbol('hashCode'));
++  if (!JS_GET_FLAG('HOST_VALUES') &&
++      JS_GET_FLAG('WEB_PEERS') &&
++      JS<bool>('!', '# === void 0', probe)) {
++    probe = JS('', '#', _withClass(obj, extensionSymbol('hashCode')));
++  }
++"##,
++    ),
++    (
++        None,
++        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
++        r##"  // If this object has a Dart toString method, call it.
++  var probe = JS('', '#[#]', obj, extensionSymbol('toString'));
++"##,
++        r##"  // If this object has a Dart toString method, call it.
++  var probe = JS('', '#[#]', obj, extensionSymbol('toString'));
++  if (!JS_GET_FLAG('HOST_VALUES') &&
++      JS_GET_FLAG('WEB_PEERS') &&
++      JS<bool>('!', '# === void 0', probe)) {
++    probe = JS('', '#', _withClass(obj, extensionSymbol('toString')));
++  }
++"##,
++    ),
++    (
++        None,
++        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
++        r##"  if (obj == null) return "null";
++  var probe = JS('', '#[#]', obj, extensionSymbol('toString'));
++"##,
++        r##"  if (obj == null) return "null";
++  var probe = JS('', '#[#]', obj, extensionSymbol('toString'));
++  if (!JS_GET_FLAG('HOST_VALUES') &&
++      JS_GET_FLAG('WEB_PEERS') &&
++      JS<bool>('!', '# === void 0', probe)) {
++    probe = JS('', '#', _withClass(obj, extensionSymbol('toString')));
++  }
++"##,
++    ),
++    (
++        None,
++        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
++        r##"  var probe = JS<Type?>('', '#[#]', obj, extensionSymbol('runtimeType'));
++"##,
++        r##"  var probe = JS<Type?>('', '#[#]', obj, extensionSymbol('runtimeType'));
++  if (!JS_GET_FLAG('HOST_VALUES') &&
++      JS_GET_FLAG('WEB_PEERS') &&
++      JS<bool>('!', '# === void 0', probe)) {
++    probe = JS<Type?>('', '#', _withClass(obj, extensionSymbol('runtimeType')));
++  }
++"##,
++    ),
++    (
++        None,
++        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
++        r##"toStringTearoff(obj) {
++"##,
++        r##"toStringTearoff(obj) {
++  if (!JS_GET_FLAG('HOST_VALUES') && JS_GET_FLAG('WEB_PEERS')) {
++    _withClass(obj, extensionSymbol('toString'));
++  }
++"##,
++    ),
+     // A list of another window has its class only after something looks for it
+     // (`Ctx::adoption`), and here nothing does.
+     (
+diff --git a/crates/emit_js_production/src/minify.rs b/crates/emit_js_production/src/minify.rs
+index e98192ca8..10250e448 100644
+--- a/crates/emit_js_production/src/minify.rs
++++ b/crates/emit_js_production/src/minify.rs
+@@ -348,6 +348,7 @@ const DART_WITHOUT_NAMES: &[&str] = &[
+     "lateFields",
+     "recordLiteral",
+     "registerExtension",
++    "registerNative",
+     "jsInteropNullCheck",
+     "checkNativeNonNull",
+     "adoptNative",
+diff --git a/crates/emit_js_production/src/rti_rules.rs b/crates/emit_js_production/src/rti_rules.rs
+index 2cb80ccac..ee9ba38d7 100644
+--- a/crates/emit_js_production/src/rti_rules.rs
++++ b/crates/emit_js_production/src/rti_rules.rs
+@@ -612,7 +612,7 @@ fn batch_resources(js: &str, program_start: usize, with_sdk: bool) -> String {
+     // `applyMixin` and `registerExtension` copy the marks at load: a class
+     // they receive keeps its statement where it is.
+     let mut copied: HashSet<&str> = HashSet::default();
+-    for c in ["applyMixin(", "registerExtension("] {
++    for c in ["applyMixin(", "registerExtension(", "registerNative("] {
+         for (p, _) in js[program_start..].match_indices(c) {
+             let rest = &js[program_start + p + c.len()..];
+             let args = &rest[..rest.find(");").unwrap_or(0)];
+@@ -767,7 +767,7 @@ fn sdk_copied_classes(js: &str, program_start: usize) -> Option<HashSet<String>>
+     }
+     let mut pinned: HashSet<String> = HashSet::default();
+     let mut queue: Vec<&str> = Vec::new();
+-    for c in ["applyMixin(", "registerExtension("] {
++    for c in ["applyMixin(", "registerExtension(", "registerNative("] {
+         for (p, _) in js.match_indices(c) {
+             // The runtime's own definition is not a call.
+             if js[..p].ends_with("function ") {
+diff --git a/crates/emit_js_production/src/unwrap.rs b/crates/emit_js_production/src/unwrap.rs
+index 50a5f513c..179ec31d7 100644
+--- a/crates/emit_js_production/src/unwrap.rs
++++ b/crates/emit_js_production/src/unwrap.rs
+@@ -340,6 +340,7 @@ impl<'a> Visit<'a> for LoadTimeCopies<'_> {
+             Some(
+                 "applyMixin"
+                     | "registerExtension"
++                    | "registerNative"
+                     | "defineExtensionMethods"
+                     | "defineExtensionAccessors"
+             )
+@@ -634,7 +635,7 @@ impl<'a> Visit<'a> for CopiedClasses<'_> {
+     fn visit_call_expression(&mut self, it: &oxc_ast::ast::CallExpression<'a>) {
+         if matches!(
+             dart_member(&it.callee),
+-            Some("applyMixin" | "registerExtension")
++            Some("applyMixin" | "registerExtension" | "registerNative")
+         ) {
+             for a in &it.arguments {
+                 if let Some(e) = a.as_expression()
+diff --git a/crates/emit_js_production/tests/native_classes.rs b/crates/emit_js_production/tests/native_classes.rs
+index 36f36ddf8..38d159d8e 100644
+--- a/crates/emit_js_production/tests/native_classes.rs
++++ b/crates/emit_js_production/tests/native_classes.rs
+@@ -136,6 +136,41 @@ void main() { for (var i = 0; i < 3; i++) { print((make() as Object) is Node); }
+     }
+ }
+ 
++/// A class of the browser is installed by its first object, and the constructor of one
++/// without objects is not read: reading it makes the browser build the interface.
++/// Without the tags of the objects (Firefox before 78) every class is installed at once.
++#[test]
++#[ignore = "requires Dart 3.6.2 and Node on PATH"]
++fn a_native_class_comes_with_its_first_object() {
++    let programs = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
++    let source = programs.join("native_classes_late.dart");
++    let prelude = programs.join("native_classes_late.cjs");
++    let directory = Scratch::new("native-classes-late");
++    let reference = directory.0.join("reference.js");
++    let output = Command::new("dart")
++        .args(["compile", "js", "-O2", "--no-source-maps"])
++        .arg(&source)
++        .arg("-o")
++        .arg(&reference)
++        .output()
++        .unwrap();
++    successful(output, "dart2js");
++    let expected = node(&prelude, &reference, "dart2js");
++    let (expected, _) = expected.split_once("constructor read").unwrap();
++    for level in ["-O1", "-O2", "-O3", "-O4"] {
++        for ssa in ["0", "1"] {
++            let artifact = directory.0.join(format!("ours{level}{ssa}.js"));
++            compile(&source, &artifact, level, ssa);
++            let what = format!("{level} ssa={ssa}");
++            let late = node(&prelude, &artifact, &what);
++            assert_eq!(late, format!("{expected}constructor read 0\n"), "{what}");
++            let untagged = programs.join("native_classes_untagged.cjs");
++            let at_once = node(&untagged, &artifact, &what);
++            assert_eq!(at_once, format!("{expected}constructor read 1\n"), "{what}");
++        }
++    }
++}
++
+ /// Interop needs the lookup even when the program has no DOM library.
+ #[test]
+ #[ignore = "requires Dart 3.6.2"]
+diff --git a/crates/emit_js_production/tests/programs/native_classes_late.cjs b/crates/emit_js_production/tests/programs/native_classes_late.cjs
+new file mode 100644
+index 000000000..0ecea4173
+--- /dev/null
++++ b/crates/emit_js_production/tests/programs/native_classes_late.cjs
+@@ -0,0 +1,10 @@
++// The host of `native_classes_late.dart`: an element that says its name, and an
++// interface whose constructor counts who reads it.
++'use strict';
++require('./native_classes_lists.cjs');
++Object.defineProperty(HTMLStyleElement.prototype, 'localName', {value: 'style'});
++let read = 0;
++class HTMLVideoElement {}
++Object.defineProperty(HTMLVideoElement.prototype, Symbol.toStringTag, {value: 'HTMLVideoElement', configurable: true});
++Object.defineProperty(globalThis, 'HTMLVideoElement', {configurable: true, get() { read++; return HTMLVideoElement; }});
++process.on('exit', () => console.log(`constructor read ${read}`));
+diff --git a/crates/emit_js_production/tests/programs/native_classes_late.dart b/crates/emit_js_production/tests/programs/native_classes_late.dart
+new file mode 100644
+index 000000000..8f3158fe1
+--- /dev/null
++++ b/crates/emit_js_production/tests/programs/native_classes_late.dart
+@@ -0,0 +1,19 @@
++// The class of an object of the browser comes with its first object, in a program
++// without interop: the members of `Object` are the first use of each one here.
++import 'dart:html';
++
++Object element() => document.createElement('style');
++
++String name(Object object) => '$object';
++
++void main() {
++  print(name(element()));
++  final Object object = element();
++  print('${object == element()} ${object == object} ${{object, object}.length}');
++  print('${object.hashCode == object.hashCode} ${element().hashCode is int}');
++  print(element().runtimeType == object.runtimeType);
++  final text = element().toString;
++  print(text());
++  // The program has this class, and no object of it arrives.
++  print('${object is VideoElement} ${object is StyleElement} ${object is Element}');
++}
+diff --git a/crates/emit_js_production/tests/programs/native_classes_untagged.cjs b/crates/emit_js_production/tests/programs/native_classes_untagged.cjs
+new file mode 100644
+index 000000000..ebed8859e
+--- /dev/null
++++ b/crates/emit_js_production/tests/programs/native_classes_untagged.cjs
+@@ -0,0 +1,9 @@
++// The host of `native_classes_late.dart` in a browser that does not put the tags on
++// its prototypes (Firefox before 78).
++'use strict';
++const define = Object.defineProperty;
++Object.defineProperty = (object, name, value) =>
++  name === Symbol.toStringTag ? object : define(object, name, value);
++require('./native_classes_late.cjs');
++Object.defineProperty = define;
++globalThis.EventTarget = class EventTarget {};

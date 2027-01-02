@@ -1,0 +1,775 @@
+diff --git a/corpus/js/1179_fields_of_generic_classes_with_and_without_accessors/main.dart b/corpus/js/1179_fields_of_generic_classes_with_and_without_accessors/main.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..76429c009e4dba2e80893bc045540fbd1b0edba6
+--- /dev/null
++++ b/corpus/js/1179_fields_of_generic_classes_with_and_without_accessors/main.dart
+@@ -0,0 +1,470 @@
++// The public field of a generic class: where its accessor pair stays and where
++// it is a plain property (JS307). Each class has one reason to keep the pair (a
++// subclass or a mixin overrides the field, the getter or the setter, the field
++// overrides accessors, `late`, `noSuchMethod`, an abstract declaration, a
++// setter that checks by pragma) or none at all.
++import 'other.dart';
++
++class Box<T> {
++  T? held;
++  Box([this.held]);
++  void put(T v) {
++    held = v;
++  }
++}
++
++class Sub<T> extends Box<T> {
++  Sub([super.held]);
++  T? viaSuper(T v) {
++    super.held = v;
++    return super.held;
++  }
++
++  Future<T?> later(T v) async {
++    super.held = v;
++    return super.held;
++  }
++}
++
++class Over<T> {
++  T? held;
++}
++
++class OverField<T> extends Over<T> {
++  @override
++  T? held;
++  T? get above => super.held;
++  set above(T? v) => super.held = v;
++}
++
++class OnlyGet<T> {
++  T? held;
++}
++
++class OnlyGetSub<T> extends OnlyGet<T> {
++  int reads = 0;
++  @override
++  T? get held {
++    reads++;
++    return super.held;
++  }
++}
++
++class OnlySet<T> {
++  T? held;
++}
++
++class OnlySetSub<T> extends OnlySet<T> {
++  int writes = 0;
++  @override
++  set held(T? v) {
++    writes++;
++    super.held = v;
++  }
++}
++
++class Above<T> {
++  T? get held => null;
++  set held(T? v) => print('  above setter');
++}
++
++class AboveField<T> extends Above<T> {
++  @override
++  T? held;
++}
++
++class AboveFinal<T> extends Above<T> {
++  @override
++  final T? held;
++  AboveFinal(this.held);
++}
++
++class Late<T> {
++  late T held;
++  late T ready = make();
++  late final T once;
++  T Function() make;
++  Late(this.make);
++}
++
++class Ready<T> {
++  late T held;
++  late final T once;
++  Ready(T v) {
++    held = v;
++    once = v;
++  }
++}
++
++class Fin<T> {
++  final T held;
++  final List<T> items;
++  const Fin(this.held, this.items);
++  T get twice => held;
++}
++
++class FinSub<T> extends Fin<T> {
++  const FinSub(super.held, super.items);
++}
++
++mixin Mix<T> {
++  T? held;
++}
++
++class Mixed<T> with Mix<T> {}
++
++mixin class MClass<T> {
++  T? held;
++}
++
++class MixedClass<T> with MClass<T> {}
++
++class Base<T> {
++  T? held;
++}
++
++mixin Shadow<T> {
++  int seen = 0;
++  T? get held {
++    seen++;
++    return null;
++  }
++
++  set held(T? v) => seen++;
++}
++
++class Shadowed<T> extends Base<T> with Shadow<T> {}
++
++class Iface<T> {
++  T? held;
++}
++
++class Impl<T> implements Iface<T> {
++  int calls = 0;
++  T? inner;
++  @override
++  T? get held {
++    calls++;
++    return inner;
++  }
++
++  @override
++  set held(T? v) {
++    calls++;
++    inner = v;
++  }
++}
++
++class ImplField<T> implements Iface<T> {
++  @override
++  T? held;
++}
++
++class Nsm<T> implements Iface<T> {
++  @override
++  dynamic noSuchMethod(Invocation i) {
++    print('  nsm ${i.isGetter ? 'get' : 'set'} ${i.positionalArguments}');
++    return null;
++  }
++}
++
++class NsmSelf<T> extends Base<T> {
++  @override
++  dynamic noSuchMethod(Invocation i) => 'nsm';
++}
++
++abstract class Redeclares<T> extends Base<T> {
++  @override
++  T? get held;
++}
++
++class RedeclaresSub<T> extends Redeclares<T> {
++  @override
++  dynamic noSuchMethod(Invocation i) => null;
++}
++
++class ShapeField<T> extends Shape<T> {
++  @override
++  T? held;
++}
++
++class PB<T> extends PA<T> {
++  T? _own;
++  void setMine(T v) => _own = v;
++  T? get mine => _own;
++}
++
++class Animal {
++  covariant num? held;
++}
++
++class AnimalSub extends Animal {
++  @override
++  int? held;
++}
++
++class Alone {
++  covariant num? held;
++}
++
++abstract interface class Wants {
++  set held(covariant num? v);
++}
++
++class Gives implements Wants {
++  int? held;
++}
++
++class Checked<T> {
++  @pragma('dart2js:parameter:check')
++  T? held;
++}
++
++class Trusted<T> {
++  @pragma('dart2js:parameter:trust')
++  T? held;
++}
++
++class AnyType {
++  covariant dynamic held;
++}
++
++// The pragma is of the field, not of the `add` of the list in it.
++class Bag<T> {
++  @pragma('dart2js:parameter:trust')
++  final List<T> items = [];
++}
++
++class Plain {
++  int? held;
++}
++
++class Score {
++  final int value;
++  Score(this.value);
++  int twice() => value * 2;
++}
++
++// The elements have the type of the receiver, not `T`.
++class Scores<T extends Object> {
++  final List<T> items = [];
++}
++
++class Cell<F> {
++  int mark = 7;
++}
++
++// Read through a wider type, the value of `cell` has to be checked.
++class Tuned<T> {
++  final Cell<T Function(T)> cell;
++  Tuned(this.cell);
++}
++
++class Relay {
++  final Tuned<Object> tuned;
++  Relay(this.tuned);
++  int get mark => tuned.cell.mark;
++  set mark(int v) => tuned.cell.mark = v;
++}
++
++enum En<T> {
++  a<int>(1),
++  b<String>('b');
++
++  final T held;
++  const En(this.held);
++}
++
++void attempt(String name, Object? Function() f) {
++  Object? r;
++  try {
++    r = f();
++  } on TypeError {
++    r = 'TypeError';
++  } catch (e) {
++    r = 'error';
++  }
++  print('$name: $r');
++}
++
++Object? write(dynamic d, Object? v) {
++  d.held = v;
++  return d.held;
++}
++
++void main() async {
++  final text = [
++    for (final s in ['s']) s
++  ].first as Object;
++  Box<Object> wide = Box<int>(1);
++  attempt('box typed', () {
++    wide.held = text;
++    return wide.held;
++  });
++  attempt('box dynamic', () => write(Box<int>(), text));
++  attempt('box dynamic good', () => write(Box<int>(), 3));
++  attempt('box put', () => (Box<int>()..put(4)).held);
++  attempt('box compound', () {
++    final b = Box<num>(1);
++    b.held = b.held! + 0.5;
++    b.held ??= 9;
++    return b.held;
++  });
++  attempt('box pattern',
++      () => switch (Box<int>(6)) { Box(held: var h?) => h, _ => null });
++  final sub = Sub<int>(1);
++  attempt('super', () => [sub.viaSuper(7), sub.held]);
++  final late7 = await sub.later(8);
++  print('super async: $late7 ${sub.held}');
++  attempt('sub typed', () {
++    Box<Object> b = Sub<int>();
++    b.held = text;
++    return b.held;
++  });
++  attempt('field over field', () {
++    final o = OverField<int>()
++      ..held = 1
++      ..above = 2;
++    Over<Object> w = o;
++    w.held = 5;
++    return [o.held, o.above];
++  });
++  attempt('field over field typed', () {
++    Over<Object> w = OverField<int>();
++    w.held = text;
++    return w.held;
++  });
++  attempt('only getter', () {
++    final o = OnlyGetSub<int>();
++    OnlyGet<int> w = o;
++    w.held = 3;
++    return [w.held, o.reads];
++  });
++  attempt('only setter', () {
++    final o = OnlySetSub<int>();
++    OnlySet<int> w = o;
++    w.held = 3;
++    return [w.held, o.writes];
++  });
++  attempt('field over accessors', () => (AboveField<int>()..held = 2).held);
++  attempt('final over accessors', () {
++    final o = AboveFinal<int>(2);
++    (o as Above<int>).held = 5;
++    return o.held;
++  });
++  attempt('late', () => Late<int>(() => 1).held);
++  attempt('late written', () => (Late<int>(() => 1)..held = 2).held);
++  attempt('late initializer', () => Late<int>(() => 5).ready);
++  attempt('late typed', () {
++    Late<Object> l = Late<int>(() => 1);
++    l.held = text;
++    return l.held;
++  });
++  attempt('late in the constructor', () {
++    final r = Ready<int>(1);
++    final before = r.held;
++    r.held = 2;
++    Ready<Object> w = r;
++    return [before, w.held, r.once];
++  });
++  attempt('late in the constructor typed', () {
++    Ready<Object> r = Ready<int>(1);
++    r.held = text;
++    return r.held;
++  });
++  attempt('late final', () {
++    final l = Late<int>(() => 1)..once = 2;
++    l.once = 3;
++    return l.once;
++  });
++  attempt('final', () {
++    const a = Fin<int>(1, [2]), b = Fin<int>(1, [2]);
++    const c = FinSub<int>(3, [4]);
++    return [identical(a, b), a.held, a.items, a.twice, c.held, c.items.length];
++  });
++  attempt('final write', () => write(Fin<int>(1, []), 2));
++  attempt('mixin', () => (Mixed<int>()..held = 1).held);
++  attempt('mixin typed', () {
++    Mix<Object> m = Mixed<int>();
++    m.held = text;
++    return m.held;
++  });
++  attempt(
++      'mixin class',
++      () =>
++          [(MixedClass<int>()..held = 1).held, (MClass<int>()..held = 2).held]);
++  attempt('shadowed', () {
++    final s = Shadowed<int>();
++    Base<int> b = s;
++    b.held = 1;
++    return [b.held, s.seen];
++  });
++  for (final Iface<Object> i in [
++    Iface<int>(),
++    Impl<int>(),
++    ImplField<int>(),
++    Nsm<int>()
++  ]) {
++    attempt('implements', () {
++      i.held = 2;
++      return i.held;
++    });
++    attempt('implements typed', () {
++      i.held = text;
++      return i.held;
++    });
++  }
++  attempt(
++      'nsm self',
++      () =>
++          [(NsmSelf<int>()..held = 3).held, (NsmSelf<int>() as dynamic).other]);
++  attempt('redeclared', () => (RedeclaresSub<int>()..held = 3).held);
++  attempt('abstract field', () {
++    Shape<int> s = ShapeField<int>()..held = 4;
++    return s.held;
++  });
++  attempt('private twin', () {
++    final p = PB<int>()
++      ..setOwn(1)
++      ..setMine(2)
++      ..held = 3;
++    return [p.own, p.mine, p.held];
++  });
++  attempt('covariant', () {
++    Animal a = AnimalSub()..held = 1;
++    a.held = 1.5;
++    return a.held;
++  });
++  attempt('covariant alone', () => write(Alone(), text));
++  attempt('covariant interface', () {
++    final g = Gives();
++    Wants w = g;
++    w.held = 1.5;
++    return g.held;
++  });
++  attempt('pragma check', () {
++    Checked<Object> c = Checked<int>();
++    c.held = text;
++    return c.held;
++  });
++  attempt('pragma check dynamic', () => write(Checked<int>(), text));
++  attempt('pragma trust', () => (Trusted<int>()..held = 1).held);
++  attempt('covariant of any type', () => (AnyType()..held = text).held);
++  final bag = Bag<int>();
++  Bag<Object> wideBag = bag;
++  attempt('pragma trust list', () {
++    wideBag.items.add(text);
++    return 'added';
++  });
++  print('pragma trust list: ${bag.items.length}');
++  attempt('element', () {
++    final s = Scores<Score>()..items.add(Score(4));
++    return [s.items[0].value, s.items[0].twice(), s.items.first.value];
++  });
++  final tuned = Tuned<int>(Cell<int Function(int)>());
++  attempt('read in an accessor', () => Relay(tuned).mark);
++  attempt('read in a setter', () => Relay(tuned).mark = 8);
++  print('read in a setter: ${tuned.cell.mark}');
++  attempt('plain dynamic', () => write(Plain(), text));
++  attempt('enum', () => [En.a.held, En.b.held]);
++}
+diff --git a/corpus/js/1179_fields_of_generic_classes_with_and_without_accessors/other.dart b/corpus/js/1179_fields_of_generic_classes_with_and_without_accessors/other.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..2d642789d223c1e5cb0c886ba47692fa743ff532
+--- /dev/null
++++ b/corpus/js/1179_fields_of_generic_classes_with_and_without_accessors/other.dart
+@@ -0,0 +1,10 @@
++class PA<T> {
++  T? held;
++  T? _own;
++  void setOwn(T v) => _own = v;
++  T? get own => _own;
++}
++
++abstract class Shape<T> {
++  abstract T? held;
++}
+diff --git a/crates/differential/production_levels.tsv b/crates/differential/production_levels.tsv
+index 349448423f0f4fdd3769d8e1a9fb0299b24c1a49..ce0cd2e9ae7c7a45e37edbcf6782ad230adae859 100644
+--- a/crates/differential/production_levels.tsv
++++ b/crates/differential/production_levels.tsv
+@@ -114,3 +114,4 @@
+ 3	1257_forwarders_of_the_superclass_and_of_the_class	parameter check	the type arguments, the parameters and the result of a method that passes the call to `noSuchMethod` are no longer checked, as in dart2js
+ 3	1247_covariance_over_an_inherited_implementation	parameter check	the covariant parameter of an inherited method takes a value of the wrong type, as in dart2js
+ 3	1181_omitted_parameters_of_a_private_member	parameter check	the covariant parameters of a private member of another library are no longer checked before its `NoSuchMethodError`, as in dart2js
++3	1179_fields_of_generic_classes_with_and_without_accessors	parameter check	a value of the wrong type stays in the covariant field it is written to, through a wider static type or by a dynamic call, and in the list of `pragma trust list`, which then has one element; the accessors of `Relay` read `tuned.cell` without the check of its type; the field with `dart2js:parameter:check` still throws `TypeError`
+diff --git a/crates/emit_js/src/own_sdk.rs b/crates/emit_js/src/own_sdk.rs
+index 4a21dbebaa55637b01c60658fc38686a2a0eb876..1e6d07229418c8c37acc1f66ebb820aadcf6cd5c 100644
+--- a/crates/emit_js/src/own_sdk.rs
++++ b/crates/emit_js/src/own_sdk.rs
+@@ -259,7 +259,30 @@ pub(crate) fn private_nsm_field_conflict(
+ /// modular, it does not know whether some module will override it
+ /// (`docs/JS-PRODUCAO-TAMANHO.md` §3.4). Native classes, mixins and classes used
+ /// as mixins stay as before.
++///
++/// A covariant field keeps the pair only while its setter checks the value:
++/// the question is the one that writes the check
++/// (`module::covariant_checked_field`), so that from `-O3` on the
++/// field of a generic class is a plain property, as in `dart2js`, and a
++/// `dart2js:parameter:check` field is not.
+ pub fn non_virtual_field(ctx: &Ctx, c: ClassId, name: dartforge_intern::SymbolId) -> bool {
++    alone_under_its_name(ctx, c, name)
++        && !(ctx.program.class(c).fields.iter()).any(|&v| {
++            let field = ctx.program.variable(v);
++            field.name == name
++                && !field.static_
++                && crate::module::covariant_checked_field(ctx, c, v)
++        })
++}
++
++/// Whether the public instance field `name` of `c` is the only member of that
++/// name that an instance of `c` or of a subclass can answer with: an accessor
++/// pair of the field would have nothing to do but to check the value.
++pub(crate) fn alone_under_its_name(
++    ctx: &Ctx,
++    c: ClassId,
++    name: dartforge_intern::SymbolId,
++) -> bool {
+     let Some(s) = ctx.sdk.as_ref() else {
+         return false;
+     };
+@@ -326,14 +349,7 @@ pub fn non_virtual_field(ctx: &Ctx, c: ClassId, name: dartforge_intern::SymbolId
+         stack.extend(ka.supertype_class);
+         stack.extend(ka.mixin_classes.iter().copied());
+     }
+-    // A covariant field keeps its setter, which checks the value.
+-    let field = p
+-        .class(c)
+-        .fields
+-        .iter()
+-        .copied()
+-        .find(|&v| p.variable(v).name == name && !p.variable(v).static_);
+-    !field.is_some_and(|v| covariant_field(ctx, c, v))
++    true
+ }
+ 
+ /// The instance field `vid` of class `c` is covariant: written `covariant`,
+diff --git a/crates/emit_js_production/tests/fields_of_generic_classes.rs b/crates/emit_js_production/tests/fields_of_generic_classes.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c3ecd6a02e0beb324e2d378b129921b3d5655b9a
+--- /dev/null
++++ b/crates/emit_js_production/tests/fields_of_generic_classes.rs
+@@ -0,0 +1,161 @@
++//! The public field of a generic class is a plain property where its setter
++//! checks nothing and no other member has its name (JS307). Two things that the
++//! corpus (1179) does not see: the shape of the output, because a read or a write
++//! through the accessor pair costs several times more, and what the program prints
++//! at `-O3` and `-O4`, where the corpus accepts any difference.
++
++use std::path::Path;
++use std::process::Command;
++
++const CASE: &str = "1179_fields_of_generic_classes_with_and_without_accessors";
++
++fn source() -> std::path::PathBuf {
++    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../corpus/js/{CASE}/main.dart"))
++}
++
++/// What the script prints in Node, without an error.
++fn run(script: &Path) -> String {
++    let run = Command::new("node")
++        .args(["-e", "globalThis.self=globalThis;require(process.argv[1])"])
++        .arg(script)
++        .output()
++        .unwrap();
++    assert!(
++        run.status.success() && run.stderr.is_empty(),
++        "{}",
++        String::from_utf8_lossy(&run.stderr)
++    );
++    String::from_utf8(run.stdout).unwrap()
++}
++
++/// The JavaScript of the case at `level`, and what it prints.
++fn compile(level: &str) -> (String, String) {
++    let directory =
++        std::env::temp_dir().join(format!("dartforge-{CASE}-{level}-{}", std::process::id()));
++    std::fs::create_dir_all(&directory).unwrap();
++    let artifact = directory.join("main.js");
++    let result = Command::new(env!("CARGO_BIN_EXE_dartforge-jsprod"))
++        .arg(source())
++        .arg("-o")
++        .arg(&artifact)
++        .args([level, "--no-minify"])
++        .output()
++        .unwrap();
++    assert!(
++        result.status.success(),
++        "{}{}",
++        String::from_utf8_lossy(&result.stdout),
++        String::from_utf8_lossy(&result.stderr)
++    );
++    let js = std::fs::read_to_string(&artifact).unwrap();
++    let printed = run(&artifact);
++    std::fs::remove_dir_all(directory).unwrap();
++    (js, printed)
++}
++
++/// What the case prints when `dart2js` compiles it at `level`.
++fn dart2js(level: &str) -> String {
++    let directory = std::env::temp_dir().join(format!(
++        "dartforge-{CASE}-dart2js-{level}-{}",
++        std::process::id()
++    ));
++    std::fs::create_dir_all(&directory).unwrap();
++    let artifact = directory.join("main.js");
++    let result = Command::new("dart")
++        .args(["compile", "js", level, "-o"])
++        .arg(&artifact)
++        .arg(source())
++        .output()
++        .unwrap();
++    assert!(
++        result.status.success(),
++        "{}{}",
++        String::from_utf8_lossy(&result.stdout),
++        String::from_utf8_lossy(&result.stderr)
++    );
++    let printed = run(&artifact);
++    std::fs::remove_dir_all(directory).unwrap();
++    printed
++}
++
++/// Whether the body of the class `name` has the getter of its field `field`.
++fn has_getter(js: &str, name: &str, field: &str) -> bool {
++    let start = js
++        .find(&format!("=> class {name} extends "))
++        .or_else(|| js.find(&format!(" = class {name} extends ")))
++        .unwrap_or_else(|| panic!("no class {name}"));
++    let body = &js[start..];
++    let end = body.find("\n}").expect("the end of the class");
++    body[..end].contains(&format!("get {field}()"))
++}
++
++/// Classes whose field keeps the pair at every level: another member of the
++/// name below or above it, a mixin, or a setter that checks by pragma.
++const ACCESSORS: [&str; 13] = [
++    "Over",
++    "OverField",
++    "OnlyGet",
++    "OnlySet",
++    "AboveField",
++    "AboveFinal",
++    "Late",
++    "Mix",
++    "MClass",
++    "Base",
++    "ShapeField",
++    "Animal",
++    "Checked",
++];
++
++#[test]
++#[ignore = "requires Dart 3.6.2 (with dart compile js) and Node on PATH"]
++fn the_field_of_a_generic_class_is_a_plain_property() {
++    for level in ["-O3", "-O4"] {
++        let (js, printed) = compile(level);
++        assert_eq!(printed, dart2js(level), "{level}: ours and dart2js");
++        for name in [
++            "Box",
++            "Ready",
++            "Fin",
++            "Iface",
++            "ImplField",
++            "Alone",
++            "Gives",
++            "Trusted",
++            "AnyType",
++        ] {
++            assert!(
++                !has_getter(&js, name, "held"),
++                "{level}: a getter in {name}"
++            );
++        }
++        assert!(!has_getter(&js, "Fin", "items"), "{level}: Fin.items");
++        for name in ACCESSORS {
++            assert!(
++                has_getter(&js, name, "held"),
++                "{level}: no getter in {name}"
++            );
++        }
++    }
++    // While the setter checks, a write through a wider type must reach it.
++    for level in ["-O1", "-O2"] {
++        let (js, printed) = compile(level);
++        assert_eq!(printed, dart2js(level), "{level}: ours and dart2js");
++        for name in ACCESSORS
++            .iter()
++            .chain(&["Box", "Iface", "ImplField", "Alone"])
++        {
++            assert!(
++                has_getter(&js, name, "held"),
++                "{level}: no getter in {name}"
++            );
++        }
++        // Nothing to check: trusted by pragma, or any value fits.
++        for name in ["Trusted", "AnyType"] {
++            assert!(
++                !has_getter(&js, name, "held"),
++                "{level}: a getter in {name}"
++            );
++        }
++    }
++}
+diff --git a/docs/JS-PRODUCAO-VELOCIDADE.md b/docs/JS-PRODUCAO-VELOCIDADE.md
+index 475d6f75d1d1f66e37f45a088ef4a80c0d3db3f6..38f2d91acee9caa74b5a3a1fb24007cc24490286 100644
+--- a/docs/JS-PRODUCAO-VELOCIDADE.md
++++ b/docs/JS-PRODUCAO-VELOCIDADE.md
+@@ -2708,7 +2708,7 @@ quando valem as quatro condições abaixo.
+    `late` que não é `final` pode ter outras escritas: elas só trocam o
+    valor.
+ 4. O campo não é virtual: nada o sobrescreve, ele não sobrescreve nada e não
+-   é covariante (`non_virtual_field` para o público e
++   tem *setter* que confere o valor (`non_virtual_field` para o público e
+    `private_field_is_virtual` para o privado). A classe é uma classe comum
+    do programa: não é mixin nem usada como mixin, não é nativa e não é do
+    SDK.
+@@ -2735,7 +2735,8 @@ quando valem as quatro condições abaixo.
+   (`structure = FieldNodeStructure(this)` em `forms/signals/field/node.dart`)
+   fica com as verificações, mesmo que o outro lado não leia o campo;
+ - o mesmo vale para um nome público escrito por qualquer outra classe ou
+-  pelo SDK, e para um campo genérico `T` (covariante).
++  pelo SDK, e para um campo genérico `T` cujo *setter* confere o valor
++  (`-O1` e `-O2`, ou por pragma; JS307).
+ 
+ **Casos** (`corpus/js/358_late_definido_no_construtor.dart`). Cada campo tem
+ nome próprio, para que só a condição atacada recuse a prova. A VM, o
+@@ -2769,7 +2770,8 @@ desenvolvimento e a produção dão o mesmo.
+   - leitura de um `late` cujo inicializador lê o campo;
+   - um campo que guarda `this`;
+   - um nome público escrito por outra classe;
+-  - o campo genérico `late final T`.
++  - o campo genérico `late final T`, em `-O1` e `-O2`: a prova o aceita
++    quando o *setter* não confere o valor (JS307).
+ 
+ **Onde vale e números.** Nas apps do ngx a prova acerta poucos campos. A
+ maior parte dos `late final` do ngx é escrita em `createView` (as views
+@@ -4587,7 +4589,9 @@ privado):
+    - ele não sobrescreve membro de superclasse nem de *mixin* aplicado;
+    - nenhum encaminhador de `noSuchMethod` com esse nome, na classe, nas
+      superclasses ou nas subclasses;
+-   - ele não é covariante: `covariant` escrito, tipo em que uma variável de
++   - o *setter* dele não confere o valor. Em `-O1` e `-O2`, ou com
++     `dart2js:parameter:check`, confere o de um campo covariante: `covariant`
++     escrito, tipo em que uma variável de
+      tipo da classe ocorre em posição covariante (`late T x`; um `late void
+      Function(T) x` não é covariante e vira propriedade), ou sobrescrita de
+      *setter* covariante de um supertipo. Esse fica com o *setter* que
+@@ -4619,8 +4623,9 @@ propriedade própria do objeto:
+ - A gravação de `undefined` no construtor segue o argumento de 16.19: ela
+   vem antes de qualquer código que possa escrever o campo, e acontece uma
+   vez por objeto.
+-- O campo covariante fica de fora porque a escrita por um tipo mais largo
+-  (`_Box<Object> b = _Box<int>()`, `b.item = 's'`) precisa do `TypeError`.
++- O campo covariante fica de fora onde a escrita por um tipo mais largo
++  (`_Box<Object> b = _Box<int>()`, `b.item = 's'`) precisa do `TypeError`:
++  `-O1`, `-O2` e `dart2js:parameter:check` (JS307).
+   A covariância que só uma subclasse traz (`_FSub extends _F implements
+   G<num>`, com `set g(T)` em `G`) não é vista por nenhuma forma, nem pelos
+   campos comuns: é um defeito antigo (JS20), igual com e sem esta seção.

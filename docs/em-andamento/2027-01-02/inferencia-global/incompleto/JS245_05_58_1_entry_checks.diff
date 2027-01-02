@@ -1,0 +1,2487 @@
+diff --git a/corpus/js/1031_functions_that_lose_their_type.dart b/corpus/js/1031_functions_that_lose_their_type.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..84f0c856beea59ec5950044c6480a0ff88a3e545
+--- /dev/null
++++ b/corpus/js/1031_functions_that_lose_their_type.dart
+@@ -0,0 +1,228 @@
++// diverge-ddc: `dart:js_interop` only exists on the web; the reference is the DDC.
++// A function whose static type is no longer a function type may reach JavaScript
++// as it is, and in production it checks its arguments on entry (`-O1` and `-O2`,
++// JS58 in `docs/PENDENCIAS.md`). No right call may throw because of that: every
++// line here calls such a function with arguments of its types.
++import 'dart:async';
++import 'dart:js_interop';
++import 'dart:js_interop_unsafe';
++
++@JS('eval')
++external JSAny? eval(String code);
++
++/// The value goes to JavaScript, and [code] calls it as `f`.
++void show(String name, Object? f, String code) {
++  globalContext['f'] = f as JSAny?;
++  String result;
++  try {
++    result = '${eval('globalThis.$code')}';
++  } catch (e) {
++    result = 'threw ${e is TypeError}';
++  }
++  print('$name: $result');
++}
++
++String nullable(String? s, [int? n, bool b = true]) => '$s $n $b';
++String numbers(int i, double d, num n) => '${i + 1} ${d + 0.5} ${n * 2}';
++String named(String s, {int n = 4, String? t}) => '$s $n $t';
++String required_({required int? n}) => '$n';
++String objects(Object o, Object? p, dynamic d) => '$o $p $d';
++String interop(JSObject o, JSAny? a, JSString s, JSNumber n, JSArray<JSNumber> l) =>
++    '${o.has('x')} ${a == null} ${s.toDart} ${n.toDartInt} ${l.toDart.length}';
++String interopLists(List<JSAny?> l, void Function(JSObject)? f) => '${l.length} ${f == null}';
++String callbacks(String Function(int) f, void Function()? g) => '${f(3)} ${g == null}';
++String record((int, {String s}) r, FutureOr<int> f, Future<int>? g) =>
++    '${r.$1} ${r.s} ${f is int} ${g == null}';
++T generic<T extends Object>(T t, List<T> l) => l.isEmpty ? t : l.first;
++String wildcard(int _, String __) => 'wildcard';
++String old(int f(int x), [String g(String s)?]) => '${f(1)} ${g == null}';
++
++enum Color { red, green }
++
++String enums(Color c, Type t, Symbol s, Iterable<int> i) => '${c.name} $t ${s == #a} ${i.length}';
++
++class Animal {
++  String get name => 'animal';
++}
++
++class Cat extends Animal {
++  @override
++  String get name => 'cat';
++}
++
++class Box<T> {
++  Box(this.value, [this.other]);
++  Box.named(T v, {T? w}) : this(v, w);
++  factory Box.made(T v) = Box<T>;
++  T value;
++  T? other;
++  String put(T t) {
++    value = t;
++    return '$value';
++  }
++
++  String all(List<T> l, T Function(T) f) => '${l.map(f).toList()}';
++  T? operator [](int i) => i == 0 ? value : other;
++}
++
++class Shelter {
++  String take(covariant Animal a) => a.name;
++  String both(Animal a, int n) => '${a.name} $n';
++}
++
++class CatShelter extends Shelter {
++  @override
++  String take(Cat a) => 'only ${a.name}';
++  @override
++  String both(Object a, num n, [String? s]) => '${a is Cat} ${n + 1} $s';
++}
++
++class Callable {
++  String call(int n, {String s = 'z'}) => '$n $s';
++}
++
++mixin Loud {
++  String loud(String s, int n) => s.toUpperCase() * n;
++}
++
++class Speaker with Loud {}
++
++class Forwards implements Shelter {
++  @override
++  dynamic noSuchMethod(Invocation i) => 'nsm ${i.positionalArguments.length}';
++}
++
++class Shown {
++  Shown._(this.key, {this.shown = 'shown'});
++  final String key;
++  final String shown;
++}
++
++class Shows extends Shown {
++  Shows(super.key, {required this.n, super.shown}) : super._();
++  final int n;
++  @override
++  String toString() => '$key $n $shown';
++}
++
++extension Twice on String {
++  String twice(int n, [String s = '-']) => '$this$s' * n;
++}
++
++extension type Id(int i) {
++  Id.next(int j) : this(j + 1);
++  String plus(int n, Id o) => '${i + n + o.i}';
++}
++
++Future<String> later(int n) async {
++  await null;
++  return 'later $n';
++}
++
++Iterable<int> upTo(int n) sync* {
++  for (var i = 0; i < n; i++) {
++    yield i;
++  }
++}
++
++/// Every function here loses its type.
++final Map<String, Object> table = {
++  'nullable': nullable,
++  'numbers': numbers,
++  'named': named,
++  'required': required_,
++  'objects': objects,
++  'interop': interop,
++  'interopLists': interopLists,
++  'callbacks': callbacks,
++  'record': record,
++  'generic': generic,
++  'wildcard': wildcard,
++  'old': old,
++  'enums': enums,
++  'later': later,
++  'upTo': upTo,
++};
++
++Future<void> main() async {
++  // JavaScript, with the right arguments and without the optional ones.
++  show('nullable', nullable, 'f("a", 2, false)');
++  show('nullable', nullable, 'f(null)');
++  show('nullable', nullable, 'f()');
++  show('nullable', nullable, 'f(undefined, undefined, undefined)');
++  show('numbers', numbers, 'f(1, 2, 3)');
++  show('numbers', numbers, 'f(-1, 2.25, 0.5)');
++  show('named', named, 'f("a")');
++  show('objects', objects, 'f(1)');
++  show('interop', interop, 'f({x: 1}, null, "s", 7, [1, 2])');
++  show('wildcard', wildcard, 'f(1, "a")');
++  show('later', (int n) => later(n).toString(), 'f(1)');
++  show('put', Box<String>('a').put, 'f("b")');
++  show('loud', Speaker().loud, 'f("a", 3)');
++  show('twice', 'ab'.twice, 'f(2)');
++  show('plus', Id(3).plus, 'f(1, 2)');
++  show('constructor', Id.next, 'f(4)');
++
++  // A value of type `Function` or `dynamic`, and back to its type.
++  final f = table.map((k, v) => MapEntry(k, v as Function));
++  final dynamic d = table['named'];
++  print(d('x', t: 'y', n: 9));
++  print(Function.apply(f['named']!, ['x'], {#n: 3}));
++  print(Function.apply(f['numbers']!, [1, 2.0, 3]));
++  print((table['nullable'] as String Function(String?, [int?, bool]))('q', null));
++  print((table['required'] as String Function({required int? n}))(n: null));
++  print((table['callbacks'] as String Function(String Function(int), void Function()?))(
++      (n) => 'n$n', null));
++  print(f['callbacks']!((num n) => '$n', () {}));
++  print(f['record']!((1, s: 'r'), 2, null));
++  print(f['record']!((1, s: 'r'), later(1).then((_) => 2), Future.value(3)));
++  print((table['generic'] as T Function<T extends Object>(T, List<T>))<num>(1, <int>[]));
++  print(f['generic']!('a', <String>['b']));
++  print(f['generic']!<Animal>(Cat(), <Cat>[]).name);
++  print(f['old']!((int x) => x + 1));
++  print(f['old']!((num x) => 5, (Object? s) => 's'));
++  print(f['enums']!(Color.green, int, #a, <int>{1, 2}));
++  print(f['interopLists']!(<JSAny?>[null, 1.toJS], (JSAny? o) {}));
++  print(f['interopLists']!(<JSObject>[JSObject()], null));
++  print(await f['later']!(4));
++  print(f['upTo']!(3));
++
++  // Classes: type variables, `covariant`, overrides, forwarders.
++  final Object put = Box<Object>(1).put, all = Box<num>(1).all;
++  print((put as Function)('s'));
++  print((all as String Function(List<num>, num Function(num)))(<int>[1, 2], (n) => n + 0.5));
++  final Box<Object> wide = Box<int>(1);
++  final Object widePut = wide.put;
++  print((widePut as String Function(Object))(5));
++  final Shelter s = CatShelter();
++  final Object take = s.take, both = s.both;
++  print((take as String Function(Animal))(Cat()));
++  print((both as String Function(Animal, int))(Cat(), 2));
++  print((both as String Function(Object, num, [String?]))(1, 2.5, 'x'));
++  final Object forwarded = Forwards().both;
++  print((forwarded as String Function(Animal, int))(Cat(), 1));
++  final Object callable = Callable().call;
++  print((callable as Function)(1, s: 'c'));
++  final Object make = Box<String>.named, made = Box<String>.made, shows = Shows.new;
++  print((make as Box<String> Function(String, {String? w}))('v', w: 'w')[1]);
++  print((made as Box<String> Function(String))('v').value);
++  print((shows as Shows Function(String, {required int n}))('k', n: 1));
++  final Object raw = Box.new;
++  print((raw as Box<T> Function<T>(T, [T?]))<int?>(null, 3)[1]);
++
++  // Closures and local functions.
++  var total = 0;
++  void add(int n, {int times = 1}) => total += n * times;
++  final Object adds = add;
++  (adds as void Function(int, {int times}))(2, times: 3);
++  adds(1);
++  <int>[1, 2].forEach(adds);
++  print(total);
++  final Object compare = (String a, String b) => b.compareTo(a);
++  print(['a', 'c', 'b']..sort(compare as Comparator<String>));
++  final Object inferred = <int, String>{1: 'a'}.map<String, int>;
++  print((inferred as Function)((int k, String v) => MapEntry(v, k)));
++  runZoned(() => print('zone'), zoneSpecification: ZoneSpecification(print: (self, parent, zone, line) {
++    parent.print(zone, 'in the $line');
++  }));
++}
+diff --git a/corpus/js/1087_type_parameters_named_as_the_output.dart b/corpus/js/1087_type_parameters_named_as_the_output.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..8a413101775f5e538945848c01b48f9021de7619
+--- /dev/null
++++ b/corpus/js/1087_type_parameters_named_as_the_output.dart
+@@ -0,0 +1,21 @@
++// The constructor of an extension type as a value: the names of its type parameters
++// are also names of the output (JS270).
++extension type E<v>(List<v> l) {
++  int get n => l.length;
++}
++
++extension type M<K, v>.of(Map<K, v> m) {
++  M.first(K k, v value) : this.of({k: value});
++  v? at(K k) => m[k];
++}
++
++void main() {
++  final f = E<int>.new;
++  print(f([1, 2]).n);
++  final R Function<R>(List<R>) generic = <R>(l) => E<R>.new(l).l.first;
++  print(generic(['a']));
++  print(M<String, int>.of({'a': 1}).at('a'));
++  final of = M<String, int>.of, first = M<String, int>.first;
++  print(of({'b': 2}).at('b'));
++  print(first('c', 3).at('c'));
++}
+diff --git a/crates/emit_js/src/body.rs b/crates/emit_js/src/body.rs
+index 63049e80fff8eb99cfef2050c7a5dcf444ea454a..724a0ca1a6ae1ac3d23bb3e3d41280f954e699b2 100644
+--- a/crates/emit_js/src/body.rs
++++ b/crates/emit_js/src/body.rs
+@@ -484,7 +484,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+     /// parameter of the functions around has it. Dart looks the names of the
+     /// parameters up before those of the type parameters (`f<T>(int T)`), and
+     /// both are parameters of one JavaScript function.
+-    fn free_name(&self, base: String) -> String {
++    pub(crate) fn free_name(&self, base: String) -> String {
+         let taken = |n: &str| {
+             self.param_names.iter().any(|p| p == n)
+                 || self.fn_type_params.iter().any(|(_, j)| j == n)
+diff --git a/crates/emit_js/src/call.rs b/crates/emit_js/src/call.rs
+index e2501016c2fba2335cbcf1d4351955631288a8eb..1d3d0a0d16cdbe3ded2d56ed0c236b6592872bd1 100644
+--- a/crates/emit_js/src/call.rs
++++ b/crates/emit_js/src/call.rs
+@@ -3,6 +3,7 @@
+ use crate::body::{AsyncKind, FnEmitter, static_member_name};
+ use crate::ctx::MemberKind;
+ use crate::expr::{ExtensionAccess, ExtensionSite, Guard, IdentTarget};
++use crate::filter::Callable;
+ use crate::js::{self, Js, P_ASSIGN, P_COMMA, P_PRIMARY};
+ use crate::ty::{ParameterTypes, Ty, TyParam};
+ use dartforge_elements::model::{ClassId, Element, FunctionKind};
+@@ -2209,8 +2210,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         let saved = self.enter_fn(kind, ret_for_body.clone(), self.is_static);
+         self.is_closure_body = true;
+         let params: &[ast::Parameter] = f.parameters.as_deref().unwrap_or(&[]);
+-        let (param_js, prologue, names) =
++        let (param_js, mut prologue, names) =
+             self.declare_params_with_names(params, expected_fn.as_ref());
++        prologue.push_str(&self.entry_checks(Callable::Closure(self.unit, fid), params));
+         let own = self.own_parameters(f, &names);
+         // Types of the parameters already declared: read them from the scope.
+         let (pos, opt, named) = self.declared_param_tys(params);
+diff --git a/crates/emit_js/src/entry_checks.rs b/crates/emit_js/src/entry_checks.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b7f290da83ba975af279e10830cbf4596d8fc9a5
+--- /dev/null
++++ b/crates/emit_js/src/entry_checks.rs
+@@ -0,0 +1,157 @@
++//! Production: the functions that check their arguments on entry, because
++//! JavaScript may call them with anything.
++//!
++//! A Dart function that JavaScript gets as it is, without `toJS`, is called with
++//! any arguments, and its body trusts the declared types (docs/PENDENCIAS.md
++//! JS58). As in `dart2js`, a function that the program uses as a value checks its
++//! parameters (`_checksForFunction`, `ssa/builder.dart:2248`), unless the inference
++//! proves that no check can fail; here only when the program has JavaScript to call
++//! it ([`crate::filter::Liveness::checks_arguments`]). The check is the one of a
++//! cast: what the compiler supposes of the parameter is what it supposes of `x as T`.
++//!
++//! Only where parameters are checked (`-O1` and `-O2`, or by a pragma): `-O3` trusts
++//! the arguments, as `dart2js` does also with `toJS`.
++
++use crate::body::FnEmitter;
++use crate::checks::Checks;
++use crate::ctx::Ctx;
++use crate::filter::Callable;
++use crate::js;
++use crate::ty::Ty;
++use dartforge_elements::model::{ClassId, FunctionElementId, FunctionKind};
++use dartforge_frontend::ast;
++
++impl FnEmitter<'_, '_> {
++    /// The checks of the parameters of `f`, already declared: the text of the ones
++    /// of a covariant parameter, which are not repeated.
++    pub(crate) fn entry_checks(&self, f: Callable, params: &[ast::Parameter]) -> String {
++        let ctx = self.ctx;
++        let mut out = String::new();
++        if params.is_empty() || !self.checks_entry(f) {
++            return out;
++        }
++        // A constructor checks no covariant parameter.
++        let covariant = match f {
++            Callable::Member(m) if !is_constructor(ctx, m) => {
++                crate::own_sdk::Covariance::of(self, m)
++            }
++            Callable::Member(_) | Callable::Closure(..) | Callable::Primary(_) => None,
++        };
++        let is_of_sdk = ctx.program.library(self.lib).is_sdk;
++        let own = self.own_type_parameters(f);
++        for (i, p) in params.iter().enumerate() {
++            let Some(local) = p.name.and_then(|n| self.param_local(n)) else {
++                continue;
++            };
++            let ty = &local.ty;
++            let is_checked = (covariant.as_ref()).is_some_and(|c| c.checks(i, p, ty));
++            // `own_sdk::covariance_checks` has those of the SDK.
++            if is_checked || crate::own_sdk::is_top(ctx, ty) || is_of_sdk && ty.mentions_params() {
++                continue;
++            }
++            let guard = type_is_given(own, ty);
++            out.push_str(&format!("{guard}{1}[_as]({0});\n", local.js, self.rti(ty)));
++        }
++        out
++    }
++    /// The checks of a factory that redirects, over `args`, the array that it gives to
++    /// another constructor: that one may take more than `f` does. Only a tear-off runs
++    /// the factory.
++    pub(crate) fn forwarded_entry_checks(
++        &self,
++        f: FunctionElementId,
++        params: &[ast::Parameter],
++        args: &str,
++    ) -> String {
++        let ctx = self.ctx;
++        let mut out = String::new();
++        if params.is_empty() || !self.checks_entry(Callable::Member(f)) {
++            return out;
++        }
++        let is_of_sdk = ctx.program.library(self.lib).is_sdk;
++        let own = self.own_type_parameters(Callable::Member(f));
++        let is_named = |p: &ast::Parameter| p.kind == ast::ParameterKind::Named;
++        let options = params.iter().filter(|p| !is_named(p)).count();
++        let declared = &ctx.outline.functions[f.0 as usize].parameters;
++        for (i, (p, declared)) in params.iter().zip(declared.iter()).enumerate() {
++            let ty = ctx.ty_of(declared.ty);
++            if crate::own_sdk::is_top(ctx, &ty) || is_of_sdk && ty.mentions_params() {
++                continue;
++            }
++            // Whether it was given, and its value: as the parameters are declared.
++            let (given, value) = match p.external_name().or(p.name) {
++                Some(name) if is_named(p) => {
++                    let key = ctx.named_key(ctx.name(name.sym));
++                    let options = format!("{args}[{options}]");
++                    let has = js::has_named(&options, &key);
++                    let value = format!("{options}{}", js::prop_access(&key));
++                    (format!("{options} && {has}"), value)
++                }
++                _ => (format!("{args}[{i}] !== void 0"), format!("{args}[{i}]")),
++            };
++            let is_required = p.required || p.kind == ast::ParameterKind::Required;
++            let (test, value) = match is_required {
++                true => (String::new(), format!("{given} ? {value} : null")),
++                false => (format!("if ({given}) "), value),
++            };
++            let guard = type_is_given(own, &ty);
++            out.push_str(&format!("{guard}{test}{}[_as]({value}); ", self.rti(&ty)));
++        }
++        out
++    }
++    /// Whether `f`, which is being written, checks its parameters.
++    fn checks_entry(&self, f: Callable) -> bool {
++        // Some members are written without the checks of their pragmas in `self`.
++        let checks = match f {
++            Callable::Member(m) => Checks::of_function(self.ctx, m),
++            Callable::Closure(..) | Callable::Primary(_) => self.checks,
++        };
++        checks.parameters && (self.ctx.filter).is_some_and(|l| l.checks_arguments(f))
++    }
++    /// The type parameters that a call of `f` gives: those of the function, which come
++    /// first in the list, and for a constructor those of its class.
++    fn own_type_parameters(&self, f: Callable) -> &[(u32, String)] {
++        let ctx = self.ctx;
++        let all = &self.fn_type_params[..];
++        let own = match f {
++            Callable::Member(m) if is_constructor(ctx, m) => all.len(),
++            Callable::Member(m) => ctx.outline.functions[m.0 as usize].type_params.len(),
++            Callable::Closure(unit, f) => {
++                let function = ctx.program.unit(unit).ast.function(f);
++                function.type_params.len()
++            }
++            Callable::Primary(_) => all.len(),
++        };
++        &all[..own.min(all.len())]
++    }
++    /// The check of `value`, which the primary constructor of the extension type `c`
++    /// gets. A call is the argument itself: only a tear-off runs the constructor.
++    pub(crate) fn primary_entry_check(&self, c: ClassId, params: &[Ty], value: &str) -> String {
++        let ctx = self.ctx;
++        let ty = ctx.erase_ext(c, params).unwrap_or(Ty::Dynamic);
++        if crate::own_sdk::is_top(ctx, &ty) || !self.checks_entry(Callable::Primary(c)) {
++            return String::new();
++        }
++        let guard = type_is_given(self.own_type_parameters(Callable::Primary(c)), &ty);
++        format!("{guard}{}[_as]({value}); ", self.rti(&ty))
++    }
++}
++
++/// JavaScript gives no type argument: what a generic function gets from it in their
++/// place is not a type, and there is none to check with. One that was instantiated in
++/// Dart has them.
++fn type_is_given(own: &[(u32, String)], ty: &Ty) -> String {
++    let mut mentioned = Vec::new();
++    ty.collect_params(&mut mentioned);
++    match own.iter().find(|(id, _)| mentioned.contains(id)) {
++        Some((_, t)) => format!("if ({t} != null && {t}[_as]) "),
++        None => String::new(),
++    }
++}
++
++fn is_constructor(ctx: &Ctx, f: FunctionElementId) -> bool {
++    matches!(
++        ctx.program.function(f).kind,
++        FunctionKind::Constructor | FunctionKind::SyntheticConstructor
++    )
++}
+diff --git a/crates/emit_js/src/extension_type.rs b/crates/emit_js/src/extension_type.rs
+index 70544260df96135d72dc662bb4889ddb2f565de7..0a8e14b85a241c1161ed7cc151a3fb9112b35347 100644
+--- a/crates/emit_js/src/extension_type.rs
++++ b/crates/emit_js/src/extension_type.rs
+@@ -31,6 +31,7 @@
+ 
+ use crate::body::{AsyncKind, FnEmitter, OwnParameters, static_member_name};
+ use crate::ctx::Ctx;
++use crate::filter::Callable;
+ use crate::js::{self, Js, P_ASSIGN, P_PRIMARY, Writer};
+ use crate::module::{ModState, finish_body, flush_stmts, function_text, indent};
+ use crate::ty::Ty;
+@@ -1041,19 +1042,17 @@ pub(crate) fn emit_extension_type(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut W
+     let pruned = |f: FunctionElementId| ctx.fn_state(f) == crate::filter::State::Stub;
+     let mut static_fields = Vec::new();
+     // The primary constructor: identity.
+-    let tps: Vec<String> = ctx.class_params[c.0 as usize]
+-        .iter()
+-        .map(|p| js::ident(&p.name))
+-        .collect();
+     {
++        let (e, mut ps, params) = member_emitter(ctx, m, c, unit);
++        let value = e.free_name("v".into());
++        let check = e.primary_entry_check(c, &params, &value);
+         let primary = ed
+             .constructor
+             .map(|n| ctx.name(n.sym).to_string())
+             .unwrap_or_default();
+-        let mut ps = tps.clone();
+-        ps.push("v".into());
++        ps.push(value.clone());
+         cw.line(&format!(
+-            "static {}({}) {{ return v; }}",
++            "static {}({}) {{ {check}return {value}; }}",
+             js::prop_key(&constructor_js_name(&primary)),
+             ps.join(", ")
+         ));
+@@ -1351,11 +1350,12 @@ fn member_text(ctx: &Ctx, m: &ModState, c: ClassId, fid: FunctionElementId, head
+     }
+     let sig = ctx.fn_ty(fid);
+     let params: &[ast::Parameter] = af.parameters.as_deref().unwrap_or(&[]);
+-    let (pjs, prologue, names) = e.declare_params_with_names(params, Some(&sig));
++    let (pjs, mut prologue, names) = e.declare_params_with_names(params, Some(&sig));
+     let own = e.own_parameters(af, &names);
+     if !pjs.is_empty() {
+         ps.push(pjs);
+     }
++    prologue.push_str(&e.entry_checks(Callable::Member(fid), params));
+     e.emit_body(&af.body);
+     let body = finish_body(&mut e);
+     let head = format!("{head}({}) {{", ps.join(", "));
+@@ -1381,17 +1381,19 @@ pub(crate) fn constructor_text(
+     if let Some(redir) = &ctor.redirect {
+         let body = e.extension_redirect_body(redir).unwrap_or_default();
+         ps.push("...t$args".into());
++        let check = e.forwarded_entry_checks(fid, &ctor.parameters, "t$args");
+         return format!(
+-            "static {}({}) {{ {body} }}",
++            "static {}({}) {{ {check}{body} }}",
+             js::prop_key(&name),
+             ps.join(", ")
+         );
+     }
+     let sig = ctx.fn_ty(fid);
+-    let (pjs, prologue) = e.declare_params(&ctor.parameters, Some(&sig));
++    let (pjs, mut prologue) = e.declare_params(&ctor.parameters, Some(&sig));
+     if !pjs.is_empty() {
+         ps.push(pjs);
+     }
++    prologue.push_str(&e.entry_checks(Callable::Member(fid), &ctor.parameters));
+     let head = format!("static {}({}) {{", js::prop_key(&name), ps.join(", "));
+     if ctor.factory {
+         e.ret_ty = this_ty.clone();
+diff --git a/crates/emit_js/src/filter.rs b/crates/emit_js/src/filter.rs
+index fd3c34634cb2ec8f8d3d098bbaad28945616c01f..9666160e8ed5c5e60c605f5edc53e94c1a126dea 100644
+--- a/crates/emit_js/src/filter.rs
++++ b/crates/emit_js/src/filter.rs
+@@ -8,7 +8,7 @@
+ //! through both paths and compares them.
+ 
+ use dartforge_elements::model::{ClassId, FunctionElementId, UnitId, VariableId};
+-use dartforge_frontend::ast::ExprId;
++use dartforge_frontend::ast::{ExprId, FunctionId};
+ use dartforge_js_ir::kernel::{AccessKind, Member};
+ 
+ /// Reachability level of a class.
+@@ -57,6 +57,16 @@ impl Receiver {
+     }
+ }
+ 
++/// A function of the source.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Callable {
++    Member(FunctionElementId),
++    /// A closure or a local function.
++    Closure(UnitId, FunctionId),
++    /// The primary constructor of an extension type, which is not an element.
++    Primary(ClassId),
++}
++
+ pub trait Liveness {
+     /// A proven constant initializer with no runtime reads, including weak-only aliases.
+     fn elided_const_initializer(
+@@ -253,6 +263,11 @@ pub trait Liveness {
+     fn reaches_only(&self, _unit: UnitId, _e: ExprId, _access: AccessKind) -> Option<Member> {
+         None
+     }
++    /// JavaScript may call `f` with any argument, and `f` checks its parameters
++    /// ([`crate::entry_checks`]). [`AllLive`], as `dartdevc`, checks none.
++    fn checks_arguments(&self, _f: Callable) -> bool {
++        false
++    }
+     /// Whether the emission makes the production profile's choices that are
+     /// not pruning (eager static literals, short signatures, chained `null`
+     /// initializations). [`AllLive`] says no: with it the text is the one
+diff --git a/crates/emit_js/src/lib.rs b/crates/emit_js/src/lib.rs
+index ede5273ff30eb9a82b5a2dd39c55cba424809744..0d9dbc520d34751432ecf43c960262135d553017 100644
+--- a/crates/emit_js/src/lib.rs
++++ b/crates/emit_js/src/lib.rs
+@@ -18,6 +18,7 @@ mod const_slots;
+ mod counter_loops;
+ pub mod ctx;
+ mod deferred;
++mod entry_checks;
+ pub mod expr;
+ pub mod extension_type;
+ mod field_writes;
+diff --git a/crates/emit_js/src/module.rs b/crates/emit_js/src/module.rs
+index b06a985056a880667dad71629146af543df88594..6c3e2d02b4a08a28948103ca03e085bbf3f5b609 100644
+--- a/crates/emit_js/src/module.rs
++++ b/crates/emit_js/src/module.rs
+@@ -4,6 +4,7 @@
+ use crate::Emitted;
+ use crate::body::{AsyncKind, FnEmitter, OwnParameters, js_member_name, static_member_name};
+ use crate::ctx::Ctx;
++use crate::filter::Callable;
+ use crate::js::{self, Js, P_ASSIGN, Writer};
+ use crate::ty::Ty;
+ use dartforge_diagnostics::Diagnostic;
+@@ -1588,6 +1589,7 @@ pub(crate) fn function_text(
+         extra_prologue.push_str(&crate::own_sdk::null_checks(&e, ps));
+     }
+     extra_prologue.push_str(&crate::own_sdk::user_covariance_checks(&e, fid, ps));
++    extra_prologue.push_str(&e.entry_checks(Callable::Member(fid), ps));
+     e.sdk_number_comparison = crate::own_sdk::modulo_number_comparison(&mut e, fid);
+     let body = if let Some(body) = crate::ssa::body_text(&mut e, fid) {
+         body
+@@ -1937,11 +1939,12 @@ fn function_text_ext(
+         }
+     }
+     let ps: &[ast::Parameter] = af.parameters.as_deref().unwrap_or(&[]);
+-    let (pjs, prologue, names) = e.declare_params_with_names(ps, Some(&sig_ty));
++    let (pjs, mut prologue, names) = e.declare_params_with_names(ps, Some(&sig_ty));
+     let own = e.own_parameters(af, &names);
+     if !pjs.is_empty() {
+         params_js.push(pjs);
+     }
++    prologue.push_str(&e.entry_checks(Callable::Member(fid), ps));
+     e.emit_body(&af.body);
+     let body = finish_body(&mut e);
+     let head = format!("function({}) {{", params_js.join(", "));
+@@ -5992,6 +5995,11 @@ fn emit_constructor(
+     } else if generic {
+         body.line("this.$ti = this.$ti || _ti || dart.getReifiedType(this);");
+     }
++    if let Some(f) = fid {
++        for line in (e.entry_checks(Callable::Member(f), &ctor.parameters)).lines() {
++            body.line(line);
++        }
++    }
+     // Redirection `: this(...)`.
+     let redirect = ctor.initializers.iter().find_map(|i| match i {
+         ast::Initializer::Redirect {
+@@ -6391,8 +6399,10 @@ fn emit_factory(
+     if let Some(redirect) = &ctor.redirect {
+         if let Some(body) = e.extension_redirect_body(redirect) {
+             params.push("...t$args".into());
++            let check = fid.map(|f| e.forwarded_entry_checks(f, &ctor.parameters, "t$args"));
++            let check = check.unwrap_or_default();
+             cw.line(&format!(
+-                "static {}({}) {{ {body} }}",
++                "static {}({}) {{ {check}{body} }}",
+                 js::prop_key(&name),
+                 params.join(", ")
+             ));
+@@ -6425,18 +6435,23 @@ fn emit_factory(
+         };
+         let mut ps = params.clone();
+         ps.push("...args".into());
++        let entry = fid.map(|f| e.forwarded_entry_checks(f, &ctor.parameters, "args"));
++        let entry = entry.unwrap_or_default();
+         cw.line(&format!(
+-            "static {}({}) {{ {check}{body} }}",
++            "static {}({}) {{ {entry}{check}{body} }}",
+             js::prop_key(&name),
+             ps.join(", ")
+         ));
+         return;
+     }
+     let sig = fid.map(|f| ctx.fn_ty(f));
+-    let (pjs, prologue) = e.declare_params(&ctor.parameters, sig.as_ref());
++    let (pjs, mut prologue) = e.declare_params(&ctor.parameters, sig.as_ref());
+     if !pjs.is_empty() {
+         params.push(pjs);
+     }
++    if let Some(f) = fid {
++        prologue.push_str(&e.entry_checks(Callable::Member(f), &ctor.parameters));
++    }
+     let ret_ty = ctx.this_ty(c);
+     e.ret_ty = ret_ty.clone();
+     e.emit_body(&ctor.body);
+diff --git a/crates/emit_js/src/own_sdk.rs b/crates/emit_js/src/own_sdk.rs
+index d0ab249f94fcd0983952de0693a6c07710abe3a1..6b6f4e357f0a679747aff9374977e52c60bf377a 100644
+--- a/crates/emit_js/src/own_sdk.rs
++++ b/crates/emit_js/src/own_sdk.rs
+@@ -1167,14 +1167,10 @@ pub fn user_covariance_checks(
+     fid: dartforge_elements::model::FunctionElementId,
+     params: &[ast::Parameter],
+ ) -> String {
+-    let Some(c) = e.class else {
++    let Some(covariance) = Covariance::of(e, fid) else {
+         return String::new();
+     };
+-    if e.is_static || e.ctx.libs[e.lib.0 as usize].is_sdk || checks_omitted(e) {
+-        return String::new();
+-    }
+-    let ctx = e.ctx;
+-    let class_param_ids: HashSet<u32> = ctx.covariant_param_ids(c);
++    let (ctx, c, class_param_ids) = (e.ctx, covariance.class, &covariance.class_params);
+     let mut out = String::new();
+     // A type parameter whose bound mentions the class's type parameters is
+     // checked against the bound of the receiver's instantiation.
+@@ -1183,8 +1179,8 @@ pub fn user_covariance_checks(
+         for &tp in ctx.outline.functions[fid.0 as usize].type_params.iter() {
+             let param = ctx.ty_param_of(tp);
+             let mentions = overrides && !is_top(ctx, &param.bound)
+-                || occurs_covariantly(&param.bound, &class_param_ids, true)
+-                || occurs_covariantly(&param.bound, &class_param_ids, false);
++                || occurs_covariantly(&param.bound, class_param_ids, true)
++                || occurs_covariantly(&param.bound, class_param_ids, false);
+             let Some((_, js)) = e.fn_type_params.iter().find(|(id, _)| *id == param.id) else {
+                 continue;
+             };
+@@ -1202,19 +1198,48 @@ pub fn user_covariance_checks(
+         let Some(l) = e.param_local(n) else {
+             continue;
+         };
+-        if is_top(ctx, &l.ty) {
+-            continue;
+-        }
+-        let covariant = p.covariant
+-            || occurs_covariantly(&l.ty, &class_param_ids, true)
+-            || overrides_covariant(ctx, c, fid, i, p);
+-        if covariant {
++        if covariance.checks(i, p, &l.ty) {
+             out.push_str(&format!("{1}[_as]({0});\n", l.js, e.rti(&l.ty)));
+         }
+     }
+     out
+ }
+ 
++/// The covariant parameters of a member of a class of the program, which checks
++/// them on entry ([`user_covariance_checks`]).
++pub(crate) struct Covariance<'e, 'm, 'a> {
++    e: &'e FnEmitter<'m, 'a>,
++    member: dartforge_elements::model::FunctionElementId,
++    class: ClassId,
++    class_params: HashSet<u32>,
++}
++
++impl<'e, 'm, 'a> Covariance<'e, 'm, 'a> {
++    /// `None`: `member`, which `e` emits, checks none.
++    pub(crate) fn of(
++        e: &'e FnEmitter<'m, 'a>,
++        member: dartforge_elements::model::FunctionElementId,
++    ) -> Option<Self> {
++        let class = e.class?;
++        if e.is_static || e.ctx.libs[e.lib.0 as usize].is_sdk || checks_omitted(e) {
++            return None;
++        }
++        Some(Covariance {
++            e,
++            member,
++            class,
++            class_params: e.ctx.covariant_param_ids(class),
++        })
++    }
++    /// Whether parameter `i`, whose type is `ty`, is checked.
++    pub(crate) fn checks(&self, i: usize, p: &ast::Parameter, ty: &Ty) -> bool {
++        !is_top(self.e.ctx, ty)
++            && (p.covariant
++                || occurs_covariantly(ty, &self.class_params, true)
++                || overrides_covariant(self.e.ctx, self.class, self.member, i, p))
++    }
++}
++
+ /// Whether the generic method `fid` of `c` overrides a supertype method
+ /// whose type parameter bounds mention that supertype's type parameters (the
+ /// override keeps the CFE's bound check).
+diff --git a/crates/emit_js_production/src/filter.rs b/crates/emit_js_production/src/filter.rs
+index 4e4054e60212002be3bcc35c668efc366c24b6d7..e38474f6ac262eae40706b16ed50600020247d82 100644
+--- a/crates/emit_js_production/src/filter.rs
++++ b/crates/emit_js_production/src/filter.rs
+@@ -2,7 +2,7 @@
+ //! (`emit_js::filter`).
+ 
+ use dartforge_elements::model::{ClassId, FunctionElementId, Program, UnitId, VariableId};
+-use dartforge_emit_js::filter::{Level, Liveness, Receiver, State};
++use dartforge_emit_js::filter::{Callable, Level, Liveness, Receiver, State};
+ use dartforge_frontend::ast::ExprId;
+ use dartforge_js_infer::results::AccessResults;
+ use dartforge_js_ir::kernel::{AccessKind, Member};
+@@ -36,6 +36,20 @@ pub fn recipe_ids(
+     ))
+ }
+ 
++/// Which functions check their parameters on entry, where the level checks
++/// parameters.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum EntryChecks {
++    None,
++    /// Those that JavaScript may call (`World::javascript_calls`).
++    Exposed,
++    /// Of these, the ones where the inference, when it ran, does not prove that no
++    /// check fails.
++    Inferred,
++    /// Every function of the program.
++    Every,
++}
++
+ /// What every thread of one emission reads of its world and options.
+ pub struct Round<'m> {
+     pub world: &'m World,
+@@ -78,6 +92,7 @@ pub struct Round<'m> {
+     pub unit_markers: bool,
+     /// What the global inference found in this same world. `None`: it did not run.
+     pub accesses: Option<&'m AccessResults>,
++    pub entry_checks: EntryChecks,
+ }
+ 
+ /// A [`Round`] as the emitter's filter, for one thread.
+@@ -398,6 +413,38 @@ impl Liveness for Adapter<'_> {
+     fn reaches_only(&self, unit: UnitId, e: ExprId, access: AccessKind) -> Option<Member> {
+         self.inferred(unit)?.single_target(unit, e, access)
+     }
++    fn checks_arguments(&self, f: Callable) -> bool {
++        let is_of_program = || {
++            let library = match f {
++                Callable::Member(f) => self.program.function(f).library,
++                Callable::Closure(unit, _) => self.program.unit(unit).library,
++                Callable::Primary(c) => self.program.class(c).library,
++            };
++            !self.program.library(library).is_sdk
++        };
++        // The closures of the SDK check nothing: the inference knows it.
++        let is_exposed = || match f {
++            Callable::Member(f) => self.world.javascript_calls(f),
++            Callable::Closure(..) | Callable::Primary(_) => {
++                self.world.has_javascript_callers() && is_of_program()
++            }
++        };
++        // Of the SDK, no run has proved the answers ([`Adapter::inferred`]).
++        let fits = |a: &AccessResults| {
++            is_of_program()
++                && match f {
++                    Callable::Member(f) => a.arguments_fit(f),
++                    Callable::Closure(unit, f) => a.arguments_of_closure_fit(unit, f),
++                    Callable::Primary(_) => false,
++                }
++        };
++        match self.entry_checks {
++            EntryChecks::None => false,
++            EntryChecks::Exposed => is_exposed(),
++            EntryChecks::Inferred => is_exposed() && !self.accesses.is_some_and(fits),
++            EntryChecks::Every => is_of_program(),
++        }
++    }
+     fn named_table(&self) -> Option<String> {
+         self.named_args.filter(|n| n.table).map(|n| n.json())
+     }
+diff --git a/crates/emit_js_production/src/infer.rs b/crates/emit_js_production/src/infer.rs
+index 445d9b855966d01dc67fb4e8ac62782b2e83b3b7..e5e94a7071f86455c6d7145fa27540d9d2ec1c92 100644
+--- a/crates/emit_js_production/src/infer.rs
++++ b/crates/emit_js_production/src/infer.rs
+@@ -120,6 +120,12 @@ impl Reachable for WorldReach<'_> {
+     fn trusts_parameters(&self, _: FunctionElementId) -> bool {
+         self.trusts_parameters
+     }
++    fn javascript_calls(&self, f: Option<FunctionElementId>) -> bool {
++        match f {
++            Some(f) => self.world.javascript_calls(f),
++            None => self.world.has_javascript_callers(),
++        }
++    }
+     fn trusts_result(&self, m: Member) -> bool {
+         !self.unchecked.contains(&m)
+     }
+diff --git a/crates/emit_js_production/src/lib.rs b/crates/emit_js_production/src/lib.rs
+index 8c19b33c111f13b033b926d79e99304d361e4d1f..070ad8da40b7a2f1d17cfad19678405d8e170bf6 100644
+--- a/crates/emit_js_production/src/lib.rs
++++ b/crates/emit_js_production/src/lib.rs
+@@ -531,6 +531,7 @@ pub fn emit_with_world(
+             rti_live: true,
+             unit_markers: false,
+             accesses: None,
++            entry_checks: filter::EntryChecks::None,
+         };
+         let ad = filter::Adapter {
+             round: &shared,
+diff --git a/crates/emit_js_production/src/own_sdk.rs b/crates/emit_js_production/src/own_sdk.rs
+index b077ced15df1a72a0976e3bc2d2074e036cb532e..09be8aa088c1b330606ffa36da0e90b5e4268284 100644
+--- a/crates/emit_js_production/src/own_sdk.rs
++++ b/crates/emit_js_production/src/own_sdk.rs
+@@ -749,9 +749,18 @@ fn liveness_by_library(a: &dartforge_emit_js::Analysis<'_>, world: &World) -> Ve
+     use std::hash::{DefaultHasher, Hash, Hasher};
+     let p = a.program;
+     let mut out: Vec<DefaultHasher> = p.libraries.iter().map(|_| DefaultHasher::new()).collect();
++    // The closures of every library check their parameters or not.
++    for h in &mut out {
++        world.has_javascript_callers().hash(h);
++    }
+     for (i, f) in p.functions.iter().enumerate() {
+         let id = FunctionElementId(i as u32);
+-        (world.is_live_function(id), world.ctor_tearoff(id)).hash(&mut out[f.library.0 as usize]);
++        (
++            world.is_live_function(id),
++            world.ctor_tearoff(id),
++            world.javascript_calls(id),
++        )
++            .hash(&mut out[f.library.0 as usize]);
+     }
+     for (i, v) in p.variables.iter().enumerate() {
+         world
+@@ -921,6 +930,10 @@ fn fixed_point(
+     // It holds for that world only: one more root, and it goes away.
+     let mut accesses: Option<dartforge_js_infer::results::AccessResults> = None;
+     let mut inferences = 0;
++    // `DARTFORGE_JSPROD_ENTRY_CHECKS=all` checks the parameters of every function
++    // of the program, to prove that no right call throws; `exposed` those that
++    // JavaScript may call, as without the inference; `0` checks none.
++    let checks = dartforge_elements::env_switch!("DARTFORGE_JSPROD_ENTRY_CHECKS");
+     for round in 1..=max_rounds {
+         let t = Instant::now();
+         computation.seed(&roots);
+@@ -982,6 +995,12 @@ fn fixed_point(
+             rti_live: filter::rti_live(&world, a.program, a.interner),
+             unit_markers: record_edges,
+             accesses: accesses.as_ref(),
++            entry_checks: match checks {
++                Some("0") => filter::EntryChecks::None,
++                Some("all") => filter::EntryChecks::Every,
++                Some("exposed") => filter::EntryChecks::Exposed,
++                _ => filter::EntryChecks::Inferred,
++            },
+         };
+         let ad = filter::Adapter {
+             round: &shared,
+diff --git a/crates/emit_js_production/tests/entry_checks.rs b/crates/emit_js_production/tests/entry_checks.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9673e91f6fe0b3d0afa111f6b8f84d410f10617a
+--- /dev/null
++++ b/crates/emit_js_production/tests/entry_checks.rs
+@@ -0,0 +1,169 @@
++//! A function that JavaScript may get as it is checks its arguments on entry at
++//! `-O1` and `-O2`, with the inference and without it, in the direct emitter and in
++//! the optimizing pipeline (JS58 in `docs/PENDENCIAS.md`). The program `1031` of the
++//! corpus has the right calls.
++
++use std::path::Path;
++use std::process::Command;
++
++const EXPECTED: &str = "\
++right: String, ran
++top: threw
++null: threw
++missing: threw
++optional: Stringintnull, ran
++optional given: Stringintint, ran
++optional wrong: threw
++optional null: threw
++optional nullable wrong: threw
++named missing: threw
++not tested: int, ran
++object: threw
++interop text: threw
++interop object: other, ran
++interop object wrong: threw
++interop class: other, ran
++interop class wrong: threw
++extension type of a nullable: null, ran
++extension type of a nullable wrong: threw
++no value: threw
++list: threw
++function of JavaScript: other, ran
++function: threw
++trusted: int, ran
++trusted in an extension: int, ran
++static: threw
++override: threw
++constructor: threw
++redirecting factory: threw
++factory: threw
++mixin application: threw
++mixin application by its type: threw
++two mixin applications: threw
++factory to a mixin application: threw
++super parameter: threw
++covariant by the interface: threw
++covariant: threw
++next to a covariant: threw
++object with call: threw
++extension: threw
++extension type: threw
++primary constructor: threw
++generic primary constructor: threw
++redirecting to a wider one: threw
++second of a redirecting one: threw
++named of a redirecting one: threw
++redirecting extension type: threw
++uninstantiated extension type: null
++generic: null, ran
++generic method: null, ran
++generic closure: null, ran
++generic without arguments: null, ran
++generic instantiated: threw
++generic method instantiated: threw
++closure: threw
++local: threw
++async: threw
++element: threw
++list of functions: threw
++converted: threw
++converted and back: threw
++";
++
++/// One form of the language for each: all of them throw.
++const FORMS: [&str; 20] = [
++    "switch expression",
++    "switch on a record",
++    "field of an object pattern",
++    "method of an object pattern",
++    "list pattern",
++    "pattern assignment",
++    "spread",
++    "spread of a class",
++    "for-in of a class",
++    "explicit instantiation",
++    "generic redirecting factory",
++    "tear-off of a generic redirecting factory",
++    "call of a type parameter",
++    "for in a list",
++    "map with if",
++    "map pattern",
++    "cast pattern",
++    "await for with a pattern",
++    "for-in with a pattern",
++    "nested switch with a type literal",
++];
++
++fn compile(source: &Path, out: &Path, level: &str, switches: &[(&str, &str)]) -> String {
++    let mut command = Command::new(env!("CARGO_BIN_EXE_dartforge-jsprod"));
++    command.arg(source).arg("-o").arg(out).arg(level);
++    for (name, value) in switches {
++        command.env(name, value);
++    }
++    let result = command.output().unwrap();
++    assert!(
++        result.status.success(),
++        "{}{}",
++        String::from_utf8_lossy(&result.stdout),
++        String::from_utf8_lossy(&result.stderr)
++    );
++    std::fs::read_to_string(out).unwrap()
++}
++
++#[test]
++#[ignore = "requires Dart 3.6.2 and Node on PATH"]
++fn functions_given_to_javascript_check_their_arguments() {
++    check("entry_checks", EXPECTED);
++}
++
++#[test]
++#[ignore = "requires Dart 3.6.2 and Node on PATH"]
++fn functions_that_lose_their_type_in_each_form_check_their_arguments() {
++    let expected: String = (FORMS.iter().map(|f| format!("{f}: threw\n"))).collect();
++    check("entry_checks_forms", &expected);
++}
++
++fn check(name: &str, expected: &str) {
++    let programs = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
++    let source = programs.join(format!("{name}.dart"));
++    let directory = std::env::temp_dir().join(format!("dartforge-{name}-{}", std::process::id()));
++    std::fs::create_dir_all(&directory).unwrap();
++    let out = directory.join("out.js");
++    // `all` also checks the functions that only Dart calls: no right call throws.
++    let ways = [("0", ""), ("1", ""), ("1", "exposed"), ("0", "all")];
++    for level in ["-O1", "-O2"] {
++        for (infer, checks) in ways {
++            for ssa in ["0", "1"] {
++                let mut switches = vec![
++                    ("DARTFORGE_JSPROD_INFER", infer),
++                    ("DARTFORGE_JSPROD_SSA", ssa),
++                ];
++                if !checks.is_empty() {
++                    switches.push(("DARTFORGE_JSPROD_ENTRY_CHECKS", checks));
++                }
++                compile(&source, &out, level, &switches);
++                let run = Command::new("node").arg(&out).output().unwrap();
++                let text = String::from_utf8(run.stdout).unwrap();
++                assert_eq!(
++                    text.replace("\r\n", "\n"),
++                    expected,
++                    "{level} {switches:?}: {}",
++                    String::from_utf8_lossy(&run.stderr)
++                );
++                assert!(run.status.success(), "{level} {switches:?}");
++            }
++        }
++    }
++    // `-O3` and `-O4` trust the arguments, like dart2js.
++    for level in ["-O3", "-O4"] {
++        let with = compile(&source, &out, level, &[]);
++        let without = compile(
++            &source,
++            &out,
++            level,
++            &[("DARTFORGE_JSPROD_ENTRY_CHECKS", "0")],
++        );
++        assert!(with == without, "{level}");
++    }
++    let _ = std::fs::remove_dir_all(&directory);
++}
+diff --git a/crates/emit_js_production/tests/infer.rs b/crates/emit_js_production/tests/infer.rs
+index e70ca0a99dca575be63f70e9e4524ed7938178ea..ccf3e6d57bb0c5829c2a166b2a6ff68175762444 100644
+--- a/crates/emit_js_production/tests/infer.rs
++++ b/crates/emit_js_production/tests/infer.rs
+@@ -932,39 +932,6 @@ main() {
+     }
+ }
+ 
+-/// What the body does with such a parameter counts the value of JavaScript too:
+-/// nothing checked it. The fields get more than their declared type.
+-#[test]
+-#[ignore = "second stage: the body still assumes the declared type of the parameter"]
+-fn what_a_raw_function_writes() {
+-    let program = r"
+-import 'dart:js_interop';
+-@JS() external void take(JSAny f);
+-String asString = 'a';
+-Object asObject = 'a';
+-String fromKept = 'a';
+-void raw(String s) { asString = s; asObject = s; }
+-void kept(String s) { fromKept = s; }
+-main() {
+-  take(raw as JSAny);
+-  kept('b');
+-  print([asString, asObject, fromKept]);
+-}
+-";
+-    for level in ["-O1", "-O4"] {
+-        let Some(lines) = infer_at(&format!("raw_writes{level}"), program, level) else {
+-            return;
+-        };
+-        let of = |name: &str| lines.iter().find(|l| l.starts_with(name)).unwrap();
+-        for name in ["asString ", "asObject "] {
+-            let value = of(name).split_once("-> ").unwrap().1;
+-            assert!(value == "any", "{level} {}", of(name));
+-        }
+-        let kept = of("fromKept ");
+-        assert!(kept.contains("String"), "{level} {kept}");
+-    }
+-}
+-
+ /// The text of `program` with the last emission reading the inference, or not.
+ fn text_at(name: &str, program: &str, level: &str, infer: bool) -> Option<String> {
+     let sdk = std::env::var_os("DARTFORGE_SDK_LIB")?;
+@@ -1072,3 +1039,152 @@ main() {
+         assert_eq!(add.contains(".push("), pushes, "{level} {add}");
+     }
+ }
++
++/// Which functions check their parameters (JS58): those that the program uses in
++/// another way than a call and that JavaScript may call; with the inference, only
++/// those that may get an argument of another type.
++#[test]
++fn the_functions_that_javascript_may_call_check_their_parameters() {
++    let program = r"
++import 'dart:js_interop';
++@JS() external void take(JSAny? f);
++class Held {
++  void giveRaw(String s) { print(s); }
++  void onlyCalled(String s) { print(s); }
++  int compareNames(String a, String b) => a.compareTo(b);
++  void makeConverted(String s) { print(s); }
++  void takeObject(JSObject o) { print(o); }
++  void callFirst(String s) { print(s); }
++  void calledUnread(String s) { print(s); }
++  void takenUnread(String s) { print(s); }
++  void putListed(String s) { print(s); }
++  void add(String s) { print(s); }
++}
++class Opened {
++  void readAlone(String s) { print(s); }
++}
++void open(Opened o) {
++  final Opened(:readAlone) = o;
++  take(readAlone as JSAny);
++}
++Future<void> unread(Held h) async {
++  h.calledUnread('a');
++  final Object f = h.takenUnread;
++  take(f as JSAny);
++}
++main() {
++  final h = Held();
++  take(h.giveRaw as JSAny);
++  h.giveRaw('a');
++  h.onlyCalled('b');
++  print(['b', 'a']..sort(h.compareNames));
++  take(h.makeConverted.toJS);
++  take(h.takeObject as JSAny);
++  final functions = [h.callFirst];
++  functions.first('c');
++  take([h.putListed].jsify());
++  // The set calls `add` too, and nobody tears it off.
++  h.add('d');
++  print({for (final s in ['a']) s});
++  open(Opened());
++  unread(h);
++}
++";
++    let any = [
++        "giveRaw",
++        "makeConverted",
++        "takeObject",
++        "takenUnread",
++        "putListed",
++        "readAlone",
++    ];
++    let called = ["onlyCalled", "calledUnread", "add"];
++    for level in ["-O1", "-O2", "-O3", "-O4"] {
++        let is_checked = matches!(level, "-O1" | "-O2");
++        for infer in [false, true] {
++            let Some(text) = text_at(&format!("entry{level}{infer}"), program, level, infer) else {
++                return;
++            };
++            let checks = |name: &str| method(&text, name).contains("[_as](");
++            for name in any {
++                assert_eq!(checks(name), is_checked, "{level} {infer} {name}");
++            }
++            let fits = "callFirst";
++            assert_eq!(checks(fits), is_checked && !infer, "{level} {infer} {fits}");
++            // Who calls it is the SDK, with elements that the inference may not follow.
++            if !infer {
++                assert_eq!(checks("compareNames"), is_checked, "{level}");
++            }
++            for name in called {
++                assert!(!checks(name), "{level} {infer} {name}");
++            }
++        }
++    }
++}
++
++/// The pragmas of `dart2js` decide before the level.
++#[test]
++fn a_pragma_decides_whether_a_parameter_is_checked() {
++    let program = r"
++import 'dart:js_interop';
++@JS() external void take(JSAny? f);
++@pragma('dart2js:parameter:check')
++void checkingOne(String s) { print(s); }
++@pragma('dart2js:parameter:trust')
++void trustingOne(String s) { print(s); }
++@pragma('dart2js:parameter:check')
++void checkingLater(String s) { print(s); }
++Future<void> later() async { take(checkingLater as JSAny); }
++@pragma('dart2js:parameter:trust')
++void trustingAround(String s) { take(((String within) => print(within)) as JSAny); }
++@pragma('dart2js:parameter:check')
++void checkingAround(String s) { take(((String inside) => print(inside)) as JSAny); }
++main() {
++  trustingAround('');
++  checkingAround('');
++  take(checkingOne as JSAny);
++  take(trustingOne as JSAny);
++  later();
++}
++";
++    for level in ["-O1", "-O3"] {
++        for infer in [false, true] {
++            let name = format!("pragma{level}{infer}");
++            let Some(text) = text_at(&name, program, level, infer) else {
++                return;
++            };
++            let checks = |name: &str| method(&text, name).contains("[_as](");
++            assert!(checks("checkingOne"), "{level} {infer}");
++            // Nothing is known of the arguments, whatever the level trusts.
++            assert!(checks("checkingLater"), "{level} {infer}");
++            assert!(!checks("trustingOne"), "{level} {infer}");
++            // A closure has the checks of the level, whatever its member says.
++            for name in ["within", "inside"] {
++                let is_checked = text.contains(&format!("[_as]({name})"));
++                assert_eq!(is_checked, level == "-O1", "{name} {level} {infer}");
++            }
++        }
++    }
++}
++
++/// Without JavaScript in the program nobody checks, tear-offs and closures included.
++#[test]
++fn a_program_without_javascript_checks_no_parameter() {
++    let program = r"
++class Held {
++  int compareNames(String a, String b) => a.compareTo(b);
++}
++main() {
++  final h = Held();
++  print(['b', 'a']..sort(h.compareNames));
++  final Object f = h.compareNames;
++  print((f as Function)('a', 'b'));
++}
++";
++    for infer in [false, true] {
++        let Some(text) = text_at(&format!("no_javascript{infer}"), program, "-O1", infer) else {
++            return;
++        };
++        assert!(!method(&text, "compareNames").contains("[_as]("), "{infer}");
++    }
++}
+diff --git a/crates/emit_js_production/tests/programs/entry_checks.dart b/crates/emit_js_production/tests/programs/entry_checks.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..ef2f5fe23db94e3b7343ce64bf251f7a37f45532
+--- /dev/null
++++ b/crates/emit_js_production/tests/programs/entry_checks.dart
+@@ -0,0 +1,245 @@
++// JavaScript calls functions that it got as they are, without `toJS`, with
++// arguments of other types.
++import 'dart:js_interop';
++
++@JS('eval')
++external JSAny? eval(String code);
++@JS('take')
++external void take(JSAny? f);
++
++String seen = '';
++
++/// `threw` when the call throws a [TypeError] and [seen] tells that no body ran.
++void show(String name, Object? f, String call) {
++  take(f as JSAny?);
++  seen = '';
++  String result;
++  try {
++    result = '${eval(call)}';
++  } on TypeError {
++    result = 'threw';
++  } catch (e) {
++    result = 'threw another error';
++  }
++  print('$name: $result$seen');
++}
++
++String kind(Object? o) {
++  final s = o is int ? 'int' : o is String ? 'String' : o == null ? 'null' : 'other';
++  seen = ', ran';
++  return s;
++}
++
++String top(String s) => kind(s);
++String optional(String s, [int n = 1, int? m]) => kind(s) + kind(n) + kind(m);
++String named({required int n, String? s}) => kind(n) + kind(s);
++String any(Object? a, dynamic b, JSObject c) => kind(a);
++String object(Object o) => kind(o);
++String text(JSString s) => kind(s);
++String foreign(JSObject o) => kind(o);
++String opaque(Opaque o) => kind(o);
++String maybe(Maybe m) => kind(m.s);
++String never(Never n) => kind('no value');
++String list(List<int> l) => kind(l);
++String function(void Function() f) => kind(f);
++String throughFactory(String s) => top(s);
++
++/// JavaScript gives no type argument: the first argument takes its place.
++String generic<T>(T t, [List<T>? l]) => kind(l);
++
++class Generic {
++  String method<T extends Object>(T t, [T? u]) => kind(u);
++}
++
++/// The one that it redirects to takes more.
++abstract class Narrow {
++  factory Narrow(String s, [int n]) = Wide;
++  factory Narrow.named({required String s}) = Wide.named;
++}
++
++class Wide implements Narrow {
++  Wide(Object? s, [Object? n = 1]) {
++    kind(s);
++  }
++  Wide.named({Object? s}) {
++    kind(s);
++  }
++}
++
++extension type Tag._(Object? value) {
++  factory Tag(String s) = Tag._;
++}
++
++@pragma('dart2js:parameter:trust')
++String trusted(String s) => kind(s);
++
++class Base {
++  String method(String s) => 'base';
++  static String fixed(int n) => kind(n);
++}
++
++class Sub extends Base {
++  @override
++  String method(String s) => kind(s);
++}
++
++class Made {
++  Made(this.s) {
++    kind(s);
++  }
++  factory Made.other(String s) = Made;
++  factory Made.body(String s) => Made(s);
++  final String s;
++}
++
++mixin M {}
++
++class Parent {
++  Parent(String s) {
++    kind(s);
++  }
++}
++
++class Mixed = Parent with M;
++
++/// The constructor of [Parent], through two applications.
++class Again = Mixed with M;
++
++abstract class Product {
++  factory Product(String s) = Application;
++}
++
++class Application = Parent with M implements Product;
++
++class Child extends Parent {
++  Child(super.s);
++}
++
++/// The interface makes the first parameter covariant, not the method.
++class Implementation {
++  String both(num a, String s) => kind(a) + kind(s);
++}
++
++abstract interface class Interface<T> {
++  String both(covariant T a, String s);
++}
++
++class Both extends Implementation implements Interface<int> {}
++
++class Animal {}
++
++class Cat extends Animal {}
++
++class Shelter {
++  String take(covariant Cat a, String s) => kind(s);
++}
++
++class Held<T> {
++  final List<Object?> kept = [];
++  void hold(T value) => kept.add(value);
++}
++
++class Callable {
++  String call(String s) => kind(s);
++}
++
++extension on int {
++  String member(String s) => kind(s);
++  @pragma('dart2js:parameter:trust')
++  String trustedMember(String s) => kind(s);
++}
++
++extension type Maybe(String? s) {}
++
++@JS()
++@staticInterop
++class Opaque {}
++
++extension type Wrapped(int i) {
++  String member(String s) => kind(s);
++}
++
++extension type Pair<v>(List<v> l) {}
++
++Future<String> later(String s) async => kind(s);
++
++@JS('cat')
++external set taken(ExternalDartReference<Cat> c);
++
++void main() {
++  eval('globalThis.take = (f) => { globalThis.taken = f; }');
++  show('right', top, 'taken("a")');
++  show('top', top, 'taken(42)');
++  show('null', top, 'taken(null)');
++  show('missing', top, 'taken()');
++  show('optional', optional, 'taken("a")');
++  show('optional given', optional, 'taken("a", 2, 3)');
++  show('optional wrong', optional, 'taken("a", 1.5)');
++  show('optional null', optional, 'taken("a", null)');
++  show('optional nullable wrong', optional, 'taken("a", 1, "b")');
++  show('named missing', named, 'taken()');
++  show('not tested', any, 'taken(1, 2, {})');
++  show('object', object, 'taken()');
++  show('interop text', text, 'taken(1)');
++  show('interop object', foreign, 'taken({})');
++  show('interop object wrong', foreign, 'taken(1)');
++  show('interop class', opaque, 'taken({})');
++  show('interop class wrong', opaque, 'taken(1)');
++  show('extension type of a nullable', maybe, 'taken(null)');
++  show('extension type of a nullable wrong', maybe, 'taken(1)');
++  show('no value', never, 'taken(1)');
++  show('list', list, 'taken([1])');
++  // Any function of JavaScript passes for one of Dart.
++  show('function of JavaScript', function, 'taken(() => 1)');
++  show('function', function, 'taken(1)');
++  show('trusted', trusted, 'taken(42)');
++  show('trusted in an extension', 1.trustedMember, 'taken(42)');
++  show('static', Base.fixed, 'taken("a")');
++  final Base base = Sub();
++  show('override', base.method, 'taken(42)');
++  show('constructor', Made.new, 'taken(42)');
++  show('redirecting factory', Made.other, 'taken(42)');
++  show('factory', Made.body, 'taken(42)');
++  show('mixin application', Mixed.new, 'taken(42)');
++  final Mixed Function(String) mixed = Mixed.new;
++  show('mixin application by its type', mixed, 'taken(42)');
++  show('two mixin applications', Again.new, 'taken(42)');
++  show('factory to a mixin application', Product.new, 'taken(42)');
++  show('super parameter', Child.new, 'taken(42)');
++  final Interface<Object> both = Both();
++  final Object seenWide = both.both;
++  show('covariant by the interface', seenWide, 'taken(1, 42)');
++  show('covariant', (Shelter() as dynamic).take, 'taken(1, "a")');
++  final Object take = Shelter().take;
++  final other = (take as String Function(Object?, String));
++  taken = Cat().toExternalReference;
++  show('next to a covariant', other, 'taken(cat, 42)');
++  show('object with call', Callable().call, 'taken(42)');
++  show('extension', 1.member, 'taken(42)');
++  show('extension type', Wrapped(1).member, 'taken(42)');
++  show('primary constructor', Wrapped.new, 'taken("a")');
++  show('generic primary constructor', Pair<int>.new, 'taken(["a"])');
++  show('redirecting to a wider one', Narrow.new, 'taken(42)');
++  show('second of a redirecting one', Narrow.new, 'taken("a", "b")');
++  show('named of a redirecting one', Narrow.named, 'taken()');
++  show('redirecting extension type', Tag.new, 'taken(42)');
++  show('uninstantiated extension type', Pair.new, 'taken(42)');
++  show('generic', generic, 'taken(42)');
++  show('generic method', Generic().method, 'taken(42)');
++  show('generic closure', <T>(T t, [List<T>? l]) => kind(t), 'taken(42)');
++  show('generic without arguments', generic, 'taken()');
++  show('generic instantiated', generic<String>, 'taken("a", 42)');
++  show('generic method instantiated', Generic().method<String>, 'taken(42)');
++  show('closure', (String s) => kind(s), 'taken(42)');
++  String local(String s) => kind(s);
++  show('local', local, 'taken(42)');
++  show('async', later, 'taken(42)');
++  // It loses its type in an element, not on its own.
++  final held = Held<String Function(String)>()..hold(throughFactory);
++  show('element', held.kept.first, 'taken(42)');
++  show('list of functions', [top].jsify(), 'taken[0](42)');
++  show('converted', top.toJS, 'taken(42)');
++  // What was given to `toJS` comes back as it was.
++  final Object back = top.toJS.toDart;
++  show('converted and back', back, 'taken(42)');
++}
+diff --git a/crates/emit_js_production/tests/programs/entry_checks_forms.dart b/crates/emit_js_production/tests/programs/entry_checks_forms.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..2e17846ecb4e7d4b478de0e3afcd9d5e5a23248f
+--- /dev/null
++++ b/crates/emit_js_production/tests/programs/entry_checks_forms.dart
+@@ -0,0 +1,186 @@
++// Each function loses its type in another form of the language. The name of the
++// named parameter makes the type of each one its own, so that no case is found
++// because of another.
++import 'dart:collection';
++import 'dart:js_interop';
++
++@JS('eval')
++external JSAny? eval(String code);
++@JS('take')
++external void take(JSAny? f);
++
++String kind(Object? o) => o is int ? 'int ran' : 'ran';
++
++void show(String name, Object? f) {
++  take(f as JSAny?);
++  String result;
++  try {
++    result = '${eval('taken(42)')}';
++  } on TypeError {
++    result = 'threw';
++  }
++  print('$name: $result');
++}
++
++typedef F1 = String Function(String, {int? a1});
++typedef F2 = String Function(String, {int? a2});
++typedef F3 = String Function(String, {int? a3});
++typedef F5 = String Function(String, {int? a5});
++typedef F6 = String Function(String, {int? a6});
++typedef F7 = String Function(String, {int? a7});
++typedef F8 = String Function(String, {int? a8});
++typedef F9 = String Function(String, {int? a9});
++typedef F11 = String Function(String, {int? a11});
++typedef F12 = String Function(String, {int? a12});
++typedef F14 = String Function(String, {int? a14});
++typedef F15 = String Function(String, {int? a15});
++typedef F16 = String Function(String, {int? a16});
++typedef F17 = String Function(String, {int? a17});
++typedef F18 = String Function(String, {int? a18});
++typedef F19 = String Function(String, {int? a19});
++typedef F20 = String Function(String, {int? a20});
++
++String f1(String s, {int? a1}) => kind(s);
++String f2(String s, {int? a2}) => kind(s);
++String f3(String s, {int? a3}) => kind(s);
++String f5(String s, {int? a5}) => kind(s);
++String f6(String s, {int? a6}) => kind(s);
++String f7(String s, {int? a7}) => kind(s);
++String f8(String s, {int? a8}) => kind(s);
++String f9(String s, {int? a9}) => kind(s);
++String f10<T>(T s, {int? a10}) => kind(s);
++String f11(String s, {int? a11}) => kind(s);
++String f12(String s, {int? a12}) => kind(s);
++String f14(String s, {int? a14}) => kind(s);
++String f15(String s, {int? a15}) => kind(s);
++String f16(String s, {int? a16}) => kind(s);
++String f17(String s, {int? a17}) => kind(s);
++String f18(String s, {int? a18}) => kind(s);
++String f19(String s, {int? a19}) => kind(s);
++String f20(String s, {int? a20}) => kind(s);
++
++class Holder {
++  Holder(this.f);
++  final F3 f;
++}
++
++class HasMethod {
++  String method(String s, {int? a4}) => kind(s);
++}
++
++class Functions extends IterableBase<F8> {
++  final List<F8> list = [f8];
++  @override
++  Iterator<F8> get iterator => list.iterator;
++}
++
++class Others extends IterableBase<F9> {
++  final List<F9> list = [f9];
++  @override
++  Iterator<F9> get iterator => list.iterator;
++}
++
++Object? kept;
++
++class Product<T> {
++  factory Product(F11 f) = Made<T>;
++}
++
++class Made<T> implements Product<T> {
++  Made(Object? f) {
++    kept = f;
++  }
++}
++
++void main() async {
++  eval('globalThis.take = (f) => { globalThis.taken = f; }');
++  final one = int.parse('1');
++
++  final F1 first = f1;
++  final Object? chosen = switch (one) { 1 => first, _ => null };
++  show('switch expression', chosen);
++
++  final F2 second = f2;
++  switch ((second, one)) {
++    case (Object f, int n) when n == 1:
++      show('switch on a record', f);
++    default:
++      print('no');
++  }
++
++  if (Holder(f3) case Holder(:final Object f)) show('field of an object pattern', f);
++
++  if (HasMethod() case HasMethod(:final method)) {
++    final Object f = method;
++    show('method of an object pattern', f);
++  }
++
++  final fifth = <F5>[f5];
++  final [Object listed] = fifth;
++  show('list pattern', listed);
++
++  Object assigned;
++  final F6 sixth = f6;
++  (assigned, _) = (sixth, one);
++  show('pattern assignment', assigned);
++
++  final seventh = <F7>[f7];
++  final all = <Object>[if (one == 1) ...seventh];
++  show('spread', all.first);
++
++  final spread = <Object>[if (one == 2) 0, ...Functions()];
++  show('spread of a class', spread.single);
++  for (final Object f in Others()) {
++    show('for-in of a class', f);
++  }
++
++  final Object instantiated = f10<String>;
++  show('explicit instantiation', instantiated);
++
++  final F11 eleventh = f11;
++  Product<int>(eleventh);
++  show('generic redirecting factory', kept);
++  kept = null;
++  final make = Product<int>.new;
++  make(f11);
++  show('tear-off of a generic redirecting factory', kept);
++
++  final F12 twelfth = f12;
++  passes((Object? f) => show('call of a type parameter', f), twelfth);
++
++  final fourteenth = <F14>[f14];
++  final elements = <Object>[for (final f in fourteenth) f, one];
++  show('for in a list', elements.first);
++
++  final F15 fifteenth = f15;
++  final mapped = <String, Object>{if (one == 1) 'f': fifteenth};
++  show('map with if', mapped['f']);
++
++  final sixteenth = <String, F16>{'f': f16};
++  final {'f': Object fromMap} = sixteenth;
++  show('map pattern', fromMap);
++
++  final F17 seventeenth = f17;
++  if (seventeenth case final x as Object) {
++    show('cast pattern', x);
++  }
++
++  await for (final (Object f, _) in Stream<(F18, int)>.value((f18, 1))) {
++    show('await for with a pattern', f);
++  }
++
++  final nineteenth = <(F19, int)>[(f19, 1)];
++  for (final (Object f, int _) in nineteenth) {
++    show('for-in with a pattern', f);
++  }
++
++  final F20 twentieth = f20;
++  final Object? type = Holder;
++  final Object nested = switch (type) {
++    const (Holder) => switch (one) { > 0 => twentieth, _ => 0 },
++    _ => 1,
++  };
++  show('nested switch with a type literal', nested);
++}
++
++void passes<T extends Function>(T callee, F12 f) => callee(f);
+diff --git a/crates/js_infer/src/engine.rs b/crates/js_infer/src/engine.rs
+index a997321c4637f5a295b8a8237c8a589c6124c579..9d711dbfc014c7eaefd7f0e7b2a9c99c0ec59c03 100644
+--- a/crates/js_infer/src/engine.rs
++++ b/crates/js_infer/src/engine.rs
+@@ -1842,6 +1842,14 @@ impl<'a> Engine<'a> {
+             return v;
+         }
+         self.raw_parameters[p.index()] = self.graph.values.intern(v);
++        if (self.world.parameter(p).flags).has(ParameterFlags::UNCHECKED) {
++            return v;
++        }
++        let declared = self.admitted(p);
++        self.domain.narrow(v, declared)
++    }
++    /// What the check of the parameter lets through.
++    fn admitted(&self, p: ParameterId) -> Value {
+         let parameter = self.world.parameter(p);
+         let member = self.world.member(parameter.member);
+         let mut declared = parameter.declared;
+@@ -1850,7 +1858,18 @@ impl<'a> Engine<'a> {
+         if is_equals || parameter.flags.has(ParameterFlags::OPTIONAL_NO_DEFAULT) {
+             declared = declared.with(kind::NULL);
+         }
+-        self.domain.narrow(v, declared)
++        declared
++    }
++    /// Whether the checks of the parameters of `m` can never fail, whoever calls it:
++    /// `computeIsRedundant` of an `HAsCheck` (`ssa/nodes.dart:4655`). The value is that of the
++    /// arguments, before any check. Of a parameter that nothing in the graph gives a
++    /// value to, nothing is known.
++    pub(crate) fn arguments_fit(&self, m: MemberId) -> bool {
++        self.world.parameters_of(m).all(|p| {
++            let has = |f| self.world.parameter(p).flags.has(f);
++            let fits = |v| self.world.classes.is_in(v, self.admitted(p));
++            has(ParameterFlags::PRECISE) && self.argument_value(p).is_some_and(fits)
++        })
+     }
+ 
+     /// `typeOfMemberWithSelector` (engine.dart:1546).
+@@ -2371,14 +2390,20 @@ impl<'a> Engine<'a> {
+     pub fn parameter_value(&self, p: ParameterId) -> Option<Value> {
+         let n = self.parameters[p.index()][0]?;
+         let m = self.world.parameter(p).member;
++        let is_trusted = self.world.member(m).has(MemberFlags::TRUSTS_PARAMETERS);
++        if is_trusted && !self.graph.has(n, NodeFlags::ABANDONED) {
++            return Some(self.value(n));
++        }
++        self.argument_value(p)
++    }
++    /// The arguments of `p`, before any check.
++    fn argument_value(&self, p: ParameterId) -> Option<Value> {
++        let n = self.parameters[p.index()][0]?;
+         if self.graph.has(n, NodeFlags::ABANDONED) {
+             // Not every argument is known: a closure that escapes.
+-            Some(self.domain.top())
+-        } else if self.world.member(m).has(MemberFlags::TRUSTS_PARAMETERS) {
+-            Some(self.value(n))
+-        } else {
+-            Some(self.graph.values.get(self.raw_parameters[p.index()]))
++            return Some(self.domain.top());
+         }
++        Some(self.graph.values.get(self.raw_parameters[p.index()]))
+     }
+     /// The members of JavaScript that are called and whose value is of no class of
+     /// the world: the emitter writes them in place, and what they give is lost.
+diff --git a/crates/js_infer/src/entities.rs b/crates/js_infer/src/entities.rs
+index b5688d23f468d6026c46e7c212e29ecfd9e83e09..450d2cb89825f36445dcc78945f669a5a71d4776 100644
+--- a/crates/js_infer/src/entities.rs
++++ b/crates/js_infer/src/entities.rs
+@@ -161,6 +161,11 @@ flags! {
+         OPTIONAL_NO_DEFAULT = 0;
+         /// `this.x`.
+         INITIALIZING_FORMAL = 1;
++        /// JavaScript may give any value, and the function does not check it.
++        UNCHECKED = 2;
++        /// Every value of [`crate::world::Parameter::declared`] has the declared
++        /// type (`AbstractValueWithPrecision.isPrecise`).
++        PRECISE = 3;
+     }
+ }
+ 
+diff --git a/crates/js_infer/src/program.rs b/crates/js_infer/src/program.rs
+index 213cb54857bc450f1930da28208a40f4cbbe4dd8..65bc077696612182aa27dc0c3bd46d8774260023 100644
+--- a/crates/js_infer/src/program.rs
++++ b/crates/js_infer/src/program.rs
+@@ -24,7 +24,7 @@ use dartforge_elements::model::{
+ };
+ use dartforge_frontend::ast::{self, AsyncModifier, ExprKind, UnaryOp};
+ use dartforge_intern::SymbolId;
+-use dartforge_js_ir::declared::DeclaredTypes;
++use dartforge_js_ir::declared::{Declared, DeclaredTypes};
+ use dartforge_js_ir::global::RecordShape;
+ use dartforge_js_ir::kernel::{
+     self, Body, ExprId, FuncId, Owner, SourceAccess, Stmt, SwitchId, VarFlags, VarId,
+@@ -48,6 +48,9 @@ pub trait Reachable {
+     fn used_by_backend(&self, m: kernel::Member) -> bool;
+     /// `getParameterCheckPolicy(member).isTrusted`.
+     fn trusts_parameters(&self, f: FunctionElementId) -> bool;
++    /// JavaScript may call the function with any argument, and it checks them. `None`
++    /// is any closure or local function.
++    fn javascript_calls(&self, f: Option<FunctionElementId>) -> bool;
+     /// Whether the value an `external` member gives has the declared type: the
+     /// types of a native class of the SDK are trusted, those of a member of
+     /// JavaScript interop only when its result is checked
+@@ -163,7 +166,7 @@ pub struct Elements<'a> {
+     /// The classes of the literals of sets and of maps.
+     sets: Vec<ClassId>,
+     maps: Vec<ClassId>,
+-    values: RefCell<FxHashMap<TypeId, Value>>,
++    values: RefCell<FxHashMap<TypeId, Declared>>,
+     declared: usize,
+     pub mentions: OnceCell<Mentions>,
+ }
+@@ -205,6 +208,9 @@ impl<'a> Elements<'a> {
+     }
+ 
+     pub fn value(&self, t: TypeId) -> Value {
++        self.declared(t).value
++    }
++    fn declared(&self, t: TypeId) -> Declared {
+         if let Some(&v) = self.values.borrow().get(&t) {
+             return v;
+         }
+@@ -218,7 +224,7 @@ impl<'a> Elements<'a> {
+             core: self.input.core,
+             representation: &representation,
+         };
+-        let v = declared.of(t).value;
++        let v = declared.of(t);
+         self.values.borrow_mut().insert(t, v);
+         v
+     }
+@@ -240,6 +246,16 @@ impl<'a> Elements<'a> {
+             kernel::Member::Function(f) => self.input.outline.functions[f.0 as usize].return_type,
+         }
+     }
++    /// Whether the check of a parameter of type `t` is left out in the SDK, where its
++    /// type parameters may not be at hand (`emit_js::entry_checks`). A function type may
++    /// mention them too.
++    fn is_unchecked_in_sdk(&self, t: TypeId) -> bool {
++        let is_function = matches!(
++            self.input.table.get(self.input.table.canonical(t)),
++            Type::Function { .. }
++        );
++        is_function || self.mentions_parameters(t)
++    }
+     /// `containsFreeVariables`.
+     pub fn mentions_parameters(&self, t: TypeId) -> bool {
+         match self.input.table.get(self.input.table.canonical(t)) {
+@@ -912,6 +928,26 @@ impl<'a> Preparation<'a> {
+                 positional.push((None, ty, ParameterFlags::EMPTY));
+             }
+         }
++        // A redirecting factory gives its arguments to another constructor as they are.
++        let redirects = match body.node {
++            FunctionRef::Constructor { unit, member } => matches!(
++                &program.unit(unit).ast.member(member).kind,
++                ast::MemberKind::Constructor(k) if k.redirect.is_some()
++            ),
++            _ => false,
++        };
++        let gets_anything = !flags.has(MemberFlags::TRUSTS_PARAMETERS)
++            && [f, with_body]
++                .iter()
++                .any(|&f| self.reach.javascript_calls(Some(f)));
++        let in_sdk = program.library(element.library).is_sdk;
++        // Called by JavaScript it has no type arguments, and checks nothing with them.
++        let is_generic = !data.type_params.is_empty();
++        let is_unchecked = |t: TypeId| {
++            redirects
++                || in_sdk && elements.is_unchecked_in_sdk(t)
++                || is_generic && elements.mentions_parameters(t)
++        };
+         for (i, p) in data.parameters.iter().enumerate() {
+             let source = written.filter(|_| defaults.len() == data.parameters.len());
+             let source = source.and_then(|w| w.get(i));
+@@ -927,6 +963,10 @@ impl<'a> Preparation<'a> {
+                 ParameterFlags::OPTIONAL_NO_DEFAULT,
+                 is_optional && !has_default,
+             );
++            parameter.set(
++                ParameterFlags::UNCHECKED,
++                gets_anything && is_unchecked(p.ty),
++            );
+             match p.kind {
+                 ast::ParameterKind::Named => {
+                     let name = p.external_name.or(p.name);
+@@ -983,14 +1023,26 @@ impl<'a> Preparation<'a> {
+             Owner::Function(f) => self.input.program.function(f).library,
+             Owner::Field(v) => self.input.program.variable(v).library,
+         };
++        // `getParameterCheckPolicy` has the annotations of the members only.
++        let trusts = match body.owner {
++            Owner::Function(f) => self.reach.trusts_parameters(f),
++            Owner::Field(_) => false,
++        };
++        let gets_anything = !trusts && self.reach.javascript_calls(None);
++        let in_sdk = self.input.program.library(library).is_sdk;
+         let mut functions = Vec::new();
+         for f in &body.functions[1.min(body.functions.len())..] {
++            // No closure of the SDK checks its parameters. A generic one has no type
++            // arguments when JavaScript calls it, and the emitter may not know the type
++            // that it takes from its context.
++            let is_unchecked = gets_anything && (in_sdk || f.generic);
+             let flags = |v: VarId, optional: bool| {
+                 let mut flags = ParameterFlags::EMPTY;
+                 flags.set(
+                     ParameterFlags::OPTIONAL_NO_DEFAULT,
+                     optional && body.var(v).default.is_none(),
+                 );
++                flags.set(ParameterFlags::UNCHECKED, is_unchecked);
+                 flags
+             };
+             let mut parameters = Vec::new();
+@@ -1017,6 +1069,7 @@ impl<'a> Preparation<'a> {
+             parameters.extend(named.iter().map(|n| (Some(n.0), n.2, n.3)));
+             let mut closure = MemberFlags::STATIC.with(MemberFlags::CLOSURE);
+             closure.set(MemberFlags::ASYNC, f.modifier == AsyncModifier::Async);
++            closure.set(MemberFlags::TRUSTS_PARAMETERS, trusts);
+             functions.push(self.push(
+                 MemberKind::Method,
+                 call,
+@@ -1347,7 +1400,9 @@ pub fn prepare<'a>(
+     }
+     let mut parameters = p.parameters;
+     for (q, &t) in parameters.iter_mut().zip(&p.parameter_types) {
+-        q.declared = elements.value(t);
++        let declared = elements.declared(t);
++        q.declared = declared.value;
++        q.flags.set(ParameterFlags::PRECISE, declared.precise);
+     }
+     sources.resize_with(members.len(), || None);
+     missing.resize(members.len(), None);
+@@ -1447,6 +1502,8 @@ pub struct Variables {
+     pub walked: Vec<(MemberId, ExprId, NodeId)>,
+     /// The accesses written in the source, by the body that has them.
+     pub accesses: Vec<(MemberId, UnitId, Box<[SourceAccess]>)>,
++    /// The closures, by where the source has them.
++    pub closures: Vec<(MemberId, UnitId, ast::FunctionId)>,
+ }
+ 
+ /// How far the reading is.
+@@ -1543,7 +1600,7 @@ fn analyze<'p>(
+     for m in order.into_iter().rev() {
+         if progress.exposes[m.index()].is_none() {
+             let v = &mut progress.variables;
+-            let read = analyze_one(p, engine, mentions, m, &progress.exposes, &mut v.accesses);
++            let read = analyze_one(p, engine, mentions, m, &progress.exposes, v);
+             progress.exposes[m.index()] = Some(read.exposes_this);
+             v.captured
+                 .extend(read.captured.iter().map(|&(v, n)| (m, v, n)));
+@@ -1560,7 +1617,7 @@ fn analyze_one<'p>(
+     mentions: &Mentions,
+     m: MemberId,
+     exposed_by: &[Option<bool>],
+-    accesses: &mut Vec<(MemberId, UnitId, Box<[SourceAccess]>)>,
++    variables: &mut Variables,
+ ) -> Read {
+     let world = &p.world;
+     let member = world.member(m);
+@@ -1577,8 +1634,11 @@ fn analyze_one<'p>(
+         let mut body = p.body(source);
+         let found = std::mem::take(&mut body.accesses);
+         if !found.is_empty() {
+-            accesses.push((m, body.unit, found.into_boxed_slice()));
++            let found = found.into_boxed_slice();
++            variables.accesses.push((m, body.unit, found));
+         }
++        let closures = body.functions.iter().zip(source.functions());
++        (variables.closures).extend(closures.filter_map(|(f, m)| Some((m, body.unit, f.source?))));
+         return engine.with_member(m, |e| {
+             Builder::new(e, &p.elements, source, &body, &exposes).run()
+         });
+diff --git a/crates/js_infer/src/results.rs b/crates/js_infer/src/results.rs
+index 2108ec8868333e423c5fda6c84daa3edb39d9960..1cb6c8c201e209f1a9632e2fc0f0daac85f692bc 100644
+--- a/crates/js_infer/src/results.rs
++++ b/crates/js_infer/src/results.rs
+@@ -137,9 +137,56 @@ fn access_key(e: ast::ExprId, kind: AccessKind) -> u32 {
+ pub struct AccessResults {
+     values: Vec<Value>,
+     accesses: Table<AccessResult>,
++    fitting: Fitting,
++}
++
++/// The functions that only get arguments of the types of their parameters
++/// ([`Engine::arguments_fit`]).
++#[derive(Debug)]
++struct Fitting {
++    functions: Box<[bool]>,
++    /// Sorted.
++    closures: Box<[(UnitId, ast::FunctionId)]>,
++}
++
++impl Fitting {
++    fn new(
++        engine: &Engine,
++        functions: &[Option<MemberId>],
++        closures: &[(MemberId, UnitId, ast::FunctionId)],
++    ) -> Fitting {
++        let functions = functions.iter();
++        let functions = functions.map(|m| m.is_some_and(|m| engine.arguments_fit(m)));
++        let mut closures: Vec<(UnitId, ast::FunctionId, bool)> = (closures.iter())
++            .map(|&(m, unit, f)| (unit, f, engine.arguments_fit(m)))
++            .collect();
++        closures.sort_unstable();
++        // One that is read twice has the arguments of both.
++        closures.dedup_by(|next, first| {
++            let is_same = (next.0, next.1) == (first.0, first.1);
++            first.2 &= !is_same || next.2;
++            is_same
++        });
++        Fitting {
++            functions: functions.collect(),
++            closures: (closures.iter())
++                .filter(|c| c.2)
++                .map(|c| (c.0, c.1))
++                .collect(),
++        }
++    }
+ }
+ 
+ impl AccessResults {
++    /// Whether the checks of the parameters of the function can never fail. Of one
++    /// that the inference did not read, not known.
++    pub fn arguments_fit(&self, f: FunctionElementId) -> bool {
++        self.fitting.functions[f.0 as usize]
++    }
++    /// The same of a closure or of a local function.
++    pub fn arguments_of_closure_fit(&self, unit: UnitId, f: ast::FunctionId) -> bool {
++        self.fitting.closures.binary_search(&(unit, f)).is_ok()
++    }
+     fn get(&self, unit: UnitId, e: ast::ExprId, kind: AccessKind) -> Option<AccessResult> {
+         self.accesses.get(unit.0, access_key(e, kind))
+     }
+@@ -180,6 +227,7 @@ pub struct Results {
+     expressions: Table<ValueId>,
+     targets: Table<TargetOfCall>,
+     accesses: Table<AccessResult>,
++    fitting: Fitting,
+     hierarchy: MemberHierarchy,
+     /// A class of the program answers `noSuchMethod`: a virtual call may run it.
+     has_no_such_method: bool,
+@@ -196,6 +244,8 @@ impl Results {
+         } = inferred;
+         let world = &p.world;
+         let n = world.members.len();
++        let (functions, fields) = p.elements.by_element();
++        let fitting = Fitting::new(&engine, &functions, &variables.closures);
+         engine.close();
+ 
+         // The writes and the reads of the fields.
+@@ -389,10 +439,9 @@ impl Results {
+                 && !m.is_abstract()
+                 && m.class.is_some_and(|c| c != object)
+         });
+-        let (functions, variables) = p.elements.by_element();
+         Results {
+             functions,
+-            variables,
++            variables: fields,
+             values: engine.graph.values.into_table(),
+             members,
+             parameters,
+@@ -400,6 +449,7 @@ impl Results {
+             expressions,
+             targets,
+             accesses,
++            fitting,
+             hierarchy: engine.hierarchy,
+             has_no_such_method,
+             refinements: engine.domain.into_refinements(),
+@@ -411,6 +461,7 @@ impl Results {
+         AccessResults {
+             values: self.values,
+             accesses: self.accesses,
++            fitting: self.fitting,
+         }
+     }
+ 
+diff --git a/crates/js_ir/src/kernel.rs b/crates/js_ir/src/kernel.rs
+index 1c768295dfca101b2adf2f454523dc404e76e6fc..f0f4d8bcd555418041069ac80b512df5bf2499dc 100644
+--- a/crates/js_ir/src/kernel.rs
++++ b/crates/js_ir/src/kernel.rs
+@@ -216,6 +216,8 @@ pooled! {
+ #[derive(Debug, Clone, Copy)]
+ pub struct Function {
+     pub parent: Option<FuncId>,
++    /// A closure or local function; `None` is the member itself.
++    pub source: Option<ast::FunctionId>,
+     pub modifier: ast::AsyncModifier,
+     /// Positional parameters, the required ones first.
+     pub positional: List<VarId>,
+diff --git a/crates/js_ir/src/lower/members.rs b/crates/js_ir/src/lower/members.rs
+index feacd7daaa9fee4be0efc29901ce495bf6488b42..0b4c3fb74ae641bb5733c3ed32f313d9ea7d3edb 100644
+--- a/crates/js_ir/src/lower/members.rs
++++ b/crates/js_ir/src/lower/members.rs
+@@ -17,6 +17,7 @@ impl<'a> Lower<'a> {
+         let mut body = Body::new(owner, unit, this_class);
+         body.functions.push(Function {
+             parent: None,
++            source: None,
+             modifier: ast::AsyncModifier::None,
+             positional: List::EMPTY,
+             required: 0,
+diff --git a/crates/js_ir/src/lower/statements.rs b/crates/js_ir/src/lower/statements.rs
+index 2e5c26703d9552cd3b2c980d6d197a51e4fca754..dd256efc83e825f9e0d187b1baec68659df8e81e 100644
+--- a/crates/js_ir/src/lower/statements.rs
++++ b/crates/js_ir/src/lower/statements.rs
+@@ -446,6 +446,7 @@ impl<'a> Lower<'a> {
+         let id = FuncId(self.body.functions.len() as u32);
+         self.body.functions.push(Function {
+             parent: Some(self.function),
++            source: Some(f),
+             modifier: source.modifier,
+             positional: List::EMPTY,
+             required: 0,
+diff --git a/crates/world/src/impact.rs b/crates/world/src/impact.rs
+index 427760b4d98abb609a251a3fb91c2b186f7c5f7b..598da812e5bf7c8cdcc6f508b56f647cfbf298f9 100644
+--- a/crates/world/src/impact.rs
++++ b/crates/world/src/impact.rs
+@@ -1873,7 +1873,7 @@ fn walk_pattern(m: &mut Engine<'_>, ctx: &Context, id: PatternId) {
+                 match f.name {
+                     Some(n) => {
+                         let s = e.interner.resolve(n.sym);
+-                        m.poison_name(n.sym);
++                        m.read_name(n.sym);
+                         m.new_selector(s);
+                     }
+                     None => {
+@@ -1881,7 +1881,7 @@ fn walk_pattern(m: &mut Engine<'_>, ctx: &Context, id: PatternId) {
+                         variable_names(ast, f.pattern, &mut ns);
+                         for n in ns {
+                             let s = e.interner.resolve(n);
+-                            m.poison_name(n);
++                            m.read_name(n);
+                             m.new_selector(s);
+                         }
+                     }
+@@ -2425,7 +2425,7 @@ fn expr(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
+                 NameTarget::Register(r) => {
+                     m.new_selector_with_receiver(&key, r);
+                     if !write && m.invoked != Some(id) && may_tear_off(m, ctx, id) {
+-                        m.poison_name(n.sym);
++                        m.read_name(n.sym);
+                     }
+                 }
+                 NameTarget::Skip => {}
+@@ -2523,7 +2523,7 @@ fn expr(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
+                 m.new_selector_with_receiver(s, receiver);
+                 // A read that is not the callee may tear the method off.
+                 if m.invoked != Some(id) && may_tear_off(m, ctx, id) {
+-                    m.poison_name(name.sym);
++                    m.read_name(name.sym);
+                 }
+             }
+             let is_call = m.call_target == Some(id);
+@@ -2685,7 +2685,7 @@ fn expr(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
+                                 (Some(k), Some(sym)) => {
+                                     m.record_call(&Callee::Name(sym), &vec![Value::Top; k], &[]);
+                                 }
+-                                _ => m.poison_name_str(&n),
++                                _ => m.read_name_str(&n),
+                             }
+                             if arity.is_some() {
+                                 m.new_template_call(&n);
+diff --git a/crates/world/src/lib.rs b/crates/world/src/lib.rs
+index 4e9da1bf9009af47b622e91b131d867e9ed69452..81df48a65c9b58526253c74bad0434c87dec4b24 100644
+--- a/crates/world/src/lib.rs
++++ b/crates/world/src/lib.rs
+@@ -348,6 +348,8 @@ pub struct World {
+     pub js_names: HashSet<String>,
+     /// Parameters proved always `null` (`params.rs`), sorted.
+     null_params: Vec<ParamKey>,
++    /// [`Engine::javascript_calls`].
++    javascript_calls: Vec<bool>,
+     /// [`World::in_instance_prototype_chain`], per class.
+     proto_chain: Vec<bool>,
+     /// [`World::records_seen`].
+@@ -401,6 +403,18 @@ impl World {
+     pub fn null_params(&self) -> &[ParamKey] {
+         &self.null_params
+     }
++
++    /// JavaScript may call some function of the program with any argument: every
++    /// closure is one.
++    pub fn has_javascript_callers(&self) -> bool {
++        !self.javascript_calls.is_empty()
++    }
++
++    /// JavaScript may call `f` with any argument: the program uses it in another way
++    /// than a call.
++    pub fn javascript_calls(&self, f: FunctionElementId) -> bool {
++        (self.javascript_calls.get(f.0 as usize)).is_some_and(|calls| *calls)
++    }
+     /// The deferred accesses a [`Computation::split_deferred`] world did not
+     /// traverse: the importing library, the prefix and the element.
+     pub fn deferred_entries(&self) -> &[(LibraryId, SymbolId, Element)] {
+@@ -1325,6 +1339,8 @@ fn seed(m: &mut Engine<'_>, r: &Roots) {
+         v.sort();
+         v
+     } {
++        // The text reads it, who knows for what.
++        m.read_name_str(s.strip_suffix("_=").unwrap_or(&s));
+         m.new_external_selector(&s);
+     }
+     for s in {
+@@ -1332,7 +1348,7 @@ fn seed(m: &mut Engine<'_>, r: &Roots) {
+         v.sort();
+         v
+     } {
+-        m.poison_name_str(s.strip_suffix("_=").unwrap_or(&s));
++        m.read_name_str(s.strip_suffix("_=").unwrap_or(&s));
+         m.new_selector(&s);
+     }
+     let mut all: Vec<ClassId> = r.all_members_classes.clone();
+@@ -1348,7 +1364,7 @@ fn seed(m: &mut Engine<'_>, r: &Roots) {
+                 .copied()
+                 .collect();
+         for n in names {
+-            m.poison_name(n);
++            m.read_name(n);
+         }
+         m.instantiate(c);
+     }
+@@ -3401,6 +3417,7 @@ impl<'a> Engine<'a> {
+             hier: Arc::clone(&self.hier),
+             instantiated: Arc::clone(&self.instantiated),
+             js_names: self.js_names.clone(),
++            javascript_calls: self.javascript_calls(),
+             null_params: self
+                 .constants
+                 .as_ref()
+@@ -3472,6 +3489,7 @@ impl<'a> Engine<'a> {
+             .as_ref()
+             .map(Constants::null_params)
+             .unwrap_or_default();
++        let javascript_calls = self.javascript_calls();
+         let proto_chain = prototype_chains(self.e.program, &self.classes);
+         let records_seen = self.records_seen || self.record_impl_instantiated();
+         let mut sel_cone: HashMap<String, Vec<ClassId>> = HashMap::default();
+@@ -3509,6 +3527,7 @@ impl<'a> Engine<'a> {
+             records_seen,
+             js_names: self.js_names,
+             null_params,
++            javascript_calls,
+         }
+     }
+ 
+diff --git a/crates/world/src/params.rs b/crates/world/src/params.rs
+index cb265c0fcde2a63534afd1c3792878fb3690f93c..1042fe92fd97da06c0b51b7ace7dabe860bf142e 100644
+--- a/crates/world/src/params.rs
++++ b/crates/world/src/params.rs
+@@ -27,10 +27,16 @@
+ //! and the emitter consult in the same conditions (`p == null`); when a
+ //! parameter leaves the set, its function is walked again (the values only
+ //! rise, so this terminates).
++//!
++//! The same walk says which functions JavaScript may call
++//! ([`Engine::javascript_calls`]): of a method, only its use as a value counts, and
++//! not every poison of its name.
+ 
+ use crate::constants::{Constants, ParamKey};
+-use crate::{Engine, Item};
+-use dartforge_elements::model::{ClassKind, FunctionElementId, FunctionKind, FunctionRef};
++use crate::{Cause, Engine, Item};
++use dartforge_elements::model::{
++    ClassKind, FunctionElement, FunctionElementId, FunctionKind, FunctionRef,
++};
+ use dartforge_frontend::ast;
+ use dartforge_intern::SymbolId;
+ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+@@ -181,6 +187,13 @@ pub(crate) struct ParamFlow {
+     params: HashMap<FunctionElementId, Rc<[Param]>>,
+     /// The direct callee of the call being walked: its uses do not poison it.
+     pub(crate) permit: Option<FunctionElementId>,
++    /// The names read in another way than a call, by anyone: a method that has one may
++    /// be torn off.
++    read_names: HashSet<SymbolId>,
++    /// What the program uses of the SDK in another way than a call: its static
++    /// functions and constructors, and the names of its methods.
++    taken: HashSet<FunctionElementId>,
++    taken_names: HashSet<SymbolId>,
+ }
+ 
+ impl ParamFlow {
+@@ -226,6 +239,9 @@ impl ParamFlow {
+             by_name,
+             params: HashMap::default(),
+             permit: None,
++            read_names: HashSet::default(),
++            taken: HashSet::default(),
++            taken_names: HashSet::default(),
+         }
+     }
+ 
+@@ -305,10 +321,17 @@ impl Engine<'_> {
+     /// `f` becomes used outside a recognized call: a direct callee is
+     /// poisoned unless it is the call being walked.
+     pub(crate) fn touch(&mut self, f: FunctionElementId) {
+-        let Some(pf) = self.params.as_ref() else {
++        let is_taken = self.is_static_of_sdk(f) && self.walks_program();
++        let Some(pf) = self.params.as_mut() else {
+             return;
+         };
+-        if pf.permit == Some(f) || pf.tracked(f) != Tracked::Direct {
++        if pf.permit == Some(f) {
++            return;
++        }
++        if is_taken {
++            pf.taken.insert(f);
++        }
++        if pf.tracked(f) != Tracked::Direct {
+             return;
+         }
+         if pf.direct.get(&f).is_some_and(|t| t.poisoned) {
+@@ -350,6 +373,84 @@ impl Engine<'_> {
+         }
+     }
+ 
++    /// A method named `name` may be torn off, and then called with anything.
++    pub(crate) fn read_name(&mut self, name: SymbolId) {
++        let is_taken = self.walks_program();
++        if let Some(pf) = self.params.as_mut() {
++            pf.read_names.insert(name);
++            if is_taken {
++                pf.taken_names.insert(name);
++            }
++        }
++        self.poison_name(name);
++    }
++
++    pub(crate) fn read_name_str(&mut self, name: &str) {
++        if let Some(s) = self.e.interner.lookup(name) {
++            self.read_name(s);
++        }
++    }
++
++    /// A static function or a constructor of the SDK.
++    fn is_static_of_sdk(&self, f: FunctionElementId) -> bool {
++        let p = self.e.program;
++        let func = p.function(f);
++        p.library(func.library).is_sdk
++            && (func.class.is_none() || func.static_ || func.kind == FunctionKind::Constructor)
++    }
++
++    /// What is being walked is outside the SDK.
++    fn walks_program(&self) -> bool {
++        let p = self.e.program;
++        let library = match self.cause {
++            Cause::Root => return false,
++            Cause::Function(f) => p.function(f).library,
++            Cause::Variable(v) => p.variable(v).library,
++            Cause::Class(c) => p.class(c).library,
++        };
++        !p.library(library).is_sdk
++    }
++
++    /// Whether JavaScript may call each function with any argument, by element; empty
++    /// when nothing in the program gives JavaScript an object of Dart
++    /// ([`Engine::interop_open`]). To be called there, a function has to be used in
++    /// another way than a call. Setters and operators are never values. A method that
++    /// JavaScript calls by its name on an object of Dart does not count: the names of
++    /// the output are not for JavaScript, and `dart2js` changes them.
++    pub(crate) fn javascript_calls(&self) -> Vec<bool> {
++        // Without the SDK in the world, nobody asks: a native program, or the SDK of
++        // `dartdevc` as it is.
++        if !self.include_sdk || self.object_selectors && !self.interop_open {
++            return Vec::new();
++        }
++        let p = self.e.program;
++        let calls = |(i, func): (usize, &FunctionElement)| {
++            let f = FunctionElementId(i as u32);
++            let is_value = matches!(
++                func.kind,
++                FunctionKind::Function | FunctionKind::Constructor
++            );
++            if !is_value || !self.fn_live.get(i).copied().unwrap_or(false) {
++                return false;
++            }
++            let Some(pf) = self.params.as_ref() else {
++                return true;
++            };
++            let is_poisoned = |t: Option<&Table>| t.is_some_and(|t| t.poisoned);
++            let is_extension = func.extension.is_some()
++                || (func.class).is_some_and(|c| p.class(c).kind == ClassKind::ExtensionType);
++            match pf.tracked(f) {
++                Tracked::Direct => is_poisoned(pf.direct.get(&f)),
++                Tracked::Instance => pf.read_names.contains(&func.name),
++                // A member of an extension is not followed, in the SDK or not.
++                Tracked::No if is_extension || !p.library(func.library).is_sdk => true,
++                Tracked::No if self.is_static_of_sdk(f) => pf.taken.contains(&f),
++                Tracked::No => pf.taken_names.contains(&func.name),
++            }
++        };
++        p.functions.iter().enumerate().map(calls).collect()
++    }
++
+     pub(crate) fn poison_name_str(&mut self, name: &str) {
+         if self.params.is_none() {
+             return;
+diff --git a/docs/JS-IR-E-INFERENCIA.md b/docs/JS-IR-E-INFERENCIA.md
+index 5816b2d34cc6dbf6f0f5bb6860b2e1f30dae2977..679b3a4c7af0b5227add2673fedd0a89c8afbd43 100644
+--- a/docs/JS-IR-E-INFERENCIA.md
++++ b/docs/JS-IR-E-INFERENCIA.md
+@@ -239,8 +239,15 @@ escapam e refina outra vez. Lê a mesma forma de Kernel que o SSA. Um corpo que
+ lowering recusa entra como "pode escrever, passar e devolver qualquer valor" em tudo
+ o que ele nomeia (`mentions.rs`).
+ 
+-**Está desligada por padrão**; `DARTFORGE_JSPROD_INFER=1` liga. Roda depois do ponto
+-fixo do mundo fechado, e ainda ninguém lê o resultado: o JavaScript é o mesmo.
++**Está desligada por padrão**; `DARTFORGE_JSPROD_INFER=1` liga. Roda quando o ponto
++fixo do mundo fechado tem o mundo inteiro, e a última emissão lê as respostas. Uma
++raiz nova, ou uma suposição que recomeça, joga as respostas fora; depois de três
++mundos o texto sai sem elas.
++
++O emissor direto pergunta pelo lugar do acesso no fonte (`Liveness::receiver`,
++`emit_js/src/filter.rs`): `a[i]`, `a[i] = v`, `length`, `add`, `for`-`in` e `codeUnitAt`
++num receptor que só pode ser um *array*, uma `String` ou dados tipados
++(`emit_js/src/known.rs`). "Qualquer valor" dá sempre o texto de antes.
+ 
+ ### O que o SSA consulta
+ 
+@@ -277,14 +284,24 @@ classe que não é instanciada não aparece em nenhum.
+ - **Função entregue crua ao JavaScript** (sem `.toJS` nem `allowInterop`): a resposta
+   de `parameter` é "qualquer valor" em todos os níveis.
+ 
+-**Falta, e é condição para o SSA ler qualquer resposta:** dentro do corpo de uma função
+-entregue crua, o nó do parâmetro ainda é reduzido ao tipo declarado
+-(`potentiallyNarrowType`, `type_graph_nodes.dart:956`), como no original, onde o
+-JavaScript não consegue chamar essa função. O que sai do parâmetro herda o erro:
+-em `void raw(String s) { campo = s; }`, o tipo de `campo` não conta o valor que o
+-JavaScript passou.
+-O teste `what_a_raw_function_writes` cobra isso e fica marcado como
+-`ignore` até lá.
++Em `-O1` e `-O2`, a função que o JavaScript pode chamar confere os parâmetros na
++entrada, com o texto de um `as` (JS58, `emit_js/src/entry_checks.rs`), e por isso o corpo
++pode supor o tipo declarado, com a inferência e sem ela. Quem diz quais são é o mundo
++fechado (`World::javascript_calls`, `world/src/params.rs`): num programa que tem
++*interop*, a função usada de outro modo que não uma chamada, e toda closure. Num programa
++sem *interop* são nenhuma. O original confere toda closure e toda função destacada; nos
++dois, a checagem sai quando os argumentos que a inferência viu cabem no tipo
++(`_checksForFunction`, `ssa/builder.dart:2248`; `HAsCheck`, `ssa/nodes.dart:4655`).
++
++O que não confere não é suposto: nas closures do SDK, nas closures genéricas (estas
++conferem, mas o valor fica cru por cautela), nos parâmetros do SDK cujo tipo usa
++um parâmetro de tipo (por cautela, em todos os de tipo de função) e nos de uma *factory*
++que redireciona (quem confere é o construtor de destino), o valor entra no corpo como veio
++(`ParameterFlags::UNCHECKED`).
++
++`DARTFORGE_JSPROD_ENTRY_CHECKS=exposed` confere como se não houvesse inferência, `all`
++em todas as funções do programa e `0` em nenhuma: serve para medir e para provar que os
++testes notam a falta. O caminho `--sdk-ddc`, só de diagnóstico, não confere.
+ 
+ ### Conferência em execução
+ 

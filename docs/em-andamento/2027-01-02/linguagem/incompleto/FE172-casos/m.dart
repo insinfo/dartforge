@@ -1,0 +1,23 @@
+class A<T> { const A(); final Object? v = T; }
+const a = A<int>();
+class B<T> { const B(); final Object? v = 1 is T; }
+const b = B<int>();
+class C<T> { const C(); final Object? v = <T>[]; }
+const c = C<int>();
+class D<T> { const D(); final Object? v = [T]; }
+const d = D<int>();
+class E<T> { const E(); final Object? v = <T>[1 as dynamic]; }
+const e = E<int>();
+class F<T> { const F(); final List<T> v = const []; }
+const f = F<int>();
+enum G<T> { a<int>(); final Object? v = T; }
+enum H<T> { a<int>(); final Object? v = [T]; }
+enum I<T> { a<int>(); final Object? v = <T>[]; }
+enum J<T> { a<int>(); final Object? v = 1 as T; }
+class const K<T>() { final Object? v = [T]; }
+const k = K<int>();
+class const M<T>() { final Object? v = 1 as T; }
+const m = M<int>();
+const m2 = M<String>();
+enum N<T>(final int x) { a<String>(1); final Object? v = 1 as T; }
+void main() {}

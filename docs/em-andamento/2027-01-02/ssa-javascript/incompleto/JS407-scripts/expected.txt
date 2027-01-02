@@ -1,0 +1,144 @@
+list [1, 2]
+after an element [0, 1, 2, 3]
+nullable [1, 2]
+num [1, 2]
+Object [1, 2]
+Object? [1, 2]
+dynamic [1, 2]
+set {1, 2}
+iterable [1, 2]
+of a set [1, 2]
+of a class [1, 2]
+of a literal [1, 2]
+in an if [1, 2]
+in a for [1, 2, 1, 2]
+in a spread [1, 2]
+type variable [1, 2]
+bounded [1, 2]
+promoted [1, 2]
+inferred [1, 2]
+unused done
+the length 3
+bool TypeError
+double TypeError
+String TypeError
+list TypeError
+after an element TypeError
+nullable TypeError
+num TypeError
+Object [1, a]
+Object? [1, a]
+dynamic [1, a]
+set TypeError
+iterable TypeError
+of a set TypeError
+of a class TypeError
+of a literal TypeError
+in an if TypeError
+in a for TypeError
+in a spread TypeError
+type variable TypeError
+bounded TypeError
+promoted TypeError
+inferred TypeError
+unused TypeError
+the length TypeError
+bool TypeError
+double TypeError
+String TypeError
+list TypeError
+after an element TypeError
+nullable [1, null]
+num TypeError
+Object TypeError
+Object? [1, null]
+dynamic [1, null]
+set TypeError
+iterable TypeError
+of a set TypeError
+of a class TypeError
+of a literal TypeError
+in an if TypeError
+in a for TypeError
+in a spread TypeError
+type variable TypeError
+bounded TypeError
+promoted TypeError
+inferred TypeError
+unused TypeError
+the length TypeError
+bool TypeError
+double TypeError
+String TypeError
+double with null TypeError
+bool with null TypeError
+absent [1]
+absent set {1}
+gives 1
+gives a
+in order TypeError
+map TypeError
+map keys TypeError
+map that fits {a: 1, b: c}
+map of values TypeError
+map of values that fit {a: 1, b: c}
+map of keys TypeError
+map of keys that fit {a: 1, 2: 3}
+map null TypeError
+map null value TypeError
+map of a class TypeError
+map of a class 2 TypeError
+map of a class 3 {1: b}
+map unused TypeError
+map nullable TypeError
+map read {entries: 1}
+map added {forEach: 2}
+shown [1]
+shown set {1}
+shown under [1]
+shown generic [1]
+shown String TypeError
+shown to anything [1]
+shown key {1: 1}
+shown value {1: 1}
+for TypeError
+for of a variable TypeError
+for of a variable of the library TypeError
+for in a literal TypeError
+await for TypeError
+await for of a variable TypeError
+shown TypeError
+shown set TypeError
+shown under TypeError
+shown generic TypeError
+shown String [a]
+shown to anything [a]
+shown key TypeError
+shown value TypeError
+for [a]
+for of a variable a
+for of a variable of the library a
+for in a literal [a]
+a
+a
+shown TypeError
+shown set TypeError
+shown under TypeError
+shown generic TypeError
+shown String TypeError
+shown to anything [null]
+shown key TypeError
+shown value TypeError
+for TypeError
+for of a variable TypeError
+for of a variable of the library TypeError
+for in a literal TypeError
+await for TypeError
+await for of a variable TypeError
+map to FutureOr {forEach: 2}
+map to FutureOr 2 {forEach: 2}
+map to FutureOr 3 {forEach: 2}
+map to FutureOr of Object {entries: 1}
+map to an extension type {entries: 1}
+cascade [1, b]
+[[1], [1], {1: 2}, true]

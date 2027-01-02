@@ -1,0 +1,11 @@
+enum A { a; final Object? x = bool.fromEnvironment('x'); } void main() {}
+enum A { a; final Object? x = X(1); } extension type const X(int i) {} void main() {}
+enum A { a; final Object? x = [X(1)]; } extension type const X(int i) {} void main() {}
+enum A { a; const A(); final Object? x = X(1); } extension type const X(int i) {} void main() {}
+enum A { a; const A(); final Object? x = bool.fromEnvironment('x'); } void main() {}
+enum A { a; final Object? x = false && B() == 1; } class B { const B(); } void main() {}
+enum A { a; final Object? x = 1 ?? A.f(); static int f() => 1; } void main() {}
+enum A { a; final Object? x = const [1] as List<String>; } void main() {}
+enum A { a; final Object? x = identical(1, 1); } void main() {}
+enum A { a; final Object? x = 'a'.length; final y = 'a'.isEmpty; } void main() {}
+enum A { a; const A(); final Object? x = 1 ?? A.f(); static int f() => 1; } void main() {}

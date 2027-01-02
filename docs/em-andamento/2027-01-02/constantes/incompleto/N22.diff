@@ -1,0 +1,569 @@
+diff --git a/corpus/native/1046_byte_data_accesses.dart b/corpus/native/1046_byte_data_accesses.dart
+new file mode 100644
+index 00000000..67eced33
+--- /dev/null
++++ b/corpus/native/1046_byte_data_accesses.dart
+@@ -0,0 +1,140 @@
++// The members of ByteData that read and write numbers, in both byte orders, at
++// the limits of the data, in views and in unmodifiable views.
++import 'dart:typed_data';
++
++String attempt(Object? Function() f) {
++  try {
++    return '${f()}';
++  } on RangeError {
++    return 'RangeError';
++  } catch (e) {
++    return '${e.runtimeType}';
++  }
++}
++
++String bytes(ByteData d) {
++  final out = StringBuffer();
++  for (var i = 0; i < d.lengthInBytes; i++) {
++    out.write(d.getUint8(i).toRadixString(16).padLeft(2, '0'));
++  }
++  return '$out';
++}
++
++ByteData filled(int length, [int first = 0x81]) {
++  final d = ByteData(length);
++  for (var i = 0; i < length; i++) d.setUint8(i, first + i * 17);
++  return d;
++}
++
++void readAll(ByteData d, int i) {
++  print('$i ${attempt(() => d.getInt8(i))} ${attempt(() => d.getUint8(i))} '
++      '${attempt(() => d.getInt16(i))} ${attempt(() => d.getInt16(i, Endian.little))} '
++      '${attempt(() => d.getUint16(i))} ${attempt(() => d.getUint16(i, Endian.little))} '
++      '${attempt(() => d.getInt32(i))} ${attempt(() => d.getInt32(i, Endian.little))} '
++      '${attempt(() => d.getUint32(i))} ${attempt(() => d.getUint32(i, Endian.little))} '
++      '${attempt(() => d.getInt64(i))} ${attempt(() => d.getInt64(i, Endian.little))} '
++      '${attempt(() => d.getUint64(i))} ${attempt(() => d.getUint64(i, Endian.little))}');
++  print('   ${attempt(() => d.getFloat32(i))} ${attempt(() => d.getFloat32(i, Endian.little))} '
++      '${attempt(() => d.getFloat64(i))} ${attempt(() => d.getFloat64(i, Endian.little))} '
++      '${attempt(() => d.getFloat32(i, Endian.big) == d.getFloat32(i))} '
++      '${attempt(() => d.getInt32(i, Endian.host) == d.getInt32(i, Endian.little))}');
++}
++
++final order = <String>[];
++T note<T>(String name, T value) {
++  order.add(name);
++  return value;
++}
++
++int fails() => throw StateError('value');
++
++int total(ByteData d) {
++  var sum = 0;
++  for (var i = 0; i < d.lengthInBytes; i += 4) {
++    sum += d.getInt32(i, Endian.little);
++  }
++  return sum;
++}
++
++Future<double> across(ByteData d, int i) async {
++  final first = await Future.value(d.getFloat64(0));
++  return first + d.getFloat64(i);
++}
++
++Future<void> main() async {
++  final d = filled(12);
++  for (final i in [0, 1, 4, 5, 8, 9, 10, 11, 12, -1, 9223372036854775807]) {
++    readAll(d, i);
++  }
++
++  final w = ByteData(8);
++  void show(void Function() f) {
++    for (var i = 0; i < 8; i++) w.setUint8(i, 0);
++    print('${attempt(() {
++      f();
++      return 'ok';
++    })} ${bytes(w)}');
++  }
++
++  show(() => w.setInt8(0, 300));
++  show(() => w.setInt8(7, -1));
++  show(() => w.setInt16(0, -2));
++  show(() => w.setInt16(1, 0x12345, Endian.little));
++  show(() => w.setUint32(0, 0x01020304));
++  show(() => w.setUint32(4, 0x01020304, Endian.little));
++  show(() => w.setInt64(0, 0x0102030405060708));
++  show(() => w.setUint64(0, -2, Endian.little));
++  show(() => w.setFloat32(0, 1.5));
++  show(() => w.setFloat32(4, 1e300, Endian.little));
++  show(() => w.setFloat32(0, -0.0, Endian.host));
++  show(() => w.setFloat64(0, double.negativeInfinity));
++  show(() => w.setFloat64(0, 0.1, Endian.little));
++  show(() => w.setInt32(5, 1));
++  show(() => w.setInt64(1, 1));
++  show(() => w.setInt8(8, 1));
++  show(() => w.setInt16(-1, 1));
++  show(() => w.setInt32(0, fails()));
++  show(() => w
++    ..setInt8(0, 1)
++    ..setInt16(2, 515)
++    ..setInt8(99, 1)
++    ..setInt8(1, 2));
++  w.setFloat32(0, 0.1);
++  print('${w.getFloat32(0)} ${w.getInt32(0)}');
++  w.setFloat64(0, double.nan);
++  print('${w.getFloat64(0)} ${w.getFloat64(0) == w.getFloat64(0)}');
++
++  final view = ByteData.sublistView(Uint8List.view(d.buffer), 3, 8);
++  print('${view.lengthInBytes} ${bytes(view)} ${view.getInt32(0)} '
++      '${view.getInt16(3, Endian.little)} ${attempt(() => view.getInt32(2))}');
++  final locked = d.asUnmodifiableView();
++  print('${locked.lengthInBytes} ${locked.getInt32(0)} '
++      '${attempt(() => locked.getInt32(9))} '
++      '${attempt(() => locked.setInt8(0, 1))} '
++      '${attempt(() => locked.setInt8(99, 1))} '
++      '${attempt(() => locked.setFloat64(0, 1))} ${bytes(d)}');
++
++  note('data', w).setInt32(note('offset', 0), note('value', -7));
++  print('$order ${w.getInt32(0)}');
++  var endian = Endian.little;
++  print('${w.getInt32(0, endian)}');
++  dynamic value = 9, offset = 4;
++  w.setInt32(offset, value);
++  print('${w.getInt32(offset)} ${attempt(() => w.setInt32(0, 'x' as dynamic))}');
++  ByteData? maybe = int.parse('1') == 1 ? null : w;
++  print('${maybe?.lengthInBytes} ${maybe?.getInt32(0)}');
++  final read = w.getInt32;
++  print('${read(4)} ${read(4, Endian.little)}');
++
++  print('${total(filled(16))} ${total(ByteData(0))} ${attempt(() => total(ByteData(5)))} '
++      '${attempt(() => ByteData(2).getInt32(0))}');
++  final f = ByteData(16)
++    ..setFloat64(0, 1.25)
++    ..setFloat64(8, 2.5);
++  print(await across(f, 8));
++  try {
++    print(await across(f, 9));
++  } on RangeError {
++    print('RangeError');
++  }
++}
+diff --git a/crates/emit_native/src/llvm/ir_typed.rs b/crates/emit_native/src/llvm/ir_typed.rs
+index 1ae59583..5ebc2a45 100644
+--- a/crates/emit_native/src/llvm/ir_typed.rs
++++ b/crates/emit_native/src/llvm/ir_typed.rs
+@@ -236,6 +236,34 @@ define internal void @df.typed_write_move(i64 %d, i64 %start, i64 %count, i64 %s
+   call void @llvm.memmove.p0.p0.i64(ptr align 1 %dst, ptr align 1 %src, i64 %n, i1 false)
+   ret void
+ }
++define internal i64 @df.byte_limit(i64 %n, i64 %last) alwaysinline {
++  %l = sub i64 %n, %last
++  %neg = icmp slt i64 %l, 0
++  %r = select i1 %neg, i64 0, i64 %l
++  ret i64 %r
++}
++define internal i64 @df.swap_unsigned(i64 %v, i64 %s) alwaysinline {
++  %b = call i64 @llvm.bswap.i64(i64 %v)
++  %r = lshr i64 %b, %s
++  ret i64 %r
++}
++define internal i64 @df.swap_signed(i64 %v, i64 %s) alwaysinline {
++  %b = call i64 @llvm.bswap.i64(i64 %v)
++  %r = ashr i64 %b, %s
++  ret i64 %r
++}
++define internal double @df.float_of_bits(i64 %v) alwaysinline {
++  %t = trunc i64 %v to i32
++  %f = bitcast i32 %t to float
++  %r = fpext float %f to double
++  ret double %r
++}
++define internal i64 @df.bits_of_float(double %v) alwaysinline {
++  %f = fptrunc double %v to float
++  %t = bitcast float %f to i32
++  %r = zext i32 %t to i64
++  ret i64 %r
++}
+ define internal i64 @df.simd_box(<2 x i64> %v, i64 %cid) alwaysinline {
+   %c = shl i64 %cid, 32
+   %cab = or i64 %c, 131585
+@@ -308,6 +336,11 @@ pub const HELPER_EFFECTS: &[(&str, bool, bool)] = &[
+     ("df.keep_alive", false, false),
+     ("df.typed_write_move", false, false),
+     ("df.simd_box", true, false),
++    ("df.byte_limit", false, false),
++    ("df.swap_unsigned", false, false),
++    ("df.swap_signed", false, false),
++    ("df.float_of_bits", false, false),
++    ("df.bits_of_float", false, false),
+ ];
+ 
+ /// The per-module emission state of typed lists.
+diff --git a/crates/emit_native/src/lower/intrinsics.rs b/crates/emit_native/src/lower/intrinsics.rs
+index 72e54b81..ffb92cf9 100644
+--- a/crates/emit_native/src/lower/intrinsics.rs
++++ b/crates/emit_native/src/lower/intrinsics.rs
+@@ -108,6 +108,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         if let Some(r) = self.fill_typed(ast, e) {
+             return Some(r);
+         }
++        if let Some(r) = self.byte_data_member(ast, e) {
++            return Some(r);
++        }
+         if let Some(r) = self.compare_to_int(ast, e) {
+             return Some(r);
+         }
+diff --git a/crates/emit_native/src/lower/typed_items.rs b/crates/emit_native/src/lower/typed_items.rs
+index ab7db9f1..b0fdf670 100644
+--- a/crates/emit_native/src/lower/typed_items.rs
++++ b/crates/emit_native/src/lower/typed_items.rs
+@@ -1366,6 +1366,284 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             Type::Void,
+         );
+     }
++
++    /// `e` has the static type `ByteData`, which cannot be null.
++    fn is_byte_data(&self, e: dartforge_frontend::ast::ExprId) -> bool {
++        let Some(t) = self.ctx.get_type(self.unit_id, e) else {
++            return false;
++        };
++        matches!(
++            self.ctx.table.get(t),
++            T::Interface { class, nullable: false, .. }
++                if Some(*class) == self.ctx.sdk_class("typed_data", "ByteData")
++        )
++    }
++
++    /// Whether the byte order that `e` names is not the machine's (every target
++    /// is little-endian); `None` when `e` is not `Endian.big`, `Endian.little`
++    /// or `Endian.host`.
++    fn swaps_bytes(
++        &self,
++        ast: &dartforge_frontend::ast::Ast,
++        e: dartforge_frontend::ast::ExprId,
++    ) -> Option<bool> {
++        use dartforge_frontend::ast::ExprKind;
++        let (ExprKind::Property { name, .. } | ExprKind::DotShorthand { name, .. }) =
++            &ast.expr(e).kind
++        else {
++            return None;
++        };
++        // `p.Endian.little` of a deferred prefix throws before it is loaded.
++        if self.deferred_access(ast, e).is_some() {
++            return None;
++        }
++        let dartforge_types::resolved::Resolved::Member { class, .. } =
++            self.ctx.get_resolved(self.unit_id, e)?
++        else {
++            return None;
++        };
++        if Some(*class) != self.ctx.sdk_class("typed_data", "Endian") {
++            return None;
++        }
++        match self.ctx.symbol_name(name.sym) {
++            "big" => Some(true),
++            "little" | "host" => Some(false),
++            _ => None,
++        }
++    }
++
++    /// `data.lengthInBytes`, `data.getX(offset[, endian])` and
++    /// `data.setX(offset, value[, endian])` of a `ByteData`, inline: the class is
++    /// final and its two implementations are views of one-byte elements. Out of
++    /// range (or a write to an unmodifiable view), the SDK member throws.
++    pub(super) fn byte_data_member(
++        &mut self,
++        ast: &dartforge_frontend::ast::Ast,
++        e: dartforge_frontend::ast::ExprId,
++    ) -> Option<Operand> {
++        use dartforge_frontend::ast::ExprKind;
++        if crate::target::is_wasm() {
++            return None;
++        }
++        let (property, arguments) = match &ast.expr(e).kind {
++            ExprKind::Property { .. } => (e, None),
++            ExprKind::Call { target, arguments } => (*target, Some(arguments)),
++            _ => return None,
++        };
++        let ExprKind::Property {
++            target: recv,
++            name,
++            null_aware: false,
++        } = &ast.expr(property).kind
++        else {
++            return None;
++        };
++        let member = self.ctx.symbol_name(name.sym).to_string();
++        let Some(arguments) = arguments else {
++            if member != "lengthInBytes" || !self.is_byte_data(*recv) {
++                return None;
++            }
++            let data = self.lower_target(ast, *recv);
++            if self.is_terminated() {
++                return Some(Operand::Constant(Constant::Null));
++            }
++            let data = self.coerce(data, Type::Ref);
++            return Some(self.typed_helper("df.typed_len", vec![(data, Type::Ref)], Type::I64));
++        };
++        let (writes, element) = match member.strip_prefix("get") {
++            Some(n) => (false, n),
++            None => (true, member.strip_prefix("set")?),
++        };
++        let (_, tc) = element_of_name(element)?;
++        let size = tc.c_size() as i64;
++        let fixed = 1 + usize::from(writes);
++        if !arguments.type_args.is_empty()
++            || arguments.args.iter().any(|a| a.name.is_some())
++            || !self.is_byte_data(*recv)
++        {
++            return None;
++        }
++        let swaps = match arguments.args.len() {
++            n if n == fixed => size > 1,
++            n if n == fixed + 1 && size > 1 => {
++                self.swaps_bytes(ast, arguments.args[fixed].value)?
++            }
++            _ => return None,
++        };
++        let repr = tc.hir_type();
++        let classes = [
++            self.ctx.core.int_class,
++            if repr == Type::F64 {
++                self.ctx.core.double_class
++            } else {
++                self.ctx.core.int_class
++            },
++        ];
++        for (a, class) in arguments.args[..fixed].iter().zip(classes) {
++            let t = self.ctx.get_type(self.unit_id, a.value)?;
++            match self.ctx.table.get(t) {
++                T::Interface {
++                    class: c,
++                    nullable: false,
++                    ..
++                } if class == Some(*c) => {}
++                _ => return None,
++            }
++        }
++        // Dart evaluation order: receiver, then the arguments.
++        let data = self.lower_target(ast, *recv);
++        if self.is_terminated() {
++            return Some(Operand::Constant(Constant::Null));
++        }
++        let data = self.coerce(data, Type::Ref);
++        let offset = self.lower_expr(ast, arguments.args[0].value);
++        if self.is_terminated() {
++            return Some(Operand::Constant(Constant::Null));
++        }
++        let offset = self.coerce(offset, Type::I64);
++        let value = if writes {
++            let v = self.lower_expr(ast, arguments.args[1].value);
++            if self.is_terminated() {
++                return Some(Operand::Constant(Constant::Null));
++            }
++            Some(self.coerce(v, repr))
++        } else {
++            None
++        };
++        Some(self.byte_data_access(&member, data, offset, value, tc, swaps))
++    }
++
++    /// The access of [`Self::byte_data_member`], with everything evaluated.
++    fn byte_data_access(
++        &mut self,
++        member: &str,
++        data: Operand,
++        offset: Operand,
++        value: Option<Operand>,
++        tc: CType,
++        swaps: bool,
++    ) -> Operand {
++        use dartforge_runtime::layout::cid;
++        let int = |x: i64| Operand::Constant(Constant::Int(x));
++        let size = tc.c_size() as i64;
++        let length = if value.is_some() {
++            self.typed_helper(
++                "df.typed_len_writable",
++                vec![
++                    (data.clone(), Type::Ref),
++                    (int(i64::from(cid::UNMODIFIABLE_BYTE_DATA_VIEW)), Type::I64),
++                ],
++                Type::I64,
++            )
++        } else {
++            self.typed_helper("df.typed_len", vec![(data.clone(), Type::Ref)], Type::I64)
++        };
++        // The first offset past the last one with `size` bytes after it.
++        let limit = if size > 1 {
++            self.typed_helper(
++                "df.byte_limit",
++                vec![(length, Type::I64), (int(size - 1), Type::I64)],
++                Type::I64,
++            )
++        } else {
++            length
++        };
++        let access = self.new_block();
++        let rare = self.new_block();
++        let fits = self.emit(
++            Instruction::ICmp(ICmpOp::Ult, offset.clone(), limit),
++            Type::I1,
++        );
++        self.terminate(Terminator::CondBranch {
++            cond: fits,
++            then_block: access,
++            else_block: rare,
++        });
++        self.set_block(rare);
++        let mut args = vec![offset.clone()];
++        args.extend(value.clone());
++        self.throw_member(&data, member, args);
++
++        self.set_block(access);
++        let base = self.typed_helper("df.typed_data", vec![(data, Type::Ref)], Type::I64);
++        let address = self.emit(Instruction::Add(base, offset), Type::I64);
++        // In the other byte order, the bits go through an integer of the size.
++        let bits = match size {
++            _ if !swaps => tc,
++            2 => CType::U16,
++            4 => CType::U32,
++            _ => CType::I64,
++        };
++        let shift = int(64 - 8 * size);
++        let Some(value) = value else {
++            let v = self.emit(
++                Instruction::NativeLoad {
++                    address,
++                    index: int(0),
++                    ty: bits,
++                },
++                bits.hir_type(),
++            );
++            if !swaps {
++                return v;
++            }
++            let signed = matches!(tc, CType::I16 | CType::I32);
++            let v = self.typed_helper(
++                if signed {
++                    "df.swap_signed"
++                } else {
++                    "df.swap_unsigned"
++                },
++                vec![(v, Type::I64), (shift, Type::I64)],
++                Type::I64,
++            );
++            return match tc {
++                CType::F32 => {
++                    self.typed_helper("df.float_of_bits", vec![(v, Type::I64)], Type::F64)
++                }
++                CType::F64 => self.emit(
++                    Instruction::Bitcast {
++                        op: v,
++                        to: Type::F64,
++                    },
++                    Type::F64,
++                ),
++                _ => v,
++            };
++        };
++        let value = if swaps {
++            let v = match tc {
++                CType::F32 => {
++                    self.typed_helper("df.bits_of_float", vec![(value, Type::F64)], Type::I64)
++                }
++                CType::F64 => self.emit(
++                    Instruction::Bitcast {
++                        op: value,
++                        to: Type::I64,
++                    },
++                    Type::I64,
++                ),
++                _ => value,
++            };
++            self.typed_helper(
++                "df.swap_unsigned",
++                vec![(v, Type::I64), (shift, Type::I64)],
++                Type::I64,
++            )
++        } else {
++            value
++        };
++        self.emit(
++            Instruction::NativeWrite {
++                address,
++                index: int(0),
++                ty: bits,
++                value,
++            },
++            Type::Void,
++        );
++        Operand::Constant(Constant::Null)
++    }
+ }
+ 
+ /// `e` without the parentheses around it.
+diff --git a/crates/emit_native/src/optimize/arc/contracts.rs b/crates/emit_native/src/optimize/arc/contracts.rs
+index d4908826..6fff9cf8 100644
+--- a/crates/emit_native/src/optimize/arc/contracts.rs
++++ b/crates/emit_native/src/optimize/arc/contracts.rs
+@@ -249,6 +249,51 @@ pub const HELPER_CONTRACTS: &[Contract] = &[
+         may_fail: true,
+         calls_dart: false,
+     },
++    Contract {
++        name: "df.byte_limit",
++        parameters: &[ParamMode::Scalar, ParamMode::Scalar],
++        result: ResultMode::ScalarI64,
++        persistent_retention: false,
++        invalidates_borrows: false,
++        may_fail: false,
++        calls_dart: false,
++    },
++    Contract {
++        name: "df.swap_unsigned",
++        parameters: &[ParamMode::Scalar, ParamMode::Scalar],
++        result: ResultMode::ScalarI64,
++        persistent_retention: false,
++        invalidates_borrows: false,
++        may_fail: false,
++        calls_dart: false,
++    },
++    Contract {
++        name: "df.swap_signed",
++        parameters: &[ParamMode::Scalar, ParamMode::Scalar],
++        result: ResultMode::ScalarI64,
++        persistent_retention: false,
++        invalidates_borrows: false,
++        may_fail: false,
++        calls_dart: false,
++    },
++    Contract {
++        name: "df.float_of_bits",
++        parameters: &[ParamMode::Scalar],
++        result: ResultMode::ScalarF64,
++        persistent_retention: false,
++        invalidates_borrows: false,
++        may_fail: false,
++        calls_dart: false,
++    },
++    Contract {
++        name: "df.bits_of_float",
++        parameters: &[ParamMode::ScalarF64],
++        result: ResultMode::ScalarI64,
++        persistent_retention: false,
++        invalidates_borrows: false,
++        may_fail: false,
++        calls_dart: false,
++    },
+     Contract {
+         name: "df.typed_base",
+         parameters: &[ParamMode::Borrow],
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index a93346b1..e8acf6bf 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -34,7 +34,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N17 servidor HTTP | parcial | `bench/http/server.dart` + `scripts/bench-http.py` (wrk, 1 e 64 conexões, req/s, p50/p99, CPU/req, RSS) e instruções por requisição no callgrind (docs/NATIVO-PLANO.md §9). Medido: DartForge AOT ~1,4–2,0 mil req/s, 335–473 µs de CPU e 1,33 milhão de instruções por requisição; Dart AOT 4,6–10,8 mil req/s, 75–128 µs, 104 mil instruções; RSS de pico 16 MB (Dart AOT 18, VM 167). A E/S não pesa (syscalls por requisição iguais às da VM; natives de soquete e laço ~1%). Entrou: classes `final`/`sealed` fechadas no despacho do SDK, `==` direto com o lado esquerdo de classe fechada, classe do receptor numa consulta (1,53 → 1,33 milhão de instruções/req). Entrada tipada (NATIVO-PLANO §9.6): a chamada com receptor tipado confere só os parâmetros covariantes (`$tc`/`$ts`, seletor `t…`), aridade em linha, cast implícito do argumento `dynamic` no ponto de chamada e no `for-in`, covariantes do programa conferidos no despacho direto; `corpus/native/52` igual à VM (AOT, JIT, --gc-stress); 1 225 725 → 1 164 449 instruções/req. Funções locais que não escapam (NATIVO-PLANO §9.7): análise de escape em `captura.rs`, chamada estática com as capturas por valor, endereço (escalar atribuído) ou célula, sem closure, ambiente nem célula do nome; `corpus/native/54` igual à VM (AOT, JIT, --gc-stress); 1 164 449 → 927 176 instruções/req. Listas tipadas pelo cabeçalho de endereço fixo (NATIVO-PLANO §9.8): `heap::CabecalhoTipado` no `Armazenamento`, `dartforge_typed_header` uma vez e endereço/tamanho lidos em linha com `!invariant.load` (as visões voltam a `typed_len`/`typed_ptr`); `corpus/native/55` igual à VM (AOT, JIT, --gc-stress); 927 176 → 898 112 instruções/req; `tipados` igual (0,91× e 0,68× o Dart AOT). Total das três (§9.6–§9.8): 1 225 725 → 898 112 instruções/req (−26,7%). Falta, pela ordem do ganho: acesso ao slot e alocação do heap (57% com o `malloc`), literais por ponto de uso, a cópia byte a byte de `codeUnits` no `writeHeaders` (o `CodeUnits.[]` pela `$tc`), o tipo do receptor avaliado duas vezes no `[]=` de mapa (`K` e `V`, `chave_do_valor` em cada). |
+ | N20 texto do `NoSuchMethodError` de aridade | aberto | O erro e o ponto em que sai são os da VM; só o texto difere. Programa: `class C { void m(int a) {} }` e, no `main`, `dynamic d = C(); try { d.m(); } catch (e) { print(e); }` e `dynamic f = (int x) => x; try { f(); } catch (e) { print(e); }`. VM 3.6.2: `Class 'C' has no instance method 'm' with matching arguments.` com a linha `Found: m(int) => void`, e `Closure call with mismatched arguments: function 'main.<anonymous closure>'` com `Receiver:`, `Tried calling:` e `Found:`. dartforge: sem `with matching arguments` e sem `Found:`, e `Null has no call method accepting arguments ()`. Falta: levar à checagem de aridade (`closures.rs`, `unpack`) a closure, os argumentos e a assinatura. |
+ | N21 texto do *tear-off* de um membro privado | diferença aceita | `class C { void _m() {} }`, `print(C()._m);`: a VM escreve `Closure: () => void from Function '_m@20515766':.` e o dartforge, `from Function '_m':.`. O número é a chave privada da biblioteca, e não há um valor oficial para igualar: o mesmo arquivo dá `20515766` na VM 3.6.2 e `21515766` na 3.14.5, e, com `dart compile exe`, `15515766` e `17515766`; em outra pasta, os seis últimos dígitos passam a `124015`. Causa, igual nas duas versões (`Library::AllocatePrivateKey`, `runtime/vm/object.cc`): os primeiros dígitos são quantas bibliotecas já foram carregadas (`libraries().Length()`), o que muda com o modo, com a versão e com os `import`, e os seis últimos são 19 bits do hash da URL do arquivo, que leva o caminho da pasta. Um programa não pode depender desse texto. Um caso de corpus que imprima um *tear-off* privado não pode comparar o número. |
+-| N22 `ByteData.getInt32` no laço | aberto, bloqueante (velocidade) | Medido em 2026-12-24 com `scripts/bench-list-loops.py` (`bench/performance/list_loops.dart`, Apple M4, `--optimize`, máquina sem outro trabalho, mínimo de 12 rodadas; ruído de até 13% na cópia do mesmo executável): laço `byteData`, `for (i = 0; i < d.lengthInBytes; i += 4) s += d.getInt32(i, Endian.little)`: 4,58 ns por elemento contra 0,50 do `dart compile exe` (9,1×). Causa ainda não medida. |
++| N22 números de um `ByteData` | feito | Desempenho: `getX`, `setX` e `lengthInBytes` eram três chamadas da biblioteca por passo. Com o tipo estático `ByteData` e a ordem dos bytes escrita no lugar (`Endian.little`, `.little` ou nenhuma), o acesso é feito no lugar: um teste do deslocamento, a leitura ou a escrita, e a inversão dos bytes quando a ordem pedida não é a da máquina. Fora dos limites, e na vista não modificável, a biblioteca lança o mesmo erro. Ficam no caminho geral a ordem guardada em variável, argumento `dynamic` e o WebAssembly. Caso: `corpus/native` 1046. |
+ | N23 lista de um elemento por passo | aberto, bloqueante (velocidade) | Mesma medição, laço `allocating`: `final v = l[i]; sink = [v]; s += v;` sobre um `Float64List`: 3,96 ns por elemento contra 0,76 do `dart compile exe` (5,2×). Causa ainda não medida. O conserto do N26 (8648a703) deixou este laço 4% mais lento: 4,22 ns contra 4,04 da versão anterior, com a cópia do mesmo executável em 4,03 (12 rodadas intercaladas, máquina sem outro trabalho). Fica aberto até uma medição mostrar o contrário; recuperar esses 4% não basta, o laço tem de alcançar o Dart oficial, medido nas mesmas rodadas. |
+ | N24 `length` com alocação por passo | aberto, bloqueante (velocidade) | Mesma medição, laço `lengths`: `final k = ls[i].length; sink = [i]; s += k;` sobre um `List<Uint8List>`: 3,92 ns por elemento contra 0,40 do `dart compile exe` (9,7×). Causa ainda não medida; pode ser a mesma do N23. O conserto do N26 (8648a703) deixou este laço 6% mais lento: 4,19 ns contra 3,96 da versão anterior, com a cópia do mesmo executável em 3,98 (12 rodadas intercaladas, máquina sem outro trabalho). Fica aberto até uma medição mostrar o contrário; recuperar esses 6% não basta, o laço tem de alcançar o Dart oficial, medido nas mesmas rodadas. |
+ | N25 `DARTFORGE_ARC_PREPARED=1` recusa todo programa | aberto | Só no modo experimental `--memory arc` com essa variável. O SDK já não compila: `df.dart$3aasync._AsyncAwaitCompleter._await$clo2…: v7: dartforge_native_DartForge_check_future_value: extern without contract`. Falta declarar o contrato de posse desse extern na tabela do ARC. Enquanto isso, as structs FFI por valor (`12_ffi_structs`, `16_ffi_structs_por_valor`) só foram verificadas no modo ARC padrão e com `DARTFORGE_ARC_NURSERY=0`. |

@@ -1,0 +1,32 @@
+E this: 46:10 ig /* */ 
+E implicit: 49:7  /* */ (1
+E null aware: 128:18 ig /* */ 
+E cascade: 131:8 ig /* */ 
+E getter of parenthesized: 134:9 ig(1);
+X getter: 137:7 g /* */ (
+X static getter: 140:10 ); //////
+X implicit: 59:5 g /* */ (
+X this: 62:10 g /* */ (
+X static inside: 65:8 ); //////
+X static getter inside: 68:8 ); //////
+X representation: 147:15 (1);
+X representation implicit: 74:13 (1);
+X representation this: 77:18 (1);
+X explicit: 152:10 g /* */ (
+X null aware: 155:16 g /* */ (
+G: 158:9 g /* */ (
+G explicit: 161:13  /* */ (1
+G explicit argument: 164:18  /* */ (1
+G implicit: 85:6  /* */ (1
+G static: 88:8 ); //////
+G static outside: 169:10 ); //////
+M static: 96:6  /* */ (1
+M getter: 99:13 (1);
+M static outside: 174:8  /* */ (1
+generic member: 177:29 (1);
+generic member inferred: 180:17 (1);
+function typed parameter: 108:6  /* */ (1
+static getter: 111:6  /* */ (1
+late field: 114:13 (1);
+late local: 186:6  /* */ (1
+alias: 189:9  /* */ (1

@@ -1,0 +1,780 @@
+diff --git a/crates/emit_native/src/lower/inheritance.rs b/crates/emit_native/src/lower/inheritance.rs
+index 47a3db9..67e5a43 100644
+--- a/crates/emit_native/src/lower/inheritance.rs
++++ b/crates/emit_native/src/lower/inheritance.rs
+@@ -699,17 +699,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+ 
+     /// The concrete implementation of `key` in the superclass chain of the
+     /// enclosing class beyond the program (the SDK classes it extends or
+-    /// mixes in).
++    /// mixes in), at any length of the chain.
+     pub(super) fn sdk_super_implementation(&self, key: SymbolId) -> Option<usize> {
+         let cid = self.enclosing_class?;
+         // An enum has no superclass in the model, and a mixin has none: what they do not
+         // find is in `Object` (`index` and `toString` of an enum: [`SuperMember::Enum`]).
+         let declared = self.ctx.program.classes[cid.0 as usize].supertype_class;
+         let mut current = declared.or(self.ctx.core.object_class);
+-        let mut seen = 0;
++        let mut cycle = super::ChainCycle::new();
+         while let Some(c) = current {
+-            seen += 1;
+-            if seen > 64 {
++            if cycle.repeats(c) {
+                 return None;
+             }
+             let class = &self.ctx.program.classes[c.0 as usize];
+diff --git a/crates/emit_native/src/lower/mod.rs b/crates/emit_native/src/lower/mod.rs
+index 73fe3a8..bfb42de 100644
+--- a/crates/emit_native/src/lower/mod.rs
++++ b/crates/emit_native/src/lower/mod.rs
+@@ -69,6 +69,7 @@ use crate::context::Context;
+ use crate::hir::*;
+ use dartforge_elements::model::{FunctionKind, FunctionRef, VariableId, VariableRef};
+ use dartforge_frontend::ast::{FunctionBody, MemberKind};
++use dartforge_types::chain_cycle::ChainCycle;
+ 
+ /// Code of a session that gets edits may run after the next generation defined the
+ /// functions of the program again. A call of one stays a call, which reaches the function
+@@ -94,40 +95,6 @@ pub(crate) fn mark_replaceable(module: &mut Module) {
+     }
+ }
+ 
+-/// Brent's test for a chain whose next link depends only on the current one (a
+-/// chain of bounds, of representations): `repeats` is given each link in turn and
+-/// says `true` only once the chain has come back to a link it passed, which a
+-/// program without errors never does. Without a cycle the chain is walked to its
+-/// end, at any length; with one, in time linear in the length, without a set.
+-struct ChainCycle<T> {
+-    mark: Option<T>,
+-    power: usize,
+-    steps: usize,
+-}
+-
+-impl<T: Copy + PartialEq> ChainCycle<T> {
+-    fn new() -> Self {
+-        ChainCycle {
+-            mark: None,
+-            power: 1,
+-            steps: 0,
+-        }
+-    }
+-
+-    fn repeats(&mut self, link: T) -> bool {
+-        if self.mark == Some(link) {
+-            return true;
+-        }
+-        if self.steps == self.power {
+-            self.mark = Some(link);
+-            self.power *= 2;
+-            self.steps = 0;
+-        }
+-        self.steps += 1;
+-        false
+-    }
+-}
+-
+ /// Does the function belong to the user program (not to the SDK)?
+ ///
+ /// With the `vm` section really loaded, `Program::functions` has the whole
+diff --git a/crates/types/src/best_practices.rs b/crates/types/src/best_practices.rs
+index 15d4889..0441df6 100644
+--- a/crates/types/src/best_practices.rs
++++ b/crates/types/src/best_practices.rs
+@@ -98,7 +98,8 @@ fn super_member(program: &Program, c: ClassId, the_name: SymbolId) -> Option<Fun
+     let concrete = |f: FunctionElementId| !program.function(f).abstract_;
+     let mut current = c;
+     let mut first = true;
+-    for _ in 0..256 {
++    let mut cycle = crate::chain_cycle::ChainCycle::new();
++    while !cycle.repeats(current) {
+         let cls = program.class(current);
+         if !first
+             && let Some(&f) = cls.instance_members.get(&the_name)
+diff --git a/crates/types/src/chain_cycle.rs b/crates/types/src/chain_cycle.rs
+new file mode 100644
+index 0000000..cee7012
+--- /dev/null
++++ b/crates/types/src/chain_cycle.rs
+@@ -0,0 +1,41 @@
++//! Brent's test for the cycle of a chain whose next link depends only on the
++//! current one: a chain of bounds, of superclasses, of representations.
++
++/// `repeats` is given each link of the chain in turn and says `true` only once
++/// the chain has come back to a link it passed, which a program without errors
++/// never does. Without a cycle the chain is walked to its end, at any length;
++/// with one, in time linear in the length, without a set.
++pub struct ChainCycle<T> {
++    mark: Option<T>,
++    power: usize,
++    steps: usize,
++}
++
++impl<T: Copy + PartialEq> ChainCycle<T> {
++    pub fn new() -> Self {
++        ChainCycle {
++            mark: None,
++            power: 1,
++            steps: 0,
++        }
++    }
++
++    pub fn repeats(&mut self, link: T) -> bool {
++        if self.mark == Some(link) {
++            return true;
++        }
++        if self.steps == self.power {
++            self.mark = Some(link);
++            self.power *= 2;
++            self.steps = 0;
++        }
++        self.steps += 1;
++        false
++    }
++}
++
++impl<T: Copy + PartialEq> Default for ChainCycle<T> {
++    fn default() -> Self {
++        Self::new()
++    }
++}
+diff --git a/crates/types/src/const_eval/verifier.rs b/crates/types/src/const_eval/verifier.rs
+index 243d97e..0558f7d 100644
+--- a/crates/types/src/const_eval/verifier.rs
++++ b/crates/types/src/const_eval/verifier.rs
+@@ -472,7 +472,7 @@ impl Verifier<'_, '_> {
+             _ => interner.lookup(""),
+         };
+         let Some(the_key) = the_key else { return false };
+-        let Some(is_const) = self.const_forwarded_constructor(*class, the_key, 0) else {
++        let Some(is_const) = self.const_forwarded_constructor(*class, the_key) else {
+             return false;
+         };
+         if !is_const {
+@@ -542,28 +542,29 @@ impl Verifier<'_, '_> {
+         &self,
+         c: ClassId,
+         the_key: dartforge_intern::SymbolId,
+-        prof: u32,
+     ) -> Option<bool> {
+-        if prof > crate::table::MAX_NESTING {
+-            return None;
+-        }
+         let program = self.m.program;
+-        let k = program.class(c);
+-        if k.kind != dartforge_elements::model::ClassKind::MixinApplication {
+-            let f = *k.constructors.get(&the_key)?;
+-            let f = program.public(f);
+-            if program.function(f).factory {
+-                return None;
+-            }
+-            return Some(program.function(f).const_);
+-        }
+-        let s = k.supertype_class?;
+-        let from_super = self.const_forwarded_constructor(s, the_key, prof + 1)?;
+-        let mixin_with_field = k
+-            .mixin_classes
+-            .iter()
+-            .any(|&m| self.m.field_forbids_const(m));
+-        Some(from_super && !mixin_with_field)
++        let mut current = c;
++        let mut mixin_with_field = false;
++        // At most one step per class, as `forwards_const`: a class that is its own
++        // superclass is an error that leaves the chain circular.
++        for _ in 0..=program.classes.len() {
++            let k = program.class(current);
++            if k.kind != dartforge_elements::model::ClassKind::MixinApplication {
++                let f = *k.constructors.get(&the_key)?;
++                let f = program.public(f);
++                if program.function(f).factory {
++                    return None;
++                }
++                return Some(program.function(f).const_ && !mixin_with_field);
++            }
++            mixin_with_field = mixin_with_field
++                || k.mixin_classes
++                    .iter()
++                    .any(|&m| self.m.field_forbids_const(m));
++            current = k.supertype_class?;
++        }
++        None
+     }
+ 
+     /// `_checkForInvalidAnnotationFromDeferredLibrary` (`error_verifier.dart`),
+@@ -1208,7 +1209,7 @@ impl Verifier<'_, '_> {
+                 let the_key = super_name.or_else(|| interner.lookup(""));
+                 let tgt = the_key.and_then(|ch| program.class(sup).constructors.get(&ch).copied());
+                 let forwarded = (program.class(sup).kind == ClassKind::MixinApplication)
+-                    .then(|| self.const_forwarded_constructor(sup, the_key?, 0))
++                    .then(|| self.const_forwarded_constructor(sup, the_key?))
+                     .flatten();
+                 let non_const = match tgt {
+                     Some(g) => !program.function(program.public(g)).const_,
+diff --git a/crates/types/src/extension_types.rs b/crates/types/src/extension_types.rs
+index fae93b8..df71734 100644
+--- a/crates/types/src/extension_types.rs
++++ b/crates/types/src/extension_types.rs
+@@ -22,7 +22,7 @@
+ use crate::inheritance::{Conflict, InheritanceManager, OutlineProvider};
+ use crate::resolve::{OutlineTypes, VariableTypeData};
+ use crate::subtyping::{SubtypeEnv, is_subtype};
+-use crate::table::{CoreTypes, Type, TypeId, TypeTable};
++use crate::table::{CoreTypes, Type, TypeId, TypeParamId, TypeTable};
+ use dartforge_diagnostics::Diagnostic;
+ use dartforge_diagnostics::codes::compile_time_error as c;
+ use dartforge_elements::model::{ClassId, ClassKind, LibraryId, Program, UnitId};
+@@ -33,24 +33,22 @@ use std::collections::{HashMap, HashSet};
+ /// The extension types cited in a type (`_DependenciesCollector`: the type
+ /// arguments, the return, the bounds of the type parameters and the
+ /// parameters of a function, the fields of a record; not the bound of a
+-/// type parameter).
+-fn cited(table: &TypeTable, t: TypeId, output: &mut Vec<ClassId>, prof: u32) {
+-    if prof > crate::table::MAX_NESTING {
+-        return;
+-    }
++/// type parameter), at any nesting. `bounds` is the path of the function
++/// formals whose bound is being read: one already on it is not read again.
++fn cited(table: &TypeTable, t: TypeId, output: &mut Vec<ClassId>, bounds: &mut Vec<TypeParamId>) {
+     match table.get(t).clone() {
+         Type::ExtensionType { decl, args, .. } => {
+             output.push(decl);
+             for a in args.iter() {
+-                cited(table, *a, output, prof + 1);
++                cited(table, *a, output, bounds);
+             }
+         }
+         Type::Interface { args, .. } => {
+             for a in args.iter() {
+-                cited(table, *a, output, prof + 1);
++                cited(table, *a, output, bounds);
+             }
+         }
+-        Type::FutureOr { arg, .. } => cited(table, arg, output, prof + 1),
++        Type::FutureOr { arg, .. } => cited(table, arg, output, bounds),
+         Type::Function {
+             type_params,
+             ret,
+@@ -59,28 +57,30 @@ fn cited(table: &TypeTable, t: TypeId, output: &mut Vec<ClassId>, prof: u32) {
+             named,
+             ..
+         } => {
+-            cited(table, ret, output, prof + 1);
++            cited(table, ret, output, bounds);
+             for p in type_params.iter() {
+                 let b = table.param(*p).bound;
+-                if table.param(*p).explicit {
+-                    cited(table, b, output, prof + 1);
++                if table.param(*p).explicit && !bounds.contains(p) {
++                    bounds.push(*p);
++                    cited(table, b, output, bounds);
++                    bounds.pop();
+                 }
+             }
+             for x in positional.iter().chain(optional.iter()) {
+-                cited(table, *x, output, prof + 1);
++                cited(table, *x, output, bounds);
+             }
+             for (_, x, _) in named.iter() {
+-                cited(table, *x, output, prof + 1);
++                cited(table, *x, output, bounds);
+             }
+         }
+         Type::Record {
+             positional, named, ..
+         } => {
+             for x in positional.iter() {
+-                cited(table, *x, output, prof + 1);
++                cited(table, *x, output, bounds);
+             }
+             for (_, x) in named.iter() {
+-                cited(table, *x, output, prof + 1);
++                cited(table, *x, output, bounds);
+             }
+         }
+         _ => {}
+@@ -240,7 +240,7 @@ pub(crate) fn representation_cycles(
+         if let Some(rep) = program.class(t).representation
+             && let Some(r) = variables.get(rep.0 as usize).and_then(|d| d.declared_type)
+         {
+-            cited(table, r, &mut v, 0);
++            cited(table, r, &mut v, &mut Vec::new());
+         }
+         deps.insert(t, v);
+     }
+diff --git a/crates/types/src/inference/expr.rs b/crates/types/src/inference/expr.rs
+index df2a4a6..349183c 100644
+--- a/crates/types/src/inference/expr.rs
++++ b/crates/types/src/inference/expr.rs
+@@ -3912,7 +3912,8 @@ fn warn_dead_null(inf: &mut BodyInferrer<'_>, cx: &Body, the_left: TypeId, the_r
+ pub(crate) fn strictly_non_nullable(inf: &mut BodyInferrer<'_>, t: TypeId) -> bool {
+     // `TypeSystemImpl.isStrictlyNonNullable` (3.6.2 `type_system.dart:1290-1310`).
+     let mut t = t;
+-    for _ in 0..64 {
++    let mut cycle = crate::chain_cycle::ChainCycle::new();
++    while !cycle.repeats(t) {
+         if inf.table.is_invalid(t) || inf.the_is_unknown(t) {
+             return false;
+         }
+@@ -5446,7 +5447,8 @@ fn read_index(
+     // (`property_element_resolver.dart:81-90`, `_reportUnresolvedIndex`).
+     let bnd = {
+         let mut b = recv;
+-        for _ in 0..16 {
++        let mut cycle = crate::chain_cycle::ChainCycle::new();
++        while !cycle.repeats(b) {
+             match inf.table.get(b) {
+                 Type::TypeParameter {
+                     param,
+diff --git a/crates/types/src/inference/functions.rs b/crates/types/src/inference/functions.rs
+index a0be2c2..0f93f23 100644
+--- a/crates/types/src/inference/functions.rs
++++ b/crates/types/src/inference/functions.rs
+@@ -1898,12 +1898,16 @@ fn redirecting_initializer(
+ /// The superclass chain of `c` comes back to `c` (inheritance cycle).
+ fn in_superclass_cycle(inf: &BodyInferrer<'_>, c: ClassId) -> bool {
+     let mut current = inf.program.class(c).supertype_class;
+-    for _ in 0..64 {
+-        match current {
+-            Some(k) if k == c => return true,
+-            Some(k) => current = inf.program.class(k).supertype_class,
+-            None => return false,
++    // A cycle that does not pass through `c` is found too, and is not `c`'s.
++    let mut cycle = crate::chain_cycle::ChainCycle::new();
++    while let Some(k) = current {
++        if k == c {
++            return true;
+         }
++        if cycle.repeats(k) {
++            return false;
++        }
++        current = inf.program.class(k).supertype_class;
+     }
+     false
+ }
+diff --git a/crates/types/src/inference/members.rs b/crates/types/src/inference/members.rs
+index 5819c34..7f042e5 100644
+--- a/crates/types/src/inference/members.rs
++++ b/crates/types/src/inference/members.rs
+@@ -1160,10 +1160,12 @@ impl<'a> BodyInferrer<'a> {
+ 
+     /// `TypeSystemImpl.resolveToBound`: a type parameter (without `?`) through
+     /// its bound, an intersection through its bound, until a type that is
+-    /// neither.
++    /// neither, at any length of the chain (a cycle of bounds, an error
++    /// reported apart, stops where it comes back).
+     pub(crate) fn resolve_to_bound(&self, t: TypeId) -> TypeId {
+         let mut base = t;
+-        for _ in 0..64 {
++        let mut cycle = crate::chain_cycle::ChainCycle::new();
++        while !cycle.repeats(base) {
+             match self.table.get(base) {
+                 Type::TypeParameter {
+                     param,
+@@ -1186,7 +1188,8 @@ impl<'a> BodyInferrer<'a> {
+     /// enum, mixin or extension type), without the `?`.
+     fn bound_class(&mut self, recv: TypeId) -> Option<ClassId> {
+         let mut t = self.non_null(recv);
+-        for _ in 0..64 {
++        let mut cycle = crate::chain_cycle::ChainCycle::new();
++        while !cycle.repeats(t) {
+             match self.table.get(t).clone() {
+                 Type::Interface { class, .. } => return Some(class),
+                 Type::ExtensionType { decl, .. } => return Some(decl),
+diff --git a/crates/types/src/lib.rs b/crates/types/src/lib.rs
+index a5de430..8dfef64 100644
+--- a/crates/types/src/lib.rs
++++ b/crates/types/src/lib.rs
+@@ -21,6 +21,7 @@ pub mod annotations;
+ pub mod best_practices;
+ pub mod bound_checks;
+ pub mod bounds;
++pub mod chain_cycle;
+ pub mod coded;
+ pub mod codes;
+ pub mod const_eval;
+diff --git a/crates/types/src/ops.rs b/crates/types/src/ops.rs
+index 462d11e..0df149f 100644
+--- a/crates/types/src/ops.rs
++++ b/crates/types/src/ops.rs
+@@ -1429,7 +1429,7 @@ fn nullable_norm(table: &TypeTable, t: TypeId) -> bool {
+ /// `NNBD_TOP_MERGE(t, s)`; `None` where the original throws (types that are
+ /// not structurally equal).
+ pub fn top_merge(table: &mut TypeTable, core: &CoreTypes, t: TypeId, s: TypeId) -> Option<TypeId> {
+-    top_merge_rec(table, core, t, s, 0)
++    top_merge_rec(table, core, t, s, &mut Vec::new())
+ }
+ 
+ fn nullable_object_tm(table: &TypeTable, core: &CoreTypes, t: TypeId) -> bool {
+@@ -1481,16 +1481,16 @@ fn with_nullable_tm(table: &mut TypeTable, t: TypeId, nullable: bool) -> TypeId
+     table.intern(the_new_)
+ }
+ 
++/// [`top_merge`] at any nesting: every step takes a type constructor or the
++/// `?` off both operands. `bounds` is the path of the function formals whose
++/// bounds are being merged: one already on it is not merged again.
+ fn top_merge_rec(
+     table: &mut TypeTable,
+     core: &CoreTypes,
+     t: TypeId,
+     s: TypeId,
+-    prof: u32,
++    bounds: &mut Vec<TypeParamId>,
+ ) -> Option<TypeId> {
+-    if prof > crate::table::MAX_NESTING {
+-        return None;
+-    }
+     let (tt, st) = (table.get(t).clone(), table.get(s).clone());
+     let (t_oq, s_oq) = (
+         nullable_object_tm(table, core, t),
+@@ -1528,7 +1528,11 @@ fn top_merge_rec(
+     if tq && sq {
+         let tn = with_nullable_tm(table, t, false);
+         let sn = with_nullable_tm(table, s, false);
+-        let r = top_merge_rec(table, core, tn, sn, prof + 1)?;
++        if tn == t || sn == s {
++            // A `?` that cannot be taken off (an intersection): no merge.
++            return None;
++        }
++        let r = top_merge_rec(table, core, tn, sn, bounds)?;
+         return Some(with_nullable_tm(table, r, true));
+     } else if tq || sq {
+         return None;
+@@ -1550,7 +1554,7 @@ fn top_merge_rec(
+             }
+             let mut args = Vec::with_capacity(xa.len());
+             for (x, y) in xa.iter().zip(xb.iter()) {
+-                args.push(top_merge_rec(table, core, *x, *y, prof + 1)?);
++                args.push(top_merge_rec(table, core, *x, *y, bounds)?);
+             }
+             Some(table.intern(Type::Interface {
+                 class: a,
+@@ -1574,7 +1578,7 @@ fn top_merge_rec(
+             }
+             let mut args = Vec::with_capacity(xa.len());
+             for (x, y) in xa.iter().zip(xb.iter()) {
+-                args.push(top_merge_rec(table, core, *x, *y, prof + 1)?);
++                args.push(top_merge_rec(table, core, *x, *y, bounds)?);
+             }
+             Some(table.intern(Type::ExtensionType {
+                 decl: a,
+@@ -1583,7 +1587,7 @@ fn top_merge_rec(
+             }))
+         }
+         (Type::FutureOr { arg: a, .. }, Type::FutureOr { arg: b, .. }) => {
+-            let r = top_merge_rec(table, core, a, b, prof + 1)?;
++            let r = top_merge_rec(table, core, a, b, bounds)?;
+             Some(table.intern(Type::FutureOr {
+                 arg: r,
+                 nullable: false,
+@@ -1630,23 +1634,26 @@ fn top_merge_rec(
+                 if dx.explicit != dy.explicit {
+                     return None;
+                 }
+-                if dx.explicit {
++                if dx.explicit && !bounds.contains(x) {
+                     let by = substitute(dy.bound, &map, table);
+-                    top_merge_rec(table, core, dx.bound, by, prof + 1)?;
++                    bounds.push(*x);
++                    let merged = top_merge_rec(table, core, dx.bound, by, bounds);
++                    bounds.pop();
++                    merged?;
+                 }
+             }
+             let sub = |table: &mut TypeTable, x: TypeId| substitute(x, &map, table);
+             let rb = sub(table, rb);
+-            let ret = top_merge_rec(table, core, ra, rb, prof + 1)?;
++            let ret = top_merge_rec(table, core, ra, rb, bounds)?;
+             let mut pos = Vec::new();
+             for (x, y) in pa.iter().zip(pb.iter()) {
+                 let y = sub(table, *y);
+-                pos.push(top_merge_rec(table, core, *x, y, prof + 1)?);
++                pos.push(top_merge_rec(table, core, *x, y, bounds)?);
+             }
+             let mut the_opt = Vec::new();
+             for (x, y) in oa.iter().zip(ob.iter()) {
+                 let y = sub(table, *y);
+-                the_opt.push(top_merge_rec(table, core, *x, y, prof + 1)?);
++                the_opt.push(top_merge_rec(table, core, *x, y, bounds)?);
+             }
+             let mut named_args: Vec<(dartforge_intern::SymbolId, TypeId, bool)> = Vec::new();
+             for ((n1, x, r1), (n2, y, r2)) in at.iter().zip(nb.iter()) {
+@@ -1654,11 +1661,7 @@ fn top_merge_rec(
+                     return None;
+                 }
+                 let y = sub(table, *y);
+-                named_args.push((
+-                    *n1,
+-                    top_merge_rec(table, core, *x, y, prof + 1)?,
+-                    *r1 || *r2,
+-                ));
++                named_args.push((*n1, top_merge_rec(table, core, *x, y, bounds)?, *r1 || *r2));
+             }
+             Some(table.intern(Type::Function {
+                 type_params: tp_a,
+@@ -1686,14 +1689,14 @@ fn top_merge_rec(
+             }
+             let mut pos = Vec::new();
+             for (x, y) in pa.iter().zip(pb.iter()) {
+-                pos.push(top_merge_rec(table, core, *x, *y, prof + 1)?);
++                pos.push(top_merge_rec(table, core, *x, *y, bounds)?);
+             }
+             let mut named_args = Vec::new();
+             for ((n1, x), (n2, y)) in at.iter().zip(nb.iter()) {
+                 if n1 != n2 {
+                     return None;
+                 }
+-                named_args.push((*n1, top_merge_rec(table, core, *x, *y, prof + 1)?));
++                named_args.push((*n1, top_merge_rec(table, core, *x, *y, bounds)?));
+             }
+             Some(table.intern(Type::Record {
+                 positional: pos.into_boxed_slice(),
+diff --git a/crates/types/src/table.rs b/crates/types/src/table.rs
+index 216d843..ae97e99 100644
+--- a/crates/types/src/table.rs
++++ b/crates/types/src/table.rs
+@@ -118,11 +118,6 @@ pub enum Type {
+     },
+ }
+ 
+-/// How deep a walk over the structure of a type, or up an inheritance chain, goes
+-/// before it gives up. Such a walk ends by itself; the limit is there for programs
+-/// with cycles that another check reports, and is far above what a real program has.
+-pub const MAX_NESTING: u32 = 512;
+-
+ impl Type {
+     /// Tells whether the type was explicitly annotated as nullable with `?`.
+     pub fn is_declared_nullable(&self) -> bool {
+@@ -529,22 +524,16 @@ impl TypeTable {
+     /// argument, parameter, return, record field): the analyzer's
+     /// `hasInvalidType` (`dart/constant/has_invalid_type.dart:9-28`), which
+     /// silences exhaustiveness, type argument bounds and unnecessary type
+-    /// warnings.
++    /// warnings. It goes down the components at any nesting and reads no
++    /// bound.
+     pub fn contains_invalid(&self, t: TypeId) -> bool {
+-        self.contains_invalid_up_to(t, 0)
+-    }
+-
+-    fn contains_invalid_up_to(&self, t: TypeId, prof: u32) -> bool {
+         if self.is_invalid(t) {
+             return true;
+         }
+-        if prof > MAX_NESTING {
+-            return false;
+-        }
+         match self.get(t) {
+-            Type::Interface { args, .. } | Type::ExtensionType { args, .. } => args
+-                .iter()
+-                .any(|&a| self.contains_invalid_up_to(a, prof + 1)),
++            Type::Interface { args, .. } | Type::ExtensionType { args, .. } => {
++                args.iter().any(|&a| self.contains_invalid(a))
++            }
+             Type::Function {
+                 ret,
+                 positional,
+@@ -552,26 +541,20 @@ impl TypeTable {
+                 named,
+                 ..
+             } => {
+-                self.contains_invalid_up_to(*ret, prof + 1)
++                self.contains_invalid(*ret)
+                     || positional
+                         .iter()
+                         .chain(optional.iter())
+-                        .any(|&a| self.contains_invalid_up_to(a, prof + 1))
+-                    || named
+-                        .iter()
+-                        .any(|&(_, a, _)| self.contains_invalid_up_to(a, prof + 1))
++                        .any(|&a| self.contains_invalid(a))
++                    || named.iter().any(|&(_, a, _)| self.contains_invalid(a))
+             }
+             Type::Record {
+                 positional, named, ..
+             } => {
+-                positional
+-                    .iter()
+-                    .any(|&a| self.contains_invalid_up_to(a, prof + 1))
+-                    || named
+-                        .iter()
+-                        .any(|&(_, a)| self.contains_invalid_up_to(a, prof + 1))
++                positional.iter().any(|&a| self.contains_invalid(a))
++                    || named.iter().any(|&(_, a)| self.contains_invalid(a))
+             }
+-            Type::FutureOr { arg, .. } => self.contains_invalid_up_to(*arg, prof + 1),
++            Type::FutureOr { arg, .. } => self.contains_invalid(*arg),
+             _ => false,
+         }
+     }
+@@ -1038,7 +1021,7 @@ impl TypeTable {
+             return output;
+         }
+         let mut referenced: Vec<TypeParamId> = Vec::new();
+-        self.referenced_parameters(ty, &mut referenced, 0);
++        self.referenced_parameters(ty, &mut referenced, &mut Vec::new());
+         let name_of = |p: TypeParamId| -> String {
+             ren.iter()
+                 .rev()
+@@ -1070,11 +1053,15 @@ impl TypeTable {
+     }
+ 
+     /// `collectTypeParameters`: the type parameters referenced in `ty` (bounds
+-    /// of function formals, parameters, return, arguments).
+-    fn referenced_parameters(&self, ty: TypeId, out: &mut Vec<TypeParamId>, prof: u32) {
+-        if prof > MAX_NESTING {
+-            return;
+-        }
++    /// of function formals, parameters, return, arguments), at any nesting.
++    /// `bounds` is the path of the function formals whose bound is being read:
++    /// one already on it is not read again.
++    fn referenced_parameters(
++        &self,
++        ty: TypeId,
++        out: &mut Vec<TypeParamId>,
++        bounds: &mut Vec<TypeParamId>,
++    ) {
+         match self.get(ty) {
+             Type::TypeParameter { param, .. } | Type::Intersection { param, .. } => {
+                 if !out.contains(param) {
+@@ -1090,22 +1077,27 @@ impl TypeTable {
+                 ..
+             } => {
+                 for &p in type_params.iter() {
+-                    self.referenced_parameters(self.param(p).bound, out, prof + 1);
++                    if bounds.contains(&p) {
++                        continue;
++                    }
++                    bounds.push(p);
++                    self.referenced_parameters(self.param(p).bound, out, bounds);
++                    bounds.pop();
+                 }
+                 for &x in positional.iter().chain(optional.iter()) {
+-                    self.referenced_parameters(x, out, prof + 1);
++                    self.referenced_parameters(x, out, bounds);
+                 }
+                 for &(_, x, _) in named.iter() {
+-                    self.referenced_parameters(x, out, prof + 1);
++                    self.referenced_parameters(x, out, bounds);
+                 }
+-                self.referenced_parameters(*ret, out, prof + 1);
++                self.referenced_parameters(*ret, out, bounds);
+             }
+             Type::Interface { args, .. } | Type::ExtensionType { args, .. } => {
+                 for &x in args.iter() {
+-                    self.referenced_parameters(x, out, prof + 1);
++                    self.referenced_parameters(x, out, bounds);
+                 }
+             }
+-            Type::FutureOr { arg, .. } => self.referenced_parameters(*arg, out, prof + 1),
++            Type::FutureOr { arg, .. } => self.referenced_parameters(*arg, out, bounds),
+             _ => {}
+         }
+     }
+diff --git a/crates/types/src/typed_lints3.rs b/crates/types/src/typed_lints3.rs
+index 889cd0b..6f6f7ee 100644
+--- a/crates/types/src/typed_lints3.rs
++++ b/crates/types/src/typed_lints3.rs
+@@ -249,9 +249,11 @@ fn double_and_int(
+ }
+ 
+ /// `typeForInterfaceCheck`: a type parameter becomes its promoted or
+-/// declared bound, until it is no longer a parameter.
++/// declared bound, until it is no longer a parameter (a cycle of bounds, an
++/// error reported apart, stops where it comes back).
+ pub(crate) fn to_interface(table: &TypeTable, core: &CoreTypes, mut t: TypeId) -> TypeId {
+-    for _ in 0..64 {
++    let mut cycle = crate::chain_cycle::ChainCycle::new();
++    while !cycle.repeats(t) {
+         match table.get(t) {
+             Type::Intersection { bound, .. } => t = *bound,
+             Type::TypeParameter { param, .. } => {
+diff --git a/crates/types/src/variance.rs b/crates/types/src/variance.rs
+index 68ffd51..9183c05 100644
+--- a/crates/types/src/variance.rs
++++ b/crates/types/src/variance.rs
+@@ -401,32 +401,31 @@ impl Position {
+     }
+ }
+ 
+-/// The type parameter `x` appears in `t` in a non-covariant position.
++/// The type parameter `x` appears in `t` in a non-covariant position, at any
++/// nesting. `bounds` is the path of the function formals whose bound is being
++/// read: one already on it is not read again.
+ fn in_non_covariant_position(
+     table: &TypeTable,
+     x: TypeParamId,
+     t: TypeId,
+     v: Position,
+-    prof: u32,
++    bounds: &mut Vec<TypeParamId>,
+ ) -> bool {
+-    if prof > crate::table::MAX_NESTING {
+-        return false;
+-    }
+     match table.get(t) {
+         Type::TypeParameter { param, .. } => v != Position::Covariant && *param == x,
+         Type::Interface { args, .. } | Type::ExtensionType { args, .. } => args
+             .iter()
+-            .any(|a| in_non_covariant_position(table, x, *a, v, prof + 1)),
+-        Type::FutureOr { arg, .. } => in_non_covariant_position(table, x, *arg, v, prof + 1),
++            .any(|a| in_non_covariant_position(table, x, *a, v, bounds)),
++        Type::FutureOr { arg, .. } => in_non_covariant_position(table, x, *arg, v, bounds),
+         Type::Record {
+             positional, named, ..
+         } => {
+             positional
+                 .iter()
+-                .any(|a| in_non_covariant_position(table, x, *a, v, prof + 1))
++                .any(|a| in_non_covariant_position(table, x, *a, v, bounds))
+                 || named
+                     .iter()
+-                    .any(|(_, a)| in_non_covariant_position(table, x, *a, v, prof + 1))
++                    .any(|(_, a)| in_non_covariant_position(table, x, *a, v, bounds))
+         }
+         Type::Function {
+             type_params,
+@@ -436,15 +435,20 @@ fn in_non_covariant_position(
+             named,
+             ..
+         } => {
+-            if in_non_covariant_position(table, x, *ret, v, prof + 1) {
++            if in_non_covariant_position(table, x, *ret, v, bounds) {
+                 return true;
+             }
+             // The written bounds of the function's type parameters: invariant.
+             for tp in type_params.iter() {
+                 let d = table.param(*tp);
+-                if d.explicit
+-                    && in_non_covariant_position(table, x, d.bound, Position::Invariant, prof + 1)
+-                {
++                if !d.explicit || bounds.contains(tp) {
++                    continue;
++                }
++                bounds.push(*tp);
++                let found =
++                    in_non_covariant_position(table, x, d.bound, Position::Invariant, bounds);
++                bounds.pop();
++                if found {
+                     return true;
+                 }
+             }
+@@ -452,10 +456,10 @@ fn in_non_covariant_position(
+             positional
+                 .iter()
+                 .chain(optional.iter())
+-                .any(|a| in_non_covariant_position(table, x, *a, against, prof + 1))
++                .any(|a| in_non_covariant_position(table, x, *a, against, bounds))
+                 || named
+                     .iter()
+-                    .any(|(_, a, _)| in_non_covariant_position(table, x, *a, against, prof + 1))
++                    .any(|(_, a, _)| in_non_covariant_position(table, x, *a, against, bounds))
+         }
+         _ => false,
+     }
+@@ -495,7 +499,7 @@ pub fn non_covariant_positions_in_representation(
+             continue;
+         };
+         for (tp, &pid) in x.type_params.iter().zip(formals.iter()) {
+-            if in_non_covariant_position(table, pid, t, Position::Covariant, 0) {
++            if in_non_covariant_position(table, pid, t, Position::Covariant, &mut Vec::new()) {
+                 let start = tp
+                     .metadata
+                     .first()

@@ -1,0 +1,18 @@
+#!/bin/bash
+# ld64.lld: the ld64 of MacPorts with the libLTO of LLVM 22 in the place of LLD 22, which MacPorts does not install.
+# Links against the libraries of this system (ld64-274 reads no TAPI v4 stubs) and adds compat1011.o, the
+# three functions macOS 10.11 lacks. No identical code folding.
+H=$(cd "$(dirname "$0")/.." && pwd)
+A=(-lto_library /opt/local/libexec/llvm-22/lib/libLTO.dylib)
+while [ $# -gt 0 ]; do case $1 in
+  -platform_version) A+=(-macosx_version_min "$3" -sdk_version "$4"); shift 3 ;;
+  -syslibroot) A+=(-syslibroot /); shift ;;
+  --lto-O*|--thinlto-jobs=*|--icf=*) ;;
+  --*) echo "ld64.lld wrapper: unknown option $1" >&2; exit 1 ;;
+  -no_exported_symbols) : > "$H/empty.exp"; A+=(-exported_symbols_list "$H/empty.exp") ;;
+  # Their value may begin with @ (@rpath/x.dylib, @executable_path) and is no response file.
+  -install_name|-rpath) A+=("$1" "$2"); shift ;;
+  @*) while read -r a b; do A+=("$a" "$b"); done < "${1#@}" ;;
+  *) A+=("$1") ;; esac; shift; done
+[ -n "$LD_PRINT" ] && printf '%s\n' "${A[@]}" > "$LD_PRINT"
+exec /opt/local/bin/ld-xcode "${A[@]}" "$H/compat1011.o"

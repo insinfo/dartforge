@@ -1,0 +1,1386 @@
+diff --git a/corpus/native/1129_sort_by_element_type.dart b/corpus/native/1129_sort_by_element_type.dart
+new file mode 100644
+index 00000000..782258d5
+--- /dev/null
++++ b/corpus/native/1129_sort_by_element_type.dart
+@@ -0,0 +1,231 @@
++// `List.sort` of every element type gives the order of the comparator, calls it
++// with the same pairs, and writes the list as the general sort does.
++import 'dart:collection';
++import 'dart:typed_data';
++
++// The same numbers in every run.
++int seed = 7;
++int next(int limit) {
++  seed = (seed * 1103515245 + 12345) & 0x7fffffff;
++  return (seed >> 8) % limit;
++}
++
++/// A mark of the sequence of the comparator's calls.
++int calls = 0;
++int trace = 0;
++void saw(Object? a, Object? b) {
++  calls++;
++  trace = (trace * 31 + a.hashCode * 7 + b.hashCode) & 0xffffffff;
++}
++
++int order(num a, num b) => a < b ? -1 : (a > b ? 1 : 0);
++
++/// Sorts a copy by the list's own sort and one by the general sort, which is
++/// that of `List<Object?>`, and compares the results and the calls.
++void same<E>(String name, List<E> list, int Function(E, E) by) {
++  final general = List<Object?>.of(list);
++  calls = trace = 0;
++  general.sort((a, b) {
++    saw(a, b);
++    return by(a as E, b as E);
++  });
++  final seen = '$calls $trace';
++  calls = trace = 0;
++  list.sort((a, b) {
++    saw(a, b);
++    return by(a, b);
++  });
++  var equal = '$calls $trace' == seen && general.length == list.length;
++  for (var i = 0; equal && i < general.length; i++) {
++    equal = identical(general[i], list[i]) || general[i] == list[i];
++  }
++  print('$name ${list.length} $equal');
++}
++
++class Item {
++  final int key;
++  final String name;
++  Item(this.key, this.name);
++}
++
++class Mine<E> extends ListBase<E> {
++  final List<E> inner;
++  int reads = 0, writes = 0, lengths = 0;
++  Mine(this.inner);
++  int get length {
++    lengths++;
++    return inner.length;
++  }
++
++  set length(int n) => inner.length = n;
++  E operator [](int i) {
++    reads++;
++    return inner[i];
++  }
++
++  void operator []=(int i, E v) {
++    writes++;
++    inner[i] = v;
++  }
++
++  String counts() {
++    final s = '$lengths $reads $writes';
++    lengths = reads = writes = 0;
++    return s;
++  }
++}
++
++void sizes() {
++  for (final n in [0, 1, 2, 3, 31, 32, 33, 34, 35, 200]) {
++    for (final few in [3, 1000]) {
++      List<int> ints() => [for (var i = 0; i < n; i++) next(few) - few ~/ 2];
++      List<double> doubles() => [for (final i in ints()) i / 4];
++      same('int', ints(), order);
++      same('double', doubles(), order);
++      same<num>('num', [for (final i in ints()) i.isEven ? i : i / 2], order);
++      same('String', ['${0}', for (final i in ints()) 'k$i'],
++          (String a, String b) => a.compareTo(b));
++      same('Item', [for (final i in ints()) Item(i, 'n$i')],
++          (Item a, Item b) => order(a.key, b.key));
++      same('bool', [for (final i in ints()) i > 0],
++          (bool a, bool b) => a == b ? 0 : (a ? 1 : -1));
++      same('int?', [for (final i in ints()) i == 0 ? null : i],
++          (int? a, int? b) => order(a ?? -9, b ?? -9));
++      same('Int8List', Int8List.fromList(ints()), order);
++      same('Uint8List', Uint8List.fromList(ints()), order);
++      same('Uint8ClampedList', Uint8ClampedList.fromList(ints()), order);
++      same('Int16List', Int16List.fromList(ints()), order);
++      same('Uint16List', Uint16List.fromList(ints()), order);
++      same('Int32List', Int32List.fromList(ints()), order);
++      same('Uint32List', Uint32List.fromList(ints()), order);
++      same('Int64List', Int64List.fromList(ints()), order);
++      same('Uint64List', Uint64List.fromList(ints()), order);
++      same('Float32List', Float32List.fromList(doubles()), order);
++      same('Float64List', Float64List.fromList(doubles()), order);
++    }
++  }
++}
++
++void natural() {
++  final doubles = [3.5, double.nan, -0.0, 0.0, -1.5, double.infinity, 0.0, -0.0];
++  print(List.of(doubles)..sort());
++  print(Float64List.fromList(doubles)..sort());
++  print(Float32List.fromList(doubles)..sort());
++  print(<num>[2, 1.5, double.nan, 0, -0.0, 9007199254740993, 9007199254740992.0]
++    ..sort());
++  print(['b', 'a', 'ab', '', 'é', 'z', '\u{1F600}', '\uFFFF']..sort());
++  print(Uint64List.fromList([-1, 5, 0, -7])..sort());
++  print(Uint8ClampedList.fromList([300, -5, 7, 255, 0])..sort());
++  print(Int64List.fromList([1 << 62, -(1 << 62), 0, 1 << 63])..sort());
++  print([2.5, 1.5]..sort(Comparable.compare));
++  print(['b', 'a']..sort(Comparable.compare));
++  print(Int16List.fromList([2, 1])..sort(Comparable.compare));
++  print(Int16List.fromList([2, 1])..sort((num a, num b) => b.compareTo(a)));
++  print(<double>[1, 2]..sort((Object? a, Object? b) => (b as double) > (a as double) ? 1 : -1));
++  // A list seen by a wider type keeps its own.
++  List<num> wide = <double>[2.5, 1.5];
++  wide.sort();
++  print('$wide ${wide is List<double>}');
++  List<Object> wider = <String>['b', 'a'];
++  wider.sort();
++  print('$wider ${wider is List<String>}');
++  try {
++    <Object>[1, 'a'].sort();
++  } on TypeError {
++    print('not comparable');
++  }
++  <Never>[].sort();
++}
++
++void views() {
++  final bytes = Uint8List.fromList([for (var i = 0; i < 24; i++) 24 - i]);
++  Uint8List.view(bytes.buffer, 4, 8).sort();
++  print(bytes);
++  Int16List.view(bytes.buffer, 12, 3).sort();
++  print(bytes);
++  Float32List.view(bytes.buffer, 16, 2).sort();
++  print(bytes);
++  for (final List<Object> fixed in [
++    Uint8List.fromList([2, 1]).asUnmodifiableView(),
++    Float64List.fromList([2, 1]).asUnmodifiableView(),
++    List<double>.unmodifiable([2.5, 1.5]),
++    const ['b', 'a'],
++  ]) {
++    try {
++      fixed.sort();
++      print('sorted');
++    } on UnsupportedError {
++      print('unmodifiable $fixed');
++    }
++  }
++  final quads = Float32x4List.fromList([
++    for (var i = 0; i < 40; i++) Float32x4(((i * 17) % 40).toDouble(), 1, 2, 3)
++  ]);
++  quads.sort((a, b) => a.x.compareTo(b.x));
++  print([for (final q in quads) q.x.toInt()]);
++}
++
++void throwing<E extends num>(String name, List<E> list) {
++  var left = 40;
++  try {
++    list.sort((a, b) => left-- == 0 ? throw StateError('stop') : order(a, b));
++  } on StateError catch (e) {
++    print('$name ${e.message} $list');
++  }
++  // The comparator sees the list while it is sorted, and may write to it.
++  var mark = 0;
++  list.sort((a, b) {
++    mark = (mark * 31 + list.fold<int>(0, (x, y) => x * 3 + y.toInt())) & 0xfffffff;
++    return order(b, a);
++  });
++  print('$name $mark $list');
++}
++
++void own() {
++  final ints = Mine<int>([for (var i = 0; i < 50; i++) next(90)]);
++  ints.sort();
++  print('${ints.counts()} ${ints.inner}');
++  final doubles = Mine<double>([for (var i = 0; i < 50; i++) next(90) / 2]);
++  doubles.sort();
++  print('${doubles.counts()} ${doubles.inner}');
++  doubles.sort((a, b) => b.compareTo(a));
++  print('${doubles.counts()} ${doubles.inner}');
++  final names = Mine<String>([for (var i = 0; i < 50; i++) 'n${next(90)}']);
++  names.sort();
++  print('${names.counts()} ${names.inner}');
++  // The storage changes during the sort.
++  final growing = <double>[for (var i = 0; i < 40; i++) next(90) / 2];
++  var turns = 0;
++  growing.sort((a, b) {
++    if (turns++ == 60) growing.addAll([1, 2, 3]);
++    return a.compareTo(b);
++  });
++  print('$turns $growing');
++  final shrinking = <String>[for (var i = 0; i < 40; i++) 'n${next(90)}'];
++  turns = 0;
++  try {
++    shrinking.sort((a, b) {
++      if (turns++ == 60) shrinking.length = 3;
++      return a.compareTo(b);
++    });
++  } on RangeError {
++    print('$turns ${shrinking.length}');
++  }
++  final cast = <num>[3, 1, 2].cast<int>()..sort();
++  print(cast);
++  final part = [5, 4, 3, 2, 1];
++  part.sublist(1, 4).sort();
++  print(part);
++}
++
++void main() {
++  sizes();
++  natural();
++  views();
++  throwing('int', [for (var i = 0; i < 36; i++) next(90)]);
++  throwing('double', [for (var i = 0; i < 36; i++) next(90) / 2]);
++  throwing('Int32List', Int32List.fromList([for (var i = 0; i < 36; i++) next(90)]));
++  throwing('Float64List',
++      Float64List.fromList([for (var i = 0; i < 36; i++) next(90) / 2]));
++  own();
++}
+diff --git a/crates/emit_native/src/llvm/ir_typed.rs b/crates/emit_native/src/llvm/ir_typed.rs
+index 1ae59583..5a044103 100644
+--- a/crates/emit_native/src/llvm/ir_typed.rs
++++ b/crates/emit_native/src/llvm/ir_typed.rs
+@@ -79,6 +79,19 @@ end:
+   %r = phi i64 [ %n, %typed ], [ 0, %entry ]
+   ret i64 %r
+ }
++define internal i64 @df.typed_len_any_writable(i64 %t) alwaysinline {
++entry:
++  %c = call i64 @df.typed_cid(i64 %t)
++  %d = sub i64 %c, 22
++  %e = icmp ult i64 %d, 28
++  br i1 %e, label %typed, label %end
++typed:
++  %n = call i64 @df.typed_len(i64 %t)
++  br label %end
++end:
++  %r = phi i64 [ %n, %typed ], [ 0, %entry ]
++  ret i64 %r
++}
+ define internal i64 @df.typed_get_int(i64 %t, i64 %i) alwaysinline {
+   %c = call i64 @df.typed_cid(i64 %t)
+   %d = sub i64 %c, 22
+@@ -142,6 +155,51 @@ f8:
+   %r8 = load double, ptr %p8, align 1
+   ret double %r8
+ }
++define internal void @df.typed_write_int(i64 %t, i64 %i, i64 %v) alwaysinline {
++  %c = call i64 @df.typed_cid(i64 %t)
++  %d = sub i64 %c, 22
++  %k = urem i64 %d, 14
++  %a = call i64 @df.typed_data(i64 %t)
++  %p = inttoptr i64 %a to ptr
++  switch i64 %k, label %w8 [ i64 0, label %w1 i64 1, label %w1 i64 2, label %w1 i64 3, label %w2 i64 4, label %w2 i64 5, label %w4 i64 6, label %w4 ]
++w1:
++  %p1 = getelementptr i8, ptr %p, i64 %i
++  %x1 = trunc i64 %v to i8
++  store i8 %x1, ptr %p1, align 1
++  ret void
++w2:
++  %p2 = getelementptr i16, ptr %p, i64 %i
++  %x2 = trunc i64 %v to i16
++  store i16 %x2, ptr %p2, align 1
++  ret void
++w4:
++  %p4 = getelementptr i32, ptr %p, i64 %i
++  %x4 = trunc i64 %v to i32
++  store i32 %x4, ptr %p4, align 1
++  ret void
++w8:
++  %p8 = getelementptr i64, ptr %p, i64 %i
++  store i64 %v, ptr %p8, align 1
++  ret void
++}
++define internal void @df.typed_write_double(i64 %t, i64 %i, double %v) alwaysinline {
++  %c = call i64 @df.typed_cid(i64 %t)
++  %d = sub i64 %c, 22
++  %k = urem i64 %d, 14
++  %a = call i64 @df.typed_data(i64 %t)
++  %p = inttoptr i64 %a to ptr
++  %f = icmp eq i64 %k, 9
++  br i1 %f, label %f4, label %f8
++f4:
++  %p4 = getelementptr float, ptr %p, i64 %i
++  %x4 = fptrunc double %v to float
++  store float %x4, ptr %p4, align 1
++  ret void
++f8:
++  %p8 = getelementptr double, ptr %p, i64 %i
++  store double %v, ptr %p8, align 1
++  ret void
++}
+ define internal i64 @df.typed_base(i64 %t) alwaysinline {
+   %a = add i64 %t, 30
+   %p = inttoptr i64 %a to ptr
+@@ -296,8 +354,11 @@ pub const HELPER_EFFECTS: &[(&str, bool, bool)] = &[
+     ("df.typed_len_writable", false, false),
+     ("df.typed_bytes", false, false),
+     ("df.typed_len_any", false, false),
++    ("df.typed_len_any_writable", false, false),
+     ("df.typed_get_int", false, false),
+     ("df.typed_get_double", false, false),
++    ("df.typed_write_int", false, false),
++    ("df.typed_write_double", false, false),
+     ("df.typed_base", false, false),
+     ("df.typed_offset", false, false),
+     ("df.core_len", false, false),
+@@ -392,6 +453,8 @@ mod tests {
+         assert_eq!(flags::FORMAT | flags::ELEMENT, 102);
+         assert_eq!(layout::cid::FIRST_TYPED, 22);
+         assert_eq!(layout::cid::FIRST_VIEW, 36);
++        // `@df.typed_len_any_writable`: the lists and the modifiable views.
++        assert_eq!(layout::cid::view(0, true), 22 + 28);
+         assert_eq!(layout::cid::BYTE_DATA_VIEW, 64);
+         assert_eq!(layout::cid::GROWABLE_LIST, 10);
+         assert_eq!(layout::cid::LIST, 8);
+diff --git a/crates/emit_native/src/lower/assignment.rs b/crates/emit_native/src/lower/assignment.rs
+index 1fe06fda..5021c13f 100644
+--- a/crates/emit_native/src/lower/assignment.rs
++++ b/crates/emit_native/src/lower/assignment.rs
+@@ -1003,7 +1003,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                     }
+                     self.access_fixed = fixed;
+                     self.access_proven = proven;
+-                    self.access_own = self.names_own_elements(ast, *t);
++                    self.access_own = self.own_elements_of(ast, *t).is_some();
+                     let stored = self.store_indexed(t_op.clone(), i_op.clone(), v.clone(), l);
+                     self.access_own = false;
+                     self.access_proven = None;
+diff --git a/crates/emit_native/src/lower/double_identity/selected_sdk_manifest.json b/crates/emit_native/src/lower/double_identity/selected_sdk_manifest.json
+index e9578924..c831ad17 100644
+--- a/crates/emit_native/src/lower/double_identity/selected_sdk_manifest.json
++++ b/crates/emit_native/src/lower/double_identity/selected_sdk_manifest.json
+@@ -106,22 +106,22 @@
+     {
+       "library": "dart:_internal",
+       "role": 2,
+-      "source_blake3": "685a543a10f24d9e758781a5f299c40c79dae9e88e4f1ef7ab8ad2ec107c1e3d"
++      "source_blake3": "65c0792d47dd97e79910d8c9cd617ae217eac664fc3fdcf38699966eda687d84"
+     },
+     {
+       "library": "dart:_internal",
+       "role": 2,
+-      "source_blake3": "77ff1139b17c775a203b8ac8db82b7297dc458ffb337476c22f1b3fff6215ce0"
++      "source_blake3": "685a543a10f24d9e758781a5f299c40c79dae9e88e4f1ef7ab8ad2ec107c1e3d"
+     },
+     {
+       "library": "dart:_internal",
+       "role": 2,
+-      "source_blake3": "a567d52bab5a40128c58c808a9bbd57848137c241e21fa56d576da6a4e5fa3ad"
++      "source_blake3": "77ff1139b17c775a203b8ac8db82b7297dc458ffb337476c22f1b3fff6215ce0"
+     },
+     {
+       "library": "dart:_internal",
+       "role": 2,
+-      "source_blake3": "ae7d9d850ac0c22cf292767dfa8dd5217bbded4f71578cfcf9dba1fe070b07d9"
++      "source_blake3": "a567d52bab5a40128c58c808a9bbd57848137c241e21fa56d576da6a4e5fa3ad"
+     },
+     {
+       "library": "dart:_internal",
+diff --git a/crates/emit_native/src/lower/expressions.rs b/crates/emit_native/src/lower/expressions.rs
+index ed4c32d8..d87c590f 100644
+--- a/crates/emit_native/src/lower/expressions.rs
++++ b/crates/emit_native/src/lower/expressions.rs
+@@ -1641,11 +1641,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                     let repr = self.expression_repr(expr_id).unwrap_or(Type::Ref);
+                     return self.coerce(r, repr);
+                 }
+-                if let Some(l) = self.readable(self.ctx.get_type(self.unit_id, *target)) {
++                if let Some(l) = self.readable_of(ast, *target) {
+                     let repr = self.expression_repr(expr_id).unwrap_or(Type::Ref);
+                     self.access_fixed = self.fixed_list_of(ast, *target);
+                     self.access_proven = self.proven_of(ast, *target, Some(*index));
+-                    self.access_own = self.names_own_elements(ast, *target);
++                    self.access_own = self.own_elements_of(ast, *target).is_some();
+                     let read_done = self.read_indexed(target_op.clone(), idx_op.clone(), l, repr);
+                     self.access_own = false;
+                     self.access_proven = None;
+diff --git a/crates/emit_native/src/lower/typed_items.rs b/crates/emit_native/src/lower/typed_items.rs
+index cc8463d5..d8a6f2ad 100644
+--- a/crates/emit_native/src/lower/typed_items.rs
++++ b/crates/emit_native/src/lower/typed_items.rs
+@@ -115,6 +115,9 @@ impl FnBuilder<'_, '_> {
+ pub struct OwnElements {
+     /// The address of the local of the parameter (its `alloca`).
+     key: Operand,
++    /// The parameter is a numeric list of `dart:typed_data`, of any type, and not
++    /// the `List<int>` or `List<double>` that it is declared as.
++    typed: bool,
+ }
+ 
+ /// A receiver with a fast index path.
+@@ -127,9 +130,12 @@ pub enum Indexable {
+     Core {
+         write_op: Option<Type>,
+     },
+-    /// The `this` of a member that every numeric typed list of `int` (or, with
+-    /// `double`, of `double`) shares: the element type comes from the class of
+-    /// the receiver. Reads only.
++    /// A list whose element type comes from its class: the `this` of a member
++    /// that every numeric typed list of `int` (or, with `double`, of `double`)
++    /// shares, which is only read, and the parameter of
++    /// [`FnBuilder::declare_own_elements`], which also takes back the elements
++    /// read from it (`@df.typed_write_int` keeps the low bits, and does not
++    /// saturate as the `[]=` of `Uint8ClampedList`).
+     AnyTyped {
+         double: bool,
+     },
+@@ -233,21 +239,23 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+ 
+     /// Keeps the parameter that the pragmas of `function` (`fid`) speak of: in
+     /// `dart:_internal`, `dartforge:own-elements` says that each `a[i] = v`, with
+-    /// `a` the first parameter, stores a value that was read from `a`.
++    /// `a` the first parameter, stores a value that was read from `a`, and
++    /// `dartforge:typed-elements` also that `a` is a numeric list of
++    /// `dart:typed_data`. An `a` of another class still works, by the dispatch.
+     pub(super) fn declare_own_elements(
+         &mut self,
+         fid: usize,
+         function: &dartforge_frontend::ast::Function,
+     ) {
+         let library = self.ctx.program.functions[fid].library;
+-        if self.ctx.program.library(library).uri != "dart:_internal"
+-            || !crate::source::has_pragma(
+-                self.ctx.program,
+-                self.ctx.interner,
+-                fid,
+-                "dartforge:own-elements",
+-            )
+-        {
++        if self.ctx.program.library(library).uri != "dart:_internal" {
++            return;
++        }
++        let has = |pragma: &str| {
++            crate::source::has_pragma(self.ctx.program, self.ctx.interner, fid, pragma)
++        };
++        let typed = has("dartforge:typed-elements");
++        if !typed && !has("dartforge:own-elements") {
+             return;
+         }
+         let first = function.parameters.as_deref().and_then(|p| p.first()?.name);
+@@ -255,24 +263,55 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             && let Some(local) = self.lookup_local(name.sym)
+             && let super::locals::Mode::Memory(key) = local.mode
+         {
+-            self.own_elements = Some(OwnElements { key });
++            self.own_elements = Some(OwnElements { key, typed });
+         }
+     }
+ 
+-    /// Whether `target` names the parameter of [`Self::declare_own_elements`]. The
++    /// The parameter of [`Self::declare_own_elements`], when `target` names it. The
+     /// local is identified by its `alloca`.
+-    pub(super) fn names_own_elements(
++    pub(super) fn own_elements_of(
+         &self,
+         ast: &dartforge_frontend::ast::Ast,
+         target: dartforge_frontend::ast::ExprId,
+-    ) -> bool {
++    ) -> Option<&OwnElements> {
++        let own = self.own_elements.as_ref()?;
+         let dartforge_frontend::ast::ExprKind::Identifier(n) = &ast.expr(target).kind else {
+-            return false;
++            return None;
+         };
+-        let (Some(own), Some(local)) = (&self.own_elements, self.lookup_local(n.sym)) else {
+-            return false;
++        let local = self.lookup_local(n.sym)?;
++        matches!(&local.mode, super::locals::Mode::Memory(key) if *key == own.key).then_some(own)
++    }
++
++    /// The path of the numeric typed lists for `target`, the parameter declared as
++    /// `List<int>` or `List<double>` (`ix`) of a function marked
++    /// `dartforge:typed-elements`.
++    fn typed_elements_of(
++        &self,
++        ast: &dartforge_frontend::ast::Ast,
++        target: dartforge_frontend::ast::ExprId,
++        ix: Indexable,
++    ) -> Option<Indexable> {
++        let Indexable::Core { write_op: Some(t) } = ix else {
++            return None;
++        };
++        let double = match t {
++            Type::I64 => false,
++            Type::F64 => true,
++            _ => return None,
+         };
+-        matches!(&local.mode, super::locals::Mode::Memory(key) if *key == own.key)
++        self.own_elements_of(ast, target)
++            .filter(|own| own.typed)
++            .map(|_| Indexable::AnyTyped { double })
++    }
++
++    /// [`Self::readable`] of the receiver of `target[i]`.
++    pub(super) fn readable_of(
++        &self,
++        ast: &dartforge_frontend::ast::Ast,
++        target: dartforge_frontend::ast::ExprId,
++    ) -> Option<Indexable> {
++        let ix = self.readable(self.ctx.get_type(self.unit_id, target))?;
++        Some(self.typed_elements_of(ast, target, ix).unwrap_or(ix))
+     }
+ 
+     /// The function `name` of `dart:_internal`, when the access being emitted is
+@@ -293,16 +332,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         target: dartforge_frontend::ast::ExprId,
+         composite: bool,
+     ) -> Option<Indexable> {
+-        match self.indexable(self.ctx.get_type(self.unit_id, target))? {
+-            Indexable::Core { write_op: None }
+-                if !composite && self.names_own_elements(ast, target) =>
+-            {
+-                Some(Indexable::Core {
+-                    write_op: Some(Type::Ref),
+-                })
+-            }
+-            ix => Some(ix),
++        let ix = self.indexable(self.ctx.get_type(self.unit_id, target))?;
++        if composite {
++            return Some(ix);
+         }
++        if matches!(ix, Indexable::Core { write_op: None })
++            && self.own_elements_of(ast, target).is_some()
++        {
++            return Some(Indexable::Core {
++                write_op: Some(Type::Ref),
++            });
++        }
++        Some(self.typed_elements_of(ast, target, ix).unwrap_or(ix))
+     }
+ 
+     /// [`Self::indexable`] for a read (`x[i]`, `x.length`), which also covers
+@@ -493,11 +534,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 return n;
+             }
+             Indexable::AnyTyped { .. } => {
+-                return self.typed_helper(
+-                    "df.typed_len_any",
+-                    vec![(list.clone(), Type::Ref)],
+-                    Type::I64,
+-                );
++                let name = if write {
++                    "df.typed_len_any_writable"
++                } else {
++                    "df.typed_len_any"
++                };
++                return self.typed_helper(name, vec![(list.clone(), Type::Ref)], Type::I64);
+             }
+             Indexable::Core { write_op } => write_op,
+         };
+@@ -922,8 +964,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         let direct = match ix {
+             Indexable::Typed(l) => l.direct_write(),
+             Indexable::Core { write_op } => write_op.is_some(),
+-            Indexable::Simd { .. } => true,
+-            Indexable::AnyTyped { .. } => false,
++            Indexable::Simd { .. } | Indexable::AnyTyped { .. } => true,
+         };
+         let proven = self.access_proven.take();
+         if !direct || self.operand_type(&index) != Type::I64 {
+@@ -983,7 +1024,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                     let v = s.coerce(value2.clone(), t);
+                     s.store_list_element(&list2, &index2, v, t);
+                 }
+-                Indexable::Core { write_op: None } | Indexable::AnyTyped { .. } => {
++                Indexable::AnyTyped { double } => {
++                    let (name, ty) = if double {
++                        ("df.typed_write_double", Type::F64)
++                    } else {
++                        ("df.typed_write_int", Type::I64)
++                    };
++                    let v = s.coerce(value2.clone(), ty);
++                    s.typed_helper(
++                        name,
++                        vec![
++                            (list2.clone(), Type::Ref),
++                            (index2.clone(), Type::I64),
++                            (v, ty),
++                        ],
++                        Type::Void,
++                    );
++                }
++                Indexable::Core { write_op: None } => {
+                     unreachable!("direct store checked above")
+                 }
+                 Indexable::Simd { k, .. } => {
+diff --git a/crates/emit_native/src/optimize/arc/contracts.rs b/crates/emit_native/src/optimize/arc/contracts.rs
+index 70abb330..cfdb1b18 100644
+--- a/crates/emit_native/src/optimize/arc/contracts.rs
++++ b/crates/emit_native/src/optimize/arc/contracts.rs
+@@ -330,6 +330,33 @@ pub const HELPER_CONTRACTS: &[Contract] = &[
+         may_fail: false,
+         calls_dart: false,
+     },
++    Contract {
++        name: "df.typed_len_any_writable",
++        parameters: &[ParamMode::Borrow],
++        result: ResultMode::ScalarI64,
++        persistent_retention: false,
++        invalidates_borrows: false,
++        may_fail: false,
++        calls_dart: false,
++    },
++    Contract {
++        name: "df.typed_write_int",
++        parameters: &[ParamMode::Borrow, ParamMode::Scalar, ParamMode::Scalar],
++        result: ResultMode::Void,
++        persistent_retention: false,
++        invalidates_borrows: false,
++        may_fail: false,
++        calls_dart: false,
++    },
++    Contract {
++        name: "df.typed_write_double",
++        parameters: &[ParamMode::Borrow, ParamMode::Scalar, ParamMode::ScalarF64],
++        result: ResultMode::Void,
++        persistent_retention: false,
++        invalidates_borrows: false,
++        may_fail: false,
++        calls_dart: false,
++    },
+     Contract {
+         name: "df.typed_get_int",
+         parameters: &[ParamMode::Borrow, ParamMode::Scalar],
+diff --git a/crates/emit_native/tests/sort_copies.rs b/crates/emit_native/tests/sort_copies.rs
+index 710a6652..af915e2d 100644
+--- a/crates/emit_native/tests/sort_copies.rs
++++ b/crates/emit_native/tests/sort_copies.rs
+@@ -26,7 +26,12 @@ fn function(name: &str, suffix: &str, element: &str) -> String {
+ 
+ #[test]
+ fn each_copy_is_the_general_sort() {
+-    for (suffix, element) in [("IntWith", "int"), ("DoubleWith", "double")] {
++    for (suffix, element) in [
++        ("IntWith", "int"),
++        ("DoubleWith", "double"),
++        ("TypedInt", "int"),
++        ("TypedDouble", "double"),
++    ] {
+         for name in FUNCTIONS {
+             assert_eq!(
+                 function(name, suffix, element),
+diff --git a/native_sdk/internal/sort.dart b/native_sdk/internal/sort.dart
+index 2c731370..73539bd5 100644
+--- a/native_sdk/internal/sort.dart
++++ b/native_sdk/internal/sort.dart
+@@ -45,7 +45,10 @@ class Sort {
+    * results for the same values.
+    */
+   static void sort<E>(List<E> a, int compare(E a, E b)) {
+-    _doSort(a, 0, a.length - 1, compare);
++    final int right = a.length - 1;
++    // DartForge: the numeric lists of `dart:typed_data`.
++    if (_sortTyped(a, 0, right, compare)) return;
++    _doSort(a, 0, right, compare);
+   }
+ 
+   /**
+@@ -61,6 +64,8 @@ class Sort {
+     if ((from < 0) || (to > a.length) || (to < from)) {
+       throw "OutOfRange";
+     }
++    // DartForge: the numeric lists of `dart:typed_data`.
++    if (_sortTyped(a, from, to - 1, compare)) return;
+     _doSort(a, from, to - 1, compare);
+   }
+ 
+@@ -1426,4 +1431,699 @@ class Sort {
+       _doSortDoubleWith(a, less, great, compare);
+     }
+   }
++
++  // DartForge: sorts `a` when it is a numeric list of `dart:typed_data`. The
++  // functions marked `dartforge:typed-elements` read and write the elements of
++  // such a list, of any type, without a call; `is` leaves out the lists of SIMD
++  // values and the objects that are not lists.
++  static bool _sortTyped(
++      List<Object?> a, int left, int right, Object compare) {
++    final int cid = ClassID.getID(a);
++    if (cid < ClassID.cidInt8Array || cid >= ClassID.numPredefinedCids) {
++      return false;
++    }
++    final bool natural = identical(compare, Comparable.compare);
++    final Object list = a;
++    if (list is List<int>) {
++      final Object by = natural ? _compareInt : compare;
++      if (by is! int Function(int, int)) return false;
++      _doSortTypedInt(list, left, right, by);
++      return true;
++    }
++    if (list is List<double>) {
++      final Object by = natural ? _compareDouble : compare;
++      if (by is! int Function(double, double)) return false;
++      _doSortTypedDouble(list, left, right, by);
++      return true;
++    }
++    return false;
++  }
++
++  static int _compareDouble(double a, double b) => a.compareTo(b);
++
++  static void _doSortTypedInt(
++      List<int> a, int left, int right, int compare(int a, int b)) {
++    if ((right - left) <= _INSERTION_SORT_THRESHOLD) {
++      _insertionSortTypedInt(a, left, right, compare);
++    } else {
++      _dualPivotQuicksortTypedInt(a, left, right, compare);
++    }
++  }
++
++  @pragma("dartforge:typed-elements")
++  static void _insertionSortTypedInt(
++      List<int> a, int left, int right, int compare(int a, int b)) {
++    for (int i = left + 1; i <= right; i++) {
++      var el = a[i];
++      int j = i;
++      while ((j > left) && (compare(a[j - 1], el) > 0)) {
++        a[j] = a[j - 1];
++        j--;
++      }
++      a[j] = el;
++    }
++  }
++
++  @pragma("dartforge:typed-elements")
++  static void _dualPivotQuicksortTypedInt(
++      List<int> a, int left, int right, int compare(int a, int b)) {
++    assert(right - left > _INSERTION_SORT_THRESHOLD);
++
++    // Compute the two pivots by looking at 5 elements.
++    int sixth = (right - left + 1) ~/ 6;
++    int index1 = left + sixth;
++    int index5 = right - sixth;
++    int index3 = (left + right) ~/ 2; // The midpoint.
++    int index2 = index3 - sixth;
++    int index4 = index3 + sixth;
++
++    var el1 = a[index1];
++    var el2 = a[index2];
++    var el3 = a[index3];
++    var el4 = a[index4];
++    var el5 = a[index5];
++
++    // Sort the selected 5 elements using a sorting network.
++    if (compare(el1, el2) > 0) {
++      var t = el1;
++      el1 = el2;
++      el2 = t;
++    }
++    if (compare(el4, el5) > 0) {
++      var t = el4;
++      el4 = el5;
++      el5 = t;
++    }
++    if (compare(el1, el3) > 0) {
++      var t = el1;
++      el1 = el3;
++      el3 = t;
++    }
++    if (compare(el2, el3) > 0) {
++      var t = el2;
++      el2 = el3;
++      el3 = t;
++    }
++    if (compare(el1, el4) > 0) {
++      var t = el1;
++      el1 = el4;
++      el4 = t;
++    }
++    if (compare(el3, el4) > 0) {
++      var t = el3;
++      el3 = el4;
++      el4 = t;
++    }
++    if (compare(el2, el5) > 0) {
++      var t = el2;
++      el2 = el5;
++      el5 = t;
++    }
++    if (compare(el2, el3) > 0) {
++      var t = el2;
++      el2 = el3;
++      el3 = t;
++    }
++    if (compare(el4, el5) > 0) {
++      var t = el4;
++      el4 = el5;
++      el5 = t;
++    }
++
++    var pivot1 = el2;
++    var pivot2 = el4;
++
++    // el2 and el4 have been saved in the pivot variables. They will be written
++    // back, once the partitioning is finished.
++    a[index1] = el1;
++    a[index3] = el3;
++    a[index5] = el5;
++
++    a[index2] = a[left];
++    a[index4] = a[right];
++
++    int less = left + 1; // First element in the middle partition.
++    int great = right - 1; // Last element in the middle partition.
++
++    bool pivots_are_equal = (compare(pivot1, pivot2) == 0);
++    if (pivots_are_equal) {
++      var pivot = pivot1;
++      // Degenerated case where the partitioning becomes a Dutch national flag
++      // problem.
++      //
++      // [ |  < pivot  | == pivot | unpartitioned | > pivot  | ]
++      //  ^             ^          ^             ^            ^
++      // left         less         k           great         right
++      //
++      // a[left] and a[right] are undefined and are filled after the
++      // partitioning.
++      //
++      // Invariants:
++      //   1) for x in ]left, less[ : x < pivot.
++      //   2) for x in [less, k[ : x == pivot.
++      //   3) for x in ]great, right[ : x > pivot.
++      for (int k = less; k <= great; k++) {
++        var ak = a[k];
++        int comp = compare(ak, pivot);
++        if (comp == 0) continue;
++        if (comp < 0) {
++          if (k != less) {
++            a[k] = a[less];
++            a[less] = ak;
++          }
++          less++;
++        } else {
++          // comp > 0.
++          //
++          // Find the first element <= pivot in the range [k - 1, great] and
++          // put [:ak:] there. We know that such an element must exist:
++          // When k == less, then el3 (which is equal to pivot) lies in the
++          // interval. Otherwise a[k - 1] == pivot and the search stops at k-1.
++          // Note that in the latter case invariant 2 will be violated for a
++          // short amount of time. The invariant will be restored when the
++          // pivots are put into their final positions.
++          while (true) {
++            comp = compare(a[great], pivot);
++            if (comp > 0) {
++              great--;
++              // This is the only location in the while-loop where a new
++              // iteration is started.
++              continue;
++            } else if (comp < 0) {
++              // Triple exchange.
++              a[k] = a[less];
++              a[less++] = a[great];
++              a[great--] = ak;
++              break;
++            } else {
++              // comp == 0;
++              a[k] = a[great];
++              a[great--] = ak;
++              // Note: if great < k then we will exit the outer loop and fix
++              // invariant 2 (which we just violated).
++              break;
++            }
++          }
++        }
++      }
++    } else {
++      // We partition the list into three parts:
++      //  1. < pivot1
++      //  2. >= pivot1 && <= pivot2
++      //  3. > pivot2
++      //
++      // During the loop we have:
++      // [ | < pivot1 | >= pivot1 && <= pivot2 | unpartitioned  | > pivot2  | ]
++      //  ^            ^                        ^              ^             ^
++      // left         less                     k              great        right
++      //
++      // a[left] and a[right] are undefined and are filled after the
++      // partitioning.
++      //
++      // Invariants:
++      //   1. for x in ]left, less[ : x < pivot1
++      //   2. for x in [less, k[ : pivot1 <= x && x <= pivot2
++      //   3. for x in ]great, right[ : x > pivot2
++      for (int k = less; k <= great; k++) {
++        var ak = a[k];
++        int comp_pivot1 = compare(ak, pivot1);
++        if (comp_pivot1 < 0) {
++          if (k != less) {
++            a[k] = a[less];
++            a[less] = ak;
++          }
++          less++;
++        } else {
++          int comp_pivot2 = compare(ak, pivot2);
++          if (comp_pivot2 > 0) {
++            while (true) {
++              int comp = compare(a[great], pivot2);
++              if (comp > 0) {
++                great--;
++                if (great < k) break;
++                // This is the only location inside the loop where a new
++                // iteration is started.
++                continue;
++              } else {
++                // a[great] <= pivot2.
++                comp = compare(a[great], pivot1);
++                if (comp < 0) {
++                  // Triple exchange.
++                  a[k] = a[less];
++                  a[less++] = a[great];
++                  a[great--] = ak;
++                } else {
++                  // a[great] >= pivot1.
++                  a[k] = a[great];
++                  a[great--] = ak;
++                }
++                break;
++              }
++            }
++          }
++        }
++      }
++    }
++
++    // Move pivots into their final positions.
++    // We shrunk the list from both sides (a[left] and a[right] have
++    // meaningless values in them) and now we move elements from the first
++    // and third partition into these locations so that we can store the
++    // pivots.
++    a[left] = a[less - 1];
++    a[less - 1] = pivot1;
++    a[right] = a[great + 1];
++    a[great + 1] = pivot2;
++
++    // The list is now partitioned into three partitions:
++    // [ < pivot1   | >= pivot1 && <= pivot2   |  > pivot2   ]
++    //  ^            ^                        ^             ^
++    // left         less                     great        right
++
++    // Recursive descent. (Don't include the pivot values.)
++    _doSortTypedInt(a, left, less - 2, compare);
++    _doSortTypedInt(a, great + 2, right, compare);
++
++    if (pivots_are_equal) {
++      // All elements in the second partition are equal to the pivot. No
++      // need to sort them.
++      return;
++    }
++
++    // In theory it should be enough to call _doSort recursively on the second
++    // partition.
++    // The Android source however removes the pivot elements from the recursive
++    // call if the second partition is too large (more than 2/3 of the list).
++    if (less < index1 && great > index5) {
++      while (compare(a[less], pivot1) == 0) {
++        less++;
++      }
++      while (compare(a[great], pivot2) == 0) {
++        great--;
++      }
++
++      // Copy paste of the previous 3-way partitioning with adaptions.
++      //
++      // We partition the list into three parts:
++      //  1. == pivot1
++      //  2. > pivot1 && < pivot2
++      //  3. == pivot2
++      //
++      // During the loop we have:
++      // [ == pivot1 | > pivot1 && < pivot2 | unpartitioned  | == pivot2 ]
++      //              ^                      ^              ^
++      //            less                     k              great
++      //
++      // Invariants:
++      //   1. for x in [ *, less[ : x == pivot1
++      //   2. for x in [less, k[ : pivot1 < x && x < pivot2
++      //   3. for x in ]great, * ] : x == pivot2
++      for (int k = less; k <= great; k++) {
++        var ak = a[k];
++        int comp_pivot1 = compare(ak, pivot1);
++        if (comp_pivot1 == 0) {
++          if (k != less) {
++            a[k] = a[less];
++            a[less] = ak;
++          }
++          less++;
++        } else {
++          int comp_pivot2 = compare(ak, pivot2);
++          if (comp_pivot2 == 0) {
++            while (true) {
++              int comp = compare(a[great], pivot2);
++              if (comp == 0) {
++                great--;
++                if (great < k) break;
++                // This is the only location inside the loop where a new
++                // iteration is started.
++                continue;
++              } else {
++                // a[great] < pivot2.
++                comp = compare(a[great], pivot1);
++                if (comp < 0) {
++                  // Triple exchange.
++                  a[k] = a[less];
++                  a[less++] = a[great];
++                  a[great--] = ak;
++                } else {
++                  // a[great] == pivot1.
++                  a[k] = a[great];
++                  a[great--] = ak;
++                }
++                break;
++              }
++            }
++          }
++        }
++      }
++      // The second partition has now been cleared of pivot elements and looks
++      // as follows:
++      // [  *  |  > pivot1 && < pivot2  | * ]
++      //        ^                      ^
++      //       less                  great
++      // Sort the second partition using recursive descent.
++      _doSortTypedInt(a, less, great, compare);
++    } else {
++      // The second partition looks as follows:
++      // [  *  |  >= pivot1 && <= pivot2  | * ]
++      //        ^                        ^
++      //       less                    great
++      // Simply sort it by recursive descent.
++      _doSortTypedInt(a, less, great, compare);
++    }
++  }
++
++  static void _doSortTypedDouble(
++      List<double> a, int left, int right, int compare(double a, double b)) {
++    if ((right - left) <= _INSERTION_SORT_THRESHOLD) {
++      _insertionSortTypedDouble(a, left, right, compare);
++    } else {
++      _dualPivotQuicksortTypedDouble(a, left, right, compare);
++    }
++  }
++
++  @pragma("dartforge:typed-elements")
++  static void _insertionSortTypedDouble(
++      List<double> a, int left, int right, int compare(double a, double b)) {
++    for (int i = left + 1; i <= right; i++) {
++      var el = a[i];
++      int j = i;
++      while ((j > left) && (compare(a[j - 1], el) > 0)) {
++        a[j] = a[j - 1];
++        j--;
++      }
++      a[j] = el;
++    }
++  }
++
++  @pragma("dartforge:typed-elements")
++  static void _dualPivotQuicksortTypedDouble(
++      List<double> a, int left, int right, int compare(double a, double b)) {
++    assert(right - left > _INSERTION_SORT_THRESHOLD);
++
++    // Compute the two pivots by looking at 5 elements.
++    int sixth = (right - left + 1) ~/ 6;
++    int index1 = left + sixth;
++    int index5 = right - sixth;
++    int index3 = (left + right) ~/ 2; // The midpoint.
++    int index2 = index3 - sixth;
++    int index4 = index3 + sixth;
++
++    var el1 = a[index1];
++    var el2 = a[index2];
++    var el3 = a[index3];
++    var el4 = a[index4];
++    var el5 = a[index5];
++
++    // Sort the selected 5 elements using a sorting network.
++    if (compare(el1, el2) > 0) {
++      var t = el1;
++      el1 = el2;
++      el2 = t;
++    }
++    if (compare(el4, el5) > 0) {
++      var t = el4;
++      el4 = el5;
++      el5 = t;
++    }
++    if (compare(el1, el3) > 0) {
++      var t = el1;
++      el1 = el3;
++      el3 = t;
++    }
++    if (compare(el2, el3) > 0) {
++      var t = el2;
++      el2 = el3;
++      el3 = t;
++    }
++    if (compare(el1, el4) > 0) {
++      var t = el1;
++      el1 = el4;
++      el4 = t;
++    }
++    if (compare(el3, el4) > 0) {
++      var t = el3;
++      el3 = el4;
++      el4 = t;
++    }
++    if (compare(el2, el5) > 0) {
++      var t = el2;
++      el2 = el5;
++      el5 = t;
++    }
++    if (compare(el2, el3) > 0) {
++      var t = el2;
++      el2 = el3;
++      el3 = t;
++    }
++    if (compare(el4, el5) > 0) {
++      var t = el4;
++      el4 = el5;
++      el5 = t;
++    }
++
++    var pivot1 = el2;
++    var pivot2 = el4;
++
++    // el2 and el4 have been saved in the pivot variables. They will be written
++    // back, once the partitioning is finished.
++    a[index1] = el1;
++    a[index3] = el3;
++    a[index5] = el5;
++
++    a[index2] = a[left];
++    a[index4] = a[right];
++
++    int less = left + 1; // First element in the middle partition.
++    int great = right - 1; // Last element in the middle partition.
++
++    bool pivots_are_equal = (compare(pivot1, pivot2) == 0);
++    if (pivots_are_equal) {
++      var pivot = pivot1;
++      // Degenerated case where the partitioning becomes a Dutch national flag
++      // problem.
++      //
++      // [ |  < pivot  | == pivot | unpartitioned | > pivot  | ]
++      //  ^             ^          ^             ^            ^
++      // left         less         k           great         right
++      //
++      // a[left] and a[right] are undefined and are filled after the
++      // partitioning.
++      //
++      // Invariants:
++      //   1) for x in ]left, less[ : x < pivot.
++      //   2) for x in [less, k[ : x == pivot.
++      //   3) for x in ]great, right[ : x > pivot.
++      for (int k = less; k <= great; k++) {
++        var ak = a[k];
++        int comp = compare(ak, pivot);
++        if (comp == 0) continue;
++        if (comp < 0) {
++          if (k != less) {
++            a[k] = a[less];
++            a[less] = ak;
++          }
++          less++;
++        } else {
++          // comp > 0.
++          //
++          // Find the first element <= pivot in the range [k - 1, great] and
++          // put [:ak:] there. We know that such an element must exist:
++          // When k == less, then el3 (which is equal to pivot) lies in the
++          // interval. Otherwise a[k - 1] == pivot and the search stops at k-1.
++          // Note that in the latter case invariant 2 will be violated for a
++          // short amount of time. The invariant will be restored when the
++          // pivots are put into their final positions.
++          while (true) {
++            comp = compare(a[great], pivot);
++            if (comp > 0) {
++              great--;
++              // This is the only location in the while-loop where a new
++              // iteration is started.
++              continue;
++            } else if (comp < 0) {
++              // Triple exchange.
++              a[k] = a[less];
++              a[less++] = a[great];
++              a[great--] = ak;
++              break;
++            } else {
++              // comp == 0;
++              a[k] = a[great];
++              a[great--] = ak;
++              // Note: if great < k then we will exit the outer loop and fix
++              // invariant 2 (which we just violated).
++              break;
++            }
++          }
++        }
++      }
++    } else {
++      // We partition the list into three parts:
++      //  1. < pivot1
++      //  2. >= pivot1 && <= pivot2
++      //  3. > pivot2
++      //
++      // During the loop we have:
++      // [ | < pivot1 | >= pivot1 && <= pivot2 | unpartitioned  | > pivot2  | ]
++      //  ^            ^                        ^              ^             ^
++      // left         less                     k              great        right
++      //
++      // a[left] and a[right] are undefined and are filled after the
++      // partitioning.
++      //
++      // Invariants:
++      //   1. for x in ]left, less[ : x < pivot1
++      //   2. for x in [less, k[ : pivot1 <= x && x <= pivot2
++      //   3. for x in ]great, right[ : x > pivot2
++      for (int k = less; k <= great; k++) {
++        var ak = a[k];
++        int comp_pivot1 = compare(ak, pivot1);
++        if (comp_pivot1 < 0) {
++          if (k != less) {
++            a[k] = a[less];
++            a[less] = ak;
++          }
++          less++;
++        } else {
++          int comp_pivot2 = compare(ak, pivot2);
++          if (comp_pivot2 > 0) {
++            while (true) {
++              int comp = compare(a[great], pivot2);
++              if (comp > 0) {
++                great--;
++                if (great < k) break;
++                // This is the only location inside the loop where a new
++                // iteration is started.
++                continue;
++              } else {
++                // a[great] <= pivot2.
++                comp = compare(a[great], pivot1);
++                if (comp < 0) {
++                  // Triple exchange.
++                  a[k] = a[less];
++                  a[less++] = a[great];
++                  a[great--] = ak;
++                } else {
++                  // a[great] >= pivot1.
++                  a[k] = a[great];
++                  a[great--] = ak;
++                }
++                break;
++              }
++            }
++          }
++        }
++      }
++    }
++
++    // Move pivots into their final positions.
++    // We shrunk the list from both sides (a[left] and a[right] have
++    // meaningless values in them) and now we move elements from the first
++    // and third partition into these locations so that we can store the
++    // pivots.
++    a[left] = a[less - 1];
++    a[less - 1] = pivot1;
++    a[right] = a[great + 1];
++    a[great + 1] = pivot2;
++
++    // The list is now partitioned into three partitions:
++    // [ < pivot1   | >= pivot1 && <= pivot2   |  > pivot2   ]
++    //  ^            ^                        ^             ^
++    // left         less                     great        right
++
++    // Recursive descent. (Don't include the pivot values.)
++    _doSortTypedDouble(a, left, less - 2, compare);
++    _doSortTypedDouble(a, great + 2, right, compare);
++
++    if (pivots_are_equal) {
++      // All elements in the second partition are equal to the pivot. No
++      // need to sort them.
++      return;
++    }
++
++    // In theory it should be enough to call _doSort recursively on the second
++    // partition.
++    // The Android source however removes the pivot elements from the recursive
++    // call if the second partition is too large (more than 2/3 of the list).
++    if (less < index1 && great > index5) {
++      while (compare(a[less], pivot1) == 0) {
++        less++;
++      }
++      while (compare(a[great], pivot2) == 0) {
++        great--;
++      }
++
++      // Copy paste of the previous 3-way partitioning with adaptions.
++      //
++      // We partition the list into three parts:
++      //  1. == pivot1
++      //  2. > pivot1 && < pivot2
++      //  3. == pivot2
++      //
++      // During the loop we have:
++      // [ == pivot1 | > pivot1 && < pivot2 | unpartitioned  | == pivot2 ]
++      //              ^                      ^              ^
++      //            less                     k              great
++      //
++      // Invariants:
++      //   1. for x in [ *, less[ : x == pivot1
++      //   2. for x in [less, k[ : pivot1 < x && x < pivot2
++      //   3. for x in ]great, * ] : x == pivot2
++      for (int k = less; k <= great; k++) {
++        var ak = a[k];
++        int comp_pivot1 = compare(ak, pivot1);
++        if (comp_pivot1 == 0) {
++          if (k != less) {
++            a[k] = a[less];
++            a[less] = ak;
++          }
++          less++;
++        } else {
++          int comp_pivot2 = compare(ak, pivot2);
++          if (comp_pivot2 == 0) {
++            while (true) {
++              int comp = compare(a[great], pivot2);
++              if (comp == 0) {
++                great--;
++                if (great < k) break;
++                // This is the only location inside the loop where a new
++                // iteration is started.
++                continue;
++              } else {
++                // a[great] < pivot2.
++                comp = compare(a[great], pivot1);
++                if (comp < 0) {
++                  // Triple exchange.
++                  a[k] = a[less];
++                  a[less++] = a[great];
++                  a[great--] = ak;
++                } else {
++                  // a[great] == pivot1.
++                  a[k] = a[great];
++                  a[great--] = ak;
++                }
++                break;
++              }
++            }
++          }
++        }
++      }
++      // The second partition has now been cleared of pivot elements and looks
++      // as follows:
++      // [  *  |  > pivot1 && < pivot2  | * ]
++      //        ^                      ^
++      //       less                  great
++      // Sort the second partition using recursive descent.
++      _doSortTypedDouble(a, less, great, compare);
++    } else {
++      // The second partition looks as follows:
++      // [  *  |  >= pivot1 && <= pivot2  | * ]
++      //        ^                        ^
++      //       less                    great
++      // Simply sort it by recursive descent.
++      _doSortTypedDouble(a, less, great, compare);
++    }
++  }
+ }

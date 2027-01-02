@@ -1,0 +1,41 @@
+top: 94:8  /* */ (1
+top getter: 97:9  /* */ (1
+generic: 100:8  /* */ <i
+local: 103:6  /* */ (1
+local function: 106:5 named /* 
+promoted: 109:21  /* */ (1
+field: 112:15 (1);
+getter: 115:23 (1);
+null aware: 118:24 (1);
+inside: 13:13 (1);
+inside2: 16:18 (1);
+inside3: 19:13 (1);
+inside4: 25:19 (1);
+inside5: 28:19 (1);
+dynamic: 126:7 f /* */ (
+dynamic itself: 130:6  /* */ (1
+record: 133:16 (1);
+record named: 136:15 (1);
+callable: 139:6  /* */ (1
+callable field: 142:25 (1);
+bound: 60:13 (1);
+index: 146:16 (1);
+index blanks: 149:23 (1);
+call: 152:21 () /* */ 
+call 2: 155:9 call /* *
+parenthesized: 158:15 (1);
+bang: 161:14 (1);
+bang blanks: 164:21 (1);
+cascade: 167:16 (1);
+cascade index: 170:18 (1);
+unnamed: 37:1   }
+unnamed getter: 39:19 1, /* */ 
+extension getter: 175:7 ig /* */ 
+extension getter inside: 48:7  /* */ (1
+extension explicit: 179:12  /* */ (1
+extension set: 182:7 w = 1;
+extension get: 185:7 r;
+extension compound: 188:7 r.isEven;
+function expression: 66:6 ();
+static: 194:8  /* */ (1
+setter call: 197:11 (1);

@@ -1,0 +1,141 @@
+diff --git a/crates/emit_js/src/lib.rs b/crates/emit_js/src/lib.rs
+index 54161ba8c2b9e62aa4a73a4c4c1b8ededd373115..4601951392682b2f2c6d574c32db8dd8cc61a5f6 100644
+--- a/crates/emit_js/src/lib.rs
++++ b/crates/emit_js/src/lib.rs
+@@ -1485,6 +1485,15 @@ pub fn require_supported_sdk(sdk: &dartforge_elements::sdk::SdkLayout) -> Result
+ /// assert_eq!(dartforge_emit_js::patch_dart_sdk("a;\r\nb;\r\n"), "a;\nb;\n");
+ /// ```
+ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
++    corrected_dart_sdk(text, &mut Vec::new())
++}
++
++/// [`patch_dart_sdk`]. `missed` gets the texts that `text` does not have: those of
++/// the other version of the SDK.
++fn corrected_dart_sdk<'a>(
++    text: &'a str,
++    missed: &mut Vec<&'static str>,
++) -> std::borrow::Cow<'a, str> {
+     const EDITS: &[(&str, &str)] = &[
+         (
+             r#"genericContext[$add]("T" + dart.strSafe(offset + i));"#,
+@@ -1730,6 +1739,18 @@ dart._lateTearoff = function _lateTearoff(context, immediateMethodTargetOrLabel,
+       if (completer != null) completer.isSync = true;
+       throw e;
+     }
++"#,
++        ),
++        // The same in the text of 3.14.
++        (
++            r#"    object.then(T$.dynamic(), thenCallback, {onError: errorCallback});
++"#,
++            r#"    try {
++      object.then(T$.dynamic(), dart.fn(value => thenCallback(value), dart_rti.evalInInstance(object, "@(Future.T)")), {onError: errorCallback});
++    } catch (e) {
++      if (completer != null) completer.isSync = true;
++      throw e;
++    }
+ "#,
+         ),
+         (
+@@ -1807,12 +1828,14 @@ fn replace_each<'t>(
+     for (old, new) in edits {
+         if out.contains(old) {
+             out = std::borrow::Cow::Owned(out.replacen(old, new, 1));
+-        } else if old.contains("$]") {
+-            // DDC 3.14 writes some private names without the `$` at the end.
+-            let (old, new) = (old.replace("$]", "]"), new.replace("$]", "]"));
+-            if out.contains(&old) {
+-                out = std::borrow::Cow::Owned(out.replacen(&old, &new, 1));
+-            }
++            continue;
++        }
++        // DDC 3.14 writes some private names without the `$` at the end.
++        let short = old.replace("$]", "]");
++        if short != *old && out.contains(&short) {
++            out = std::borrow::Cow::Owned(out.replacen(&short, &new.replace("$]", "]"), 1));
++        } else {
++            missed.push(old);
+         }
+     }
+     out
+@@ -1889,6 +1912,56 @@ pub fn dart_sdk_js_for(sdk_lib: Option<&std::path::Path>) -> Result<std::path::P
+ 
+ #[cfg(test)]
+ mod dart_sdk_js_tests {
++    /// Every correction finds its text in the `dart_sdk.js` at `path`, except those
++    /// written for the other version, which have `others`: one that does not is left
++    /// out without a word, and the defect comes back.
++    fn check_the_corrections(path: &std::path::Path, others: &[&str]) {
++        let Ok(text) = std::fs::read_to_string(path) else {
++            eprintln!("{} does not exist; test skipped", path.display());
++            return;
++        };
++        let mut missed = Vec::new();
++        super::corrected_dart_sdk(&text, &mut missed);
++        assert_eq!(missed.len(), others.len(), "{missed:#?}");
++        for (missed, other) in missed.iter().zip(others) {
++            assert!(missed.contains(other), "{other}: {missed}");
++        }
++    }
++
++    #[test]
++    fn the_corrections_find_their_text_in_3_6() {
++        check_the_corrections(
++            &super::default_dart_sdk_js(),
++            &[
++                "dart.tearoff = function tearoff(",
++                "if (f == null || dart.test(f._boundObject[",
++                "originalFn._boundName === otherFn._boundName",
++                "let boundName = this._boundName;",
++                "[_as](value$);\n    let map = this[_map];",
++                "return T$.LegacyJavaScriptObject()",
++                "args, named, f._boundName || f.name);",
++                "object.then(T$.dynamic(), ",
++            ],
++        );
++    }
++
++    #[test]
++    fn the_corrections_find_their_text_in_3_14() {
++        let Some(lib) = std::env::var_os("DARTFORGE_SDK_LIB_3_14") else {
++            eprintln!("DARTFORGE_SDK_LIB_3_14 not set; test skipped");
++            return;
++        };
++        check_the_corrections(
++            &super::dart_sdk_js_at(&super::dart_sdk_js_name(std::path::Path::new(&lib))),
++            &[
++                "[_as](value);\n    let map = this[_map$];",
++                "        return dart_rti._Universe",
++                "args, named, f.name);",
++                "object.then(dart_rti._Universe.eval(",
++            ],
++        );
++    }
++
+     /// A program is never linked to the runtime of another SDK.
+     #[test]
+     fn each_sdk_has_the_runtime_of_its_version() {
+diff --git a/scripts/check-sdk-3-14.sh b/scripts/check-sdk-3-14.sh
+index 75cdbb0573e82b29e9de8b91ddccde0edb10de42..42ca229b9d86b3c3b74b35235402925291a274a9 100644
+--- a/scripts/check-sdk-3-14.sh
++++ b/scripts/check-sdk-3-14.sh
+@@ -14,6 +14,10 @@ with_3_14() {
+ bad=0
+ case ${1:-} in
+   tests)
++    # The runtime of its own DDC, whose text the corrections of the emitter look for.
++    version=$(cat "$sdk/version")
++    [ -f "runtime/ddc/$version/dart_sdk.js" ] ||
++      pwsh scripts/generate-dart-sdk.ps1 -Sdk "$sdk" -Output "$PWD/runtime/ddc/$version"
+     log=$(mktemp)
+     DARTFORGE_SDK_LIB_3_14=$sdk/lib cargo test --locked --release --no-fail-fast \
+       -p dartforge-emit-js --lib --test rejection -- 3_14 --nocapture > "$log" 2>&1 || bad=1
+@@ -21,7 +25,7 @@ case ${1:-} in
+     # Without the variable these tests pass and check nothing.
+     if grep 'test skipped' "$log"; then bad=1; fi
+     ran=$(grep -c '^test .*3_14' "$log" || true)
+-    [ "$ran" -ge 3 ] || { echo "::error::$ran tests of 3.14 ran"; bad=1; }
++    [ "$ran" -ge 4 ] || { echo "::error::$ran tests of 3.14 ran"; bad=1; }
+     with_3_14 cargo test --locked --release -p dartforge-emit-js --test changed_sdk -- --nocapture || bad=1
+     ;;
+   corpus)

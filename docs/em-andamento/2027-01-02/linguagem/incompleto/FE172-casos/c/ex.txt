@@ -1,0 +1,16 @@
+enum A { a; const A(); final Object? x = true ? 1 : A.f(); static int f() => 1; } void main() {}
+class A { const A(); final Object? x = true ? 1 : A.f(); static int f() => 1; } void main() {}
+enum A { a; const A(); final Object? x = true ? 1 : [1]; } void main() {}
+enum A { a; final Object? x = true ? 1 : [1]; } void main() {}
+enum A { a; final Object? x = true ? 1 : () {}; } void main() {}
+enum A { a; const A(); final Object? x = true ? 1 : () {}; } void main() {}
+enum A { a; final Object? x = true || y > 0; static int y = 1; } void main() {}
+enum A { a; const A(); final Object? x = true || y > 0; static int y = 1; } void main() {}
+enum A { a; final Object? x = () {}; } void main() {}
+enum A { a; final Object? x = false ? 1 : [1]; } void main() {}
+enum A { a; final Object? x = [if (false) A.f()]; static int f() => 1; } void main() {}
+enum A { a; final Object? x = B(); } class B { const B(); } void main() {}
+enum A { a; final Object? x = (1, [2]); } void main() {}
+enum A { a; final Object? x = 'a${A.f()}'; static int f() => 1; } void main() {}
+enum A { a; final Object? x = A.z; static final z = 1; } void main() {}
+enum A { a; final Object? x = (z = 2); static int z = 1; } void main() {}

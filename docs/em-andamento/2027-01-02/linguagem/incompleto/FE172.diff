@@ -1,0 +1,831 @@
+diff --git a/crates/elements/src/model.rs b/crates/elements/src/model.rs
+index 2d59b503d..72349f5da 100644
+--- a/crates/elements/src/model.rs
++++ b/crates/elements/src/model.rs
+@@ -1101,6 +1101,13 @@ impl Program {
+     pub fn public(&self, f: FunctionElementId) -> FunctionElementId {
+         self.function(f).public_declaration.unwrap_or(f)
+     }
++    /// The class or the enum `k` declares, or got, a constructor that is no factory. An
++    /// enum that writes none has one that is not in the model, `const` and without
++    /// parameters (`buildEnumSyntheticConstructors` of the front end).
++    pub fn has_generative_constructor(&self, k: ClassId) -> bool {
++        let constructors = &self.class(k).constructors;
++        constructors.values().any(|&f| !self.function(f).factory)
++    }
+     pub fn variable(&self, id: VariableId) -> &VariableElement {
+         &self.variables[id.0 as usize]
+     }
+diff --git a/crates/emit_js/tests/rejection/cfe_3_14_5.txt b/crates/emit_js/tests/rejection/cfe_3_14_5.txt
+index 4baf0d838..a4128d0e6 100644
+--- a/crates/emit_js/tests/rejection/cfe_3_14_5.txt
++++ b/crates/emit_js/tests/rejection/cfe_3_14_5.txt
+@@ -161,3 +161,17 @@ extension type Zx09<T>(int i) { factory Zx09.f([Object? o = E<Q<T>>]) { print(o)
+ enum Cx11<T> { a<int>(); const Cx11(); factory Cx11.f([Object? o = E<Q<T>>]) { print(o); return a as Cx11<T>; } }
+ class Cx12<T> { Cx12.x(); factory Cx12.f([Object? o = E<Q<T>>]) { print(o); return Cx12.x(); } }
+ void main() {}
++=== refused 1
++enum A { a; const A(); final Object? x = true ? 1 : A.f(); static int f() => 1; } void main() {}
++=== refused 1
++enum A { a; const A(); final Object? x = true ? 1 : [1]; } void main() {}
++=== refused 1
++enum A { a; const A(); final Object? x = true ? 1 : () {}; } void main() {}
++=== refused 1
++enum A { a; const A(); final Object? x = true || y > 0; static int y = 1; } void main() {}
++=== refused 1
++enum A { a; const A(); final Object? x = X(1); } extension type const X(int i) {} void main() {}
++=== refused 1
++enum A { a; const A(); final Object? x = bool.fromEnvironment('x'); } void main() {}
++=== refused 1
++enum A { a; const A(); final Object? x = 1 ?? A.f(); static int f() => 1; } void main() {}
+diff --git a/crates/emit_js/tests/rejection/cfe_3_6_2.txt b/crates/emit_js/tests/rejection/cfe_3_6_2.txt
+index b62a3f4a4..be3ef0a63 100644
+--- a/crates/emit_js/tests/rejection/cfe_3_6_2.txt
++++ b/crates/emit_js/tests/rejection/cfe_3_6_2.txt
+@@ -11921,3 +11921,92 @@ void main() {}
+ class E<X> { const E(); } typedef Q<X> = int;
+ class Ck18<T> { Object? m<U>([Object? o = E<Q<U>>]) => o; }
+ void main() {}
++=== refused 1
++enum A { a; final int x = 1 ~/ 0; } void main() {}
++=== refused 1
++enum A { a; final Object x = [1]; } void main() {}
++=== refused 1
++enum A { a; final Object x = (A.a, 1); } void main() {}
++=== refused 1
++enum A { a, b; final Object x = A.b; } void main() {}
++=== refused 1
++enum A<T> { a<int>(), b<String>(); final T x = 1 as dynamic; } void main() {}
++=== refused 1
++enum A<T> { a<int>(); final T x = 1 as dynamic; final Object? y = <T>[] is List; } void main() {}
++=== refused 1
++enum A { a; factory A.n() => a; final int x = 1 ~/ 0; } void main() {}
++=== refused 1
++enum A { a; final x = A.values; } void main() {}
++=== refused 2
++int y = 1;
++enum A { a; final int x = y; } void main() {}
++=== refused 1
++enum A { a; final int x = 1 ~/ 0; }
++void main() {}
++final z = A.a;
++=== refused 1
++enum A { a, b; final int x = 1; static const c = {a, a}; } void main() {}
++=== refused 1
++enum A { a.new(); final Object x = [1]; } void main() {}
++=== accepted
++enum A<T> { a<int>(); final Object? v = B<Q<T>>; } class B<X> {} typedef Q<X> = List<X>; void main() {}
++=== accepted
++enum A { a, b; final int x = 1; static const c = {a: 1, b: 2}; } void main() {}
++=== accepted
++enum A { a; static final int x = 1 ~/ 0; final y = const [1]; final z = 1 + 2; } void main() {}
++=== accepted
++enum A<T extends num> { a<int>(), b<double>(); final T? x = null; final Type y = T; final bool z = 1 is T; } void main() {}
++=== refused 1
++class A { const A(); final Object? x = true ? 1 : A.f(); static int f() => 1; } void main() {}
++=== refused 1
++enum A { a; final Object? x = () {}; } void main() {}
++=== refused 1
++enum A { a; final Object? x = false ? 1 : [1]; } void main() {}
++=== refused 1
++enum A { a; final Object? x = [if (false) A.f()]; static int f() => 1; } void main() {}
++=== refused 1
++enum A { a; final Object? x = B(); } class B { const B(); } void main() {}
++=== refused 1
++enum A { a; final Object? x = (1, [2]); } void main() {}
++=== refused 1
++enum A { a; final Object? x = 'a${A.f()}'; static int f() => 1; } void main() {}
++=== refused 1
++enum A { a; final Object? x = A.z; static final z = 1; } void main() {}
++=== refused 1
++enum A { a; final Object? x = (z = 2); static int z = 1; } void main() {}
++=== accepted
++enum A { a; const A(); final Object? x = true ? 1 : A.f(); static int f() => 1; } void main() {}
++=== accepted
++enum A { a; const A(); final Object? x = true ? 1 : [1]; } void main() {}
++=== accepted
++enum A { a; final Object? x = true ? 1 : [1]; } void main() {}
++=== accepted
++enum A { a; final Object? x = true ? 1 : () {}; } void main() {}
++=== accepted
++enum A { a; const A(); final Object? x = true ? 1 : () {}; } void main() {}
++=== accepted
++enum A { a; final Object? x = true || y > 0; static int y = 1; } void main() {}
++=== accepted
++enum A { a; const A(); final Object? x = true || y > 0; static int y = 1; } void main() {}
++=== refused 1
++enum A { a; final Object? x = [X(1)]; } extension type const X(int i) {} void main() {}
++=== refused 1
++enum A { a; final Object? x = const [1] as List<String>; } void main() {}
++=== refused 1
++enum A { a; final Object? x = 'a'.length; final y = 'a'.isEmpty; } void main() {}
++=== accepted
++enum A { a; final Object? x = bool.fromEnvironment('x'); } void main() {}
++=== accepted
++enum A { a; final Object? x = X(1); } extension type const X(int i) {} void main() {}
++=== accepted
++enum A { a; const A(); final Object? x = X(1); } extension type const X(int i) {} void main() {}
++=== accepted
++enum A { a; const A(); final Object? x = bool.fromEnvironment('x'); } void main() {}
++=== accepted
++enum A { a; final Object? x = false && B() == 1; } class B { const B(); } void main() {}
++=== accepted
++enum A { a; final Object? x = 1 ?? A.f(); static int f() => 1; } void main() {}
++=== accepted
++enum A { a; final Object? x = identical(1, 1); } void main() {}
++=== accepted
++enum A { a; const A(); final Object? x = 1 ?? A.f(); static int f() => 1; } void main() {}
+diff --git a/crates/emit_js/tests/rejection/newer_syntax_3_14_5.txt b/crates/emit_js/tests/rejection/newer_syntax_3_14_5.txt
+index 6ac738c66..550939368 100644
+--- a/crates/emit_js/tests/rejection/newer_syntax_3_14_5.txt
++++ b/crates/emit_js/tests/rejection/newer_syntax_3_14_5.txt
+@@ -114,3 +114,23 @@ class Cy11<T>(final Object? a) { final Object? v; this : v = const <Q<T>>[]; }
+ class Cy12<T>(final Object? a) { final Object? v = (([Object? o = const <Q<T>>[]]) => o)(); }
+ class Cy13<T>(final Object? a) { this { print(const <Q<T>>[]); } }
+ void main() {}
++=== refused 1
++class const A(int x) { this : assert(x > 0); final Object? v = [x]; } void main() {}
++=== refused 1
++enum A(final int x) { a(1); final Object? v = [x]; } void main() {}
++=== refused 1
++enum A(final int x) { a(0); final Object? v = 1 ~/ x; } void main() {}
++=== refused 1
++enum A<T>(final int x) { a<String>(0); final Object? v = 1 as T; } void main() {}
++=== refused 1
++enum A(final int x) { a(1); final Object? v = true ? 1 : A.f(); static int f() => 1; } void main() {}
++=== accepted
++class const A(int x) { this : assert(x > 0); final Object? v = x + 1; } void main() {}
++=== accepted
++enum A(final int x) { a(1); final Object? v = x + 1; } void main() {}
++=== accepted
++enum A<T>(final int x) { a<int>(0); final Object? v = T; } void main() {}
++=== accepted
++enum A(final List<int> x, [final Object y = const []]) { a([]); final Object? v = y; } void main() {}
++=== accepted
++class const A(int x) { final Object? v = (x,); } void main() {}
+diff --git a/crates/types/src/const_eval/cycles.rs b/crates/types/src/const_eval/cycles.rs
+index 4609476ef..4e1bcc978 100644
+--- a/crates/types/src/const_eval/cycles.rs
++++ b/crates/types/src/const_eval/cycles.rs
+@@ -322,15 +322,20 @@ impl<'a> G<'_, 'a> {
+             }
+             let mut deps = Vec::new();
+             if let Some(k) = var.class {
+-                let the_key = cst
+-                    .constructor
+-                    .map(|n| n.sym)
+-                    .or_else(|| m.interner.lookup(""));
+-                if let Some(g) =
+-                    the_key.and_then(|c| program.class(k).constructors.get(&c).copied())
+-                    && program.function(program.public(g)).const_
+-                {
+-                    deps.push(Target::Ctor(g));
++                // `a.new()` names the unnamed constructor.
++                let written =
++                    (cst.constructor.map(|n| n.sym)).filter(|&n| m.interner.resolve(n) != "new");
++                let the_key = written.or_else(|| m.interner.lookup(""));
++                match the_key.and_then(|c| program.class(k).constructors.get(&c).copied()) {
++                    Some(g) if program.function(program.public(g)).const_ => {
++                        deps.push(Target::Ctor(g));
++                    }
++                    // The constructor that is not written is no node of its own: what it
++                    // depends on are the fields.
++                    None if written.is_none() && !program.has_generative_constructor(k) => {
++                        deps.extend(initialized_fields(m, k));
++                    }
++                    _ => {}
+                 }
+             }
+             if let Some(args) = &cst.arguments {
+@@ -343,7 +348,10 @@ impl<'a> G<'_, 'a> {
+             return deps;
+         }
+         match the_initializer(m, v) {
+-            Some((unit, init)) => self.references(unit, |p| p.expr(init, var.const_)),
++            Some((unit, init)) => {
++                let in_const = m.stored_as_constant(v);
++                self.references(unit, |p| p.expr(init, in_const))
++            }
+             None => Vec::new(),
+         }
+     }
+@@ -453,13 +461,7 @@ impl<'a> G<'_, 'a> {
+                 deps.push(Target::Ctor(g));
+             }
+         }
+-        // Every `final`/`const` instance field with an initializer.
+-        for &v in program.class(cls).fields.iter() {
+-            let var = program.variable(v);
+-            if (var.final_ || var.const_) && !var.static_ && the_initializer(m, v).is_some() {
+-                deps.push(Target::Var(v));
+-            }
+-        }
++        deps.extend(initialized_fields(m, cls));
+         // All the parameters.
+         if let Some((unit, k)) = no {
+             for p in k.parameters.iter() {
+@@ -472,6 +474,16 @@ impl<'a> G<'_, 'a> {
+     }
+ }
+ 
++/// Every `final`/`const` instance field of `k` with an initializer.
++fn initialized_fields(m: &Engine<'_>, k: ClassId) -> Vec<Target> {
++    let of_object = |&v: &VariableId| {
++        let var = m.program.variable(v);
++        (var.final_ || var.const_) && !var.static_ && the_initializer(m, v).is_some()
++    };
++    let fields = m.program.class(k).fields.iter().copied();
++    fields.filter(of_object).map(Target::Var).collect()
++}
++
+ /// The constructor that factory `k` redirects to (`= C.the_name`).
+ fn redirection_target(
+     m: &Engine<'_>,
+diff --git a/crates/types/src/const_eval/evaluation.rs b/crates/types/src/const_eval/evaluation.rs
+index 821b70dec..fd89904f3 100644
+--- a/crates/types/src/const_eval/evaluation.rs
++++ b/crates/types/src/const_eval/evaluation.rs
+@@ -182,8 +182,9 @@ pub struct Ctx {
+     /// The visitor's reporter is the `ConstantVerifier`'s (and not one that
+     /// discards): the errors of `_valueOf` come out.
+     pub report: bool,
+-    /// The operand of a relational pattern or the key of a map pattern: for a compiler,
+-    /// what is not evaluated in it may be any expression.
++    /// The operand of a relational pattern, the key of a map pattern or a field of
++    /// [`Engine::fields_of_any_form`]: for a compiler, what is not evaluated in it may be
++    /// any expression.
+     pub of_pattern: bool,
+ }
+ 
+@@ -4640,6 +4641,33 @@ impl<'a> Engine<'a> {
+         self.vars.insert(v, VarState::Ready(value));
+     }
+ 
++    /// The initializer of `v` is in a constant context. The analyzer keeps the one of a
++    /// field of a constant object apart, in a context of its own
++    /// (`ConstantContextForExpressionImpl`, `summary2/detach_nodes.dart`), so `[1]` is a
++    /// constant there; for a compiler it is not.
++    pub(super) fn stored_as_constant(&self, v: VariableId) -> bool {
++        let var = self.program.variable(v);
++        let of_object = matches!(var.node, VariableRef::Field { .. }) && !var.static_;
++        var.const_ || of_object && !self.table.for_compile
++    }
++
++    /// A compiler looks only at the value of the instance fields of `k`, an enum: the text
++    /// is that of a constant only since the SDK 3.14, and with a constructor written.
++    pub(super) fn fields_of_any_form(&self, k: ClassId) -> bool {
++        let since_3_14 = dartforge_frontend::LanguageVersion::DART_3_14;
++        self.table.for_compile
++            && self.program.class(k).kind == ClassKind::Enum
++            && !(self.program.platform_since(since_3_14)
++                && self.program.has_generative_constructor(k))
++    }
++
++    /// The initializer of `v` is one of [`Self::fields_of_any_form`].
++    fn of_any_form(&self, v: VariableId) -> bool {
++        let var = self.program.variable(v);
++        let of_object = matches!(var.node, VariableRef::Field { .. }) && !var.static_;
++        of_object && var.class.is_some_and(|k| self.fields_of_any_form(k))
++    }
++
+     /// [`Self::variable_value`], without a look at the cycles of a replay.
+     pub(super) fn value_of_variable(&mut self, v: VariableId) -> Option<Constant> {
+         match self.vars.get(&v) {
+@@ -4753,11 +4781,15 @@ impl<'a> Engine<'a> {
+         }
+         self.vars.insert(v, VarState::InProgress);
+         self.vars_stack.push(v);
+-        let cx = Ctx::simple(unit_id, lib);
++        let cx = Ctx {
++            of_pattern: self.of_any_form(v),
++            ..Ctx::simple(unit_id, lib)
++        };
+         let const_ = self.program.variable(v).const_;
++        let in_const = self.stored_as_constant(v);
+         let saved = std::mem::take(&mut self.creation_args);
+         let unknown_values = self.unknown_values;
+-        let mut r = self.evaluate(&cx, init, const_);
++        let mut r = self.evaluate(&cx, init, in_const);
+         if const_ {
+             self.unknown_values = unknown_values;
+         }
+@@ -4962,26 +4994,38 @@ impl<'a> Engine<'a> {
+                         .features
+                         .has(dartforge_frontend::Feature::PrimaryConstructors)
+             };
+-            if let Some(&f) = the_key.and_then(|c| self.program.class(k).constructors.get(&c))
++            let written = the_key.and_then(|c| self.program.class(k).constructors.get(&c));
++            let written = written.copied();
++            let span = Span {
++                start: cst.name.span.start,
++                end: cst.span.end,
++            };
++            let error = ErrorAt { unit, span };
++            let mut object = None;
++            if let Some(f) = written
+                 && !primary_disabled(f)
+             {
+-                let span = Span {
+-                    start: cst.name.span.start,
+-                    end: cst.span.end,
+-                };
+-                let error = ErrorAt { unit, span };
+                 let cx = Ctx::simple(unit, lib);
+                 let empty = CallArguments::Values {
+                     positional: Vec::new(),
+                     named: Vec::new(),
+                 };
+-                let r = match &cst.arguments {
++                object = Some(match &cst.arguments {
+                     Some(a) => {
+                         self.evaluate_call(&cx, error, (f, typ), &CallArguments::Ast(a), None, true)
+                     }
+                     None => self.evaluate_call(&cx, error, (f, typ), &empty, None, true),
+-                };
+-                match r {
++                });
++            } else if written.is_none()
++                && the_key == self.interner.lookup("")
++                && !self.program.has_generative_constructor(k)
++            {
++                let environment = self.enter_implicit_constructor(k);
++                object = Some(self.implicit_enum_object(error, k, typ));
++                self.leave_environment(environment);
++            }
++            if let Some(object) = object {
++                match object {
+                     Constant::Invalid(i) if i.exception => {
+                         let mut n = self.error(unit, span, c::CONST_EVAL_THROWS_EXCEPTION);
+                         n.avoid_report = i.avoid_report;
+@@ -5177,8 +5221,8 @@ impl<'a> Engine<'a> {
+         ))))
+     }
+ 
+-    /// The constant may have any form: the compiler looks only at the value of the operand
+-    /// of a relational pattern and of the key of a map pattern.
++    /// The constant may have any form: the compiler looks only at its value
++    /// ([`Ctx::of_pattern`]).
+     fn any_form(&self, cx: &Ctx) -> bool {
+         cx.of_pattern && self.table.for_compile
+     }
+@@ -5944,6 +5988,198 @@ impl<'a> Engine<'a> {
+         Constant::Value(value)
+     }
+ 
++    /// For the analyzer of the SDK 3.14, the invalid value of a field is an error of who
++    /// creates the object. The one of 3.6.2 creates it without the field.
++    fn reads_invalid_fields(&self) -> bool {
++        let since_3_14 = dartforge_frontend::LanguageVersion::DART_3_14;
++        !self.table.for_compile && self.program.platform_since(since_3_14)
++    }
++
++    /// `_checkFields`: what the `final` fields of `k` with an initializer in the declaration
++    /// give to each object whose type arguments are `types`.
++    fn declared_fields(
++        &mut self,
++        k: ClassId,
++        types: &HashMap<TypeParamId, TypeId>,
++    ) -> DeclaredFields {
++        let mut found = DeclaredFields::default();
++        let invalid_is_error = self.reads_invalid_fields();
++        // The analyzer of the SDK 3.14 has no value apart for a field that may read the
++        // parameters of a primary constructor or, in an enum, the type arguments.
++        let of_each_object = invalid_is_error
++            && (self.has_primary_constructor(k)
++                || self.program.class(k).kind == ClassKind::Enum && !types.is_empty());
++        for v in self.program.class(k).fields.clone() {
++            let var = self.program.variable(v);
++            // A `late` one is an error of its own for a compiler.
++            if !(var.final_ || var.const_) || var.static_ || var.late && self.table.for_compile {
++                continue;
++            }
++            let Some((u, e)) = super::cycles::the_initializer(self, v) else {
++                continue;
++            };
++            let inferred = self.inferred_(u);
++            if of_each_object && inferred {
++                found.with_parameters.push((v, u, e));
++                continue;
++            }
++            let x = match self.variable_value(v) {
++                Some(Constant::Value(x)) => x,
++                // For a compiler it is an error of who creates the object, unless it reads
++                // the parameters of a primary constructor.
++                Some(Constant::Invalid(_)) if self.table.for_compile && inferred => {
++                    found.with_parameters.push((v, u, e));
++                    continue;
++                }
++                Some(Constant::Invalid(i)) if invalid_is_error => {
++                    found.error = Some(i);
++                    return found;
++                }
++                _ => continue,
++            };
++            match self.declared_field(v, (u, e), x, types) {
++                Ok(field) => found.values.push(field),
++                Err(i) => {
++                    found.error = Some(i);
++                    return found;
++                }
++            }
++        }
++        found
++    }
++
++    /// The class or the enum `k` has a primary constructor.
++    fn has_primary_constructor(&self, k: ClassId) -> bool {
++        let Some(d) = self.program.class(k).decl else {
++            return false;
++        };
++        match &self.ast(d.unit).decl(d.decl).kind {
++            ast::DeclKind::Class(x) => x.primary_constructor.is_some(),
++            ast::DeclKind::Enum(x) => x.primary_constructor.is_some(),
++            _ => false,
++        }
++    }
++
++    /// The field `v`, whose initializer is the expression `at`, with the value `x` in an
++    /// object whose type arguments are `types`; the error when its type is another one.
++    fn declared_field(
++        &mut self,
++        v: VariableId,
++        at: (UnitId, ExprId),
++        x: Value,
++        types: &HashMap<TypeParamId, TypeId>,
++    ) -> Result<(Field, Value), Box<Invalid>> {
++        let name = self.program.variable(v).name;
++        let field = &self.outline.variables[v.0 as usize];
++        let declared = (field.declared_type.or(field.inferred)).unwrap_or(self.core.dynamic_);
++        let field_type = match types.is_empty() {
++            true => declared,
++            false => crate::ops::substitute(declared, types, self.table),
++        };
++        if self.matches_type(&x, field_type) {
++            let x = self.expected(x, field_type);
++            return Ok((Field::MemberName(name), x));
++        }
++        let (u, e) = at;
++        let mut i = self.error(u, self.span(u, e), c::CONST_CONSTRUCTOR_FIELD_TYPE_MISMATCH);
++        i.args = vec![
++            self.format(x.ty),
++            self.interner.resolve(name).to_string(),
++            self.format(field_type),
++        ];
++        // `hasTypeParameterReference(field.type)`: the field's declared type, before the
++        // substitution (`final T x` with `C<String>`), makes the mismatch an evaluation
++        // exception, reported as `CONST_EVAL_THROWS_EXCEPTION` at the creation, with the
++        // field's context message.
++        i.exception = self.mentions_parameter(declared);
++        Err(Box::new(i))
++    }
++
++    /// The fields of `rest` in the object that `error` creates, evaluated with the
++    /// parameters `lexical` and the type arguments `types` of its constructor.
++    fn fields_with_parameters(
++        &mut self,
++        error: ErrorAt,
++        lib: LibraryId,
++        rest: Vec<(VariableId, UnitId, ExprId)>,
++        lexical: &HashMap<SymbolId, Value>,
++        types: &HashMap<TypeParamId, TypeId>,
++    ) -> Result<Vec<(Field, Value)>, Box<Invalid>> {
++        let mut fields = Vec::with_capacity(rest.len());
++        if rest.is_empty() {
++            return Ok(fields);
++        }
++        let mut cx = Ctx {
++            unit: error.unit,
++            lib,
++            lexical: Some(Rc::new(lexical.clone())),
++            types: Some(Rc::new(types.clone())),
++            report: false,
++            of_pattern: false,
++        };
++        let for_compile = self.table.for_compile;
++        for (v, unit, e) in rest {
++            if !for_compile && self.not_serializable(unit, e) {
++                let span = self.span(unit, e);
++                return Err(Box::new(self.error(unit, span, c::INVALID_CONSTANT)));
++            }
++            cx.unit = unit;
++            cx.of_pattern = self.of_any_form(v);
++            let in_const = self.stored_as_constant(v);
++            let saved = std::mem::take(&mut self.creation_args);
++            let value = self.evaluate(&cx, e, in_const);
++            self.creation_args = saved;
++            let field = match value {
++                Constant::Value(x) => self.declared_field(v, (unit, e), x, types),
++                Constant::Invalid(i) => Err(i),
++            };
++            match field {
++                Ok(field) => fields.push(field),
++                Err(_) if for_compile => {
++                    let code = c::CONST_EVAL_THROWS_EXCEPTION;
++                    return Err(Box::new(self.error(error.unit, error.span, code)));
++                }
++                Err(i) => return Err(i),
++            }
++        }
++        Ok(fields)
++    }
++
++    /// The object of a constant of the enum `k`, of type `typ`, by the constructor that an
++    /// enum without a generative one has.
++    fn implicit_enum_object(&mut self, error: ErrorAt, k: ClassId, typ: TypeId) -> R {
++        let program = self.program;
++        // One of its fields is made of a constant of the enum: the cycle goes through the
++        // constructor, and its objects are not known ([`super::cycles`]).
++        let fields = &program.class(k).fields;
++        if (fields.iter()).any(|v| self.graph.variables_in_cycle.contains(v)) {
++            return Constant::Value(self.unknown(typ));
++        }
++        let parameters = self.outline.classes.get(k.0 as usize);
++        let types: HashMap<TypeParamId, TypeId> = match (parameters, self.table.get(typ)) {
++            (Some(d), Type::Interface { args, .. }) if d.type_params.len() == args.len() => {
++                (d.type_params.iter().copied())
++                    .zip(args.iter().copied())
++                    .collect()
++            }
++            _ => HashMap::new(),
++        };
++        let mut declared = self.declared_fields(k, &types);
++        if let Some(i) = declared.error {
++            return Constant::Invalid(i);
++        }
++        let (lib, rest) = (program.class(k).library, declared.with_parameters);
++        match self.fields_with_parameters(error, lib, rest, &HashMap::new(), &types) {
++            Ok(rest) => declared.values.extend(rest),
++            Err(i) => return Constant::Invalid(i),
++        }
++        let state = InstanceState::Generic {
++            fields: Rc::new(declared.values),
++            unknown: false,
++        };
++        Constant::Value(Value::new(typ, state))
++    }
++
+     /// `evaluateGenerativeConstructorCall`.
+     #[allow(clippy::too_many_arguments)]
+     fn call_generator(
+@@ -5980,6 +6216,12 @@ impl<'a> Engine<'a> {
+                 types_map.insert(*p, *a);
+             }
+         }
++        let mut declared = self.declared_fields(k, &types_map);
++        // The analyzer of the SDK 3.14 looks at the parameters before the fields.
++        let parameters_first = self.reads_invalid_fields();
++        if !parameters_first && let Some(i) = declared.error.take() {
++            return Constant::Invalid(i);
++        }
+         let subst = |m: &mut Engine<'_>, t: TypeId| -> TypeId {
+             if types_map.is_empty() {
+                 t
+@@ -5987,76 +6229,21 @@ impl<'a> Engine<'a> {
+                 crate::ops::substitute(t, &types_map, m.table)
+             }
+         };
+-        let mut the_fields: Vec<(Field, Value)> = Vec::new();
+-        let mut with_parameters: Vec<(VariableId, UnitId, ExprId)> = Vec::new();
+-        // `_checkFields`: `final` fields with an initializer in the declaration.
+-        let fields = self.program.class(k).fields.clone();
+-        for v in fields {
+-            let var = self.program.variable(v);
+-            if !(var.final_ || var.const_) || var.static_ || var.late {
+-                continue;
+-            }
+-            let has_init = match var.node {
+-                VariableRef::Field {
+-                    unit,
+-                    member,
+-                    index,
+-                } => match &self.ast(unit).member(member).kind {
+-                    ast::MemberKind::Field(l) => l
+-                        .variables
+-                        .get(index)
+-                        .and_then(|x| x.initializer)
+-                        .map(|x| (unit, x)),
+-                    _ => None,
+-                },
+-                _ => None,
+-            };
+-            let Some((fu, fx)) = has_init else { continue };
+-            let x = match self.variable_value(v) {
+-                Some(Constant::Value(x)) => x,
+-                // For a compiler it is an error of who creates the object, unless it reads
+-                // the parameters of a primary constructor.
+-                Some(Constant::Invalid(_)) if self.table.for_compile && self.inferred_(fu) => {
+-                    with_parameters.push((v, fu, fx));
+-                    continue;
+-                }
+-                _ => continue,
+-            };
+-            let declared = self.outline.variables[v.0 as usize]
+-                .declared_type
+-                .or(self.outline.variables[v.0 as usize].inferred)
+-                .unwrap_or(self.core.dynamic_);
+-            let field_type = subst(self, declared);
+-            if !self.matches_type(&x, field_type) {
+-                // `hasTypeParameterReference(field.type)`: the field's declared type,
+-                // before the substitution (`final T x` with `C<String>`), makes the
+-                // mismatch an evaluation exception, reported as
+-                // `CONST_EVAL_THROWS_EXCEPTION` at the creation, with the field's
+-                // context message.
+-                let exception = self.mentions_parameter(declared);
+-                let (eu, es) = if fu == error.unit || true {
+-                    (fu, self.span(fu, fx))
+-                } else {
+-                    (error.unit, error.span)
+-                };
+-                let mut i = self.error(eu, es, c::CONST_CONSTRUCTOR_FIELD_TYPE_MISMATCH);
+-                i.args = vec![
+-                    self.format(x.ty),
+-                    self.interner.resolve(var.name).to_string(),
+-                    self.format(field_type),
+-                ];
+-                i.exception = exception;
+-                return Constant::Invalid(Box::new(i));
+-            }
+-            let x = self.expected(x, field_type);
+-            the_fields.push((Field::MemberName(var.name), x));
+-        }
++        let mut the_fields: Vec<(Field, Value)> = if parameters_first {
++            Vec::new()
++        } else {
++            std::mem::take(&mut declared.values)
++        };
+         // `_checkParameters`.
+         let FunctionRef::Constructor { unit: cu, member } = self.program.function(f).node else {
+-            if !with_parameters.is_empty() {
++            if let Some(i) = declared.error {
++                return Constant::Invalid(i);
++            }
++            if !declared.with_parameters.is_empty() {
+                 let code = c::CONST_EVAL_THROWS_EXCEPTION;
+                 return Constant::Invalid(Box::new(self.error(error.unit, error.span, code)));
+             }
++            the_fields.extend(declared.values);
+             // Synthetic constructor: no parameters or initializers.
+             let g = self.complete_generator(
+                 error,
+@@ -6177,30 +6364,19 @@ impl<'a> Engine<'a> {
+         // The object of a redirecting constructor is made by the other one.
+         let redirects = (ctor.initializers.iter())
+             .any(|init| matches!(init, ast::Initializer::Redirect { .. }));
+-        if redirects {
+-            with_parameters.clear();
+-        }
+-        for (v, unit, e) in with_parameters {
+-            let cx = Ctx {
+-                unit,
+-                lib,
+-                lexical: Some(Rc::new(lexical.clone())),
+-                types: Some(Rc::new(types_map.clone())),
+-                report: false,
+-                of_pattern: false,
+-            };
+-            let field = &self.outline.variables[v.0 as usize];
+-            let field_type = (field.declared_type.or(field.inferred)).unwrap_or(self.core.dynamic_);
+-            let field_type = subst(self, field_type);
+-            match self.evaluate(&cx, e, false) {
+-                Constant::Value(x) if self.matches_type(&x, field_type) => {
+-                    let x = self.expected(x, field_type);
+-                    let name = self.program.variable(v).name;
+-                    the_fields.push((Field::MemberName(name), x));
+-                }
+-                _ => {
+-                    let code = c::CONST_EVAL_THROWS_EXCEPTION;
+-                    return Constant::Invalid(Box::new(self.error(error.unit, error.span, code)));
++        if !redirects {
++            if let Some(i) = declared.error {
++                return Constant::Invalid(i);
++            }
++            let rest = declared.with_parameters;
++            match self.fields_with_parameters(error, lib, rest, &lexical, &types_map) {
++                Ok(rest) => declared.values.extend(rest),
++                Err(i) => return Constant::Invalid(i),
++            }
++            // A field that a parameter already initialized keeps that value.
++            for (field, x) in declared.values {
++                if !(parameters_first && the_fields.iter().any(|(f, _)| *f == field)) {
++                    the_fields.push((field, x));
+                 }
+             }
+         }
+@@ -6712,6 +6888,16 @@ enum CallArguments<'x> {
+     },
+ }
+ 
++/// The fields of an object that have an initializer in the declaration of its class.
++#[derive(Default)]
++struct DeclaredFields {
++    values: Vec<(Field, Value)>,
++    /// The first field with an error; the ones after it are not here.
++    error: Option<Box<Invalid>>,
++    /// The ones to evaluate with the parameters of the constructor.
++    with_parameters: Vec<(VariableId, UnitId, ExprId)>,
++}
++
+ /// The state between the initializers and the super call.
+ struct Generator {
+     ready_engine: Option<Constant>,
+diff --git a/crates/types/src/const_eval/replay.rs b/crates/types/src/const_eval/replay.rs
+index 922f59ce4..ff43eb6a9 100644
+--- a/crates/types/src/const_eval/replay.rs
++++ b/crates/types/src/const_eval/replay.rs
+@@ -452,6 +452,14 @@ impl<'a> Engine<'a> {
+         self.set_environment(new)
+     }
+ 
++    /// [`Self::enter_constructor`] of the one that the enum `k` has without writing it, which
++    /// [`Engine::leave_environment`] leaves.
++    pub(super) fn enter_implicit_constructor(&mut self, k: ClassId) -> Option<Environment> {
++        let names = !self.program.class(k).type_params.is_empty();
++        let new = (self.replay.as_ref()?.environment).new_environment(names, false);
++        self.set_environment(new)
++    }
++
+     /// Goes back to the environment `before`.
+     pub(super) fn leave_environment(&mut self, before: Option<Environment>) {
+         if let (Some(replay), Some(before)) = (&mut self.replay, before) {
+diff --git a/crates/types/src/const_eval/verifier.rs b/crates/types/src/const_eval/verifier.rs
+index 243d97e07..36a90f2f9 100644
+--- a/crates/types/src/const_eval/verifier.rs
++++ b/crates/types/src/const_eval/verifier.rs
+@@ -1351,9 +1351,17 @@ impl Verifier<'_, '_> {
+                 self.report(c::RECURSIVE_CONSTANT_CONSTRUCTOR, span, Vec::new());
+             }
+             self.potentially_constant_initializers(k);
+-            if !k.factory {
+-                let primary = self.is_primary(a, mid, k);
+-                self.field_initializers(a, mid, primary);
++            let at = match primary {
++                true => Some(self.primary_const_keyword(k)),
++                // The fields of a class with a primary constructor are looked at with it.
++                false if !self.m.table.for_compile && Self::with_primary(a, mid) => None,
++                false => self.const_keyword(a, mid),
++            };
++            if !k.factory
++                && let Some(at) = at
++                && let Some(class) = self.class_of(a, mid)
++            {
++                self.field_initializers(a, class, at, primary);
+             }
+         }
+         // The `this : …` part of a `const` extension type's primary constructor
+@@ -1395,20 +1403,17 @@ impl Verifier<'_, '_> {
+         self.class_variables_free = free;
+     }
+ 
+-    /// `_validateFieldInitializers`: instance fields with an initializer that is
+-    /// not constant, reported at the constructor's `const`. With a primary
++    /// `_validateFieldInitializers`: instance fields of `k` with an initializer that is
++    /// not constant, reported at `at`, the constructor's `const`. With a primary
+     /// constructor (3.13.4, `_validatePrimaryFieldInitializers`), an initializer
+     /// that has a node that is not potentially constant (the primary parameters
+     /// count), without evaluating: `final int i = d.length` is not reported here
+     /// (the evaluation error comes from the field), `final int x = fn(p)` is.
+-    fn field_initializers(&mut self, a: &ast::Ast, mid: ast::MemberId, primary: bool) {
+-        let Some(k) = self.class_of(a, mid) else {
+-            return;
+-        };
++    fn field_initializers(&mut self, a: &ast::Ast, k: ClassId, at: Span, primary: bool) {
+         let is_enum = self.m.program.class(k).kind == dartforge_elements::model::ClassKind::Enum;
+-        let Some(the_keyword) = self.const_keyword(a, mid) else {
++        if self.m.fields_of_any_form(k) {
+             return;
+-        };
++        }
+         let members: Vec<ast::MemberId> = self.class_members(a, k);
+         for fm in members {
+             let MemberKind::Field(l) = &a.member(fm).kind else {
+@@ -1438,7 +1443,7 @@ impl Verifier<'_, '_> {
+                     let the_name = self.m.interner.resolve(var.name.sym).to_string();
+                     self.report(
+                         c::CONST_CONSTRUCTOR_WITH_FIELD_INITIALIZED_BY_NON_CONST,
+-                        the_keyword,
++                        at,
+                         vec![the_name],
+                     );
+                 }
+@@ -1479,6 +1484,21 @@ impl Verifier<'_, '_> {
+         }
+     }
+ 
++    /// The `const` of the header that the primary constructor `k` is in, or the name of
++    /// its enum, which needs none (`node.constKeyword ?? node.typeName`).
++    fn primary_const_keyword(&self, k: &ast::Constructor) -> Span {
++        let name = k.class_name.span;
++        let source = &self.m.program.unit(self.unit).source;
++        let header = source.get(..name.start).unwrap_or_default().trim_end();
++        match header.strip_suffix("const") {
++            Some(before) if before.ends_with(char::is_whitespace) => Span {
++                start: before.len(),
++                end: header.len(),
++            },
++            _ => name,
++        }
++    }
++
+     /// The constructor's `const` token.
+     fn const_keyword(&self, a: &ast::Ast, mid: ast::MemberId) -> Option<Span> {
+         let s = a.member(mid).span;

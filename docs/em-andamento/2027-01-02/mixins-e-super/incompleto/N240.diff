@@ -1,0 +1,637 @@
+diff --git a/corpus/native/952_conditional_sums_of_doubles.dart b/corpus/native/952_conditional_sums_of_doubles.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..05947b1636e4e1b20200bd6ab8c1ccca30c18e89
+--- /dev/null
++++ b/corpus/native/952_conditional_sums_of_doubles.dart
+@@ -0,0 +1,210 @@
++// N240: `if (c) s += v` with doubles becomes `s += c ? v : -0.0`. What a sum that
++// does not happen leaves untouched: the sign of a zero, a NaN with its bits, and
++// the value of the variable seen by a closure or by an exception.
++import 'dart:typed_data';
++
++String show(double d) => '$d/${1 / d}';
++
++@pragma('vm:never-inline')
++double sumAbove(List<double> xs, double limit) {
++  var s = 0.0;
++  for (var i = 0; i < xs.length; i++) {
++    final v = xs[i];
++    if (v > limit) s += v;
++  }
++  return s;
++}
++
++@pragma('vm:never-inline')
++double fromNegativeZero(List<double> xs, double limit) {
++  var s = -0.0;
++  for (var i = 0; i < xs.length; i++) {
++    final v = xs[i];
++    if (v > limit) s += v;
++  }
++  return s;
++}
++
++@pragma('vm:never-inline')
++double subtractAbove(List<double> xs, double limit, bool negative) {
++  var s = negative ? -0.0 : 0.0;
++  for (var i = 0; i < xs.length; i++) {
++    final v = xs[i];
++    if (v > limit) s -= v;
++  }
++  return s;
++}
++
++@pragma('vm:never-inline')
++double reversed(List<double> xs, double limit) {
++  var s = 1.0;
++  for (var i = 0; i < xs.length; i++) {
++    final v = xs[i];
++    if (v > limit) s = v - s;
++  }
++  return s;
++}
++
++@pragma('vm:never-inline')
++double between(List<double> xs) {
++  var s = 0.0;
++  for (var i = 0; i < xs.length; i++) {
++    final v = xs[i];
++    if (v case > 0.5 && < 80.5) s += v;
++  }
++  return s;
++}
++
++@pragma('vm:never-inline')
++(double, double, double) threeWays(List<double> xs) {
++  var a = 0.0, b = -0.0, c = 0.0;
++  for (var i = 0; i < xs.length; i++) {
++    final v = xs[i];
++    if (v < 0) {
++      a += v;
++    } else if (v > 10) {
++      b += v;
++    } else {
++      c -= v;
++    }
++  }
++  return (a, b, c);
++}
++
++@pragma('vm:never-inline')
++double twoTerms(List<double> xs, List<double> ys) {
++  var s = -0.0;
++  for (var i = 0; i < xs.length; i++) {
++    final v = xs[i], w = ys[i];
++    if (v > 50) {
++      s += v;
++    } else if (w > 50) {
++      s += w;
++    }
++  }
++  return s;
++}
++
++@pragma('vm:never-inline')
++double doubled(List<double> xs) {
++  var s = 1.0;
++  for (var i = 0; i < xs.length; i++) {
++    if (xs[i] > 3) s += s;
++  }
++  return s;
++}
++
++@pragma('vm:never-inline')
++double switched(List<double> xs) {
++  var s = 0.0;
++  for (var i = 0; i < xs.length; i++) {
++    final v = xs[i];
++    switch (i % 4) {
++      case 0:
++        s += v;
++      case 1:
++        s -= v;
++      case 2:
++        s += v;
++      default:
++    }
++  }
++  return s;
++}
++
++@pragma('vm:never-inline')
++double onceFrom(double s, double v, bool c) {
++  if (c) s += v;
++  return s;
++}
++
++@pragma('vm:never-inline')
++double onceMinus(double s, double v, bool c) {
++  if (c) s -= v;
++  return s;
++}
++
++/// The bits of the sum that starts at the double of `bits`.
++@pragma('vm:never-inline')
++String keepBits(int high, int low, bool c) {
++  final data = ByteData(8)
++    ..setUint32(0, high)
++    ..setUint32(4, low);
++  var s = data.getFloat64(0);
++  for (var i = 0; i < 3; i++) {
++    if (c && i == 1) s += 1.5;
++  }
++  data.setFloat64(0, s);
++  return '${data.getUint32(0).toRadixString(16)} ${data.getUint32(4).toRadixString(16)}';
++}
++
++@pragma('vm:never-inline')
++String seenByClosure(List<double> xs) {
++  var s = 0.0;
++  final seen = <double>[];
++  void look() => seen.add(s);
++  for (final v in xs) {
++    if (v > 1) s += v;
++    look();
++  }
++  return '$seen';
++}
++
++@pragma('vm:never-inline')
++String seenByHandler(List<double> xs, int end) {
++  var s = -0.0;
++  try {
++    for (var i = 0; i < end; i++) {
++      final v = xs[i];
++      if (v > 1) s += v;
++    }
++  } on RangeError {
++    return 'stopped at ${show(s)}';
++  }
++  return show(s);
++}
++
++void main() {
++  const inf = double.infinity, nan = double.nan;
++  final lists = <String, List<double>>{
++    'empty': [],
++    'none': [-1, -2.5, 0, -0.0],
++    'some': [1, 75.25, -3, 60.5, 0.25, 99],
++    'zeros': [0, -0.0, 0, -0.0],
++    'negative zeros': [-0.0, -0.0],
++    'infinities': [inf, 1, -inf, 2],
++    'nan': [1, nan, 60],
++    'rounding': [1e16, 1, 1, -1e16, 0.1, 0.2],
++  };
++  lists.forEach((name, xs) {
++    print('$name:');
++    for (final limit in [0.5, -inf, nan, -1e300]) {
++      print('  $limit ${show(sumAbove(xs, limit))} ${show(fromNegativeZero(xs, limit))}'
++          ' ${show(subtractAbove(xs, limit, false))} ${show(subtractAbove(xs, limit, true))}'
++          ' ${show(reversed(xs, limit))}');
++    }
++    final (a, b, c) = threeWays(xs);
++    print('  ${show(between(xs))} | ${show(a)} ${show(b)} ${show(c)} | '
++        '${show(twoTerms(xs, xs.reversed.toList()))} ${show(doubled(xs))} ${show(switched(xs))}');
++    print('  ${seenByClosure(xs)} ${seenByHandler(xs, xs.length)} ${seenByHandler(xs, xs.length + 1)}');
++  });
++  for (final c in [false, true]) {
++    for (final s in [0.0, -0.0, 1.5, inf, nan]) {
++      for (final v in [0.0, -0.0, -1.5, -inf]) {
++        print('$c $s $v: ${show(onceFrom(s, v, c))} ${show(onceMinus(s, v, c))}');
++      }
++    }
++  }
++  // Zeros, a quiet NaN with a payload, and a signalling one, whose bits only
++  // stay when nothing is added.
++  for (final (high, low) in [(0, 0), (0x80000000, 0), (0x7ff80000, 0x1234), (0x3ff00000, 1)]) {
++    print('${keepBits(high, low, false)} ${keepBits(high, low, true)}');
++  }
++  print(keepBits(0x7ff00000, 0x1234, false));
++  // Many elements: the loop is the one that the optimizer sees.
++  final many = [for (var i = 0; i < 5000; i++) ((i * 37 + 11) % 100) - 20.0];
++  final float = Float64List.fromList(many);
++  for (final xs in [many, float]) {
++    print('${sumAbove(xs, 50.5)} ${between(xs)} ${subtractAbove(xs, 0, true)} ${threeWays(xs)} ${switched(xs)}');
++  }
++}
+diff --git a/crates/emit_native/src/optimize/conditional_sums.rs b/crates/emit_native/src/optimize/conditional_sums.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9e0f940c83d195c156e3d3e37d7e16bc5f5c5fa3
+--- /dev/null
++++ b/crates/emit_native/src/optimize/conditional_sums.rs
+@@ -0,0 +1,241 @@
++//! `if (c) s += v`, with `s` and `v` doubles: the sum leaves the branch.
++//!
++//! LLVM turns that branch into a selection between `s + v` and `s`, and the
++//! chain of a loop that accumulates then has an addition and a selection per
++//! element. Here the phi of `s + v` and `s` becomes a phi of `v` and `-0.0`, and
++//! the addition goes after it: the selection leaves the chain. `s + -0.0` and
++//! `s - 0.0` are `s` for every double, the signed zeros and a quiet NaN included.
++//! A signalling NaN would become quiet, which the program can see through
++//! `ByteData`, so `s` has to come from constants and arithmetic.
++//!
++//! Only a block that holds nothing but the addition is rewritten: that is the one
++//! LLVM runs always. With more in it the branch stays, and an addition after it
++//! would cost where the branch is rarely taken.
++
++use super::operands::{function_types, largest_ids, operand_type, operands, terminator_operands};
++use crate::hir::*;
++use std::collections::{HashMap, HashSet};
++
++/// What one phi becomes.
++struct Sum {
++    block: usize,
++    /// Position of the phi in the block.
++    phi: usize,
++    accumulator: Operand,
++    subtract: bool,
++    terms: Vec<(BlockId, Operand)>,
++    /// The blocks whose only instruction leaves.
++    emptied: Vec<usize>,
++}
++
++/// Rewrites the conditional sums of `f`; how many.
++pub(super) fn rewrite(f: &mut Function) -> usize {
++    if f.debug_info.is_some() {
++        return 0;
++    }
++    // One does not change what another needs: the sum of a block has one use,
++    // and a rewritten phi keeps the id of its value.
++    let sums = find(f);
++    let count = sums.len();
++    if count == 0 {
++        return 0;
++    }
++    let first = largest_ids(f).0;
++    if u32::try_from(count).is_ok_and(|n| first.checked_add(n).is_none()) {
++        return 0;
++    }
++    for (id, sum) in (first + 1..).map(ValueId).zip(sums) {
++        for b in sum.emptied {
++            f.blocks[b].instructions.clear();
++        }
++        let instructions = &mut f.blocks[sum.block].instructions;
++        let result = instructions[sum.phi].0;
++        instructions[sum.phi] = (
++            id,
++            Instruction::Phi {
++                incoming: sum.terms,
++                ty: Type::F64,
++            },
++            Type::F64,
++        );
++        let after = instructions
++            .iter()
++            .position(|(_, i, _)| !matches!(i, Instruction::Phi { .. }))
++            .unwrap_or(instructions.len());
++        let (a, b) = (sum.accumulator, Operand::Val(id));
++        let operation = if sum.subtract {
++            Instruction::FSub(a, b)
++        } else {
++            Instruction::FAdd(a, b)
++        };
++        instructions.insert(after, (result, operation, Type::F64));
++    }
++    count
++}
++
++/// The addition or subtraction that is all that `b` does.
++fn only_sum(b: &BasicBlock) -> Option<(ValueId, &Operand, &Operand, bool)> {
++    let ([(id, i, Type::F64)], Terminator::Branch(_)) = (&b.instructions[..], &b.terminator) else {
++        return None;
++    };
++    match i {
++        Instruction::FAdd(a, b) => Some((*id, a, b, false)),
++        Instruction::FSub(a, b) => Some((*id, a, b, true)),
++        _ => None,
++    }
++}
++
++fn find(f: &Function) -> Vec<Sum> {
++    let sums: HashMap<BlockId, usize> = f
++        .blocks
++        .iter()
++        .enumerate()
++        .filter(|(_, b)| only_sum(b).is_some())
++        .map(|(i, b)| (b.id, i))
++        .collect();
++    if sums.is_empty() {
++        return Vec::new();
++    }
++    let types = function_types(f);
++    let mut definitions = HashMap::new();
++    let mut uses: HashMap<ValueId, usize> = HashMap::new();
++    let mut count = |o: &Operand| {
++        if let Operand::Val(v) = o {
++            *uses.entry(*v).or_default() += 1;
++        }
++    };
++    for (block, b) in f.blocks.iter().enumerate() {
++        for (id, i, _) in &b.instructions {
++            definitions.insert(*id, (block, i));
++            operands(i, &mut count);
++        }
++        terminator_operands(&b.terminator, &mut count);
++    }
++    // The sum of the block `from`, when that is the value it brings to a phi.
++    let sum_of = |from: &BlockId, value: &Operand| {
++        let at = *sums.get(from)?;
++        let (id, a, b, subtract) = only_sum(&f.blocks[at])?;
++        (*value == Operand::Val(id) && uses.get(&id) == Some(&1)).then_some((at, a, b, subtract))
++    };
++    let mut known = HashMap::new();
++    let mut found = Vec::new();
++    for (block, b) in f.blocks.iter().enumerate() {
++        for (phi, (_, i, _)) in b.instructions.iter().enumerate() {
++            let Instruction::Phi {
++                incoming,
++                ty: Type::F64,
++            } = i
++            else {
++                break;
++            };
++            let Some(subtract) = incoming
++                .iter()
++                .find_map(|(from, value)| sum_of(from, value))
++                .map(|(_, _, _, subtract)| subtract)
++            else {
++                continue;
++            };
++            let Some(accumulator @ Operand::Val(s)) = incoming
++                .iter()
++                .find(|(from, value)| sum_of(from, value).is_none())
++                .map(|(_, value)| value)
++            else {
++                continue;
++            };
++            // A value of this very block would be that of the turn before.
++            if definitions.get(s).is_none_or(|(at, _)| *at == block)
++                || !quiet(*s, &definitions, &mut known)
++            {
++                continue;
++            }
++            let mut emptied = Vec::new();
++            let terms: Option<Vec<_>> = incoming
++                .iter()
++                .map(|(from, value)| {
++                    let term = match sum_of(from, value) {
++                        None if value == accumulator => {
++                            Operand::Constant(Constant::Double(if subtract { 0.0 } else { -0.0 }))
++                        }
++                        Some((at, a, b, kind)) if kind == subtract => {
++                            emptied.push(at);
++                            if a == accumulator {
++                                b.clone()
++                            } else if b == accumulator && !subtract {
++                                a.clone()
++                            } else {
++                                return None;
++                            }
++                        }
++                        _ => return None,
++                    };
++                    (operand_type(&term, &types) == Some(Type::F64)).then_some((*from, term))
++                })
++                .collect();
++            if let Some(terms) = terms {
++                found.push(Sum {
++                    block,
++                    phi,
++                    accumulator: accumulator.clone(),
++                    subtract,
++                    terms,
++                    emptied,
++                });
++            }
++        }
++    }
++    found
++}
++
++/// Whether `v` is never a signalling NaN: every value it may have is a constant
++/// number or the result of arithmetic, which is quiet. `known` keeps the answers.
++fn quiet(
++    v: ValueId,
++    definitions: &HashMap<ValueId, (usize, &Instruction)>,
++    known: &mut HashMap<ValueId, bool>,
++) -> bool {
++    let number = |c: &Constant| matches!(c, Constant::Double(d) if !d.is_nan());
++    let mut seen = HashSet::new();
++    let mut pending = vec![v];
++    while let Some(next) = pending.pop() {
++        if known.get(&next) == Some(&true) || !seen.insert(next) {
++            continue;
++        }
++        let mut values = Vec::new();
++        let ok = known.get(&next) != Some(&false)
++            && match definitions.get(&next).map(|(_, i)| *i) {
++                Some(Instruction::Const(c)) => number(c),
++                Some(
++                    Instruction::FAdd(..)
++                    | Instruction::FSub(..)
++                    | Instruction::FMul(..)
++                    | Instruction::FDiv(..)
++                    | Instruction::IntToDouble(_),
++                ) => true,
++                Some(Instruction::FNeg(a)) => {
++                    values.push(a);
++                    true
++                }
++                Some(Instruction::Phi { incoming, .. }) => {
++                    values.extend(incoming.iter().map(|(_, value)| value));
++                    true
++                }
++                _ => false,
++            }
++            && values.into_iter().all(|o| match o {
++                Operand::Val(v) => {
++                    pending.push(*v);
++                    true
++                }
++                Operand::Constant(c) => number(c),
++            });
++        if !ok {
++            known.insert(v, false);
++            return false;
++        }
++    }
++    known.extend(seen.into_iter().map(|v| (v, true)));
++    true
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/crates/emit_native/src/optimize/conditional_sums/tests.rs b/crates/emit_native/src/optimize/conditional_sums/tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9a899fde26f4a57f929a70df07b21602ab2c0663
+--- /dev/null
++++ b/crates/emit_native/src/optimize/conditional_sums/tests.rs
+@@ -0,0 +1,135 @@
++//! Which conditional sums leave their branch, and what they become.
++use super::*;
++
++fn v(n: u32) -> Operand {
++    Operand::Val(ValueId(n))
++}
++
++fn number(d: f64) -> Operand {
++    Operand::Constant(Constant::Double(d))
++}
++
++fn block(id: u32, instructions: Vec<(u32, Instruction, Type)>, to: Terminator) -> BasicBlock {
++    BasicBlock {
++        id: BlockId(id),
++        instructions: instructions
++            .into_iter()
++            .map(|(v, i, t)| (ValueId(v), i, t))
++            .collect(),
++        terminator: to,
++    }
++}
++
++fn phi(incoming: Vec<(u32, Operand)>) -> Instruction {
++    Instruction::Phi {
++        incoming: incoming.into_iter().map(|(b, o)| (BlockId(b), o)).collect(),
++        ty: Type::F64,
++    }
++}
++
++/// `var s = start; while (c) { if (c) s = sum; } return s;`, where the phi of
++/// the loop is 3 (`s`), the sum 4 and the value after the `if` 5. The
++/// parameters are `c` (0), `v` (1) and `start` (2).
++fn accumulating(start: Operand, sum: Instruction) -> Function {
++    let when = |then, other| Terminator::CondBranch {
++        cond: v(0),
++        then_block: BlockId(then),
++        else_block: BlockId(other),
++    };
++    Function {
++        symbol: "f".into(),
++        name: "f".into(),
++        params: vec![
++            (ValueId(0), "c".into(), Type::I1),
++            (ValueId(1), "v".into(), Type::F64),
++            (ValueId(2), "start".into(), Type::F64),
++        ],
++        return_ty: Type::F64,
++        blocks: vec![
++            block(0, vec![], Terminator::Branch(BlockId(1))),
++            block(
++                1,
++                vec![(3, phi(vec![(0, start), (4, v(5))]), Type::F64)],
++                when(2, 5),
++            ),
++            block(2, vec![], when(3, 4)),
++            block(3, vec![(4, sum, Type::F64)], Terminator::Branch(BlockId(4))),
++            block(
++                4,
++                vec![(5, phi(vec![(3, v(4)), (2, v(3))]), Type::F64)],
++                Terminator::Branch(BlockId(1)),
++            ),
++            block(5, vec![], Terminator::Return(Some(v(3)))),
++        ],
++        debug_info: None,
++    }
++}
++
++/// The terms that the phi joins and the operation after it, as text: `==` of
++/// the constants takes the two zeros for one.
++fn joined(f: &Function) -> String {
++    format!("{:?}", f.blocks[4].instructions)
++}
++
++fn expected(other: f64, operation: Instruction) -> String {
++    let join = phi(vec![(3, v(1)), (2, number(other))]);
++    format!(
++        "{:?}",
++        [
++            (ValueId(6), join, Type::F64),
++            (ValueId(5), operation, Type::F64),
++        ]
++    )
++}
++
++#[test]
++fn the_sum_goes_after_the_phi_of_its_term() {
++    for sum in [Instruction::FAdd(v(3), v(1)), Instruction::FAdd(v(1), v(3))] {
++        let mut f = accumulating(number(0.0), sum);
++        assert_eq!(rewrite(&mut f), 1);
++        assert_eq!(joined(&f), expected(-0.0, Instruction::FAdd(v(3), v(6))));
++        assert!(f.blocks[3].instructions.is_empty());
++        assert_eq!(rewrite(&mut f), 0);
++    }
++    let mut f = accumulating(number(-0.0), Instruction::FSub(v(3), v(1)));
++    assert_eq!(rewrite(&mut f), 1);
++    assert_eq!(joined(&f), expected(0.0, Instruction::FSub(v(3), v(6))));
++}
++
++#[test]
++fn a_value_that_may_be_a_signalling_nan_keeps_the_branch() {
++    for start in [v(2), number(f64::NAN)] {
++        let mut f = accumulating(start, Instruction::FAdd(v(3), v(1)));
++        assert_eq!(rewrite(&mut f), 0);
++    }
++}
++
++#[test]
++fn other_shapes_keep_the_branch() {
++    let add = || Instruction::FAdd(v(3), v(1));
++    for other in [
++        // `v - s` and `v + v` do not accumulate in `s`; the product is another neutral.
++        Instruction::FSub(v(1), v(3)),
++        Instruction::FAdd(v(1), v(1)),
++        Instruction::FMul(v(3), v(1)),
++    ] {
++        assert_eq!(rewrite(&mut accumulating(number(0.0), other)), 0);
++    }
++    // More work in the branch.
++    let mut f = accumulating(number(0.0), add());
++    let more = (ValueId(9), Instruction::FMul(v(1), v(1)), Type::F64);
++    f.blocks[3].instructions.insert(0, more);
++    assert_eq!(rewrite(&mut f), 0);
++    // The sum has another use.
++    let mut f = accumulating(number(0.0), add());
++    f.blocks[5].terminator = Terminator::Return(Some(v(4)));
++    assert_eq!(rewrite(&mut f), 0);
++    // The other way brings another value.
++    let mut f = accumulating(number(0.0), add());
++    f.blocks[4].instructions[0].1 = phi(vec![(3, v(4)), (2, v(1))]);
++    assert_eq!(rewrite(&mut f), 0);
++    // The branch brings a value that is not its sum.
++    let mut f = accumulating(number(0.0), add());
++    f.blocks[4].instructions[0].1 = phi(vec![(3, v(1)), (2, v(3))]);
++    assert_eq!(rewrite(&mut f), 0);
++}
+diff --git a/crates/emit_native/src/optimize/mod.rs b/crates/emit_native/src/optimize/mod.rs
+index 4fe09b4431abe71ae631c1210f28cd89475e5323..4ea8c013e7ec659391fc63301fab3ae35cfad44b 100644
+--- a/crates/emit_native/src/optimize/mod.rs
++++ b/crates/emit_native/src/optimize/mod.rs
+@@ -31,6 +31,7 @@ pub(crate) mod stack_need;
+ mod tables;
+ 
+ mod checked_double_roundtrip;
++mod conditional_sums;
+ mod constant_args;
+ mod constant_specialize;
+ pub(crate) mod enum_constants;
+@@ -373,6 +374,8 @@ pub fn optimize(module: &mut Module) {
+             false
+         });
+     }
++    // Last: what it leaves is for LLVM, and no later pass has to keep `-0.0` apart.
++    in_parallel(&mut module.functions, &|f| conditional_sums::rewrite(f) > 0);
+     if module.arc_memory {
+         direct_locals::prune(module);
+         arc::analysis::origins::prune(module);
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index 925d79446958e53cf249f65d0b9308705987b7b1..df1df1887ed7d67df41d74aa83882685ad2ed4f0 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -133,6 +133,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N236 laço com um `switch` no corpo | feito | Desempenho: a prova de que o corpo do laço contado não chama nada recusava todo `switch`, e cada acesso à lista lia de novo o comprimento, a classe e a forma. A prova segue agora o `switch`, comando e expressão, com as variáveis e o `when` de cada caso. Um padrão de constante chama o `==` da constante: as do núcleo e as de enum são aceitas sobre qualquer valor; uma relação continua pedindo um número. Números que podem ser nulos também são aceitos. Constantes `int` já eram comparadas no lugar, e o LLVM faz a tabela. Caso: `corpus/native` 950; teste `a_loop_is_proved_by_what_its_names_resolve_to`. |
+ | N237 `case` com texto constante | feito | Desempenho: `case 'texto'` ia pelo `==` geral de dois objetos. Usa agora a comparação da expressão `s == 'texto'`: identidade, comprimento, hash e só então as unidades, lidas de oito em oito bytes. Um laço sobre uma lista de textos cujo corpo só os compara entra na versão rápida. Caso: `corpus/native` 951. |
+ | N245 padrão sobre valor promovido a número | feito | Desempenho: em `case int v && > 5` sobre um `Object?`, o valor de `> 5` já é um `int`, mas continuava na caixa, e o operador era achado por despacho dinâmico. O valor sai agora da caixa quando o tipo casado do padrão, que a inferência registra com a promoção, é `int` ou `double` e o outro lado é um número. Um `||`, uma constante ou um padrão sem tipo não promove nada, e o operador de uma classe do programa continua a ser chamado. Caso: `corpus/native` 954. |
++| N240 soma condicional de `double` | feito | Desempenho: em `if (c) s += v`, com `s` e `v` do tipo `double`, o LLVM troca o desvio por uma seleção entre `s + v` e `s`, e a cadeia do laço fica com uma soma e uma seleção por elemento. A soma sai agora do desvio, sobre `v` ou `-0.0` (`0.0` na subtração), e a seleção deixa a cadeia. Só quando o desvio não faz mais nada, e só quando `s` vem de constantes e contas: um NaN sinalizador lido de bytes perderia os seus bits na soma com zero. Caso: `corpus/native` 952; testes em `optimize/conditional_sums`. |
+ | N183 atribuição a setter estático de extensão | feito | Queda em programa válido: em `E.x = v`, com `x` setter estático da extensão `E`, o valor ia ao setter sem a conversão para o tipo do parâmetro, e `E.x += 1` era recusado (`read without a static getter`). A atribuição usa agora o mesmo caminho da feita sem o nome da extensão. Caso: `corpus/js` 822. |
+ | N184 `+` com texto à direita | feito | Queda em programa válido: `a + 'x'` com `a` do tipo `dynamic`, ou de uma classe com o seu `operator +`, era tratado como junção de textos pelo tipo do lado direito, e o programa abortava em `dartforge_string_concat`. Decide o tipo da esquerda. Um valor conhecido lido como `dynamic` (`(1 as dynamic) + 'x'`) também ia ao operador sem a conferência do argumento. Casos: `corpus/native` 324 e 823. |
+ | N185 `for` com padrão tinha uma só variável | feito | Resultado errado sem aviso: em `for (var (i, n) = (0, 3); i < n; i++)`, a closure criada no corpo via a variável da última volta, no comando e em literais de coleção. Cada volta ganha as suas variáveis, como no `for` comum. Caso: `corpus/js` 824. |

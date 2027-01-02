@@ -1,0 +1,1588 @@
+diff --git a/corpus/js/727_failing_annotation_in_another_file/main.dart b/corpus/js/727_failing_annotation_in_another_file/main.dart
+new file mode 100644
+index 0000000..f28aece
+--- /dev/null
++++ b/corpus/js/727_failing_annotation_in_another_file/main.dart
+@@ -0,0 +1,10 @@
++// erro-de-compilacao
++// The constructor of an annotation is evaluated as any constant one: this
++// one, of another file, fails with the argument written here.
++import 'marks.dart' as marks;
++
++@marks.Positive(1)
++int counter = 1;
++
++@marks.Positive(0)
++void main() => print(counter);
+diff --git a/corpus/js/727_failing_annotation_in_another_file/marks.dart b/corpus/js/727_failing_annotation_in_another_file/marks.dart
+new file mode 100644
+index 0000000..8306325
+--- /dev/null
++++ b/corpus/js/727_failing_annotation_in_another_file/marks.dart
+@@ -0,0 +1,4 @@
++class Positive {
++  final int value;
++  const Positive(this.value) : assert(value > 0);
++}
+diff --git a/corpus/js/728_annotations_that_are_accepted.dart b/corpus/js/728_annotations_that_are_accepted.dart
+new file mode 100644
+index 0000000..2a9689e
+--- /dev/null
++++ b/corpus/js/728_annotations_that_are_accepted.dart
+@@ -0,0 +1,45 @@
++// Annotations that the front end accepts: valid creations through an alias, of
++// an extension type, of a mixin application and with inferred type arguments,
++// and the ones it does not evaluate, in the parameters of a function type and
++// on a pattern declaration.
++class Positive {
++  final int value;
++  const Positive(this.value) : assert(value > 0);
++}
++
++class Of<T> {
++  final T value;
++  const Of(this.value) : assert(value is! List<String>);
++}
++
++extension type const Id(int value) {
++  const Id.after(int before) : value = before + 1;
++}
++
++mixin Mark {}
++class Marked = Positive with Mark;
++typedef Alias = Positive;
++typedef IdAlias = Id;
++typedef OfList<T> = Of<List<T>>;
++
++@Alias(1)
++@IdAlias(1)
++@IdAlias.after(1)
++@Marked(2)
++@OfList([1])
++@OfList<int>([1])
++@Of(1)
++@Of<Object>('x')
++class Everything<@Positive(1) T> {}
++
++typedef Callback = void Function(@Positive(0) int x);
++typedef void OldCallback(@Positive(0) int x);
++void Function<@Positive(0) T>()? generic;
++void takes(void callback(@Positive(0) int x)) => callback(1);
++
++void main() {
++  @Positive(0)
++  final (a, b) = (1, 2);
++  takes((x) => print([a, b, x]));
++  print([generic, Everything<int>().runtimeType]);
++}
+diff --git a/corpus/js/730_local_constant_annotating_two_variables.dart b/corpus/js/730_local_constant_annotating_two_variables.dart
+new file mode 100644
+index 0000000..0b000ab
+--- /dev/null
++++ b/corpus/js/730_local_constant_annotating_two_variables.dart
+@@ -0,0 +1,22 @@
++// sdk-wrong: UP67, language specification, "Metadata" and "Variables": a declaration of several variables with metadata is an abbreviation of one declaration for each, and a local constant is a valid annotation. The front end crashes when it copies the annotation for the second variable: VM, dart2js and dartdevc, 3.6.2 and 3.14.5.
++class Note {
++  final String text;
++  const Note(this.text);
++}
++
++void main() {
++  const note = Note('x');
++  const text = 'y';
++  @note
++  var a = 1, b = 2;
++  @Note(text)
++  final int c = 3, d = 4;
++  print(a + b + c + d);
++  for (@note var i = 0, j = 2; i < j; i++) {
++    print('$i of $j');
++  }
++  print([for (@Note(text) var i = 0, j = 3; i < j; i++) i * j]);
++  // The variables are still separate ones.
++  a = 10;
++  print('$a $b');
++}
+diff --git a/corpus/js/730_local_constant_annotating_two_variables.expected.txt b/corpus/js/730_local_constant_annotating_two_variables.expected.txt
+new file mode 100644
+index 0000000..1493607
+--- /dev/null
++++ b/corpus/js/730_local_constant_annotating_two_variables.expected.txt
+@@ -0,0 +1,5 @@
++10
++0 of 2
++1 of 2
++[0, 3, 6]
++10 2
+diff --git a/corpus/macros/424_annotated_loop_in_a_function/analysis_options.yaml b/corpus/macros/424_annotated_loop_in_a_function/analysis_options.yaml
+new file mode 100644
+index 0000000..c38912d
+--- /dev/null
++++ b/corpus/macros/424_annotated_loop_in_a_function/analysis_options.yaml
+@@ -0,0 +1,3 @@
++analyzer:
++  enable-experiment:
++    - macros
+diff --git a/corpus/macros/424_annotated_loop_in_a_function/esperado/total.augmentation.dart b/corpus/macros/424_annotated_loop_in_a_function/esperado/total.augmentation.dart
+new file mode 100644
+index 0000000..5e58df9
+--- /dev/null
++++ b/corpus/macros/424_annotated_loop_in_a_function/esperado/total.augmentation.dart
+@@ -0,0 +1,7 @@
++augment library 'package:annotated_loop/total.dart';
++
++import 'dart:core' as prefix0;
++import 'package:annotated_loop/total.dart' as prefix1;
++
++prefix0.int totalTwice(prefix0.int n) => prefix1.total(n) + prefix1.total(n);
++prefix0.List<prefix0.int> evensTwice(prefix0.List<prefix0.int> values) => prefix1.evens(values) + prefix1.evens(values);
+diff --git a/corpus/macros/424_annotated_loop_in_a_function/lib/total.dart b/corpus/macros/424_annotated_loop_in_a_function/lib/total.dart
+new file mode 100644
+index 0000000..f7e85bc
+--- /dev/null
++++ b/corpus/macros/424_annotated_loop_in_a_function/lib/total.dart
+@@ -0,0 +1,33 @@
++import 'twice.dart';
++
++class Note {
++  final String text;
++  const Note(this.text);
++}
++
++// The macro generates a function from each of these, whose loops have annotations.
++@Twice()
++int total(int n) {
++  var sum = 0;
++  for (@Note('index') var i = 0; i <= n; i++) {
++    sum += i;
++  }
++  for (@Note('pattern') var (a, b) = (0, n); a < b; a++) {
++    sum += b;
++  }
++  return sum;
++}
++
++@Twice()
++List<int> evens(List<int> values) => [
++      for (@Note('value') final v in values)
++        if (v.isEven) v,
++      for (@Note('index') var i = 0; i < 1; i++) i,
++    ];
++
++void show() {
++  print(total(4));
++  print(totalTwice(4));
++  print(evens([1, 2, 3, 4]));
++  print(evensTwice([1, 2, 3, 4]));
++}
+diff --git a/corpus/macros/424_annotated_loop_in_a_function/lib/twice.dart b/corpus/macros/424_annotated_loop_in_a_function/lib/twice.dart
+new file mode 100644
+index 0000000..451aff4
+--- /dev/null
++++ b/corpus/macros/424_annotated_loop_in_a_function/lib/twice.dart
+@@ -0,0 +1,22 @@
++import 'package:macros/macros.dart';
++
++macro class Twice implements FunctionDeclarationsMacro {
++  const Twice();
++
++  @override
++  Future<void> buildDeclarationsForFunction(
++      FunctionDeclaration function, DeclarationBuilder builder) async {
++    final name = function.identifier.name;
++    final parameter = function.positionalParameters.single;
++    builder.declareInLibrary(DeclarationCode.fromParts([
++      function.returnType.code,
++      ' ${name}Twice(',
++      parameter.type.code,
++      ' ${parameter.identifier.name}) => ',
++      function.identifier,
++      '(${parameter.identifier.name}) + ',
++      function.identifier,
++      '(${parameter.identifier.name});',
++    ]));
++  }
++}
+diff --git a/corpus/macros/424_annotated_loop_in_a_function/main.dart b/corpus/macros/424_annotated_loop_in_a_function/main.dart
+new file mode 100644
+index 0000000..03eb7d1
+--- /dev/null
++++ b/corpus/macros/424_annotated_loop_in_a_function/main.dart
+@@ -0,0 +1,4 @@
++// experimentos: macros
++import 'package:annotated_loop/total.dart';
++
++void main() => show();
+diff --git a/corpus/macros/424_annotated_loop_in_a_function/pubspec.lock b/corpus/macros/424_annotated_loop_in_a_function/pubspec.lock
+new file mode 100644
+index 0000000..43dff9c
+--- /dev/null
++++ b/corpus/macros/424_annotated_loop_in_a_function/pubspec.lock
+@@ -0,0 +1,18 @@
++# Generated by pub
++# See https://dart.dev/tools/pub/glossary#lockfile
++packages:
++  _macros:
++    dependency: transitive
++    description: dart
++    source: sdk
++    version: "0.3.3"
++  macros:
++    dependency: "direct main"
++    description:
++      name: macros
++      sha256: "1d9e801cd66f7ea3663c45fc708450db1fa57f988142c64289142c9b7ee80656"
++      url: "https://pub.dev"
++    source: hosted
++    version: "0.1.3-main.0"
++sdks:
++  dart: ">=3.6.0 <4.0.0"
+diff --git a/corpus/macros/424_annotated_loop_in_a_function/pubspec.yaml b/corpus/macros/424_annotated_loop_in_a_function/pubspec.yaml
+new file mode 100644
+index 0000000..903aea3
+--- /dev/null
++++ b/corpus/macros/424_annotated_loop_in_a_function/pubspec.yaml
+@@ -0,0 +1,6 @@
++name: annotated_loop
++publish_to: none
++environment:
++  sdk: ^3.6.0
++dependencies:
++  macros: 0.1.3-main.0
+diff --git a/crates/analysis/src/meta.rs b/crates/analysis/src/meta.rs
+index d7c2dfc..ada146e 100644
+--- a/crates/analysis/src/meta.rs
++++ b/crates/analysis/src/meta.rs
+@@ -1326,6 +1326,13 @@ pub fn check(
+                 ctx.annotation(m, target, None);
+             }
+         }
++        for (v, meta) in a.loop_metadata.iter() {
++            if let ast::LoopVariable::Name(_) = v {
++                for m in meta.iter() {
++                    ctx.annotation(m, Target::Other, None);
++                }
++            }
++        }
+         for s in a.stmts.iter() {
+             if let StmtKind::ForIn {
+                 target: ast::ForInTarget::Declared { metadata, .. },
+diff --git a/crates/elements/src/sdk_cache.rs b/crates/elements/src/sdk_cache.rs
+index 2136643..76be7ba 100644
+--- a/crates/elements/src/sdk_cache.rs
++++ b/crates/elements/src/sdk_cache.rs
+@@ -27,7 +27,7 @@ use std::collections::HashMap;
+ use std::path::{Path, PathBuf};
+ 
+ /// Format version; changing it invalidates every cache.
+-const FORMAT: u32 = 4; // 4: `Ast::local_metadata`; 3: patch parts with the `Patch` role (main had already gone to 2)
++const FORMAT: u32 = 5; // 5: `Ast::loop_metadata`; 4: `Ast::local_metadata`; 3: patch parts with the `Patch` role (main had already gone to 2)
+ 
+ /// An already analyzed SDK unit.
+ #[derive(Serialize, Deserialize)]
+diff --git a/crates/elements/tests/sdk_cache.rs b/crates/elements/tests/sdk_cache.rs
+index 0e43a85..0375bec 100644
+--- a/crates/elements/tests/sdk_cache.rs
++++ b/crates/elements/tests/sdk_cache.rs
+@@ -150,3 +150,42 @@ fn invalid_cache_is_ignored() {
+         SdkCache::hash(&sdk, "dart2js")
+     );
+ }
++
++/// A file of another format version is written again, not decoded with the
++/// layout of this one; the annotations of a loop header are in the new file.
++#[test]
++fn a_cache_of_another_format_is_rebuilt() {
++    let tmp = tempdir().unwrap();
++    let lib = tmp.path().join("lib");
++    fs::create_dir_all(lib.join("core")).unwrap();
++    fs::write(
++        lib.join("libraries.json"),
++        r#"{"dartdevc": {"libraries": {"core": {"uri": "core/core.dart"}}}}"#,
++    )
++    .unwrap();
++    fs::write(
++        lib.join("core/core.dart"),
++        "library dart.core;\nconst a = 1;\nvoid f() { for (@a var i = 0;;) { [for (@a var (x) = 0;;) x]; } }\n",
++    )
++    .unwrap();
++    let entry = tmp.path().join("main.dart");
++    fs::write(&entry, "void main() {}\n").unwrap();
++    let sdk = SdkLayout::load(&lib, "dartdevc").unwrap();
++    // The key has the folder of the SDK, so the file is of this test only.
++    let path = SdkCache::path(&sdk, "dartdevc");
++    let reused = || SdkCache::open_or_build(&sdk, "dartdevc").unwrap().1;
++    assert!(!reused());
++    assert!(reused());
++    // The version is the first number of the file.
++    let mut bytes = fs::read(&path).unwrap();
++    bytes[0] -= 1;
++    fs::write(&path, &bytes).unwrap();
++    assert!(SdkCache::open(&path).is_none());
++    assert!(!reused());
++    let cache = SdkCache::open(&path).unwrap();
++    let mut interner = Interner::new();
++    let (program, _) = load_lenient_with_cache(&entry, &sdk, None, &mut interner, Some(cache));
++    let core = program.units.iter().find(|u| u.uri == "dart:core").unwrap();
++    assert_eq!(core.ast.loop_metadata.len(), 2);
++    fs::remove_file(&path).unwrap();
++}
+diff --git a/crates/emit_js/tests/rejection/cfe_3_6_2.txt b/crates/emit_js/tests/rejection/cfe_3_6_2.txt
+index 1304800..0f16f46 100644
+--- a/crates/emit_js/tests/rejection/cfe_3_6_2.txt
++++ b/crates/emit_js/tests/rejection/cfe_3_6_2.txt
+@@ -54,7 +54,7 @@ void main() {}
+ === refused 1
+ var f = (@nope int p) {};
+ void main() {}
+-=== missed 1
++=== refused 1
+ void f() { for (@nope var i in []) { i; } }
+ void main() {}
+ === refused 1
+@@ -2953,6 +2953,401 @@ const a = {double.nan: 1}; void main() {}
+ const a = {double.infinity}; void main() {}
+ === refused 1
+ const a = {(1, 0.5)}; void main() {}
++=== accepted
++mixin M {}
++mixin F { int x = 0; }
++mixin S { static int x = 0; }
++class A { final int v; const A(this.v); const A.n() : v = 1; factory A.f() => A(2); A.notConst() : v = 3; }
++class B = A with M;
++class C = A with F;
++class D = B with S;
++@B(1)
++int a = 0;
++@B.n()
++int b = 0;
++@D.new(1)
++int c = 0;
++void main() {}
++=== every 8 10 12 14 16 18 21
++mixin M {}
++mixin F { int x = 0; }
++mixin S { static int x = 0; }
++class A { final int v; const A(this.v); const A.n() : v = 1; factory A.f() => A(2); A.notConst() : v = 3; }
++class B = A with M;
++class C = A with F;
++class D = B with S;
++@C(1)
++int a = 0;
++@B.f()
++int b = 0;
++@B.notConst()
++int c = 0;
++@B
++int d = 0;
++@B.n
++int e = 0;
++@B.zz()
++int f = 0;
++void main() {
++  const C(1);
++}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { final f = (@A(0) int x) => x; f(1); }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++class C { int x; C(@A(0) this.x); }
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++enum E { a; @A(0) void f() {} }
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++enum E { @A(0) a }
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++extension E on int { @A(0) void f() {} }
++void main() {}
++=== refused 2
++extension type const X(int v) { const X.n(int a) : v = a ~/ 0; }
++@X.n(1)
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++extension type E(@A(0) int x) {}
++void main() {}
++=== accepted
++class A { final int v; const A(this.v) : assert(v > 0); }
++void f(void g(@A(0) int x)) {}
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void f<@A(0) X>() {}
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { for (@A(0) var i = 0; i < 1; i++) { print(i); } }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { for (@A(0) final x in [1]) { print(x); } }
++=== refused 4
++class G<T> { final T v; const G(this.v) : assert(v is! List<int>); }
++typedef L<X> = G<List<X>>;
++@L([1])
++void main() {}
++=== accepted
++class G<T> { final T v; const G(this.v) : assert(v is T); const G.not(this.v) : assert(v is! T); }
++@G(1)
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++@A(0)
++int get g => 1;
++void main() {}
++=== refused 1
++@A(0)
++import 'dart:math';
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { print(max(1, 2)); }
++=== refused 1
++@A(0)
++library;
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { @A(0) void f() {} f(); }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { void f(@A(0) int x) {} f(1); }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { void f<@A(0) X>() {} f<int>(); }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { @A(0) var x = 1; print(x); }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++class C { void f(@A(0) int x) {} }
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++class C { void f<@A(0) X>() {} }
++void main() {}
++=== refused 4
++class A { final int v; const A(this.v) : assert(v > 0); }
++mixin M {}
++class B = A with M;
++@B(0)
++void main() {}
++=== refused 3
++class W { final Object o; const W(this.o); }
++class A { final int v; const A(this.v) : assert(v > 0); }
++@W(A(0))
++void main() {}
++=== accepted
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { @A(0) var (a, b) = (1, 2); print(a + b); }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++@A(0)
++typedef T = int;
++void main() {}
++=== accepted
++class A { final int v; const A(this.v) : assert(v > 0); }
++typedef T = void Function(@A(0) int x);
++void main() {}
++=== accepted
++class A { final int v; const A(this.v) : assert(v > 0); }
++typedef void T(@A(0) int x);
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++typedef T<@A(0) X> = List<X>;
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++abstract class C { void f(@A(0) int x); }
++void main() {}
++=== refused 3
++extension type const X(int v) { const X.n(int a) : v = a ~/ 0; }
++typedef L = X;
++@L.n(1)
++void main() {}
++=== refused 3
++class A { final int v; const A(this.v) : assert(v > 0); }
++typedef L = A;
++@L(0)
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { try { @A(0) int x = 1; print(x); } catch (e) {} }
++=== refused 3
++class A { final int v; const A(this.v) : assert(v > 0); }
++mixin X {}
++class C<@A(0) T> = Object with X;
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { final f = <@A(0) X>(X x) => x; f<int>(1); }
++=== refused 2
++class R { final int v; const R({int x = 0}) : v = 1 ~/ x; }
++@R()
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++enum E<@A(0) X> { a }
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++extension C<@A(0) X> on List<X> {}
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++extension type C(int x) { @A(0) C.n(this.x); }
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++extension type C(int x) { @A(0) int get y => x; }
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++extension type C<@A(0) X>(X x) {}
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++class C { C(); @A(0) factory C.f() => C(); }
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++class C { @A(0) static int x = 1; }
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void f(@A(0) void g(int x)) {}
++void main() {}
++=== accepted
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { for (@A(0) var (a, b) = (1, 2); a < 2; a++) { print(a + b); } }
++=== accepted
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { for (@A(0) final (a, b) in [(1, 2)]) { print(a + b); } }
++=== accepted
++class A { final int v; const A(this.v) : assert(v > 0); }
++void f(void g<@A(0) X>()) {}
++void main() {}
++=== accepted
++class A { final int v; const A(this.v) : assert(v > 0); }
++void Function<@A(0) X>()? f;
++void main() {}
++=== refused 3
++class G<T> { final Object? v; const G(this.v) : assert(v is! T); }
++typedef L<X> = G<List<X>>;
++@L<int>(<int>[])
++void main() {}
++=== refused 4
++class G<T> { final T v; const G(this.v) : assert(v is! List<int>); }
++typedef L<X> = G<List<X>>;
++@L(<int>[1])
++void main() {}
++=== refused 4
++class G<T> { final Object? v; const G(this.v, T t) : assert(v is! T); }
++typedef L<X> = G<List<X>>;
++@L(<int>[1], <int>[1])
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { a: @A(0) int x = 1; }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { print([for (@A(0) final x in [1]) x]); }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { print([for (@A(0) var i = 0; i < 1; i++) i]); }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { final k = 1; for (@nope var i = 0; i < 1; i++) { print(i); } }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { final k = 1; print([for (@nope var i = 0; i < 1; i++) i]); }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { final k = 1; for (@nope final (a, b) in [(1, 2)]) { print(a + b); } }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { final k = 1; print([for (@nope final (a, b) in [(1, 2)]) a + b]); }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { final k = 1; for (@nope var (a, b) = (0, 1); a < b; a++) { print(a); } }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { final k = 1; print([for (@nope var (a, b) = (0, 1); a < b; a++) a]); }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { final k = 1; for (@A(k) var i = 0; i < 1; i++) { print(i); } }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { final k = 1; print([for (@A(k) var i = 0; i < 1; i++) i]); }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { final k = 1; for (@A(k) final (a, b) in [(1, 2)]) { print(a + b); } }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { final k = 1; print([for (@A(k) final (a, b) in [(1, 2)]) a + b]); }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { final k = 1; for (@A(k) var (a, b) = (0, 1); a < b; a++) { print(a); } }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { final k = 1; print([for (@A(k) var (a, b) = (0, 1); a < b; a++) a]); }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { final k = 1; for (@k var i = 0; i < 1; i++) { print(i); } }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { final k = 1; print([for (@k var i = 0; i < 1; i++) i]); }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { final k = 1; for (@k final (a, b) in [(1, 2)]) { print(a + b); } }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { final k = 1; print([for (@k final (a, b) in [(1, 2)]) a + b]); }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { final k = 1; for (@k var (a, b) = (0, 1); a < b; a++) { print(a); } }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { final k = 1; print([for (@k var (a, b) = (0, 1); a < b; a++) a]); }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { final k = 1; for (@k final x in [1]) { print(x); } }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { int i; for (@A(1) i = 0; i < 1; i++) { print(i); } }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { int i; for (@A(1) i in [1]) { print(i); } }
++=== accepted
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { const k = 1; for (@A(1) @k var i = 0; i < k; i++) { print(i); } }
++=== accepted
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { for (@A(1) var i = 0, j = 1; i < j; i++) { print(i); } }
++=== accepted
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { const k = 1; print([for (@A(k) var (a, b) = (0, 1); a < b; a++) a]); }
++=== accepted
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { print([for (@A(0) final (a, b) in [(1, 2)]) a + b]); }
++=== refused 4
++class B { final int v; const B(int x) : v = 1 ~/ x; }
++mixin M {}
++class C = B with M;
++@C(0)
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++mixin C<@A(0) X> {}
++void main() {}
++=== refused 2
++class R { final int v; const R(int? x) : v = x!; }
++@R(null)
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++class C { int operator +(@A(0) int x) => x; }
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++class C { C(int x); factory C.r(@A(0) int x) = C; }
++void main() {}
++=== refused 2
++class R { final int v; const R(int x) : this.b(1 ~/ x); const R.b(this.v); }
++@R(0)
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++class C { set s(@A(0) int x) {} }
++void main() {}
++=== refused 3
++class S { final int v; const S(int x) : v = 1 ~/ x; }
++class R extends S { const R(super.x); }
++@R(0)
++void main() {}
++=== refused 3
++class A { final int v; const A(this.v) : assert(v > 0); }
++class B { B(int x); }
++class C extends B { C(@A(0) super.x); }
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++class B { B(@A(0) int x); }
++class C extends B { C(super.x); }
++void main() {}
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++void main() { switch (1) { case 1: @A(0) int x = 1; print(x); } }
++=== refused 2
++class A { final int v; const A(this.v) : assert(v > 0); }
++@A(0)
++int a = 1, b = 2;
++void main() {}
++=== refused 2
++class R { final int v; const R(dynamic x) : v = x; }
++@R('a')
++void main() {}
++=== accepted
++class A { final int v; const A(this.v) : assert(v > 0); }
++typedef T = void Function<@A(0) X>(X);
++void main() {}
++=== refused 3
++class A { final int v; const A(this.v) : assert(v > 0); }
++mixin X {}
++@A(0)
++class C = Object with X;
++void main() {}
+ === refused 1
+ const a = {0.0: 1, 0: 2}; void main() {}
+ === refused 1
+diff --git a/crates/formatter/tests/cases/loop_annotations.dart b/crates/formatter/tests/cases/loop_annotations.dart
+new file mode 100644
+index 0000000..5602423
+--- /dev/null
++++ b/crates/formatter/tests/cases/loop_annotations.dart
+@@ -0,0 +1,11 @@
++class A { final int v; const A(this.v); }
++void main() {
++  for (@A(0)   var i=0;i<1;i++) {print(i);}
++  for (  @A(0) @A(1) final   x in [1]) print(x);
++  for (@A(0) final (a,b) in [(1,2)]) {print(a+b);}
++  for (@A(0) var (a,b)=(0,1);a<b;a++) {print(a);}
++  print([for (@A(0) var i=0;i<1;i++) i, for (@A(0) final x in [1]) x,
++   for (@A(0) final (a,b) in [(1,2)]) a+b, for (@A(0) var (a,b)=(0,1);a<b;a++) a]);
++  for (@A(1000000000000000000) @A(1000000000000000000) var iiiiiiiiiiiiiiiiiiii = 0; iiiiiiiiiiiiiiiiiiii < 1; iiiiiiiiiiiiiiiiiiii++) {}
++  for (@A(1000000000000000000) @A(1000000000000000000) final int iiiiiiiiiiiiiiiiiiii in <int>[1, 2, 3, 4]) {}
++}
+diff --git a/crates/formatter/tests/cases/loop_annotations.expected b/crates/formatter/tests/cases/loop_annotations.expected
+new file mode 100644
+index 0000000..43bfe08
+--- /dev/null
++++ b/crates/formatter/tests/cases/loop_annotations.expected
+@@ -0,0 +1,31 @@
++class A {
++  final int v;
++  const A(this.v);
++}
++
++void main() {
++  for (@A(0) var i = 0; i < 1; i++) {
++    print(i);
++  }
++  for (@A(0) @A(1) final x in [1]) print(x);
++  for (@A(0) final (a, b) in [(1, 2)]) {
++    print(a + b);
++  }
++  for (@A(0) var (a, b) = (0, 1); a < b; a++) {
++    print(a);
++  }
++  print([
++    for (@A(0) var i = 0; i < 1; i++) i,
++    for (@A(0) final x in [1]) x,
++    for (@A(0) final (a, b) in [(1, 2)]) a + b,
++    for (@A(0) var (a, b) = (0, 1); a < b; a++) a
++  ]);
++  for (@A(1000000000000000000)
++          @A(1000000000000000000)
++          var iiiiiiiiiiiiiiiiiiii = 0;
++      iiiiiiiiiiiiiiiiiiii < 1;
++      iiiiiiiiiiiiiiiiiiii++) {}
++  for (@A(1000000000000000000)
++      @A(1000000000000000000)
++      final int iiiiiiiiiiiiiiiiiiii in <int>[1, 2, 3, 4]) {}
++}
+diff --git a/crates/frontend/src/ast.rs b/crates/frontend/src/ast.rs
+index 2209793..7e976e1 100644
+--- a/crates/frontend/src/ast.rs
++++ b/crates/frontend/src/ast.rs
+@@ -55,6 +55,10 @@ pub struct Ast {
+     /// `FunctionDeclaration.metadata`).
+     #[serde(default)]
+     pub local_metadata: Vec<(StmtId, Box<[Annotation]>)>,
++    /// The metadata of the variables a loop header declares, except the variable
++    /// of a `for-in`, which has a field for it ([`ForInTarget::Declared`]).
++    #[serde(default)]
++    pub loop_metadata: Vec<(LoopVariable, Box<[Annotation]>)>,
+     /// The `assert(…)` calls read as an expression
+     /// (`parseAssert(Assert.Expression)`): `AstBuilder.endAssert` builds them as
+     /// a `FunctionExpressionInvocation` of a `SimpleIdentifier` `assert`, not as
+@@ -103,6 +107,12 @@ impl std::fmt::Debug for Derived {
+ }
+ 
+ impl Ast {
++    /// The metadata before the variables or the pattern `v` of a loop header.
++    pub fn metadata_of_loop(&self, v: LoopVariable) -> &[Annotation] {
++        let found = self.loop_metadata.iter().find(|(x, _)| *x == v);
++        found.map_or(&[], |(_, ms)| ms)
++    }
++
+     pub fn expr(&self, id: ExprId) -> &Expr {
+         &self.exprs[id.0 as usize]
+     }
+@@ -780,6 +790,15 @@ pub enum StmtKind {
+     Empty,
+ }
+ 
++/// What a loop header with metadata declares ([`Ast::loop_metadata`]).
++#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
++pub enum LoopVariable {
++    /// The variables of a classic `for`, by the offset of the first name.
++    Name(usize),
++    /// The pattern of a classic `for` or of a `for-in`.
++    Pattern(PatternId),
++}
++
+ #[derive(Debug, serde::Serialize, serde::Deserialize)]
+ pub enum ForInit {
+     Variables(VariableList),
+@@ -796,6 +815,17 @@ pub enum ForInit {
+     },
+ }
+ 
++impl ForInit {
++    /// The key of its metadata in [`Ast::loop_metadata`].
++    pub fn loop_variable(&self) -> Option<LoopVariable> {
++        match self {
++            Self::Variables(l) => Some(LoopVariable::Name(l.variables.first()?.name.span.start)),
++            Self::Pattern { pattern, .. } => Some(LoopVariable::Pattern(*pattern)),
++            Self::Expression(_) => None,
++        }
++    }
++}
++
+ #[derive(Debug, serde::Serialize, serde::Deserialize)]
+ pub enum ForInTarget {
+     /// `for (int x in e)` / `for (var x in e)` / `for (final x in e)`.
+diff --git a/crates/frontend/src/parents.rs b/crates/frontend/src/parents.rs
+index 41f7701..5455ced 100644
+--- a/crates/frontend/src/parents.rs
++++ b/crates/frontend/src/parents.rs
+@@ -17,8 +17,8 @@
+ 
+ use crate::ast::{
+     Annotation, Arguments, Ast, CollectionElement, CompilationUnit, CreationKeyword, DeclKind,
+-    ExprId, ExprKind, ForInTarget, ForInit, MemberKind, Parameter, PatternId, PatternKind,
+-    StmtKind, TypeKind, TypeParameter, TypedefKind, VariableList,
++    ExprId, ExprKind, ForInTarget, ForInit, LoopVariable, MemberKind, Parameter, PatternId,
++    PatternKind, StmtKind, TypeKind, TypeParameter, TypedefKind, VariableList,
+ };
+ 
+ /// Every annotation written in the unit (what a recursive visitor's
+@@ -98,6 +98,12 @@ pub fn all_annotations<'a>(a: &'a Ast, unit: &'a CompilationUnit) -> Vec<&'a Ann
+     for (_, ms) in a.local_metadata.iter() {
+         v.extend(ms.iter());
+     }
++    // The analyzer 3.6.2 does not resolve the metadata of a loop pattern.
++    for (x, ms) in a.loop_metadata.iter() {
++        if let LoopVariable::Name(_) = x {
++            v.extend(ms.iter());
++        }
++    }
+     for s in a.stmts.iter() {
+         if let StmtKind::ForIn {
+             target: ForInTarget::Declared { metadata, .. },
+@@ -477,6 +483,9 @@ impl Constructor<'_> {
+         for (_, ms) in a.local_metadata.iter() {
+             self.annotations(ms);
+         }
++        for (_, ms) in a.loop_metadata.iter() {
++            self.annotations(ms);
++        }
+         for s in a.stmts.iter() {
+             match &s.kind {
+                 StmtKind::Variables(l) => self.list(l),
+diff --git a/crates/frontend/src/parser/statements.rs b/crates/frontend/src/parser/statements.rs
+index 82c54c8..e642061 100644
+--- a/crates/frontend/src/parser/statements.rs
++++ b/crates/frontend/src/parser/statements.rs
+@@ -41,8 +41,8 @@
+ //! initializer) does not fit in [`ForInit`] and produces an error.
+ use super::{ForHeader, PResult, ParseError, Parser};
+ use crate::ast::{
+-    CatchClause, Expr, ExprKind, ForInTarget, ForInit, Function, FunctionKind, Stmt, StmtId,
+-    StmtKind, SwitchCase, TypeId, Variable, VariableList,
++    Annotation, CatchClause, Expr, ExprKind, ForInTarget, ForInit, Function, FunctionKind,
++    LoopVariable, Stmt, StmtId, StmtKind, SwitchCase, TypeId, Variable, VariableList,
+ };
+ use crate::token::{Keyword, Kind, Op};
+ use dartforge_diagnostics::{Span, codes};
+@@ -94,6 +94,7 @@ impl<'s, 'i> Parser<'s, 'i> {
+             let final_ = self.at_kw(Keyword::Final);
+             self.advance();
+             let pattern = self.parse_pattern_in(super::patterns::PatternContext::Declaration)?;
++            self.keep_loop_metadata(LoopVariable::Pattern(pattern), metadata);
+             // `for (var (a, b) = e; c; u)`: with `=`, the pattern is the
+             // initialization of a classic `for`
+             // (`parseForStatement`, `handleForInitializerPatternVariableAssignment`).
+@@ -152,6 +153,7 @@ impl<'s, 'i> Parser<'s, 'i> {
+                     iterable,
+                 });
+             }
++            self.keep_loop_metadata(LoopVariable::Name(name.span.start), metadata);
+             let mut variables = Vec::new();
+             let initializer = self.parse_initializer_opt()?;
+             variables.push(Variable { name, initializer });
+@@ -175,6 +177,11 @@ impl<'s, 'i> Parser<'s, 'i> {
+             return self.parse_classic_for_rest(Some(ForInit::Variables(list)));
+         }
+ 
++        // Metadata is only read before a declaration (`for (@a x = 0; …)`).
++        if !metadata.is_empty() && self.at_identifier() {
++            let at = self.peek().span;
++            self.error_at(codes::parser::MISSING_CONST_FINAL_VAR_OR_TYPE, at, &[]);
++        }
+         if self.at_op(Op::Semicolon) {
+             return self.parse_classic_for_rest(None);
+         }
+@@ -824,6 +831,13 @@ impl<'s, 'i> Parser<'s, 'i> {
+         Ok(self.push_stmt(start, kind))
+     }
+ 
++    fn keep_loop_metadata(&mut self, v: LoopVariable, metadata: Vec<Annotation>) {
++        if !metadata.is_empty() {
++            let metadata = metadata.into_boxed_slice();
++            self.ast.loop_metadata.push((v, metadata));
++        }
++    }
++
+     /// `; cond? ; (e (, e)*)? )` after the initializer of a classic `for`.
+     fn parse_classic_for_rest(&mut self, init: Option<ForInit>) -> PResult<ForHeader> {
+         self.expect_semicolon()?;
+diff --git a/crates/frontend/src/source.rs b/crates/frontend/src/source.rs
+index 6bc3f2a..06631f5 100644
+--- a/crates/frontend/src/source.rs
++++ b/crates/frontend/src/source.rs
+@@ -957,7 +957,12 @@ impl<'a> Printer<'a> {
+             return;
+         }
+         match init {
+-            Some(ForInit::Variables(l)) => self.variable_list(l),
++            Some(i @ ForInit::Variables(l)) => {
++                if let Some(v) = i.loop_variable() {
++                    self.metadata(self.a.metadata_of_loop(v));
++                }
++                self.variable_list(l)
++            }
+             Some(ForInit::Expression(e)) => self.expr(*e),
+             _ => {}
+         }
+diff --git a/crates/types/src/const_eval/cycles.rs b/crates/types/src/const_eval/cycles.rs
+index 42c1d55..d28b323 100644
+--- a/crates/types/src/const_eval/cycles.rs
++++ b/crates/types/src/const_eval/cycles.rs
+@@ -947,6 +947,9 @@ impl<'p, 'a> Walk<'p, 'a> {
+     }
+ 
+     fn for_start(&mut self, init: &'a Option<ast::ForInit>) {
++        if let Some(v) = init.as_ref().and_then(ast::ForInit::loop_variable) {
++            self.annotations(self.a.metadata_of_loop(v));
++        }
+         match init {
+             Some(ast::ForInit::Variables(l)) => self.local_list(l),
+             Some(ast::ForInit::Expression(e)) => self.expr(*e, false),
+@@ -961,7 +964,11 @@ impl<'p, 'a> Walk<'p, 'a> {
+     fn for_in_target(&mut self, tgt: &'a ast::ForInTarget) {
+         match tgt {
+             ast::ForInTarget::Declared { metadata, .. } => self.annotations(metadata),
+-            ast::ForInTarget::Pattern { pattern, .. } => self.pattern(*pattern),
++            ast::ForInTarget::Pattern { pattern, .. } => {
++                let v = ast::LoopVariable::Pattern(*pattern);
++                self.annotations(self.a.metadata_of_loop(v));
++                self.pattern(*pattern)
++            }
+             ast::ForInTarget::Expression(e) => self.expr(*e, false),
+         }
+     }
+diff --git a/crates/types/src/const_eval/evaluation.rs b/crates/types/src/const_eval/evaluation.rs
+index 8d8a424..42ac6d6 100644
+--- a/crates/types/src/const_eval/evaluation.rs
++++ b/crates/types/src/const_eval/evaluation.rs
+@@ -3185,6 +3185,16 @@ impl<'a> Engine<'a> {
+     /// target class and explicit type substitution; an unavailable generic
+     /// alias instantiation remains unknown.
+     pub fn evaluate_annotation(&mut self, u: UnitId, m: &ast::Annotation) -> Option<Value> {
++        self.annotation_result(u, m)?.0.value().cloned()
++    }
++
++    /// [`Self::evaluate_annotation`] with the error, and whether the type
++    /// arguments of the class are known (`dynamic` stands for them otherwise).
++    pub(super) fn annotation_result(
++        &mut self,
++        u: UnitId,
++        m: &ast::Annotation,
++    ) -> Option<(Constant, bool)> {
+         let lib = self.program.unit(u).library;
+         if let Some(offset) = self
+             .body
+@@ -3200,10 +3210,7 @@ impl<'a> Engine<'a> {
+                 self.unit_locals.insert(u, constant_locals(self.ast(u)));
+             }
+             let &(stmt, index) = self.unit_locals.get(&u)?.get(&offset)?;
+-            return match self.declared_local_value(u, lib, stmt, index) {
+-                Constant::Value(value) => Some(value),
+-                Constant::Invalid(_) => None,
+-            };
++            return Some((self.declared_local_value(u, lib, stmt, index), true));
+         }
+         let cx = Ctx::simple(u, lib);
+         let names: Vec<SymbolId> = m.name.iter().map(|n| n.sym).collect();
+@@ -3231,7 +3238,27 @@ impl<'a> Engine<'a> {
+         };
+         // A constructor alias denotes the target class with the alias's type
+         // substitution, rather than a class whose name happens to match it.
++        let recorded = m.arguments.as_ref().and_then(|args| {
++            let unit = self.body.units.get(u.0 as usize)?;
++            unit.instantiation(args.span.start).map(<[_]>::to_vec)
++        });
++        let through_alias = |td: TypedefId| {
++            recorded.as_ref()?;
++            match self
++                .table
++                .get(self.outline.typedefs[td.0 as usize].target_type)
++            {
++                Type::Interface { class, .. } | Type::ExtensionType { decl: class, .. } => {
++                    Some(*class)
++                }
++                _ => None,
++            }
++        };
+         let (target, alias_type) = match tgt? {
++            // What inference recorded for the creation.
++            Element::Typedef(td) if through_alias(td).is_some() => {
++                (Element::Class(through_alias(td)?), None)
++            }
+             Element::Typedef(td) if m.arguments.is_some() => {
+                 let alias = &self.outline.typedefs[td.0 as usize];
+                 let explicit = m
+@@ -3253,11 +3280,16 @@ impl<'a> Engine<'a> {
+                 }
+                 let map = alias.type_params.iter().copied().zip(explicit).collect();
+                 let typ = crate::ops::substitute(alias.target_type, &map, self.table);
+-                let Type::Interface {
++                let (Type::Interface {
+                     class,
+                     nullable: false,
+                     ..
+-                } = self.table.get(typ)
++                }
++                | Type::ExtensionType {
++                    decl: class,
++                    nullable: false,
++                    ..
++                }) = self.table.get(typ)
+                 else {
+                     return None;
+                 };
+@@ -3270,58 +3302,46 @@ impl<'a> Engine<'a> {
+                 let the_key = mem
+                     .filter(|name| self.interner.resolve(*name) != "new")
+                     .or_else(|| self.interner.lookup(""))?;
+-                let f = *self.program.class(c).constructors.get(&the_key)?;
+-                let n = self.program.class(c).type_params.len();
+-                let args_list: Vec<TypeId> = match self
+-                    .body
+-                    .units
+-                    .get(u.0 as usize)
+-                    .and_then(|b| b.instantiation(args.span.start))
+-                {
+-                    Some(v) if v.len() == n => v.to_vec(),
+-                    _ => vec![self.core.dynamic_; n],
+-                };
++                // Through a mixin application, the constructor it forwards.
++                let (f, _) = self.program.constructor_or_forwarded(c, the_key)?;
++                let class = self.program.class(c);
++                let n = class.type_params.len();
++                let recorded = recorded.filter(|v| v.len() == n);
++                let known = n == 0 || alias_type.is_some() || recorded.is_some();
+                 let typ = alias_type.unwrap_or_else(|| {
+-                    self.table.intern(Type::Interface {
+-                        class: c,
+-                        args: args_list.into_boxed_slice(),
+-                        nullable: false,
+-                    })
++                    let args = (recorded.unwrap_or_else(|| vec![self.core.dynamic_; n])).into();
++                    self.table
++                        .intern(if class.kind == ClassKind::ExtensionType {
++                            Type::ExtensionType {
++                                decl: c,
++                                args,
++                                nullable: false,
++                            }
++                        } else {
++                            Type::Interface {
++                                class: c,
++                                args,
++                                nullable: false,
++                            }
++                        })
+                 });
+                 let error = ErrorAt {
+                     unit: u,
+                     span: m.span,
+                 };
+-                match self.evaluate_call(
+-                    &cx,
+-                    error,
+-                    (f, typ),
+-                    &CallArguments::Ast(args),
+-                    None,
+-                    true,
+-                ) {
+-                    Constant::Value(v) => Some(v),
+-                    Constant::Invalid(_) => None,
+-                }
++                let args = CallArguments::Ast(args);
++                let r = self.evaluate_call(&cx, error, (f, typ), &args, None, true);
++                Some((r, known))
+             }
+             (Element::Class(c), None) => {
+                 let v = self.static_variable_member(c, mem?)?;
+-                match self.variable_value(v)? {
+-                    Constant::Value(x) => Some(x),
+-                    Constant::Invalid(_) => None,
+-                }
++                Some((self.variable_value(v)?, true))
+             }
+-            (Element::Variable(v), None) => match self.variable_value(v)? {
+-                Constant::Value(x) => Some(x),
+-                Constant::Invalid(_) => None,
+-            },
++            (Element::Variable(v), None) => Some((self.variable_value(v)?, true)),
+             (Element::Function(g), None) => {
+                 // Reading a top-level variable through the synthetic getter.
+                 let v = self.program.function(g).variable?;
+-                match self.variable_value(v)? {
+-                    Constant::Value(x) => Some(x),
+-                    Constant::Invalid(_) => None,
+-                }
++                Some((self.variable_value(v)?, true))
+             }
+             _ => None,
+         }
+diff --git a/crates/types/src/const_eval/verifier.rs b/crates/types/src/const_eval/verifier.rs
+index e590ee7..5cd4492 100644
+--- a/crates/types/src/const_eval/verifier.rs
++++ b/crates/types/src/const_eval/verifier.rs
+@@ -18,7 +18,7 @@ use dartforge_frontend::ast::{
+     self, CollectionElement, DeclKind, ExprId, ExprKind, MemberKind, PatternId, PatternKind,
+     StmtId, StmtKind,
+ };
+-use std::collections::HashMap;
++use std::collections::{HashMap, HashSet};
+ 
+ /// The codes more specific than the default (`_reportError`): reported as
+ /// they are, instead of the default code at the point of use.
+@@ -361,13 +361,81 @@ pub fn the_verify(m: &mut Engine<'_>, lib: LibraryId) -> Vec<(UnitId, Diagnostic
+         }
+         // `visitAnnotation`: the arguments of an annotation that creates with a
+         // `const` constructor (`_validateConstantArguments`).
++        let skipped = if v.m.table.for_compile {
++            skipped_by_the_cfe(a)
++        } else {
++            HashSet::new()
++        };
+         for m in dartforge_frontend::parents::all_annotations(a, &program.unit(u).unit) {
+-            v.annotation(m);
++            v.annotation(m, !skipped.contains(&m.span.start));
++        }
++        if v.m.table.for_compile {
++            // The CFE resolves the metadata of a loop pattern, but does not
++            // evaluate it.
++            for (x, ms) in &a.loop_metadata {
++                if let ast::LoopVariable::Pattern(_) = x {
++                    ms.iter().for_each(|m| v.annotation(m, false));
++                }
++            }
+         }
+     }
+     v.output
+ }
+ 
++/// The annotations of `a` that the CFE does not evaluate, by offset: those in
++/// the parameters of a function type, of a parameter written as a function and
++/// of an old `typedef`, and those of a pattern declaration.
++fn skipped_by_the_cfe(a: &ast::Ast) -> HashSet<usize> {
++    fn types(ts: &[ast::TypeParameter], out: &mut HashSet<usize>) {
++        out.extend(ts.iter().flat_map(|t| &t.metadata).map(|m| m.span.start));
++    }
++    fn inner(ps: &[ast::Parameter], out: &mut HashSet<usize>) {
++        for p in ps {
++            types(&p.function_type_params, out);
++            if let Some(fs) = &p.function_parameters {
++                all(fs, out);
++            }
++        }
++    }
++    fn all(ps: &[ast::Parameter], out: &mut HashSet<usize>) {
++        out.extend(ps.iter().flat_map(|p| &p.metadata).map(|m| m.span.start));
++        inner(ps, out);
++    }
++    let mut out = HashSet::new();
++    for t in &a.types {
++        if let ast::TypeKind::Function {
++            type_params,
++            parameters,
++            ..
++        } = &t.kind
++        {
++            types(type_params, &mut out);
++            all(parameters, &mut out);
++        }
++    }
++    for f in &a.functions {
++        inner(f.parameters.as_deref().unwrap_or_default(), &mut out);
++    }
++    for m in &a.members {
++        if let ast::MemberKind::Constructor(k) = &m.kind {
++            inner(&k.parameters, &mut out);
++        }
++    }
++    for d in &a.decls {
++        if let DeclKind::Typedef(t) = &d.kind
++            && let ast::TypedefKind::Legacy { parameters, .. } = &t.kind
++        {
++            all(parameters, &mut out);
++        }
++    }
++    for (s, ms) in &a.local_metadata {
++        if matches!(a.stmt(*s).kind, StmtKind::PatternVariables { .. }) {
++            out.extend(ms.iter().map(|m| m.span.start));
++        }
++    }
++    out
++}
++
+ impl Verifier<'_, '_> {
+     /// `const C.the_name()` with `C` a mixin application (`class C = S with M;`): the
+     /// forwarded constructor is `const` only if the superclass's is and no
+@@ -484,7 +552,10 @@ impl Verifier<'_, '_> {
+     /// `ConstantVerifier.visitAnnotation`: the element is a `const` constructor
+     /// with an argument list; each argument is evaluated, and one that is not
+     /// constant is `CONST_WITH_NON_CONSTANT_ARGUMENT`.
+-    fn annotation(&mut self, m: &ast::Annotation) {
++    ///
++    /// The CFE evaluates the creation too, where `evaluated`, and refuses the
++    /// program when it fails (`@A(0)` with an `assert` that is false).
++    fn annotation(&mut self, m: &ast::Annotation, evaluated: bool) {
+         let Some(args) = &m.arguments else { return };
+         let program = self.m.program;
+         let interner = self.m.interner;
+@@ -500,6 +571,7 @@ impl Verifier<'_, '_> {
+                 .get(self.m.outline.typedefs[td.0 as usize].target_type)
+             {
+                 Type::Interface { class, .. } => *class,
++                Type::ExtensionType { decl, .. } if self.m.table.for_compile => *decl,
+                 _ => return,
+             },
+             _ => return,
+@@ -514,18 +586,45 @@ impl Verifier<'_, '_> {
+                 interner.resolve(s) != "new"
+                     && interner.resolve(s) != interner.resolve(program.class(cls).name)
+             })
+-            .and_then(|s| program.class(cls).constructors.get(&s).copied());
++            .and_then(|s| {
++                if self.m.table.for_compile {
++                    return Some(program.constructor_or_forwarded(cls, s)?.0);
++                }
++                program.class(cls).constructors.get(&s).copied()
++            });
+         let f = named_one.or_else(|| {
+-            interner
+-                .lookup("")
+-                .and_then(|k| program.class(cls).constructors.get(&k).copied())
++            let k = interner.lookup("")?;
++            if self.m.table.for_compile {
++                return Some(program.constructor_or_forwarded(cls, k)?.0);
++            }
++            program.class(cls).constructors.get(&k).copied()
+         });
+         let Some(f) = f else { return };
+         if !program.function(program.public(f)).const_ {
+             return;
+         }
++        let mut valid = true;
+         for x in args.args.iter() {
+-            self.evaluate_and_report(x.value, true, c::CONST_WITH_NON_CONSTANT_ARGUMENT);
++            let r = self.evaluate_and_report(x.value, true, c::CONST_WITH_NON_CONSTANT_ARGUMENT);
++            valid &= matches!(r, Constant::Value(_));
++        }
++        if !(evaluated && valid && self.m.table.for_compile) {
++            return;
++        }
++        // Without the type arguments of the creation nothing is refused.
++        if let Some((Constant::Invalid(i), true)) = self.m.annotation_result(self.unit, m) {
++            let code = if i.exception {
++                c::CONST_EVAL_THROWS_EXCEPTION
++            } else {
++                c::INVALID_CONSTANT
++            };
++            if i.exception {
++                if !i.avoid_report {
++                    self.report(code, m.span, Vec::new());
++                }
++            } else {
++                self.report_invalid(&i, Some(code));
++            }
+         }
+     }
+ 
+diff --git a/crates/types/src/inference/calls.rs b/crates/types/src/inference/calls.rs
+index 52557b5..3c69aee 100644
+--- a/crates/types/src/inference/calls.rs
++++ b/crates/types/src/inference/calls.rs
+@@ -3154,6 +3154,47 @@ pub(crate) fn inferable_alias(
+     })
+ }
+ 
++/// [`build`] of the class `c` named by the alias `td` with the parameters
++/// `params`: the arguments of its target, with the written ones applied, or
++/// inferred. `false` when the number of the written ones is another.
++#[allow(clippy::too_many_arguments)]
++pub(crate) fn build_through_alias(
++    inf: &mut BodyInferrer<'_>,
++    cx: &mut Body,
++    td: dartforge_elements::model::TypedefId,
++    params: &[TypeParamId],
++    c: ClassId,
++    f: FunctionElementId,
++    written: Option<Vec<TypeId>>,
++    args: &ast::Arguments,
++) -> bool {
++    let target = inf.outline.typedefs[td.0 as usize].target_type;
++    let (Type::Interface {
++        args: of_target, ..
++    }
++    | Type::ExtensionType {
++        args: of_target, ..
++    }) = inf.table.get(target).clone()
++    else {
++        return false;
++    };
++    let explicit = match written {
++        None if !params.is_empty() => None,
++        written => {
++            let written = written.unwrap_or_default();
++            if written.len() != params.len() {
++                return false;
++            }
++            let map = inf.map(params, &written);
++            Some(of_target.iter().map(|&t| inf.subst(t, &map)).collect())
++        }
++    };
++    let alias = (explicit.is_none() && inferable_alias(inf, td)).then_some(td);
++    let ctx = inf.core.unknown;
++    build_with(inf, cx, None, c, Some(f), explicit, args, ctx, alias);
++    true
++}
++
+ /// [`build`] with the inferable alias ([`inferable_alias`]) through which
+ /// the class was named: the inferred parameters are the alias's and the
+ /// signature is the constructor's with the arguments of the alias's target.
+diff --git a/crates/types/src/inference/functions.rs b/crates/types/src/inference/functions.rs
+index aeef114..6567a10 100644
+--- a/crates/types/src/inference/functions.rs
++++ b/crates/types/src/inference/functions.rs
+@@ -3961,43 +3961,29 @@ pub(crate) fn validate_annotation_at(
+                 dartforge_elements::model::ClassKind::Class
+                     | dartforge_elements::model::ClassKind::MixinApplication
+             );
+-            // `C.new` is the unnamed constructor.
+-            let ctor = |inf: &BodyInferrer<'_>, n: Option<ast::Name>| {
++            // Whether the constructor is `const`; `None` without one. `C.new` is
++            // the unnamed constructor.
++            let constructor = |inf: &BodyInferrer<'_>, n: Option<ast::Name>| {
+                 let n = n.filter(|n| inf.interner.resolve(n.sym) != "new");
+-                let key = n.map(|n| n.sym).or(inf.sym.empty);
+-                key.and_then(|ch| inf.program.class(k).constructors.get(&ch).copied())
+-                    .is_some()
++                annotation_constructor(inf, k, n.map(|n| n.sym).or(inf.sym.empty)?)
+             };
+             if kind == dartforge_elements::model::ClassKind::ExtensionType {
+                 // The (primary) constructor of an extension type: the model does not put
+                 // it in the table by name; no report.
+                 false
+             } else if is_class && args {
+-                let found = ctor(inf, mem);
++                let found = constructor(inf, mem);
+                 // The constructor exists and is not `const`
+                 // (`constant_verifier.dart:103-115`): on the whole annotation.
+-                if found {
+-                    let n = mem.filter(|n| inf.interner.resolve(n.sym) != "new");
+-                    let key = n.map(|n| n.sym).or(inf.sym.empty);
+-                    let is_const = key
+-                        .and_then(|ch| inf.program.class(k).constructors.get(&ch).copied())
+-                        .is_some_and(|f| inf.program.function(inf.program.public(f)).const_);
+-                    if !is_const {
+-                        inf.warning_with_code(c::NON_CONSTANT_ANNOTATION_CONSTRUCTOR, span, &[]);
+-                    }
++                if found == Some(false) {
++                    inf.warning_with_code(c::NON_CONSTANT_ANNOTATION_CONSTRUCTOR, span, &[]);
+                 }
+-                !found
++                found.is_none()
+             } else {
+                 // Without an argument list, an annotation that resolves to a `const`
+                 // constructor is `NO_ANNOTATION_CONSTRUCTOR_ARGUMENTS`
+                 // (`constant_verifier.dart:103-128`), on the whole annotation; a
+                 // constructor that is not `const` has its own code.
+-                let const_constructor = |inf: &BodyInferrer<'_>, n: Option<ast::Name>| -> bool {
+-                    let n = n.filter(|n| inf.interner.resolve(n.sym) != "new");
+-                    let key = n.map(|n| n.sym).or(inf.sym.empty);
+-                    key.and_then(|ch| inf.program.class(k).constructors.get(&ch).copied())
+-                        .is_some_and(|f| inf.program.function(inf.program.public(f)).const_)
+-                };
+                 let of_member = match mem {
+                     Some(n) => {
+                         static_getter(inf, Some(k), None, n.sym).map(|g| g != Some(true) || args)
+@@ -4007,15 +3993,15 @@ pub(crate) fn validate_annotation_at(
+                 match of_member {
+                     Some(invalid) => invalid,
+                     None => {
+-                        let found = ctor(inf, mem);
+-                        if found && !args && is_class && const_constructor(inf, mem) {
++                        let found = constructor(inf, mem);
++                        if found == Some(true) && !args && is_class {
+                             inf.warning_with_code(
+                                 c::NO_ANNOTATION_CONSTRUCTOR_ARGUMENTS,
+                                 span,
+                                 &[],
+                             );
+                         }
+-                        !found
++                        found.is_none()
+                     }
+                 }
+             }
+@@ -4039,7 +4025,9 @@ pub(crate) fn validate_annotation_at(
+                 .get(td.0 as usize)
+                 .map(|d| d.target_type);
+             let target_class = tgt.and_then(|t| match inf.table.get(t) {
+-                Type::Interface { class, .. } => Some(*class),
++                Type::Interface { class, .. } | Type::ExtensionType { decl: class, .. } => {
++                    Some(*class)
++                }
+                 _ => None,
+             });
+             if args && target_class.is_some() {
+@@ -4061,6 +4049,30 @@ pub(crate) fn validate_annotation_at(
+     }
+ }
+ 
++/// Whether the constructor `name` of `class`, as an annotation sees it, is
++/// `const`; `None` without one. A mixin application forwards those of its
++/// superclass, and not as `const` when a mixin has a field.
++fn annotation_constructor(
++    inf: &BodyInferrer<'_>,
++    class: ClassId,
++    name: dartforge_intern::SymbolId,
++) -> Option<bool> {
++    let program = inf.program;
++    let f = inf.constructor_of(class, name)?;
++    let mut declares = program.class(class);
++    let mut forwards_const = true;
++    while declares.kind == dartforge_elements::model::ClassKind::MixinApplication
++        && declares.constructors.is_empty()
++    {
++        forwards_const &= !declares.mixin_classes.iter().any(|&m| {
++            (program.class(m).fields.iter())
++                .any(|&v| !inf.table.for_compile || !program.variable(v).static_)
++        });
++        declares = program.class(declares.supertype_class?);
++    }
++    Some(forwards_const && program.function(program.public(f)).const_)
++}
++
+ /// An annotation: `@x`, `@C(args)`, `@C.the_name(args)`, `@p.C(args)`.
+ fn annotation(
+     inf: &mut BodyInferrer<'_>,
+@@ -4162,7 +4174,7 @@ pub(crate) fn annotation_arguments_in(
+         Some(Element::Typedef(td)) => {
+             let tgt = inf.outline.typedefs[td.0 as usize].target_type;
+             match inf.table.get(tgt).clone() {
+-                Type::Interface { class, .. } => (
++                Type::Interface { class, .. } | Type::ExtensionType { decl: class, .. } => (
+                     Some(Element::Class(class)),
+                     Some(inf.outline.typedefs[td.0 as usize].type_params.to_vec()),
+                 ),
+@@ -4239,7 +4251,14 @@ pub(crate) fn annotation_arguments_in(
+                     );
+                 }
+             }
+-            if alias_params.is_some() {
++            if let Some(params) = alias_params {
++                // The CFE infers the creation; the analyzer, only its arguments.
++                if inf.table.for_compile
++                    && let Some(Element::Typedef(td)) = c_original
++                    && super::calls::build_through_alias(inf, cx, td, &params, c, f, explicit, args)
++                {
++                    return;
++                }
+                 for x in args.args.iter() {
+                     infer_free(inf, cx, x.value);
+                 }
+diff --git a/crates/types/src/inference/statements.rs b/crates/types/src/inference/statements.rs
+index 4c977aa..a9c1a69 100644
+--- a/crates/types/src/inference/statements.rs
++++ b/crates/types/src/inference/statements.rs
+@@ -1444,6 +1444,9 @@ fn const_collections(inf: &mut BodyInferrer<'_>, cx: &Body, init: ExprId) {
+ 
+ /// Initialization of a classic `for`.
+ pub(crate) fn for_initialization(inf: &mut BodyInferrer<'_>, cx: &mut Body, init: &ast::ForInit) {
++    if let Some(v) = init.loop_variable() {
++        validate_loop_annotations(inf, cx, v);
++    }
+     match init {
+         ast::ForInit::Variables(vl) => variable_declaration(inf, cx, vl),
+         ast::ForInit::Expression(e) => {
+@@ -1493,6 +1496,13 @@ pub(crate) fn for_in_header(
+     iterable: ExprId,
+     await_: bool,
+ ) -> Option<LoopWrite> {
++    match target {
++        ast::ForInTarget::Declared { metadata, .. } => validate_annotations_here(inf, cx, metadata),
++        ast::ForInTarget::Pattern { pattern, .. } => {
++            validate_loop_annotations(inf, cx, ast::LoopVariable::Pattern(*pattern))
++        }
++        ast::ForInTarget::Expression(_) => {}
++    }
+     let cls = if await_ {
+         inf.core.stream_class
+     } else {
+@@ -1683,6 +1693,20 @@ fn validate_local_annotations(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
+     let Some((_, ms)) = a.local_metadata.iter().find(|(x, _)| *x == s) else {
+         return;
+     };
++    validate_annotations_here(inf, cx, ms);
++}
++
++/// The annotations of what a loop header declares, like those of a local
++/// declaration ([`validate_local_annotations`]). The analyzer 3.6.2 does not
++/// resolve those of a pattern; the CFE does.
++fn validate_loop_annotations(inf: &mut BodyInferrer<'_>, cx: &mut Body, v: ast::LoopVariable) {
++    if matches!(v, ast::LoopVariable::Name(_)) || inf.table.for_compile {
++        let ms = inf.program.unit(cx.unit).ast.metadata_of_loop(v);
++        validate_annotations_here(inf, cx, ms);
++    }
++}
++
++fn validate_annotations_here(inf: &mut BodyInferrer<'_>, cx: &mut Body, ms: &[ast::Annotation]) {
+     for m in ms.iter() {
+         validate_local_annotation(inf, cx, m);
+         // The arguments of `@C(C(42)) var x;` are resolved in the local scope
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index e27e5f9..be0b846 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -151,6 +151,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | --- | --- | --- |
+ | T01–T08 | feito | catraca de inferência: 94/95 programas iguais ao oráculo; a divergência restante (`Null`/`Never?` em flu20) é deliberada e documentada. |
+ | FE28 `case G.new:` aceito | aberto | Programa inválido aceito, em todos os alvos e no `analyze`. O destaque de construtor `G.new` como padrão constante é erro de sintaxe na VM 3.6.2 e 3.14.5 ("'new' can't be used as an identifier because it's a keyword"), também dentro de outro padrão: `case H(f: G.new):`, `[G.new]`, `(G.new)`, `1 \|\| G.new`. Continuam válidos `case const (G.new):`, `case == G.new:`, `case p.G.new:` com `p` um prefixo de importação, e `{G.new: 1}` (chave de mapa). Causa: `parse_identifier_pattern` (`crates/frontend/src/parser/patterns.rs`) lê `G.new` como expressão, e o CFE exige um identificador depois do primeiro ponto. |
++| FE34 anotação cujo construtor falha | feito | Programa inválido aceito, em todos os alvos. `@A(0)`, com `const A(this.v) : assert(v > 0);`, compilava: só os argumentos da anotação eram avaliados, e não o construtor. O CFE avalia a anotação como qualquer constante, em biblioteca, `import`, declaração, membro, parâmetro, parâmetro de tipo, valor de `enum` e variável local, também a do cabeçalho de um `for`, e recusa o programa. Ele não avalia, e aqui também não, as anotações nos parâmetros de um tipo função, de um parâmetro escrito como função e de um `typedef` antigo, nem a de uma declaração com padrão. A anotação de uma variável de `for` era lida e jogada fora: `for (@nome var i = 0; …)`, com `nome` inexistente, também compilava, e o mesmo no `for` com padrão e no `for`-`in`; o `analyze` também passou a apontá-la, menos no padrão, como o `dart analyze` 3.6.2. No sentido contrário, `@L(1)`, com `L` apelido de um tipo de extensão, é válido e era recusado. O mesmo com `@B(1)`, em que `class B = A with M;` repassa o construtor constante de `A`; aqui o `analyze` também mudou, e aceita como o `dart analyze`. No resto o `analyze` não muda, porque o `dart analyze` só confere os argumentos. Casos: `corpus/js/727_failing_annotation_in_another_file`, `728_annotations_that_are_accepted` e 96 vereditos conferidos com o CFE 3.6.2 e 3.14.5. |
+ | A01 ampliar diagnósticos | parcial | Segunda rodada de 2026-10-01 (docs/ANALISADOR-PARIDADE-PLANO.md §7–8): **17.428 → 18.535 na posição exata (75,7% → 80,5%)**, FP 617 → 493, FN 5.351 → 4.315; exaustividade de `switch` (porte do algoritmo de espaços), `could_not_infer`, limites dos argumentos inferidos, `unused_element` de parâmetros opcionais, recuperação do parser (C13) e alias/`Never?` nas mensagens (C9); publicados 159 → 167. Falta: mensagens de `could_not_infer` (16) e o `T₀` de tipos de função genéricos aninhados; recuperação do scanner; `for (var (a, b) = …)`. Rodada de 2026-10-01 (docs/ANALISADOR-PARIDADE-PLANO.md, medida contra o main de `4e23a447`): **16.014 → 17.428 na posição exata (69,5% → 75,7%)**, FP 667 → 617, FN 6.749 → 5.351; publicados 50 → 159 (0 erro emitido no corpus e nos 209 pacotes do pub-cache). Falta: alias de `typedef`/`Never?` na exibição (A02), exaustividade, recuperação do parser (`expected_token`, `extraneous_modifier`), `could_not_infer`, `unused_element` de parâmetros. Anterior: Quarto passo (mesmo placar, 3.6.2): **13.543 → 14.415 na posição exata (58,8% → 62,6%)**, mensagem igual 13.145 → 13.982, FP 1.044 → 770, FN 9.200 → 8.323; nenhum código perdeu acerto nem ganhou FP. Recuperação do parser portada do `_fe_analyzer_shared` 76.0.0 (`frontend::parser::fasta`: estilos de palavra-chave de `token.dart`, `looksLike…` de `identifier_context`, casamento de `<`/`>` do scanner): (a) parâmetros de tipo pelo `ComplexTypeParamOrArgInfo.parseVariables` — variância `in`/`out`/`inout` em classe, mixin e enum (guardada na árvore, `TypeParameter.variance`), `experiment_not_enabled_off_by_default` 0 → 139/139, `multiple_variance_modifiers` 0 → 6/6, nome pelo contexto `typeVariableDeclaration`, vírgula que falta (`parseMissingComma`) e fim inesperado (`parseUnexpectedEnd`, `Expected to find '>'` no último token lido): `expected_token` FP 317 → 197, `expected_identifier_but_got_keyword` FP 98 → 22, `missing_identifier` FP 59 → 16, `expected_type_name` FP 30 → 1; (b) padrões constantes pelo `parsePrimaryPattern`/`parsePrecedenceExpression` com o `ConstantPatternContext` (implícito, `const`, só literal numérico): `invalid_constant_const_prefix` 0 → 35/35, `invalid_constant_pattern_binary` 0 → 22/22, `_duplicate_const` 0 → 11/11, `_generic` 0 → 6/6, `_negation` 0 → 4/4, `_unary` 0 → 4/4, `_empty_record_literal` 0 → 1/1, e `invalid_inside_unary_pattern` 0 → 23/23 (`isLastPatternAllowedInsideUnaryPattern`); `ensureCloseParen` (condição de `if`/`while`/`do`/`switch`, argumentos com a vírgula que falta do `parseArgumentsRest`, parênteses): `expected_token` 912 → 954; (c) representação de extension type pelo `AstBuilder.endPrimaryConstructor` (a lista de parâmetros inteira, e a representação tirada do primeiro): `expected_representation_field` 0 → 26/28, `multiple_representation_fields` 0 → 9/9, `representation_field_modifier` 3 → 11/12, `expected_representation_type` 0 → 5/9, `representation_field_trailing_comma` 0 → 1/1; parâmetros de tipo em operador (`parseMethodTypeVar` + `endClassMethod`): `type_parameter_on_operator` 0 → 20/20; (d) `parseFunctionBody` com o `allowAbstract` de `parseTopLevelMethod`/`parseMethod`/`parseFactoryMethod` — `missing_function_body` 4 → 212/245 (corpo `;` em função de topo, membro `static` ou `async`, factory, sem `external`). Variância (`types::variancia`, porte do `_checkForWrongTypeParameterVarianceIn{Field,Method,Superinterfaces}` com o `computeVarianceInType` e o reticulado `Variance`; a variância escrita vai para a tabela como no `ElementBuilder`): `wrong_type_parameter_variance_position` 0 → 123/132, `wrong_explicit_type_parameter_variance_in_superinterface` 0 → 52/52, `wrong_type_parameter_variance_in_superinterface` 0 → 16/16 (27 com o alias de `typedef` na mensagem, ver A02). Um erro de sintaxe que não descarta árvore (experimento desligado, corpo `;`) deixa de esconder os verificadores de declaração: `unused_field` 34 → 95/122 (campo de construtor primário 3.13 fica de fora: o código dele não existe no 3.6), e os arquivos destravados dão `invalid_override` 136 → 140, `invalid_assignment` 181 → 192, `type_argument_not_matching_bounds` 1.068 → 1.074. Pub-cache: 152 pacotes (a última versão de cada, `lib/` copiado, um `package_config` com todos, oráculo 3.6.2 gravado pelo `dartforge-parity projects --oracle`) — nenhuma emissão nova desses códigos; o parser segue aceitando os mesmos arquivos (`corpus_pub_inteiro_e_aceito`: os 23 recusados de antes, dados de teste do fasta e sintaxe posterior à 3.6). Terceiro passo (mesmo placar, depois de cada código): **13.142 → 13.543 na posição exata (57,1% → 58,8%)**, mensagem igual 12.744 → 13.145, FP 1.044 → 1.044, FN 9.601 → 9.200, posição errada 287; nenhum código perdeu acerto nem ganhou FP. `types::sobrescritas`, o resto do `InheritanceOverrideVerifier.verify()`: `non_abstract_class_inherits_abstract_member` 0 → 52/63 (ONE..FIVE_PLUS, `noSuchMethod` que encaminha, superclasse concreta), `concrete_class_with_abstract_member` 0 → 16/45, `enum_with_abstract_member` 0 → 7/14, `invalid_implementation_override` 0 → 20/25 (covariância herdada de todos os candidatos), `illegal_concrete_enum_member` 0 → 35/35, `illegal_enum_values` 0 → 29/29 (enum tem `Enum` por superclasse e `Enum.index` concreto); `getter_not_subtype_setter_types` 0 → 46/57 (`GetterSetterTypesVerifier`: topo, estáticos, extensões e interface); `_checkForConflictingClassMembers` — `conflicting_field_and_method` 0 → 14/21, `conflicting_method_and_field` 0 → 6/12, `conflicting_inherited_method_and_setter` 0 → 4/15; `missing_default_value_for_parameter` 0 → 28/57 (as expressões de função ficam de fora). `analise`: `mixin_application_not_implemented_interface` 0 → 55/66 (a porta das cláusulas já decidia; agora relata com o supertipo e a restrição exibidos), `built_in_identifier_in_declaration` 0 → 43/48, `nullable_type_in_{extends,with,on,implements}_clause` 0 → 27/31 (com o `?` vindo de alias), `invalid_factory_name_not_a_class` 0 → 19/44. O que sobra desses códigos é recuperação de parser divergente (`augment` sem o experimento, o que o placar e estes verificadores deixam de fora), tipo de extensão, e expressões de função. Nos 149 pacotes do pub-cache, 0 emissão de todos os códigos novos. Segundo passo (medido em `e231a5c2`, `DARTFORGE_SDK_LIB` do 3.6.2): **12.241 → 13.142 na posição exata (53,2% → 57,1%)**, mensagem igual 11.849 → 12.744, FP 1.086 → 1.044, FN 10.502 → 9.601, posição errada 287 → 287; nenhum código perdeu acerto nem ganhou FP; pânicos do placar 2 → 0 (`class C extends C` travava `types::supertipos_ordenados`, `part` do próprio arquivo recarregava a unidade sem fim em `elements`). Por código (acertos/oráculo, todos com 0 FP): `invalid_override` 0 → 136/149 (`types::sobrescritas`: porte do `_checkDeclaredMember`/`CorrectOverrideHelper`, com a assinatura combinada do `InheritanceManager3` pelo candidato mais específico, os mixins conferidos no tipo da cláusula `with`, a covariância herdada por parâmetro e o `CovariantParametersVerifier`; tipo omitido só quando a inferência de sobrescrita é inequívoca); herança (`analise::clausulas`) — `recursive_interface_inheritance` 0 → 81/85 (6 com a mensagem nova do 3.13.4), `implements_repeated` 0 → 44/44, `implements_super_class` 0 → 22/22, `on_repeated` 0 → 2/2, e o `ResolutionVisitor._resolveType`: `extends_non_class` 0 → 29/29, `implements_non_class` 0 → 25/25, `mixin_of_non_class` 0 → 34/34, `mixin_with_non_class_superclass` 0 → 2/2, `mixin_super_class_constraint_non_interface` 0 → 5/6, com `undefined_class`/`not_a_type` descartados nesses pontos (FP 49 → 15 e 26 → 18); membros (`analise::membros`, `ErrorVerifier`) — `invalid_reference_to_this` 0 → 74/77, `type_alias_cannot_reference_itself` 0 → 63/65, `non_void_return_for_setter` 0 → 46/52, `extension_type_declares_member_of_object` 0 → 48/55, `conflicting_type_variable_and_member` 0 → 34/36 (e `_container` 6/6), `non_final_field_in_enum` 0 → 23/57, `return_in_generative_constructor` 0 → 21/21, `extension_type_with_abstract_member` 0 → 20/22, `super_invocation_not_last` 0 → 18/20, `field_initializer_outside_constructor` 0 → 18/24 (`_factory_` 5/5, `_redirecting_` 8/8), `extension_type_declares_instance_field` 0 → 16/47, `const_instance_field` 0 → 12/13, `extension_declares_member_of_object` 0 → 7/7, lista de inicializadores (`assert_in_`, `super_in_redirecting`, `multiple_redirecting`, `super_in_enum`, `multiple_super`) 0 → 14/16; `optional_parameter_in_operator` 0 → 42/42 e `non_void_return_for_operator` 0 → 2/2 (`analise::operadores`); `unused_catch_clause` 0 → 38/38 e `unused_catch_stack` 0 → 3/3 (`analise::locais`). Os FN que restam desses códigos são quase todos recuperação de parser divergente (`augment` sem o experimento) ou sintaxe 3.13. Em 149 pacotes do pub-cache (cada um com o `package_config` de todos), nenhuma emissão real desses códigos (as que apareceram com `lib/` por link simbólico somem com a cópia: biblioteca carregada duas vezes). Primeiro passo (medido em `0e4a7128`): **11.758 → 12.241 na posição exata (51,1% → 53,2%)**, mensagem igual 11.366 → 11.849, FP 1.212 → 1.086, FN 10.949 → 10.502, posição errada 323 → 287; nenhum código perdeu acerto. Por código (acertos/oráculo, FP): cláusulas de herança (`analise::clausulas`, porte de `_checkDirectSuperTypes` e da porta de `_checkClassInheritance`) — `subtype_of_disallowed_type` 0 → 94/94, `mixin_inherits_from_not_object` 0 → 94/94, `mixin_class_declares_constructor` 0 → 82/82, `mixin_class_declaration_extends_not_object` 0 → 22/22, `subtype_of_deferred_class` 0 → 7/7, `no_generative_constructors_in_superclass` 0 → 5/5, `concrete_class_has_enum_superinterface` 0 → 6/8, `mixin_super_class_constraint_deferred_class` 0 → 1/1, todos com 0 FP/posição/mensagem; privados não usados (`analise::privados`) — `unused_element` 88 → 165/279, `unused_field` 0 → 34/122, 0 FP; `dead_code` 16 → 74/255, posição errada 43 → 7, FP 36 → 3 (dois num arquivo em que o analyzer 3.6.2 quebra). Casos mínimos conferidos com o `dart analyze` 3.6.2 nos testes de `analise`/`types`. Em 40 pacotes do pub-cache (1.252 arquivos, oráculo 3.6.2) nenhum FP desses códigos. FP publicados do limitless_ui (V01): `// ignore` passou a valer para erro, como no `_filterIgnoredErrors` do analyzer, com o `cannot-ignore` das opções (B3, 124 FP), e os gerados do `build_runner` fora de `lib/` são vistos (B4, 69 FP); na cópia do projeto, `dartforge analyze` dá 0 publicados e 1 interno (`undefined_method` de `call` em `Function`, fora deste item). Candidatos a `verified.txt` (0 erro emitido no corpus, falta conferir os projetos do proprietário): os dez códigos das cláusulas, `invalid_use_of_type_outside_library` e `unused_field`. Falta: os FN grandes de tipo (`invalid_override` 149, `wrong_type_parameter_variance_position` 132, `invalid_annotation` 108…) e os FP de parser (`expected_token` 317). |
+ | A02 mensagens específicas | parcial | Segunda rodada (2026-10-01): alias de `typedef` e `Never?` feitos na análise por tipos decorados de exibição (`TypeTable::decorar`, ligado só com `preservar_exibicao`; a compilação não muda): `type_argument_not_matching_bounds` 161 → 0 mensagens erradas, `invalid_assignment` 24 → 14. Quarto passo: as mensagens dos supertipos com variância (27) e de `type_argument_not_matching_bounds` (160, `generic/super_bounded_types*`) diferem pelo alias de `typedef` (`'Fcon<Never?>'`, `'A<F<X>>'`) e pelo `Never?`, que o analyzer 3.6.2 **não** normaliza para `Null` na exibição (o oráculo mostra `Never Function(Never?)`; aqui `Never?` vira `Null` na tabela de tipos) — a anotação de alias e um `Never` anulável distinto na exibição exigem um tipo que carregue o alias sem entrar na identidade do hash-consing; fica aberto. Feito: `class_used_as_mixin` FP 91 → 0 (a porta do `ErrorVerifier`: supertipo proibido, cláusula adiada, erro de mixin ou superclasse só com `factory` desligam as verificações seguintes; `with Enum` em classe abstrata, alias de classe como mixin); `extends Enum`: `invalid_use_of_type_outside_library` FP 2 → 0 pela mesma porta, sem perder acerto (330); privados não usados (acima); posições de `dead_code` (trecho até o fim do bloco básico, ramo inalcançável inteiro, atualizações do `for`, construtor até o fim). Feito depois: `invalid_override` 0 → 136/149 com a mensagem do analyzer (`'B.m' ('void Function(String)') isn't a valid override of 'A.m' (…)`, o membro do supertipo substituído, e o do supertipo cru no `CovariantParametersVerifier`); `implements_super_class` com o elemento exibido como no `writeClassElement` (`'mixin class A'`, `'class Object'`); `recursive_interface_inheritance` com o caminho da busca e os casos de base (`can't extend itself`, `…as a mixin`, `…superclass constraint`). Aberto: alias de `typedef` nas mensagens (161 mensagens diferentes de `type_argument_not_matching_bounds`: exige tipos com a anotação do alias em `types`, e o `Never?` sem normalizar para `Null`; o `subtype_of_disallowed_type` já exibe o alias pela forma escrita); `typedef` como supertipo além do que as cláusulas cobrem; `invalid_override` da variância (8, experimento `variance`) e das assinaturas combinadas com tipo omitido (4); a mensagem nova do 3.13.4 de `recursive_interface_inheritance` (6). |
+ | A03 augmentations restantes | parcial | Feito: `augment enum` (valores novos depois dos da declaração, membros, `with`/`implements`) em `elements` e `emit_js`; o `dart analyze` 3.13.4 aceita e tipa igual (teste `augmentation_de_enum_acrescenta_valores_e_membros`); nenhum CFE executa augmentation de enum (3.13.4: "already declared"), então não há oráculo de execução. Aberto, com diagnóstico de recusa: `extension` e `extension type` (o parser ainda exige `on` e a representação que a augmentation omite; o CFE 3.13.4 quebra), variável de topo e campo (o analyzer 3.13.4 dá `declaration_already_complete` para inicializador sobre variável completa; o CFE 3.13.4 quebra), enum com construtor primário. Ver docs/AUGMENTATIONS.md §2 e §4. |

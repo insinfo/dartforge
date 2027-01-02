@@ -1,0 +1,31 @@
+diff --git a/docs/JS-PRODUCAO-TAMANHO.md b/docs/JS-PRODUCAO-TAMANHO.md
+index c46a73406..863e25ac9 100644
+--- a/docs/JS-PRODUCAO-TAMANHO.md
++++ b/docs/JS-PRODUCAO-TAMANHO.md
+@@ -1516,9 +1516,11 @@ poda (6,6 MB). Os nomes `@JS` dos membros `external` de extensão do
+   `StreamTransformer`, e com eles a maquinaria de *streams*, em todo programa
+   com `dart:convert`. `jsonEncode([1, 2])`: 134 → 84 KB.
+   `DARTFORGE_JSPROD_FUNCTION_METHODS=0`.
+-* Um identificador resolvido para local ou parâmetro não mantém vivos os
+-  estáticos de mesmo nome (`int hash = …` em `Object.hashAll` mantinha
+-  `Object.hash` e o `SystemHash` inteiro). `DARTFORGE_JSPROD_LOCAL_NAMES=0`.
++* Um identificador resolvido para local, parâmetro ou membro de instância não
++  mantém vivos os estáticos nem as declarações da biblioteca de mesmo nome
++  (`int hash = …` em `Object.hashAll` mantinha `Object.hash` e o `SystemHash`
++  inteiro; `_runZoned(…)` em `Zone`, na 3.14.5, mantinha a função `_runZoned` da
++  biblioteca). `DARTFORGE_JSPROD_LOCAL_NAMES=0`.
+ * O inicializador de um campo `late` de instância é percorrido com o
+   *getter* implícito do campo (o emissor o calcula ali, na primeira leitura),
+   não na instanciação da classe: os `late` não lidos do `_Uri`
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index d2c2a777d..2ba13b232 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -440,6 +440,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | JS314 construtor nomeado com argumentos de tipo por um prefixo `deferred` | feito | Resultado errado, em desenvolvimento, em produção e no nativo: `p.Box<int>.named()` criava o objeto antes de `p.loadLibrary()`, em vez de lançar o erro; `new p.Box<int>.named()` e `p.Box.named()` estavam certos. A procura do prefixo passa agora pelos argumentos de tipo. Caso: `corpus/js` 768. |
+ | JS333 código que uma parte usa e que só está em outra | feito | Num programa com bibliotecas `deferred`, a divisão em arquivos podia deixar uma função, uma superclasse ou um *mixin* só na parte de um import, mesmo quando outro import ou o arquivo inicial também precisava dele. O programa parava com "tried to call a non-function", ou o `loadLibrary()` nunca terminava. E `x is C` no arquivo inicial lançava um erro quando só uma parte cria objetos de `C`. Agora cada arquivo acha tudo o que usa no inicial, nele mesmo ou numa parte que toda carga dele traz; o arquivo inicial não cresce com isso. `docs/JS-PRODUCAO-TAMANHO.md` §24.5. Casos: `corpus/js` 1227 e 1261. |
+ | JS357 referência fraca a uma função que está numa parte | feito | `weak(f)!()`, com `@pragma('weak-tearoff-reference')`, no arquivo inicial ou numa parte, lançava um `TypeError` quando o único outro uso de `f` estava em outra parte: nada registrava que aquele código lê `f`. Agora a referência fraca conta para dividir o programa em partes, e continua sem manter `f` sozinha. Caso: `corpus/js` 1299. |
++| JS267 função de topo com o nome de um membro fica no programa | feito | Tamanho: numa classe com o método `helper`, a chamada `helper()` mantinha viva também a declaração `helper` da biblioteca, com tudo o que ela usa, em produção e no executável. O nome agora usa só a declaração que a inferência achou. Com a biblioteca da 3.14.5, um programa com `async` fica de 3 a 30 % menor (medido com `this.` escrito na biblioteca), porque `Zone.run` e `Zone.bindCallback` mantinham vivas a `_runZoned` de topo e as zonas criadas pelo programa; com a 3.6.2 só os programas de `dart:io` mudam, 0,3 %. Casos: `corpus/js` 1079 e 1150. |
+ | JS295 valor padrão de um membro que só o `noSuchMethod` responde | feito | O valor padrão que a classe repassa ao `noSuchMethod` está escrito na interface, que não é membro da classe nem da superclasse, e por isso a análise do programa não o via. No nativo, uma função usada só ali ficava sem corpo e o programa válido parava. Na produção JavaScript, a função era compilada como se o parâmetro dela fosse sempre `null`, e o resultado saía errado sem aviso. Agora esses valores contam como usados pela classe criada, quando o nome do membro é usado. O dart2js erra da mesma forma a partir de `-O1` (UP173). Caso: `corpus/js` 1159. |
+ | JS265 constante lida por um prefixo `deferred` | feito | Resultado errado sem aviso, só em produção: `p.enabled`, com `const` ou `final bool enabled = true` numa biblioteca adiada, dava `true` antes de `p.loadLibrary()`, em vez do erro, porque o valor era dobrado. O mesmo com qualquer constante, `int` e `String` também, lida num getter que a produção escreve no lugar da chamada. Nada que passa por um prefixo adiado é mais constante para quem lê. O dart2js acerta antes e erra depois do carregamento: `if (p.enabled)` toma o outro ramo (UP172). Caso: `corpus/js` 1072. |
+ | JS233 `FontFaceSet` em todo `EventTarget` | feito | Resultado errado, em desenvolvimento e em produção, num navegador em que `FontFaceSet` não é global, como o Chrome 103: o runtime do dartdevc toma o construtor do protótipo de `document.fonts`, que ali é o herdado, `EventTarget`. Todo objeto abaixo dele virava `FontFaceSet`, e `window.speechSynthesis.getVoices()` por `dynamic` dava `NoSuchMethodError`. A classe agora fica no protótipo de `document.fonts`. O defeito é do dartdevc (UP134). Teste: `native_classes`. |

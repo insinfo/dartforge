@@ -1,0 +1,153 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 936c3bfe8002aa9e47484bc03d4651c61cd060a6..ba9b123f79018b3de5b522e1f8c36e6b19f50164 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -71,6 +71,7 @@ jobs:
+       - uses: ./.github/actions/dart
+         with:
+           generate-dart-sdk-js: 'true'
++          sdk-314: 'true'
+       - name: Pinned Rust (rust-toolchain.toml)
+         run: rustup toolchain install 1.98.1 --profile minimal
+       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+@@ -83,6 +84,9 @@ jobs:
+           -p dartforge-allocator -p dartforge-intern -p dartforge-world
+           -p dartforge-emit-js -p dartforge-emit-js-production
+           -p dartforge-dev -p dartforge-ngx-generator -p dartforge-sass
++      - name: The tests that read the library of Dart 3.14.5
++        if: success() || failure()
++        run: bash scripts/check-sdk-3-14.sh tests
+ 
+   windows:
+     name: test (Windows)
+@@ -456,6 +460,13 @@ jobs:
+     steps:
+       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+       - uses: ./.github/actions/dart
++        with:
++          sdk-314: ${{ runner.os == 'Linux' }}
++      # corpus/sdk-3.14 in JavaScript.
++      - if: runner.os == 'Linux'
++        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
++        with:
++          node-version: '24'
+       - name: LLVM 22 from apt.llvm.org (libLLVM-22.so)
+         if: runner.os == 'Linux'
+         run: |
+@@ -697,7 +708,13 @@ jobs:
+       - name: emit_native tests (with the ignored ones)
+         env:
+           DARTFORGE_TEST_SDK_LIB: ${{ env.DARTFORGE_SDK_LIB }}
+-        run: cargo test --locked --release -p dartforge-emit-native --features embedded-llvm -- --include-ignored
++        run: |
++          # `the_sources_of_3_14_are_the_reviewed_ones` checks nothing without it.
++          if [ "$RUNNER_OS" = Linux ]; then export DARTFORGE_SDK_LIB_3_14=${DARTFORGE_DART_SDK_3_14:?}/lib; fi
++          cargo test --locked --release -p dartforge-emit-native --features embedded-llvm -- --include-ignored
++      - name: corpus/sdk-3.14 with the library of Dart 3.14.5
++        if: (success() || failure()) && runner.os == 'Linux'
++        run: bash scripts/check-sdk-3-14.sh corpus
+       - name: JIT tests (with the ignored ones)
+         run: cargo test --locked --release -p dartforge-jit -- --include-ignored
+       - name: The effects table against the call graph of the runtime
+diff --git a/.github/workflows/proof.yml b/.github/workflows/proof.yml
+index df35515ead9e94a4ca8066f77377b1cb164c49f8..63fe06c92c62e556bfcb9835bc823658763823c6 100644
+--- a/.github/workflows/proof.yml
++++ b/.github/workflows/proof.yml
+@@ -188,18 +188,9 @@ jobs:
+           shared-key: ci-web
+           save-if: 'false'
+       - run: cargo test --locked --release --no-fail-fast ${{ matrix.crates }}
+-      # Without DARTFORGE_SDK_LIB_3_14 these tests pass and check nothing.
+       - name: The tests that read the library of 3.14.5
+         if: ${{ !cancelled() && contains(github.ref_name, 'sdk314') && startsWith(matrix.name, 'elements') }}
+-        run: |
+-          lib=${DARTFORGE_DART_SDK_3_14:?}/lib; bad=0
+-          DARTFORGE_SDK_LIB_3_14=$lib cargo test --locked --release --no-fail-fast -p dartforge-emit-js --lib --test rejection -- 3_14 --nocapture > tests-3.14.txt 2>&1 || bad=1
+-          cat tests-3.14.txt
+-          if grep 'test skipped' tests-3.14.txt; then bad=1; fi
+-          ran=$(grep -c '^test .*3_14' tests-3.14.txt || true); [ "$ran" -ge 3 ] || { echo "::error::$ran tests of 3.14"; bad=1; }
+-          DARTFORGE_ANY_SDK=1 DARTFORGE_DART_SDK=$DARTFORGE_DART_SDK_3_14 DART_SDK=$DARTFORGE_DART_SDK_3_14 DARTFORGE_SDK_LIB=$lib \
+-            cargo test --locked --release -p dartforge-emit-js --test changed_sdk -- --nocapture || bad=1
+-          exit $bad
++        run: bash scripts/check-sdk-3-14.sh tests
+ 
+   native:
+     name: native ${{ matrix.part }} (${{ matrix.os }})
+@@ -275,6 +266,10 @@ jobs:
+           # `the_sources_of_3_14_are_the_reviewed_ones` checks nothing without it.
+           if ${{ contains(github.ref_name, 'sdk314') }}; then export DARTFORGE_SDK_LIB_3_14=${DARTFORGE_DART_SDK_3_14:?}/lib; fi
+           cargo test --locked --release --no-fail-fast -p dartforge-emit-native --features embedded-llvm -- --include-ignored
++      # As in ci.yml, where every push runs it.
++      - name: corpus/sdk-3.14 (the minimum of ci.yml)
++        if: ${{ !cancelled() && contains(github.ref_name, 'sdk314') && matrix.part == 'tests' && runner.os == 'Linux' }}
++        run: bash scripts/check-sdk-3-14.sh corpus
+       - name: Runtime tests
+         if: matrix.part == 'runtime'
+         run: cargo test --locked --release --no-fail-fast -p dartforge-runtime
+diff --git a/scripts/check-sdk-3-14.sh b/scripts/check-sdk-3-14.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..75cdbb0573e82b29e9de8b91ddccde0edb10de42
+--- /dev/null
++++ b/scripts/check-sdk-3-14.sh
+@@ -0,0 +1,61 @@
++#!/usr/bin/env bash
++# What every push proves with the libraries of Dart 3.14.5; the whole corpus with
++# them runs on the branches proof/*sdk314*.
++# usage: DARTFORGE_DART_SDK_3_14=<sdk> scripts/check-sdk-3-14.sh tests|corpus
++#   tests   the patches, the verdicts and the interop rules of 3.14, and no new
++#           diagnostic in the files that DartForge changes
++#   corpus  corpus/sdk-3.14, native and JavaScript, against the tools of 3.14.5
++set -euo pipefail
++cd "$(dirname "$0")/.."
++sdk=${DARTFORGE_DART_SDK_3_14:?the SDK 3.14.5}
++with_3_14() {
++  DARTFORGE_DART_SDK=$sdk DART_SDK=$sdk DARTFORGE_SDK_LIB=$sdk/lib "$@"
++}
++bad=0
++case ${1:-} in
++  tests)
++    log=$(mktemp)
++    DARTFORGE_SDK_LIB_3_14=$sdk/lib cargo test --locked --release --no-fail-fast \
++      -p dartforge-emit-js --lib --test rejection -- 3_14 --nocapture > "$log" 2>&1 || bad=1
++    cat "$log"
++    # Without the variable these tests pass and check nothing.
++    if grep 'test skipped' "$log"; then bad=1; fi
++    ran=$(grep -c '^test .*3_14' "$log" || true)
++    [ "$ran" -ge 3 ] || { echo "::error::$ran tests of 3.14 ran"; bad=1; }
++    with_3_14 cargo test --locked --release -p dartforge-emit-js --test changed_sdk -- --nocapture || bad=1
++    ;;
++  corpus)
++    cargo build --locked --release -p dartforge-cli --features native,jit \
++      -p dartforge-differential -p dartforge-emit-js-production
++    # A folder of its own: the cache of the oracles does not carry the version of
++    # the main SDK.
++    target=${CARGO_TARGET_DIR:-$PWD/target}
++    export DARTFORGE_BIN=$target/release/dartforge
++    for part in native js; do
++      mode=--native
++      [ $part = native ] || mode=--production
++      report=$target/report-sdk-3.14-$part.txt
++      c=0
++      CARGO_TARGET_DIR=$target/sdk-3.14 with_3_14 "$target/release/dartforge-differential" \
++        $mode --corpus corpus/sdk-3.14/$part --quiet > "$report" || c=$?
++      grep -E '^(DartForge |FAIL|PROD!|DEV!|DART!|\([0-9]+ programs)' "$report" || true
++      [ "$c" = 0 ] || { echo "::error::corpus/sdk-3.14/$part exited with $c"; cat "$report"; bad=1; }
++      # A report that covers less than the folder proves nothing.
++      ran=$(sed -n 's/^(\([0-9]*\) programs in .*/\1/p' "$report")
++      want=0
++      for p in corpus/sdk-3.14/$part/*; do
++        case $p in
++          *.dart) want=$((want + 1)) ;;
++          *) [ ! -f "$p/main.dart" ] || want=$((want + 1)) ;;
++        esac
++      done
++      [ "${ran:-0}" = "$want" ] || { echo "::error::corpus/sdk-3.14/$part: ${ran:-0} programs of $want"; bad=1; }
++    done
++    ;;
++  *)
++    sed -n '4,7p' "$0"
++    exit 2
++    ;;
++esac
++echo "$1 with Dart 3.14.5: $((SECONDS / 60)) min $((SECONDS % 60)) s"
++exit $bad

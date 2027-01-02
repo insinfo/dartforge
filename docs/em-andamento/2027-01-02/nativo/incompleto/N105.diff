@@ -1,0 +1,3859 @@
+diff --git a/crates/cli/tests/fixtures/stack_trace_conditions.dart b/crates/cli/tests/fixtures/stack_trace_conditions.dart
+new file mode 100644
+index 000000000..620661672
+--- /dev/null
++++ b/crates/cli/tests/fixtures/stack_trace_conditions.dart
+@@ -0,0 +1,462 @@
++// The position of the error of a condition that is not a `bool`: that of its value.
++class W {
++  dynamic get g => 1;
++}
++
++dynamic fd() => 1;
++
++void t(String name, void Function() f) {
++  try {
++    f();
++  } catch (e, s) {
++    final line = RegExp(r'main\.dart:(\d+:\d+)').firstMatch('$s');
++    print('$name: $e ${line?[1]}');
++  }
++}
++
++void main() {
++  final dynamic d = 1;
++  final o = W();
++  final List<dynamic> l = [1];
++  final c = DateTime.now().year > 2000;
++  t('if, local', () {
++    if (d) print(1);
++  });
++  t('if, getter', () {
++    if (o.g) print(1);
++  });
++  t('if, call', () {
++    if (fd()) print(1);
++  });
++  t('if, parenthesized', () {
++    if ((d)) print(1);
++  });
++  t('if, cast', () {
++    if (d as dynamic) print(1);
++  });
++  t('if, index', () {
++    if (l[0]) print(1);
++  });
++  t('if, conditional', () {
++    if (c ? d : d) print(1);
++  });
++  t('if, null', () {
++    if (null as dynamic) print(1);
++  });
++  t('else if, local', () {
++    if (!c) {
++    } else if (d) print(1);
++  });
++  t('else if, getter', () {
++    if (!c) {
++    } else if (o.g) print(1);
++  });
++  t('else if, call', () {
++    if (!c) {
++    } else if (fd()) print(1);
++  });
++  t('else if, parenthesized', () {
++    if (!c) {
++    } else if ((d)) print(1);
++  });
++  t('else if, cast', () {
++    if (!c) {
++    } else if (d as dynamic) print(1);
++  });
++  t('else if, index', () {
++    if (!c) {
++    } else if (l[0]) print(1);
++  });
++  t('else if, conditional', () {
++    if (!c) {
++    } else if (c ? d : d) print(1);
++  });
++  t('else if, null', () {
++    if (!c) {
++    } else if (null as dynamic) print(1);
++  });
++  t('while, local', () {
++    while (d) {}
++  });
++  t('while, getter', () {
++    while (o.g) {}
++  });
++  t('while, call', () {
++    while (fd()) {}
++  });
++  t('while, parenthesized', () {
++    while ((d)) {}
++  });
++  t('while, cast', () {
++    while (d as dynamic) {}
++  });
++  t('while, index', () {
++    while (l[0]) {}
++  });
++  t('while, conditional', () {
++    while (c ? d : d) {}
++  });
++  t('while, null', () {
++    while (null as dynamic) {}
++  });
++  t('do, local', () {
++    do {} while (d);
++  });
++  t('do, getter', () {
++    do {} while (o.g);
++  });
++  t('do, call', () {
++    do {} while (fd());
++  });
++  t('do, parenthesized', () {
++    do {} while ((d));
++  });
++  t('do, cast', () {
++    do {} while (d as dynamic);
++  });
++  t('do, index', () {
++    do {} while (l[0]);
++  });
++  t('do, conditional', () {
++    do {} while (c ? d : d);
++  });
++  t('do, null', () {
++    do {} while (null as dynamic);
++  });
++  t('for, local', () {
++    for (; d;) {}
++  });
++  t('for, getter', () {
++    for (; o.g;) {}
++  });
++  t('for, call', () {
++    for (; fd();) {}
++  });
++  t('for, parenthesized', () {
++    for (; (d);) {}
++  });
++  t('for, cast', () {
++    for (; d as dynamic;) {}
++  });
++  t('for, index', () {
++    for (; l[0];) {}
++  });
++  t('for, conditional', () {
++    for (; c ? d : d;) {}
++  });
++  t('for, null', () {
++    for (; null as dynamic;) {}
++  });
++  t('conditional, local', () {
++    print(d ? 1 : 2);
++  });
++  t('conditional, getter', () {
++    print(o.g ? 1 : 2);
++  });
++  t('conditional, call', () {
++    print(fd() ? 1 : 2);
++  });
++  t('conditional, parenthesized', () {
++    print((d) ? 1 : 2);
++  });
++  t('conditional, cast', () {
++    print((d as dynamic) ? 1 : 2);
++  });
++  t('conditional, index', () {
++    print(l[0] ? 1 : 2);
++  });
++  t('conditional, conditional', () {
++    print((c ? d : d) ? 1 : 2);
++  });
++  t('conditional, null', () {
++    print((null as dynamic) ? 1 : 2);
++  });
++  t('and left, local', () {
++    print(d && c);
++  });
++  t('and left, getter', () {
++    print(o.g && c);
++  });
++  t('and left, call', () {
++    print(fd() && c);
++  });
++  t('and left, parenthesized', () {
++    print((d) && c);
++  });
++  t('and left, cast', () {
++    print((d as dynamic) && c);
++  });
++  t('and left, index', () {
++    print(l[0] && c);
++  });
++  t('and left, conditional', () {
++    print((c ? d : d) && c);
++  });
++  t('and left, null', () {
++    print((null as dynamic) && c);
++  });
++  t('and right, local', () {
++    print(c && d);
++  });
++  t('and right, getter', () {
++    print(c && o.g);
++  });
++  t('and right, call', () {
++    print(c && fd());
++  });
++  t('and right, parenthesized', () {
++    print(c && (d));
++  });
++  t('and right, cast', () {
++    print(c && (d as dynamic));
++  });
++  t('and right, index', () {
++    print(c && l[0]);
++  });
++  t('and right, conditional', () {
++    print(c && (c ? d : d));
++  });
++  t('and right, null', () {
++    print(c && (null as dynamic));
++  });
++  t('or left, local', () {
++    print(d || c);
++  });
++  t('or left, getter', () {
++    print(o.g || c);
++  });
++  t('or left, call', () {
++    print(fd() || c);
++  });
++  t('or left, parenthesized', () {
++    print((d) || c);
++  });
++  t('or left, cast', () {
++    print((d as dynamic) || c);
++  });
++  t('or left, index', () {
++    print(l[0] || c);
++  });
++  t('or left, conditional', () {
++    print((c ? d : d) || c);
++  });
++  t('or left, null', () {
++    print((null as dynamic) || c);
++  });
++  t('or right, local', () {
++    print(!c || d);
++  });
++  t('or right, getter', () {
++    print(!c || o.g);
++  });
++  t('or right, call', () {
++    print(!c || fd());
++  });
++  t('or right, parenthesized', () {
++    print(!c || (d));
++  });
++  t('or right, cast', () {
++    print(!c || (d as dynamic));
++  });
++  t('or right, index', () {
++    print(!c || l[0]);
++  });
++  t('or right, conditional', () {
++    print(!c || (c ? d : d));
++  });
++  t('or right, null', () {
++    print(!c || (null as dynamic));
++  });
++  t('not, local', () {
++    print(!(d));
++  });
++  t('not, getter', () {
++    print(!(o.g));
++  });
++  t('not, call', () {
++    print(!(fd()));
++  });
++  t('not, parenthesized', () {
++    print(!((d)));
++  });
++  t('not, cast', () {
++    print(!(d as dynamic));
++  });
++  t('not, index', () {
++    print(!(l[0]));
++  });
++  t('not, conditional', () {
++    print(!(c ? d : d));
++  });
++  t('not, null', () {
++    print(!(null as dynamic));
++  });
++  t('if of a list, local', () {
++    print([if (d) 1]);
++  });
++  t('if of a list, getter', () {
++    print([if (o.g) 1]);
++  });
++  t('if of a list, call', () {
++    print([if (fd()) 1]);
++  });
++  t('if of a list, parenthesized', () {
++    print([if ((d)) 1]);
++  });
++  t('if of a list, cast', () {
++    print([if (d as dynamic) 1]);
++  });
++  t('if of a list, index', () {
++    print([if (l[0]) 1]);
++  });
++  t('if of a list, conditional', () {
++    print([if (c ? d : d) 1]);
++  });
++  t('if of a list, null', () {
++    print([if (null as dynamic) 1]);
++  });
++  t('for of a list, local', () {
++    print([for (; d;) 1]);
++  });
++  t('for of a list, getter', () {
++    print([for (; o.g;) 1]);
++  });
++  t('for of a list, call', () {
++    print([for (; fd();) 1]);
++  });
++  t('for of a list, parenthesized', () {
++    print([for (; (d);) 1]);
++  });
++  t('for of a list, cast', () {
++    print([for (; d as dynamic;) 1]);
++  });
++  t('for of a list, index', () {
++    print([for (; l[0];) 1]);
++  });
++  t('for of a list, conditional', () {
++    print([for (; c ? d : d;) 1]);
++  });
++  t('for of a list, null', () {
++    print([for (; null as dynamic;) 1]);
++  });
++  t('if-case guard, local', () {
++    if (o case W() when d) print(1);
++  });
++  t('if-case guard, getter', () {
++    if (o case W() when o.g) print(1);
++  });
++  t('if-case guard, call', () {
++    if (o case W() when fd()) print(1);
++  });
++  t('if-case guard, parenthesized', () {
++    if (o case W() when (d)) print(1);
++  });
++  t('if-case guard, cast', () {
++    if (o case W() when d as dynamic) print(1);
++  });
++  t('if-case guard, index', () {
++    if (o case W() when l[0]) print(1);
++  });
++  t('if-case guard, conditional', () {
++    if (o case W() when c ? d : d) print(1);
++  });
++  t('if-case guard, null', () {
++    if (o case W() when null as dynamic) print(1);
++  });
++  t('if-case of a list, local', () {
++    print([if (o case W() when d) 1]);
++  });
++  t('if-case of a list, getter', () {
++    print([if (o case W() when o.g) 1]);
++  });
++  t('if-case of a list, call', () {
++    print([if (o case W() when fd()) 1]);
++  });
++  t('if-case of a list, parenthesized', () {
++    print([if (o case W() when (d)) 1]);
++  });
++  t('if-case of a list, cast', () {
++    print([if (o case W() when d as dynamic) 1]);
++  });
++  t('if-case of a list, index', () {
++    print([if (o case W() when l[0]) 1]);
++  });
++  t('if-case of a list, conditional', () {
++    print([if (o case W() when c ? d : d) 1]);
++  });
++  t('if-case of a list, null', () {
++    print([if (o case W() when null as dynamic) 1]);
++  });
++  t('switch guard, local', () {
++    switch (o) {
++      case W() when d:
++        print(1);
++    }
++  });
++  t('switch guard, getter', () {
++    switch (o) {
++      case W() when o.g:
++        print(1);
++    }
++  });
++  t('switch guard, call', () {
++    switch (o) {
++      case W() when fd():
++        print(1);
++    }
++  });
++  t('switch guard, parenthesized', () {
++    switch (o) {
++      case W() when (d):
++        print(1);
++    }
++  });
++  t('switch guard, cast', () {
++    switch (o) {
++      case W() when d as dynamic:
++        print(1);
++    }
++  });
++  t('switch guard, index', () {
++    switch (o) {
++      case W() when l[0]:
++        print(1);
++    }
++  });
++  t('switch guard, conditional', () {
++    switch (o) {
++      case W() when c ? d : d:
++        print(1);
++    }
++  });
++  t('switch guard, null', () {
++    switch (o) {
++      case W() when null as dynamic:
++        print(1);
++    }
++  });
++  t('switch expression guard, local', () {
++    print(switch (o) { W() when d => 1, _ => 2 });
++  });
++  t('switch expression guard, getter', () {
++    print(switch (o) { W() when o.g => 1, _ => 2 });
++  });
++  t('switch expression guard, call', () {
++    print(switch (o) { W() when fd() => 1, _ => 2 });
++  });
++  t('switch expression guard, parenthesized', () {
++    print(switch (o) { W() when (d) => 1, _ => 2 });
++  });
++  t('switch expression guard, cast', () {
++    print(switch (o) { W() when d as dynamic => 1, _ => 2 });
++  });
++  t('switch expression guard, index', () {
++    print(switch (o) { W() when l[0] => 1, _ => 2 });
++  });
++  t('switch expression guard, conditional', () {
++    print(switch (o) { W() when c ? d : d => 1, _ => 2 });
++  });
++  t('switch expression guard, null', () {
++    print(switch (o) { W() when null as dynamic => 1, _ => 2 });
++  });
++}
+diff --git a/crates/cli/tests/fixtures/stack_trace_conversions.dart b/crates/cli/tests/fixtures/stack_trace_conversions.dart
+new file mode 100644
+index 000000000..6b9c7701f
+--- /dev/null
++++ b/crates/cli/tests/fixtures/stack_trace_conversions.dart
+@@ -0,0 +1,1253 @@
++// The position of the conversion of a `dynamic` value to the type of its context.
++void t(String name, void Function() f) {
++  try {
++    f();
++  } catch (e, s) {
++    final frames = [
++      for (final line in '$s'.split('\n'))
++        if (RegExp(r'^#\d+ +(.*) \(.*main\.dart:(.*)\)$').firstMatch(line)
++            case final m?)
++          '${m[1]} ${m[2]}',
++    ];
++    print('$name: $e ${frames.take(1).join(' | ')}');
++  }
++}
++
++class M {
++  const M();
++  dynamic operator -() => this;
++  dynamic operator ~() => this;
++  dynamic get foo => this;
++  dynamic bar(int x) => this;
++  dynamic operator [](int i) => this;
++}
++
++class M2 extends M {
++  const M2();
++  dynamic operator +(Object x) => this;
++  dynamic operator -(Object x) => this;
++}
++
++dynamic d0 = const M2();
++bool c = DateTime.now().year > 1;
++dynamic n;
++int ti0 = 0;
++List<int> il = [1];
++dynamic fd() => d0;
++T fg<T>(T x) => x;
++int ti(int x) => x;
++int tn({int a = 0}) => a;
++
++class I {
++  I(int x);
++}
++
++class W {
++  final dynamic w;
++  W() : w = d0;
++  const W.c() : w = const M2();
++}
++
++extension E on C {
++  dynamic get ex => d0;
++  dynamic exm() => d0;
++}
++
++class C {
++  static dynamic st = d0;
++  static int si = 0;
++  static dynamic sm() => d0;
++  dynamic f = d0;
++  int i = 0;
++  int? get ni => null;
++  set ni(int? x) {}
++  dynamic dd = d0;
++  dynamic get g => d0;
++  dynamic m() => d0;
++  dynamic call() => d0;
++  int ti(int x) => x;
++  dynamic Function() get fn => () => d0;
++  dynamic operator [](int i) => d0;
++  void operator []=(int i, dynamic x) {}
++  C? get me => this;
++  void run() {
++    dynamic d = d0;
++    final o = this;
++    C? q = this;
++    final l = fd;
++    final r = (d, n: d);
++    t('var d', () {
++      dynamic x;
++      int v = d;
++    });
++    t('arg d', () {
++      dynamic x;
++      ti(d);
++    });
++    t('ret d', () {
++      dynamic x;
++      int h() {
++        return d;
++      }
++
++      h();
++    });
++    t('var (d)', () {
++      dynamic x;
++      int v = (d);
++    });
++    t('arg (d)', () {
++      dynamic x;
++      ti((d));
++    });
++    t('ret (d)', () {
++      dynamic x;
++      int h() {
++        return (d);
++      }
++
++      h();
++    });
++    t('var ((d))', () {
++      dynamic x;
++      int v = ((d));
++    });
++    t('arg ((d))', () {
++      dynamic x;
++      ti(((d)));
++    });
++    t('ret ((d))', () {
++      dynamic x;
++      int h() {
++        return ((d));
++      }
++
++      h();
++    });
++    t('var o.f', () {
++      dynamic x;
++      int v = o.f;
++    });
++    t('arg o.f', () {
++      dynamic x;
++      ti(o.f);
++    });
++    t('ret o.f', () {
++      dynamic x;
++      int h() {
++        return o.f;
++      }
++
++      h();
++    });
++    t('var o.g', () {
++      dynamic x;
++      int v = o.g;
++    });
++    t('arg o.g', () {
++      dynamic x;
++      ti(o.g);
++    });
++    t('ret o.g', () {
++      dynamic x;
++      int h() {
++        return o.g;
++      }
++
++      h();
++    });
++    t('var o.m()', () {
++      dynamic x;
++      int v = o.m();
++    });
++    t('arg o.m()', () {
++      dynamic x;
++      ti(o.m());
++    });
++    t('ret o.m()', () {
++      dynamic x;
++      int h() {
++        return o.m();
++      }
++
++      h();
++    });
++    t('var fd()', () {
++      dynamic x;
++      int v = fd();
++    });
++    t('arg fd()', () {
++      dynamic x;
++      ti(fd());
++    });
++    t('ret fd()', () {
++      dynamic x;
++      int h() {
++        return fd();
++      }
++
++      h();
++    });
++    t('var fg<dynamic>(d)', () {
++      dynamic x;
++      int v = fg<dynamic>(d);
++    });
++    t('arg fg<dynamic>(d)', () {
++      dynamic x;
++      ti(fg<dynamic>(d));
++    });
++    t('ret fg<dynamic>(d)', () {
++      dynamic x;
++      int h() {
++        return fg<dynamic>(d);
++      }
++
++      h();
++    });
++    t('var o[0]', () {
++      dynamic x;
++      int v = o[0];
++    });
++    t('arg o[0]', () {
++      dynamic x;
++      ti(o[0]);
++    });
++    t('ret o[0]', () {
++      dynamic x;
++      int h() {
++        return o[0];
++      }
++
++      h();
++    });
++    t('var c ? d : d', () {
++      dynamic x;
++      int v = c ? d : d;
++    });
++    t('arg c ? d : d', () {
++      dynamic x;
++      ti(c ? d : d);
++    });
++    t('ret c ? d : d', () {
++      dynamic x;
++      int h() {
++        return c ? d : d;
++      }
++
++      h();
++    });
++    t('var n ?? d', () {
++      dynamic x;
++      int v = n ?? d;
++    });
++    t('arg n ?? d', () {
++      dynamic x;
++      ti(n ?? d);
++    });
++    t('ret n ?? d', () {
++      dynamic x;
++      int h() {
++        return n ?? d;
++      }
++
++      h();
++    });
++    t('var d!', () {
++      dynamic x;
++      int v = d!;
++    });
++    t('arg d!', () {
++      dynamic x;
++      ti(d!);
++    });
++    t('ret d!', () {
++      dynamic x;
++      int h() {
++        return d!;
++      }
++
++      h();
++    });
++    t('var (x = d)', () {
++      dynamic x;
++      int v = (x = d);
++    });
++    t('arg (x = d)', () {
++      dynamic x;
++      ti((x = d));
++    });
++    t('ret (x = d)', () {
++      dynamic x;
++      int h() {
++        return (x = d);
++      }
++
++      h();
++    });
++    t('var x ??= d', () {
++      dynamic x;
++      int v = x ??= d;
++    });
++    t('arg x ??= d', () {
++      dynamic x;
++      ti(x ??= d);
++    });
++    t('ret x ??= d', () {
++      dynamic x;
++      int h() {
++        return x ??= d;
++      }
++
++      h();
++    });
++    t('var d + d', () {
++      dynamic x;
++      int v = d + d;
++    });
++    t('arg d + d', () {
++      dynamic x;
++      ti(d + d);
++    });
++    t('ret d + d', () {
++      dynamic x;
++      int h() {
++        return d + d;
++      }
++
++      h();
++    });
++    t('var -d', () {
++      dynamic x;
++      int v = -d;
++    });
++    t('arg -d', () {
++      dynamic x;
++      ti(-d);
++    });
++    t('ret -d', () {
++      dynamic x;
++      int h() {
++        return -d;
++      }
++
++      h();
++    });
++    t('var ~d', () {
++      dynamic x;
++      int v = ~d;
++    });
++    t('arg ~d', () {
++      dynamic x;
++      ti(~d);
++    });
++    t('ret ~d', () {
++      dynamic x;
++      int h() {
++        return ~d;
++      }
++
++      h();
++    });
++    t('var d++', () {
++      dynamic x;
++      int v = d++;
++    });
++    t('arg d++', () {
++      dynamic x;
++      ti(d++);
++    });
++    t('ret d++', () {
++      dynamic x;
++      int h() {
++        return d++;
++      }
++
++      h();
++    });
++    t('var ++d', () {
++      dynamic x;
++      int v = ++d;
++    });
++    t('arg ++d', () {
++      dynamic x;
++      ti(++d);
++    });
++    t('ret ++d', () {
++      dynamic x;
++      int h() {
++        return ++d;
++      }
++
++      h();
++    });
++    t('var (o as dynamic)', () {
++      dynamic x;
++      int v = (o as dynamic);
++    });
++    t('arg (o as dynamic)', () {
++      dynamic x;
++      ti((o as dynamic));
++    });
++    t('ret (o as dynamic)', () {
++      dynamic x;
++      int h() {
++        return (o as dynamic);
++      }
++
++      h();
++    });
++    t('var q?.f', () {
++      dynamic x;
++      int v = q?.f;
++    });
++    t('arg q?.f', () {
++      dynamic x;
++      ti(q?.f);
++    });
++    t('ret q?.f', () {
++      dynamic x;
++      int h() {
++        return q?.f;
++      }
++
++      h();
++    });
++    t('var q?.m()', () {
++      dynamic x;
++      int v = q?.m();
++    });
++    t('arg q?.m()', () {
++      dynamic x;
++      ti(q?.m());
++    });
++    t('ret q?.m()', () {
++      dynamic x;
++      int h() {
++        return q?.m();
++      }
++
++      h();
++    });
++    t('var l()', () {
++      dynamic x;
++      int v = l();
++    });
++    t('arg l()', () {
++      dynamic x;
++      ti(l());
++    });
++    t('ret l()', () {
++      dynamic x;
++      int h() {
++        return l();
++      }
++
++      h();
++    });
++    t('var l.call()', () {
++      dynamic x;
++      int v = l.call();
++    });
++    t('arg l.call()', () {
++      dynamic x;
++      ti(l.call());
++    });
++    t('ret l.call()', () {
++      dynamic x;
++      int h() {
++        return l.call();
++      }
++
++      h();
++    });
++    t('var o()', () {
++      dynamic x;
++      int v = o();
++    });
++    t('arg o()', () {
++      dynamic x;
++      ti(o());
++    });
++    t('ret o()', () {
++      dynamic x;
++      int h() {
++        return o();
++      }
++
++      h();
++    });
++    t('var o.fn()', () {
++      dynamic x;
++      int v = o.fn();
++    });
++    t('arg o.fn()', () {
++      dynamic x;
++      ti(o.fn());
++    });
++    t('ret o.fn()', () {
++      dynamic x;
++      int h() {
++        return o.fn();
++      }
++
++      h();
++    });
++    t('var switch (1) { _ => d }', () {
++      dynamic x;
++      int v = switch (1) { _ => d };
++    });
++    t('arg switch (1) { _ => d }', () {
++      dynamic x;
++      ti(switch (1) { _ => d });
++    });
++    t('ret switch (1) { _ => d }', () {
++      dynamic x;
++      int h() {
++        return switch (1) { _ => d };
++      }
++
++      h();
++    });
++    t('var super.toString() as dynamic', () {
++      dynamic x;
++      int v = super.toString() as dynamic;
++    });
++    t('arg super.toString() as dynamic', () {
++      dynamic x;
++      ti(super.toString() as dynamic);
++    });
++    t('ret super.toString() as dynamic', () {
++      dynamic x;
++      int h() {
++        return super.toString() as dynamic;
++      }
++
++      h();
++    });
++    t('var this.dd', () {
++      dynamic x;
++      int v = this.dd;
++    });
++    t('arg this.dd', () {
++      dynamic x;
++      ti(this.dd);
++    });
++    t('ret this.dd', () {
++      dynamic x;
++      int h() {
++        return this.dd;
++      }
++
++      h();
++    });
++    t('var dd', () {
++      dynamic x;
++      int v = dd;
++    });
++    t('arg dd', () {
++      dynamic x;
++      ti(dd);
++    });
++    t('ret dd', () {
++      dynamic x;
++      int h() {
++        return dd;
++      }
++
++      h();
++    });
++    t('var st', () {
++      dynamic x;
++      int v = st;
++    });
++    t('arg st', () {
++      dynamic x;
++      ti(st);
++    });
++    t('ret st', () {
++      dynamic x;
++      int h() {
++        return st;
++      }
++
++      h();
++    });
++    t('var C.st', () {
++      dynamic x;
++      int v = C.st;
++    });
++    t('arg C.st', () {
++      dynamic x;
++      ti(C.st);
++    });
++    t('ret C.st', () {
++      dynamic x;
++      int h() {
++        return C.st;
++      }
++
++      h();
++    });
++    t('var C.sm()', () {
++      dynamic x;
++      int v = C.sm();
++    });
++    t('arg C.sm()', () {
++      dynamic x;
++      ti(C.sm());
++    });
++    t('ret C.sm()', () {
++      dynamic x;
++      int h() {
++        return C.sm();
++      }
++
++      h();
++    });
++    t('var r.\$1', () {
++      dynamic x;
++      int v = r.$1;
++    });
++    t('arg r.\$1', () {
++      dynamic x;
++      ti(r.$1);
++    });
++    t('ret r.\$1', () {
++      dynamic x;
++      int h() {
++        return r.$1;
++      }
++
++      h();
++    });
++    t('var r.n', () {
++      dynamic x;
++      int v = r.n;
++    });
++    t('arg r.n', () {
++      dynamic x;
++      ti(r.n);
++    });
++    t('ret r.n', () {
++      dynamic x;
++      int h() {
++        return r.n;
++      }
++
++      h();
++    });
++    t('var d.foo', () {
++      dynamic x;
++      int v = d.foo;
++    });
++    t('arg d.foo', () {
++      dynamic x;
++      ti(d.foo);
++    });
++    t('ret d.foo', () {
++      dynamic x;
++      int h() {
++        return d.foo;
++      }
++
++      h();
++    });
++    t('var d.bar(1)', () {
++      dynamic x;
++      int v = d.bar(1);
++    });
++    t('arg d.bar(1)', () {
++      dynamic x;
++      ti(d.bar(1));
++    });
++    t('ret d.bar(1)', () {
++      dynamic x;
++      int h() {
++        return d.bar(1);
++      }
++
++      h();
++    });
++    t('var d[1]', () {
++      dynamic x;
++      int v = d[1];
++    });
++    t('arg d[1]', () {
++      dynamic x;
++      ti(d[1]);
++    });
++    t('ret d[1]', () {
++      dynamic x;
++      int h() {
++        return d[1];
++      }
++
++      h();
++    });
++    t('var o.me!.f', () {
++      dynamic x;
++      int v = o.me!.f;
++    });
++    t('arg o.me!.f', () {
++      dynamic x;
++      ti(o.me!.f);
++    });
++    t('ret o.me!.f', () {
++      dynamic x;
++      int h() {
++        return o.me!.f;
++      }
++
++      h();
++    });
++    t('var "a" as dynamic', () {
++      dynamic x;
++      int v = "a" as dynamic;
++    });
++    t('arg "a" as dynamic', () {
++      dynamic x;
++      ti("a" as dynamic);
++    });
++    t('ret "a" as dynamic', () {
++      dynamic x;
++      int h() {
++        return "a" as dynamic;
++      }
++
++      h();
++    });
++    t('var E(o).ex', () {
++      dynamic x;
++      int v = E(o).ex;
++    });
++    t('arg E(o).ex', () {
++      dynamic x;
++      ti(E(o).ex);
++    });
++    t('ret E(o).ex', () {
++      dynamic x;
++      int h() {
++        return E(o).ex;
++      }
++
++      h();
++    });
++    t('var o.ex', () {
++      dynamic x;
++      int v = o.ex;
++    });
++    t('arg o.ex', () {
++      dynamic x;
++      ti(o.ex);
++    });
++    t('ret o.ex', () {
++      dynamic x;
++      int h() {
++        return o.ex;
++      }
++
++      h();
++    });
++    t('var o.exm()', () {
++      dynamic x;
++      int v = o.exm();
++    });
++    t('arg o.exm()', () {
++      dynamic x;
++      ti(o.exm());
++    });
++    t('ret o.exm()', () {
++      dynamic x;
++      int h() {
++        return o.exm();
++      }
++
++      h();
++    });
++    t('var new W().w', () {
++      dynamic x;
++      int v = new W().w;
++    });
++    t('arg new W().w', () {
++      dynamic x;
++      ti(new W().w);
++    });
++    t('ret new W().w', () {
++      dynamic x;
++      int h() {
++        return new W().w;
++      }
++
++      h();
++    });
++    t('var W().w', () {
++      dynamic x;
++      int v = W().w;
++    });
++    t('arg W().w', () {
++      dynamic x;
++      ti(W().w);
++    });
++    t('ret W().w', () {
++      dynamic x;
++      int h() {
++        return W().w;
++      }
++
++      h();
++    });
++    t('var [d].first', () {
++      dynamic x;
++      int v = [d].first;
++    });
++    t('arg [d].first', () {
++      dynamic x;
++      ti([d].first);
++    });
++    t('ret [d].first', () {
++      dynamic x;
++      int h() {
++        return [d].first;
++      }
++
++      h();
++    });
++    t('var [d][0]', () {
++      dynamic x;
++      int v = [d][0];
++    });
++    t('arg [d][0]', () {
++      dynamic x;
++      ti([d][0]);
++    });
++    t('ret [d][0]', () {
++      dynamic x;
++      int h() {
++        return [d][0];
++      }
++
++      h();
++    });
++    t('var const W.c().w', () {
++      dynamic x;
++      int v = const W.c().w;
++    });
++    t('arg const W.c().w', () {
++      dynamic x;
++      ti(const W.c().w);
++    });
++    t('ret const W.c().w', () {
++      dynamic x;
++      int h() {
++        return const W.c().w;
++      }
++
++      h();
++    });
++    t('var o.f = d', () {
++      dynamic x;
++      int v = o.f = d;
++    });
++    t('arg o.f = d', () {
++      dynamic x;
++      ti(o.f = d);
++    });
++    t('ret o.f = d', () {
++      dynamic x;
++      int h() {
++        return o.f = d;
++      }
++
++      h();
++    });
++    t('var o[1] = d', () {
++      dynamic x;
++      int v = o[1] = d;
++    });
++    t('arg o[1] = d', () {
++      dynamic x;
++      ti(o[1] = d);
++    });
++    t('ret o[1] = d', () {
++      dynamic x;
++      int h() {
++        return o[1] = d;
++      }
++
++      h();
++    });
++    t('var d == d ? d : d', () {
++      dynamic x;
++      int v = d == d ? d : d;
++    });
++    t('arg d == d ? d : d', () {
++      dynamic x;
++      ti(d == d ? d : d);
++    });
++    t('ret d == d ? d : d', () {
++      dynamic x;
++      int h() {
++        return d == d ? d : d;
++      }
++
++      h();
++    });
++    t('var n?.f ?? d', () {
++      dynamic x;
++      int v = n?.f ?? d;
++    });
++    t('arg n?.f ?? d', () {
++      dynamic x;
++      ti(n?.f ?? d);
++    });
++    t('ret n?.f ?? d', () {
++      dynamic x;
++      int h() {
++        return n?.f ?? d;
++      }
++
++      h();
++    });
++    t('var !c ? d : d', () {
++      dynamic x;
++      int v = !c ? d : d;
++    });
++    t('arg !c ? d : d', () {
++      dynamic x;
++      ti(!c ? d : d);
++    });
++    t('ret !c ? d : d', () {
++      dynamic x;
++      int h() {
++        return !c ? d : d;
++      }
++
++      h();
++    });
++    t('var          d', () {
++      dynamic x;
++      int v = d;
++    });
++    t('arg          d', () {
++      dynamic x;
++      ti(d);
++    });
++    t('ret          d', () {
++      dynamic x;
++      int h() {
++        return d;
++      }
++
++      h();
++    });
++    t('var /* a */ d', () {
++      dynamic x;
++      int v = /* a */ d;
++    });
++    t('arg /* a */ d', () {
++      dynamic x;
++      ti(/* a */ d);
++    });
++    t('ret /* a */ d', () {
++      dynamic x;
++      int h() {
++        return /* a */ d;
++      }
++
++      h();
++    });
++    t('var/ d', () {
++      int v = d;
++    });
++    t('var/ o.g', () {
++      int v = o.g;
++    });
++    t('var/ fd()', () {
++      int v = fd();
++    });
++    t('final/ d', () {
++      final int v = d;
++    });
++    t('final/ o.g', () {
++      final int v = o.g;
++    });
++    t('final/ fd()', () {
++      final int v = fd();
++    });
++    t('ret/ d', () {
++      int h() {
++        return d;
++      }
++
++      h();
++    });
++    t('ret/ o.g', () {
++      int h() {
++        return o.g;
++      }
++
++      h();
++    });
++    t('ret/ fd()', () {
++      int h() {
++        return fd();
++      }
++
++      h();
++    });
++    t('arrow/ d', () {
++      int h() => d;
++      h();
++    });
++    t('arrow/ o.g', () {
++      int h() => o.g;
++      h();
++    });
++    t('arrow/ fd()', () {
++      int h() => fd();
++      h();
++    });
++    t('arg/ d', () {
++      ti(d);
++    });
++    t('arg/ o.g', () {
++      ti(o.g);
++    });
++    t('arg/ fd()', () {
++      ti(fd());
++    });
++    t('narg/ d', () {
++      tn(a: d);
++    });
++    t('narg/ o.g', () {
++      tn(a: o.g);
++    });
++    t('narg/ fd()', () {
++      tn(a: fd());
++    });
++    t('assign/ d', () {
++      int v;
++      v = d;
++    });
++    t('assign/ o.g', () {
++      int v;
++      v = o.g;
++    });
++    t('assign/ fd()', () {
++      int v;
++      v = fd();
++    });
++    t('fset/ d', () {
++      o.i = d;
++    });
++    t('fset/ o.g', () {
++      o.i = o.g;
++    });
++    t('fset/ fd()', () {
++      o.i = fd();
++    });
++    t('list/ d', () {
++      <int>[1, d];
++    });
++    t('list/ o.g', () {
++      <int>[1, o.g];
++    });
++    t('list/ fd()', () {
++      <int>[1, fd()];
++    });
++    t('map/ d', () {
++      <int, int>{1: d};
++    });
++    t('map/ o.g', () {
++      <int, int>{1: o.g};
++    });
++    t('map/ fd()', () {
++      <int, int>{1: fd()};
++    });
++    t('if/ d', () {
++      if (d) print(1);
++    });
++    t('if/ o.g', () {
++      if (o.g) print(1);
++    });
++    t('if/ fd()', () {
++      if (fd()) print(1);
++    });
++    t('not/ d', () {
++      !(d);
++    });
++    t('not/ o.g', () {
++      !(o.g);
++    });
++    t('not/ fd()', () {
++      !(fd());
++    });
++    t('rec/ d', () {
++      (int, int) v = (1, d);
++    });
++    t('rec/ o.g', () {
++      (int, int) v = (1, o.g);
++    });
++    t('rec/ fd()', () {
++      (int, int) v = (1, fd());
++    });
++    t('ctor/ d', () {
++      I(d);
++    });
++    t('ctor/ o.g', () {
++      I(o.g);
++    });
++    t('ctor/ fd()', () {
++      I(fd());
++    });
++    t('mcall/ d', () {
++      o.ti(d);
++    });
++    t('mcall/ o.g', () {
++      o.ti(o.g);
++    });
++    t('mcall/ fd()', () {
++      o.ti(fd());
++    });
++    t('index/ d', () {
++      il[d];
++    });
++    t('index/ o.g', () {
++      il[o.g];
++    });
++    t('index/ fd()', () {
++      il[fd()];
++    });
++    t('iset/ d', () {
++      il[0] = d;
++    });
++    t('iset/ o.g', () {
++      il[0] = o.g;
++    });
++    t('iset/ fd()', () {
++      il[0] = fd();
++    });
++    t('op/ d', () {
++      1 + (d);
++    });
++    t('op/ o.g', () {
++      1 + (o.g);
++    });
++    t('op/ fd()', () {
++      1 + (fd());
++    });
++    t('cond/ d', () {
++      int v = c ? d : 1;
++    });
++    t('cond/ o.g', () {
++      int v = c ? o.g : 1;
++    });
++    t('cond/ fd()', () {
++      int v = c ? fd() : 1;
++    });
++    t('thr/ d', () {
++      while (d) {}
++    });
++    t('thr/ o.g', () {
++      while (o.g) {}
++    });
++    t('thr/ fd()', () {
++      while (fd()) {}
++    });
++    t('interp/ d', () {
++      int v = 1 + ti(d);
++    });
++    t('interp/ o.g', () {
++      int v = 1 + ti(o.g);
++    });
++    t('interp/ fd()', () {
++      int v = 1 + ti(fd());
++    });
++    t('for/ d', () {
++      for (final int v in d) {}
++    });
++    t('for/ o.g', () {
++      for (final int v in o.g) {}
++    });
++    t('for/ fd()', () {
++      for (final int v in fd()) {}
++    });
++    t('spread/ d', () {
++      [...d];
++    });
++    t('spread/ o.g', () {
++      [...o.g];
++    });
++    t('spread/ fd()', () {
++      [...fd()];
++    });
++    t('awaitless/ d', () {
++      String v = d;
++    });
++    t('awaitless/ o.g', () {
++      String v = o.g;
++    });
++    t('awaitless/ fd()', () {
++      String v = fd();
++    });
++    t('static/ d', () {
++      C.si = d;
++    });
++    t('static/ o.g', () {
++      C.si = o.g;
++    });
++    t('static/ fd()', () {
++      C.si = fd();
++    });
++    t('top/ d', () {
++      ti0 = d;
++    });
++    t('top/ o.g', () {
++      ti0 = o.g;
++    });
++    t('top/ fd()', () {
++      ti0 = fd();
++    });
++    t('andl/ d', () {
++      (d) && c;
++    });
++    t('andl/ o.g', () {
++      (o.g) && c;
++    });
++    t('andl/ fd()', () {
++      (fd()) && c;
++    });
++    t('cl/ d', () {
++      ((int a) => a)(d);
++    });
++    t('cl/ o.g', () {
++      ((int a) => a)(o.g);
++    });
++    t('cl/ fd()', () {
++      ((int a) => a)(fd());
++    });
++    t('ifn/ d', () {
++      o.ni ??= d;
++    });
++    t('ifn/ o.g', () {
++      o.ni ??= o.g;
++    });
++    t('ifn/ fd()', () {
++      o.ni ??= fd();
++    });
++    t('throwless/ d', () {
++      assert(1 == 1);
++      int v = d;
++    });
++    t('throwless/ o.g', () {
++      assert(1 == 1);
++      int v = o.g;
++    });
++    t('throwless/ fd()', () {
++      assert(1 == 1);
++      int v = fd();
++    });
++  }
++}
++
++void main() => C().run();
+diff --git a/crates/cli/tests/fixtures/stack_trace_conversions_2.dart b/crates/cli/tests/fixtures/stack_trace_conversions_2.dart
+new file mode 100644
+index 000000000..6efeeb6d7
+--- /dev/null
++++ b/crates/cli/tests/fixtures/stack_trace_conversions_2.dart
+@@ -0,0 +1,349 @@
++// The position of the conversion of a `dynamic` value: members, chains, patterns and suspended bodies.
++class M {
++  const M();
++  dynamic operator +(Object x) => this;
++  dynamic get foo => this;
++}
++
++void t(String name, void Function() f) {
++  try {
++    f();
++  } catch (e, s) {
++    final frames = [
++      for (final line in '$s'.split('\n'))
++        if (RegExp(r'^#\d+ +(.*) \(.*main\.dart:(.*)\)$').firstMatch(line)
++            case final m?)
++          '${m[1]} ${m[2]}',
++    ];
++    print('$name: $e ${frames.take(2).join(' | ')}');
++  }
++}
++
++dynamic d0 = const M();
++int early = d0;
++
++class S {
++  static int a = d0;
++  static final int b = d0;
++}
++
++class F1 {
++  int i = d0;
++}
++
++class F2 {
++  int i;
++  F2() : i = d0;
++}
++
++class F3 {
++  int i;
++  F3(this.i);
++}
++
++class F4 extends F3 {
++  F4() : super(d0);
++}
++
++class F5 {
++  late int i = d0;
++}
++
++class F6 {
++  F6(int x);
++  F6.r() : this(d0);
++  factory F6.f() = F6.r;
++}
++
++class F7 {
++  int i;
++  F7(dynamic q)
++      : i = q.foo,
++        assert(q != null);
++}
++
++class C {
++  dynamic f;
++  int i = 0;
++  C? get me => this;
++  C? get nul => null;
++  static int si = 0;
++  static int? sn;
++  int? n;
++  dynamic get g => d0;
++  int get gi => d0;
++  int ex() => d0;
++  Future<int> as() async => d0;
++  Future<int> as2() async {
++    return d0;
++  }
++
++  Future<int> as3() async {
++    int x = await d0;
++    return x;
++  }
++
++  Iterable<int> sy() sync* {
++    yield d0;
++  }
++
++  Iterable<int> sy2() sync* {
++    yield* d0;
++  }
++
++  Stream<int> ast() async* {
++    yield d0;
++  }
++}
++
++int ti(int x) => x;
++int tio([int x = 0]) => x;
++int top = 0;
++int? topn;
++Future<void> ta(String name, dynamic Function() f) async {
++  try {
++    final v = f();
++    if (v is Stream)
++      await v.toList();
++    else
++      await v;
++  } catch (e, s) {
++    try {
++      t(name, () => Error.throwWithStackTrace(e, s));
++    } catch (_) {}
++  }
++}
++
++extension on int {
++  int get dd => d0;
++}
++
++extension Named on String {
++  int get dd => d0;
++}
++
++extension on double {
++  int get dd => d0;
++}
++
++class Slots {
++  dynamic operator [](int i) => d0;
++  void operator []=(int i, int v) {}
++}
++
++extension type X(int i) {
++  X.n() : i = d0;
++  int m() => d0;
++}
++void main() async {
++  final o = C();
++  dynamic d = d0;
++  dynamic x;
++  t('top init', () => early);
++  t('static init', () => S.a);
++  t('static final', () => S.b);
++  t('F1', () => F1());
++  t('F2', () => F2());
++  t('F3', () => F3(d));
++  t('F4', () => F4());
++  t('F5', () => F5().i);
++  t('F6', () => F6.r());
++  t('F6f', () => F6.f());
++  t('F7', () => F7(d));
++  t('getter', () => o.gi);
++  t('method', () => o.ex());
++  t('chain me?.', () => ti(o.me?.g));
++  t('chain nul?.', () => ti(o.nul?.g));
++  t('chain long', () => ti(o.me?.me?.g));
++  t('chain long2', () => ti(o.me?.me!.g.foo));
++  t('x += d', () {
++    x = d;
++    ti(x += 1);
++  });
++  t('o.f += d', () {
++    o.f = d;
++    ti(o.f += 1);
++  });
++  t('o.f ??= d', () {
++    o.f = null;
++    ti(o.f ??= d);
++  });
++  t('o.f++', () {
++    o.f = d;
++    ti(o.f++);
++  });
++  t('++o.f', () {
++    o.f = d;
++    ti(++o.f);
++  });
++  t('n ??= d', () {
++    int? n;
++    n ??= d;
++  });
++  t('o.n ??= d', () {
++    o.n ??= d;
++  });
++  t('sn ??= d', () {
++    C.sn ??= d;
++  });
++  t('topn ??= d', () {
++    topn ??= d;
++  });
++  t('nested arg', () => ti(ti(d)));
++  t('opt', () => tio(d));
++  t('sy', () => o.sy().toList());
++  t('sy2', () => o.sy2().toList());
++  t('unnamed ext', () => 1.dd);
++  t('named ext', () => ''.dd);
++  t('unnamed ext 2', () => 1.5.dd);
++  final slots = Slots();
++  t('[] =', () => slots[0] = d);
++  t('[] = (d)', () => slots[0] = (d));
++  t('[] +=', () => slots[0] += 1);
++  t('[] ??=', () => slots[0] ??= d);
++  t('[]++', () => slots[0]++);
++  t('++[]', () => ++slots[0]);
++  t('value of [] +=', () => ti(slots[0] += 1));
++  t('[...d]', () => [...d]);
++  t('[...?d]', () => [...?d]);
++  t('{...d}', () => <int>{...d});
++  t('{...d} map', () => <int, int>{...d});
++  t('[for in d]', () => [for (final v in d) v]);
++  t('[for int in]', () => [for (final int v in [d]) v]);
++  t('named record', () {
++    ({int a, int b}) v = (a: 1, b: d);
++  });
++  t('nested closure', () {
++    final f = C();
++    f.f = d;
++    void inner() {
++      () {
++        f.f += 1;
++        ti(f.f += 1);
++      }();
++    }
++
++    inner();
++  });
++  t('X.m', () => X(1).m());
++  t('X new', () => X(d));
++  t('assert', () {
++    assert(1 == 1);
++    int a = 1, b = d;
++  });
++  t('two lines', () {
++    int a = d;
++  });
++  t('record destruct', () {
++    final (int a, int b) = (1, d) as (int, dynamic);
++  });
++  t('decl destruct', () {
++    var (int a, b) = (d, 1);
++  });
++  t('assign destruct', () {
++    int a, b;
++    (a, b) = (1, d);
++  });
++  t('list pattern', () {
++    final [int a] = [d];
++  });
++  t('for in', () {
++    for (int v in [d]) {}
++  });
++  t('for in ex', () {
++    int v;
++    for (v in [d]) {}
++  });
++  t('ret in try', () {
++    int h() {
++      try {
++        return d;
++      } finally {
++        x = 1;
++      }
++    }
++
++    h();
++  });
++  t('switch', () {
++    int v = switch (1) { 1 => d, _ => 2 };
++  });
++  t('throw', () {
++    dynamic nn;
++    throw nn;
++  });
++  t('fn conv', () {
++    void Function() f = d;
++  });
++  t('arg fn', () {
++    [1].map<int>((e) => d).toList();
++  });
++  t('as int', () {
++    d as int;
++  });
++  t('late 2', () {
++    late int q;
++    q = d;
++  });
++  t('strint', () {
++    String s = '${d}';
++    List<int> l = d;
++  });
++  t('gen', () {
++    T h<T>(dynamic x) => x;
++    h<int>(d);
++  });
++  t('gen2', () {
++    T h<T>(T x) => x;
++    dynamic hh = h<int>;
++    hh(d);
++  });
++  t('dyn call', () {
++    dynamic f = (int x) => x;
++    f(d);
++  });
++  t('dyn meth', () {
++    dynamic f = o;
++    f.i = d;
++  });
++  await ta('as', () => o.as());
++  await ta('as2', () => o.as2());
++  await ta('as3', () => o.as3());
++  await ta('ast', () => o.ast());
++  MoreSlots().all();
++  Slots? q = slots;
++  t('q?[] +=', () => q?[0] += 1);
++  t('q?[]++', () => q?[0]++);
++  t('++q?[]', () => ++q?[0]);
++  t('(q)[] +=', () => (slots)[0 /* ] */] /* + */ += 1);
++  t('ext [] =', () => true[0] = d);
++  t('ext [] +=', () => true[0] += 1);
++  t('ext [] ??=', () => true[0] ??= d0);
++  t('ext []++', () => true[0]++);
++  t('++ext []', () => ++true[0]);
++  t('Ext() [] +=', () => Indexed(true)[0] += 1);
++  t('unnamed ext 3', () => true.dd);
++}
++
++class MoreSlots extends Slots {
++  void all() {
++    t('this[] =', () => this[0] = d0);
++    t('this[] +=', () => this[0] += 1);
++    t('this[] ??=', () => this[0] ??= d0);
++    t('this[]++', () => this[0]++);
++    t('++this[]', () => ++this[0]);
++    t('super[] =', () => super[0] = d0);
++    t('super[] +=', () => super[0] += 1);
++    t('super[]++', () => super[0]++);
++    t('++super[]', () => ++super[0]);
++  }
++}
++
++extension Indexed on bool {
++  dynamic operator [](int i) => d0;
++  void operator []=(int i, int v) {}
++}
++
++extension on bool {
++  int get dd => d0;
++}
+diff --git a/crates/cli/tests/fixtures/stack_trace_positions.dart b/crates/cli/tests/fixtures/stack_trace_positions.dart
+new file mode 100644
+index 000000000..a450c6eb0
+--- /dev/null
++++ b/crates/cli/tests/fixtures/stack_trace_positions.dart
+@@ -0,0 +1,206 @@
++// The position of every form of call in a stack trace: the name of a function,
++// or what follows the name of a value that the call reads.
++int boom(int x) => throw x;
++var gf = (int x) => boom(x);
++
++class C {
++  var f = (int x) => boom(x);
++  static var sf = boom;
++  int Function(int) get g => boom;
++  int m(int x) => f(x);
++  int m2(int x) => this.f(x);
++  int m3(int x) => g(x);
++  int call(int x) => boom(x);
++  int m4() => this(1);
++  int operator [](int i) => boom(i);
++  int operator +(int i) => boom(i);
++  int operator -() => boom(1);
++}
++
++class D extends C {
++  int s() => super.f(1);
++  int s2() => super + 1;
++  int s3() => -super;
++  int s4() => super[1];
++}
++
++X id<X>(X x) => boom(1) as X;
++void show(String name, StackTrace trace) {
++  final frames = [
++    for (final line in '$trace'.split('\n'))
++      if (RegExp(r'^#\d+ +(.*) \(file:.*/main\.dart:(.*)\)$').firstMatch(line)
++          case final m?)
++        '${m[1]} ${m[2]}',
++  ];
++  print('$name: ${frames.join(' | ')}');
++}
++
++void t(String name, void Function() f) {
++  try {
++    f();
++  } catch (e, s) {
++    show(name, s);
++  }
++}
++
++int two(int x) {
++  throw x;
++}
++
++int Function(int) mk() => boom;
++int Function(int) Function() mk2() => mk;
++
++class K {
++  int Function(int) mk() => boom;
++  static int Function(int) smk() => boom;
++  static int sm(int x) => boom(x);
++  int m(int x) => boom(x);
++  X gm<X>(X x) => boom(1) as X;
++  K get me => this;
++  List<int Function(int)> l = [boom];
++  K();
++  K.named(int x) {
++    boom(x);
++  }
++}
++
++extension E on K {
++  int em(int x) => boom(x);
++  int Function(int) get eg => boom;
++  int call(int x) => boom(x);
++}
++
++extension type T(int i) {
++  int tm(int x) => boom(x);
++  int call(int x) => boom(x);
++  int Function(int) get tg => boom;
++}
++void first() {
++  final c = C();
++  final d = D();
++  final l = [boom];
++  int Function(int)? n = boom;
++  int inner(int x) => boom(x);
++  final gen = id;
++  dynamic dy = boom;
++  dynamic dc = c;
++  t('global', () => gf(1));
++  t('field', () => c.f(1));
++  t('static', () => C.sf(1));
++  t('getter', () => c.g(1));
++  t('m', () => c.m(1));
++  t('m2', () => c.m2(1));
++  t('m3', () => c.m3(1));
++  t('object', () => c(1));
++  t('this', () => c.m4());
++  t('list', () => l[0](1));
++  t('paren', () => (boom)(1));
++  t('closure', () => ((int x) => boom(x))(1));
++  t('nullable', () => n!(1));
++  t('nullaware', () => n?.call(1));
++  t('call', () => n!.call(1));
++  t('local', () => inner(1));
++  t('generic', () => gen<int>(1));
++  t('dynamic', () => dy(1));
++  t('dynamic object', () => dc(1));
++  t('dynamic member', () => dc.m(1));
++  t('index', () => c[1]);
++  t('plus', () => c + 1);
++  t('minus', () => -c);
++  t('super', () => d.s());
++  t('super+', () => d.s2());
++  t('-super', () => d.s3());
++  t('super[]', () => d.s4());
++  t(
++      'cascade',
++      () => c
++        ..m(1)
++        ..m2(2));
++  t('result', () => (() => boom)()(1));
++  t('new', () => C().m(1));
++  t('spaces', () => gf(1));
++}
++
++void second() {
++  final c = K();
++  dynamic dc = c;
++  final r = (boom, f: boom);
++  final int Function(int)? n = c.l.isEmpty ? null : boom;
++  X gl<X>(X x) => boom(1) as X;
++  t('mk()()', () => mk()(1));
++  t('mk2()()()', () => mk2()()(1));
++  t('c.mk()()', () => c.mk()(1));
++  t('K.smk()()', () => K.smk()(1));
++  t('K.sm()', () => K.sm(1));
++  t('id<int>', () => id<int>(1));
++  t('gl<int>', () => gl<int>(1));
++  t('c.gm<int>', () => c.gm<int>(1));
++  t('c.me.m', () => c.me.m(1));
++  t('c.me.l[0]', () => c.me.l[0](1));
++  t('c?.m', () => c.me.l.first(1));
++  t('named', () => K.named(1));
++  t('new named', () => new K.named(1));
++  t('em', () => c.em(1));
++  t('E(c).em', () => E(c).em(1));
++  t('eg', () => c.eg(1));
++  t('ext call', () => c(1));
++  t('T.tm', () => T(1).tm(1));
++  t('T.tg', () => T(1).tg(1));
++  t('T()', () => T(1)(1));
++  t('record', () => r.$1(1));
++  t('record f', () => r.f(1));
++  t('dyn', () => dc.l[0](1));
++  t('dyn2', () => dc.me.mk()(1));
++  t('mk()!', () => (mk() as int Function(int)?)!(1));
++  t('n! spaces', () => n!(1));
++  t('.call', () => boom.call(1));
++  t('as', () => (c as dynamic).m(1));
++  t('throw', () => throw 1);
++  t('cascade', () => c..l[0](1));
++  t('cascade2', () => c..mk()(1));
++  t('nul', () => (c as K?)?.mk()(1));
++  t('list2', () => [boom][0](1));
++  t('string', () => 'a'.codeUnitAt(9));
++  t('two', () => two(two(1)));
++  t('pre', () => ++c.l.length + boom(1));
++  t('cond', () => (c.l.isEmpty ? two : boom)(1));
++  t('assign', () {
++    var x = boom;
++    x(1);
++  });
++  t('this', () {
++    c.me.l[0].call(1);
++  });
++  for (final f in [boom]) t('for', () => f(1));
++  void loc() => boom(1);
++  t('loc', loc);
++  t('loc()', () => loc());
++}
++
++// The frame of a caller stays, also where its last call is to a local function
++// that is called directly.
++void third() {
++  int in$ner(int x$y) {
++    int async(int z) => boom(z);
++    final f = (int a) => async(a);
++    return f(x$y);
++  }
++
++  t('nested', () => in$ner(1));
++}
++
++void main() {
++  int last(int x) {
++    try {
++      throw x;
++    } catch (e, s) {
++      show('last', s);
++      return 0;
++    }
++  }
++
++  first();
++  second();
++  third();
++  last(1);
++}
+diff --git a/crates/cli/tests/fixtures/stack_trace_shorthands.dart b/crates/cli/tests/fixtures/stack_trace_shorthands.dart
+new file mode 100644
+index 000000000..f22efb327
+--- /dev/null
++++ b/crates/cli/tests/fixtures/stack_trace_shorthands.dart
+@@ -0,0 +1,59 @@
++// @dart=3.10
++// A dot shorthand is at its '.' in a stack trace, whatever the name after it is. The
++// expected text, that of the VM 3.14.5, is in stack_trace_shorthands.txt.
++class C {
++  const C();
++  C.bad() {
++    throw 'bad';
++  }
++  static C make(int x) => throw 'make';
++  static C get one => throw 'one';
++  static C Function(int) get fn =>
++      (x) => throw 'fn';
++  C get self => this;
++  static dynamic any = 1;
++  static T id<T>(T x) => throw 'id';
++}
++
++void take(C c) {}
++C give() {
++  return   .any;
++}
++
++void at(String name, void Function() f) {
++  try {
++    f();
++  } catch (_, trace) {
++    final own = RegExp(r'/main\.dart:(\d+:\d+)\)');
++    print('$name ${own.allMatches('$trace').map((m) => m[1]).join(' ')}');
++  }
++}
++
++void main() {
++  at('method', () {
++    C c =   .make(1);
++  });
++  at('constructor', () {
++    C c =   .  bad();
++  });
++  at('getter', () {
++    C c =   .  one;
++  });
++  at('getter called', () {
++    C c =   .  fn(1);
++  });
++  at('generic', () {
++    C c =   .id(C());
++  });
++  at('chain', () {
++    C c =   .  one.self;
++  });
++  at('argument', () {
++    take(  .  any);
++  });
++  at('assigned', () {
++    C c;
++    c =   .any;
++  });
++  at('returned', give);
++}
+diff --git a/crates/cli/tests/fixtures/stack_trace_shorthands.txt b/crates/cli/tests/fixtures/stack_trace_shorthands.txt
+new file mode 100644
+index 000000000..3905455b4
+--- /dev/null
++++ b/crates/cli/tests/fixtures/stack_trace_shorthands.txt
+@@ -0,0 +1,9 @@
++method 9:27 34:13 25:6 33:3
++constructor 7:5 37:13 25:6 36:3
++getter 10:23 40:13 25:6 39:3
++getter called 12:14 43:13 25:6 42:3
++generic 15:26 46:13 25:6 45:3
++chain 10:23 49:13 25:6 48:3
++argument 52:12 25:6 51:3
++assigned 56:5 25:6 54:3
++returned 20:12 25:6 58:3
+diff --git a/crates/cli/tests/fixtures/stack_trace_writes.dart b/crates/cli/tests/fixtures/stack_trace_writes.dart
+new file mode 100644
+index 000000000..364d73289
+--- /dev/null
++++ b/crates/cli/tests/fixtures/stack_trace_writes.dart
+@@ -0,0 +1,365 @@
++// The position of reads, writes, increments and instance creations in a stack trace.
++class V {
++  V operator +(Object o) => throw 'op';
++  V operator -(Object o) => throw 'op';
++  V operator *(Object o) => this;
++}
++
++class B {
++  int get g => throw 'get';
++  set g(int x) => throw 'set';
++  int get s => 1;
++  set s(int x) => throw 'set';
++  V get v => V();
++  set v(V x) => throw 'set';
++  int? get n => null;
++  set n(int? x) => throw 'set';
++  int operator [](int i) => i == 0 ? throw 'iget' : 1;
++  void operator []=(int i, int x) => throw 'iset';
++  static set st(int x) => throw 'set';
++  static int get st => 1;
++  B get b => this;
++  static int get sg => throw 'get';
++  static set sg(int x) => throw 'set';
++  static V get sv => V();
++  static set sv(V x) => throw 'set';
++  void own() {
++    t('own set', () => s = 1);
++    t('own set+=', () => s += 1);
++    t('own set++', () => s++);
++    t('own ++set', () => ++s);
++    t('own get+=', () => g += 1);
++    t('own get++', () => g++);
++    t('own ++get', () => ++g);
++    t('own op++', () => v++);
++    t('own ++op', () => ++v);
++    t('own op+=', () => v += 1);
++    t('this set', () => this.s = 1);
++    t('this ++', () => this.s++);
++    t('this +=', () => this.s += 1);
++    t('(this) +=', () => (this).s += 1);
++    t('this..+=', () => this..s += 1);
++    t('this[]', () => this[1] = 1);
++    t('this[]++', () => this[1]++);
++  }
++}
++
++class K {
++  K() {
++    throw 'K';
++  }
++  K.named([int? x]) {
++    throw 'K';
++  }
++  factory K.fac() => throw 'K';
++}
++
++class KG<T> {
++  KG() {
++    throw 'K';
++  }
++  const KG.c(T x);
++}
++
++set top(int x) => throw 'set';
++int get top => 1;
++int get bad => throw 'get';
++
++void t(String name, void Function() f) {
++  try {
++    f();
++  } catch (e, s) {
++    final frames = [
++      for (final line in '$s'.split('\n'))
++        if (RegExp(r'^#\d+ +(.*) \(.*main\.dart:(.*)\)$').firstMatch(line)
++            case final m?)
++          '${m[1]} ${m[2]}',
++    ];
++    print('$name: $e ${frames.take(2).join(' | ')}');
++  }
++}
++
++class D extends B {
++  void sup() {
++    t('super set', () => super.s = 1);
++    t('super set+=', () => super.s += 1);
++    t('super set++', () => super.s++);
++    t('super ++set', () => ++super.s);
++    t('super get+=', () => super.g += 1);
++    t('super op+=', () => super.v += 1);
++    t('super op++', () => super.v++);
++    t('super[]', () => super[1] = 1);
++    t('super[]+=', () => super[1] += 1);
++    t('super[]++', () => super[1]++);
++    t('super get[]+=', () => super[0] += 1);
++  }
++}
++
++extension E on int {
++  int get eg => throw 'get';
++  set eg(int x) => throw 'set';
++  int get es => 1;
++  set es(int x) => throw 'set';
++  int operator [](int i) => i == 0 ? throw 'iget' : 1;
++  void operator []=(int i, int x) => throw 'iset';
++}
++
++set topv(V x) => throw 'set';
++V get topv => V();
++set topb(int x) => throw 'set';
++int get topb => throw 'get';
++
++void main() {
++  final b = B();
++  dynamic d = b;
++  B? q = b;
++  final e = 1;
++  b.own();
++  D().sup();
++  t('get', () => b.b.g);
++  t('set', () => b.b.g = 1);
++  t('set+=', () => b.b.s += 1);
++  t('get+=', () => b.b.g += 1);
++  t('op+=', () => b.b.v += 1);
++  t('set*=', () => b.b.v *= 1);
++  t('set??=', () => b.b.n ??= 1);
++  t('++s', () => ++b.b.s);
++  t('++g', () => ++b.b.g);
++  t('++v', () => ++b.b.v);
++  t('s++', () => b.b.s++);
++  t('g++', () => b.b.g++);
++  t('v++', () => b.b.v++);
++  t('--v', () => --b.b.v);
++  t('v--;', () {
++    b.b.v--;
++  });
++  t('iset', () => b.b[1] = 2);
++  t('iget', () => b.b[0]);
++  t('iset+=', () => b.b[1] += 2);
++  t('iget+=', () => b.b[0] += 2);
++  t('++iset', () => ++b.b[1]);
++  t('iset++', () => b.b[1]++);
++  t('iget++', () => b.b[0]++);
++  t('static', () => B.st = 1);
++  t('static+=', () => B.st += 1);
++  t('static++', () => B.st++);
++  t('++static', () => ++B.st);
++  t('top', () => top = 1);
++  t('top+=', () => top += 1);
++  t('top++', () => top++);
++  t('++top', () => ++top);
++  t('dset', () => d.b.g = 1);
++  t('dset+=', () => d.b.s += 1);
++  t('d++', () => d.b.s++);
++  t('++d', () => ++d.b.s);
++  t('q set', () => q?.s = 1);
++  t('q set+=', () => q?.s += 1);
++  t('q ++', () => q?.s++);
++  t(
++      'cascade set',
++      () => b
++        ..b
++        ..s = 1);
++  t(
++      'cascade iset',
++      () => b
++        ..b
++        ..[1] = 1);
++  t(
++      'cascade +=',
++      () => b
++        ..b
++        ..s += 1);
++  t('new', () => new K());
++  t('K', () => K());
++  t('new named', () => new K.named());
++  t('K.named', () => K.named(2));
++  t('new fac', () => new K.fac());
++  t('fac', () => K.fac());
++  t('KG', () => KG<int>());
++  t('new KG', () => new KG<int>());
++  t('new spaced', () => new /* a */ KG<int>());
++  t('bad', () => bad + 1);
++  t('neg', () => -(b.b.g));
++  t('throw', () => 1 == 2 ? 1 : throw 'x');
++  t('as', () => (d as Object) as int);
++  t('is!', () => d.b.b!.g);
++  t('interp', () => 'a ${b.b.g} b');
++  t('if', () {
++    if (b.b.g == 1) print(1);
++  });
++  t('ret', () {
++    return print(b.b.g);
++  });
++  t('list', () => [1, b.b.g]);
++  t('spread', () => [...b.b.g as dynamic]);
++  t('rec', () => (1, b.b.g));
++  t('eq', () => b.b.g == 3);
++  t('and', () => 1 == 1 && b.b.g == 3);
++  t('sget+=', () => B.sg += 1);
++  t('sget++', () => B.sg++);
++  t('++sget', () => ++B.sg);
++  t('sop+=', () => B.sv += 1);
++  t('sop++', () => B.sv++);
++  t('++sop', () => ++B.sv);
++  t('sset*=', () => B.sv *= 1);
++  t('tget+=', () => topb += 1);
++  t('tget++', () => topb++);
++  t('++tget', () => ++topb);
++  t('top+=', () => topv += 1);
++  t('top++', () => topv++);
++  t('++top', () => ++topv);
++  t('tset*=', () => topv *= 1);
++  t('ext set', () => e.es = 1);
++  t('ext set+=', () => e.es += 1);
++  t('ext set++', () => e.es++);
++  t('ext ++set', () => ++e.es);
++  t('ext get+=', () => e.eg += 1);
++  t('ext get++', () => e.eg++);
++  t('ext []=', () => e[1] = 1);
++  t('ext []+=', () => e[1] += 1);
++  t('ext []++', () => e[1]++);
++  t('ext get[]+=', () => e[0] += 1);
++  t('E set', () => E(e).es = 1);
++  t('E set+=', () => E(e).es += 1);
++  t('E []=', () => E(e)[1] = 1);
++  t(
++      'casc get+=',
++      () => b
++        ..b
++        ..g += 1);
++  t(
++      'casc op+=',
++      () => b
++        ..b
++        ..v += 1);
++  t(
++      'casc set*=',
++      () => b
++        ..b
++        ..v *= 1);
++  t('casc []+=', () => b..[1] += 1);
++  t('casc get[]+=', () => b..[0] += 1);
++  t('casc b.s', () => b..b.s = 1);
++  t('casc b.s+=', () => b..b.s += 1);
++  t('casc ??=', () => b..n ??= 1);
++  t(
++      'q casc',
++      () => q
++        ?..b
++        ..s = 1);
++  t(
++      'q casc+=',
++      () => q
++        ?..b
++        ..s += 1);
++  t('q[]', () => q?[1] = 1);
++  t('q[]+=', () => q?[1] += 1);
++  t('q[]++', () => q?[1]++);
++  t('q ++s', () => ++q!.s);
++  t('q ??=', () => q?.n ??= 1);
++  t('d[]', () => d[1] = 1);
++  t('d[]+=', () => d[1] += 1);
++  t('d[]++', () => d[1]++);
++  t('d op+=', () => d.v += 1);
++  t('d op++', () => d.v++);
++  t('d get+=', () => d.g += 1);
++  t('d get++', () => d.g++);
++  t('local op+=', () {
++    var v = V();
++    v += 1;
++  });
++  t('local op++', () {
++    var v = V();
++    v++;
++  });
++  t('local ++op', () {
++    var v = V();
++    ++v;
++  });
++  t('local spaced', () {
++    var v = V();
++    v /* a */ ++;
++  });
++  t('spaced +=', () => b.s /* a */ += 1);
++  t('spaced []', () => b /* a */ [1] = 1);
++  t('bang', () => b.b!.s = 1);
++  t('nsm', () => d.zz = 1);
++  t('nsm+=', () => d.zz += 1);
++  t('list[]', () => <int>[][3] = 1);
++  t('list[]+=', () => <int>[][3] += 1);
++  t('list[]++', () => <int>[][3]++);
++  t('list get', () => <int>[][3]);
++  t('list length', () => (const <int>[] as dynamic).length = 3);
++  t('cast', () => b.s = d);
++  t('cast arg', () => b[d]);
++  t('cast local', () {
++    int x = d;
++  });
++  t('cast ret', () {
++    int f() => d;
++    f();
++  });
++  t('cast call', () => K.named(d));
++  t('cast op', () => 1 + (d as dynamic));
++  t('cast list', () => <int>[d]);
++  t('cast set', () => <int>{d});
++  t('cast key', () => <int, int>{d: 1});
++  t('cast value', () => <int, int>{1: d});
++  t('cast if element', () => <int>[if (e == 1) d]);
++  t('cast for element', () => <int>[for (var i = 0; i < 1; i++) d]);
++  t('cast elements', () => <int>[1, 2, d]);
++  t('cast if', () {
++    if (d) print(1);
++  });
++  t('cast not', () => !d);
++  t('cast and', () => d && true);
++  final dynamic fd = b;
++  final B? fq = [b, null][0];
++  late final B lf = B();
++  final (pf,) = (b,);
++  var (pv,) = (b,);
++  var v = B();
++  t('final +=', () => b.s += 1);
++  t('var +=', () => v.s += 1);
++  t('(final) +=', () => ((b)).s += 1);
++  t('final dynamic +=', () => fd.s += 1);
++  t('final get+=', () => b.g += 1);
++  t('final op+=', () => b.v += 1);
++  t('final *=', () => b.v *= 1);
++  t('final ++', () => b.s++);
++  t('++ final', () => ++b.s);
++  t('final ??=', () => b.n ??= 1);
++  t('final =', () => b.s = 1);
++  t('final []+=', () => b[1] += 1);
++  t('final! +=', () => fq!.s += 1);
++  t('late final +=', () => lf.s += 1);
++  t('pattern final +=', () => pf.s += 1);
++  t('pattern var +=', () => pv.s += 1);
++  if (fq != null) t('promoted final +=', () => fq.s += 1);
++  for (final z in [b]) t('for final +=', () => z.s += 1);
++  for (var z in [b]) t('for var +=', () => z.s += 1);
++  try {
++    throw b;
++  } on B catch (z) {
++    t('catch +=', () => z.s += 1);
++  }
++  if (b case final B z) t('case final +=', () => z.s += 1);
++  if (b case B z) t('case +=', () => z.s += 1);
++  void parameter(B p) => t('parameter +=', () => p.s += 1);
++  parameter(b);
++  t('value of final +=', () => print(b.s += 1));
++  t('final here +=', () {
++    final x = B();
++    x.s += 1;
++  });
++  t('-- final', () => --b.s);
++  t('++ final get', () => ++b.g);
++  t('++ final op', () => ++b.v);
++  t('++ (final)', () => ++(b).s);
++  t('++ var', () => ++v.s);
++  t('++ final []', () => ++b[1]);
++  t('++ late final', () => ++lf.s);
++  t('++ final!', () => ++fq!.s);
++  t('value of ++ final', () => print(++b.s));
++}
+diff --git a/crates/cli/tests/symbolic_stack_trace.rs b/crates/cli/tests/symbolic_stack_trace.rs
+index ac1f98927..8adb7f1b1 100644
+--- a/crates/cli/tests/symbolic_stack_trace.rs
++++ b/crates/cli/tests/symbolic_stack_trace.rs
+@@ -237,11 +237,52 @@ fn a_stack_trace_is_that_of_the_vm() {
+     let compiler = std::env::var_os("DARTFORGE_COMPILER")
+         .unwrap_or_else(|| env!("CARGO_BIN_EXE_dartforge").into());
+     let mut report = String::new();
+-    // Each program with the least number of lines that the VM has to print.
+-    for (name, program, least) in [("names", include_str!("fixtures/stack_trace_names.dart"), 53)] {
++    // Each program with the least number of lines that the VM has to print, or with the
++    // text, for a form of the language that the VM of the tests does not have.
++    let vm = |least: usize| Err(least);
++    for (name, program, expected) in [
++        (
++            "names",
++            include_str!("fixtures/stack_trace_names.dart"),
++            vm(53),
++        ),
++        (
++            "positions",
++            include_str!("fixtures/stack_trace_positions.dart"),
++            vm(74),
++        ),
++        (
++            "writes",
++            include_str!("fixtures/stack_trace_writes.dart"),
++            vm(190),
++        ),
++        (
++            "conditions",
++            include_str!("fixtures/stack_trace_conditions.dart"),
++            vm(136),
++        ),
++        (
++            "conversions",
++            include_str!("fixtures/stack_trace_conversions.dart"),
++            vm(250),
++        ),
++        (
++            "conversions 2",
++            include_str!("fixtures/stack_trace_conversions_2.dart"),
++            vm(50),
++        ),
++        (
++            "shorthands",
++            include_str!("fixtures/stack_trace_shorthands.dart"),
++            Ok(include_str!("fixtures/stack_trace_shorthands.txt").replace("\r\n", "\n")),
++        ),
++    ] {
+         std::fs::write(&source, program).unwrap();
+-        let vm = text(&Command::new("dart").arg(&source).output().expect("Dart VM"));
+-        assert!(vm.lines().count() >= least, "{vm}");
++        let vm = expected.unwrap_or_else(|least| {
++            let vm = text(&Command::new("dart").arg(&source).output().expect("Dart VM"));
++            assert!(vm.lines().count() >= least, "{vm}");
++            vm
++        });
+         for optimize in [false, true] {
+             let executable = directory.join(if cfg!(windows) { "main.exe" } else { "main" });
+             let mut command = Command::new(&compiler);
+diff --git a/crates/emit_native/src/context.rs b/crates/emit_native/src/context.rs
+index 4e07ac805..2561eaf95 100644
+--- a/crates/emit_native/src/context.rs
++++ b/crates/emit_native/src/context.rs
+@@ -14,6 +14,9 @@ use dartforge_types::table::{CoreTypes, Type, TypeId, TypeTable};
+ type DispatchKey = (dartforge_elements::model::ClassId, SymbolId);
+ /// Shared dispatch implementations, cached once per immutable program.
+ type Implementations = std::sync::Arc<Vec<crate::lower::sdk_source::Implementation>>;
++/// The locals of each unit asked ([`crate::lower::positions::local_names`]).
++type UnitLocals =
++    std::collections::HashMap<UnitId, std::sync::Arc<crate::lower::positions::LocalNames>>;
+ /// Implementations annotated with their runtime class identifiers.
+ type ClassImplementations = std::sync::Arc<Vec<(i64, crate::lower::sdk_source::Implementation)>>;
+ 
+@@ -31,6 +34,7 @@ pub struct Context<'a> {
+     /// A copy of `table` for the subtype tests of [`Context::inherited_default`],
+     /// which intern types; made on the first one.
+     subtype_table: std::sync::Mutex<Option<TypeTable>>,
++    local_names: std::sync::Mutex<UnitLocals>,
+     /// Proven interpolated strings for this module, evaluated once during lowering.
+     constant_strings: std::sync::OnceLock<
+         std::collections::HashMap<(UnitId, dartforge_frontend::ast::ExprId), Vec<u8>>,
+@@ -460,6 +464,20 @@ impl<'a> Context<'a> {
+         }
+     }
+ 
++    /// What the locals of `unit` are, for the positions of a stack trace.
++    pub(crate) fn local_names(
++        &self,
++        unit: UnitId,
++    ) -> std::sync::Arc<crate::lower::positions::LocalNames> {
++        let mut cache = self.local_names.lock().unwrap();
++        let names = cache.entry(unit).or_insert_with(|| {
++            std::sync::Arc::new(crate::lower::positions::local_names(
++                &self.program.unit(unit).ast,
++            ))
++        });
++        names.clone()
++    }
++
+     /// `(line, column)`, starting from 1, of byte `offset` of unit `unit`,
+     /// with debug info on.
+     pub fn line_and_column(
+@@ -500,6 +518,7 @@ impl<'a> Context<'a> {
+             bodies,
+             shorthand_members: shorthands::members(program, bodies),
+             subtype_table: std::sync::Mutex::new(None),
++            local_names: Default::default(),
+             constant_strings: std::sync::OnceLock::new(),
+             environment: std::sync::OnceLock::new(),
+             environment_names: Default::default(),
+diff --git a/crates/emit_native/src/lower/assignment.rs b/crates/emit_native/src/lower/assignment.rs
+index 42d6dbad6..4cfe1c3ea 100644
+--- a/crates/emit_native/src/lower/assignment.rs
++++ b/crates/emit_native/src/lower/assignment.rs
+@@ -121,7 +121,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                     self.convert_written_index(index, &i);
+                 }
+                 let v = self.lower_rhs(ast, value, ty);
+-                self.downcast_written(op, value, &v);
++                self.downcast_written(ast, op, value, &v);
+                 self.coerce(v, ty)
+             }
+             (ast::AssignOp::Compound(ast::BinaryOp::IfNull), Some(cur)) => {
+@@ -137,7 +137,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 self.set_block(b_new);
+                 let ty = self.operand_type(&cur);
+                 let v = self.lower_rhs(ast, value, ty);
+-                self.downcast_written(op, value, &v);
++                self.downcast_written(ast, op, value, &v);
+                 let v = self.coerce(v, ty);
+                 let new_end = self.current_block;
+                 self.terminate(Terminator::Branch(b_end));
+@@ -169,16 +169,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                     .and_then(|e| unit.compound_receivers.get(&e).copied())
+                     .or_else(|| read.and_then(|t| self.ctx.get_type_raw(self.unit_id, t)));
+                 self.extension_access = self.active_compound.map(ExtensionSite::Expression);
+-                let v = self.call_extension(
+-                    cur,
+-                    fid,
+-                    &[(None, rhs)],
+-                    receiver,
+-                    None,
+-                    Span { start: 0, end: 0 },
+-                );
++                let v = self.at_assignment_operator(ast, |s| {
++                    s.call_extension(
++                        cur,
++                        fid,
++                        &[(None, rhs)],
++                        receiver,
++                        None,
++                        Span { start: 0, end: 0 },
++                    )
++                });
+                 self.extension_access = None;
+-                self.written_result(op, value, v)
++                self.written_result(ast, op, value, v)
+             }
+             (ast::AssignOp::Compound(b), Some(cur)) => {
+                 let ty = self.operand_type(&cur);
+@@ -192,13 +194,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 };
+                 let rhs = self.lower_rhs(ast, value, ty);
+                 self.cast_operand(value, &rhs);
+-                let v = self.lower_binary_op_helper(b, cur, rhs, numbers, int);
+-                self.check_compound_operator(&v);
+-                self.written_result(op, value, v)
++                let v = self.at_assignment_operator(ast, |s| {
++                    let v = s.lower_binary_op_helper(b, cur, rhs, numbers, int);
++                    s.check_compound_operator(&v);
++                    v
++                });
++                self.written_result(ast, op, value, v)
+             }
+             _ => {
+                 let v = self.lower_rhs(ast, value, Type::Ref);
+-                self.downcast_written(op, value, &v);
++                self.downcast_written(ast, op, value, &v);
+                 v
+             }
+         }
+@@ -206,14 +211,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+ 
+     /// `v`, the result of the operator of the assignment in progress, as the
+     /// target takes it: converted to a function, or cast when it is `dynamic`.
+-    fn written_result(&mut self, op: ast::AssignOp, value: Rhs, v: Operand) -> Operand {
++    fn written_result(
++        &mut self,
++        ast: &ast::Ast,
++        op: ast::AssignOp,
++        value: Rhs,
++        v: Operand,
++    ) -> Operand {
+         let span = Span { start: 0, end: 0 };
+         if let Some(e) = self.active_compound
+             && let Some(function) = self.written_function(e, &v, span)
+         {
+             return function;
+         }
+-        self.downcast_written(op, value, &v);
++        self.downcast_written(ast, op, value, &v);
+         v
+     }
+ 
+@@ -1406,7 +1417,7 @@ impl FnBuilder<'_, '_> {
+     /// `dynamic` — the value of `x = e` or `x ??= e`, the result of the
+     /// operator of `x op= e` or `x++` —, the implicit downcast to the type of
+     /// the target, which inference recorded (`UnitBodyTypes::write_types`).
+-    fn downcast_written(&mut self, op: ast::AssignOp, value: Rhs, v: &Operand) {
++    fn downcast_written(&mut self, ast: &ast::Ast, op: ast::AssignOp, value: Rhs, v: &Operand) {
+         let Some(assignment) = self.active_compound else {
+             return;
+         };
+@@ -1428,7 +1439,25 @@ impl FnBuilder<'_, '_> {
+                 .get(self.unit_id.0 as usize)
+                 .and_then(|u| u.write_types.get(&assignment))
+         {
+-            self.downcast_dynamic(v, t);
++            // The value of `??=` is converted before it is the one to write; the value
++            // of `a[i] = e`, `a[i] op= e` and `a[i]++` is an argument of `[]=`.
++            let target = match &ast.expr(assignment).kind {
++                ast::ExprKind::Assign { target, .. } => Some(*target),
++                ast::ExprKind::Unary { operand, .. } => Some(*operand),
++                _ => None,
++            };
++            let indexed =
++                target.is_some_and(|t| matches!(ast.expr(t).kind, ast::ExprKind::Index { .. }));
++            match (op, value) {
++                (ast::AssignOp::Assign, Rhs::Expr(e)) if indexed => {
++                    self.at_value(e, |s| s.downcast_dynamic(v, t));
++                }
++                (ast::AssignOp::Compound(ast::BinaryOp::IfNull), Rhs::Expr(e)) => {
++                    self.at_if_null_value(ast, e, |s| s.downcast_dynamic(v, t));
++                }
++                _ if indexed => self.at_value(assignment, |s| s.downcast_dynamic(v, t)),
++                _ => self.downcast_dynamic(v, t),
++            }
+         }
+     }
+ 
+diff --git a/crates/emit_native/src/lower/expressions.rs b/crates/emit_native/src/lower/expressions.rs
+index 06fbcb0ab..52b0b04ea 100644
+--- a/crates/emit_native/src/lower/expressions.rs
++++ b/crates/emit_native/src/lower/expressions.rs
+@@ -34,7 +34,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         if op == BinaryOp::IfNull {
+             return self.lower_if_null(ast, lop, right, expr_id);
+         }
+-        let cond = self.to_bool(lop);
++        let cond = self.at_value(left, |s| s.to_bool(lop));
+         // The origin block is the one that ends with the branch — `to_bool` may
+         // have opened blocks (the `Unbox` of a boxed `bool`).
+         let left_block = self.current_block;
+@@ -55,8 +55,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         }
+ 
+         self.set_block(right_block);
+-        let rop = self.lower_expr(ast, right);
+-        let rop = self.to_bool(rop);
++        let rop = self.lower_condition(ast, right);
+         let right_block_end = self.current_block;
+         let right_reaches = !self.is_terminated();
+         if right_reaches {
+@@ -239,7 +238,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+     }
+ 
+     /// J05 and the symbolic stack trace (§13.14): the instructions of the expression carry the
+-    /// position the VM gives it (`expression_position`); on leaving, the outer one comes
++    /// position the VM gives it ([`Self::expression_position`]); on leaving, the outer one comes
+     /// back (the coercions of the user belong to the user).
+     fn lower_expr_with(&mut self, ast: &ast::Ast, expr_id: ExprId, discarded: bool) -> Operand {
+         if self.ctx.debug_info.is_none() {
+@@ -247,9 +246,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             return self.implicit_call_tearoff(ast, expr_id, r);
+         }
+         let previous = self.position;
+-        if let Some(offset) =
+-            expression_position(ast, &self.ctx.program.unit(self.unit_id).source, expr_id)
+-        {
++        if let Some(offset) = self.expression_position(ast, expr_id) {
+             self.mark_position(ast, offset);
+         }
+         let r = self.lower_expr_with_in_place(ast, expr_id, discarded);
+@@ -1334,8 +1331,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 then,
+                 else_,
+             } => {
+-                let cond_op = self.lower_expr(ast, *condition);
+-                let cond_op = self.to_bool(cond_op);
++                let cond_op = self.lower_condition(ast, *condition);
+                 let then_block = self.new_block();
+                 let else_block = self.new_block();
+                 let merge_block = self.new_block();
+@@ -2240,46 +2236,3 @@ fn hex_to_f64(hex: &str) -> f64 {
+     }
+     x
+ }
+-
+-/// The offset the VM gives the expression in the stack trace (the `fileOffset` of
+-/// front_end, `offsetForToken(selector.token)`): the called name in `f()`,
+-/// `o.m()` and `o.p`; the operator in `a + b`, `a += b` and `e as T`; the `[` in
+-/// `a[i]`; the `(` in the call of an expression (`f()()`); the start in
+-/// `throw`, `await`, instance creation, unary and identifier (the
+-/// top-level getter). `None`: the expression calls nothing by itself, and the
+-/// outer position stays. `source` is that of the unit of the tree (`mark_position`
+-/// discards the position of another tree).
+-fn expression_position(ast: &ast::Ast, source: &str, expr_id: ExprId) -> Option<usize> {
+-    // The first non-blank byte starting at `end`: the operator after the
+-    // left operand.
+-    let after = |end: usize| -> usize {
+-        source
+-            .as_bytes()
+-            .get(end..)
+-            .and_then(|rest| rest.iter().position(|b| !b.is_ascii_whitespace()))
+-            .map_or(end, |k| end + k)
+-    };
+-    let e = ast.expr(expr_id);
+-    match &e.kind {
+-        ExprKind::Call { target, .. } => match &ast.expr(*target).kind {
+-            ExprKind::Property { name, .. }
+-            | ExprKind::Identifier(name)
+-            | ExprKind::DotShorthand { name, .. } => Some(name.span.start),
+-            _ => Some(after(ast.expr(*target).span.end)),
+-        },
+-        ExprKind::Property { name, .. } | ExprKind::DotShorthand { name, .. } => {
+-            Some(name.span.start)
+-        }
+-        ExprKind::Index { target, .. } => Some(after(ast.expr(*target).span.end)),
+-        ExprKind::Binary { left, .. }
+-        | ExprKind::Assign { target: left, .. }
+-        | ExprKind::As { value: left, .. } => Some(after(ast.expr(*left).span.end)),
+-        ExprKind::InstanceCreation { .. }
+-        | ExprKind::Throw(_)
+-        | ExprKind::Rethrow
+-        | ExprKind::Await(_)
+-        | ExprKind::Unary { .. }
+-        | ExprKind::Identifier(_) => Some(e.span.start),
+-        _ => None,
+-    }
+-}
+diff --git a/crates/emit_native/src/lower/literals.rs b/crates/emit_native/src/lower/literals.rs
+index f8dc82a25..d1c26c4cc 100644
+--- a/crates/emit_native/src/lower/literals.rs
++++ b/crates/emit_native/src/lower/literals.rs
+@@ -140,8 +140,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             && self.ctx.get_type(self.unit_id, expr) == Some(self.ctx.core.dynamic_)
+             && let Some(expected) = expected.filter(|t| *t != self.ctx.core.dynamic_)
+         {
+-            let ty = self.type_rti(expected);
+-            self.cast_rti_in(value.clone(), ty, super::rti::CastContext::Implicit);
++            self.at_value(expr, |s| {
++                let ty = s.type_rti(expected);
++                s.cast_rti_in(value.clone(), ty, super::rti::CastContext::Implicit);
++            });
+         }
+     }
+ 
+@@ -973,7 +975,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                         v
+                     };
+                     let spread_dynamic = |s: &mut Self, f: Operand| {
+-                        s.cast_dynamic_spread_source(&f, typ == Collection::Map, *null_aware);
++                        s.at_value(*value, |s| {
++                            s.cast_dynamic_spread_source(&f, typ == Collection::Map, *null_aware);
++                        });
+                         if s.is_terminated() {
+                             return;
+                         }
+@@ -1038,8 +1042,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                         &mut linked,
+                     );
+                     if let Some(g) = guard {
+-                        let ok = self.lower_expr(ast, *g);
+-                        let ok = self.to_bool(ok);
++                        let ok = self.lower_condition(ast, *g);
+                         let follows = self.new_block();
+                         self.terminate(Terminator::CondBranch {
+                             cond: ok,
+@@ -1050,7 +1053,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                     }
+                     self.close_match(outer);
+                 } else {
+-                    let c = self.to_bool(c);
++                    let c = self.at_value(*condition, |s| s.to_bool(c));
+                     let b_then = self.new_block();
+                     self.terminate(Terminator::CondBranch {
+                         cond: c,
+@@ -1102,8 +1105,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 self.set_block(head);
+                 match condition {
+                     Some(c) => {
+-                        let c = self.lower_expr(ast, *c);
+-                        let c = self.to_bool(c);
++                        let c = self.lower_condition(ast, *c);
+                         self.terminate(Terminator::CondBranch {
+                             cond: c,
+                             then_block: fn_body,
+diff --git a/crates/emit_native/src/lower/members.rs b/crates/emit_native/src/lower/members.rs
+index 126417219..4596191c8 100644
+--- a/crates/emit_native/src/lower/members.rs
++++ b/crates/emit_native/src/lower/members.rs
+@@ -2904,7 +2904,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                         continue;
+                     };
+                     let v = self.lower_expr(ast, *value);
+-                    self.implicit_downcast(*value, &v, variable_type(self.ctx, vid));
++                    if self.dynamic_expression(*value) {
++                        let t = variable_type(self.ctx, vid);
++                        self.at_field_initializer(name, |s| s.downcast_dynamic(&v, t));
++                    }
+                     self.store_field(this.clone(), vid, v, *span);
+                 }
+                 ast::Initializer::Assert {
+diff --git a/crates/emit_native/src/lower/mod.rs b/crates/emit_native/src/lower/mod.rs
+index 73fe3a87e..2c0df699d 100644
+--- a/crates/emit_native/src/lower/mod.rs
++++ b/crates/emit_native/src/lower/mod.rs
+@@ -42,6 +42,7 @@ mod native_pump;
+ pub mod operators;
+ pub mod patterns;
+ mod platform;
++pub(crate) mod positions;
+ mod primitive_clamp;
+ pub mod primitive_const;
+ mod primitive_multiply;
+diff --git a/crates/emit_native/src/lower/patterns.rs b/crates/emit_native/src/lower/patterns.rs
+index 3514eb9b0..6004becd7 100644
+--- a/crates/emit_native/src/lower/patterns.rs
++++ b/crates/emit_native/src/lower/patterns.rs
+@@ -938,7 +938,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                     self.match_pattern(ast, p, v.clone(), next_item, Linkage::Declare, &mut linked);
+                 }
+                 if let Some(g) = c.guard {
+-                    let ok = self.lower_expr(ast, g);
++                    let ok = self.lower_condition(ast, g);
+                     self.require(ok, next_item);
+                 }
+                 let body_i = bodies[case_scopes.len()];
+@@ -1177,7 +1177,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 &mut linked,
+             );
+             if let Some(g) = c.guard {
+-                let ok = self.lower_expr(ast, g);
++                let ok = self.lower_condition(ast, g);
+                 self.require(ok, next_item);
+             }
+             let r = self.lower_expr(ast, c.body);
+@@ -1242,7 +1242,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         let (v, outer) = self.open_match(v, condition);
+         self.match_pattern(ast, pattern, v, b_else, Linkage::Declare, &mut linked);
+         if let Some(g) = guard {
+-            let ok = self.lower_expr(ast, g);
++            let ok = self.lower_condition(ast, g);
+             self.require(ok, b_else);
+         }
+         self.close_match(outer);
+diff --git a/crates/emit_native/src/lower/positions.rs b/crates/emit_native/src/lower/positions.rs
+new file mode 100644
+index 000000000..3fe0cb15c
+--- /dev/null
++++ b/crates/emit_native/src/lower/positions.rs
+@@ -0,0 +1,511 @@
++//! The position the VM gives each call in a stack trace: the `fileOffset` that
++//! front_end puts in the node, which here goes to the line tables and to the
++//! symbolic stack trace (`FnBuilder::mark_position`).
++
++use super::fn_builder::FnBuilder;
++use crate::hir::Operand;
++use dartforge_elements::model::{Element, FunctionElementId, FunctionKind};
++use dartforge_frontend::ast::{
++    self, AssignOp, BinaryOp, ExprId, ExprKind, ForInTarget, ForInit, PatternKind, StmtKind,
++    UnaryOp,
++};
++use dartforge_types::resolved::{MemberRef, Resolved};
++use std::collections::HashSet;
++
++/// The first byte of `source` from `start` on that is not in a blank nor in a
++/// comment.
++fn after_trivia(source: &str, start: usize) -> usize {
++    let s = source.as_bytes();
++    let mut i = start;
++    loop {
++        match s.get(i..) {
++            Some([b, ..]) if b.is_ascii_whitespace() => i += 1,
++            Some([b'/', b'/', rest @ ..]) => {
++                i += 2 + rest.iter().take_while(|&&b| b != b'\n').count();
++            }
++            Some([b'/', b'*', ..]) => {
++                let mut depth = 0;
++                while i < s.len() {
++                    match &s[i..] {
++                        [b'/', b'*', ..] => (depth, i) = (depth + 1, i + 2),
++                        [b'*', b'/', ..] => (depth, i) = (depth - 1, i + 2),
++                        _ => i += 1,
++                    }
++                    if depth == 0 {
++                        break;
++                    }
++                }
++            }
++            _ => return i,
++        }
++    }
++}
++
++/// What the locals of a unit are, by the offset of the name.
++pub(crate) struct LocalNames {
++    /// The `final` ones that are not `late`: the variables whose read front_end takes for
++    /// a pure expression.
++    finals: HashSet<usize>,
++    /// The functions: a call has the position of the name.
++    functions: HashSet<usize>,
++}
++
++pub(crate) fn local_names(ast: &ast::Ast) -> LocalNames {
++    let mut names = HashSet::new();
++    let mut functions = HashSet::new();
++    let mut patterns = Vec::new();
++    for s in &ast.stmts {
++        match &s.kind {
++            StmtKind::Variables(l)
++            | StmtKind::For {
++                init: Some(ForInit::Variables(l)),
++                ..
++            } if l.final_ && !l.late => {
++                names.extend(l.variables.iter().map(|v| v.name.span.start));
++            }
++            StmtKind::PatternVariables {
++                final_: true,
++                pattern,
++                ..
++            }
++            | StmtKind::For {
++                init:
++                    Some(ForInit::Pattern {
++                        final_: true,
++                        pattern,
++                        ..
++                    }),
++                ..
++            }
++            | StmtKind::ForIn {
++                target:
++                    ForInTarget::Pattern {
++                        final_: true,
++                        pattern,
++                    },
++                ..
++            } => patterns.push(ast.pattern(*pattern).span),
++            StmtKind::ForIn {
++                target:
++                    ForInTarget::Declared {
++                        final_: true, name, ..
++                    },
++                ..
++            } => {
++                names.insert(name.span.start);
++            }
++            StmtKind::Try { catches, .. } => names.extend(
++                (catches.iter().flat_map(|c| [&c.exception, &c.stack_trace]))
++                    .flatten()
++                    .map(|n| n.span.start),
++            ),
++            StmtKind::Function(f) => {
++                functions.extend(ast.function(*f).name.as_ref().map(|n| n.span.start));
++            }
++            _ => {}
++        }
++    }
++    // The patterns of a declaration are not nested in one another.
++    patterns.sort_by_key(|p| p.start);
++    for p in &ast.patterns {
++        if let PatternKind::Variable { final_, name, .. } = &p.kind {
++            let at = name.span.start;
++            let before = patterns.partition_point(|p| p.start <= at);
++            if *final_ || before > 0 && at < patterns[before - 1].end {
++                names.insert(at);
++            }
++        }
++    }
++    let parameters = ast
++        .functions
++        .iter()
++        .flat_map(|f| f.parameters.iter().flatten());
++    names.extend(
++        (parameters.filter(|p| p.final_))
++            .filter_map(|p| p.name.as_ref())
++            .map(|n| n.span.start),
++    );
++    LocalNames {
++        finals: names,
++        functions,
++    }
++}
++
++impl<'a, 'c> FnBuilder<'a, 'c> {
++    /// `f` with the current position at byte `offset` of the current unit.
++    pub(super) fn positioned<R>(&mut self, offset: usize, f: impl FnOnce(&mut Self) -> R) -> R {
++        let previous = self.position;
++        let ast = &self.ctx.program.unit(self.unit_id).ast;
++        self.mark_position(ast, offset);
++        let r = f(self);
++        self.position = previous;
++        r
++    }
++
++    /// `f`, which checks or converts the value of `e`, at the position of `e`
++    /// ([`Self::value_position`]).
++    pub(super) fn at_value<R>(&mut self, e: ExprId, f: impl FnOnce(&mut Self) -> R) -> R {
++        if self.ctx.debug_info.is_none() {
++            return f(self);
++        }
++        let ast = &self.ctx.program.unit(self.unit_id).ast;
++        let offset = self.value_position(ast, e);
++        self.positioned(offset, f)
++    }
++
++    /// The value of `e` as a condition: the check that a `dynamic` one is a `bool`
++    /// has the position of `e`.
++    pub(super) fn lower_condition(&mut self, ast: &ast::Ast, e: ExprId) -> Operand {
++        let value = self.lower_expr(ast, e);
++        self.at_value(e, |s| s.to_bool(value))
++    }
++
++    /// `f`, the call of the operator of the assignment in progress (`x op= e`,
++    /// `x++`), at the position of the operator. From then on the position is that
++    /// of the write.
++    pub(super) fn at_assignment_operator<R>(
++        &mut self,
++        ast: &ast::Ast,
++        f: impl FnOnce(&mut Self) -> R,
++    ) -> R {
++        let Some(e) = self
++            .active_compound
++            .filter(|_| self.ctx.debug_info.is_some())
++        else {
++            return f(self);
++        };
++        let (target, operator, postfix) = match &ast.expr(e).kind {
++            ExprKind::Assign { target, .. } => {
++                (*target, self.after_expression(ast, *target), false)
++            }
++            ExprKind::Unary {
++                op: UnaryOp::PostfixInc | UnaryOp::PostfixDec,
++                operand,
++            } => (*operand, self.after_expression(ast, *operand), true),
++            ExprKind::Unary { operand, .. } => (*operand, ast.expr(e).span.start, false),
++            _ => return f(self),
++        };
++        let r = self.positioned(operator, f);
++        // The write has the position of the read, except that of `static++` and that
++        // of `..field op= e`, `x.field op= e` and `++x.field` with `x` a `final` local
++        // (`StaticAccessGenerator.buildPostfixIncrement`, `buildCascadeExpression` and
++        // `isPureExpression` of front_end).
++        let cascade = matches!(&ast.expr(target).kind, ExprKind::Property { target, .. }
++            if matches!(ast.expr(*target).kind, ExprKind::CascadeTarget));
++        if if postfix {
++            self.is_static_place(target)
++        } else {
++            cascade || self.has_pure_receiver(ast, target)
++        } {
++            self.mark_position(ast, operator);
++        }
++        r
++    }
++
++    /// `target` is a member, not of an extension, of a `final` local that is not
++    /// `late`, or of `(this)`.
++    fn has_pure_receiver(&self, ast: &ast::Ast, target: ExprId) -> bool {
++        let ExprKind::Property {
++            target: receiver,
++            null_aware: false,
++            ..
++        } = &ast.expr(target).kind
++        else {
++            return false;
++        };
++        let extension = match self.ctx.get_resolved(self.unit_id, target) {
++            Some(Resolved::ExtensionMember { .. }) => true,
++            Some(Resolved::Member { class, .. }) => self.ctx.is_extension_type(*class),
++            _ => false,
++        };
++        let mut inner = *receiver;
++        while let ExprKind::Parenthesized(e) = &ast.expr(inner).kind {
++            inner = *e;
++        }
++        !extension
++            && match &ast.expr(inner).kind {
++                ExprKind::This => inner != *receiver,
++                ExprKind::Identifier(name) => (self.lookup_local(name.sym)).is_some_and(|l| {
++                    (self.ctx.local_names(self.unit_id).finals).contains(&l.declared)
++                }),
++                _ => false,
++            }
++    }
++
++    /// `target` names a top-level or a static variable, or its accessors.
++    fn is_static_place(&self, target: ExprId) -> bool {
++        let program = self.ctx.program;
++        let function = |f: &FunctionElementId| program.functions[f.0 as usize].static_;
++        match self.ctx.get_resolved(self.unit_id, target) {
++            Some(Resolved::Element(_)) => true,
++            Some(Resolved::Member { member, .. }) => match member {
++                MemberRef::Variable(v) => program.variables[v.0 as usize].static_,
++                MemberRef::Function(f) => function(f),
++            },
++            Some(Resolved::ExtensionMember { member, .. }) => function(member),
++            _ => false,
++        }
++    }
++
++    /// `f`, which converts the value `e` of `target ??= e`: at the position of `e`
++    /// for an instance member, at that of the operator for a static or top-level
++    /// one, and at that of the write for a local.
++    pub(super) fn at_if_null_value<R>(
++        &mut self,
++        ast: &ast::Ast,
++        e: ExprId,
++        f: impl FnOnce(&mut Self) -> R,
++    ) -> R {
++        let target = self.active_compound.and_then(|a| match &ast.expr(a).kind {
++            ExprKind::Assign { target, .. } => Some(*target),
++            _ => None,
++        });
++        match target.filter(|_| self.ctx.debug_info.is_some()) {
++            Some(t) if self.is_static_place(t) => {
++                let operator = self.after_expression(ast, t);
++                self.positioned(operator, f)
++            }
++            Some(t)
++                if matches!(&ast.expr(t).kind, ExprKind::Identifier(name)
++                    if self.lookup_local(name.sym).is_some()) =>
++            {
++                f(self)
++            }
++            _ => self.at_value(e, f),
++        }
++    }
++
++    /// `f`, which converts the value of the initializer `name = e` of a constructor,
++    /// at the position of the `=`.
++    pub(super) fn at_field_initializer<R>(
++        &mut self,
++        name: &ast::Name,
++        f: impl FnOnce(&mut Self) -> R,
++    ) -> R {
++        if self.ctx.debug_info.is_none() {
++            return f(self);
++        }
++        let source = &self.ctx.program.unit(self.unit_id).source;
++        let equals = after_trivia(source, name.span.end);
++        self.positioned(equals, f)
++    }
++
++    /// The offset the VM gives the expression in the stack trace (the `fileOffset` of
++    /// front_end, `offsetForToken(selector.token)`): that of [`Self::call_position`]
++    /// in a call; that of [`Self::place_position`] in a read and in a write; the
++    /// operator in `a + b` and `e as T`; the name of the class in an instance
++    /// creation; the start in `throw`, `await` and a unary operator. `None`: the
++    /// expression calls nothing by itself, and the outer position stays. The source
++    /// is that of the current unit (`mark_position` discards the position of another
++    /// tree).
++    pub(super) fn expression_position(&self, ast: &ast::Ast, expr_id: ExprId) -> Option<usize> {
++        let e = ast.expr(expr_id);
++        match &e.kind {
++            ExprKind::Call { target, .. } => Some(self.call_position(ast, *target)),
++            ExprKind::Property { .. }
++            | ExprKind::Index { .. }
++            | ExprKind::Identifier(_)
++            | ExprKind::DotShorthand { .. } => Some(self.place_position(ast, expr_id)),
++            ExprKind::Assign { target, .. } => Some(self.place_position(ast, *target)),
++            ExprKind::Unary {
++                op:
++                    UnaryOp::PrefixInc | UnaryOp::PrefixDec | UnaryOp::PostfixInc | UnaryOp::PostfixDec,
++                operand,
++            } => Some(self.place_position(ast, *operand)),
++            ExprKind::Binary { left, .. } | ExprKind::As { value: left, .. } => {
++                Some(self.after_expression(ast, *left))
++            }
++            ExprKind::InstanceCreation { ty, .. } => Some(ast.ty(*ty).span.start),
++            ExprKind::Throw(_)
++            | ExprKind::Rethrow
++            | ExprKind::Await(_)
++            | ExprKind::Unary { .. } => Some(e.span.start),
++            _ => None,
++        }
++    }
++
++    /// The offset of the value of `e`, where its conversion to the type of its
++    /// context fails: the position of the call or of the read that gives it; the `?`
++    /// in `c ? a : b`; the operator in `x ??= a`, `o.x += a`, `x++` and `x!`; that of
++    /// the receiver of the first `?.` in a chain that has one.
++    fn value_position(&self, ast: &ast::Ast, e: ExprId) -> usize {
++        let identifier = |e: ExprId| matches!(ast.expr(e).kind, ExprKind::Identifier(_));
++        match &ast.expr(e).kind {
++            ExprKind::Parenthesized(inner) => return self.value_position(ast, *inner),
++            ExprKind::Conditional { condition, .. } => {
++                return self.after_expression(ast, *condition);
++            }
++            ExprKind::Assign {
++                op: AssignOp::Compound(op),
++                target,
++                ..
++            } if *op == BinaryOp::IfNull || !identifier(*target) => {
++                return self.after_expression(ast, *target);
++            }
++            ExprKind::Unary {
++                op: UnaryOp::PostfixInc | UnaryOp::PostfixDec,
++                operand,
++            } => return self.after_expression(ast, *operand),
++            ExprKind::Unary {
++                op: UnaryOp::PrefixInc | UnaryOp::PrefixDec,
++                operand,
++            } if !identifier(*operand) => return ast.expr(e).span.start,
++            _ => {}
++        }
++        if let Some(receiver) = Self::null_aware_receiver(ast, e) {
++            return self.value_position(ast, receiver);
++        }
++        if let ExprKind::Unary {
++            op: UnaryOp::NullAssert,
++            operand,
++        } = &ast.expr(e).kind
++        {
++            return self.after_expression(ast, *operand);
++        }
++        self.expression_position(ast, e)
++            .unwrap_or(ast.expr(e).span.start)
++    }
++
++    /// The receiver of the first `?.` or `?[` of the chain that ends in `e`.
++    fn null_aware_receiver(ast: &ast::Ast, e: ExprId) -> Option<ExprId> {
++        let (mut link, mut receiver) = (e, None);
++        loop {
++            link = match &ast.expr(link).kind {
++                ExprKind::Property {
++                    target, null_aware, ..
++                }
++                | ExprKind::Index {
++                    target, null_aware, ..
++                } => {
++                    if *null_aware {
++                        receiver = Some(*target);
++                    }
++                    *target
++                }
++                ExprKind::Call { target, .. } => *target,
++                ExprKind::Unary {
++                    op: UnaryOp::NullAssert,
++                    operand,
++                } => *operand,
++                _ => return receiver,
++            }
++        }
++    }
++
++    /// The offset of a read of `target`, or of a write to it: the name, the `[`, or
++    /// the `.` of a dot shorthand.
++    fn place_position(&self, ast: &ast::Ast, target: ExprId) -> usize {
++        match &ast.expr(target).kind {
++            ExprKind::Property { name, .. } => name.span.start,
++            ExprKind::Index {
++                target, null_aware, ..
++            } => self.after_expression(ast, *target) + usize::from(*null_aware),
++            _ => ast.expr(target).span.start,
++        }
++    }
++
++    /// The first token after `e`: the operator, or the `(`.
++    fn after_expression(&self, ast: &ast::Ast, e: ExprId) -> usize {
++        after_trivia(
++            &self.ctx.program.unit(self.unit_id).source,
++            ast.expr(e).span.end,
++        )
++    }
++
++    /// The offset of the call of `target`: the name in `f()` and `o.m()`; what
++    /// follows the name (the `(`, or the `<`) when it names a value that the call
++    /// reads (`doInvocation` of front_end with `arguments.fileOffset`); the start of
++    /// `this`; in `f()()`, the start of the selectors after `f()`, the `beginToken`
++    /// of `parseArgumentOrIndexStar`.
++    fn call_position(&self, ast: &ast::Ast, target: ExprId) -> usize {
++        let e = ast.expr(target);
++        match &e.kind {
++            // The `.` of a shorthand, whatever it names.
++            ExprKind::This | ExprKind::DotShorthand { .. } => e.span.start,
++            ExprKind::Identifier(name) | ExprKind::Property { name, .. }
++                if !self.reads_called_value(ast, target) =>
++            {
++                name.span.start
++            }
++            ExprKind::Call { .. } => {
++                let mut e = target;
++                loop {
++                    match &ast.expr(e).kind {
++                        ExprKind::Call { target, .. }
++                            if !matches!(
++                                ast.expr(*target).kind,
++                                ExprKind::Identifier(_) | ExprKind::Property { .. }
++                            ) =>
++                        {
++                            e = *target;
++                        }
++                        ExprKind::Index { target, .. } => e = *target,
++                        _ => return self.after_expression(ast, e),
++                    }
++                }
++            }
++            _ => self.after_expression(ast, target),
++        }
++    }
++
++    /// `target`, a name that a call calls, is a variable, a getter or a field, and
++    /// not a function. The getter of an extension or of an extension type is called
++    /// by its name.
++    fn reads_called_value(&self, ast: &ast::Ast, target: ExprId) -> bool {
++        let getter = |f: FunctionElementId| {
++            matches!(
++                self.ctx.program.functions[f.0 as usize].kind,
++                FunctionKind::Getter | FunctionKind::ImplicitAccessor
++            )
++        };
++        if let ExprKind::Property { target, .. } = &ast.expr(target).kind
++            && let Some(t) = self.ctx.get_type_raw(self.unit_id, *target)
++            && matches!(
++                self.ctx.table.get(t),
++                dartforge_types::table::Type::Record { .. }
++            )
++        {
++            return true;
++        }
++        match (
++            self.ctx.get_resolved(self.unit_id, target),
++            &ast.expr(target).kind,
++        ) {
++            (Some(Resolved::Parameter { .. }), _) => true,
++            (None | Some(Resolved::Local(_)), ExprKind::Identifier(name)) => {
++                self.lookup_local(name.sym).is_some_and(|l| {
++                    let names = self.ctx.local_names(self.unit_id);
++                    !names.functions.contains(&l.declared)
++                })
++            }
++            (Some(Resolved::Element(Element::Variable(_))), _) => true,
++            (Some(Resolved::Element(Element::Function(f))), _) => getter(*f),
++            (Some(Resolved::Member { class, member, .. }), _) => match member {
++                MemberRef::Variable(_) => true,
++                MemberRef::Function(f) => getter(*f) && !self.ctx.is_extension_type(*class),
++            },
++            _ => false,
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::after_trivia;
++
++    #[test]
++    fn the_operator_comes_after_blanks_and_comments() {
++        for (source, rest) in [
++            ("a + b", "+ b"),
++            ("a/* + */+ b", "+ b"),
++            ("a /* x /* y */ + */ // +\n  + b", "+ b"),
++            ("a / b", "/ b"),
++            ("a /**/ / b", "/ b"),
++            ("a", ""),
++            ("a // end", ""),
++            ("a /* open", ""),
++        ] {
++            assert_eq!(&source[after_trivia(source, 1)..], rest, "{source}");
++        }
++    }
++}
+diff --git a/crates/emit_native/src/lower/records.rs b/crates/emit_native/src/lower/records.rs
+index a9f8c5772..85767d9da 100644
+--- a/crates/emit_native/src/lower/records.rs
++++ b/crates/emit_native/src/lower/records.rs
+@@ -161,7 +161,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         v: &Operand,
+     ) {
+         if let Some(t) = self.dynamic_field_type(record, name, i, e) {
+-            self.downcast_dynamic(v, t);
++            self.at_value(e, |s| s.downcast_dynamic(v, t));
+         }
+     }
+ 
+diff --git a/crates/emit_native/src/lower/sdk_source.rs b/crates/emit_native/src/lower/sdk_source.rs
+index 2098e8f93..dde6804fd 100644
+--- a/crates/emit_native/src/lower/sdk_source.rs
++++ b/crates/emit_native/src/lower/sdk_source.rs
+@@ -3920,7 +3920,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             variables: false,
+         });
+         let v = self.coerce(source.clone(), Type::Ref);
+-        self.cast_rti_in(v, rti, super::rti::CastContext::Implicit);
++        self.at_value(iterable, |s| {
++            s.cast_rti_in(v, rti, super::rti::CastContext::Implicit);
++        });
+     }
+ 
+     /// The cast of the source of a `dynamic` spread (`...d`, `...?d`):
+diff --git a/crates/emit_native/src/lower/statements.rs b/crates/emit_native/src/lower/statements.rs
+index f4ab93607..ab59797c8 100644
+--- a/crates/emit_native/src/lower/statements.rs
++++ b/crates/emit_native/src/lower/statements.rs
+@@ -34,8 +34,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         if !self.ctx.enable_asserts {
+             return;
+         }
+-        let c = self.lower_expr(ast, condition);
+-        let c = self.to_bool(c);
++        let c = self.lower_condition(ast, condition);
+         let fail_b = self.new_block();
+         let cont_b = self.new_block();
+         self.terminate(Terminator::CondBranch {
+@@ -202,8 +201,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 then,
+                 else_,
+             } => {
+-                let cond_op = self.lower_expr(ast, *condition);
+-                let cond_op = self.to_bool(cond_op);
++                let cond_op = self.lower_condition(ast, *condition);
+                 let then_b = self.new_block();
+                 let else_b = self.new_block();
+                 let merge_b = self.new_block();
+@@ -241,8 +239,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 self.terminate(Terminator::Branch(loop_header));
+                 self.set_block(loop_header);
+ 
+-                let cond_op = self.lower_expr(ast, *condition);
+-                let cond_op = self.to_bool(cond_op);
++                let cond_op = self.lower_condition(ast, *condition);
+                 self.terminate(Terminator::CondBranch {
+                     cond: cond_op,
+                     then_block: loop_body,
+@@ -299,8 +296,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 }
+ 
+                 self.set_block(loop_cond);
+-                let cond_op = self.lower_expr(ast, *condition);
+-                let cond_op = self.to_bool(cond_op);
++                let cond_op = self.lower_condition(ast, *condition);
+                 self.terminate(Terminator::CondBranch {
+                     cond: cond_op,
+                     then_block: loop_body,
+@@ -1261,11 +1257,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 // Before it always ran, and `Foo? x = null` called
+                 // `dartforge_value_class(0)` (H6).
+                 if let Some(tid) = var_ty_opt.filter(|_| self.dynamic_expression(init_id)) {
+-                    self.check_type_or_throw(
+-                        ast.ty(tid),
+-                        op.clone(),
+-                        super::rti::CastContext::Implicit,
+-                    );
++                    self.positioned(var.name.span.start, |s| {
++                        s.check_type_or_throw(
++                            ast.ty(tid),
++                            op.clone(),
++                            super::rti::CastContext::Implicit,
++                        );
++                    });
+                 }
+                 op
+             } else {
+@@ -1335,8 +1333,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         self.set_block(loop_header);
+ 
+         if let Some(cond_id) = &condition {
+-            let cond_op = self.lower_expr(ast, *cond_id);
+-            let cond_op = self.to_bool(cond_op);
++            let cond_op = self.lower_condition(ast, *cond_id);
+             self.terminate(Terminator::CondBranch {
+                 cond: cond_op,
+                 then_block: loop_body,
+diff --git a/crates/emit_native/src/lower/typed_entry.rs b/crates/emit_native/src/lower/typed_entry.rs
+index 0ada75387..5dbbff47a 100644
+--- a/crates/emit_native/src/lower/typed_entry.rs
++++ b/crates/emit_native/src/lower/typed_entry.rs
+@@ -1147,7 +1147,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+     /// variable, a `return`, an initializer.
+     pub(super) fn implicit_downcast(&mut self, e: ast::ExprId, value: &Operand, target: TypeId) {
+         if self.dynamic_expression(e) {
+-            self.downcast_dynamic(value, target);
++            self.at_value(e, |s| s.downcast_dynamic(value, target));
+         }
+     }
+ 
+@@ -1581,8 +1581,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             variables: inner.variables,
+         };
+         let rti = self.recipe_rti(&recipe);
+-        let v = self.coerce(value.clone(), Type::Ref);
+-        self.cast_rti_in(v, rti, super::rti::CastContext::Implicit);
++        self.at_value(e, |s| {
++            let v = s.coerce(value.clone(), Type::Ref);
++            s.cast_rti_in(v, rti, super::rti::CastContext::Implicit);
++        });
+     }
+ 
+     /// Member `name` in the interface of class `c` (declared in it or in a
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index 946de88fc..bf4a56ae1 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -234,6 +234,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | JS283, JS288, JS322, JS323, JS324 `super` fora de um método comum | feito | Num corpo `async`, num gerador e nas closures deles, o JavaScript não carregava (`super[i]`, `-super`, closures, um `late` local lido por um gerador) ou chegava a outra classe (numa mixin, `super.m()` ia a `Object`). Cada uso de `super` que fica dentro de um gerador chama um método que a classe ganha para ele, como no DDC; nos outros lugares continua `super`. Um getter de `super` cujo valor é chamado recebia o protótipo como `this`. Numa mixin com `implements`, `super` procura nos tipos do `on`. Casos `corpus/js/1133`, `1141`, `1194` e `1195`. |
+ | N380 nome de função local na pilha | feito | Com `--stack-trace symbolic`, uma função local chamada direto aparecia na pilha com a impressão interna do corpo: `main.inner.d1271341e` em vez de `main.inner`. Só o texto. Teste no `llvm/stack_trace.rs`. Issue #519. |
+ | N435 nome de uma função na pilha simbólica | feito | Com `--stack-trace symbolic`, a pilha escrevia outro nome: `ext:Named.m` para o método de uma extensão (`Named.m`), `ext:@4.m` numa extensão sem nome (`_extension#2.m`), `new X.named` no construtor de um tipo de extensão (`X.named`), o nome da biblioteca antes do campo `late`, e uma função local com `$` no nome, ou chamada `async` ou `clo1`, com outro nome ou com nenhum. Teste `symbolic_stack_trace`, programa `stack_trace_names.dart`, com a VM ao lado. |
++| N105 posição de uma chamada na pilha simbólica | feito | Com `--stack-trace symbolic`, a linha e a coluna de um quadro eram outras quando o erro saía da conferência de uma condição que não é `bool` (`if (d)`: a coluna do `if`, e não a do valor), de uma conversão de `dynamic`, da chamada de um valor (`f(1)`, com `f` uma variável: o `(`, e não o nome), de `f()()`, de `a += b`, de `x++` e de uma escrita. A posição passa a ser a que o compilador da VM grava em cada nó. Teste `symbolic_stack_trace`, seis programas com mais de 700 linhas ao lado da VM. |
+ | JS356 `super.m` com a assinatura de um membro que uma mixin da superclasse substitui | feito | Recusa indevida no JavaScript de desenvolvimento, `-O1` e `-O2`: com `class B extends A with M`, `A.f(int)` e `M.f(Object?)`, `super.f(x)` numa subclasse de `B` convertia um `x` `dynamic` a `int` e lançava `TypeError`. O emissor procurava o membro nos supertipos pela ordem da declaração. Agora `super` usa o membro que a inferência comum resolveu, como os outros acessos. Caso `corpus/js/1286`. |
+ | N373 classe `sealed` contada como uma classe com objetos próprios | feito | Resultado errado em todos os modos: com `sealed class S implements I { noSuchMethod(i) => 42; }` numa biblioteca e uma subclasse noutra, um membro privado de `I` dava 42, e o certo é `NoSuchMethodError`, como com `abstract`. E programa correto mais lento no executável e no JIT: com `sealed class Forma { double area(); }` e duas subclasses, `forma.area()` ia pela tabela de métodos em vez da escolha pela classe do objeto. Uma pergunta só, `ClassModifiers::is_abstract`, responde pelas duas palavras em todos os lugares. Caso `corpus/js/1303`; teste `a_sealed_class_has_no_object_of_its_own`. |
+ | N392 `yield*` de um valor `dynamic` nulo | feito | No executável e no JIT, resultado errado sem aviso: num `sync*` que retorna `dynamic`, `Object` ou `Iterable<int>?`, ou que não tem tipo escrito, `yield* d` com `d` nulo entregava `[null]` em vez de lançar `TypeError`. A conferência usava o tipo de retorno escrito, e só quando ele era um `Iterable`. Agora o operando é conferido contra o `Iterable` ou o `Stream` dos elementos, nunca nulo, em todo gerador, e o texto do erro é o da VM. Casos 1124 e 1301. Issue #534. |

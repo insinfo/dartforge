@@ -1,0 +1,198 @@
+query_error [new = dart2js]
+  main    TypeError: Instance of 'ButtonElement': type 'ButtonElement' is not a subtype of type 'int'
+  new     TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+  dart2js TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+firstNode_error [new = dart2js]
+  main    TypeError: Instance of 'ButtonElement': type 'ButtonElement' is not a subtype of type 'int'
+  new     TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+  dart2js TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+nodeList_error [new = dart2js]
+  main    TypeError: Instance of 'Comment': type 'Comment' is not a subtype of type 'int'
+  new     TypeError: Instance of 'CharacterData': type 'CharacterData' is not a subtype of type 'int'
+  dart2js TypeError: Instance of 'CharacterData': type 'CharacterData' is not a subtype of type 'int'
+svg_error [new = dart2js]
+  main    TypeError: Instance of 'SvgSvgElement': type 'SvgSvgElement' is not a subtype of type 'int'
+  new     TypeError: Instance of 'Element': type 'Element' is not a subtype of type 'int'
+  dart2js TypeError: Instance of 'Element': type 'Element' is not a subtype of type 'int'
+svgInner_error [new = dart2js]
+  main    TypeError: Instance of 'GElement': type 'GElement' is not a subtype of type 'int'
+  new     TypeError: Instance of 'Element': type 'Element' is not a subtype of type 'int'
+  dart2js TypeError: Instance of 'Element': type 'Element' is not a subtype of type 'int'
+target_error [new = dart2js]
+  main    TypeError: Instance of 'DivElement': type 'DivElement' is not a subtype of type 'int'
+  new     TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+  dart2js TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+path_error [new = dart2js]
+  main    TypeError: Instance of 'DivElement': type 'DivElement' is not a subtype of type 'int'
+  new     TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+  dart2js TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+custom_dynamic [three answers]
+  main    REJECTION NoSuchMethodError: 'detail' / method not found / Receiver: Instance of 'Event' / Arguments: []
+  new     3
+  dart2js ERROR Uncaught 
+on_dynamic [three answers]
+  main    REJECTION NoSuchMethodError: 'detail' / method not found / Receiver: Instance of 'Event' / Arguments: []
+  new     3
+  dart2js ERROR Uncaught 
+external_dynamic [new = dart2js]
+  main    REJECTION NoSuchMethodError: 'disabled' / method not found / Receiver: Instance of 'Node' / Arguments: []
+  new     true
+  dart2js true
+external_type [three answers]
+  main    Node
+  new     ButtonElement
+  dart2js HtmlElement
+external_text [new = dart2js]
+  main    Instance of 'Node' / Instance of 'Node' / [Instance of 'Node']
+  new     button / button / [button]
+  dart2js button / button / [button]
+external_error [new = dart2js]
+  main    TypeError: Instance of 'Node': type 'Node' is not a subtype of type 'int'
+  new     TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+  dart2js TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+externalObject_dynamic [new = dart2js]
+  main    REJECTION NoSuchMethodError: 'disabled' / method not found / Receiver: Instance of 'Node' / Arguments: []
+  new     true
+  dart2js true
+externalObject_type [three answers]
+  main    Node
+  new     ButtonElement
+  dart2js HtmlElement
+externalObject_text [new = dart2js]
+  main    Instance of 'Node' / Instance of 'Node' / [Instance of 'Node']
+  new     button / button / [button]
+  dart2js button / button / [button]
+externalObject_error [new = dart2js]
+  main    TypeError: Instance of 'Node': type 'Node' is not a subtype of type 'int'
+  new     TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+  dart2js TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+getProperty_error [new = dart2js]
+  main    TypeError: Instance of 'ButtonElement': type 'ButtonElement' is not a subtype of type 'int'
+  new     TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+  dart2js TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+dartJs_dynamic [new = dart2js]
+  main    REJECTION NoSuchMethodError: 'disabled' / method not found / Receiver: Instance of 'Node' / Arguments: []
+  new     true
+  dart2js true
+dartJs_type [three answers]
+  main    Node
+  new     ButtonElement
+  dart2js HtmlElement
+dartJs_text [new = dart2js]
+  main    Instance of 'Node' / Instance of 'Node' / [Instance of 'Node']
+  new     button / button / [button]
+  dart2js button / button / [button]
+dartJs_error [new = dart2js]
+  main    TypeError: Instance of 'Node': type 'Node' is not a subtype of type 'int'
+  new     TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+  dart2js TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+otherWindow_dynamic [new = dart2js]
+  main    REJECTION NoSuchMethodError: 'disabled' / method not found / Receiver: Instance of 'Node' / Arguments: []
+  new     false
+  dart2js false
+otherWindow_type [three answers]
+  main    Node
+  new     ButtonElement
+  dart2js HtmlElement
+otherWindow_text [new = dart2js]
+  main    Instance of 'Node' / Instance of 'Node' / [Instance of 'Node']
+  new     button / button / [button]
+  dart2js button / button / [button]
+otherWindow_error [new = dart2js]
+  main    TypeError: Instance of 'Node': type 'Node' is not a subtype of type 'int'
+  new     TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+  dart2js TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+created_error [new = dart2js]
+  main    TypeError: Instance of 'ButtonElement': type 'ButtonElement' is not a subtype of type 'int'
+  new     TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+  dart2js TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+sheet_dynamic [new = dart2js]
+  main    REJECTION NoSuchMethodError: 'cssRules' / method not found / Receiver: Instance of 'StyleSheet' / Arguments: []
+  new     1
+  dart2js 1
+rule_is [new = dart2js]
+  main    REJECTION NoSuchMethodError: 'cssRules' / method not found / Receiver: Instance of 'StyleSheet' / Arguments: []
+  new     true false true
+  dart2js true false true
+rule_as [new = dart2js]
+  main    REJECTION NoSuchMethodError: 'cssRules' / method not found / Receiver: Instance of 'StyleSheet' / Arguments: []
+  new     true / TypeError
+  dart2js true / TypeError
+rule_switch [new = dart2js]
+  main    REJECTION NoSuchMethodError: 'cssRules' / method not found / Receiver: Instance of 'StyleSheet' / Arguments: []
+  new     yes
+  dart2js yes
+rule_dynamic [new = dart2js]
+  main    REJECTION NoSuchMethodError: 'cssRules' / method not found / Receiver: Instance of 'StyleSheet' / Arguments: []
+  new     a
+  dart2js a
+rule_missing [new = dart2js]
+  main    REJECTION NoSuchMethodError: 'cssRules' / method not found / Receiver: Instance of 'StyleSheet' / Arguments: []
+  new     NoSuchMethodError
+  dart2js NoSuchMethodError
+rule_type [new = dart2js]
+  main    REJECTION NoSuchMethodError: 'cssRules' / method not found / Receiver: Instance of 'StyleSheet' / Arguments: []
+  new     CssRule
+  dart2js CssRule
+rule_typeEqual [new = dart2js]
+  main    REJECTION NoSuchMethodError: 'cssRules' / method not found / Receiver: Instance of 'StyleSheet' / Arguments: []
+  new     false true
+  dart2js false true
+rule_typeLiteral [new = dart2js]
+  main    REJECTION NoSuchMethodError: 'cssRules' / method not found / Receiver: Instance of 'StyleSheet' / Arguments: []
+  new     true false
+  dart2js true false
+rule_text [new = dart2js]
+  main    REJECTION NoSuchMethodError: 'cssRules' / method not found / Receiver: Instance of 'StyleSheet' / Arguments: []
+  new     Instance of 'CssRule' / Instance of 'CssRule' / [Instance of 'CssRule']
+  dart2js Instance of 'CssRule' / Instance of 'CssRule' / [Instance of 'CssRule']
+rule_error [new = dart2js]
+  main    REJECTION NoSuchMethodError: 'cssRules' / method not found / Receiver: Instance of 'StyleSheet' / Arguments: []
+  new     TypeError: Instance of 'CssRule': type 'CssRule' is not a subtype of type 'int'
+  dart2js TypeError: Instance of 'CssRule': type 'CssRule' is not a subtype of type 'int'
+rule_identity [new = dart2js]
+  main    REJECTION NoSuchMethodError: 'cssRules' / method not found / Receiver: Instance of 'StyleSheet' / Arguments: []
+  new     true true 1 1 true false
+  dart2js true true 1 1 true false
+rule_list [new = dart2js]
+  main    REJECTION NoSuchMethodError: 'cssRules' / method not found / Receiver: Instance of 'StyleSheet' / Arguments: []
+  new     1 0 true 0
+  dart2js 1 0 true 0
+rule_interface [new = dart2js]
+  main    REJECTION NoSuchMethodError: 'cssRules' / method not found / Receiver: Instance of 'StyleSheet' / Arguments: []
+  new     false
+  dart2js false
+rule_generic [new = dart2js]
+  main    REJECTION NoSuchMethodError: 'cssRules' / method not found / Receiver: Instance of 'StyleSheet' / Arguments: []
+  new     true false true false
+  dart2js true false true false
+rule_iterate [new = dart2js]
+  main    REJECTION NoSuchMethodError: 'cssRules' / method not found / Receiver: Instance of 'StyleSheet' / Arguments: []
+  new     no
+  dart2js no
+rule_here [new = dart2js]
+  main    REJECTION NoSuchMethodError: 'cssRules' / method not found / Receiver: Instance of 'StyleSheet' / Arguments: []
+  new     true
+  dart2js true
+byId_error [new = dart2js]
+  main    TypeError: Instance of 'ButtonElement': type 'ButtonElement' is not a subtype of type 'int'
+  new     TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+  dart2js TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+active_error [new = dart2js]
+  main    TypeError: Instance of 'DivElement': type 'DivElement' is not a subtype of type 'int'
+  new     TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+  dart2js TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+parent_error [new = dart2js]
+  main    TypeError: Instance of 'SvgSvgElement': type 'SvgSvgElement' is not a subtype of type 'int'
+  new     TypeError: Instance of 'Element': type 'Element' is not a subtype of type 'int'
+  dart2js TypeError: Instance of 'Element': type 'Element' is not a subtype of type 'int'
+callbackArgument_error [new = dart2js]
+  main    TypeError: Instance of 'DivElement': type 'DivElement' is not a subtype of type 'int'
+  new     TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+  dart2js TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+animationFrame_error [new = dart2js]
+  main    TypeError: Instance of 'HtmlHtmlElement': type 'HtmlHtmlElement' is not a subtype of type 'int'
+  new     TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+  dart2js TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+49 differences in 880 programs: {'new = dart2js': 43, 'three answers': 6}
+against dart2js: main differs in 121, new in 78

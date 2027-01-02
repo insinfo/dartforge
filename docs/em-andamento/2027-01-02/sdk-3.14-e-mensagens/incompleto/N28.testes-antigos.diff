@@ -1,0 +1,178 @@
+diff --git a/crates/elements/tests/unit_tests.rs b/crates/elements/tests/unit_tests.rs
+index 8ad58626..37cd033a 100644
+--- a/crates/elements/tests/unit_tests.rs
++++ b/crates/elements/tests/unit_tests.rs
+@@ -138,6 +138,27 @@ fn test_prefixes() {
+     assert!(pref_ns.contains_key(&b_sym));
+ }
+ 
++/// From 3.7 `import '…' as _;` binds no name; before it, `_` is a prefix.
++#[test]
++fn a_wildcard_import_prefix_binds_nothing() {
++    for (version, bound) in [("3.6", true), ("3.7", false)] {
++        let tmp = tempdir().unwrap();
++        let sdk = empty_sdk(tmp.path());
++        let mut interner = Interner::new();
++        let main_dart = tmp.path().join("main.dart");
++        let source = format!("// @dart = {version}\nimport 'lib_b.dart' as _;\n");
++        fs::write(&main_dart, source).unwrap();
++        fs::write(tmp.path().join("lib_b.dart"), "class B {}\n").unwrap();
++        let prog = load(&main_dart, &sdk, None, &mut interner).expect("loading failed");
++        let wildcard = interner.intern("_");
++        let lib = (prog.libraries.iter())
++            .find(|l| l.uri.contains("main.dart"))
++            .unwrap();
++        assert_eq!(lib.prefixes.contains_key(&wildcard), bound, "{version}");
++        assert_eq!(lib.scope.contains_key(&wildcard), bound, "{version}");
++    }
++}
++
+ #[test]
+ fn test_show_hide_sequence() {
+     let tmp = tempdir().unwrap();
+diff --git a/crates/emit_js/examples/compile_errors.rs b/crates/emit_js/examples/compile_errors.rs
+index 4acfa86c..6c64143c 100644
+--- a/crates/emit_js/examples/compile_errors.rs
++++ b/crates/emit_js/examples/compile_errors.rs
+@@ -60,8 +60,9 @@ fn judge(roots: &[&Path], sdk: &SdkLayout, packages: &Path) -> Vec<(String, Stri
+     let cache = dartforge_elements::SdkCache::open_or_build(sdk, "dartdevc")
+         .ok()
+         .map(|(c, _)| c);
+-    let (program, load) =
++    let (mut program, load) =
+         load_lenient_entries(roots, sdk, Some(packages), &mut interner, cache, None, None);
++    let of_load = rejection::load_errors(&mut program, &load);
+     let mut table = TypeTable::new();
+     table.for_compile = true;
+     table.web_target = true;
+@@ -85,7 +86,6 @@ fn judge(roots: &[&Path], sdk: &SdkLayout, packages: &Path) -> Vec<(String, Stri
+         .chain(body_units.iter().copied().zip(body_diags))
+         .collect();
+     let inferred = user.iter().copied().collect();
+-    let of_load = rejection::load_errors(&program, &load);
+     let of_types = rejection::errors(
+         &mut rejection::Analyzed {
+             program: &program,
+diff --git a/crates/emit_js/tests/rejection.rs b/crates/emit_js/tests/rejection.rs
+index 60f6c30f..e03f368f 100644
+--- a/crates/emit_js/tests/rejection.rs
++++ b/crates/emit_js/tests/rejection.rs
+@@ -16,7 +16,7 @@ fn errors(files: &[PathBuf]) -> Vec<CompileError> {
+     let sdk = SdkLayout::load(&SdkLayout::discover().expect("an SDK"), "dartdevc").unwrap();
+     let mut interner = dartforge_intern::Interner::new();
+     let roots: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+-    let (program, load) = dartforge_elements::load::load_lenient_entries(
++    let (mut program, load) = dartforge_elements::load::load_lenient_entries(
+         &roots,
+         &sdk,
+         None,
+@@ -25,6 +25,7 @@ fn errors(files: &[PathBuf]) -> Vec<CompileError> {
+         None,
+         None,
+     );
++    let mut found = rejection::load_errors(&mut program, &load);
+     let mut table = TypeTable::new();
+     table.for_compile = true;
+     table.web_target = true;
+@@ -47,7 +48,6 @@ fn errors(files: &[PathBuf]) -> Vec<CompileError> {
+     let typed = (units.iter().map(|u| Some(*u)).zip(diags))
+         .chain(body_units.iter().copied().zip(body_diags))
+         .collect();
+-    let mut found = rejection::load_errors(&program, &load);
+     found.extend(rejection::errors(
+         &mut rejection::Analyzed {
+             program: &program,
+diff --git a/crates/emit_js/tests/rejection/cfe_3_6_2.txt b/crates/emit_js/tests/rejection/cfe_3_6_2.txt
+index be0c36b9..cab6672b 100644
+--- a/crates/emit_js/tests/rejection/cfe_3_6_2.txt
++++ b/crates/emit_js/tests/rejection/cfe_3_6_2.txt
+@@ -2971,3 +2971,89 @@ void main() { switch (1.0) { case 1.0: break; } }
+ === refused 2
+ // @dart = 2.19
+ void main() { switch (0.5) { case 0.5: break; } }
++=== refused 2
++// @dart=2.19
++extension type X(int i) {}
++void main() {}
++=== accepted
++// @dart=2.16
++enum E { a, b; }
++enum F { a(foo), b(), c(x: 1), }
++void main() { print([E.values, F.values]); }
++=== refused 2
++// @dart=2.16
++enum E { a, b; int x() => 1; }
++void main() {}
++=== every 2 3 4
++// @dart=2.16
++enum E<T> { a }
++enum F { a<int>() }
++enum G { a.x() }
++void main() {}
++=== accepted
++// @dart=2.14
++class A { A([int x = 0]); }
++class G<T> {}
++typedef B = A;
++T id<T>(T x) => x;
++class M { T id<T>(T x) => x; }
++int Function(int) top = id, inside = (id), method = M().id;
++int Function(int) choice(bool b) => b ? id : id;
++void main() { print([A.new(), new A.new(1), B.new(), G<int>.new()].length); }
++=== refused 3
++// @dart=2.14
++T Function<T>(T) get id => throw 0;
++int Function(int) f = id;
++void main() {}
++=== refused 2
++// @dart=2.14
++int Function(int) f = <T>(T x) => x;
++void main() {}
++=== refused 1
++extension type on int { int get two => 2; }
++void main() {}
++=== accepted
++// @dart=2.14
++import 'dart:core' as c;
++import 'dart:core';
++class G<T> { G(); G.n(); }
++class C { C(); C.n() : this(); }
++var a = List<int>.filled(1, 2), b = c.List<int>.filled(1, 2), d = G<int>.n();
++var e = C.new(), f = new C.new(), g = G<int>.new();
++int h() => C.new().hashCode;
++class D { final x = C.new(); D() : assert(() { C.new(); return true; }()); }
++void main() {
++  print(List<int>.generate(1, (i) => i));
++  G<List<List<int>>>.n();
++}
++=== refused 4
++// @dart=2.14
++class C {}
++void main() {
++  C.new();
++}
++=== refused 4
++// @dart=2.14
++class C {}
++void f() {
++  var g = () => new C.new();
++}
++void main() {}
++=== refused 3
++// @dart=2.14
++class A { A(); }
++class B extends A { B() : super.new(); }
++void main() {}
++=== refused 3
++// @dart=2.14
++T f<T>(T x) => x;
++var g = f<int>.call(1);
++void main() {}
++=== refused 2
++// @dart=2.13
++class C<X extends void Function<T>(T)> {}
++void main() {}
++=== accepted
++// @dart=2.14
++class C<X extends void Function<T>(T)> {}
++void main() {}

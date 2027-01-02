@@ -1,0 +1,423 @@
+diff --git a/corpus/js/1408_tests_of_a_type_with_one_root.dart b/corpus/js/1408_tests_of_a_type_with_one_root.dart
+new file mode 100644
+index 000000000..a7ddb55b9
+--- /dev/null
++++ b/corpus/js/1408_tests_of_a_type_with_one_root.dart
+@@ -0,0 +1,213 @@
++// The test of a type whose objects all extend one class, with any type arguments, and
++// of types that only look like it: another class implements the interface, the type
++// argument says more than the class, a mixin or an extension type is below it. And the
++// values that an `await` with a type to check receives.
++import 'dart:async';
++
++// One concrete class below the interface.
++abstract interface class Shape {
++  int get sides;
++}
++
++class Square implements Shape {
++  @override
++  int get sides => 4;
++}
++
++class BigSquare extends Square {}
++
++// Two that have only `Object` in common.
++abstract interface class Sound {}
++
++class Bark implements Sound {}
++
++// Through an alias.
++typedef Noise = Sound;
++
++class Song implements Noise {}
++
++// Generic, with a bound.
++class Box<T extends num> {
++  const Box(this.value);
++  final T value;
++}
++
++class IntBox extends Box<int> {
++  const IntBox(super.value);
++}
++
++// Generic, with a class that implements it.
++class Cell<T> {}
++
++class FakeCell<T> implements Cell<T> {
++  @override
++  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
++}
++
++// Below a mixin, and an enum.
++mixin Named on Base {
++  String get name => 'named';
++}
++
++class Base {}
++
++class Leaf extends Base with Named {}
++
++abstract interface class Level {}
++
++enum Grade implements Level { low, high }
++
++// An extension type has no object.
++abstract interface class Tag {}
++
++class RealTag implements Tag {}
++
++extension type Alias(RealTag tag) implements Tag {}
++
++// Nothing makes one.
++abstract interface class Nowhere {}
++
++class NotMade implements Nowhere {}
++
++// The program's own stream.
++class OneStream extends Stream<int> {
++  @override
++  StreamSubscription<int> listen(
++    void Function(int event)? onData, {
++    Function? onError,
++    void Function()? onDone,
++    bool? cancelOnError,
++  }) =>
++      Stream<int>.value(7).listen(
++        onData,
++        onError: onError,
++        onDone: onDone,
++        cancelOnError: cancelOnError,
++      );
++}
++
++@pragma('dart2js:noInline')
++@pragma('vm:never-inline')
++String tests(Object? o) => [
++      o is Shape,
++      o is Square,
++      o is Sound,
++      o is Box<dynamic>,
++      o is Box<num>,
++      o is Box<int>,
++      o is Cell<dynamic>,
++      o is Cell<Object?>,
++      o is Cell<String>,
++      o is Named,
++      o is Level,
++      o is Tag,
++      o is Nowhere,
++      o is Stream<dynamic>,
++      o is Stream<int>,
++      o is Future<dynamic>,
++      o is Future<Object?>,
++      o is Future<Object>,
++      o is Future<int>,
++      o is FutureOr<int>,
++      o is Future<dynamic>?,
++      o is Duration,
++      o is Type,
++      o is Symbol,
++      o is FormatException,
++      o is Error,
++      o is StringBuffer,
++      o is Comparable<dynamic>,
++    ].map((b) => b ? '1' : '.').join();
++
++bool ofOwnType<T extends num>(Object? o) => o is Box<T>;
++
++Future<String> awaited(Object? value) async {
++  try {
++    final result = await value;
++    return '$result';
++  } catch (error) {
++    return 'threw $error';
++  }
++}
++
++Future<String> checked<T>(FutureOr<T> value) async {
++  final T result = await value;
++  return '$result';
++}
++
++void main() async {
++  final values = <String, Object?>{
++    'null': null,
++    'int': 1,
++    'double': 1.5,
++    'text': 'a',
++    'bool': true,
++    'function': main,
++    'list': [1],
++    'map': {1: 2},
++    'record': (1, 2),
++    'object': Object(),
++    'Square': Square(),
++    'BigSquare': BigSquare(),
++    'Bark': Bark(),
++    'Song': Song(),
++    'Box<num>': Box<num>(1),
++    'Box<double>': Box<double>(1.5),
++    'IntBox': const IntBox(3),
++    'Cell<String>': Cell<String>(),
++    'FakeCell<int>': FakeCell<int>(),
++    'Base': Base(),
++    'Leaf': Leaf(),
++    'Grade': Grade.high,
++    'RealTag': RealTag(),
++    'Alias': Alias(RealTag()),
++    'OneStream': OneStream(),
++    'Stream<String>': Stream<String>.value('a'),
++    'Future<int>': Future<int>.value(1),
++    'Future<int?>': Future<int?>.value(1),
++    'Future<void>': Future<void>.value(),
++    'Duration': const Duration(seconds: 1),
++    'Type': int,
++    'Symbol': #a,
++    'FormatException': const FormatException('a'),
++    'StateError': StateError('a'),
++    'StringBuffer': StringBuffer('a'),
++  };
++  values.forEach((name, value) => print('${tests(value)} $name'));
++  print([
++    ofOwnType<int>(const IntBox(1)),
++    ofOwnType<double>(const IntBox(1)),
++    ofOwnType<num>(const IntBox(1)),
++  ]);
++
++  for (final name in ['null', 'int', 'text', 'bool', 'list', 'Future<int>']) {
++    print('$name: ${await awaited(values[name])}');
++  }
++  print(await awaited(Future<int>.error('an error')));
++  print(await (await Future<Future<int>>.value(Future<int>.value(2))));
++  print(await checked<int>(3));
++  print(await checked<int>(Future<int>.value(4)));
++  print(await checked<int?>(null));
++  print(await checked<int?>(Future<int?>.value()));
++  // A future of another type is the value itself.
++  print(await checked<Object>(Future<Object?>.value(5)) != '5');
++  print(await checked<Object>(Future<int>.value(6)));
++  print(await OneStream().first);
++
++  // What a zone sees of the value of an `await`.
++  final seen = <String>[];
++  await runZoned(
++    () async {
++      await (1 as FutureOr<int>);
++      await Future<int>.value(1);
++      await (Future<int>.value(1) as Object);
++    },
++    zoneSpecification: ZoneSpecification(
++      runUnary: <R, T>(self, parent, zone, f, arg) {
++        seen.add('$arg');
++        return parent.runUnary(zone, f, arg);
++      },
++    ),
++  );
++  print(seen);
++}
+diff --git a/crates/emit_js/src/body.rs b/crates/emit_js/src/body.rs
+index 59f0617b0..5333d0ed8 100644
+--- a/crates/emit_js/src/body.rs
++++ b/crates/emit_js/src/body.rs
+@@ -1738,7 +1738,62 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 crate::js::P_REL,
+             );
+         }
+-        Js::prim(format!("{}[_is]({})", self.rti(t), value.code))
++        if let Some(root) = self.instance_root_of_test(t) {
++            let mut reference = self.class_ref(root);
++            if crate::module::unit_markers(self.ctx)
++                && !self.ctx.libs[self.ctx.lib_of_class(root).0 as usize].is_sdk
++            {
++                reference = crate::module::marked_class(root, &reference);
++            }
++            return Js::new(
++                format!("{} instanceof {reference}", value.at(crate::js::P_REL + 1)),
++                crate::js::P_REL,
++            );
++        }
++        let test = format!("{}[_is]({})", self.rti(t), value.code);
++        // The rti of an `await` is asked of every value that is waited for, and
++        // most are not objects: no `Future` is a JavaScript primitive or function.
++        if let Ty::Iface {
++            class,
++            nullable: false,
++            ..
++        } = t
++            && Some(*class) == self.ctx.future_
++            && self.ctx.production()
++            && js::is_js_ident(&value.code)
++        {
++            return Js::prim(format!("(typeof {} == 'object' && {test})", value.code));
++        }
++        Js::prim(test)
++    }
++
++    /// The class whose `instanceof` is the test of `t`
++    /// ([`Ctx::instance_root`]): every object of it has the type `t`, whatever its
++    /// type arguments. Not in the private libraries of the SDK, where some code runs
++    /// while the classes are being defined, and only a class that is there for the
++    /// code of this library: one of the SDK, of this library or of that of `t`.
++    fn instance_root_of_test(&self, t: &Ty) -> Option<ClassId> {
++        let Ty::Iface {
++            class,
++            nullable: false,
++            ..
++        } = t
++        else {
++            return None;
++        };
++        if dartforge_elements::env_switch!("DARTFORGE_JSPROD_INSTANCEOF").is_some_and(|v| v == "0")
++            || self.ctx.program.library(self.lib).uri.starts_with("dart:_")
++            || !t.has_no_params()
++        {
++            return None;
++        }
++        let root = self.ctx.instance_root(*class)?;
++        let library = self.ctx.lib_of_class(root);
++        let is_sdk = |library: LibraryId| self.ctx.libs[library.0 as usize].is_sdk;
++        let named = is_sdk(library)
++            || !is_sdk(self.lib)
++                && (library == self.lib || library == self.ctx.lib_of_class(*class));
++        (named && self.ctx.proves_subtype(&self.ctx.this_ty(root), t)).then_some(root)
+     }
+ 
+     /// The value of an implicit conversion to `t`: checked, or [`Self::trusted`]
+diff --git a/crates/emit_js/src/ctx.rs b/crates/emit_js/src/ctx.rs
+index e7f2d9272..1a12843c9 100644
+--- a/crates/emit_js/src/ctx.rs
++++ b/crates/emit_js/src/ctx.rs
+@@ -244,6 +244,8 @@ pub(crate) struct EmissionFacts {
+     setter_stubs: std::sync::OnceLock<crate::own_sdk::SetterStubs>,
+     /// The answers of `accessor_inline::single_target`.
+     single_targets: std::sync::Mutex<HashMap<(ClassId, ClassId, SymbolId), bool>>,
++    /// The answers of [`Ctx::instance_root`].
++    instance_roots: std::sync::Mutex<HashMap<ClassId, Option<ClassId>>>,
+     /// What [`crate::field_holders`] computes on first use.
+     field_holders: crate::field_holders::Memo,
+     /// [`Ctx::ssa_program`], computed on first use.
+@@ -3326,6 +3328,79 @@ impl<'a> Ctx<'a> {
+             .contains(&c)
+     }
+ 
++    /// The class that every object of the type of `c` extends, when the file has
++    /// one: `_Future` for `Future`, in a program without a future of its own. The
++    /// JavaScript `instanceof` of it is then the test of `c`, with any type
++    /// arguments (`findIsTestSpecialization` of `dart2js`,
++    /// `js_backend/specialized_checks.dart`: the least upper bound of the
++    /// instantiated subtypes, when it has only subclasses). Only with the own SDK:
++    /// the classes of `dart_sdk.js` are not those of this program.
++    pub(crate) fn instance_root(&self, c: ClassId) -> Option<ClassId> {
++        if !self.production() || self.sdk.is_none() {
++            return None;
++        }
++        let known = (self.emission.instance_roots.lock())
++            .unwrap_or_else(|e| e.into_inner())
++            .get(&c)
++            .copied();
++        known.unwrap_or_else(|| {
++            let root = self.find_instance_root(c);
++            (self.emission.instance_roots.lock())
++                .unwrap_or_else(|e| e.into_inner())
++                .insert(c, root);
++            root
++        })
++    }
++
++    fn find_instance_root(&self, c: ClassId) -> Option<ClassId> {
++        use crate::filter::Level;
++        // The superclasses that all the classes so far have, the nearest first.
++        let mut common: Option<Vec<ClassId>> = None;
++        for &k in std::iter::once(&c).chain(self.class_subs(c)) {
++            let class = self.program.class(k);
++            let uri = self.program.library(class.library).uri.as_str();
++            // A value of JavaScript may be of this type, and no prototype says it,
++            // even when nothing of Dart makes one.
++            if self.ext_set.contains(&k)
++                || self.js_classes.contains_key(&k)
++                || Some(k) == self.record_
++                || uri == "dart:_interceptors"
++                || uri == "dart:_native_typed_data"
++                || self.is_web_library(class.library)
++            {
++                return None;
++            }
++            // No object has as its class an extension type, a mixin, an abstract
++            // class or one that the file does not have.
++            if matches!(class.kind, ClassKind::ExtensionType | ClassKind::Mixin)
++                || class.modifiers.is_abstract()
++                || self.class_level(k) == Level::Dead
++            {
++                continue;
++            }
++            let mut chain = Vec::new();
++            let mut next = Some(k);
++            while let Some(x) = next {
++                if chain.contains(&x) {
++                    break;
++                }
++                chain.push(x);
++                next = self.superclass_of(x);
++            }
++            let shared: Vec<ClassId> = match common {
++                None => chain,
++                Some(common) => (common.into_iter()).filter(|x| chain.contains(x)).collect(),
++            };
++            // `Object` and the like: nothing that the next class can bring back.
++            if shared.first().is_none_or(|x| self.ext_set.contains(x)) {
++                return None;
++            }
++            common = Some(shared);
++        }
++        let root = *common?.first()?;
++        (self.class_level(root) != Level::Dead).then_some(root)
++    }
++
+     /// The getters and setters that the `noSuchMethod` forwarders of each
+     /// concrete program class with a user `noSuchMethod` define (its
+     /// unimplemented abstract accessors). They are emitted after the fields
+diff --git a/crates/emit_js/src/sdk_patches.rs b/crates/emit_js/src/sdk_patches.rs
+index dfd361b4c..a5f143d9f 100644
+--- a/crates/emit_js/src/sdk_patches.rs
++++ b/crates/emit_js/src/sdk_patches.rs
+@@ -2221,6 +2221,14 @@ Object? awaitedError(Object exception, StackTrace trace) {
+         "    show JS, JS_RAW_EXCEPTION, JSExportName, RAW_DART_FUNCTION_REF;\n",
+         "    show JS, JS_CLASS_REF, JS_GET_FLAG, JS_RAW_EXCEPTION, JSExportName, RAW_DART_FUNCTION_REF, TYPE_REF;\n",
+     ),
++    // JS140. An `await` with a type to check wraps every value that is not a future of
++    // that type: a JavaScript primitive is none, and its type is not evaluated.
++    (
++        None,
++        "_internal/js_dev_runtime/patch/async_patch.dart",
++        "    value is T ? value : _Future.value(value);\n",
++        "    JS<bool>('!', 'typeof # == \"object\"', value) && value is T\n        ? value\n        : _Future.value(value);\n",
++    ),
+     (
+         None,
+         "_internal/js_dev_runtime/patch/async_patch.dart",
+diff --git a/crates/emit_js_production/tests/production_forms.rs b/crates/emit_js_production/tests/production_forms.rs
+index 6b863a74c..d25e5cbbc 100644
+--- a/crates/emit_js_production/tests/production_forms.rs
++++ b/crates/emit_js_production/tests/production_forms.rs
+@@ -84,6 +84,7 @@ fn production_forms_match_dart2js() {
+                 " != null ? ",
+                 "x >>> 1",
+                 "i * i) % 1000003;",
++                "(object instanceof async._Future)",
+             ] {
+                 assert!(text.contains(form), "-O1 lacks {form:?}");
+             }
+diff --git a/docs/JS-PRODUCAO-VELOCIDADE.md b/docs/JS-PRODUCAO-VELOCIDADE.md
+index 6495337af..9e25b24ff 100644
+--- a/docs/JS-PRODUCAO-VELOCIDADE.md
++++ b/docs/JS-PRODUCAO-VELOCIDADE.md
+@@ -826,6 +826,7 @@ sua chave (`=0` desliga). Programa de teste:
+ | `for (x in it)` com `it` que não é *array* provado → `for (t = it[$iterator]; t.moveNext();) { x = t.current; … }`, o protocolo do Dart e o que o `dart2js` escreve. Uma `List` que pode não ser *array* pergunta antes se é um (§16.32). Só as bibliotecas privadas do runtime (`dart:_…`), que rodam enquanto o runtime carrega, ficam com o `for…of` | `emit_js/src/body.rs` (`open_array_walk`) | — |
+ | `v as T` com `v: S?` e `S <: T` (o `_current as E` dos iteradores) → `(t = v) != null ? t : T._as(t)`: um valor não nulo já tem o tipo; `null` continua checado | `emit_js/src/expr.rs` | `DARTFORGE_JSPROD_NON_NULL_CASTS` |
+ | `x is C`, `C` classe do programa sem parâmetros de tipo cujos subtipos são todos subclasses por `extends` (ninguém a implementa, mistura ou usa em `on`) → `x instanceof C` | `emit_js/src/ctx.rs` (`nominal_class`), `body.rs` | `DARTFORGE_JSPROD_INSTANCEOF` |
++| `x is C<…>`, quando todo objeto do tipo de `C` que o arquivo pode ter estende uma só classe `R`, e todo `R` é um `C<…>` quaisquer que sejam os argumentos (`is _Future`, `is Future` num programa sem futuro próprio, `is Forma` com uma só classe concreta) → `x instanceof R`. É a regra do `findIsTestSpecialization` do `dart2js`. Não vale se um valor do JavaScript pode ser um `C`, nem nas bibliotecas `dart:_…`, que rodam enquanto as classes são definidas. O `is Future` que fica com a rti, e o `await` que confere o tipo do valor, perguntam antes se ele é um objeto (sem chave) | `emit_js/src/ctx.rs` (`instance_root`), `body.rs` | `DARTFORGE_JSPROD_INSTANCEOF` |
+ | `is num`/`is double` → `typeof x == "number"`; `is int` (de um nome) → `typeof x == "number" && Math.floor(x) === x`, os testes do próprio rti | `emit_js/src/body.rs` | `DARTFORGE_JSPROD_NUMBER_TESTS` |
+ | `identical(x, literal)` (`bool`, número, *string* simples, `null`) → `x === literal` (`x == null`), o que o `identical` do runtime calcula | `emit_js/src/call.rs` | `DARTFORGE_JSPROD_IDENTICAL_LITERALS` |
+ | `List.sort()` sem comparador com todos os elementos números (ou todos *strings*) → `Array.prototype.sort` com o comparador de `num.compareTo` (`-0.0` antes de `0.0`, `NaN` por último) ou de `String.compareTo`. Dois elementos só comparam 0 quando são o mesmo valor: a lista ordenada é uma só, estável ou não. O resto (`null`, `bool`, objetos) vai ao `Sort.sort` como antes | remendo de `js_array.dart` (`emit_js/src/sdk_patches.rs`) | `DARTFORGE_JSPROD_PRIMITIVE_SORT` |

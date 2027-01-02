@@ -1,0 +1,1 @@
+. /Volumes/ssd_dock/MyRustProjects/dartforge/target/tmp-sdk314/env.sh; cd /Volumes/ssd_dock/MyRustProjects/dartforge/target/tmp-sdk314/out/n28; $1 analyze --format=json p > ouran.json 2> ouran.err; ls -la ouran.json; head -c 600 ouran.json; head -3 ouran.err

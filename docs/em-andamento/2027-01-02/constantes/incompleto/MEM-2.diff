@@ -1,0 +1,411 @@
+diff --git a/crates/emit_native/src/llvm/roots.rs b/crates/emit_native/src/llvm/roots.rs
+index e39aa8f5..18d3cf00 100644
+--- a/crates/emit_native/src/llvm/roots.rs
++++ b/crates/emit_native/src/llvm/roots.rs
+@@ -31,9 +31,32 @@ use crate::hir::*;
+ use crate::lower::async_sm::{successors, terminator_uses, uses_of};
+ use std::collections::HashMap;
+ 
+-/// A set of `Ref` values (dense indices).
+-#[derive(Clone, PartialEq, Eq)]
+-struct Set(Vec<u64>);
++/// A set of `Ref` values (dense indices) out of `n`.
++///
++/// The analysis keeps one per value, per collection point and per block. In a
++/// function with 80 thousand `Ref` values (the literal of a large table) as many
++/// bits per set took gigabytes, while a set there holds a few values: above
++/// [`SMALL`] a set lists its values until the bits are the smaller form.
++#[derive(Clone)]
++enum Set {
++    Bits(Vec<u64>),
++    /// Ascending, and the size of the universe.
++    List(Vec<u32>, u32),
++}
++
++/// The largest universe whose sets are always bits (256 bytes each).
++const SMALL: usize = 2048;
++
++#[cfg(not(test))]
++fn small() -> usize {
++    SMALL
++}
++
++/// The tests run the same analysis with each form.
++#[cfg(test)]
++fn small() -> usize {
++    tests::LIMIT.get()
++}
+ 
+ /// Observation of one instruction's definition and liveness before/after it.
+ type RootVisitor<'a> =
+@@ -41,24 +64,84 @@ type RootVisitor<'a> =
+ 
+ impl Set {
+     fn empty(n: usize) -> Self {
+-        Set(vec![0; n.div_ceil(64)])
++        match u32::try_from(n) {
++            Ok(universe) if n > small() => Set::List(Vec::new(), universe),
++            _ => Set::Bits(vec![0; n.div_ceil(64)]),
++        }
+     }
+     fn has(&self, i: usize) -> bool {
+-        self.0[i / 64] >> (i % 64) & 1 == 1
++        match self {
++            Set::Bits(bits) => bits[i / 64] >> (i % 64) & 1 == 1,
++            Set::List(list, _) => list.binary_search(&(i as u32)).is_ok(),
++        }
+     }
+     fn by(&mut self, i: usize) {
+-        self.0[i / 64] |= 1 << (i % 64);
++        match self {
++            Set::Bits(bits) => bits[i / 64] |= 1 << (i % 64),
++            Set::List(list, _) => {
++                if let Err(at) = list.binary_search(&(i as u32)) {
++                    list.insert(at, i as u32);
++                    self.shrink();
++                }
++            }
++        }
+     }
+     fn take_out(&mut self, i: usize) {
+-        self.0[i / 64] &= !(1 << (i % 64));
++        match self {
++            Set::Bits(bits) => bits[i / 64] &= !(1 << (i % 64)),
++            Set::List(list, _) => {
++                if let Ok(at) = list.binary_search(&(i as u32)) {
++                    list.remove(at);
++                }
++            }
++        }
+     }
+     fn join_set(&mut self, o: &Set) {
+-        for (a, b) in self.0.iter_mut().zip(&o.0) {
+-            *a |= b;
++        match (&mut *self, o) {
++            (Set::Bits(bits), Set::Bits(other)) => {
++                for (a, b) in bits.iter_mut().zip(other) {
++                    *a |= b;
++                }
++            }
++            (Set::List(list, _), Set::List(other, _)) => {
++                if list.is_empty() {
++                    list.clone_from(other);
++                } else if !other.is_empty() {
++                    list.extend_from_slice(other);
++                    list.sort_unstable();
++                    list.dedup();
++                }
++                self.shrink();
++            }
++            (Set::List(list, _), Set::Bits(_)) => {
++                let list = std::mem::take(list);
++                *self = o.clone();
++                list.iter().for_each(|&i| self.by(i as usize));
++            }
++            (Set::Bits(_), Set::List(other, _)) => {
++                other.iter().for_each(|&i| self.by(i as usize));
++            }
+         }
+     }
++    /// A list longer than the bits of its universe becomes bits.
++    fn shrink(&mut self) {
++        if let Set::List(list, universe) = self
++            && list.len() > *universe as usize / 32
++        {
++            let mut bits = vec![0u64; (*universe as usize).div_ceil(64)];
++            for &i in list.iter() {
++                bits[i as usize / 64] |= 1 << (i % 64);
++            }
++            *self = Set::Bits(bits);
++        }
++    }
++    /// In ascending order: it preserves the deterministic coloring of the slots.
+     fn elements(&self) -> impl Iterator<Item = usize> + '_ {
+-        self.0.iter().enumerate().flat_map(|(k, &w)| {
++        let (bits, list): (&[u64], &[u32]) = match self {
++            Set::Bits(bits) => (bits, &[]),
++            Set::List(list, _) => (&[], list),
++        };
++        let of_bits = bits.iter().enumerate().flat_map(|(k, &w)| {
+             let mut remaining = w;
+             std::iter::from_fn(move || {
+                 if remaining == 0 {
+@@ -66,15 +149,26 @@ impl Set {
+                 }
+                 let bit = remaining.trailing_zeros() as usize;
+                 remaining &= remaining - 1;
+-                // Ascending indices preserve deterministic slot coloring.
+                 Some(k * 64 + bit)
+             })
+-        })
++        });
++        of_bits.chain(list.iter().map(|&i| i as usize))
++    }
++}
++
++/// The same values, whatever the form of each set.
++impl PartialEq for Set {
++    fn eq(&self, o: &Set) -> bool {
++        match (self, o) {
++            (Set::Bits(a), Set::Bits(b)) => a == b,
++            (Set::List(a, _), Set::List(b, _)) => a == b,
++            _ => self.elements().eq(o.elements()),
++        }
+     }
+ }
+ 
+ /// The result of the roots analysis of a function.
+-#[derive(Default)]
++#[derive(Default, Debug, PartialEq)]
+ pub struct Roots {
+     /// The slots of the frame: `Ref` `alloca`s with their own slot, then the
+     /// rooted SSA values, with a shared slot when they do not interfere.
+@@ -687,7 +781,184 @@ fn dead_slots(
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::Set;
++    use super::*;
++
++    thread_local! {
++        pub(super) static LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(SMALL) };
++    }
++
++    /// A function with a random graph of blocks: `Ref` values defined by calls
++    /// that collect and by constants, `phi`s, slots of `Ref` and uses anywhere.
++    /// `wide` keeps many values alive at once.
++    fn random_function(random: &mut dyn FnMut(usize) -> usize, wide: bool) -> Function {
++        let size = [1, 6, 24][random(3)];
++        let count = 1 + random(size);
++        let per_block = if wide { 40 } else { 1 + random(12) };
++        let next = |random: &mut dyn FnMut(usize) -> usize, b: usize| {
++            BlockId(if random(5) == 0 {
++                random(count)
++            } else {
++                (b + 1 + random(3)).min(count - 1)
++            } as u32)
++        };
++        let mut terminators: Vec<Terminator> = Vec::new();
++        for b in 0..count {
++            terminators.push(match random(if b + 1 == count { 1 } else { 8 }) {
++                0 => Terminator::Return(None),
++                1..=3 => Terminator::Branch(next(random, b)),
++                _ => Terminator::CondBranch {
++                    cond: Operand::Constant(Constant::Bool(true)),
++                    then_block: next(random, b),
++                    else_block: next(random, b),
++                },
++            });
++        }
++        let mut into: Vec<Vec<BlockId>> = vec![Vec::new(); count];
++        for (b, t) in terminators.iter().enumerate() {
++            for s in successors(t) {
++                if !into[s.0 as usize].contains(&BlockId(b as u32)) {
++                    into[s.0 as usize].push(BlockId(b as u32));
++                }
++            }
++        }
++        let total = (count * per_block) as u32 + 3;
++        let any = |random: &mut dyn FnMut(usize) -> usize, near: u32| {
++            // Mostly a recent value; sometimes any, defined before or not.
++            let v = if random(3) == 0 {
++                random(total as usize) as u32
++            } else {
++                near.saturating_sub(random(6) as u32)
++            };
++            Operand::Val(ValueId(v))
++        };
++        let call = |args: Vec<Operand>, ret_ty: Type| Instruction::CallStatic {
++            symbol: "f".into(),
++            args,
++            ret_ty,
++        };
++        let mut v = 3;
++        let mut blocks = Vec::new();
++        for (b, mut terminator) in terminators.into_iter().enumerate() {
++            let mut instructions = Vec::new();
++            for k in 0..per_block {
++                let (instruction, ty) = match random(12) {
++                    0..=2 if k == 0 && !into[b].is_empty() => {
++                        let incoming = into[b].iter().map(|p| (*p, any(random, v))).collect();
++                        (
++                            Instruction::Phi {
++                                incoming,
++                                ty: Type::Ref,
++                            },
++                            Type::Ref,
++                        )
++                    }
++                    0 => (Instruction::Alloca(Type::Ref), Type::Ptr),
++                    1 | 2 => (Instruction::Const(Constant::String("s".into())), Type::Ref),
++                    3 => (Instruction::Const(Constant::Null), Type::Ref),
++                    4..=6 => (
++                        call(vec![any(random, v), any(random, v)], Type::Void),
++                        Type::Void,
++                    ),
++                    7 => (
++                        Instruction::ArcCopy {
++                            value: any(random, v),
++                        },
++                        Type::Ref,
++                    ),
++                    _ => (call(vec![any(random, v)], Type::Ref), Type::Ref),
++                };
++                instructions.push((ValueId(v), instruction, ty));
++                v += 1;
++            }
++            if wide && b + 1 == count {
++                // Everything is still used at the end.
++                let all = (3..v).map(|v| Operand::Val(ValueId(v))).collect();
++                instructions.push((ValueId(v), call(all, Type::Void), Type::Void));
++                v += 1;
++            }
++            if matches!(terminator, Terminator::Return(None)) {
++                match random(4) {
++                    0 => terminator = Terminator::Throw(any(random, v)),
++                    1 => terminator = Terminator::Return(Some(any(random, v))),
++                    _ => {}
++                }
++            }
++            blocks.push(BasicBlock {
++                id: BlockId(b as u32),
++                instructions,
++                terminator,
++            });
++        }
++        Function {
++            symbol: "f".into(),
++            name: "f".into(),
++            params: (0..3)
++                .map(|p| (ValueId(p), format!("p{p}"), Type::Ref))
++                .collect(),
++            return_ty: Type::Ref,
++            blocks,
++            debug_info: None,
++        }
++    }
++
++    /// The whole analysis gives the same roots, slots and zeroings whether the
++    /// sets are bits, lists, or lists that become bits on the way.
++    #[test]
++    fn the_analysis_is_the_same_with_each_form_of_set() {
++        let mut state = 0x5851_f42d_4c95_7f2d_u64;
++        let mut random = |n: usize| {
++            state ^= state << 13;
++            state ^= state >> 7;
++            state ^= state << 17;
++            (state >> 33) as usize % n
++        };
++        let (mut rooted, mut cleared, mut large) = (0, 0, 0);
++        for round in 0..20_000 {
++            let wide = round % 50 == 0;
++            let f = random_function(&mut random, wide);
++            let types = crate::optimize::operands::function_types(&f);
++            let collects = |i: &Instruction| matches!(i, Instruction::CallStatic { .. });
++            let owns = |i: &Instruction| {
++                matches!(
++                    i,
++                    Instruction::CallStatic {
++                        ret_ty: Type::Void,
++                        ..
++                    }
++                )
++            };
++            let converts = |b: BlockId| b.0 % 5 == 4;
++            for loops in [false, true] {
++                for callee in [false, true] {
++                    let options = Options {
++                        immortal: None,
++                        clear_in_loops_only: loops,
++                    };
++                    let callee_roots = |i: &Instruction| callee && owns(i);
++                    let [bits, lists] = [usize::MAX, 0].map(|limit| {
++                        LIMIT.set(limit);
++                        analyze_with_options(
++                            &f,
++                            &types,
++                            &collects,
++                            &converts,
++                            &callee_roots,
++                            &options,
++                        )
++                    });
++                    LIMIT.set(SMALL);
++                    assert_eq!(bits, lists, "round {round}: {f:?}");
++                    rooted += usize::from(!bits.rooted_set.is_empty());
++                    cleared += usize::from(!bits.clear_at.is_empty());
++                    large += usize::from(bits.live_at.values().any(|l| l.len() > 100));
++                }
++            }
++        }
++        // The functions exercise what they are for.
++        for n in [rooted, cleared, large] {
++            assert!(n > 500, "{rooted} {cleared} {large}");
++        }
++    }
+ 
+     #[test]
+     fn set_bit_iteration_matches_membership_in_ascending_order() {
+@@ -700,8 +971,9 @@ mod tests {
+             0xaaaa_aaaa_aaaa_aaaa,
+         ];
+         let check = |words: Vec<u64>| {
+-            let set = Set(words);
+-            let expected: Vec<_> = (0..set.0.len() * 64).filter(|&bit| set.has(bit)).collect();
++            let bits = words.len() * 64;
++            let set = Set::Bits(words);
++            let expected: Vec<_> = (0..bits).filter(|&bit| set.has(bit)).collect();
+             assert_eq!(set.elements().collect::<Vec<_>>(), expected);
+         };
+         check(Vec::new());
+@@ -719,4 +991,50 @@ mod tests {
+             check(vec![seed, 0, seed.reverse_bits(), !seed]);
+         }
+     }
++
++    /// Both forms, and the passage between them, against a plain ordered set.
++    #[test]
++    fn listed_and_bit_sets_hold_the_same_values() {
++        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
++        let mut next = |n: usize| {
++            seed ^= seed << 13;
++            seed ^= seed >> 7;
++            seed ^= seed << 17;
++            (seed % n as u64) as usize
++        };
++        for n in [1, 64, super::SMALL, super::SMALL + 1, 5000, 70_000] {
++            let mut sets = vec![(Set::empty(n), std::collections::BTreeSet::new()); 3];
++            for step in 0..3000 {
++                let k = next(3);
++                // Close values too, and a full range now and then.
++                let i = if step % 3 == 0 {
++                    next(n)
++                } else {
++                    next(n.min(300))
++                };
++                match next(12) {
++                    0..=6 => {
++                        sets[k].0.by(i);
++                        sets[k].1.insert(i);
++                    }
++                    7..=9 => {
++                        sets[k].0.take_out(i);
++                        sets[k].1.remove(&i);
++                    }
++                    10 => {
++                        let other = sets[(k + 1) % 3].clone();
++                        sets[k].0.join_set(&other.0);
++                        sets[k].1.extend(other.1);
++                    }
++                    _ if step % 5 == 0 => sets[k] = (Set::empty(n), Default::default()),
++                    _ => {}
++                }
++                assert_eq!(sets[k].0.has(i), sets[k].1.contains(&i));
++                assert_eq!(sets[0].0 == sets[1].0, sets[0].1 == sets[1].1);
++                if step % 50 == 0 {
++                    assert!(sets[k].0.elements().eq(sets[k].1.iter().copied()));
++                }
++            }
++        }
++    }
+ }

@@ -1,0 +1,2355 @@
+diff --git a/corpus/native/343_closure_call_error_names_the_function.dart b/corpus/native/343_closure_call_error_names_the_function.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..48be76b9a1e2d3d23c28c632322c8f9094ccccd2
+--- /dev/null
++++ b/corpus/native/343_closure_call_error_names_the_function.dart
+@@ -0,0 +1,155 @@
++// The error of a closure call with the wrong arguments names the function and
++// gives its signature as declared.
++import 'dart:async';
++
++typedef Id = R Function<R>(R);
++
++extension Ex<T> on List<T> {
++  T pick<S>(int i, S s) => this[i];
++  static int st(int a) => a;
++  Function operator <<(int i) => (T a) => a;
++}
++
++extension type X<T>(T i) {
++  X.two(this.i, int b) {
++    kept = (int a) => a;
++  }
++  factory X.fact(T i) => X(i);
++  T ex(T a) => a;
++  static int st(int a) => a;
++}
++
++Function? kept;
++
++int keep(Function f, int a) {
++  kept = f;
++  return a;
++}
++
++class C<T> {
++  final int v;
++  late final l = (T a) => a;
++  static final sf = (String x) => x;
++
++  C([this.v = 0]);
++  C.named(int a) : v = keep((int a) => a, a) {
++    int local(int b, {required int c, T? d}) => b;
++    if (a == 1) kept = local;
++  }
++  factory C.fact(T x) => C();
++  factory C.redir(int x) = C.named;
++
++  Function operator +(int o) => (int a) => a;
++  set y(int v) => kept = (int a) => a;
++  Future<Function> later() async => (T a) => a;
++  Iterable<Function> all() sync* {
++    yield (T a) => a;
++  }
++
++  T m(T x, [List<T>? y]) => x;
++  S g<S extends num>(T x, S y, {Id? f}) => y;
++}
++
++class D<U, V> extends C<List<U>> {
++  Function get sup => super.m;
++  @override
++  List<U> m(List<U> x, [List<List<U>>? y, V? z]) => x;
++  Function fn<Q extends U>() => <R, S extends Q>(R r, Q q, V v) => r;
++}
++
++mixin Mi<T> {
++  int mm(int a, FutureOr<T> b) => a;
++}
++
++mixin Mu {}
++
++class A2 = C<int> with Mu, Mi<String>;
++
++T outer<T>(T v) {
++  S inner<S>(S a, T b) => a;
++  t('inner', inner);
++  t('closure in it', <A>(A a, T b, X Function<X>(X, A) f) => a);
++  return v;
++}
++
++int in$name(int a$b) {
++  int in$ner(int x) => x;
++  t('dollar', in$ner);
++  int async(int x) => x;
++  t('async', async);
++  int clo1(int _x24_) => _x24_;
++  t('clo1', clo1);
++  int a_x24_b(int x) => x;
++  t('a_x24_b', a_x24_b);
++  return 1;
++}
++
++T id<T>(T x) => x;
++
++void t(String name, Object? f) {
++  try {
++    print('$name: ${(f as dynamic)()}');
++  } on NoSuchMethodError catch (e) {
++    print('$name: ${'$e'.replaceFirst('NoSuchMethodError: ', '')}\n');
++  }
++}
++
++Future<void> main() async {
++  t('extension', <int>[].pick);
++  t('static of an extension', Ex.st);
++  t('operator of an extension', <int>[] << 1);
++  t('extension type', X.new);
++  t('extension type, instantiated', X<int>.new);
++  t('named', X.two);
++  t('factory', X.fact);
++  t('method', X(1).ex);
++  t('static', X.st);
++  X.two(1, 2);
++  t('closure in a constructor', kept);
++
++  t('constructor', C<int>.named);
++  t('factory', C.fact);
++  t('redirecting factory', C.redir);
++  t('operator', C<int>() + 1);
++  C<int>().y = 1;
++  t('setter', kept);
++  C<int>.named(1);
++  t('local of a constructor', kept);
++  C<int>.named(2);
++  t('initializer', kept);
++  t('late field', C<int>().l);
++  t('static field', C.sf);
++  t('async', await C<int>().later());
++  t('sync*', C<int>().all().first);
++  t('method', C<int>().m);
++  t('generic method', C<int>().g);
++  final C<List<int>> d = D<int, String>();
++  t('override', d.m);
++  t('super', (d as D).sup);
++  t('type parameters', D<int, String>().fn<int>());
++  t('mixin', A2().mm);
++  t('forwarded', A2.named);
++
++  outer<int>(1);
++  in$name(1);
++  final int Function(int) i = id;
++  t('instantiated', i);
++  t('anonymous', (int a, {int? c, required int b}) => 1);
++  await Future.value(1).then((v) => t('in a callback', (int a) => 1));
++  t('call', ((int a) => a).call);
++  t('SDK', 'a'.substring);
++  t('SDK, static', int.parse);
++
++  // Too many, by name, and with type arguments.
++  final dynamic f = (int a, {int? b}) => a;
++  for (final Object? Function() call in [
++    () => f(1, 2),
++    () => f(1, z: null),
++    () => f<int>(1),
++    () => Function.apply(f, [], {#b: 3}),
++    () => Function.apply(f, [1], {#onlyHere: 3, #b: 4, #a: 5, #Z: 6}),
++  ]) {
++    t('call', call);
++  }
++  t('a type', int);
++}
+diff --git a/corpus/native/349_call_errors_of_alias_tearoffs.dart b/corpus/native/349_call_errors_of_alias_tearoffs.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..8ff06be272f0a9d1bb7474f0ea177962093ecdb3
+--- /dev/null
++++ b/corpus/native/349_call_errors_of_alias_tearoffs.dart
+@@ -0,0 +1,41 @@
++// The error of a call that does not match a constructor torn off through an
++// alias names the function of the alias, or the constructor when it is the
++// class's.
++class G<T> {
++  final T? v;
++  G([this.v]);
++  G.n(this.v);
++}
++
++class A {
++  A([int i = 1]);
++}
++
++extension type X<T>(T v) {
++  X.n(this.v);
++}
++typedef B1<T extends num> = G<T>;
++typedef L1<T> = G<List<T>>;
++typedef U1<T> = A;
++typedef Same<T> = G<T>;
++typedef XB<T extends num> = X<T>;
++
++void attempt(void Function() f) {
++  try {
++    f();
++  } on NoSuchMethodError catch (e) {
++    print('$e'.replaceAll(RegExp('@[0-9]+'), ''));
++  }
++}
++
++void main() {
++  G<int> Function() context = B1.new;
++  A Function() contextA = U1<int>.new;
++  for (final dynamic f in [
++    B1.new, B1.n, L1.new, U1.new, Same.new, XB.new, XB.n, X.new, X.n, //
++    B1<int>.new, U1<int>.new, X<int>.new, X<int>.n, context, contextA
++  ]) {
++    attempt(() => f(1, 2));
++    attempt(() => f<int, int>(1));
++  }
++}
+diff --git a/corpus/native/361_order_of_named_arguments_in_an_invocation.dart b/corpus/native/361_order_of_named_arguments_in_an_invocation.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..a75bd3333431602288cddc56ad6ede0893b44e4c
+--- /dev/null
++++ b/corpus/native/361_order_of_named_arguments_in_an_invocation.dart
+@@ -0,0 +1,75 @@
++// The order of the named arguments in an `Invocation` and in the text of an error, by
++// every route: dynamic calls, forwarders, tear-offs and `Function.apply`.
++class I {
++  int m(int p, {int? z, int? b, int? a}) => 0;
++  void n({required int y, int c = 4}) {}
++}
++
++class F implements I {
++  @override
++  noSuchMethod(Invocation i) {
++    print(
++        '${i.memberName} ${i.positionalArguments} ${i.namedArguments} ${i.typeArguments}');
++    return 1;
++  }
++}
++
++class G {
++  @override
++  noSuchMethod(Invocation i) {
++    print(
++        '${i.memberName} ${i.positionalArguments} ${i.namedArguments} ${i.namedArguments.keys.toList()} ${i.typeArguments}');
++    return null;
++  }
++}
++
++class H extends G {
++  int q({int? z, int? a}) => 1;
++  sup() => super.noSuchMethod(Invocation.method(#k, [1], {#z: 1, #b: 2}));
++}
++
++class J {
++  @override
++  noSuchMethod(Invocation i) {
++    print('J ${i.memberName} ${i.namedArguments}');
++    return null;
++  }
++}
++
++void t(Object? Function() f) {
++  try {
++    print(f());
++  } catch (e) {
++    print('$e'.split('\n').where((l) => !l.startsWith('Receiver')).join(' ~ '));
++  }
++}
++
++void main() {
++  F().m(1, z: 1, a: 2);
++  F().m(1);
++  F().n(y: 3);
++  F().n(c: 1, y: 3);
++  dynamic d = F();
++  t(() => d.m(1, z: 1, a: 2));
++  t(() => d.m(z: 1, a: 2));
++  t(() => d.m(1, z: 1, a: 2, q: 3));
++  dynamic g = G();
++  t(() => g.x<int>(1, z: 1, b: 2, _p: 3, A: 4));
++  t(() => g(z: 1, b: 2));
++  dynamic h = H();
++  t(() => h.q(z: 1, b: 2));
++  t(() => h.q(1, z: 1, a: 2));
++  t(() => h.sup());
++  final f = F();
++  final tear = f.m;
++  t(() => tear(1, z: 1, a: 2));
++  t(() => Function.apply(tear, [1], {#z: 1, #a: 2}));
++  t(() => Function.apply(tear, [], {#z: 1, #a: 2}));
++  t(() => Function.apply(f.n, [], {#y: 1, #c: 2}));
++  t(() => (J() as dynamic)(z: 1, a: 2));
++  int loc({int? z, int? a}) => 10 * (z ?? 0) + (a ?? 0);
++  t(() => Function.apply(loc, [], {#z: 1, #a: 2}));
++  t(() => Function.apply(loc, [], {#a: 2, #z: 1}));
++  t(() => Function.apply(loc, null, {#a: 2, #q: 1}));
++  t(() => (loc as dynamic)(z: 1, q: 3, a: 2));
++}
+diff --git a/crates/emit_native/src/hir.rs b/crates/emit_native/src/hir.rs
+index 698eb7fe8f410f8b34b8d7056d6d3ef1b78ea5c5..7de6d759ef0be81123bef369436f01b7b58c7024 100644
+--- a/crates/emit_native/src/hir.rs
++++ b/crates/emit_native/src/hir.rs
+@@ -911,12 +911,7 @@ pub struct FunctionDebugInfo {
+ 
+ impl Function {
+     /// The name of the function in the stack trace in the VM's format (the
+-    /// `QualifiedUserVisibleName`): the Dart qualified one, taken from the stable
+-    /// symbol `df.<library>.<class>.<member>`, with the parts that the
+-    /// lowering adds replaced as the VM writes them: `$clo<k>` becomes
+-    /// `.<anonymous closure>`, `$<name>` of a local function becomes `.<name>`, and the
+-    /// fingerprints and the body suffixes (`$e…`, `$q…`, `$async`,
+-    /// `$ent`, `$new`, the repetition `$<k>`) are dropped.
++    /// `QualifiedUserVisibleName`), from its symbol ([`visible_name`]).
+     pub fn stack_trace_name(&self) -> String {
+         if let Some(name) = self
+             .debug_info
+@@ -925,44 +920,142 @@ impl Function {
+         {
+             return name.clone();
+         }
+-        let base = match self.symbol.strip_prefix("dart_main") {
+-            Some(rest) => format!("main{rest}"),
+-            None => self
+-                .symbol
+-                .strip_prefix("df.")
+-                .and_then(|rest| rest.split_once('.'))
+-                .map(|(_, name)| name.trim_start_matches('.').to_string())
+-                .filter(|n| !n.is_empty())
+-                .unwrap_or_else(|| self.name.clone()),
+-        };
+-        let printing = |s: &str, p: char| {
+-            s.len() == 9 && s.starts_with(p) && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
+-        };
+-        let mut parts = base.split('$');
+-        let mut name = parts.next().unwrap_or_default().to_string();
+-        for p in parts {
+-            if p.is_empty()
+-                || p == "async"
+-                || p == "ent"
+-                || p == "new"
+-                || printing(p, 'e')
+-                || printing(p, 'q')
+-                || p.bytes().all(|b| b.is_ascii_digit())
+-            {
+-                continue;
++        visible_name(&self.symbol).unwrap_or_else(|| self.name.clone())
++    }
++}
++
++/// The part of the stable symbol `symbol` after the library (which comes escaped,
++/// without dots): `<class>.<member>`, or the member alone. The getter of a `late`
++/// field is the path of the field under `late`: one component more than any other.
++pub(crate) fn path_in_library(symbol: &str) -> Option<&str> {
++    let rest = symbol.strip_prefix("df.")?;
++    let path = match rest.strip_prefix("late.") {
++        Some(path) if path.matches('.').count() == 2 => path,
++        _ => rest,
++    };
++    let (_, name) = path.split_once('.')?;
++    Some(name.trim_start_matches('.')).filter(|n| !n.is_empty())
++}
++
++/// A part of a symbol that the lowering adds after the name of a member.
++enum Added {
++    /// `clo<k>`: an anonymous closure.
++    Closure,
++    /// The fingerprints and the body suffixes, which no name shows.
++    Dropped,
++}
++
++/// The part `p` of a symbol, between two `$`, if the lowering added it.
++fn added_part(p: &str) -> Option<Added> {
++    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
++    let fingerprint = p.len() == 9
++        && p.starts_with(['d', 'e', 'q'])
++        && p[1..].bytes().all(|b| b.is_ascii_hexdigit());
++    if p.strip_prefix("clo").is_some_and(digits) {
++        return Some(Added::Closure);
++    }
++    (fingerprint || matches!(p, "async" | "ent" | "new")).then_some(Added::Dropped)
++}
++
++/// The part of the symbol of a local function (`$<name>`) that names it. `$`
++/// separates the parts, so it becomes `_x24_`; so that every name is read back as
++/// it was written ([`visible_name`]), the `_` of a `_x` in the name is escaped too,
++/// and the first character of a name equal to a part that the lowering adds
++/// (`async`, `clo1`).
++pub(crate) fn local_name_part(name: &str) -> String {
++    let mut part = String::with_capacity(name.len());
++    for (i, c) in name.char_indices() {
++        if c == '$'
++            || (c == '_' && name[i + 1..].starts_with('x'))
++            || (i == 0 && added_part(name).is_some())
++        {
++            part.push_str(&format!("_x{:02x}_", c as u32));
++        } else {
++            part.push(c);
++        }
++    }
++    part
++}
++
++/// Adds to `out` the name that [`local_name_part`] wrote as `part`.
++fn push_local_name(out: &mut String, part: &str) {
++    let mut rest = part;
++    while let Some(i) = rest.find("_x") {
++        let code = (rest.get(i + 2..i + 4)).and_then(|h| u8::from_str_radix(h, 16).ok());
++        out.push_str(&rest[..i]);
++        match code.filter(|_| rest[i + 4..].starts_with('_')) {
++            Some(code) => {
++                out.push(code as char);
++                rest = &rest[i + 5..];
+             }
+-            if let Some(k) = p.strip_prefix("clo")
+-                && !k.is_empty()
+-                && k.bytes().all(|b| b.is_ascii_digit())
+-            {
++            None => {
++                out.push_str("_x");
++                rest = &rest[i + 2..];
++            }
++        }
++    }
++    out.push_str(rest);
++}
++
++/// The qualified Dart name of the function of the stable symbol `symbol`
++/// (`df.<library>.<class>.<member>`, `lower/mod.rs`), as the VM writes it: a
++/// constructor is `new C` or `new C.named` (`X.` or `X.named` in an extension
++/// type), and the parts that the lowering adds are replaced: `$clo<k>` becomes
++/// `.<anonymous closure>`, `$<name>` of a local function becomes `.<name>`, and
++/// the fingerprints and the body suffixes (`$d…`, `$e…`, `$q…`, `$async`, `$ent`, `$new`,
++/// the repetition `$<k>`) are dropped. The escaped characters of a name (`$2b`,
++/// `context::escape_str`) are written as they are: their codes are those of ASCII
++/// punctuation, which no identifier starts with. `None` for a symbol of another
++/// form.
++pub(crate) fn visible_name(symbol: &str) -> Option<String> {
++    let base = match symbol.strip_prefix("dart_main") {
++        Some(rest) => format!("main{rest}"),
++        None => path_in_library(symbol)?.to_string(),
++    };
++    let number = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
++    fn escaped(s: &str) -> Option<(char, &str)> {
++        let code = u8::from_str_radix(s.get(..2)?, 16).ok()?;
++        (code.is_ascii_punctuation()).then(|| (code as char, &s[2..]))
++    }
++    let mut parts = base.split('$');
++    let mut name = parts.next().unwrap_or_default().to_string();
++    // The declared member, up to the first part that the lowering adds.
++    let mut member = None;
++    for p in parts {
++        if let Some((c, rest)) = escaped(p)
++            && (member.is_none() || !number(p))
++        {
++            name.push(c);
++            name.push_str(rest);
++            continue;
++        }
++        member.get_or_insert(name.len());
++        if p.is_empty() || number(p) {
++            continue;
++        }
++        match added_part(p) {
++            Some(Added::Closure) => {
+                 name.push_str(".<anonymous closure>");
+                 continue;
+             }
+-            name.push('.');
+-            name.push_str(p);
++            Some(Added::Dropped) => continue,
++            None => {}
+         }
+-        name
++        name.push('.');
++        push_local_name(&mut name, p);
+     }
++    let nested = name.split_off(member.unwrap_or(name.len()));
++    let name = name.strip_prefix("ext:").unwrap_or(&name);
++    let lowered = name.strip_prefix("type:");
++    let new = if lowered.is_some() { "" } else { "new " };
++    let name = lowered.unwrap_or(name);
++    let name = match name.split_once(".new") {
++        Some((class, "")) if lowered.is_some() => format!("{class}."),
++        Some((class, "")) => format!("new {class}"),
++        Some((class, named)) if named.starts_with(':') => format!("{new}{class}.{}", &named[1..]),
++        _ => name.to_string(),
++    };
++    Some(name + &nested)
+ }
+ 
+ /// A function copied by HIR inlining.
+@@ -1702,3 +1795,79 @@ mod declared_field_tests {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod visible_name_tests {
++    use super::{local_name_part, visible_name};
++
++    #[test]
++    fn a_symbol_gives_the_name_that_the_vm_writes() {
++        for (symbol, name) in [
++            ("dart_main", "main"),
++            ("dart_main$clo0$e1234abcd", "main.<anonymous closure>"),
++            ("df.lib..f", "f"),
++            ("df.lib..f$async$q0000abcd$ent", "f"),
++            ("df.lib.C.m$inner$e0000ffff", "C.m.inner"),
++            ("df.lib.C.m$inner$2$clo3", "C.m.inner.<anonymous closure>"),
++            ("df.lib.C.$2b$clo0", "C.+.<anonymous closure>"),
++            ("df.lib.C.$5b$5d$3d", "C.[]="),
++            ("df.lib.C.y$3d", "C.y="),
++            ("df.lib..$24dollar$in$24ner", "$dollar.in$ner"),
++            ("df.lib..$24dollar$in_x24_ner$2", "$dollar.in$ner"),
++            (
++                "df.lib..f$inner$d1271341e$clo0",
++                "f.inner.<anonymous closure>",
++            ),
++            ("df.lib..ab$cd", "ab.cd"),
++            ("df.lib.C.new", "new C"),
++            (
++                "df.lib.C.new$3anamed$clo1",
++                "new C.named.<anonymous closure>",
++            ),
++            ("df.lib.C.newest", "C.newest"),
++            ("df.lib.type$3aX.new$clo0", "X..<anonymous closure>"),
++            ("df.lib.type$3aX.new$3atwo", "X.two"),
++            ("df.lib.type$3aX.st", "X.st"),
++            ("df.late.lib.C.l$clo0", "C.l.<anonymous closure>"),
++            ("df.late.C.l$clo0", "C.l.<anonymous closure>"),
++            ("df.lib.ext$3aE.m", "E.m"),
++            ("df.lib.ext$3a_extension$230.m", "_extension#0.m"),
++        ] {
++            assert_eq!(visible_name(symbol).as_deref(), Some(name), "{symbol}");
++        }
++        assert_eq!(visible_name("rt.start"), None);
++    }
++
++    #[test]
++    fn a_local_function_keeps_its_name() {
++        for name in [
++            "inner",
++            "in$ner",
++            "$",
++            "a$",
++            "_x24_",
++            "a_x24_b",
++            "_x",
++            "x_",
++            "__x",
++            "async",
++            "ent",
++            "clo1",
++            "clo",
++            "close",
++            "d1271341e",
++            "e0000ffff",
++            "async_",
++        ] {
++            let part = local_name_part(name);
++            assert!(!part.contains('$'), "{part}");
++            for suffix in ["", "$2", "$d1271341e", "$async$q0000abcd$ent"] {
++                assert_eq!(
++                    visible_name(&format!("df.lib..f${part}{suffix}")).as_deref(),
++                    Some(format!("f.{name}").as_str()),
++                    "{part}{suffix}"
++                );
++            }
++        }
++    }
++}
+diff --git a/crates/emit_native/src/llvm/debug_info.rs b/crates/emit_native/src/llvm/debug_info.rs
+index b4a41e239adc6296a5a46f6c885d62c207590b5e..28346f53a683cc17a7b4b74c727d3256d2d353a0 100644
+--- a/crates/emit_native/src/llvm/debug_info.rs
++++ b/crates/emit_native/src/llvm/debug_info.rs
+@@ -167,12 +167,9 @@ pub(super) fn dart_name(func: &Function) -> String {
+     if func.symbol == "dart_main" {
+         return "main".to_string();
+     }
+-    func.symbol
+-        .strip_prefix("df.")
+-        .and_then(|rest| rest.split_once('.'))
+-        .map(|(_, name)| name.trim_start_matches('.').to_string())
+-        .filter(|n| !n.is_empty())
+-        .unwrap_or_else(|| func.name.clone())
++    crate::hir::path_in_library(&func.symbol)
++        .unwrap_or(&func.name)
++        .to_string()
+ }
+ 
+ /// Quoted text in the IR: `"`, `\` and anything that is not visible ASCII as `\XX`.
+diff --git a/crates/emit_native/src/llvm/externs.rs b/crates/emit_native/src/llvm/externs.rs
+index a988bc617aa40984e61a7e3b92fa2e6de7377e91..a23c88746c9d39f9783a1e50b30e820230ba46f2 100644
+--- a/crates/emit_native/src/llvm/externs.rs
++++ b/crates/emit_native/src/llvm/externs.rs
+@@ -1240,7 +1240,11 @@ pub const EXTERNS: &[Extern] = &[
+         effects: CONSERVATIVE,
+     },
+     Extern {
+-        decl: "declare void @dartforge_tearoff_check_shape(i64, ptr, ptr)",
++        decl: "declare void @dartforge_nsm_closure(i64, i64, ptr, ptr)",
++        effects: CONSERVATIVE,
++    },
++    Extern {
++        decl: "declare i8 @dartforge_tearoff_check_shape(i64, i64, ptr, ptr)",
+         effects: CONSERVATIVE,
+     },
+     // The mark of a dynamic invocation (`lower/dynamic_invocation.rs`): an empty
+diff --git a/crates/emit_native/src/lower/async_sm.rs b/crates/emit_native/src/lower/async_sm.rs
+index 58d862380743e9fef423a638d1758985389aaa75..aaab98c48c4bc55c7cebfdc4443cd0f4ff6b1e12 100644
+--- a/crates/emit_native/src/lower/async_sm.rs
++++ b/crates/emit_native/src/lower/async_sm.rs
+@@ -364,6 +364,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         // RTI: the type variables of the stub (the tuple lives in the frame).
+         b.function_type_params = self.function_type_params.clone();
+         b.local_params = self.local_params.clone();
++        b.local_param_starts = self.local_param_starts.clone();
+         b.this_extension = self.this_extension;
+         b.this_ext_type = self.this_ext_type;
+         b.member_class = self.member_class;
+diff --git a/crates/emit_native/src/lower/boxes.rs b/crates/emit_native/src/lower/boxes.rs
+index 27a0d6733aab31f8c2f9f239fc7523f8038c74cb..deab808a06ad9e2d380f802129b0f1a4d615218b 100644
+--- a/crates/emit_native/src/lower/boxes.rs
++++ b/crates/emit_native/src/lower/boxes.rs
+@@ -185,7 +185,7 @@ mod context_tests {
+                 let mut errors = 0;
+                 for b in m.functions.iter().flat_map(|f| &f.blocks) {
+                     for (v, i, _) in &b.instructions {
+-                        if matches!(i, Instruction::CallRuntime { name, .. } if name == "dartforge_nsm_call") {
++                        if matches!(i, Instruction::CallRuntime { name, .. } if name == "dartforge_nsm_closure") {
+                             errors += 1;
+                             if arc {
+                                 let Terminator::CondBranch { cond, then_block, else_block } = &b.terminator else {
+diff --git a/crates/emit_native/src/lower/closure_names.rs b/crates/emit_native/src/lower/closure_names.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4f32ed9ec170599490c68387c23f48dd14b5c2e6
+--- /dev/null
++++ b/crates/emit_native/src/lower/closure_names.rs
+@@ -0,0 +1,310 @@
++//! What a closure entry says of its function when a call does not match it.
++//!
++//! The `NoSuchMethodError` of such a call names the function and gives its
++//! signature as declared (`Found: main.<anonymous closure>(int) => int`). Each
++//! uniform entry passes a constant text to the runtime
++//! (`dartforge_nsm_closure`), only on that path:
++//!
++//! ```text
++//! text  := entry ('\n' id (',' id)* '\t' entry)*
++//! entry := name ['\t' base ',' outer (',' start)* '/' recipe]
++//! ```
++//!
++//! The first entry is that of the function; the others, in the tear-off of a method
++//! that the receiver may override, are those of the implementation of each class
++//! id. The signature is a type recipe (`rti.rs`) with the variables left in it,
++//! and what their names need (`TypeNames` in the runtime): how many type
++//! arguments of the superclass the class does not repeat, how many type parameters
++//! the enclosing functions have, and where those of each one start. It is left out
++//! when the type of the closure itself has the same text.
++
++use super::fn_builder::FnBuilder;
++use super::rti::Recipe;
++use super::sdk_source::Implementation;
++use crate::context::Context;
++use dartforge_elements::model::{ClassId, FunctionKind};
++use dartforge_intern::SymbolId;
++use dartforge_types::table::{Type, TypeId};
++
++/// Above this many classes with another implementation, the tear-off names the
++/// member it was read from.
++const MOST_CLASSES: usize = 64;
++
++/// The name the front end of the VM gives the unnamed extension `e`: its
++/// position among the extensions of the library, from 1.
++pub(super) fn unnamed_extension(
++    ctx: &Context,
++    e: dartforge_elements::model::ExtensionId,
++) -> String {
++    let library = ctx.program.extension(e).library;
++    let position = ctx.program.extensions[..=e.0 as usize]
++        .iter()
++        .filter(|x| x.library == library)
++        .count();
++    format!("_extension#{position}")
++}
++
++/// The function a tear-off of `fid` makes, as the VM names it. The compiler of
++/// the VM lowers the members of extensions and extension types to top-level
++/// functions, and a tear-off of an instance one to a closure inside a getter.
++/// `concrete`: the named mixin application that forwards the constructor, whose
++/// owner is then the last mixin (`M.A.named` of `class A = C with M`).
++fn tearoff_function(ctx: &Context, fid: usize, concrete: Option<ClassId>) -> String {
++    let f = &ctx.program.functions[fid];
++    let name = ctx.symbol_name(f.name);
++    let constructor = is_constructor(ctx, fid);
++    if let Some(c) = concrete {
++        let class = super::rti::visible_name(ctx, c);
++        let mixin = ctx.program.classes[c.0 as usize].mixin_classes.last();
++        let owner = mixin.map_or_else(|| class.clone(), |&m| super::rti::visible_name(ctx, m));
++        let dot = if name.is_empty() { "" } else { "." };
++        return format!("{owner}.{class}{dot}{name}");
++    }
++    let owner = match (f.class, f.extension) {
++        (_, Some(e)) => match ctx.program.extension(e).name {
++            Some(n) => ctx.symbol_name(n).to_string(),
++            None => unnamed_extension(ctx, e),
++        },
++        (Some(c), None) => super::rti::visible_name(ctx, c),
++        (None, None) => return name.to_string(),
++    };
++    let lowered = f.extension.is_some() || f.class.is_some_and(|c| ctx.is_extension_type(c));
++    match (lowered, constructor) {
++        (true, true) => lowered_constructor(&owner, name),
++        (true, false) if f.static_ => format!("{owner}|{name}"),
++        (true, false) => format!("{owner}.{name}.<anonymous closure>"),
++        (false, true) if name.is_empty() => format!("{owner}.{owner}"),
++        (false, true) => format!("{owner}.{owner}.{name}"),
++        (false, false) => format!("{owner}.{name}"),
++    }
++}
++
++/// The name of the tear-off of a static member of an extension or of an extension
++/// type, or of a constructor of the latter: the compiler of the VM lowers them to
++/// top-level functions.
++pub(super) fn lowered_function(ctx: &Context, fid: usize) -> Option<String> {
++    let f = &ctx.program.functions[fid];
++    let lowered = f.extension.is_some() || f.class.is_some_and(|c| ctx.is_extension_type(c));
++    (lowered && (f.static_ || is_constructor(ctx, fid))).then(|| tearoff_function(ctx, fid, None))
++}
++
++/// The tear-off of the constructor `name` of the extension type `owner`.
++pub(super) fn lowered_constructor(owner: &str, name: &str) -> String {
++    let name = if name.is_empty() { "new" } else { name };
++    format!("{owner}|constructor#_#{name}#tearOff")
++}
++
++pub(super) fn is_constructor(ctx: &Context, fid: usize) -> bool {
++    let f = &ctx.program.functions[fid];
++    f.factory
++        || matches!(
++            f.kind,
++            FunctionKind::Constructor | FunctionKind::SyntheticConstructor
++        )
++}
++
++/// How many type arguments an instance of `c` has before the type parameters of
++/// `c`: those of the superclass, except the last ones that are the first
++/// parameters of `c` (`class H<V> extends G<int, V>` has one).
++fn superclass_type_arguments(ctx: &Context, c: ClassId) -> usize {
++    let mut classes = vec![c];
++    while let Some(s) = ctx.program.classes[classes[classes.len() - 1].0 as usize].supertype_class
++        && !classes.contains(&s)
++    {
++        classes.push(s);
++    }
++    // From the top of the hierarchy: the arguments before those of the class, and
++    // all of them.
++    let (mut before, mut all) = (0, 0);
++    for (i, &c) in classes.iter().enumerate().rev() {
++        let Some(data) = ctx.outline.hierarchy.get(c) else {
++            return 0;
++        };
++        let params = &data.type_params;
++        let passed = classes
++            .get(i + 1)
++            .and_then(|s| data.supertypes.get(s))
++            .map(|&t| match ctx.table.get(t) {
++                Type::Interface { args, .. } => args.to_vec(),
++                _ => Vec::new(),
++            })
++            .unwrap_or_default();
++        let is_param = |t: TypeId, k: usize| {
++            matches!(ctx.table.get(t), Type::TypeParameter { param, nullable: false }
++                if *param == params[k])
++        };
++        let shared = (1..=params.len().min(passed.len()))
++            .rev()
++            .find(|&n| {
++                let last = &passed[passed.len() - n..];
++                last.iter().enumerate().all(|(k, &t)| is_param(t, k))
++            })
++            .unwrap_or(0);
++        before = all - shared;
++        all = before + params.len();
++    }
++    before
++}
++
++/// Whether the recipe has a generic function type.
++fn has_generics(recipe: &str) -> bool {
++    recipe
++        .match_indices("F<")
++        .any(|(i, _)| !recipe[i + 2..].starts_with('0'))
++}
++
++impl FnBuilder<'_, '_> {
++    /// The entry of the text for the function `name` of type `recipe`, a member
++    /// of `class`. `instantiated`: the type of the closure is not the declared one.
++    fn closure_entry_text(
++        &self,
++        name: String,
++        recipe: &Recipe,
++        class: Option<ClassId>,
++        outer: usize,
++        instantiated: bool,
++    ) -> String {
++        let numbered = outer > 0 && has_generics(&recipe.text);
++        if !recipe.variables && !numbered && !instantiated {
++            return name;
++        }
++        let base = class.map_or(0, |c| superclass_type_arguments(self.ctx, c));
++        let mut text = format!("{name}\t{base},{outer}");
++        if outer > 0 {
++            for start in &self.local_param_starts {
++                text.push_str(&format!(",{start}"));
++            }
++        }
++        text.push('/');
++        text.push_str(&recipe.text);
++        text
++    }
++
++    /// The text of the closure whose body is `symbol`, of static type `typ`, made
++    /// by this function.
++    pub(super) fn closure_text(&self, symbol: &str, typ: Option<TypeId>) -> String {
++        let name = crate::hir::visible_name(symbol).unwrap_or_default();
++        match typ {
++            Some(t) if matches!(self.ctx.table.get(t), Type::Function { .. }) => {
++                let recipe = self.type_recipe(t);
++                self.closure_entry_text(
++                    name,
++                    &recipe,
++                    self.enclosing_class,
++                    self.tuple_size(),
++                    false,
++                )
++            }
++            _ => name,
++        }
++    }
++
++    /// The text of the tear-off of `fid`. `by_receiver`: the function is the
++    /// implementation of the class of the receiver. `instantiated`: the tear-off
++    /// has its type arguments (`f<int>`, `C<int>.new`).
++    pub(super) fn tearoff_text(
++        &mut self,
++        fid: usize,
++        concrete: Option<ClassId>,
++        by_receiver: bool,
++        instantiated: bool,
++    ) -> String {
++        // The variables of the class are those of the receiver, never the tuple of
++        // the current function.
++        let by_tuple = std::mem::replace(&mut self.class_by_tuple, false);
++        let starts = std::mem::take(&mut self.local_param_starts);
++        let entry = |b: &Self, g: usize| {
++            let name = tearoff_function(b.ctx, g, concrete);
++            // The signature of a constructor that a mixin application forwards
++            // is that of the superclass: the type of the closure is the right one.
++            match b.tearoff_declared_recipe(g).filter(|_| concrete.is_none()) {
++                Some(r) => {
++                    let class = b.ctx.program.functions[g].class;
++                    // The compiler of the VM makes a function of the owner's type
++                    // parameters out of a member of an extension or extension type.
++                    let outer = b.receiver_pattern(g).map_or(0, |(n, _)| n);
++                    b.closure_entry_text(name, &r, class, outer, instantiated)
++                }
++                None => name,
++            }
++        };
++        let mut text = entry(self, fid);
++        if by_receiver {
++            for (g, ids) in self.other_implementations(fid) {
++                let ids: Vec<String> = ids.iter().map(i64::to_string).collect();
++                text.push_str(&format!("\n{}\t{}", ids.join(","), entry(self, g)));
++            }
++        }
++        self.class_by_tuple = by_tuple;
++        self.local_param_starts = starts;
++        text
++    }
++
++    /// The text of the tear-off of the primary constructor `name` of the extension
++    /// type `c`, of representation `rep`. `instantiated`: as in
++    /// [`Self::tearoff_text`].
++    pub(super) fn primary_constructor_text(
++        &self,
++        c: ClassId,
++        name: SymbolId,
++        rep: Option<TypeId>,
++        instantiated: bool,
++    ) -> String {
++        let owner = super::rti::visible_name(self.ctx, c);
++        let name = lowered_constructor(&owner, self.ctx.symbol_name(name));
++        match rep {
++            Some(rep) => {
++                let recipe = self.primary_constructor_recipe(c, rep);
++                self.closure_entry_text(name, &recipe, None, 0, instantiated)
++            }
++            None => name,
++        }
++    }
++
++    /// The implementations of the method `fid` other than itself, with the ids of
++    /// the classes that run each one.
++    fn other_implementations(&self, fid: usize) -> Vec<(usize, Vec<i64>)> {
++        let f = &self.ctx.program.functions[fid];
++        let Some(class) = f.class else {
++            return Vec::new();
++        };
++        let key = self.ctx.symbol_name(f.name);
++        let mut groups: Vec<(usize, Vec<i64>)> = Vec::new();
++        let by_class = super::sdk_source::implementations_by_class(self.ctx, class, key);
++        for (id, i) in by_class.unwrap_or_default() {
++            let (Implementation::Function(g) | Implementation::Application(g, _)) = i else {
++                continue;
++            };
++            if g == fid {
++                continue;
++            }
++            match groups.iter_mut().find(|(x, _)| *x == g) {
++                Some((_, ids)) => ids.push(id),
++                None => groups.push((g, vec![id])),
++            }
++        }
++        if groups.iter().map(|(_, ids)| ids.len()).sum::<usize>() > MOST_CLASSES {
++            return Vec::new();
++        }
++        groups
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn generic_function_types_are_found_in_a_recipe() {
++        assert!(!has_generics("F<0;V;1;C3;>"));
++        assert!(has_generics("F<0;V;1;F<1;B0;1;B0;>;>"));
++        assert!(has_generics("F<2;B0;1;B0,B1;>"));
++        assert!(!has_generics("C4<D>"));
++    }
++
++    #[test]
++    fn the_tear_off_of_an_extension_type_constructor_has_the_lowered_name() {
++        assert_eq!(lowered_constructor("X", ""), "X|constructor#_#new#tearOff");
++        assert_eq!(lowered_constructor("X", "a"), "X|constructor#_#a#tearOff");
++    }
++}
+diff --git a/crates/emit_native/src/lower/closures.rs b/crates/emit_native/src/lower/closures.rs
+index f0d04546066b7c832c045a96c823032f7bae851f..8866d7a04c19c17546770ebd704aac17b2417127 100644
+--- a/crates/emit_native/src/lower/closures.rs
++++ b/crates/emit_native/src/lower/closures.rs
+@@ -113,7 +113,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 let base = format!(
+                     "{}${}",
+                     self.func.symbol,
+-                    super::sanitize_symbol(self.ctx.symbol_name(s))
++                    crate::hir::local_name_part(self.ctx.symbol_name(s))
+                 );
+                 let mut name = base.clone();
+                 let mut k = 1;
+@@ -422,6 +422,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         b.function_type_params = self.function_type_params.clone();
+         b.local_params = self.local_params.clone();
+         b.local_params.extend(own_set.iter().copied());
++        b.local_param_starts = self.local_param_starts.clone();
++        b.local_param_starts.extend(generic.then_some(n_outside));
+         b.this_extension = self.this_extension;
+         b.this_ext_type = self.this_ext_type;
+         b.member_class = self.member_class;
+@@ -521,6 +523,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             Type::Ref,
+         );
+         e.local_consts = self.local_consts.clone();
++        e.entry_text = Some(self.closure_text(&symbol, typ));
+         let clo = Operand::Val(e.add_param("closure".to_string(), Type::Ref));
+         let args = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
+         let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
+@@ -894,15 +897,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         self.store_local(name.sym, clo);
+     }
+ 
+-    /// Unpacks the arguments of the uniform convention into the parameters
+-    /// `params` (in declaration order), all `Ref`. A wrong arity throws
+-    /// `NoSuchMethodError` and returns `None` (the block has already returned).
+-    pub fn unpack(
+-        &mut self,
+-        params: &[EntryParam],
+-        args: Operand,
+-        desc: Operand,
+-    ) -> Option<Vec<Operand>> {
++    /// Whether the call of descriptor `desc` passes positional and named arguments
++    /// that `params` takes.
++    fn arity_matches(&mut self, params: &[EntryParam], desc: &Operand) -> Operand {
+         let n_req = params
+             .iter()
+             .filter(|p| p.kind == ParameterKind::Required)
+@@ -922,58 +919,70 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         for p in &named {
+             sig.push(i64::from(p.required));
+         }
++        if named.is_empty() {
++            // Without named ones in the signature, the check of
++            // `dartforge_args_match` is: no named one passed and
++            // `n_req <= positionals <= n_pos` — inline, without the call.
++            let int = |x: usize| Operand::Constant(Constant::Int(x as i64));
++            let npos = self.emit(
++                Instruction::LoadIndexed {
++                    base: desc.clone(),
++                    index: int(0),
++                },
++                Type::I64,
++            );
++            let n_named = self.emit(
++                Instruction::LoadIndexed {
++                    base: desc.clone(),
++                    index: int(1),
++                },
++                Type::I64,
++            );
++            if n_req == n_pos {
++                let x = self.emit(Instruction::Xor(npos, int(n_req)), Type::I64);
++                let y = self.emit(Instruction::Or(x, n_named), Type::I64);
++                self.emit(Instruction::ICmp(ICmpOp::Eq, y, int(0)), Type::I1)
++            } else {
++                let lo = self.emit(
++                    Instruction::ICmp(ICmpOp::Sge, npos.clone(), int(n_req)),
++                    Type::I1,
++                );
++                let hi = self.emit(Instruction::ICmp(ICmpOp::Sle, npos, int(n_pos)), Type::I1);
++                let z = self.emit(Instruction::ICmp(ICmpOp::Eq, n_named, int(0)), Type::I1);
++                let a = self.emit(Instruction::And(lo, hi), Type::I64);
++                let a = self.emit(Instruction::And(a, z), Type::I64);
++                self.emit(Instruction::ICmp(ICmpOp::Ne, a, int(0)), Type::I1)
++            }
++        } else {
++            let sig = self.emit(Instruction::ConstArray(sig), Type::Ptr);
++            let ok = self.emit(
++                Instruction::CallRuntime {
++                    name: "dartforge_args_match".to_string(),
++                    args: vec![(desc.clone(), Type::Ptr), (sig, Type::Ptr)],
++                    ret_ty: Type::I8,
++                },
++                Type::I8,
++            );
++            self.emit(
++                Instruction::ICmp(ICmpOp::Ne, ok, Operand::Constant(Constant::Int(0))),
++                Type::I1,
++            )
++        }
++    }
++
++    /// Unpacks the arguments of the uniform convention into the parameters
++    /// `params` (in declaration order), all `Ref`. A wrong arity throws
++    /// `NoSuchMethodError` and returns `None` (the block has already returned).
++    pub fn unpack(
++        &mut self,
++        params: &[EntryParam],
++        args: Operand,
++        desc: Operand,
++    ) -> Option<Vec<Operand>> {
+         // The typed entry (`typed_entry.rs`): the arity and the names come
+         // guaranteed by the static caller.
+         if !self.guaranteed_arity {
+-            let ok = if named.is_empty() {
+-                // Without named ones in the signature, the check of
+-                // `dartforge_args_match` is: no named one passed and
+-                // `n_req <= positionals <= n_pos` — inline, without the call.
+-                let int = |x: usize| Operand::Constant(Constant::Int(x as i64));
+-                let npos = self.emit(
+-                    Instruction::LoadIndexed {
+-                        base: desc.clone(),
+-                        index: int(0),
+-                    },
+-                    Type::I64,
+-                );
+-                let n_named = self.emit(
+-                    Instruction::LoadIndexed {
+-                        base: desc.clone(),
+-                        index: int(1),
+-                    },
+-                    Type::I64,
+-                );
+-                if n_req == n_pos {
+-                    let x = self.emit(Instruction::Xor(npos, int(n_req)), Type::I64);
+-                    let y = self.emit(Instruction::Or(x, n_named), Type::I64);
+-                    self.emit(Instruction::ICmp(ICmpOp::Eq, y, int(0)), Type::I1)
+-                } else {
+-                    let lo = self.emit(
+-                        Instruction::ICmp(ICmpOp::Sge, npos.clone(), int(n_req)),
+-                        Type::I1,
+-                    );
+-                    let hi = self.emit(Instruction::ICmp(ICmpOp::Sle, npos, int(n_pos)), Type::I1);
+-                    let z = self.emit(Instruction::ICmp(ICmpOp::Eq, n_named, int(0)), Type::I1);
+-                    let a = self.emit(Instruction::And(lo, hi), Type::I64);
+-                    let a = self.emit(Instruction::And(a, z), Type::I64);
+-                    self.emit(Instruction::ICmp(ICmpOp::Ne, a, int(0)), Type::I1)
+-                }
+-            } else {
+-                let sig = self.emit(Instruction::ConstArray(sig), Type::Ptr);
+-                let ok = self.emit(
+-                    Instruction::CallRuntime {
+-                        name: "dartforge_args_match".to_string(),
+-                        args: vec![(desc.clone(), Type::Ptr), (sig, Type::Ptr)],
+-                        ret_ty: Type::I8,
+-                    },
+-                    Type::I8,
+-                );
+-                self.emit(
+-                    Instruction::ICmp(ICmpOp::Ne, ok, Operand::Constant(Constant::Int(0))),
+-                    Type::I1,
+-                )
+-            };
++            let ok = self.arity_matches(params, &desc);
+             let b_ok = self.new_block();
+             let b_error = self.new_block();
+             self.terminate(Terminator::CondBranch {
+@@ -1005,19 +1014,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                     self.terminate(Terminator::Return(Some(r)));
+                 }
+             } else {
+-                let call = Instruction::CallRuntime {
+-                    name: "dartforge_nsm_call".to_string(),
+-                    args: Vec::new(),
+-                    ret_ty: Type::Void,
+-                };
+-                if self.ctx.arc_memory {
+-                    // The reentry/pending contract needs an explicit error exit
+-                    // to validate the cleanup of the owners of the entry.
+-                    self.emit_call_with_check(call, Type::Void);
+-                } else {
+-                    self.emit(call, Type::Void);
+-                }
+-                self.terminate(Terminator::Return(Some(Operand::Constant(Constant::Null))));
++                self.refuse_closure_call(&args, &desc);
+             }
+             self.set_block(b_ok);
+         }
+@@ -1451,20 +1448,53 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             });
+         }
+         self.set_block(b_error);
+-        self.emit_call_with_check(
+-            Instruction::CallRuntime {
+-                name: "dartforge_nsm_call".to_string(),
+-                args: Vec::new(),
+-                ret_ty: Type::Void,
+-            },
+-            Type::Void,
+-        );
+-        if !self.is_terminated() {
+-            self.terminate(Terminator::Return(Some(Operand::Constant(Constant::Null))));
+-        }
++        self.refuse_closure_call(args, desc);
+         self.set_block(b_ok);
+     }
+ 
++    /// In the uniform entry of a closure, for a call that does not match: the
++    /// `NoSuchMethodError` that names the function (`closure_names.rs`), and the
++    /// return.
++    fn refuse_closure_call(&mut self, args: &Operand, desc: &Operand) {
++        // An entry without a text has no function of the program that a call could
++        // fail to match (an adapter of a member, called with the right shape).
++        let (name, call_args) = match self.entry_text.clone() {
++            Some(text) => ("dartforge_nsm_closure", self.closure_call(text, args, desc)),
++            None => ("dartforge_nsm_call", Vec::new()),
++        };
++        let call = Instruction::CallRuntime {
++            name: name.to_string(),
++            args: call_args,
++            ret_ty: Type::Void,
++        };
++        if self.ctx.arc_memory {
++            // The reentry/pending contract needs an explicit error exit
++            // to validate the cleanup of the owners of the entry.
++            self.emit_call_with_check(call, Type::Void);
++        } else {
++            self.emit(call, Type::Void);
++        }
++        self.terminate(Terminator::Return(Some(Operand::Constant(Constant::Null))));
++    }
++
++    /// The arguments of the runtime functions that refuse a call of this closure
++    /// entry: the closure (the first parameter), the text and the call.
++    fn closure_call(
++        &mut self,
++        text: String,
++        args: &Operand,
++        desc: &Operand,
++    ) -> Vec<(Operand, Type)> {
++        let closure = Operand::Val(self.func.params[0].0);
++        let text = self.emit(Instruction::Const(Constant::String(text)), Type::Ref);
++        vec![
++            (closure, Type::Ref),
++            (text, Type::Ref),
++            (args.clone(), Type::Ptr),
++            (desc.clone(), Type::Ptr),
++        ]
++    }
++
+     /// Whether the tuple `own` has `n` type arguments.
+     pub(super) fn type_argument_count_is(&mut self, own: Operand, n: usize) -> Operand {
+         let len = self.emit(
+@@ -1527,6 +1557,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             // ABI skips the uniform entry, as with a closure.
+             let typed = self.typed_tearoff_body(fid, &target, &name);
+             let mut e = FnBuilder::new(self.ctx, unit, symbol_ent.clone(), name, Type::Ref);
++            e.entry_text = Some(self.tearoff_text(fid, None, false, false));
+             e.entries_in_progress = self.entries_in_progress.clone();
+             e.entries_in_progress.push(symbol_ent.clone());
+             let closure = Operand::Val(e.add_param("closure".to_string(), Type::Ref));
+@@ -1687,6 +1718,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 "instantiation".to_string(),
+                 Type::Ref,
+             );
++            // The runtime names the function of the inner closure.
++            e.entry_text = Some(String::new());
+             let clo = Operand::Val(e.add_param("closure".to_string(), Type::Ref));
+             let args = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
+             let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
+@@ -1820,34 +1853,60 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         }
+     }
+ 
+-    /// A receiver of the instance method `fid` may have a `noSuchMethod` other
+-    /// than `Object`'s (the SDK compiled apart does not know the program's classes).
+-    fn receiver_may_answer_no_such_method(&self, fid: usize) -> bool {
+-        let Some(owner) = self.ctx.program.functions[fid].class else {
+-            return false;
++    /// In the entry of a tear-off that calls the implementation of the receiver: a
++    /// call that does not match is refused here, by the closure, as in the VM (the
++    /// receiver and its `noSuchMethod` take no part in it). An override takes every
++    /// call that the member torn off, of parameters `params`, takes; the others are
++    /// compared with the type of the closure, which is that of the override.
++    fn check_tearoff_shape(&mut self, params: &[EntryParam], args: &Operand, desc: &Operand) {
++        let arity = self.arity_matches(params, desc);
++        let own = self.slot_tuple(args, desc);
++        let none = self.emit(
++            Instruction::ICmp(ICmpOp::Eq, own, Operand::Constant(Constant::Int(0))),
++            Type::I1,
++        );
++        let same = self.emit(Instruction::And(arity, none), Type::I1);
++        let b_ok = self.new_block();
++        let b_other = self.new_block();
++        self.terminate(Terminator::CondBranch {
++            cond: same,
++            then_block: b_ok,
++            else_block: b_other,
++        });
++        self.set_block(b_other);
++        let text = self.entry_text.clone().unwrap_or_default();
++        let call = Instruction::CallRuntime {
++            name: "dartforge_tearoff_check_shape".to_string(),
++            args: self.closure_call(text, args, desc),
++            ret_ty: Type::I8,
+         };
+-        self.ctx.sdk_library
+-            || (0..self.ctx.program.classes.len()).any(|c| {
+-                let c = dartforge_elements::model::ClassId(c as u32);
+-                (c == owner
+-                    || (self.ctx.outline.hierarchy.get(c))
+-                        .is_some_and(|d| d.supertypes.contains_key(&owner)))
+-                    && super::sdk_source::has_own_no_such_method(self.ctx, c)
+-            })
++        let matches = self.emit_call_with_check(call, Type::I8);
++        let matches = self.emit(
++            Instruction::ICmp(ICmpOp::Ne, matches, Operand::Constant(Constant::Int(0))),
++            Type::I1,
++        );
++        let b_refused = self.new_block();
++        self.terminate(Terminator::CondBranch {
++            cond: matches,
++            then_block: b_ok,
++            else_block: b_refused,
++        });
++        self.set_block(b_refused);
++        self.terminate(Terminator::Return(Some(Operand::Constant(Constant::Null))));
++        self.set_block(b_ok);
+     }
+ 
+     /// Records the tear-off entry `symbol` of `fid` (`Module::tearoff_names`):
+     /// the VM's name of the function (`C.` and `C.named` for a constructor)
+     /// and whether it is static.
+     fn note_tearoff(&mut self, symbol: &str, fid: usize) {
+-        use dartforge_elements::model::FunctionKind;
+         let f = &self.ctx.program.functions[fid];
+-        let constructor = f.factory
+-            || matches!(
+-                f.kind,
+-                FunctionKind::Constructor | FunctionKind::SyntheticConstructor
+-            );
++        let constructor = super::closure_names::is_constructor(self.ctx, fid);
+         let name = self.ctx.symbol_name(f.name).to_string();
++        if let Some(name) = super::closure_names::lowered_function(self.ctx, fid) {
++            self.tearoff_names.insert(symbol.to_string(), (name, true));
++            return;
++        }
+         let (name, is_static) = match f.class {
+             Some(c) if constructor => (
+                 format!(
+@@ -1925,29 +1984,25 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 .to_string();
+             let mut e = FnBuilder::new(self.ctx, self.unit_id, symbol_ent.clone(), name, Type::Ref);
+             e.application_of = self.application_of;
++            let by_selector = !exact && self.tearoff_by_selector(fid);
++            e.entry_text = Some(
++                self.tearoff_text(
++                    self.single_implementation(fid)
++                        .filter(|_| !exact)
++                        .unwrap_or(fid),
++                    None,
++                    by_selector,
++                    false,
++                ),
++            );
+             let clo = Operand::Val(e.add_param("closure".to_string(), Type::Ref));
+             let args = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
+             let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
+             e.declare_arc_uniform_return();
+             let env = e.closure_context(clo.clone());
+             let receiver = e.emit(Instruction::EnvGet { env, index: 0 }, Type::Ref);
+-            if !exact && self.tearoff_by_selector(fid) {
+-                // The receiver's `noSuchMethod` takes no part in a call of the
+-                // tear-off that does not match: the closure's throws, as in the VM.
+-                if self.receiver_may_answer_no_such_method(fid) {
+-                    e.emit_call_with_check(
+-                        Instruction::CallRuntime {
+-                            name: "dartforge_tearoff_check_shape".to_string(),
+-                            args: vec![
+-                                (clo.clone(), Type::Ref),
+-                                (args.clone(), Type::Ptr),
+-                                (desc.clone(), Type::Ptr),
+-                            ],
+-                            ret_ty: Type::Void,
+-                        },
+-                        Type::Void,
+-                    );
+-                }
++            if by_selector {
++                e.check_tearoff_shape(&infos, &args, &desc);
+                 // The tear-off is that of the implementation that the dispatch chooses
+                 // (as in the VM): the arguments are checked by its
+                 // parameters, and the omitted optional ones get its
+@@ -2243,6 +2298,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 .symbol_name(self.ctx.program.functions[fid].name)
+                 .to_string();
+             let mut e = FnBuilder::new(self.ctx, self.unit_id, symbol_ent.clone(), name, Type::Ref);
++            e.entry_text = Some(self.tearoff_text(fid, None, false, true));
+             let clo = Operand::Val(e.add_param("closure".to_string(), Type::Ref));
+             let args = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
+             let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
+@@ -2342,6 +2398,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 .symbol_name(self.ctx.program.functions[fid].name)
+                 .to_string();
+             let mut e = FnBuilder::new(self.ctx, self.unit_id, symbol_ent.clone(), name, Type::Ref);
++            e.entry_text = Some(self.tearoff_text(fid, concrete, false, true));
+             let clo = Operand::Val(e.add_param("closure".to_string(), Type::Ref));
+             let args = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
+             let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
+@@ -2536,15 +2593,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         let target = self.constructor_tearoff_target(fid, concrete);
+         let symbol_ent = format!("{target}$tear{}", self.alias_suffix(alias));
+         let name = self.alias_tearoff_name(alias, self.ctx.program.functions[fid].name);
+-        self.tearoff_names.insert(symbol_ent.clone(), (name, true));
++        self.tearoff_names
++            .insert(symbol_ent.clone(), (name.clone(), true));
+         if !self.done_entries.contains(&symbol_ent) {
+             self.done_entries.insert(symbol_ent.clone());
+             let infos = self.function_params(fid);
+-            let name = self
++            let readable = self
+                 .ctx
+                 .symbol_name(self.ctx.program.functions[fid].name)
+                 .to_string();
+-            let mut e = FnBuilder::new(self.ctx, self.unit_id, symbol_ent.clone(), name, Type::Ref);
++            let mut e = FnBuilder::new(
++                self.ctx,
++                self.unit_id,
++                symbol_ent.clone(),
++                readable,
++                Type::Ref,
++            );
++            // Its signature is the type of the closure.
++            e.entry_text = Some(name);
+             e.add_param("closure".to_string(), Type::Ref);
+             let a = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
+             let d = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
+@@ -2679,6 +2745,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 .symbol_name(self.ctx.program.functions[fid].name)
+                 .to_string();
+             let mut e = FnBuilder::new(self.ctx, self.unit_id, symbol_ent.clone(), name, Type::Ref);
++            e.entry_text = Some(self.tearoff_text(fid, concrete, false, false));
+             e.add_param("closure".to_string(), Type::Ref);
+             let args = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
+             let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
+diff --git a/crates/emit_native/src/lower/deferred.rs b/crates/emit_native/src/lower/deferred.rs
+index c78ce531e4fdc3f1811eb12f4820f70df89a16fc..edf4b347c1e3a9289b7a823e144d7d9458c1bc24 100644
+--- a/crates/emit_native/src/lower/deferred.rs
++++ b/crates/emit_native/src/lower/deferred.rs
+@@ -182,6 +182,9 @@ impl FnBuilder<'_, '_> {
+                 "loadLibrary".to_string(),
+                 Type::Ref,
+             );
++            // The function that the compiler of the VM makes for the prefix.
++            let text = format!("_#loadLibrary_{}", self.ctx.symbol_name(p));
++            e.entry_text = Some(text);
+             e.add_param("closure".to_string(), Type::Ref);
+             let args = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
+             let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
+diff --git a/crates/emit_native/src/lower/direct_functions.rs b/crates/emit_native/src/lower/direct_functions.rs
+index 40658fa16eba4b4b180221c98c4e9d6f53445ff5..21d9cd7246030f39f34675d8e80006fba59cfc93 100644
+--- a/crates/emit_native/src/lower/direct_functions.rs
++++ b/crates/emit_native/src/lower/direct_functions.rs
+@@ -185,7 +185,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         let base = format!(
+             "{}${}",
+             self.func.symbol,
+-            super::sanitize_symbol(self.ctx.symbol_name(name.sym))
++            crate::hir::local_name_part(self.ctx.symbol_name(name.sym))
+         );
+         let mut symbol = base.clone();
+         let mut k = 1;
+@@ -290,6 +290,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         }
+         b.function_type_params = self.function_type_params.clone();
+         b.local_params = self.local_params.clone();
++        b.local_param_starts = self.local_param_starts.clone();
+         b.this_extension = self.this_extension;
+         b.this_ext_type = self.this_ext_type;
+         b.member_class = self.member_class;
+diff --git a/crates/emit_native/src/lower/extension_types.rs b/crates/emit_native/src/lower/extension_types.rs
+index d3312a575a04187b7f6aa898c0afc9717ed13183..19aa7998ed80c810dee25580cba62f7fcbed351f 100644
+--- a/crates/emit_native/src/lower/extension_types.rs
++++ b/crates/emit_native/src/lower/extension_types.rs
+@@ -352,25 +352,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             crate::context::escape_str(&self.ctx.library_name(class.library)),
+             crate::context::escape_str(self.ctx.symbol_name(class.name))
+         );
+-        // The compiler of the VM lowers the constructors to top-level functions.
+         let name = match alias {
+             Some(td) => {
+                 symbol_ent.push_str(&self.alias_suffix(td));
+                 self.alias_tearoff_name(td, name_str)
+             }
+-            None => {
+-                let name = match self.ctx.symbol_name(name_str) {
+-                    "" => "new",
+-                    name => name,
+-                };
+-                let class = self.ctx.symbol_name(class.name);
+-                format!("{class}|constructor#_#{name}#tearOff")
+-            }
++            None => super::closure_names::lowered_constructor(
++                &super::rti::visible_name(self.ctx, c),
++                self.ctx.symbol_name(name_str),
++            ),
+         };
+         if fixed {
+             symbol_ent.push('i');
+         }
+-        self.tearoff_names.insert(symbol_ent.clone(), (name, true));
++        self.tearoff_names
++            .insert(symbol_ent.clone(), (name.clone(), true));
+         if !self.done_entries.contains(&symbol_ent) {
+             self.done_entries.insert(symbol_ent.clone());
+             let rep = class
+@@ -388,6 +384,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 "new".to_string(),
+                 Type::Ref,
+             );
++            e.entry_text = Some(match alias {
++                Some(_) => name,
++                None => self.primary_constructor_text(c, name_str, rep_type, fixed),
++            });
+             let closure = Operand::Val(e.add_param("closure".to_string(), Type::Ref));
+             let values = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
+             let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
+diff --git a/crates/emit_native/src/lower/extensions.rs b/crates/emit_native/src/lower/extensions.rs
+index 115c037f38a46cc37ba0707b6068c075203461d4..a85291160d18c664b46e84058183e2e1ba42f8e2 100644
+--- a/crates/emit_native/src/lower/extensions.rs
++++ b/crates/emit_native/src/lower/extensions.rs
+@@ -199,6 +199,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 .symbol_name(self.ctx.program.functions[fid].name)
+                 .to_string();
+             let mut e = FnBuilder::new(self.ctx, self.unit_id, symbol_ent.clone(), name, Type::Ref);
++            e.entry_text = Some(self.tearoff_text(fid, None, false, false));
+             let clo = Operand::Val(e.add_param("closure".to_string(), Type::Ref));
+             let args = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
+             let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
+diff --git a/crates/emit_native/src/lower/fn_builder.rs b/crates/emit_native/src/lower/fn_builder.rs
+index 8adff2443597ed547231b3b68c065473e3c34117..e696b25523dd587a369b9118aad27a2cfac0b9d3 100644
+--- a/crates/emit_native/src/lower/fn_builder.rs
++++ b/crates/emit_native/src/lower/fn_builder.rs
+@@ -275,6 +275,8 @@ pub struct FnBuilder<'a, 'c> {
+     /// position in the tuple (`M<i>`), after those of their creators
+     /// (`closures.rs`, `lower_closure`). The innermost comes last.
+     pub local_params: Vec<(SymbolId, dartforge_types::table::TypeParamId, usize)>,
++    /// Where the type parameters of each of those closures start in the tuple.
++    pub(crate) local_param_starts: Vec<usize>,
+     /// The type parameters of the class come in the tuple (a factory of a generic
+     /// class: there is no `this`).
+     pub class_by_tuple: bool,
+@@ -303,6 +305,9 @@ pub struct FnBuilder<'a, 'c> {
+     /// the access code (0 method) — arguments that do not match go to the
+     /// receiver's `noSuchMethod` (`unpack`), as in the VM.
+     pub(crate) nsm_on_mismatch: Option<(Operand, String, i64)>,
++    /// In the uniform entry of a closure: what the error of a call that does not
++    /// match says of the function (`closure_names.rs`).
++    pub(crate) entry_text: Option<String>,
+     /// The type the value of a `return` must have: the declared return type,
+     /// or the future value type of an `async` body (`None`: unknown).
+     pub(crate) return_context: Option<dartforge_types::table::TypeId>,
+@@ -531,6 +536,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             async_state: None,
+             function_type_params: Vec::new(),
+             local_params: Vec::new(),
++            local_param_starts: Vec::new(),
+             class_by_tuple: false,
+             type_tuple: None,
+             concrete_class: None,
+@@ -540,6 +546,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             call_site: None,
+             instantiating: None,
+             nsm_on_mismatch: None,
++            entry_text: None,
+             return_context: None,
+             pending_compound: None,
+             discarded_target: None,
+diff --git a/crates/emit_native/src/lower/mod.rs b/crates/emit_native/src/lower/mod.rs
+index 2dd53e0ddec0b6849e45d575008e3a56e0b0a2ad..daa0619462345971315b06cee16d3458c75e97e2 100644
+--- a/crates/emit_native/src/lower/mod.rs
++++ b/crates/emit_native/src/lower/mod.rs
+@@ -12,6 +12,7 @@ mod byte_data;
+ pub mod calls;
+ pub mod capture;
+ pub mod cascade;
++mod closure_names;
+ pub mod closures;
+ pub mod constants;
+ mod deferred;
+@@ -118,23 +119,27 @@ pub fn generative_constructor(ctx: &Context, fid: usize) -> bool {
+     }
+ }
+ 
+-/// The owner of a member in the symbol: the class, the extension (`ext:<name>`) or
+-/// empty for the top level.
++/// The owner of a member in the symbol: the class, the extension type
++/// (`type:<name>`: its constructors are functions, also in a stack trace), the
++/// extension (`ext:<name>`) or empty for the top level.
+ fn owner_in_symbol(
+     ctx: &Context,
+     class: Option<dartforge_elements::model::ClassId>,
+     ext: Option<dartforge_elements::model::ExtensionId>,
+ ) -> String {
+     if let Some(c) = class {
+-        return ctx
+-            .symbol_name(ctx.program.classes[c.0 as usize].name)
+-            .to_string();
++        let name = ctx.symbol_name(ctx.program.classes[c.0 as usize].name);
++        return if ctx.is_extension_type(c) {
++            format!("type:{name}")
++        } else {
++            name.to_string()
++        };
+     }
+     if let Some(e) = ext {
+         let x = ctx.program.extension(e);
+         return match x.name {
+             Some(n) => format!("ext:{}", ctx.symbol_name(n)),
+-            None => format!("ext:@{}", x.decl.decl.0),
++            None => format!("ext:{}", closure_names::unnamed_extension(ctx, e)),
+         };
+     }
+     String::new()
+diff --git a/crates/emit_native/src/lower/rti.rs b/crates/emit_native/src/lower/rti.rs
+index 6168bc095d6aa7ab179f3e8b1e2b883236b44f47..13c127be45049f74fed58cb8c73ac54b998d7ad4 100644
+--- a/crates/emit_native/src/lower/rti.rs
++++ b/crates/emit_native/src/lower/rti.rs
+@@ -2436,13 +2436,48 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+     /// covariant besides those of `fid`.
+     fn tearoff_recipe(&self, sig: TypeId, fid: usize, extra: &[usize]) -> Recipe {
+         let covariant = self.reified_covariant(fid, extra);
+-        self.tearoff_recipe_with(sig, fid, &covariant)
++        self.tearoff_recipe_with(sig, fid, &covariant, &[])
++    }
++
++    /// The type of the function `fid` as declared, reified like that of its
++    /// tear-off; that of a constructor is generic in the parameters of the class.
++    pub(super) fn tearoff_declared_recipe(&self, fid: usize) -> Option<Recipe> {
++        let sig = self.ctx.outline.functions.get(fid)?.signature;
++        let class = self.ctx.program.functions[fid].class;
++        Some(
++            match class.filter(|_| super::closure_names::is_constructor(self.ctx, fid)) {
++                Some(c) => {
++                    let params = &self.ctx.outline.classes[c.0 as usize].type_params;
++                    self.tearoff_recipe_with(sig, fid, &[], params)
++                }
++                None => self.tearoff_recipe(sig, fid, &[]),
++            },
++        )
++    }
++
++    /// The type of the primary constructor of the extension type `c`, of
++    /// representation `rep`: `<P…>(rep) => rep`.
++    pub(super) fn primary_constructor_recipe(&self, c: ClassId, rep: TypeId) -> Recipe {
++        let params = self.ctx.outline.classes[c.0 as usize].type_params.to_vec();
++        let mut linked_set = params.clone();
++        let subst = HashMap::new();
++        let mut r = Recipe {
++            text: format!("F<{}", params.len()),
++            variables: false,
++        };
++        self.write_bounds(&params, &mut linked_set, &subst, &mut r);
++        r.text.push(';');
++        self.write_type(rep, &mut linked_set, &subst, &mut r);
++        r.text.push_str(";1;");
++        self.write_type(rep, &mut linked_set, &subst, &mut r);
++        r.text.push_str(";>");
++        r
+     }
+ 
+     /// The recipe of the function type `t`, that of a tear-off of `fid` (whose
+     /// type parameters or those of its class it may have instantiated).
+     pub(super) fn tearoff_type_recipe(&self, t: TypeId, fid: usize) -> Recipe {
+-        self.tearoff_recipe_with(t, fid, &[])
++        self.tearoff_recipe_with(t, fid, &[], &[])
+     }
+ 
+     /// The parameters of `fid` whose reified type is `Object?`.
+@@ -2460,8 +2495,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+     /// The recipe of the function type `sig` of a tear-off of `fid`, with
+     /// `Object?` in the parameters `covariant`. The named parameters keep the
+     /// order of the declaration, as in the VM, where that of any other function
+-    /// type is alphabetical: `=` before them tells the runtime.
+-    fn tearoff_recipe_with(&self, sig: TypeId, fid: usize, covariant: &[usize]) -> Recipe {
++    /// type is alphabetical: `=` before them tells the runtime. `class`: type
++    /// parameters to bind besides those of `sig`, none of which it has itself.
++    fn tearoff_recipe_with(
++        &self,
++        sig: TypeId,
++        fid: usize,
++        covariant: &[usize],
++        class: &[TypeParamId],
++    ) -> Recipe {
+         let T::Function {
+             type_params,
+             ret,
+@@ -2493,11 +2535,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         named.sort_by_key(|n| named_index(n.0));
+         let alphabetical = named.is_sorted_by_key(|n| self.ctx.symbol_name(n.0))
+             || named.iter().any(|n| named_index(n.0).is_none());
+-        if covariant.is_empty() && alphabetical {
++        if covariant.is_empty() && alphabetical && class.is_empty() {
+             return self.type_recipe(sig);
+         }
+         let top = self.type_recipe(self.ctx.core.object_nullable).text;
+-        let mut linked_set: Vec<TypeParamId> = type_params.to_vec();
++        let mut linked_set: Vec<TypeParamId> = [class, &type_params[..]].concat();
++        let type_params = linked_set.clone();
+         let subst = HashMap::new();
+         let mut r = Recipe {
+             text: format!("F<{}", type_params.len()),
+@@ -2739,9 +2782,12 @@ pub fn register_universe(ctx: &Context, module: &mut Module) {
+         // The `Type` object created in the runtime has no ClassElement of the
+         // program. The RTI knows its type, but the nominal tests of the source
+         // use the separate table of `dartforge_is_subclass`.
+-        if let Some(ty) = core_class(ctx, "Type").and_then(|c| ctx.class_id_of(c)) {
+-            module.subtyping_edges.push((TYPE_CLASS as u32, ty));
+-            if ty != TYPE_CLASS as u32 {
++        // The source tests also the private class (`_receiver is _Type`).
++        for name in ["Type", "_Type"] {
++            if let Some(ty) = core_class(ctx, name).and_then(|c| ctx.class_id_of(c))
++                && ty != TYPE_CLASS as u32
++            {
++                module.subtyping_edges.push((TYPE_CLASS as u32, ty));
+                 module.pruning_class_ids.insert(TYPE_CLASS as u32);
+             }
+         }
+diff --git a/crates/emit_native/src/optimize/arc/vectors.rs b/crates/emit_native/src/optimize/arc/vectors.rs
+index 30477fb8196f99c1d0753e0a4237eb122d5dfcc9..c78d826e2797f3c655debe81a45f8c91c9c0a6f6 100644
+--- a/crates/emit_native/src/optimize/arc/vectors.rs
++++ b/crates/emit_native/src/optimize/arc/vectors.rs
+@@ -47,8 +47,9 @@ pub(super) fn tuple_read(
+ /// runtime only reads the declared vector and descriptor, borrowing the `Ref`
+ /// arguments for the duration of the call, like a forwarding adapter. The
+ /// name may carry the scope or Owned-thunk prefix of a later preparation. The
+-/// check of a torn-off method's call (`dartforge_tearoff_check_shape(closure,
+-/// args, desc)`) reads them the same way.
++/// check of a torn-off method's call and the error of a closure's call that does not
++/// match (`dartforge_tearoff_check_shape` and `dartforge_nsm_closure`, both of
++/// `(closure, text, args, desc)`) read them the same way.
+ pub(super) fn mismatch_forward(
+     inst: &Instruction,
+     roles: &HashMap<ValueId, DartEntryVector>,
+@@ -64,13 +65,15 @@ pub(super) fn mismatch_forward(
+         Operand::Val(v) => roles.get(v).copied(),
+         _ => None,
+     };
+-    let shape = base == "dartforge_tearoff_check_shape"
+-        && matches!(args.as_slice(),
+-            [(closure, Type::Ref), (a, Type::Ptr), (d, Type::Ptr)]
+-                if role(closure).is_none()
++    let closure_call = matches!(
++        base,
++        "dartforge_tearoff_check_shape" | "dartforge_nsm_closure"
++    ) && matches!(args.as_slice(),
++            [(closure, Type::Ref), (text, Type::Ref), (a, Type::Ptr), (d, Type::Ptr)]
++                if role(closure).is_none() && role(text).is_none()
+                     && role(a) == Some(DartEntryVector::Arguments)
+                     && role(d) == Some(DartEntryVector::Descriptor));
+-    shape
++    closure_call
+         || base == "dartforge_nsm_mismatch"
+             && matches!(args.as_slice(),
+             [(recv, Type::Ref), (text, Type::Ref), (code, Type::I64), (a, Type::Ptr), (d, Type::Ptr)]
+@@ -686,6 +689,23 @@ mod tests {
+             &call("dartforge_forward_nsm", 1, 2, 0),
+             &roles
+         ));
++        for name in ["dartforge_nsm_closure", "dartforge_tearoff_check_shape"] {
++            let call = |closure: u32, text: u32, args: u32, desc: u32| Instruction::CallRuntime {
++                name: name.into(),
++                args: vec![
++                    (Operand::Val(ValueId(closure)), Type::Ref),
++                    (Operand::Val(ValueId(text)), Type::Ref),
++                    (Operand::Val(ValueId(args)), Type::Ptr),
++                    (Operand::Val(ValueId(desc)), Type::Ptr),
++                ],
++                ret_ty: Type::Void,
++            };
++            assert!(mismatch_forward(&call(0, 3, 1, 2), &roles));
++            // Swapped roles, or a vector as the closure or as the text.
++            assert!(!mismatch_forward(&call(0, 3, 2, 1), &roles));
++            assert!(!mismatch_forward(&call(1, 3, 1, 2), &roles));
++            assert!(!mismatch_forward(&call(0, 2, 1, 2), &roles));
++        }
+         let store = |args: u32, desc: u32, tuple: u32| Instruction::CallRuntime {
+             name: "dartforge_args_set_tuple".into(),
+             args: vec![
+diff --git a/crates/emit_native/src/pruning.rs b/crates/emit_native/src/pruning.rs
+index 74cf2128214c9581fc40b3b12a3ed87c5a3d5cd7..c27274d77a3b7d7e037223501fd33c3cb490e2f2 100644
+--- a/crates/emit_native/src/pruning.rs
++++ b/crates/emit_native/src/pruning.rs
+@@ -979,6 +979,19 @@ fn class_citation_text(cited: &[i64]) -> String {
+     s
+ }
+ 
++/// The [`Summary::recipes`] text of the constant text `t`, one that may be a
++/// recipe: itself for a function type, whose signature the native calls need
++/// too, and its citations for any other. The text of a closure entry
++/// (`lower/closure_names.rs`) has a function type inside, but only describes the
++/// closure in a message.
++fn recipe_text(t: &str) -> Option<String> {
++    if t.contains("F<") && !t.contains(['\t', '\n', '\r']) {
++        return Some(t.to_string());
++    }
++    let cited = crate::lower::rti::class_citations(t);
++    (!cited.is_empty()).then(|| class_citation_text(&cited))
++}
++
+ /// The summary of a module from its IR (§3.3). `module` is the prefix
+ /// of the local names; `externals` are the tables that the module cites, but does not
+ /// define (the production SDK, with `with_tables_at_link`): `(cid,
+@@ -1046,20 +1059,10 @@ pub fn summarize(ir: &str, module: &str, externals: &[ModuleTable]) -> Summary {
+                 && let Some(d) = selector_descriptor(rest)
+             {
+                 descriptors.insert(n, d);
+-            } else if (rest.contains("F\\3C") || rest.contains("F<"))
+-                && let Some(t) = constant_text(l)
+-                && t.contains("F<")
++            } else if let Some(t) = constant_text(l)
++                && let Some(t) = recipe_text(t.trim_end_matches('\0'))
+             {
+-                // `F<` in the IR: `F\3C` in the private strings
+-                // (`emit_string_constants`), `F<` in the static objects.
+-                recipes.push((n, t.trim_end_matches('\0').to_string()));
+-            } else if let Some(t) = constant_text(l) {
+-                // Any other text that may be a recipe: only the classes it
+-                // cites, which the RTI table keeps (`prune_rti_table`).
+-                let cited = crate::lower::rti::class_citations(&t);
+-                if !cited.is_empty() {
+-                    recipes.push((n, class_citation_text(&cited)));
+-                }
++                recipes.push((n, t));
+             }
+         }
+     }
+@@ -2303,7 +2306,7 @@ fn hir_summary_body(m: &crate::hir::Module) -> Summary {
+                 match inst {
+                     // The RTI recipes with a function type (§3.14).
+                     Instruction::Const(Constant::String(t)) if t.contains("F<") => {
+-                        recipes.push(t.clone())
++                        recipes.extend(recipe_text(t))
+                     }
+                     Instruction::AllocObject { class_id, .. }
+                         if m.closed_class_tables.is_some() =>
+@@ -2365,7 +2368,7 @@ fn hir_summary_body(m: &crate::hir::Module) -> Summary {
+                 crate::optimize::operands::operands(inst, &mut |o| match o {
+                     Operand::Constant(Constant::Function(s)) => functions.push(s.clone()),
+                     Operand::Constant(Constant::String(t)) if t.contains("F<") => {
+-                        recipes.push(t.clone())
++                        recipes.extend(recipe_text(t))
+                     }
+                     _ => {}
+                 });
+@@ -3181,6 +3184,19 @@ mod ffi_tests {
+         assert_eq!(texts, vec!["C1057"]);
+         assert_eq!(r.names[r.recipes[0].0 as usize], "df.s.95c");
+     }
++
++    /// The text of a closure entry, with a tab and one line for each
++    /// implementation, is kept as its citations, and the summary can be read back.
++    #[test]
++    fn closure_entry_texts_go_to_summary_as_citations() {
++        let ir = "@.str.4 = private unnamed_addr constant [30 x i8] c\"m\\090,0/F<0;C7;0;;>\\0A3\\09n\\090,0/F<0;C9;0;;>\"\n\
++                  define i64 @f() {\n  %a = call i64 @g(ptr @.str.4)\n  ret i64 %a\n}\n";
++        let r = summarize(ir, "m", &[]);
++        assert_eq!(r.recipes.len(), 1);
++        assert_eq!(r.recipes[0].1, "C7 C9");
++        let again = Summary::from_string(&r.to_text()).expect("a summary that can be read");
++        assert_eq!(again.recipes, r.recipes);
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/runtime/effects.tsv b/crates/runtime/effects.tsv
+index 02361c804acd358ffea1163d3cba20c5a2501301..c269bfb033fa64298913f52fc6d8a59aedf41504 100644
+--- a/crates/runtime/effects.tsv
++++ b/crates/runtime/effects.tsv
+@@ -789,6 +789,7 @@ dartforge_native_WeakReference_setTarget	1	1	0
+ dartforge_no_such_method_error_new	1	1	1
+ dartforge_note_tearoff	0	0	0
+ dartforge_nsm_call	1	1	1
++dartforge_nsm_closure	1	1	1
+ dartforge_nsm_mismatch	1	1	1
+ dartforge_null_check_error_new	1	1	1
+ dartforge_object_fields	0	0	0
+diff --git a/crates/runtime/ownership.tsv b/crates/runtime/ownership.tsv
+index 0fd61bb86c9513be8daa3992eb93d428a894cf27..878f3431d28d10e7707e303f9453bd66f3ff4880 100644
+--- a/crates/runtime/ownership.tsv
++++ b/crates/runtime/ownership.tsv
+@@ -96,7 +96,8 @@ dartforge_arc_socket_recvfrom_owned_v1	ref:borrow	ref:owned	0	1	pending-dart
+ dartforge_value_class	ref:borrow	i64:scalar	0	0	normal
+ dartforge_arc_closure_context_v1	ref:borrow	ref:borrow(0)	0	0	normal
+ dartforge_nsm_call	-	void:scalar	0	1	pending-dart
+-dartforge_tearoff_check_shape	ref:borrow,ptr:native,ptr:native	void:scalar	0	1	pending-dart
++dartforge_nsm_closure	ref:borrow,ref:borrow,ptr:native,ptr:native	void:scalar	0	1	pending-dart
++dartforge_tearoff_check_shape	ref:borrow,ref:borrow,ptr:native,ptr:native	u8:scalar	0	1	pending-dart
+ dartforge_string_check_room	i64:scalar,i64:scalar	void:scalar	0	1	pending-dart
+ dartforge_rti_recipe	ref:borrow	i64:scalar	0	0	normal
+ dartforge_arc_register_return_owned_v1	i64:native,i64:scalar	i64:scalar	0	0	normal
+diff --git a/crates/runtime/src/closures.rs b/crates/runtime/src/closures.rs
+index 289358ea3ce6c25bf7cd3db0db988ed06e7de52c..203680a7cebb6d88b837448989dce588f9985294 100644
+--- a/crates/runtime/src/closures.rs
++++ b/crates/runtime/src/closures.rs
+@@ -109,9 +109,8 @@ pub extern "C" fn dartforge_cell_get_ref(handle: i64) -> i64 {
+ }
+ 
+ /// The address of a closure's uniform entry (the code written in it). A value
+-/// that is not a closure (null, or another object called as a function) leaves a
+-/// pending `NoSuchMethodError` and returns 0, which the call site replaces with
+-/// the `@df_clo_invalido` entry.
++/// that is not a closure (null, or another object called as a function) gives the
++/// entry of its `call`, or the one of a missing selector.
+ #[unsafe(no_mangle)]
+ pub extern "C" fn dartforge_closure_entry(handle: i64) -> i64 {
+     let code = HEAP.with(|heap| heap.borrow().closure(handle).map(|c| c.code));
+@@ -119,20 +118,127 @@ pub extern "C" fn dartforge_closure_entry(handle: i64) -> i64 {
+     // the class table has the same convention (receiver, args, desc).
+     code.or_else(|| class_method(dartforge_value_class(handle), name_hash("c:call")).map(|f| f as i64))
+         .unwrap_or_else(|| {
+-            // Another object without `call`: its `noSuchMethod` receives the
+-            // `Invocation` of `call`, as in the VM (the entry of a missing
+-            // selector).
+-            if handle != 0 {
+-                MISSING_SELECTOR.with(|s| *s.borrow_mut() = "c:call".to_string());
+-                return dartforge_nsm_selector as usize as i64;
+-            }
+-            dartforge_nsm_call();
+-            0
++            // Another object without `call`, or null: its `noSuchMethod`
++            // receives the `Invocation` of `call`, as in the VM (the entry of a
++            // missing selector).
++            MISSING_SELECTOR.with(|s| *s.borrow_mut() = "c:call".to_string());
++            dartforge_nsm_selector as usize as i64
+         })
+ }
+ 
+-/// Throws the `NoSuchMethodError` of a function-value call that does not match
+-/// (a value that is not a function, or wrong arity/names).
++thread_local! {
++    /// What a closure entry says of itself when asked ([`closure_text_of`]).
++    static ENTRY_TEXT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
++}
++
++/// The texts of the closure entries that refused a call, by code: `toString` of
++/// the error reads the signature after the call ended, maybe in another isolate.
++fn refused_entries() -> &'static std::sync::RwLock<HashMap<i64, String>> {
++    static T: std::sync::OnceLock<std::sync::RwLock<HashMap<i64, String>>> = std::sync::OnceLock::new();
++    T.get_or_init(Default::default)
++}
++
++/// The closure that `closure` instantiates (`f<int>`), or itself.
++fn uninstantiated(closure: i64) -> i64 {
++    HEAP.with(|h| {
++        let h = h.borrow();
++        let mut closure = closure;
++        while let Some((inner, _)) = h.closure(closure).and_then(|c| instantiation_parts(&h, &c)) {
++            closure = inner;
++        }
++        closure
++    })
++}
++
++/// The text of the entry of `closure` (`lower/closure_names.rs`): the entry is
++/// called with a descriptor of −1 arguments, which no signature takes, and gives
++/// its text to [`dartforge_nsm_closure`] instead of throwing.
++fn closure_text_of(closure: i64) -> String {
++    let Some(code) = HEAP.with(|h| h.borrow().closure(closure).map(|c| c.code)) else {
++        return String::new();
++    };
++    // The slot of the type arguments is at −1.
++    let (slots, desc) = ([0i64; 2], [-1i64, 0]);
++    let args = slots[1..].as_ptr();
++    ENTRY_TEXT.with(|t| t.borrow_mut().take());
++    with_roots(&[closure], || {
++        #[cfg(not(target_arch = "wasm32"))]
++        dart_r3(code as usize, closure, args as i64, desc.as_ptr() as i64);
++        #[cfg(target_arch = "wasm32")]
++        dart_apply(code as usize, closure, args, desc.as_ptr());
++    });
++    ENTRY_TEXT.with(|t| t.borrow_mut().take()).unwrap_or_default()
++}
++
++/// The name and the declared signature (when it is not the type of the closure)
++/// that the entry text `text` gives for `closure`: the first line, or, in the
++/// tear-off of a method the receiver may override, the line with its class.
++fn entry_text_for(text: &str, closure: i64) -> (String, Option<String>) {
++    let mut lines = text.split('\n');
++    let mut chosen = lines.next().unwrap_or_default();
++    if text.len() > chosen.len() {
++        let receiver = HEAP.with(|h| {
++            let h = h.borrow();
++            let (context, _) = h.closure(closure)?.context;
++            h.object(context)?.get(0).map(|f| f.0)
++        });
++        let class = dartforge_value_class(receiver.unwrap_or(0)).to_string();
++        chosen = lines
++            .filter_map(|l| l.split_once('\t'))
++            .find(|(ids, _)| ids.split(',').any(|id| id == class))
++            .map_or(chosen, |(_, line)| line);
++    }
++    match chosen.split_once('\t') {
++        Some((name, signature)) => (name.to_string(), declared_signature_text(signature)),
++        None => (chosen.to_string(), None),
++    }
++}
++
++/// The signature of the function of `closure` in the message of the error of a
++/// call that did not match, as the VM declares it.
++fn closure_signature(closure: i64) -> String {
++    let closure = uninstantiated(closure);
++    let code = HEAP.with(|h| h.borrow().closure(closure).map_or(0, |c| c.code));
++    let text = refused_entries().read().unwrap_or_else(|e| e.into_inner()).get(&code).cloned();
++    text.and_then(|t| entry_text_for(&t, closure).1).unwrap_or_else(|| type_text_of_value(closure))
++}
++
++/// The call `args`/`desc` of `closure` does not match its signature: its
++/// `noSuchMethod` (that of `Object`) throws the `NoSuchMethodError`, which names
++/// the function as the entry's `text` does. Without a text, the entry is that of
++/// an instantiation, and the function is the one it instantiates.
++///
++/// # Safety
++/// `args` and `desc` are the vector and descriptor of a uniform call (the tuple
++/// slot after the arguments included), or those of [`closure_text_of`].
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dartforge_nsm_closure(closure: i64, text: i64, args: *const i64, desc: *const i64) {
++    let mut text = HEAP.with(|h| h.borrow().text(text).map(|t| t.to_dart_string()).unwrap_or_default());
++    // SAFETY: the call's descriptor.
++    let (npos, n_named) = unsafe { (*desc, *desc.add(1)) };
++    if npos < 0 {
++        ENTRY_TEXT.with(|t| *t.borrow_mut() = Some(text));
++        return;
++    }
++    // SAFETY: the call's vector.
++    let passed = unsafe { std::slice::from_raw_parts(args, (npos + n_named) as usize) }.to_vec();
++    with_roots(&passed, || {
++        with_roots(&[closure], || {
++            let function = uninstantiated(closure);
++            if text.is_empty() {
++                text = closure_text_of(function);
++            }
++            let code = HEAP.with(|h| h.borrow().closure(function).map_or(0, |c| c.code));
++            let (name, _) = entry_text_for(&text, function);
++            refused_entries().write().unwrap_or_else(|e| e.into_inner()).insert(code, text);
++            let name = error_text(&name);
++            // SAFETY: the same vector and descriptor.
++            unsafe { dartforge_nsm_mismatch(closure, name, 0, args, desc) };
++        });
++    });
++}
++
++/// Throws the `NoSuchMethodError` of a function-value call without a function.
+ #[unsafe(no_mangle)]
+ pub extern "C" fn dartforge_nsm_call() {
+     let name = HEAP.with(|heap| heap.borrow_mut().allocate_str("call"));
+@@ -230,7 +336,7 @@ pub extern "C" fn dartforge_native_Function_apply(arguments: i64, names: i64) ->
+         }
+         // The elements in a `Ref` position (the lists are the patch's general
+         // ones; the box, if any, stays alive in the list itself).
+-        let (function, args, name_list) = HEAP.with(|heap| {
++        let (function, mut args, name_list) = HEAP.with(|heap| {
+             let mut heap = heap.borrow_mut();
+             let function = heap.list_get_ref(arguments, 0);
+             // The slot after the arguments is the type tuple's (none).
+@@ -243,17 +349,26 @@ pub extern "C" fn dartforge_native_Function_apply(arguments: i64, names: i64) ->
+                 .collect();
+             (function, args, name_list)
+         });
+-        let mut desc = vec![(count - 1 - named) as i64, named as i64];
+-        for name in name_list {
+-            let Some(name) = name else {
+-                dartforge_nsm_call();
+-                return 0;
+-            };
+-            // The same 64-bit FNV-1a as the descriptor emitted in `lower/closures.rs`.
+-            let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+-                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+-            });
+-            desc.push(hash as i64);
++        let n_pos = count - 1 - named;
++        let mut desc = vec![n_pos as i64, named as i64];
++        let Some(name_list) = name_list.into_iter().collect::<Option<Vec<String>>>() else {
++            dartforge_nsm_call();
++            return 0;
++        };
++        // The named arguments go in the order of their names, as in the
++        // descriptors of the program: an `Invocation` and the text of an error
++        // show it.
++        let mut passed: Vec<(String, i64)> = name_list.into_iter().zip(args[n_pos..].iter().copied()).collect();
++        passed.sort();
++        for (i, (name, value)) in passed.into_iter().enumerate() {
++            args[n_pos + i] = value;
++            let hash = name_hash(&name);
++            // No descriptor of the program may have this name.
++            let known = argument_names().read().unwrap_or_else(|e| e.into_inner()).contains_key(&hash);
++            if !known {
++                argument_names().write().unwrap_or_else(|e| e.into_inner()).insert(hash, name);
++            }
++            desc.push(hash);
+         }
+         with_roots(&args, || {
+             let code = dartforge_closure_entry(function);
+@@ -279,23 +394,18 @@ mod function_apply_tests {
+     use super::*;
+ 
+     extern "C" fn entry(_closure: i64, args: *const i64, desc: *const i64) -> i64 {
+-        // The Dart patch supplies 1 positional and two named ones in the order c,b.
++        // The Dart patch supplies 1 positional and two named ones in the order c,b;
++        // the entry gets them in the order of the names.
+         dartforge_gc_collect();
+         let matches = unsafe {
+             *desc == 1 && *desc.add(1) == 2
+-                && *desc.add(2) == hash("c") && *desc.add(3) == hash("b")
+-                && *args.add(1) == 0 && *args.add(2) == 0
++                && *desc.add(2) == name_hash("b") && *desc.add(3) == name_hash("c")
++                && *args.add(1) == 0 && *args.add(2) == *args
+         };
+         let value_alive = HEAP.with(|heap| heap.borrow().text(unsafe { *args }).is_some_and(|t| t.to_dart_string() == "valor"));
+         i64::from(matches && value_alive)
+     }
+ 
+-    fn hash(name: &str) -> i64 {
+-        name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+-        }) as i64
+-    }
+-
+     #[test]
+     fn function_apply_forwards_named_descriptor_to_uniform_entry() {
+         use crate::heap::Value;
+@@ -313,6 +423,7 @@ mod function_apply_tests {
+                             let l = heap.new_list(crate::layout::cid::LIST, 4, Element::General);
+                             heap.list_set(l, 0, Value::Ref(function));
+                             heap.list_set(l, 1, Value::Ref(value));
++                            heap.list_set(l, 2, Value::Ref(value));
+                             l
+                         });
+                         with_roots(&[arguments], || {
+diff --git a/crates/runtime/src/exceptions.rs b/crates/runtime/src/exceptions.rs
+index 71df2e956e64784f6d4c37c4ccff3d16d4ece0dd..0fd5893f84e642d5446f04fa3e1bea5556c63fdd 100644
+--- a/crates/runtime/src/exceptions.rs
++++ b/crates/runtime/src/exceptions.rs
+@@ -543,17 +543,19 @@ pub extern "C" fn dartforge_no_such_method_error_new(name: i64) -> i64 {
+     allocate_error_with_trace(1012, vec![(name, true)])
+ }
+ 
+-/// The signature lookup is used only in the VM's detailed formatting. For an
+-/// invocation built by `Invocation.method`, the SDK's `toString` follows
+-/// `_toStringPlain` and does not consult this native; null is the "no signature
+-/// found" contract in the other cases.
++/// The signature that the message of a `NoSuchMethodError` gives of a function
++/// that exists: that of a closure. The official AOT compiler, unlike the JIT, keeps
++/// no signature of a method, and its message has none (null).
+ #[unsafe(no_mangle)]
+ pub extern "C" fn dartforge_native_NoSuchMethodError_existingMethodSignature(
+-    _receiver: i64,
++    receiver: i64,
+     _method_name: i64,
+     _invocation_type: i64,
+ ) -> i64 {
+-    0
++    if HEAP.with(|h| h.borrow().closure(receiver).is_none()) {
++        return 0;
++    }
++    error_text(&closure_signature(receiver))
+ }
+ 
+ // Core error getters
+diff --git a/crates/runtime/src/types.rs b/crates/runtime/src/types.rs
+index 41ecd77e756ec42589645d50a1dfa4eacab56cf8..c432d625fd1751792282853ed339963d20b959e8 100644
+--- a/crates/runtime/src/types.rs
++++ b/crates/runtime/src/types.rs
+@@ -959,14 +959,12 @@ impl Universe {
+ 
+     /// The text of a type, like the VM's `Type.toString()`.
+     fn text(&self, t: i64) -> String {
+-        self.text_in(t, &mut Vec::new(), 0)
++        self.text_in(t, &mut TypeNames::default())
+     }
+ 
+-    /// [`Self::text`] under generic function binders: `names` has the name of
+-    /// each bound variable by level, `depth` the number of enclosing generic
+-    /// function types (the VM names the parameters of a nested one
+-    /// `F1Y0`, `F2Y0`…).
+-    fn text_in(&self, t: i64, names: &mut Vec<String>, depth: usize) -> String {
++    /// [`Self::text`] under generic function binders, whose variables are in
++    /// `names`.
++    fn text_in(&self, t: i64, names: &mut TypeNames) -> String {
+         match self.ty(t) {
+             Type::Dynamic => "dynamic".to_string(),
+             Type::Void => "void".to_string(),
+@@ -980,19 +978,19 @@ impl Universe {
+                 if args.is_empty() {
+                     name
+                 } else {
+-                    let a: Vec<String> = args.iter().map(|&x| self.text_in(x, names, depth)).collect();
++                    let a: Vec<String> = args.iter().map(|&x| self.text_in(x, names)).collect();
+                     format!("{name}<{}>", a.join(", "))
+                 }
+             }
+             Type::Nullable(x) => {
+-                let text = self.text_in(*x, names, depth);
++                let text = self.text_in(*x, names);
+                 // `(() => int)?` is not `() => int?`.
+                 match self.ty(*x) {
+                     Type::Function { .. } => format!("({text})?"),
+                     _ => format!("{text}?"),
+                 }
+             }
+-            Type::FutureOr(x) => format!("FutureOr<{}>", self.text_in(*x, names, depth)),
++            Type::FutureOr(x) => format!("FutureOr<{}>", self.text_in(*x, names)),
+             Type::Function {
+                 ret,
+                 pos,
+@@ -1001,23 +999,22 @@ impl Universe {
+                 generics,
+                 bounds,
+             } => {
+-                let level = names.len();
+-                let inner = if *generics > 0 { depth + 1 } else { depth };
++                let level = names.bound.len();
+                 for i in 0..*generics {
+-                    names.push(if depth == 0 { format!("Y{i}") } else { format!("F{depth}Y{i}") });
++                    let name = TypeNames::numbered('F', names.outer + level, 'Y', i);
++                    names.bound.push(name);
+                 }
+-                let depth = inner;
+                 let mut part_list: Vec<String> =
+-                    pos[..*n_required].iter().map(|&x| self.text_in(x, names, depth)).collect();
++                    pos[..*n_required].iter().map(|&x| self.text_in(x, names)).collect();
+                 if pos.len() > *n_required {
+-                    let o: Vec<String> = pos[*n_required..].iter().map(|&x| self.text_in(x, names, depth)).collect();
++                    let o: Vec<String> = pos[*n_required..].iter().map(|&x| self.text_in(x, names)).collect();
+                     part_list.push(format!("[{}]", o.join(", ")));
+                 }
+                 if !named.is_empty() {
+                     let n: Vec<String> = named
+                         .iter()
+                         .map(|(m, x, r)| {
+-                            format!("{}{} {m}", if *r { "required " } else { "" }, self.text_in(*x, names, depth))
++                            format!("{}{} {m}", if *r { "required " } else { "" }, self.text_in(*x, names))
+                         })
+                         .collect();
+                     part_list.push(format!("{{{}}}", n.join(", ")));
+@@ -1026,10 +1023,10 @@ impl Universe {
+                     // Like the VM: `<Y0, Y1 extends num>(Y0) => Y1`.
+                     let v: Vec<String> = (0..*generics)
+                         .map(|i| {
+-                            let name = names[level + i].clone();
++                            let name = names.bound[level + i].clone();
+                             match bounds.get(i) {
+                                 Some(&b) if !self.is_top(b) => {
+-                                    format!("{name} extends {}", self.text_in(b, names, depth))
++                                    format!("{name} extends {}", self.text_in(b, names))
+                                 }
+                                 _ => name,
+                             }
+@@ -1039,32 +1036,68 @@ impl Universe {
+                 } else {
+                     String::new()
+                 };
+-                let r = format!("{g}({}) => {}", part_list.join(", "), self.text_in(*ret, names, depth));
+-                names.truncate(level);
++                let r = format!("{g}({}) => {}", part_list.join(", "), self.text_in(*ret, names));
++                names.bound.truncate(level);
+                 r
+             }
+             Type::Record { pos, named } => {
+-                let mut part_list: Vec<String> = pos.iter().map(|&x| self.text_in(x, names, depth)).collect();
++                let mut part_list: Vec<String> = pos.iter().map(|&x| self.text_in(x, names)).collect();
+                 if !named.is_empty() {
+                     let n: Vec<String> = named
+                         .iter()
+-                        .map(|(m, x)| format!("{} {m}", self.text_in(*x, names, depth)))
++                        .map(|(m, x)| format!("{} {m}", self.text_in(*x, names)))
+                         .collect();
+                     part_list.push(format!("{{{}}}", n.join(", ")));
+                 }
+                 format!("({})", part_list.join(", "))
+             }
+-            Type::Enabled(i) => names.get(*i).cloned().unwrap_or_else(|| format!("Y{i}")),
+-            Type::ClassParam(i) => format!("P{i}"),
+-            Type::FunctionParam(i) => format!("M{i}"),
++            Type::Enabled(i) => names.bound.get(*i).cloned().unwrap_or_else(|| format!("Y{i}")),
++            Type::ClassParam(i) => TypeNames::numbered('C', names.class_base, 'X', *i),
++            Type::FunctionParam(i) => {
++                let start = names.starts.iter().copied().filter(|s| s <= i).max().unwrap_or(0);
++                TypeNames::numbered('F', start, 'Y', i - start)
++            }
+             Type::Tuple(a) => {
+-                let v: Vec<String> = a.iter().map(|&x| self.text_in(x, names, depth)).collect();
++                let v: Vec<String> = a.iter().map(|&x| self.text_in(x, names)).collect();
+                 format!("<{}>", v.join(", "))
+             }
+         }
+     }
+ }
+ 
++/// The names of the type parameters in the text of a type, as the VM writes
++/// them: `X0`, `X1`… those of a class and `Y0`, `Y1`… those of a function, with
++/// the number of type parameters before them (`C1X0`, `F2Y0`) when there are any:
++/// those of the superclasses and those of the enclosing functions.
++#[derive(Default)]
++struct TypeNames {
++    /// The variables of the generic function types around the current type.
++    bound: Vec<String>,
++    /// The type parameters of the functions around the whole type.
++    outer: usize,
++    /// Where the parameters of each of those functions start (`M<i>`).
++    starts: Vec<usize>,
++    /// The type arguments of the superclass that the class does not repeat (`P<i>`).
++    class_base: usize,
++}
++
++impl TypeNames {
++    fn numbered(owner: char, base: usize, letter: char, i: usize) -> String {
++        if base == 0 { format!("{letter}{i}") } else { format!("{owner}{base}{letter}{i}") }
++    }
++}
++
++/// The text of the signature of a function as declared, from the `text` the
++/// compiler wrote (`lower/closure_names.rs`): `<class base>,<outer>,<start>…/<recipe>`.
++fn declared_signature_text(text: &str) -> Option<String> {
++    let (numbers, recipe) = text.split_once('/')?;
++    let mut numbers = numbers.split(',').filter_map(|n| n.parse().ok());
++    let mut names = TypeNames { class_base: numbers.next()?, outer: numbers.next()?, ..TypeNames::default() };
++    names.starts = numbers.collect();
++    let t = units_recipe(recipe.encode_utf16().collect());
++    Some(RTI.with(|u| u.borrow().text_in(t, &mut names)))
++}
++
+ /// Recipe reader (UTF-16 units of the text). The grammar:
+ ///
+ /// ```text
+@@ -2330,14 +2363,21 @@ pub extern "C" fn dartforge_rti_instantiated_type(closure: i64, tuple: i64, ty:
+ 
+ /// The call `args`/`desc` of a uniform entry against the shape of the reified
+ /// type of the closure called (positional and named arguments, and how many type
+-/// arguments): pending `NoSuchMethodError` if it does not match.
++/// arguments): 1 if it matches; otherwise 0 and a pending `NoSuchMethodError`
++/// ([`dartforge_nsm_closure`]).
+ ///
+ /// # Safety
+ /// `args` and `desc` are the vector and descriptor of a uniform call (the
+ /// tuple slot after the arguments included).
+ #[unsafe(no_mangle)]
+-pub unsafe extern "C" fn dartforge_tearoff_check_shape(closure: i64, args: *const i64, desc: *const i64) {
++pub unsafe extern "C" fn dartforge_tearoff_check_shape(closure: i64, text: i64, args: *const i64, desc: *const i64) -> u8 {
+     // SAFETY: the call's descriptor and vector.
++    if unsafe { *desc } < 0 {
++        // SAFETY: the same.
++        unsafe { dartforge_nsm_closure(closure, text, args, desc) };
++        return 0;
++    }
++    // SAFETY: the same.
+     let (npos, passed, tuple) = unsafe {
+         let (npos, n_named) = (*desc as usize, *desc.add(1) as usize);
+         (npos, std::slice::from_raw_parts(desc.add(2), n_named), *args.add(npos + n_named))
+@@ -2359,8 +2399,10 @@ pub unsafe extern "C" fn dartforge_tearoff_check_shape(closure: i64, args: *cons
+             && names.iter().all(|(n, required)| !required || passed.contains(n))
+     });
+     if !matches {
+-        dartforge_nsm_call();
++        // SAFETY: the same.
++        unsafe { dartforge_nsm_closure(closure, text, args, desc) };
+     }
++    u8::from(matches)
+ }
+ 
+ /// `v as T`: pending `TypeError` if `v` is not a `T` (the VM message:
+@@ -2547,6 +2589,29 @@ fn dartforge_type_error_with_message(message: i64) -> i64 {
+     allocate_error_with_trace(1011, vec![(message, true)])
+ }
+ 
++#[cfg(test)]
++mod tests_declared_signatures {
++    use super::*;
++
++    #[test]
++    fn a_type_parameter_has_the_number_of_those_before_it() {
++        std::thread::spawn(|| {
++            // One argument of the superclass and two enclosing functions of one type
++            // parameter each: `<Q>(Q, [N, T]) => M`.
++            let text = declared_signature_text("1,2,0,1/F<1;M0;1;B0,M1,P0;>");
++            assert_eq!(text.as_deref(), Some("<F2Y0>(F2Y0, [F1Y0, C1X0]) => Y0"));
++            let text = declared_signature_text("0,0/F<2;B0;1;P1,B1;>");
++            assert_eq!(text.as_deref(), Some("<Y0, Y1>(X1, [Y1]) => Y0"));
++            // A generic function type inside another one.
++            let text = declared_signature_text("0,0/F<2;V;1;F<1;B2;2;B2,B1;>;>");
++            assert_eq!(text.as_deref(), Some("<Y0, Y1>(<F2Y0>(F2Y0, Y1) => F2Y0) => void"));
++            assert_eq!(declared_signature_text("no signature"), None);
++        })
++        .join()
++        .unwrap();
++    }
++}
++
+ #[cfg(test)]
+ mod tests_list_tuple_types {
+     use super::*;
+diff --git a/crates/runtime/tests/ownership.rs b/crates/runtime/tests/ownership.rs
+index c63e4772f08d41f8cfe4a1b085f9a9702ddfc1f7..7ef6c50b44590a8ba12ca188782e20231f4cfe51 100644
+--- a/crates/runtime/tests/ownership.rs
++++ b/crates/runtime/tests/ownership.rs
+@@ -470,6 +470,7 @@ fn arc_contracts_cover_exports_without_inventing_contracts_for_other_externs() {
+                         | "dartforge_rti_as_with_context"
+                         | "dartforge_is_subclass"
+                         | "dartforge_nsm_call"
++                        | "dartforge_nsm_closure"
+                         | "dartforge_tearoff_check_shape"
+                         | "dartforge_string_check_room"
+                         | "dartforge_unbox_int"

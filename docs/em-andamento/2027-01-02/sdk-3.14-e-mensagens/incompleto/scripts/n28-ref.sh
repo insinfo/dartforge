@@ -1,0 +1,3 @@
+. /Volumes/ssd_dock/MyRustProjects/dartforge/target/tmp-sdk314/env.sh; cd /Volumes/ssd_dock/MyRustProjects/dartforge/target/tmp-sdk314/out/n28
+if [ "$1" = an ]; then $D36/bin/dart --disable-analytics >/dev/null 2>&1; HOME=$PWD/home $D36/bin/dart analyze --format=machine p > an.txt 2>&1; wc -l an.txt; exit; fi
+i=0; for f in p/*.dart; do i=$((i+1)); [ $((i % $2)) = $1 ] || continue; n=$(basename $f .dart); $D36/bin/dart compile kernel $f -o k/$n.dill --packages p/.dart_tool/package_config.json > k/$n.txt 2>&1 && { echo ok > k/$n.v; $D36/bin/dart k/$n.dill >> k/$n.v 2>&1; } || echo refused > k/$n.v; done

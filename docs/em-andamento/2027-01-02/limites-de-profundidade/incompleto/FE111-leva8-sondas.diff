@@ -1,0 +1,343 @@
+diff --git a/sondas/fe111l8/dag16.dart b/sondas/fe111l8/dag16.dart
+new file mode 100644
+index 0000000..19bb6c5
+--- /dev/null
++++ b/sondas/fe111l8/dag16.dart
+@@ -0,0 +1,19 @@
++typedef T0 = int;
++typedef T1 = Map<T0, T0>;
++typedef T2 = Map<T1, T1>;
++typedef T3 = Map<T2, T2>;
++typedef T4 = Map<T3, T3>;
++typedef T5 = Map<T4, T4>;
++typedef T6 = Map<T5, T5>;
++typedef T7 = Map<T6, T6>;
++typedef T8 = Map<T7, T7>;
++typedef T9 = Map<T8, T8>;
++typedef T10 = Map<T9, T9>;
++typedef T11 = Map<T10, T10>;
++typedef T12 = Map<T11, T11>;
++typedef T13 = Map<T12, T12>;
++typedef T14 = Map<T13, T13>;
++typedef T15 = Map<T14, T14>;
++typedef T16 = Map<T15, T15>;
++T16? f() => null;
++void main() { var x = f(); print(x == null); }
+diff --git a/sondas/fe111l8/dag24.dart b/sondas/fe111l8/dag24.dart
+new file mode 100644
+index 0000000..272731c
+--- /dev/null
++++ b/sondas/fe111l8/dag24.dart
+@@ -0,0 +1,27 @@
++typedef T0 = int;
++typedef T1 = Map<T0, T0>;
++typedef T2 = Map<T1, T1>;
++typedef T3 = Map<T2, T2>;
++typedef T4 = Map<T3, T3>;
++typedef T5 = Map<T4, T4>;
++typedef T6 = Map<T5, T5>;
++typedef T7 = Map<T6, T6>;
++typedef T8 = Map<T7, T7>;
++typedef T9 = Map<T8, T8>;
++typedef T10 = Map<T9, T9>;
++typedef T11 = Map<T10, T10>;
++typedef T12 = Map<T11, T11>;
++typedef T13 = Map<T12, T12>;
++typedef T14 = Map<T13, T13>;
++typedef T15 = Map<T14, T14>;
++typedef T16 = Map<T15, T15>;
++typedef T17 = Map<T16, T16>;
++typedef T18 = Map<T17, T17>;
++typedef T19 = Map<T18, T18>;
++typedef T20 = Map<T19, T19>;
++typedef T21 = Map<T20, T20>;
++typedef T22 = Map<T21, T21>;
++typedef T23 = Map<T22, T22>;
++typedef T24 = Map<T23, T23>;
++T24? f() => null;
++void main() { var x = f(); print(x == null); }
+diff --git a/sondas/fe111l8/dag28.dart b/sondas/fe111l8/dag28.dart
+new file mode 100644
+index 0000000..fc2e50c
+--- /dev/null
++++ b/sondas/fe111l8/dag28.dart
+@@ -0,0 +1,31 @@
++typedef T0 = int;
++typedef T1 = Map<T0, T0>;
++typedef T2 = Map<T1, T1>;
++typedef T3 = Map<T2, T2>;
++typedef T4 = Map<T3, T3>;
++typedef T5 = Map<T4, T4>;
++typedef T6 = Map<T5, T5>;
++typedef T7 = Map<T6, T6>;
++typedef T8 = Map<T7, T7>;
++typedef T9 = Map<T8, T8>;
++typedef T10 = Map<T9, T9>;
++typedef T11 = Map<T10, T10>;
++typedef T12 = Map<T11, T11>;
++typedef T13 = Map<T12, T12>;
++typedef T14 = Map<T13, T13>;
++typedef T15 = Map<T14, T14>;
++typedef T16 = Map<T15, T15>;
++typedef T17 = Map<T16, T16>;
++typedef T18 = Map<T17, T17>;
++typedef T19 = Map<T18, T18>;
++typedef T20 = Map<T19, T19>;
++typedef T21 = Map<T20, T20>;
++typedef T22 = Map<T21, T21>;
++typedef T23 = Map<T22, T22>;
++typedef T24 = Map<T23, T23>;
++typedef T25 = Map<T24, T24>;
++typedef T26 = Map<T25, T25>;
++typedef T27 = Map<T26, T26>;
++typedef T28 = Map<T27, T27>;
++T28? f() => null;
++void main() { var x = f(); print(x == null); }
+diff --git a/sondas/fe111l8/it10.dart b/sondas/fe111l8/it10.dart
+new file mode 100644
+index 0000000..9331a4d
+--- /dev/null
++++ b/sondas/fe111l8/it10.dart
+@@ -0,0 +1,13 @@
++class C0 extends Iterable<int> { Iterator<int> get iterator => [1, 2, 3].iterator; }
++class C1 extends C0 {}
++class C2 extends C1 {}
++class C3 extends C2 {}
++class C4 extends C3 {}
++class C5 extends C4 {}
++class C6 extends C5 {}
++class C7 extends C6 {}
++class C8 extends C7 {}
++class C9 extends C8 {}
++class C10 extends C9 {}
++class D extends C10 { String join([String s = '']) => 'D' + super.join(s); bool get isEmpty => !super.isEmpty; int get first => super.first + 10; }
++void main() { var d = D(); print(d.join(',')); print(d.isEmpty); print(d.first); }
+diff --git a/sondas/fe111l8/it70.dart b/sondas/fe111l8/it70.dart
+new file mode 100644
+index 0000000..5f51302
+--- /dev/null
++++ b/sondas/fe111l8/it70.dart
+@@ -0,0 +1,73 @@
++class C0 extends Iterable<int> { Iterator<int> get iterator => [1, 2, 3].iterator; }
++class C1 extends C0 {}
++class C2 extends C1 {}
++class C3 extends C2 {}
++class C4 extends C3 {}
++class C5 extends C4 {}
++class C6 extends C5 {}
++class C7 extends C6 {}
++class C8 extends C7 {}
++class C9 extends C8 {}
++class C10 extends C9 {}
++class C11 extends C10 {}
++class C12 extends C11 {}
++class C13 extends C12 {}
++class C14 extends C13 {}
++class C15 extends C14 {}
++class C16 extends C15 {}
++class C17 extends C16 {}
++class C18 extends C17 {}
++class C19 extends C18 {}
++class C20 extends C19 {}
++class C21 extends C20 {}
++class C22 extends C21 {}
++class C23 extends C22 {}
++class C24 extends C23 {}
++class C25 extends C24 {}
++class C26 extends C25 {}
++class C27 extends C26 {}
++class C28 extends C27 {}
++class C29 extends C28 {}
++class C30 extends C29 {}
++class C31 extends C30 {}
++class C32 extends C31 {}
++class C33 extends C32 {}
++class C34 extends C33 {}
++class C35 extends C34 {}
++class C36 extends C35 {}
++class C37 extends C36 {}
++class C38 extends C37 {}
++class C39 extends C38 {}
++class C40 extends C39 {}
++class C41 extends C40 {}
++class C42 extends C41 {}
++class C43 extends C42 {}
++class C44 extends C43 {}
++class C45 extends C44 {}
++class C46 extends C45 {}
++class C47 extends C46 {}
++class C48 extends C47 {}
++class C49 extends C48 {}
++class C50 extends C49 {}
++class C51 extends C50 {}
++class C52 extends C51 {}
++class C53 extends C52 {}
++class C54 extends C53 {}
++class C55 extends C54 {}
++class C56 extends C55 {}
++class C57 extends C56 {}
++class C58 extends C57 {}
++class C59 extends C58 {}
++class C60 extends C59 {}
++class C61 extends C60 {}
++class C62 extends C61 {}
++class C63 extends C62 {}
++class C64 extends C63 {}
++class C65 extends C64 {}
++class C66 extends C65 {}
++class C67 extends C66 {}
++class C68 extends C67 {}
++class C69 extends C68 {}
++class C70 extends C69 {}
++class D extends C70 { String join([String s = '']) => 'D' + super.join(s); bool get isEmpty => !super.isEmpty; int get first => super.first + 10; }
++void main() { var d = D(); print(d.join(',')); print(d.isEmpty); print(d.first); }
+diff --git a/sondas/fe111l8/sup10.dart b/sondas/fe111l8/sup10.dart
+new file mode 100644
+index 0000000..5676be8
+--- /dev/null
++++ b/sondas/fe111l8/sup10.dart
+@@ -0,0 +1,13 @@
++class C0 {}
++class C1 extends C0 {}
++class C2 extends C1 {}
++class C3 extends C2 {}
++class C4 extends C3 {}
++class C5 extends C4 {}
++class C6 extends C5 {}
++class C7 extends C6 {}
++class C8 extends C7 {}
++class C9 extends C8 {}
++class C10 extends C9 {}
++class D extends C10 { String toString() => 'D:' + super.toString(); int get hashCode => super.hashCode & 0; }
++void main() { print(D()); print(D().hashCode); print(D() == D()); }
+diff --git a/sondas/fe111l8/sup70.dart b/sondas/fe111l8/sup70.dart
+new file mode 100644
+index 0000000..637054b
+--- /dev/null
++++ b/sondas/fe111l8/sup70.dart
+@@ -0,0 +1,73 @@
++class C0 {}
++class C1 extends C0 {}
++class C2 extends C1 {}
++class C3 extends C2 {}
++class C4 extends C3 {}
++class C5 extends C4 {}
++class C6 extends C5 {}
++class C7 extends C6 {}
++class C8 extends C7 {}
++class C9 extends C8 {}
++class C10 extends C9 {}
++class C11 extends C10 {}
++class C12 extends C11 {}
++class C13 extends C12 {}
++class C14 extends C13 {}
++class C15 extends C14 {}
++class C16 extends C15 {}
++class C17 extends C16 {}
++class C18 extends C17 {}
++class C19 extends C18 {}
++class C20 extends C19 {}
++class C21 extends C20 {}
++class C22 extends C21 {}
++class C23 extends C22 {}
++class C24 extends C23 {}
++class C25 extends C24 {}
++class C26 extends C25 {}
++class C27 extends C26 {}
++class C28 extends C27 {}
++class C29 extends C28 {}
++class C30 extends C29 {}
++class C31 extends C30 {}
++class C32 extends C31 {}
++class C33 extends C32 {}
++class C34 extends C33 {}
++class C35 extends C34 {}
++class C36 extends C35 {}
++class C37 extends C36 {}
++class C38 extends C37 {}
++class C39 extends C38 {}
++class C40 extends C39 {}
++class C41 extends C40 {}
++class C42 extends C41 {}
++class C43 extends C42 {}
++class C44 extends C43 {}
++class C45 extends C44 {}
++class C46 extends C45 {}
++class C47 extends C46 {}
++class C48 extends C47 {}
++class C49 extends C48 {}
++class C50 extends C49 {}
++class C51 extends C50 {}
++class C52 extends C51 {}
++class C53 extends C52 {}
++class C54 extends C53 {}
++class C55 extends C54 {}
++class C56 extends C55 {}
++class C57 extends C56 {}
++class C58 extends C57 {}
++class C59 extends C58 {}
++class C60 extends C59 {}
++class C61 extends C60 {}
++class C62 extends C61 {}
++class C63 extends C62 {}
++class C64 extends C63 {}
++class C65 extends C64 {}
++class C66 extends C65 {}
++class C67 extends C66 {}
++class C68 extends C67 {}
++class C69 extends C68 {}
++class C70 extends C69 {}
++class D extends C70 { String toString() => 'D:' + super.toString(); int get hashCode => super.hashCode & 0; }
++void main() { print(D()); print(D().hashCode); print(D() == D()); }
+diff --git a/sondas/fe111l8/tb10.dart b/sondas/fe111l8/tb10.dart
+new file mode 100644
+index 0000000..be34022
+--- /dev/null
++++ b/sondas/fe111l8/tb10.dart
+@@ -0,0 +1,8 @@
++class A<T0 extends String, T1 extends T0, T2 extends T1, T3 extends T2, T4 extends T3, T5 extends T4, T6 extends T5, T7 extends T6, T8 extends T7, T9 extends T8, T10 extends T9> {
++  T10 x;
++  A(this.x);
++  int get n => x.length;
++  int? get m => x?.length;
++  void idx() { x[0]; }
++}
++void main() { print(A<String, String, String, String, String, String, String, String, String, String, String>('abc').n); }
+diff --git a/sondas/fe111l8/tb70.dart b/sondas/fe111l8/tb70.dart
+new file mode 100644
+index 0000000..aa85674
+--- /dev/null
++++ b/sondas/fe111l8/tb70.dart
+@@ -0,0 +1,8 @@
++class A<T0 extends String, T1 extends T0, T2 extends T1, T3 extends T2, T4 extends T3, T5 extends T4, T6 extends T5, T7 extends T6, T8 extends T7, T9 extends T8, T10 extends T9, T11 extends T10, T12 extends T11, T13 extends T12, T14 extends T13, T15 extends T14, T16 extends T15, T17 extends T16, T18 extends T17, T19 extends T18, T20 extends T19, T21 extends T20, T22 extends T21, T23 extends T22, T24 extends T23, T25 extends T24, T26 extends T25, T27 extends T26, T28 extends T27, T29 extends T28, T30 extends T29, T31 extends T30, T32 extends T31, T33 extends T32, T34 extends T33, T35 extends T34, T36 extends T35, T37 extends T36, T38 extends T37, T39 extends T38, T40 extends T39, T41 extends T40, T42 extends T41, T43 extends T42, T44 extends T43, T45 extends T44, T46 extends T45, T47 extends T46, T48 extends T47, T49 extends T48, T50 extends T49, T51 extends T50, T52 extends T51, T53 extends T52, T54 extends T53, T55 extends T54, T56 extends T55, T57 extends T56, T58 extends T57, T59 extends T58, T60 extends T59, T61 extends T60, T62 extends T61, T63 extends T62, T64 extends T63, T65 extends T64, T66 extends T65, T67 extends T66, T68 extends T67, T69 extends T68, T70 extends T69> {
++  T70 x;
++  A(this.x);
++  int get n => x.length;
++  int? get m => x?.length;
++  void idx() { x[0]; }
++}
++void main() { print(A<String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String>('abc').n); }
+diff --git a/sondas/fe111l8/tv10.dart b/sondas/fe111l8/tv10.dart
+new file mode 100644
+index 0000000..e364708
+--- /dev/null
++++ b/sondas/fe111l8/tv10.dart
+@@ -0,0 +1,6 @@
++class A<T0 extends void, T1 extends T0, T2 extends T1, T3 extends T2, T4 extends T3, T5 extends T4, T6 extends T5, T7 extends T6, T8 extends T7, T9 extends T8, T10 extends T9> {
++  T10 x;
++  A(this.x);
++  void idx() { x[0]; }
++}
++void main() {}
+diff --git a/sondas/fe111l8/tv20.dart b/sondas/fe111l8/tv20.dart
+new file mode 100644
+index 0000000..53e395f
+--- /dev/null
++++ b/sondas/fe111l8/tv20.dart
+@@ -0,0 +1,6 @@
++class A<T0 extends void, T1 extends T0, T2 extends T1, T3 extends T2, T4 extends T3, T5 extends T4, T6 extends T5, T7 extends T6, T8 extends T7, T9 extends T8, T10 extends T9, T11 extends T10, T12 extends T11, T13 extends T12, T14 extends T13, T15 extends T14, T16 extends T15, T17 extends T16, T18 extends T17, T19 extends T18, T20 extends T19> {
++  T20 x;
++  A(this.x);
++  void idx() { x[0]; }
++}
++void main() {}

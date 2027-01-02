@@ -1,0 +1,488 @@
+diff --git a/corpus/native/1045_constant_list_read_from_a_table/main.dart b/corpus/native/1045_constant_list_read_from_a_table/main.dart
+new file mode 100644
+index 00000000..8a756371
+--- /dev/null
++++ b/corpus/native/1045_constant_list_read_from_a_table/main.dart
+@@ -0,0 +1,83 @@
++// `k[i]` with `k` a constant list of numbers or `bool`s: the element, or the
++// error of the list, whatever the way its elements were written.
++import 'tables.dart';
++import 'tables.dart' deferred as late_tables;
++
++const ints = <int>[1, -2, 0x10, 9223372036854775807, -9223372036854775808];
++const doubles = <double>[1, -0.0, 2.5, -3, -2.25, 9007199254740992];
++const zero = <double>[-0];
++const large = <double>[18446744073709549568, 9007199254740992];
++const flags = [true, false, true];
++const mixed = [1, 2.5];
++const withNull = <int?>[1, null];
++const spread = <int>[...ints, 4];
++const chosen = <int>[if (enabled) 7, 8];
++const enabled = true;
++const sums = <int>[1 + 1, 2 * 3];
++const List<int> none = [];
++const Object hidden = <int>[5];
++const List<num> wide = <int>[3, 4];
++const strings = ['a', 'b'];
++
++class Box {
++  static const own = <int>[100, 200];
++  static int at(int i) => own[i];
++}
++
++String attempt(Object? Function() f) {
++  try {
++    return '${f()}';
++  } on RangeError catch (e) {
++    return 'RangeError ${e.invalidValue}';
++  } catch (e) {
++    return '${e.runtimeType}';
++  }
++}
++
++int fails() => throw StateError('index');
++
++int calls = 0;
++int counted() {
++  calls++;
++  return 0;
++}
++
++int sum(int count) {
++  var total = 0;
++  for (var i = 0; i < count; i++) {
++    total += Box.own[i & 1] + shared[i % 3];
++  }
++  return total;
++}
++
++int read(List<int> k, int i) => k[i];
++
++Future<void> main() async {
++  for (var i = -1; i <= 6; i++) {
++    print('$i ${attempt(() => ints[i])} ${attempt(() => doubles[i])} '
++        '${attempt(() => flags[i])} ${attempt(() => mixed[i])} '
++        '${attempt(() => withNull[i])} ${attempt(() => spread[i])} '
++        '${attempt(() => chosen[i])} ${attempt(() => sums[i])} '
++        '${attempt(() => none[i])} ${attempt(() => wide[i])} '
++        '${attempt(() => strings[i])} ${attempt(() => Box.at(i))} '
++        '${attempt(() => Tables.reals[i])}');
++  }
++  print('${zero[0]} ${1 / zero[0]} ${1 / doubles[1]} ${large[0]} ${large[1]}');
++  print('${attempt(() => ints[1 << 62])} ${attempt(() => ints[fails()])}');
++  print('${attempt(() => (hidden as List<int>)[0])}');
++  dynamic index = 1;
++  print('${attempt(() => ints[index])}');
++  index = 'x';
++  print('${attempt(() => ints[index])}');
++  print('${sum(0)} ${sum(1000)} ${attempt(() => sum(-5))}');
++  print('${identical(ints, ints)} ${read(ints, 2)} ${ints.length} '
++      '${ints.indexOf(-2)}');
++  print('${doubles[0]} ${doubles[0] is double} ${doubles[3] * 2}');
++
++  print('${attempt(() => late_tables.shared[counted()])} $calls');
++  print('${attempt(() => late_tables.Tables.reals[counted()])} $calls');
++  await late_tables.loadLibrary();
++  print('${attempt(() => late_tables.shared[counted()])} $calls');
++  print('${attempt(() => late_tables.Tables.reals[counted()])} $calls');
++  print('${attempt(() => late_tables.shared[3])}');
++}
+diff --git a/corpus/native/1045_constant_list_read_from_a_table/tables.dart b/corpus/native/1045_constant_list_read_from_a_table/tables.dart
+new file mode 100644
+index 00000000..9ecbda0e
+--- /dev/null
++++ b/corpus/native/1045_constant_list_read_from_a_table/tables.dart
+@@ -0,0 +1,5 @@
++const shared = <int>[10, 20, 30];
++
++class Tables {
++  static const reals = <double>[0.5, 1.5];
++}
+diff --git a/crates/cli/tests/fixtures/reload_constant_lists_v1.dart b/crates/cli/tests/fixtures/reload_constant_lists_v1.dart
+new file mode 100644
+index 00000000..2ed9c0b1
+--- /dev/null
++++ b/crates/cli/tests/fixtures/reload_constant_lists_v1.dart
+@@ -0,0 +1,45 @@
++import 'dart:async';
++
++/// Each version of the program changes the length of these lists.
++const table = <int>[1, 2, 3];
++const ratios = <double>[0.5, 1.5];
++
++int read(int i) => table[i];
++
++/// Leaves the program in the second version.
++int removed(int i) => table[i];
++
++/// What the program keeps from the first generation.
++final kept = <int Function(int)>[read, removed];
++final oldTable = table;
++
++void main() {
++  print('main');
++  Timer.periodic(Duration(milliseconds: 25), (t) => tick());
++}
++
++String attempt(Object? Function() f) {
++  try {
++    return '${f()}';
++  } on RangeError {
++    return 'RangeError';
++  }
++}
++
++/// Calls a function that may have left the program: it may throw, and only has
++/// to come back.
++String callOld(int i) {
++  try {
++    kept.last(i);
++  } catch (e) {
++    // Any error will do.
++  }
++  return 'back';
++}
++
++void tick() {
++  final direct = [for (var i = 0; i < 5; i++) attempt(() => table[i])];
++  final through = [for (var i = 0; i < 5; i++) attempt(() => kept.first(i))];
++  print('v1 $direct $through ${attempt(() => ratios[1])} $oldTable '
++      '${callOld(0)} ${callOld(4)}');
++}
+diff --git a/crates/cli/tests/fixtures/reload_constant_lists_v2.dart b/crates/cli/tests/fixtures/reload_constant_lists_v2.dart
+new file mode 100644
+index 00000000..37f432e8
+--- /dev/null
++++ b/crates/cli/tests/fixtures/reload_constant_lists_v2.dart
+@@ -0,0 +1,42 @@
++import 'dart:async';
++
++/// Each version of the program changes the length of these lists.
++const table = <int>[10, 20, 30, 40, 50];
++const ratios = <double>[2.5];
++
++int read(int i) => table[i];
++
++/// What the program keeps from the first generation.
++final kept = <int Function(int)>[read];
++final oldTable = table;
++
++void main() {
++  print('main');
++  Timer.periodic(Duration(milliseconds: 25), (t) => tick());
++}
++
++String attempt(Object? Function() f) {
++  try {
++    return '${f()}';
++  } on RangeError {
++    return 'RangeError';
++  }
++}
++
++/// Calls a function that may have left the program: it may throw, and only has
++/// to come back.
++String callOld(int i) {
++  try {
++    kept.last(i);
++  } catch (e) {
++    // Any error will do.
++  }
++  return 'back';
++}
++
++void tick() {
++  final direct = [for (var i = 0; i < 5; i++) attempt(() => table[i])];
++  final through = [for (var i = 0; i < 5; i++) attempt(() => kept.first(i))];
++  print('v2 $direct $through ${attempt(() => ratios[1])} $oldTable '
++      '${callOld(0)} ${callOld(4)}');
++}
+diff --git a/crates/cli/tests/fixtures/reload_constant_lists_v3.dart b/crates/cli/tests/fixtures/reload_constant_lists_v3.dart
+new file mode 100644
+index 00000000..f1c61d2d
+--- /dev/null
++++ b/crates/cli/tests/fixtures/reload_constant_lists_v3.dart
+@@ -0,0 +1,42 @@
++import 'dart:async';
++
++/// Each version of the program changes the length of these lists.
++const table = <int>[100];
++const ratios = <double>[3.5, 4.5];
++
++int read(int i) => table[i];
++
++/// What the program keeps from the first generation.
++final kept = <int Function(int)>[read];
++final oldTable = table;
++
++void main() {
++  print('main');
++  Timer.periodic(Duration(milliseconds: 25), (t) => tick());
++}
++
++String attempt(Object? Function() f) {
++  try {
++    return '${f()}';
++  } on RangeError {
++    return 'RangeError';
++  }
++}
++
++/// Calls a function that may have left the program: it may throw, and only has
++/// to come back.
++String callOld(int i) {
++  try {
++    kept.last(i);
++  } catch (e) {
++    // Any error will do.
++  }
++  return 'back';
++}
++
++void tick() {
++  final direct = [for (var i = 0; i < 5; i++) attempt(() => table[i])];
++  final through = [for (var i = 0; i < 5; i++) attempt(() => kept.first(i))];
++  print('v3 $direct $through ${attempt(() => ratios[1])} $oldTable '
++      '${callOld(0)} ${callOld(4)}');
++}
+diff --git a/crates/cli/tests/reload_state.rs b/crates/cli/tests/reload_state.rs
+index f2a89390..a8f56a28 100644
+--- a/crates/cli/tests/reload_state.rs
++++ b/crates/cli/tests/reload_state.rs
+@@ -502,6 +502,20 @@ fn cli_live_records_keep_their_shape() {
+     );
+ }
+ 
++/// A constant list whose length changes: the code reads the list of the new
++/// version, and a function that left the program throws or returns.
++#[test]
++fn cli_constant_lists_change_length() {
++    check_live_versions(
++        "constant_lists",
++        &[
++            "v1 [1, 2, 3, RangeError, RangeError] [1, 2, 3, RangeError, RangeError] 1.5 [1, 2, 3] back back",
++            "v2 [10, 20, 30, 40, 50] [10, 20, 30, 40, 50] RangeError [1, 2, 3] back back",
++            "v3 [100, RangeError, RangeError, RangeError, RangeError] [100, RangeError, RangeError, RangeError, RangeError] 4.5 [1, 2, 3] back back",
++        ],
++    );
++}
++
+ /// Constants already read take the value of the new code, and live enum values
+ /// follow their name: position, fields and, when the value left the program,
+ /// the text the VM gives to it.
+diff --git a/crates/emit_native/src/lower/expressions.rs b/crates/emit_native/src/lower/expressions.rs
+index 27a16f3b..e536e441 100644
+--- a/crates/emit_native/src/lower/expressions.rs
++++ b/crates/emit_native/src/lower/expressions.rs
+@@ -1621,6 +1621,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 index,
+                 null_aware,
+             } => {
++                if !*null_aware
++                    && self.extension_operator(expr_id).is_none()
++                    && let Some(v) = self.read_constant_table(ast, expr_id, *target, *index)
++                {
++                    return v;
++                }
+                 let target_op = self.lower_target(ast, *target);
+                 if *null_aware {
+                     self.branch_if_null(&target_op);
+diff --git a/crates/emit_native/src/lower/literals.rs b/crates/emit_native/src/lower/literals.rs
+index b36780f6..a915920f 100644
+--- a/crates/emit_native/src/lower/literals.rs
++++ b/crates/emit_native/src/lower/literals.rs
+@@ -825,7 +825,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+     /// `e` names a `const` (top-level or static, of this or of another
+     /// unit) whose initializer is a list, set or map literal:
+     /// the unit and the literal.
+-    fn constant_literal(
++    pub(super) fn constant_literal(
+         &self,
+         ast: &ast::Ast,
+         e: ExprId,
+diff --git a/crates/emit_native/src/lower/primitive_const.rs b/crates/emit_native/src/lower/primitive_const.rs
+index a8d17225..a70398b3 100644
+--- a/crates/emit_native/src/lower/primitive_const.rs
++++ b/crates/emit_native/src/lower/primitive_const.rs
+@@ -16,6 +16,10 @@ use dartforge_elements::model::{Element, UnitId, VariableId, VariableRef};
+ use dartforge_frontend::ast::{self, BinaryOp, ExprKind, UnaryOp};
+ use dartforge_types::resolved::{MemberRef, Resolved};
+ 
++/// The largest constant list read from a table: the words are repeated in each
++/// access of the HIR.
++const MAX_TABLE: usize = 1024;
++
+ #[derive(Clone, Copy)]
+ enum Primitive {
+     Int(i64),
+@@ -188,4 +192,119 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             _ => None,
+         }
+     }
++
++    /// The elements of the constant list that `e` names, as the words of a
++    /// module table, when all of them are literals (a number, maybe negated,
++    /// or a `bool`) of representation `repr`.
++    fn constant_words(&self, ast: &ast::Ast, e: ast::ExprId, repr: Type) -> Option<Vec<i64>> {
++        let (unit, literal) = self.constant_literal(ast, e)?;
++        let list = &self.ctx.program.unit(unit).ast;
++        let ExprKind::List { elements, .. } = &list.expr(literal).kind else {
++            return None;
++        };
++        if elements.is_empty() || elements.len() > MAX_TABLE {
++            return None;
++        }
++        elements
++            .iter()
++            .map(|el| {
++                let ast::CollectionElement::Expression(x) = el else {
++                    return None;
++                };
++                let (negative, number) = match &list.expr(*x).kind {
++                    ExprKind::Unary {
++                        op: UnaryOp::Neg,
++                        operand,
++                    } => (true, *operand),
++                    _ => (false, *x),
++                };
++                if !matches!(
++                    list.expr(number).kind,
++                    ExprKind::Int(_) | ExprKind::Double(_) | ExprKind::Bool(_)
++                ) {
++                    return None;
++                }
++                match (repr, self.evaluate_primitive(unit, number, 0)?) {
++                    (Type::I64, Primitive::Int(v)) if negative => Some(v.wrapping_neg()),
++                    (Type::I64, Primitive::Int(v)) => Some(v),
++                    (Type::I1, Primitive::Bool(v)) if !negative => Some(i64::from(v)),
++                    (Type::F64, Primitive::Double(v)) => {
++                        Some((if negative { -v } else { v }).to_bits() as i64)
++                    }
++                    // An integer literal where a `double` is expected. Above
++                    // 2^53 the value may have wrapped, and `-0` is -0.0.
++                    (Type::F64, Primitive::Int(v))
++                        if (i64::from(negative)..1 << 53).contains(&v) =>
++                    {
++                        let v = v as f64;
++                        Some((if negative { -v } else { v }).to_bits() as i64)
++                    }
++                    _ => None,
++                }
++            })
++            .collect()
++    }
++
++    /// `k[index]`, with `k` a constant list of known numbers or `bool`s: the
++    /// bounds test against the number of elements and a load from a table of
++    /// the module. Out of range, the list is read and its `[]` throws.
++    ///
++    /// Not in a reloadable program (the list may be replaced under a running
++    /// frame) nor under ARC (its preparation reads only argument vectors).
++    pub(super) fn read_constant_table(
++        &mut self,
++        ast: &ast::Ast,
++        expr_id: ast::ExprId,
++        target: ast::ExprId,
++        index: ast::ExprId,
++    ) -> Option<Operand> {
++        if self.ctx.reloadable
++            || self.ctx.arc_memory
++            // `p.k` of a deferred prefix throws before the index is evaluated.
++            || self.deferred_access(ast, target).is_some()
++            || self.ctx.get_type(self.unit_id, index) != Some(self.ctx.core.int)
++        {
++            return None;
++        }
++        let repr = self.expression_repr(expr_id)?;
++        let words = self.constant_words(ast, target, repr)?;
++        let length = Operand::Constant(Constant::Int(words.len() as i64));
++        let i = self.lower_expr(ast, index);
++        self.implicit_argument_cast(index, &i);
++        let i = self.coerce(i, Type::I64);
++        let inside = self.emit(Instruction::ICmp(ICmpOp::Ult, i.clone(), length), Type::I1);
++        let fast = self.new_block();
++        let rare = self.new_block();
++        self.terminate(Terminator::CondBranch {
++            cond: inside,
++            then_block: fast,
++            else_block: rare,
++        });
++        self.set_block(rare);
++        let list = self.lower_target(ast, target);
++        self.throw_member(&list, "[]", vec![i.clone()]);
++        self.set_block(fast);
++        let table = self.emit(Instruction::ConstArray(words), Type::Ptr);
++        let word = self.emit(
++            Instruction::LoadIndexed {
++                base: table,
++                index: i,
++            },
++            Type::I64,
++        );
++        Some(match repr {
++            Type::F64 => self.emit(
++                Instruction::Bitcast {
++                    op: word,
++                    to: Type::F64,
++                },
++                Type::F64,
++            ),
++            Type::I1 => self.emit(
++                Instruction::ICmp(ICmpOp::Ne, word, Operand::Constant(Constant::Int(0))),
++                Type::I1,
++            ),
++            _ => word,
++        })
++    }
+ }
+diff --git a/crates/emit_native/src/optimize/inline.rs b/crates/emit_native/src/optimize/inline.rs
+index dbe2a49f..dfa97940 100644
+--- a/crates/emit_native/src/optimize/inline.rs
++++ b/crates/emit_native/src/optimize/inline.rs
+@@ -92,8 +92,17 @@ pub fn copyable_with_policy(f: &Function, policy: Option<InlinePolicy>) -> bool
+         Some(InlinePolicy::Prefer) => BODY_LIMIT * 4,
+         None => BODY_LIMIT,
+     };
+-    size(f) <= limit
+-        && f.blocks.first().is_some_and(|b| b.id.0 == 0)
++    if size(f) > limit {
++        return false;
++    }
++    let tables: HashSet<ValueId> = f
++        .blocks
++        .iter()
++        .flat_map(|b| &b.instructions)
++        .filter(|(_, i, _)| matches!(i, Instruction::ConstArray(_)))
++        .map(|(v, _, _)| *v)
++        .collect();
++    f.blocks.first().is_some_and(|b| b.id.0 == 0)
+         && f.blocks.iter().all(|b| {
+             !matches!(b.terminator, Terminator::Throw(_))
+                 && b.instructions.iter().all(|(_, i, _)| match i {
+@@ -101,8 +110,12 @@ pub fn copyable_with_policy(f: &Function, policy: Option<InlinePolicy>) -> bool
+                     Instruction::Alloca(_) => false,
+                     // The function itself (recursion).
+                     Instruction::CallStatic { symbol, .. } => *symbol != f.symbol,
+-                    // The adapters of the uniform convention read the
+-                    // parameters of their own entry.
++                    // A table of the module; the adapters of the uniform
++                    // convention read the parameters of their own entry.
++                    Instruction::LoadIndexed {
++                        base: Operand::Val(base),
++                        ..
++                    } => tables.contains(base),
+                     Instruction::LoadIndexed { .. } => false,
+                     // The lazy getter of a global or of an enum
+                     // value (writes the value on the first read): copying it
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index a93c74e4..a93346b1 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -132,6 +132,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N234 número comparado por um padrão ia para uma caixa | feito | Desempenho: em `if (v case > 50)`, com `v` do tipo `int` ou `double`, o valor ia para uma caixa e o operador era achado por despacho dinâmico; o teste de tipo de `case int _` e de `case final double w` também usava a caixa. Com os dois lados sem caixa, o padrão compara agora no lugar, com a mesma conta da expressão `v > 50`, e o teste de tipo lê a representação. `num`, `int?`, `Object`, `dynamic` e um parâmetro de tipo continuam no caminho geral. Caso: `corpus/native` 949. |
+ | N235 laço com um `case` que não chama nada do programa | feito | Desempenho: a N232 tirou da versão provada do laço todo `if` com `case`. Sobre um valor `int`, `double` ou `bool`, um padrão de constante do núcleo, de relação, de variável ou de tipo não chama código do programa, e a prova volta a aceitá-lo, com as variáveis do padrão e o `when` na mesma conta. Continuam recusados o `==` de uma constante de classe do programa, o operador de uma extensão, os *getters* de um padrão de objeto e qualquer valor que não seja desses três tipos. Caso: `corpus/native` 948; teste `a_loop_is_proved_by_what_its_names_resolve_to`. |
+ | N171 acesso fora dos limites numa lista de `dart:typed_data` | feito | Desempenho: `xs[i]` com o índice fora, e a escrita numa vista não modificável, só podem lançar, mas o código gerado voltava ao laço depois da chamada que lança. Por isso o LLVM relia da memória os campos e as listas a cada passo. Depois dessa chamada não há mais volta. O erro, o texto e a pilha são os de antes. No WebAssembly nada muda: a lista pode ser do JavaScript. Caso: `corpus/native` 1044. |
++| N171 elemento de uma lista `const` de números | feito | Desempenho: `k[i]`, com `k` uma `const` de topo ou estática escrita só com números ou só com `bool`, chamava o leitor da constante e testava a classe, a forma e o comprimento da lista a cada passo. Agora o índice é comparado com o número de elementos e o valor sai de uma tabela do executável. Continuam no caminho geral: o JIT, em que a recarga troca a lista, o ARC, um prefixo `deferred` e as listas com mais de 1024 elementos ou com contas. Caso: `corpus/native` 1045; teste `cli_constant_lists_change_length`. |
+ | N183 atribuição a setter estático de extensão | feito | Queda em programa válido: em `E.x = v`, com `x` setter estático da extensão `E`, o valor ia ao setter sem a conversão para o tipo do parâmetro, e `E.x += 1` era recusado (`read without a static getter`). A atribuição usa agora o mesmo caminho da feita sem o nome da extensão. Caso: `corpus/js` 822. |
+ | N184 `+` com texto à direita | feito | Queda em programa válido: `a + 'x'` com `a` do tipo `dynamic`, ou de uma classe com o seu `operator +`, era tratado como junção de textos pelo tipo do lado direito, e o programa abortava em `dartforge_string_concat`. Decide o tipo da esquerda. Um valor conhecido lido como `dynamic` (`(1 as dynamic) + 'x'`) também ia ao operador sem a conferência do argumento. Casos: `corpus/native` 324 e 823. |
+ | N185 `for` com padrão tinha uma só variável | feito | Resultado errado sem aviso: em `for (var (i, n) = (0, 3); i < n; i++)`, a closure criada no corpo via a variável da última volta, no comando e em literais de coleção. Cada volta ganha as suas variáveis, como no `for` comum. Caso: `corpus/js` 824. |

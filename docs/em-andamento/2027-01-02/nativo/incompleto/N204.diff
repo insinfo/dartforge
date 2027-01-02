@@ -1,0 +1,384 @@
+diff --git a/corpus/native/899_tests_by_runs_of_classes.dart b/corpus/native/899_tests_by_runs_of_classes.dart
+new file mode 100644
+index 000000000..9d12a326b
+--- /dev/null
++++ b/corpus/native/899_tests_by_runs_of_classes.dart
+@@ -0,0 +1,127 @@
++// In production the test of a class of the program compares the class id with the run
++// of ids of the class and its subclasses: subclasses of subclasses, interfaces, mixins,
++// abstract classes in the middle, null and numbers.
++sealed class Shape { const Shape(); }
++class Circle extends Shape { final double r; const Circle(this.r); }
++sealed class Quad extends Shape { const Quad(); }
++class Rect extends Quad { final double w, h; const Rect(this.w, this.h); }
++class Square extends Rect { const Square(double s) : super(s, s); }
++class Tilted extends Square { final int angle; const Tilted(super.s, this.angle); }
++class Kite extends Quad { final double a, b; const Kite(this.a, this.b); }
++final class Point extends Shape implements Comparable<Point>, Named {
++  const Point();
++  @override
++  int compareTo(Point other) => 0;
++  @override
++  String get name => 'point';
++}
++
++abstract interface class Named { String get name; }
++abstract class Animal implements Named {}
++class Dog extends Animal { @override String get name => 'dog'; }
++abstract class Bird extends Animal { bool get flies => true; }
++class Penguin extends Bird with Swims { @override String get name => 'penguin'; }
++class Eagle extends Bird { @override String get name => 'eagle'; }
++class Zebra extends Animal { @override String get name => 'zebra'; }
++mixin Swims { int get depth => 10; }
++mixin Dives on Animal { int get deep => 20; }
++class Seal extends Dog with Swims, Dives {}
++class Alias = Zebra with Swims;
++class Robot implements Dog { @override String get name => 'robot'; }
++enum Level implements Named { low, high; @override String get name => 'level $index'; }
++class Box<T> { final T value; Box(this.value); }
++class IntBox extends Box<int> { IntBox(super.value); }
++abstract class Unused {}
++// Its subclasses are in more runs than a test compares.
++abstract interface class Marked {}
++class P1 {}
++class Q1 extends P1 implements Marked {}
++class P2 {}
++class Q2 extends P2 implements Marked {}
++class P3 {}
++class Q3 extends P3 implements Marked {}
++class P4 {}
++class Q4 extends P4 implements Marked {}
++extension type View(Circle circle) implements Shape {}
++class Failure implements Exception { final String text; Failure(this.text); }
++class Deep extends Failure { Deep(super.text); }
++
++double area(Shape s) => switch (s) {
++      Circle(:final r) => 3 * r * r,
++      Tilted(:final w, :final angle) => w * angle,
++      Rect(:final w, :final h) => w * h,
++      Kite(:final a, :final b) => a * b / 2,
++      Point() => 0,
++    };
++
++String nullable(Shape? s) => switch (s) {
++      null => 'null', Quad() => 'quad', Circle() || Point() => 'round',
++    };
++
++String first(Object? x) {
++  if (x is Tilted) return 'tilted ${x.angle}';
++  if (x is Square) return 'square ${x.w}';
++  if (x is Rect) return 'rect ${x.h}';
++  if (x is Swims) return 'swims ${x.depth}';
++  if (x is Named) return 'named ${x.name}';
++  if (x is Box<int>) return 'int box ${x.value}';
++  if (x is Box) return 'box ${x.value}';
++  if (x is! Unused) return 'other';
++  return 'unused';
++}
++
++T cast<T>(Object? x) => x as T;
++
++void main() {
++  final shapes = <Shape?>[
++    const Circle(2), const Rect(2, 3), const Square(4), const Tilted(5, 6), const Kite(3, 4),
++    const Point(), null,
++  ];
++  var sum = 0.0;
++  for (var i = 0; i < 30000; i++) {
++    final s = shapes[i % 6]!;
++    sum += area(s);
++  }
++  print(sum);
++  final others = <Object?>[
++    Dog(), Penguin(), Eagle(), Zebra(), Seal(), Alias(), Robot(), Level.low, Box(1), Box('b'),
++    IntBox(3), 1, 1.5, 'text', true, (1, 2), [1], () => 1, #symbol, 1 << 62, Dog,
++  ];
++  for (final x in [...shapes, ...others]) {
++    print([first(x), x is Shape, x is Quad, x is Rect, x is Square, x is Kite, x is Shape?,
++      x is Animal, x is Bird, x is Dog, x is Swims, x is Dives, x is Named, x is Zebra,
++      x is Box, x is Comparable, x is Unused, x is Unused?]);
++  }
++  for (final s in shapes) {
++    print([nullable(s), if (s != null) area(s)]);
++  }
++  for (final x in <Object?>[Square(1), Circle(1), null, 3]) {
++    try {
++      print((x as Rect).h);
++    } on TypeError catch (e) {
++      print('$e'.split('\n').first);
++    }
++    try {
++      print(cast<Quad?>(x) == null);
++    } on TypeError {
++      print('refused');
++    }
++  }
++  final marked = <Object?>[P1(), Q1(), P2(), Q2(), P3(), Q3(), P4(), Q4(), null, 3];
++  print([for (final x in marked) x is Marked]);
++  final Shape seen = View(const Circle(3));
++  print([seen is Circle, seen is Shape, seen is Quad, area(seen), nullable(seen)]);
++  for (final e in <Object>[Deep('deep'), Failure('failure'), StateError('state')]) {
++    try {
++      throw e;
++    } on Deep catch (e) {
++      print('deep ${e.text}');
++    } on Failure catch (e) {
++      print('failure ${e.text}');
++    } on Exception {
++      print('exception');
++    } catch (e) {
++      print('other $e');
++    }
++  }
++}
+diff --git a/crates/emit_native/src/context.rs b/crates/emit_native/src/context.rs
+index f950a1597..3a5dc9ad2 100644
+--- a/crates/emit_native/src/context.rs
++++ b/crates/emit_native/src/context.rs
+@@ -16,6 +16,9 @@ type DispatchKey = (dartforge_elements::model::ClassId, SymbolId);
+ type Implementations = std::sync::Arc<Vec<crate::lower::sdk_source::Implementation>>;
+ /// Implementations annotated with their runtime class identifiers.
+ type ClassImplementations = std::sync::Arc<Vec<(i64, crate::lower::sdk_source::Implementation)>>;
++/// The runs of class ids of `sdk_source::closed_program_runs`; `None` when a test does
++/// not compare runs.
++pub(crate) type ClassRuns = Option<std::sync::Arc<Vec<(i64, i64)>>>;
+ 
+ pub struct Context<'a> {
+     pub program: &'a Program,
+@@ -181,6 +184,9 @@ pub struct Context<'a> {
+             std::sync::Arc<Vec<dartforge_elements::model::ClassId>>,
+         >,
+     >,
++    /// `sdk_source::closed_program_runs`, by class: each test of the class asks.
++    pub class_runs_memo:
++        std::sync::RwLock<std::collections::HashMap<dartforge_elements::model::ClassId, ClassRuns>>,
+     /// Likewise for `sdk_source::implementations_by_class`.
+     pub implementations_by_class_memo:
+         std::sync::RwLock<std::collections::HashMap<DispatchKey, Option<ClassImplementations>>>,
+@@ -461,6 +467,7 @@ impl<'a> Context<'a> {
+             void_value_memo: Default::default(),
+             world: None,
+             subtypes_memo: Default::default(),
++            class_runs_memo: Default::default(),
+             implementations_by_class_memo: Default::default(),
+             primitive_multiply_certificate: Default::default(),
+             // Certified against the reviewed SDK sources (`lower/primitive_multiply.rs`,
+@@ -748,6 +755,9 @@ impl<'a> Context<'a> {
+             }
+         }
+         keys.sort();
++        if self.closed_program {
++            keys = by_hierarchy(program, keys);
++        }
+         // Reload (J03): a class the live generation already numbered keeps its
+         // id; the new ones come after the largest (never that of one that vanished:
+         // an object of it may be alive).
+@@ -1472,6 +1482,51 @@ pub fn entry_main(program: &Program, interner: &Interner) -> Option<usize> {
+     }
+ }
+ 
++/// The classes `keys` (sorted by path) in preorder of the hierarchy: each class
++/// right before its subclasses, so the ids of a class and of all of them are
++/// consecutive and `x is C` compares with the two ends of a run
++/// (`FnBuilder::subclass_test`). The parent of a class is its superclass or,
++/// when that is not in `keys`, the first mixin, interface or `on` (of a mixin)
++/// that is; the classes reached by another way are in another run.
++fn by_hierarchy(
++    program: &Program,
++    keys: Vec<(String, String, usize)>,
++) -> Vec<(String, String, usize)> {
++    let position: std::collections::HashMap<usize, usize> =
++        (keys.iter().enumerate()).map(|(p, k)| (k.2, p)).collect();
++    let mut children: Vec<Vec<usize>> = vec![Vec::new(); keys.len()];
++    let mut roots = Vec::new();
++    for (p, (_, _, i)) in keys.iter().enumerate() {
++        let class = &program.classes[*i];
++        let parent = (class.supertype_class.iter())
++            .chain(&class.mixin_classes)
++            .chain(&class.interface_classes)
++            .chain(&class.on_classes)
++            .find_map(|c| position.get(&(c.0 as usize)))
++            .filter(|&&q| q != p);
++        match parent {
++            Some(&q) => children[q].push(p),
++            None => roots.push(p),
++        }
++    }
++    let mut order = Vec::with_capacity(keys.len());
++    let mut seen = vec![false; keys.len()];
++    // An invalid program may have a cycle, which no root reaches: its classes
++    // come last.
++    for root in roots.into_iter().chain(0..keys.len()) {
++        let mut stack = vec![root];
++        while let Some(p) = stack.pop() {
++            if std::mem::replace(&mut seen[p], true) {
++                continue;
++            }
++            order.push(p);
++            stack.extend(children[p].iter().rev());
++        }
++    }
++    let mut keys: Vec<_> = keys.into_iter().map(Some).collect();
++    order.into_iter().filter_map(|p| keys[p].take()).collect()
++}
++
+ /// See [`Context::mixed_in`].
+ fn mixed_in_classes(
+     program: &Program,
+diff --git a/crates/emit_native/src/lower/sdk_source.rs b/crates/emit_native/src/lower/sdk_source.rs
+index 627187a98..8fba2d891 100644
+--- a/crates/emit_native/src/lower/sdk_source.rs
++++ b/crates/emit_native/src/lower/sdk_source.rs
+@@ -27,7 +27,7 @@
+ use super::fn_builder::FnBuilder;
+ use super::match_cache::Matched;
+ use super::members::{Evaluated, linearization, subclass_of};
+-use crate::context::Context;
++use crate::context::{ClassRuns, Context};
+ use crate::hir::*;
+ use dartforge_diagnostics::Span;
+ use dartforge_elements::model::{ClassId, FunctionKind, LibraryId, UnitId, VariableId};
+@@ -145,6 +145,85 @@ pub fn fixed_subtype_cids(ctx: &Context, cid: ClassId) -> (Vec<i64>, bool) {
+     (fixed, all)
+ }
+ 
++/// The runs of class ids with every object that is a `cid`, when nothing can add
++/// another: a class of the program in a closed program, whose subtypes the
++/// compilation knows. `None` otherwise (a class of the SDK, a program that may be
++/// reloaded), and when they are more than [`MOST_RUNS`]. A run may have in its
++/// middle the ids of abstract classes of the hierarchy, which no object has.
++fn closed_program_runs(ctx: &Context, cid: ClassId) -> ClassRuns {
++    let library = ctx.program.classes[cid.0 as usize].library;
++    if !ctx.closed_program || ctx.program.library(library).is_sdk {
++        return None;
++    }
++    if let Some(runs) = ctx
++        .class_runs_memo
++        .read()
++        .unwrap_or_else(|e| e.into_inner())
++        .get(&cid)
++    {
++        return runs.clone();
++    }
++    let runs = subtype_ids(ctx, cid)
++        .and_then(concrete_runs)
++        .map(std::sync::Arc::new);
++    ctx.class_runs_memo
++        .write()
++        .unwrap_or_else(|e| e.into_inner())
++        .insert(cid, runs.clone());
++    runs
++}
++
++/// The ids of the subtypes of `cid`, each one with whether an object may have it;
++/// `None` when a class with objects has no id. An extension type has neither:
++/// its value is that of the representation.
++fn subtype_ids(ctx: &Context, cid: ClassId) -> Option<Vec<(i64, bool)>> {
++    let mut ids = Vec::new();
++    for &k in ctx.subtypes(cid).iter() {
++        if ctx.is_extension_type(k) {
++            continue;
++        }
++        let class = &ctx.program.classes[k.0 as usize];
++        let concrete = !(class.modifiers.abstract_
++            || class.modifiers.sealed
++            || super::members::is_mixin(ctx, k));
++        match ctx.class_id_of(k) {
++            Some(id) => ids.push((i64::from(id), concrete)),
++            None if concrete => return None,
++            None => {}
++        }
++    }
++    Some(ids)
++}
++
++/// How many runs of class ids a test compares before the bitmap is as good.
++const MOST_RUNS: usize = 3;
++
++/// The runs of `ids` from the first to the last id of an object, each one without an
++/// id of another hierarchy inside; `None` when they are more than [`MOST_RUNS`].
++fn concrete_runs(mut ids: Vec<(i64, bool)>) -> Option<Vec<(i64, i64)>> {
++    ids.sort_unstable();
++    let mut runs: Vec<(i64, i64)> = Vec::new();
++    let mut previous = None;
++    // Every id since the last run ended belongs to the hierarchy.
++    let mut joined = false;
++    for (id, concrete) in ids {
++        joined = joined && previous == Some(id - 1);
++        previous = Some(id);
++        if !concrete {
++            continue;
++        }
++        if joined && let Some((_, high)) = runs.last_mut() {
++            *high = id;
++        } else if runs.len() == MOST_RUNS {
++            return None;
++        } else {
++            runs.push((id, id));
++        }
++        joined = true;
++    }
++    Some(runs)
++}
++
+ /// The maximal runs of consecutive cids of `cids` (sorted), as `(low, high)`.
+ fn cid_ranges(cids: &[i64]) -> Vec<(i64, i64)> {
+     let mut ranges: Vec<(i64, i64)> = Vec::new();
+@@ -173,7 +252,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+     /// the bitmap, which keeps answering for the rest (`ListBase`, the views,
+     /// program classes, and whatever a later generation adds). `null`
+     /// (`NULL`) never takes the fast path: the caller decides it.
++    ///
++    /// In a closed program every subtype of a class of the program is known, and the
++    /// numbering puts a class next to its subclasses (`context.rs`,
++    /// `by_hierarchy`): the test is a comparison with one run of ids, or with a
++    /// few when interfaces and mixins scatter them. Not under ARC, whose field
++    /// analysis reads the test of the bitmap (`optimize/arc/fields`).
+     pub fn subclass_test(&mut self, cls: Operand, c: ClassId, id: u32) -> Operand {
++        if !self.ctx.arc_memory
++            && let Some(runs) = closed_program_runs(self.ctx, c)
++        {
++            return self.cid_in_ranges(cls, &runs);
++        }
+         let (mut fixed, all) = fixed_subtype_cids(self.ctx, c);
+         fixed.retain(|&x| x != i64::from(dartforge_runtime::layout::cid::NULL));
+         let ranges = cid_ranges(&fixed);
+@@ -4584,3 +4674,38 @@ mod helper_tests {
+         assert_eq!(found, listed);
+     }
+ }
++
++#[cfg(test)]
++mod run_tests {
++    use super::{MOST_RUNS, concrete_runs};
++
++    /// Every hierarchy over eight consecutive ids, each one of another class, of an
++    /// abstract class of the hierarchy, or of one with objects.
++    #[test]
++    fn runs_have_every_object_and_nothing_of_another_hierarchy() {
++        for code in 0..3_i64.pow(8) {
++            let kind = |id: i64| code / 3_i64.pow(id as u32) % 3;
++            let ids: Vec<(i64, bool)> = (0..8)
++                .rev()
++                .filter(|&id| kind(id) != 0)
++                .map(|id| (id, kind(id) == 2))
++                .collect();
++            let objects: Vec<i64> = (0..8).filter(|&id| kind(id) == 2).collect();
++            let gaps = objects
++                .windows(2)
++                .filter(|pair| (pair[0]..pair[1]).any(|id| kind(id) == 0))
++                .count();
++            let expected = if objects.is_empty() { 0 } else { gaps + 1 };
++            let Some(runs) = concrete_runs(ids) else {
++                assert!(expected > MOST_RUNS, "{code}");
++                continue;
++            };
++            assert_eq!(runs.len(), expected, "{code}");
++            for id in 0..8 {
++                let inside = runs.iter().any(|&(low, high)| (low..=high).contains(&id));
++                assert!(inside || kind(id) != 2, "{code}: {id} is missing");
++                assert!(!inside || kind(id) != 0, "{code}: {id} is of another class");
++            }
++        }
++    }
++}

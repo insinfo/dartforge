@@ -1,0 +1,2 @@
+import 'dart:html'; import 'dart:svg' as s; import 'dart:collection'; import 'dart:convert'; import 'dart:math'; import 'dart:typed_data'; import 'dart:async'; import 'dart:indexed_db' as d; import 'dart:web_audio'; import 'dart:js_interop'; import 'dart:js_util' as u;
+void main() { dynamic x = document; print(x.foo); print([querySelector('a'), s.SvgElement.tag('a'), HashMap(), SplayTreeMap(), json.encode([1]), Random(), Uint8List(3), Stream.value(1), d.KeyRange.lowerBound(1), AudioContext(), DateTime.now(), RegExp('a'), Uri.parse('a'), u.getProperty(window, 'a')]); }

@@ -1,0 +1,26 @@
+# Predicted before any run (01/01/2027), by reading the code of extnew. Program: compile | dartforge analyze with language 3.6.
+s1_missing: refused | 1 error at super.x        (new language: analyze says nothing, `v313` returns early)
+s2_named_only: refused | refused
+s3_mixin: 1 2 | ok                              (analyze 3.6: errors, UP138)
+s4_type: refused | refused
+s5_generic: 1 2 | 2 errors, UP138
+s6_both: refused | refused
+s7_const: 7 | 1 error, UP138
+s8_implicit: refused | refused
+s9_factory: refused | refused
+d1_duplicate d2_duplicate_new d3_no_unnamed d4_new_of_named d5_const_new(F only) d6_cycle: refused | refused
+c1_alias: 1 2 3 4 | ok
+c2_not_const: refused, only `a` | the same
+c3_same c4_generic: equal elements of a constant set | the same
+c5_generic_alias: 1 2 2 | ok
+c6_bad_argument: refused, both lines | the same
+c7_dynamic: not known by reading: `extension_primary` evaluates the argument and does not test its type
+c8_nullable: not known by reading: `extension_type_named` ignores the `?` of the alias
+c9_places: 1, 2, one, true | ok
+c10_named: 1 2 | ok
+c11_private_new: refused, both | the same
+c12_arguments: refused, three | the same
+c13_parameter: refused, two | the same
+c14_shadowed: equal keys of a constant map | the same
+c15_deferred: refused | not known by reading
+c16_prefix: 1 2 3 | ok

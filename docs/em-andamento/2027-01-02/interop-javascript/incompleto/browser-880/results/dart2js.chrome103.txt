@@ -1,0 +1,2805 @@
+## query_is
+true false true
+END
+## query_as
+true
+TypeError
+END
+## query_switch
+yes
+END
+## query_dynamic
+true
+END
+## query_missing
+NoSuchMethodError
+END
+## query_type
+HtmlElement
+END
+## query_typeEqual
+false true
+END
+## query_typeLiteral
+true false
+END
+## query_text
+button
+button
+[button]
+END
+## query_error
+TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+END
+## query_identity
+true true 1 1 true false
+END
+## query_list
+1 0 true 0
+END
+## query_interface
+true
+END
+## query_generic
+true false true true
+END
+## query_iterate
+no
+END
+## query_here
+true
+END
+## firstNode_is
+true false true
+END
+## firstNode_as
+true
+TypeError
+END
+## firstNode_switch
+yes
+END
+## firstNode_dynamic
+true
+END
+## firstNode_missing
+NoSuchMethodError
+END
+## firstNode_type
+HtmlElement
+END
+## firstNode_typeEqual
+false true
+END
+## firstNode_typeLiteral
+true false
+END
+## firstNode_text
+button
+button
+[button]
+END
+## firstNode_error
+TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+END
+## firstNode_identity
+true true 1 1 true false
+END
+## firstNode_list
+1 0 true 0
+END
+## firstNode_interface
+true
+END
+## firstNode_generic
+true false true true
+END
+## firstNode_iterate
+no
+END
+## firstNode_here
+true
+END
+## nodeList_is
+true false true
+END
+## nodeList_as
+true
+TypeError
+END
+## nodeList_switch
+yes
+END
+## nodeList_dynamic
+c
+END
+## nodeList_missing
+NoSuchMethodError
+END
+## nodeList_type
+CharacterData
+END
+## nodeList_typeEqual
+false true
+END
+## nodeList_typeLiteral
+true false
+END
+## nodeList_text
+c
+c
+[c]
+END
+## nodeList_error
+TypeError: Instance of 'CharacterData': type 'CharacterData' is not a subtype of type 'int'
+END
+## nodeList_identity
+true true 1 1 true false
+END
+## nodeList_list
+1 0 true 0
+END
+## nodeList_interface
+true
+END
+## nodeList_generic
+true false true true
+END
+## nodeList_iterate
+no
+END
+## nodeList_here
+true
+END
+## svg_is
+true false true
+END
+## svg_as
+true
+TypeError
+END
+## svg_switch
+yes
+END
+## svg_dynamic
+1
+END
+## svg_missing
+NoSuchMethodError
+END
+## svg_type
+Element
+END
+## svg_typeEqual
+false true
+END
+## svg_typeLiteral
+true false
+END
+## svg_text
+svg
+svg
+[svg]
+END
+## svg_error
+TypeError: Instance of 'Element': type 'Element' is not a subtype of type 'int'
+END
+## svg_identity
+true true 1 1 true false
+END
+## svg_list
+1 0 true 0
+END
+## svg_interface
+true
+END
+## svg_generic
+true false true true
+END
+## svg_iterate
+no
+END
+## svg_here
+true
+END
+## svgInner_is
+true false true
+END
+## svgInner_as
+true
+TypeError
+END
+## svgInner_switch
+yes
+END
+## svgInner_dynamic
+g
+END
+## svgInner_missing
+NoSuchMethodError
+END
+## svgInner_type
+Element
+END
+## svgInner_typeEqual
+false true
+END
+## svgInner_typeLiteral
+true false
+END
+## svgInner_text
+g
+g
+[g]
+END
+## svgInner_error
+TypeError: Instance of 'Element': type 'Element' is not a subtype of type 'int'
+END
+## svgInner_identity
+true true 1 1 true false
+END
+## svgInner_list
+1 0 true 0
+END
+## svgInner_interface
+true
+END
+## svgInner_generic
+true false true true
+END
+## svgInner_iterate
+no
+END
+## svgInner_here
+true
+END
+## click_is
+true false true
+END
+## click_as
+true
+TypeError
+END
+## click_switch
+yes
+END
+## click_dynamic
+Point(0, 0)
+END
+## click_missing
+NoSuchMethodError
+END
+## click_type
+MouseEvent
+END
+## click_typeEqual
+false true
+END
+## click_typeLiteral
+true false
+END
+## click_text
+Instance of 'MouseEvent'
+Instance of 'MouseEvent'
+[Instance of 'MouseEvent']
+END
+## click_error
+TypeError: Instance of 'MouseEvent': type 'MouseEvent' is not a subtype of type 'int'
+END
+## click_identity
+true true 1 1 true false
+END
+## click_list
+1 0 true 0
+END
+## click_interface
+true
+END
+## click_generic
+true false true true
+END
+## click_iterate
+no
+END
+## click_here
+true
+END
+## target_is
+true false true
+END
+## target_as
+true
+TypeError
+END
+## target_switch
+yes
+END
+## target_dynamic
+d
+END
+## target_missing
+NoSuchMethodError
+END
+## target_type
+HtmlElement
+END
+## target_typeEqual
+false true
+END
+## target_typeLiteral
+true false
+END
+## target_text
+div
+div
+[div]
+END
+## target_error
+TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+END
+## target_identity
+true true 1 1 true false
+END
+## target_list
+1 0 true 0
+END
+## target_interface
+true
+END
+## target_generic
+true false true true
+END
+## target_iterate
+no
+END
+## target_here
+true
+END
+## path_is
+true false true
+END
+## path_as
+true
+TypeError
+END
+## path_switch
+yes
+END
+## path_dynamic
+d
+END
+## path_missing
+NoSuchMethodError
+END
+## path_type
+HtmlElement
+END
+## path_typeEqual
+false true
+END
+## path_typeLiteral
+true false
+END
+## path_text
+div
+div
+[div]
+END
+## path_error
+TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+END
+## path_identity
+true true 1 1 true false
+END
+## path_list
+1 0 true 0
+END
+## path_interface
+true
+END
+## path_generic
+true false true true
+END
+## path_iterate
+no
+END
+## path_here
+true
+END
+## custom_is
+true false true
+END
+## custom_as
+true
+TypeError
+END
+## custom_switch
+yes
+END
+## custom_dynamic
+ERROR Uncaught 
+END
+## custom_missing
+NoSuchMethodError
+END
+## custom_type
+Event
+END
+## custom_typeEqual
+false true
+END
+## custom_typeLiteral
+true false
+END
+## custom_text
+Instance of 'Event'
+Instance of 'Event'
+[Instance of 'Event']
+END
+## custom_error
+TypeError: Instance of 'Event': type 'Event' is not a subtype of type 'int'
+END
+## custom_identity
+true true 1 1 true false
+END
+## custom_list
+1 0 true 0
+END
+## custom_interface
+false
+END
+## custom_generic
+true false true false
+END
+## custom_iterate
+no
+END
+## custom_here
+true
+END
+## on_is
+true false true
+END
+## on_as
+true
+TypeError
+END
+## on_switch
+yes
+END
+## on_dynamic
+ERROR Uncaught 
+END
+## on_missing
+NoSuchMethodError
+END
+## on_type
+Event
+END
+## on_typeEqual
+false true
+END
+## on_typeLiteral
+true false
+END
+## on_text
+Instance of 'Event'
+Instance of 'Event'
+[Instance of 'Event']
+END
+## on_error
+TypeError: Instance of 'Event': type 'Event' is not a subtype of type 'int'
+END
+## on_identity
+true true 1 1 true false
+END
+## on_list
+1 0 true 0
+END
+## on_interface
+false
+END
+## on_generic
+true false true false
+END
+## on_iterate
+no
+END
+## on_here
+true
+END
+## detail_is
+false false true
+END
+## detail_as
+TypeError
+TypeError
+END
+## detail_switch
+wide
+END
+## detail_dynamic
+ERROR Uncaught 
+END
+## detail_missing
+NoSuchMethodError
+END
+## detail_type
+JSObject
+END
+## detail_typeEqual
+false true
+END
+## detail_typeLiteral
+false false
+END
+## detail_text
+[object Blob]
+[object Blob]
+[[object Blob]]
+END
+## detail_error
+TypeError: Instance of 'Blob': type 'UnknownJavaScriptObject' is not a subtype of type 'int'
+END
+## detail_identity
+true true 1 1 true false
+END
+## detail_list
+0 0 true 0
+END
+## detail_interface
+false
+END
+## detail_generic
+false false true false
+END
+## detail_iterate
+no
+END
+## detail_here
+true
+END
+## message_is
+true false true
+END
+## message_as
+true
+TypeError
+END
+## message_switch
+yes
+END
+## message_dynamic
+3
+END
+## message_missing
+NoSuchMethodError
+END
+## message_type
+JavaScriptObject
+END
+## message_typeEqual
+false true
+END
+## message_typeLiteral
+true false
+END
+## message_text
+Instance of 'Blob'
+Instance of 'Blob'
+[Instance of 'Blob']
+END
+## message_error
+TypeError: Instance of 'Blob': type 'JavaScriptObject' is not a subtype of type 'int'
+END
+## message_identity
+true true 1 1 true false
+END
+## message_list
+1 0 true 0
+END
+## message_interface
+false
+END
+## message_generic
+true false true false
+END
+## message_iterate
+no
+END
+## message_here
+true
+END
+## external_is
+true false true
+END
+## external_as
+true
+TypeError
+END
+## external_switch
+yes
+END
+## external_dynamic
+true
+END
+## external_missing
+NoSuchMethodError
+END
+## external_type
+HtmlElement
+END
+## external_typeEqual
+false true
+END
+## external_typeLiteral
+true false
+END
+## external_text
+button
+button
+[button]
+END
+## external_error
+TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+END
+## external_identity
+true true 1 1 true false
+END
+## external_list
+1 0 true 0
+END
+## external_interface
+true
+END
+## external_generic
+true false true true
+END
+## external_iterate
+no
+END
+## external_here
+true
+END
+## externalObject_is
+true false true
+END
+## externalObject_as
+true
+TypeError
+END
+## externalObject_switch
+yes
+END
+## externalObject_dynamic
+true
+END
+## externalObject_missing
+NoSuchMethodError
+END
+## externalObject_type
+HtmlElement
+END
+## externalObject_typeEqual
+false true
+END
+## externalObject_typeLiteral
+true false
+END
+## externalObject_text
+button
+button
+[button]
+END
+## externalObject_error
+TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+END
+## externalObject_identity
+true true 1 1 true false
+END
+## externalObject_list
+1 0 true 0
+END
+## externalObject_interface
+true
+END
+## externalObject_generic
+true false true true
+END
+## externalObject_iterate
+no
+END
+## externalObject_here
+true
+END
+## externalList_is
+true false true
+END
+## externalList_as
+true
+TypeError
+END
+## externalList_switch
+yes
+END
+## externalList_dynamic
+1
+END
+## externalList_missing
+NoSuchMethodError
+END
+## externalList_type
+DomRectList
+END
+## externalList_typeEqual
+false true
+END
+## externalList_typeLiteral
+false false
+END
+## externalList_text
+[Rectangle (8, 8) 584 x 378]
+[Rectangle (8, 8) 584 x 378]
+[[Rectangle (8, 8) 584 x 378]]
+END
+## externalList_error
+TypeError: Instance of 'DomRectList': type 'DomRectList' is not a subtype of type 'int'
+END
+## externalList_identity
+true true 1 1 true false
+END
+## externalList_list
+1 0 true 0
+END
+## externalList_interface
+true
+END
+## externalList_generic
+true false true true
+END
+## externalList_iterate
+1 false
+END
+## externalList_here
+true
+END
+## externalTouch_is
+true false true
+END
+## externalTouch_as
+true
+TypeError
+END
+## externalTouch_switch
+yes
+END
+## externalTouch_dynamic
+0
+END
+## externalTouch_missing
+NoSuchMethodError
+END
+## externalTouch_type
+JavaScriptObject
+END
+## externalTouch_typeEqual
+false true
+END
+## externalTouch_typeLiteral
+true false
+END
+## externalTouch_text
+Instance of 'Range'
+Instance of 'Range'
+[Instance of 'Range']
+END
+## externalTouch_error
+TypeError: Instance of 'Range': type 'JavaScriptObject' is not a subtype of type 'int'
+END
+## externalTouch_identity
+true true 1 1 true false
+END
+## externalTouch_list
+1 0 true 0
+END
+## externalTouch_interface
+false
+END
+## externalTouch_generic
+true false true false
+END
+## externalTouch_iterate
+no
+END
+## externalTouch_here
+true
+END
+## getProperty_is
+true false true
+END
+## getProperty_as
+true
+TypeError
+END
+## getProperty_switch
+yes
+END
+## getProperty_dynamic
+true
+END
+## getProperty_missing
+NoSuchMethodError
+END
+## getProperty_type
+HtmlElement
+END
+## getProperty_typeEqual
+false true
+END
+## getProperty_typeLiteral
+true false
+END
+## getProperty_text
+button
+button
+[button]
+END
+## getProperty_error
+TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+END
+## getProperty_identity
+true true 1 1 true false
+END
+## getProperty_list
+1 0 true 0
+END
+## getProperty_interface
+true
+END
+## getProperty_generic
+true false true true
+END
+## getProperty_iterate
+no
+END
+## getProperty_here
+true
+END
+## dartJs_is
+true false true
+END
+## dartJs_as
+true
+TypeError
+END
+## dartJs_switch
+yes
+END
+## dartJs_dynamic
+true
+END
+## dartJs_missing
+NoSuchMethodError
+END
+## dartJs_type
+HtmlElement
+END
+## dartJs_typeEqual
+false true
+END
+## dartJs_typeLiteral
+true false
+END
+## dartJs_text
+button
+button
+[button]
+END
+## dartJs_error
+TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+END
+## dartJs_identity
+true true 1 1 true false
+END
+## dartJs_list
+1 0 true 0
+END
+## dartJs_interface
+true
+END
+## dartJs_generic
+true false true true
+END
+## dartJs_iterate
+no
+END
+## dartJs_here
+true
+END
+## otherWindow_is
+true false true
+END
+## otherWindow_as
+true
+TypeError
+END
+## otherWindow_switch
+yes
+END
+## otherWindow_dynamic
+false
+END
+## otherWindow_missing
+NoSuchMethodError
+END
+## otherWindow_type
+HtmlElement
+END
+## otherWindow_typeEqual
+false true
+END
+## otherWindow_typeLiteral
+true false
+END
+## otherWindow_text
+button
+button
+[button]
+END
+## otherWindow_error
+TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+END
+## otherWindow_identity
+true true 1 1 true false
+END
+## otherWindow_list
+1 0 true 0
+END
+## otherWindow_interface
+true
+END
+## otherWindow_generic
+true false true true
+END
+## otherWindow_iterate
+no
+END
+## otherWindow_here
+true
+END
+## otherEvent_is
+true false true
+END
+## otherEvent_as
+true
+TypeError
+END
+## otherEvent_switch
+yes
+END
+## otherEvent_dynamic
+0
+END
+## otherEvent_missing
+NoSuchMethodError
+END
+## otherEvent_type
+JavaScriptObject
+END
+## otherEvent_typeEqual
+false true
+END
+## otherEvent_typeLiteral
+true false
+END
+## otherEvent_text
+Instance of 'MouseEvent'
+Instance of 'MouseEvent'
+[Instance of 'MouseEvent']
+END
+## otherEvent_error
+TypeError: Instance of 'MouseEvent': type 'JavaScriptObject' is not a subtype of type 'int'
+END
+## otherEvent_identity
+true true 1 1 true false
+END
+## otherEvent_list
+1 0 true 0
+END
+## otherEvent_interface
+true
+END
+## otherEvent_generic
+true false true true
+END
+## otherEvent_iterate
+no
+END
+## otherEvent_here
+true
+END
+## context_is
+true false true
+END
+## context_as
+true
+TypeError
+END
+## context_switch
+yes
+END
+## context_dynamic
+1
+END
+## context_missing
+NoSuchMethodError
+END
+## context_type
+JavaScriptObject
+END
+## context_typeEqual
+false true
+END
+## context_typeLiteral
+true false
+END
+## context_text
+Instance of 'CanvasRenderingContext2D'
+Instance of 'CanvasRenderingContext2D'
+[Instance of 'CanvasRenderingContext2D']
+END
+## context_error
+TypeError: Instance of 'CanvasRenderingContext2D': type 'JavaScriptObject' is not a subtype of type 'int'
+END
+## context_identity
+true true 1 1 true false
+END
+## context_list
+1 0 true 0
+END
+## context_interface
+false
+END
+## context_generic
+true false true false
+END
+## context_iterate
+no
+END
+## context_here
+true
+END
+## context2D_is
+true false true
+END
+## context2D_as
+true
+TypeError
+END
+## context2D_switch
+yes
+END
+## context2D_dynamic
+1
+END
+## context2D_missing
+NoSuchMethodError
+END
+## context2D_type
+JavaScriptObject
+END
+## context2D_typeEqual
+false true
+END
+## context2D_typeLiteral
+true false
+END
+## context2D_text
+Instance of 'CanvasRenderingContext2D'
+Instance of 'CanvasRenderingContext2D'
+[Instance of 'CanvasRenderingContext2D']
+END
+## context2D_error
+TypeError: Instance of 'CanvasRenderingContext2D': type 'JavaScriptObject' is not a subtype of type 'int'
+END
+## context2D_identity
+true true 1 1 true false
+END
+## context2D_list
+1 0 true 0
+END
+## context2D_interface
+false
+END
+## context2D_generic
+true false true false
+END
+## context2D_iterate
+no
+END
+## context2D_here
+true
+END
+## created_is
+true false true
+END
+## created_as
+true
+TypeError
+END
+## created_switch
+yes
+END
+## created_dynamic
+false
+END
+## created_missing
+NoSuchMethodError
+END
+## created_type
+HtmlElement
+END
+## created_typeEqual
+false true
+END
+## created_typeLiteral
+true false
+END
+## created_text
+button
+button
+[button]
+END
+## created_error
+TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+END
+## created_identity
+true true 1 1 true false
+END
+## created_list
+1 0 true 0
+END
+## created_interface
+true
+END
+## created_generic
+true false true true
+END
+## created_iterate
+no
+END
+## created_here
+true
+END
+## constructed_is
+true false true
+END
+## constructed_as
+true
+TypeError
+END
+## constructed_switch
+yes
+END
+## constructed_dynamic
+
+END
+## constructed_missing
+NoSuchMethodError
+END
+## constructed_type
+Element
+END
+## constructed_typeEqual
+false true
+END
+## constructed_typeLiteral
+true false
+END
+## constructed_text
+div
+div
+[div]
+END
+## constructed_error
+TypeError: Instance of 'Element': type 'Element' is not a subtype of type 'int'
+END
+## constructed_identity
+true true 1 1 true false
+END
+## constructed_list
+1 0 true 0
+END
+## constructed_interface
+true
+END
+## constructed_generic
+true false true true
+END
+## constructed_iterate
+no
+END
+## constructed_here
+true
+END
+## sheet_is
+true false true
+END
+## sheet_as
+true
+TypeError
+END
+## sheet_switch
+yes
+END
+## sheet_dynamic
+1
+END
+## sheet_missing
+NoSuchMethodError
+END
+## sheet_type
+JavaScriptObject
+END
+## sheet_typeEqual
+false true
+END
+## sheet_typeLiteral
+true false
+END
+## sheet_text
+Instance of 'CSSStyleSheet'
+Instance of 'CSSStyleSheet'
+[Instance of 'CSSStyleSheet']
+END
+## sheet_error
+TypeError: Instance of 'CSSStyleSheet': type 'JavaScriptObject' is not a subtype of type 'int'
+END
+## sheet_identity
+true true 1 1 true false
+END
+## sheet_list
+1 0 true 0
+END
+## sheet_interface
+false
+END
+## sheet_generic
+true false true false
+END
+## sheet_iterate
+no
+END
+## sheet_here
+true
+END
+## rule_is
+true false true
+END
+## rule_as
+true
+TypeError
+END
+## rule_switch
+yes
+END
+## rule_dynamic
+a
+END
+## rule_missing
+NoSuchMethodError
+END
+## rule_type
+CssRule
+END
+## rule_typeEqual
+false true
+END
+## rule_typeLiteral
+true false
+END
+## rule_text
+Instance of 'CssRule'
+Instance of 'CssRule'
+[Instance of 'CssRule']
+END
+## rule_error
+TypeError: Instance of 'CssRule': type 'CssRule' is not a subtype of type 'int'
+END
+## rule_identity
+true true 1 1 true false
+END
+## rule_list
+1 0 true 0
+END
+## rule_interface
+false
+END
+## rule_generic
+true false true false
+END
+## rule_iterate
+no
+END
+## rule_here
+true
+END
+## computed_is
+true false true
+END
+## computed_as
+true
+TypeError
+END
+## computed_switch
+yes
+END
+## computed_dynamic
+block
+END
+## computed_missing
+NoSuchMethodError
+END
+## computed_type
+CssStyleDeclaration
+END
+## computed_typeEqual
+false true
+END
+## computed_typeLiteral
+true false
+END
+## computed_text
+Instance of 'CssStyleDeclaration'
+Instance of 'CssStyleDeclaration'
+[Instance of 'CssStyleDeclaration']
+END
+## computed_error
+TypeError: Instance of 'CssStyleDeclaration': type 'CssStyleDeclaration' is not a subtype of type 'int'
+END
+## computed_identity
+true true 1 1 true false
+END
+## computed_list
+1 0 true 0
+END
+## computed_interface
+true
+END
+## computed_generic
+true false true true
+END
+## computed_iterate
+no
+END
+## computed_here
+true
+END
+## rects_is
+true false true
+END
+## rects_as
+true
+TypeError
+END
+## rects_switch
+yes
+END
+## rects_dynamic
+1
+END
+## rects_missing
+NoSuchMethodError
+END
+## rects_type
+DomRectList
+END
+## rects_typeEqual
+false true
+END
+## rects_typeLiteral
+false false
+END
+## rects_text
+[Rectangle (8, 8) 584 x 378]
+[Rectangle (8, 8) 584 x 378]
+[[Rectangle (8, 8) 584 x 378]]
+END
+## rects_error
+TypeError: Instance of 'DomRectList': type 'DomRectList' is not a subtype of type 'int'
+END
+## rects_identity
+true true 1 1 true false
+END
+## rects_list
+1 0 true 0
+END
+## rects_interface
+true
+END
+## rects_generic
+true false true true
+END
+## rects_iterate
+1 false
+END
+## rects_here
+true
+END
+## rect_is
+true false true
+END
+## rect_as
+true
+TypeError
+END
+## rect_switch
+yes
+END
+## rect_dynamic
+true
+END
+## rect_missing
+NoSuchMethodError
+END
+## rect_type
+_DomRect
+END
+## rect_typeEqual
+false true
+END
+## rect_typeLiteral
+false false
+END
+## rect_text
+Rectangle (8, 8) 584 x 378
+Rectangle (8, 8) 584 x 378
+[Rectangle (8, 8) 584 x 378]
+END
+## rect_error
+TypeError: Instance of '_DomRect': type '_DomRect' is not a subtype of type 'int'
+END
+## rect_identity
+true true 1 1 true false
+END
+## rect_list
+1 0 true 0
+END
+## rect_interface
+true
+END
+## rect_generic
+true false true true
+END
+## rect_iterate
+no
+END
+## rect_here
+true
+END
+## window_is
+true false true
+END
+## window_as
+true
+TypeError
+END
+## window_switch
+yes
+END
+## window_dynamic
+false
+END
+## window_missing
+NoSuchMethodError
+END
+## window_type
+JavaScriptObject
+END
+## window_typeEqual
+false true
+END
+## window_typeLiteral
+true false
+END
+## window_text
+Instance of 'Window'
+Instance of 'Window'
+[Instance of 'Window']
+END
+## window_error
+TypeError: Instance of 'Window': type 'JavaScriptObject' is not a subtype of type 'int'
+END
+## window_identity
+true true 1 1 true false
+END
+## window_list
+1 0 true 0
+END
+## window_interface
+true
+END
+## window_generic
+true false true true
+END
+## window_iterate
+no
+END
+## window_here
+true
+END
+## document_is
+true false true
+END
+## document_as
+true
+TypeError
+END
+## document_switch
+yes
+END
+## document_dynamic
+adv
+END
+## document_missing
+NoSuchMethodError
+END
+## document_type
+Node
+END
+## document_typeEqual
+false true
+END
+## document_typeLiteral
+true false
+END
+## document_text
+Instance of 'Node'
+Instance of 'Node'
+[Instance of 'Node']
+END
+## document_error
+TypeError: Instance of 'Node': type 'Node' is not a subtype of type 'int'
+END
+## document_identity
+true true 1 1 true false
+END
+## document_list
+1 0 true 0
+END
+## document_interface
+false
+END
+## document_generic
+true false true false
+END
+## document_iterate
+no
+END
+## document_here
+true
+END
+## fragment_is
+true false true
+END
+## fragment_as
+true
+TypeError
+END
+## fragment_switch
+yes
+END
+## fragment_dynamic
+0
+END
+## fragment_missing
+NoSuchMethodError
+END
+## fragment_type
+Node
+END
+## fragment_typeEqual
+false true
+END
+## fragment_typeLiteral
+true false
+END
+## fragment_text
+Instance of 'Node'
+Instance of 'Node'
+[Instance of 'Node']
+END
+## fragment_error
+TypeError: Instance of 'Node': type 'Node' is not a subtype of type 'int'
+END
+## fragment_identity
+true true 1 1 true false
+END
+## fragment_list
+1 0 true 0
+END
+## fragment_interface
+true
+END
+## fragment_generic
+true false true true
+END
+## fragment_iterate
+no
+END
+## fragment_here
+true
+END
+## fetch_is
+true false true
+END
+## fetch_as
+true
+TypeError
+END
+## fetch_switch
+yes
+END
+## fetch_dynamic
+false
+END
+## fetch_missing
+NoSuchMethodError
+END
+## fetch_type
+JavaScriptObject
+END
+## fetch_typeEqual
+false true
+END
+## fetch_typeLiteral
+true false
+END
+## fetch_text
+Instance of 'Response'
+Instance of 'Response'
+[Instance of 'Response']
+END
+## fetch_error
+TypeError: Instance of 'Response': type 'JavaScriptObject' is not a subtype of type 'int'
+END
+## fetch_identity
+true true 1 1 true false
+END
+## fetch_list
+1 0 true 0
+END
+## fetch_interface
+false
+END
+## fetch_generic
+true false true false
+END
+## fetch_iterate
+no
+END
+## fetch_here
+true
+END
+## mutation_is
+true false true
+END
+## mutation_as
+true
+TypeError
+END
+## mutation_switch
+yes
+END
+## mutation_dynamic
+childList
+END
+## mutation_missing
+NoSuchMethodError
+END
+## mutation_type
+JavaScriptObject
+END
+## mutation_typeEqual
+false true
+END
+## mutation_typeLiteral
+true false
+END
+## mutation_text
+Instance of 'MutationRecord'
+Instance of 'MutationRecord'
+[Instance of 'MutationRecord']
+END
+## mutation_error
+TypeError: Instance of 'MutationRecord': type 'JavaScriptObject' is not a subtype of type 'int'
+END
+## mutation_identity
+true true 1 1 true false
+END
+## mutation_list
+1 0 true 0
+END
+## mutation_interface
+false
+END
+## mutation_generic
+true false true false
+END
+## mutation_iterate
+no
+END
+## mutation_here
+true
+END
+## addedNode_is
+true false true
+END
+## addedNode_as
+true
+TypeError
+END
+## addedNode_switch
+yes
+END
+## addedNode_dynamic
+a
+END
+## addedNode_missing
+NoSuchMethodError
+END
+## addedNode_type
+CharacterData
+END
+## addedNode_typeEqual
+false true
+END
+## addedNode_typeLiteral
+true false
+END
+## addedNode_text
+a
+a
+[a]
+END
+## addedNode_error
+TypeError: Instance of 'CharacterData': type 'CharacterData' is not a subtype of type 'int'
+END
+## addedNode_identity
+true true 1 1 true false
+END
+## addedNode_list
+1 0 true 0
+END
+## addedNode_interface
+true
+END
+## addedNode_generic
+true false true true
+END
+## addedNode_iterate
+no
+END
+## addedNode_here
+true
+END
+## reader_is
+true false true
+END
+## reader_as
+true
+TypeError
+END
+## reader_switch
+yes
+END
+## reader_dynamic
+2
+END
+## reader_missing
+NoSuchMethodError
+END
+## reader_type
+Uint8List
+END
+## reader_typeEqual
+false true
+END
+## reader_typeLiteral
+false false
+END
+## reader_text
+[97, 98]
+[97, 98]
+[[97, 98]]
+END
+## reader_error
+TypeError: Instance of 'NativeUint8List': type 'Uint8List' is not a subtype of type 'int'
+END
+## reader_identity
+true true 1 1 true false
+END
+## reader_list
+1 0 true 0
+END
+## reader_interface
+true
+END
+## reader_generic
+true false true true
+END
+## reader_iterate
+2 false
+END
+## reader_here
+true
+END
+## selection_is
+true false true
+END
+## selection_as
+true
+TypeError
+END
+## selection_switch
+yes
+END
+## selection_dynamic
+0
+END
+## selection_missing
+NoSuchMethodError
+END
+## selection_type
+JavaScriptObject
+END
+## selection_typeEqual
+false true
+END
+## selection_typeLiteral
+true false
+END
+## selection_text
+Instance of 'Selection'
+Instance of 'Selection'
+[Instance of 'Selection']
+END
+## selection_error
+TypeError: Instance of 'Selection': type 'JavaScriptObject' is not a subtype of type 'int'
+END
+## selection_identity
+true true 1 1 true false
+END
+## selection_list
+1 0 true 0
+END
+## selection_interface
+false
+END
+## selection_generic
+true false true false
+END
+## selection_iterate
+no
+END
+## selection_here
+true
+END
+## navigator_is
+true false true
+END
+## navigator_as
+true
+TypeError
+END
+## navigator_switch
+yes
+END
+## navigator_dynamic
+true
+END
+## navigator_missing
+NoSuchMethodError
+END
+## navigator_type
+JavaScriptObject
+END
+## navigator_typeEqual
+false true
+END
+## navigator_typeLiteral
+true false
+END
+## navigator_text
+Instance of 'Navigator'
+Instance of 'Navigator'
+[Instance of 'Navigator']
+END
+## navigator_error
+TypeError: Instance of 'Navigator': type 'JavaScriptObject' is not a subtype of type 'int'
+END
+## navigator_identity
+true true 1 1 true false
+END
+## navigator_list
+1 0 true 0
+END
+## navigator_interface
+true
+END
+## navigator_generic
+true false true true
+END
+## navigator_iterate
+no
+END
+## navigator_here
+true
+END
+## files_is
+true false true
+END
+## files_as
+true
+TypeError
+END
+## files_switch
+yes
+END
+## files_dynamic
+0
+END
+## files_missing
+NoSuchMethodError
+END
+## files_type
+FileList
+END
+## files_typeEqual
+false true
+END
+## files_typeLiteral
+true false
+END
+## files_text
+[]
+[]
+[[]]
+END
+## files_error
+TypeError: Instance of 'FileList': type 'FileList' is not a subtype of type 'int'
+END
+## files_identity
+true true 1 1 true false
+END
+## files_list
+1 0 true 0
+END
+## files_interface
+true
+END
+## files_generic
+true false true true
+END
+## files_iterate
+0 true
+END
+## files_here
+true
+END
+## options_is
+true false true
+END
+## options_as
+true
+TypeError
+END
+## options_switch
+yes
+END
+## options_dynamic
+o
+END
+## options_missing
+NoSuchMethodError
+END
+## options_type
+OptionElement
+END
+## options_typeEqual
+false true
+END
+## options_typeLiteral
+true false
+END
+## options_text
+option
+option
+[option]
+END
+## options_error
+TypeError: Instance of 'OptionElement': type 'OptionElement' is not a subtype of type 'int'
+END
+## options_identity
+true true 1 1 true false
+END
+## options_list
+1 0 true 0
+END
+## options_interface
+true
+END
+## options_generic
+true false true true
+END
+## options_iterate
+no
+END
+## options_here
+true
+END
+## cells_is
+true false true
+END
+## cells_as
+true
+TypeError
+END
+## cells_switch
+yes
+END
+## cells_dynamic
+1
+END
+## cells_missing
+NoSuchMethodError
+END
+## cells_type
+TableCellElement
+END
+## cells_typeEqual
+false true
+END
+## cells_typeLiteral
+true false
+END
+## cells_text
+td
+td
+[td]
+END
+## cells_error
+TypeError: Instance of 'TableCellElement': type 'TableCellElement' is not a subtype of type 'int'
+END
+## cells_identity
+true true 1 1 true false
+END
+## cells_list
+1 0 true 0
+END
+## cells_interface
+true
+END
+## cells_generic
+true false true true
+END
+## cells_iterate
+no
+END
+## cells_here
+true
+END
+## attributes_is
+true false true
+END
+## attributes_as
+true
+TypeError
+END
+## attributes_switch
+yes
+END
+## attributes_dynamic
+b
+END
+## attributes_missing
+NoSuchMethodError
+END
+## attributes_type
+_ElementAttributeMap
+END
+## attributes_typeEqual
+false true
+END
+## attributes_typeLiteral
+false false
+END
+## attributes_text
+{id: b, disabled: }
+{id: b, disabled: }
+[{id: b, disabled: }]
+END
+## attributes_error
+TypeError: Instance of '_ElementAttributeMap': type '_ElementAttributeMap' is not a subtype of type 'int'
+END
+## attributes_identity
+true true 1 1 true false
+END
+## attributes_list
+1 0 true 0
+END
+## attributes_interface
+true
+END
+## attributes_generic
+true false true true
+END
+## attributes_iterate
+no
+END
+## attributes_here
+true
+END
+## byId_is
+true false true
+END
+## byId_as
+true
+TypeError
+END
+## byId_switch
+yes
+END
+## byId_dynamic
+true
+END
+## byId_missing
+NoSuchMethodError
+END
+## byId_type
+HtmlElement
+END
+## byId_typeEqual
+false true
+END
+## byId_typeLiteral
+true false
+END
+## byId_text
+button
+button
+[button]
+END
+## byId_error
+TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+END
+## byId_identity
+true true 1 1 true false
+END
+## byId_list
+1 0 true 0
+END
+## byId_interface
+true
+END
+## byId_generic
+true false true true
+END
+## byId_iterate
+no
+END
+## byId_here
+true
+END
+## active_is
+true false true
+END
+## active_as
+true
+TypeError
+END
+## active_switch
+yes
+END
+## active_dynamic
+box
+END
+## active_missing
+NoSuchMethodError
+END
+## active_type
+HtmlElement
+END
+## active_typeEqual
+false true
+END
+## active_typeLiteral
+true false
+END
+## active_text
+div
+div
+[div]
+END
+## active_error
+TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+END
+## active_identity
+true true 1 1 true false
+END
+## active_list
+1 0 true 0
+END
+## active_interface
+true
+END
+## active_generic
+true false true true
+END
+## active_iterate
+no
+END
+## active_here
+true
+END
+## parent_is
+true false true
+END
+## parent_as
+true
+TypeError
+END
+## parent_switch
+yes
+END
+## parent_dynamic
+1
+END
+## parent_missing
+NoSuchMethodError
+END
+## parent_type
+Element
+END
+## parent_typeEqual
+false true
+END
+## parent_typeLiteral
+true false
+END
+## parent_text
+svg
+svg
+[svg]
+END
+## parent_error
+TypeError: Instance of 'Element': type 'Element' is not a subtype of type 'int'
+END
+## parent_identity
+true true 1 1 true false
+END
+## parent_list
+1 0 true 0
+END
+## parent_interface
+true
+END
+## parent_generic
+true false true true
+END
+## parent_iterate
+no
+END
+## parent_here
+true
+END
+## track_is
+true false true
+END
+## track_as
+true
+TypeError
+END
+## track_switch
+yes
+END
+## track_dynamic
+x
+END
+## track_missing
+NoSuchMethodError
+END
+## track_type
+Event
+END
+## track_typeEqual
+false true
+END
+## track_typeLiteral
+true false
+END
+## track_text
+Instance of 'Event'
+Instance of 'Event'
+[Instance of 'Event']
+END
+## track_error
+TypeError: Instance of 'Event': type 'Event' is not a subtype of type 'int'
+END
+## track_identity
+true true 1 1 true false
+END
+## track_list
+1 0 true 0
+END
+## track_interface
+false
+END
+## track_generic
+true false true false
+END
+## track_iterate
+no
+END
+## track_here
+true
+END
+## imageData_is
+true false true
+END
+## imageData_as
+true
+TypeError
+END
+## imageData_switch
+yes
+END
+## imageData_dynamic
+1
+END
+## imageData_missing
+NoSuchMethodError
+END
+## imageData_type
+ImageData
+END
+## imageData_typeEqual
+false true
+END
+## imageData_typeLiteral
+true false
+END
+## imageData_text
+Instance of 'ImageData'
+Instance of 'ImageData'
+[Instance of 'ImageData']
+END
+## imageData_error
+TypeError: Instance of 'ImageData': type 'ImageData' is not a subtype of type 'int'
+END
+## imageData_identity
+true true 1 1 true false
+END
+## imageData_list
+1 0 true 0
+END
+## imageData_interface
+false
+END
+## imageData_generic
+true false true false
+END
+## imageData_iterate
+no
+END
+## imageData_here
+true
+END
+## messageImage_is
+true false true
+END
+## messageImage_as
+true
+TypeError
+END
+## messageImage_switch
+yes
+END
+## messageImage_dynamic
+
+END
+## messageImage_missing
+NoSuchMethodError
+END
+## messageImage_type
+JavaScriptObject
+END
+## messageImage_typeEqual
+false true
+END
+## messageImage_typeLiteral
+true false
+END
+## messageImage_text
+Instance of 'Blob'
+Instance of 'Blob'
+[Instance of 'Blob']
+END
+## messageImage_error
+TypeError: Instance of 'Blob': type 'JavaScriptObject' is not a subtype of type 'int'
+END
+## messageImage_identity
+true true 1 1 true false
+END
+## messageImage_list
+1 0 true 0
+END
+## messageImage_interface
+false
+END
+## messageImage_generic
+true false true false
+END
+## messageImage_iterate
+no
+END
+## messageImage_here
+true
+END
+## formData_is
+true false true
+END
+## formData_as
+true
+TypeError
+END
+## formData_switch
+yes
+END
+## formData_dynamic
+true
+END
+## formData_missing
+NoSuchMethodError
+END
+## formData_type
+JavaScriptObject
+END
+## formData_typeEqual
+false true
+END
+## formData_typeLiteral
+true false
+END
+## formData_text
+Instance of 'FormData'
+Instance of 'FormData'
+[Instance of 'FormData']
+END
+## formData_error
+TypeError: Instance of 'FormData': type 'JavaScriptObject' is not a subtype of type 'int'
+END
+## formData_identity
+true true 1 1 true false
+END
+## formData_list
+1 0 true 0
+END
+## formData_interface
+false
+END
+## formData_generic
+true false true false
+END
+## formData_iterate
+no
+END
+## formData_here
+true
+END
+## promise_is
+true false true
+END
+## promise_as
+true
+TypeError
+END
+## promise_switch
+yes
+END
+## promise_dynamic
+true
+END
+## promise_missing
+NoSuchMethodError
+END
+## promise_type
+JavaScriptObject
+END
+## promise_typeEqual
+false true
+END
+## promise_typeLiteral
+true false
+END
+## promise_text
+Instance of 'CacheStorage'
+Instance of 'CacheStorage'
+[Instance of 'CacheStorage']
+END
+## promise_error
+TypeError: Instance of 'CacheStorage': type 'JavaScriptObject' is not a subtype of type 'int'
+END
+## promise_identity
+true true 1 1 true false
+END
+## promise_list
+1 0 true 0
+END
+## promise_interface
+false
+END
+## promise_generic
+true false true false
+END
+## promise_iterate
+no
+END
+## promise_here
+true
+END
+## callbackArgument_is
+true false true
+END
+## callbackArgument_as
+true
+TypeError
+END
+## callbackArgument_switch
+yes
+END
+## callbackArgument_dynamic
+d
+END
+## callbackArgument_missing
+NoSuchMethodError
+END
+## callbackArgument_type
+HtmlElement
+END
+## callbackArgument_typeEqual
+false true
+END
+## callbackArgument_typeLiteral
+true false
+END
+## callbackArgument_text
+div
+div
+[div]
+END
+## callbackArgument_error
+TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+END
+## callbackArgument_identity
+true true 1 1 true false
+END
+## callbackArgument_list
+1 0 true 0
+END
+## callbackArgument_interface
+true
+END
+## callbackArgument_generic
+true false true true
+END
+## callbackArgument_iterate
+no
+END
+## callbackArgument_here
+true
+END
+## animationFrame_is
+true false true
+END
+## animationFrame_as
+true
+TypeError
+END
+## animationFrame_switch
+yes
+END
+## animationFrame_dynamic
+HTML
+END
+## animationFrame_missing
+NoSuchMethodError
+END
+## animationFrame_type
+HtmlElement
+END
+## animationFrame_typeEqual
+false true
+END
+## animationFrame_typeLiteral
+true false
+END
+## animationFrame_text
+html
+html
+[html]
+END
+## animationFrame_error
+TypeError: Instance of 'HtmlElement': type 'HtmlElement' is not a subtype of type 'int'
+END
+## animationFrame_identity
+true true 1 1 true false
+END
+## animationFrame_list
+1 0 true 0
+END
+## animationFrame_interface
+true
+END
+## animationFrame_generic
+true false true true
+END
+## animationFrame_iterate
+no
+END
+## animationFrame_here
+true
+END
+## implementation_is
+true false true
+END
+## implementation_as
+true
+TypeError
+END
+## implementation_switch
+yes
+END
+## implementation_dynamic
+true
+END
+## implementation_missing
+NoSuchMethodError
+END
+## implementation_type
+JavaScriptObject
+END
+## implementation_typeEqual
+false true
+END
+## implementation_typeLiteral
+true false
+END
+## implementation_text
+Instance of 'DOMImplementation'
+Instance of 'DOMImplementation'
+[Instance of 'DOMImplementation']
+END
+## implementation_error
+TypeError: Instance of 'DOMImplementation': type 'JavaScriptObject' is not a subtype of type 'int'
+END
+## implementation_identity
+true true 1 1 true false
+END
+## implementation_list
+1 0 true 0
+END
+## implementation_interface
+false
+END
+## implementation_generic
+true false true false
+END
+## implementation_iterate
+no
+END
+## implementation_here
+true
+END
+## performance_is
+true false true
+END
+## performance_as
+true
+TypeError
+END
+## performance_switch
+yes
+END
+## performance_dynamic
+true
+END
+## performance_missing
+NoSuchMethodError
+END
+## performance_type
+JavaScriptObject
+END
+## performance_typeEqual
+false true
+END
+## performance_typeLiteral
+true false
+END
+## performance_text
+Instance of 'Performance'
+Instance of 'Performance'
+[Instance of 'Performance']
+END
+## performance_error
+TypeError: Instance of 'Performance': type 'JavaScriptObject' is not a subtype of type 'int'
+END
+## performance_identity
+true true 1 1 true false
+END
+## performance_list
+1 0 true 0
+END
+## performance_interface
+true
+END
+## performance_generic
+true false true true
+END
+## performance_iterate
+no
+END
+## performance_here
+true
+END
+## storage_is
+true false true
+END
+## storage_as
+true
+TypeError
+END
+## storage_switch
+yes
+END
+## storage_dynamic
+0
+END
+## storage_missing
+NoSuchMethodError
+END
+## storage_type
+Storage
+END
+## storage_typeEqual
+false true
+END
+## storage_typeLiteral
+false false
+END
+## storage_text
+{}
+{}
+[{}]
+END
+## storage_error
+TypeError: Instance of 'Storage': type 'Storage' is not a subtype of type 'int'
+END
+## storage_identity
+true true 1 1 true false
+END
+## storage_list
+1 0 true 0
+END
+## storage_interface
+true
+END
+## storage_generic
+true false true true
+END
+## storage_iterate
+no
+END
+## storage_here
+true
+END

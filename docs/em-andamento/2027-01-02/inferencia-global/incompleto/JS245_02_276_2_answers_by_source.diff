@@ -1,0 +1,953 @@
+diff --git a/crates/emit_js/src/filter.rs b/crates/emit_js/src/filter.rs
+index 3ff1d316788ca097eec71350be202fd70d3dfc1b..71aa35ce6e5cd9685f5c6d2d9632d548a5acab5f 100644
+--- a/crates/emit_js/src/filter.rs
++++ b/crates/emit_js/src/filter.rs
+@@ -7,7 +7,9 @@
+ //! before — the `identidade` test of `emit_js_production` compiles the same programs
+ //! through both paths and compares them.
+ 
+-use dartforge_elements::model::{ClassId, FunctionElementId, VariableId};
++use dartforge_elements::model::{ClassId, FunctionElementId, UnitId, VariableId};
++use dartforge_frontend::ast::ExprId;
++use dartforge_js_ir::kernel::{AccessKind, Member};
+ 
+ /// Reachability level of a class.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+@@ -30,6 +32,30 @@ pub enum State {
+     Stub,
+ }
+ 
++/// What is known of the receiver of an access written in the source, `null`
++/// included: a receiver that may be `null` is [`Receiver::Any`].
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Receiver {
++    Any,
++    /// A `JSArray`, or a native typed array of numbers, or a string.
++    Indexable,
++    /// A `JSArray`.
++    Array,
++    /// A `JSArray` whose elements can be written.
++    WritableArray,
++    /// A `JSArray` that grows.
++    GrowableArray,
++    /// A native typed array of numbers.
++    TypedArray,
++}
++
++impl Receiver {
++    /// `r[i]` and `r.length` are those of JavaScript.
++    pub fn is_indexable(self) -> bool {
++        self != Receiver::Any
++    }
++}
++
+ pub trait Liveness {
+     /// A proven constant initializer with no runtime reads, including weak-only aliases.
+     fn elided_const_initializer(
+@@ -216,6 +242,16 @@ pub trait Liveness {
+     fn typed_array_class(&self, _c: ClassId) -> bool {
+         false
+     }
++    /// What the global inference knows of the receiver of the access `e`, for
++    /// every run of it. Without the inference, nothing.
++    fn receiver(&self, _unit: UnitId, _e: ExprId, _access: AccessKind) -> Receiver {
++        Receiver::Any
++    }
++    /// The one member that the access `e` reaches when it does not throw
++    /// (`GlobalInference::single_target`). Without the inference, not known.
++    fn reaches_only(&self, _unit: UnitId, _e: ExprId, _access: AccessKind) -> Option<Member> {
++        None
++    }
+     /// Whether the emission makes the production profile's choices that are
+     /// not pruning (eager static literals, short signatures, chained `null`
+     /// initializations). [`AllLive`] says no: with it the text is the one
+diff --git a/crates/emit_js_production/src/filter.rs b/crates/emit_js_production/src/filter.rs
+index 7c57317b3ea1499f243fe383a897e120198ed416..0d15c5374a4058afb8960cb2dec1443f518a5178 100644
+--- a/crates/emit_js_production/src/filter.rs
++++ b/crates/emit_js_production/src/filter.rs
+@@ -1,8 +1,12 @@
+ //! The closed world (`crates/world`) as seen by the emitter
+ //! (`emit_js::filter`).
+ 
+-use dartforge_elements::model::{ClassId, FunctionElementId, Program, VariableId};
+-use dartforge_emit_js::filter::{Level, Liveness, State};
++use dartforge_elements::model::{ClassId, FunctionElementId, Program, UnitId, VariableId};
++use dartforge_emit_js::filter::{Level, Liveness, Receiver, State};
++use dartforge_frontend::ast::ExprId;
++use dartforge_js_infer::results::AccessResults;
++use dartforge_js_ir::kernel::{AccessKind, Member};
++use dartforge_js_ir::value::{ConeKind, kind};
+ use dartforge_world::{ClassLevel, World};
+ 
+ /// The short recipe ids ranked by `world`: the live classes among the
+@@ -72,6 +76,8 @@ pub struct Round<'m> {
+     pub rti_live: bool,
+     /// [`Liveness::unit_markers`]: the program has a deferred import.
+     pub unit_markers: bool,
++    /// What the global inference found in this same world. `None`: it did not run.
++    pub accesses: Option<&'m AccessResults>,
+ }
+ 
+ /// A [`Round`] as the emitter's filter, for one thread.
+@@ -159,6 +165,11 @@ impl Adapter<'_> {
+         }
+     }
+ 
++    fn is_typed_array(&self, k: ClassId) -> bool {
++        self.is_indexable_primitive_class(k)
++            && self.program.library(self.program.class(k).library).uri == "dart:_native_typed_data"
++    }
++
+     /// Every class instantiated below `c` passes `test` or has no instances
+     /// of its own, and at least one passes. Closures, records and JavaScript's
+     /// own objects have no class in the world's list, so nothing is proved
+@@ -352,11 +363,32 @@ impl Liveness for Adapter<'_> {
+         self.instances_all(c, |k| self.is_indexable_primitive_class(k))
+     }
+     fn typed_array_class(&self, c: ClassId) -> bool {
+-        self.instances_all(c, |k| {
+-            self.is_indexable_primitive_class(k)
+-                && self.program.library(self.program.class(k).library).uri
+-                    == "dart:_native_typed_data"
+-        })
++        self.instances_all(c, |k| self.is_typed_array(k))
++    }
++    fn receiver(&self, unit: UnitId, e: ExprId, access: AccessKind) -> Receiver {
++        let Some(value) = self.accesses.and_then(|a| a.receiver(unit, e, access)) else {
++            return Receiver::Any;
++        };
++        if value.kinds & !(kind::ARRAY | kind::STRING) != 0 {
++            return Receiver::Any;
++        }
++        let is_typed = value.cones().all(|c| match c.kind() {
++            ConeKind::Exact => self.is_typed_array(c.class()),
++            ConeKind::Subclass | ConeKind::Subtype => {
++                self.instances_all(c.class(), |k| self.is_typed_array(k))
++            }
++        });
++        match value.kinds {
++            _ if !is_typed => Receiver::Any,
++            0 => Receiver::TypedArray,
++            _ if value.has_objects() || value.may(kind::STRING) => Receiver::Indexable,
++            kind::GROWABLE_ARRAY => Receiver::GrowableArray,
++            _ if value.may(kind::UNMODIFIABLE_ARRAY) => Receiver::Array,
++            _ => Receiver::WritableArray,
++        }
++    }
++    fn reaches_only(&self, unit: UnitId, e: ExprId, access: AccessKind) -> Option<Member> {
++        self.accesses?.single_target(unit, e, access)
+     }
+     fn named_table(&self) -> Option<String> {
+         self.named_args.filter(|n| n.table).map(|n| n.json())
+diff --git a/crates/emit_js_production/src/infer.rs b/crates/emit_js_production/src/infer.rs
+index 1b42cf6553c2e94430e98f2e97e500272e2400ce..445d9b855966d01dc67fb4e8ac62782b2e83b3b7 100644
+--- a/crates/emit_js_production/src/infer.rs
++++ b/crates/emit_js_production/src/infer.rs
+@@ -11,7 +11,7 @@ use dartforge_emit_js::ctx::MemberKind as JsMemberKind;
+ use dartforge_js_infer::describe::{describe, encode};
+ use dartforge_js_infer::entities::{MemberFlags, MemberKind};
+ use dartforge_js_infer::program::{self, Inferred, Missing, Prepared, Reachable};
+-use dartforge_js_infer::results::Results;
++use dartforge_js_infer::results::{AccessResults, Results};
+ use dartforge_js_ir::dump;
+ use dartforge_js_ir::effects::SideEffects;
+ use dartforge_js_ir::global::GlobalInference;
+@@ -125,9 +125,9 @@ impl Reachable for WorldReach<'_> {
+     }
+ }
+ 
+-/// `DARTFORGE_JSPROD_INFER=1`: the program is inferred after the fixed point. It
+-/// is off by default, and nothing reads the results yet.
+-// TODO: give them to the SSA pipeline (`docs/JS-IR-E-INFERENCIA.md`).
++/// `DARTFORGE_JSPROD_INFER=1`: the program is inferred when the fixed point has the
++/// whole world, and the last emission reads the results. It is off by default.
++// TODO: give them to the SSA pipeline too (`docs/JS-IR-E-INFERENCIA.md`).
+ pub(crate) fn is_enabled() -> bool {
+     dartforge_elements::env_switch!("DARTFORGE_JSPROD_INFER") == Some("1")
+ }
+@@ -227,6 +227,18 @@ pub(crate) fn infer(
+     Ok(results)
+ }
+ 
++/// [`infer`], for the emission of the same world: what it asks is of the source.
++pub(crate) fn accesses(
++    a: &Analysis<'_>,
++    world: &World,
++    roots: &Roots,
++    constants: &Constants<'_>,
++    op: Options,
++) -> Result<AccessResults, String> {
++    let results = infer(a, world, roots, constants, op, &mut |_, _, _| ())?;
++    Ok(results.into_accesses())
++}
++
+ /// `DARTFORGE_JSPROD_INFER_REPORT=file`: what the inference says of every member
+ /// of the program (`=all`: of the SDK too; `=arrivals`: the functions that may reach JavaScript as they are; `=data`: by position, as the data tests
+ /// of `dart2js` ask; `=libraries`: the same for each library that is not of the
+diff --git a/crates/emit_js_production/src/lib.rs b/crates/emit_js_production/src/lib.rs
+index 7624591fa38111468fedc9cf44a693bf7b5b727b..8c19b33c111f13b033b926d79e99304d361e4d1f 100644
+--- a/crates/emit_js_production/src/lib.rs
++++ b/crates/emit_js_production/src/lib.rs
+@@ -530,6 +530,7 @@ pub fn emit_with_world(
+             named_source_keys: None,
+             rti_live: true,
+             unit_markers: false,
++            accesses: None,
+         };
+         let ad = filter::Adapter {
+             round: &shared,
+diff --git a/crates/emit_js_production/src/own_sdk.rs b/crates/emit_js_production/src/own_sdk.rs
+index 890ddbfc5c4850f8fbf9b6cc3776f430d11102fd..89399c826d2fcf8ea98e3b75cda576be63c7892a 100644
+--- a/crates/emit_js_production/src/own_sdk.rs
++++ b/crates/emit_js_production/src/own_sdk.rs
+@@ -802,6 +802,9 @@ struct Modules {
+     late_fields: bool,
+ }
+ 
++/// How many worlds of one program are inferred, at most.
++const INFERENCES: usize = 3;
++
+ /// One phase of the fixed point: world → filtered emission → text
+ /// verification. Returns the final emission, or `None` if it did not
+ /// converge.
+@@ -812,6 +815,9 @@ struct Modules {
+ /// checks every text: the phase only ends there. The first rounds emit only the
+ /// SDK and a [`sample`] of the program, until the sample has nothing left to
+ /// tell: what it shows, the whole program shows too.
++///
++/// With the global inference, a round that lacks nothing is followed by one that
++/// emits everything again with what the inference found.
+ fn fixed_point(
+     a: &dartforge_emit_js::Analysis<'_>,
+     input: dartforge_world::WorldInput<'_>,
+@@ -911,6 +917,10 @@ fn fixed_point(
+         Signatures::Found => Some(dynamic_names([])),
+         _ => None,
+     };
++    // What the inference found in the world of the last round that lacked nothing.
++    // It holds for that world only: one more root, and it goes away.
++    let mut accesses: Option<dartforge_js_infer::results::AccessResults> = None;
++    let mut inferences = 0;
+     for round in 1..=max_rounds {
+         let t = Instant::now();
+         computation.seed(&roots);
+@@ -971,6 +981,7 @@ fn fixed_point(
+             named_source_keys: named_source_keys.as_ref(),
+             rti_live: filter::rti_live(&world, a.program, a.interner),
+             unit_markers: record_edges,
++            accesses: accesses.as_ref(),
+         };
+         let ad = filter::Adapter {
+             round: &shared,
+@@ -1121,6 +1132,7 @@ fn fixed_point(
+         }
+         if restart {
+             computation.restart(opm);
++            accesses = None;
+         }
+         if restart || again {
+             if trace {
+@@ -1150,6 +1162,29 @@ fn fixed_point(
+             names.extend(new);
+             grown
+         });
++        // The world is whole: the next round emits everything with what the
++        // inference finds in it. What that text lacks, if anything, is a new world;
++        // after [`INFERENCES`] of them the text is the one without the inference.
++        if missing.is_empty()
++            && !grown
++            && accesses.is_none()
++            && inferences < INFERENCES
++            // Enough rounds are left for the text without the inference.
++            && round <= max_rounds / 2
++            && crate::infer::is_enabled()
++        {
++            // The texts are of no more use: the graph takes their place.
++            drop(all);
++            drop(reader);
++            drop(texts);
++            drop(modules);
++            drop(sdk);
++            drop(e);
++            accesses = Some(crate::infer::accesses(a, &world, &roots, &constants, op)?);
++            inferences += 1;
++            sampled = None;
++            continue;
++        }
+         if missing.is_empty() && (grown || part.is_some()) {
+             // `kept` stays empty: the next round emits everything, or the
+             // sample again with the signatures it lacked.
+@@ -1167,8 +1202,6 @@ fn fixed_point(
+             }
+             if let Ok(file) = std::env::var("DARTFORGE_JSPROD_INFER_REPORT") {
+                 crate::infer::report(a, &world, &roots, &constants, op, &file)?;
+-            } else if crate::infer::is_enabled() {
+-                crate::infer::infer(a, &world, &roots, &constants, op, &mut |_, _, _| ())?;
+             }
+             // `DARTFORGE_JSPROD_UNITS=file`: the unit of every live element, as
+             // the file in parts would have it (`docs/JS-PRODUCAO-TAMANHO.md`
+@@ -1244,6 +1277,7 @@ fn fixed_point(
+             modules.late_fields = e.late_fields;
+             kept = Some(modules);
+         }
++        accesses = None;
+         report.fixes.extend(missing.description.iter().cloned());
+         roots.functions.extend(missing.functions);
+         roots.variables.extend(missing.variables);
+diff --git a/crates/js_infer/src/builder.rs b/crates/js_infer/src/builder.rs
+index 72ecef8fda0e881b2da4725807b646e4da92788b..3584b9a1bad51ae9bff6e0b26fe63b75febe10d3 100644
+--- a/crates/js_infer/src/builder.rs
++++ b/crates/js_infer/src/builder.rs
+@@ -39,6 +39,8 @@ pub struct Read {
+     pub captured: Vec<(VarId, NodeId)>,
+     /// The parameters of the function and of its closures.
+     pub parameters: Vec<(VarId, ParameterId)>,
++    /// What each `for`-`in` walks.
++    pub walked: Vec<(ExprId, NodeId)>,
+ }
+ 
+ /// The state of one function of the body: what a new
+@@ -643,6 +645,7 @@ impl<'e, 'w, 'b> Builder<'e, 'w, 'b> {
+     /// `visitForInStatement`.
+     fn for_in(&mut self, var: VarId, iterable: ExprId, body: StmtId, is_async: bool) {
+         let source = self.visit(iterable);
++        self.read.walked.push((iterable, source));
+         let current = if is_async {
+             // The iterator of a stream is of the library (`StreamIterator`).
+             let a = self.engine.arguments(&[source], &[]);
+diff --git a/crates/js_infer/src/program.rs b/crates/js_infer/src/program.rs
+index 95d72408bbee83b71c258d77c13ecd32f19d196d..213cb54857bc450f1930da28208a40f4cbbe4dd8 100644
+--- a/crates/js_infer/src/program.rs
++++ b/crates/js_infer/src/program.rs
+@@ -26,7 +26,9 @@ use dartforge_frontend::ast::{self, AsyncModifier, ExprKind, UnaryOp};
+ use dartforge_intern::SymbolId;
+ use dartforge_js_ir::declared::DeclaredTypes;
+ use dartforge_js_ir::global::RecordShape;
+-use dartforge_js_ir::kernel::{self, Body, FuncId, Owner, Stmt, SwitchId, VarFlags, VarId};
++use dartforge_js_ir::kernel::{
++    self, Body, ExprId, FuncId, Owner, SourceAccess, Stmt, SwitchId, VarFlags, VarId,
++};
+ use dartforge_js_ir::lower::{Input, Refusal};
+ use dartforge_js_ir::numbers;
+ use dartforge_js_ir::value::{Classes, ConeKind, RuntimeClasses, Value, kind};
+@@ -1442,6 +1444,9 @@ pub struct Inferred<'p> {
+ pub struct Variables {
+     pub captured: Vec<(MemberId, VarId, NodeId)>,
+     pub parameters: Vec<(MemberId, VarId, ParameterId)>,
++    pub walked: Vec<(MemberId, ExprId, NodeId)>,
++    /// The accesses written in the source, by the body that has them.
++    pub accesses: Vec<(MemberId, UnitId, Box<[SourceAccess]>)>,
+ }
+ 
+ /// How far the reading is.
+@@ -1537,13 +1542,14 @@ fn analyze<'p>(
+     }
+     for m in order.into_iter().rev() {
+         if progress.exposes[m.index()].is_none() {
+-            let read = analyze_one(p, engine, mentions, m, &progress.exposes);
+-            progress.exposes[m.index()] = Some(read.exposes_this);
+             let v = &mut progress.variables;
++            let read = analyze_one(p, engine, mentions, m, &progress.exposes, &mut v.accesses);
++            progress.exposes[m.index()] = Some(read.exposes_this);
+             v.captured
+                 .extend(read.captured.iter().map(|&(v, n)| (m, v, n)));
+             v.parameters
+                 .extend(read.parameters.iter().map(|&(v, q)| (m, v, q)));
++            v.walked.extend(read.walked.iter().map(|&(e, n)| (m, e, n)));
+         }
+     }
+ }
+@@ -1554,6 +1560,7 @@ fn analyze_one<'p>(
+     mentions: &Mentions,
+     m: MemberId,
+     exposed_by: &[Option<bool>],
++    accesses: &mut Vec<(MemberId, UnitId, Box<[SourceAccess]>)>,
+ ) -> Read {
+     let world = &p.world;
+     let member = world.member(m);
+@@ -1567,7 +1574,11 @@ fn analyze_one<'p>(
+     }
+     if let Some(source) = &p.sources[m.index()] {
+         let exposes = |c: MemberId| exposed_by[c.index()].unwrap_or(true);
+-        let body = p.body(source);
++        let mut body = p.body(source);
++        let found = std::mem::take(&mut body.accesses);
++        if !found.is_empty() {
++            accesses.push((m, body.unit, found.into_boxed_slice()));
++        }
+         return engine.with_member(m, |e| {
+             Builder::new(e, &p.elements, source, &body, &exposes).run()
+         });
+diff --git a/crates/js_infer/src/results.rs b/crates/js_infer/src/results.rs
+index 241d08eed1cddba7ce3265fe7893330cbe580882..2108ec8868333e423c5fda6c84daa3edb39d9960 100644
+--- a/crates/js_infer/src/results.rs
++++ b/crates/js_infer/src/results.rs
+@@ -8,10 +8,11 @@ use crate::graph::{NodeData, NodeFlags, ValueId};
+ use crate::hierarchy::{MemberHierarchy, Target};
+ use crate::program::{Inferred, Prepared};
+ use crate::selector::SelectorKind;
+-use dartforge_elements::model::{FunctionElementId, VariableId};
++use dartforge_elements::model::{FunctionElementId, UnitId, VariableId};
++use dartforge_frontend::ast;
+ use dartforge_js_ir::effects::SideEffects;
+ use dartforge_js_ir::global::{FieldData, GlobalInference, Refinements};
+-use dartforge_js_ir::kernel::{self, ExprId, FuncId, Owner, VarId};
++use dartforge_js_ir::kernel::{self, AccessKind, ExprId, FuncId, Owner, VarId};
+ use dartforge_js_ir::value::Value;
+ 
+ /// What is known of a member.
+@@ -66,10 +67,10 @@ impl TargetOfCall {
+ }
+ 
+ /// What is known of the variables, or of the expressions, by the member whose body
+-/// has them and their number there.
++/// has them and their number there; of the accesses of the source, by their unit.
+ #[derive(Debug)]
+ struct Table<T> {
+-    /// Where the entries of each member start.
++    /// Where the entries of each row start.
+     starts: Box<[u32]>,
+     entries: Box<[(u32, T)]>,
+ }
+@@ -77,40 +78,97 @@ struct Table<T> {
+ impl<T: Copy + Ord> Table<T> {
+     /// `merge` joins what was found twice.
+     fn new(
+-        members: usize,
+-        mut found: Vec<(MemberId, u32, T)>,
++        rows: usize,
++        mut found: Vec<(u32, u32, T)>,
+         merge: &mut dyn FnMut(T, T) -> T,
+     ) -> Table<T> {
+         found.sort_unstable();
+         found.dedup();
+-        let mut starts = Vec::with_capacity(members + 1);
++        let mut starts = Vec::with_capacity(rows + 1);
+         let mut entries: Vec<(u32, T)> = Vec::with_capacity(found.len());
+         starts.push(0);
+-        for (m, key, x) in found {
+-            while starts.len() <= m.index() {
++        for (row, key, x) in found {
++            while starts.len() <= row as usize {
+                 starts.push(entries.len() as u32);
+             }
+-            let start = starts[m.index()] as usize;
++            let start = starts[row as usize] as usize;
+             match entries[start..].last_mut() {
+                 Some((k, other)) if *k == key => *other = merge(*other, x),
+                 _ => entries.push((key, x)),
+             }
+         }
+-        starts.resize(members + 1, entries.len() as u32);
++        starts.resize(rows + 1, entries.len() as u32);
+         Table {
+             starts: starts.into(),
+             entries: entries.into(),
+         }
+     }
+-    fn get(&self, m: MemberId, key: u32) -> Option<T> {
+-        let start = *self.starts.get(m.index())? as usize;
+-        let end = *self.starts.get(m.index() + 1)? as usize;
++    fn get(&self, row: u32, key: u32) -> Option<T> {
++        let start = *self.starts.get(row as usize)? as usize;
++        let end = *self.starts.get(row as usize + 1)? as usize;
+         let entries = &self.entries[start..end];
+         let i = entries.binary_search_by_key(&key, |e| e.0).ok()?;
+         Some(entries[i].1)
+     }
+ }
+ 
++/// What is known of an access written in the source.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
++struct AccessResult {
++    /// [`NO_VALUE`] without one: an access that the graph does not have.
++    receiver: ValueId,
++    result: ValueId,
++    target: TargetOfCall,
++}
++
++/// The key of an access in the row of its unit.
++fn access_key(e: ast::ExprId, kind: AccessKind) -> u32 {
++    let kind = match kind {
++        AccessKind::Read => 0,
++        AccessKind::Write => 1,
++        AccessKind::Walk => 2,
++    };
++    e.0 * 3 + kind
++}
++
++/// What stays of the inference for an emission that works on the source: of every
++/// access, what it may receive, give and reach.
++#[derive(Debug)]
++pub struct AccessResults {
++    values: Vec<Value>,
++    accesses: Table<AccessResult>,
++}
++
++impl AccessResults {
++    fn get(&self, unit: UnitId, e: ast::ExprId, kind: AccessKind) -> Option<AccessResult> {
++        self.accesses.get(unit.0, access_key(e, kind))
++    }
++    /// A value of an access that is never run says nothing.
++    fn value(&self, v: ValueId) -> Option<Value> {
++        self.values
++            .get(v.index())
++            .copied()
++            .filter(|v| !v.is_empty())
++    }
++    /// Every value of the receiver when the access runs, `null` included.
++    pub fn receiver(&self, unit: UnitId, e: ast::ExprId, kind: AccessKind) -> Option<Value> {
++        self.value(self.get(unit, e, kind)?.receiver)
++    }
++    /// Every value that the access gives.
++    pub fn result(&self, unit: UnitId, e: ast::ExprId, kind: AccessKind) -> Option<Value> {
++        self.value(self.get(unit, e, kind)?.result)
++    }
++    /// [`GlobalInference::single_target`].
++    pub fn single_target(
++        &self,
++        unit: UnitId,
++        e: ast::ExprId,
++        kind: AccessKind,
++    ) -> Option<kernel::Member> {
++        self.get(unit, e, kind)?.target.member()
++    }
++}
++
+ #[derive(Debug)]
+ pub struct Results {
+     functions: Vec<Option<MemberId>>,
+@@ -121,6 +179,7 @@ pub struct Results {
+     captured: Table<ValueId>,
+     expressions: Table<ValueId>,
+     targets: Table<TargetOfCall>,
++    accesses: Table<AccessResult>,
+     hierarchy: MemberHierarchy,
+     /// A class of the program answers `noSuchMethod`: a virtual call may run it.
+     has_no_such_method: bool,
+@@ -198,27 +257,31 @@ impl Results {
+             }
+             for &(v, b) in source.boxes() {
+                 if let Some(x) = engine.member_value(b) {
+-                    captured.push((owner, v.0, engine.graph.values.intern(x)));
++                    captured.push((owner.0, v.0, engine.graph.values.intern(x)));
+                 }
+             }
+         }
+         for (owner, v, q) in variables.parameters {
+             if let Some(x) = engine.parameter_value(q) {
+-                parameters.push((owner, v.0, engine.graph.values.intern(x)));
++                parameters.push((owner.0, v.0, engine.graph.values.intern(x)));
+             }
+         }
+         for (owner, v, node) in variables.captured {
+-            captured.push((owner, v.0, engine.graph.value_id(node)));
++            captured.push((owner.0, v.0, engine.graph.value_id(node)));
+         }
++        let walked: Vec<(u32, u32, ValueId)> = (variables.walked.iter())
++            .map(|&(owner, e, node)| (owner.0, e.0, engine.graph.value_id(node)))
++            .collect();
+ 
+         // The expressions. One that is read twice has the values of both.
+-        let mut found: Vec<(MemberId, u32, ValueId)> = Vec::new();
+-        let mut targets: Vec<(MemberId, u32, TargetOfCall)> = Vec::new();
++        let mut found: Vec<(u32, u32, ValueId)> = Vec::new();
++        let mut given: Vec<(u32, u32, ValueId)> = Vec::new();
++        let mut targets: Vec<(u32, u32, TargetOfCall)> = Vec::new();
+         let mut add = |caller: MemberId, site: u32, v: ValueId| {
+             if let Some(owner) = owner_of[caller.index()]
+                 && site != crate::builder::NO_SITE
+             {
+-                found.push((owner, site, v));
++                found.push((owner.0, site, v));
+             }
+         };
+         for i in 0..engine.call_count() {
+@@ -229,7 +292,8 @@ impl Results {
+             {
+                 let one = engine.target_of(&call).and_then(|m| p.owners[m.index()]);
+                 let one = one.map_or(TargetOfCall::NONE, TargetOfCall::new);
+-                targets.push((owner, call.site, one));
++                targets.push((owner.0, call.site, one));
++                given.push((owner.0, call.site, engine.graph.value_id(call.node)));
+             }
+             if let Some(v) = engine.receiver_value(&call) {
+                 add(call.caller, call.site, engine.graph.values.intern(v));
+@@ -252,6 +316,52 @@ impl Results {
+         let captured = Table::new(n, captured, &mut union);
+         let expressions = Table::new(n, found, &mut union);
+ 
++        // The same of the accesses of the source. One that is read twice and was
++        // not understood once is not known.
++        let given = Table::new(n, given, &mut union);
++        let walked = Table::new(n, walked, &mut union);
++        let mut accesses = Vec::new();
++        for (owner, unit, found) in variables.accesses {
++            for access in found {
++                let at = |t: &Table<ValueId>| t.get(owner.0, access.node.0).unwrap_or(NO_VALUE);
++                let key = access_key(access.source, access.kind);
++                let known = match access.kind {
++                    AccessKind::Walk => AccessResult {
++                        receiver: at(&walked),
++                        result: NO_VALUE,
++                        target: TargetOfCall::NONE,
++                    },
++                    AccessKind::Read | AccessKind::Write => AccessResult {
++                        receiver: at(&expressions),
++                        result: at(&given),
++                        target: (targets.get(owner.0, access.node.0)).unwrap_or(TargetOfCall::NONE),
++                    },
++                };
++                accesses.push((unit.0, key, known));
++            }
++        }
++        drop((given, walked));
++        let mut both = |a: ValueId, b: ValueId| {
++            if a == NO_VALUE || b == NO_VALUE {
++                NO_VALUE
++            } else {
++                union(a, b)
++            }
++        };
++        let accesses = Table::new(
++            p.elements.input.program.units.len(),
++            accesses,
++            &mut |a, b| AccessResult {
++                receiver: both(a.receiver, b.receiver),
++                result: both(a.result, b.result),
++                target: if a.target == b.target {
++                    a.target
++                } else {
++                    TargetOfCall::NONE
++                },
++            },
++        );
++
+         let effects = engine.effects.close();
+         let members = (0..n as u32)
+             .map(MemberId)
+@@ -289,12 +399,21 @@ impl Results {
+             captured,
+             expressions,
+             targets,
++            accesses,
+             hierarchy: engine.hierarchy,
+             has_no_such_method,
+             refinements: engine.domain.into_refinements(),
+         }
+     }
+ 
++    /// Only what an emission that works on the source asks.
++    pub fn into_accesses(self) -> AccessResults {
++        AccessResults {
++            values: self.values,
++            accesses: self.accesses,
++        }
++    }
++
+     fn value(&self, v: ValueId) -> Option<Value> {
+         self.values.get(v.index()).copied()
+     }
+@@ -337,16 +456,16 @@ impl GlobalInference for Results {
+     }
+     fn parameter(&self, owner: Owner, _: FuncId, var: VarId) -> Option<Value> {
+         // The variables of the functions of a body have one numbering.
+-        self.value(self.parameters.get(self.owner(owner)?, var.0)?)
++        self.value(self.parameters.get(self.owner(owner)?.0, var.0)?)
+     }
+     fn captured(&self, owner: Owner, var: VarId) -> Option<Value> {
+-        self.value(self.captured.get(self.owner(owner)?, var.0)?)
++        self.value(self.captured.get(self.owner(owner)?.0, var.0)?)
+     }
+     fn expression(&self, owner: Owner, e: ExprId) -> Option<Value> {
+-        self.value(self.expressions.get(self.owner(owner)?, e.0)?)
++        self.value(self.expressions.get(self.owner(owner)?.0, e.0)?)
+     }
+     fn single_target(&self, owner: Owner, e: ExprId) -> Option<kernel::Member> {
+-        self.targets.get(self.owner(owner)?, e.0)?.member()
++        self.targets.get(self.owner(owner)?.0, e.0)?.member()
+     }
+     fn throws_always(&self, function: FunctionElementId) -> bool {
+         self.of_function(function).is_some_and(|m| m.throws_always)
+diff --git a/crates/js_ir/src/kernel.rs b/crates/js_ir/src/kernel.rs
+index 722a04980796e580b076492ae94e881070c45215..1c768295dfca101b2adf2f454523dc404e76e6fc 100644
+--- a/crates/js_ir/src/kernel.rs
++++ b/crates/js_ir/src/kernel.rs
+@@ -123,6 +123,31 @@ pub enum Member {
+     Function(FunctionElementId),
+ }
+ 
++/// What an access does with its receiver.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum AccessKind {
++    /// `a[i]`, `r.x`, and `r.m()`, whose expression in the source is `r.m`.
++    Read,
++    /// `a[i] = v`, `r.x = v`.
++    Write,
++    /// `for (x in r)`: the expression is `r` itself.
++    Walk,
++}
++
++/// An access written in the source and its node, for who works on the source and
++/// asks what the inference knows of the access.
++///
++/// Only an access of an instance, or of a `dynamic` receiver, is here. The target
++/// of a compound assignment has two, the read and the write.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct SourceAccess {
++    /// In the unit of the body.
++    pub source: ast::ExprId,
++    /// The access; of a [`AccessKind::Walk`], what is walked.
++    pub node: ExprId,
++    pub kind: AccessKind,
++}
++
+ /// The body of one member.
+ #[derive(Debug)]
+ pub struct Body {
+@@ -150,6 +175,7 @@ pub struct Body {
+     pub switches: Vec<Switch>,
+     pub tries: Vec<Try>,
+     pub labels: u32,
++    pub accesses: Vec<SourceAccess>,
+     pub pools: Pools,
+ }
+ 
+@@ -775,6 +801,7 @@ impl Body {
+             switches: Vec::new(),
+             tries: Vec::new(),
+             labels: 0,
++            accesses: Vec::new(),
+             pools: Pools::default(),
+         }
+     }
+@@ -808,6 +835,36 @@ impl Body {
+         self.offsets.push(offset);
+         ExprId(self.exprs.len() as u32 - 1)
+     }
++    /// Notes the access that `value` is, when it is one. The checks of its result,
++    /// which the lowering put around it, are not the access.
++    pub fn add_access(&mut self, source: ast::ExprId, value: ExprId, kind: AccessKind) {
++        let mut node = value;
++        // The `as` of the source has no flag.
++        while let Expr::As { value, flags, .. } = self.expr(node)
++            && flags != AsFlags::default()
++        {
++            node = value;
++        }
++        if matches!(
++            self.expr(node),
++            Expr::InstanceGet { .. }
++                | Expr::InstanceSet { .. }
++                | Expr::InstanceInvocation { .. }
++                | Expr::DynamicGet { .. }
++                | Expr::DynamicSet { .. }
++                | Expr::DynamicInvocation { .. }
++        ) {
++            self.accesses.push(SourceAccess { source, node, kind });
++        }
++    }
++    /// Notes that a `for`-`in` walks `value`.
++    pub fn add_walk(&mut self, source: ast::ExprId, value: ExprId) {
++        self.accesses.push(SourceAccess {
++            source,
++            node: value,
++            kind: AccessKind::Walk,
++        });
++    }
+     pub fn add_stmt(&mut self, s: Stmt) -> StmtId {
+         self.stmts.push(s);
+         StmtId(self.stmts.len() as u32 - 1)
+diff --git a/crates/js_ir/src/lower.rs b/crates/js_ir/src/lower.rs
+index 9511bb8da343bff4d8493637cc5dc1904d532b81..3512e63025ea51b80fe701d40215e5af828645da 100644
+--- a/crates/js_ir/src/lower.rs
++++ b/crates/js_ir/src/lower.rs
+@@ -8,9 +8,9 @@
+ //! miscompilation, so a missing table entry is never given a default.
+ 
+ use crate::kernel::{
+-    Access, AsFlags, Body, Case, Catch, ConstValue, Constant, DynamicKind, Expr, ExprId, FuncId,
+-    Function, FunctionKind, LabelId, List, Member, Owner, Stmt, StmtId, Switch, Try, TryId, Var,
+-    VarFlags, VarId, VarKind,
++    Access, AccessKind, AsFlags, Body, Case, Catch, ConstValue, Constant, DynamicKind, Expr,
++    ExprId, FuncId, Function, FunctionKind, LabelId, List, Member, Owner, Stmt, StmtId, Switch,
++    Try, TryId, Var, VarFlags, VarId, VarKind,
+ };
+ use dartforge_elements::model::{
+     ClassId, ClassKind, Element, FunctionElementId, FunctionKind as ElementKind, FunctionRef,
+@@ -739,13 +739,25 @@ impl<'a> Lower<'a> {
+             ExprKind::Parenthesized(inner) => self.expr(*inner),
+             ExprKind::Property {
+                 target, null_aware, ..
+-            } => self.property(e, *target, *null_aware),
++            } => {
++                let value = self.property(e, *target, *null_aware)?;
++                self.body.add_access(e, value, AccessKind::Read);
++                Ok(value)
++            }
+             ExprKind::Index {
+                 target,
+                 index,
+                 null_aware,
+-            } => self.index(e, *target, *index, *null_aware),
+-            ExprKind::Call { target, arguments } => self.call(e, *target, arguments),
++            } => {
++                let value = self.index(e, *target, *index, *null_aware)?;
++                self.body.add_access(e, value, AccessKind::Read);
++                Ok(value)
++            }
++            ExprKind::Call { target, arguments } => {
++                let value = self.call(e, *target, arguments)?;
++                self.body.add_access(*target, value, AccessKind::Read);
++                Ok(value)
++            }
+             ExprKind::InstanceCreation {
+                 keyword: Some(CreationKeyword::Const),
+                 ..
+diff --git a/crates/js_ir/src/lower/place.rs b/crates/js_ir/src/lower/place.rs
+index 2b7bf8a677ca766dbb204ad87d41870ea38b508e..954bc2401580b4da4523c7d25e9d84ec18087a91 100644
+--- a/crates/js_ir/src/lower/place.rs
++++ b/crates/js_ir/src/lower/place.rs
+@@ -38,6 +38,7 @@ enum Place {
+     Instance {
+         receiver: ExprId,
+         target: Member,
++        node: ast::ExprId,
+     },
+     Super(Member),
+     Extension {
+@@ -52,10 +53,12 @@ enum Place {
+         /// Of a compound assignment whose index is `dynamic`: the types of the
+         /// index that `[]` and `[]=` take. Each use converts it.
+         takes: Option<[TypeId; 2]>,
++        node: ast::ExprId,
+     },
+     Dynamic {
+         receiver: ExprId,
+         name: SymbolId,
++        node: ast::ExprId,
+     },
+ }
+ 
+@@ -227,6 +230,7 @@ impl<'a> Lower<'a> {
+                         index,
+                         write,
+                         takes: None,
++                        node: target,
+                     });
+                 }
+                 // `writeIndex` and `readIndex` of `visitCompoundIndexSet`.
+@@ -245,6 +249,7 @@ impl<'a> Lower<'a> {
+                     index: value,
+                     write,
+                     takes,
++                    node: target,
+                 });
+             }
+             ExprKind::Identifier(name) => {
+@@ -312,15 +317,20 @@ impl<'a> Lower<'a> {
+             return refuse("super member");
+         }
+         match (member, selector) {
+-            (Some(target), _) => {
++            (Some(member), _) => {
+                 let receiver = self.selected(selector, offset)?;
+-                Ok(Place::Instance { receiver, target })
++                Ok(Place::Instance {
++                    receiver,
++                    target: member,
++                    node: target,
++                })
+             }
+             (None, Some((_, name, _))) => {
+                 let receiver = self.selected(selector, offset)?;
+                 Ok(Place::Dynamic {
+                     receiver,
+                     name: name.sym,
++                    node: target,
+                 })
+             }
+             (None, None) => refuse("assignment target"),
+@@ -386,6 +396,17 @@ impl<'a> Lower<'a> {
+     // --- Writes -------------------------------------------------------------
+ 
+     fn write(&mut self, place: &Place, value: ExprId, offset: u32) -> Lowered<ExprId> {
++        let set = self.write_at(place, value, offset)?;
++        if let Place::Instance { node, .. }
++        | Place::Index { node, .. }
++        | Place::Dynamic { node, .. } = *place
++        {
++            self.body.add_access(node, set, AccessKind::Write);
++        }
++        Ok(set)
++    }
++
++    fn write_at(&mut self, place: &Place, value: ExprId, offset: u32) -> Lowered<ExprId> {
+         let ty = self.body.ty(value);
+         let set = match *place {
+             Place::Local(var) => {
+@@ -393,13 +414,15 @@ impl<'a> Lower<'a> {
+                 Expr::VariableSet { var, value }
+             }
+             Place::Static(target) => Expr::StaticSet { target, value },
+-            Place::Instance { receiver, target } => Expr::InstanceSet {
++            Place::Instance {
++                receiver, target, ..
++            } => Expr::InstanceSet {
+                 receiver,
+                 target,
+                 value,
+             },
+             Place::Super(target) => Expr::SuperSet { target, value },
+-            Place::Dynamic { receiver, name } => Expr::DynamicSet {
++            Place::Dynamic { receiver, name, .. } => Expr::DynamicSet {
+                 receiver,
+                 name,
+                 value,
+@@ -426,6 +449,7 @@ impl<'a> Lower<'a> {
+                 index,
+                 write,
+                 takes,
++                ..
+             } => {
+                 let void = self.input.core.void_;
+                 let index = match takes {
+@@ -494,6 +518,17 @@ impl<'a> Lower<'a> {
+         target: ast::ExprId,
+         e: ast::ExprId,
+     ) -> Lowered<ExprId> {
++        let value = self.read_at(place, target, e)?;
++        if let Place::Instance { node, .. }
++        | Place::Index { node, .. }
++        | Place::Dynamic { node, .. } = *place
++        {
++            self.body.add_access(node, value, AccessKind::Read);
++        }
++        Ok(value)
++    }
++
++    fn read_at(&mut self, place: &Place, target: ast::ExprId, e: ast::ExprId) -> Lowered<ExprId> {
+         let offset = self.at(target);
+         if let Place::Local(var) = *place {
+             // The inference does not record the promoted type of the target. An
+@@ -579,7 +614,7 @@ impl<'a> Lower<'a> {
+                 };
+                 self.apply(operator, receiver, &[index], recorded, offset)
+             }
+-            Place::Dynamic { receiver, name } => {
++            Place::Dynamic { receiver, name, .. } => {
+                 let receiver = self.again(receiver);
+                 let get = Expr::DynamicGet {
+                     receiver,
+diff --git a/crates/js_ir/src/lower/statements.rs b/crates/js_ir/src/lower/statements.rs
+index 5d3b0288dbd4193b4cc38e385be25ced7bfbee16..2e5c26703d9552cd3b2c980d6d197a51e4fca754 100644
+--- a/crates/js_ir/src/lower/statements.rs
++++ b/crates/js_ir/src/lower/statements.rs
+@@ -293,6 +293,7 @@ impl<'a> Lower<'a> {
+             return refuse("converted loop element");
+         }
+         let value = self.expr(e)?;
++        self.body.add_walk(e, value);
+         let ty = self.body.ty(value);
+         if self.is_dynamic(ty) {
+             let class = self

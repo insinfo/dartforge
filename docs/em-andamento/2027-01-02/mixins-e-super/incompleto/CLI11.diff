@@ -1,0 +1,959 @@
+diff --git a/crates/ngx_generator/src/browserslist/query.rs b/crates/ngx_generator/src/browserslist/query.rs
+index a8c96820..cbb1fa9c 100644
+--- a/crates/ngx_generator/src/browserslist/query.rs
++++ b/crates/ngx_generator/src/browserslist/query.rs
+@@ -8,6 +8,7 @@ use regex::{Captures, Regex};
+ 
+ use super::config::{Config, MAX_EXACT_INTEGER, Usage};
+ use super::data::{BASELINE, BROWSERS, ES6_MODULE};
++use crate::case::DartCase;
+ 
+ /// What is known about the versions of a browser.
+ struct Browser {
+@@ -568,7 +569,7 @@ impl Browserslist<'_> {
+ }
+ 
+ fn browser(name: &str) -> Option<&'static Browser> {
+-    let name = name.to_lowercase();
++    let name = name.dart_lower();
+     let name = match name.as_str() {
+         "fx" | "ff" => "firefox",
+         "ios" => "ios_saf",
+diff --git a/crates/ngx_generator/src/case.rs b/crates/ngx_generator/src/case.rs
+new file mode 100644
+index 00000000..25c9df37
+--- /dev/null
++++ b/crates/ngx_generator/src/case.rs
+@@ -0,0 +1,47 @@
++//! `toUpperCase` and `toLowerCase` of Dart: ngx_next, whose files this crate
++//! reproduces byte for byte, runs on the Dart VM.
++
++// The table of the runtime: `simple_case(point, uppercase)`.
++include!("../../runtime/src/case_mapping.rs");
++
++pub(crate) trait DartCase {
++    /// Dart's `toUpperCase`: each character by itself (`ß` stays).
++    fn dart_upper(&self) -> String;
++    /// Dart's `toLowerCase`.
++    fn dart_lower(&self) -> String;
++}
++
++impl DartCase for str {
++    fn dart_upper(&self) -> String {
++        map(self, true)
++    }
++    fn dart_lower(&self) -> String {
++        map(self, false)
++    }
++}
++
++fn map(text: &str, uppercase: bool) -> String {
++    if text.is_ascii() {
++        return if uppercase {
++            text.to_ascii_uppercase()
++        } else {
++            text.to_ascii_lowercase()
++        };
++    }
++    text.chars()
++        .map(|c| char::from_u32(simple_case(u32::from(c), uppercase)).unwrap_or(c))
++        .collect()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::DartCase;
++
++    #[test]
++    fn one_character_gives_one() {
++        assert_eq!("straße ᾳ ŉ".dart_upper(), "STRAßE ᾼ ŉ");
++        assert_eq!("İD ΟΔΟΣ \u{212a}".dart_lower(), "id οδοσ k");
++        assert_eq!("Px".dart_upper(), "PX");
++        assert_eq!("Px".dart_lower(), "px");
++    }
++}
+diff --git a/crates/ngx_generator/src/codegen/checks.rs b/crates/ngx_generator/src/codegen/checks.rs
+index b437beaf..8b785362 100644
+--- a/crates/ngx_generator/src/codegen/checks.rs
++++ b/crates/ngx_generator/src/codegen/checks.rs
+@@ -6,6 +6,7 @@ use std::cell::Cell;
+ use rustc_hash::FxHashMap;
+ 
+ use super::view::{Component, Target, matching_slots};
++use crate::case::DartCase;
+ use crate::diagnostics::Problem;
+ use crate::expr::{Ast, Literal, MapKey, Name, Position};
+ use crate::extended_diagnostics::Check;
+@@ -945,10 +946,10 @@ fn kebab_case(name: &str) -> String {
+         if previous.is_ascii_lowercase() && c.is_ascii_uppercase() {
+             out.push('-');
+         }
+-        out.extend(c.to_lowercase());
++        out.push(c);
+         previous = c;
+     }
+-    out
++    out.dart_lower()
+ }
+ 
+ /// The number that an expression writes, also in a string.
+diff --git a/crates/ngx_generator/src/codegen/members.rs b/crates/ngx_generator/src/codegen/members.rs
+index 5476d5fd..4e5eb759 100644
+--- a/crates/ngx_generator/src/codegen/members.rs
++++ b/crates/ngx_generator/src/codegen/members.rs
+@@ -4,6 +4,7 @@ use std::sync::LazyLock;
+ 
+ use regex::Regex;
+ 
++use crate::case::DartCase;
+ use crate::compat::iterable_element_type;
+ use crate::metadata::{ClassMeta, DirectiveMeta, QueryMeta};
+ use crate::names::trim;
+@@ -121,7 +122,7 @@ pub(super) fn element_ref_argument(ty: &str) -> Option<String> {
+ 
+ /// The class of `package:web` that a reference to an element has.
+ pub(super) fn web_element_class(tag: &str, namespace: Option<&str>) -> &'static str {
+-    let tag = tag.to_lowercase();
++    let tag = tag.dart_lower();
+     if namespace == Some("svg") {
+         return if tag == "svg" {
+             "SVGSVGElement"
+@@ -250,7 +251,7 @@ const MODIFIER_KEYS: [&str; 4] = ["alt", "control", "meta", "shift"];
+ 
+ /// Whether `name` is a key event with a filter, as `keydown.shift.enter`.
+ fn is_key_event(name: &str) -> bool {
+-    let name = name.to_lowercase();
++    let name = name.dart_lower();
+     let mut parts: Vec<&str> = name.split('.').collect();
+     if parts.len() < 2 || !matches!(parts.remove(0), "keydown" | "keyup") {
+         return false;
+@@ -285,7 +286,7 @@ fn key_code_event_name(event: &str) -> String {
+         let mut i = 0;
+         parts.retain(|part| {
+             i += 1;
+-            i == 1 || i == last + 1 || MODIFIER_KEYS.contains(&part.to_lowercase().as_str())
++            i == 1 || i == last + 1 || MODIFIER_KEYS.contains(&part.dart_lower().as_str())
+         });
+         name = parts.join(".");
+         if !is_key_event(&name) {
+diff --git a/crates/ngx_generator/src/codegen/style_resources.rs b/crates/ngx_generator/src/codegen/style_resources.rs
+index e78b32e2..5e483086 100644
+--- a/crates/ngx_generator/src/codegen/style_resources.rs
++++ b/crates/ngx_generator/src/codegen/style_resources.rs
+@@ -15,6 +15,7 @@ use rustc_hash::FxHashMap;
+ 
+ use super::node_modules::{self, Package};
+ use super::record_resource;
++use crate::case::DartCase;
+ use crate::css::{Url, css_of_data_url, shortest_data_url};
+ use crate::fingerprint::{self, FileState, Kind, xx_hash_64};
+ use crate::paths;
+@@ -215,7 +216,7 @@ pub(crate) fn hash_in_name(name: &str) -> Option<&str> {
+ }
+ 
+ fn mime_type(extension: &str) -> &'static str {
+-    match extension.to_ascii_lowercase().as_str() {
++    match extension.dart_lower().as_str() {
+         ".css" => "text/css;charset=utf-8",
+         ".htm" | ".html" => "text/html;charset=utf-8",
+         ".js" | ".mjs" => "text/javascript;charset=utf-8",
+diff --git a/crates/ngx_generator/src/codegen/view.rs b/crates/ngx_generator/src/codegen/view.rs
+index 8af01c78..1799e3ac 100644
+--- a/crates/ngx_generator/src/codegen/view.rs
++++ b/crates/ngx_generator/src/codegen/view.rs
+@@ -12,6 +12,7 @@ use super::i18n::{BranchSlot, Messages, is_placeholder, node_key};
+ use super::members;
+ use super::writer::{CodeWriter, dart_string};
+ use super::{TemplateInfo, checks};
++use crate::case::DartCase;
+ use crate::certain_types::{CertainMember, CertainType, CertainTypes, displayed_type};
+ use crate::compat::is_dom_element_type;
+ use crate::diagnostics::{
+@@ -2821,7 +2822,7 @@ impl<'a> Component<'a> {
+         for b in inputs {
+             let (name, shown) = match b.kind {
+                 BindingKind::Property => (b.name.clone(), format!("[{}]", b.name)),
+-                BindingKind::Attribute => (b.name.to_lowercase(), format!("[attr.{}]", b.name)),
++                BindingKind::Attribute => (b.name.dart_lower(), format!("[attr.{}]", b.name)),
+                 BindingKind::TwoWay => (b.name.clone(), format!("[({})]", b.name)),
+                 _ => continue,
+             };
+@@ -2833,7 +2834,7 @@ impl<'a> Component<'a> {
+             }
+         }
+         for a in attributes {
+-            if unsupported.contains(&a.name.to_lowercase().as_str()) {
++            if unsupported.contains(&a.name.dart_lower().as_str()) {
+                 let message = format!(
+                     "Setting the '{}' attribute is not allowed on nodes using the '[formField]' directive",
+                     a.name
+diff --git a/crates/ngx_generator/src/css/color.rs b/crates/ngx_generator/src/css/color.rs
+index 14053c2c..cb1cde47 100644
+--- a/crates/ngx_generator/src/css/color.rs
++++ b/crates/ngx_generator/src/css/color.rs
+@@ -9,13 +9,14 @@ use super::compat::feature;
+ use super::go_math::fixed;
+ use super::lexer::T;
+ use super::parser::Parser;
++use crate::case::DartCase;
+ 
+ /// Tells that a color was left as it is because it is not in sRGB. Without it,
+ /// the nearest color of sRGB is taken.
+ pub(crate) type WouldClip<'a> = Option<&'a mut bool>;
+ 
+ fn named(name: &str) -> Option<u32> {
+-    let name = name.to_lowercase();
++    let name = name.dart_lower();
+     let i = NAMES.binary_search_by(|(n, _)| (*n).cmp(&name)).ok()?;
+     Some(NAMES[i].1)
+ }
+@@ -85,7 +86,7 @@ pub(crate) fn looks_like_color(token: &Token) -> bool {
+                 && parse_hex(&token.text).is_some()
+         }
+         T::Function => matches!(
+-            token.text.to_lowercase().as_str(),
++            token.text.dart_lower().as_str(),
+             "color-mix"
+                 | "color"
+                 | "hsl"
+@@ -137,7 +138,7 @@ pub(crate) fn parse_color(token: &Token) -> Option<ParsedColor> {
+         T::Function => {}
+         _ => return None,
+     }
+-    let name = text.to_lowercase();
++    let name = text.dart_lower();
+     let args = token.children.as_deref()?;
+     let in_space = |color, space, alpha: Option<&Token>| {
+         Some(ParsedColor {
+@@ -175,7 +176,7 @@ pub(crate) fn parse_color(token: &Token) -> Option<ParsedColor> {
+             let space = Some(&args[0]).filter(|t| t.kind == T::Ident)?;
+             let v = |i: usize| args[i].number_or_fraction(1.0, false, false);
+             let color = (v(1)?, v(2)?, v(3)?);
+-            let space = ColorSpace::of(&space.text.to_lowercase());
++            let space = ColorSpace::of(&space.text.dart_lower());
+             let has_syntax =
+                 |s: &ColorSpace| !s.is_polar() && !matches!(s, ColorSpace::Lab | ColorSpace::Oklab);
+             in_space(color, space.filter(has_syntax)?, alpha)
+@@ -233,7 +234,7 @@ impl Parser<'_> {
+                 token.text = "663399".to_string();
+             }
+             T::Function => {
+-                let is_lowered = match text.to_lowercase().as_str() {
++                let is_lowered = match text.dart_lower().as_str() {
+                     "rgb" | "rgba" | "hsl" | "hsla" => {
+                         if self.lowers(feature::MODERN_RGB_HSL) {
+                             token = self.lower_modern_rgb_hsl(token);
+@@ -306,7 +307,7 @@ impl Parser<'_> {
+             }
+             _ => {}
+         }
+-        let name = match token.text.to_lowercase().as_str() {
++        let name = match token.text.dart_lower().as_str() {
+             "rgba" if remove_alpha => "rgb".to_string(),
+             "hsla" if remove_alpha => "hsl".to_string(),
+             "rgb" if add_alpha => "rgba".to_string(),
+diff --git a/crates/ngx_generator/src/css/gradient.rs b/crates/ngx_generator/src/css/gradient.rs
+index d3b1fb8a..4c0c003b 100644
+--- a/crates/ngx_generator/src/css/gradient.rs
++++ b/crates/ngx_generator/src/css/gradient.rs
+@@ -11,6 +11,7 @@ use super::compat::feature;
+ use super::go_math::{fixed, log2, max, pow};
+ use super::lexer::T;
+ use super::parser::Parser;
++use crate::case::DartCase;
+ 
+ struct Gradient {
+     leading: Vec<Token>,
+@@ -52,7 +53,7 @@ fn parse_gradient(token: &Token) -> Option<Gradient> {
+     if token.kind != T::Function {
+         return None;
+     }
+-    let name = token.text.to_lowercase();
++    let name = token.text.dart_lower();
+     let name = name.strip_prefix("repeating-").unwrap_or(&name);
+     if !matches!(
+         name,
+@@ -307,13 +308,13 @@ fn remove_interpolation(tokens: &[Token]) -> Option<(Vec<Token>, ColorSpace, Hue
+     let is_method = |w: &[Token]| w[0].is(T::Ident, "in") && w[1].kind == T::Ident;
+     let i = tokens.windows(2).position(is_method)?;
+     let mut end = i + 2;
+-    let space = ColorSpace::of(&tokens[i + 1].text.to_lowercase())?;
++    let space = ColorSpace::of(&tokens[i + 1].text.dart_lower())?;
+     let mut hue = HueMethod::Shorter;
+     if space.is_polar()
+         && tokens.get(i + 3).is_some_and(|t| t.is(T::Ident, "hue"))
+         && tokens[i + 2].kind == T::Ident
+     {
+-        hue = match tokens[i + 2].text.to_lowercase().as_str() {
++        hue = match tokens[i + 2].text.dart_lower().as_str() {
+             "shorter" => HueMethod::Shorter,
+             "longer" => HueMethod::Longer,
+             "increasing" => HueMethod::Increasing,
+diff --git a/crates/ngx_generator/src/css/mangle.rs b/crates/ngx_generator/src/css/mangle.rs
+index c343436a..89684bde 100644
+--- a/crates/ngx_generator/src/css/mangle.rs
++++ b/crates/ngx_generator/src/css/mangle.rs
+@@ -7,6 +7,7 @@ use super::color::{WouldClip, looks_like_color};
+ use super::decl_table::D;
+ use super::lexer::{T, is_name_continue, would_start_identifier_without_escapes};
+ use super::parser::{Parser, shift_dot};
++use crate::case::DartCase;
+ 
+ /// Where a rule that the minifier took away was (`_removedRule`).
+ pub(crate) const REMOVED: usize = usize::MAX - 1;
+@@ -35,7 +36,7 @@ pub(crate) fn is_one(t: &Token) -> bool {
+ fn is_angle(t: &Token) -> bool {
+     t.kind == T::Dimension
+         && matches!(
+-            t.dimension_unit().to_lowercase().as_str(),
++            t.dimension_unit().dart_lower().as_str(),
+             "deg" | "grad" | "rad" | "turn"
+         )
+ }
+@@ -163,7 +164,7 @@ impl UnitSafety {
+             T::Dimension => {
+                 let unit = token.dimension_unit();
+                 if matches!(
+-                    unit.to_lowercase().as_str(),
++                    unit.dart_lower().as_str(),
+                     "cm" | "em" | "in" | "mm" | "pc" | "pt" | "px"
+                 ) {
+                     return;
+@@ -595,7 +596,7 @@ const GENERIC_FAMILIES: [&str; 13] = [
+ ];
+ 
+ fn is_valid_custom_ident(text: &str, keywords: &[&str]) -> bool {
+-    let lower = text.to_lowercase();
++    let lower = text.dart_lower();
+     !keywords.contains(&lower.as_str())
+         && !matches!(
+             lower.as_str(),
+@@ -609,7 +610,7 @@ fn is_font_size(t: &Token) -> bool {
+     match t.kind {
+         T::Dimension | T::Percentage => true,
+         T::Ident => matches!(
+-            t.text.to_lowercase().as_str(),
++            t.text.dart_lower().as_str(),
+             "xx-small"
+                 | "x-small"
+                 | "small"
+@@ -629,7 +630,7 @@ pub(crate) fn mangle_font_weight(token: Token) -> Token {
+     if token.kind != T::Ident {
+         return token;
+     }
+-    let text = match token.text.to_lowercase().as_str() {
++    let text = match token.text.dart_lower().as_str() {
+         "normal" => "400",
+         "bold" => "700",
+         _ => return token,
+@@ -708,7 +709,7 @@ impl Parser<'_> {
+                 break;
+             }
+             match token.kind {
+-                T::Ident => match token.text.to_lowercase().as_str() {
++                T::Ident => match token.text.dart_lower().as_str() {
+                     "normal" => {
+                         pos += 1;
+                         continue;
+@@ -792,7 +793,7 @@ impl Parser<'_> {
+             let mut children: Option<Vec<Token>> = None;
+             let zero = |t: &Token| or_same(t, length_or_percentage_to_zero);
+             let length = |t: &Token| or_same(t, length_to_zero);
+-            match token.text.to_lowercase().as_str() {
++            match token.text.dart_lower().as_str() {
+                 "matrix" if n == 11 => {
+                     let (a, b, c, d, e, f) =
+                         (&args[0], &args[2], &args[4], &args[6], &args[8], &args[10]);
+diff --git a/crates/ngx_generator/src/css/names.rs b/crates/ngx_generator/src/css/names.rs
+index 52be6d44..2c65e71c 100644
+--- a/crates/ngx_generator/src/css/names.rs
++++ b/crates/ngx_generator/src/css/names.rs
+@@ -4,6 +4,7 @@
+ 
+ use super::ast::Token;
+ use super::lexer::T;
++use crate::case::DartCase;
+ 
+ /// The words that cannot be a name.
+ const RESERVED: [&str; 6] = [
+@@ -78,7 +79,7 @@ fn is_reserved(text: &str) -> bool {
+ }
+ 
+ pub(crate) fn is_invalid_animation_name(text: &str) -> bool {
+-    is_reserved(&text.to_lowercase())
++    is_reserved(&text.dart_lower())
+ }
+ 
+ fn animation_name(token: &mut Token) {
+@@ -116,7 +117,7 @@ pub(crate) fn animation(tokens: &mut [Token]) {
+             T::Comma => seen = Seen::default(),
+             T::Number => seen.count = true,
+             T::Ident | T::String => {
+-                let word = t.text.to_lowercase();
++                let word = t.text.dart_lower();
+                 let word = word.as_str();
+                 let takes = |has: &mut bool, words: &[&str]| {
+                     let takes = t.kind == T::Ident && !*has && words.contains(&word);
+@@ -150,7 +151,7 @@ pub(crate) fn animation_names(tokens: &mut [Token]) {
+ }
+ 
+ fn container_name(token: &mut Token) {
+-    if !is_reserved(&token.text.to_lowercase()) {
++    if !is_reserved(&token.text.dart_lower()) {
+         token.kind = T::Symbol;
+     }
+ }
+@@ -182,7 +183,7 @@ pub(crate) fn list_style(tokens: &mut [Token]) {
+     let mut style = None;
+     let mut nones = 0;
+     for (i, t) in tokens.iter().enumerate() {
+-        let word = t.text.to_lowercase();
++        let word = t.text.dart_lower();
+         match t.kind {
+             T::Url if !found_image => found_image = true,
+             T::Function
+@@ -219,7 +220,7 @@ pub(crate) fn list_style_type(tokens: &mut [Token]) {
+     if let [t] = tokens
+         && t.kind == T::Ident
+     {
+-        let word = t.text.to_lowercase();
++        let word = t.text.dart_lower();
+         if word != "none" && is_custom_counter_style(&word) {
+             t.kind = T::Symbol;
+         }
+diff --git a/crates/ngx_generator/src/css/parser.rs b/crates/ngx_generator/src/css/parser.rs
+index 8a86f011..b9920169 100644
+--- a/crates/ngx_generator/src/css/parser.rs
++++ b/crates/ngx_generator/src/css/parser.rs
+@@ -12,6 +12,7 @@ use super::equal::{DeadRuleRemover, Urls};
+ use super::lexer::{LegalComment, LexToken, Log, T, Tokens, tokenize};
+ use super::names::is_invalid_animation_name;
+ use super::selectors::SelectorOptions;
++use crate::case::DartCase;
+ 
+ /// How a style sheet is read.
+ #[derive(Clone, Copy, Default)]
+@@ -509,7 +510,7 @@ impl<'a> Parser<'a> {
+     fn at_rule(&mut self, context: Context) -> Rule {
+         let at = self.current();
+         let at_token = self.decoded().into_owned();
+-        let name = at_token.to_lowercase();
++        let name = at_token.dart_lower();
+         let mut kind = special_at_rule(&name);
+         self.advance();
+         let prelude_start = self.index;
+@@ -1387,7 +1388,7 @@ impl<'a> Parser<'a> {
+                 first.whitespace |= WHITESPACE_BEFORE;
+             }
+         }
+-        let lower = key_text.to_lowercase();
++        let lower = key_text.dart_lower();
+         let known = decl_table::known(&lower);
+         if known.is_empty()
+             && let Some(corrected) = decl_table::correct_typo(&lower)
+diff --git a/crates/ngx_generator/src/css/printer.rs b/crates/ngx_generator/src/css/printer.rs
+index 3ea404ba..ed6045cd 100644
+--- a/crates/ngx_generator/src/css/printer.rs
++++ b/crates/ngx_generator/src/css/printer.rs
+@@ -4,6 +4,7 @@
+ use super::ast::*;
+ use super::lexer::{T, is_name_continue, would_start_identifier_without_escapes};
+ use super::source_map::ChunkBuilder;
++use crate::case::DartCase;
+ 
+ #[derive(Clone, Copy, PartialEq)]
+ enum Escape {
+@@ -931,7 +932,7 @@ fn function_comma_period(t: &Token) -> usize {
+         return 0;
+     };
+     let commas = children.iter().filter(|t| t.kind == T::Comma).count();
+-    match t.text.to_lowercase().as_str() {
++    match t.text.dart_lower().as_str() {
+         "linear-gradient"
+         | "radial-gradient"
+         | "conic-gradient"
+diff --git a/crates/ngx_generator/src/expr/parser.rs b/crates/ngx_generator/src/expr/parser.rs
+index e890e1ff..9185a7ef 100644
+--- a/crates/ngx_generator/src/expr/parser.rs
++++ b/crates/ngx_generator/src/expr/parser.rs
+@@ -5,6 +5,7 @@
+ 
+ use super::lexer::{Kind, Token, tokenize};
+ use super::{Ast, Expr, Literal, MapKey, Name, Position, Span, is_assignment};
++use crate::case::DartCase;
+ use crate::names::trim;
+ 
+ type Parsed<T> = Result<T, String>;
+@@ -223,7 +224,7 @@ pub fn parse_template_bindings(
+                 let mut full = key.to_string();
+                 let mut chars = k.chars();
+                 if let Some(c) = chars.next() {
+-                    full.extend(c.to_uppercase());
++                    full.push_str(&c.encode_utf8(&mut [0; 4]).dart_upper());
+                     full.push_str(chars.as_str());
+                 }
+                 p.directive_keyword_bindings(&full, Some(at), &mut out)?;
+diff --git a/crates/ngx_generator/src/less/data.rs b/crates/ngx_generator/src/less/data.rs
+index 9a0be3c6..a13bbc09 100644
+--- a/crates/ngx_generator/src/less/data.rs
++++ b/crates/ngx_generator/src/less/data.rs
+@@ -6,6 +6,8 @@
+ use std::collections::HashMap;
+ use std::sync::OnceLock;
+ 
++use crate::case::DartCase;
++
+ /// The `#rrggbb` of a color keyword (in lower case).
+ pub(crate) fn color_hex(name: &str) -> Option<&'static str> {
+     COLORS
+@@ -197,7 +199,7 @@ const ANGLE: &[(&str, f64)] = &[
+ /// The media type of the file at `path`, by its extension.
+ pub(crate) fn lookup_mime_type(path: &str) -> String {
+     let start = path.rfind(['.', '/', '\\']).map_or(0, |p| p + 1);
+-    let extension = super::js::dart_lower(&path[start..]);
++    let extension = path[start..].dart_lower();
+     mime_types()
+         .get(extension.as_str())
+         .copied()
+diff --git a/crates/ngx_generator/src/less/error.rs b/crates/ngx_generator/src/less/error.rs
+index b26def7c..7e67077e 100644
+--- a/crates/ngx_generator/src/less/error.rs
++++ b/crates/ngx_generator/src/less/error.rs
+@@ -4,6 +4,7 @@
+ use rustc_hash::FxHashMap;
+ 
+ use super::js::utf16_len;
++use crate::case::DartCase;
+ 
+ /// An error of a compilation.
+ ///
+@@ -96,7 +97,7 @@ impl LessError {
+         self.type_
+             .as_deref()
+             .unwrap_or("")
+-            .to_lowercase()
++            .dart_lower()
+             .contains("warning")
+     }
+ }
+diff --git a/crates/ngx_generator/src/less/eval.rs b/crates/ngx_generator/src/less/eval.rs
+index 68764225..dc94ca0e 100644
+--- a/crates/ngx_generator/src/less/eval.rs
++++ b/crates/ngx_generator/src/less/eval.rs
+@@ -17,6 +17,7 @@ use super::tree::{
+     Unit, Val,
+ };
+ use super::{Fail, R, Session, js_type_error, js_undefined};
++use crate::case::DartCase;
+ 
+ /// The depth of evaluation from which a compilation is refused: upstream
+ /// would run out of stack somewhere (`Maximum call stack size exceeded`),
+@@ -631,7 +632,7 @@ fn call_eval(s: &mut Session<'_>, cx: &mut Context, id: Id) -> R<Id> {
+     if !s.t.has_registry(cx.frames[0]) {
+         return js_undefined("get");
+     }
+-    let lower = name.to_lowercase();
++    let lower = name.dart_lower();
+     let mut result = FnResult::None;
+     if let Some(function) = functions::find(s, &lower) {
+         match functions::call(s, cx, function, &lower, args.as_deref(), index, &info) {
+@@ -1703,7 +1704,7 @@ fn starts_with_media_type(t: &Tree, fragment: Id) -> bool {
+                 .collect();
+             let mut i = 0;
+             if let Some(first) = parts.first() {
+-                let first = first.js_string().to_lowercase();
++                let first = first.js_string().dart_lower();
+                 if first == "not" || first == "only" {
+                     i += 1;
+                 }
+@@ -1722,7 +1723,7 @@ fn starts_with_media_type(t: &Tree, fragment: Id) -> bool {
+     let end = text
+         .find(|c: char| c == '(' || is_space(c as u32))
+         .unwrap_or(text.len());
+-    let first_token = text[..end].to_lowercase();
++    let first_token = text[..end].dart_lower();
+     !first_token.is_empty() && first_token != "and" && first_token != "or"
+ }
+ 
+diff --git a/crates/ngx_generator/src/less/js.rs b/crates/ngx_generator/src/less/js.rs
+index 3e21d174..98c1773e 100644
+--- a/crates/ngx_generator/src/less/js.rs
++++ b/crates/ngx_generator/src/less/js.rs
+@@ -400,38 +400,6 @@ pub(crate) fn to_fixed(x: f64, precision: usize) -> String {
+     format!("{sign}{:.*}", precision, ax)
+ }
+ 
+-/// Dart's `toUpperCase` (as far as one character maps to one).
+-pub(crate) fn dart_upper(text: &str) -> String {
+-    if text.is_ascii() {
+-        return text.to_ascii_uppercase();
+-    }
+-    text.chars()
+-        .map(|c| {
+-            let mut upper = c.to_uppercase();
+-            match (upper.next(), upper.next()) {
+-                (Some(u), None) => u,
+-                _ => c,
+-            }
+-        })
+-        .collect()
+-}
+-
+-/// Dart's `toLowerCase` (as far as one character maps to one).
+-pub(crate) fn dart_lower(text: &str) -> String {
+-    if text.is_ascii() {
+-        return text.to_ascii_lowercase();
+-    }
+-    text.chars()
+-        .map(|c| {
+-            let mut lower = c.to_lowercase();
+-            match (lower.next(), lower.next()) {
+-                (Some(l), None) => l,
+-                _ => c,
+-            }
+-        })
+-        .collect()
+-}
+-
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/crates/ngx_generator/src/less/parser.rs b/crates/ngx_generator/src/less/parser.rs
+index b7962afe..fdf30049 100644
+--- a/crates/ngx_generator/src/less/parser.rs
++++ b/crates/ngx_generator/src/less/parser.rs
+@@ -17,6 +17,7 @@ use super::tree::{
+     Nestable, NodeType, Unit, Val,
+ };
+ use super::{Fail, R, Session, js_type_error, js_undefined};
++use crate::case::DartCase;
+ 
+ /// The first of the alternatives that matches.
+ macro_rules! first {
+@@ -567,7 +568,7 @@ impl<'a, 'f> Parser<'a, 'f> {
+             return Ok(None);
+         };
+         let name = self.slice(index, name_end);
+-        let lower_case_name = name.to_lowercase();
++        let lower_case_name = name.dart_lower();
+         if lower_case_name == "url" {
+             return Ok(None);
+         }
+@@ -619,7 +620,7 @@ impl<'a, 'f> Parser<'a, 'f> {
+         self.input.advance(name_end + 1 - index);
+         // CSS at-rule keywords should never be parsed as declaration calls
+         if matches!(
+-            name.to_lowercase().as_str(),
++            name.dart_lower().as_str(),
+             "and" | "or" | "not" | "only" | "layer"
+         ) {
+             self.input.restore(None)?;
+@@ -3410,11 +3411,7 @@ impl<'a, 'f> Parser<'a, 'f> {
+ }
+ 
+ fn is_query_operator(keyword: &str) -> bool {
+-    keyword.len() <= 4
+-        && matches!(
+-            keyword.to_lowercase().as_str(),
+-            "and" | "or" | "not" | "only"
+-        )
++    keyword.len() <= 4 && matches!(keyword.dart_lower().as_str(), "and" | "or" | "not" | "only")
+ }
+ 
+ /// `Parser.serializeVars`.
+diff --git a/crates/ngx_generator/src/less/tree.rs b/crates/ngx_generator/src/less/tree.rs
+index f4a1e14c..00bf7a18 100644
+--- a/crates/ngx_generator/src/less/tree.rs
++++ b/crates/ngx_generator/src/less/tree.rs
+@@ -13,6 +13,7 @@ use rustc_hash::FxHashMap;
+ 
+ use super::error::LessError;
+ use super::js::{dart_trim, js_number};
++use crate::case::DartCase;
+ 
+ pub(crate) type Id = usize;
+ 
+@@ -254,12 +255,12 @@ impl Unit {
+     }
+ 
+     pub(crate) fn equals(&self, unit: &str) -> bool {
+-        super::js::dart_upper(&self.text()) == super::js::dart_upper(unit)
++        self.text().dart_upper() == unit.dart_upper()
+     }
+ 
+     pub(crate) fn is_length(&self) -> bool {
+         matches!(
+-            self.css(false).to_lowercase().as_str(),
++            self.css(false).dart_lower().as_str(),
+             "px" | "em"
+                 | "ex"
+                 | "ch"
+@@ -1153,7 +1154,7 @@ impl Tree {
+ 
+     /// `Color.fromKeyword`.
+     pub(crate) fn color_from_keyword(&mut self, keyword: &str) -> Option<Id> {
+-        let key = keyword.to_lowercase();
++        let key = keyword.dart_lower();
+         if let Some(hex) = super::data::color_hex(&key) {
+             return Some(self.color_hex(&hex[1..], Some(keyword.to_string())));
+         }
+diff --git a/crates/ngx_generator/src/lib.rs b/crates/ngx_generator/src/lib.rs
+index 9b03723f..a8311422 100644
+--- a/crates/ngx_generator/src/lib.rs
++++ b/crates/ngx_generator/src/lib.rs
+@@ -16,6 +16,7 @@ extern crate self as dartforge_ngx_generator;
+ mod application;
+ mod browserslist;
+ mod cache;
++mod case;
+ mod certain_types;
+ pub mod codegen;
+ pub mod command;
+diff --git a/crates/ngx_generator/src/selector.rs b/crates/ngx_generator/src/selector.rs
+index d9f16ae2..97e2251d 100644
+--- a/crates/ngx_generator/src/selector.rs
++++ b/crates/ngx_generator/src/selector.rs
+@@ -4,6 +4,7 @@ use std::sync::LazyLock;
+ 
+ use regex::{Captures, Regex};
+ 
++use crate::case::DartCase;
+ use crate::names::is_space;
+ 
+ /// A compound selector: element, classes, attributes and `:not()` parts.
+@@ -96,7 +97,7 @@ impl CssSelector {
+             operators.push(AttributeOperator {
+                 name: m[1].to_string(),
+                 operator: m[2].chars().next().unwrap_or('*'),
+-                operand: operand.to_lowercase(),
++                operand: operand.dart_lower(),
+             });
+             format!("[{}={OPERATOR_MARK}{}]", &m[1], operators.len() - 1)
+         });
+@@ -174,12 +175,12 @@ impl CssSelector {
+ 
+     /// Adds an attribute; values match in lower case.
+     pub fn add_attribute(&mut self, name: &str, value: &str) {
+-        self.attrs.push((name.to_string(), value.to_lowercase()));
++        self.attrs.push((name.to_string(), value.dart_lower()));
+     }
+ 
+     /// Adds a class; classes match in lower case.
+     pub fn add_class_name(&mut self, name: &str) {
+-        self.class_names.push(name.to_lowercase());
++        self.class_names.push(name.dart_lower());
+     }
+ 
+     /// The element when the selector names nothing else.
+diff --git a/crates/ngx_generator/src/template/i18n.rs b/crates/ngx_generator/src/template/i18n.rs
+index 464547b2..c41e9334 100644
+--- a/crates/ngx_generator/src/template/i18n.rs
++++ b/crates/ngx_generator/src/template/i18n.rs
+@@ -10,6 +10,7 @@ use rustc_hash::FxHashMap;
+ 
+ use super::message_id::{message_id, sha1};
+ use super::ml::{self, Parsed, TemplateError, TextPart};
++use crate::case::DartCase;
+ use crate::names::trim;
+ 
+ /// A part of a message.
+@@ -111,7 +112,7 @@ fn set<T>(map: &mut Vec<(String, T)>, key: String, value: T) {
+ /// The public form of the name of a placeholder.
+ pub fn public_name(name: &str) -> String {
+     let mut out = String::with_capacity(name.len());
+-    for c in name.to_uppercase().chars() {
++    for c in name.dart_upper().chars() {
+         if c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_' {
+             out.push(c);
+         } else {
+@@ -373,7 +374,7 @@ fn cooked_and_raw(block: &str, part: &str) -> (String, String) {
+ // ---------------------------------------------------------------------------
+ 
+ fn tag_placeholder(tag: &str) -> String {
+-    let tag = tag.to_uppercase();
++    let tag = tag.dart_upper();
+     let known = match tag.as_str() {
+         "A" => "LINK",
+         "B" => "BOLD_TEXT",
+@@ -466,7 +467,7 @@ impl Names {
+     }
+ 
+     fn content(&mut self, name: &str, content: &str) -> String {
+-        let name = name.to_uppercase();
++        let name = name.dart_upper();
+         self.of(format!("PH: {name}={content}"), &name)
+     }
+ 
+@@ -478,7 +479,7 @@ impl Names {
+             format!(" ({})", parameters.join("; "))
+         };
+         let mut base = String::new();
+-        for c in name.to_uppercase().chars() {
++        for c in name.dart_upper().chars() {
+             if c.is_ascii_uppercase() || c.is_ascii_digit() {
+                 base.push(c);
+             } else {
+@@ -718,7 +719,7 @@ impl<'a> Builder<'a> {
+             placeholder: None,
+         };
+         if self.is_icu || self.depth > 0 {
+-            let name = self.names.unique(&format!("VAR_{}", x.kind).to_uppercase());
++            let name = self.names.unique(&format!("VAR_{}", x.kind).dart_upper());
+             self.placeholder(&name, x.switch_value.clone(), x.switch_offset);
+             icu.placeholder = Some(name);
+             if self.mark {
+@@ -786,7 +787,7 @@ pub(super) fn is_marker(name: &str) -> bool {
+ 
+ /// Whether a translation cannot be trusted as the value of an attribute.
+ fn is_unsafe(element: &str, attribute: &str) -> bool {
+-    let (element, name) = (element.to_lowercase(), attribute.to_lowercase());
++    let (element, name) = (element.dart_lower(), attribute.dart_lower());
+     let sink = matches!(name.as_str(), "innerhtml" | "outerhtml")
+         || matches!(
+             (element.as_str(), name.as_str()),
+@@ -938,6 +939,8 @@ mod tests {
+     #[test]
+     fn names_of_placeholders() {
+         assert_eq!(public_name("start_tag_:svg:g"), "START_TAG__SVG_G");
++        // One character gives one, as in Dart: the identifier of the message has it.
++        assert_eq!(public_name("straße"), "STRA_E");
+         assert_eq!(custom_name("x // i18n(ph=\"the name\")"), Some("the name"));
+         assert_eq!(custom_name("x // i18n(ph='')"), None);
+         assert_eq!(custom_name("a // b"), None);
+diff --git a/crates/ngx_generator/src/template/ml.rs b/crates/ngx_generator/src/template/ml.rs
+index a57f7e1d..172c2962 100644
+--- a/crates/ngx_generator/src/template/ml.rs
++++ b/crates/ngx_generator/src/template/ml.rs
+@@ -13,6 +13,7 @@ use std::sync::Arc;
+ use super::entity_table::ENTITIES;
+ use super::i18n::{Message, Meta};
+ use super::schema::is_known_tag;
++use crate::case::DartCase;
+ use crate::expr::units;
+ use crate::names::trim;
+ use crate::selector::split_ns_name;
+@@ -209,10 +210,10 @@ pub(super) fn is_void_element(name: &str) -> bool {
+ 
+ /// The key of the tag table for `tag`: the name itself, or its lower-case form.
+ fn tag_key(tag: &str) -> Cow<'_, str> {
+-    if tag == "foreignObject" || !tag.bytes().any(|b| b.is_ascii_uppercase()) {
++    if tag == "foreignObject" || tag.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase()) {
+         Cow::Borrowed(tag)
+     } else {
+-        Cow::Owned(tag.to_lowercase())
++        Cow::Owned(tag.dart_lower())
+     }
+ }
+ 
+@@ -1145,8 +1146,7 @@ impl<'a> Parser<'a> {
+         }
+         if let Some(Container::Element(p)) = self.stack.last() {
+             let key = tag_key(&p.name);
+-            if is_void(&key)
+-                || closed_by_children(&key).contains(&full_name.to_lowercase().as_str())
++            if is_void(&key) || closed_by_children(&key).contains(&full_name.dart_lower().as_str())
+             {
+                 self.close_to(self.stack.len() - 1);
+             }
+diff --git a/crates/ngx_generator/src/template/schema.rs b/crates/ngx_generator/src/template/schema.rs
+index edea33a9..b0e6c516 100644
+--- a/crates/ngx_generator/src/template/schema.rs
++++ b/crates/ngx_generator/src/template/schema.rs
+@@ -1,6 +1,7 @@
+ //! Lookups in the DOM schema.
+ 
+ use super::schema_table::{ATTRIBUTE_PROPERTIES, ELEMENTS, EVENTS};
++use crate::case::DartCase;
+ use crate::metadata::Schemas;
+ use crate::selector::{CssSelector, split_ns_name};
+ 
+@@ -30,7 +31,7 @@ fn element(name: &str) -> Option<&'static (&'static str, &'static str, &'static
+ }
+ 
+ fn normalize_tag(tag: &str) -> String {
+-    let lower = tag.to_lowercase();
++    let lower = tag.dart_lower();
+     let (ns, name) = split_ns_name(&lower);
+     match ns {
+         Some(ns @ ("svg" | "math")) => format!(":{ns}:{name}"),
+@@ -85,7 +86,7 @@ pub fn has_property(tag: &str, property: &str, schemas: Schemas) -> bool {
+ /// Whether an element of the schema has the event. Events bubble, so any of
+ /// them can be observed on any element.
+ pub fn is_known_event(name: &str) -> bool {
+-    EVENTS.binary_search(&name.to_lowercase().as_str()).is_ok()
++    EVENTS.binary_search(&name.dart_lower().as_str()).is_ok()
+ }
+ 
+ /// Whether `name` is an ARIA attribute.
+@@ -148,9 +149,9 @@ pub fn security_context(tag: &str, property: &str, is_attribute: bool) -> Securi
+     } else {
+         property
+     };
+-    let property = property.trim_start_matches(':').to_lowercase();
++    let property = property.trim_start_matches(':').dart_lower();
+     let (ns, name) = split_ns_name(tag);
+-    let name = name.to_lowercase();
++    let name = name.dart_lower();
+     let ns = ns.unwrap_or("");
+     let mut context = if ns.is_empty() {
+         None
+@@ -204,10 +205,10 @@ pub fn possible_security_contexts(
+                     .not_selectors
+                     .iter()
+                     .filter_map(|n| n.element_only())
+-                    .map(str::to_lowercase)
++                    .map(str::dart_lower)
+                     .collect();
+                 let mut add = |name: &str| {
+-                    let lower = name.to_lowercase();
++                    let lower = name.dart_lower();
+                     if !excluded
+                         .iter()
+                         .any(|e| *e == lower || e == split_ns_name(&lower).1)
+diff --git a/crates/ngx_generator/src/template/transform.rs b/crates/ngx_generator/src/template/transform.rs
+index 62f65aa8..80908b4c 100644
+--- a/crates/ngx_generator/src/template/transform.rs
++++ b/crates/ngx_generator/src/template/transform.rs
+@@ -16,6 +16,7 @@ use super::ml::{
+     merge_ns_and_name, replace_ngsp, unit_map,
+ };
+ use super::schema::{SecurityContext, mapped_property, possible_security_contexts};
++use crate::case::DartCase;
+ use crate::expr::{
+     Ast, Expr, Position, TemplateBinding, parse_action, parse_binding, parse_interpolation,
+     parse_simple_binding, parse_template_bindings,
+@@ -192,7 +193,7 @@ pub(crate) fn parse_event(
+                 "The animation trigger output event (@{name}) is missing its phase value name"
+             ));
+         };
+-        let (name, phase) = (trim(name), trim(phase).to_lowercase());
++        let (name, phase) = (trim(name), trim(phase).dart_lower());
+         if name.is_empty() || !matches!(phase.as_str(), "start" | "done") {
+             return Err(format!(
+                 "The animation output phase value \"{phase}\" for \"@{name}\" is not supported"
+@@ -278,14 +279,14 @@ struct PreparsedElement {
+ fn preparse(e: &ml::Element) -> PreparsedElement {
+     let (mut select, mut href, mut rel, mut non_bindable) = ("", None, None, false);
+     for a in &e.attrs {
+-        match a.name.to_lowercase().as_str() {
++        match a.name.dart_lower().as_str() {
+             "select" => select = &a.value,
+             "href" => href = Some(a.value.as_str()),
+             "rel" => rel = Some(a.value.as_str()),
+             _ => non_bindable |= a.name == "ngNonBindable",
+         }
+     }
+-    let name = e.name.to_lowercase();
++    let name = e.name.dart_lower();
+     let kind = if name == "ng-content" {
+         Preparsed::Content
+     } else if name == "style" {
+@@ -1425,7 +1426,7 @@ fn bindings(
+         let name = attribute.unwrap_or(&p.name);
+         let (ns, ns_local) = split_ns_name(name);
+         let local = name.rsplit(':').next().unwrap_or(name);
+-        let is_handler = |n: &str| n.to_lowercase().starts_with("on");
++        let is_handler = |n: &str| n.dart_lower().starts_with("on");
+         if (attribute.is_some() || ns.is_none()) && name.starts_with(':')
+             || attribute.is_some() && is_handler(local)
+             || ns.is_some() && is_handler(ns_local)

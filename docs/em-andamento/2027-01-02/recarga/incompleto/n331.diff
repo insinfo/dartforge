@@ -1,0 +1,941 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 7b87332a2..4eeb532f7 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -733,6 +733,7 @@ dependencies = [
+ name = "dartforge-llvm"
+ version = "0.1.0"
+ dependencies = [
++ "dartforge-runtime",
+  "llvm-sys",
+ ]
+ 
+diff --git a/crates/emit_native/src/linker_wasm.rs b/crates/emit_native/src/linker_wasm.rs
+index 1c37fca0d..71c4e240f 100644
+--- a/crates/emit_native/src/linker_wasm.rs
++++ b/crates/emit_native/src/linker_wasm.rs
+@@ -400,10 +400,18 @@ mod tests {
+         let dir = tempfile::tempdir().unwrap();
+         let clang = crate::driver::NativeDriverOptions::default().clang;
+         let object = dir.path().join("runtime.o");
++        let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/wasm/w2/runtime.ll");
++        // The program is written by hand: the limit it reads is where the runtime has it.
++        let limit = format!(
++            "%limitp = getelementptr inbounds i8, ptr %ctx, i64 {}",
++            dartforge_runtime::layout::context::STACK_LIMIT
++        );
++        let text = std::fs::read_to_string(&program).unwrap();
++        assert!(text.lines().any(|line| line.trim() == limit), "{limit}");
+         let status = Command::new(&clang)
+             .args(["--target=wasm32-unknown-unknown", "-O2", "-c"])
+             .args(crate::target::object_flags_for(crate::target::Os::Wasm))
+-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/wasm/w2/runtime.ll"))
++            .arg(&program)
+             .arg("-o")
+             .arg(&object)
+             .status()
+diff --git a/crates/emit_native/src/llvm/ir_boxes.rs b/crates/emit_native/src/llvm/ir_boxes.rs
+index b726871e3..302835b85 100644
+--- a/crates/emit_native/src/llvm/ir_boxes.rs
++++ b/crates/emit_native/src/llvm/ir_boxes.rs
+@@ -10,7 +10,7 @@
+ //!
+ //! * `_Mint`/`_Double` (`RAW`, w = 1): the value at `h+14`;
+ //! * `bool`: the statics of the active runtime, read from the `Context` (offsets
+-//!   360 and 368, `layout::context::VERDADEIRO`/`FALSO`; §4.10 item 9);
++//!   `layout::context::TRUE` and `FALSE`; §4.10 item 9);
+ //! * `_Celula` (`INSTANCE`, 1 field): the value at `h+14`, the map bit (`h+6`)
+ //!   according to the written representation;
+ //! * `_Contexto` (`INSTANCE`, k fields): captures at `h+14+8i`, each one in the
+@@ -160,21 +160,21 @@ dbl:\n\
+ }\n\
+ define internal i64 @df.box_bool(i1 %b) alwaysinline {\n\
+   %ctx = call ptr @dartforge_context()\n\
+-  %o = select i1 %b, i64 360, i64 368\n\
++  %o = select i1 %b, i64 {TRUE}, i64 {FALSE}\n\
+   %p = getelementptr inbounds i8, ptr %ctx, i64 %o\n\
+   %r = load i64, ptr %p, align 8, !invariant.load !{}\n\
+   ret i64 %r\n\
+ }\n\
+ define internal i1 @df.unbox_bool(i64 %r) alwaysinline {\n\
+   %ctx = call ptr @dartforge_context()\n\
+-  %vp = getelementptr inbounds i8, ptr %ctx, i64 360\n\
++  %vp = getelementptr inbounds i8, ptr %ctx, i64 {TRUE}\n\
+   %vh = load i64, ptr %vp, align 8, !invariant.load !{}\n\
+   %v = icmp eq i64 %r, %vh\n\
+   br i1 %v, label %sim, label %t\n\
+ sim:\n\
+   ret i1 true\n\
+ t:\n\
+-  %fp = getelementptr inbounds i8, ptr %ctx, i64 368\n\
++  %fp = getelementptr inbounds i8, ptr %ctx, i64 {FALSE}\n\
+   %fh = load i64, ptr %fp, align 8, !invariant.load !{}\n\
+   %f = icmp eq i64 %r, %fh\n\
+   br i1 %f, label %nao, label %lento\n\
+diff --git a/crates/emit_native/src/llvm/ir_strings.rs b/crates/emit_native/src/llvm/ir_strings.rs
+index d76813b88..af39becca 100644
+--- a/crates/emit_native/src/llvm/ir_strings.rs
++++ b/crates/emit_native/src/llvm/ir_strings.rs
+@@ -135,7 +135,7 @@ dois:
+ }
+ define internal i64 @df.string_one_char(i64 %u) alwaysinline nounwind {
+   %ctx = call ptr @dartforge_context()
+-  %tp = getelementptr inbounds i8, ptr %ctx, i64 384
++  %tp = getelementptr inbounds i8, ptr %ctx, i64 {TABLES}
+   %t = load ptr, ptr %tp, align 8, !invariant.load !{}
+   %o = shl i64 %u, 3
+   %a = add i64 %o, 32768
+@@ -569,10 +569,7 @@ mod tests {
+             assert_eq!(1 + (((len << u32::from(two)) + 7) >> 3), w);
+         }
+         // The table of `@df.string_one_char`.
+-        assert!(HELPERS.contains(&format!(
+-            "%tp = getelementptr inbounds i8, ptr %ctx, i64 {}",
+-            layout::context::TABLES
+-        )));
++        assert!(HELPERS.contains("%tp = getelementptr inbounds i8, ptr %ctx, i64 {TABLES}"));
+         assert!(HELPERS.contains(&format!(
+             "%a = add i64 %o, {}",
+             layout::thread_tables::ONE_CHAR
+diff --git a/crates/emit_native/src/llvm/mod.rs b/crates/emit_native/src/llvm/mod.rs
+index 0f087c446..a37ae3a1f 100644
+--- a/crates/emit_native/src/llvm/mod.rs
++++ b/crates/emit_native/src/llvm/mod.rs
+@@ -1312,8 +1312,9 @@ impl<'a> LlvmEmitter<'a> {
+         }
+         // The `@df.*` helpers of each package (§3.5).
+         let helpers_start = self.out.len();
+-        self.out.push_str(ir_strings::HELPERS);
+-        self.out.push_str(ir_boxes::HELPERS);
++        self.out
++            .push_str(&with_context_offsets(ir_strings::HELPERS));
++        self.out.push_str(&with_context_offsets(ir_boxes::HELPERS));
+         if self.arc_tag_guards && self.module.arc_prompt_death {
+             // The real ARC counts inline (`arc_tag_guards::prompt_helpers`).
+             self.out.push_str(&arc_tag_guards::prompt_helpers());
+@@ -7556,7 +7557,11 @@ impl<'a> LlvmEmitter<'a> {
+         let _ = writeln!(o, "  %tn{v}b7 = add i64 %tn{v}by, 7");
+         let _ = writeln!(o, "  %tn{v}bw = lshr i64 %tn{v}b7, 3");
+         let _ = writeln!(o, "  %tn{v}w = add i64 %tn{v}bw, 2");
+-        let _ = writeln!(o, "  %tn{v}wo = shl i64 %tn{v}w, 4");
++        let _ = writeln!(
++            o,
++            "  %tn{v}wo = shl i64 %tn{v}w, {}",
++            layout::context::TLAB_STRIDE.trailing_zeros()
++        );
+         let _ = writeln!(
+             o,
+             "  %tn{v}co = add i64 %tn{v}wo, {}",
+@@ -7569,7 +7574,8 @@ impl<'a> LlvmEmitter<'a> {
+         let _ = writeln!(o, "  %tn{v}cu = load ptr, ptr %tn{v}ca, align 8");
+         let _ = writeln!(
+             o,
+-            "  %tn{v}ea = getelementptr inbounds i8, ptr %tn{v}ca, i64 8"
++            "  %tn{v}ea = getelementptr inbounds i8, ptr %tn{v}ca, i64 {}",
++            layout::context::TLAB_END
+         );
+         let _ = writeln!(o, "  %tn{v}en = load ptr, ptr %tn{v}ea, align 8");
+         let _ = writeln!(o, "  %tn{v}w8 = shl i64 %tn{v}w, 3");
+@@ -7643,8 +7649,8 @@ impl<'a> LlvmEmitter<'a> {
+ 
+     /// The inline allocation of an object of class `c` and `n` fields, like the
+     /// VM's `TryAllocateObject` (`stub_code_compiler.cc`): advances the cursor
+-    /// of the TLAB range of `n` fields of the isolate (`Context::tlab`: cursor
+-    /// at `64 + 16n`, end at `72 + 16n`; the blocks have already been counted as
++    /// of the TLAB range of `n` fields of the isolate (`Context::tlab`,
++    /// `layout::context::tlab_cursor`; the blocks have already been counted as
+     /// allocated and come zeroed, header and fields — `Heap::take_from_region`
+     /// zeroes a recycled range on handout, a new page is zeroed memory),
+     /// writes the header (young, `n`, the class) and, when the module declares
+@@ -9053,7 +9059,7 @@ lenta:\n\
+ /// in a slot (`h > 0`, `h & 3 == 0`, index `h / 4 - 1`) has the class in the
+ /// dense vector of the heap (`Heap::classes`, 8 bytes per slot, the `cid` in the first
+ /// 4), whose address and length the thread context publishes
+-/// (offsets 336 and 344, `runtime/src/heap.rs`, `Context`): reread on
++/// (`runtime/src/heap.rs`, `Context`): reread on
+ /// each use, because the vector grows (changes address) when the heap gains
+ /// slots. An index out of range or an unknown class (`i32::MIN`), and the
+ /// rest (`null` and `Smi` without the source SDK), ask the runtime
+@@ -9061,7 +9067,7 @@ lenta:\n\
+ ///
+ /// `df.subclass` is `cid <: C` through the bitmap of the target that the runtime
+ /// builds on the first query (`runtime/src/core.rs`, `SubtypeMaps`;
+-/// offsets 352–368 of the context), the VM's *type testing stub*: without a
++/// `Context::subtypes`), the VM's *type testing stub*: without a
+ /// call when the map exists and the `cid` is within its width.
+ /// The cache (`cache[0]` = class + 1, `cache[1]` = entry, in the area of the
+ /// isolate) is checked here; only a miss calls `dartforge_selector`, which
+@@ -9245,7 +9251,7 @@ const SELECTOR_BY_DESCRIPTOR: &str =
+ 
+ /// The instance allocation of `emit_inline_allocation` out of line:
+ /// `%cur` is the offset of the TLAB cursor of the words of the object in the
+-/// context (the end comes 8 bytes later), `%tam` the bytes of the block, `%cab` the
++/// context (the end comes `TLAB_END` bytes later), `%tam` the bytes of the block, `%cab` the
+ /// header word, `%tab` the function of the method table (null when the
+ /// class does not register the table on the first allocation), `%mapa` the
+ /// static reference map (0 when unknown: the zeroed block already has it, and
+@@ -9278,7 +9284,7 @@ reg3:
+         "define internal i64 @df.new_instance(ptr %ctx, i64 %cur, i64 %tam, i64 %cab, i64 %c, i64 %n, ptr %tab, i64 %mapa) noinline {{
+   %ta = getelementptr inbounds i8, ptr %ctx, i64 %cur
+   %tb = load ptr, ptr %ta, align 8
+-  %tfa = getelementptr inbounds i8, ptr %ta, i64 8
++  %tfa = getelementptr inbounds i8, ptr %ta, i64 {end}
+   %tf = load ptr, ptr %tfa, align 8
+   %tnx = getelementptr i8, ptr %tb, i64 %tam
+   %tz = icmp ugt ptr %tnx, %tf
+@@ -9302,10 +9308,20 @@ semt:
+   ret i64 %b
+ }}
+ ",
++        end = layout::context::TLAB_END,
+         map = layout::offsets::MAP
+     )
+ }
+ 
++/// `text` with the offsets of the thread context in place of their names: a helper
++/// whose text is a constant writes `{TABLES}`, not the number.
++fn with_context_offsets(text: &str) -> String {
++    use layout::context;
++    text.replace("{TRUE}", &context::TRUE.to_string())
++        .replace("{FALSE}", &context::FALSE.to_string())
++        .replace("{TABLES}", &context::TABLES.to_string())
++}
++
+ /// `text` with the `define internal … @df.<name>(…) alwaysinline` of `names`
+ /// switched to `noinline`.
+ fn out_of_line(text: &str, names: &[String]) -> String {
+@@ -9928,11 +9944,11 @@ define internal i64 @df.allocate(i64 %cab, i64 %w) alwaysinline {{\n\
+   br i1 %pequeno, label %tlab, label %lento\n\
+ tlab:\n\
+   %ctx = call ptr @dartforge_context()\n\
+-  %o16 = shl i64 %w, 4\n\
+-  %oc = add i64 %o16, {tlab}\n\
++  %ow = shl i64 %w, {stride}\n\
++  %oc = add i64 %ow, {tlab}\n\
+   %ta = getelementptr inbounds i8, ptr %ctx, i64 %oc\n\
+   %tb = load ptr, ptr %ta, align 8\n\
+-  %of = add i64 %oc, 8\n\
++  %of = add i64 %oc, {end}\n\
+   %tfa = getelementptr inbounds i8, ptr %ctx, i64 %of\n\
+   %tf = load ptr, ptr %tfa, align 8\n\
+   %w8 = shl i64 %w, 3\n\
+@@ -9967,7 +9983,9 @@ lento:\n\
+         log_word = layout::ELEMENTS_PER_CARD_WORD.trailing_zeros(),
+         log_card = layout::ELEMENTS_PER_CARD.trailing_zeros(),
+         tlab_n = layout::TLAB_N,
++        stride = context::TLAB_STRIDE.trailing_zeros(),
+         tlab = context::TLAB,
++        end = context::TLAB_END,
+         header = layout::HEADER_SIZE + 8 * extra,
+         offset = layout::HANDLE_OFFSET,
+     )
+diff --git a/crates/emit_native/src/llvm/tests.rs b/crates/emit_native/src/llvm/tests.rs
+index 324103814..f6a865457 100644
+--- a/crates/emit_native/src/llvm/tests.rs
++++ b/crates/emit_native/src/llvm/tests.rs
+@@ -2081,6 +2081,66 @@ fn inline_allocation_without_registration_test_when_tables_registered_at_startup
+     assert!(!body.contains("store i64 0, ptr %tpp1"), "{body}");
+ }
+ 
++/// Every inline allocation takes the cursor and the end of its TLAB from the offsets of
++/// `layout::context`, which keeps them from being neighbours, and no name of an offset
++/// is left in the text of the helpers.
++#[test]
++fn inline_allocations_read_the_tlab_at_the_offsets_of_the_layout() {
++    use dartforge_runtime::layout::context;
++    let m = allocation_module(true);
++    let ir = LlvmEmitter::new(&m).emit_all();
++    let body = body_of(&ir, "alocar");
++    let (cursor, end) = (context::tlab_cursor(2), context::tlab_end(2));
++    for (name, offset) in [("ta1", cursor), ("tfa1", end)] {
++        let line = format!("  %{name} = getelementptr inbounds i8, ptr %ctx, i64 {offset}\n");
++        assert!(body.contains(&line), "{line}{body}");
++    }
++    for line in [
++        format!(
++            "%ow = shl i64 %w, {}\n",
++            context::TLAB_STRIDE.trailing_zeros()
++        ),
++        format!("%oc = add i64 %ow, {}\n", context::tlab_cursor(0)),
++        format!("%of = add i64 %oc, {}\n", context::TLAB_END),
++        format!(
++            "%tp = getelementptr inbounds i8, ptr %ctx, i64 {}\n",
++            context::TABLES
++        ),
++        format!(
++            "%o = select i1 %b, i64 {}, i64 {}\n",
++            context::TRUE,
++            context::FALSE
++        ),
++    ] {
++        assert!(ir.contains(&line), "{line}");
++    }
++    for name in ["{TRUE}", "{FALSE}", "{TABLES}"] {
++        assert!(!ir.contains(name), "{name}");
++    }
++    let large = super::new_instance(true);
++    let line = format!(
++        "  %tfa = getelementptr inbounds i8, ptr %ta, i64 {}\n",
++        context::TLAB_END
++    );
++    assert!(large.contains(&line), "{large}");
++    // A typed list of a length only known at run time.
++    let mut list = String::new();
++    LlvmEmitter::emit_small_typed_list(&mut list, 3, 7, 0, "%n", 0);
++    for line in [
++        format!(
++            "  %tn3wo = shl i64 %tn3w, {}\n",
++            context::TLAB_STRIDE.trailing_zeros()
++        ),
++        format!("  %tn3co = add i64 %tn3wo, {}\n", context::tlab_cursor(0)),
++        format!(
++            "  %tn3ea = getelementptr inbounds i8, ptr %tn3ca, i64 {}\n",
++            context::TLAB_END
++        ),
++    ] {
++        assert!(list.contains(&line), "{line}{list}");
++    }
++}
++
+ /// Level A of the static reference map, in production: the allocation of a
+ /// class with a declared layout writes the map of its fields (fast path: a
+ /// store in the header; slow path: `dartforge_object_new_mt`), the stores into
+diff --git a/crates/emit_native/src/lower/constants/cache_failure_tests.rs b/crates/emit_native/src/lower/constants/cache_failure_tests.rs
+index 01ecd8861..38ac7d6a5 100644
+--- a/crates/emit_native/src/lower/constants/cache_failure_tests.rs
++++ b/crates/emit_native/src/lower/constants/cache_failure_tests.rs
+@@ -166,7 +166,7 @@ fn native_failure_and_retry(module: &Module, parent: &Function, ir: &str) {
+ #include <stdlib.h>
+ #include <string.h>
+ #include <stdio.h>
+-static _Alignas(8) unsigned char context[512];
++static _Alignas(8) unsigned char context[{context_size}];
+ static uint64_t area[2048];
+ static int allocations, marks;
+ static void *allocated[8];
+@@ -185,7 +185,7 @@ int64_t dartforge_object_new_t(int64_t cid, int64_t fields, void *table) {{
+   unsigned char *p = calloc(1, 16 + 8 * fields); assert(p);
+   *(uint64_t *)p = (uint64_t)cid << 32;
+   allocated[allocations++] = p;
+-  if (allocations == 1) *(uintptr_t *)(context + 376) = UINTPTR_MAX;
++  if (allocations == 1) *(uintptr_t *)(context + {stack_limit}) = UINTPTR_MAX;
+   return (intptr_t)p + 2;
+ }}
+ void barrier(int64_t a, int64_t b) __asm__("_df.barrier");
+@@ -201,7 +201,7 @@ int main(void) {{
+   assert(parent() == 0); assert(context[0] == 1); assert(allocations == 1); assert(marks == 0);
+   for (int i = 0; i < 2048; i++) assert(area[i] == 0);
+   assert(*(uintptr_t *)(context + 8) == 0);
+-  context[0] = 0; *(uintptr_t *)(context + 376) = 0;
++  context[0] = 0; *(uintptr_t *)(context + {stack_limit}) = 0;
+   int64_t value = parent(); assert(value != 0); assert(context[0] == 0);
+   assert(allocations == 3); assert(marks == 2);
+   int64_t child = *(int64_t *)((intptr_t)value - 2 + 16); assert(child != 0);
+@@ -212,7 +212,9 @@ int main(void) {{
+   for (int i = 0; i < allocations; i++) free(allocated[i]);
+   return 0;
+ }}
+-"#
++"#,
++        context_size = std::mem::size_of::<dartforge_runtime::heap::Context>(),
++        stack_limit = dartforge_runtime::layout::context::STACK_LIMIT,
+     );
+     let llvm = temporary.path().join("cache.ll");
+     let helper = temporary.path().join("mock.c");
+diff --git a/crates/llvm/Cargo.toml b/crates/llvm/Cargo.toml
+index cc1d5ba3c..43028c126 100644
+--- a/crates/llvm/Cargo.toml
++++ b/crates/llvm/Cargo.toml
+@@ -11,6 +11,9 @@ publish = false
+ workspace = true
+ 
+ [dependencies]
++# The offsets of the thread context (`layout::context`), which the passes over the
++# roots recognize in the IR.
++dartforge-runtime = { path = "../runtime" }
+ # `no-llvm-linking`: the signatures and the initialization wrappers come from
+ # llvm-sys, but whoever emits the link directives is this crate's `build.rs`
+ # (the shared library of the C API on Windows; see the top of build.rs).
+diff --git a/crates/llvm/src/check_rs4gc.rs b/crates/llvm/src/check_rs4gc.rs
+index f51473183..dbdf7a175 100644
+--- a/crates/llvm/src/check_rs4gc.rs
++++ b/crates/llvm/src/check_rs4gc.rs
+@@ -14,7 +14,7 @@
+ //! A name is a `Ref` when it appears in the `"deopt"` of some statepoint of the
+ //! function (the `i64` does not say whether it is a reference). Excluded are the
+ //! value of an `!invariant.load` load, or of the context's canonical `true`/`false`
+-//! objects (offsets 360 and 368, `layout::context`; the optimization that merges
++//! objects (`layout::context::TRUE` and `FALSE`; the optimization that merges
+ //! the loads drops the metadata), and a `phi` of only those, like a loop's
+ //! `.lcssa`: the canonical objects are statics of the runtime image, never
+ //! collected, and the optimizer reuses the load across calls, as it should. The
+@@ -24,6 +24,8 @@
+ 
+ use std::collections::HashSet;
+ 
++use dartforge_runtime::layout::context;
++
+ /// The `%x` names used in `text` (without the `%`).
+ fn uses_list(text: &str) -> impl Iterator<Item = &str> {
+     let b = text.as_bytes();
+@@ -93,19 +95,20 @@ struct Phi<'a> {
+ /// `refs` without the `!invariant.load` load values and without the `phi`s whose
+ /// inputs are all of those (or constants).
+ fn without_invariants<'a>(line_list: &[&'a str], mut refs: HashSet<&'a str>) -> HashSet<&'a str> {
+-    // The addresses of the canonical objects: `getelementptr … i64 360|368`,
++    // The addresses of the canonical objects: `getelementptr … i64 TRUE|FALSE`,
+     // directly or through the offset chosen in a `select` (`df.box_bool`).
++    let [at_true, at_false] = [context::TRUE, context::FALSE].map(|offset| format!("i64 {offset}"));
+     let selections: HashSet<&str> = line_list
+         .iter()
+-        .filter(|l| l.contains("= select ") && l.contains("i64 360") && l.contains("i64 368"))
++        .filter(|l| l.contains("= select ") && l.contains(&at_true) && l.contains(&at_false))
+         .filter_map(|l| defined(l))
+         .collect();
+     let canonicals: HashSet<&str> = line_list
+         .iter()
+         .filter(|l| {
+             l.contains("= getelementptr ")
+-                && (l.ends_with("i64 360")
+-                    || l.ends_with("i64 368")
++                && (l.ends_with(&at_true)
++                    || l.ends_with(&at_false)
+                     || selections.iter().any(|s| l.ends_with(&format!("i64 %{s}"))))
+         })
+         .filter_map(|l| defined(l))
+@@ -396,7 +399,7 @@ b0:
+     fn does_not_flag_phi_guarded_by_equality() {
+         let ir = r#"define i64 @f(ptr %ctx, i64 %v1) gc "statepoint-example" {
+ b0:
+-  %fp = getelementptr inbounds nuw i8, ptr %ctx, i64 368
++  %fp = getelementptr inbounds nuw i8, ptr %ctx, i64 OFFSET
+   %fh = load i64, ptr %fp, align 8
+   %c = icmp eq i64 %v1, %fh
+   br i1 %c, label %b2, label %b1
+@@ -409,8 +412,9 @@ b2:
+   %sp3 = call token (i64, i32, ptr, i32, i32, ...) @llvm.experimental.gc.statepoint.p0(i64 0, i32 0, ptr elementtype(void ()) @h, i32 0, i32 0, i32 0, i32 0) [ "deopt"() ]
+   ret i64 %x
+ }
+-"#;
+-        assert_eq!(check(ir), Ok(()));
++"#
++        .replace("OFFSET", &context::FALSE.to_string());
++        assert_eq!(check(&ir), Ok(()));
+         // Without the guard, the `phi` is a reference and the later use is flagged.
+         let without = ir.replace("br i1 %c, label %b2, label %b1", "br label %b2");
+         assert!(check(&without).is_err());
+diff --git a/crates/llvm/src/lib.rs b/crates/llvm/src/lib.rs
+index 2168440a9..06a5c83d4 100644
+--- a/crates/llvm/src/lib.rs
++++ b/crates/llvm/src/lib.rs
+@@ -316,7 +316,7 @@ pub fn generate(name: &str, ir: &str, options: &Options) -> Result<Vec<u8>, Stri
+ /// or the conversion, the `getelementptr` with constant indices or the sum with a
+ /// constant of one of them; or the load of one of the canonical `true`/`false`
+ /// objects of the thread context (`getelementptr` over `dartforge_context()` at
+-/// 360 or 368, `layout::context`, directly or through the `select` of
++/// `layout::context::TRUE` or `FALSE`, directly or through the `select` of
+ /// `df.box_bool`), statics of the runtime image — the load is `!invariant.load`, and
+ /// the code generator rematerializes it as a constant
+ /// ([`IrModule::remove_statics_from_deopt`]).
+@@ -386,14 +386,14 @@ unsafe fn constant_value(v: llvm_sys::prelude::LLVMValueRef, depth: u32) -> Opti
+ }
+ 
+ /// The pointer `p` is the field of the canonical `true` or `false` in the context:
+-/// `getelementptr` over the call to `dartforge_context` with offset 360 or 368,
+-/// constant or chosen by a `select` between the two.
++/// `getelementptr` over the call to `dartforge_context` with the offset
++/// `layout::context::TRUE` or `FALSE`, constant or chosen by a `select` between the two.
+ ///
+ /// # Safety
+ /// `p` is a live value of a module.
+ unsafe fn canonical_load(p: llvm_sys::prelude::LLVMValueRef) -> bool {
+-    const TRUE: u64 = 360;
+-    const FALSE: u64 = 368;
++    const TRUE: u64 = dartforge_runtime::layout::context::TRUE as u64;
++    const FALSE: u64 = dartforge_runtime::layout::context::FALSE as u64;
+     // SAFETY: the function's contract; only reads.
+     unsafe {
+         if LLVMIsAInstruction(p).is_null()
+@@ -1238,6 +1238,36 @@ mod tests_mod {
+         assert!(e.contains("ruim"), "{e}");
+     }
+ 
++    /// The canonical `true` and `false` are not roots, read where the layout puts them;
++    /// a load of any other field of the context stays one.
++    #[test]
++    fn canonical_booleans_leave_the_roots() {
++        use dartforge_runtime::layout::context;
++        let ir = r#"declare ptr @dartforge_context()
++declare void @g()
++define void @f(i1 %b) {
++  %ctx = call ptr @dartforge_context()
++  %tp = getelementptr inbounds i8, ptr %ctx, i64 TRUE
++  %t = load i64, ptr %tp, align 8
++  %o = select i1 %b, i64 TRUE, i64 FALSE
++  %op = getelementptr inbounds i8, ptr %ctx, i64 %o
++  %x = load i64, ptr %op, align 8
++  %lp = getelementptr inbounds i8, ptr %ctx, i64 LIMIT
++  %l = load i64, ptr %lp, align 8
++  call void @g() [ "deopt"(i64 %t, i64 %x, i64 %l) ]
++  ret void
++}
++"#
++        .replace("TRUE", &context::TRUE.to_string())
++        .replace("FALSE", &context::FALSE.to_string())
++        .replace("LIMIT", &context::STACK_LIMIT.to_string());
++        let owner = Context::new();
++        let module = owner.do_read("booleans", &ir).unwrap();
++        assert_eq!(module.remove_statics_from_deopt(), 2);
++        let text = module.text();
++        assert!(text.contains(r#""deopt"(i64 0, i64 0, i64 %l)"#), "{text}");
++    }
++
+     #[test]
+     fn clang_cpu() {
+         assert_eq!(default_cpu("x86_64-pc-windows-msvc"), "x86-64");
+diff --git a/crates/runtime/src/heap.rs b/crates/runtime/src/heap.rs
+index b78fd83fc..3e217960c 100644
+--- a/crates/runtime/src/heap.rs
++++ b/crates/runtime/src/heap.rs
+@@ -514,6 +514,28 @@ impl<T> std::ops::Deref for Slot<T> {
+ 
+ const _: () = assert!(std::mem::size_of::<Slot<*const u8>>() == 8);
+ 
++/// The range `[cursor, end)` of free blocks of one size ([`Context::tlab`]). The
++/// unused words keep the two from being neighbours, of each other and of those of the
++/// next size: why, in `layout::context::TLAB`.
++#[repr(C)]
++pub struct Tlab {
++    pub cursor: Slot<std::cell::Cell<*mut u8>>,
++    _before_end: Slot<u8>,
++    pub end: Slot<std::cell::Cell<*mut u8>>,
++    _before_next: Slot<u8>,
++}
++
++impl Tlab {
++    const fn new() -> Self {
++        Tlab {
++            cursor: Slot::new(std::cell::Cell::new(std::ptr::null_mut())),
++            _before_end: Slot::new(0),
++            end: Slot::new(std::cell::Cell::new(std::ptr::null_mut())),
++            _before_next: Slot::new(0),
++        }
++    }
++}
++
+ /// The thread context that the generated code reads and writes directly, without
+ /// a call (`llvm/mod.rs`): the pending exception (mirror of
+ /// `exceptions::EXCEPTION`, checked after each call) and the top of
+@@ -548,32 +570,31 @@ pub struct Context {
+     /// (`dartforge_object_new_t`) only skips the runtime after registration.
+     pub registered: Slot<std::cell::Cell<*const u8>>,
+     pub n_registered: Slot<std::cell::Cell<usize>>,
+-    /// The isolate's TLAB (offset 64): for each number of fields
+-    /// `n ≤ TLAB_N`, a range `[cursor, end)` of contiguous free blocks of the
+-    /// object space already counted as allocation
+-    /// (`Heap::refill_tlab`): the cursor at `64 + 16n`, the end at
+-    /// `72 + 16n`. The generated code allocates by advancing the cursor one block (the
+-    /// VM's *bump pointer*, `llvm/mod.rs`); an exhausted range goes to the runtime,
+-    /// which refills it.
+-    pub tlab: [[Slot<std::cell::Cell<*mut u8>>; 2]; TLAB_N + 1],
++    /// The isolate's TLAB (`layout::context::TLAB`): for each number of fields
++    /// `n ≤ TLAB_N`, a range of contiguous free blocks of the object space already
++    /// counted as allocation (`Heap::refill_tlab`). The generated code allocates by
++    /// advancing the cursor one block (the VM's *bump pointer*, `llvm/mod.rs`); an
++    /// exhausted range goes to the runtime, which refills it.
++    pub tlab: [Tlab; TLAB_N + 1],
+     /// The subtype bitmaps (`selectors.rs`, fragment `core.rs`): for
+-    /// each target class `C` (index; offset 336), the address of the bitmap
+-    /// in which bit `cid` says whether `cid <: C` (null = not computed yet), and
+-    /// how many targets (344); the width of all bitmaps in bits (352): a
++    /// each target class `C` (index; `layout::context::SUBTYPES`), the address of the
++    /// bitmap in which bit `cid` says whether `cid <: C` (null = not computed yet), and
++    /// how many targets (`N_SUBTYPES`); the width of all bitmaps in bits
++    /// (`SUBTYPES_WIDTH`): a
+     /// `cid` outside it goes to the runtime (`dartforge_is_subclass`, which also
+     /// builds the bitmap on the first lookup). A new subclass registration
+     /// (loading, a reload) clears the bitmaps.
+     pub subtypes: Slot<std::cell::Cell<*const *const u64>>,
+     pub n_subtypes: Slot<std::cell::Cell<usize>>,
+     pub subtype_width: Slot<std::cell::Cell<usize>>,
+-    /// The handles (address + 2) of the static `true` (offset
+-    /// 360) and `false` (368) boxes of this runtime: `@df.box_bool` and
++    /// The handles (address + 2) of the static `true` (`layout::context::TRUE`)
++    /// and `false` (`FALSE`) boxes of this runtime: `@df.box_bool` and
+     /// `@df.unbox_bool` read them from here, without referencing the
+     /// `dartforge_true`/`_falso` data of another image (the executable and the SDK
+     /// DLL each have their own copy; only the active runtime's is canonical).
+     pub true_value: Slot<*const u8>,
+     pub false_value: Slot<*const u8>,
+-    /// The thread's native stack limit (offset 376): the prologue of
++    /// The thread's native stack limit (`layout::context::STACK_LIMIT`): the prologue of
+     /// each function that calls another compares the address of its frame with it
+     /// and, below it, throws `StackOverflowError` instead of overflowing the system
+     /// stack (the VM's `stack_overflow_check`). 0 = not computed yet
+@@ -582,11 +603,11 @@ pub struct Context {
+     /// without a test of its own. That value comes from another thread, hence the
+     /// atomic; the others are also in [`Context::stack_floor`].
+     pub stack_limit: Slot<std::sync::atomic::AtomicUsize>,
+-    /// The thread's [`ThreadTables`] (offset 384, `layout::context::TABLES`),
++    /// The thread's [`ThreadTables`] (`layout::context::TABLES`),
+     /// set by the first `dartforge_context` of the thread, before any generated
+     /// code reads it.
+     pub tables: Slot<std::cell::Cell<*const ThreadTables>>,
+-    /// The real ARC's reuse lists (offset 392, `layout::context::REUSE`): the cells
++    /// The real ARC's reuse lists (`layout::context::REUSE`): the cells
+     /// of the objects that died at a release, zeroed, by size class; the generated
+     /// code's Owned allocation takes the first one before the TLAB
+     /// (`Heap::prompt_dispose`).
+@@ -697,6 +718,9 @@ const _: () = {
+     assert!(std::mem::offset_of!(Context, registered) == c::REGISTERED);
+     assert!(std::mem::offset_of!(Context, n_registered) == c::N_REGISTERED);
+     assert!(std::mem::offset_of!(Context, tlab) == c::TLAB);
++    assert!(std::mem::offset_of!(Tlab, cursor) == 0);
++    assert!(std::mem::offset_of!(Tlab, end) == c::TLAB_END);
++    assert!(std::mem::size_of::<Tlab>() == c::TLAB_STRIDE);
+     assert!(std::mem::offset_of!(Context, subtypes) == c::SUBTYPES);
+     assert!(std::mem::offset_of!(Context, n_subtypes) == c::N_SUBTYPES);
+     assert!(std::mem::offset_of!(Context, subtype_width) == c::SUBTYPES_WIDTH);
+@@ -726,7 +750,7 @@ thread_local! {
+             empties: Slot::new(std::cell::Cell::new(std::ptr::null())),
+             registered: Slot::new(std::cell::Cell::new(std::ptr::null())),
+             n_registered: Slot::new(std::cell::Cell::new(0)),
+-            tlab: [const { [Slot::new(std::cell::Cell::new(std::ptr::null_mut())), Slot::new(std::cell::Cell::new(std::ptr::null_mut()))] }; TLAB_N + 1],
++            tlab: [const { Tlab::new() }; TLAB_N + 1],
+             subtypes: Slot::new(std::cell::Cell::new(std::ptr::null())),
+             n_subtypes: Slot::new(std::cell::Cell::new(0)),
+             subtype_width: Slot::new(std::cell::Cell::new(0)),
+@@ -3480,8 +3504,8 @@ impl Heap {
+     /// collection sweeps the unused ones, zeroed and `FREE`, as dead).
+     fn clear_tlab(c: &Context) {
+         for n in 0..=TLAB_N {
+-            c.tlab[n][0].set(std::ptr::null_mut());
+-            c.tlab[n][1].set(std::ptr::null_mut());
++            c.tlab[n].cursor.set(std::ptr::null_mut());
++            c.tlab[n].end.set(std::ptr::null_mut());
+         }
+         for head in &c.reuse {
+             head.set(std::ptr::null_mut());
+@@ -3588,12 +3612,12 @@ impl Heap {
+                 return Some(cell as i64 + HANDLE_OFFSET);
+             }
+         }
+-        let cursor = c.tlab[words][0].get();
++        let cursor = c.tlab[words].cursor.get();
+         let next = cursor.wrapping_add(block_bytes(words + self.objects.extra));
+-        if next > c.tlab[words][1].get() {
++        if next > c.tlab[words].end.get() {
+             return None;
+         }
+-        c.tlab[words][0].set(next);
++        c.tlab[words].cursor.set(next);
+         // SAFETY: a zeroed free block of a range that `refill_tlab` took from this
+         // heap's space for the Context (word 0 is the header).
+         #[allow(unsafe_code)]
+@@ -3687,7 +3711,7 @@ impl Heap {
+         // `n + 1`, `ObjectSpace::extra`); the TLAB stays indexed by body words.
+         let class = n + self.objects.extra;
+         let size = block_bytes(class);
+-        if (c.tlab[n][1].get() as usize).saturating_sub(c.tlab[n][0].get() as usize) >= size {
++        if (c.tlab[n].end.get() as usize).saturating_sub(c.tlab[n].cursor.get() as usize) >= size {
+             return;
+         }
+         if self.gc_policy.window.is_some() {
+@@ -3726,8 +3750,8 @@ impl Heap {
+         self.allocations += k;
+         self.stats.allocations += k as u64;
+         self.young_bytes = self.young_bytes.saturating_add(bytes);
+-        c.tlab[n][0].set(start);
+-        c.tlab[n][1].set(start.wrapping_add(k * size));
++        c.tlab[n].cursor.set(start);
++        c.tlab[n].end.set(start.wrapping_add(k * size));
+     }
+     /// Returns the TLABs of the [`Context`] (what the generated code did not use) before
+     /// a collection: the rest of each range goes back to the front of the free list
+@@ -3742,8 +3766,8 @@ impl Heap {
+         let c = unsafe { &*self.context };
+         for n in 1..=TLAB_N {
+             let (cursor, end) = (
+-                c.tlab[n][0].replace(std::ptr::null_mut()),
+-                c.tlab[n][1].replace(std::ptr::null_mut()),
++                c.tlab[n].cursor.replace(std::ptr::null_mut()),
++                c.tlab[n].end.replace(std::ptr::null_mut()),
+             );
+             let class = n + self.objects.extra;
+             let size = block_bytes(class);
+@@ -6290,11 +6314,11 @@ mod object_space {
+         let w = crate::layout::instance_words(n);
+         let size = block_size(n);
+         let b = CONTEXT.with(|c| {
+-            let (cursor, end) = (c.tlab[w][0].get(), c.tlab[w][1].get());
++            let (cursor, end) = (c.tlab[w].cursor.get(), c.tlab[w].end.get());
+             if (end as usize).saturating_sub(cursor as usize) < size {
+                 return None;
+             }
+-            c.tlab[w][0].set(cursor.wrapping_add(size));
++            c.tlab[w].cursor.set(cursor.wrapping_add(size));
+             Some(cursor)
+         });
+         let Some(b) = b else {
+@@ -6312,7 +6336,7 @@ mod object_space {
+ 
+     /// Does the TLAB range of `words` body words have blocks left?
+     fn tlab_has_room(words: usize) -> bool {
+-        CONTEXT.with(|c| c.tlab[words][0].get() != c.tlab[words][1].get())
++        CONTEXT.with(|c| c.tlab[words].cursor.get() != c.tlab[words].end.get())
+     }
+ 
+     /// The runtime's allocations (`Heap::allocate`, `new_string`,
+@@ -6331,11 +6355,11 @@ mod object_space {
+             // The general path filled the range: the next block of the size is the
+             // one at the cursor.
+             assert!(tlab_has_room(w));
+-            let cursor = CONTEXT.with(|c| c.tlab[w][0].get());
++            let cursor = CONTEXT.with(|c| c.tlab[w].cursor.get());
+             let second = heap.allocate_str("second");
+             assert_eq!(second - HANDLE_OFFSET, cursor as i64);
+             assert_eq!(
+-                CONTEXT.with(|c| c.tlab[w][0].get()),
++                CONTEXT.with(|c| c.tlab[w].cursor.get()),
+                 cursor.wrapping_add(block_bytes(w))
+             );
+             assert_eq!(heap.text(second).unwrap(), "second");
+@@ -6419,10 +6443,10 @@ mod object_space {
+             assert_eq!(first.stats().live_objects, 0);
+             first.allocate_object(5, 2);
+             assert!(tlab_has_room(2));
+-            let cursor = CONTEXT.with(|c| c.tlab[2][0].get());
++            let cursor = CONTEXT.with(|c| c.tlab[2].cursor.get());
+             let mut test_heap = Heap::new(false);
+             let t = test_heap.allocate_object(5, 2);
+-            assert_eq!(CONTEXT.with(|c| c.tlab[2][0].get()), cursor);
++            assert_eq!(CONTEXT.with(|c| c.tlab[2].cursor.get()), cursor);
+             assert!(test_heap.objects.block_of(t).is_some() && first.objects.block_of(t).is_none());
+         })
+         .join()
+@@ -11891,21 +11915,23 @@ mod gc_policy_tests {
+             let root = heap.allocate_object(304, 2);
+             heap.set_root(frame, 0, root);
+             heap.refill_tlab(2);
+-            assert!(CONTEXT.with(|c| c.tlab[2][0].get() != c.tlab[2][1].get()));
++            assert!(CONTEXT.with(|c| c.tlab[2].cursor.get() != c.tlab[2].end.get()));
+             assert_eq!(heap.gc_policy_defer(Duration::from_secs(10), 1024), 1);
+-            assert!(CONTEXT.with(|c| c.tlab[2][0].get().is_null() && c.tlab[2][1].get().is_null()));
++            assert!(
++                CONTEXT.with(|c| c.tlab[2].cursor.get().is_null() && c.tlab[2].end.get().is_null())
++            );
+             heap.refill_tlab(2);
+-            assert!(CONTEXT.with(|c| c.tlab[2][0].get() != c.tlab[2][1].get()));
++            assert!(CONTEXT.with(|c| c.tlab[2].cursor.get() != c.tlab[2].end.get()));
+             // A suppressed ordinary trigger creates real debt before cancel.
+             heap.young_bytes = heap.young_limit;
+             assert!(!heap.needs_collection(16));
+             heap.gc_policy_cancel();
+             heap.refill_tlab(2);
+-            assert!(CONTEXT.with(|c| c.tlab[2][0].get().is_null()));
++            assert!(CONTEXT.with(|c| c.tlab[2].cursor.get().is_null()));
+             assert_eq!(heap.gc_policy_defer(Duration::from_secs(10), 1024), 0);
+             heap.collect();
+             heap.refill_tlab(2);
+-            assert!(CONTEXT.with(|c| c.tlab[2][0].get() != c.tlab[2][1].get()));
++            assert!(CONTEXT.with(|c| c.tlab[2].cursor.get() != c.tlab[2].end.get()));
+             heap.return_tlabs();
+         })
+         .join()
+@@ -11913,7 +11939,7 @@ mod gc_policy_tests {
+     }
+ 
+     fn has_reservation(words: usize) -> bool {
+-        CONTEXT.with(|c| c.tlab[words][0].get() != c.tlab[words][1].get())
++        CONTEXT.with(|c| c.tlab[words].cursor.get() != c.tlab[words].end.get())
+     }
+ 
+     #[test]
+diff --git a/crates/runtime/src/layout.rs b/crates/runtime/src/layout.rs
+index 855384439..77dde0c10 100644
+--- a/crates/runtime/src/layout.rs
++++ b/crates/runtime/src/layout.rs
+@@ -391,26 +391,36 @@ pub mod context {
+     pub const EMPTIES: usize = 40;
+     pub const REGISTERED: usize = 48;
+     pub const N_REGISTERED: usize = 56;
+-    /// The cursor of the TLAB of `w` words at `TLAB + 16·w`, the end at
+-    /// `TLAB + 16·w + 8`, `w` in `1..=TLAB_N`.
++    /// The TLAB of `w` words, `w` in `1..=TLAB_N`: [`TLAB_STRIDE`] bytes at
++    /// `TLAB + TLAB_STRIDE·w`, the cursor first and the end [`TLAB_END`] bytes after it.
++    ///
++    /// The two are never neighbours, neither of the same size nor of two sizes: an
++    /// allocation writes the cursor, and the next one reads both. On ARM the compiler
++    /// reads two neighbours with one 16-byte `ldp`, and a loop whose next cursor
++    /// comes from that read measured about 1 ns more per allocation on an Apple M4
++    /// than with two reads.
+     pub const TLAB: usize = 64;
+-    pub const SUBTYPES: usize = 336;
+-    pub const N_SUBTYPES: usize = 344;
+-    pub const SUBTYPES_WIDTH: usize = 352;
++    /// Bytes from one TLAB to the next, a power of two (the generated code shifts).
++    pub const TLAB_STRIDE: usize = 32;
++    /// Bytes from the cursor of a TLAB to its end.
++    pub const TLAB_END: usize = 16;
++    pub const SUBTYPES: usize = TLAB + TLAB_STRIDE * (super::TLAB_N + 1);
++    pub const N_SUBTYPES: usize = SUBTYPES + 8;
++    pub const SUBTYPES_WIDTH: usize = N_SUBTYPES + 8;
+     /// The handles of the static `true` and `false` boxes of the thread's runtime
+     /// (generated code reads them from here, not from the data symbols: between the
+     /// executable and the SDK DLL only the active runtime counts, §4.10 item 9).
+-    pub const TRUE: usize = 360;
+-    pub const FALSE: usize = 368;
++    pub const TRUE: usize = SUBTYPES_WIDTH + 8;
++    pub const FALSE: usize = TRUE + 8;
+     /// The thread's native stack limit (`Context::stack_limit`).
+-    pub const STACK_LIMIT: usize = 376;
++    pub const STACK_LIMIT: usize = FALSE + 8;
+     /// The address of the thread's lookup tables (`Context::tables`,
+     /// [`super::thread_tables`]).
+-    pub const TABLES: usize = 384;
++    pub const TABLES: usize = STACK_LIMIT + 8;
+     /// The real ARC's reuse lists (`Context::reuse`): for each size class `c` in
+     /// `1..=REUSE_CLASSES`, at `REUSE + 8·c`, the first free cell of that class, its
+     /// in-object word holding the next one (`super::arc_word`).
+-    pub const REUSE: usize = 392;
++    pub const REUSE: usize = TABLES + 8;
+     /// The size classes with a reuse list: those of the TLAB's bodies plus the
+     /// in-object word.
+     pub const REUSE_CLASSES: usize = super::TLAB_N + 1;
+@@ -425,6 +435,9 @@ pub mod context {
+     pub const CANDIDATES: usize = REUSE_TAKEN + 8;
+     pub const N_CANDIDATES: usize = CANDIDATES + 8;
+     pub const CANDIDATES_CAP: usize = N_CANDIDATES + 8;
++    // The inline release writes the count and reads it with the room, like the cursor
++    // and the end of a TLAB: here the offsets are past what an `ldp` reaches (504).
++    const _: () = assert!(N_CANDIDATES > 504);
+ 
+     /// The head of the reuse list of class `c`.
+     pub const fn reuse(c: usize) -> usize {
+@@ -433,15 +446,21 @@ pub mod context {
+ 
+     /// The cursor of the TLAB of `w` words.
+     pub const fn tlab_cursor(w: usize) -> usize {
+-        TLAB + 16 * w
++        TLAB + TLAB_STRIDE * w
+     }
+ 
+     /// The end of the TLAB of `w` words.
+     pub const fn tlab_end(w: usize) -> usize {
+-        TLAB + 16 * w + 8
++        tlab_cursor(w) + TLAB_END
+     }
+ 
+-    const _: () = assert!(tlab_end(super::TLAB_N) + 8 == SUBTYPES);
++    const _: () = {
++        assert!(TLAB_STRIDE.is_power_of_two());
++        // Not neighbours: of the same TLAB, and of this one and the next.
++        assert!(TLAB_END > 8 && TLAB_END + 8 < TLAB_STRIDE);
++        // Both in the same 32 bytes of the context.
++        assert!(TLAB.is_multiple_of(TLAB_STRIDE));
++    };
+ }
+ 
+ /// Offsets in the thread's lookup tables (`heap::ThreadTables`), which the
+@@ -770,6 +789,30 @@ pub fn string_hash(units: impl IntoIterator<Item = u16>) -> u32 {
+ mod layout_tests {
+     use super::*;
+ 
++    /// An allocation writes the cursor and the next one reads the cursor and the end:
++    /// the compiler would read neighbours with one instruction, which is slower.
++    #[test]
++    fn the_cursors_and_the_ends_of_the_tlabs_are_never_neighbours() {
++        let words: Vec<usize> = (0..=TLAB_N)
++            .flat_map(|w| [context::tlab_cursor(w), context::tlab_end(w)])
++            .collect();
++        for (i, a) in words.iter().enumerate() {
++            for b in &words[i + 1..] {
++                assert!(a.abs_diff(*b) > 8, "{a} and {b} are neighbours");
++            }
++        }
++        for w in 0..=TLAB_N {
++            let (cursor, end) = (context::tlab_cursor(w), context::tlab_end(w));
++            assert_eq!(cursor / 32, end / 32, "{w} words: not in the same 32 bytes");
++        }
++        assert_eq!((context::tlab_cursor(1), context::tlab_end(1)), (96, 112));
++        assert_eq!(
++            (context::tlab_cursor(16), context::tlab_end(16)),
++            (576, 592)
++        );
++        assert_eq!(context::SUBTYPES, 608);
++    }
++
+     #[test]
+     fn layout_size_class_is_monotonic_and_covers() {
+         let mut previous = 0;
+diff --git a/docs/NATIVO-ESPACO-UNIFICADO.md b/docs/NATIVO-ESPACO-UNIFICADO.md
+index e96f4e7ff..93fe4937b 100644
+--- a/docs/NATIVO-ESPACO-UNIFICADO.md
++++ b/docs/NATIVO-ESPACO-UNIFICADO.md
+@@ -273,13 +273,13 @@ representação. Nenhum código emite estas (só declaradas): `cell_get_tag`, `c
+ 
+ **Helpers `df.*` em IR** (`EN/llvm/mod.rs`): `@df.get_area` (3003-3022), `@df.prepare_area`
+ (233-235), `@df.class` (3070-3104; com o SDK da fonte, `null`/`Smi` pelos imediatos de
+-`cids[0..2]`, 3049-3067), `@df.selector` (3105-3118), `@df.subclass` (3119-3149, `Contexto`
+-+352/+360/+368), `@df.box_int` (3151-3162), `@df.env_ref` (3163-3184), `@df.unbox_int`
++`cids[0..2]`, 3049-3067), `@df.selector` (3105-3118), `@df.subclass` (3119-3149, os três
++campos de subtipos do `Contexto`), `@df.box_int` (3151-3162), `@df.env_ref` (3163-3184), `@df.unbox_int`
+ (3185-3195), `@df.prepare_isolate` (1922-1976: `dartforge_register_cids` e as tabelas).
+ 
+ **`Contexto`** (`RT/heap.rs:2737-2792`, asserts 2830-2846): pendente 0, topo 8, áreas 16/24,
+-interrupção 32, `vazios` 40, registradas 48/56, `tlab[n]` 64+16n/72+16n, classes 336/344,
+-subtipos 352/360/368.
++interrupção 32, `vazios` 40, registradas 48/56, `tlab[n]` 64+32n/80+32n (N331), subtipos
++608/616/624, `true`/`false` 632/640 (quem vale é `layout::context`, em `RT/layout.rs`).
+ 
+ **Instruções da HIR que dependem da representação** (`EN/hir.rs`): `AllocList`, `AllocMap`,
+ `AllocRecord`, `AllocCell`/`CellGet`/`CellSet`, `AllocEnv`/`EnvGet`, `AllocClosure`/
+@@ -623,7 +623,7 @@ Referência: as classes de tamanho da Julia (`julia_internal.h:546-589`) são ca
+ modo (máximo empacotamento por página); a VM usa listas livres de tamanho variável no *old space*
+ (`heap/freelist.h`), que exigiriam varredura por objeto.
+ 
+-**TLAB:** a de hoje, indexada por palavras `1..=16` (`Contexto.tlab[w]` em `64 + 16w`). O código
++**TLAB:** a de hoje, indexada por palavras `1..=16` (`Contexto.tlab[w]` em `64 + 32w`, o fim 16 bytes depois do cursor; nunca vizinhos, N331). O código
+ gerado aloca em linha qualquer objeto de até 16 palavras, com `w` constante ou calculado (strings,
+ listas pequenas, caixas, células, contextos, closures, visões): `@df.allocate` (§3.5). Acima de 16
+ palavras, ou TLAB esgotada, `dartforge_allocate` (§3.6), que coleta se preciso e reabastece.
+@@ -974,8 +974,8 @@ pub mod desl {
+ pub mod contexto {
+     pub const PENDENTE: usize = 0; pub const TOPO: usize = 8; pub const AREAS: usize = 16; pub const N_AREAS: usize = 24;
+     pub const INTERRUPCAO: usize = 32; pub const VAZIOS: usize = 40; pub const REGISTRADAS: usize = 48; pub const N_REGISTRADAS: usize = 56;
+-    pub const TLAB: usize = 64; // cursor em TLAB + 16·w, fim em TLAB + 16·w + 8, w em 1..=TLAB_N
+-    pub const SUBTIPOS: usize = 336; pub const N_SUBTIPOS: usize = 344; pub const LARGURA_SUBTIPOS: usize = 352;
++    pub const TLAB: usize = 64; // cursor em TLAB + 32·w, fim em TLAB + 32·w + 16, w em 1..=TLAB_N
++    pub const SUBTIPOS: usize = 608; pub const N_SUBTIPOS: usize = 616; pub const LARGURA_SUBTIPOS: usize = 624;
+ }
+ pub mod smi { /* o módulo de hoje (RT/heap.rs:2686-2714), movido */ }
+ pub fn e_objeto(h: Ref) -> bool;                                         // h & (7 | i64::MIN) == 2
+diff --git a/docs/PLANO-WASM-MVP.md b/docs/PLANO-WASM-MVP.md
+index 5fabda774..e25190a10 100644
+--- a/docs/PLANO-WASM-MVP.md
++++ b/docs/PLANO-WASM-MVP.md
+@@ -379,7 +379,7 @@ evidências em `bench/results/2026-10-21-wasm-w2/`.
+ | alocação | as páginas do heap vêm do alocador do Rust (dlmalloc sobre `memory.grow`), um único dono da memória linear; quando a memória não cresce, o alocador global imprime `Out of memory: …` e encerra com 255 em vez de uma trap muda |
+ | fora do Wasm, com erro explícito | `DynamicLibrary.open` (`ArgumentError`, sem carregador de bibliotecas), callbacks nativos (`NativeCallable`, como no dart2wasm); `Isolate.spawn` cabe ao patch `dart:isolate` do alvo `wasm` (W3) |
+ | build | `rust-toolchain.toml` instala `wasm32-unknown-unknown`; o `build.rs` do `emit_native` compila a variante wasm32 do runtime (`RuntimeCache::for_wasm`), igual em qualquer host |
+-| prova | `tests/wasm/w2/runtime.ll` segue o contrato do código gerado (quadro de raízes em `ctx + 8`, valores relidos após cada alocação): 200 mil concatenações com coletas jovens e completas que movem as strings vivas, `i64` extremo, relógios, gerador, fuso e o limite de pilha lido em `ctx + 376` dentro da pilha linear; módulo de 393 KB, só imports da ABI v1, nenhum símbolo indefinido; mesma saída e mesmo hash no Wasmtime 50, no Node 24 e no Chrome 155; duas instâncias no mesmo host dão a mesma saída; com memória máxima de 64 MiB, `Out of memory: the WebAssembly memory reached 43 MiB …` e status 255 nos três hosts |
++| prova | `tests/wasm/w2/runtime.ll` segue o contrato do código gerado (quadro de raízes em `ctx + 8`, valores relidos após cada alocação): 200 mil concatenações com coletas jovens e completas que movem as strings vivas, `i64` extremo, relógios, gerador, fuso e o limite de pilha lido em `ctx + STACK_LIMIT` (`layout::context`) dentro da pilha linear; módulo de 393 KB, só imports da ABI v1, nenhum símbolo indefinido; mesma saída e mesmo hash no Wasmtime 50, no Node 24 e no Chrome 155; duas instâncias no mesmo host dão a mesma saída; com memória máxima de 64 MiB, `Out of memory: the WebAssembly memory reached 43 MiB …` e status 255 nos três hosts |
+ | regressão | testes do runtime, do `emit_native` e da CLI; corpus nativo nos cinco modos |
+ 
+ ### W3 — Pipeline Dart completo com o runtime real
+diff --git a/tests/wasm/w2/runtime.ll b/tests/wasm/w2/runtime.ll
+index 1cc3766e2..1ce97e540 100644
+--- a/tests/wasm/w2/runtime.ll
++++ b/tests/wasm/w2/runtime.ll
+@@ -107,9 +107,9 @@ done:
+   call void @dartforge_print_bool(i8 %zok8)
+ 
+   ; The stack limit the generated prologue compares with `__stack_pointer`
+-  ; (`Context + 376`, an 8-byte cell even on wasm32) lies inside the linear
++  ; (`layout::context::STACK_LIMIT`, an 8-byte cell even on wasm32) lies inside the linear
+   ; stack: above 1 (no limit) and below the current stack pointer.
+-  %limitp = getelementptr inbounds i8, ptr %ctx, i64 376
++  %limitp = getelementptr inbounds i8, ptr %ctx, i64 648
+   %limit = load i64, ptr %limitp, align 8
+   %sp = call ptr @llvm.stacksave.p0()
+   %spi = ptrtoint ptr %sp to i64

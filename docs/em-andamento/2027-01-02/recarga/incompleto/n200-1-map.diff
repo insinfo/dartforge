@@ -1,0 +1,432 @@
+diff --git a/crates/emit_native/src/llvm/mod.rs b/crates/emit_native/src/llvm/mod.rs
+index 365b12d7f..76190d8c1 100644
+--- a/crates/emit_native/src/llvm/mod.rs
++++ b/crates/emit_native/src/llvm/mod.rs
+@@ -177,6 +177,27 @@ struct PreparedField {
+ struct FieldWriteFacts {
+     known_map: Option<u32>,
+     fresh: bool,
++    bit: MapBit,
++}
++
++/// What a store knows about the bit of its field in the reference map before
++/// the store ([`LlvmEmitter::declared_bit`]).
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum MapBit {
++    /// Nothing: the store writes the bit.
++    Unknown,
++    /// The bit already has the value the store would write.
++    Settled,
++    /// The bit is set from the first store of a reference on: the store tests
++    /// it and writes the word only while it is clear.
++    SetOnce,
++}
++
++/// A field by the identity of its declaration: library, class and name.
++type FieldIdentity<'a> = (&'a str, &'a str, &'a str);
++
++fn field_identity(field: &crate::hir::FieldDeclaration) -> FieldIdentity<'_> {
++    (&field.library_uri, &field.owner, &field.name)
+ }
+ 
+ pub struct LlvmEmitter<'a> {
+@@ -374,6 +395,9 @@ pub struct LlvmEmitter<'a> {
+     /// The real ARC's classes this module allocates Owned inline, with their field
+     /// count: each gets a drop function (`arc_tag_guards::drop_function`).
+     owned_classes: std::collections::BTreeSet<(i64, i64)>,
++    /// The `Ref` fields whose bit every allocation of the program writes
++    /// ([`LlvmEmitter::fields_marked_at_allocation`]).
++    marked_fields: std::collections::HashSet<FieldIdentity<'a>>,
+     /// The instruction being emitted is the first non-null write of a field of a
+     /// fresh object ([`Self::fresh_set`], [`Self::fresh_written`]).
+     first_fresh_write: bool,
+@@ -596,6 +620,7 @@ impl<'a> LlvmEmitter<'a> {
+             lean_roots: LeanRoots::default(),
+             fresh_set: std::collections::HashSet::new(),
+             owned_classes: std::collections::BTreeSet::new(),
++            marked_fields: std::collections::HashSet::new(),
+             first_fresh_write: false,
+             fresh_written: std::collections::HashSet::new(),
+             fresh_maps: std::collections::HashMap::new(),
+@@ -941,6 +966,7 @@ impl<'a> LlvmEmitter<'a> {
+                 "compiler bug: the module's functions changed after the table exceptions pass"
+             );
+         }
++        self.marked_fields = self.fields_marked_at_allocation();
+         self.cannot_throw = crate::optimize::cannot_throw(module);
+         self.non_collecting = self.non_collecting_functions();
+         if self.context_parameter_active() {
+@@ -2507,6 +2533,7 @@ impl<'a> LlvmEmitter<'a> {
+                                 FieldWriteFacts {
+                                     known_map: map,
+                                     fresh: self.writes_inline(),
++                                    bit: MapBit::Unknown,
+                                 },
+                             );
+                         }
+@@ -2570,6 +2597,7 @@ impl<'a> LlvmEmitter<'a> {
+                             FieldWriteFacts {
+                                 known_map: known,
+                                 fresh,
++                                bit: MapBit::Unknown,
+                             },
+                         );
+                         if self.inline_barrier(inst) {
+@@ -2698,6 +2726,7 @@ impl<'a> LlvmEmitter<'a> {
+                             FieldWriteFacts {
+                                 known_map: known,
+                                 fresh,
++                                bit: self.declared_bit(inst, &is_ref, fresh),
+                             },
+                         );
+                         if self.inline_barrier(inst) {
+@@ -2737,6 +2766,7 @@ impl<'a> LlvmEmitter<'a> {
+                             FieldWriteFacts {
+                                 known_map: None,
+                                 fresh: true,
++                                bit: MapBit::Unknown,
+                             },
+                         );
+                         // The block of an inline counted write ends at `wi{v}.fim`.
+@@ -2796,6 +2826,7 @@ impl<'a> LlvmEmitter<'a> {
+                             FieldWriteFacts {
+                                 known_map: None,
+                                 fresh: false,
++                                bit: MapBit::Unknown,
+                             },
+                         );
+                         writeln!(
+@@ -2850,6 +2881,7 @@ impl<'a> LlvmEmitter<'a> {
+                             FieldWriteFacts {
+                                 known_map: None,
+                                 fresh: true,
++                                bit: MapBit::Unknown,
+                             },
+                         );
+                         writeln!(self.out, "  br label %mv{v}.end\nmv{v}.end:").unwrap();
+@@ -3093,6 +3125,7 @@ impl<'a> LlvmEmitter<'a> {
+                             FieldWriteFacts {
+                                 known_map: known,
+                                 fresh,
++                                bit: MapBit::Unknown,
+                             },
+                         );
+                         if reference {
+@@ -7253,6 +7286,7 @@ impl<'a> LlvmEmitter<'a> {
+         let FieldWriteFacts {
+             known_map: known,
+             fresh,
++            bit: settled,
+         } = facts;
+         let o = &mut self.out;
+         let t = format!("{v}{suffix}");
+@@ -7274,6 +7308,18 @@ impl<'a> LlvmEmitter<'a> {
+         {
+             return;
+         }
++        if settled == MapBit::Settled {
++            return;
++        }
++        if settled == MapBit::SetOnce && idx < 32 {
++            writeln!(
++                o,
++                "  call void @df.mark_field(ptr %fcb{v}, i32 {})",
++                (1u32 << idx) as i32
++            )
++            .unwrap();
++            return;
++        }
+         let (word, width, bit) = if idx < 32 {
+             writeln!(
+                 o,
+@@ -7345,6 +7391,114 @@ impl<'a> LlvmEmitter<'a> {
+         }
+     }
+ 
++    /// What the declaration of the field says about its bit in the reference map
++    /// before this store (`is_ref`: the constant the store would write).
++    ///
++    /// The bit of a field has one value for the whole life of the object, or
++    /// goes once from 0 to 1. The representation of a field is fixed by its
++    /// declaration (`layouts_arc::representation`), every store follows it, a
++    /// block comes zeroed, and the runtime only copies the bits of an existing
++    /// object (`ports.rs`, `allocate_node`). So:
++    /// - a scalar field never has the bit set, and its store leaves the map alone;
++    /// - a `Ref` field of a class whose allocations all write the map
++    ///   ([`Self::fields_marked_at_allocation`]) always has it set;
++    /// - any other `Ref` field has it set from its first store on.
++    fn declared_bit(&self, inst: &Instruction, is_ref: &str, fresh: bool) -> MapBit {
++        let Instruction::DeclaredFieldCall { declaration, .. } = inst else {
++            return MapBit::Unknown;
++        };
++        if !self.static_maps() {
++            return MapBit::Unknown;
++        }
++        match (is_ref, declaration.storage_type == Type::Ref) {
++            ("0", false) => MapBit::Settled,
++            ("1", true) if self.marked_fields.contains(&field_identity(declaration)) => {
++                MapBit::Settled
++            }
++            // The first store of a new object would always find the bit clear.
++            ("1", true) if !fresh => MapBit::SetOnce,
++            _ => MapBit::Unknown,
++        }
++    }
++
++    /// The `Ref` fields of the program's classes whose bit is in the map from
++    /// the allocation on: in every class of the module that is allocated and has
++    /// the field, the allocation writes the map ([`Self::static_map`]).
++    ///
++    /// Only for classes of the program: this module has all their subclasses and
++    /// all their allocations. A class of the SDK may be allocated by another
++    /// module, and a class of the program may extend it.
++    ///
++    /// One allocation that leaves the map to the stores (a class without a
++    /// complete declared layout, more fields than the TLAB takes) opens the
++    /// fields of that class and of everything above it.
++    fn fields_marked_at_allocation(&self) -> std::collections::HashSet<FieldIdentity<'a>> {
++        use std::collections::{HashMap, HashSet};
++        let module = self.module;
++        if !self.static_maps() {
++            return HashSet::new();
++        }
++        let mut with_map: HashSet<u32> = HashSet::new();
++        let mut without_map: HashSet<u32> = HashSet::new();
++        for block in module.functions.iter().flat_map(|f| &f.blocks) {
++            for (_, inst, _) in &block.instructions {
++                match inst {
++                    Instruction::CallRuntime { name, args, .. }
++                    | Instruction::DeclaredFieldCall { name, args, .. }
++                        if name == "dartforge_object_new" =>
++                    {
++                        let Some((Operand::Constant(Constant::Int(class)), _)) = args.first()
++                        else {
++                            return HashSet::new();
++                        };
++                        let complete = Self::inline_allocation(inst)
++                            .is_some_and(|(c, n)| self.static_map(c, n).is_some());
++                        let set = if complete {
++                            &mut with_map
++                        } else {
++                            &mut without_map
++                        };
++                        set.insert(*class as u32);
++                    }
++                    Instruction::AllocObject { class_id, .. } => {
++                        without_map.insert(*class_id);
++                    }
++                    _ => {}
++                }
++            }
++        }
++        let references = |class: &u32| {
++            module
++                .declared_field_layouts
++                .get(class)
++                .into_iter()
++                .flatten()
++                .flatten()
++                .filter(|f| f.storage_type == Type::Ref && !f.library_uri.starts_with("dart:"))
++                .map(field_identity)
++        };
++        let mut marked: HashSet<FieldIdentity<'a>> = with_map.iter().flat_map(references).collect();
++        if marked.is_empty() || without_map.is_empty() {
++            return marked;
++        }
++        let mut above: HashMap<u32, Vec<u32>> = HashMap::new();
++        for &(class, parent) in &module.subtyping_edges {
++            above.entry(class).or_default().push(parent);
++        }
++        let mut open: Vec<u32> = without_map.iter().copied().collect();
++        while let Some(class) = open.pop() {
++            for field in references(&class) {
++                marked.remove(&field);
++            }
++            for &parent in above.get(&class).into_iter().flatten() {
++                if without_map.insert(parent) {
++                    open.push(parent);
++                }
++            }
++        }
++        marked
++    }
++
+     /// Level A of the static reference map: production without ARC. The
+     /// allocation of a class whose layout the module declares writes the map of
+     /// the first 32 fields ([`Self::static_map`]), and the stores into the fresh
+@@ -8608,6 +8762,7 @@ const MAP_LEAVES: &[&str] = &[
+     "df.barrier",
+     "df.element_barrier",
+     "df.is_object",
++    "df.mark_field",
+     "df.young_child",
+     "df.throw",
+     "dartforge_effects_before",
+@@ -8720,6 +8875,7 @@ fn leaf_helpers(text: &str) -> String {
+         "@df.barrier(",
+         "@df.element_barrier(",
+         "@df.is_object(",
++        "@df.mark_field(",
+         "@df.young_child(",
+     ];
+     let mut exit = String::with_capacity(text.len() + 256);
+@@ -9288,6 +9444,8 @@ fn out_of_line(text: &str, names: &[String]) -> String {
+ /// * `@df.is_object(h)`: `h & (7 | i64::MIN) == 2`;
+ /// * `@df.young_child(v)`: the stored child requires the barrier (young object:
+ ///   state `YOUNG`, `SURVIVOR` or `SURVIVOR_B`, `layout::state::is_young`);
++/// * `@df.mark_field(body, bit)`: sets `bit` in the reference map of the first
++///   32 fields, without a store when it is already set ([`MapBit::SetOnce`]);
+ /// * `@df.barrier(o, v)`: old `o` receiving a young child → `dartforge_remember`
+ ///   (weight 1:9 on the slow branch, like Julia's barrier);
+ /// * `@df.element_barrier(o, i, v)`: the same with cards (`o` old or
+@@ -9823,6 +9981,20 @@ obj:\n\
+ nao:\n\
+   ret i1 false\n\
+ }}\n\
++define internal void @df.mark_field(ptr %b, i32 %bit) alwaysinline {{\n\
++  %mp = getelementptr inbounds i8, ptr %b, i64 {map}\n\
++  %m = load i32, ptr %mp, align 4\n\
++  %t = and i32 %m, %bit\n\
++  %z = icmp eq i32 %t, 0\n\
++  %x = call i1 @llvm.expect.i1(i1 %z, i1 false)\n\
++  br i1 %x, label %mark, label %end\n\
++mark:\n\
++  %n = or i32 %m, %bit\n\
++  store i32 %n, ptr %mp, align 4\n\
++  br label %end\n\
++end:\n\
++  ret void\n\
++}}\n\
+ define internal void @df.barrier(i64 %o, i64 %v) alwaysinline {{\n\
+   %p = inttoptr i64 %o to ptr\n\
+   %ep = getelementptr inbounds i8, ptr %p, i64 {state_h}\n\
+@@ -9912,6 +10084,7 @@ lento:\n\
+   ret i64 %r\n\
+ }}\n",
+         mask = OBJECT_MASK,
++        map = offsets::MAP,
+         state_h = d(offsets::STATE),
+         flags_h = d(offsets::FLAGS),
+         length_h = d(offsets::LENGTH),
+diff --git a/crates/emit_native/src/llvm/tests.rs b/crates/emit_native/src/llvm/tests.rs
+index 1ea16674c..c2c6bee38 100644
+--- a/crates/emit_native/src/llvm/tests.rs
++++ b/crates/emit_native/src/llvm/tests.rs
+@@ -2152,6 +2152,105 @@ fn static_reference_map_at_allocation_and_fresh_stores_without_rmw() {
+     assert!(!body.contains("dartforge_object_new_m"), "{body}");
+ }
+ 
++/// A store into a declared field outside the function that allocates the object
++/// (`DeclaredFieldCall`), in production: a scalar field leaves the reference map
++/// alone; a `Ref` field too, when every allocation of the classes that have it
++/// writes the map, and otherwise it tests the bit and writes the word once.
++#[test]
++fn declared_field_stores_write_the_map_only_when_needed() {
++    let field = |owner: &str, name: &str, index: usize, storage_type: Type| FieldDeclaration {
++        library_uri: "package:x/x.dart".into(),
++        owner: owner.into(),
++        name: name.into(),
++        is_final: false,
++        is_late: false,
++        layout_index: index,
++        storage_type,
++    };
++    let store = |declaration: FieldDeclaration, value: ValueId| {
++        let is_ref = i64::from(declaration.storage_type == Type::Ref);
++        Instruction::DeclaredFieldCall {
++            name: "dartforge_object_set".into(),
++            args: vec![
++                (Operand::Val(ValueId(0)), Type::Ref),
++                (
++                    Operand::Constant(Constant::Int(declaration.layout_index as i64)),
++                    Type::I64,
++                ),
++                (Operand::Val(value), Type::I64),
++                (Operand::Constant(Constant::Int(is_ref)), Type::I8),
++            ],
++            ret_ty: Type::Void,
++            declaration,
++        }
++    };
++    let module = || {
++        let mut m = allocation_module(true);
++        m.functions.push(function(
++            "stores",
++            vec![
++                (ValueId(0), "c".into(), Type::Ref),
++                (ValueId(1), "r".into(), Type::Ref),
++                (ValueId(2), "n".into(), Type::I64),
++            ],
++            Type::Void,
++            vec![BasicBlock {
++                id: BlockId(0),
++                instructions: vec![
++                    (
++                        ValueId(3),
++                        store(field("C", "r", 0, Type::Ref), ValueId(1)),
++                        Type::Void,
++                    ),
++                    (
++                        ValueId(4),
++                        store(field("C", "n", 1, Type::I64), ValueId(2)),
++                        Type::Void,
++                    ),
++                ],
++                terminator: Terminator::Return(None),
++            }],
++        ));
++        m
++    };
++    let emit = |m: &Module| LlvmEmitter::new(m).with_production(true).emit_all();
++    let unmarked = |body: &str| !body.contains("%fm3") && !body.contains("@df.mark_field(");
++
++    let body_ir = emit(&module());
++    let body = body_of(&body_ir, "stores");
++    assert!(
++        body.contains("store i64 %v1, ptr %fg3") && body.contains("store i64 %v2, ptr %fg4"),
++        "{body}"
++    );
++    assert!(unmarked(body) && !body.contains("%fm4"), "{body}");
++
++    // A subclass whose layout the module does not know is allocated without a
++    // map: the `Ref` field of the superclass goes back to the test, the scalar
++    // stays without it.
++    let mut open = module();
++    open.subtyping_edges.push((32002, 32001));
++    let mut other = allocation_module(false).functions.remove(0);
++    other.symbol = "other".into();
++    if let Instruction::CallRuntime { args, .. } = &mut other.blocks[0].instructions[0].1 {
++        args[0].0 = Operand::Constant(Constant::Int(32002));
++    }
++    open.functions.push(other);
++    let ir = emit(&open);
++    let body = body_of(&ir, "stores");
++    assert!(
++        body.contains("call void @df.mark_field(ptr %fcb3, i32 1)") && !body.contains("%fm4"),
++        "{body}"
++    );
++
++    // Development keeps the map by store.
++    let development = LlvmEmitter::new(&module()).emit_all();
++    let body = body_of(&development, "stores");
++    assert!(
++        body.contains("%fms3 = or i32 %fm3, 1") && body.contains("%fmc4 = and i32 %fm4, -3"),
++        "{body}"
++    );
++}
++
+ /// `AllocObject` in production: the map of the written fields in one word
+ /// (`dartforge_object_new_m`), no read-modify-write per field.
+ #[test]
+diff --git a/crates/emit_native/src/llvm/verify_shadow.rs b/crates/emit_native/src/llvm/verify_shadow.rs
+index a363696d3..a9c26f71c 100644
+--- a/crates/emit_native/src/llvm/verify_shadow.rs
++++ b/crates/emit_native/src/llvm/verify_shadow.rs
+@@ -121,6 +121,7 @@ fn collection(line: &str, helpers: &HashMap<&str, bool>) -> bool {
+                     | "df.barrier"
+                     | "df.element_barrier"
+                     | "df.is_object"
++                    | "df.mark_field"
+                     | "df.young_child"
+                     | "df.throw"
+                     // Builds the error without collecting (`Heap::defer_collection`).

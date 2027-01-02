@@ -1,0 +1,236 @@
+diff --git a/crates/emit_native/src/llvm/roots.rs b/crates/emit_native/src/llvm/roots.rs
+index 77d531829..307a9fc5b 100644
+--- a/crates/emit_native/src/llvm/roots.rs
++++ b/crates/emit_native/src/llvm/roots.rs
+@@ -402,20 +402,14 @@ pub fn analyze_with_options(
+     };
+     let nb = func.blocks.len();
+     let mut entry = vec![Set::empty(n); nb];
+-    loop {
+-        let mut changed = false;
+-        for b in (0..nb).rev() {
+-            let exit = live_at_exit_set(b, &entry);
+-            let e = live_at_entry(b, exit);
+-            if e != entry[b] {
+-                entry[b] = e;
+-                changed = true;
+-            }
+-        }
+-        if !changed {
+-            break;
+-        }
+-    }
++    let flow = Flow::new(func, &position);
++    to_fixpoint(flow.after.iter().copied(), &flow.from, |b| {
++        let exit = live_at_exit_set(b, &entry);
++        let e = live_at_entry(b, exit);
++        let changed = e != entry[b];
++        entry[b] = e;
++        changed
++    });
+ 
+     // The rooted values and the interferences.
+     let mut rooted = Set::empty(n);
+@@ -596,6 +590,79 @@ fn blocks_in_cycles(func: &Function, position: &HashMap<BlockId, usize>) -> Vec<
+     in_cycle
+ }
+ 
++/// The edges between the blocks of a function, by position, and an order of all of them.
++struct Flow {
++    to: Vec<Vec<usize>>,
++    from: Vec<Vec<usize>>,
++    /// Each block after those it goes to, but for the edges back to a loop: what a
++    /// block needs from the next ones is there in the first round, wherever the text
++    /// has them.
++    after: Vec<usize>,
++}
++
++impl Flow {
++    fn new(func: &Function, position: &HashMap<BlockId, usize>) -> Flow {
++        let n = func.blocks.len();
++        let to: Vec<Vec<usize>> = (func.blocks.iter())
++            .map(|b| {
++                (successors(&b.terminator).iter())
++                    .filter_map(|s| position.get(s).copied())
++                    .collect()
++            })
++            .collect();
++        let mut from = vec![Vec::new(); n];
++        for (b, next) in to.iter().enumerate() {
++            next.iter().for_each(|&s| from[s].push(b));
++        }
++        let mut after = Vec::with_capacity(n);
++        let mut seen = vec![false; n];
++        for first in 0..n {
++            if std::mem::replace(&mut seen[first], true) {
++                continue;
++            }
++            let mut way = vec![(first, 0)];
++            while let Some((b, k)) = way.last_mut() {
++                let Some(&s) = to[*b].get(*k) else {
++                    after.push(*b);
++                    way.pop();
++                    continue;
++                };
++                *k += 1;
++                if !std::mem::replace(&mut seen[s], true) {
++                    way.push((s, 0));
++                }
++            }
++        }
++        Flow { to, from, after }
++    }
++}
++
++/// Visits the blocks in `order` until none changes: `visit` says whether the block
++/// did, and `readers` who has to be visited again then. The sets only grow from
++/// empty, so what they end as does not depend on the order.
++fn to_fixpoint(
++    order: impl Iterator<Item = usize> + Clone,
++    readers: &[Vec<usize>],
++    mut visit: impl FnMut(usize) -> bool,
++) {
++    let mut pending = vec![true; readers.len()];
++    let mut left = readers.len();
++    while left > 0 {
++        for b in order.clone() {
++            if !std::mem::replace(&mut pending[b], false) {
++                continue;
++            }
++            left -= 1;
++            crate::optimize::cfg::step(1);
++            if visit(b) {
++                for &r in &readers[b] {
++                    left += usize::from(!std::mem::replace(&mut pending[r], true));
++                }
++            }
++        }
++    }
++}
++
+ /// The zeroing of dead slots ([`Roots::clear_at`]): a forward pass, per block
+ /// to the fixpoint, of the shared slots that may hold a value (written by the
+ /// definition of a rooted value, the `phi`s and the parameters included). At a
+@@ -623,14 +690,10 @@ fn dead_slots(
+     } else {
+         vec![true; nb]
+     };
+-    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); nb];
+-    for (b, block) in func.blocks.iter().enumerate() {
+-        for succ in successors(&block.terminator) {
+-            if let Some(&p) = position.get(&succ) {
+-                preds[p].push(b);
+-            }
+-        }
++    if !clears.contains(&true) {
++        return;
+     }
++    let flow = Flow::new(func, position);
+     let mut entry_state = Set::empty(n);
+     for (v, _, _) in &func.params {
+         if let Some(s) = slot_of(v) {
+@@ -722,24 +785,17 @@ fn dead_slots(
+         } else {
+             Set::empty(n)
+         };
+-        for &p in &preds[b] {
++        for &p in &flow.from[b] {
+             s.join_set(&exit[p]);
+         }
+         s
+     };
+-    loop {
+-        let mut changed = false;
+-        for b in 0..nb {
+-            let e = walk(b, entry_of(b, &exit), &mut |_, _| {});
+-            if e != exit[b] {
+-                exit[b] = e;
+-                changed = true;
+-            }
+-        }
+-        if !changed {
+-            break;
+-        }
+-    }
++    to_fixpoint(flow.after.iter().rev().copied(), &flow.to, |b| {
++        let e = walk(b, entry_of(b, &exit), &mut |_, _| {});
++        let changed = e != exit[b];
++        exit[b] = e;
++        changed
++    });
+     for b in 0..nb {
+         let id = func.blocks[b].id;
+         walk(b, entry_of(b, &exit), &mut |who, dead| match who {
+@@ -758,6 +814,72 @@ mod tests {
+     use super::{Neighbors, Set};
+     use std::collections::BTreeSet;
+ 
++    /// The time follows the function also when the text has its blocks in the opposite
++    /// order of the flow, as with the blocks where the two sides of a branch meet.
++    #[test]
++    fn a_block_is_visited_once_wherever_the_text_has_it() {
++        use crate::hir::*;
++        use crate::optimize::cfg::STEPS;
++        let call = |args: Vec<Operand>, ret_ty| Instruction::CallStatic {
++            symbol: "f".into(),
++            args,
++            ret_ty,
++        };
++        let visits = |n: u32| {
++            // Block `k` makes the value `2k` and uses that of the block before it.
++            let mut blocks: Vec<BasicBlock> = (0..n)
++                .map(|k| BasicBlock {
++                    id: BlockId(k),
++                    instructions: vec![
++                        (ValueId(2 * k), call(Vec::new(), Type::Ref), Type::Ref),
++                        (
++                            ValueId(2 * k + 1),
++                            call(
++                                vec![Operand::Val(ValueId(2 * k.saturating_sub(1)))],
++                                Type::Void,
++                            ),
++                            Type::Void,
++                        ),
++                    ],
++                    terminator: match k + 1 == n {
++                        true => Terminator::Return(None),
++                        false => Terminator::Branch(BlockId(k + 1)),
++                    },
++                })
++                .collect();
++            blocks[1..].reverse();
++            let func = Function {
++                symbol: "f".into(),
++                name: "f".into(),
++                debug_info: None,
++                params: Vec::new(),
++                return_ty: Type::Void,
++                blocks,
++            };
++            let types = (func.blocks.iter().flat_map(|b| &b.instructions))
++                .map(|(v, _, t)| (*v, *t))
++                .collect();
++            STEPS.set(0);
++            let options = super::Options {
++                immortal: None,
++                clear_in_loops_only: false,
++            };
++            let roots = super::analyze_with_options(
++                &func,
++                &types,
++                &|_| true,
++                &|_| false,
++                &|_| false,
++                &options,
++            );
++            assert_eq!(roots.rooted_set.len(), n as usize - 1);
++            assert!(!roots.clear_at.is_empty());
++            STEPS.get()
++        };
++        // Each analysis looks at each block once.
++        assert_eq!((visits(50), visits(5_000)), (100, 10_000));
++    }
++
+     /// Every operation against a set of the library, with few elements and with many.
+     #[test]
+     fn a_set_gives_the_same_in_both_forms() {

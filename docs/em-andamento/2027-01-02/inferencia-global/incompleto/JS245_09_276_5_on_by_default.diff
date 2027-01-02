@@ -1,0 +1,32 @@
+diff --git a/crates/emit_js_production/src/infer.rs b/crates/emit_js_production/src/infer.rs
+index e5e94a7071f86455c6d7145fa27540d9d2ec1c92..2b2919146830c624848e201ce66e833a3c863858 100644
+--- a/crates/emit_js_production/src/infer.rs
++++ b/crates/emit_js_production/src/infer.rs
+@@ -131,11 +131,11 @@ impl Reachable for WorldReach<'_> {
+     }
+ }
+ 
+-/// `DARTFORGE_JSPROD_INFER=1`: the program is inferred when the fixed point has the
+-/// whole world, and the last emission reads the results. It is off by default.
++/// The program is inferred when the fixed point has the whole world, and the last
++/// emission reads the results. `DARTFORGE_JSPROD_INFER=0` turns it off.
+ // TODO: give them to the SSA pipeline too (`docs/JS-IR-E-INFERENCIA.md`).
+ pub(crate) fn is_enabled() -> bool {
+-    dartforge_elements::env_switch!("DARTFORGE_JSPROD_INFER") == Some("1")
++    dartforge_elements::env_switch!("DARTFORGE_JSPROD_INFER") != Some("0")
+ }
+ 
+ /// What a report reads before the graph goes away.
+diff --git a/docs/JS-IR-E-INFERENCIA.md b/docs/JS-IR-E-INFERENCIA.md
+index 77fa1f1004ed2e19e71cbd9b06fd3d3f2503646b..cf7dd85c04326212e6e59eaf6a3cda1293656aa4 100644
+--- a/docs/JS-IR-E-INFERENCIA.md
++++ b/docs/JS-IR-E-INFERENCIA.md
+@@ -239,7 +239,7 @@ escapam e refina outra vez. Lê a mesma forma de Kernel que o SSA. Um corpo que
+ lowering recusa entra como "pode escrever, passar e devolver qualquer valor" em tudo
+ o que ele nomeia (`mentions.rs`).
+ 
+-**Está desligada por padrão**; `DARTFORGE_JSPROD_INFER=1` liga. Roda quando o ponto
++**Está ligada por padrão**; `DARTFORGE_JSPROD_INFER=0` desliga. Roda quando o ponto
+ fixo do mundo fechado tem o mundo inteiro, e a última emissão lê as respostas. Uma
+ raiz nova, ou uma suposição que recomeça, joga as respostas fora; depois de três
+ mundos o texto sai sem elas.

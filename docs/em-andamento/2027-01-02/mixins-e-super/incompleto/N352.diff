@@ -1,0 +1,1243 @@
+diff --git a/corpus/native/1254_members_that_some_classes_keep_in_a_field.dart b/corpus/native/1254_members_that_some_classes_keep_in_a_field.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..dadc08b2cafcc96dcfb4462feb3dd9e267895d07
+--- /dev/null
++++ b/corpus/native/1254_members_that_some_classes_keep_in_a_field.dart
+@@ -0,0 +1,447 @@
++// A getter or a setter that other classes implement with a field: each access finds the
++// member of the class of the object, whatever the static type of the receiver is.
++void attempt(String name, Object? Function() run) {
++  try {
++    print('$name: ${run()}');
++  } on TypeError {
++    print('$name: TypeError');
++  } on NoSuchMethodError {
++    print('$name: NoSuchMethodError');
++  } catch (e) {
++    print('$name: ${e.runtimeType.toString().replaceAll('_', '')}');
++  }
++}
++
++// A setter and a field of the same name.
++abstract class P {
++  double sum = 0;
++  double get x;
++  set x(double v);
++
++  void byName(double v) => x = v;
++  double ownRead() => x;
++  void ownAdd() => x += 0.5;
++}
++
++class R extends P {
++  @override
++  double get x => sum;
++  @override
++  set x(double v) => sum += v;
++}
++
++class Q extends P {
++  @override
++  double x = 10;
++}
++
++class LateQ extends P {
++  @override
++  late double x;
++}
++
++class LateInitialized extends P {
++  @override
++  late double x = sum + 3;
++}
++
++class LateFinal extends P {
++  @override
++  double get x => at;
++  @override
++  late final double at;
++  @override
++  set x(double v) => at = v;
++}
++
++mixin Kept on P {
++  @override
++  double x = 20;
++}
++
++class Mixed extends R with Kept {
++  double viaSuper() => super.x;
++}
++
++class Over extends Q {
++  @override
++  double get x => super.x * 2;
++  @override
++  set x(double v) => super.x = v + 1;
++}
++
++class OnlyGetter extends Q {
++  @override
++  double get x => -1;
++}
++
++class OnlySetter extends Q {
++  @override
++  set x(double v) => super.x = -v;
++}
++
++void each(P p) {
++  final name = p.runtimeType;
++  attempt('$name read', () => p.x);
++  attempt('$name write', () {
++    p.x = 2.25;
++    return p.x;
++  });
++  attempt('$name add', () => p.x += 1);
++  attempt('$name increment', () => p.x++);
++  attempt('$name by name', () {
++    p.byName(7);
++    return p.ownRead();
++  });
++  attempt('$name own add', () {
++    p.ownAdd();
++    return p.x;
++  });
++  attempt('$name pattern', () => switch (p) { P(:final x) => x });
++}
++
++// The receiver is a class that no field of a sibling reaches.
++class Top {
++  num total = 1;
++  num get value => total;
++  set value(num v) => total = v;
++}
++
++class Sibling extends Top {
++  @override
++  num value = 50;
++}
++
++class Side extends Top {}
++
++class SideOver extends Side {
++  @override
++  num get value => total + 1000;
++}
++
++num sideRead(Side s) => s.value;
++
++void sideWrite(Side s, num v) => s.value = v;
++
++num bounded<S extends Side>(S s) {
++  s.value = 3;
++  return s.value;
++}
++
++num promoted<S>(S s) => s is Top ? s.value : -1;
++
++// The field is of a narrower type than what the caller writes.
++abstract class Wide {
++  num get n;
++  set n(covariant num v);
++}
++
++class AsInt implements Wide {
++  @override
++  int n = 0;
++}
++
++class AsDouble implements Wide {
++  @override
++  double n = 0;
++}
++
++class AsObject implements Wide {
++  Object kept = 'none';
++  @override
++  num get n => 1;
++  @override
++  set n(Object v) => kept = v;
++}
++
++class Middle implements Wide {
++  @override
++  num n = 0;
++}
++
++class Narrowed extends Middle {
++  @override
++  int n = 0;
++}
++
++void wide(Wide w, num v) => w.n = v;
++
++void middle(Middle w, num v) => w.n = v;
++
++// Only the interface of the subclass makes what it inherits covariant.
++class Plain {
++  int size = 1;
++}
++
++class PlainSetter {
++  int kept = 1;
++  int get size => kept;
++  set size(int v) => kept = v;
++}
++
++abstract class AnySize<T> {
++  T get size;
++  set size(T v);
++}
++
++class Sized extends Plain implements AnySize<int> {}
++
++class SizedSetter extends PlainSetter implements AnySize<int> {}
++
++class OtherSize implements AnySize<num> {
++  @override
++  num size = 0;
++}
++
++void resize(AnySize<Object> s, Object v) => s.size = v;
++
++// By the type parameter of the class.
++abstract class Cell<T> {
++  T get item;
++  set item(T v);
++}
++
++class Stored<T> implements Cell<T> {
++  @override
++  T item;
++  Stored(this.item);
++}
++
++class Counted<T> implements Cell<T> {
++  int writes = 0;
++  T first;
++  Counted(this.first);
++  @override
++  T get item => first;
++  @override
++  set item(T v) {
++    writes++;
++    first = v;
++  }
++}
++
++void put(Cell<Object?> c, Object? v) => c.item = v;
++
++// A field that a getter overrides, read and called.
++class Action {
++  String Function(int) run = (i) => 'field $i';
++  int? count;
++}
++
++class Computed extends Action {
++  @override
++  String Function(int) get run => (i) => 'getter $i';
++  @override
++  int? get count => null;
++  @override
++  set count(int? v) => print('count $v');
++}
++
++class Mock implements Action {
++  @override
++  dynamic noSuchMethod(Invocation i) => i.isGetter ? null : print(i.memberName == #count);
++}
++
++abstract class Abstract {
++  abstract int a;
++}
++
++class ByField extends Abstract {
++  @override
++  int a = 4;
++}
++
++class ByAccessors extends Abstract {
++  @override
++  int get a => 5;
++  @override
++  set a(int v) => print('a $v');
++}
++
++// More classes than a choice by class takes.
++abstract class Many {
++  int get m;
++  set m(int v);
++}
++
++class M0 implements Many {
++  @override
++  int m = 0;
++}
++
++class M1 implements Many {
++  @override
++  int m = 1;
++}
++
++class M2 implements Many {
++  @override
++  int m = 2;
++}
++
++class M3 implements Many {
++  @override
++  int m = 3;
++}
++
++class M4 implements Many {
++  @override
++  int get m => 4;
++  @override
++  set m(int v) => print('M4 $v');
++}
++
++class M5 extends M4 {
++  @override
++  int m = 5;
++}
++
++extension type View(Top top) implements Top {
++  num both() => value + top.value;
++}
++
++void main() {
++  for (final p in [R(), Q(), LateQ(), LateInitialized(), LateFinal(), Mixed(), Over(), OnlyGetter(), OnlySetter()]) {
++    each(p);
++  }
++  print(Mixed().viaSuper());
++
++  for (final s in [Side(), SideOver()]) {
++    sideWrite(s, 8.5);
++    print([sideRead(s), s.total, bounded(s), promoted(s), promoted<Top>(s)]);
++  }
++  print([promoted(Sibling()), View(Sibling()).both(), View(Side()).both()]);
++
++  for (final w in [AsInt(), AsDouble(), AsObject(), Middle(), Narrowed()]) {
++    attempt('${w.runtimeType} 1', () {
++      wide(w, 1);
++      return w.n;
++    });
++    attempt('${w.runtimeType} 1.5', () {
++      wide(w, 1.5);
++      return w.n;
++    });
++  }
++  for (final w in [Middle(), Narrowed()]) {
++    attempt('${w.runtimeType} middle', () {
++      middle(w, 2.5);
++      return w.n;
++    });
++  }
++
++  for (final AnySize<Object> s in [Sized(), SizedSetter(), OtherSize()]) {
++    for (final Object v in [2, 2.5, 'three']) {
++      attempt('${s.runtimeType} $v', () {
++        resize(s, v);
++        return s.size;
++      });
++    }
++  }
++
++  for (final Cell<Object?> c in [Stored<int>(1), Counted<int>(1), Stored<String?>(null)]) {
++    attempt('${c.runtimeType} 2', () {
++      put(c, 2);
++      return c.item;
++    });
++    attempt('${c.runtimeType} null', () {
++      put(c, null);
++      return c.item;
++    });
++  }
++
++  for (final a in [Action(), Computed()]) {
++    print([a.run(1), a.count, a.count ??= 3, a.count]);
++  }
++  final Action mock = Mock();
++  mock.count = 1;
++  print(mock.count);
++
++  for (final Abstract a in [ByField(), ByAccessors()]) {
++    a.a += 2;
++    print(a.a);
++  }
++
++  for (final Many m in [M0(), M1(), M2(), M3(), M4(), M5()]) {
++    m.m = m.m + 10;
++    print(m.m);
++  }
++
++  for (final Loose s in [Loose(), LooseSized()]) {
++    attempt('${s.runtimeType} through its superclass', () {
++      s.size = 'three';
++      return s.size;
++    });
++  }
++
++  for (final Shut s in [ShutByAccessors(), ShutByField()]) {
++    s.x = 1.5;
++    print([s.x, s.twice()]);
++  }
++
++  final Inner inner = Innermost();
++  inner.x = 3;
++  print([inner.x, inner.sum, Q().x]);
++
++  final user = User()..name = 'a';
++  final Named named = user;
++  print(user.name);
++  attempt('named', () {
++    named.name = 3;
++    return user.name;
++  });
++}
++
++// The interface has the value checked against the type of the field, which it has.
++class Loose {
++  Object size = 0;
++}
++
++class LooseSized extends Loose implements OnlyWritten<int> {}
++
++abstract class OnlyWritten<T> {
++  set size(T v);
++}
++
++// No object has exactly a sealed class.
++sealed class Shut {
++  double get x;
++  set x(double v);
++  double twice();
++}
++
++class ShutByAccessors extends Shut {
++  double sum = 0;
++  @override
++  double get x => sum;
++  @override
++  set x(double v) => sum += v;
++  @override
++  double twice() => sum * 2;
++}
++
++class ShutByField extends Shut {
++  @override
++  double x = 0;
++  @override
++  double twice() => x + x;
++}
++
++// Only one class below this one, and a field elsewhere.
++abstract class Inner extends P {}
++
++class Innermost extends Inner {
++  @override
++  double get x => sum;
++  @override
++  set x(double v) => sum += v;
++}
++
++// The interface takes any object, and the field does not.
++abstract class Named {
++  set name(covariant Object v);
++}
++
++class User implements Named {
++  @override
++  String name = '';
++}
+diff --git a/crates/emit_native/src/lower/assignment.rs b/crates/emit_native/src/lower/assignment.rs
+index 0ed041e47c1d5383192ae9112c3497ed642d2383..027053a2e3c669f7350f7c8a605110e60ccba380 100644
+--- a/crates/emit_native/src/lower/assignment.rs
++++ b/crates/emit_native/src/lower/assignment.rs
+@@ -1290,7 +1290,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 return self.unsupported("instance field outside an instance member", span);
+             };
+             let cur = if composite {
+-                Some(self.read_field_with_late(obj.clone(), vid, span))
++                Some(self.read_field_with_late(obj.clone(), receiver_class, vid, span))
+             } else {
+                 None
+             };
+@@ -1302,8 +1302,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             // covariant field checks the value against the receiver's type
+             // arguments (`Fields<Object> c = Fields<int>(); c.x = 's'`).
+             let setter = other_receiver.then(|| self.implicit_setter(vid)).flatten();
+-            if !self.store_source_field(obj.clone(), vid, v.clone(), setter) {
+-                if let Some(setter) = setter {
++            if !self.store_source_field(obj.clone(), receiver_class, vid, v.clone(), setter) {
++                // The value has the static type of the field: only the type arguments of
++                // the object may ask for a narrower one.
++                if let Some(setter) = setter
++                    && super::typed_entry::covariant_by_class(self.ctx, setter, 0)
++                {
+                     self.check_target_covariants(setter, &obj, &[(None, v.clone())]);
+                 }
+                 if !self.is_terminated() {
+@@ -1363,8 +1367,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 (Some(getter), Some(receiver)) => {
+                     let getter_fid = getter.0 as usize;
+                     Some(match self.ctx.program.functions[getter_fid].variable {
+-                        Some(vid) => self.read_field_with_late(receiver, vid, span),
+-                        None => self.call_member(receiver, getter_fid, &[], span),
++                        Some(vid) => self.read_field_with_late(receiver, receiver_class, vid, span),
++                        None => {
++                            self.call_member_on(receiver, receiver_class, getter_fid, &[], span)
++                        }
+                     })
+                 }
+                 // No class to look it up in: what the object has.
+diff --git a/crates/emit_native/src/lower/calls.rs b/crates/emit_native/src/lower/calls.rs
+index c46b6d2561cf38f787dde8735e932da04cdcd9b3..53c738e98b247022e089c3268bd66072581d374c 100644
+--- a/crates/emit_native/src/lower/calls.rs
++++ b/crates/emit_native/src/lower/calls.rs
+@@ -634,7 +634,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                         // On an explicit receiver the VM evaluates the
+                         // arguments first, then reads the member to call it.
+                         let evaluated = self.evaluate_args(ast, &arguments.args);
+-                        let v = self.read_field_with_late(recv_op, vid, expr.span);
++                        let class = self.user_class_of_values(*inner_target);
++                        let v = self.read_field_with_late(recv_op, class, vid, expr.span);
+                         self.check_contravariant_value(ast, *target, &v);
+                         return self.call_function_value(v, &evaluated);
+                     }
+@@ -649,7 +650,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                             return self.call_function_value(v, &evaluated);
+                         }
+                         let evaluated = self.evaluate_args(ast, &arguments.args);
+-                        let v = self.call_member(recv_op, f.0 as usize, &[], expr.span);
++                        let class = self.user_class_of_values(*inner_target);
++                        let v = self.call_member_on(recv_op, class, f.0 as usize, &[], expr.span);
+                         self.check_contravariant_value(ast, *target, &v);
+                         return self.call_function_value(v, &evaluated);
+                     }
+diff --git a/crates/emit_native/src/lower/expressions.rs b/crates/emit_native/src/lower/expressions.rs
+index fd83918487ae8f4af3c3f03040a5fe20963923cd..d397609e8b05cdd36495587921f262d24e88f194 100644
+--- a/crates/emit_native/src/lower/expressions.rs
++++ b/crates/emit_native/src/lower/expressions.rs
+@@ -1024,7 +1024,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                         var.name == sym && self.ctx.names_member_of(sym, self.library(), var.library)
+                     });
+                     if let Some(vid) = field {
+-                        return self.read_field_with_late(this, vid, span);
++                        return self.read_field_with_late(this, Some(cid), vid, span);
+                     }
+                 }
+                 // No resolution (closure body, which inference does not
+@@ -1633,7 +1633,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                             if crate::lower::is_global(self.ctx, vid) {
+                                 return self.read_global(vid, span);
+                             }
+-                            return self.read_field_with_late(target_op, vid, span);
++                            let class = self.user_class_of_values(*target);
++                            return self.read_field_with_late(target_op, class, vid, span);
+                         }
+                         let MemberRef::Function(f) = member else {
+                             unreachable!()
+@@ -1641,7 +1642,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                         if self.ctx.program.functions[f.0 as usize].kind
+                             == dartforge_elements::model::FunctionKind::Getter
+                         {
+-                            return self.call_member(target_op, f.0 as usize, &[], span);
++                            let class = self.user_class_of_values(*target);
++                            return self.call_member_on(target_op, class, f.0 as usize, &[], span);
+                         }
+                         return self.method_tearoff(target_op, f.0 as usize, span);
+                     }
+diff --git a/crates/emit_native/src/lower/members.rs b/crates/emit_native/src/lower/members.rs
+index f823edf1c48d6e4e8e3cb3f4e5f56d4af3ab2d21..8e50cab8ed79b7823d89dc3886ab7395d46c2ca5 100644
+--- a/crates/emit_native/src/lower/members.rs
++++ b/crates/emit_native/src/lower/members.rs
+@@ -1125,7 +1125,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             let Some(this) = self.this_param.clone() else {
+                 return self.unsupported("instance field outside an instance member", span);
+             };
+-            return self.read_field_with_late(this, vid, span);
++            return self.read_field_with_late(this, self.enclosing_class, vid, span);
+         }
+         let MemberRef::Function(f) = member else {
+             unreachable!()
+@@ -1156,7 +1156,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         let Some(this) = self.this_param.clone() else {
+             return self.unsupported("instance getter outside an instance member", span);
+         };
+-        self.call_member(this, fid, &[], span)
++        self.call_member_on(this, self.enclosing_class, fid, &[], span)
+     }
+ 
+     /// `C.x` with `C` a class literal: a static field or a static getter.
+@@ -1261,14 +1261,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+     }
+ 
+     /// Field read; if `late` with an initializer, initializes on the first read.
+-    pub fn read_field_with_late(&mut self, obj: Operand, vid: VariableId, span: Span) -> Operand {
++    /// `receiver`: see [`Self::call_member_on`].
++    pub fn read_field_with_late(
++        &mut self,
++        obj: Operand,
++        receiver: Option<ClassId>,
++        vid: VariableId,
++        span: Span,
++    ) -> Operand {
+         if external_without_implementation(self.ctx, vid) {
+             let name = self
+                 .ctx
+                 .symbol_name(self.ctx.program.variables[vid.0 as usize].name);
+             return self.throw_nsm(name);
+         }
+-        if let Some(r) = self.read_source_field(obj.clone(), vid) {
++        if let Some(r) = self.read_source_field(obj.clone(), receiver, vid) {
+             return r;
+         }
+         self.read_field_with_late_direct(obj, vid, span)
+diff --git a/crates/emit_native/src/lower/patterns.rs b/crates/emit_native/src/lower/patterns.rs
+index fe9b63d54a9e27818b4e16a94b9ef7cb287c7b52..4172378330f6ea91f7c87815f4837a405814f24f 100644
+--- a/crates/emit_native/src/lower/patterns.rs
++++ b/crates/emit_native/src/lower/patterns.rs
+@@ -262,15 +262,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 if let Some(f) = self.ctx.declared_for(k, name_str, self.library()) {
+                     let fid = f.0 as usize;
+                     if let Some(vid) = self.ctx.program.functions[fid].variable {
+-                        return self.read_field_with_late(val_ref, vid, span);
++                        return self.read_field_with_late(val_ref, Some(c), vid, span);
+                     }
+                     if self.ctx.program.functions[fid].kind == FunctionKind::Getter {
+-                        return self.call_member(val_ref, fid, &[], span);
++                        return self.call_member_on(val_ref, Some(c), fid, &[], span);
+                     }
+                     return self.method_tearoff(val_ref, fid, span);
+                 }
+                 if let Some(v) = self.ctx.field_for(k, name_str, self.library()) {
+-                    return self.read_field_with_late(val_ref, v, span);
++                    return self.read_field_with_late(val_ref, Some(c), v, span);
+                 }
+             }
+         }
+diff --git a/crates/emit_native/src/lower/sdk_source.rs b/crates/emit_native/src/lower/sdk_source.rs
+index 094558ee85dcc0e51cafe5ee1056edab437ab110..2607be8f5f7c03217106059391d1fbb475eb3dee 100644
+--- a/crates/emit_native/src/lower/sdk_source.rs
++++ b/crates/emit_native/src/lower/sdk_source.rs
+@@ -377,13 +377,31 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         self.call_by_selector(recv, s, evaluated)
+     }
+ 
++    /// The class whose subtypes an access to the member `key` of `cid` may find: the
++    /// one of the static type of the receiver, `receiver`, when it is below `cid`. Every
++    /// accessor of the program asks here, so that a read and a write of the same member
++    /// see the same classes.
++    fn accessor_class(&self, receiver: Option<ClassId>, cid: ClassId, key: &str) -> ClassId {
++        // `this` of an extension type is not of a class below it, and a private name
++        // may be, seen from another class, a member of another library.
++        receiver
++            .filter(|&c| {
++                !self.ctx.is_extension_type(c)
++                    && super::members::subclass_of(self.ctx, c, cid)
++                    && (self.ctx.interner.lookup(key)).is_some_and(|sym| {
++                        private_origin(self.ctx, c, sym) == private_origin(self.ctx, cid, sym)
++                    })
++            })
++            .unwrap_or(cid)
++    }
++
+     /// Hook of `call_member` (source SDK): the instance member of an
+     /// SDK class goes through the selector, unless only its library
+     /// can override it and it has **one** implementation, which is a method
+-    /// (a direct call). A getter or setter of the program also uses the
+-    /// selector when some concrete implementation is a field: the dispatch
+-    /// through functions of `members.rs` cannot represent that implicit accessor,
+-    /// and would go to the one it overrides. `receiver`: see
++    /// (a direct call). A getter or setter of the program is also decided here
++    /// when some concrete implementation is a field, by [`Self::class_dispatch`] or
++    /// the selector: the dispatch through functions of `members.rs` cannot represent
++    /// that implicit accessor, and would go to the one it overrides. `receiver`: see
+     /// [`Self::call_member_on`].
+     pub fn call_source_member(
+         &mut self,
+@@ -401,7 +419,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             return None;
+         }
+         let name_str = self.ctx.symbol_name(f.name).to_string();
+-        let key = if f.kind == FunctionKind::Setter {
++        let ty = match f.kind {
++            FunctionKind::Getter => AccessKind::Read,
++            FunctionKind::Setter => AccessKind::Write,
++            FunctionKind::ImplicitAccessor if evaluated.len() == 1 => AccessKind::Write,
++            FunctionKind::ImplicitAccessor => AccessKind::Read,
++            _ => AccessKind::Call,
++        };
++        let key = if ty == AccessKind::Write {
+             format!("{name_str}_=")
+         } else {
+             name_str.clone()
+@@ -419,24 +444,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             .program
+             .library(self.ctx.program.classes[cid.0 as usize].library)
+             .is_sdk;
+-        // `this` of an extension type is not of a class below it, and a private name
+-        // may be, seen from another class, a member of another library.
+-        let seen = receiver
+-            .filter(|&c| {
+-                !self.ctx.is_extension_type(c)
+-                    && super::members::subclass_of(self.ctx, c, cid)
+-                    && (self.ctx.interner.lookup(&key)).is_some_and(|sym| {
+-                        private_origin(self.ctx, c, sym) == private_origin(self.ctx, cid, sym)
+-                    })
+-            })
+-            .unwrap_or(cid);
++        let seen = if is_sdk {
++            cid
++        } else {
++            self.accessor_class(receiver, cid, &key)
++        };
+         if !is_sdk
+-            && (!matches!(
+-                f.kind,
+-                FunctionKind::Getter | FunctionKind::Setter | FunctionKind::ImplicitAccessor
+-            ) || !implementations(self.ctx, seen, &key)
+-                .iter()
+-                .any(|i| matches!(i, Implementation::Field(_))))
++            && (ty == AccessKind::Call
++                || !implementations(self.ctx, cid, &key)
++                    .iter()
++                    .any(|i| matches!(i, Implementation::Field(_))))
+         {
+             return None;
+         }
+@@ -467,19 +484,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 self.coerce(r, ret)
+             });
+         }
+-        let ty = match f.kind {
+-            FunctionKind::Getter => AccessKind::Read,
+-            FunctionKind::Setter => AccessKind::Write,
+-            FunctionKind::ImplicitAccessor if evaluated.len() == 1 => AccessKind::Write,
+-            FunctionKind::ImplicitAccessor => AccessKind::Read,
+-            _ => AccessKind::Call,
+-        };
+-        if is_sdk && !open_record && closed_member(self.ctx, cid, &name_str) {
++        if !open_record && closed_member(self.ctx, cid, &name_str) {
+             let ret = match self.return_repr(decl_fid) {
+                 Type::Void => Type::Ref,
+                 t => t,
+             };
+-            if let Some(r) = self.class_dispatch(&recv, cid, &key, ty, f.library, evaluated, ret) {
++            if let Some(r) = self.class_dispatch(&recv, seen, &key, ty, f.library, evaluated, ret) {
+                 let void = matches!(self.return_repr(decl_fid), Type::Void);
+                 return Some(if void {
+                     Operand::Constant(Constant::Null)
+@@ -519,7 +529,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+ 
+     /// Few-target dispatch (P2) of a closed member (only its library
+     /// implements it, and the whole program of that library is compiled) with 2 to
+-    /// [`FEW_TARGETS`] implementations: a `switch` on the class of the receiver
++    /// [`FEW_TARGETS`] implementations (or 1, for a class of the program, without the
++    /// `switch`): a `switch` on the class of the receiver
+     /// chooses the direct call or the field access of each one — the same
+     /// as the direct call of the single-implementation case, repeated per
+     /// class —, and the selector stays in the `default` (a class that the module does not
+@@ -548,7 +559,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         }
+         // A class that only implements the interface answers through its
+         // `noSuchMethod`: the selector reaches its forwarder.
+-        if distinct.len() < 2
++        let class = &self.ctx.program.classes[cid.0 as usize];
++        let fewest = if self.ctx.program.library(class.library).is_sdk {
++            2
++        } else {
++            1
++        };
++        if distinct.len() < fewest
+             || distinct.len() > FEW_TARGETS
+             || distinct.contains(&Implementation::NoSuchMethod)
+         {
+@@ -563,6 +580,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             return None;
+         }
+         let recv = self.coerce(recv.clone(), Type::Ref);
++        if let [only] = distinct[..] {
++            let r = self.access_implementation(only, ty, &recv, evaluated);
++            return Some(if self.is_terminated() {
++                Self::zero_value(ret)
++            } else {
++                self.coerce(r, ret)
++            });
++        }
+         let cls = self.emit(
+             Instruction::CallRuntime {
+                 name: "dartforge_value_class".to_string(),
+@@ -591,40 +616,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             default: pattern,
+             cases,
+         });
+-        let span = dartforge_diagnostics::Span { start: 0, end: 0 };
+         let mut entries = Vec::new();
+         for (i, &b) in distinct.iter().zip(&blocks) {
+             self.set_block(b);
+-            let r = match (*i, ty) {
+-                (Implementation::Field(vid), AccessKind::Write) => {
+-                    let v = evaluated
+-                        .first()
+-                        .map(|(_, v)| v.clone())
+-                        .unwrap_or(Operand::Constant(Constant::Null));
+-                    let v = self.coerce(v, self.field_repr(vid));
+-                    self.store_field(recv.clone(), vid, v, span);
+-                    Operand::Constant(Constant::Null)
+-                }
+-                (Implementation::Field(vid), _) => {
+-                    self.read_field_with_late_direct(recv.clone(), vid, span)
+-                }
+-                (Implementation::NoSuchMethod, _) => unreachable!("dispatch by selector"),
+-                (Implementation::Function(target), _)
+-                | (Implementation::Application(target, _), _) => {
+-                    let saved = self.application_of;
+-                    if let Implementation::Application(f, application) = *i {
+-                        self.application_of = Some((f, application));
+-                    }
+-                    let args = self.match_args(target, evaluated);
+-                    let r = self.call_direct(target, Some(recv.clone()), args);
+-                    self.application_of = saved;
+-                    if matches!(self.return_repr(target), Type::Void) {
+-                        Operand::Constant(Constant::Null)
+-                    } else {
+-                        r
+-                    }
+-                }
+-            };
++            let r = self.access_implementation(*i, ty, &recv, evaluated);
+             if self.is_terminated() {
+                 continue;
+             }
+@@ -662,9 +657,68 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         ))
+     }
+ 
++    /// The access `ty` of a receiver `recv` whose class has the implementation `i`. A
++    /// member of the program checks its covariant parameters first, as its typed entry
++    /// does.
++    fn access_implementation(
++        &mut self,
++        i: Implementation,
++        ty: AccessKind,
++        recv: &Operand,
++        evaluated: &[Evaluated],
++    ) -> Operand {
++        let span = dartforge_diagnostics::Span { start: 0, end: 0 };
++        let of_program = |ctx: &Context, library| !ctx.program.library(library).is_sdk;
++        match (i, ty) {
++            (Implementation::Field(vid), AccessKind::Write) => {
++                let v = evaluated
++                    .first()
++                    .map(|(_, v)| v.clone())
++                    .unwrap_or(Operand::Constant(Constant::Null));
++                if of_program(self.ctx, self.ctx.program.variables[vid.0 as usize].library)
++                    && let Some(setter) = self.implicit_setter(vid)
++                {
++                    self.check_target_covariants(setter, recv, evaluated);
++                }
++                if !self.is_terminated() {
++                    let v = self.coerce(v, self.field_repr(vid));
++                    self.store_field(recv.clone(), vid, v, span);
++                }
++                Operand::Constant(Constant::Null)
++            }
++            (Implementation::Field(vid), _) => {
++                self.read_field_with_late_direct(recv.clone(), vid, span)
++            }
++            (Implementation::NoSuchMethod, _) => unreachable!("dispatch by selector"),
++            (Implementation::Function(target), _) | (Implementation::Application(target, _), _) => {
++                let saved = self.application_of;
++                if let Implementation::Application(f, application) = i {
++                    self.application_of = Some((f, application));
++                }
++                if of_program(self.ctx, self.ctx.program.functions[target].library) {
++                    self.check_target_covariants(target, recv, evaluated);
++                }
++                let args = self.match_args(target, evaluated);
++                let r = self.call_direct(target, Some(recv.clone()), args);
++                self.application_of = saved;
++                if matches!(self.return_repr(target), Type::Void) {
++                    Operand::Constant(Constant::Null)
++                } else {
++                    r
++                }
++            }
++        }
++    }
++
+     /// Hook of the field read: a subclass getter may override
+-    /// even the implicit getter of a field of the base class.
+-    pub fn read_source_field(&mut self, obj: Operand, vid: VariableId) -> Option<Operand> {
++    /// even the implicit getter of a field of the base class. `receiver`: see
++    /// [`Self::call_member_on`].
++    pub fn read_source_field(
++        &mut self,
++        obj: Operand,
++        receiver: Option<ClassId>,
++        vid: VariableId,
++    ) -> Option<Operand> {
+         if self.in_adapter {
+             return None;
+         }
+@@ -676,34 +730,29 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             .program
+             .library(self.ctx.program.classes[cid.0 as usize].library)
+             .is_sdk;
+-        if !is_sdk {
++        if closed_member(self.ctx, cid, &name_str) {
++            let seen = if is_sdk {
++                cid
++            } else {
++                self.accessor_class(receiver, cid, &name_str)
++            };
+             // The direct read of the field only holds if every concrete class of the
+             // type has THIS field: a getter that overrides it, or another
+             // field with the same name in a class that only implements the interface
+             // (`class ScalarToken implements Token { final FileSpan span; }`
+-            // of `package:yaml`, at another position of the object), go through the selector.
+-            let only_this_field = implementations(self.ctx, cid, &name_str)
++            // of `package:yaml`, at another position of the object), go by the class
++            // or through the selector.
++            let only_this_field = implementations(self.ctx, seen, &name_str)
+                 .iter()
+                 .all(|i| *i == Implementation::Field(vid));
+             if only_this_field {
+                 return None;
+             }
+-        }
+-        if is_sdk
+-            && closed_member(self.ctx, cid, &name_str)
+-            && implementations(self.ctx, cid, &name_str)
+-                .iter()
+-                .all(|i| *i == Implementation::Field(vid))
+-        {
+-            return None;
+-        }
+-        let repr = self.field_repr(vid);
+-        if is_sdk
+-            && closed_member(self.ctx, cid, &name_str)
+-            && let Some(r) =
+-                self.class_dispatch(&obj, cid, &name_str, AccessKind::Read, v.library, &[], repr)
+-        {
+-            return Some(r);
++            let (ty, repr) = (AccessKind::Read, self.field_repr(vid));
++            let r = self.class_dispatch(&obj, seen, &name_str, ty, v.library, &[], repr);
++            if r.is_some() {
++                return r;
++            }
+         }
+         let s = selector_string(self.ctx, AccessKind::Read, &name_str, v.library);
+         let r = self.call_by_selector(obj, s, &[]);
+@@ -718,10 +767,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+     /// `s:x`, whose entry checks the value against the parameter of the setter that
+     /// the object has (an override may take more than the field). `false`: the usual
+     /// direct write holds, and `setter`, the one of the field to check against, is
+-    /// left to the caller.
++    /// left to the caller. `receiver`: see [`Self::call_member_on`].
+     pub fn store_source_field(
+         &mut self,
+         obj: Operand,
++        receiver: Option<ClassId>,
+         vid: VariableId,
+         value: Operand,
+         setter: Option<usize>,
+@@ -737,16 +787,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             .library(self.ctx.program.classes[cid.0 as usize].library)
+             .is_sdk;
+         let name_str = self.ctx.symbol_name(v.name).to_string();
+-        // As in the read: direct only if every concrete class writes THIS
+-        // field (in the SDK, also if the member is closed).
+-        let only_this_field = implementations(self.ctx, cid, &format!("{name_str}_="))
+-            .iter()
+-            .all(|i| *i == Implementation::Field(vid));
+-        if only_this_field && (!is_sdk || closed_member(self.ctx, cid, &name_str)) {
+-            return false;
+-        }
+-        if is_sdk && closed_member(self.ctx, cid, &name_str) {
+-            if let Some(setter) = setter {
++        if closed_member(self.ctx, cid, &name_str) {
++            let key = format!("{name_str}_=");
++            let seen = if is_sdk {
++                cid
++            } else {
++                self.accessor_class(receiver, cid, &key)
++            };
++            // As in the read: direct only if every concrete class writes THIS field. What
++            // a class checks for an interface is against the type of the field, which the
++            // value has.
++            let only_this_field = implementations(self.ctx, seen, &key)
++                .iter()
++                .all(|i| *i == Implementation::Field(vid));
++            if only_this_field {
++                return false;
++            }
++            // In the program, each implementation checks its own.
++            if is_sdk && let Some(setter) = setter {
+                 self.check_target_covariants(setter, &obj, &[(None, value.clone())]);
+                 if self.is_terminated() {
+                     return true;
+@@ -754,8 +812,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             }
+             let written = self.class_dispatch(
+                 &obj,
+-                cid,
+-                &format!("{name_str}_="),
++                seen,
++                &key,
+                 AccessKind::Write,
+                 v.library,
+                 &[(None, value.clone())],
+@@ -1950,7 +2008,8 @@ fn private_origin(
+ 
+ /// Each compiled concrete class, a subtype of `cid`, with the implementation
+ /// of `key` that its linearization finds (as in [`implementations`]), by the
+-/// runtime class id; `None` if some of them has no id.
++/// runtime class id; `None` if some of them has no id, or checks for an interface
++/// what the implementation that it inherits does not (`covariant_by_interface`).
+ pub fn implementations_by_class(
+     ctx: &Context,
+     cid: ClassId,
+@@ -1990,6 +2049,16 @@ fn implementations_by_class_without_memo(
+         }
+         let found = found_implementation(ctx, kid, sym, origin);
+         let i = found.unwrap_or(Implementation::NoSuchMethod);
++        let member = match i {
++            Implementation::Function(f) | Implementation::Application(f, _) => Some(f),
++            Implementation::Field(v) => (ctx.program.variables[v.0 as usize].class)
++                .and_then(|c| ctx.program.class(c).instance_members.get(&sym))
++                .map(|f| f.0 as usize),
++            Implementation::NoSuchMethod => None,
++        };
++        if member.is_some_and(|f| super::typed_entry::covariant_by_interface(ctx, kid, f)) {
++            return None;
++        }
+         exit.push((i64::from(ctx.class_id_of(kid)?), i));
+     }
+     Some(exit)
+@@ -2913,10 +2982,10 @@ pub fn lower_field_adapters(ctx: &Context, module: &mut Module, vid: VariableId)
+                     b.finish(module);
+                     continue;
+                 }
+-                b.read_field_with_late(recv, vid, span)
++                b.read_field_with_late(recv, None, vid, span)
+             }
+             Adapter::Call => {
+-                let x = b.read_field_with_late(recv, vid, span);
++                let x = b.read_field_with_late(recv, None, vid, span);
+                 let x = b.coerce(x, Type::Ref);
+                 b.emit_call_with_check(
+                     Instruction::CallClosureForward {
+diff --git a/crates/emit_native/src/lower/sdk_source/accessor_tests.rs b/crates/emit_native/src/lower/sdk_source/accessor_tests.rs
+index 6cb4561ee4947ebbe853d094ae10c10e80a26c6c..789d74c015232492492a4495084154fd99993f38 100644
+--- a/crates/emit_native/src/lower/sdk_source/accessor_tests.rs
++++ b/crates/emit_native/src/lower/sdk_source/accessor_tests.rs
+@@ -1,27 +1,111 @@
+-//! Who the receiver may be decides between the direct access, the choice by class and
+-//! the method table.
++//! A getter or a setter that some class keeps in a field: who the receiver may be
++//! decides between the direct access, the choice by class and the method table.
+ 
+ use super::*;
+ 
+ const SEALED: &str = "
+ sealed class Closed {
++  double get z;
++  set z(double v);
+   double twice();
+ }
+ class C0 extends Closed {
++  double get z => 1;
++  set z(double v) {}
+   double twice() => 2;
+ }
+ class C1 extends Closed {
+-  double twice() => 3;
++  double z = 2;
++  double twice() => z + z;
+ }
++double readClosed(Closed c) => c.z;
++void writeClosed(Closed c) { c.z = 1.5; }
+ double method(Closed c) => c.twice();
+ 
+ void main() {
+   for (final Closed c in [C0(), C1()]) {
+-    print(method(c));
++    writeClosed(c);
++    print([readClosed(c), method(c)]);
+   }
+ }
+ ";
+ 
++const PROGRAM: &str = "
++abstract class P {
++  double sum = 0;
++  double get x;
++  set x(double v);
++}
++class R extends P {
++  double get x => sum;
++  set x(double v) { sum += v; }
++}
++class Q extends P {
++  double x = 0;
++}
++class Below extends Q {}
++
++double read(P p) => p.x;
++void write(P p) { p.x = 1.5; }
++double readField(Q q) => q.x;
++void writeField(Q q) { q.x = 1.5; }
++double readOwn(R r) => r.x;
++void writeOwn(R r) { r.x = 1.5; }
++double bounded<S extends Q>(S s) => s.x;
++
++abstract class Many { int get m; }
++class M0 implements Many { int m = 0; }
++class M1 implements Many { int m = 1; }
++class M2 implements Many { int m = 2; }
++class M3 implements Many { int m = 3; }
++class M4 implements Many { int m = 4; }
++int many(Many o) => o.m;
++
++class Top {
++  double get y => 1;
++  set y(double v) {}
++}
++class Side extends Top {}
++class Kept extends Top { double y = 2; }
++double readInherited(Side s) => s.y;
++void writeInherited(Side s) { s.y = 1.5; }
++
++abstract class Middle extends P {}
++class Last extends Middle {
++  double get x => 1;
++  set x(double v) {}
++}
++double readMiddle(Middle m) => m.x;
++void writeMiddle(Middle m) { m.x = 1.5; }
++
++abstract class AnySize<T> { set size(T v); }
++class Plain { Object size = 0; }
++class Sized extends Plain implements AnySize<int> {}
++void writePlain(Plain p) { p.size = 'three'; }
++
++abstract class Named { set name(covariant Object v); }
++class User implements Named { String name = ''; }
++void writeName(User u) { u.name = 'a'; }
++
++void main() {
++  for (final P p in [R(), Q(), Below()]) {
++    write(p);
++    print(read(p));
++  }
++  writeField(Below());
++  writeOwn(R());
++  print([readField(Q()), readOwn(R()), bounded(Q())]);
++  print([for (final s in [Side()]) readInherited(s), Kept().y]);
++  writeInherited(Side());
++  writeMiddle(Last());
++  print(readMiddle(Last()));
++  writePlain(Plain());
++  writePlain(Sized());
++  writeName(User());
++  print([for (final o in [M0(), M1(), M2(), M3(), M4()]) many(o)]);
++}
++";
++
+ /// The calls by selector and the choices by class in function `name`.
+ fn accesses(module: &Module, name: &str) -> (usize, usize) {
+     let function = module.functions.iter().find(|f| f.name == name).unwrap();
+@@ -72,12 +156,42 @@ fn check(program: &str, expected: &[(&str, (usize, usize))]) {
+     }
+ }
+ 
++// The selector stays in the `default` of the choice by class.
++const EXPECTED: &[(&str, (usize, usize))] = &[
++    ("read", (1, 1)),
++    ("write", (1, 1)),
++    ("readField", (0, 0)),
++    ("writeField", (0, 0)),
++    ("readOwn", (0, 0)),
++    ("writeOwn", (0, 0)),
++    ("bounded", (0, 0)),
++    ("many", (1, 0)),
++    ("readInherited", (0, 0)),
++    ("writeInherited", (0, 0)),
++    ("readMiddle", (0, 0)),
++    ("writeMiddle", (0, 0)),
++    ("writePlain", (0, 0)),
++    ("writeName", (0, 0)),
++];
++
++#[test]
++fn an_accessor_goes_to_the_classes_that_the_receiver_may_be() {
++    with_a_large_stack(|| check(PROGRAM, EXPECTED));
++}
++
+ #[test]
+ fn a_sealed_class_has_no_object_of_its_own() {
+     with_a_large_stack(|| {
+         for word in ["sealed", "abstract"] {
+             let program = SEALED.replace("sealed", word);
+-            check(&program, &[("method", (0, 1))]);
++            check(
++                &program,
++                &[
++                    ("readClosed", (1, 1)),
++                    ("writeClosed", (1, 1)),
++                    ("method", (0, 1)),
++                ],
++            );
+         }
+     });
+ }
+diff --git a/crates/emit_native/src/lower/typed_entry.rs b/crates/emit_native/src/lower/typed_entry.rs
+index a482efc1129230b506dbb3691754a6da697b14b0..acca8abc40c913aa460624c1008d2a3cae71e14d 100644
+--- a/crates/emit_native/src/lower/typed_entry.rs
++++ b/crates/emit_native/src/lower/typed_entry.rs
+@@ -250,6 +250,12 @@ fn covariant_as(ctx: &Context, g: usize, j: usize, how: Covariance) -> bool {
+     }
+ }
+ 
++/// The type of the `i`-th parameter of `fid` depends on the type arguments of the
++/// object: a value of the static type may be refused.
++pub(super) fn covariant_by_class(ctx: &Context, fid: usize, i: usize) -> bool {
++    covariant_as(ctx, fid, i, Covariance::ByClass)
++}
++
+ /// The members of an extension type are static functions: the static type of the
+ /// receiver gives them its type arguments, and no other member overrides them.
+ fn of_extension_type(ctx: &Context, fid: usize) -> bool {
+@@ -492,10 +498,15 @@ fn bounded(ctx: &Context, fid: usize) -> Vec<usize> {
+ /// (`sdk_source::created_symbol`), with the checks of [`entry_checks`] in `cid`. For an
+ /// implementation of the SDK, a typed call enters by the one that checks everything.
+ pub fn covariance_stub(ctx: &Context, cid: ClassId, fid: usize) -> bool {
++    ctx.program.functions[fid].variable.is_none() && covariant_by_interface(ctx, cid, fid)
++}
++
++/// [`covariance_stub`], also of the implicit setter of a field, whose entry always
++/// checks the value.
++pub fn covariant_by_interface(ctx: &Context, cid: ClassId, fid: usize) -> bool {
+     let f = &ctx.program.functions[fid];
+     if f.class == Some(cid)
+         || f.static_
+-        || f.variable.is_some()
+         || ctx
+             .program
+             .library(ctx.program.classes[cid.0 as usize].library)
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index a4e7106fae867ebfc6a056c9bb6c3fc70d0bdc31..6ce63d7fa71a70990e1895956d265045f4c9a1a7 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -209,6 +209,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N299, JS264 tipo de extensão contado como subclasse | feito | Programa correto mais lento: um tipo de extensão que implementa uma classe contava como classe concreta abaixo dela, embora nenhum objeto seja dele. No executável e no JIT, um só `extension type Id(int i) implements int` tirava as chamadas diretas dos métodos de `int` do programa inteiro; o mesmo com `String`, `List` e classes do programa. No JavaScript de produção, a classe implementada perdia o teste por `instanceof`, e o membro redeclarado deixava de ser escrito no lugar. Caso `corpus/js/1065`; testes `an_extension_type_does_not_open_the_class_that_it_implements` e `production_forms`. |
+ | JS282 operador de um tipo de extensão num getter escrito no lugar | feito | Resultado errado sem aviso no JavaScript de produção: `bool get small => value < 2`, com `value` de um tipo de extensão que declara o seu `<`, comparava os números quando o getter era escrito no lugar da chamada. Um getter com operador de extensão volta a ser chamado. Também a guarda de um `case`: com o operador de um tipo de extensão que muda o valor, `switch` usava nos casos seguintes o campo lido antes. Caso `corpus/js/1132`. |
+ | N359 Closure guardada lê o que capturou com o tipo novo | feito | Processo que para, na recarga: uma variável capturada que muda de tipo mantendo o nome, o lugar e a representação fazia a closure antiga rodar o corpo novo. O nome do corpo agora leva os tipos das capturas, dos testes em volta da função (`if (x is String) return () => x.length;`), do `this` de uma extensão, dos parâmetros, do resultado e dos limites. Vale também para função local chamada direto. O executável não muda. Teste `cli_closures_keep_the_types_of_what_they_captured`. Issue #476. |
++| N352 getter ou setter que alguma classe guarda num campo | feito | Programa certo e mais lento, no executável e no JIT: com um `get x` e, noutra subclasse, um campo `x`, todo acesso ia pela tabela de métodos, com o valor numa caixa (escrita 6 vezes e leitura 3,6 vezes mais lentas que no Dart oficial), também quando o receptor não pode ser da classe com o campo. Agora a leitura e a escrita perguntam a uma só função quais classes o receptor pode ser: com uma implementação o acesso é direto; com até quatro, um `switch` pela classe do objeto; acima disso, ou com `noSuchMethod`, a tabela. Caso `corpus/native/1254`; teste `an_accessor_goes_to_the_classes_that_the_receiver_may_be`. |
+ | JS348 leitura por `external operator []` feita duas vezes | feito | Resultado errado sem aviso no JavaScript de produção: com `-O3`, `lista[c[0]]`, com `c` um objeto JavaScript e um getter em `0`, lia `c[0]` duas vezes; com `-O4`, `constante[0] = c[0]` recusava a escrita antes de ler o valor. O texto `c[0]` era tomado pelo de um elemento de lista, que não roda código. Agora a leitura de um objeto JavaScript leva uma marca, que o minificador tira. Caso `corpus/js/1272`. |
+ | JS283, JS288, JS322, JS323, JS324 `super` fora de um método comum | feito | Num corpo `async`, num gerador e nas closures deles, o JavaScript não carregava (`super[i]`, `-super`, closures, um `late` local lido por um gerador) ou chegava a outra classe (numa mixin, `super.m()` ia a `Object`). Cada uso de `super` que fica dentro de um gerador chama um método que a classe ganha para ele, como no DDC; nos outros lugares continua `super`. Um getter de `super` cujo valor é chamado recebia o protótipo como `this`. Numa mixin com `implements`, `super` procura nos tipos do `on`. Casos `corpus/js/1133`, `1141`, `1194` e `1195`. |
+ | N380 nome de função local na pilha | feito | Com `--stack-trace symbolic`, uma função local chamada direto aparecia na pilha com a impressão interna do corpo: `main.inner.d1271341e` em vez de `main.inner`. Só o texto. Teste no `llvm/stack_trace.rs`. Issue #519. |

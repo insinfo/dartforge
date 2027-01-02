@@ -1,0 +1,69 @@
+diff --git a/docs/BUGS-DART-UPSTREAM.md b/docs/BUGS-DART-UPSTREAM.md
+index 252de9755..51fecabfa 100644
+--- a/docs/BUGS-DART-UPSTREAM.md
++++ b/docs/BUGS-DART-UPSTREAM.md
+@@ -136,6 +136,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
+ | UP128 | dartdevc | laço sem fim | `continue` sem rótulo dentro de um `switch` que tem rótulo num `case`: o `switch` roda de novo, sem fim, em vez de o laço seguir | corrigido no 3.14.5 | — |
+ | UP129 | dartdevc | resultado errado sem aviso | `continue` para o rótulo de um `case` cuja constante repete a de um `case` anterior vai para o anterior | continua no 3.14.5 | — |
+ | UP130 | dartdevc | parada de programa válido | um `late` local anulável usado como variável de um `for-in` (`for (name in …)`) é lido como não inicializado | corrigido no 3.14.5 | — |
++| UP187 | dartdevc | resultado errado sem aviso | `super._campo` num *mixin* dá `null` quando o campo privado é de uma superclasse que só implementa a interface do *mixin* | continua no 3.14.5 | não buscado |
++| UP191 | dart2js | programa válido derruba o compilador | um parâmetro de tipo cujo limite é um registro que cita o próprio parâmetro (`T extends (T?, int)`), convertido de `dynamic` | corrigido no 3.14.5 | — |
+ | UP97 | CFE | queda do compilador | `for (a[0] in xs)` e `for (h?.f in xs)`, programas inválidos, derrubam o compilador em vez de dar o erro de sintaxe | corrigido no 3.14.5 | não buscada |
+ | UP100 | dart2js | resultado errado sem aviso | `<Object?>[1].runtimeType` é `JSArray<dynamic>` e o da lista `const` é `JSArray<Object?>`: dois tipos diferentes para o mesmo | continua no 3.14.5 | não buscado |
+ | UP101 | dartdevc | resultado errado sem aviso | `catch (e)` não apanha `null` nem `undefined` lançados pelo JavaScript | continua no 3.14.5 | não buscado |
+@@ -2518,6 +2520,55 @@ void main() {
+ - **Actual:** the program compiled by dartdevc 3.6.2 throws `LateInitializationError: Local 'name' has not been initialized.` The loop writes the variable without marking it as initialized. 3.14.5 prints `a` and `b`, and so does 3.6.2 with the type `String`.
+ - *Origem:* 01/01/2027, caso da JS226 (`corpus/js/935`).
+ 
++### UP187
++
++**dartdevc: a mixin that reads a private field with `super` gets `null` when the field is in a class that only implements the type after `on`.**
++
++```dart
++class View {
++  int? get _value => 1;
++}
++
++class Field implements View {
++  @override
++  final int? _value = 2;
++}
++
++mixin Read on View {
++  int? read() => super._value;
++}
++
++class Both extends Field with Read {}
++
++void main() {
++  print(Both().read());
++}
++```
++
++- **Expected:** `2`, as the VM and `dart2js` print.
++- **Actual:** the program compiled by dartdevc 3.6.2 and 3.14.5 prints `null`. With a public name it prints `2`.
++- **Notes:** the constructor of `Field` stores the value on the object (`this[_value] = 2`) and the mixin reads `super[_value]`, which looks only in the prototypes. `_LibraryVirtualFieldModel` (`pkg/dev_compiler/lib/src/kernel/property_model.dart`) makes a private field virtual when a class of the library overrides it, and does not look at the `super` accesses of mixins.
++- *Origem:* 01/01/2027, JS321 (`corpus/js/1213`).
++
++### UP191
++
++**dart2js: a type parameter bounded by a record that names it crashes the compiler.**
++
++```dart
++T? read<T extends (T?, int)>(dynamic value) {
++  final T? result = value;
++  return result;
++}
++
++void main() {
++  print(read<Never>(null));
++}
++```
++
++- **Expected:** `null`, as the VM prints.
++- **Actual:** `dart compile js` 3.6.2 stops with `The compiler crashed: Stack Overflow`. 3.14.5 compiles the program, which prints `null`.
++- *Origem:* 01/01/2027, revisão da JS190.
++
+ ### UP139
+ 
+ **dart2js: two objects of different `dart:html` classes have the same `runtimeType` in an optimized program.**

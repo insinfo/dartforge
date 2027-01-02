@@ -1,0 +1,147 @@
+diff --git a/docs/JS-IR-E-INFERENCIA.md b/docs/JS-IR-E-INFERENCIA.md
+index 679b3a4c7af0b5227add2673fedd0a89c8afbd43..77fa1f1004ed2e19e71cbd9b06fd3d3f2503646b 100644
+--- a/docs/JS-IR-E-INFERENCIA.md
++++ b/docs/JS-IR-E-INFERENCIA.md
+@@ -335,7 +335,13 @@ quantos testes foram escritos e quantas vezes rodaram: zero reprova.
+   Quando os dois JavaScripts concordam e a VM não, o `dart2js -O2` do mesmo SDK desempata,
+   chamada por chamada. Igual a nós (`vm-differs`): só é relatado. Igual à VM
+   (`both-wrong`), ou diferente dos dois (`three-differ`): reprova.
+-- `scripts/mutate-js-ssa.py` põe 34 defeitos no SSA, um por vez. O gerador só
++- `scripts/mutate-js-ssa.py` põe 38 defeitos, um por vez: 34 no SSA e quatro na
++  inferência global. O 39 é um consumidor que não olha a resposta, e o caso `1019` o
++  mostra em `-O4` (abaixo disso a leitura sem elemento chama o membro outra vez); o 42
++  toma por gravável a lista que não é, no mesmo caso. Os dois têm de ser acusados também
++  pelo teste de cada receptor (`--receivers`), que os vê em qualquer nível. O 40 e
++  o 41 são fatos errados, que mudam pouco o texto: quem tem de os acusar é a conferência
++  em execução, nos casos `1061` e `1031`. O gerador só
+   serve de prova enquanto acusa todos. O 36 aparece em poucos programas: em 4 de
+   30 com uma semente e em nenhum de 30 com outra. A taxa dele numa amostra maior
+   não foi medida, porque há um caso fixo do corpus, o `413`, que o acusa com
+diff --git a/scripts/mutate-js-ssa.py b/scripts/mutate-js-ssa.py
+index 930440b591352ad1aed2dfefb85c4fad108bbb6e..9793a36c43ecc0f1a8a136dc188e8c615087326a 100755
+--- a/scripts/mutate-js-ssa.py
++++ b/scripts/mutate-js-ssa.py
+@@ -5,7 +5,9 @@ Copies the sources to DIR/tree, puts in the defects below, each behind
+ `MUTANT=n`, builds, and runs COUNT random programs with each one. Every defect
+ must fail at least one program, and none (0) must not. A defect that few random
+ programs show also has a program of the corpus (`FIXED`), which must show it
+-whatever the seed. A defect whose text is no
++whatever the seed. Those of the global inference run only their program: a wrong
++fact of it changes the text in few places, and is told by the run-time check
++(`check-js-inference.py`, `CHECKED`). A defect whose text is no
+ longer in the source stops here: write it again for the new text, or it no longer
+ measures anything.
+ 
+@@ -58,6 +60,10 @@ DEFECTS = {
+     36: "a class that implements another taken for one that has its members",
+     37: "a covariant field written without a check",
+     38: "the check of a covariant field that is not a plain property left out",
++    39: "a receiver of any class taken for an array by the inference",
++    40: "the inference forgets what the last test of a loop assigns",
++    41: "the inference forgets the calls of a closure that it does not follow",
++    42: "an array that cannot be written taken for one that can",
+ }
+ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ 
+@@ -119,32 +125,65 @@ pub mod assemble;''')
+     sub(g,'                        && !own\n','                        && !(own || dartforge_js_ir::mutant(38))\n')
+     sub(b,'&& (open ||','&& (!crate::mutant(34) && open ||')
+     sub('js_ir/src/inline.rs','&& !body.stmts.iter().any(returns)','&& (crate::mutant(33) || !body.stmts.iter().any(returns))')
++    sub('emit_js_production/src/filter.rs','_ if !is_typed => Receiver::Any,','_ if !(is_typed || dartforge_js_ir::mutant(39)) => Receiver::Any,')
++    sub('emit_js_production/src/filter.rs','_ if value.may(kind::UNMODIFIABLE_ARRAY) => Receiver::Array,','_ if value.may(kind::UNMODIFIABLE_ARRAY) && !dartforge_js_ir::mutant(42) => Receiver::Array,')
++    sub('js_infer/src/builder.rs','let end = [end.unwrap_or(self.state)];','let end = [end.filter(|_| !dartforge_js_ir::mutant(40)).unwrap_or(self.state)];')
++    sub('js_infer/src/engine.rs','''            // The arguments stay, for when the closure is traced.
++            return Some(false);''','''            // The arguments stay, for when the closure is traced.
++            return if dartforge_js_ir::mutant(41) { None } else { Some(false) };''')
+     sub(a,'if self.world.is_uninhabited(t) {','if self.world.is_uninhabited(t) || crate::mutant(32) {')
+ 
+ 
+-# A program of the corpus that shows the defect every time.
++# A program of the corpus that shows the defect every time, and the level.
+ FIXED = {
+-    36: "413_nomes_privados_sem_implementacao/main.dart",
+-    37: "415_escrita_em_campo_covariante.dart",
+-    38: "415_escrita_em_campo_covariante.dart",
++    36: ("413_nomes_privados_sem_implementacao/main.dart", "-O2"),
++    37: ("415_escrita_em_campo_covariante.dart", "-O2"),
++    38: ("415_escrita_em_campo_covariante.dart", "-O2"),
++    # Below `-O4`, a read that finds no element calls the member again.
++    39: ("1019_known_list_receivers.dart", "-O4"),
++    # Below `-O3`, a write is always a call.
++    42: ("1019_known_list_receivers.dart", "-O4"),
+ }
++# The programs whose run has a value out of what the inference says.
++CHECKED = {
++    40: "1061_assignments_that_the_flow_must_keep.dart",
++    41: "1031_functions_that_lose_their_type.dart",
++}
++# Those of the consumers, which the test of each receiver must tell too, at any level.
++RECEIVERS = {39, 42}
++INFERRED = RECEIVERS | CHECKED.keys()
+ 
+ 
+-def differs(program, target, out, n, verify):
++def differs(program, level, target, out, n, verify):
+     """Whether the program does not do what it does in the VM, with the defect `n`."""
+     source, js = os.path.join(ROOT, "corpus/js", program), os.path.join(out, "fixed.js")
+     if os.path.exists(js):
+         os.remove(js)
+     dart = os.path.join(os.environ["DART_SDK"], "bin", "dart")
+-    env = {**os.environ, "MUTANT": str(n), "DARTFORGE_JSPROD_SSA": "1", "DARTFORGE_JSPROD_SSA_VERIFY": str(int(verify))}
++    inferred = any(FIXED[k][0] == program for k in INFERRED & FIXED.keys())
++    env = {**os.environ, "MUTANT": str(n), "DARTFORGE_JSPROD_SSA": "1", "DARTFORGE_JSPROD_SSA_VERIFY": str(int(verify)),
++           "DARTFORGE_JSPROD_INFER": str(int(inferred))}
+     vm = subprocess.run([dart, "run", source], capture_output=True, encoding="utf-8", errors="replace", check=True)
+-    subprocess.run([os.path.join(target, "release/dartforge-jsprod"), source, "-O2", "-o", js], env=env, capture_output=True)
++    subprocess.run([os.path.join(target, "release/dartforge-jsprod"), source, level, "-o", js], env=env, capture_output=True)
+     if not os.path.exists(js):
+         return True
+     run = subprocess.run(["node", js], capture_output=True, encoding="utf-8", errors="replace")
+     return run.returncode != 0 or run.stdout != vm.stdout
+ 
+ 
++def violates(program, target, out, n, *options):
++    """Whether the run-time check of the inference tells a wrong fact, with the defect `n`."""
++    run = subprocess.run(
++        [sys.executable, os.path.join(ROOT, "scripts/check-js-inference.py"), "--bin", os.path.join(target, "release/dartforge-jsprod"),
++         "--out", os.path.join(out, "checked"), *options, os.path.join(ROOT, "corpus/js", program)],
++        env={**os.environ, "MUTANT": str(n)}, capture_output=True, encoding="utf-8", errors="replace")
++    told = ": VIOLATION " in run.stdout
++    # A program that was not checked proves nothing.
++    if told != (run.returncode != 0):
++        sys.exit(f"{program}: {run.stdout}{run.stderr}")
++    return told
++
++
+ def main():
+     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+     p.add_argument("--out", required=True)
+@@ -173,6 +212,15 @@ def main():
+         cwd=tree, env={**os.environ, "CARGO_TARGET_DIR": target}, check=True)
+     missed = []
+     for n in map(int, a.only.split(",")):
++        if n in INFERRED:
++            if n in CHECKED:
++                shown = violates(CHECKED[n], target, out, n)
++            else:
++                shown = differs(*FIXED[n], target, out, n, not a.no_verify) and violates(FIXED[n][0], target, out, n, "--receivers")
++            print(f"defect {n:2}: {'shown' if shown else 'NOT SHOWN'}  {DEFECTS[n]}", flush=True)
++            if not shown:
++                missed.append(n)
++            continue
+         run = subprocess.run(
+             [sys.executable, os.path.join(ROOT, "scripts/fuzz-js-ssa.py"), "--bin", os.path.join(target, "release"),
+              "--out", os.path.join(out, "programs"), "--seed", str(a.seed), "--count", str(a.count), "--jobs", str(a.jobs)] + ["--no-verify"] * a.no_verify,
+@@ -180,8 +228,11 @@ def main():
+         seen = [l for l in run.stdout.splitlines() if l.startswith("seed") and not re.search("vm-|invalid", l)]
+         ran = f"{a.count} programs" in run.stdout
+         fixed = [f for k, f in FIXED.items() if n in (0, k)]
+-        shown = [f for f in fixed if differs(f, target, out, n, not a.no_verify)]
++        shown = [f for f in fixed if differs(*f, target, out, n, not a.no_verify)]
+         print(f"defect {n:2}: {len(seen):3} of {a.count} programs  {DEFECTS[n]}" + f", {len(shown)} of {len(fixed)} of the corpus" * bool(fixed), flush=True)
++        if n == 0:
++            shown += [f for f in CHECKED.values() if violates(f, target, out, n)]
++            shown += [f for f in {FIXED[k][0] for k in RECEIVERS} if violates(f, target, out, n, "--receivers")]
+         if not ran or bool(seen or shown) != (n != 0) or n and len(shown) < len(fixed):
+             missed.append(n)
+     if missed:

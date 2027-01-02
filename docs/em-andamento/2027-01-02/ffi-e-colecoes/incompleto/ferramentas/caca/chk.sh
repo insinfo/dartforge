@@ -1,0 +1,1 @@
+for n in "$@"; do perl -e 'alarm 100; exec @ARGV' /Volumes/DISK/tools/dart/3.6.2/dart-sdk/bin/dart --old_gen_heap_size=600 t/$n.dart > o/$n.vm 2>&1; echo "$n exit $? lines $(wc -l < o/$n.vm) errors $(grep -c 'Error:' o/$n.vm)"; grep -m6 'Error:' o/$n.vm | cut -c1-220; done

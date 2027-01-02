@@ -1,0 +1,539 @@
+diff --git a/corpus/native/951_strings_matched_by_constants.dart b/corpus/native/951_strings_matched_by_constants.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..aaf4e8afe6b1170ef0f8636687d7b424741898a8
+--- /dev/null
++++ b/corpus/native/951_strings_matched_by_constants.dart
+@@ -0,0 +1,299 @@
++// Strings matched by constant patterns: the same text in another object, in one or two bytes per unit, with and without the hash read; values of every static type; loops over lists of strings.
++import 'dart:convert';
++
++const String alpha = 'alpha';
++const Object beta = 'beta';
++const String? maybe = 'gamma';
++const String? nothing = null;
++const joined = 'de' 'lta';
++const built = '$alpha-$joined';
++
++class Names {
++  static const String empty = '';
++  static const nul = 'a\u0000b';
++}
++
++class Weird {
++  final String text;
++  Weird(this.text);
++  @override
++  bool operator ==(Object other) {
++    log.add('Weird == $other');
++    return other == text;
++  }
++
++  @override
++  int get hashCode => 1;
++}
++
++final log = <String>[];
++List<String> shared = [];
++var calls = 0;
++
++bool shrink() {
++  calls++;
++  if (calls == 3) {
++    shared.clear();
++    shared.addAll(['alpha', 'x']);
++  }
++  return false;
++}
++
++// The same text as an object of its own.
++String copy(String s) => String.fromCharCodes(s.codeUnits);
++// From a string with units of two bytes.
++String wide(String s) => '\u0100$s'.substring(1);
++String buffered(String s) => (StringBuffer()..writeAll(s.split(''))).toString();
++// A Latin-1 text with two bytes per unit: a chunk of UTF-8 that ends inside a
++// character of three bytes is decoded in the wide form.
++String unpacked(String s) {
++  final out = <String>[];
++  utf8.decoder.startChunkedConversion(ChunkedConversionSink.withCallback(out.addAll))
++    ..add([...utf8.encode(s), 0xE2])
++    ..add([0x82, 0xAC])
++    ..close();
++  return s.isEmpty ? s : out.first;
++}
++String hashed(String s) {
++  final c = copy(s);
++  return c.hashCode == s.hashCode ? c : '?';
++}
++
++int text(String s) {
++  switch (s) {
++    case alpha:
++      return 1;
++    case beta || maybe:
++      return 2;
++    case joined:
++      return 3;
++    case alpha || 'alphb':
++      return 4;
++    case Names.empty:
++      return 5;
++    case Names.nul:
++      return 6;
++    case 'a':
++      return 7;
++    case built:
++      return 8;
++    case 'é':
++      return 9;
++    case 'e\u0301':
++      return 10;
++    case '\u{1F600}':
++      return 11;
++    case '\uD83D':
++      return 12;
++    case 'Ā':
++      return 13;
++    case final v when v.length == 5:
++      return 14;
++    case nothing:
++      return 15;
++    default:
++      return 0;
++  }
++}
++
++String ofNullable(String? s) => switch (s) {
++  'alpha' => 'one',
++  null => 'null',
++  beta => 'two',
++  == '' => 'empty',
++  != 'x' && final v? => 'not x: ${v.length}',
++  _ => 'x',
++};
++
++String ofObject(Object? s) => switch (s) {
++  'alpha' => 'one',
++  beta || null => 'two',
++  const <String>['a'] => 'list',
++  == 'weird' => 'equal',
++  String v when v == 'x' => 'x',
++  _ => 'other',
++};
++
++String ofDynamic(dynamic s) => switch (s) {
++  '1' => 'text',
++  1 => 'number',
++  == 'weird' => 'equal',
++  _ => 'other',
++};
++
++String ofT<T extends Object>(T s) => switch (s) { 'alpha' => 'one', == 'beta' => 'two', _ => 'other' };
++
++String ofNumber(int v, double w) => [
++  if (v case 'alpha') 'a',
++  if (w case '' || null) 'b',
++  if (v case != '1') 'c',
++  if (v == 1) 'd',
++].join();
++
++extension type Name(String s) {
++  bool operator <(Object other) => true;
++}
++
++extension type const Kept(String s) implements String {}
++
++const kept = Kept('alpha');
++
++String ofName(Name n, Kept k) => [
++  if (n case 'alpha') 'a',
++  if (n case kept) 'b',
++  if (n case < 'x') 'c',
++  if (k case 'alpha') 'd',
++  if (k case == kept) 'e',
++  if (k case != 'beta') 'f',
++].join();
++
++int loop(List<String> xs) {
++  var s = 0;
++  for (var i = 0; i < xs.length; i++) {
++    switch (xs[i]) {
++      case 'alpha':
++        s += 1;
++      case 'beta' || 'gamma':
++        s += 10;
++        continue;
++      case final v when v == 'x' || v != 'delta' && i > 6:
++        s += 100;
++      default:
++        s += 1000;
++    }
++    final v = xs[i];
++    if (v == 'alpha') s += 10000;
++    if (v case 'x' || joined) s += 100000;
++    s += switch (v) { alpha => 1000000, final w when w == xs[0] => 2000000, _ => 0 };
++  }
++  return s;
++}
++
++int callInGuard(List<String> xs) {
++  var s = 0;
++  for (var i = 0; i < xs.length; i++) {
++    switch (xs[i]) {
++      case 'alpha' when shrink():
++        s += 1;
++      case 'x':
++        s += 10;
++    }
++    s += xs[i].length;
++  }
++  return s;
++}
++
++int callInEquality(List<Object> xs) {
++  var s = 0;
++  for (var i = 0; i < xs.length; i++) {
++    if (xs[i] case == 'alpha') s += 1;
++    switch (xs[i]) {
++      case 'alpha':
++        s += 10;
++    }
++  }
++  return s;
++}
++
++int writes(List<String> xs) {
++  var s = 0, last = '';
++  for (var i = 0; i < xs.length; i++) {
++    switch (last) {
++      case '' when i > 0:
++        s += 1;
++      case 'alpha':
++        s += 10;
++      case 'beta' when (last = 'alpha') == xs[i]:
++        s += 100;
++      case 'alpha' || 'beta':
++        s += 1000;
++    }
++    if (last != 'alpha') last = xs[i];
++  }
++  return s;
++}
++
++int labels(List<String> xs) {
++  var s = 0;
++  for (var i = 0; i < xs.length; i++) {
++    switch (xs[i]) {
++      case 'alpha':
++        s += 1;
++        continue rest;
++      second:
++      case 'beta':
++        s += 10;
++        break;
++      case 'gamma':
++        s += 100;
++        continue second;
++      rest:
++      default:
++        s += 1000;
++    }
++  }
++  return s;
++}
++
++// Equal and different strings of every length, in one and in two bytes per
++// unit, with a difference in each position.
++String lengths() {
++  var equal = 0, different = 0, wrong = 0;
++  void check(String a, String b, bool same) {
++    final ok = (a == b) == same && (b == a) == same && (a != b) != same && (a.hashCode == b.hashCode || !same);
++    ok && (a == b) == same ? (same ? equal++ : different++) : wrong++;
++  }
++
++  for (final unit in [0x61, 0xFF, 0x100, 0xD800]) {
++    List<String> forms(List<int> units) {
++      final s = String.fromCharCodes(units);
++      return [s, String.fromCharCodes(units), if (unit < 0x100) ...[unpacked(s), unpacked(s)]];
++    }
++
++    for (var n = 0; n < 20; n++) {
++      final units = List.filled(n, unit);
++      for (final a in forms(units)) {
++        for (final b in forms(units)) {
++          check(a, b, true);
++        }
++        check(a, '$a${String.fromCharCode(unit)}', false);
++      }
++      for (var i = 0; i < n; i++) {
++        for (final (k, a) in forms(units).indexed) {
++          check(a, forms([...units]..[i] = unit ^ 1)[k], false);
++          check(a, forms([...units]..[i] = unit ^ 1)[k ^ (unit < 0x100 ? 2 : 1)], false);
++        }
++      }
++    }
++  }
++  return '$equal $different $wrong';
++}
++
++void main() {
++  print(lengths());
++  const texts = [
++    'alpha', 'beta', 'gamma', 'delta', 'alphb', '', 'a\u0000b', 'a', 'alpha-delta', 'é', //
++    'e\u0301', '\u{1F600}', '\uD83D', '\uDE00', 'Ā', 'ALPHA', 'alph', 'alphabet', 'a\u0000c', 'ā',
++  ];
++  for (final t in texts) {
++    final all = [t, copy(t), wide(t), buffered(t), hashed(t), if (t.codeUnits.every((u) => u < 0x100)) unpacked(t)];
++    print('${t.codeUnits} ${all.map(text).toList()} ${all.map(ofNullable).toSet()} ${all.map(ofObject).toSet()} ${all.map(ofDynamic).toSet()} ${all.map(ofT).toSet()}');
++  }
++  print([ofNullable(null), ofNullable(copy('x')), ofObject(null), ofObject(['a']), ofObject(const ['a']), ofObject(copy('x'))]);
++  print([ofDynamic(copy('1')), ofDynamic(1), ofDynamic(1.0), ofDynamic(null), ofT(1), ofT(1.5), ofT(true)]);
++  print([ofObject(Weird('weird')), ofDynamic(Weird('weird')), ofObject(Weird('alpha')), ofT(Weird('alpha')), ofT(Weird('beta'))]);
++  print(log);
++  print([ofNumber(1, 2.5), ofName(Name(copy('alpha')), Kept(wide('alpha'))), ofName(Name('beta'), Kept('beta'))]);
++  final words = [for (var i = 0; i < 12; i++) copy(texts[i * 5 % 4]), 'x', wide('alpha'), wide('delta'), hashed('x')];
++  print([loop(words), loop(List.unmodifiable(words)), loop(const ['x', 'alpha']), loop([]), writes(words), labels(words)]);
++  shared = [...words, ...words];
++  try {
++    print(callInGuard(shared));
++  } on RangeError {
++    print('RangeError');
++  }
++  print('$calls $shared');
++  log.clear();
++  print(callInEquality([copy('alpha'), 1, Weird('alpha'), 2.5, wide('alpha')]));
++  print(log);
++}
+diff --git a/crates/emit_native/src/llvm/ir_strings.rs b/crates/emit_native/src/llvm/ir_strings.rs
+index d76813b88523e66d28edc0748926322b873330bf..ef6e7110b700641de479443c10e6f2139ae13a6f 100644
+--- a/crates/emit_native/src/llvm/ir_strings.rs
++++ b/crates/emit_native/src/llvm/ir_strings.rs
+@@ -43,9 +43,10 @@ use std::fmt::Write;
+ ///   first query;
+ /// * `@df.string_equals(a, b)`: `==` between two strings (identity; different lengths and
+ ///   different computed hashes give false without a call; two strings of the same
+-///   class are compared unit by unit inline, the one-character strings of
++///   class are compared eight bytes at a time, the one-character strings of
+ ///   `String.[]` among them, whose hash is often not computed yet, by
+-///   `@df.string_units_equal`, out of line so that each comparison site stays
++///   `@df.string_units_equal` (every string takes whole words; what its last
++///   word has past the units is shifted out), out of line so that each comparison site stays
+ ///   small, and a GC leaf like the runtime comparison it falls back to, so with
+ ///   roots by maps its call is no statepoint; only a one-byte string against a
+ ///   two-byte one goes to the runtime);
+@@ -209,19 +210,35 @@ unidades:
+   %nb = shl i64 %n, %sh
+   %ua = getelementptr inbounds i8, ptr %pa, i64 22
+   %ub = getelementptr inbounds i8, ptr %pb, i64 22
+-  br label %laco
+-laco:
+-  %i = phi i64 [ 0, %unidades ], [ %i1, %compara ]
+-  %fim = icmp eq i64 %i, %nb
+-  br i1 %fim, label %sim, label %compara
+-compara:
++  %whole = and i64 %nb, -8
++  br label %words
++words:
++  %i = phi i64 [ 0, %unidades ], [ %i1, %word ]
++  %done = icmp eq i64 %i, %whole
++  br i1 %done, label %rest, label %word
++word:
+   %xa = getelementptr inbounds i8, ptr %ua, i64 %i
+   %xb = getelementptr inbounds i8, ptr %ub, i64 %i
+-  %ba = load i8, ptr %xa, align 1
+-  %bb = load i8, ptr %xb, align 1
+-  %i1 = add i64 %i, 1
+-  %eb = icmp eq i8 %ba, %bb
+-  br i1 %eb, label %laco, label %nao
++  %wa = load i64, ptr %xa, align 8
++  %wb = load i64, ptr %xb, align 8
++  %i1 = add i64 %i, 8
++  %eb = icmp eq i64 %wa, %wb
++  br i1 %eb, label %words, label %nao
++rest:
++  %left = and i64 %nb, 7
++  %none = icmp eq i64 %left, 0
++  br i1 %none, label %sim, label %last
++last:
++  %ya = getelementptr inbounds i8, ptr %ua, i64 %whole
++  %yb = getelementptr inbounds i8, ptr %ub, i64 %whole
++  %la = load i64, ptr %ya, align 8
++  %lb = load i64, ptr %yb, align 8
++  %diff = xor i64 %la, %lb
++  %used = shl i64 %left, 3
++  %past = sub i64 64, %used
++  %seen = shl i64 %diff, %past
++  %el = icmp eq i64 %seen, 0
++  br i1 %el, label %sim, label %nao
+ lento:
+   %r = call i8 @dartforge_string_equals(i64 %a, i64 %b)
+   %rb1 = icmp ne i8 %r, 0
+diff --git a/crates/emit_native/src/lower/patterns.rs b/crates/emit_native/src/lower/patterns.rs
+index ed4ae322ab2786291a6125e8525875e60971634a..6cdacd47d6e3d7eec033f093f45700fcf997f3f6 100644
+--- a/crates/emit_native/src/lower/patterns.rs
++++ b/crates/emit_native/src/lower/patterns.rs
+@@ -126,6 +126,23 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         }
+     }
+ 
++    /// `a == b` of a constant pattern (`a` is the constant) or of `== b` (`a` is
++    /// the matched value), with `a` of static type `of`. The `==` of a `String`
++    /// belongs to the SDK: identity, length, hash and then the code units.
++    fn constant_equality(
++        &mut self,
++        a: Operand,
++        of: Option<dartforge_types::TypeId>,
++        b: Operand,
++        span: Span,
++    ) -> Operand {
++        let reference = |s: &Self, v: &Operand| s.operand_type(v) == Type::Ref;
++        if of == Some(self.ctx.core.string) && reference(self, &a) && reference(self, &b) {
++            return self.string_equality(a, b);
++        }
++        self.operate(BinaryOp::Eq, a, b, false, span)
++    }
++
+     /// Matching a value against `p` runs no code of the program, and neither
+     /// does a read of the variables it binds, which go into `inner` (the
+     /// variables whose scope is open, as in `statement_without_calls`).
+@@ -133,7 +150,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+     /// A constant pattern calls the `==` of the constant, whatever the value is:
+     /// that of the SDK, for a constant of the core library and for an enum. A
+     /// relational pattern calls the operator of the value, which then has to be
+-    /// an `int`, a `double` or a `bool`, and not the one of an extension. An
++    /// an `int`, a `double`, a `bool` or a `String`, and not the one of an extension. An
+     /// object pattern calls its getters.
+     pub(super) fn pattern_without_calls(
+         &self,
+@@ -144,7 +161,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         // The `==` of these belongs to the SDK.
+         let plain = |t: Option<dartforge_types::TypeId>| {
+             let c = &self.ctx.core;
+-            self.core_value(t) || t.is_some_and(|t| t == c.string || t == c.null)
++            self.core_value(t) || t == Some(c.null)
+         };
+         let constant = |e: ExprId| {
+             super::members::literal_pattern(ast, e)
+@@ -369,7 +386,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 let (constant, of) = self.named_constant(name.sym).unzip();
+                 let step = self.comparison_step(BinaryOp::Eq, |_| constant, of, true);
+                 let key = self.match_path(key, step);
+-                let ok = self.read_once(key, |b| b.operate(BinaryOp::Eq, c, val_ref, false, span));
++                let ok = self.read_once(key, |b| b.constant_equality(c, of, val_ref, span));
+                 self.require(ok, failure);
+             }
+             PatternKind::Variable { ty, name, .. } => {
+@@ -415,7 +432,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                         let step =
+                             self.comparison_step(BinaryOp::Eq, |b| b.value_key(ast, *e), of, true);
+                         let key = self.match_path(key, step);
+-                        self.read_once(key, |b| b.operate(BinaryOp::Eq, c, val_ref, false, span))
++                        self.read_once(key, |b| b.constant_equality(c, of, val_ref, span))
+                     }
+                 };
+                 self.require(ok, failure);
+@@ -457,7 +474,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                     let scalars = [&val_ref, &c]
+                         .into_iter()
+                         .all(|v| Self::is_numeric_scalar(b.operand_type(v)));
+-                    if op == BinaryOp::Eq || scalars {
++                    if op == BinaryOp::Eq {
++                        return b.constant_equality(val_ref, of, c, span);
++                    }
++                    if scalars {
+                         return b.operate(op, val_ref, c, false, span);
+                     }
+                     // The operator of the matched value, which may be
+diff --git a/crates/emit_native/src/lower/statements.rs b/crates/emit_native/src/lower/statements.rs
+index 5e2a00291c704115006e4165180c2d0cef27d3f5..0dac0bafadf1237d3e0e2979458519a90126c26c 100644
+--- a/crates/emit_native/src/lower/statements.rs
++++ b/crates/emit_native/src/lower/statements.rs
+@@ -1217,7 +1217,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         t.is_some_and(|t| t == c.int || t == c.double || t == c.bool_)
+     }
+ 
+-    /// `int`, `double`, `bool` or one of them with `null`: the `==` belongs to the SDK.
++    /// `int`, `double`, `bool`, `String` or one of them with `null`: the `==` belongs to the SDK.
+     pub(super) fn core_value(&self, t: Option<dartforge_types::TypeId>) -> bool {
+         let c = &self.ctx.core;
+         let class = |t| match self.ctx.table.get(t) {
+@@ -1225,7 +1225,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             _ => None,
+         };
+         t.and_then(class).is_some_and(|t| {
+-            [c.int, c.double, c.bool_]
++            [c.int, c.double, c.bool_, c.string]
+                 .iter()
+                 .any(|&x| class(x) == Some(t))
+         })
+@@ -1273,6 +1273,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         }
+         match &ast.expr(e).kind {
+             ExprKind::Int(_) | ExprKind::Double(_) | ExprKind::Bool(_) | ExprKind::Null => true,
++            ExprKind::String(_) => super::members::literal_pattern(ast, e),
+             ExprKind::Identifier(n) => local(e, n) && (self.core_value(ty(e)) || is_list(e, n)),
+             ExprKind::Parenthesized(x) => sub(*x),
+             ExprKind::Binary { op, left, right } => {
+@@ -2048,9 +2049,11 @@ int get size => 1;
+ set size(int v) {}
+ extension on int { int get half => this - 1; }
+ extension on bool { bool operator <(bool o) => size > 0; }
++extension on String { bool operator <(String o) => size > 0; int get half => size; }
+ enum Kind { a, b }
+ class Same { const Same(); static const one = Same(); bool operator ==(Object o) => size > 0; }
+ const limit = 9;
++const text = 'x';
+ const Object same = Same();
+ 
+ // The body calls nothing.
+@@ -2073,6 +2076,9 @@ int keepsSwitchValue(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i
+ int keepsNullable(List<int?> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; switch (v) { case null: s += 1; case 1 || 2: s += 2; case final w? when w > 5: s += w; } if (v == 3 || i != v || null == v) { s += 987654; } } return s; }
+ int keepsObjects(List<Object?> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case 1 || 'x' || Kind.a: s += 1; case int v && > 5: s += v; case Object(): s += 2; } s += 987654; } return s; }
+ int keepsEnum(List<Kind> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case Kind.a: s += 1; case Kind.b: s += 2; } s += switch (xs[i]) { Kind.b => 987654, Kind.a => 1 }; } return s; }
++int keepsText(List<String> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v == 'a' || 'b' != v) { s += 1; } if (v case 'c' || text || != 'd') { s += 1; } s += 987654; } return s; }
++int keepsTextSwitch(List<String> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case 'a': s += 1; case text || 'b': s += 2; case final v when v == 'c' && i > 2: s += 3; } s += switch (xs[i]) { 'a' => 1, text => 2, _ => 987654 }; } return s; }
++int keepsNullableText(List<String?> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v == null) { continue; } switch (v) { case 'a': s += 987654; } } return s; }
+ int Function(List<int>) keepsClosure() => (xs) { var s = 0; for (var i = 0; i < xs.length; i++) { s += xs[i] + 987654; } return s; };
+ 
+ // The body calls `size`, `half` or an operator of the program, or the initializer of a `late` variable.
+@@ -2096,6 +2102,11 @@ int callsOfObject(List<Object> xs) { var s = 0; for (var i = 0; i < xs.length; i
+ int callsOfDynamic(List<dynamic> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] case > 1) { s += 1; } s += 987654; } return s; }
+ int callsObjectEquality(List<Object> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] == 1) { s += 1; } s += 987654; } return s; }
+ int callsMixedEnum(List<Object> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case Same.one: s += 1; } s += 987654; } return s; }
++int callsTextEquality(List<String> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] case const Same()) { s += 1; } s += 987654; } return s; }
++int callsTextOperator(List<String> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] case < 'c') { s += 1; } s += 987654; } return s; }
++int callsTextComparison(List<String> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v < 'c') { s += 1; } s += 987654; } return s; }
++int callsTextGetter(List<String> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case String(half: 1): s += 1; } s += 987654; } return s; }
++int callsInText(List<String> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] == '$size') { s += 1; } s += 987654; } return s; }
+ int callsInCase(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case > 0) { s += size + 987654; } } return s; }
+ int callsInitializer(List<int> xs) { var s = 0; late int k = size; for (var i = 0; i < xs.length; i++) { s += k + 987654; } return s; }
+ 
+@@ -2106,6 +2117,8 @@ void main() {
+   sink = [callsGetter([1]), callsAfterBlock([1]), callsInElse([1]), callsSetter([1]), callsInitializer([1])];
+   sink = [keepsSwitch([1]), keepsSwitchValue([1]), callsInSwitch([1]), callsInSwitchGuard([1]), callsInSwitchPattern([1])];
+   sink = [keepsNullable([1]), keepsObjects([1]), keepsEnum([Kind.a]), callsOfObject([1]), callsOfDynamic([1]), callsObjectEquality([1]), callsMixedEnum([1])];
++  sink = [keepsText(['a']), keepsTextSwitch(['a']), keepsNullableText(['a']), callsTextEquality(['a']), callsTextOperator(['a'])];
++  sink = [callsTextComparison(['a']), callsTextGetter(['a']), callsInText(['a'])];
+   sink = [callsBySwitched([1]), callsInSwitchValue([1]), callsInSwitchValueGuard([1])];
+   sink = [callsGuard([1]), callsPatternGetter([1]), callsInCase([1])];
+   sink = [callsEquality([1]), callsEqualityOfName([1]), callsOperator([1]), callsAfterVariable([1])];
+@@ -2162,7 +2175,7 @@ void main() {
+                     seen.push((f.symbol.clone(), bodies, if keeps { 2 } else { 1 }));
+                 }
+             }
+-            assert_eq!(seen.len(), 41, "{seen:?}");
++            assert_eq!(seen.len(), 49, "{seen:?}");
+             let wrong: Vec<_> = seen.iter().filter(|(_, n, want)| n != want).collect();
+             assert!(wrong.is_empty(), "{wrong:?}");
+         };
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index 644eebc75cc002e2a904a5b7dd815011ef57efce..29b347968f1e73638af3d00b9dc8cd5f9a279c69 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -131,6 +131,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N234 número comparado por um padrão ia para uma caixa | feito | Desempenho: em `if (v case > 50)`, com `v` do tipo `int` ou `double`, o valor ia para uma caixa e o operador era achado por despacho dinâmico; o teste de tipo de `case int _` e de `case final double w` também usava a caixa. Com os dois lados sem caixa, o padrão compara agora no lugar, com a mesma conta da expressão `v > 50`, e o teste de tipo lê a representação. `num`, `int?`, `Object`, `dynamic` e um parâmetro de tipo continuam no caminho geral. Caso: `corpus/native` 949. |
+ | N235 laço com um `case` que não chama nada do programa | feito | Desempenho: a N232 tirou da versão provada do laço todo `if` com `case`. Sobre um valor `int`, `double` ou `bool`, um padrão de constante do núcleo, de relação, de variável ou de tipo não chama código do programa, e a prova volta a aceitá-lo, com as variáveis do padrão e o `when` na mesma conta. Continuam recusados o `==` de uma constante de classe do programa, o operador de uma extensão, os *getters* de um padrão de objeto e qualquer valor que não seja desses três tipos. Caso: `corpus/native` 948; teste `a_loop_is_proved_by_what_its_names_resolve_to`. |
+ | N236 laço com um `switch` no corpo | feito | Desempenho: a prova de que o corpo do laço contado não chama nada recusava todo `switch`, e cada acesso à lista lia de novo o comprimento, a classe e a forma. A prova segue agora o `switch`, comando e expressão, com as variáveis e o `when` de cada caso. Um padrão de constante chama o `==` da constante: as do núcleo e as de enum são aceitas sobre qualquer valor; uma relação continua pedindo um número. Números que podem ser nulos também são aceitos. Constantes `int` já eram comparadas no lugar, e o LLVM faz a tabela. Caso: `corpus/native` 950; teste `a_loop_is_proved_by_what_its_names_resolve_to`. |
++| N237 `case` com texto constante | feito | Desempenho: `case 'texto'` ia pelo `==` geral de dois objetos. Usa agora a comparação da expressão `s == 'texto'`: identidade, comprimento, hash e só então as unidades, lidas de oito em oito bytes. Um laço sobre uma lista de textos cujo corpo só os compara entra na versão rápida. Caso: `corpus/native` 951. |
+ | N183 atribuição a setter estático de extensão | feito | Queda em programa válido: em `E.x = v`, com `x` setter estático da extensão `E`, o valor ia ao setter sem a conversão para o tipo do parâmetro, e `E.x += 1` era recusado (`read without a static getter`). A atribuição usa agora o mesmo caminho da feita sem o nome da extensão. Caso: `corpus/js` 822. |
+ | N184 `+` com texto à direita | feito | Queda em programa válido: `a + 'x'` com `a` do tipo `dynamic`, ou de uma classe com o seu `operator +`, era tratado como junção de textos pelo tipo do lado direito, e o programa abortava em `dartforge_string_concat`. Decide o tipo da esquerda. Um valor conhecido lido como `dynamic` (`(1 as dynamic) + 'x'`) também ia ao operador sem a conferência do argumento. Casos: `corpus/native` 324 e 823. |
+ | N185 `for` com padrão tinha uma só variável | feito | Resultado errado sem aviso: em `for (var (i, n) = (0, 3); i < n; i++)`, a closure criada no corpo via a variável da última volta, no comando e em literais de coleção. Cada volta ganha as suas variáveis, como no `for` comum. Caso: `corpus/js` 824. |

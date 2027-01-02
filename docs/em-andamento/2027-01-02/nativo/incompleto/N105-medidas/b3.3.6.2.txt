@@ -1,0 +1,49 @@
+paren generic: 77:29 (1);
+index generic: 80:36 (1);
+spread local: 83:21 l];
+spread null aware: 86:22 nl];
+spread bang: 89:23 !];
+spread field: 92:16 l];
+spread method: 95:16 mk()];
+spread static: 98:16 smk()];
+spread static field: 101:16 sl];
+spread top: 104:14 tmk()];
+spread getter: 107:14 tg];
+spread variable: 110:14 tl];
+spread literal: 113:23 ['a']];
+spread const literal: 116:14 const <dy
+spread set literal: 119:23 {'a'}];
+spread map literal: 122:37 {'a': 1}}
+spread creation: 125:14 KL()];
+spread new: 128:18 KL()];
+spread named: 131:17 named()];
+spread factory: 134:17 made()];
+spread as: 137:16 as List<d
+spread conditional: 140:21 ? l : tl]
+spread if null: 143:17 ?? l];
+spread null aware field: 146:15 nk?.l];
+spread parenthesized: 149:15 l)];
+spread index: 152:15 [0]];
+spread dynamic field: 155:16 d];
+spread plus: 158:16 + l];
+spread cascade: 161:14 l..length
+spread assign: 164:14 l = ['a']
+spread map field: 167:21 m};
+spread map value: 170:27 m};
+spread in if: 173:28 l];
+spread set: 176:17 l};
+spread const set: 179:14 l, 1};
+for existing local: 183:12 in /* */ 
+for existing field: 186:13 in k.l) {
+for existing method: 189:13 in k.mk()
+for existing creation: 192:13 in KL.nam
+for existing dynamic: 195:13 in k.d) {
+for existing element: 198:14 in l) gx]
+for declared: 201:5 for (int 
+for declared element: 204:6 for (int 
+for declared map: 207:7 for (int 
+for declared nested: 210:20 for (int 
+await for: 213:5 await for
+await for existing: 216:19 in Stream
+await for element: 219:12 for (int 
+await for source: 222:25 o) {}

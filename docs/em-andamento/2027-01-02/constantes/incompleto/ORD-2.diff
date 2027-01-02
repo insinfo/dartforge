@@ -1,0 +1,384 @@
+diff --git a/corpus/native/1080_compare_strings.dart b/corpus/native/1080_compare_strings.dart
+new file mode 100644
+index 000000000..ff9e608dc
+--- /dev/null
++++ b/corpus/native/1080_compare_strings.dart
+@@ -0,0 +1,98 @@
++// `String.compareTo`: the code units in order, and then the lengths.
++
++int reference(String a, String b) {
++  final n = a.length < b.length ? a.length : b.length;
++  for (var i = 0; i < n; i++) {
++    final x = a.codeUnitAt(i), y = b.codeUnitAt(i);
++    if (x != y) return x < y ? -1 : 1;
++  }
++  return a.length == b.length ? 0 : (a.length < b.length ? -1 : 1);
++}
++
++/// [length] units, with [unit] at [at]; the others are [filler].
++String text(int length, int at, int unit, int filler) =>
++    String.fromCharCodes([for (var i = 0; i < length; i++) i == at ? unit : filler]);
++
++class Name implements Comparable<Name> {
++  Name(this.text);
++  final String text;
++  @override
++  int compareTo(Name other) => text.compareTo(other.text);
++}
++
++void main() {
++  // Every length around the word, and the difference in every position.
++  var checked = 0, wrong = 0, sum = 0;
++  void check(String a, String b) {
++    final r = a.compareTo(b);
++    checked++;
++    sum = (sum * 3 + r + 1) % 1000003;
++    if (r != reference(a, b)) wrong++;
++  }
++
++  const fillers = [0x61, 0x20AC];
++  const units = [0x00, 0x60, 0x62, 0xFF, 0x100, 0xD83D, 0xFFFF];
++  const lengths = [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17];
++  for (final filler in fillers) {
++    for (final n in lengths) {
++      for (final m in lengths) {
++        check(text(n, -1, 0, filler), text(m, -1, 0, filler));
++        check(text(n, -1, 0, 0x61), text(m, -1, 0, filler));
++        check(text(n, -1, 0, filler), text(m, -1, 0, 0x61));
++      }
++      for (var at = 0; at < n; at++) {
++        for (final u in units) {
++          final plain = text(n, -1, 0, filler), other = text(n, at, u, filler);
++          check(plain, other);
++          check(other, plain);
++          // Two differences: the first one decides.
++          check(text(n, n - 1, 0x10, filler), other);
++          // Another length after the difference.
++          check('${other}zz', plain);
++          check(plain, '${other}zz');
++        }
++      }
++    }
++  }
++  print('$checked $wrong $sum');
++
++  // The result is -1, 0 or 1, not a difference.
++  print(['a'.compareTo('z'), 'z'.compareTo('a'), 'a'.compareTo('a'), 'a'.compareTo('abcd')]);
++  print([''.compareTo(''), ''.compareTo('a'), 'a'.compareTo('')]);
++  print(['é'.compareTo('z'), 'e'.compareTo('é'), 'é'.compareTo('€'), '€'.compareTo('é')]);
++
++  // A part of a longer string: what is after its units is not compared.
++  final long = 'abcdefghijklmnop';
++  print([
++    long.substring(0, 5).compareTo('abcde'),
++    long.substring(3, 8).compareTo('defgh'),
++    long.substring(0, 9).compareTo('abcdefghi'),
++    long.substring(0, 9).compareTo('abcdefgh'),
++  ]);
++
++  // By name, by key, through `Comparable`, and as a function value.
++  final names = ['pera', 'Uva', 'uva', 'caqui', 'açaí', 'ação', '', 'uvaia', '中文'];
++  print([...names]..sort());
++  print([...names]..sort((a, b) => b.compareTo(a)));
++  print(([for (final n in names) Name(n)]..sort()).map((n) => n.text).toList());
++  final Comparable<Object> c = 'b';
++  print([c.compareTo('a'), Comparable.compare('a', 'b')]);
++  final compare = 'caqui'.compareTo;
++  print(names.map(compare).toList());
++
++  // The argument is checked when the call is not static.
++  final dynamic d = 'b';
++  print(d.compareTo('a'));
++  for (final Object? bad in [1, null]) {
++    try {
++      print(d.compareTo(bad));
++    } on TypeError {
++      print('TypeError');
++    }
++    try {
++      print(c.compareTo(bad as Object));
++    } on TypeError {
++      print('TypeError');
++    }
++  }
++}
+diff --git a/crates/emit_native/src/llvm/ir_strings.rs b/crates/emit_native/src/llvm/ir_strings.rs
+index d76813b88..444fe7fc4 100644
+--- a/crates/emit_native/src/llvm/ir_strings.rs
++++ b/crates/emit_native/src/llvm/ir_strings.rs
+@@ -51,6 +51,12 @@ use std::fmt::Write;
+ ///   two-byte one goes to the runtime);
+ /// * `@df.string_equals_object(a, b)`: `==` of a string with an `Object?` (the
+ ///   overlay's `_StringBase.==`): what is not a string is different;
++/// * `@df.string_compare(a, b)`: `a.compareTo(b)`, -1, 0 or 1: the code units in
++///   order, and then the lengths. Two strings of the same width go eight bytes
++///   at a time, and the lowest bit that differs tells the unit (the targets are
++///   little-endian); the last word is read whole, for the units of a string
++///   fill words of eight bytes, and what is after the units is masked. Out of
++///   line and a GC leaf, like `@df.string_units_equal`;
+ /// * `@df.string_write_units(d, at, s, from, n)`: the `n` units of `s` from
+ ///   unit `from` into `d` from unit `at` (`copyStringUnits` of the text
+ ///   buffers, `dart:_internal`, and the one-byte substring; the caller checked
+@@ -254,6 +260,100 @@ sim:
+ nao:
+   ret i1 false
+ }
++define internal i64 @df.string_compare(i64 %a, i64 %b) noinline nounwind \"gc-leaf-function\" {
++entry:
++  %id = icmp eq i64 %a, %b
++  br i1 %id, label %same, label %start
++same:
++  ret i64 0
++start:
++  %pa = inttoptr i64 %a to ptr
++  %pb = inttoptr i64 %b to ptr
++  %pca = getelementptr inbounds i8, ptr %pa, i64 2
++  %pcb = getelementptr inbounds i8, ptr %pb, i64 2
++  %ca = load i32, ptr %pca, align 4, !invariant.load !{}
++  %cb = load i32, ptr %pcb, align 4, !invariant.load !{}
++  %qa = getelementptr inbounds i8, ptr %pa, i64 14
++  %qb = getelementptr inbounds i8, ptr %pb, i64 14
++  %la = load i64, ptr %qa, align 8
++  %lb = load i64, ptr %qb, align 8
++  %ua = getelementptr inbounds i8, ptr %pa, i64 22
++  %ub = getelementptr inbounds i8, ptr %pb, i64 22
++  %shorter = icmp slt i64 %la, %lb
++  %n = select i1 %shorter, i64 %la, i64 %lb
++  %width = icmp eq i32 %ca, %cb
++  br i1 %width, label %words, label %mixed
++words:
++  %two = icmp ne i32 %ca, 6
++  %sh = zext i1 %two to i64
++  %nb = shl i64 %n, %sh
++  %full = and i64 %nb, -8
++  br label %loop
++loop:
++  %i = phi i64 [ 0, %words ], [ %i8, %next ]
++  %end = icmp eq i64 %i, %full
++  br i1 %end, label %last, label %word
++word:
++  %xa = getelementptr inbounds i8, ptr %ua, i64 %i
++  %xb = getelementptr inbounds i8, ptr %ub, i64 %i
++  %wa = load i64, ptr %xa, align 1
++  %wb = load i64, ptr %xb, align 1
++  %wx = xor i64 %wa, %wb
++  %we = icmp eq i64 %wx, 0
++  br i1 %we, label %next, label %different
++next:
++  %i8 = add i64 %i, 8
++  br label %loop
++last:
++  %rest = and i64 %nb, 7
++  %none = icmp eq i64 %rest, 0
++  br i1 %none, label %lengths, label %part
++part:
++  %ya = getelementptr inbounds i8, ptr %ua, i64 %full
++  %yb = getelementptr inbounds i8, ptr %ub, i64 %full
++  %ta = load i64, ptr %ya, align 1
++  %tb = load i64, ptr %yb, align 1
++  %bits = shl i64 %rest, 3
++  %after = shl i64 -1, %bits
++  %keep = xor i64 %after, -1
++  %ty = xor i64 %ta, %tb
++  %tx = and i64 %ty, %keep
++  %te = icmp eq i64 %tx, 0
++  br i1 %te, label %lengths, label %different
++different:
++  %da = phi i64 [ %wa, %word ], [ %ta, %part ]
++  %db = phi i64 [ %wb, %word ], [ %tb, %part ]
++  %dx = phi i64 [ %wx, %word ], [ %tx, %part ]
++  %low = call i64 @llvm.cttz.i64(i64 %dx, i1 true)
++  %start_of = select i1 %two, i64 -16, i64 -8
++  %at = and i64 %low, %start_of
++  %ra = lshr i64 %da, %at
++  %rb = lshr i64 %db, %at
++  %unit = select i1 %two, i64 65535, i64 255
++  %va = and i64 %ra, %unit
++  %vb = and i64 %rb, %unit
++  %rw = call i64 @df.compare_int(i64 %va, i64 %vb)
++  ret i64 %rw
++mixed:
++  %empty = icmp eq i64 %n, 0
++  br i1 %empty, label %lengths, label %units
++units:
++  %j = phi i64 [ 0, %mixed ], [ %j1, %more ]
++  %ja = call i64 @df.string_code_unit(i64 %a, i64 %j)
++  %jb = call i64 @df.string_code_unit(i64 %b, i64 %j)
++  %je = icmp eq i64 %ja, %jb
++  br i1 %je, label %more, label %unequal
++more:
++  %j1 = add i64 %j, 1
++  %jend = icmp eq i64 %j1, %n
++  br i1 %jend, label %lengths, label %units
++unequal:
++  %ru = call i64 @df.compare_int(i64 %ja, i64 %jb)
++  ret i64 %ru
++lengths:
++  %rl = call i64 @df.compare_int(i64 %la, i64 %lb)
++  ret i64 %rl
++}
+ define internal i1 @df.string_write_units(i64 %d, i64 %at, i64 %s, i64 %from, i64 %n) alwaysinline nounwind {
+ entry:
+   %pd = inttoptr i64 %d to ptr
+@@ -334,6 +434,7 @@ pub(super) const HELPER_EFFECTS: &[(&str, bool, bool)] = &[
+     ("df.string_hash", false, false),
+     ("df.string_equals", false, false),
+     ("df.string_equals_object", false, false),
++    ("df.string_compare", false, false),
+     ("df.string_write_units", false, false),
+     ("df.typed_write_from_string", false, false),
+ ];
+diff --git a/crates/emit_native/src/llvm/mod.rs b/crates/emit_native/src/llvm/mod.rs
+index 2b6300e23..0f3d30375 100644
+--- a/crates/emit_native/src/llvm/mod.rs
++++ b/crates/emit_native/src/llvm/mod.rs
+@@ -1308,6 +1308,7 @@ impl<'a> LlvmEmitter<'a> {
+         }
+         self.out.push_str("declare i8 @llvm.expect.i8(i8, i8)\n");
+         self.out.push_str("declare i1 @llvm.expect.i1(i1, i1)\n");
++        self.out.push_str("declare i64 @llvm.cttz.i64(i64, i1)\n");
+         // The stack check's stack pointer ([`LlvmEmitter::emit_stack_check`]).
+         self.out.push_str(if crate::target::is_wasm() {
+             "declare ptr @llvm.stacksave.p0()\n"
+diff --git a/crates/emit_native/src/lower/strings.rs b/crates/emit_native/src/lower/strings.rs
+index 684f23450..2b3ba6034 100644
+--- a/crates/emit_native/src/lower/strings.rs
++++ b/crates/emit_native/src/lower/strings.rs
+@@ -17,6 +17,7 @@
+ //!   `@df.string_equals_object`/`@df.string_equals`;
+ //! * `copyStringUnits` of the text buffers (`DartForge_string_copy_units`) →
+ //!   `@df.string_write_units`;
++//! * `compareTo` (`DartForge_string_compare`) → `@df.string_compare`;
+ //! * the copy of a one-byte string into a `Uint8List`
+ //!   (`DartForge_typed_set_from_string`, the header writer of `dart:_http`) →
+ //!   `@df.typed_write_from_string`.
+@@ -138,6 +139,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                     Type::I1,
+                 ))
+             }
++            (_, Some("DartForge_string_compare"), Some(s)) if args.len() == 1 && self.is_ref(s) => {
++                let other = self.coerce(args[0].clone(), Type::Ref);
++                Some(self.helper(
++                    "df.string_compare",
++                    vec![(s.clone(), Type::Ref), (other, Type::Ref)],
++                    Type::I64,
++                ))
++            }
+             _ => None,
+         }
+     }
+diff --git a/crates/emit_native/src/natives.rs b/crates/emit_native/src/natives.rs
+index 8951341b7..31df4bfc6 100644
+--- a/crates/emit_native/src/natives.rs
++++ b/crates/emit_native/src/natives.rs
+@@ -315,6 +315,7 @@ pub const NATIVES: &[NativeEntry] = &[
+     runtime("DartForge_regexp_name_index"),
+     runtime("DartForge_scheduleImmediate"),
+     runtime("DartForge_set_continuation_type"),
++    runtime("DartForge_string_compare"),
+     runtime("DartForge_string_copy_units"),
+     runtime("DartForge_string_equals"),
+     runtime("DartForge_string_equals_object"),
+diff --git a/crates/emit_native/src/optimize/arc/contracts.rs b/crates/emit_native/src/optimize/arc/contracts.rs
+index eaa2cc46f..dff9ff5b0 100644
+--- a/crates/emit_native/src/optimize/arc/contracts.rs
++++ b/crates/emit_native/src/optimize/arc/contracts.rs
+@@ -238,6 +238,15 @@ pub const HELPER_CONTRACTS: &[Contract] = &[
+         may_fail: false,
+         calls_dart: false,
+     },
++    Contract {
++        name: "df.string_compare",
++        parameters: &[ParamMode::Borrow, ParamMode::Borrow],
++        result: ResultMode::ScalarI64,
++        persistent_retention: false,
++        invalidates_borrows: false,
++        may_fail: false,
++        calls_dart: false,
++    },
+     Contract {
+         name: "df.string_len",
+         parameters: &[ParamMode::Borrow],
+diff --git a/crates/runtime/effects.tsv b/crates/runtime/effects.tsv
+index bf54e174e..be9df14b4 100644
+--- a/crates/runtime/effects.tsv
++++ b/crates/runtime/effects.tsv
+@@ -352,6 +352,7 @@ dartforge_native_DartForge_sb_write_if_string	1	1	0
+ dartforge_native_DartForge_scheduleImmediate	1	1	0
+ dartforge_native_DartForge_set_continuation_type	1	0	0
+ dartforge_native_DartForge_string_codeUnitAt	1	1	1
++dartforge_native_DartForge_string_compare	0	0	0
+ dartforge_native_DartForge_string_copy_units	0	0	0
+ dartforge_native_DartForge_string_equals	1	1	0
+ dartforge_native_DartForge_string_equals_object	0	0	0
+diff --git a/crates/runtime/ownership.tsv b/crates/runtime/ownership.tsv
+index 4c653c4ce..aa5ac08e1 100644
+--- a/crates/runtime/ownership.tsv
++++ b/crates/runtime/ownership.tsv
+@@ -242,6 +242,7 @@ dartforge_native_DartForge_regexp_groups	ref:borrow	i64:scalar	1	1	pending
+ dartforge_native_DartForge_regexp_name_index	ref:borrow,i64:scalar	i64:scalar	1	1	pending
+ dartforge_native_DartForge_regexp_n_names	ref:borrow	i64:scalar	1	1	pending
+ dartforge_native_DartForge_sb_write_if_string	ref:borrow,ref:borrow	i64:scalar	1	1	pending
++dartforge_native_DartForge_string_compare	ref:borrow,ref:borrow	i64:scalar	0	0	normal
+ dartforge_native_DartForge_string_equals_object	ref:borrow,ref:borrow	u8:scalar	1	1	normal
+ dartforge_native_DartForge_string_fill_latin1	ref:borrow,ref:borrow,i64:scalar,i64:scalar	u8:scalar	1	1	normal
+ dartforge_native_DartForge_string_index_of	ref:borrow,ref:borrow,i64:scalar	i64:scalar	1	1	pending
+diff --git a/crates/runtime/src/natives_strings.rs b/crates/runtime/src/natives_strings.rs
+index 579920c02..0e8d3fdbe 100644
+--- a/crates/runtime/src/natives_strings.rs
++++ b/crates/runtime/src/natives_strings.rs
+@@ -293,6 +293,19 @@ pub extern "C" fn dartforge_native_DartForge_string_equals_object(this: i64, oth
+     HEAP.with(|heap| u8::from(heap.borrow().strings_equal(this, other_one)))
+ }
+ 
++/// `String.compareTo`: the code units in order, and then the lengths; -1, 0 or
++/// 1. The body of the uniform entry; a direct call is `@df.string_compare`.
++#[unsafe(no_mangle)]
++pub extern "C" fn dartforge_native_DartForge_string_compare(this: i64, other_one: i64) -> i64 {
++    use crate::text::TextRef::{OneByte, TwoByte};
++    let order = match (string_units(this), string_units(other_one)) {
++        (OneByte(a), OneByte(b)) => a.cmp(b),
++        (TwoByte(a), TwoByte(b)) => a.cmp(b),
++        (a, b) => a.units().cmp(b.units()),
++    };
++    order as i64
++}
++
+ /// The overlay's `printToConsole(line)` (`DartForge_print`): the line and the
+ /// line terminator, like the VM's `print` (a lone surrogate becomes U+FFFD).
+ #[unsafe(no_mangle)]
+diff --git a/native_sdk/core/string_patch.dart b/native_sdk/core/string_patch.dart
+index 6e2ab6dd5..c6e3562ec 100644
+--- a/native_sdk/core/string_patch.dart
++++ b/native_sdk/core/string_patch.dart
+@@ -341,24 +341,12 @@ abstract final class _StringBase implements String {
+   @pragma("vm:external-name", "DartForge_string_equals")
+   external bool _equalStrings(String other);
+ 
+-  int compareTo(String other) {
+-    int thisLength = this.length;
+-    int otherLength = other.length;
+-    int len = (thisLength < otherLength) ? thisLength : otherLength;
+-    for (int i = 0; i < len; i++) {
+-      int thisCodeUnit = this.codeUnitAt(i);
+-      int otherCodeUnit = other.codeUnitAt(i);
+-      if (thisCodeUnit < otherCodeUnit) {
+-        return -1;
+-      }
+-      if (thisCodeUnit > otherCodeUnit) {
+-        return 1;
+-      }
+-    }
+-    if (thisLength < otherLength) return -1;
+-    if (thisLength > otherLength) return 1;
+-    return 0;
+-  }
++  // DartForge: the loop over the code units, and then the lengths, is the helper
++  // `@df.string_compare` (`llvm/ir_strings.rs`): -1, 0 or 1.
++  int compareTo(String other) => _compareUnits(other);
++
++  @pragma("vm:external-name", "DartForge_string_compare")
++  external int _compareUnits(String other);
+ 
+   @pragma("vm:recognized", "asm-intrinsic")
+   // DartForge: the `codeUnitAt` loop (an inline intrinsic on the VM) is done in

@@ -1,0 +1,15 @@
+<!DOCTYPE html><html><body><script>
+// Each program in a frame of its own, eight at a time.
+(async () => {
+  const names = (await (await fetch('list.txt')).text()).split('\n').filter(Boolean), done = {}; let next = 0;
+  const run = (name) => new Promise((ok) => {
+    const f = document.createElement('iframe'); f.style = 'width:600px;height:400px';
+    const end = (out) => { clearTimeout(t); removeEventListener('message', hear); done[name] = out; f.remove(); ok(); };
+    const hear = (e) => { if (e.data && e.data.name === name) end(e.data.out); };
+    const t = setTimeout(() => end(['NO END']), name.includes('all') ? 120000 : 8000);
+    addEventListener('message', hear); f.src = 'frame.html?' + name; document.body.append(f);
+  });
+  await Promise.all(Array.from({ length: 8 }, async () => { while (next < names.length) await run(names[next++]); }));
+  const x = new XMLHttpRequest(); x.open('POST', '/result', false); x.send(names.map((n) => '## ' + n + '\n' + done[n].join('\n')).join('\n') + '\n');
+})();
+</script></body></html>

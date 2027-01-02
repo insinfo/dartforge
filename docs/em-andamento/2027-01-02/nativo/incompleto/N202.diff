@@ -1,0 +1,986 @@
+diff --git a/corpus/native/897_switch_on_enums_by_index.dart b/corpus/native/897_switch_on_enums_by_index.dart
+new file mode 100644
+index 000000000..89d881079
+--- /dev/null
++++ b/corpus/native/897_switch_on_enums_by_index.dart
+@@ -0,0 +1,249 @@
++// A `switch` on an enum selects by the index of the value also as an expression, with
++// the constants by their bare names, joined by `||` and with a last `_`; whatever is
++// not a direct constant of an enum with the identity equality is compared in order.
++import '897_switch_on_enums_by_index/other.dart' as other;
++
++enum Op {
++  add, sub, mul, max;
++
++  int apply(int a, int b) => switch (this) {
++        add => a + b,
++        sub => a - b,
++        mul => (a * b) & 0xFFFF,
++        max => a > b ? a : b,
++      };
++
++  String get group => switch (this) {
++        add || sub => 'sum',
++        _ => 'other $name',
++      };
++
++  bool get first {
++    switch (this) {
++      case add:
++        return true;
++      case _:
++        return false;
++    }
++  }
++
++  // `sub` here is the local.
++  static String shadowed(Op x) {
++    const sub = Op.max;
++    return switch (x) { sub => 'local', Op.add => 'add', _ => 'none' };
++  }
++
++  static const Op alias = mul;
++
++  String get byAlias => switch (this) { alias => 'alias', _ => 'not alias' };
++}
++
++mixin Loose {
++  static int calls = 0;
++  int get code;
++}
++
++enum Loud with Loose {
++  one(1), two(2);
++
++  @override
++  final int code;
++  const Loud(this.code);
++
++  String get text => switch (this) { one => 'one!', two => 'two!' };
++}
++
++enum Generic<T extends Object> {
++  number<int>(1), text<String>('t');
++
++  final T value;
++  const Generic(this.value);
++
++  String get shown => switch (this) { number => 'n$value', text => 's$value' };
++}
++
++const kept = Op.sub;
++
++String nullable(Op? x) => switch (x) {
++      Op.add => 'add', Op.sub => 'sub', null => 'null', _ => 'rest',
++    };
++
++String withoutNull(Op? x) => switch (x) { Op.add => 'add', Op.mul => 'mul', _ => 'rest' };
++
++String repeated(Op x) => switch (x) {
++      // ignore: unreachable_switch_case
++      Op.add => 'first', Op.add || Op.sub => 'second', Op.sub => 'third', _ => 'rest',
++    };
++
++String guarded(Op x, bool c) => switch (x) {
++      Op.add when c => 'guard', Op.add => 'plain', kept => 'kept', _ => 'rest',
++    };
++
++String asObject(Object? x) => switch (x) {
++      Op.add => 'add', Loud.one => 'loud', 1 => 'int', _ => 'rest',
++    };
++
++// The static type is wider than the enum: the value may be anything.
++String asDynamic(dynamic x) => switch (x) { Op.add => 'add', Op.max => 'max', _ => 'rest' };
++
++String asEnum(Enum x) => switch (x) {
++      Op.add => 'add', other.Op.add => 'other', Loud.two => 'two', _ => 'rest ${x.index}',
++    };
++
++String asParameter<T>(T x) => switch (x) { Op.add => 'add', Op.sub => 'sub', _ => 'rest' };
++
++String bounded<T extends Op?>(T x) => switch (x) { Op.add => 'add', null => 'null', _ => 'rest' };
++
++String fromOther(other.Op x) => switch (x) {
++      other.Op.add => 'a', other.Op.sub => 's', other.Op.mul => 'm', other.Op.max => 'x',
++    };
++
++String grouped(Op x) => switch (x) { (Op.add || Op.mul) => 'pair', (Op.max) => 'max', _ => 'sub' };
++
++int whens(Op? x, int n) => switch (x) {
++      Op.add when n > 1 => 1, Op.add || Op.sub when n > 0 => 2, null when n > 0 => 3,
++      null => 4, _ when n < 0 => 5, _ => 6,
++    };
++
++int statement(Op? x) {
++  var r = 0;
++  switch (x) {
++    case Op.add || Op.max:
++      r = 1;
++    case Op.sub:
++    case Op.mul:
++      r = 2;
++    case null:
++      r = 3;
++  }
++  switch (x) {
++    case Op.sub:
++      r += 10;
++    default:
++      r += 20;
++  }
++  return r;
++}
++
++double scalar(Op x) => switch (x) { Op.add => 1, Op.sub => 0.5, _ => -x.index.toDouble() };
++
++enum Single { only }
++
++int single(Single x) => switch (x) { Single.only => 7 };
++
++// Every constant has a case, and null too where it may come.
++String complete(Op? x) => switch (x) {
++      Op.add || Op.sub => 'low', null => 'null', Op.mul => 'mul', Op.max => 'max',
++    };
++
++int every(Op x) {
++  switch (x) {
++    case Op.max:
++      return 3;
++    case Op.add:
++      return 1;
++    case Op.sub:
++    case Op.mul:
++      return 2;
++  }
++}
++
++String broken(Op x) {
++  var r = '$x';
++  switch (x) {
++    case Op.add:
++      r += ' one';
++    case Op.sub:
++      break;
++    case Op.mul:
++      if (r.length > 3) break;
++      r += ' never';
++    case Op.max:
++      r += ' last';
++  }
++  return r;
++}
++
++// A body that two constants share and a `continue` enters with another value.
++int joined(Op x) {
++  var n = 1;
++  switch (x) {
++    case Op.mul:
++      n = 2;
++      continue both;
++    both:
++    case Op.add || Op.sub:
++      return n;
++    default:
++      return 0;
++  }
++}
++
++int joinedCases(Op? x) {
++  var n = 1;
++  switch (x) {
++    case Op.max:
++      n += 3;
++      continue both;
++    both:
++    case null:
++    case Op.add:
++    case Op.sub:
++      n *= 10;
++    case Op.mul:
++      n = -n;
++  }
++  return n;
++}
++
++Never fail(Op x) => throw StateError('$x');
++
++int throwing(Op x) => switch (x) { Op.add => 1, _ => fail(x) };
++
++Future<int> waiting(Op x) async => switch (x) {
++      Op.add => await Future.value(1), Op.sub => 2, _ => await Future(() => x.index),
++    };
++
++void main() async {
++  var s = 1;
++  for (var i = 0; i < 40000; i++) {
++    s = Op.values[i & 3].apply(s, i) & 0xFFFFFF;
++  }
++  print(s);
++  for (final x in Op.values) {
++    print([x.group, x.first, Op.shadowed(x), x.byAlias, nullable(x), withoutNull(x),
++      repeated(x), guarded(x, true), guarded(x, false), asObject(x), statement(x),
++      scalar(x), await waiting(x)]);
++    try {
++      print(throwing(x));
++    } on StateError catch (e) {
++      print(e.message);
++    }
++  }
++  final values = <Object?>[
++    Op.add, Op.sub, Op.max, other.Op.add, other.Op.max, Loud.one, Loud.two, Generic.text,
++    null, 0, 'add', 1.0,
++  ];
++  for (final v in values) {
++    print([asObject(v), asDynamic(v), asParameter(v), asParameter<Object?>(v),
++      other.otherName(v), if (v is Enum) asEnum(v), if (v is Op?) bounded(v),
++      if (v is Op?) nullable(v)]);
++  }
++  print([for (final x in other.Op.values) fromOther(x)]);
++  print([for (final x in Op.values) grouped(x)]);
++  print([for (final x in [null, ...Op.values]) [for (var n = -1; n < 3; n++) whens(x, n)]]);
++  print([nullable(null), withoutNull(null), statement(null), asObject(Loud.one),
++    asObject(1), asObject(null)]);
++  print([single(Single.values.first), for (final x in [null, ...Op.values]) complete(x)]);
++  print([for (final x in Op.values) ...[every(x), broken(x)]]);
++  print([for (final x in Op.values) joined(x), for (final x in [null, ...Op.values]) joinedCases(x)]);
++  for (var i = 0; i < 2; i++) {
++    try {
++      Op.values[i] = Op.max;
++    } on UnsupportedError {
++      print('unmodifiable ${identical(Op.values, Op.values)} ${Op.values[i]}');
++    }
++  }
++  print([for (final x in Loud.values) x.text]);
++  print([for (final x in Generic.values) x.shown]);
++}
+diff --git a/corpus/native/897_switch_on_enums_by_index/other.dart b/corpus/native/897_switch_on_enums_by_index/other.dart
+new file mode 100644
+index 000000000..b4fe36aa9
+--- /dev/null
++++ b/corpus/native/897_switch_on_enums_by_index/other.dart
+@@ -0,0 +1,4 @@
++// An enum with the name and the constants of one of the program.
++enum Op { max, mul, sub, add }
++
++String otherName(Object? x) => switch (x) { Op.add => 'other add', Op.max => 'other max', _ => '-' };
+diff --git a/crates/emit_native/src/context.rs b/crates/emit_native/src/context.rs
+index 0f233ba8f..c5c1b295f 100644
+--- a/crates/emit_native/src/context.rs
++++ b/crates/emit_native/src/context.rs
+@@ -94,6 +94,10 @@ pub struct Context<'a> {
+     /// the platform constants of the target fold (`lower/platform.rs`).
+     /// Development and the JIT read them at run time.
+     pub production: bool,
++    /// The program is compiled whole and no later generation adds to it (production
++    /// AOT): its classes and the constants of its enums are all known. Not a
++    /// module of the SDK, whose users are not known.
++    pub closed_program: bool,
+     /// The program of the JIT, whose code may outlive a reload: a function that the
+     /// new text removed keeps its old body, and an enum value keeps its identity
+     /// but takes the index of the new text.
+@@ -468,6 +472,7 @@ impl<'a> Context<'a> {
+             library_support: std::collections::HashMap::new(),
+             since_3_14: false,
+             production: false,
++            closed_program: false,
+             reloadable: false,
+             compiled: program.libraries.iter().map(|l| !l.is_sdk).collect(),
+             in_module: program.libraries.iter().map(|l| !l.is_sdk).collect(),
+diff --git a/crates/emit_native/src/lib.rs b/crates/emit_native/src/lib.rs
+index 51adc3283..295e99b2f 100644
+--- a/crates/emit_native/src/lib.rs
++++ b/crates/emit_native/src/lib.rs
+@@ -822,6 +822,7 @@ fn emit_ir_internal(
+     // Production (`--optimize`): the platform constants of the target fold
+     // (`lower/platform.rs`); development and the JIT read them at run time.
+     ctx.production = options.optimize;
++    ctx.closed_program = options.optimize && prune;
+     ctx.reloadable = !prune;
+     ctx.te = te;
+     if options.debug {
+diff --git a/crates/emit_native/src/lower/constants.rs b/crates/emit_native/src/lower/constants.rs
+index d0e347fe6..d41531c4e 100644
+--- a/crates/emit_native/src/lower/constants.rs
++++ b/crates/emit_native/src/lower/constants.rs
+@@ -930,14 +930,19 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 .extend(std::mem::take(&mut g.extra_globals));
+             self.absorb(g);
+         }
+-        self.emit_call_with_check(
+-            Instruction::CallStatic {
+-                symbol: getter,
+-                args: Vec::new(),
+-                ret_ty: Type::Ref,
+-            },
+-            Type::Ref,
+-        )
++        let getter = Instruction::CallStatic {
++            symbol: getter,
++            args: Vec::new(),
++            ret_ty: Type::Ref,
++        };
++        // In production the constant is read at the use site once it exists, as
++        // `read_global` reads an enum value: the getter has a frame of its own
++        // that a loop would pay in each turn. (Under ARC a `Ref` leaving a slot
++        // needs the borrow rules of the getter.)
++        if self.ctx.production && self.reads_globals_in_place() {
++            return self.read_ready_global(value_symbol.to_string(), getter, Type::Ref);
++        }
++        self.emit_call_with_check(getter, Type::Ref)
+     }
+ 
+     fn lower_canonical_getter(
+diff --git a/crates/emit_native/src/lower/enums.rs b/crates/emit_native/src/lower/enums.rs
+index 482626f6a..31a68d64e 100644
+--- a/crates/emit_native/src/lower/enums.rs
++++ b/crates/emit_native/src/lower/enums.rs
+@@ -38,14 +38,18 @@ pub(super) fn certified_enum_constant(
+     unit: dartforge_elements::model::UnitId,
+     expr: dartforge_frontend::ast::ExprId,
+ ) -> Option<(ClassId, usize)> {
+-    let variable = match ctx.get_resolved(unit, expr)? {
++    match ctx.get_resolved(unit, expr)? {
+         Resolved::Element(Element::Variable(v))
+         | Resolved::Member {
+             member: MemberRef::Variable(v),
+             ..
+-        } => *v,
+-        _ => return None,
+-    };
++        } => certified_enum_variable(ctx, *v),
++        _ => None,
++    }
++}
++
++/// [`certified_enum_constant`] of the variable that a constant names.
++fn certified_enum_variable(ctx: &Context, variable: VariableId) -> Option<(ClassId, usize)> {
+     let value = ctx.program.variable(variable);
+     let VariableRef::EnumConstant { unit, decl, index } = value.node else {
+         return None;
+@@ -67,6 +71,16 @@ pub(super) fn certified_enum_constant(
+     (declaration.constants.get(index)?.name.sym == value.name).then_some((cid, index))
+ }
+ 
++/// The index that each value of the enum `cid` carries is the place of its constant
++/// in the class: an augmentation counts its own from zero, and they come last.
++pub(super) fn indices_are_positions(ctx: &Context, cid: ClassId) -> bool {
++    let constants = &ctx.program.class(cid).enum_constants;
++    constants.last().is_some_and(|v| {
++        matches!(ctx.program.variable(*v).node,
++            VariableRef::EnumConstant { index, .. } if index + 1 == constants.len())
++    })
++}
++
+ /// Certifies only declaration shape; the optimizer still audits current bodies.
+ pub(super) fn simple_enum_constant(
+     ctx: &Context,
+@@ -306,10 +320,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         expr: dartforge_frontend::ast::ExprId,
+         constant: Operand,
+         candidate: Operand,
++    ) -> Option<Operand> {
++        let class = pattern_enum_class(self.ctx, self.unit_id, expr)?;
++        self.enum_identity_with_constant(class, constant, candidate)
++    }
++
++    /// `constant == candidate`, as identity, for a constant of the enum `class`.
++    pub(super) fn enum_identity_with_constant(
++        &mut self,
++        class: ClassId,
++        constant: Operand,
++        candidate: Operand,
+     ) -> Option<Operand> {
+         if !self.ctx.enum_pattern_identity_enabled
+             || self.operand_type(&constant) != Type::Ref
+-            || !enum_identity_operator(self.ctx, pattern_enum_class(self.ctx, self.unit_id, expr)?)
++            || !enum_identity_operator(self.ctx, class)
+         {
+             return None;
+         }
+@@ -333,26 +358,37 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             _ => return None,
+         };
+         let value = self.coerce(value, Type::Ref);
++        Some(self.enum_field(idx, ty, value))
++    }
++
++    /// The index of `value`, a `Ref` that is a value of an enum and not null, read as
++    /// [`Self::enum_member`] does.
++    pub(super) fn enum_index(&mut self, value: Operand) -> Operand {
++        self.enum_field(0, Type::I64, value)
++    }
++
++    /// The implicit field `idx` of the enum value `value` (a `Ref`).
++    fn enum_field(&mut self, idx: usize, ty: Type, value: Operand) -> Operand {
+         if !self.ctx.arc_memory {
+-            return Some(self.emit(
++            return self.emit(
+                 Instruction::GetField {
+                     object: value,
+-                    index: idx as usize,
++                    index: idx,
+                 },
+                 ty,
+-            ));
++            );
+         }
+-        Some(self.emit(
++        self.emit(
+             Instruction::CallRuntime {
+                 name: "dartforge_object_get".to_string(),
+                 args: vec![
+                     (value, Type::Ref),
+-                    (Operand::Constant(Constant::Int(idx)), Type::I64),
++                    (Operand::Constant(Constant::Int(idx as i64)), Type::I64),
+                 ],
+                 ret_ty: ty,
+             },
+             ty,
+-        ))
++        )
+     }
+ 
+     /// `a == b` (or `a != b`, with `negate`) when the static type of `a` is a
+diff --git a/crates/emit_native/src/lower/members.rs b/crates/emit_native/src/lower/members.rs
+index f573f3f41..b15550f1f 100644
+--- a/crates/emit_native/src/lower/members.rs
++++ b/crates/emit_native/src/lower/members.rs
+@@ -3076,44 +3076,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             // same. Before, every use of an enum value was a call with a full
+             // prologue; `convertFormatValue` of the dart_ui color kernel
+             // made 15 per iteration.
+-            let value = super::global_value_symbol(self.ctx, vid);
+-            let ok = self.emit(
+-                Instruction::LoadGlobal {
+-                    symbol: format!("{value}$ok"),
+-                    ty: Type::I8,
+-                },
+-                Type::I8,
+-            );
+-            let ready = self.emit(
+-                Instruction::ICmp(ICmpOp::Eq, ok, Operand::Constant(Constant::Int(1))),
+-                Type::I1,
+-            );
+-            let b_ready = self.new_block();
+-            let b_cold = self.new_block();
+-            let b_end = self.new_block();
+-            self.terminate(Terminator::CondBranch {
+-                cond: ready,
+-                then_block: b_ready,
+-                else_block: b_cold,
+-            });
+-            self.set_block(b_ready);
+-            let cached = self.emit(
+-                Instruction::LoadGlobal {
+-                    symbol: value,
+-                    ty: repr,
+-                },
+-                repr,
+-            );
+-            self.terminate(Terminator::Branch(b_end));
+-            self.set_block(b_cold);
+-            let first = self.emit_call_with_check(getter, repr);
+-            let mut incoming = vec![(b_ready, cached)];
+-            if !self.is_terminated() {
+-                incoming.push((self.current_block, first));
+-                self.terminate(Terminator::Branch(b_end));
+-            }
+-            self.set_block(b_end);
+-            self.emit(Instruction::Phi { incoming, ty: repr }, repr)
++            self.read_ready_global(super::global_value_symbol(self.ctx, vid), getter, repr)
+         } else {
+             self.emit_call_with_check(getter, repr)
+         };
+@@ -3123,24 +3086,63 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         v
+     }
+ 
++    /// The slot `value` when its flag `$ok` says that it is ready (1), and what `getter`
++    /// returns when it does not. The caller knows that the getter keeps that
++    /// protocol and that the slot is of this module.
++    pub(super) fn read_ready_global(
++        &mut self,
++        value: String,
++        getter: Instruction,
++        repr: Type,
++    ) -> Operand {
++        let ok = self.emit(
++            Instruction::LoadGlobal {
++                symbol: format!("{value}$ok"),
++                ty: Type::I8,
++            },
++            Type::I8,
++        );
++        let ready = self.emit(
++            Instruction::ICmp(ICmpOp::Eq, ok, Operand::Constant(Constant::Int(1))),
++            Type::I1,
++        );
++        let b_ready = self.new_block();
++        let b_cold = self.new_block();
++        let b_end = self.new_block();
++        self.terminate(Terminator::CondBranch {
++            cond: ready,
++            then_block: b_ready,
++            else_block: b_cold,
++        });
++        self.set_block(b_ready);
++        let cached = self.emit(
++            Instruction::LoadGlobal {
++                symbol: value,
++                ty: repr,
++            },
++            repr,
++        );
++        self.terminate(Terminator::Branch(b_end));
++        self.set_block(b_cold);
++        let first = self.emit_call_with_check(getter, repr);
++        let mut incoming = vec![(b_ready, cached)];
++        if !self.is_terminated() {
++            incoming.push((self.current_block, first));
++            self.terminate(Terminator::Branch(b_end));
++        }
++        self.set_block(b_end);
++        self.emit(Instruction::Phi { incoming, ty: repr }, repr)
++    }
++
+     /// The read of the global `vid` can test the `$ok` flag and load the slot
+     /// at the use site ([`Self::read_global`]): the global lives in this
+     /// module (an SDK global of another module only has its getter), its
+     /// getter keeps the flag protocol — an enum value, a variable with an
+     /// initializer, or a `late` one, whose getter throws when the flag is
+-    /// down — and the memory is tracing (under ARC a `Ref` leaving a slot
+-    /// needs the borrow rules of the getter). `DARTFORGE_NO_INLINE_GLOBALS=1`
+-    /// keeps the call (measurement).
++    /// down — and [`Self::reads_globals_in_place`].
+     fn inline_global_read(&self, vid: VariableId) -> bool {
+-        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+-        if *OFF.get_or_init(|| {
+-            std::env::var_os("DARTFORGE_NO_INLINE_GLOBALS")
+-                .is_some_and(|v| !v.is_empty() && v != "0")
+-        }) {
+-            return false;
+-        }
+         let var = &self.ctx.program.variables[vid.0 as usize];
+-        if self.ctx.arc_memory || !self.ctx.library_in_module(var.library) {
++        if !self.reads_globals_in_place() || !self.ctx.library_in_module(var.library) {
+             return false;
+         }
+         matches!(
+@@ -3150,6 +3152,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             || self.variable_initializer_in(vid).is_some()
+     }
+ 
++    /// The memory is tracing: under ARC a `Ref` leaving a slot needs the borrow rules
++    /// of the getter. `DARTFORGE_NO_INLINE_GLOBALS=1` keeps the call
++    /// (measurement).
++    pub(super) fn reads_globals_in_place(&self) -> bool {
++        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++        !self.ctx.arc_memory
++            && !*OFF.get_or_init(|| {
++                std::env::var_os("DARTFORGE_NO_INLINE_GLOBALS")
++                    .is_some_and(|v| !v.is_empty() && v != "0")
++            })
++    }
++
+     /// Stores a global (and marks it initialized).
+     pub fn store_global(&mut self, vid: VariableId, val: Operand, span: Span) -> Operand {
+         if self.store_native_variable(vid, val.clone(), span) {
+diff --git a/crates/emit_native/src/lower/patterns.rs b/crates/emit_native/src/lower/patterns.rs
+index c7de1549b..8bdfb0ace 100644
+--- a/crates/emit_native/src/lower/patterns.rs
++++ b/crates/emit_native/src/lower/patterns.rs
+@@ -36,12 +36,15 @@ pub enum Linkage {
+     Assign,
+ }
+ 
+-/// A `switch` statement driven by the index of an enum value
++/// A `switch` driven by the index of an enum value
+ /// (`FnBuilder::enum_switch_plan`): the `(index, case)` pairs, the position of
+-/// the `default` clause, and whether the value may be null.
++/// the clause for every other index (the `default`, or the last case when the
++/// cases name every constant), the case of `null`, and whether the value may be
++/// null.
+ struct EnumSwitchPlan {
+     cases: Vec<(i64, usize)>,
+     default_case: Option<usize>,
++    null_case: Option<usize>,
+     nullable: bool,
+ }
+ 
+@@ -843,47 +846,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         // Tests, in order; the variables of each case live in its scope.
+         let mut case_scopes = Vec::with_capacity(cases.len());
+         let mut successes = Vec::with_capacity(cases.len());
+-        if let Some(plan) = self.enum_switch_plan(ast, value, cases) {
+-            // The `switch` over an enum with constant cases: the index of the
+-            // value selects the body (`Terminator::Switch`), instead of one
+-            // identity test per case, each one reading the constant.
+-            let v = self.coerce(v, Type::Ref);
+-            let default_target = plan.default_case.map_or(exit, |i| bodies[i]);
+-            if plan.nullable {
+-                // `null` matches no constant: the `default`, or the exit.
+-                let is_null = self.emit(
+-                    Instruction::ICmp(ICmpOp::Eq, v.clone(), Operand::Constant(Constant::Int(0))),
+-                    Type::I1,
+-                );
+-                let b_value = self.new_block();
+-                self.terminate(Terminator::CondBranch {
+-                    cond: is_null,
+-                    then_block: default_target,
+-                    else_block: b_value,
+-                });
+-                self.set_block(b_value);
+-            }
+-            let index = self.emit(
+-                Instruction::GetField {
+-                    object: v,
+-                    index: 0,
+-                },
+-                Type::I64,
+-            );
+-            let mut switch_cases: Vec<_> = (plan.cases.iter())
+-                .map(|&(k, i)| (k, bodies[i]))
+-                .filter(|&(_, body)| body != default_target)
+-                .collect();
+-            let ways = self.join_shared_cases(&mut switch_cases);
+-            self.terminate(Terminator::Switch {
+-                val: index,
+-                default: default_target,
+-                cases: switch_cases,
+-            });
+-            for (way, body) in ways {
+-                self.set_block(way);
+-                self.terminate(Terminator::Branch(body));
+-            }
++        let clauses: Vec<_> = cases
++            .iter()
++            .map(|c| (c.pattern, c.guard.is_some()))
++            .collect();
++        if let Some(plan) = self.enum_switch_plan(ast, value, &clauses) {
++            let miss = plan.default_case.map_or(exit, |i| bodies[i]);
++            self.emit_enum_switch(&plan, v, &bodies, miss);
+             for _ in cases {
+                 self.open_scope();
+                 successes.push(None);
+@@ -1019,6 +988,53 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         self.set_block(exit);
+     }
+ 
++    /// The `switch` over an enum with constant cases: the index of the value `v`
++    /// selects the body (`Terminator::Switch`), instead of one identity test per
++    /// case, each one reading the constant. A value that no case names goes to
++    /// `default_target`.
++    fn emit_enum_switch(
++        &mut self,
++        plan: &EnumSwitchPlan,
++        v: Operand,
++        bodies: &[BlockId],
++        default_target: BlockId,
++    ) {
++        let v = self.coerce(v, Type::Ref);
++        if plan.nullable {
++            // `null` matches no constant: its own case, or the default target.
++            let is_null = self.emit(
++                Instruction::ICmp(ICmpOp::Eq, v.clone(), Operand::Constant(Constant::Int(0))),
++                Type::I1,
++            );
++            let b_value = self.new_block();
++            self.terminate(Terminator::CondBranch {
++                cond: is_null,
++                then_block: plan.null_case.map_or(default_target, |i| bodies[i]),
++                else_block: b_value,
++            });
++            self.set_block(b_value);
++        }
++        let mut cases: Vec<_> = (plan.cases.iter())
++            .map(|&(k, i)| (k, bodies[i]))
++            .filter(|&(_, body)| body != default_target)
++            .collect();
++        if cases.is_empty() {
++            self.terminate(Terminator::Branch(default_target));
++            return;
++        }
++        let index = self.enum_index(v);
++        let ways = self.join_shared_cases(&mut cases);
++        self.terminate(Terminator::Switch {
++            val: index,
++            default: default_target,
++            cases,
++        });
++        for (way, body) in ways {
++            self.set_block(way);
++            self.terminate(Terminator::Branch(body));
++        }
++    }
++
+     /// Gives the `cases` of a `switch` that share a body one block that goes to it, and
+     /// returns those blocks, each with its body, for the caller to end. A `phi` has one
+     /// entry for each block before it, and a body with a label has `phi`s: a
+@@ -1037,26 +1053,72 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         ways
+     }
+ 
+-    /// The shape of a `switch` statement that the index of an enum value can
++    /// The indices of the constants of the enum `class` that pattern `p` names
++    /// (`E.a`, `a`, `E.a || E.b`; `None` for `null`), into `indices`; `None` when
++    /// it is any other pattern.
++    fn enum_pattern_indices(
++        &self,
++        ast: &ast::Ast,
++        p: PatternId,
++        class: ClassId,
++        indices: &mut Vec<Option<i64>>,
++    ) -> Option<()> {
++        let (constant_class, index) = match &ast.pattern(p).kind {
++            PatternKind::Parenthesized(x) => {
++                return self.enum_pattern_indices(ast, *x, class, indices);
++            }
++            PatternKind::Or(a, b) => {
++                self.enum_pattern_indices(ast, *a, class, indices)?;
++                return self.enum_pattern_indices(ast, *b, class, indices);
++            }
++            PatternKind::Constant(e) if matches!(ast.expr(*e).kind, ExprKind::Null) => {
++                indices.push(None);
++                return Some(());
++            }
++            // The parenthesized constant (`const (e)`) is read as a record by
++            // the parser: the general path knows that spelling.
++            PatternKind::Constant(e) if !matches!(ast.expr(*e).kind, ExprKind::Record { .. }) => {
++                super::enums::certified_enum_constant(self.ctx, self.unit_id, *e)?
++            }
++            _ => return None,
++        };
++        if constant_class != class {
++            return None;
++        }
++        indices.push(Some(i64::try_from(index).ok()?));
++        Some(())
++    }
++
++    /// Pattern `p` is the bare wildcard `_`, which matches every value.
++    fn is_wildcard(&self, ast: &ast::Ast, p: PatternId) -> bool {
++        match &ast.pattern(p).kind {
++            PatternKind::Wildcard { ty } => ty.is_none(),
++            PatternKind::Variable { ty: None, name, .. } => self.ctx.symbol_name(name.sym) == "_",
++            _ => false,
++        }
++    }
++
++    /// The shape of a `switch` that the index of an enum value can
+     /// drive ([`EnumSwitchPlan`]): the value is statically a certified enum
+-    /// (`enums::enum_identity_operator`: its `==` is identity) and every case
+-    /// is a direct constant of that same enum, without a guard — except a
+-    /// `default`, which must be the last clause so that its position in the
++    /// (`enums::enum_identity_operator`: its `==` is identity) and every clause
++    /// (its pattern, and whether it has a guard) names direct constants of that
++    /// same enum, without a guard — except a
++    /// `default` or `_`, which must be the last clause so that its position in the
+     /// sequential matching does not matter. A repeated constant keeps its
+-    /// first case, as the sequential tests would. Under ARC, in a program that
+-    /// can be reloaded (`Context::reloadable`), and with
+-    /// `DARTFORGE_NO_ENUM_PATTERN_IDENTITY=1`, the general path.
++    /// first case, as the sequential tests would. In a closed program, cases
++    /// that name every constant leave no other value: the last of them needs no
++    /// test, and nothing is left to reject. A program that can be reloaded
++    /// compares identities ([`Context::reloadable`]), and so does a `switch` with
++    /// `DARTFORGE_NO_ENUM_PATTERN_IDENTITY=1`: the general path.
++    ///
++    /// [`Context::reloadable`]: crate::context::Context::reloadable
+     fn enum_switch_plan(
+         &mut self,
+         ast: &ast::Ast,
+         value: ExprId,
+-        cases: &[ast::SwitchCase],
++        cases: &[(Option<PatternId>, bool)],
+     ) -> Option<EnumSwitchPlan> {
+-        if cases.is_empty()
+-            || self.ctx.arc_memory
+-            || !self.ctx.enum_pattern_identity_enabled
+-            || self.ctx.reloadable
+-        {
++        if cases.is_empty() || !self.ctx.enum_pattern_identity_enabled || self.ctx.reloadable {
+             return None;
+         }
+         let dartforge_types::table::Type::Interface {
+@@ -1066,43 +1128,49 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             return None;
+         };
+         let (class, nullable) = (*class, *nullable);
+-        if !super::enums::enum_identity_operator(self.ctx, class) {
++        if !super::enums::enum_identity_operator(self.ctx, class)
++            || !super::enums::indices_are_positions(self.ctx, class)
++        {
+             return None;
+         }
+         let mut plan = EnumSwitchPlan {
+             cases: Vec::with_capacity(cases.len()),
+             default_case: None,
++            null_case: None,
+             nullable,
+         };
+-        for (i, c) in cases.iter().enumerate() {
+-            if c.guard.is_some() {
++        let mut named = std::collections::HashSet::new();
++        for (i, &(pattern, guarded)) in cases.iter().enumerate() {
++            if guarded {
+                 return None;
+             }
+-            let Some(p) = c.pattern else {
++            let Some(p) = pattern.filter(|&p| !self.is_wildcard(ast, p)) else {
+                 if i + 1 != cases.len() {
+                     return None;
+                 }
+                 plan.default_case = Some(i);
+                 continue;
+             };
+-            let PatternKind::Constant(e) = &ast.pattern(p).kind else {
+-                return None;
+-            };
+-            // The parenthesized constant (`const (e)`) is read as a record by
+-            // the parser: the general path knows that spelling.
+-            if matches!(ast.expr(*e).kind, ExprKind::Record { .. }) {
+-                return None;
+-            }
+-            let (constant_class, index) =
+-                super::enums::certified_enum_constant(self.ctx, self.unit_id, *e)?;
+-            if constant_class != class {
+-                return None;
+-            }
+-            let index = i64::try_from(index).ok()?;
+-            if !plan.cases.iter().any(|(k, _)| *k == index) {
+-                plan.cases.push((index, i));
++            let mut indices = Vec::new();
++            self.enum_pattern_indices(ast, p, class, &mut indices)?;
++            for index in indices {
++                match index {
++                    None => {
++                        plan.null_case.get_or_insert(i);
++                    }
++                    Some(index) if named.insert(index) => plan.cases.push((index, i)),
++                    Some(_) => {}
++                }
+             }
+         }
++        let every_constant = plan.cases.len() == self.ctx.program.class(class).enum_constants.len();
++        if plan.default_case.is_none()
++            && self.ctx.closed_program
++            && every_constant
++            && (!nullable || plan.null_case.is_some())
++        {
++            plan.default_case = plan.cases.last().map(|&(_, i)| i);
++        }
+         Some(plan)
+     }
+ 
+@@ -1120,6 +1188,28 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         let ty = self.expression_repr(expr_id).unwrap_or(Type::Ref);
+         let join = self.new_block();
+         let mut entries = Vec::new();
++        let clauses: Vec<_> = (cases.iter())
++            .map(|c| (Some(c.pattern), c.guard.is_some()))
++            .collect();
++        if let Some(plan) = self.enum_switch_plan(ast, value, &clauses) {
++            let bodies: Vec<BlockId> = cases.iter().map(|_| self.new_block()).collect();
++            let miss = match plan.default_case {
++                Some(i) => bodies[i],
++                None => self.new_block(),
++            };
++            self.emit_enum_switch(&plan, v, &bodies, miss);
++            for (c, &body) in cases.iter().zip(&bodies) {
++                self.set_block(body);
++                self.open_scope();
++                self.switch_case_value(ast, c.body, ty, join, &mut entries);
++                self.close_scope();
++            }
++            if plan.default_case.is_none() {
++                self.set_block(miss);
++                self.throw_no_matching_case();
++            }
++            return self.join_switch_expression(ty, join, entries);
++        }
+         let (v, outer) = self.open_match(v, value);
+         for c in cases.iter() {
+             let next_item = self.new_block();
+@@ -1137,22 +1227,42 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 let ok = self.lower_expr(ast, g);
+                 self.require(ok, next_item);
+             }
+-            let r = self.lower_expr(ast, c.body);
+-            if !self.is_terminated() {
+-                let r = if matches!(self.operand_type(&r), Type::Void) {
+-                    Operand::Constant(Constant::Null)
+-                } else {
+-                    self.coerce(r, ty)
+-                };
+-                if !self.is_terminated() {
+-                    entries.push((self.current_block, r));
+-                    self.terminate(Terminator::Branch(join));
+-                }
+-            }
++            self.switch_case_value(ast, c.body, ty, join, &mut entries);
+             self.close_scope();
+             self.set_block(next_item);
+         }
+         self.close_match(outer);
++        self.throw_no_matching_case();
++        self.join_switch_expression(ty, join, entries)
++    }
++
++    /// The value of the case of a `switch` expression with this `body`, which goes to
++    /// `join` in representation `ty`. The scope of the case is the innermost one.
++    fn switch_case_value(
++        &mut self,
++        ast: &ast::Ast,
++        body: ExprId,
++        ty: Type,
++        join: BlockId,
++        entries: &mut Vec<(BlockId, Operand)>,
++    ) {
++        let r = self.lower_expr(ast, body);
++        if self.is_terminated() {
++            return;
++        }
++        let r = if matches!(self.operand_type(&r), Type::Void) {
++            Operand::Constant(Constant::Null)
++        } else {
++            self.coerce(r, ty)
++        };
++        if !self.is_terminated() {
++            entries.push((self.current_block, r));
++            self.terminate(Terminator::Branch(join));
++        }
++    }
++
++    /// The current block, where no case of a `switch` expression matched, throws.
++    fn throw_no_matching_case(&mut self) {
+         let msg = self.emit(
+             Instruction::Const(Constant::String(
+                 "switch sem caso correspondente".to_string(),
+@@ -1162,6 +1272,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         let e = self.new_runtime_error("dartforge_state_error_new", vec![(msg, Type::Ref)]);
+         self.emit_throw_op(e);
+         self.terminate(Terminator::Unreachable);
++    }
++
++    /// The value of a `switch` expression whose cases went to `join` with `entries`.
++    fn join_switch_expression(
++        &mut self,
++        ty: Type,
++        join: BlockId,
++        entries: Vec<(BlockId, Operand)>,
++    ) -> Operand {
+         self.set_block(join);
+         if entries.is_empty() {
+             return Self::zero_value(ty);
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index afe024455..231ec4393 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -177,6 +177,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N291 `throw` de um objeto que só implementa `Error` | feito | Resultado errado sem aviso: o rastro era gravado por cima do primeiro campo de um objeto cuja classe implementa `Error` sem estendê-la, porque o runtime a achava pelo nome e pelo subtipo. Um campo `int` passava a mostrar um número enorme, e o `index` do primeiro valor de um enum mudava. Uma classe do programa chamada `Error` ou `_StackTrace` também era confundida, e `completeError(erro, rastro)` não guardava o rastro no erro. Agora o compilador diz ao runtime quais classes têm o campo. Casos 1054 e 1055. Issue #317. |
+ | N278 o `on` de um mixin é um supertipo dele | feito | Resultado errado sem aviso: com `mixin M on A` e `class C implements M`, `c is A`, `as A`, `on A catch` e os testes que usam a tabela de classes davam falso. Caso 1018. Issue #294. |
+ | N292 supertipos de um objeto vivo depois de uma recarga | feito | Resultado errado sem aviso, na recarga: a classe guardava os supertipos do texto antigo e somava os do novo, e assim `is`, `as`, `catch`, `whereType`, `add` numa lista e os testes com `T` continuavam a aceitar um objeto cuja classe deixou de implementar `A`, e não viam uma interface nova com outros argumentos. Agora a publicação troca os supertipos de cada classe do texto novo; os de uma classe que saiu do programa seguem as superclasses dela, com os argumentos que o objeto já tinha. O executável não muda. Falta (N372, #500): o objeto vivo de uma classe que continua, quando a edição muda os argumentos da superclasse. Testes `cli_the_supertypes_of_a_live_object_follow_the_edit`, `cli_the_supertypes_of_a_removed_class_follow_its_superclasses` e `cli_the_type_arguments_of_a_removed_class_follow_its_superclasses`. Issue #318. |
++| N202 `switch` em enum pelo índice | feito | Um `switch` de expressão com o nome solto das constantes (`add => …`, dentro do enum) chamava o `==` de cada caso, e um `switch` completo guardava um erro que nunca acontece. Agora escolhe pelo índice, também no ARC, e um programa otimizado não testa o último caso. `E.values` é lido no lugar. Caso 897. Issue #169. |
+ | N188 tipo genérico sem argumentos dentro de um tipo | feito | Resultado errado sem aviso: `Box`, com `class Box<T extends num>`, valia `Box<dynamic>` dentro de um tipo de função, e um tipo de extensão sem argumentos em `is`, `as` e padrões também, em vez de usar o limite do parâmetro. Caso: `corpus/js` 840. |
+ | N190 tipo padrão de um limite em posição de parâmetro | feito | Resultado errado: com `class C<T extends void Function(T)>`, `C` valia `C<(dynamic) => void>`; o certo é `C<(Never) => void>`. A chamada dinâmica de função genérica sem argumentos de tipo usa o mesmo tipo padrão e confere o limite, com `TypeError`. Caso: `corpus/js` 841. |
+ | N257 tipo padrão num método de extensão guardado como valor | feito | Resultado errado sem aviso no executável e no JIT: com `void list<Y extends List<Z>>()` em `extension type T<Z>`, a chamada dinâmica de `T<int>(0).list` sem argumentos de tipo passava `List<int>`. O tipo padrão é o da declaração, em que `Z` vale `dynamic`: `List<dynamic>`, e `TypeError` quando o limite não o aceita. O mesmo nas extensões. Caso: `corpus/js` 964. |

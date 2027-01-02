@@ -1,0 +1,56 @@
+diff --git a/crates/types/src/override_checks.rs b/crates/types/src/override_checks.rs
+index a1cf470b..15397331 100644
+--- a/crates/types/src/override_checks.rs
++++ b/crates/types/src/override_checks.rs
+@@ -1302,12 +1302,10 @@ fn before_skipping_comments<'s>(
+     let mut end = pos;
+     loop {
+         let trimmed = source[..end].trim_end();
+-        match comments.all().iter().find(|c| {
+-            c.end <= end
+-                && source[c.end..end].trim().is_empty()
+-                && c.end > 0
+-                && c.start < trimmed.len()
+-        }) {
++        // They are in order: only the last one before `end` can touch it.
++        let before = comments.all().partition_point(|c| c.end <= end);
++        let last = comments.all()[..before].last();
++        match last.filter(|c| source[c.end..end].trim().is_empty() && c.start < trimmed.len()) {
+             Some(c) => end = c.start,
+             None => return trimmed,
+         }
+@@ -1534,6 +1532,9 @@ pub fn abstract_members(
+     };
+     let mut output = Vec::new();
+     let nsm = interner.lookup("noSuchMethod");
++    // The comments of the unit of the last class: the classes come by unit, and
++    // one scan of the unit per class is quadratic in a large file.
++    let mut scanned: Option<(UnitId, dartforge_frontend::comments::Comments)> = None;
+     for &cid in classes {
+         let cls = program.class(cid);
+         cx.library = cls.library;
+@@ -1552,15 +1553,19 @@ pub fn abstract_members(
+         // An `augment` member, or a method whose name comes after `.` (a
+         // constructor with the wrong class name): the parser's recovery
+         // differs from the analyzer's and the class is undecided.
+-        let mut comments: Option<dartforge_frontend::comments::Comments> = None;
++        if scanned.as_ref().is_some_and(|(unit, _)| *unit != decl.unit) {
++            scanned = None;
++        }
+         let recovered = members.iter().any(|&m| {
+             let mem = ast_.member(m);
+             mem.augment
+                 || matches!(&mem.kind, MemberKind::Method(f)
+-                    if ast_.function(*f).name.is_some_and(|n| {
+-                        let cs = comments.get_or_insert_with(|| dartforge_frontend::comments::Comments::scan(source));
+-                        before_skipping_comments(source, cs, n.span.start).ends_with('.')
+-                    }))
++                if ast_.function(*f).name.is_some_and(|n| {
++                    let (_, cs) = scanned.get_or_insert_with(|| {
++                        (decl.unit, dartforge_frontend::comments::Comments::scan(source))
++                    });
++                    before_skipping_comments(source, cs, n.span.start).ends_with('.')
++                }))
+         });
+         // The word `augment` at the start of a member, without the experiment,
+         // is read differently by the analyzer's parser.

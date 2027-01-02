@@ -1,0 +1,2 @@
+cd /Volumes/ssd_dock/MyRustProjects/dartforge/target/tmp-lang/fe125/lst/an
+for f in "$@"; do for v in 3.6.2 3.14.5; do echo "-- $f $v"; perl -e 'alarm 60; exec @ARGV' /Volumes/ssd_dock/tools/dart/$v/dart-sdk/bin/dart analyze --format=machine $f.dart 2>/dev/null | cut -d'|' -f2,3,5,6,7; S=/Volumes/ssd_dock/tools/dart/$v/dart-sdk; echo "   ours"; DART_SDK=$S DARTFORGE_DART_SDK=$S DARTFORGE_SDK_LIB=$S/lib perl -e 'alarm 60; exec @ARGV' ../../../../tmp-main/bin/2aa68f4ab/dartforge analyze --format=machine $f.dart 2>&1 | cut -d'|' -f2,3,5,6,7; done; done

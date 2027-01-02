@@ -1,0 +1,32 @@
+diff --git a/crates/emit_js/src/lib.rs b/crates/emit_js/src/lib.rs
+index 4601951392682b2f2c6d574c32db8dd8cc61a5f6..d6265d19a0b7da8d1511ba288fa2b5a52bbf1192 100644
+--- a/crates/emit_js/src/lib.rs
++++ b/crates/emit_js/src/lib.rs
+@@ -1656,6 +1656,11 @@ dart._lateTearoff = function _lateTearoff(context, immediateMethodTargetOrLabel,
+             "    return this.root;\n  }\n};\ndart.addRtiResources(html$.FileSystem,",
+             "    let value = this.root;\n    if (value != null) dart._nativeClassByTag(value);\n    return value;\n  }\n};\ndart.addRtiResources(html$.FileSystem,",
+         ),
++        // The same in the text of 3.14.
++        (
++            "    return this.root;\n  }\n};\ndart.lazyFn(html.FileSystem[",
++            "    let value = this.root;\n    if (value != null) dart._nativeClassByTag(value);\n    return value;\n  }\n};\ndart.lazyFn(html.FileSystem[",
++        ),
+         (
+             "          if (classRef == null) classRef = _interceptors.LegacyJavaScriptObject;",
+             "          if (classRef == null) classRef = dart._nativeClassByTag(obj);\n          if (classRef == null) classRef = _interceptors.LegacyJavaScriptObject;",
+@@ -1938,6 +1943,7 @@ mod dart_sdk_js_tests {
+                 "originalFn._boundName === otherFn._boundName",
+                 "let boundName = this._boundName;",
+                 "[_as](value$);\n    let map = this[_map];",
++                "dart.lazyFn(html.FileSystem[",
+                 "return T$.LegacyJavaScriptObject()",
+                 "args, named, f._boundName || f.name);",
+                 "object.then(T$.dynamic(), ",
+@@ -1955,6 +1961,7 @@ mod dart_sdk_js_tests {
+             &super::dart_sdk_js_at(&super::dart_sdk_js_name(std::path::Path::new(&lib))),
+             &[
+                 "[_as](value);\n    let map = this[_map$];",
++                "dart.addRtiResources(html$.FileSystem,",
+                 "        return dart_rti._Universe",
+                 "args, named, f.name);",
+                 "object.then(dart_rti._Universe.eval(",

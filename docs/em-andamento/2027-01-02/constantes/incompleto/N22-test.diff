@@ -1,0 +1,37 @@
+diff --git a/corpus/native/1046_byte_data_accesses.dart b/corpus/native/1046_byte_data_accesses.dart
+index 67eced33..4010d20e 100644
+--- a/corpus/native/1046_byte_data_accesses.dart
++++ b/corpus/native/1046_byte_data_accesses.dart
+@@ -2,6 +2,19 @@
+ // the limits of the data, in views and in unmodifiable views.
+ import 'dart:typed_data';
+ 
++/// An extension member whose name looks like one of ByteData.
++extension on ByteData {
++  int getUint8Clamped(int i) => 1000 + getUint8(i);
++  void setUint8Clamped(int i, int v) => setUint8(i, v.clamp(0, 255));
++}
++
++/// Its own members hide those of ByteData.
++extension type Record(ByteData data) implements ByteData {
++  int get lengthInBytes => data.lengthInBytes ~/ 4;
++  int getInt32(int i, [Endian order = Endian.little]) =>
++      -data.getInt32(i * 4, order);
++}
++
+ String attempt(Object? Function() f) {
+   try {
+     return '${f()}';
+@@ -128,6 +141,12 @@ Future<void> main() async {
+ 
+   print('${total(filled(16))} ${total(ByteData(0))} ${attempt(() => total(ByteData(5)))} '
+       '${attempt(() => ByteData(2).getInt32(0))}');
++  w.setUint8Clamped(3, 300);
++  print('${w.getUint8Clamped(3)} ${w.getUint8(3)}');
++  final record = Record(filled(8));
++  print('${record.lengthInBytes} ${record.data.lengthInBytes} '
++      '${record.getInt32(1)} ${record.data.getInt32(4, Endian.little)} '
++      '${record.getInt16(0)} ${attempt(() => record.getInt32(2))}');
+   final f = ByteData(16)
+     ..setFloat64(0, 1.25)
+     ..setFloat64(8, 2.5);

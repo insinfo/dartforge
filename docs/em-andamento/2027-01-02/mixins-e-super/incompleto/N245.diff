@@ -1,0 +1,208 @@
+diff --git a/corpus/native/954_patterns_over_values_promoted_to_numbers.dart b/corpus/native/954_patterns_over_values_promoted_to_numbers.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..2a1e8f13302e2c421cb5e432fcf6f09acbcccc86
+--- /dev/null
++++ b/corpus/native/954_patterns_over_values_promoted_to_numbers.dart
+@@ -0,0 +1,140 @@
++// N245: in `case int v && > 5` over an `Object?` the value of `> 5` is an `int`,
++// and it is compared without its box. Only what the left side proved counts: a
++// `||`, a constant or a wildcard without a type promotes nothing.
++import 'dart:typed_data';
++
++String asInt(Object? o) => switch (o) {
++      int v && > 5 && < 100 => 'between $v',
++      int _ && >= 9223372036854775807 => 'largest',
++      int _ && <= -9223372036854775807 => 'smallest',
++      int() && == 3 => 'three',
++      int v && (4 || 5) => 'four or five $v',
++      int v && != 0 => 'other $v',
++      int _ => 'zero',
++      _ => 'no int',
++    };
++
++String asDouble(Object? o) => switch (o) {
++      double v && > 5.5 => 'above $v',
++      double _ && < -1 => 'below',
++      double v && 0.0 => 'zero $v',
++      double v && == 2 => 'two $v',
++      double v && != 3.5 => 'not 3.5: $v',
++      double _ => '3.5',
++      _ => 'no double',
++    };
++
++String mixed(Object? o) => switch (o) {
++      int _ && > 9007199254740992.0 => 'int above 2^53',
++      int _ && == 9007199254740992.0 => 'int 2^53',
++      double _ && > 9007199254740993 => 'double above 2^53',
++      double _ && == 9007199254740992 => 'double 2^53',
++      int _ && < double.infinity && > double.nan => 'never',
++      int _ && > double.negativeInfinity => 'some int',
++      double _ && > double.negativeInfinity => 'some double',
++      _ => 'other',
++    };
++
++String eitherSide(num? n) => switch (n) {
++      (int _ || double _) && == 6 => 'six',
++      num _ && > 5 => 'big',
++      _? && < 0 => 'negative',
++      final v? && == 0 => 'zero ${1 / v}',
++      null => 'null',
++      _ => 'small',
++    };
++
++String generic<T>(T value) => switch (value) {
++      int v && > 5 => 'int $v',
++      double v && > 5 => 'double $v',
++      String v && 'x' => 'text $v',
++      _ => 'other',
++    };
++
++String later(Object? o) {
++  if (o is int) {
++    switch (o) {
++      case > 5:
++        return 'int > 5';
++      case 5 when o.isOdd:
++        return 'five';
++    }
++  }
++  if (o case double _? && final v && (> 1.0 || < -1.0)) return 'double $v';
++  return 'rest';
++}
++
++class Weird implements Comparable<Object> {
++  final List<String> log;
++  Weird(this.log);
++  bool operator >(Object other) { log.add('> $other'); return true; }
++  bool operator <(Object other) { log.add('< $other'); return false; }
++  @override
++  bool operator ==(Object other) { log.add('== $other'); return other is int; }
++  @override
++  int get hashCode => 1;
++  @override
++  int compareTo(Object other) => 0;
++  @override
++  String toString() => 'Weird';
++}
++
++// The operators of the class still run, once for each pattern.
++String ofClass(Object? o) => switch (o) {
++      Weird _ && < 3 => 'less',
++      Weird _ && == 'a' => 'equal',
++      Weird _ && > 4 => 'greater',
++      _ => 'other',
++    };
++
++String ofDynamic(dynamic d) => switch (d) {
++      int _ && > 5 => 'int',
++      < 3 => 'less',
++      _ => 'other',
++    };
++
++extension type Meters(int value) {
++  bool operator >(int other) => value > other * 1000;
++}
++String ofMeters(Object? o) => switch (o) { Meters _ && > 5 => 'far', int _ && > 5 => 'near', _ => 'here' };
++
++// Loops whose body only compares, over lists of objects.
++int count(List<Object?> xs) {
++  var s = 0;
++  for (var i = 0; i < xs.length; i++) {
++    switch (xs[i]) {
++      case int v && > 5 && < 90:
++        s += v;
++      case double _ && > 5.5:
++        s += 1000;
++      case null || 3 || 'x':
++        s += 1;
++    }
++  }
++  return s;
++}
++
++void main() {
++  final values = <Object?>[
++    null, 0, 3, 4, 5, 6, 99, 100, -1, 9223372036854775807, -9223372036854775807, -9223372036854775807 - 1,
++    9007199254740991, 9007199254740992, 4611686018427387904, //
++    0.0, -0.0, 2.0, 3.5, 5.5, 5.6, -1.5, 9007199254740992.0, 9007199254740994.0, 1e300,
++    double.infinity, double.negativeInfinity, double.nan, 'x', 'text', true, [1],
++  ];
++  for (final v in values) {
++    print('$v: ${asInt(v)}; ${asDouble(v)}; ${mixed(v)}; ${generic<Object?>(v)}; ${later(v)}; ${ofMeters(v)}');
++    if (v is num?) print('  ${eitherSide(v)}; ${generic(v)}');
++    if (v is num) print('  ${ofDynamic(v)}');
++  }
++  print([generic<int>(6), generic<num>(6.5), generic<Comparable<Object>>('x')]);
++  final log = <String>[];
++  print([ofClass(Weird(log)), ofDynamic(Weird(log)), asInt(Weird(log)), eitherSide(7), log]);
++  try {
++    print(ofDynamic('text'));
++  } on NoSuchMethodError {
++    print('no operator');
++  }
++  print(count(values));
++  print(count([for (var i = 0; i < 1000; i++) i % 3 == 0 ? i % 100 : (i % 3 == 1 ? i / 10 : 'x')]));
++  print(count(Int64List.fromList([1, 6, 7, 95])));
++}
+diff --git a/crates/emit_native/src/lower/patterns.rs b/crates/emit_native/src/lower/patterns.rs
+index 6cdacd47d6e3d7eec033f093f45700fcf997f3f6..5098c7233abba71847d73b412661dab6ba0dd801 100644
+--- a/crates/emit_native/src/lower/patterns.rs
++++ b/crates/emit_native/src/lower/patterns.rs
+@@ -143,6 +143,25 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         self.operate(BinaryOp::Eq, a, b, false, span)
+     }
+ 
++    /// The value that pattern `p` compares with the number `other`, out of its box
++    /// when an earlier pattern made it an `int` or a `double`: in
++    /// `case int v && > 5` over an `Object`, the value of `> 5` is an `int`.
++    fn promoted_number(&mut self, p: PatternId, value: Operand, other: &Operand) -> Operand {
++        if self.operand_type(&value) != Type::Ref
++            || !Self::is_numeric_scalar(self.operand_type(other))
++        {
++            return value;
++        }
++        let of = self.matched_type(p);
++        if of == Some(self.ctx.core.int) {
++            self.coerce(value, Type::I64)
++        } else if of == Some(self.ctx.core.double) {
++            self.coerce(value, Type::F64)
++        } else {
++            value
++        }
++    }
++
+     /// Matching a value against `p` runs no code of the program, and neither
+     /// does a read of the variables it binds, which go into `inner` (the
+     /// variables whose scope is open, as in `statement_without_calls`).
+@@ -432,7 +451,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                         let step =
+                             self.comparison_step(BinaryOp::Eq, |b| b.value_key(ast, *e), of, true);
+                         let key = self.match_path(key, step);
+-                        self.read_once(key, |b| b.constant_equality(c, of, val_ref, span))
++                        self.read_once(key, |b| {
++                            let val_ref = b.promoted_number(p, val_ref, &c);
++                            b.constant_equality(c, of, val_ref, span)
++                        })
+                     }
+                 };
+                 self.require(ok, failure);
+@@ -470,6 +492,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                         }
+                         return b.to_bool(ok);
+                     }
++                    let val_ref = b.promoted_number(p, val_ref, &c);
+                     // Two numbers as scalars are compared in place, without a box.
+                     let scalars = [&val_ref, &c]
+                         .into_iter()
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index 29b347968f1e73638af3d00b9dc8cd5f9a279c69..925d79446958e53cf249f65d0b9308705987b7b1 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -132,6 +132,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N235 laço com um `case` que não chama nada do programa | feito | Desempenho: a N232 tirou da versão provada do laço todo `if` com `case`. Sobre um valor `int`, `double` ou `bool`, um padrão de constante do núcleo, de relação, de variável ou de tipo não chama código do programa, e a prova volta a aceitá-lo, com as variáveis do padrão e o `when` na mesma conta. Continuam recusados o `==` de uma constante de classe do programa, o operador de uma extensão, os *getters* de um padrão de objeto e qualquer valor que não seja desses três tipos. Caso: `corpus/native` 948; teste `a_loop_is_proved_by_what_its_names_resolve_to`. |
+ | N236 laço com um `switch` no corpo | feito | Desempenho: a prova de que o corpo do laço contado não chama nada recusava todo `switch`, e cada acesso à lista lia de novo o comprimento, a classe e a forma. A prova segue agora o `switch`, comando e expressão, com as variáveis e o `when` de cada caso. Um padrão de constante chama o `==` da constante: as do núcleo e as de enum são aceitas sobre qualquer valor; uma relação continua pedindo um número. Números que podem ser nulos também são aceitos. Constantes `int` já eram comparadas no lugar, e o LLVM faz a tabela. Caso: `corpus/native` 950; teste `a_loop_is_proved_by_what_its_names_resolve_to`. |
+ | N237 `case` com texto constante | feito | Desempenho: `case 'texto'` ia pelo `==` geral de dois objetos. Usa agora a comparação da expressão `s == 'texto'`: identidade, comprimento, hash e só então as unidades, lidas de oito em oito bytes. Um laço sobre uma lista de textos cujo corpo só os compara entra na versão rápida. Caso: `corpus/native` 951. |
++| N245 padrão sobre valor promovido a número | feito | Desempenho: em `case int v && > 5` sobre um `Object?`, o valor de `> 5` já é um `int`, mas continuava na caixa, e o operador era achado por despacho dinâmico. O valor sai agora da caixa quando o tipo casado do padrão, que a inferência registra com a promoção, é `int` ou `double` e o outro lado é um número. Um `||`, uma constante ou um padrão sem tipo não promove nada, e o operador de uma classe do programa continua a ser chamado. Caso: `corpus/native` 954. |
+ | N183 atribuição a setter estático de extensão | feito | Queda em programa válido: em `E.x = v`, com `x` setter estático da extensão `E`, o valor ia ao setter sem a conversão para o tipo do parâmetro, e `E.x += 1` era recusado (`read without a static getter`). A atribuição usa agora o mesmo caminho da feita sem o nome da extensão. Caso: `corpus/js` 822. |
+ | N184 `+` com texto à direita | feito | Queda em programa válido: `a + 'x'` com `a` do tipo `dynamic`, ou de uma classe com o seu `operator +`, era tratado como junção de textos pelo tipo do lado direito, e o programa abortava em `dartforge_string_concat`. Decide o tipo da esquerda. Um valor conhecido lido como `dynamic` (`(1 as dynamic) + 'x'`) também ia ao operador sem a conferência do argumento. Casos: `corpus/native` 324 e 823. |
+ | N185 `for` com padrão tinha uma só variável | feito | Resultado errado sem aviso: em `for (var (i, n) = (0, 3); i < n; i++)`, a closure criada no corpo via a variável da última volta, no comando e em literais de coleção. Cada volta ganha as suas variáveis, como no `for` comum. Caso: `corpus/js` 824. |

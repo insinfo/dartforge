@@ -1,0 +1,234 @@
+diff --git a/corpus/native/1044_typed_data_access_out_of_range.dart b/corpus/native/1044_typed_data_access_out_of_range.dart
+new file mode 100644
+index 00000000..199b71e0
+--- /dev/null
++++ b/corpus/native/1044_typed_data_access_out_of_range.dart
+@@ -0,0 +1,126 @@
++// An access to a list of dart:typed_data outside its bounds, or a write to an
++// unmodifiable view, throws the error of the library; the code after it, the
++// handler and `finally` see the same values as before the access.
++import 'dart:typed_data';
++
++String attempt(Object? Function() f) {
++  try {
++    return 'value ${f()}';
++  } on RangeError catch (e) {
++    return 'RangeError ${e.invalidValue}';
++  } catch (e) {
++    return '${e.runtimeType}';
++  }
++}
++
++int readByte(Uint8List xs, int i) => xs[i];
++void writeByte(Uint8List xs, int i, int v) => xs[i] = v;
++double readDouble(Float64List xs, int i) => xs[i];
++void writeDouble(Float64List xs, int i, double v) => xs[i] = v;
++double readVector(Float32x4List xs, int i) => xs[i].x;
++void writeVector(Float32x4List xs, int i, Float32x4 v) => xs[i] = v;
++int readAny(List<int> xs, dynamic i) => xs[i];
++
++int sumUntilItThrows(Uint8List xs, int count, List<int> seen) {
++  var sum = 0;
++  for (var i = 0; i < count; i++) {
++    sum += xs[i];
++    seen.add(sum);
++  }
++  return sum;
++}
++
++int fillUntilItThrows(Int32List xs, int count) {
++  var written = 0;
++  try {
++    for (var i = 0; i < count; i++) {
++      xs[i] = i * 3;
++      written++;
++    }
++  } finally {
++    written += 100;
++    xs[0] = written;
++  }
++  return written;
++}
++
++int again(Uint8List xs, int i) {
++  try {
++    return xs[i];
++  } on RangeError {
++    return xs[0] + 1000;
++  }
++}
++
++Future<int> between(Uint8List xs, int i) async {
++  var sum = await Future.value(xs[0]);
++  sum += xs[i];
++  return sum + await Future.value(xs[1]);
++}
++
++class Block {
++  final Uint32List words = Uint32List(4);
++  int sum = 0;
++
++  void mix(Uint8List bytes, int count) {
++    for (var i = 0; i < count; i++) {
++      words[i & 3] = words[(i + 1) & 3] + bytes[i];
++      sum ^= words[i & 3];
++    }
++  }
++}
++
++Future<void> main() async {
++  final bytes = Uint8List.fromList([1, 2, 3, 4]);
++  for (final i in [0, 3, 4, -1, 1 << 62, -1 << 63]) {
++    print('$i ${attempt(() => readByte(bytes, i))} '
++        '${attempt(() {
++      writeByte(bytes, i, 300);
++      return bytes;
++    })}');
++  }
++  print(attempt(() => readByte(Uint8List(0), 0)));
++  print(attempt(() => readByte(Uint8List.sublistView(bytes, 1, 3), 2)));
++  print(attempt(() => readByte(Uint8List.sublistView(bytes, 1, 3), 1)));
++
++  final locked = bytes.asUnmodifiableView();
++  print(attempt(() => readByte(locked, 1)));
++  print(attempt(() => readByte(locked, 9)));
++  print(attempt(() => writeByte(locked, 0, 1)));
++  print(attempt(() => writeByte(locked, 99, 1)));
++
++  final doubles = Float64List(2)..[1] = -0.0;
++  print('${attempt(() => readDouble(doubles, 1))} '
++      '${attempt(() => readDouble(doubles, 2))} '
++      '${attempt(() => writeDouble(doubles, -1, 2.5))} $doubles');
++
++  final vectors = Float32x4List(1)..[0] = Float32x4(1.5, 2, 3, 4);
++  print('${attempt(() => readVector(vectors, 0))} '
++      '${attempt(() => readVector(vectors, 1))} '
++      '${attempt(() => writeVector(vectors, 1, Float32x4.zero()))} '
++      '${vectors[0].w}');
++
++  print('${attempt(() => readAny(bytes, 1))} '
++      '${attempt(() => readAny(bytes, null))} '
++      '${attempt(() => readAny(bytes, 'x'))} '
++      '${attempt(() => readAny(bytes, 7))}');
++
++  final seen = <int>[];
++  print('${attempt(() => sumUntilItThrows(bytes, 6, seen))} $seen');
++  print('${attempt(() => sumUntilItThrows(Uint8List(0), 0, seen))}');
++  final ints = Int32List(3);
++  print('${attempt(() => fillUntilItThrows(ints, 3))} $ints');
++  print('${attempt(() => fillUntilItThrows(ints, 5))} $ints');
++  print('${again(bytes, 1)} ${again(bytes, 12)}');
++
++  print(await between(bytes, 2));
++  try {
++    print(await between(bytes, 20));
++  } on RangeError catch (e) {
++    print('RangeError ${e.invalidValue}');
++  }
++
++  final block = Block()..mix(bytes, 4);
++  print('${block.words} ${block.sum}');
++  print('${attempt(() => block.mix(bytes, 9))} ${block.words} ${block.sum}');
++}
+diff --git a/crates/emit_native/src/lower/typed_items.rs b/crates/emit_native/src/lower/typed_items.rs
+index d6aa6560..ab7db9f1 100644
+--- a/crates/emit_native/src/lower/typed_items.rs
++++ b/crates/emit_native/src/lower/typed_items.rs
+@@ -134,6 +134,15 @@ pub enum Indexable {
+     },
+ }
+ 
++impl Indexable {
++    /// Outside the direct path, an access only throws: the length read from a
++    /// `dart:typed_data` list is exact, and 0 for a write to an unmodifiable
++    /// view. On WebAssembly the list may be the JavaScript one, of length 0.
++    fn only_throws(self) -> bool {
++        matches!(self, Indexable::Typed(_) | Indexable::Simd { .. }) && !crate::target::is_wasm()
++    }
++}
++
+ /// A numeric typed list: the element type in the runtime (`TIPO_*` of
+ /// `runtime/src/typed_data.rs`) and the C type of the element.
+ #[derive(Debug, Clone, Copy)]
+@@ -540,9 +549,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+ 
+         self.set_block(slow_block);
+         let s = slow(self);
+-        let s = self.coerce(s, repr);
+-        let slow_end = self.current_block;
++        // A path that only throws has no value to convert.
+         let slow_arrives = !self.is_terminated();
++        let s = if slow_arrives {
++            self.coerce(s, repr)
++        } else {
++            s
++        };
++        let slow_end = self.current_block;
+         if slow_arrives {
+             self.terminate(Terminator::Branch(join));
+         }
+@@ -561,6 +575,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         }
+     }
+ 
++    /// `recv.member(args)` that only throws: the call as usual, and nothing
++    /// after it, so that the loop around the access has no way back from a call.
++    pub(super) fn throw_member(&mut self, recv: &Operand, member: &str, args: Vec<Operand>) {
++        let args: Vec<super::members::Evaluated> = args.into_iter().map(|a| (None, a)).collect();
++        self.call_by_name_with_typed_receiver(
++            recv.clone(),
++            true,
++            super::sdk_source::AccessKind::Call,
++            member,
++            &args,
++        );
++        self.terminate(Terminator::Unreachable);
++    }
++
+     /// The address of the elements of a suitable typed list: what
+     /// `fast_length` read for the bounds test that guards this
+     /// access, or `@df.typed_data`.
+@@ -682,7 +710,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 )
+             }
+         };
++        let throws = ix.only_throws();
+         let mut slow = |s: &mut Self| {
++            if throws {
++                s.throw_member(&list2, "[]", vec![index2.clone()]);
++                return Operand::Constant(Constant::Null);
++            }
+             // `String.codeUnits` (the header and body bytes of `dart:_http`):
+             // the code unit read inline, before the dispatch.
+             if repr == Type::I64
+@@ -915,6 +948,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             }
+             Operand::Constant(Constant::Int(0))
+         };
++        let throws = ix.only_throws();
+         let mut slow = |s: &mut Self| {
+             // An unboxed SIMD vector is only boxed here, on the slow path.
+             let value = if s.operand_type(&value).is_vector() {
+@@ -922,6 +956,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             } else {
+                 value.clone()
+             };
++            if throws {
++                s.throw_member(&list2, "[]=", vec![index2.clone(), value]);
++                return Operand::Constant(Constant::Int(0));
++            }
+             s.call_by_name_with_typed_receiver(
+                 list2.clone(),
+                 true,
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index 7a411862..a93c74e4 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -131,6 +131,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N232 laço sobre uma lista que um `case` do corpo muda | feito | Resultado errado sem aviso e leitura fora da lista, no executável e no JIT: a prova de que o corpo do laço contado não chama nada (a da N228) olhava a condição e os ramos do `if`, mas não o padrão nem o `when`. Em `if (v case > 0 when f(v))` ou `if (v case int(g: > 0))`, `f` e o *getter* `g` podiam encurtar a lista, e o laço seguia com o comprimento antigo; a VM lança `RangeError`. Um `if` com `case` agora deixa o laço no caminho comum. As análises de laço dos emissores escrevem todos os campos do `if` e do `for`, para que um campo novo da árvore não passe por elas calado. Casos: `corpus/native` 944; teste `a_loop_is_proved_by_what_its_names_resolve_to`. |
+ | N234 número comparado por um padrão ia para uma caixa | feito | Desempenho: em `if (v case > 50)`, com `v` do tipo `int` ou `double`, o valor ia para uma caixa e o operador era achado por despacho dinâmico; o teste de tipo de `case int _` e de `case final double w` também usava a caixa. Com os dois lados sem caixa, o padrão compara agora no lugar, com a mesma conta da expressão `v > 50`, e o teste de tipo lê a representação. `num`, `int?`, `Object`, `dynamic` e um parâmetro de tipo continuam no caminho geral. Caso: `corpus/native` 949. |
+ | N235 laço com um `case` que não chama nada do programa | feito | Desempenho: a N232 tirou da versão provada do laço todo `if` com `case`. Sobre um valor `int`, `double` ou `bool`, um padrão de constante do núcleo, de relação, de variável ou de tipo não chama código do programa, e a prova volta a aceitá-lo, com as variáveis do padrão e o `when` na mesma conta. Continuam recusados o `==` de uma constante de classe do programa, o operador de uma extensão, os *getters* de um padrão de objeto e qualquer valor que não seja desses três tipos. Caso: `corpus/native` 948; teste `a_loop_is_proved_by_what_its_names_resolve_to`. |
++| N171 acesso fora dos limites numa lista de `dart:typed_data` | feito | Desempenho: `xs[i]` com o índice fora, e a escrita numa vista não modificável, só podem lançar, mas o código gerado voltava ao laço depois da chamada que lança. Por isso o LLVM relia da memória os campos e as listas a cada passo. Depois dessa chamada não há mais volta. O erro, o texto e a pilha são os de antes. No WebAssembly nada muda: a lista pode ser do JavaScript. Caso: `corpus/native` 1044. |
+ | N183 atribuição a setter estático de extensão | feito | Queda em programa válido: em `E.x = v`, com `x` setter estático da extensão `E`, o valor ia ao setter sem a conversão para o tipo do parâmetro, e `E.x += 1` era recusado (`read without a static getter`). A atribuição usa agora o mesmo caminho da feita sem o nome da extensão. Caso: `corpus/js` 822. |
+ | N184 `+` com texto à direita | feito | Queda em programa válido: `a + 'x'` com `a` do tipo `dynamic`, ou de uma classe com o seu `operator +`, era tratado como junção de textos pelo tipo do lado direito, e o programa abortava em `dartforge_string_concat`. Decide o tipo da esquerda. Um valor conhecido lido como `dynamic` (`(1 as dynamic) + 'x'`) também ia ao operador sem a conferência do argumento. Casos: `corpus/native` 324 e 823. |
+ | N185 `for` com padrão tinha uma só variável | feito | Resultado errado sem aviso: em `for (var (i, n) = (0, 3); i < n; i++)`, a closure criada no corpo via a variável da última volta, no comando e em literais de coleção. Cada volta ganha as suas variáveis, como no `for` comum. Caso: `corpus/js` 824. |

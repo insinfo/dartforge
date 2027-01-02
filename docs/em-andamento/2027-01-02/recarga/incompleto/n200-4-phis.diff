@@ -1,0 +1,149 @@
+diff --git a/crates/emit_native/src/optimize/mem2reg.rs b/crates/emit_native/src/optimize/mem2reg.rs
+index e19d351b7..66ee75f9c 100644
+--- a/crates/emit_native/src/optimize/mem2reg.rs
++++ b/crates/emit_native/src/optimize/mem2reg.rs
+@@ -253,35 +253,119 @@ pub fn promote(func: &mut Function) -> bool {
+     true
+ }
+ 
+-/// Removes the inserted `phi`s that nobody uses (other than themselves).
++/// Removes the inserted `phi`s whose value reaches nothing but other inserted ones. In a
++/// loop two of them may read each other: kept, a `Ref` would live until the loop ends.
+ fn prune_phis(func: &mut Function, inserted: &HashSet<ValueId>) {
+-    loop {
+-        let mut used_set: HashSet<ValueId> = HashSet::new();
+-        for b in &func.blocks {
+-            for (v, inst, _) in &b.instructions {
+-                operands(inst, &mut |o| {
+-                    if let Operand::Val(u) = o
+-                        && u != v
+-                    {
+-                        used_set.insert(*u);
+-                    }
+-                });
+-            }
+-            terminator_operands(&b.terminator, &mut |o| {
+-                if let Operand::Val(u) = o {
+-                    used_set.insert(*u);
++    // What each inserted `phi` reads of the others, and the ones that the rest reads.
++    let mut reads: HashMap<ValueId, Vec<ValueId>> = HashMap::new();
++    let mut used: HashSet<ValueId> = HashSet::new();
++    for b in &func.blocks {
++        for (v, inst, _) in &b.instructions {
++            operands(inst, &mut |o| match o {
++                Operand::Val(u) if !inserted.contains(u) => {}
++                Operand::Val(u) if inserted.contains(v) => reads.entry(*v).or_default().push(*u),
++                Operand::Val(u) => {
++                    used.insert(*u);
+                 }
++                Operand::Constant(_) => {}
+             });
+         }
+-        let mut removed_done = false;
+-        for b in &mut func.blocks {
+-            let before = b.instructions.len();
+-            b.instructions
+-                .retain(|(v, _, _)| !inserted.contains(v) || used_set.contains(v));
+-            removed_done |= b.instructions.len() != before;
+-        }
+-        if !removed_done {
+-            break;
++        terminator_operands(&b.terminator, &mut |o| {
++            if let Operand::Val(u) = o {
++                used.insert(*u);
++            }
++        });
++    }
++    let mut pending: Vec<ValueId> = used.iter().copied().collect();
++    while let Some(v) = pending.pop() {
++        for u in reads.remove(&v).unwrap_or_default() {
++            if used.insert(u) {
++                pending.push(u);
++            }
+         }
+     }
++    for b in &mut func.blocks {
++        b.instructions
++            .retain(|(v, _, _)| !inserted.contains(v) || used.contains(v));
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// `do { if (o) { final x = make(); if (o) use(x); } } while (o);`: no `phi` carries
++    /// `x` to the next iteration.
++    #[test]
++    fn local_of_one_branch_does_not_live_to_the_next_iteration() {
++        let val = |id: u32| Operand::Val(ValueId(id));
++        let call = |args: Vec<(Operand, Type)>, ret_ty: Type| Instruction::CallRuntime {
++            name: "x".into(),
++            args,
++            ret_ty,
++        };
++        let block = |id: u32, instructions: Vec<(u32, Instruction, Type)>, terminator| BasicBlock {
++            id: BlockId(id),
++            instructions: instructions
++                .into_iter()
++                .map(|(v, i, t)| (ValueId(v), i, t))
++                .collect(),
++            terminator,
++        };
++        let when = |then_block: u32, else_block: u32| Terminator::CondBranch {
++            cond: val(0),
++            then_block: BlockId(then_block),
++            else_block: BlockId(else_block),
++        };
++        let store = Instruction::Store {
++            ptr: val(1),
++            val: val(2),
++        };
++        let load = Instruction::Load {
++            ptr: val(1),
++            ty: Type::Ref,
++        };
++        let mut f = Function {
++            symbol: "f".into(),
++            name: "f".into(),
++            debug_info: None,
++            params: vec![(ValueId(0), "o".into(), Type::I1)],
++            return_ty: Type::Void,
++            blocks: vec![
++                block(
++                    0,
++                    vec![(1, Instruction::Alloca(Type::Ref), Type::Ptr)],
++                    Terminator::Branch(BlockId(1)),
++                ),
++                // A branch of each iteration goes around the local.
++                block(1, vec![], when(2, 4)),
++                block(
++                    2,
++                    vec![
++                        (2, call(vec![], Type::Ref), Type::Ref),
++                        (3, store, Type::Void),
++                    ],
++                    when(3, 4),
++                ),
++                block(
++                    3,
++                    vec![
++                        (4, load, Type::Ref),
++                        (5, call(vec![(val(4), Type::Ref)], Type::Void), Type::Void),
++                    ],
++                    Terminator::Branch(BlockId(4)),
++                ),
++                block(4, vec![], when(1, 5)),
++                block(5, vec![], Terminator::Return(None)),
++            ],
++        };
++        assert!(promote(&mut f));
++        let phis = f
++            .blocks
++            .iter()
++            .flat_map(|b| &b.instructions)
++            .filter(|(_, i, _)| matches!(i, Instruction::Phi { .. }))
++            .count();
++        assert_eq!(phis, 0, "{f:?}");
++    }
+ }

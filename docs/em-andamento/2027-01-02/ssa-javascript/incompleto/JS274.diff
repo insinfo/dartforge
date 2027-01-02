@@ -1,0 +1,997 @@
+diff --git a/corpus/js/1246_lists_generated_by_a_closure_written_in_the_call.dart b/corpus/js/1246_lists_generated_by_a_closure_written_in_the_call.dart
+new file mode 100644
+index 000000000..d47b667cd
+--- /dev/null
++++ b/corpus/js/1246_lists_generated_by_a_closure_written_in_the_call.dart
+@@ -0,0 +1,353 @@
++// `List.generate` with a closure written in the call: what runs and in which
++// order, what the closure reads, writes and captures, and the list that comes out.
++
++int mark(int x) {
++  print('mark $x');
++  return x;
++}
++
++T same<T>(T x) => x;
++
++String failure(Object? Function() f) {
++  try {
++    return 'no error: ${f()}';
++  } on ArgumentError {
++    return 'ArgumentError';
++  } on UnsupportedError {
++    return 'UnsupportedError';
++  } on StateError catch (e) {
++    return 'StateError ${e.message}';
++  }
++}
++
++const fixedLength = false;
++
++class Row {
++  final int width;
++  int made = 0;
++  List<int> cells = List.generate(2, (i) => i + 10);
++  late final List<int> doubled = List.generate(width, (i) => cells[i % 2] * 2);
++  Row(this.width) : assert(width >= 0);
++  Row.sized(int n) : this(List.generate(n, (i) => i).length);
++
++  int next() => ++made;
++
++  // `this`, implicit and written, and a list inside a list.
++  List<List<int>> grid() =>
++      List.generate(width, (y) => List.generate(y + 1, (x) => x * width + y + next() + this.made));
++}
++
++class Box<T> {
++  final T value;
++  Box(this.value);
++  List<T> copies(int n) => List.generate(n, (_) => value);
++  List<List<T>> nested(int n) => List.generate(n, (i) => List<T>.generate(i, (_) => value));
++}
++
++List<T> made<T>(int n, T Function(int) f) => List.generate(n, (i) => f(i));
++
++void order() {
++  var calls = 0;
++  int length() {
++    calls++;
++    print('length');
++    return 2;
++  }
++
++  print(List.generate(length(), (i) => mark(i * 10)));
++  print('length was read $calls time');
++  // The length stays what it was when the list was made.
++  var n = 3;
++  print(List.generate(n, (i) => n += i));
++  print(n);
++  print(List.generate(growable: false, mark(1), (i) => mark(i + 5)));
++  final List<int> late2;
++  late2 = List.generate(2, (i) => mark(i + 7));
++  print(late2);
++}
++
++void errors() {
++  print(failure(() => List.generate(mark(-1), (i) => mark(i))));
++  var seen = <int>[];
++  var kept = [0];
++  print(failure(() => kept = List.generate(4, (i) {
++        seen.add(i);
++        return i;
++      })));
++  print(failure(() => kept =
++      List.generate(4, (i) => i == 2 ? throw StateError('at $i') : (seen..add(i)).length)));
++  print('$kept $seen');
++}
++
++void captured() {
++  final fs = List.generate(3, (i) => () => i);
++  print([for (final f in fs) f()]);
++  final gs = List.generate(3, (i) => () => i++);
++  print([for (final g in gs) g() + g()]);
++  // The parameter is a variable of the closure: what the body writes is not the count.
++  print(List.generate(4, (i) => i += 2));
++  print(List.generate(3, (i) => (i++) + i));
++  final own = List.generate(2, (i) => List.generate(2, (j) => () => i * 10 + j));
++  print([for (final row in own) for (final f in row) f()]);
++  var i = 100;
++  print(List.generate(2, (j) => i + j));
++  print(List.generate(i - 98, (i) => i));
++  i++;
++  print(i);
++  var sum = 1;
++  sum += List.generate(3, (k) => sum += k).length;
++  print(sum);
++  if (fs case [final first, ...]) {
++    final again = List.generate(2, (k) => () => first() + k);
++    print([for (final f in again) f()]);
++  }
++}
++
++void types() {
++  final List<double> halves = List.generate(3, (i) => i / 2);
++  print(halves[1]);
++  final List<double> wholes = List.generate(2, (i) => 1);
++  print(wholes.first is double);
++  final numbers = List<num>.generate(4, (i) => i.isEven ? i : i + 0.5);
++  print(numbers);
++  numbers.add(7);
++  print(numbers.length);
++  final maybe = List<int?>.generate(4, (i) => i.isOdd ? null : i);
++  maybe[0] = null;
++  print(maybe);
++  final Object ints = List.generate(1, (i) => i);
++  print([ints is List<int>, ints is List<num>, ints is List<int?>, ints is List<String>]);
++  final Object dynamics = List<dynamic>.generate(1, (i) => i);
++  print([dynamics is List<dynamic>, dynamics is List<int>]);
++  final Object pairs = List.generate(1, (i) => (i, '$i'));
++  print([pairs is List<(int, String)>, pairs is List<(String, int)>]);
++  final Object strings = Box('s').copies(2);
++  print([strings, strings is List<String>, strings is List<int>]);
++  final Object deep = Box(1.5).nested(3);
++  print([deep, deep is List<List<double>>, deep is List<List<int>>]);
++  print([made(2, (i) => 'x$i'), made(2, (i) => i * 0.5 + 0.25), made<Object?>(2, (_) => null)]);
++  final List<Object> wide = List.generate(2, (Object i) => '$i');
++  print(wide);
++  void Function(int) print2 = List<void Function(int)>.generate(1, (i) => (x) => print(x + i))[0];
++  print2(4);
++}
++
++void growth() {
++  final grows = List.generate(1, (i) => i);
++  grows.add(1);
++  print(grows);
++  final fixed = List.generate(2, (i) => i, growable: false);
++  print(failure(() => fixed..add(1)));
++  fixed[0] = 5;
++  print(fixed);
++  print(failure(() => List.generate(2, (i) => i, growable: fixedLength)..add(1)));
++  bool growable = same(false);
++  print(failure(() => List.generate(2, (i) => i, growable: growable)..add(1)));
++  print(List.generate(0, (i) => mark(i)));
++}
++
++/// The closures that the loop of the SDK calls.
++Future<void> others() async {
++  int twice(int i) => i * 2;
++  final stored = twice;
++  print([List.generate(2, twice), List.generate(2, stored), List.generate(2, same<int>)]);
++  print(List.generate(2, (i) {
++    if (i == 0) return -1;
++    return i;
++  }));
++  print(List.generate(2, (i, [int k = 4]) => i + k));
++  print(await Future.wait(List.generate(2, (i) async => i + 1)));
++  print([for (final x in List.generate(2, (i) sync* { yield i; yield i; })) x.toList()]);
++  final f = List.generate;
++  print(f(2, (i) => i + 3));
++}
++
++Iterable<List<int>> lazy(int n) sync* {
++  for (var i = 0; i < n; i++) {
++    yield List.generate(i, (j) => mark(i * 10 + j));
++  }
++  yield* List.generate(2, (i) => [i]);
++}
++
++Future<List<int>> waited(int n) async =>
++    List.generate(await Future.value(mark(n)), (i) => i * n);
++
++Stream<List<int>> streamed() async* {
++  yield List.generate(await Future.value(2), (i) => i + 1);
++  final all = List.generate(2, (i) => Future.value(i));
++  for (final f in all) {
++    yield List.generate(1, (i) => i + 20) + [await f];
++  }
++}
++
++int places(int n) {
++  print(List.generate(n, (i) => i)[mark(1)]);
++  print(mark(0) > 0 ? List.generate(n, mark) : List.generate(n, (i) => 7 - i));
++  print([0, ...List.generate(n, (i) => i), List.generate(n, (i) => i).length]);
++  print({'a': List.generate(1, (i) => i)}['a']);
++  switch (n) {
++    case 2:
++      final t = List.generate(n, (i) => i * 2);
++      print(t);
++    case _:
++      final t = List.generate(n, (i) => i * 3);
++      print(t);
++  }
++  for (var k = 0; k < 2; k++) List.generate(1, (i) => mark(i + k));
++  return List.generate(n, (i) => i).fold(0, (a, b) => a + b);
++}
++
++void blocks() {
++  print(List.generate(3, (i) {
++    final twice = i * 2;
++    return twice + 1;
++  }));
++  final fs = List.generate(2, (i) {
++    var local = i;
++    int next() => local += 10;
++    i += 5;
++    next();
++    return () => '$i ${next()}';
++  });
++  print([for (final f in fs) f()]);
++  print(List.generate(3, (i) {
++    var sum = 0;
++    for (var j = 0; j <= i; j++) {
++      if (j == 1) continue;
++      sum += j + 1;
++    }
++    final names = [for (var j = 0; j < i; j++) 'n$j'];
++    return [sum, ...names];
++  }));
++  // A `return` of a function inside is not one of the closure.
++  print(List.generate(2, (i) {
++    int inner(int x) {
++      if (x > 0) return x;
++      return -1;
++    }
++
++    return inner(i) + inner(i + 1);
++  }));
++  outer:
++  for (var turn = 0; turn < 3; turn++) {
++    final row = List.generate(2, (i) {
++      var k = 0;
++      while (true) {
++        if (k++ > i) break;
++      }
++      switch (i) {
++        case 0:
++          break;
++        default:
++          mark(k);
++      }
++      return k + turn;
++    });
++    print(row);
++    for (final x in row) {
++      if (x > 2) continue outer;
++    }
++    print('turn $turn');
++  }
++  print(failure(() => List.generate(3, (i) {
++        if (i == 1) throw StateError('block $i');
++        return mark(i);
++      })));
++  final List<double> halves = List.generate(2, (i) {
++    dynamic value = i + 0.5;
++    return value;
++  });
++  print(halves);
++  print(List.generate(2, (i) {
++    try {
++      mark(i);
++    } finally {
++      i++;
++    }
++    return i;
++  }));
++}
++
++/// A function with a name inside the closure keeps the variable of a pattern.
++int Function() kept(Object o, List<Object> out) {
++  final saved = <int Function()>[];
++  for (final x in [o, 2, 3]) {
++    out.add(switch (x) {
++      int n && > 0 => List.generate(2, (i) {
++          int read() => n * 10 + i;
++          saved.add(read);
++          saved.add(() => n * 100 + i);
++          return n;
++        }),
++      final y => List.generate(1, (i) {
++          int read() => '$y'.length + i;
++          saved.add(read);
++          return '$y$i';
++        }),
++    });
++  }
++  return () => saved.fold(0, (a, f) => a * 7 + f());
++}
++
++int pair(int a, int b) => a * 100 + b;
++
++/// Lists that are an operand: what is read before them keeps its value.
++void operations(int n) {
++  var total = 1;
++  total += List.generate(n, (i) => i + 1).length;
++  total -= [for (var i = 0; i < n; i++) i].length + 3;
++  print(total);
++  print(total * List.generate(n, (i) => i).last);
++  print(total + [for (var i = 0; i < n; i++) i].length);
++  int bump() => total += 10;
++  total += List.generate(n, (i) => bump()).length;
++  print(total);
++  print(total + List.generate(1, (i) => bump()).first);
++  print(pair(total, List.generate(1, (i) => bump()).first));
++  var text = 'a';
++  text += List.generate(n, (i) => '$i').join();
++  print(text);
++  var k = 2;
++  print(k == List.generate(k, (i) => i).length && List.generate(1, (i) => k = 5).length == 1);
++  print(k > 9 && List.generate(1, (i) => mark(i)).isEmpty);
++  print(pair(k, List.generate(k, (i) => i).length));
++  print(pair(k, List.generate(k, (i) => k++).length));
++  print(k - List.generate(2, (i) => k--).last);
++  late int later;
++  if (n > 50) later = 1;
++  try {
++    print(pair(later, List.generate(1, (i) => mark(i)).length));
++  } on Error {
++    print('no value');
++  }
++}
++
++Future<void> main() async {
++  blocks();
++  final out = <Object>[];
++  print(kept(1, out)());
++  print(kept('text', out)());
++  print(out);
++  for (final n in [0, 1, 3]) {
++    print(List.generate(n, (i) => i + 0.5));
++    print(List.generate(n, (i) => '$i', growable: false));
++  }
++  print(List.generate(0, (i) => i * 2)..add(4));
++  print(List.generate(1, (i) => i * 2)..add(4));
++  print(List.generate(3, (i) => i * 2)..add(4));
++  operations(3);
++  order();
++  errors();
++  captured();
++  types();
++  growth();
++  await others();
++  print(Row(3).grid());
++  print([Row(2).cells, Row(3).doubled, Row.sized(4).width]);
++  print(lazy(3).toList());
++  print(await waited(2));
++  await for (final xs in streamed()) {
++    print(xs);
++  }
++  print(places(2));
++}
+diff --git a/crates/emit_js/src/body.rs b/crates/emit_js/src/body.rs
+index dae2baf1f..f17caf58b 100644
+--- a/crates/emit_js/src/body.rs
++++ b/crates/emit_js/src/body.rs
+@@ -97,6 +97,7 @@ pub struct SavedFn {
+     switch_labels: Vec<(Option<String>, usize)>,
+     checks: crate::checks::Checks,
+     fn_scope: usize,
++    stored_return: Option<String>,
+ }
+ 
+ pub struct FnEmitter<'m, 'a> {
+@@ -269,6 +270,10 @@ pub struct FnEmitter<'m, 'a> {
+     /// The collection literal that the current statement evaluates first
+     /// (production, [`crate::statement_literal`]).
+     pub(crate) statement_literal: Option<crate::statement_literal::StatementLiteral>,
++    /// The body being written is in a loop of another function
++    /// ([`crate::generated_list`]): the text before the value that it returns, in
++    /// the place of `return`.
++    pub(crate) stored_return: Option<String>,
+     /// Nesting of inlined accessor bodies ([`crate::accessor_inline`]).
+     pub inline_depth: u32,
+     /// The values of the parameters of the inlined calls being written that
+@@ -437,6 +442,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+             nonnegative: None,
+             bare_list: None,
+             statement_literal: None,
++            stored_return: None,
+             inline_depth: 0,
+             inline_pure: Vec::new(),
+             fn_depth: 0,
+@@ -666,6 +672,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+             switch_labels: std::mem::take(&mut self.switch_labels),
+             checks: self.checks,
+             fn_scope: std::mem::replace(&mut self.fn_scope, self.scopes.len()),
++            stored_return: self.stored_return.take(),
+         };
+         // A closure has the level's checks, not its member's pragmas (as in
+         // `dart2js`, where it is a member of its own).
+@@ -699,9 +706,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         self.fresh_list_append = saved.fresh_lists;
+         self.checks = saved.checks;
+         self.fn_scope = saved.fn_scope;
++        self.stored_return = saved.stored_return;
+         (body, returns)
+     }
+ 
++    /// The value `js` of the function being written.
++    fn write_return(&mut self, js: &Js) {
++        match &self.stored_return {
++            Some(place) => crate::emit_line!(self.w, "{place}{};", js.at(js::P_ASSIGN)),
++            None => crate::emit_line!(self.w, "return {};", js.code),
++        }
++    }
++
+     /// Indents a ready-made block of text inside the current writer.
+     pub fn write_block_text(&mut self, text: &str) {
+         for line in text.lines() {
+@@ -1948,7 +1964,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 self.returns.push(ty);
+                 if matches!(self.async_kind, AsyncKind::None | AsyncKind::Async) {
+                     // `void f() => e` still returns the value of `e`.
+-                    crate::emit_line!(self.w, "return {};", js.code);
++                    self.write_return(&js);
+                 } else {
+                     crate::emit_line!(self.w, "{};", js.code);
+                 }
+@@ -2523,7 +2539,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+                         self.with_statement_literal(*e, |s| s.emit_expr(*e, Some(&expected)));
+                     let (js, ty) = self.convert_async_value(*e, js, ty, &expected);
+                     self.returns.push(ty);
+-                    crate::emit_line!(self.w, "return {};", js.code);
++                    self.write_return(&js);
+                 }
+                 None => self.w.line("return;"),
+             },
+@@ -4001,6 +4017,9 @@ pub(crate) struct UnitFacts {
+     /// What [`Self::may_change`] looks at.
+     writes: std::sync::OnceLock<Writes>,
+     torn_functions: std::sync::OnceLock<HashSet<SymbolId>>,
++    /// By the start of a function, how many `return` it has, without those of the
++    /// functions inside it.
++    returns: std::sync::OnceLock<HashMap<usize, usize>>,
+ }
+ 
+ /// The writes of variables in a unit, apart from their declarations.
+@@ -4110,6 +4129,7 @@ impl UnitFacts {
+             continued_switches,
+             writes: std::sync::OnceLock::new(),
+             torn_functions: std::sync::OnceLock::new(),
++            returns: std::sync::OnceLock::new(),
+         }
+     }
+ 
+@@ -4119,6 +4139,40 @@ impl UnitFacts {
+         writes.places.contains_key(&name)
+     }
+ 
++    /// An expression in `span` writes a variable called `name`, apart from its
++    /// declaration.
++    pub(crate) fn writes_name_in(
++        &self,
++        ast: &Ast,
++        name: SymbolId,
++        span: dartforge_diagnostics::Span,
++    ) -> bool {
++        let writes = self.writes.get_or_init(|| Writes::new(ast));
++        writes.places.get(&name).is_some_and(|places| {
++            let first = places.partition_point(|&at| at < span.start);
++            places.get(first).is_some_and(|&at| at < span.end)
++        })
++    }
++
++    /// How many `return` the function `f` has, without those of the functions
++    /// inside it.
++    pub(crate) fn returns_of(&self, ast: &Ast, f: &ast::Function) -> usize {
++        let returns = self.returns.get_or_init(|| {
++            let writes = self.writes.get_or_init(|| Writes::new(ast));
++            let mut returns = HashMap::default();
++            for s in ast.stmts.iter() {
++                if matches!(s.kind, StmtKind::Return(_))
++                    && let Some(f) =
++                        writes.frame_at(s.span.start, |kind| kind == FrameKind::Function)
++                {
++                    *returns.entry(writes.frames[f].span.start).or_default() += 1;
++                }
++            }
++            returns
++        });
++        returns.get(&f.span.start).copied().unwrap_or(0)
++    }
++
+     /// The local variable called `name` that is read at the start of `later` may
+     /// have another value at its end, and after a getter called there: an
+     /// expression in `later` writes it, or a function or the value of a `late`
+diff --git a/crates/emit_js/src/expr.rs b/crates/emit_js/src/expr.rs
+index 6737b5f50..b0ca222f6 100644
+--- a/crates/emit_js/src/expr.rs
++++ b/crates/emit_js/src/expr.rs
+@@ -9206,6 +9206,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+             }
+             return self.finish_ctor_call(class, targs, fid, ctor_name, arg_js, is_const);
+         }
++        if let [element] = targs.as_slice()
++            && let Some(list) = self.emit_generated_list(class, ctor_name, arguments, element)
++        {
++            return list;
++        }
+         let saved_interop = self.interop_args;
+         self.interop_args = fid.is_some_and(|f| self.ctx.is_js_member(f));
+         let (arg_js, _) = self.emit_args_with_keys(
+diff --git a/crates/emit_js/src/generated_list.rs b/crates/emit_js/src/generated_list.rs
+new file mode 100644
+index 000000000..0e2ce2aab
+--- /dev/null
++++ b/crates/emit_js/src/generated_list.rs
+@@ -0,0 +1,231 @@
++//! Production profile: `List.generate(n, (i) => e)` written as the loop that
++//! fills the list.
++//!
++//! `List.generate` is one function for the whole program: its loop calls a
++//! different closure for each caller, and the array that it allocates is of no
++//! caller in particular. An engine compiles neither call nor store for one kind of
++//! element, and a list of `double` made there is read and written more slowly for
++//! as long as it lives. Here, as `dart2js` does
++//! (`ListFactorySpecializer.transformListGenerateFactory`, SDK 3.14.5), the
++//! allocation and the loop are in the function that asks for the list, and the
++//! value of the closure is stored without a call:
++//!
++//! ```js
++//! let t$0 = n, t$1 = JSArray.of(rti, new Array(t$0));
++//! for (let i = 0; i < t$0; i++) { t$1[i] = e; }
++//! ```
++//!
++//! It asks for a closure written in the call, not generic nor `async` nor a
++//! generator, with one required positional parameter and a body `=> e`, or one whose
++//! only `return` is its last statement, and for a `growable` known by the compiler.
++//! Any other function is called by the one loop of the SDK. The length is evaluated
++//! once, before the array, which refuses a negative one; the closure would be created
++//! after it, with no effect.
++//!
++//! The list is also the first thing that its statement evaluates
++//! ([`crate::statement_literal`]): the loop is then written before the statement. In
++//! the middle of an expression it would need a function called on the spot, whose gain
++//! over the loop of the SDK is not proven in every engine: that call stays.
++//! `DARTFORGE_JSPROD_GENERATED_LISTS=0` turns it off.
++
++use crate::body::{AsyncKind, FnEmitter};
++use crate::js::{Js, P_ASSIGN};
++use crate::ty::Ty;
++use dartforge_elements::model::ClassId;
++use dartforge_frontend::ast::{self, ExprId, ExprKind, StmtKind};
++use dartforge_types::resolved::Resolved;
++
++fn on() -> bool {
++    dartforge_elements::env_switch!("DARTFORGE_JSPROD_GENERATED_LISTS").is_none_or(|v| v != "0")
++}
++
++/// The parts of the arguments `(length, closure, growable: …)`.
++struct Parts {
++    length: ExprId,
++    closure: ExprId,
++    function: ast::FunctionId,
++    growable: bool,
++}
++
++impl FnEmitter<'_, '_> {
++    /// The call or the creation `e` is a `List.generate` that is written as a loop.
++    pub(crate) fn generates_list(&self, e: ExprId) -> bool {
++        let (target, arguments) = match &self.expr(e).kind {
++            ExprKind::Call { target, arguments } => (*target, arguments),
++            ExprKind::InstanceCreation { arguments, .. } => (e, arguments),
++            _ => return false,
++        };
++        let Some(Resolved::Constructor(f)) = self
++            .common_resolution(e)
++            .or_else(|| self.common_resolution(target))
++        else {
++            return false;
++        };
++        let f = self.ctx.program.function(*f);
++        f.class
++            .is_some_and(|c| self.is_list_generate(c, self.ctx.name(f.name)))
++            && self.generated_parts(arguments).is_some()
++    }
++
++    fn is_list_generate(&self, class: ClassId, constructor: &str) -> bool {
++        self.ctx.production()
++            && constructor == "generate"
++            && Some(class) == self.ctx.list_
++            && !self.in_const
++            && on()
++    }
++
++    fn generated_parts(&self, arguments: &ast::Arguments) -> Option<Parts> {
++        let mut growable = true;
++        let mut positional = Vec::with_capacity(2);
++        for a in arguments.args.iter() {
++            match a.name {
++                None => positional.push(a.value),
++                Some(_) => {
++                    growable = match &self.expr(a.value).kind {
++                        ExprKind::Bool(b) => *b,
++                        _ => self.constant(a.value)?,
++                    }
++                }
++            }
++        }
++        let &[length, mut closure] = positional.as_slice() else {
++            return None;
++        };
++        while let ExprKind::Parenthesized(x) = &self.expr(closure).kind {
++            closure = *x;
++        }
++        let ExprKind::FunctionExpression(function) = self.expr(closure).kind else {
++            return None;
++        };
++        let f = self.ast().function(function);
++        let [parameter] = f.parameters.as_deref()? else {
++            return None;
++        };
++        (f.modifier == ast::AsyncModifier::None
++            && f.type_params.is_empty()
++            && matches!(parameter.kind, ast::ParameterKind::Required)
++            && self.returns_at_the_end(f))
++        .then_some(Parts {
++            length,
++            closure,
++            function,
++            growable,
++        })
++    }
++
++    /// The function `f` gives a value, at its last statement only.
++    fn returns_at_the_end(&self, f: &ast::Function) -> bool {
++        match f.body {
++            ast::FunctionBody::Expression(_) => true,
++            ast::FunctionBody::Block(block) => {
++                let StmtKind::Block(statements) = &self.ast().stmt(block).kind else {
++                    return false;
++                };
++                let last = statements.last().map(|&s| &self.ast().stmt(s).kind);
++                matches!(last, Some(StmtKind::Return(Some(_))))
++                    && self.ctx.unit_facts(self.unit).returns_of(self.ast(), f) == 1
++            }
++            ast::FunctionBody::Empty | ast::FunctionBody::Native(_) => false,
++        }
++    }
++
++    /// `C.constructor(arguments)`, a list of `element`, when it is a `List.generate`
++    /// that is written as a loop before the current statement.
++    pub(crate) fn emit_generated_list(
++        &mut self,
++        class: ClassId,
++        constructor: &str,
++        arguments: &ast::Arguments,
++        element: &Ty,
++    ) -> Option<(Js, Ty)> {
++        if !self.is_list_generate(class, constructor) {
++            return None;
++        }
++        let before = self.goes_before(|s, node| {
++            matches!(&s.expr(node).kind,
++                ExprKind::Call { arguments: a, .. } | ExprKind::InstanceCreation { arguments: a, .. }
++                    if a.span == arguments.span)
++        });
++        if !before {
++            return None;
++        }
++        let parts = self.generated_parts(arguments)?;
++        if self.declared_context_closure == Some(parts.closure) {
++            return None;
++        }
++        let signature = self
++            .ctx
++            .bodies
++            .units
++            .get(self.unit.0 as usize)?
++            .get_type(parts.closure)
++            .and_then(|t| self.common_ty_in_scope(t))?;
++        let Ty::Fn {
++            type_params, ret, ..
++        } = &signature
++        else {
++            return None;
++        };
++        // The list does not check what it receives: the SDK's has the type of the
++        // closure for that.
++        if !type_params.is_empty() || !self.ctx.proves_subtype(ret, element) {
++            return None;
++        }
++        let value_ty = (**ret).clone();
++        let list_ty = self.ctx.t_list(element.clone());
++        let array_ty = Ty::iface_args(self.ctx.js_array?, vec![element.clone()]);
++        let function = self.ast().function(parts.function);
++        let parameters = function.parameters.as_deref()?;
++        let name = parameters.first()?.name?;
++        let written =
++            (self.ctx.unit_facts(self.unit)).writes_name_in(self.ast(), name.sym, function.span);
++
++        let count = self.loop_temp();
++        let list = self.loop_temp();
++        let int = self.ctx.t_int();
++        let saved_interop = std::mem::replace(&mut self.interop_args, false);
++        let (length, _) = self.emit_expr(parts.length, Some(&int));
++        let rti = self.rti(&array_ty);
++        self.m.use_sdk("_interceptors");
++        // With `new`, an engine notes at this place the kind of the elements that the
++        // arrays made by it come to have, and the next ones are born with it. A list of
++        // a type variable has no kind of its own: what one caller stores would decide
++        // for all.
++        let allocation = match element {
++            Ty::Param { .. } | Ty::FutureOr { .. } => "Array",
++            _ => "new Array",
++        };
++        let saved_w = std::mem::take(&mut self.w);
++        crate::emit_line!(
++            self.w,
++            "let {count} = {}, {list} = _interceptors.JSArray.of({rti}, {allocation}({count}));",
++            length.at(P_ASSIGN)
++        );
++        if !parts.growable {
++            crate::emit_line!(self.w, "_interceptors.JSArray.markFixedList({list});");
++        }
++        let counter = written.then(|| self.loop_temp());
++        let saved_once = std::mem::replace(&mut self.evaluated_once, false);
++        let saved = self.enter_fn(AsyncKind::None, value_ty, self.is_static);
++        let (parameter, prologue, _) = self.declare_params_with_names(parameters, Some(&signature));
++        let index = counter.as_deref().unwrap_or(&parameter);
++        self.stored_return = Some(format!("{list}[{index}] = "));
++        self.emit_body(&function.body);
++        let (body, _) = self.exit_fn(saved);
++        self.evaluated_once = saved_once;
++        self.interop_args = saved_interop;
++        crate::open_block!(
++            self.w,
++            "for (let {index} = 0; {index} < {count}; {index}++) {{"
++        );
++        if counter.is_some() {
++            crate::emit_line!(self.w, "let {parameter} = {index};");
++        }
++        self.w.push_raw(&prologue);
++        self.w.push_raw(&body);
++        self.w.close("}");
++        let text = std::mem::replace(&mut self.w, saved_w).out;
++        Some((self.built_literal(false, true, list, text), list_ty))
++    }
++}
+diff --git a/crates/emit_js/src/lib.rs b/crates/emit_js/src/lib.rs
+index 136fba0ac..f103a2d3d 100644
+--- a/crates/emit_js/src/lib.rs
++++ b/crates/emit_js/src/lib.rs
+@@ -23,6 +23,7 @@ pub mod extension_type;
+ mod field_writes;
+ pub mod filter;
+ mod fresh_list_append;
++mod generated_list;
+ pub mod js;
+ mod js_export;
+ mod late_once;
+diff --git a/crates/emit_js/src/statement_literal.rs b/crates/emit_js/src/statement_literal.rs
+index b4e9c87e7..ce06f67c5 100644
+--- a/crates/emit_js/src/statement_literal.rs
++++ b/crates/emit_js/src/statement_literal.rs
+@@ -221,6 +221,9 @@ impl FnEmitter<'_, '_> {
+     fn first_literal(&self, root: ExprId) -> Option<ExprId> {
+         let mut e = root;
+         loop {
++            if self.generates_list(e) && self.deferred_access(e).is_none() {
++                return Some(e);
++            }
+             e = match &self.expr(e).kind {
+                 ExprKind::List {
+                     const_: false,
+diff --git a/crates/emit_js_production/src/minify.rs b/crates/emit_js_production/src/minify.rs
+index c0b4dfbe8..f725a19a0 100644
+--- a/crates/emit_js_production/src/minify.rs
++++ b/crates/emit_js_production/src/minify.rs
+@@ -393,6 +393,8 @@ struct IdentifierStrings {
+     sdk_end: u32,
+     /// For each open call, whether the *strings* inside it are names.
+     stack: Vec<bool>,
++    /// Before compression, where the program writes `new Array(n)`.
++    new_arrays: rustc_hash::FxHashSet<u32>,
+ }
+ 
+ impl<'a> oxc_ast_visit::Visit<'a> for IdentifierStrings {
+@@ -433,6 +435,9 @@ impl<'a> oxc_ast_visit::Visit<'a> for IdentifierStrings {
+         self.stack.pop();
+     }
+     fn visit_new_expression(&mut self, it: &oxc_ast::ast::NewExpression<'a>) {
++        if self.before && it.span.start > self.sdk_end && is_array(&it.callee) {
++            self.new_arrays.insert(it.span.start);
++        }
+         self.stack.push(false);
+         oxc_ast_visit::walk::walk_new_expression(self, it);
+         self.stack.pop();
+@@ -499,6 +504,7 @@ impl IdentifierStrings {
+             before: true,
+             sdk_end,
+             stack: Vec::new(),
++            new_arrays: rustc_hash::FxHashSet::default(),
+         }
+     }
+     fn is_name(&self, start: u32) -> bool {
+@@ -770,6 +776,60 @@ fn rewrite_late_fields<'a>(
+     R { map, allocator }.visit_program(program);
+ }
+ 
++/// `Array`: no local has this name (`dartforge_emit_js::js::ident`).
++fn is_array(callee: &oxc_ast::ast::Expression<'_>) -> bool {
++    matches!(callee, oxc_ast::ast::Expression::Identifier(i) if i.name == "Array")
++}
++
++/// Gives back the `new` of the `new Array(n)` that start at `places`: the
++/// compression writes `Array(n)`, which makes the same array, but V8 only notes
++/// the kind of the elements of the arrays made at a place for the one with `new`
++/// (`docs/JS-PRODUCAO-VELOCIDADE.md` §16.36). Those of the SDK stay short: each
++/// makes the lists of the whole program, of every kind.
++fn restore_new_arrays<'a>(
++    allocator: &'a oxc_allocator::Allocator,
++    program: &mut oxc_ast::ast::Program<'a>,
++    places: &rustc_hash::FxHashSet<u32>,
++) {
++    use oxc_allocator::ReplaceWith;
++    use oxc_ast::ast::Expression;
++    use oxc_ast_visit::VisitMut;
++    struct R<'p, 'a> {
++        places: &'p rustc_hash::FxHashSet<u32>,
++        builder: oxc_ast::builder::AstBuilder<'a>,
++    }
++    impl<'a> VisitMut<'a> for R<'_, 'a> {
++        fn visit_expression(&mut self, it: &mut Expression<'a>) {
++            oxc_ast_visit::walk_mut::walk_expression(self, it);
++            let array = matches!(&*it, Expression::CallExpression(c)
++                if self.places.contains(&c.span.start) && is_array(&c.callee));
++            if array {
++                it.replace_with(|e| match e {
++                    Expression::CallExpression(c) => {
++                        let c = c.unbox();
++                        Expression::new_new_expression_with_pure(
++                            c.span,
++                            c.callee,
++                            None,
++                            c.arguments,
++                            c.pure,
++                            &self.builder,
++                        )
++                    }
++                    e => e,
++                });
++            }
++        }
++    }
++    if !places.is_empty() {
++        R {
++            places,
++            builder: oxc_ast::builder::AstBuilder::new(allocator),
++        }
++        .visit_program(program);
++    }
++}
++
+ /// After property renaming, the name *string* in the program's `dart.bind(o,
+ /// "m")` becomes the property's new name: `bind` reads `o[name]` and the
+ /// signature `sig[name]`, and both were renamed
+@@ -1269,6 +1329,7 @@ pub fn minify_for(
+                 compress: Some(c),
+             })
+             .minify(&allocator, &mut program);
++            restore_new_arrays(&allocator, &mut program, &strings.new_arrays);
+         });
+     }
+     let t = std::time::Instant::now();
+diff --git a/crates/emit_js_production/tests/generated_lists.rs b/crates/emit_js_production/tests/generated_lists.rs
+new file mode 100644
+index 000000000..bb88d85d3
+--- /dev/null
++++ b/crates/emit_js_production/tests/generated_lists.rs
+@@ -0,0 +1,73 @@
++//! `List.generate` with a closure written in the call is a loop in the function
++//! that asks for the list (JS274), with an allocation of its own, which keeps its
++//! `new` through the compression. What the programs print is a case of the corpus.
++
++use std::path::{Path, PathBuf};
++use std::process::Command;
++
++const SOURCE: &str = "
++List<T> copies<T>(int n, T value) => List.generate(n, (_) => value);
++
++void main(List<String> arguments) {
++  final n = arguments.length + 3;
++  final halves = List.generate(n, (i) => i / 2);
++  final rows = List.generate(n, (i) {
++    final twice = i * 2;
++    return [twice];
++  }, growable: false);
++  var total = n;
++  total += List.generate(n, (i) => i).length;
++  print([halves, rows, copies(n, 'x'), total]);
++}
++";
++
++struct Scratch(PathBuf);
++
++impl Drop for Scratch {
++    fn drop(&mut self) {
++        let _ = std::fs::remove_dir_all(&self.0);
++    }
++}
++
++/// `switches`: the loop of a list, and the statements before the one that uses it.
++fn compiled(directory: &Path, arguments: &[&str], switches: [&str; 2]) -> String {
++    let source = directory.join("main.dart");
++    std::fs::write(&source, SOURCE).unwrap();
++    let artifact = directory.join("main.js");
++    let output = Command::new(env!("CARGO_BIN_EXE_dartforge-jsprod"))
++        .args([source.as_path(), Path::new("-o"), &artifact])
++        .args(arguments)
++        .env("DARTFORGE_JSPROD_GENERATED_LISTS", switches[0])
++        .env("DARTFORGE_JSPROD_STATEMENT_LITERALS", switches[1])
++        .output()
++        .unwrap();
++    let stderr = String::from_utf8_lossy(&output.stderr);
++    assert!(output.status.success(), "{arguments:?}: {stderr}");
++    std::fs::read_to_string(&artifact).unwrap()
++}
++
++#[test]
++#[ignore = "requires the Dart SDK sources"]
++fn a_list_of_a_closure_has_its_own_allocation() {
++    let name = format!("dartforge-generated-lists-{}", std::process::id());
++    let directory = Scratch(std::env::temp_dir().join(name));
++    std::fs::create_dir_all(&directory.0).unwrap();
++    let readable = ["-O2", "--no-minify"];
++    let text = compiled(&directory.0, &readable, ["1", "1"]);
++    // The four of the program; the SDK may keep calls of its own.
++    let calls = |text: &str| text.matches("List.generate(").count();
++    let shared = compiled(&directory.0, &readable, ["0", "1"]);
++    assert!(calls(&text) + 4 <= calls(&shared), "a call of the one loop");
++    // The list of a type variable may hold any kind of element: it has no `new`.
++    for level in ["-O2", "-O4"] {
++        let allocations = |switches| {
++            let text = compiled(&directory.0, &[level], switches);
++            text.matches("new Array(").count()
++        };
++        assert_eq!(allocations(["1", "1"]), 3, "{level}");
++        // In the middle of an expression, the call of the SDK's stays.
++        assert_eq!(allocations(["1", "0"]), 0, "{level}");
++        assert_eq!(allocations(["0", "1"]), 0, "{level}");
++        assert_eq!(allocations(["0", "0"]), 0, "{level}");
++    }
++}
+diff --git a/docs/JS-PRODUCAO-VELOCIDADE.md b/docs/JS-PRODUCAO-VELOCIDADE.md
+index 0a2f610fe..7e1638c0e 100644
+--- a/docs/JS-PRODUCAO-VELOCIDADE.md
++++ b/docs/JS-PRODUCAO-VELOCIDADE.md
+@@ -5613,7 +5613,7 @@ dessas aplicações e implementações (`crates/dev/src/placements.rs`), feito s
+ quando o programa é recarregado, porque a hierarquia não muda nas outras
+ edições. Teste: `a_library_follows_who_uses_its_classes`.
+ 
+-### 16.36 Literais com laço escritos antes do comando que os usa
++### 16.36 Literais com laço e `List.generate` escritos no corpo de quem os pede
+ 
+ **Literal com `for`, `if` ou `...` (JS35).** Ele é uma sequência de comandos. No meio de uma expressão, ia para uma função chamada ali (`(() => { … })()`): custa a função e a chamada, e cada variável da função de fora que o laço lê passa a viver num contexto. Quando o literal é a primeira coisa que o comando avalia, sempre e uma vez, os comandos saem antes do comando:
+ 
+@@ -5624,3 +5624,18 @@ return t$0;
+ ```
+ 
+ Vale para o valor de `return`, `yield`, `=>`, de uma variável que não é `late` nem `const`, de um comando de expressão e de uma atribuição a um nome ou a `this.campo`; e para o receptor, o argumento ou o segundo operando de uma operação, quando antes dele só há literais e variáveis locais que nada muda até o fim do comando (`UnitFacts::may_change`). Uma variável `dynamic` não serve: a conversão implícita dela pode lançar, e vem antes do literal. O segundo operando de `&&` e `??`, os dois de `? :` e o que vem depois de uma chamada continuam na função. Se o texto do literal aparece duas vezes ou nenhuma, a expressão é escrita de novo, da forma antiga.
++
++
++**`List.generate(n, (i) => e)` (JS274).** A biblioteca tem um laço só, que chama a função de cada lugar e aloca todas as listas no mesmo ponto. O motor não especializa nem a chamada nem a escrita, e o V8 escolhe como guardar os elementos por ponto de alocação: com uma lista de listas no programa, as de `double` passam a guardar cada número num objeto, e continuam lentas depois de prontas. O dart2js escreve o laço no lugar da chamada (`ListFactorySpecializer`), e a produção faz agora o mesmo, pela via do literal com laço:
++
++```js
++let t$0 = n, t$1 = JSArray.of(rti, new Array(t$0));
++for (let i = 0; i < t$0; i++) { t$1[i] = e; }
++```
++
++- `n` é avaliado uma vez, antes da alocação, que recusa um número negativo.
++- A função tem de estar escrita na chamada, com um parâmetro obrigatório, sem parâmetros de tipo, sem `async`, `async*` nem `sync*`, com corpo `=> e` ou com um `return` só, no último comando. O tipo que ela devolve tem de ser um subtipo do elemento: a lista não confere o que recebe.
++- `growable:` tem de ser conhecido pelo compilador.
++- Se o corpo escreve no parâmetro, ou uma função dentro dele, o laço conta com outra variável.
++- Uma lista de variável de tipo usa `Array(n)`, sem `new`: o V8 só anota o tipo dos elementos no `new`, e ali cada chamador guarda um. A compressão troca `new Array(n)` por `Array(n)`; `restore_new_arrays` (`emit_js_production/src/minify.rs`) devolve o `new` aos do programa. Com um tamanho constante, a compressão pode escrever o literal `[, , ,]`, que também é um ponto próprio.
++- A lista tem de ser a primeira coisa que o comando avalia, como o literal acima. No meio de uma expressão o laço precisaria de uma função chamada ali, e o ganho dela sobre a biblioteca não está provado em todos os motores: a chamada fica (JS352).
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index c964edc6c..3a1b88326 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -246,6 +246,8 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | JS45 constante com `-0.0` vira a de `0.0` | feito | Erro calado em dev e em produção (e no DDC: o caso leva `ddc-wrong`). `const C(-0.0)` criado depois de `const C(0.0)` era o mesmo objeto, e `1 / c.d` dava `Infinity`; o mesmo em listas, valores de mapa, conjuntos e chaves de mapa com objetos. `dart._lookupNonTerminal` (que `dart.const`, `constList`, `constMap` e `constSet` usam) canoniza por `Map` do JavaScript, cujas chaves não separam `-0` de `0`. A chave `-0` agora vira a sentinela `constants`, que nenhum valor Dart alcança: em produção pela correção do fonte do SDK (`sdk_patches.rs`), em dev pela edição do `dart_sdk.js` (`patch_dart_sdk`, `lib.rs`). `NaN` continua uma constante só (o `Map` já o junta). Os *records* `const` (`$R`, JS43) têm a sentinela própria. `corpus/js/454_negative_zero_constants.dart`. Igual à VM 3.6.2 e ao dart2js 3.6.2 e 3.14.5, em dev e em produção (`-O1`, `-O2`, `-O4`, SSA desligado e ligado). |
+ | JS46 número de ponto flutuante como chave constante na web | feito | Na 2d2ed28d o `dartforge-jsprod` e o `compile-js` já recusavam `const {0.0: 1}`, mas pela regra da VM, que recusa todo *double*. O `dart2js` e o `dartdevc` 3.6.2 seguem a regra da web: um número é um número do JavaScript, e o CFE de lá dá igualdade primitiva a todo *double* finito sem fração (`JsConstantIntFolder.isInt`, com `-0.0` e `1e300` incluídos). Com isso, aceitam `const {0.0: 1}`, `const {1.0}`, `const {(0.0, 1): 2}` e `case 1.0:` numa biblioteca 2.19. Pela mesma regra, recusam como repetição `const {1.0, 1}`, `const {0.0: 1, 0: 2}`, `const {(1.0,), (1,)}`, `const {C(1), C(1.0)}` e `const {[1]: 0, [1.0]: 0}` (chaves `List<num>`). O dartforge recusava os primeiros e aceitava os dois últimos. Agora, quando `web_target`, `KeyIndex::for_constants` e `Engine::equal_in` (`crates/types/src/const_eval/evaluation.rs`) comparam as chaves de um literal constante pelo valor JavaScript, e `key_primitive_equality` dá a igualdade primitiva da web aos elementos de conjunto, às chaves de mapa e ao `case` sem padrões. `0.5`, `NaN` e os infinitos continuam recusados, como nos dois. Um *double* de valor desconhecido (constante de biblioteca não inferida, como `double.nan` ou `double.maxFinite` do SDK) continua recusado como na HEAD; o `dartdevc` aceita `double.maxFinite`, que é inteiro, e só esse caso fica de fora. O compilador nativo não muda: com `web_target` desligado, a regra é a da VM. `const {-0.0: 1, 0: 2}` passa, como no `dart2js`, porque o CFE compara dois *doubles* com `identical`. Os veredictos do `dartdevc` estão em `crates/emit_js/tests/rejection/cfe_3_6_2.txt`. `corpus/js/455_web_number_duplicate_in_a_constant_set.dart` é uma recusa comum à VM e à web, na mesma linha. Os programas aceitos só na web não entram no corpus, que compara com a VM: `crates/emit_js_production/tests/web_number_keys.rs` os compila em produção (com e sem minificação) e em desenvolvimento, e compara a saída com a do `dart2js` 3.6.2. |
+ | JS35 `for` dentro de literal de lista | feito | Só velocidade, em produção: um literal com `for`, `if` ou `...` era escrito numa função chamada no lugar, e as variáveis da função de fora que o laço lê ficavam num contexto em vez de registradores. Com `[for (final x in l) if (x.v > k) x]` numa `List` qualquer, Node, `-O4`: 30,3 ns contra 18,4 do dart2js 3.14.5 com 3 elementos, 75,2 contra 58,1 com 30; sem a função, 18,1 e 58,8. Quando o literal é a primeira coisa que o comando avalia, sempre e uma vez, ele é agora escrito como comandos antes do comando (`crates/emit_js/src/statement_literal.rs`); nos outros lugares a função continua. Chave: `DARTFORGE_JSPROD_STATEMENT_LITERALS=0`. Casos: `corpus/js` 857 e 1271. Detalhes em `docs/JS-PRODUCAO-VELOCIDADE.md` §16.36. |
++| JS274 lista feita com `List.generate` | feito | Só velocidade, em produção: toda `List.generate` do programa era o mesmo laço da biblioteca, com uma chamada por elemento e uma alocação só, e o V8 guarda como objeto cada `double` de uma lista que sai de onde também saem listas de objetos. Com a função escrita na chamada, o laço e a alocação são agora da função que pede a lista, como no dart2js (`crates/emit_js/src/generated_list.rs`). Uma função guardada em variável, `async`, `sync*`, genérica, com parâmetro opcional ou com `return` no meio continua a ser chamada pela biblioteca. A lista no meio de uma expressão também (JS352). Chave: `DARTFORGE_JSPROD_GENERATED_LISTS=0`. Caso: `corpus/js` 1246; teste `emit_js_production/tests/generated_lists.rs`. Detalhes em `docs/JS-PRODUCAO-VELOCIDADE.md` §16.36. |
++| JS352 `List.generate` no meio de uma expressão | aberto | Só velocidade, em produção: `c ? List.generate(n, f) : x`, `out.add(List.generate(n, f))` e o inicializador de um campo ainda chamam o laço da biblioteca, que é um só para o programa. Escrever o laço ali pede uma função chamada no lugar: medir sozinha, com `new Array(n)`, nos quatro motores, antes de mudar. Numa `switch` de expressão, uma função com nome dentro da que gera a lista precisa da cópia da variável do padrão (`FnEmitter::closure_copies_of`; caso `corpus/js` 1246, `kept`). |
+ | JS37 SSA: a escrita direta de um campo covariante não checa o valor | feito | O SSA aceitava valor errado sem erro (`DARTFORGE_JSPROD_SSA=1`, desligado por padrão). `Host::is_plain` (`emit_js/src/ssa/host.rs`) servia à leitura e à escrita e não consultava `covariant_field`; em `Expr::InstanceSet` (`js_ir/src/build.rs`) o campo virava `Op::FieldSet`, que gravava sem passar pelo *setter* que checa. Programa: `class G<T> { T _w; G(this._w); }`, `void set(G<Object> g, Object v) => g._w = v;` e, no `main`, `final x = G<int>(1);` e `set(x, 's');` dentro de um `try` que imprime `accepted` ou `TypeError`. VM 3.6.2, dart2js 3.6.2 e 3.14.5 `-O2`, e dartforge em dev, `-O1` e `-O2` com o SSA desligado: `TypeError`. Com o SSA ligado, em `-O1` e `-O2`, saía `accepted`. Em `-O4` a checagem sai nos dois, como as outras. Falhava em campo privado comum, anulável e `late`, com receptor de tipo parâmetro, `?.`, `??=`, cascata e receptor promovido; campo público e campo de *mixin* saíam certos. Agora a escrita de um campo covariante checa o valor também no SSA. Casos: `corpus/js/415` e `416`. |
+ | JS36 elemento `dynamic` num literal percorrido por `for`-`in` com padrão | feito | O contexto que um padrão dá em parte a um literal (`(String a, _)`) converte cada elemento `dynamic`; a inferência agora grava o tipo em `parameter_types` (`record_partial_cast`, `crates/types/src/inference/collections.rs`) e o emissor e o SSA o leem ao emitir o elemento, a chave e o valor. Valia para `for`-`in`, declaração e atribuição com padrão de lista, mapa e conjunto, e dentro de `if`, `for` e `...` do literal: a exceção era `StateError` em vez de `TypeError`. Caso: `corpus/js/432` (as linhas que contam com a conversão ficam fora de `-O3` e `-O4`). |
+ | JS40 atribuição composta a um *setter* de topo | feito | Achado pelo caso da JS38. `pair += 3`, `pair++` e as outras formas, com `pair` um par *getter*/*setter* de topo, liam o *getter* com tipo `dynamic`, porque a resolução comum do alvo é a do *setter*: a operação saía como `dart.dsend(…, "+", …)`, e em produção, sem outro uso dinâmico do operador, ele não existe em `int` e o programa parava com `NoSuchMethodError: '+'`. Com o *getter* numa biblioteca e o *setter* em outra (`import` das duas, com ou sem prefixo), a leitura ia à biblioteca do *setter* e dava `null`. Dentro de uma extensão, `held += 2` sobre um par estático dela parava com `TypeError`, porque lia o *setter* como função. Agora a leitura é a do *getter* que o nome tem no escopo, com o tipo dele (`compound_getter`, `crates/emit_js/src/expr.rs`), e a soma de inteiros sai como `+`. Caso: `corpus/js/448`. |

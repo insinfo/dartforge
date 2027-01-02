@@ -1,0 +1,10 @@
+class const P(int x) { final int y = 2 ~/ x; }
+const p = P(0);
+class const Q(dynamic x) { final int y = x; }
+const q = Q('a');
+enum const E(int x) { a(0); final int y = 4 ~/ x; }
+class const S(int x) { final Object y = fn(x); }
+int fn(int x) => x;
+class const V(int x) { final Object y = [x]; }
+class const W(int x) { final Object y = x.isEven; }
+void main() => print(1);

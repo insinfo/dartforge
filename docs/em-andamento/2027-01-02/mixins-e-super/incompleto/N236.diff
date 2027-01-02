@@ -1,0 +1,662 @@
+diff --git a/corpus/native/950_switches_over_numbers_in_loops.dart b/corpus/native/950_switches_over_numbers_in_loops.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..0e9d7fc7f8beba49ea5a724988c9a07d69dd7bfb
+--- /dev/null
++++ b/corpus/native/950_switches_over_numbers_in_loops.dart
+@@ -0,0 +1,378 @@
++// Switches over numbers and bools, statement and expression: in loops over core lists, with what the body of the switch may run, and with constants that form a table, are far apart or repeat.
++import 'dart:typed_data';
++
++List<int> shared = [];
++var calls = 0;
++
++bool shrink() {
++  calls++;
++  if (calls == 4) {
++    shared.clear();
++    shared.addAll([1, 2, 3]);
++  }
++  return false;
++}
++
++class Same {
++  final int v;
++  const Same(this.v);
++  @override
++  bool operator ==(Object other) => shrink() || other == v;
++  @override
++  int get hashCode => v;
++}
++
++const Object same = Same(10);
++const int seven = 7;
++const Object alsoSeven = 7;
++
++extension on int {
++  int get twice => shrink() ? 0 : this * 2;
++}
++
++int statement(List<int> xs) {
++  var s = 0;
++  for (var i = 0; i < xs.length; i++) {
++    switch (xs[i]) {
++      case 3 || 17:
++        s += 1;
++      case seven:
++      case alsoSeven when i > 100:
++        s += 20;
++        break;
++      case 3:
++        s += 1000000;
++      case < 0:
++        s += 300;
++        continue;
++      case 2.0:
++        s += 4000;
++      case final v when v > 9 && v != 12:
++        s += v * 10000;
++      default:
++        xs[i] = -xs[i];
++    }
++    s += xs[i];
++  }
++  return s;
++}
++
++int expression(List<int> xs) {
++  var s = 0;
++  for (var i = 0; i < xs.length; i++) {
++    s += switch (xs[i]) {
++      < 0 => 1,
++      seven || 8 => switch (i.isEven == (i & 1 == 0)) { true => 20, false => 30 },
++      final v when v > 9 => v * 100,
++      == 2.0 => xs[i] * 5000,
++      _ => 7,
++    };
++    s += switch (i) { 0 => 1, 1 => 2, 2 => 4, 3 => 8, 4 => 16, 5 => 32, _ => 0 };
++  }
++  return s;
++}
++
++int numbers(List<double> xs) {
++  var s = 0;
++  for (var i = 0; i < xs.length; i++) {
++    switch (xs[i]) {
++      case 0:
++        s += 1;
++      case 1 || 2.5:
++        s += 10;
++      case double.infinity:
++        s += 100;
++      case > 1 && < 4:
++        s += 1000;
++      case double.nan:
++        s += 100000;
++      case final v when v != v:
++        s += 10000;
++    }
++  }
++  return s;
++}
++
++int bools(List<bool> xs) {
++  var s = 0;
++  for (var i = 0; i < xs.length; i++) {
++    switch (xs[i]) {
++      case true when i > 1:
++        s += 1;
++      case false:
++        s += 10;
++      case true:
++        s += 100;
++    }
++    s += switch (xs[i]) { true => 1000, false => 2000 };
++  }
++  return s;
++}
++
++// The variable of the pattern has the name of the counter.
++int ownCounter(List<int> xs) {
++  var s = 0;
++  for (var i = 0; i < xs.length; i++) {
++    switch (xs[i]) {
++      case final i when i < 4:
++        s += xs[i];
++      case var i && > 5:
++        i -= 6;
++        s += 100 * xs[i];
++      default:
++        s += 1000 * i;
++    }
++  }
++  return s;
++}
++
++int ownCounterTyped(Int64List xs) {
++  var s = 0;
++  for (var i = 0; i < xs.length; i++) {
++    switch (xs[i]) {
++      case final i when i < 4:
++        s += xs[i];
++      default:
++        s += 1000 * i;
++    }
++  }
++  return s;
++}
++
++// From here on, the switch runs code that changes the list or the loop.
++int callInBody(List<int> xs) {
++  var s = 0;
++  for (var i = 0; i < xs.length; i++) {
++    switch (xs[i]) {
++      case > 1:
++        if (shrink()) s += 1;
++    }
++    s += xs[i];
++  }
++  return s;
++}
++
++int callInGuard(List<int> xs) {
++  var s = 0;
++  for (var i = 0; i < xs.length; i++) {
++    switch (xs[i]) {
++      case > 1 when shrink():
++        s += 1;
++      default:
++    }
++    s += xs[i];
++  }
++  return s;
++}
++
++int callInPattern(List<int> xs) {
++  var s = 0;
++  for (var i = 0; i < xs.length; i++) {
++    switch (xs[i]) {
++      case same:
++        s += 1;
++      case int(twice: 4):
++        s += 2;
++    }
++    s += xs[i];
++  }
++  return s;
++}
++
++int callInExpression(List<int> xs) {
++  var s = 0;
++  for (var i = 0; i < xs.length; i++) {
++    s += switch (xs[i]) { const Same(10) => 1, > 3 when shrink() => 2, _ => xs[i].twice };
++    s += xs[i];
++  }
++  return s;
++}
++
++// The name `calls` is the variable of a case, and the top-level one in the next.
++int shadow(List<int> xs) {
++  var s = 0;
++  for (var i = 0; i < xs.length; i++) {
++    switch (xs[i]) {
++      case final calls when calls > 5:
++        s += calls;
++      case 1:
++        var calls = 50;
++        s += calls;
++      default:
++        s += calls;
++    }
++  }
++  return s;
++}
++
++int guardWrites(List<int> xs) {
++  var s = 0, last = 0;
++  for (var i = 0; i < xs.length; i++) {
++    switch (xs[i]) {
++      case 1 when (last = last + i) > 100:
++        s += 1;
++      case final v when (last += v) > 20:
++        s += last;
++        last = 0;
++      case 1 || 2 when last > 0:
++        s += 1000;
++      case 5 when (i += 1) > 0:
++        s += 100000;
++    }
++  }
++  return s;
++}
++
++int labels(List<int> xs) {
++  var s = 0;
++  outer:
++  for (var i = 0; i < xs.length; i++) {
++    switch (xs[i]) {
++      first:
++      case 1:
++        s += 1;
++        continue third;
++      case 2:
++        s += 10;
++        continue first;
++      third:
++      case 3:
++      case 4:
++        s += 100;
++        continue outer;
++      case 9:
++        break outer;
++      case final v when v < 0:
++        s += 1000;
++        continue last;
++      last:
++      default:
++        s += 10000;
++    }
++    s += 100000;
++  }
++  return s;
++}
++
++int closures(List<int> xs) {
++  final fs = <int Function()>[];
++  for (var i = 0; i < xs.length; i++) {
++    switch (xs[i]) {
++      case var v when v > 9:
++        fs.add(() => v += i);
++      case var v && < 0:
++        fs.add(() => v -= i);
++    }
++  }
++  return fs.fold(0, (s, f) => s + f() + f());
++}
++
++// A table of constants, with a hole and a repeated one.
++int table(int v) {
++  switch (v) {
++    case 0: return 5;
++    case 1: return 3;
++    case 2: return 8;
++    case 3: return 1;
++    case 4: return 9;
++    case 5: case 6: return 2;
++    case 8: return 7;
++    case 9: return 4;
++    case 4: return 1000;
++    case 10: return 6;
++    case -1: return 11;
++    default: return -v;
++  }
++}
++
++String far(int v) => switch (v) {
++  -9223372036854775808 => 'least',
++  9223372036854775807 => 'greatest',
++  4611686018427387904 => '2^62',
++  -4611686018427387905 => '-2^62-1',
++  4294967296 => '2^32',
++  0 => 'zero',
++  1e3 => 'thousand',
++  2147483648.0 => '2^31',
++  _ => 'none',
++};
++
++String ofNullable(int? v) {
++  switch (v) {
++    case 1:
++      return 'one';
++    case null:
++      return 'null';
++    case 2.0:
++      return 'two';
++    case final w? when w > 5:
++      return 'many $w';
++    case int _:
++      return 'some';
++  }
++}
++
++String ofObject(Object? v) => switch (v) {
++  1 => 'one',
++  2.0 => 'two',
++  true => 'true',
++  same => 'same',
++  null => 'null',
++  const Same(3) => 'three',
++  < 5 => 'never',
++  int() => 'int',
++  double() => 'double',
++  _ => 'other',
++};
++
++extension on Object? {
++  bool operator <(int other) => false;
++}
++
++void run(String name, int Function(List<int>) f, [List<int>? values]) {
++  calls = 0;
++  shared = [...?values];
++  if (values == null) shared = [for (var i = -2; i <= 17; i++) i];
++  try {
++    print('$name ${f(shared)} ${shared.length} $calls');
++  } on RangeError {
++    print('$name RangeError ${shared.length} $calls');
++  }
++}
++
++void main() {
++  run('statement', statement);
++  print(shared);
++  run('expression', expression);
++  print(numbers([0.0, -0.0, 1, 2.5, 3.5, double.infinity, double.nan, -7]));
++  print(bools([true, false, true, true, false]));
++  for (final xs in [
++    [0, 1, 2, 3],
++    [3, 2, 7, 9, 5],
++    [4, 5, 1, -1],
++    [0, 5, 4],
++    [1, 9223372036854775807],
++  ]) {
++    run('ownCounter', ownCounter, xs);
++    run('ownCounter', ownCounter, Int64List.fromList(xs));
++    run('ownCounterTyped', (_) => ownCounterTyped(Int64List.fromList(xs)));
++  }
++  run('callInBody', callInBody);
++  run('callInGuard', callInGuard);
++  run('callInPattern', callInPattern);
++  run('callInExpression', callInExpression);
++  run('shadow', shadow);
++  run('guardWrites', guardWrites);
++  run('guardWrites', guardWrites, [1, 2, 1, 5, 8, 9, 1, 2]);
++  run('labels', labels, [1, 2, 3, 4, 5, -1, 2, 9, 1]);
++  run('closures', closures);
++  print([for (var i = -3; i < 13; i++) table(i)]);
++  print([table(-9223372036854775808), table(4294967296), table(4294967300)]);
++  print([
++    for (final v in [-9223372036854775808, 9223372036854775807, 4611686018427387904, -4611686018427387905, 4294967296, 0, 1000, 2147483648, 1])
++      far(v),
++  ]);
++  print([1, 2, 3, 6, null].map(ofNullable).toList());
++  calls = 10;
++  print([1, 1.0, 2, 2.0, true, false, null, 3, 10, 4.5, 'x', const Same(3), const Same(10)].map(ofObject).toList());
++}
+diff --git a/crates/emit_native/src/lower/patterns.rs b/crates/emit_native/src/lower/patterns.rs
+index 9c3a9451a3ff7c461010654c166b5bccf11e4ae8..ed4ae322ab2786291a6125e8525875e60971634a 100644
+--- a/crates/emit_native/src/lower/patterns.rs
++++ b/crates/emit_native/src/lower/patterns.rs
+@@ -126,15 +126,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         }
+     }
+ 
+-    /// Matching a value of type `int`, `double` or `bool` against `p` runs no
+-    /// code of the program, and neither does a read of the variables it binds,
+-    /// which go into `inner` (the variables whose scope is open, as in
+-    /// `statement_without_calls`).
++    /// Matching a value against `p` runs no code of the program, and neither
++    /// does a read of the variables it binds, which go into `inner` (the
++    /// variables whose scope is open, as in `statement_without_calls`).
+     ///
+-    /// Such a value has no operator of the program, so what is left to refuse is
+-    /// the `==` of a constant of another class (`constant == value`), an operator
+-    /// of an extension and the getters of an object pattern. A list, map or
+-    /// record pattern never matches one.
++    /// A constant pattern calls the `==` of the constant, whatever the value is:
++    /// that of the SDK, for a constant of the core library and for an enum. A
++    /// relational pattern calls the operator of the value, which then has to be
++    /// an `int`, a `double` or a `bool`, and not the one of an extension. An
++    /// object pattern calls its getters.
+     pub(super) fn pattern_without_calls(
+         &self,
+         ast: &ast::Ast,
+@@ -144,12 +144,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         // The `==` of these belongs to the SDK.
+         let plain = |t: Option<dartforge_types::TypeId>| {
+             let c = &self.ctx.core;
+-            self.scalar(t) || t.is_some_and(|t| t == c.string || t == c.null)
++            self.core_value(t) || t.is_some_and(|t| t == c.string || t == c.null)
+         };
+         let constant = |e: ExprId| {
+             super::members::literal_pattern(ast, e)
+                 || matches!(ast.expr(e).kind, ExprKind::Property { .. })
+-                    && plain(self.ctx.get_type(self.unit_id, e))
++                    && (plain(self.ctx.get_type(self.unit_id, e))
++                        || super::enums::certified_enum_constant(self.ctx, self.unit_id, e)
++                            .is_some_and(|(c, _)| {
++                                super::enums::enum_identity_operator(self.ctx, c)
++                            }))
+         };
+         match &ast.pattern(p).kind {
+             PatternKind::Wildcard { ty: _ } => true,
+@@ -161,8 +165,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 var_: false,
+                 final_: false,
+             } if self.ctx.symbol_name(name.sym) != "_" => {
+-                !inner.contains(&name.sym)
+-                    && plain(self.named_constant(name.sym).map(|(_, t)| t))
++                !inner.contains(&name.sym) && plain(self.named_constant(name.sym).map(|(_, t)| t))
+             }
+             PatternKind::Variable {
+                 ty: _,
+@@ -171,13 +174,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 final_: _,
+             } => {
+                 inner.push(name.sym);
+-                self.scalar(self.ctx.local_type(self.unit_id, name.span.start))
++                self.core_value(self.ctx.local_type(self.unit_id, name.span.start))
+             }
+             PatternKind::Constant(e) => constant(*e),
+             PatternKind::Relational { op: _, value } => {
+                 let unit = &self.ctx.bodies.units[self.unit_id.0 as usize];
+                 self.pattern_static_member(unit.relational_operators.get(&p))
+                     .is_none()
++                    && self.core_value(self.matched_type(p))
+                     && (constant(*value)
+                         || matches!(&ast.expr(*value).kind, ExprKind::Identifier(n)
+                             if !inner.contains(&n.sym)
+diff --git a/crates/emit_native/src/lower/statements.rs b/crates/emit_native/src/lower/statements.rs
+index 70ad8340f8f72401b0d2b48b6ad3c594e06304b2..5e2a00291c704115006e4165180c2d0cef27d3f5 100644
+--- a/crates/emit_native/src/lower/statements.rs
++++ b/crates/emit_native/src/lower/statements.rs
+@@ -1165,14 +1165,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                     let ok = v
+                         .initializer
+                         .is_none_or(|e| self.expression_without_calls(ast, e, list, inner))
+-                        && self.scalar(self.ctx.local_type(self.unit_id, v.name.span.start));
++                        && self.core_value(self.ctx.local_type(self.unit_id, v.name.span.start));
+                     inner.push(v.name.sym);
+                     ok
+                 })
+             }
+             // The variables of the pattern are seen by the `when` and the first
+-            // branch. The getters and operators of a pattern over anything but a
+-            // scalar may run program code.
++            // branch.
+             StmtKind::If {
+                 condition,
+                 case_pattern,
+@@ -1182,15 +1181,30 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             } => {
+                 let open = inner.len();
+                 let ok = self.expression_without_calls(ast, *condition, list, inner)
+-                    && case_pattern.is_none_or(|p| {
+-                        self.scalar(self.ctx.get_type(self.unit_id, *condition))
+-                            && self.pattern_without_calls(ast, p, inner)
+-                    })
++                    && case_pattern.is_none_or(|p| self.pattern_without_calls(ast, p, inner))
+                     && guard.is_none_or(|g| self.expression_without_calls(ast, g, list, inner))
+                     && scope(*then, inner);
+                 inner.truncate(open);
+                 ok && else_.is_none_or(|x| scope(x, inner))
+             }
++            // As an `if` with a `case`. Each case has its own variables; those of
++            // cases that share a body are declared again by the last one.
++            StmtKind::Switch { value, cases } => {
++                self.expression_without_calls(ast, *value, list, inner)
++                    && cases.iter().all(|c| {
++                        let open = inner.len();
++                        let ok = c
++                            .pattern
++                            .is_none_or(|p| self.pattern_without_calls(ast, p, inner))
++                            && c.guard
++                                .is_none_or(|g| self.expression_without_calls(ast, g, list, inner))
++                            && c.body
++                                .iter()
++                                .all(|&x| self.statement_without_calls(ast, x, list, inner));
++                        inner.truncate(open);
++                        ok
++                    })
++            }
+             StmtKind::Break(None) | StmtKind::Continue(None) => true,
+             _ => false,
+         }
+@@ -1203,6 +1217,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         t.is_some_and(|t| t == c.int || t == c.double || t == c.bool_)
+     }
+ 
++    /// `int`, `double`, `bool` or one of them with `null`: the `==` belongs to the SDK.
++    pub(super) fn core_value(&self, t: Option<dartforge_types::TypeId>) -> bool {
++        let c = &self.ctx.core;
++        let class = |t| match self.ctx.table.get(t) {
++            dartforge_types::table::Type::Interface { class, .. } => Some(*class),
++            _ => None,
++        };
++        t.and_then(class).is_some_and(|t| {
++            [c.int, c.double, c.bool_]
++                .iter()
++                .any(|&x| class(x) == Some(t))
++        })
++    }
++
+     fn expression_without_calls(
+         &self,
+         ast: &ast::Ast,
+@@ -1244,13 +1272,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             return false;
+         }
+         match &ast.expr(e).kind {
+-            ExprKind::Int(_) | ExprKind::Double(_) | ExprKind::Bool(_) => true,
+-            ExprKind::Identifier(n) => local(e, n) && (self.scalar(ty(e)) || is_list(e, n)),
++            ExprKind::Int(_) | ExprKind::Double(_) | ExprKind::Bool(_) | ExprKind::Null => true,
++            ExprKind::Identifier(n) => local(e, n) && (self.core_value(ty(e)) || is_list(e, n)),
+             ExprKind::Parenthesized(x) => sub(*x),
+             ExprKind::Binary { op, left, right } => {
+                 !matches!(op, ast::BinaryOp::IfNull)
+-                    && self.scalar(ty(*left))
+-                    && self.scalar(ty(*right))
++                    && (self.scalar(ty(*left)) && self.scalar(ty(*right))
++                        || matches!(op, ast::BinaryOp::Eq | ast::BinaryOp::NotEq)
++                            && [*left, *right].into_iter().all(|x| {
++                                self.core_value(ty(x)) || matches!(ast.expr(x).kind, ExprKind::Null)
++                            }))
+                     && sub(*left)
+                     && sub(*right)
+             }
+@@ -1260,6 +1291,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 then,
+                 else_,
+             } => sub(*condition) && sub(*then) && sub(*else_),
++            ExprKind::Switch { value, cases } => {
++                sub(*value)
++                    && cases.iter().all(|c| {
++                        let mut inner = inner.to_vec();
++                        self.pattern_without_calls(ast, c.pattern, &mut inner)
++                            && c.guard
++                                .is_none_or(|g| self.expression_without_calls(ast, g, list, &inner))
++                            && self.expression_without_calls(ast, c.body, list, &inner)
++                    })
++            }
+             ExprKind::Index {
+                 target,
+                 index,
+@@ -2007,7 +2048,8 @@ int get size => 1;
+ set size(int v) {}
+ extension on int { int get half => this - 1; }
+ extension on bool { bool operator <(bool o) => size > 0; }
+-class Same { const Same(); bool operator ==(Object o) => size > 0; }
++enum Kind { a, b }
++class Same { const Same(); static const one = Same(); bool operator ==(Object o) => size > 0; }
+ const limit = 9;
+ const Object same = Same();
+ 
+@@ -2026,6 +2068,11 @@ class K { int own = 0; K(List<int> xs) { var s = 0; for (var i = 0; i < xs.lengt
+ int keepsRelation(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case > 2 && < limit || == -1) { s += v; } s += 987654; } return s; }
+ int keepsConstants(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] case 3 || limit || null || 'x') { s += xs[i]; } else if (i case int()) { s -= 987654; } } return s; }
+ int keepsVariable(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] case final size when size > 2) { s += size; } else if (xs[i] case int v && > 1) { s += v + 987654; } } return s; }
++int keepsSwitch(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case < 0: continue; case 1 || limit: s += 1; break; case final size when size > 2: s += size; case 2: case 0: xs[i] = i; default: var size = i; s += size; } s += 987654; } return s; }
++int keepsSwitchValue(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { s += switch (xs[i]) { < 0 => xs[i], final size when size > 2 => size, 1 || limit => switch (i > 2) { true => 1, false => 2 }, _ => 987654 }; } return s; }
++int keepsNullable(List<int?> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; switch (v) { case null: s += 1; case 1 || 2: s += 2; case final w? when w > 5: s += w; } if (v == 3 || i != v || null == v) { s += 987654; } } return s; }
++int keepsObjects(List<Object?> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case 1 || 'x' || Kind.a: s += 1; case int v && > 5: s += v; case Object(): s += 2; } s += 987654; } return s; }
++int keepsEnum(List<Kind> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case Kind.a: s += 1; case Kind.b: s += 2; } s += switch (xs[i]) { Kind.b => 987654, Kind.a => 1 }; } return s; }
+ int Function(List<int>) keepsClosure() => (xs) { var s = 0; for (var i = 0; i < xs.length; i++) { s += xs[i] + 987654; } return s; };
+ 
+ // The body calls `size`, `half` or an operator of the program, or the initializer of a `late` variable.
+@@ -2039,6 +2086,16 @@ int callsEquality(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++)
+ int callsEqualityOfName(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case 3 || same) { s += 1; } s += 987654; } return s; }
+ int callsOperator(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final b = xs[i] > 3; if (b case < true) { s += 1; } s += 987654; } return s; }
+ int callsAfterVariable(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] case final size when size > 2) { s += size; } else { s += size + 987654; } } return s; }
++int callsInSwitch(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case final size when size > 2: s += size; default: s += size; } s += 987654; } return s; }
++int callsInSwitchGuard(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case > 1 when i < size: s += 1; } s += 987654; } return s; }
++int callsInSwitchPattern(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case 1: case same: s += 1; } s += 987654; } return s; }
++int callsBySwitched(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i].half) { case 1: s += 1; } s += 987654; } return s; }
++int callsInSwitchValue(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { s += switch (xs[i]) { final size when size > 2 => size, _ => size }; s += 987654; } return s; }
++int callsInSwitchValueGuard(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { s += switch (xs[i]) { > 1 when i < size => 1, int(half: 3) => 2, _ => 3 }; s += 987654; } return s; }
++int callsOfObject(List<Object> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case == 1: s += 1; } s += 987654; } return s; }
++int callsOfDynamic(List<dynamic> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] case > 1) { s += 1; } s += 987654; } return s; }
++int callsObjectEquality(List<Object> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { if (xs[i] == 1) { s += 1; } s += 987654; } return s; }
++int callsMixedEnum(List<Object> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { switch (xs[i]) { case Same.one: s += 1; } s += 987654; } return s; }
+ int callsInCase(List<int> xs) { var s = 0; for (var i = 0; i < xs.length; i++) { final v = xs[i]; if (v case > 0) { s += size + 987654; } } return s; }
+ int callsInitializer(List<int> xs) { var s = 0; late int k = size; for (var i = 0; i < xs.length; i++) { s += k + 987654; } return s; }
+ 
+@@ -2047,6 +2104,9 @@ void main() {
+   sink = [keepsRelation([1]), keepsConstants([1]), keepsVariable([1])];
+   sink = [keepsGeneric([1], 2), K([1]).keepsMethod([1]), K([1]).callsMember([1]), keepsClosure()([1])];
+   sink = [callsGetter([1]), callsAfterBlock([1]), callsInElse([1]), callsSetter([1]), callsInitializer([1])];
++  sink = [keepsSwitch([1]), keepsSwitchValue([1]), callsInSwitch([1]), callsInSwitchGuard([1]), callsInSwitchPattern([1])];
++  sink = [keepsNullable([1]), keepsObjects([1]), keepsEnum([Kind.a]), callsOfObject([1]), callsOfDynamic([1]), callsObjectEquality([1]), callsMixedEnum([1])];
++  sink = [callsBySwitched([1]), callsInSwitchValue([1]), callsInSwitchValueGuard([1])];
+   sink = [callsGuard([1]), callsPatternGetter([1]), callsInCase([1])];
+   sink = [callsEquality([1]), callsEqualityOfName([1]), callsOperator([1]), callsAfterVariable([1])];
+ }
+@@ -2064,6 +2124,8 @@ void main() {
+                 dartforge_elements::load::load_lenient(&entry, &sdk, None, &mut interner);
+             assert!(diags.is_empty(), "{diags:?}");
+             let mut table = TypeTable::new();
++            // As the compiler does: the value of a pattern has its promoted type.
++            table.for_compile = true;
+             let core = CoreTypes::init(&mut table, &program, &interner);
+             let (mut outline, diags) =
+                 dartforge_types::resolve_outline(&program, &interner, &mut table, &core);
+@@ -2081,7 +2143,9 @@ void main() {
+                 );
+             }
+             let te = crate::erasure::compute(&program, &outline, &mut table);
+-            let mut ctx = Context::new(&program, &interner, &table, &core, &outline, &bodies);
++            // The `==` of an enum is known only with the SDK compiled.
++            let mut ctx = Context::new(&program, &interner, &table, &core, &outline, &bodies)
++                .with_source_sdk();
+             ctx.te = te;
+             let m = crate::lower::lower_program(&ctx);
+             assert!(m.errors.is_empty(), "{:?}", m.errors);
+@@ -2098,7 +2162,7 @@ void main() {
+                     seen.push((f.symbol.clone(), bodies, if keeps { 2 } else { 1 }));
+                 }
+             }
+-            assert_eq!(seen.len(), 26, "{seen:?}");
++            assert_eq!(seen.len(), 41, "{seen:?}");
+             let wrong: Vec<_> = seen.iter().filter(|(_, n, want)| n != want).collect();
+             assert!(wrong.is_empty(), "{wrong:?}");
+         };
+diff --git a/docs/PENDENCIAS.md b/docs/PENDENCIAS.md
+index c983293528e75b81d3878de0ead925fafc4890dd..644eebc75cc002e2a904a5b7dd815011ef57efce 100644
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -130,6 +130,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
+ | N232 laço sobre uma lista que um `case` do corpo muda | feito | Resultado errado sem aviso e leitura fora da lista, no executável e no JIT: a prova de que o corpo do laço contado não chama nada (a da N228) olhava a condição e os ramos do `if`, mas não o padrão nem o `when`. Em `if (v case > 0 when f(v))` ou `if (v case int(g: > 0))`, `f` e o *getter* `g` podiam encurtar a lista, e o laço seguia com o comprimento antigo; a VM lança `RangeError`. Um `if` com `case` agora deixa o laço no caminho comum. As análises de laço dos emissores escrevem todos os campos do `if` e do `for`, para que um campo novo da árvore não passe por elas calado. Casos: `corpus/native` 944; teste `a_loop_is_proved_by_what_its_names_resolve_to`. |
+ | N234 número comparado por um padrão ia para uma caixa | feito | Desempenho: em `if (v case > 50)`, com `v` do tipo `int` ou `double`, o valor ia para uma caixa e o operador era achado por despacho dinâmico; o teste de tipo de `case int _` e de `case final double w` também usava a caixa. Com os dois lados sem caixa, o padrão compara agora no lugar, com a mesma conta da expressão `v > 50`, e o teste de tipo lê a representação. `num`, `int?`, `Object`, `dynamic` e um parâmetro de tipo continuam no caminho geral. Caso: `corpus/native` 949. |
+ | N235 laço com um `case` que não chama nada do programa | feito | Desempenho: a N232 tirou da versão provada do laço todo `if` com `case`. Sobre um valor `int`, `double` ou `bool`, um padrão de constante do núcleo, de relação, de variável ou de tipo não chama código do programa, e a prova volta a aceitá-lo, com as variáveis do padrão e o `when` na mesma conta. Continuam recusados o `==` de uma constante de classe do programa, o operador de uma extensão, os *getters* de um padrão de objeto e qualquer valor que não seja desses três tipos. Caso: `corpus/native` 948; teste `a_loop_is_proved_by_what_its_names_resolve_to`. |
++| N236 laço com um `switch` no corpo | feito | Desempenho: a prova de que o corpo do laço contado não chama nada recusava todo `switch`, e cada acesso à lista lia de novo o comprimento, a classe e a forma. A prova segue agora o `switch`, comando e expressão, com as variáveis e o `when` de cada caso. Um padrão de constante chama o `==` da constante: as do núcleo e as de enum são aceitas sobre qualquer valor; uma relação continua pedindo um número. Números que podem ser nulos também são aceitos. Constantes `int` já eram comparadas no lugar, e o LLVM faz a tabela. Caso: `corpus/native` 950; teste `a_loop_is_proved_by_what_its_names_resolve_to`. |
+ | N183 atribuição a setter estático de extensão | feito | Queda em programa válido: em `E.x = v`, com `x` setter estático da extensão `E`, o valor ia ao setter sem a conversão para o tipo do parâmetro, e `E.x += 1` era recusado (`read without a static getter`). A atribuição usa agora o mesmo caminho da feita sem o nome da extensão. Caso: `corpus/js` 822. |
+ | N184 `+` com texto à direita | feito | Queda em programa válido: `a + 'x'` com `a` do tipo `dynamic`, ou de uma classe com o seu `operator +`, era tratado como junção de textos pelo tipo do lado direito, e o programa abortava em `dartforge_string_concat`. Decide o tipo da esquerda. Um valor conhecido lido como `dynamic` (`(1 as dynamic) + 'x'`) também ia ao operador sem a conferência do argumento. Casos: `corpus/native` 324 e 823. |
+ | N185 `for` com padrão tinha uma só variável | feito | Resultado errado sem aviso: em `for (var (i, n) = (0, 3); i < n; i++)`, a closure criada no corpo via a variável da última volta, no comando e em literais de coleção. Cada volta ganha as suas variáveis, como no `for` comum. Caso: `corpus/js` 824. |

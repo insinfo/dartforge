@@ -1,0 +1,10 @@
+<!DOCTYPE html><html><head><title>adv</title></head><body><div id="box"><button id="b" disabled>t</button><div id="d"></div><!--c-->text<svg id="s" width="10" height="10"><g id="g"></g></svg><input id="i" type="file"><select id="sel"><option value="o">o</option></select><table id="t"><tr><td>1</td></tr></table><canvas id="c"></canvas><style id="st">a { color: red; }</style><iframe id="f"></iframe></div><script>
+const other = document.getElementById('f').contentWindow, range = document.createRange();
+window.native = { button: document.getElementById('b'), rects: document.getElementById('box').getClientRects(), range, other: other.document.createElement('button'), otherEvent: new other.MouseEvent('click') };
+const out = [], name = location.search.slice(1);
+window.dartPrint = (m) => { out.push(String(m)); if (m === 'END') parent.postMessage({ name, out }, '*'); };
+window.addEventListener('error', (e) => { out.push('ERROR ' + e.message); dartPrint('END'); });
+window.addEventListener('unhandledrejection', (e) => { out.push('REJECTION ' + e.reason); dartPrint('END'); });
+setInterval(() => { const d = document.getElementById('d'); d.click(); d.dispatchEvent(new CustomEvent('own', { detail: new Blob(['abc']) })); window.dispatchEvent(new MessageEvent('message', { data: new Blob(['abc']) })); }, 20);
+const s = document.createElement('script'); s.src = name + '.js'; document.body.append(s);
+</script></body></html>

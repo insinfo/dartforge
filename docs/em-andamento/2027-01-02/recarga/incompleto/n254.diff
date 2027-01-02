@@ -1,0 +1,270 @@
+diff --git a/crates/emit_native/src/optimize/arc/functions.rs b/crates/emit_native/src/optimize/arc/functions.rs
+index 552c75f17..f5b744d11 100644
+--- a/crates/emit_native/src/optimize/arc/functions.rs
++++ b/crates/emit_native/src/optimize/arc/functions.rs
+@@ -226,32 +226,45 @@ pub fn prepare_arc_dart_module(
+     module: &mut Module,
+     plans: &mut HashMap<String, DartFunctionPlan>,
+ ) -> Result<(usize, usize), String> {
+-    prepare_with_variants(module, plans, &HashMap::new())
++    if !module.arc_memory {
++        return Ok((0, 0));
++    }
++    let (new_module, new_plans, total) =
++        prepare_with_variants(module.clone(), plans.clone(), &HashMap::new())?;
++    *module = new_module;
++    *plans = new_plans;
++    Ok(total)
+ }
+ 
+ // Each alias is a real body of a shared definition. Calls to the
+ // public symbol must take into account failures of any verified variant.
++//
++// Takes the module and the plans: the whole SDK goes through here at once, and each
++// copy of its bodies weighs hundreds of megabytes. Who must keep the input on a
++// failure copies it before the call.
+ pub(super) fn prepare_with_variants(
+-    module: &mut Module,
+-    plans: &mut HashMap<String, DartFunctionPlan>,
++    mut origin: Module,
++    mut new_set: HashMap<String, DartFunctionPlan>,
+     variants: &HashMap<String, Vec<String>>,
+-) -> Result<(usize, usize), String> {
+-    if !module.arc_memory {
+-        return Ok((0, 0));
++) -> Result<PreparedModule, String> {
++    if !origin.arc_memory {
++        return Ok((origin, new_set, (0, 0)));
+     }
+-    let mut origin = module.clone();
++    let field_layouts = origin.arc_field_layouts.clone();
+     // The accesses through an address derived from a list hold the list until there.
+     for f in &mut origin.functions {
+         super::derived_set::keep_live(f)?;
+     }
+-    let mut new_set = plans.clone();
+     super::cfg_classes::prepare(&mut origin, &mut new_set)?;
+     let mut slots = super::lower_shared_ref_slots(&origin)?;
++    // Everything of the module but the bodies, which come from the slots.
++    let bodies = std::mem::take(&mut origin.functions);
+     let mut work = origin.clone();
+-    work.functions = slots.functions.clone();
++    origin.functions = bodies;
+     super::slot_plans::remap_facts(&mut work, &slots.symbols);
+     super::slot_plans::remap_plans(&mut new_set, &slots.symbols);
+     super::produce_cfg_ref_slot_plans(&origin, &slots, &mut new_set)?;
++    work.functions = std::mem::take(&mut slots.functions);
+     let variants: HashMap<_, _> = variants
+         .iter()
+         .map(|(s, vs)| {
+@@ -302,16 +315,13 @@ pub(super) fn prepare_with_variants(
+     // The layouts of the prepared SDK hold for checking the fields of its
+     // objects (those of the module prevail).
+     let mut layouts = work.arc_external_layouts.clone();
+-    layouts.extend(
+-        module
+-            .arc_field_layouts
+-            .iter()
+-            .map(|(c, l)| (*c, l.clone())),
+-    );
++    layouts.extend(field_layouts);
+     let ancestry = super::fields::PhysicalAncestry::from_module(&work);
+-    let total = insert(
+-        &mut prepared_set,
+-        &mut new_set,
++    // The bodies before the insertion have served: the facts above are made.
++    work.functions = Vec::new();
++    let (prepared_set, new_set, total) = insert_owned(
++        prepared_set,
++        new_set,
+         InsertionOptions {
+             prepare_calls: true,
+             layouts: Some(&layouts),
+@@ -323,12 +333,12 @@ pub(super) fn prepare_with_variants(
+             externals: work.arc_external_callees,
+         },
+     )?;
+-    slots.functions = prepared_set.clone();
++    slots.functions = prepared_set;
+     super::verify_cfg_ref_slot_lives(&origin, &slots)?;
+-    work.functions = prepared_set;
++    work.functions = slots.functions;
+     // The IDs of invokes/landing pads and the certificates belong to the new bodies.
+     // Do not let the emitter consult an inventory of the previous CFG version.
+-    if module.table_exceptions {
++    if work.table_exceptions {
+         work.tables = work
+             .functions
+             .iter()
+@@ -336,11 +346,12 @@ pub(super) fn prepare_with_variants(
+             .collect();
+     }
+     work.arc_prepared = true;
+-    *module = work;
+-    *plans = new_set;
+-    Ok(total)
++    Ok((work, new_set, total))
+ }
+ 
++/// The module and the plans prepared, and the copies and drops inserted.
++type PreparedModule = (Module, HashMap<String, DartFunctionPlan>, (usize, usize));
++
+ /// Immutable premises and preparation policy for a closed function set.
+ struct InsertionOptions<'a> {
+     prepare_calls: bool,
+@@ -353,11 +364,31 @@ struct InsertionOptions<'a> {
+     externals: bool,
+ }
+ 
++/// [`insert_owned`] that leaves the input alone on a failure.
+ fn insert(
+     functions: &mut [Function],
+     plans: &mut HashMap<String, DartFunctionPlan>,
+     options: InsertionOptions<'_>,
+ ) -> Result<(usize, usize), String> {
++    let (new_functions, new_plans, total) =
++        insert_owned(functions.to_vec(), plans.clone(), options)?;
++    functions.clone_from_slice(&new_functions);
++    *plans = new_plans;
++    Ok(total)
++}
++
++/// The bodies and the plans with the tokens inserted, and the copies and drops.
++type Inserted = (
++    Vec<Function>,
++    HashMap<String, DartFunctionPlan>,
++    (usize, usize),
++);
++
++fn insert_owned(
++    functions: Vec<Function>,
++    mut new_plans: HashMap<String, DartFunctionPlan>,
++    options: InsertionOptions<'_>,
++) -> Result<Inserted, String> {
+     let InsertionOptions {
+         prepare_calls,
+         layouts,
+@@ -373,16 +404,18 @@ fn insert(
+         if !symbols.insert(f.symbol.clone()) {
+             return Err(format!("repeated Dart function: {}", f.symbol));
+         }
+-        if !plans.contains_key(&f.symbol) {
++        if !new_plans.contains_key(&f.symbol) {
+             return Err(format!("Dart function without a plan: {}", f.symbol));
+         }
+     }
+-    if let Some(sym_name) = plans.keys().filter(|s| !symbols.contains(*s)).min() {
++    if let Some(sym_name) = new_plans.keys().filter(|s| !symbols.contains(*s)).min() {
+         return Err(format!("stale Dart plan: {sym_name}"));
+     }
+-    let mut module = Module::new();
+-    module.functions = functions.to_vec();
+-    let mut new_plans = plans.clone();
++    // The tables as given: the preparation below changes those of the plans.
++    let given_tables: HashMap<String, FunctionTables> = new_plans
++        .iter()
++        .map(|(s, p)| (s.clone(), p.tables.clone()))
++        .collect();
+     let signatures: HashMap<_, _> = functions
+         .iter()
+         .map(|f| {
+@@ -395,6 +428,8 @@ fn insert(
+             )
+         })
+         .collect();
++    let mut module = Module::new();
++    module.functions = functions;
+     for f in &mut module.functions {
+         // A block without an explicit return (the end of the body, the placeholder of the
+         // lowering) in a non-void function returns the default value, as the
+@@ -439,7 +474,7 @@ fn insert(
+     // pending reads/clears and landing pads, besides the marks in the tables.
+     // Propagates this prologue failure to the callers in O(V+E).
+     let failure_in_prologue_or_exit = |f: &Function| {
+-        let t = &plans[&f.symbol].tables;
++        let t = &given_tables[&f.symbol];
+         crate::llvm::LlvmEmitter::requires_explicit_context(f, Some(t)) || !t.exits.is_empty()
+     };
+     if !variants.is_empty() || module.functions.iter().any(failure_in_prologue_or_exit) {
+@@ -551,9 +586,7 @@ fn insert(
+     }
+     // The convention was proven jointly; the provisional summaries do not
+     // escape this transaction. Tables/limits include the split exits.
+-    functions.clone_from_slice(&module.functions);
+-    *plans = new_plans;
+-    Ok(total)
++    Ok((module.functions, new_plans, total))
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/emit_native/src/optimize/arc/modules.rs b/crates/emit_native/src/optimize/arc/modules.rs
+index 1b1cba43e..2647544b4 100644
+--- a/crates/emit_native/src/optimize/arc/modules.rs
++++ b/crates/emit_native/src/optimize/arc/modules.rs
+@@ -28,13 +28,12 @@ pub fn certify_arc_module_ports(
+             }
+         }
+     }
+-    let mut new_set = modules.to_vec();
+     // The idempotence of the whole set (the callees of other modules are
+     // part of the proof), once; each module checks the rest on its own.
+-    let mut again = new_set.clone();
++    let mut again = modules.to_vec();
+     let mut plans_again = plans.to_vec();
+     let changes = prepare_arc_dart_modules(&mut again, &mut plans_again)?;
+-    let equal = again.iter().zip(&new_set).all(|(a, b)| {
++    let equal = again.iter().zip(modules.iter()).all(|(a, b)| {
+         a.functions.len() == b.functions.len()
+             && a.functions
+                 .iter()
+@@ -44,6 +43,8 @@ pub fn certify_arc_module_ports(
+     if changes != (0, 0) || !equal || plans_again != plans {
+         return Err("ARC ports: set not prepared yet or divergent".into());
+     }
++    drop((again, plans_again));
++    let mut new_set = modules.to_vec();
+     let mut total = 0;
+     for (m, p) in new_set.iter_mut().zip(plans) {
+         total += super::ports::certify(m, p, Some(&union_set))?;
+@@ -288,8 +289,8 @@ pub fn prepare_arc_dart_modules(
+         produce_module_arc_tables(&set, &mut new_set)?;
+     }
+     let names_before: Vec<_> = set.functions.iter().map(|f| f.symbol.clone()).collect();
+-    let result = super::functions::prepare_with_variants(&mut set, &mut new_set, &variants)
+-        .map_err(|mut error| {
++    let (set, mut new_set, result) =
++        super::functions::prepare_with_variants(set, new_set, &variants).map_err(|mut error| {
+             variant_origins.sort_by_key(|(s, _, _)| std::cmp::Reverse(s.len()));
+             for (private, original, module) in &variant_origins {
+                 if error.contains(private) {
+@@ -321,23 +322,20 @@ pub fn prepare_arc_dart_modules(
+         physical_facts.push(map);
+     }
+     let mut publications = Vec::new();
+-    for (module_index, ((m, (indices, area)), facts)) in modules
+-        .iter()
+-        .zip(distribution)
+-        .zip(physical_facts)
+-        .enumerate()
+-    {
++    let mut bodies: Vec<Option<Function>> = set.functions.into_iter().map(Some).collect();
++    for ((m, (indices, area)), facts) in modules.iter().zip(distribution).zip(physical_facts) {
+         let inverse: HashMap<_, _> = area.into_iter().map(|(a, b)| (b, a)).collect();
+         let mut functions = Vec::new();
+-        let mut ps = plans[module_index].clone();
++        // One plan per function of the module (checked above), all new.
++        let mut ps = HashMap::new();
+         for (original, index) in m.functions.iter().zip(indices) {
+-            let mut f = set.functions[index].clone();
+-            let mut plan = new_set[&f.symbol].clone();
++            let missing = || format!("ARC modules: body given twice: {}", original.symbol);
++            let mut f = bodies[index].take().ok_or_else(missing)?;
++            let mut plan = new_set.remove(&f.symbol).ok_or_else(missing)?;
+             super::slot_plans::remap_function(&mut f, &physical_names);
+             remap_area(&mut f, &inverse)?;
+             super::slot_plans::carry_contract(&mut plan, &physical_names);
+             plan.tables.foreign_cleanup = ForeignCleanup::new(&f, &plan)?;
+-            ps.remove(&original.symbol);
+             ps.insert(f.symbol.clone(), plan);
+             functions.push(f);
+         }

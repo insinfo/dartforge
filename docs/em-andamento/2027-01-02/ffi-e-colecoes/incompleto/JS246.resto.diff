@@ -1,0 +1,470 @@
+diff --git a/crates/emit_js/src/module.rs b/crates/emit_js/src/module.rs
+index b9eea0ac2b7e4e0640fa1af628c0e2ca28e81acf..e8749500915918e3e8c14a8fd974d85aac534545 100644
+--- a/crates/emit_js/src/module.rs
++++ b/crates/emit_js/src/module.rs
+@@ -1772,44 +1772,45 @@ fn nsm_forwarder(
+             format!("new {cls}.from({rti}, [{}])", pairs.join(", "))
+         }
+         _ => "null".to_string(),
+     };
+     // In the class that forwards, whose type parameters the checks can read.
+     let mut seen = FnEmitter::new(ctx, m, class_unit, Some(c), false);
+     let names_js = e.fn_type_params.iter().map(|(_, js)| js.clone());
+     seen.fn_type_params = combined.iter().map(|p| p.id).zip(names_js).collect();
+     seen.checks = forwarder_checks(ctx, c, fid);
+     prologue.push_str(&finish_body(&mut e));
+     if seen.checks.parameters {
+         let name = |i: usize| seen.fn_type_params[i].1.clone();
+         prologue.push_str(&forwarded_bound_checks(&seen, c, fid, name));
+         for (i, ty) in covariant_parameters(ctx, c, fid) {
+             if !crate::own_sdk::is_top(ctx, &ty) {
+-                prologue.push_str(&format!("{}[_as]({});\n", seen.rti(&ty), names[i].2));
++                let check = seen.check_function(&ty);
++                prologue.push_str(&format!("{check}({});\n", names[i].2));
+             }
+         }
+     }
+     // The CFE's `as` on the forwarder's result is an implicit downcast
+     // (`isTypeError`), trusted from `-O3` up.
+     let ret = match forwarded_member_type(ctx, c, method) {
+         Ty::Fn { ret, .. } => *ret,
+         _ => Ty::Dynamic,
+     };
+     let cast = if matches!(ret, Ty::Dynamic | Ty::Void) {
+         String::new()
+     } else if seen.checks.downcasts {
+-        format!("{}[_as]", seen.rti(&ret))
++        seen.check_function(&ret)
+     } else {
+         unchecked_result(ctx, &ret)
+     };
+     format!(
+         "({}) {{
+ {prologue}return {cast}(dart.noSuchMethod(this, new core._Invocation.method({sym}, {types_js}, [{}], {map})));
+ }}",
+         params_js.join(", "),
+         positionals.join(", ")
+     )
+ }
+ 
+ /// What a forwarder of `noSuchMethod` calls with its result, a `ret` that the level does
+ /// not check: nothing, or the function that finds its class ([`Ctx::adoption`]).
+ fn unchecked_result(ctx: &Ctx, ret: &Ty) -> String {
+@@ -2503,32 +2504,32 @@ fn emit_field_accessors(
+     let class = ctx.program.class(c);
+     for f in fields {
+         // The checked setter of a covariant private field stored without a
+         // setter of its own ([`checked_setter_key`]).
+         if let Some(key) = checked_setter_key(ctx, m, c, f.vid) {
+             let vv = ctx.program.variable(f.vid);
+             if ctx.filter.is_none()
+                 || vv
+                     .setter
+                     .is_some_and(|g| ctx.fn_state(g) != crate::filter::State::Dead)
+             {
+                 let e = FnEmitter::new(ctx, m, f.unit, Some(c), false);
+                 let sym = m.private_sym(ctx, class.library, &f.name);
+                 crate::emit_line!(
+                     cw,
+-                    "[{key}](v) {{ {}[_as](v); return this[{sym}] = v; }}",
+-                    e.rti(&f.ty)
++                    "[{key}](v) {{ {}(v); return this[{sym}] = v; }}",
++                    e.check_function(&f.ty)
+                 );
+             }
+         }
+         if !f.virtual_ {
+             continue;
+         }
+         if ctx.filter.is_some() {
+             // The field's accessors: live if the implicit getter or setter is live.
+             let vv = ctx.program.variable(f.vid);
+             let live = |x: Option<FunctionElementId>| {
+                 x.is_some_and(|g| ctx.fn_state(g) != crate::filter::State::Dead)
+             };
+             if !live(vv.getter) && !live(vv.setter) {
+                 continue;
+             }
+@@ -2558,57 +2559,57 @@ fn emit_field_accessors(
+             let forward_setter = !setter_beside_final_field(ctx, c, &f.name)
+                 .is_some_and(|s| !ctx.program.function(s).abstract_)
+                 && (!ctx.production()
+                     || dartforge_elements::env_switch!("DARTFORGE_JSPROD_FINAL_SETTERS")
+                         .is_some_and(|v| v == "0")
+                     || reaches_setter_above(ctx, c, &f.name));
+             let key = if f.name.starts_with('_') {
+                 format!("[{}]", m.private_sym(ctx, class.library, &f.name))
+             } else {
+                 js::prop_key(&crate::body::js_member_name(&f.name))
+             };
+             // The inherited setter that a final field forwards to does not check
+             // the value, and a supertype makes it covariant.
+             let forward_check = ctx.setter_stubs().under(ctx, c, &f.name).map(|stub| {
+                 let e = FnEmitter::new(ctx, m, f.unit, Some(c), false);
+-                format!("{}[_as](v); ", e.rti(&stub.ty))
++                format!("{}(v); ", e.check_function(&stub.ty))
+             });
+             let forward_check = forward_check.as_deref().unwrap_or_default();
+             // A covariant field: its setter checks the value against the
+             // declared type (`Fields<Object> c = Fields<int>(); c.x = 's'`).
+             let covariant_check = if covariant_checked_field(ctx, c, f.vid) {
+                 let e = FnEmitter::new(ctx, m, f.unit, Some(c), false);
+-                Some(e.rti(&f.ty))
++                Some(e.check_function(&f.ty))
+             } else {
+                 None
+             };
+             if f.late {
+                 m.use_sdk("_internal");
+                 let mut e = FnEmitter::new(ctx, m, f.unit, Some(c), false);
+                 let init = f.init.map(|i| {
+                     let (js, _) = e.emit_expr(i, Some(&f.ty));
+                     let pre = if e.temps.is_empty() {
+                         String::new()
+                     } else {
+                         format!("let {};\n", e.temps.join(", "))
+                     };
+                     format!("{pre}{}return {};", e.w.out, js.code)
+                 });
+                 let is_set = f.is_set.as_ref().map(|set| format!("this[{set}]"));
+                 let check = covariant_check
+                     .as_ref()
+-                    .map(|r| format!("{r}[_as](v); "))
++                    .map(|check| format!("{check}(v); "))
+                     .unwrap_or_default();
+                 let (get, set) = late_accessors(
+                     &format!("this[{sym}]"),
+                     is_set.as_deref(),
+                     init.as_deref(),
+                     f.final_ && !trusted_write(ctx, f),
+                     ctx.late_name(&f.name),
+                     &check,
+                 );
+                 crate::emit_line!(cw, "get {key}() {{");
+                 for l in get.lines() {
+                     cw.line(&format!("  {l}"));
+                 }
+                 cw.line("}");
+                 if f.final_ && f.init.is_some() {
+@@ -2640,31 +2641,31 @@ fn emit_field_accessors(
+                         } else {
+                             js::prop_access(&crate::body::js_member_name(&f.name))
+                         };
+                         if forward_check.is_empty() {
+                             crate::emit_line!(cw, "set {key}(value) {{ super{sup} = value; }}");
+                         } else {
+                             crate::emit_line!(
+                                 cw,
+                                 "set {key}(v) {{ {forward_check}super{sup} = v; }}"
+                             );
+                         }
+                     }
+                 } else if let Some(check) = &covariant_check {
+                     crate::emit_line!(
+                         cw,
+-                        "set {key}(value) {{ {check}[_as](value); this[{sym}] = value; }}"
++                        "set {key}(value) {{ {check}(value); this[{sym}] = value; }}"
+                     );
+                 } else {
+                     crate::emit_line!(cw, "set {key}(value) {{ this[{sym}] = value; }}");
+                 }
+             }
+             if !f.name.starts_with('_') && natives.contains(&f.name) {
+                 ext_accessors.push(f.name.clone());
+             }
+         }
+     }
+ }
+ 
+ /// The enum `c` as `E.values` has it, `List<E>`: a generic one instantiated to bounds.
+ fn raw_enum_type(ctx: &Ctx, c: ClassId) -> Ty {
+     ctx.sym("values")
+@@ -3122,31 +3123,31 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
+                     crate::ctx::MemberKind::Getter(_) => {
+                         cw.line(&format!(
+                             "get {key}() {{ {} }}",
+                             throw(format!("new core._Invocation.getter({sym})"))
+                         ));
+                         getter_sigs.push((raw, forwarded_member_type(ctx, c, mk)));
+                     }
+                     crate::ctx::MemberKind::Setter(_) => {
+                         let value = forwarded_member_type(ctx, c, mk);
+                         let covariant = se.checks.parameters
+                             && !crate::own_sdk::is_top(ctx, &value)
+                             && ctx.sym(&name).is_some_and(|s| {
+                                 crate::own_sdk::overrides_covariant_setter(ctx, c, s, lib)
+                             });
+                         let check = if covariant {
+-                            format!("{}[_as](v); ", se.rti(&value))
++                            format!("{}(v); ", se.check_function(&value))
+                         } else {
+                             String::new()
+                         };
+                         cw.line(&format!(
+                             "set {key}(v) {{ {check}{} }}",
+                             throw(format!("new core._Invocation.setter({sym}, v)"))
+                         ));
+                         setter_sigs.push((raw, value));
+                     }
+                     crate::ctx::MemberKind::Field(_) => {}
+                 }
+                 continue;
+             }
+             match mk {
+                 crate::ctx::MemberKind::Method(fid) => {
+@@ -3163,45 +3164,45 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
+                     // and dynamic calls read them).
+                     let defaults = forwarder_defaults(ctx, c, fid);
+                     if !defaults.is_empty() {
+                         generic_methods.push((jsname.clone(), defaults));
+                     }
+                     if natives.contains(&name) {
+                         ext_methods.push(jsname);
+                     }
+                 }
+                 crate::ctx::MemberKind::Getter(fid) => {
+                     let ret = forwarded_member_type(ctx, c, crate::ctx::MemberKind::Getter(fid));
+                     let checked = forwarder_checks(ctx, c, fid).downcasts;
+                     let cast = if matches!(ret, Ty::Dynamic | Ty::Void) {
+                         String::new()
+                     } else if checked {
+-                        format!("{}[_as]", se.rti(&ret))
++                        se.check_function(&ret)
+                     } else {
+                         unchecked_result(ctx, &ret)
+                     };
+                     cw.line(&format!("get {}() {{ return {cast}(dart.noSuchMethod(this, new core._Invocation.getter({sym}))); }}", sig_key(&name, &se, c)));
+                     getter_sigs.push((name.clone(), ret));
+                     if natives.contains(&name) {
+                         ext_accessors.push(name.clone());
+                     }
+                 }
+                 crate::ctx::MemberKind::Setter(fid) => {
+                     let value = forwarded_member_type(ctx, c, crate::ctx::MemberKind::Setter(fid));
+                     let checked = forwarder_checks(ctx, c, fid).parameters;
+                     let check = if !matches!(value, Ty::Dynamic | Ty::Void) && checked {
+-                        format!("{}[_as](v); ", se.rti(&value))
++                        format!("{}(v); ", se.check_function(&value))
+                     } else {
+                         String::new()
+                     };
+                     cw.line(&format!("set {}(v) {{ {check}dart.noSuchMethod(this, new core._Invocation.setter({sym}, v)); }}", sig_key(&name, &se, c)));
+                     // Dynamic writes also need signatures for generic types;
+                     // the signature emitter evaluates them with this class's
+                     // runtime type arguments.
+                     setter_sigs.push((name.clone(), value));
+                     // The getter of the name may have no forwarder: nobody
+                     // reads it, or the interface has only the setter.
+                     if natives.contains(&name) && !ext_accessors.contains(&name) {
+                         ext_accessors.push(name.clone());
+                     }
+                 }
+                 crate::ctx::MemberKind::Field(_) => {}
+@@ -3218,77 +3219,77 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
+             let name = ctx.name(stub.name);
+             let declared = !name.starts_with('_') || stub.library == class.library;
+             // The accessors of the final field check the value themselves.
+             if declared && fields.iter().any(|f| f.name == name) {
+                 continue;
+             }
+             let (key, write, read) = if name.starts_with('_') {
+                 let key = format!("[{}]", m.private_sym(ctx, stub.library, name));
+                 (key.clone(), key.clone(), key)
+             } else {
+                 let this_ty = ctx.this_ty(c);
+                 let access = |setter| se.member_access(&this_ty, name, setter);
+                 (sig_key(name, &se, c), access(true), access(false))
+             };
+             cw.line(&format!(
+-                "set {key}(v) {{ {}[_as](v); super{write} = v; }}",
+-                se.rti(&stub.ty)
++                "set {key}(v) {{ {}(v); super{write} = v; }}",
++                se.check_function(&stub.ty)
+             ));
+             let own = declared && getter_sigs.iter().any(|(n, _)| n == name);
+             if stub.getter && !own {
+                 cw.line(&format!("get {key}() {{ return super{read}; }}"));
+             }
+         }
+     }
+ 
+     // Covariance forwarding stubs: an inherited implementation that does not
+     // check a parameter this class's interface makes covariant.
+     if !is_mixin {
+         let se = FnEmitter::new(ctx, m, unit, Some(c), false);
+         let this_ty = ctx.this_ty(c);
+         for stub in crate::own_sdk::covariance_stubs(ctx, c) {
+             if !ctx.selector_live(&stub.name) {
+                 continue;
+             }
+             let data = &ctx.outline.functions[stub.implementation.0 as usize];
+             let offset = if crate::own_sdk::no_reify_generic_fn(ctx, stub.implementation) {
+                 0
+             } else {
+                 data.type_params.len()
+             };
+             let positional = data
+                 .parameters
+                 .iter()
+                 .filter(|p| p.kind != ast::ParameterKind::Named)
+                 .count();
+             let mut checks = String::new();
+             for check in stub.checks.iter().filter(|check| check.tested) {
+-                let rti = se.rti(&check.ty);
++                let test = se.check_function(&check.ty);
+                 match &check.param {
+                     crate::own_sdk::StubParam::Positional(i) => {
+                         let a = format!("args[{}]", offset + i);
+                         if data.parameters[*i].kind == ast::ParameterKind::Required {
+-                            checks.push_str(&format!("{rti}[_as]({a}); "));
++                            checks.push_str(&format!("{test}({a}); "));
+                         } else {
+-                            checks.push_str(&format!("if ({a} !== void 0) {rti}[_as]({a}); "));
++                            checks.push_str(&format!("if ({a} !== void 0) {test}({a}); "));
+                         }
+                     }
+                     crate::own_sdk::StubParam::Named(n) => {
+                         let o = format!("args[{}]", offset + positional);
+                         let k = js::prop_access(&ctx.named_key(n));
+                         checks.push_str(&format!(
+-                            "if ({o} != null && {o}{k} !== void 0) {rti}[_as]({o}{k}); "
++                            "if ({o} != null && {o}{k} !== void 0) {test}({o}{k}); "
+                         ));
+                     }
+                 }
+             }
+             let foreign = stub.name.starts_with('_') && stub.library != class.library;
+             let (jsname, access) = if foreign {
+                 let key = format!("[{}]", se.private_sym(stub.library, &stub.name));
+                 let name = &stub.name;
+                 (format!("{RAW_SIG_KEY}{name}{RAW_SIG_KEY}{key}"), key)
+             } else {
+                 let access = se.member_access(&this_ty, &stub.name, false);
+                 (js_member_name(&stub.name), access)
+             };
+             // Without a test, only the type of the tear-off changes.
+             if !checks.is_empty() {
+@@ -6135,39 +6136,39 @@ fn thrower_checks(e: &mut FnEmitter, c: ClassId, fid: FunctionElementId) -> Stri
+     for (i, p) in combined.iter().enumerate() {
+         e.fn_type_params.push((p.id, format!("args[{i}]")));
+     }
+     let mut out = forwarded_bound_checks(e, c, fid, |i| format!("args[{i}]"));
+     let first = data.type_params.len();
+     let parameters = crate::own_sdk::ast_params(ctx, fid);
+     let positional = parameters
+         .iter()
+         .filter(|p| p.kind != ast::ParameterKind::Named)
+         .count();
+     for (i, ty) in covariant_parameters(ctx, c, fid) {
+         if crate::own_sdk::is_top(ctx, &ty) {
+             continue;
+         }
+         let p = &parameters[i];
+-        let rti = e.rti(&ty);
++        let check = e.check_function(&ty);
+         let at = first + i;
+         // Without a default, an omitted one is a `null` that the type refuses.
+         let given = |passed: String, value: String| match p.default_value {
+-            Some(_) => format!("if ({passed}) {rti}[_as]({value}); "),
+-            None => format!("{rti}[_as]({passed} ? {value} : null); "),
++            Some(_) => format!("if ({passed}) {check}({value}); "),
++            None => format!("{check}({passed} ? {value} : null); "),
+         };
+         out.push_str(&match p.kind {
+-            ast::ParameterKind::Required => format!("{rti}[_as](args[{at}]); "),
++            ast::ParameterKind::Required => format!("{check}(args[{at}]); "),
+             ast::ParameterKind::Optional => {
+                 given(format!("args.length > {at}"), format!("args[{at}]"))
+             }
+             ast::ParameterKind::Named => {
+                 let Some(name) = p.external_name().or(p.name) else {
+                     continue;
+                 };
+                 let key = ctx.named_key(ctx.name(name.sym));
+                 let options = format!("args[{}]", first + positional);
+                 given(
+                     format!("{options} && {}", js::has_named(&options, &key)),
+                     format!("{options}{}", js::prop_access(&key)),
+                 )
+             }
+         });
+diff --git a/crates/emit_js/src/own_sdk.rs b/crates/emit_js/src/own_sdk.rs
+index e9ec5f3fc5af292bc28dd535aa9b330da1463970..055dc3b59f9d103965942193da298f2c2b6cdf6d 100644
+--- a/crates/emit_js/src/own_sdk.rs
++++ b/crates/emit_js/src/own_sdk.rs
+@@ -1146,38 +1146,38 @@ pub fn covariance_checks(
+         }
+         // Only a **covariant** occurrence of the type parameter calls for a check
+         // (`void Function(T)` is contravariant in `T`: always safe).
+         let covariant = p.covariant
+             || occurs_covariantly(&l.ty, &class_param_ids, true)
+             || overrides_covariant(e.ctx, c, fid, i, p);
+         if !covariant {
+             continue;
+         }
+         // Checked against the declared type of the outline, which keeps the
+         // `?` that the local type may have lost (`E Function()? orElse`). A
+         // `null` is checked too: a typed call does not prove it, `List<Object?>
+         // l = <String>[]; l.add(null)` throws `TypeError` as in the DDC.
+         match e.ctx.outline.functions[fid.0 as usize].parameters.get(i) {
+             Some(declared) => out.push_str(&format!(
+-                "{1}[_as]({0});\n",
++                "{1}({0});\n",
+                 l.js,
+-                e.rti(&e.ctx.ty_of(declared.ty))
++                e.check_function(&e.ctx.ty_of(declared.ty))
+             )),
+             None => out.push_str(&format!(
+-                "if ({0} != null) {1}[_as]({0});\n",
++                "if ({0} != null) {1}({0});\n",
+                 l.js,
+-                e.rti(&l.ty)
++                e.check_function(&l.ty)
+             )),
+         }
+     }
+     out
+ }
+ 
+ /// Covariance checks of the parameters of an instance method of a program
+ /// class, as the DDC emits them (`T.as(x)` on entry): a parameter written
+ /// `covariant`, one whose type mentions a type parameter of the class in a
+ /// covariant position, and one that overrides such a parameter of a
+ /// supertype (`m(int x)` overriding `m(T t)` of `C<T>`), checked against its
+ /// own declared type — the static type of a call through a supertype does not
+ /// guarantee it (`C<Object> c = C<int>(); c.f('s')` throws `TypeError`).
+ ///
+ /// With `dart2js:parameter:check` at `-O3` and `-O4`, every parameter
+@@ -1226,31 +1226,31 @@ pub fn user_covariance_checks(
+         }
+     }
+     for (i, p) in params.iter().enumerate() {
+         let Some(n) = p.name else { continue };
+         let Some(l) = e.param_local(n) else {
+             continue;
+         };
+         if is_top(ctx, &l.ty) {
+             continue;
+         }
+         let checked = every
+             || p.covariant
+             || occurs_covariantly(&l.ty, &class_param_ids, true)
+             || class.is_some_and(|c| overrides_covariant(ctx, c, fid, i, p));
+         if checked {
+-            out.push_str(&format!("{1}[_as]({0});\n", l.js, e.rti(&l.ty)));
++            out.push_str(&format!("{1}({0});\n", l.js, e.check_function(&l.ty)));
+         }
+     }
+     out
+ }
+ 
+ /// Whether the method `fid` of `c` overrides a supertype method in which the
+ /// bound of the type parameter `i` mentions that supertype's type parameters (the
+ /// override keeps the CFE's check of that bound).
+ pub(crate) fn overrides_class_bounded(
+     ctx: &Ctx,
+     c: ClassId,
+     fid: dartforge_elements::model::FunctionElementId,
+     i: usize,
+ ) -> bool {
+     let f = ctx.program.function(fid);

@@ -1,0 +1,1504 @@
+diff --git a/corpus/js/1019_known_list_receivers.dart b/corpus/js/1019_known_list_receivers.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..26f3a8023fea18006da3ed29d8b4744e5e6e717d
+--- /dev/null
++++ b/corpus/js/1019_known_list_receivers.dart
+@@ -0,0 +1,207 @@
++// The reads, the writes and the walks of lists whose static type, `List`, has
++// other classes in the program: the class of the receiver decides each one.
++import 'dart:collection';
++import 'dart:typed_data';
++
++class Counting extends ListBase<int> {
++  final List<int> inner;
++  int reads = 0;
++  Counting(this.inner);
++  int get length {
++    reads++;
++    return inner.length;
++  }
++
++  set length(int n) => inner.length = n;
++  int operator [](int i) {
++    reads++;
++    return inner[i];
++  }
++
++  void operator []=(int i, int v) => inner[i] = v * 10;
++}
++
++class Box {
++  final List<int> items;
++  List<int>? late_;
++  Box(this.items);
++  int sum() {
++    var s = 0;
++    for (var i = 0; i < items.length; i++) s += items[i];
++    return s;
++  }
++
++  int walked() {
++    var s = 0;
++    for (final x in items) s += x;
++    return s;
++  }
++
++  void put(int i, int v) => items[i] = v;
++  int bump(int i) => items[i] += 1;
++  int step(int i) => items[i]++;
++  int? maybe(int i) => late_?[i];
++  bool get empty => items.isEmpty;
++}
++
++// Only arrays get here, and only the other class there.
++int arrays(List<int> l) => l.isEmpty ? -1 : l[l.length - 1];
++int others(List<int> l) => l.isEmpty ? -1 : l[l.length - 1];
++// Both.
++int both(List<int> l) => l.isEmpty ? -1 : l[l.length - 1];
++// `null` too.
++int nullable(List<int>? l) => l == null ? -2 : l[0];
++// Lists that cannot be written.
++String write(List<int> l) {
++  try {
++    l[0] = 7;
++    return '$l';
++  } on UnsupportedError {
++    return 'unsupported';
++  }
++}
++
++void grow(List<int> l) {
++  l.add(l.length);
++}
++
++// Lists that cannot grow, and then all of them.
++String growFixed(List<int> l) {
++  try {
++    l.add(1);
++    return '$l';
++  } on UnsupportedError {
++    return 'unsupported';
++  }
++}
++
++String growAny(List<int> l) {
++  try {
++    l.add(1);
++    return '$l';
++  } on UnsupportedError {
++    return 'unsupported';
++  }
++}
++
++String walkAndGrow(List<int> l) {
++  var n = 0;
++  try {
++    for (final x in l) {
++      n += x;
++      if (l.length < 5) l.add(100);
++    }
++    return 'walked $n';
++  } on ConcurrentModificationError {
++    return 'changed after $n';
++  }
++}
++
++num narrow(List<num> l) {
++  // A list of `int` behind a `List<num>`.
++  l.add(3);
++  return l[0] + l[l.length - 1];
++}
++
++int bytes(Uint8List b) {
++  b[0] = 300;
++  var s = 0;
++  for (final x in b) s += x;
++  return s + b[0] + b.length;
++}
++
++T last<T>(List<T> l) => l[l.length - 1];
++int characters(List<Object> l) => l.length + '${l[0]}'.length;
++
++// The same field of a constant object, whose array never grows, and of another one
++// with an array that does.
++class Kept {
++  final List<int> items;
++  const Kept(this.items);
++}
++
++const top = Kept([1]);
++
++class Statics {
++  static const member = Kept([2]);
++  static const nested = [Kept([3])];
++  static const mapped = {'k': Kept([4])};
++  static const (Kept, int) paired = (Kept([5]), 1);
++}
++
++enum Value {
++  one(Kept([6]));
++
++  final Kept kept;
++  const Value(this.kept);
++}
++
++class Holder {
++  final Kept kept;
++  const Holder([this.kept = const Kept([7])]);
++}
++
++String add(Kept k) => growAny(k.items);
++String addToDefault([Kept k = const Kept([8])]) => add(k);
++
++// The value of a write is computed before the list refuses it.
++class Steps {
++  int taken = 0;
++  int get next => ++taken;
++}
++
++void writeNext(List<int> l, Steps s) {
++  l[0] = s.next;
++}
++
++void main() {
++  final box = Box([1, 2, 3]);
++  box.put(0, 10);
++  print([box.sum(), box.walked(), box.bump(1), box.step(2), box.items, box.empty]);
++  print([box.maybe(0), (box..late_ = [5]).maybe(0)]);
++  final counting = Counting([1, 2, 3]);
++  final other = Box(counting);
++  other.put(0, 10);
++  print([other.sum(), other.walked(), other.bump(1), other.step(2), other.items.toList()]);
++  print(counting.reads > 0);
++  print([arrays([1, 2]), arrays(const [3]), arrays([])]);
++  print([others(Counting([4])), others(Counting([]))]);
++  print([both([1, 2]), both(Counting([5])), both(Uint8List(2))]);
++  print([nullable(null), nullable([9])]);
++  print([write([1]), write(const [1]), write(List.unmodifiable([1]))]);
++  print(write(List.filled(1, 0)));
++  print([
++    growFixed(List.of([1], growable: false)),
++    growFixed(List.filled(1, 0)),
++    growFixed([1].toList(growable: false)),
++    growFixed(List.generate(1, (i) => i, growable: false)),
++  ]);
++  print([growAny([1]), growAny(const [1]), growAny(List.filled(1, 0)), growAny(List.filled(1, 0, growable: true))]);
++  final grown = <int>[];
++  grow(grown);
++  grow(grown);
++  print(grown);
++  print([walkAndGrow([1, 2]), walkAndGrow([1, 2, 3, 4, 5])]);
++  print(narrow([1, 2]));
++  print(narrow([1.5]));
++  print(bytes(Uint8List(3)));
++  print([last(['a', 'b']), last([1, null])]);
++  print(characters(['abc', 1]));
++  print([
++    add(Kept([0])),
++    add(top),
++    add(Statics.member),
++    add(Statics.nested[0]),
++    add(Statics.mapped['k']!),
++    add(Statics.paired.$1),
++    add(Value.one.kept),
++    add(const Holder().kept),
++    addToDefault(),
++  ]);
++  final steps = Steps();
++  try {
++    writeNext(const [0], steps);
++  } on UnsupportedError {
++    print('refused after ${steps.taken}');
++  }
++}
+diff --git a/corpus/js/1020_checked_code_unit_at.dart b/corpus/js/1020_checked_code_unit_at.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..e2ed23f37e373f99a5b1fdc9c42f4da41572d807
+--- /dev/null
++++ b/corpus/js/1020_checked_code_unit_at.dart
+@@ -0,0 +1,81 @@
++// `codeUnitAt`: the code of a NUL is 0, and a position outside the string throws.
++int reads = 0;
++String text() {
++  reads++;
++  return 'ab';
++}
++
++int position(int i) {
++  reads++;
++  return i;
++}
++
++String at(String s, int i) {
++  try {
++    return '${s.codeUnitAt(i)}';
++  } on RangeError {
++    return 'out';
++  }
++}
++
++class Reader {
++  final String source;
++  int offset = 0;
++  Reader(this.source);
++  int next() => source.codeUnitAt(offset++);
++  int peek() => source.codeUnitAt(offset);
++  int get hash {
++    var h = 0;
++    for (var i = 0; i < source.length; i++) {
++      h = (h * 31 + source.codeUnitAt(i)) & 0xffff;
++    }
++    return h;
++  }
++}
++
++class Moves {
++  final List<String> parts;
++  int at = 0, reads = 0;
++  Moves(this.parts);
++  String get current {
++    reads++;
++    return parts[at];
++  }
++
++  int get position {
++    reads++;
++    return at;
++  }
++}
++
++Future<T> later<T>(T value) async => value;
++
++Future<void> main() async {
++  final s = 'a\u0000\ud83d\ude00\uffff';
++  print([for (var i = -1; i <= s.length; i++) at(s, i)]);
++  print([at('', 0), at('a', 1 << 31), at('a', -1)]);
++  print([text().codeUnitAt(position(1)), reads]);
++  try {
++    print(text().codeUnitAt(position(2)));
++  } on RangeError {
++    print('out after $reads');
++  }
++  final r = Reader('\u0000b');
++  print([r.peek(), r.next(), r.next(), r.offset, r.hash]);
++  dynamic d = s;
++  print([d.codeUnitAt(0), d.codeUnitAt(1)]);
++  Comparable<String> c = 'z';
++  if (c is String) print(c.codeUnitAt(0));
++  // What runs code runs once, the receiver before the index.
++  final m = Moves(['a\u0000', 'cd', 'ef']);
++  print([m.current.codeUnitAt(m.at = 1), m.reads]);
++  print([m.current.codeUnitAt(m.position), m.reads]);
++  print([m.parts[m.position].codeUnitAt(m.at++ - 1), m.at, m.reads]);
++  print([m.parts[m.at++], m.at]);
++  var v = 'ab';
++  print([v.codeUnitAt((v = 'xyz').length - 2), v]);
++  var l = <int?>[1, null];
++  print([l[(l = [3, 4, 5]).length - 2], l]);
++  print((await later('ab')).codeUnitAt(await later(1)));
++  print((await later([1, 2]))[await later(0)]);
++}
+diff --git a/corpus/js/1098_index_checks_of_known_receivers.dart b/corpus/js/1098_index_checks_of_known_receivers.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..46f18b61bb0db7e7df911910d86e530998970237
+--- /dev/null
++++ b/corpus/js/1098_index_checks_of_known_receivers.dart
+@@ -0,0 +1,49 @@
++// Reads and writes past the end, through a parameter of type `List`, in a program with
++// another class of `List`. Up to `-O3` they throw, whatever is known of the receiver. At
++// `-O4` an array is not checked, as in `dart2js`: a write past the end makes even a list
++// of fixed length longer.
++import 'dart:collection';
++
++@pragma('dart2js:noInline')
++@pragma('vm:never-inline')
++int readGrowable(List<int> a, int i) => a[i];
++
++@pragma('dart2js:noInline')
++@pragma('vm:never-inline')
++void writeGrowable(List<int> a, int i) {
++  a[i] = 9;
++}
++
++@pragma('dart2js:noInline')
++@pragma('vm:never-inline')
++void writeFixed(List<int> a, int i) {
++  a[i] = 9;
++}
++
++@pragma('dart2js:noInline')
++@pragma('vm:never-inline')
++int readAny(List<int> a, int i) => a[i];
++
++void show(String name, void Function() f) {
++  try {
++    f();
++    print('$name: no error');
++  } on RangeError {
++    print('$name: RangeError');
++  }
++}
++
++void main() {
++  final view = UnmodifiableListView([1]);
++  final growable = [1, 2];
++  final fixed = List<int>.filled(2, 0);
++  show('inside', () => readGrowable(growable, 1));
++  show('read', () => readGrowable(growable, 5));
++  show('read before the first', () => readGrowable(growable, -1));
++  show('write', () => writeGrowable(growable, 4));
++  print(growable.length);
++  show('write to a fixed list', () => writeFixed(fixed, 5));
++  print(fixed.length);
++  show('read of a view', () => readAny(view, 5));
++  show('read of either', () => readAny(fixed, 9));
++}
+diff --git a/crates/differential/production_levels.tsv b/crates/differential/production_levels.tsv
+index 2cdb1d5d9dea5f15673caa06cdeb31bde70d5bcf..1b32b76a0ae9176d7106d79e64f6898a7f177dfa 100644
+--- a/crates/differential/production_levels.tsv
++++ b/crates/differential/production_levels.tsv
+@@ -24,6 +24,8 @@
+ 4	75_stacktrace_existencia	index range check	`[1][5]` no longer throws `RangeError`
+ 4	124_typed_data	index range check	`u8b[10]` on a five-element `Uint8List` no longer throws `RangeError` (dart2js -O4 keeps this check: `J.$index$ax`, its inference does not prove the receiver a native typed array)
+ 4	131_string_codeunits_runes	index range check	`'abc'.codeUnitAt(3)` returns `NaN` instead of throwing `RangeError`
++4	1020_checked_code_unit_at	index range check	the reads before and after the string return `NaN` instead of throwing `RangeError`
++4	1098_index_checks_of_known_receivers	index range check	the inference proves the receiver an array: a read past the end gives `undefined` and a write makes the list longer, also one of fixed length, instead of throwing `RangeError` (dart2js -O4 drops the same checks)
+ 3	277_covariancia_de_sobrescritas_do_sdk	parameter check	`JSNumber.compareTo` and `JSString.compareTo`, overriding `Comparable<T>.compareTo(T)`, no longer check their argument: mixed lists sort and the comparisons return a number
+ 3	371_campo_privado_covariante	parameter check	the writes of a wrong value to private covariant fields (generic, `late`, `covariant`) through a supertype no longer throw `TypeError`
+ 3	376_escrita_dinamica_tipo_do_setter_herdado	dynamic-call argument check	the dynamic writes of a wrong value through the setter inherited by a final field no longer throw `TypeError`
+diff --git a/crates/emit_js/src/body.rs b/crates/emit_js/src/body.rs
+index 434198e766041882dad8f363b1db23c6499755fc..5e75decbe3587876ee66ff24571e69a6ec35a195 100644
+--- a/crates/emit_js/src/body.rs
++++ b/crates/emit_js/src/body.rs
+@@ -1,6 +1,7 @@
+ //! Body emitter: scopes, local types, rti environment and statements.
+ 
+ use crate::ctx::{Ctx, Member, MemberKind};
++use crate::filter::Receiver;
+ use crate::js::{self, Js, P_ASSIGN, P_COND, P_UNARY, Writer};
+ use crate::module::ModState;
+ use crate::ty::{ParameterTypes, Ty};
+@@ -12,6 +13,7 @@ use dartforge_frontend::ast::{
+     StmtKind, UnaryOp,
+ };
+ use dartforge_intern::SymbolId;
++use dartforge_js_ir::kernel::AccessKind;
+ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+ 
+ /// JS parameters, prologue and declaration-ordered (kind, Dart name, JS name).
+@@ -3080,7 +3082,9 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+         }
+         if let Some(fixed) = self.walked_array(iterable, ity) {
+             let (list, i) = (self.loop_temp(), self.loop_temp());
+-            let source = ijs.at(P_ASSIGN);
++            let known = self.known_receiver(iterable, AccessKind::Walk);
++            let tested = self.tested_receiver(ijs, known);
++            let source = tested.at(P_ASSIGN);
+             if fixed {
+                 crate::open_block!(
+                     self.w,
+@@ -3151,6 +3155,13 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
+         {
+             return None;
+         }
++        match self.known_receiver(iterable, AccessKind::Walk) {
++            Receiver::TypedArray => return Some(true),
++            Receiver::Array | Receiver::WritableArray | Receiver::GrowableArray => {
++                return Some(false);
++            }
++            Receiver::Any | Receiver::Indexable => {}
++        }
+         if let Some(class) = self.indexable_receiver(ity) {
+             return Some(self.ctx.filter.is_some_and(|f| f.typed_array_class(class)));
+         }
+diff --git a/crates/emit_js/src/call.rs b/crates/emit_js/src/call.rs
+index b1e86642760deba8fc8f4cbd8d3e79d8d5c1e229..e2501016c2fba2335cbcf1d4351955631288a8eb 100644
+--- a/crates/emit_js/src/call.rs
++++ b/crates/emit_js/src/call.rs
+@@ -7,6 +7,7 @@ use crate::js::{self, Js, P_ASSIGN, P_COMMA, P_PRIMARY};
+ use crate::ty::{ParameterTypes, Ty, TyParam};
+ use dartforge_elements::model::{ClassId, Element, FunctionKind};
+ use dartforge_frontend::ast::{self, ExprId, ExprKind};
++use dartforge_js_ir::kernel::AccessKind;
+ use rustc_hash::FxHashMap as HashMap;
+ 
+ impl<'m, 'a> FnEmitter<'m, 'a> {
+@@ -898,6 +899,35 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         ))
+     }
+ 
++    /// `s.codeUnitAt(i)` on a non-nullable `String` when the body checks index
++    /// bounds (`-O1` to `-O3`): the JavaScript `charCodeAt`, and the checked method
++    /// (`access`) only when that gives `NaN` (out of range, where it throws the
++    /// `RangeError`) or 0 (the code of a NUL, which it returns again). `dart2js`
++    /// writes the comparison with the length and then `charCodeAt`.
++    /// `DARTFORGE_JSPROD_CHECKED_READS=0` keeps the call.
++    pub(crate) fn checked_code_unit_at(
++        &mut self,
++        recv: &Js,
++        recv_ty: &Ty,
++        index: &str,
++        access: &str,
++    ) -> Option<Js> {
++        if !self.checks.index_bounds
++            || !self.ctx.production()
++            || !self.ctx.is_string(recv_ty)
++            || !crate::settled::waits_for_nothing(&recv.code)
++            || !crate::settled::waits_for_nothing(index)
++            || dartforge_elements::env_switch!("DARTFORGE_JSPROD_CHECKED_READS")
++                .is_some_and(|v| v == "0")
++        {
++            return None;
++        }
++        let [(r0, r), (i0, i)] = self.first_and_again(recv, &Js::new(index, P_ASSIGN));
++        Some(Js::prim(format!(
++            "({r0}.charCodeAt({i0}) || {r}{access}({i}))"
++        )))
++    }
++
+     /// Production: `n.toDouble()` on a non-nullable number and `i.toInt()` on
+     /// a non-nullable `int` are `n` itself (`JSNumber.toDouble` and
+     /// `JSInt.toInt` return `this`: one JavaScript number type), without the
+@@ -1044,7 +1074,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                         // `list.add(v)` on a proven array (`crate::proven_array`):
+                         // `void list.push(v)` (`add` returns nothing; `push`
+                         // returns the length), the argument checked as for the
+-                        // call.
++                        // call. Or on an array that the inference knows to grow
++                        // (`crate::known`).
+                         let push = fresh.is_none()
+                             && !is_super
+                             && name == "add"
+@@ -1054,11 +1085,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                             && node.is_some_and(|n| match self.expr(n).kind {
+                                 ExprKind::Property { target, .. } => {
+                                     self.proven_array(target).is_some()
++                                        || self
++                                            .is_growable(self.known_receiver(n, AccessKind::Read))
+                                 }
+                                 _ => false,
+                             });
+                         let (args, ret, targs) = self.emit_args_for(&mty, arguments, expected);
+                         if push && args.len() == 1 && targs.is_empty() {
++                            let known = node.map(|n| self.known_receiver(n, AccessKind::Read));
++                            let recv = self.tested_receiver(recv, known.unwrap_or_default());
+                             return (
+                                 Js::prim(format!(
+                                     "(void {}.push({}))",
+@@ -1114,14 +1149,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                         {
+                             return (js, ret);
+                         }
+-                        (
+-                            Js::prim(format!(
+-                                "{}{access}({})",
+-                                recv.at(P_PRIMARY),
+-                                all.join(", ")
+-                            )),
+-                            ret,
+-                        )
++                        if !is_super
++                            && name == "codeUnitAt"
++                            && let [index] = &all[..]
++                            && let Some(js) =
++                                self.checked_code_unit_at(recv, recv_ty, index, &access)
++                        {
++                            return (js, ret);
++                        }
++                        let call = format!("{}{access}({})", recv.at(P_PRIMARY), all.join(", "));
++                        (Js::prim(call), ret)
+                     }
+                     _ => {
+                         // Getter/field returning a function. On an instance
+diff --git a/crates/emit_js/src/expr.rs b/crates/emit_js/src/expr.rs
+index 2a43e791e7edfb850de2dc762503bcd23b35af6d..aaa18edbd22e86231699a22fdb83fb03512f8daa 100644
+--- a/crates/emit_js/src/expr.rs
++++ b/crates/emit_js/src/expr.rs
+@@ -3,6 +3,7 @@
+ use crate::body::{AsyncKind, FnEmitter, js_member_name, static_member_name};
+ use crate::ctx::{Member, MemberKind};
+ use crate::deferred::DEFERRED_CHECK;
++use crate::filter::Receiver;
+ use crate::js::{
+     self, Js, P_ADD, P_AND, P_ASSIGN, P_BITAND, P_BITOR, P_BITXOR, P_COMMA, P_COND, P_EQ, P_MUL,
+     P_OR, P_PRIMARY, P_REL, P_SHIFT, P_UNARY, P_YIELD,
+@@ -14,6 +15,7 @@ use dartforge_elements::model::{
+ use dartforge_frontend::ast::{
+     self, AssignOp, BinaryOp, CollectionElement, ExprId, ExprKind, UnaryOp,
+ };
++use dartforge_js_ir::kernel::AccessKind;
+ use dartforge_types::resolved::{MemberRef, Resolved};
+ use rustc_hash::FxHashMap as HashMap;
+ 
+@@ -3930,20 +3932,28 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+     /// involved, so every level does it. `DARTFORGE_JSPROD_NATIVE_LENGTH=0`
+     /// keeps the getters.
+     fn native_length_get(&self, recv: &Js, recv_ty: &Ty, name: &str) -> Option<(Js, Ty)> {
+-        if !matches!(name, "length" | "isEmpty" | "isNotEmpty")
+-            || dartforge_elements::env_switch!("DARTFORGE_JSPROD_NATIVE_LENGTH")
+-                .is_some_and(|v| v == "0")
+-        {
++        if !matches!(name, "length" | "isEmpty" | "isNotEmpty") {
+             return None;
+         }
+         self.indexable_receiver(recv_ty)?;
++        self.js_length_get(recv, name)
++    }
++
++    /// The same, of a receiver that is known to be one.
++    pub(crate) fn js_length_get(&self, recv: &Js, name: &str) -> Option<(Js, Ty)> {
++        if dartforge_elements::env_switch!("DARTFORGE_JSPROD_NATIVE_LENGTH")
++            .is_some_and(|v| v == "0")
++        {
++            return None;
++        }
+         let length = format!("{}.length", recv.at(P_PRIMARY));
+         Some(match name {
+             "length" => (Js::prim(length), self.ctx.t_int()),
+             // In parentheses: a condition goes out as text (`emit_cond`),
+             // and `!` takes it as a primary.
+             "isEmpty" => (Js::prim(format!("({length} === 0)")), self.ctx.t_bool()),
+-            _ => (Js::prim(format!("({length} !== 0)")), self.ctx.t_bool()),
++            "isNotEmpty" => (Js::prim(format!("({length} !== 0)")), self.ctx.t_bool()),
++            _ => return None,
+         })
+     }
+ 
+@@ -4731,12 +4741,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                     (tjs, tty)
+                 };
+                 self.choose_extension(Some(e), &n);
+-                // A proven array (`crate::proven_array`): the native length.
+-                if matches!(n.as_str(), "length" | "isEmpty" | "isNotEmpty")
+-                    && self.forced_ext.is_none()
+-                    && let Some(array) = self.proven_array(*target)
+-                    && let Some((js, ty)) = self.native_length_get(&recv, &array, &n)
++                // A proven array (`crate::proven_array`), or a receiver that the
++                // inference knows (`crate::known`): the native length.
++                let length = if !matches!(n.as_str(), "length" | "isEmpty" | "isNotEmpty")
++                    || self.forced_ext.is_some()
+                 {
++                    None
++                } else if let Some(array) = self.proven_array(*target) {
++                    self.native_length_get(&recv, &array, &n)
++                } else {
++                    let known = self.known_typed_receiver(e, AccessKind::Read, &recv_ty);
++                    (known.is_indexable())
++                        .then(|| self.js_length_get(&self.tested_receiver(&recv, known), &n))
++                        .flatten()
++                };
++                if let Some((js, ty)) = length {
+                     let ty = if *null_aware {
+                         ty.with_nullable(true)
+                     } else {
+@@ -4791,7 +4810,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 } else {
+                     recv_ty
+                 };
+-                let (js, ty) = self.emit_index_get(&recv, &recv_ty, &ijs, Some(e));
++                let known = self.known_typed_receiver(e, AccessKind::Read, &recv_ty);
++                let (js, ty) = self.emit_index_get(&recv, &recv_ty, &ijs, Some(e), known);
+                 let ty = if *null_aware {
+                     ty.with_nullable(true)
+                 } else {
+@@ -5787,14 +5807,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+ 
+     /// `recv[i]`; `node` is the index expression in the source, when there is
+     /// one (the operator is the one the common resolution recorded for it,
+-    /// [`Self::access_member`]).
++    /// [`Self::access_member`]); `known`, what the inference says of the receiver
++    /// (`crate::known`).
+     pub fn emit_index_get(
+         &mut self,
+         recv: &Js,
+         recv_ty: &Ty,
+         idx: &Js,
+         node: Option<ExprId>,
++        known: Receiver,
+     ) -> (Js, Ty) {
++        let tested = self.tested_receiver(recv, known);
++        let recv: &Js = &tested;
+         if recv_ty.is_dynamic() && self.forced_ext.is_none() {
+             return (
+                 Js::prim(format!("dart.dsend({}, '_get', [{}])", recv.code, idx.code)),
+@@ -5816,60 +5840,32 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 if self.ctx.is_js_member_kind(&m.kind) {
+                     return self.js_index_get(recv, idx, &m.kind, ty);
+                 }
++                let indexable = known.is_indexable() || self.indexable_receiver(recv_ty).is_some();
+                 // Trusted index bounds (`-O4`, `dart2js:index-bounds:trust`)
+-                // on a receiver the world proves an indexable primitive: the
+-                // JavaScript element, without the range check.
+-                if !self.checks.index_bounds
+-                    && let Ty::Iface {
+-                        class,
+-                        nullable: false,
+-                        ..
+-                    } = recv_ty
+-                    && self
+-                        .ctx
+-                        .filter
+-                        .is_some_and(|f| f.indexable_primitive(*class))
+-                {
++                // on a receiver the world or the inference proves an indexable
++                // primitive: the JavaScript element, without the range check.
++                if !self.checks.index_bounds && indexable {
+                     return (
+                         Js::prim(format!("{}[{}]", recv.at(P_PRIMARY), idx.code)),
+                         ty,
+                     );
+                 }
+                 let access = self.member_access(recv_ty, "[]", false);
+-                // Checked bounds (`-O1` to `-O3`) on the same receivers, with a
+-                // receiver and an index without calls: the JavaScript
+-                // element, and the checked `[]` only when that is `undefined`
+-                // or `null` — out of range, where it throws the `RangeError`,
+-                // or a `null` element, which it returns again
+-                // (`DARTFORGE_JSPROD_CHECKED_READS=0` keeps the call). Both are
+-                // used twice, so what reads a property, maybe a getter, goes
+-                // through a temporary.
++                // Checked bounds (`-O1` to `-O3`) on the same receivers: the
++                // JavaScript element, and the checked `[]` only when that is
++                // `undefined` or `null` — out of range, where it throws the
++                // `RangeError`, or a `null` element, which it returns again
++                // (`DARTFORGE_JSPROD_CHECKED_READS=0` keeps the call). The
++                // receiver and the index are written twice and evaluated once.
+                 if self.checks.index_bounds
+-                    && self.indexable_receiver(recv_ty).is_some()
++                    && indexable
+                     && recv.code != "super"
+-                    && is_pure_operand(&recv.code)
+-                    && is_pure_operand(&idx.code)
++                    && crate::settled::waits_for_nothing(&recv.code)
++                    && crate::settled::waits_for_nothing(&idx.code)
+                     && dartforge_elements::env_switch!("DARTFORGE_JSPROD_CHECKED_READS")
+                         .is_none_or(|v| v != "0")
+                 {
+-                    let quiet = crate::settled::reads_no_property(&idx.code);
+-                    let fixed = crate::settled::reads_no_property(&recv.code)
+-                        && (quiet || self.settled(&recv.code, [&idx.code], true));
+-                    // The receiver and the index as first read, and again.
+-                    let (r0, r) = if fixed {
+-                        let r = recv.at(P_PRIMARY).into_owned();
+-                        (r.clone(), r)
+-                    } else {
+-                        let t = self.temp();
+-                        (format!("({t} = {})", recv.at(P_ASSIGN)), t)
+-                    };
+-                    let (i0, i) = if quiet {
+-                        let i = idx.at(P_ASSIGN).into_owned();
+-                        (i.clone(), i)
+-                    } else {
+-                        let t = self.temp();
+-                        (format!("{t} = {}", idx.at(P_ASSIGN)), t)
+-                    };
++                    let [(r0, r), (i0, i)] = self.first_and_again(recv, idx);
+                     // The older form of `??` reads the element twice.
+                     return if self.ctx.legacy_browsers() {
+                         (
+@@ -7408,7 +7404,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 self.choose_extension(Some(target), "[]=");
+                 let ijs = self.emit_index_operand(*index, &recv_ty, "[]=");
+                 let discarded = self.discarded_index_target == Some(target);
+-                let js = self.emit_index_set_with(&recv_js, &recv_ty, &ijs, v, discarded);
++                let known = self.known_typed_receiver(target, AccessKind::Write, &recv_ty);
++                let js = self.emit_index_set_with(&recv_js, &recv_ty, &ijs, v, known, discarded);
+                 (self.wrap_guards(js, guards), vty.clone())
+             }
+             ExprKind::Parenthesized(inner) => self.emit_assign_to(*inner, v, vty),
+@@ -7588,9 +7585,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         None
+     }
+ 
+-    /// `recv[i] = v`; the expression evaluates to `v`.
+-    pub fn emit_index_set(&mut self, recv: &Js, recv_ty: &Ty, idx: &Js, v: &Js) -> Js {
+-        self.emit_index_set_with(recv, recv_ty, idx, v, false)
++    /// `recv[i] = v`; the expression evaluates to `v`. `known` is what the inference
++    /// says of the receiver (`crate::known`).
++    pub fn emit_index_set(
++        &mut self,
++        recv: &Js,
++        recv_ty: &Ty,
++        idx: &Js,
++        v: &Js,
++        known: Receiver,
++    ) -> Js {
++        self.emit_index_set_with(recv, recv_ty, idx, v, known, false)
+     }
+ 
+     /// [`Self::emit_index_set`]; `discarded` when the assignment's value is
+@@ -7611,9 +7616,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         recv_ty: &Ty,
+         idx: &Js,
+         v: &Js,
++        known: Receiver,
+         discarded: bool,
+     ) -> Js {
+-        if let Some(js) = self.trusted_index_set(recv, recv_ty, idx, v) {
++        let tested = self.tested_receiver(recv, known);
++        let recv: &Js = &tested;
++        if let Some(js) = self.trusted_index_set(recv, recv_ty, idx, v, known) {
+             return js;
+         }
+         let dynamic = recv_ty.is_dynamic() && self.forced_ext.is_none();
+@@ -7722,8 +7730,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+     /// `r[i] = v` with trusted index bounds (`-O4`, `dart2js:index-bounds:trust`)
+     /// and without parameter checks in the SDK (`-O3` up: `JSArray.[]=` and
+     /// the typed arrays' do not check the value against the element type),
+-    /// on a receiver the world proves an indexable primitive: the JavaScript
+-    /// element write. A typed array has nothing else to check; a `JSArray`
++    /// on a receiver the world or the inference (`crate::known`) proves an
++    /// indexable primitive: the JavaScript element write. A typed array has
++    /// nothing else to check, nor a `JSArray` that can be written; any other
+     /// keeps the unmodifiable-list check (`immutable$list`, which the const
+     /// lists carry), through its own `checkMutable` when it is set. The
+     /// receiver is read twice only when it is a name or `this`; the check
+@@ -7731,7 +7740,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+     /// (otherwise everything goes through temporaries, in order). A value that
+     /// reads a property, maybe a getter, is evaluated before the check.
+     /// `DARTFORGE_JSPROD_INDEX_SET=0` keeps the call.
+-    fn trusted_index_set(&mut self, recv: &Js, recv_ty: &Ty, idx: &Js, v: &Js) -> Option<Js> {
++    fn trusted_index_set(
++        &mut self,
++        recv: &Js,
++        recv_ty: &Ty,
++        idx: &Js,
++        v: &Js,
++        known: Receiver,
++    ) -> Option<Js> {
+         if self.checks.index_bounds
+             || self.forced_ext.is_some()
+             || crate::checks::Checks::level_default(self.ctx).parameters
+@@ -7740,9 +7756,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+         {
+             return None;
+         }
+-        let class = self.indexable_receiver(recv_ty)?;
++        let class = self.indexable_receiver(recv_ty);
++        if class.is_none() && !known.is_indexable() {
++            return None;
++        }
+         let filter = self.ctx.filter?;
+-        if filter.typed_array_class(class) {
++        let is_writable = match known {
++            Receiver::TypedArray | Receiver::GrowableArray | Receiver::WritableArray => true,
++            _ => class.is_some_and(|c| filter.typed_array_class(c)),
++        };
++        if is_writable {
+             return Some(Js::new(
+                 format!(
+                     "{}[{}] = {}",
+@@ -8223,6 +8246,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                     &rty,
+                     &Js::prim(idx_js.clone()),
+                     Some(target),
++                    self.known_typed_receiver(target, AccessKind::Read, &rty),
+                 );
+                 let discarded = self.discarded_index_target == Some(target);
+                 (
+@@ -8230,20 +8254,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                     rt,
+                     Box::new(move |s: &mut Self, v: &Js| {
+                         s.forced_ext = forced;
++                        let known = s.known_typed_receiver(target, AccessKind::Write, &rty2);
+                         let recv = Js::prim(recv_js.clone());
+                         let idx = Js::prim(idx_js.clone());
+                         let Some(to) = &cast else {
+-                            return s.emit_index_set(&recv, &rty2, &idx, v);
++                            return s.emit_index_set(&recv, &rty2, &idx, v, known);
+                         };
+                         // An argument of the call, and so before the value; a
+                         // value that is used was computed before the call.
+                         let idx = s.as_cast(&idx, to);
+                         if discarded {
+-                            return s.emit_index_set(&recv, &rty2, &idx, v);
++                            return s.emit_index_set(&recv, &rty2, &idx, v, known);
+                         }
+                         let t = s.temp();
+                         let kept = Js::prim(t.clone());
+-                        let set = s.emit_index_set_with(&recv, &rty2, &idx, &kept, true);
++                        let set = s.emit_index_set_with(&recv, &rty2, &idx, &kept, known, true);
+                         let code = format!("{t} = {}, {}, {t}", v.at(P_ASSIGN), set.code);
+                         Js::new(code, P_COMMA).paren()
+                     }),
+diff --git a/crates/emit_js/src/filter.rs b/crates/emit_js/src/filter.rs
+index 71aa35ce6e5cd9685f5c6d2d9632d548a5acab5f..fd3c34634cb2ec8f8d3d098bbaad28945616c01f 100644
+--- a/crates/emit_js/src/filter.rs
++++ b/crates/emit_js/src/filter.rs
+@@ -34,8 +34,9 @@ pub enum State {
+ 
+ /// What is known of the receiver of an access written in the source, `null`
+ /// included: a receiver that may be `null` is [`Receiver::Any`].
+-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+ pub enum Receiver {
++    #[default]
+     Any,
+     /// A `JSArray`, or a native typed array of numbers, or a string.
+     Indexable,
+diff --git a/crates/emit_js/src/known.rs b/crates/emit_js/src/known.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9e965ce9620fcd6a50e2f36ccaf7973a2f7a2145
+--- /dev/null
++++ b/crates/emit_js/src/known.rs
+@@ -0,0 +1,80 @@
++//! Production: what the global inference (`crates/js_infer`) knows of an access,
++//! asked by its expression in the source.
++//!
++//! The static type of `class Box { final List<int> items; … }` says nothing of who
++//! makes the list: a program with another class of `List` calls `[]` and `length`
++//! on `items` even when only arrays are ever stored in it. The inference reads the
++//! whole program, and its answer holds for every run of the access
++//! ([`crate::filter::Liveness::receiver`]). As in `dart2js`
++//! (`ssa/invoke_dynamic_specializers.dart`, `tryOptimizeLengthInterceptedGetter`).
++//! Without the inference, or with any value as its answer, the text is the one the
++//! static type gives.
++
++use crate::body::FnEmitter;
++use crate::checks::Checks;
++use crate::filter::Receiver;
++use crate::js::{Js, P_ASSIGN};
++use crate::ty::Ty;
++use dartforge_frontend::ast::ExprId;
++use dartforge_js_ir::kernel::AccessKind;
++use std::borrow::Cow;
++
++impl FnEmitter<'_, '_> {
++    /// The receiver of the access `e`, an expression of the unit being read. The
++    /// members of an extension are functions of its library: there is no receiver.
++    pub(crate) fn known_receiver(&self, e: ExprId, access: AccessKind) -> Receiver {
++        if !self.ctx.production() || self.in_foreign_js || self.forced_ext.is_some() {
++            return Receiver::Any;
++        }
++        (self.ctx.filter).map_or(Receiver::Any, |f| f.receiver(self.unit, e, access))
++    }
++
++    /// The same, of a receiver of static type `ty`. An access on `dynamic` also
++    /// checks its arguments, and stays with who does it.
++    pub(crate) fn known_typed_receiver(&self, e: ExprId, access: AccessKind, ty: &Ty) -> Receiver {
++        if ty.is_dynamic() {
++            return Receiver::Any;
++        }
++        self.known_receiver(e, access)
++    }
++
++    /// Whether `add(v)` on a receiver that is `known` is `push(v)`. The array may be of
++    /// another element type than its static one, so only where `add` does not check
++    /// the argument (`-O3` and `-O4`), and not with the experimental append, which
++    /// reproduces the original `add`. `DARTFORGE_JSPROD_KNOWN_ADD=0` keeps the call.
++    pub(crate) fn is_growable(&self, known: Receiver) -> bool {
++        known == Receiver::GrowableArray
++            && !Checks::level_default(self.ctx).parameters
++            && !crate::fresh_list_append::enabled(self.ctx)
++            && dartforge_elements::env_switch!("DARTFORGE_JSPROD_KNOWN_ADD")
++                .is_none_or(|v| v != "0")
++    }
++
++    /// The text of a receiver that is taken for what `known` says. With
++    /// `DARTFORGE_JSPROD_CHECK_RECEIVERS=1` the program tests it as it runs, prints a
++    /// `VIOLATION` when it is another thing, and goes on: the same answer decides the
++    /// text and the test, in both emitters (`scripts/check-js-inference.py --receivers`).
++    pub(crate) fn tested_receiver<'r>(&self, recv: &'r Js, known: Receiver) -> Cow<'r, Js> {
++        let is_on = dartforge_elements::env_switch!("DARTFORGE_JSPROD_CHECK_RECEIVERS")
++            .is_some_and(|v| v == "1");
++        if !is_on || recv.code == "super" {
++            return Cow::Borrowed(recv);
++        }
++        let test = match known {
++            Receiver::Any => return Cow::Borrowed(recv),
++            Receiver::Indexable => {
++                "Array.isArray(r) || typeof r == 'string' || ArrayBuffer.isView(r)"
++            }
++            Receiver::Array => "Array.isArray(r)",
++            // The marks that the runtime puts (`JSArray.markFixedList`,
++            // `markUnmodifiableList`).
++            Receiver::WritableArray => "Array.isArray(r) && !r.immutable$list",
++            Receiver::GrowableArray => "Array.isArray(r) && !r.fixed$length",
++            Receiver::TypedArray => "ArrayBuffer.isView(r)",
++        };
++        Cow::Owned(Js::prim(format!(
++            "((r) => (globalThis.testedReceivers = (globalThis.testedReceivers || 0) + 1, {test} || console.log('VIOLATION the receiver is not {known:?}'), r))({})",
++            recv.at(P_ASSIGN)
++        )))
++    }
++}
+diff --git a/crates/emit_js/src/lib.rs b/crates/emit_js/src/lib.rs
+index 6ac28a067409c7c86bf6733b95bf28e1cb6a5b42..ede5273ff30eb9a82b5a2dd39c55cba424809744 100644
+--- a/crates/emit_js/src/lib.rs
++++ b/crates/emit_js/src/lib.rs
+@@ -25,6 +25,7 @@ pub mod filter;
+ mod fresh_list_append;
+ pub mod js;
+ mod js_export;
++mod known;
+ mod late_once;
+ pub mod module;
+ mod nonnegative;
+diff --git a/crates/emit_js/src/settled.rs b/crates/emit_js/src/settled.rs
+index 8d887de86ebd58a9dd446008d1519556315a6af5..1d836b4c6648d576e4125e5ec9958821cf5c5e80 100644
+--- a/crates/emit_js/src/settled.rs
++++ b/crates/emit_js/src/settled.rs
+@@ -10,6 +10,7 @@
+ 
+ use crate::body::FnEmitter;
+ use crate::expr::{is_pure_operand, is_simple};
++use crate::js::{Js, P_ASSIGN, P_PRIMARY};
+ use dartforge_frontend::ast::{ExprId, ExprKind};
+ 
+ /// A text whose evaluation has no effect: a name, a number or a string literal
+@@ -37,6 +38,12 @@ pub(crate) fn reads_no_property(code: &str) -> bool {
+     inert(code) || (is_pure_operand(code) && !code.contains('.'))
+ }
+ 
++/// A text that can be kept in a temporary in the middle of an expression: none
++/// that the function waits for, which ends the expression there.
++pub(crate) fn waits_for_nothing(code: &str) -> bool {
++    !code.contains("yield") && !code.contains("await")
++}
++
+ impl FnEmitter<'_, '_> {
+     /// `code` is a local (or a parameter) that something assigns after its
+     /// declaration. By name: a local that shares its name with an assigned one of
+@@ -61,6 +68,30 @@ impl FnEmitter<'_, '_> {
+             && ((!code_runs && later.into_iter().all(|x| inert(x))) || !self.reassigned_local(code))
+     }
+ 
++    /// A receiver and an index that a checked read writes twice, each as it is
++    /// evaluated first and as it is read again. What may run code, a getter
++    /// included, runs once and in its place, into a temporary.
++    pub(crate) fn first_and_again(&mut self, recv: &Js, idx: &Js) -> [(String, String); 2] {
++        let quiet = reads_no_property(&idx.code);
++        let fixed =
++            reads_no_property(&recv.code) && (quiet || self.settled(&recv.code, [&idx.code], true));
++        let receiver = if fixed {
++            let r = recv.at(P_PRIMARY).into_owned();
++            (r.clone(), r)
++        } else {
++            let t = self.temp();
++            (format!("({t} = {})", recv.at(P_ASSIGN)), t)
++        };
++        let index = if quiet {
++            let i = idx.at(P_ASSIGN).into_owned();
++            (i.clone(), i)
++        } else {
++            let t = self.temp();
++            (format!("{t} = {}", idx.at(P_ASSIGN)), t)
++        };
++        [receiver, index]
++    }
++
+     /// Evaluating `e` only reads names, `this` and fields that are plain data of
+     /// every object that the receiver can be.
+     pub(crate) fn reads_plain_data(&self, e: ExprId) -> bool {
+diff --git a/crates/emit_js/src/ssa/generate.rs b/crates/emit_js/src/ssa/generate.rs
+index 38c9094074d77478e85328a4dacb9ca72f06ecc6..30034988ae0d9f744aebcc934e2a0f44d3c1b374 100644
+--- a/crates/emit_js/src/ssa/generate.rs
++++ b/crates/emit_js/src/ssa/generate.rs
+@@ -13,6 +13,7 @@
+ use super::host::ContextHost;
+ use crate::body::FnEmitter;
+ use crate::ctx::{Ctx, MemberKind};
++use crate::filter::Receiver;
+ use crate::js::{
+     self, Js, P_ADD, P_AND, P_ASSIGN, P_COND, P_EQ, P_MUL, P_OR, P_PRIMARY, P_REL, P_SHIFT, P_UNARY,
+ };
+@@ -232,7 +233,8 @@ impl Generator<'_, '_, '_> {
+                 let array =
+                     (self.array(node.inputs[0])).unwrap_or_else(|| ty(0, call.input_types[0]));
+                 self.e.checks.index_bounds
+-                    && self.e.indexable_receiver(&array).is_some()
++                    && (self.known(call).is_indexable()
++                        || self.e.indexable_receiver(&array).is_some())
+                     && !self.is_pure(node.inputs[k])
+             }
+             Op::Getter(c) => match self.g.calls[c.index()].callee {
+@@ -946,10 +948,16 @@ impl Generator<'_, '_, '_> {
+                 }
+                 let mut ty = self.ty(input(0), Some(TypeOf(call.input_types[0])));
+                 // A list that can only be an array (`crate::proven_array`).
+-                if matches!(name, "length" | "isEmpty" | "isNotEmpty")
+-                    && let Some(array) = self.array(input(0))
+-                {
+-                    ty = array;
++                if matches!(name, "length" | "isEmpty" | "isNotEmpty") {
++                    if let Some(array) = self.array(input(0)) {
++                        ty = array;
++                    } else if matches!(node.op, Op::Getter(_))
++                        && self.known(call).is_indexable()
++                        && let recv = self.e.tested_receiver(&texts[0], self.known(call))
++                        && let Some((js, _)) = self.e.js_length_get(&recv, name)
++                    {
++                        return Ok(js);
++                    }
+                 }
+                 if matches!(node.op, Op::Getter(_)) {
+                     self.e.emit_member_get(&texts[0], &ty, name, None).0
+@@ -1100,6 +1108,12 @@ impl Generator<'_, '_, '_> {
+         })
+     }
+ 
++    /// What the inference knows of the receiver of an access (`crate::known`).
++    fn known(&self, call: &Call) -> Receiver {
++        let of = |(unit, e, kind)| Some(self.host.ctx.filter?.receiver(unit, e, kind));
++        call.access.and_then(of).unwrap_or(Receiver::Any)
++    }
++
+     /// The type of `n` as an array, when it reads a variable that only ever has
+     /// one (`crate::proven_array`). A lazy variable is read through its getter.
+     fn array(&self, n: NodeId) -> Option<Ty> {
+@@ -1422,12 +1436,16 @@ impl Generator<'_, '_, '_> {
+             return refuse("ssa: call of the SDK");
+         }
+         let is_array = array.is_some();
++        let known = self.known(call);
+         let view = array.unwrap_or_else(|| lt.clone());
+         match (name, &texts[1..]) {
+-            ("[]", [i]) => return Ok(self.e.emit_index_get(recv, &view, i, None).0),
+-            ("[]=", [i, v]) => return Ok(self.e.emit_index_set_with(recv, &view, i, v, true)),
+-            ("add", [v]) if is_array => {
+-                let (recv, v) = (object(recv), v.at(P_ASSIGN));
++            ("[]", [i]) => return Ok(self.e.emit_index_get(recv, &view, i, None, known).0),
++            ("[]=", [i, v]) => {
++                return Ok(self.e.emit_index_set_with(recv, &view, i, v, known, true));
++            }
++            ("add", [v]) if is_array || self.e.is_growable(known) => {
++                let recv = self.e.tested_receiver(recv, known);
++                let (recv, v) = (object(&recv), v.at(P_ASSIGN));
+                 return Ok(Js::prim(format!("(void {recv}.push({v}))")));
+             }
+             ("startsWith" | "endsWith" | "contains" | "indexOf" | "lastIndexOf", [v])
+@@ -1436,8 +1454,15 @@ impl Generator<'_, '_, '_> {
+                 let method = if name == "contains" { "includes" } else { name };
+                 return Ok(Js::prim(format!("{}.{method}({})", object(recv), v.code)));
+             }
+-            ("codeUnitAt", [i]) if ctx.is_string(&lt) && !self.e.checks.index_bounds => {
+-                return Ok(Js::prim(format!("{}.charCodeAt({})", object(recv), i.code)));
++            ("codeUnitAt", [i]) if ctx.is_string(&lt) => {
++                if !self.e.checks.index_bounds {
++                    return Ok(Js::prim(format!("{}.charCodeAt({})", object(recv), i.code)));
++                }
++                let access = self.e.member_access(&lt, name, false);
++                let index = i.at(P_ASSIGN);
++                if let Some(js) = self.e.checked_code_unit_at(recv, &lt, &index, &access) {
++                    return Ok(js);
++                }
+             }
+             _ => {}
+         }
+diff --git a/crates/emit_js_production/src/filter.rs b/crates/emit_js_production/src/filter.rs
+index 0d15c5374a4058afb8960cb2dec1443f518a5178..4e4054e60212002be3bcc35c668efc366c24b6d7 100644
+--- a/crates/emit_js_production/src/filter.rs
++++ b/crates/emit_js_production/src/filter.rs
+@@ -118,6 +118,14 @@ pub fn rti_live(world: &World, program: &Program, interner: &dartforge_intern::I
+ }
+ 
+ impl Adapter<'_> {
++    /// What the inference found, for the text of `unit`.
++    // TODO: in the SDK too, when `scripts/check-js-inference.py` reaches its bodies:
++    // until then no run has proved those answers.
++    fn inferred(&self, unit: UnitId) -> Option<&AccessResults> {
++        let library = self.program.unit(unit).library;
++        (self.accesses).filter(|_| !self.program.library(library).is_sdk)
++    }
++
+     /// An abstract class or a mixin outside the libraries that declare
+     /// native classes (whose JavaScript objects may belong to an abstract
+     /// class): the world lists it among the instantiated classes when a
+@@ -366,7 +374,7 @@ impl Liveness for Adapter<'_> {
+         self.instances_all(c, |k| self.is_typed_array(k))
+     }
+     fn receiver(&self, unit: UnitId, e: ExprId, access: AccessKind) -> Receiver {
+-        let Some(value) = self.accesses.and_then(|a| a.receiver(unit, e, access)) else {
++        let Some(value) = (self.inferred(unit)).and_then(|a| a.receiver(unit, e, access)) else {
+             return Receiver::Any;
+         };
+         if value.kinds & !(kind::ARRAY | kind::STRING) != 0 {
+@@ -388,7 +396,7 @@ impl Liveness for Adapter<'_> {
+         }
+     }
+     fn reaches_only(&self, unit: UnitId, e: ExprId, access: AccessKind) -> Option<Member> {
+-        self.accesses?.single_target(unit, e, access)
++        self.inferred(unit)?.single_target(unit, e, access)
+     }
+     fn named_table(&self) -> Option<String> {
+         self.named_args.filter(|n| n.table).map(|n| n.json())
+diff --git a/crates/emit_js_production/src/own_sdk.rs b/crates/emit_js_production/src/own_sdk.rs
+index 89399c826d2fcf8ea98e3b75cda576be63c7892a..b077ced15df1a72a0976e3bc2d2074e036cb532e 100644
+--- a/crates/emit_js_production/src/own_sdk.rs
++++ b/crates/emit_js_production/src/own_sdk.rs
+@@ -1164,9 +1164,11 @@ fn fixed_point(
+         });
+         // The world is whole: the next round emits everything with what the
+         // inference finds in it. What that text lacks, if anything, is a new world;
+-        // after [`INFERENCES`] of them the text is the one without the inference.
++        // after [`INFERENCES`] of them the text is the one without the inference. A
++        // sample of the modules says too little of the world.
+         if missing.is_empty()
+             && !grown
++            && sampled.is_none()
+             && accesses.is_none()
+             && inferences < INFERENCES
+             // Enough rounds are left for the text without the inference.
+@@ -1180,9 +1182,17 @@ fn fixed_point(
+             drop(modules);
+             drop(sdk);
+             drop(e);
+-            accesses = Some(crate::infer::accesses(a, &world, &roots, &constants, op)?);
+             inferences += 1;
+-            sampled = None;
++            match crate::infer::accesses(a, &world, &roots, &constants, op) {
++                Ok(found) => accesses = Some(found),
++                // The text without the inference is right too.
++                Err(why) => {
++                    inferences = INFERENCES;
++                    if trace {
++                        eprintln!("[jsprod] round {round}: no inference, {why}");
++                    }
++                }
++            }
+             continue;
+         }
+         if missing.is_empty() && (grown || part.is_some()) {
+diff --git a/crates/emit_js_production/tests/infer.rs b/crates/emit_js_production/tests/infer.rs
+index b81f5bc327ffd1ff44a0d7510d7a161c7f9f9ccb..e70ca0a99dca575be63f70e9e4524ed7938178ea 100644
+--- a/crates/emit_js_production/tests/infer.rs
++++ b/crates/emit_js_production/tests/infer.rs
+@@ -964,3 +964,111 @@ main() {
+         assert!(kept.contains("String"), "{level} {kept}");
+     }
+ }
++
++/// The text of `program` with the last emission reading the inference, or not.
++fn text_at(name: &str, program: &str, level: &str, infer: bool) -> Option<String> {
++    let sdk = std::env::var_os("DARTFORGE_SDK_LIB")?;
++    if !Path::new(&sdk).exists() {
++        return None;
++    }
++    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("infer_{name}"));
++    std::fs::create_dir_all(&dir).unwrap();
++    let source = dir.join("main.dart");
++    std::fs::write(&source, program).unwrap();
++    let out = dir.join("out.js");
++    let run = Command::new(env!("CARGO_BIN_EXE_dartforge-jsprod"))
++        .arg(&source)
++        .arg("-o")
++        .arg(&out)
++        .args([level, "--no-minify"])
++        .env("DARTFORGE_JSPROD_INFER", if infer { "1" } else { "0" })
++        .output()
++        .unwrap();
++    assert!(
++        run.status.success(),
++        "{}",
++        String::from_utf8_lossy(&run.stderr)
++    );
++    Some(std::fs::read_to_string(&out).unwrap())
++}
++
++/// The body of the method `name` of the program: where it is called has a `.`.
++fn method<'t>(text: &'t str, name: &str) -> &'t str {
++    let head = format!("{name}(");
++    let start = (text.match_indices(&head).map(|(i, _)| i))
++        .find(|&i| !text[..i].ends_with(['.', '$', '_']))
++        .expect(name);
++    let open = start + text[start..].find('{').expect(name);
++    let mut depth = 0;
++    for (i, c) in text[open..].char_indices() {
++        match c {
++            '{' => depth += 1,
++            '}' => depth -= 1,
++            _ => {}
++        }
++        if depth == 0 {
++            return &text[open..=open + i];
++        }
++    }
++    panic!("{name} has no end")
++}
++
++/// A list of static type `List` in a program with another class of `List`.
++#[test]
++fn what_the_last_emission_knows_of_a_list() {
++    let program = r"
++import 'dart:collection';
++class Other extends ListBase<int> {
++  int length = 1;
++  int operator [](int i) => i;
++  void operator []=(int i, int v) {}
++}
++class Box {
++  final List<int> items;
++  Box(this.items);
++  int sumOfItems() {
++    var s = 0;
++    for (var i = 0; i < items.length; i++) s += items[i];
++    return s;
++  }
++  void putItem(int i, int v) { items[i] = v; }
++  void addItem(int v) { items.add(v); }
++}
++class Mixed {
++  final List<int> any;
++  Mixed(this.any);
++  int firstOfAny() => any[0] + any.length;
++}
++main() {
++  final box = Box(<int>[1, 2]);
++  box.putItem(0, 3);
++  box.addItem(4);
++  print(box.sumOfItems());
++  print(Mixed([1]).firstOfAny() + Mixed(Other()).firstOfAny());
++}
++";
++    for level in ["-O1", "-O2", "-O3", "-O4"] {
++        let name = format!("receivers{level}");
++        let Some(known) = text_at(&name, program, level, true) else {
++            return;
++        };
++        let plain = text_at(&name, program, level, false).unwrap();
++        // Without the inference, and where both classes get, the members are called.
++        for text in [method(&plain, "sumOfItems"), method(&known, "firstOfAny")] {
++            assert!(text.contains("[$length]"), "{level} {text}");
++            assert!(text.contains("[$_get]"), "{level} {text}");
++        }
++        let sum = method(&known, "sumOfItems");
++        assert!(!sum.contains("[$length]"), "{level} {sum}");
++        // The checked call is only for a position outside the list.
++        assert_eq!(sum.contains(" ?? "), level != "-O4", "{level} {sum}");
++        assert_eq!(sum.contains("[$_get]"), level != "-O4", "{level} {sum}");
++        let put = method(&known, "putItem");
++        assert_eq!(put.contains("[$_set]"), level != "-O4", "{level} {put}");
++        assert!(!put.contains("immutable$list"), "{level} {put}");
++        // Below `-O3` the call checks the type of the element.
++        let add = method(&known, "addItem");
++        let pushes = matches!(level, "-O3" | "-O4");
++        assert_eq!(add.contains(".push("), pushes, "{level} {add}");
++    }
++}
+diff --git a/crates/js_ir/src/build.rs b/crates/js_ir/src/build.rs
+index 67727c27adfbb828874befcfc86c1d07c14b1980..8f9941ec7818bef198d1031230323257c5a4ee92 100644
+--- a/crates/js_ir/src/build.rs
++++ b/crates/js_ir/src/build.rs
+@@ -12,8 +12,8 @@ use crate::effects::{INDEX, INSTANCE, STATIC};
+ use crate::graph::*;
+ use crate::inline::Inline;
+ use crate::kernel::{
+-    ArgsId, AsFlags, Body, Catch, ConstValue, Expr, ExprId, FuncId, Function, LabelId, Member,
+-    Owner, Stmt, StmtId, Try, VarFlags, VarId,
++    AccessKind, ArgsId, AsFlags, Body, Catch, ConstValue, Expr, ExprId, FuncId, Function, LabelId,
++    Member, Owner, Stmt, StmtId, Try, VarFlags, VarId,
+ };
+ use crate::lower::Refusal;
+ use crate::value::{ConeKind, Value, kind};
+@@ -322,10 +322,32 @@ impl Builder<'_, '_> {
+             named,
+             input_types,
+             operator: self.operator(callee),
++            access: None,
+         });
+         CallId(self.a.graph.calls.len() as u32 - 1)
+     }
+ 
++    /// Tells the call that `n` has just become which access of the source it makes:
++    /// `e`, in the body that is being read. An earlier call that gives the same
++    /// keeps what it has.
++    fn note_access(&mut self, e: ExprId, n: NodeId) {
++        let (Op::Call(c) | Op::Getter(c)) = self.a.graph.op(n) else {
++            return;
++        };
++        if c.index() + 1 != self.a.graph.calls.len() {
++            return;
++        }
++        let body = &self.frame.body;
++        // In the order of the nodes: each one is noted when it is made.
++        let first = body.accesses.partition_point(|a| a.node < e);
++        let found = body.accesses[first..].iter().take_while(|a| a.node == e);
++        let access = found
++            .filter(|a| a.kind != AccessKind::Walk)
++            .map(|a| (body.unit, a.source, a.kind))
++            .next();
++        self.a.graph.calls[c.index()].access = access;
++    }
++
+     fn operator(&self, callee: Callee) -> Option<BinaryOp> {
+         let Callee::Instance(f) = callee else {
+             return None;
+@@ -1061,7 +1083,7 @@ impl Builder<'_, '_> {
+                 receiver, target, ..
+             } => {
+                 let r = self.expr(receiver)?;
+-                self.instance_get(r, self.static_ty(receiver), target, ty)?
++                self.instance_get(e, r, self.static_ty(receiver), target, ty)?
+             }
+             Expr::InstanceSet {
+                 receiver,
+@@ -1156,8 +1178,12 @@ impl Builder<'_, '_> {
+                 let callee = Callee::Instance(target);
+                 let single = self.cx.host.single_target(target, types[0]);
+                 match single {
+-                    Some(f) => self.invoke(callee, f, args, inputs, types, named, ty)?,
+-                    None => self.plain_call(callee, args, inputs, types, named, ty),
++                    Some(f) => self.invoke(e, callee, f, args, inputs, types, named, ty)?,
++                    None => {
++                        let call = self.plain_call(callee, args, inputs, types, named, ty);
++                        self.note_access(e, call);
++                        call
++                    }
+                 }
+             }
+             Expr::EqualsNull(x) => {
+@@ -1326,6 +1352,7 @@ impl Builder<'_, '_> {
+ 
+     fn instance_get(
+         &mut self,
++        e: ExprId,
+         r: NodeId,
+         receiver: TypeId,
+         target: Member,
+@@ -1351,7 +1378,9 @@ impl Builder<'_, '_> {
+             return Ok(v);
+         }
+         let c = self.call(Callee::Instance(f), &[], Vec::new(), vec![receiver]);
+-        Ok(self.a.add(Op::Getter(c), &[r], ty))
++        let get = self.a.add(Op::Getter(c), &[r], ty);
++        self.note_access(e, get);
++        Ok(get)
+     }
+ 
+     fn static_get(&mut self, target: Member, ty: TypeId) -> Built<NodeId> {
+@@ -1412,6 +1441,7 @@ impl Builder<'_, '_> {
+     #[allow(clippy::too_many_arguments)]
+     fn invoke(
+         &mut self,
++        e: ExprId,
+         callee: Callee,
+         target: FunctionElementId,
+         args: ArgsId,
+@@ -1427,6 +1457,7 @@ impl Builder<'_, '_> {
+             return Ok(v);
+         }
+         let call = self.plain_call(callee, args, inputs, types, named, ty);
++        self.note_access(e, call);
+         self.after_call(target);
+         Ok(call)
+     }
+diff --git a/crates/js_ir/src/graph.rs b/crates/js_ir/src/graph.rs
+index 9e18cf3be83ae7b85a993f2c46df67f72833e790..89ce1448d972227843db832e23951baa441c96e7 100644
+--- a/crates/js_ir/src/graph.rs
++++ b/crates/js_ir/src/graph.rs
+@@ -17,10 +17,10 @@
+ //! * The order of a region is the order of evaluation. A node without effects
+ //!   may be written where its value is used.
+ 
+-use crate::kernel::{Body, ConstId, DynamicKind, VarId};
++use crate::kernel::{AccessKind, Body, ConstId, DynamicKind, VarId};
+ use crate::value::Value;
+ use dartforge_elements::model::{FunctionElementId, UnitId, VariableId};
+-use dartforge_frontend::ast::BinaryOp;
++use dartforge_frontend::ast::{self, BinaryOp};
+ use dartforge_intern::SymbolId;
+ use dartforge_types::table::TypeId;
+ use std::sync::Arc;
+@@ -126,6 +126,9 @@ pub struct Call {
+     pub input_types: Vec<TypeId>,
+     /// An operator of the language, when the member is one.
+     pub operator: Option<BinaryOp>,
++    /// The access written in the source that it is, for what the inference knows
++    /// of its receiver.
++    pub access: Option<(UnitId, ast::ExprId, AccessKind)>,
+ }
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+diff --git a/docs/JS-IR-E-INFERENCIA.md b/docs/JS-IR-E-INFERENCIA.md
+index 82a4b7eb6a8924045600a66d9bf3d17c4eaf2559..5816b2d34cc6dbf6f0f5bb6860b2e1f30dae2977 100644
+--- a/docs/JS-IR-E-INFERENCIA.md
++++ b/docs/JS-IR-E-INFERENCIA.md
+@@ -294,6 +294,13 @@ parâmetro, resultado, `return` e campo, compila e executa: um valor fora do con
+ todo ponto desses que for alcançado tem de acusar: sem isso, "nenhuma violação" não
+ prova nada.
+ 
++Com `--receivers`, o programa é o original, e quem testa é cada acesso que o emissor
++escreveu confiando na resposta (`a[i]`, `a[i] = v`, `length`, `add`, `for`-`in`): a
++classe, se é gravável e se cresce (`FnEmitter::tested_receiver`). A primeira conferência
++olha os valores nos membros; esta, a resposta pelo trecho do fonte, na forma em que o
++consumidor a usa, com o SSA ligado e desligado e em todos os níveis. O relato diz
++quantos testes foram escritos e quantas vezes rodaram: zero reprova.
++
+ ## Como conferir
+ 
+ - `DARTFORGE_JSPROD_SSA_VERIFY=1` confere cada grafo. O fuzzer liga; numa compilação
+diff --git a/scripts/check-js-inference.py b/scripts/check-js-inference.py
+index e917bd35f3f3cc807c93369f2e7ba09edbb74471..2382cf18caa6499cdc0118322df5dcafb6e9fd83 100644
+--- a/scripts/check-js-inference.py
++++ b/scripts/check-js-inference.py
+@@ -15,6 +15,9 @@ clicks and text; without index.html, the page is empty and runs only the program
+   --out DIR           where the copies go (target/js-inference-check)
+   --level -O1         the level of the inference
+   --packages FILE     the package_config.json
++  --receivers         instead: the program as it is, where each receiver that the
++                      text takes for an array tests that it is one, in both
++                      emitters (DARTFORGE_JSPROD_SSA chooses); any --level
+   --control           the empty set in one place of 50: every one of them that the
+                       run reaches has to be told, or the check does not look there
+   --seconds 60        how long the page runs, unless it posts to /results
+@@ -305,8 +308,8 @@ class Failed(Exception):
+     pass
+ 
+ 
+-def compile_(options, entry, out, level, config, report=None):
+-    env = dict(os.environ)
++def compile_(options, entry, out, level, config, report=None, env={}):
++    env = {**os.environ, **env}
+     if report:
+         env['DARTFORGE_JSPROD_INFER_REPORT'] = report + '=libraries'
+     packages = ['--packages', config] if config else []
+@@ -523,6 +526,32 @@ def run_in_node(options, d):
+     return run.stdout.split('\n'), []
+ 
+ 
++# The number of tests that ran, which only the program knows.
++TESTED = '''((f) => typeof process == 'object' ? process.on('exit', f) : setInterval(f, 1000))(
++  () => console.log('TESTED ' + (globalThis.testedReceivers || 0)));
++'''
++
++
++def check_receivers(options, entry, name, total):
++    d = f'{options.out}/{name}-receivers'
++    shutil.rmtree(d, ignore_errors=True)
++    os.makedirs(d)
++    config = options.packages and os.path.abspath(options.packages)
++    compile_(options, os.path.abspath(entry), d + '/check.js', options.level, config,
++             env={'DARTFORGE_JSPROD_INFER': '1', 'DARTFORGE_JSPROD_CHECK_RECEIVERS': '1'})
++    text = open(d + '/check.js').read()
++    open(d + '/check.js', 'w').write(TESTED + text)
++    out, errors = (run_in_chrome if options.web else run_in_node)(options, d)
++    ran = [int(l[7:]) for l in out if re.fullmatch(r'TESTED \d+', l)]
++    total.update(receivers=text.count('testedReceivers = '), reached=max(ran, default=0))
++    told = collections.Counter(l for l in out if l.startswith('VIOLATION the receiver'))
++    for l, n in told.items():
++        total['violations'] += n
++        print(f'{name}: {l}, {n} time(s)')
++    for e, n in collections.Counter(e[:600] for e in errors).most_common(8):
++        print(f'{name}: {n} time(s): {e}')
++
++
+ def check(options, entry, name, total):
+     d = f'{options.out}/{name}'
+     shutil.rmtree(d, ignore_errors=True)
+@@ -579,6 +608,7 @@ def main():
+     parser.add_argument('--level', default='-O1')
+     parser.add_argument('--packages')
+     parser.add_argument('--control', action='store_true')
++    parser.add_argument('--receivers', action='store_true')
+     parser.add_argument('--web')
+     parser.add_argument('--seconds', type=float, default=60)
+     parser.add_argument('--replace', nargs=2, action='append', default=[])
+@@ -596,7 +626,7 @@ def main():
+         folder, name = os.path.split(os.path.splitext(os.path.abspath(f))[0])
+         name = f'{os.path.basename(folder)}__{name}{options.level}'
+         try:
+-            check(options, f, name, total)
++            (check_receivers if options.receivers else check)(options, f, name, total)
+         except Failed as e:
+             failed[str(e).split(':')[0]] += 1
+             print(f'{name}: {e}')
