@@ -338,18 +338,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.owner_type_args(receiver, owner)
     }
 
-    /// The member `name` of each class that the extension type of `recv`, or one it
+    /// The member `name` of each class that the extension type `receiver`, or one it
     /// implements, shows: the same object, with the type arguments of the
-    /// `implements` and not those of the representation. Empty when the receiver is
-    /// not of an extension type. `None` is the implicit `this`.
-    pub(crate) fn shown_members(
-        &self,
-        recv: Option<ExprId>,
-        name: &str,
-    ) -> Vec<crate::ctx::Member> {
-        let Some(receiver) = self.extension_receiver_type(recv) else {
-            return Vec::new();
-        };
+    /// `implements` and not those of the representation.
+    pub(crate) fn shown_members(&self, receiver: Ty, name: &str) -> Vec<crate::ctx::Member> {
         let mut members = Vec::new();
         for (c, args) in self.ext_type_and_supers(receiver) {
             let params = &self.ctx.class_params[c.0 as usize];
@@ -364,7 +356,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         members
     }
 
-    fn extension_receiver_type(&self, recv: Option<ExprId>) -> Option<Ty> {
+    pub(crate) fn extension_receiver_type(&self, recv: Option<ExprId>) -> Option<Ty> {
         match recv {
             Some(r) => self.ext_type_of_expr(r),
             None => self

@@ -735,6 +735,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         Some(member) => b.read_member_te(v.clone(), member, receiver, f.span),
                         None => b.read_pattern_member(v.clone(), class, name_str, origin, f.span),
                     });
+                    // Of each pattern, and not of the read, which another one may have
+                    // made through another type (`Box<int>(f: null) || Box<num>(f: _)`).
+                    if member.is_none()
+                        && let Some(Resolved::Member { member, .. }) = resolved
+                    {
+                        self.check_seen_value(receiver, *member, false, &x);
+                    }
                     let x = Matched {
                         value: x,
                         origin,

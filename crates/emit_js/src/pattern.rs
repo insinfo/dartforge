@@ -1200,6 +1200,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             PatternKind::Object { ty, fields } => {
                 let (t, nominal) = self.object_pattern_type(p, *ty);
+                // The members are seen by the type that inference completed (`Box<int>`
+                // for `Box(:f)` of a `Box<int>`). The value matched already says those
+                // arguments, which the test does not repeat.
+                let seen = match nominal {
+                    Some(_) => None,
+                    None => self.common_pattern_type(p),
+                };
+                let seen =
+                    (seen.filter(|s| matches!(s, Ty::Iface { .. }))).unwrap_or_else(|| t.clone());
                 let mut conds = Vec::new();
                 if !(self.ctx.proves_subtype(vty, &t) && !vty.is_dynamic()) {
                     conds.push(self.is_test(v, &t));
@@ -1221,14 +1230,28 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             .and_then(|r| self.resolved_ext_type_member(&r))
                             .map(|(c, m)| self.ext_type_read_on(v, nominal.clone(), c, m)),
                     };
+                    let of_object = read.is_none();
                     let (g, gty) = match read {
                         Some(read) => read,
-                        None => self.emit_member_get(v, &t, &n, None),
+                        None => self.emit_member_get(v, &seen, &n, None),
                     };
                     let field_pattern = f.pattern;
                     // The getter runs even when its pattern tests nothing.
                     let c = self.read_value(scope, &key, g, true, |s, scope, x| {
-                        s.pattern_js(scope, &key, field_pattern, x, &gty, binds)
+                        // The check is of each pattern, and not of the read, which
+                        // another one may have made through another type
+                        // (`Box<int>(f: null) || Box<num>(f: _)`).
+                        let checked = of_object.then(|| {
+                            let shown = nominal.clone();
+                            s.seen_value_check(x.clone(), None, shown, &seen, &n, &gty, true)
+                        });
+                        let Some(checked) = checked.filter(|c| c.code != x.code) else {
+                            return s.pattern_js(scope, &key, field_pattern, x, &gty, binds);
+                        };
+                        let t = s.temp();
+                        let x = Js::prim(t.clone());
+                        let c = s.pattern_js(scope, &key, field_pattern, &x, &gty, binds);
+                        and(Js::prim(format!("({t} = {}, true)", checked.code)), c)
                     });
                     conds.push(c);
                 }

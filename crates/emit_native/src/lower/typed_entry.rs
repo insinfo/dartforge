@@ -607,6 +607,15 @@ pub fn typed_selector(selector: &str) -> String {
     format!("t{selector}")
 }
 
+/// What an expression reads of an object ([`FnBuilder::object_read`]).
+struct ObjectRead {
+    /// The expression of the object; `None` is the implicit `this`.
+    receiver: Option<ast::ExprId>,
+    member: MemberRef,
+    /// The value is what the call of the member returns.
+    called: bool,
+}
+
 impl<'a, 'c> FnBuilder<'a, 'c> {
     /// After evaluating the operand `value` (expression `expr`) that a parameter
     /// receives — an argument of a call or of `super(…)`/`this(…)`, the operand
@@ -828,103 +837,135 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// The static type to check the value of `e` against when `e` reads a
-    /// member (a field, a getter, a method's result or tear-off) whose
-    /// declared type uses a type parameter of its class in a contravariant
-    /// position, through a receiver other than the `this` of a class: the value
-    /// may not have the static type (`C<Object> c = C<String>(); c.f` with `void
-    /// Function(T) f`), and the CFE checks it. The `this` of an extension or of an
-    /// extension type, written or not, is one more such receiver. The call of an
+    /// member (a field, a getter, a method's result or tear-off, what an operator
+    /// gives) whose declared type uses a type parameter of its class in a
+    /// contravariant position, through a receiver other than the `this` of a class:
+    /// the value may not have the static type (`C<Object> c = C<String>(); c.f` with
+    /// `void Function(T) f`), and the CFE checks it. The `this` of an extension or of
+    /// an extension type, written or not, is one more such receiver. The call of an
     /// object runs its method `call`, whatever expression gives the object.
     pub(super) fn contravariant_member_access(
         &self,
         ast: &ast::Ast,
         e: ast::ExprId,
     ) -> Option<TypeId> {
+        let read = self.object_read(ast, e)?;
+        if !self.is_contravariant(read.member, read.called) {
+            return None;
+        }
+        let t = self.ctx.get_type(self.unit_id, e)?;
+        (!top(self.ctx, t)).then_some(t)
+    }
+
+    /// The member of an object that `e` reads through its static type. `None` for
+    /// `super` and for the `this` of a class, whose type is the object's own.
+    fn object_read(&self, ast: &ast::Ast, e: ast::ExprId) -> Option<ObjectRead> {
+        use ast::{BinaryOp, ExprKind, UnaryOp};
         let object = self.called_object(ast, e);
-        let (receiver, access) = match &ast.expr(e).kind {
-            ast::ExprKind::Property { target, .. } => (Some(*target), e),
-            ast::ExprKind::Identifier(_) => (None, e),
-            ast::ExprKind::Call { target, .. } if object.is_some() => (Some(*target), *target),
-            ast::ExprKind::Call { target, .. } => match &ast.expr(*target).kind {
-                ast::ExprKind::Property { target: r, .. } => (Some(*r), *target),
-                ast::ExprKind::Identifier(_) => (None, *target),
+        let (receiver, access, called) = match &ast.expr(e).kind {
+            ExprKind::Property { target, .. } => (Some(*target), e, false),
+            ExprKind::Identifier(_) => (None, e, false),
+            ExprKind::Index { target, .. } => (Some(*target), e, true),
+            ExprKind::Binary { op, left, .. } => match op {
+                BinaryOp::And | BinaryOp::Or | BinaryOp::IfNull => return None,
+                _ => (Some(*left), e, true),
+            },
+            ExprKind::Unary {
+                op: UnaryOp::Neg | UnaryOp::BitNot,
+                operand,
+            } => (Some(*operand), e, true),
+            ExprKind::Call { target, .. } if object.is_some() => (Some(*target), *target, true),
+            ExprKind::Call { target, .. } => match &ast.expr(*target).kind {
+                ExprKind::Property { target: r, .. } => (Some(*r), *target, true),
+                ExprKind::Identifier(_) => (None, *target, true),
                 _ => return None,
             },
             _ => return None,
         };
         match receiver.map(|r| &ast.expr(r).kind) {
-            Some(ast::ExprKind::Super) => return None,
-            None | Some(ast::ExprKind::This) if !self.this_of_extension() => return None,
+            Some(ExprKind::Super) => return None,
+            None | Some(ExprKind::This) if !self.this_of_extension() => return None,
             _ => {}
         }
+        let unit = &self.ctx.bodies.units[self.unit_id.0 as usize];
         let member = object.or_else(|| {
-            [access, e]
-                .into_iter()
-                .find_map(|x| match self.ctx.get_resolved(self.unit_id, x)? {
+            [access, e].into_iter().find_map(|x| {
+                // The index of a compound assignment resolves to the `[]` it reads.
+                let resolved = match &ast.expr(x).kind {
+                    ExprKind::Property { .. } | ExprKind::Identifier(_) => unit.read_accessor(x),
+                    _ => unit.get_resolved(x),
+                };
+                match resolved? {
                     Resolved::Member {
                         member,
                         via_super: false,
                         ..
                     } => Some(*member),
                     _ => None,
-                })
+                }
+            })
         })?;
-        let (class, ty) = match member {
-            MemberRef::Variable(v) => {
-                let var = &self.ctx.program.variables[v.0 as usize];
-                // A static one has no receiver, and the type variables of its class
-                // in its type are those of the function that it holds
-                // (`static const create = Box.new;`).
-                if access != e || var.static_ {
-                    return None;
-                }
-                (var.class?, super::members::variable_type(self.ctx, v))
-            }
-            MemberRef::Function(f) => {
-                let func = &self.ctx.program.functions[f.0 as usize];
-                if func.static_ {
-                    return None;
-                }
-                let o = self.ctx.outline.functions.get(f.0 as usize)?;
-                // A getter's value, a method's result, or the return type
-                // in a method's tear-off. The call of a getter's value checks
-                // the value (`check_contravariant_value`), not the result.
-                if access != e && func.kind != dartforge_elements::model::FunctionKind::Function {
-                    return None;
-                }
-                let ty = match func.kind {
-                    dartforge_elements::model::FunctionKind::Getter
-                    | dartforge_elements::model::FunctionKind::ImplicitAccessor
-                    | dartforge_elements::model::FunctionKind::Function => o.return_type,
-                    _ => return None,
-                };
-                // The tear-off of a generic method whose type parameter bound
-                // uses a type parameter of the class (`f<U extends T>`): the
-                // bound is invariant, so the reified type is checked too.
-                let bounds = access == e
-                    && func.kind == dartforge_elements::model::FunctionKind::Function
-                    && func.class.is_some_and(|c| {
-                        !self.ctx.is_extension_type(c)
-                            && o.type_params.iter().any(|&p| {
-                                let b = self.ctx.table.param(p).bound;
-                                mentions_covariant(self.ctx, b, c, true)
-                                    || mentions_covariant(self.ctx, b, c, false)
-                            })
-                    });
-                if bounds {
-                    let t = self.ctx.get_type(self.unit_id, e)?;
-                    return (!top(self.ctx, t)).then_some(t);
-                }
-                (func.class?, ty)
-            }
+        Some(ObjectRead {
+            receiver,
+            member,
+            called,
+        })
+    }
+
+    /// The value that `member` gives, or what the call of it returns (`called`), uses a
+    /// type parameter of its class in a contravariant position. A member of an
+    /// extension type itself is a static function, with the type arguments of the
+    /// receiver's static type.
+    fn is_contravariant(&self, member: MemberRef, called: bool) -> bool {
+        use dartforge_elements::model::FunctionKind;
+        let field = match member {
+            MemberRef::Variable(v) => Some(v),
+            MemberRef::Function(f) => self.ctx.program.functions[f.0 as usize].variable,
         };
-        // A member of the extension type itself is a static function, with the type
-        // arguments of the receiver's static type.
-        if self.ctx.is_extension_type(class) || !mentions_covariant(self.ctx, ty, class, false) {
-            return None;
-        }
-        let t = self.ctx.get_type(self.unit_id, e)?;
-        (!top(self.ctx, t)).then_some(t)
+        let (class, ty) = if let Some(v) = field {
+            let var = &self.ctx.program.variables[v.0 as usize];
+            // A static one has no receiver, and the type variables of its class
+            // in its type are those of the function that it holds
+            // (`static const create = Box.new;`). The call of a field's value checks
+            // the value (`check_contravariant_value`), not the result.
+            if called || var.static_ {
+                return false;
+            }
+            (var.class, super::members::variable_type(self.ctx, v))
+        } else if let MemberRef::Function(f) = member {
+            let func = &self.ctx.program.functions[f.0 as usize];
+            let Some(o) = self.ctx.outline.functions.get(f.0 as usize) else {
+                return false;
+            };
+            // A getter's value, which the call of it checks as a field's, a method's
+            // result, or the return type in a method's tear-off.
+            let method = matches!(func.kind, FunctionKind::Function | FunctionKind::Operator);
+            if func.static_ || !method && (called || func.kind != FunctionKind::Getter) {
+                return false;
+            }
+            // The tear-off of a generic method whose type parameter bound
+            // uses a type parameter of the class (`f<U extends T>`): the
+            // bound is invariant, so the reified type is checked too.
+            let bounds = !called
+                && method
+                && func.class.is_some_and(|c| {
+                    !self.ctx.is_extension_type(c)
+                        && o.type_params.iter().any(|&p| {
+                            let b = self.ctx.table.param(p).bound;
+                            mentions_covariant(self.ctx, b, c, true)
+                                || mentions_covariant(self.ctx, b, c, false)
+                        })
+                });
+            if bounds {
+                return true;
+            }
+            (func.class, o.return_type)
+        } else {
+            return false;
+        };
+        class.is_some_and(|c| {
+            !self.ctx.is_extension_type(c) && mentions_covariant(self.ctx, ty, c, false)
+        })
     }
 
     /// The method `call` that `e` runs, when `e` calls an object of a class with one:
@@ -1039,9 +1080,60 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
+    /// [`Self::check_contravariant_value`] of `v`, the value that the compound
+    /// assignment in progress read from its target.
+    pub(super) fn check_compound_read(&mut self, ast: &ast::Ast, v: &Operand) {
+        let Some(target) = self.compound_target(ast) else {
+            return;
+        };
+        let Some(read) = self.object_read(ast, target) else {
+            return;
+        };
+        let receiver = match read.receiver {
+            Some(r) => self.ctx.get_type_raw(self.unit_id, r),
+            None => self.implicit_receiver(),
+        };
+        self.check_seen_value(receiver, read.member, read.called, v);
+    }
+
+    /// The same of `v`, what the operator of the compound assignment in progress
+    /// gave: its receiver is the value read.
+    pub(super) fn check_compound_operator(&mut self, v: &Operand) {
+        let Some(e) = self.active_compound else {
+            return;
+        };
+        let unit = &self.ctx.bodies.units[self.unit_id.0 as usize];
+        let Some(Resolved::Member { member, .. }) = unit.get_resolved(e) else {
+            return;
+        };
+        let receiver = unit.compound_receivers.get(&e).copied();
+        self.check_seen_value(receiver, *member, true, v);
+    }
+
+    /// The covariance check of `v`, that `member` of an object of static type
+    /// `receiver` gave, or what the call of it returned (`called`).
+    pub(super) fn check_seen_value(
+        &mut self,
+        receiver: Option<TypeId>,
+        member: MemberRef,
+        called: bool,
+        v: &Operand,
+    ) {
+        if self.is_terminated() || !self.is_contravariant(member, called) {
+            return;
+        }
+        let Some(seen) = receiver.and_then(|r| self.seen_type(r, member, called, HashMap::new()))
+        else {
+            return;
+        };
+        let rti = self.recipe_rti(&seen);
+        let r = self.coerce(v.clone(), Type::Ref);
+        self.cast_rti_in(r, rti, super::rti::CastContext::Implicit);
+    }
+
     /// The generic function type of `e` (`o.m`: a method tear-off, a getter, a field
-    /// or the result of a call) as the static type of `o` sees it, when inference
-    /// instantiates it implicitly.
+    /// or the result of a call or of an operator) as the static type of `o` sees it,
+    /// when inference instantiates it implicitly.
     fn uninstantiated_tearoff_recipe(
         &self,
         ast: &ast::Ast,
@@ -1049,42 +1141,40 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     ) -> Option<super::rti::Recipe> {
         let unit = &self.ctx.bodies.units[self.unit_id.0 as usize];
         unit.tearoff_instantiation(e)?;
-        let (access, call) = match &ast.expr(e).kind {
-            ast::ExprKind::Call { target, arguments } => (*target, Some(arguments)),
-            _ => (e, None),
+        let read = self.object_read(ast, e)?;
+        let receiver = match read.receiver {
+            Some(r) => self.ctx.get_type_raw(self.unit_id, r)?,
+            None => self.implicit_receiver()?,
         };
-        let object = self.called_object(ast, e);
-        let mut recv = match &ast.expr(access).kind {
-            _ if object.is_some() => self.ctx.get_type_raw(self.unit_id, access)?,
-            ast::ExprKind::Property { target, .. } => {
-                self.ctx.get_type_raw(self.unit_id, *target)?
+        let mut of_call = HashMap::new();
+        if let ast::ExprKind::Call { arguments, .. } = &ast.expr(e).kind
+            && let MemberRef::Function(f) = read.member
+        {
+            let params = &self.ctx.outline.functions.get(f.0 as usize)?.type_params;
+            if !params.is_empty() {
+                of_call = self.replacements(params, unit.instantiation(arguments.span.start)?);
             }
-            ast::ExprKind::Identifier(_) => self.implicit_receiver()?,
-            _ => return None,
-        };
-        let member = object.or_else(|| {
-            [access, e]
-                .into_iter()
-                .find_map(|x| match self.ctx.get_resolved(self.unit_id, x)? {
-                    Resolved::Member { member, .. } => Some(*member),
-                    _ => None,
-                })
-        })?;
+        }
+        self.seen_type(receiver, read.member, read.called, of_call)
+    }
+
+    /// The type of `member`, or with `called` of what its call returns, as the static
+    /// type `recv` of the object sees it. `of_call` has the type arguments of the call.
+    fn seen_type(
+        &self,
+        mut recv: TypeId,
+        member: MemberRef,
+        called: bool,
+        of_call: HashMap<TypeParamId, super::rti::Recipe>,
+    ) -> Option<super::rti::Recipe> {
         // The type of a method, or of what its call gives; of a getter or a field,
         // that of the value.
-        let mut of_call = HashMap::new();
         let (class, sig) = match member {
             MemberRef::Function(f) => {
                 let func = &self.ctx.program.functions[f.0 as usize];
                 let o = self.ctx.outline.functions.get(f.0 as usize)?;
-                let method = call.is_none()
-                    && func.kind == dartforge_elements::model::FunctionKind::Function;
-                if let Some(arguments) = call
-                    && !o.type_params.is_empty()
-                {
-                    let args = unit.instantiation(arguments.span.start)?;
-                    of_call = self.replacements(&o.type_params, args);
-                }
+                let method =
+                    !called && func.kind == dartforge_elements::model::FunctionKind::Function;
                 (
                     func.class?,
                     if method { o.signature } else { o.return_type },

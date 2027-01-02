@@ -4890,7 +4890,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 } else {
                     recv_ty
                 };
-                let (js, ty) = self.emit_index_get(&recv, &recv_ty, &ijs, Some(e));
+                let (js, ty) = self.emit_index_read(&recv, &recv_ty, &ijs, e, *target);
                 let ty = if *null_aware {
                     ty.with_nullable(true)
                 } else {
@@ -5158,10 +5158,36 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             Some(ExprKind::This) => None,
             _ => recv_expr,
         };
+        let nominal = self.extension_receiver_type(recv_expr);
+        self.seen_value_check(js, e, nominal, recv_ty, name, result, read)
+    }
+
+    /// [`Self::contravariant_read_check`] of `js`, a value that the member `name` of
+    /// an object gave, whatever gives the object: it is seen by the type `recv_ty`, or
+    /// by the extension type `nominal`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn seen_value_check(
+        &self,
+        js: Js,
+        e: Option<ExprId>,
+        nominal: Option<Ty>,
+        recv_ty: &Ty,
+        name: &str,
+        result: &Ty,
+        read: bool,
+    ) -> Js {
         if !self.checks.downcasts {
             return js;
         }
-        let shown = self.shown_members(recv_expr, name);
+        // Most receivers are of a class of the SDK, which has no such member
+        // ([`Self::contravariant_member`]).
+        if nominal.is_none()
+            && let Ty::Iface { class, .. } = recv_ty
+            && self.ctx.libs[self.ctx.lib_of_class(*class).0 as usize].is_sdk
+        {
+            return js;
+        }
+        let shown = nominal.map_or_else(Vec::new, |t| self.shown_members(t, name));
         let (member, shown) = if shown.is_empty() {
             if crate::own_sdk::is_top(self.ctx, result) {
                 return js;
@@ -5198,6 +5224,84 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.contravariant_read_check(js, Some(e), Some(target), &object, "call", result, false)
     }
 
+    /// [`Self::contravariant_read_check`] of `js`, what the operator `name` of the
+    /// expression `e` gives, with `left`, of type `ty`, as its receiver. The operator
+    /// of an extension or of an extension type itself is a static function.
+    fn operator_check(
+        &self,
+        js: Js,
+        e: ExprId,
+        left: ExprId,
+        ty: &Ty,
+        name: &str,
+        result: &Ty,
+    ) -> Js {
+        if self.operator_extension(e).is_some() || self.ext_type_member(e).is_some() {
+            return js;
+        }
+        self.contravariant_read_check(js, Some(e), Some(left), ty, name, result, false)
+    }
+
+    /// The same of the operator of the compound assignment, `++` or `--` `e`, whose
+    /// receiver is the value read, of type `ty`.
+    fn compound_operator_check(&self, js: Js, e: ExprId, ty: &Ty, name: &str, result: &Ty) -> Js {
+        if self.operator_extension(e).is_some() || self.ext_type_member(e).is_some() {
+            return js;
+        }
+        let nominal = self.compound_receiver_type(e);
+        // The value read, of a class: what an extension type shows of its object
+        // (`Counter<num>`), and not the type in the representation (`Counter<int>`).
+        let unit = self.ctx.bodies.units.get(self.unit.0 as usize);
+        let read = (unit.filter(|_| nominal.is_none()))
+            .and_then(|u| self.common_ty_in_scope(*u.compound_receivers.get(&e)?));
+        if let Some(read @ Ty::Iface { .. }) = read
+            && let Some(member) = self.ctx.lookup_member(&read, name, false, self.lib)
+            && let Ty::Fn { ret, .. } = self.ctx.member_ty(&member)
+        {
+            return self.seen_value_check(js, None, None, &read, name, &ret, false);
+        }
+        self.seen_value_check(js, None, nominal, ty, name, result, false)
+    }
+
+    /// [`Self::emit_index_get`] of the index expression, or compound target, `e` over
+    /// `target`, with the check of the value that the `[]` of a class gives.
+    fn emit_index_read(
+        &mut self,
+        recv: &Js,
+        recv_ty: &Ty,
+        idx: &Js,
+        e: ExprId,
+        target: ExprId,
+    ) -> (Js, Ty) {
+        let by_extension = self.forced_ext.is_some();
+        let (js, ty) = self.emit_index_get(recv, recv_ty, idx, Some(e));
+        if by_extension {
+            return (js, ty);
+        }
+        let js = self.contravariant_read_check(js, None, Some(target), recv_ty, "[]", &ty, false);
+        (js, ty)
+    }
+
+    /// The member `name` of `recv`, an object of type `recv_ty` given by the
+    /// expression `object` or by the `this` of an extension (`None`), that the compound
+    /// assignment to `target` reads.
+    fn emit_compound_read(
+        &mut self,
+        recv: &Js,
+        recv_ty: &Ty,
+        name: &str,
+        target: ExprId,
+        object: Option<ExprId>,
+    ) -> (Js, Ty) {
+        let by_extension = self.forced_ext.is_some();
+        let (js, ty) = self.emit_member_get(recv, recv_ty, name, None);
+        if by_extension {
+            return (js, ty);
+        }
+        let js = self.contravariant_read_check(js, None, object, recv_ty, name, &ty, true);
+        (js, ty)
+    }
+
     /// The type of `m`, or without `read` of what the method `m` returns, uses a type
     /// parameter of its class, of the program, in a contravariant position.
     pub(crate) fn contravariant_member(&self, m: &Member, read: bool) -> bool {
@@ -5223,9 +5327,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// The static type of `e`, which reads the member `m` that an extension type
     /// shows or calls it, before the implicit instantiation of a generic function.
     fn shown_result(&self, m: &Member, e: Option<ExprId>, read: bool) -> Option<Ty> {
-        let e = e?;
         let unit = self.ctx.bodies.units.get(self.unit.0 as usize)?;
-        if unit.tearoff_instantiation(e).is_none()
+        if let Some(e) = e
+            && unit.tearoff_instantiation(e).is_none()
             && let Some(ty) = self.common_type(e)
         {
             return Some(ty);
@@ -5234,15 +5338,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             ty if read => Some(ty),
             Ty::Fn {
                 type_params, ret, ..
+            } if type_params.is_empty() => Some(*ret),
+            Ty::Fn {
+                type_params, ret, ..
             } => {
-                let ExprKind::Call { arguments, .. } = &self.expr(e).kind else {
+                let ExprKind::Call { arguments, .. } = &self.expr(e?).kind else {
                     return None;
                 };
-                let args = if type_params.is_empty() {
-                    Vec::new()
-                } else {
-                    self.common_instantiation(arguments, type_params.len())?
-                };
+                let args = self.common_instantiation(arguments, type_params.len())?;
                 let ids = type_params.iter().map(|p| p.id);
                 Some(ret.subst(&ids.zip(args).collect()))
             }
@@ -6198,7 +6301,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             _ => Ty::Dynamic,
                         };
                         let access = self.member_access(&vty, "unary-", false);
-                        (Js::prim(format!("{}{access}()", v.at(P_PRIMARY))), ret)
+                        let js = Js::prim(format!("{}{access}()", v.at(P_PRIMARY)));
+                        (
+                            self.operator_check(js, e, operand, &vty, "unary-", &ret),
+                            ret,
+                        )
                     }
                     None => self
                         .unary_extension_call(&v, &vty, "unary-")
@@ -6239,7 +6346,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             _ => Ty::Dynamic,
                         };
                         let access = self.member_access(&vty, "~", false);
-                        (Js::prim(format!("{}{access}()", v.at(P_PRIMARY))), ret)
+                        let js = Js::prim(format!("{}{access}()", v.at(P_PRIMARY)));
+                        (self.operator_check(js, e, operand, &vty, "~", &ret), ret)
                     }
                     None => self.unary_extension_call(&v, &vty, "~").unwrap_or_else(|| {
                         (
@@ -6925,7 +7033,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         } else {
             self.emit_expr(right, r_expected.as_ref())
         };
-        self.emit_binop_values(op, l, &lt, r, &rt, Some(e))
+        let (js, ty) = self.emit_binop_values(op, l, &lt, r, &rt, Some(e));
+        let js = self.operator_check(js, e, left, &lt, binop_name(op), &ty);
+        (js, ty)
     }
 
     // -----------------------------------------------------------------------
@@ -8186,7 +8296,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     {
                         let ty = self.extension_this.clone().unwrap_or(Ty::Dynamic);
                         let name = self.name(name.sym).to_string();
-                        Some(self.emit_member_get(&this, &ty, &name, None))
+                        Some(self.emit_compound_read(&this, &ty, &name, target, None))
                     }
                     _ => None,
                 };
@@ -8221,7 +8331,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let read = self.other_ext_type_accessor(target).unwrap_or(written);
                 let (r, rt) = match read {
                     Some((c, getter)) => self.ext_type_read(&this, Some(recv_e), c, getter),
-                    None => self.emit_member_get(&this, &rty, &n, None),
+                    None => self.emit_compound_read(&this, &rty, &n, target, Some(recv_e)),
                 };
                 (
                     r,
@@ -8287,7 +8397,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let at = Js::prim(idx_js.clone());
                 let (r, rt) = match read_op {
                     Some((c, f)) => self.ext_type_operator(&this, Some(recv_e), c, f, &[at]),
-                    None => self.emit_index_get(&this, &rty, &at, Some(target)),
+                    None => self.emit_index_read(&this, &rty, &at, target, recv_e),
                 };
                 (
                     r,
@@ -8407,7 +8517,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     self.choose_extension(Some(target), &format!("{n}_="));
                     let forced = self.forced_ext;
                     self.forced_ext = explicit.or_else(|| self.compound_extension(target));
-                    let (r, rt) = self.emit_member_get(&Js::prim(recv_js.clone()), &rty, &n, None);
+                    let object = Js::prim(recv_js.clone());
+                    let (r, rt) = self.emit_compound_read(&object, &rty, &n, target, Some(*recv));
                     let recv_ty2 = rty.clone();
                     let recv_e2 = *recv;
                     let n2 = n.clone();
@@ -8456,12 +8567,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let ijs = self.emit_index_operand(*index, &rty, "[]");
                 let idx_js = self.temp();
                 self.pending_prefix.push(format!("{idx_js} = {}", ijs.code));
-                let (r, rt) = self.emit_index_get(
-                    &Js::prim(recv_js.clone()),
-                    &rty,
-                    &Js::prim(idx_js.clone()),
-                    Some(target),
-                );
+                let object = Js::prim(recv_js.clone());
+                let at = Js::prim(idx_js.clone());
+                let (r, rt) = self.emit_index_read(&object, &rty, &at, target, *recv);
                 // As for an extension type, above.
                 let discarded = !prefix || self.discarded_index_target == Some(target);
                 (
@@ -8506,6 +8614,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         };
         if prefix {
             let (res, rty) = self.emit_binop_values(bop, read, &read_ty, v, &vty, Some(node));
+            let res = self.compound_operator_check(res, node, &read_ty, binop_name(bop), &rty);
             // `++x` has the type that the operator gives, that of `x` in a number.
             let number = literal.is_some() && self.ctx.is_num_like_nullable(&read_ty);
             let ty = if number { read_ty } else { rty };
@@ -8522,6 +8631,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             let old = self.temp();
             let (res, rty) =
                 self.emit_binop_values(bop, Js::prim(old.clone()), &read_ty, v, &vty, Some(node));
+            let res = self.compound_operator_check(res, node, &read_ty, binop_name(bop), &rty);
             let (res, _) = self.converted_operator_result(node, res, rty);
             let assign = write(self, &res);
             // Production: `x++` of a local number that the emitter reads and

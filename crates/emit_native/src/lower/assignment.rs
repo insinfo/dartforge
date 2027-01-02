@@ -72,6 +72,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         )
     }
 
+    /// The target of the compound assignment, `++` or `--` in progress.
+    pub(super) fn compound_target(&self, ast: &ast::Ast) -> Option<ExprId> {
+        match &ast.expr(self.active_compound?).kind {
+            ast::ExprKind::Assign { target, .. } => Some(*target),
+            ast::ExprKind::Unary { operand, .. } => Some(*operand),
+            _ => None,
+        }
+    }
+
     /// The value to write: `v`, `cur op v`, or `cur ?? v` (`??=`). The current
     /// value stays in `old_value` for the postfix `x++`.
     fn combine(
@@ -81,6 +90,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         cur: Option<Operand>,
         value: Rhs,
     ) -> Operand {
+        if let Some(cur) = &cur {
+            self.check_compound_read(ast, cur);
+        }
         self.old_value = cur.clone();
         if op != ast::AssignOp::Compound(ast::BinaryOp::IfNull)
             && let Some((index, i)) = self.index_before_value.take()
@@ -150,11 +162,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let cur = self.coerce(cur, Type::Ref);
                 // The type arguments of a generic extension: those inference
                 // solved, or matched with the type read from the target.
-                let read = self.active_compound.and_then(|e| match &ast.expr(e).kind {
-                    ast::ExprKind::Assign { target, .. } => Some(*target),
-                    ast::ExprKind::Unary { operand, .. } => Some(*operand),
-                    _ => None,
-                });
+                let read = self.compound_target(ast);
                 let unit = &self.ctx.bodies.units[self.unit_id.0 as usize];
                 let receiver = self
                     .active_compound
@@ -187,6 +195,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let rhs = self.lower_rhs(ast, value, ty);
                 self.cast_operand(value, &rhs);
                 let v = self.lower_binary_op_helper(b, cur, rhs, admits_smi, int);
+                self.check_compound_operator(&v);
                 self.written_result(op, value, v)
             }
             _ => {

@@ -176,6 +176,11 @@ pub struct UnitBodyTypes {
     /// ordinary class that the extension type implements.
     pub compound_extension_members:
         std::collections::HashMap<ast::ExprId, (Resolved, Box<[TypeId]>)>,
+    /// The accessor that a compound target reads, a property or a name, when it is a
+    /// getter and the target resolves to another declaration, the setter. Not when one
+    /// of the two is of an extension or of an extension type: that one is in
+    /// [`Self::compound_extension_members`].
+    pub compound_getters: std::collections::HashMap<ast::ExprId, Resolved>,
     /// Instantiation of the extension selected for a pattern getter or operator.
     pub pattern_extension_arguments: std::collections::HashMap<ast::PatternId, Box<[TypeId]>>,
     /// Patterns whose written type does not resolve (`InvalidType`): the
@@ -251,8 +256,9 @@ pub struct UnitBodyTypes {
     /// literal in the context of the operator's parameter (`operator +(double)`).
     pub double_increments: std::collections::HashSet<ast::ExprId>,
     /// By compound assignment, `++` or `--` whose operator is declared in an
-    /// extension type: the type read from the target, which is the receiver of
-    /// the operator. The target itself has no recorded type when it is a local.
+    /// extension type, and for a backend also in a generic class: the type read
+    /// from the target, which is the receiver of the operator. The target itself
+    /// has no recorded type when it is a local.
     pub compound_receivers: std::collections::HashMap<ast::ExprId, TypeId>,
     /// The type that the target of a redirecting factory creates (`B<int>` for
     /// `factory A(int x) = B;`), by the written type: the class with the
@@ -266,6 +272,15 @@ pub struct UnitBodyTypes {
 }
 
 impl UnitBodyTypes {
+    /// What the compound target `e`, a property or a name, reads. An expression that
+    /// is not the target of one reads what it resolves to.
+    pub fn read_accessor(&self, e: ast::ExprId) -> Option<&Resolved> {
+        let other = self.compound_extension_members.get(&e).map(|(r, _)| r);
+        (self.compound_getters.get(&e))
+            .or(other)
+            .or_else(|| self.get_resolved(e))
+    }
+
     pub fn extension_arguments_at(&self, site: ExtensionSite) -> Option<&[TypeId]> {
         match site {
             ExtensionSite::Expression(e) => self.extension_arguments.get(&e),
@@ -300,6 +315,7 @@ impl UnitBodyTypes {
             extension_fields: std::collections::HashMap::new(),
             extension_arguments: std::collections::HashMap::new(),
             compound_extension_members: Default::default(),
+            compound_getters: Default::default(),
             pattern_extension_arguments: std::collections::HashMap::new(),
             invalid_patterns: std::collections::HashSet::new(),
             matched_types: std::collections::HashMap::new(),
@@ -340,6 +356,7 @@ impl UnitBodyTypes {
             && self.extension_fields.is_empty()
             && self.extension_arguments.is_empty()
             && self.compound_extension_members.is_empty()
+            && self.compound_getters.is_empty()
             && self.pattern_extension_arguments.is_empty()
             && self.invalid_patterns.is_empty()
             && self.matched_types.is_empty()

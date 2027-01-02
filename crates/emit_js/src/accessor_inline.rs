@@ -899,18 +899,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     }
 
     /// The body that is written in place checks the member `m` of `target`, that it
-    /// reads: its declared type uses a type parameter of its class in a contravariant
-    /// position ([`FnEmitter::contravariant_read_check`]). The type of the check has
-    /// the type arguments of the object that runs the body. The caller only knows
-    /// those of a static type, so it calls such an accessor (JS336).
-    fn checks_read(&self, target: Option<ExprId>, m: &Member) -> bool {
+    /// reads, or without `read` what the call of `m` returns: the declared type uses a
+    /// type parameter of its class in a contravariant position
+    /// ([`FnEmitter::contravariant_read_check`]). The type of the check has the type
+    /// arguments of the object that runs the body. The caller only knows those of a
+    /// static type, so it calls such an accessor (JS336).
+    fn checks_read(&self, target: Option<ExprId>, m: &Member, read: bool) -> bool {
         let Some(mut target) = target.filter(|_| self.checks.downcasts) else {
             return false;
         };
         while let ExprKind::Parenthesized(x) = self.expr(target).kind {
             target = x;
         }
-        !matches!(self.expr(target).kind, ExprKind::This) && self.contravariant_member(m, true)
+        !matches!(self.expr(target).kind, ExprKind::This) && self.contravariant_member(m, read)
     }
 
     /// The receiver chain of an inlined setter: reads of stable fields only.
@@ -947,7 +948,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if m.class != *owner
             || !same_declaration(self.ctx, m.kind, *member)
             || !stable_field(self.ctx, &m)
-            || self.checks_read(target, &m)
+            || self.checks_read(target, &m, true)
         {
             return None;
         }
@@ -982,6 +983,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let (op, left, right) = (*op, *left, *right);
                 let (l, lt) = self.inline_expr(left, recv, this_ty)?;
                 let (r, rt) = self.inline_expr(right, recv, this_ty)?;
+                let operator =
+                    self.ctx
+                        .lookup_member(&lt, crate::expr::binop_name(op), false, self.lib);
+                if operator.is_some_and(|m| self.checks_read(Some(left), &m, false)) {
+                    return None;
+                }
                 Some(self.emit_binop_values(op, l, &lt, r, &rt, None))
             }
             _ => None,
@@ -1028,7 +1035,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             || !same_declaration(self.ctx, m.kind, member)
             || !matches!(m.kind, MemberKind::Field(_) | MemberKind::Getter(_))
             || self.ctx.is_js_member_kind(&m.kind)
-            || self.checks_read(target, &m)
+            || self.checks_read(target, &m, true)
         {
             return None;
         }

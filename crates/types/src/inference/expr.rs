@@ -18,7 +18,7 @@ use crate::codes::*;
 use crate::resolved::{LocalId, MemberRef, Resolved};
 use crate::table::{Type, TypeId};
 use dartforge_elements::model::{
-    ClassId, Element, ExtensionId, FunctionElementId, FunctionKind, UnitId,
+    ClassId, Element, ExtensionId, FunctionElementId, FunctionKind, Program, UnitId,
 };
 use dartforge_frontend::ast::{self, AssignOp, BinaryOp, ExprId, ExprKind, UnaryOp};
 use dartforge_intern::SymbolId;
@@ -5968,20 +5968,30 @@ fn recorded_accessor(inf: &BodyInferrer<'_>, cx: &Body, target: ExprId) -> Optio
 }
 
 /// Keeps `other`, the accessor that the resolution of the compound target does
-/// not have, when an extension or an extension type declares one of the two
-/// (`UnitBodyTypes::compound_extension_members`).
+/// not have: when an extension or an extension type declares one of the two
+/// (`UnitBodyTypes::compound_extension_members`), or when it is a getter that the
+/// program writes and the target resolves to the setter
+/// (`UnitBodyTypes::compound_getters`).
 fn save_compound_accessor(
     inf: &mut BodyInferrer<'_>,
     cx: &Body,
     target: ExprId,
     other: Option<Accessor>,
 ) {
+    let program = inf.program;
     let unit = &mut inf.body_types.units[cx.unit.0 as usize];
     let resolved = unit.get_resolved(target);
+    let getter = (other.as_ref().map(|(r, _)| r))
+        .filter(|r| is_other_getter(program, r, resolved))
+        .cloned();
     let kept = other.filter(|(other, _)| {
         other.is_extension_member(inf.program)
             || resolved.is_some_and(|r| r.is_extension_member(inf.program))
     });
+    let getter = match &kept {
+        Some(_) => None,
+        None => getter.filter(|r| resolved != Some(r)),
+    };
     match kept {
         Some(other) => {
             unit.compound_extension_members.insert(target, other);
@@ -5990,16 +6000,51 @@ fn save_compound_accessor(
             unit.compound_extension_members.remove(&target);
         }
     }
+    match getter {
+        Some(getter) => {
+            unit.compound_getters.insert(target, getter);
+        }
+        // A closure body may be inferred more than once.
+        None if !unit.compound_getters.is_empty() => {
+            unit.compound_getters.remove(&target);
+        }
+        None => {}
+    }
+}
+
+/// `r` is a getter whose declaration is not that of `target`, the setter: one that
+/// the program writes, or the one of a field whose setter a subclass overrides.
+fn is_other_getter(program: &Program, r: &Resolved, target: Option<&Resolved>) -> bool {
+    let function = |r: &Resolved| match *r {
+        Resolved::Element(Element::Function(f)) => Some(f),
+        Resolved::Member {
+            member: MemberRef::Function(f),
+            ..
+        } => Some(f),
+        _ => None,
+    };
+    let Some(getter) = function(r).map(|f| program.function(f)) else {
+        return false;
+    };
+    match getter.kind {
+        FunctionKind::Getter => true,
+        FunctionKind::ImplicitAccessor => target
+            .and_then(function)
+            .is_some_and(|f| program.function(f).variable != getter.variable),
+        _ => false,
+    }
 }
 
 /// Keeps the type read from the target of the compound assignment, `++` or
-/// `--` `e` when its operator is declared in an extension type
-/// (`UnitBodyTypes::compound_receivers`).
+/// `--` `e` when its operator is declared in an extension type, and for a backend
+/// also in a generic class (`UnitBodyTypes::compound_receivers`).
 fn record_compound_receiver(inf: &mut BodyInferrer<'_>, cx: &Body, e: ExprId, read: TypeId) {
     let unit = &mut inf.body_types.units[cx.unit.0 as usize];
-    let of_extension_type = matches!(unit.get_resolved(e), Some(r @ Resolved::Member { .. })
-        if r.is_extension_member(inf.program));
-    if of_extension_type {
+    let kept = matches!(unit.get_resolved(e), Some(r @ Resolved::Member { class, .. })
+        if r.is_extension_member(inf.program)
+            || inf.table.for_compile
+                && !inf.outline.classes[class.0 as usize].type_params.is_empty());
+    if kept {
         unit.compound_receivers.insert(e, read);
     } else if !unit.compound_receivers.is_empty() {
         unit.compound_receivers.remove(&e);

@@ -496,6 +496,8 @@ fn record_pattern_field(
     all_members: bool,
 ) {
     let extension = m.resolved.is_extension_member(inf.program);
+    // A backend checks the value that a member of a class gives.
+    let all_members = all_members || inf.table.for_compile;
     let unit = &mut inf.body_types.units[cx.unit.0 as usize];
     if all_members || extension {
         unit.field_elements.insert(p, m.resolved.clone());
