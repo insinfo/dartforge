@@ -219,3 +219,40 @@ fn every_name_of_a_part_is_loaded_with_it() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// The reader of the names says so when a file loses what it needs: a change to the
+/// initial file of `corpus/js/1227`, and the name that it then may not find.
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node"]
+fn the_reader_of_the_names_sees_a_missing_one() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = "../../corpus/js/1227_parts_that_need_code_of_each_other/main.dart";
+    let scratch = Scratch::new();
+    compile_file(&scratch.0, &["-O1", "--no-minify"], &root.join(source));
+    let main = scratch.0.join("main.dart.js");
+    let text = std::fs::read_to_string(&main).unwrap();
+    let guard = " || $__dfp";
+    assert!(text.contains(guard));
+    let and = |code: &str| format!("{text}\n{code}\n");
+    for (changed, name) in [
+        // The initial file makes an object, calls a factory, reads a lazy variable.
+        (and("new L$made.WithMixin.new();"), "0: L$made.ofMixin"),
+        (and("L$made.Held.new();"), "0: L$made.ofFactory"),
+        (and("L$chain.Chain$lazy;"), ": L$chain.ofStatic"),
+        // A test without the guard.
+        (text.replace(guard, ""), "0: L$test.Kind"),
+    ] {
+        std::fs::write(&main, changed).unwrap();
+        let output = Command::new("node")
+            .arg(root.join("tests/support/part_names.mjs"))
+            .arg(&main)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(1), "{name}\n{said}");
+        assert!(
+            said.contains(&format!("{name} is only in ")),
+            "{name}\n{said}"
+        );
+    }
+}

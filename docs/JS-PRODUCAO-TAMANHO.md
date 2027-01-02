@@ -3511,7 +3511,10 @@ Um erro no corpo de uma parte completa o `loadLibrary()` com
 falhou não roda de novo: as cargas seguintes dão o mesmo erro.
 
 `tests/support/part_names.mjs` confere a regra nos arquivos finais: lê o inicial e
-as partes e diz cada nome que um arquivo usa e que pode não estar carregado.
+as partes e diz cada nome que um arquivo usa e que pode não estar carregado. Um
+corpo que só roda a pedido pode citar o que está só nas partes de quem o pede: o
+construtor de uma classe ou de um *mixin*, um método estático, uma fábrica, e a
+variável estática preguiçosa, que fica no arquivo da sua classe.
 
 ## 24. Nomes do host na renomeação de propriedades (2026-12-21)
 

@@ -92,29 +92,56 @@ for (const [file, text] of files) {
   }
 }
 
-// The text of each class: its body, its constructors and its superclass.
+// The text of each class: its body, its constructors (that of a mixin is
+// `[dart.mixinNew]`) and its superclass. The class that applies a mixin,
+// `C$mixin0`, is a local name of its file.
+const CLASS = "L\\$[\\w$]+\\.[\\w$\\u0080-\\uffff]+|(?<![\\w$.])[\\w$\\u0080-\\uffff]+\\$mixin\\d+";
+const nameIn = (file, name) => (name.startsWith("L$") ? name : `${file} ${name}`);
 const classes = [];
 for (const [file, { blanked }] of code) {
-  const heads = /(L\$[\w$]+\.[\w$\u0080-\uffff]+)(?:\[dart\.\w+\])? = (?:[\w$]+ => )?class [^{]*\{|\((L\$[\w$]+\.[\w$\u0080-\uffff]+)\.[\w$]+ = function\([^)]*\) \{/g;
+  const heads = new RegExp(
+    `(${CLASS})(?:\\[dart\\.\\w+\\])? = (?:[\\w$]+ => )?class [^{]*\\{|` +
+      `\\((${CLASS})(?:\\.[\\w$]+|\\[dart\\.mixinNew\\]) = function\\([^)]*\\) \\{`,
+    "g",
+  );
   for (const head of blanked.matchAll(heads)) {
     const open = head.index + head[0].length - 1;
-    classes.push({ file, name: head[1] || head[2], from: open, to: closed(blanked, open) });
+    classes.push({ file, name: nameIn(file, head[1] || head[2]), from: open, to: closed(blanked, open) });
   }
 }
-// The static methods in the body of a class: who names one runs it.
+// The code that runs only for who names it: the static methods in the body of a
+// class (a factory is `static ["new"]`) and the lazy variables of a library. A
+// lazy static variable stays in the file of its class, whoever reads it.
 const statics = [];
 for (const { file, name, from, to } of classes) {
-  const { blanked } = code.get(file);
-  for (const head of blanked.slice(from, to).matchAll(/^ *static (?:(?:get|set|async) )?\*?([\w$\u0080-\uffff]+)\([^)]*\) \{/gm)) {
+  const { body, blanked } = code.get(file);
+  const heads = /^ *static (?:(?:get|set|async) )?\*?(?:([\w$\u0080-\uffff]+)|\["([^"]*)"\])\([^)]*\) \{/gm;
+  for (const head of blanked.slice(from, to).matchAll(heads)) {
     const open = from + head.index + head[0].length - 1;
-    statics.push({ file, path: `${name}.${head[1]}`, from: open, to: closed(blanked, open) });
+    const key = head[1] || /\["([^"]*)"\]/.exec(body.slice(from + head.index, open))[1];
+    statics.push({ file, path: `${name}.${key}`, from: open, to: closed(blanked, open) });
+  }
+}
+for (const [file, { blanked }] of code) {
+  for (const group of blanked.matchAll(/dart\.defineLazy\((L\$[\w$]+), \{/g)) {
+    const from = group.index + group[0].length - 1;
+    const to = closed(blanked, from);
+    for (const head of blanked.slice(from, to).matchAll(/^ *get ([\w$\u0080-\uffff]+)\(\) \{/gm)) {
+      const open = from + head.index + head[0].length - 1;
+      statics.push({ file, path: `${group[1]}.${head[1]}`, from: open, to: closed(blanked, open) });
+    }
   }
 }
 const named = new Map();
-for (const [file, { blanked }] of code) {
+const name = (path, file) => named.set(path, (named.get(path) || new Set()).add(file));
+for (const [file, { body, blanked }] of code) {
   for (const use of blanked.matchAll(PATH)) {
-    const path = use[0].split(".").slice(0, 3).join(".");
-    named.set(path, (named.get(path) || new Set()).add(file));
+    const names = use[0].split(".");
+    name(names.slice(0, 2).join("."), file);
+    if (names.length > 2) name(names.slice(0, 3).join("."), file);
+    // The same member between brackets.
+    const key = /^\["([^"]*)"\]/.exec(body.slice(use.index + use[0].length, use.index + use[0].length + 200));
+    if (key) name(`${use[0]}.${key[1]}`, file);
   }
 }
 // Who makes an object of each class: the files with a `new`, or those of a
@@ -122,11 +149,16 @@ for (const [file, { blanked }] of code) {
 const makers = new Map();
 const constructorCalls = [];
 for (const [file, { blanked }] of code) {
-  for (const made of blanked.matchAll(/new (L\$[\w$]+\.[\w$\u0080-\uffff]+)\.|(L\$[\w$]+\.[\w$\u0080-\uffff]+)\.[\w$]+\.(?:call|apply)\(this/g)) {
-    if (made[1]) makers.set(made[1], (makers.get(made[1]) || new Set()).add(file));
+  const calls = new RegExp(
+    `new (${CLASS})\\.|(${CLASS})(?:\\.[\\w$]+|\\[dart\\.mixinNew\\])\\.(?:call|apply)\\(this`,
+    "g",
+  );
+  for (const made of blanked.matchAll(calls)) {
+    const target = nameIn(file, made[1] || made[2]);
+    if (made[1]) makers.set(target, (makers.get(target) || new Set()).add(file));
     else {
       const owner = classes.find((c) => c.file === file && c.from <= made.index && made.index < c.to);
-      constructorCalls.push([owner ? owner.name : null, made[2], file]);
+      constructorCalls.push([owner ? owner.name : null, target, file]);
     }
   }
 }
@@ -159,7 +191,7 @@ for (const [file, { body, blanked }] of code) {
       looked++;
       if (where.has(0) || where.has(file)) continue;
       // The test of a class that may not be there.
-      if (/^ \|\| function/.test(blanked.slice(end, end + 12))) continue;
+      if (/^ \|\| \$__dfp\)/.test(blanked.slice(end, end + 12))) continue;
       const own = loads.filter((l) => l.includes(file));
       if (file && inAll(own, where)) continue;
       // Through a prefix: `(dart.checkDeferredIsLoaded("library", "prefix"), …)`.
@@ -171,15 +203,16 @@ for (const [file, { body, blanked }] of code) {
       if (check && inAll([lists.get(check[1] + check[2]) || []], where)) continue;
       // A class is extended when the file loads, and tested before any load.
       if (!/\b(?:extends|instanceof) $/.test(blanked.slice(0, use.index).slice(-16))) {
-        // Whether the code runs only from the files `by`, which find it.
+        // Whether the code runs only from the files `by`, which find it. Code
+        // that no file seems to run is a form this reader does not know.
         const ranBy = (by) =>
-          by && !by.has(0) && [...by].every((part) => inAll(loads.filter((l) => l.includes(part)), where));
+          by && by.size > 0 && !by.has(0) && [...by].every((part) => inAll(loads.filter((l) => l.includes(part)), where));
         const method = statics.find((m) => m.file === file && m.from <= use.index && use.index < m.to);
-        if (method && ranBy(named.get(method.path) || new Set())) continue;
+        if (method && ranBy(named.get(method.path))) continue;
         if (!file) {
           if (inAll(loads, where)) continue;
           const owner = classes.find((c) => !c.file && c.from <= use.index && use.index < c.to);
-          if (owner && !method && ranBy(makers.get(owner.name) || new Set())) continue;
+          if (owner && !method && ranBy(makers.get(owner.name))) continue;
         }
       }
       wrong.add(`${file}: ${path} is only in ${[...where].join(", ")}`);
