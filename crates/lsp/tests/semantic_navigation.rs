@@ -1133,3 +1133,39 @@ fn hover_of_writes_labels_and_unresolved_names() {
         "Type: InvalidType"
     );
 }
+
+/// The lines of the references to the `n`-th `needle` of `text`, without the
+/// declarations.
+fn reference_lines(p: &mut Project, text: &str, needle: &str, n: usize) -> Vec<u32> {
+    references(p, "lib/a.dart", text, needle, n, false)
+        .into_iter()
+        .map(|(_, line, _)| line)
+        .collect()
+}
+
+/// The getter of an extension type and the setter of the class it implements are
+/// one member: a compound write of the bare name uses both, and a search from
+/// any of the declarations finds it.
+#[test]
+fn compound_write_uses_the_getter_of_the_extension_type_and_the_inherited_setter() {
+    let mut p = Project::new("nav-extension-type-accessors");
+    let a = "class Box {
+  int n = 1;
+  int get value => 100;
+  set value(int v) => n = v;
+}
+extension type T(Box b) implements Box {
+  int get value => b.n + 50;
+  void bump() {
+    value += 1;
+    this.value += 1;
+  }
+}
+";
+    p.open("lib/a.dart", a);
+    for n in 0..5 {
+        let mut lines = reference_lines(&mut p, a, "value", n);
+        lines.sort_unstable();
+        assert_eq!(lines, [8, 9], "from the name {n}");
+    }
+}

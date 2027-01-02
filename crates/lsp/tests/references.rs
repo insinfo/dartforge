@@ -313,39 +313,3 @@ fn two_owners_refuses_references() {
     );
     assert_eq!(result, Value::Null);
 }
-
-/// The getter of an extension type and the setter of the class it implements are
-/// one member: a compound write of the bare name uses both, and a search from
-/// any of the declarations finds it.
-#[test]
-fn compound_write_uses_the_getter_of_the_extension_type_and_the_inherited_setter() {
-    let mut server = Server::new();
-    let uri = "file:///refs-extension-type-accessors.dart";
-    open(
-        &mut server,
-        uri,
-        "class Box {\n\
-         int n = 1;\n\
-         int get value => 100;\n\
-         set value(int v) => n = v;\n\
-         }\n\
-         extension type T(Box b) implements Box {\n\
-         int get value => b.n + 50;\n\
-         void bump() {\n\
-         value += 1;\n\
-         this.value += 1;\n\
-         }\n\
-         }\n",
-    );
-    for (id, line, column) in [(1, 2, 8), (2, 3, 4), (3, 6, 8), (4, 8, 0), (5, 9, 5)] {
-        let result = request(&mut server, id, uri, line, column, false);
-        let mut lines: Vec<u64> = result
-            .as_array()
-            .expect("list of locations")
-            .iter()
-            .filter_map(|x| x["range"]["start"]["line"].as_u64())
-            .collect();
-        lines.sort_unstable();
-        assert_eq!(lines, [8, 9], "from line {line}");
-    }
-}
