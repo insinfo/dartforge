@@ -564,6 +564,8 @@ fn units_of_extension_types() {
             ("Box", "initial"),
             // Its call is only the value.
             ("Called", "second"),
+            // The value of its constant is written in place.
+            ("Level", "second"),
         ],
     );
     assert!(wrong.is_empty(), "failures:\n{}", wrong.join("\n"));

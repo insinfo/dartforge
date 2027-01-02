@@ -3002,13 +3002,28 @@ impl<'a> Engine<'a> {
 
     /// The constructor `name` of `c` as a function: torn off, or the target of a
     /// redirection. The primary constructor of an extension type is no element. Its
-    /// function is in the object of the type, and only this says that it is read.
+    /// function is in the object of the type, and only this says that it is read: the
+    /// type is there even when nothing else names it.
     pub(crate) fn use_constructor_function(&mut self, c: ClassId, name: &str) {
-        if self.e.program.class(c).kind == ClassKind::ExtensionType
-            && self.constructor(c, name).is_none()
-        {
+        if self.is_primary_constructor(c, name) {
+            self.mark_type(c);
             self.edge(instance_node(c));
         }
+    }
+
+    /// `name` is the constructor that the header of the extension type `c` declares.
+    fn is_primary_constructor(&self, c: ClassId, name: &str) -> bool {
+        let p = self.e.program;
+        let Some(decl) = p.class(c).decl else {
+            return false;
+        };
+        let ast::DeclKind::ExtensionType(header) = &p.unit(decl.unit).ast.decl(decl.decl).kind
+        else {
+            return false;
+        };
+        let name = if name == "new" { "" } else { name };
+        let declared = header.constructor_key(self.e.interner);
+        declared.map_or("", |k| self.e.interner.resolve(k)) == name
     }
 
     /// A constructor call as an initializer (`super(..)`, `this.n(..)`,

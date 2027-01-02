@@ -12,4 +12,5 @@ List<Object?> constructors() => [
       Target.two(),
       Box.empty().sides,
       Called.two(),
+      Level.zero().next,
     ];

@@ -75,3 +75,10 @@ extension type Box(Square square) implements Square {
 extension type Called(int n) {
   Called.two() : this(2);
 }
+
+/// The first file only reads a constant of this one.
+extension type Level(int n) {
+  Level.zero() : this(0);
+  static const highest = 9;
+  int get next => n + 1;
+}

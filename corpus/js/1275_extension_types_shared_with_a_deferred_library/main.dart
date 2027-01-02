@@ -19,7 +19,8 @@ void constructors() {
   print('${generic(4)} ${TornGeneric<String>.new('five')}');
   print('${TornNamed.of(6)} ${[7].map(TornNamed.of).first}');
   print('${constant(8)} ${[9].map(Alias.new).first}');
-  print('${Source.target(10)} ${Shape.of(Square()).sides} ${Called(11)}');
+  print('${Source.target(10)} ${Shape.of(Square()).sides} ${Called(11)} '
+      '${Level.highest}');
 }
 
 Future<void> main() async {
