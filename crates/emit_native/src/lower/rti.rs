@@ -101,6 +101,18 @@ pub struct Recipe {
 }
 
 impl Recipe {
+    /// The recipe reads a variable of the kind `letter`: `P`, the class's, or `M`, the
+    /// function's. A name before `:`, of a named parameter or of a record field, is not
+    /// one.
+    pub(super) fn reads(&self, letter: char) -> bool {
+        self.variables
+            && self.text.split(['<', ',', ';', '>']).any(|part| {
+                let ty = part.rsplit(':').next().unwrap_or(part);
+                ty.strip_prefix(letter)
+                    .is_some_and(|i| i.starts_with(|c: char| c.is_ascii_digit()))
+            })
+    }
+
     /// The recipe of `T?` for that of `T`.
     fn or_null(mut self) -> Recipe {
         match self.text.as_bytes().last() {
@@ -1475,7 +1487,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             // Only the class's variables (`P<i>`) are read here; one of an
             // enclosing function (`M<i>`) has no tuple at this entry.
-            if r.variables && (!receiver || r.text.contains('M')) {
+            if r.variables && (!receiver || r.reads('M')) {
                 text.push('D');
             } else {
                 variables |= r.variables;

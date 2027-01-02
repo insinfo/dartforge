@@ -551,7 +551,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let limit = (id.0 != u32::MAX)
                     .then(|| defaults.next())
                     .flatten()
-                    .filter(|r| with_this || !r.variables || !r.text.contains('P'));
+                    .filter(|r| with_this || !r.reads('P'));
                 if let Some(r) = &limit {
                     variables |= r.variables;
                 }
