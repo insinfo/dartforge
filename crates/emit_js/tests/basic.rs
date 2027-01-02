@@ -135,6 +135,10 @@ fn dynamic_case_of_a_switch() {
     check("dynamic_case_of_a_switch");
 }
 #[test]
+fn call_of_a_function_local() {
+    check("call_of_a_function_local");
+}
+#[test]
 fn p7_patterns() {
     check("p7_patterns");
 }

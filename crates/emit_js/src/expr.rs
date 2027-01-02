@@ -646,21 +646,30 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     }
 
     /// The type that the value `e`, of type `ty`, has as the callee of a call: that of
-    /// the common inference where it is the one of a function or of an object and `ty`
-    /// is not. A local keeps here its declared type after `o as C; o(0)`, and a type
-    /// variable its own after a promotion; the call would be a dynamic one, whose
-    /// result has no type to check. The function that a local has here may be another
-    /// one: the nullable of before a loop that tests it, or that of an earlier value.
+    /// the common inference where it is one that can be called. A local keeps here its
+    /// declared type after `o as C; o(0)`, and a type variable its own after a
+    /// promotion; the call would be a dynamic one, whose result has no type to check.
+    /// The type that a local has here may be another one, a function, an object or a
+    /// subclass: the nullable of before a loop that tests it, or that of the value that
+    /// another branch gave it.
     pub(crate) fn called_ty(&self, e: ExprId, ty: Ty) -> Ty {
+        let common = self.value_type(e);
+        let can_be_called = match &common {
+            Some(Ty::Fn { nullable, .. }) => !nullable && !self.is_implicit_call(e),
+            Some(called @ Ty::Iface { nullable, .. }) => {
+                called.is_class(self.ctx.function_)
+                    || !nullable
+                        && (self.ctx)
+                            .lookup_member(called, "call", false, self.lib)
+                            .is_some()
+            }
+            _ => false,
+        };
+        if let Some(called) = common.filter(|_| can_be_called) {
+            return called;
+        }
         if matches!(ty, Ty::Fn { .. }) {
-            return match self.value_type(e) {
-                Some(
-                    called @ Ty::Fn {
-                        nullable: false, ..
-                    },
-                ) => called,
-                _ => ty,
-            };
+            return ty;
         }
         let called = self.receiver_ty(e, self.refine_by_common(e, ty.clone()));
         match &called {
@@ -674,6 +683,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             } if Some(*class) != self.ctx.function_ => called,
             _ => ty,
         }
+    }
+
+    /// A call of `e`, which the common inference types as `Function`, is a dynamic one.
+    pub(crate) fn is_called_dynamically(&self, e: ExprId) -> bool {
+        (self.value_type(e)).is_some_and(|t| t.is_class(self.ctx.function_))
     }
 
     /// `e` is a callable object whose `call` the common inference tore off.
@@ -747,7 +761,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// function that the context instantiates is the generic one:
     /// [`Self::common_type`] is that of the instantiation, which
     /// [`Self::coerce_to`] still has to make.
-    fn value_type(&self, e: ExprId) -> Option<Ty> {
+    pub(crate) fn value_type(&self, e: ExprId) -> Option<Ty> {
         let common = self.common_type(e)?;
         if matches!(&common, Ty::Fn { type_params, .. } if type_params.is_empty())
             && let Some(&generic) = self.ctx.bodies.units[self.unit.0 as usize]

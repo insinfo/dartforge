@@ -178,6 +178,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         } else {
                             Js::prim(js)
                         };
+                        if let Some(js) = self.known_function_call(target, &callee, &ty, arguments)
+                        {
+                            return (js, Ty::Dynamic, vec![]);
+                        }
                         let ty = self.called_ty(target, ty);
                         let (r, rt) = self.emit_fn_value_call(&callee, &ty, arguments, expected);
                         (r, rt, vec![])
@@ -364,6 +368,74 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         } else {
             f
         }
+    }
+
+    /// `f(args)` of the local `target`, `f` in JavaScript, whose type is `Function` and
+    /// whose last value has the function type `ty`. The call is a dynamic one: it checks
+    /// how many arguments there are and their types, a generic function takes the bounds
+    /// as type arguments, and the result is `dynamic`. It is written as a plain call
+    /// where the arguments fit `ty` and every value of the local has that type.
+    fn known_function_call(
+        &mut self,
+        target: ExprId,
+        f: &Js,
+        ty: &Ty,
+        arguments: &ast::Arguments,
+    ) -> Option<Js> {
+        let Ty::Fn {
+            type_params,
+            pos,
+            opt,
+            named,
+            nullable: false,
+            ..
+        } = ty
+        else {
+            return None;
+        };
+        let count = arguments.args.len();
+        if !type_params.is_empty()
+            || !arguments.type_args.is_empty()
+            || !(pos.len()..=pos.len() + opt.len()).contains(&count)
+            || named.iter().any(|(_, _, required)| *required)
+            || !self.is_called_dynamically(target)
+        {
+            return None;
+        }
+        let mut parameters = (arguments.args.iter()).zip(pos.iter().chain(opt.iter()));
+        let fits = parameters.all(|(a, p)| {
+            a.name.is_none()
+                && (self.common_type(a.value)).is_some_and(|t| self.ctx.proves_subtype(&t, p))
+        });
+        if !fits || !self.always_has_type(target, ty) {
+            return None;
+        }
+        let (args, _, _) = self.emit_args_plain(arguments);
+        Some(Js::prim(format!(
+            "{}({})",
+            f.at(P_PRIMARY),
+            args.join(", ")
+        )))
+    }
+
+    /// Every value of the local that `e` reads is a function of the type `ty`, the one
+    /// of a value that it was given, or `null`, which `e` is not: a branch, a loop or a
+    /// function may have given it another.
+    fn always_has_type(&self, e: ExprId, ty: &Ty) -> bool {
+        let ExprKind::Identifier(name) = &self.expr(e).kind else {
+            return false;
+        };
+        if !(self.lookup_local(name.sym)).is_some_and(|l| l.starts_null) {
+            return false;
+        }
+        let facts = self.ctx.unit_facts(self.unit);
+        let Some(mut values) = facts.values_given(self.ast(), name.sym, self.expr(e).span.start)
+        else {
+            return false;
+        };
+        values.retain(|&v| !matches!(self.expr(v).kind, ExprKind::Null));
+        let typed = |&v: &ExprId| self.value_type(v).as_ref() == Some(ty);
+        values.len() == 1 || values.iter().all(typed)
     }
 
     /// Call of a function value.

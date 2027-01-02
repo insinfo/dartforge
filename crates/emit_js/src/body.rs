@@ -72,6 +72,8 @@ pub struct Local {
     /// The text of the value of a `const` local, when it means the same
     /// anywhere in the module (`crate::const_slots::is_closed`).
     pub value: Option<String>,
+    /// Declared by a statement without a value, or with `null`.
+    pub starts_null: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -483,6 +485,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 exact: false,
                 constant: false,
                 value: None,
+                starts_null: false,
             },
         );
         js
@@ -560,6 +563,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 exact: false,
                 constant: false,
                 value: None,
+                starts_null: false,
             },
         );
     }
@@ -1747,6 +1751,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         exact: false,
                         constant: false,
                         value: None,
+                        starts_null: false,
                     },
                 );
             }
@@ -2764,6 +2769,9 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                     };
                     let jsn = self.declare(v.name.sym, ty);
                     crate::emit_line!(self.w, "let {jsn} = {};", js.code);
+                    if matches!(self.expr(e).kind, ExprKind::Null) {
+                        self.declare_null(v.name.sym);
+                    }
                     if list.const_ {
                         self.declare_constant(v.name.sym, &js.code);
                     }
@@ -2804,8 +2812,16 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                     let ty = declared.clone().unwrap_or(Ty::Dynamic);
                     let jsn = self.declare(v.name.sym, ty);
                     crate::emit_line!(self.w, "let {jsn} = null;");
+                    self.declare_null(v.name.sym);
                 }
             }
+        }
+    }
+
+    /// The local `sym`, just declared, is `null` until it is assigned.
+    fn declare_null(&mut self, sym: SymbolId) {
+        if let Some(l) = self.scopes.last_mut().and_then(|s| s.get_mut(&sym)) {
+            l.starts_null = true;
         }
     }
 
@@ -4002,6 +4018,8 @@ struct Writes {
     places: HashMap<SymbolId, Vec<usize>>,
     /// How many of them each frame has, without those of the frames inside it.
     direct: HashMap<(SymbolId, usize), usize>,
+    /// The value of each write that is `name = value`, by its place.
+    values: HashMap<usize, ExprId>,
     /// By start, the outer one first.
     frames: Vec<Frame>,
 }
@@ -4049,8 +4067,25 @@ impl Writes {
         let mut writes = Writes {
             places: HashMap::default(),
             direct: HashMap::default(),
+            values: HashMap::default(),
             frames,
         };
+        for e in ast.exprs.iter() {
+            if let ExprKind::Assign {
+                op: ast::AssignOp::Assign,
+                target,
+                value,
+            } = &e.kind
+            {
+                let mut target = *target;
+                while let ExprKind::Parenthesized(inner) = &ast.expr(target).kind {
+                    target = *inner;
+                }
+                if matches!(ast.expr(target).kind, ExprKind::Identifier(_)) {
+                    (writes.values).insert(ast.expr(target).span.start, *value);
+                }
+            }
+        }
         let unit = dartforge_diagnostics::Span {
             start: 0,
             end: usize::MAX,
@@ -4146,6 +4181,21 @@ impl UnitFacts {
         let direct = writes.direct.get(&(name, scope)).filter(|_| own);
         let span = writes.frames[scope].span;
         count(span.start, span.end) > direct.copied().unwrap_or(0)
+    }
+
+    /// The values that the variables called `name` of the declaration or member
+    /// around `at` are given after their declarations. `None` where one of them is
+    /// not written as `name = value`.
+    pub(crate) fn values_given(&self, ast: &Ast, name: SymbolId, at: usize) -> Option<Vec<ExprId>> {
+        let writes = self.writes.get_or_init(|| Writes::new(ast));
+        let owner = writes.frame_at(at, |kind| kind == FrameKind::Owner)?;
+        let span = writes.frames[owner].span;
+        let places = writes.places.get(&name).map_or(&[][..], |p| p.as_slice());
+        let first = places.partition_point(|&p| p < span.start);
+        let end = places.partition_point(|&p| p < span.end);
+        (places[first..end].iter())
+            .map(|p| writes.values.get(p).copied())
+            .collect()
     }
 
     /// The names of local functions that the unit, whose tree is `ast`, also
