@@ -1275,7 +1275,7 @@ dentro de um literal → `if (y != null) y` → `int?` (capturada); `z` escrito
 [3.14, sem *flag*] **suspensão**: depois de `await`/`yield` numa função
 local, variáveis lidas por ela, escritas em qualquer lugar e não declaradas
 nela são demovidas (FA:7709-7745; motivo `DemoteViaSuspension`). Não existe
-em 3.6.
+em 3.6. Aqui: `statements::suspension`, conforme o SDK em uso (FE157).
 
 ### 7.12 Laços, saltos e `try` (R-FLU-08, R-FLU-09, R-FLU-10)
 

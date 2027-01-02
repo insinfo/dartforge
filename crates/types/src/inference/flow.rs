@@ -36,6 +36,8 @@ pub(crate) enum NonPromotionReason {
     },
     /// `ThisNotPromoted`.
     This,
+    /// `DemoteViaSuspension`: the variable's name and the `await` or the `yield`.
+    Suspension { name: SymbolId, span: Span },
 }
 
 /// `NonPromotionHistory`: the linked list (most recent first) of the types
@@ -214,6 +216,22 @@ impl Flow {
             m.unassigned = false;
             m.version = new_version();
             m.history = None;
+        }
+    }
+
+    /// `discardPromotionsAndMarkNotUnassigned` with a reason: each lost type goes into
+    /// the history, and the first of the chain ends up in front.
+    pub fn lose_promotions(&mut self, id: LocalId, reason: &NonPromotionReason) {
+        if let Some(m) = self.slot(id) {
+            for ty in std::mem::take(&mut m.chain).into_iter().rev() {
+                m.history = Some(Rc::new(History {
+                    ty,
+                    reason: reason.clone(),
+                    previous: m.history.take(),
+                }));
+            }
+            m.unassigned = false;
+            m.version = new_version();
         }
     }
 

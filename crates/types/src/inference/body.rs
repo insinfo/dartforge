@@ -74,6 +74,10 @@ pub(crate) struct FunctionCtx {
     /// return type is not known: what runs no case gives `null`
     /// (`UnitBodyTypes::trusted_switches`).
     pub open_switches: Vec<ast::ExprId>,
+    /// In a closure or a local function, the locals declared outside it that the
+    /// member writes outside any closure. Found where it starts: a name further in may
+    /// hide theirs. Empty in the body of a member.
+    pub written_outside: Vec<LocalId>,
 }
 
 /// Kind and display name of the executable (the analyzer's

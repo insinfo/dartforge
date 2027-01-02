@@ -5,7 +5,7 @@
 use super::BodyInferrer;
 use super::body::{Body, JumpTarget, Local, MemberName};
 use super::expr::{self, declare_local, infer, infer_free};
-use super::flow::Flow;
+use super::flow::{Flow, NonPromotionReason};
 use super::functions;
 use super::patterns;
 use crate::codes::*;
@@ -675,6 +675,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
                     f.returned.push(t);
                 }
             }
+            suspension(inf, cx, span);
         }
         StmtKind::Try {
             body,
@@ -2292,23 +2293,49 @@ pub(crate) fn names_written_in_function(
 /// state where the closure or the `late` initializer starts. A variable written
 /// anywhere in the member loses its promotions there but may be promoted again;
 /// one written inside some closure of the member (before or after this one) is
-/// captured and may not (R-FLU-07 rule 2).
-pub(crate) fn forget_written_anywhere(inf: &BodyInferrer<'_>, cx: &mut Body, inside: &mut Flow) {
+/// captured and may not (R-FLU-07 rule 2). Returns the former.
+pub(crate) fn forget_written_anywhere(
+    inf: &BodyInferrer<'_>,
+    cx: &mut Body,
+    inside: &mut Flow,
+) -> Vec<LocalId> {
     if cx.written_in_body.is_none() {
         cx.written_in_body = Some(written_anywhere(inf, cx));
     }
     let Some((outside, captured)) = &cx.written_in_body else {
-        return;
+        return Vec::new();
     };
-    for e in outside {
-        if let Some(id) = write_local(cx, *e) {
-            inside.conservative_join(&[id], &[]);
-        }
-    }
+    let written: Vec<LocalId> = outside.iter().filter_map(|e| write_local(cx, *e)).collect();
+    inside.conservative_join(&written, &[]);
     for e in captured {
         if let Some(id) = write_local(cx, *e) {
             inside.conservative_join(&[], &[id]);
         }
+    }
+    written
+}
+
+/// `FlowAnalysis.suspension` (3.14.5 `flow_analysis.dart:7912-7950`), at `node`, an
+/// `await` or a `yield`: what encloses the closure may run there, so a variable of
+/// outside the closure that is written anywhere in the member loses its promotions.
+/// The SDK decides, from Dart 3.13 on, and not the language version of the file
+/// (<https://github.com/dart-lang/sdk/issues/62889>).
+pub(crate) fn suspension(inf: &BodyInferrer<'_>, cx: &mut Body, node: Span) {
+    let Some(f) = cx
+        .functions
+        .last()
+        .filter(|f| !f.written_outside.is_empty())
+    else {
+        return;
+    };
+    let since = dartforge_frontend::LanguageVersion::new(3, 13);
+    if !inf.program.platform_since(since) {
+        return;
+    }
+    for id in f.written_outside.clone() {
+        let name = cx.local(id).name;
+        let reason = NonPromotionReason::Suspension { name, span: node };
+        cx.flow.lose_promotions(id, &reason);
     }
 }
 

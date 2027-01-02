@@ -101,3 +101,41 @@ void main() { print(Z.r2.b); }
 class C { final int? _f; C(this._f);
   void a(C k) { k._f ?? (throw 0); k._f.isEven; } }
 void main() {}
+=== every 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32
+void a1(int? x) { Future<void> h() async { if (x == null) return; await null; print(x + 1); } h(); x = null; }
+void a6(int? x) { Iterable<int> h() sync* { if (x == null) return; yield 1; print(x + 1); } h(); x = null; }
+void a7(int? x) { Iterable<int> h() sync* { if (x == null) return; yield* [1]; print(x + 1); } h(); x = null; }
+void a8(int? x) { Stream<int> h() async* { if (x == null) return; yield 1; print(x + 1); } h(); x = null; }
+void a9(int? x) { Stream<int> h() async* { if (x == null) return; yield* Stream.value(1); print(x + 1); } h(); x = null; }
+void b4(int? x) { Future<void> h() async { if (x != null && await g(x)) print(x + 1); } h(); x = null; }
+void b6(int? x) { Future<void> h() async { if (x != null) print(await k(x) + x); } h(); x = null; }
+void b7() { final int? x; x = one(); Future<void> h() async { if (x == null) return; await null; print(x + 1); } h(); }
+void b8() { late int? x; Future<void> h() async { if (x == null) return; await null; print(x + 1); } x = 1; h(); }
+void b9(K c) { Future<void> h() async { if (c._p == null) return; await null; print(c._p + 1); } h(); c = K(); }
+void c4() { Future<void> h() async { int? y = one(); Future<void> i() async { if (y == null) return; await null; print(y + 1); } i(); y = null; } h(); }
+void c5(Object x) { Future<void> h() async { if (x is! String) return; await null; print(x.length); } h(); x = 1; }
+void c6(Object x) { Future<void> h() async { x as String; await null; print(x.length); } h(); x = 1; }
+void c7(Object x) { Future<void> h() async { switch (x) { case String(): await null; print(x.length); } } h(); x = 1; }
+void c8(Object x) { Future<void> h() async { if (x case String() when await g(1)) print(x.length); } h(); x = 1; }
+void c9(int? x) { h() async => x == null ? 0 : (await k(1)) + x; h(); x = null; }
+void d2(int? x) { Future<void> h() async { if (x == null) return; try { await null; } finally { print(x + 1); } } h(); x = null; }
+void d3(int? x) { Future<void> h() async { if (x == null) return; if (one() == 1) await null; print(x + 1); } h(); x = null; }
+void d6(int? x) { Future<void> h() async { if (x == null) return; print([await k(1), x + 1]); } h(); x = null; }
+void d7(int? x) { Future<void> h() async { if (x == null) return; await null; print(x + 1); } x = 2; h(); }
+void d9(int? x) { Future<void> h() async { if (x == null) return; print(x); await null; int y = x; print(y); } h(); x = null; }
+class M { int? f; void m(int? x) { Future<void> h() async { if (x == null) return; await null; print(x.isEven); } h(); x = null; } }
+void e1(int? x) { () async { if (x == null) return; await null; print(x + 1); }(); x = null; }
+void e6(int? x) { Future<void> h() async { final b = x != null; await null; if (b) print(x + 1); } h(); x = null; }
+void e7(int? x) { Future<void> h() async { x!; await null; print(x + 1); } h(); x = null; }
+void e8(int? x) { Future<void> h() async { if (x == null) return; await null; x + 1; await null; x!; print(x + 1); } h(); x = null; }
+void f1(int? x) { Future<void> h() async { if (x == null) return; { final x = 0; await null; print(x); } print(x + 1); } h(); x = null; }
+void f2(int? x) { Future<void> h() async { if (x == null) return; try { one(); } catch (x) { await null; } print(x + 1); } h(); x = null; }
+final f3 = () async { int? x = one(); Future<void> g() async { if (x == null) return; await null; print(x + 1); } g(); x = null; };
+class L1 { final Object a, b; L1(int? x) : a = (() async { if (x == null) return; await null; print(x + 1); })(), b = (x = null).toString(); }
+class L2 { final Object a; L2(int? x) : a = (() async { if (x == null) return; await null; print(x + 1); })() { x = null; } }
+class L3 { L3(int? x) : this.n((() async { if (x == null) return; await null; print(x + 1); })(), x = null); L3.n(Object a, Object? b); }
+class K { final int? _p = 1; }
+Future<bool> g(int x) async => true;
+Future<int> k(int x) async => x;
+int? one() => 1;
+void main() {}

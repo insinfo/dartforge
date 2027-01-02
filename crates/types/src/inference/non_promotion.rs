@@ -287,6 +287,17 @@ impl BodyInferrer<'_> {
                     message: text.into(),
                 }]
             }
+            NonPromotionReason::Suspension { name, span } => {
+                let text = format!(
+                    "Variable '{}' could not be promoted due to an 'await' or 'yield'",
+                    self.interner.resolve(*name)
+                );
+                vec![ContextMessage {
+                    file: None,
+                    span: *span,
+                    message: text.into(),
+                }]
+            }
             NonPromotionReason::This => vec![ContextMessage {
                 file: None,
                 span: error,

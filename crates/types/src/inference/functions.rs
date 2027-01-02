@@ -154,6 +154,7 @@ pub(crate) fn infer_declared_function(inf: &mut BodyInferrer<'_>, f: FunctionEle
                 executable,
                 legal_return,
                 open_switches: Vec::new(),
+                written_outside: Vec::new(),
             });
             function_body(inf, &mut cx, &af.body, af.modifier, ret, None);
             // `checkForBodyMayCompleteNormally` at the function/method name.
@@ -374,6 +375,7 @@ pub(crate) fn infer_declared_function(inf: &mut BodyInferrer<'_>, f: FunctionEle
                 executable,
                 legal_return: true,
                 open_switches: Vec::new(),
+                written_outside: Vec::new(),
             });
             // `flowEnd(ConstructorDeclaration)`: the analyzer does not trim the
             // constructor at the last statement; the fragment goes to its end.
@@ -422,6 +424,7 @@ pub(crate) fn infer_declared_function(inf: &mut BodyInferrer<'_>, f: FunctionEle
                     executable: inf.declared_executable(f),
                     legal_return: true,
                     open_switches: Vec::new(),
+                    written_outside: Vec::new(),
                 };
                 verify_expression_return(inf, &cx2, &fc, x, tx);
             }
@@ -2870,7 +2873,7 @@ fn function_literal(
             flow_inside.capture(id);
         }
     }
-    statements::forget_written_anywhere(inf, cx, &mut flow_inside);
+    let written_outside = statements::forget_written_anywhere(inf, cx, &mut flow_inside);
     // Only a write to a variable from outside the function is a capture:
     // that of its own parameters and locals (a declaration found in its scan)
     // is not.
@@ -3162,6 +3165,7 @@ fn function_literal(
         executable,
         legal_return,
         open_switches: Vec::new(),
+        written_outside,
     });
     let saved_jumps = std::mem::take(&mut cx.jumps);
     let saved_cascades = std::mem::take(&mut cx.cascades);

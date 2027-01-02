@@ -3260,6 +3260,8 @@ pub(crate) fn infer_at(
         ExprKind::Await(i) => {
             let k1 = await_context(inf, ctx);
             let t1 = infer_converted_outside(inf, cx, *i, k1);
+            let node = inf.span_expr(cx.unit, e);
+            super::statements::suspension(inf, cx, node);
             void_use(inf, cx, *i, t1);
             // `AWAIT_OF_INCOMPATIBLE_TYPE` at the `await`
             // (an611:src/generated/error_verifier.dart:2214-2223).
