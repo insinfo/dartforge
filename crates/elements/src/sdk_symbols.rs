@@ -235,12 +235,21 @@ fn function_name(ast: &ast::Ast, f: ast::FunctionId, names: &Interner) -> Option
 /// Writes `text` to `dir/<hash>/<file>` unless it is already there, and
 /// returns the path. Concurrent compilations, in several processes or threads of
 /// one, write the same bytes: each one has its own temporary file, and the
-/// rename makes the write atomic.
+/// rename makes the write atomic. Where `dir` does not take the file, it goes to
+/// the folder of this user among the temporary ones: without the text the program
+/// would not be compiled, or would be compiled wrong.
 pub fn write_by_content(
     dir: &std::path::Path,
     file: &str,
     text: &str,
 ) -> Option<std::path::PathBuf> {
+    write_in(dir, file, text).or_else(|| {
+        let private = crate::distribution::private_folder()?;
+        write_in(&private.join(dir.file_name()?), file, text)
+    })
+}
+
+fn write_in(dir: &std::path::Path, file: &str, text: &str) -> Option<std::path::PathBuf> {
     use std::hash::{Hash, Hasher};
     use std::sync::atomic::{AtomicU64, Ordering};
     static WRITES: AtomicU64 = AtomicU64::new(0);

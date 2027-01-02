@@ -662,7 +662,9 @@ impl SdkLayout {
                 self.platform_features(),
             )?;
         }
-        let dir = crate::SdkCache::directory().join("sdk-overlay");
+        let dir = crate::SdkCache::directory()
+            .ok_or("no folder for the sources of the SDK: set DARTFORGE_CACHE_DIR")?
+            .join("sdk-overlay");
         crate::sdk_symbols::write_by_content(&dir, original, &text)
             .ok_or_else(|| format!("could not write in {}", dir.display()))
     }

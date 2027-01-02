@@ -1087,14 +1087,12 @@ pub fn compile_with_options<R>(
     if let SdkBodies::Inferred { legacy_browsers } = sdk_bodies
         && std::env::var("DARTFORGE_JSPROD_SDK_PATCHES").map_or(true, |v| v != "0")
     {
-        sdk_patches::apply(
-            &mut sdk,
-            &dartforge_elements::SdkCache::directory().join("js-sdk-patches"),
-            legacy_browsers,
-        );
+        let dir = dartforge_elements::SdkCache::directory()
+            .ok_or("no folder for the corrected SDK: set DARTFORGE_CACHE_DIR")?;
+        sdk_patches::apply(&mut sdk, &dir.join("js-sdk-patches"), legacy_browsers)?;
     }
     rel.phase("SDK layout", t);
-    // Cache of the analyzed SDK (`target/dartforge/sdk-<hash>.bin`); the first
+    // Cache of the analyzed SDK (`sdk-<hash>.bin` in the cache directory); the first
     // compilation builds it. `DARTFORGE_SDK_CACHE=0` turns it off.
     let t = Instant::now();
     let cache = if std::env::var("DARTFORGE_SDK_CACHE").is_ok_and(|v| v == "0") {

@@ -115,7 +115,7 @@ fn host_name() -> Option<Vec<u8>> {
 /// `DARTFORGE_NATIVE_CACHE`; in the distribution, the user cache
 /// (`~/.cache/dartforge/native`…); in a development tree,
 /// `$CARGO_TARGET_DIR/native_cache` or `target/native_cache` of the repository
-/// that compiled this binary.
+/// that compiled this binary; outside that repository, the user cache too.
 pub fn native_cache_dir() -> PathBuf {
     let base = host_cache_dir();
     if crate::target::is_cross() {
@@ -126,18 +126,27 @@ pub fn native_cache_dir() -> PathBuf {
 }
 
 fn host_cache_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("DARTFORGE_NATIVE_CACHE") {
+    // An empty variable would be the current directory.
+    let named = |variable: &str| std::env::var_os(variable).filter(|d| !d.is_empty());
+    let of_user = || Some(dartforge_elements::distribution::cache_folder()?.join("native"));
+    if let Some(d) = named("DARTFORGE_NATIVE_CACHE") {
         return PathBuf::from(d);
     }
     if dartforge_elements::distribution::root().is_some()
-        && let Some(c) = dartforge_elements::distribution::user_cache()
+        && let Some(c) = of_user()
     {
-        return c.join("native");
+        return c;
     }
-    if let Some(t) = std::env::var_os("CARGO_TARGET_DIR") {
+    if let Some(t) = named("CARGO_TARGET_DIR") {
         return PathBuf::from(t).join("native_cache");
     }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/native_cache")
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let of_build = || sources.join("../../target/native_cache");
+    if sources.is_dir() {
+        of_build()
+    } else {
+        of_user().unwrap_or_else(of_build)
+    }
 }
 
 pub struct RuntimeCache {

@@ -89,8 +89,8 @@ fn check_hash(text: &str) -> u64 {
     fnv(0x84222325cbf29ce4, &[text.as_bytes()])
 }
 
-/// The cache directory (the same as the Dart SDK cache).
-pub fn directory() -> PathBuf {
+/// The cache directory (the same as the Dart SDK cache), if there is one.
+pub fn directory() -> Option<PathBuf> {
     dartforge_elements::sdk_cache::SdkCache::directory()
 }
 
@@ -206,7 +206,7 @@ pub fn load_in(dir: Option<&Path>, text: &str, per_member: bool) -> (SdkIndex, O
 /// `DARTFORGE_JSPROD_CACHE=0`.
 pub fn load(text: &str, per_member: bool) -> (SdkIndex, Origin) {
     let enabled = !std::env::var("DARTFORGE_JSPROD_CACHE").is_ok_and(|v| v == "0");
-    let dir = enabled.then(directory);
+    let dir = enabled.then(directory).flatten();
     load_in(dir.as_deref(), text, per_member)
 }
 

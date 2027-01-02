@@ -122,7 +122,8 @@ fn the_changed_files_of_the_sdk_have_no_new_diagnostic() {
         let dir = tempfile::tempdir().unwrap();
         let patched = |legacy_browsers| {
             let mut changed = SdkLayout::load(&lib, "dartdevc").unwrap();
-            dartforge_emit_js::sdk_patches::apply(&mut changed, dir.path(), legacy_browsers);
+            dartforge_emit_js::sdk_patches::apply(&mut changed, dir.path(), legacy_browsers)
+                .unwrap();
             changed
         };
         let control = with_a_mistake(patched(false), dir.path());

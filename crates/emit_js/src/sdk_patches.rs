@@ -5039,7 +5039,12 @@ fn switched_off(switch: Option<&str>) -> bool {
 /// are written once, by content, under `dir`. With `legacy_browsers`, also
 /// `LEGACY_PATCHES`. A patch that is not applied is a warning, unless it is of
 /// another version.
-pub fn apply(sdk: &mut SdkLayout, dir: &Path, legacy_browsers: bool) {
+///
+/// # Errors
+///
+/// A corrected file that cannot be written: without it the program would be compiled
+/// with the SDK as it is, and be wrong.
+pub fn apply(sdk: &mut SdkLayout, dir: &Path, legacy_browsers: bool) -> Result<(), String> {
     let mut by_file: Vec<(&str, Vec<Edit>)> = Vec::new();
     let legacy = if legacy_browsers { LEGACY_PATCHES } else { &[] };
     let legacy = legacy.iter().map(|p| (p, search_of(p)));
@@ -5084,19 +5089,15 @@ pub fn apply(sdk: &mut SdkLayout, dir: &Path, legacy_browsers: bool) {
         let Some(text) = text else {
             continue;
         };
-        match write_by_content(dir, file, &text) {
-            Some(path) => {
-                patched.push(original.clone());
-                sdk.replacements.insert(original, path);
-            }
-            None => eprintln!(
-                "warning: {file}: the corrections cannot be written in {}",
-                dir.display()
-            ),
-        }
+        let path = write_by_content(dir, file, &text).ok_or_else(|| {
+            let dir = dir.display();
+            format!("{file}: the corrections cannot be written in {dir}: set DARTFORGE_CACHE_DIR")
+        })?;
+        patched.push(original.clone());
+        sdk.replacements.insert(original, path);
     }
     if switched_off(NATIVE_TEXT) {
-        return;
+        return Ok(());
     }
     // The superclass exists only in a patched `interceptors.dart`.
     let interceptors =
@@ -5109,12 +5110,12 @@ pub fn apply(sdk: &mut SdkLayout, dir: &Path, legacy_browsers: bool) {
                 "warning: {}: {e}: the browser's classes were not corrected",
                 source.display()
             );
-            return;
+            return Ok(());
         }
     };
     // The correction that declares it was named above.
     if !has_superclass {
-        return;
+        return Ok(());
     }
     let mut without = Vec::new();
     for file in WEB_LIBRARIES {
@@ -5140,15 +5141,11 @@ pub fn apply(sdk: &mut SdkLayout, dir: &Path, legacy_browsers: bool) {
             continue;
         }
         let text = text.replace(WEB_SUPERCLASS.0, WEB_SUPERCLASS.1);
-        match write_by_content(dir, file, &text) {
-            Some(path) => {
-                sdk.replacements.insert(original, path);
-            }
-            None => eprintln!(
-                "warning: {file}: the corrections cannot be written in {}",
-                dir.display()
-            ),
-        }
+        let path = write_by_content(dir, file, &text).ok_or_else(|| {
+            let dir = dir.display();
+            format!("{file}: the corrections cannot be written in {dir}: set DARTFORGE_CACHE_DIR")
+        })?;
+        sdk.replacements.insert(original, path);
     }
     if !without.is_empty() {
         eprintln!(
@@ -5157,6 +5154,7 @@ pub fn apply(sdk: &mut SdkLayout, dir: &Path, legacy_browsers: bool) {
             WEB_SUPERCLASS.0
         );
     }
+    Ok(())
 }
 
 /// Recover the canonical source only for a byte-exact current compiler overlay.
@@ -5539,7 +5537,7 @@ mod tests {
         };
         let mut sdk = dartforge_elements::sdk::SdkLayout::load(&lib, "dartdevc").unwrap();
         let dir = tempfile::tempdir().unwrap();
-        super::apply(&mut sdk, dir.path(), false);
+        super::apply(&mut sdk, dir.path(), false).unwrap();
         for file in super::WEB_LIBRARIES {
             let original = super::normalize(&sdk.root.join(file));
             let text = std::fs::read_to_string(&sdk.replacements[&original]).unwrap();

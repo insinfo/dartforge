@@ -55,9 +55,9 @@ reescreveu 58 dos 484 arquivos.
 ## Preparar
 
 `references/` é ignorada pelo git; os comandos abaixo rodam sobre o clone que
-já está lá. O cache do SDK grava em `target/dartforge/` relativo ao cwd quando
-o binário está fora de `target/`: os scripts apontam `DARTFORGE_CACHE_DIR` para
-`work/lui/cache` para não sujar o repositório.
+já está lá. Os scripts apontam `DARTFORGE_CACHE_DIR` para `work/lui/cache`: sem
+ele, o cache do SDK fica no `target/dartforge/` do próprio binário ou, com o
+binário fora de um `target/`, no cache do usuário.
 
 ```powershell
 pwsh scripts/limitless-ui.ps1 -Prepare

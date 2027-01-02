@@ -29,3 +29,7 @@ pub use dartforge_diagnostics::{Diagnostic, Span};
 pub use dartforge_intern::{Interner, SymbolId};
 pub use features::{Feature, LanguageVersion, LibraryFeatures};
 pub use text::DartStr;
+
+/// The key of the sources of this crate (`build.rs`): a tree kept on disk is the
+/// one this parser makes only when it was written under the same key.
+pub const SOURCES: &str = env!("DARTFORGE_FRONTEND_SOURCES");
