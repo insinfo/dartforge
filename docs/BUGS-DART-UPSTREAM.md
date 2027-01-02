@@ -174,6 +174,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP199 | dart2js `-O3`, `-O4` | programa válido lança | com `@pragma('dart2js:parameter:check')`, `d.bound<int>()` num método `bound<T extends num>` lança "The type argument 'int' is not a subtype of the type variable bound 'num'"; em `-O1`, em `-O2` e na VM imprime `int` | continua no 3.14.5 | não buscado |
 | UP204 | dart2js | parada do compilador | `T? read<T extends (T?, int)>(dynamic value)`, com o parâmetro de tipo dentro de um registro no próprio limite: o compilador termina com "Internal Error" (Stack Overflow) | corrigido no 3.14.5 | não buscado |
 | UP201 | dart2js | resultado errado sem aviso | `super.x = v` numa mixin não confere o valor contra o campo `covariant` mais estreito que a superclasse tem: um `int?` guarda um texto | continua no 3.14.5 | não buscado |
+| UP186 | dart2js | resultado errado sem aviso e programa válido recusado | o nome de `@JSExport(nome)` ou `@JS(nome)` é ignorado quando a constante depende do ambiente do compilador (`bool.fromEnvironment`) | continua no 3.14.5 | não buscado |
+| UP195 | front end (VM, dart2js, dartdevc) | o compilador termina com estouro de pilha | chamar um valor por uma extensão cujo *getter* `call` dá o próprio tipo da extensão | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -3280,6 +3282,53 @@ void main() {}
 - **Actual:** `dart analyze` 3.6.2 and 3.14.5 report nothing. `const f = p.C;` is refused (`const_initialized_with_non_constant_value_from_deferred_library`). The same in a literal, a default value, an annotation and a pattern.
 - **Notes:** The constructor reference is evaluated without a look at the prefix of its type.
 - *Origem:* leitura da especificação EXTNEW (N263), 01/01/2027.
+
+### UP186
+
+**dart2js: the name in `@JSExport(name)` or `@JS(name)` is ignored when the constant reads the environment**
+
+```dart
+import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
+
+const name = bool.fromEnvironment('SET') ? 'set' : 'unset';
+
+@JSExport()
+class Exported {
+  @JSExport(name)
+  int value() => 7;
+}
+
+void main() {
+  final JSObject o = createJSInteropWrapper(Exported());
+  print('${o.has('value')} ${o.has('unset')} ${o.has('set')}');
+}
+```
+
+- **Expected:** `false true false`, and `false false true` with `-DSET=true`. dartdevc 3.6.2 and 3.14.5 write the property `unset` or `set`.
+- **Actual:** dart2js 3.6.2 and 3.14.5, `-O1` and `-O4`, print `true false false` with and without `-DSET=true`: the member is exported as `value`, without a message. A constant that does not read the environment (`'un' 'set'`) works.
+- **Notes:** The same with `@JS('Math.$part') external double get ratio;` and `const part = bool.fromEnvironment('SET') ? 'E' : 'PI';`: dart2js refuses it with "Only JS interop members may be 'external'", and dartdevc reads `Math.PI` or `Math.E`. dart2js leaves constants that depend on the environment unevaluated until after these checks, and `stringAnnotationValues` (`pkg/_js_interop_checks/lib/src/js_interop.dart`) returns an empty list for anything that is not a `StringConstant`. An empty list means "no name".
+- *Origem:* teste da JS312, 01/01/2027.
+
+### UP195
+
+**Front end: stack overflow in the compiler for a getter `call` of an extension that gives the type of the extension**
+
+```dart
+typedef F = int Function(int);
+extension E on F? {
+  F? get call => (x) => x;
+}
+void main() {
+  F? f = [null, (int x) => x].first;
+  print(f(1));
+}
+```
+
+- **Expected:** an error at `f(1)`: the value of the getter may be null, and its `call` is the same getter again.
+- **Actual:** the compilers of 3.6.2 and 3.14.5 end with a stack overflow, without a message about the program.
+- **Notes:** the call of a value of type `F?` finds the getter, whose value, again of type `F?`, is called in the same way, without an end.
+- *Origem:* FE121, 01/01/2027.
 
 ### UP201
 
