@@ -606,7 +606,15 @@ fn declaration_errors(
     } = a;
     let (program, interner, core, outline, bodies) =
         (*program, *interner, *core, *outline, *bodies);
-    let decisions = t::phase_mixins::decisions(program, interner, table, core, outline, libraries);
+    let decisions = t::phase_mixins::decisions(
+        program,
+        interner,
+        table,
+        core,
+        outline,
+        libraries,
+        Some(bodies),
+    );
     let computed;
     let bounds = match *bounds {
         Some(b) => b,

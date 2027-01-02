@@ -2503,7 +2503,7 @@ impl Engine {
         let _clear_decisions = ClearDecisions;
         dartforge_analysis::clauses::set_mixin_decisions(Some(
             dartforge_types::phase_mixins::decisions(
-                program, interner, table, core, outline, &own_libs,
+                program, interner, table, core, outline, &own_libs, None,
             ),
         ));
         // 3. Duplicate names (`crates/analysis`), per library of the batch.

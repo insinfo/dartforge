@@ -22,19 +22,29 @@
 //! undecided.
 //!
 //! Written without compiling or running (2026-10-05).
+//!
+//! The front end of the compilers has no check of the application: it checks the arguments
+//! of `super.m(...)` in the mixin against the implementation of the `on` type. For them an
+//! application with the last error is one only where a use of the mixin has that error too
+//! ([`FrontEnd::refuses`]).
 
-use crate::inheritance::{InheritanceManager, MemberName, OutlineProvider, Param};
+use crate::inheritance::{
+    InheritanceManager, InterfaceMember, Kind, MemberName, OutlineProvider, Param,
+};
 use crate::ops;
 use crate::resolve::OutlineTypes;
+use crate::resolved::BodyTypes;
 use crate::subtyping::{SubtypeEnv, is_subtype};
 use crate::table::{CoreTypes, Type, TypeId, TypeParamId, TypeTable};
 use dartforge_diagnostics::Diagnostic;
 use dartforge_diagnostics::codes::compile_time_error as c;
-use dartforge_elements::model::{ClassId, ClassKind, LibraryId, Program};
+use dartforge_elements::model::{
+    ClassId, ClassKind, FunctionElementId, LibraryId, Program, UnitId,
+};
 use dartforge_frontend::ast::{self, AssignOp, BinaryOp, DeclKind, ExprKind, MemberKind, UnaryOp};
 use dartforge_frontend::parents::Parent;
 use dartforge_intern::Interner;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The lexeme of a binary operator.
 fn lexeme(op: BinaryOp) -> &'static str {
@@ -90,8 +100,9 @@ fn context(
 
 /// `superInvokedNames`: the names invoked through `super` in the bodies of
 /// the mixin's methods and accessors, in visiting order (pre-order: by start
-/// and, for the same start, the larger node first).
-fn names_invoked_through_super(program: &Program, m: ClassId) -> Vec<String> {
+/// and, for the same start, the larger node first). Each use has the expression with the
+/// arguments: for a write, the assignment.
+fn uses_through_super(program: &Program, m: ClassId) -> Vec<(String, ast::ExprId)> {
     let Some(d) = program.class(m).decl else {
         return Vec::new();
     };
@@ -113,7 +124,11 @@ fn names_invoked_through_super(program: &Program, m: ClassId) -> Vec<String> {
     }
     let parents = crate::typed_lints::unit_parents(program, d.unit);
     let is_super = |e: ast::ExprId| matches!(a.expr(e).kind, ExprKind::Super);
-    let mut findings: Vec<(usize, usize, Vec<String>)> = Vec::new();
+    let writer = |e: ast::ExprId| match parents.parent(e) {
+        Parent::Expr(p) => p,
+        _ => e,
+    };
+    let mut findings: Vec<(usize, usize, Vec<(String, ast::ExprId)>)> = Vec::new();
     for (i, ex) in a.exprs.iter().enumerate() {
         let id = ast::ExprId(i as u32);
         let sp = ex.span;
@@ -123,12 +138,14 @@ fn names_invoked_through_super(program: &Program, m: ClassId) -> Vec<String> {
         {
             continue;
         }
-        let names: Vec<String> = match &ex.kind {
+        let names: Vec<(String, ast::ExprId)> = match &ex.kind {
             // `super.m(...)`: a `MethodInvocation`.
             ExprKind::Call { target, .. } => match &a.expr(*target).kind {
                 ExprKind::Property {
                     target: t, name, ..
-                } if is_super(*t) => vec![unit.source[name.span.start..name.span.end].to_string()],
+                } if is_super(*t) => {
+                    vec![(unit.source[name.span.start..name.span.end].to_string(), id)]
+                }
                 _ => Vec::new(),
             },
             ExprKind::Property { target, name, .. } if is_super(*target) => {
@@ -142,10 +159,10 @@ fn names_invoked_through_super(program: &Program, m: ClassId) -> Vec<String> {
                     let (le, writes) = context(a, &parents, id);
                     let mut v = Vec::new();
                     if le {
-                        v.push(the_name.clone());
+                        v.push((the_name.clone(), id));
                     }
                     if writes {
-                        v.push(format!("{the_name}="));
+                        v.push((format!("{the_name}="), writer(id)));
                     }
                     v
                 }
@@ -154,22 +171,24 @@ fn names_invoked_through_super(program: &Program, m: ClassId) -> Vec<String> {
                 let (le, writes) = context(a, &parents, id);
                 let mut v = Vec::new();
                 if le {
-                    v.push("[]".to_string());
+                    v.push(("[]".to_string(), id));
                 }
                 if writes {
-                    v.push("[]=".to_string());
+                    v.push(("[]=".to_string(), writer(id)));
                 }
                 v
             }
-            ExprKind::Binary { op, left, .. } if is_super(*left) => vec![lexeme(*op).to_string()],
+            ExprKind::Binary { op, left, .. } if is_super(*left) => {
+                vec![(lexeme(*op).to_string(), id)]
+            }
             ExprKind::Unary {
                 op: UnaryOp::Neg,
                 operand,
-            } if is_super(*operand) => vec!["unary-".to_string()],
+            } if is_super(*operand) => vec![("unary-".to_string(), id)],
             ExprKind::Unary {
                 op: UnaryOp::BitNot,
                 operand,
-            } if is_super(*operand) => vec!["~".to_string()],
+            } if is_super(*operand) => vec![("~".to_string(), id)],
             _ => Vec::new(),
         };
         if !names.is_empty() {
@@ -177,15 +196,263 @@ fn names_invoked_through_super(program: &Program, m: ClassId) -> Vec<String> {
         }
     }
     findings.sort_by_key(|(start, size, _)| (*start, *size));
-    let mut output: Vec<String> = Vec::new();
-    for (_, _, ns) in findings {
-        for n in ns {
-            if !output.contains(&n) {
-                output.push(n);
+    findings.into_iter().flat_map(|(_, _, uses)| uses).collect()
+}
+
+/// The arguments of a use through `super`: the positional ones and the named ones.
+type Given = (
+    Vec<ast::ExprId>,
+    Vec<(dartforge_intern::SymbolId, ast::ExprId)>,
+);
+
+/// The arguments that the use `e` of a member gives it. `None` for a read, which gives none.
+fn given(a: &ast::Ast, e: ast::ExprId) -> Option<Given> {
+    let written = |target: ast::ExprId, value: ast::ExprId| match &a.expr(target).kind {
+        ExprKind::Index { index, .. } => vec![*index, value],
+        _ => vec![value],
+    };
+    let positional = match &a.expr(e).kind {
+        ExprKind::Call { arguments, .. } => {
+            let (named, positional): (Vec<&ast::Argument>, Vec<&ast::Argument>) =
+                arguments.args.iter().partition(|x| x.name.is_some());
+            return Some((
+                positional.into_iter().map(|x| x.value).collect(),
+                named
+                    .into_iter()
+                    .filter_map(|x| Some((x.name?.sym, x.value)))
+                    .collect(),
+            ));
+        }
+        ExprKind::Index { index, .. } => vec![*index],
+        ExprKind::Binary { right, .. } => vec![*right],
+        ExprKind::Assign {
+            op: AssignOp::Assign | AssignOp::Compound(BinaryOp::IfNull),
+            target,
+            value,
+        } => written(*target, *value),
+        // The type of the whole is that of the value written.
+        ExprKind::Assign { target, .. } => written(*target, e),
+        ExprKind::Unary {
+            op: UnaryOp::PrefixInc | UnaryOp::PrefixDec | UnaryOp::PostfixInc | UnaryOp::PostfixDec,
+            operand,
+        } => written(*operand, e),
+        ExprKind::Unary { .. } => Vec::new(),
+        _ => return None,
+    };
+    Some((positional, Vec::new()))
+}
+
+/// What the front end of the compilers has for `super` in a mixin.
+struct FrontEnd<'p, 't> {
+    program: &'p Program,
+    interner: &'p Interner,
+    core: &'p CoreTypes,
+    outline: &'p OutlineTypes,
+    bodies: &'p BodyTypes,
+    table: &'t mut TypeTable,
+}
+
+impl FrontEnd<'_, '_> {
+    /// Whether a use of `name`, which is the member `n`, among the `uses` through `super` of
+    /// the mixin `m` gives the implementation of its `on` type something that it does not
+    /// take.
+    fn refuses(
+        &mut self,
+        inheritance: &mut InheritanceManager,
+        m: ClassId,
+        uses: &[(String, ast::ExprId)],
+        name: &str,
+        n: &MemberName,
+    ) -> bool {
+        // `super == null` is valid whatever the parameter.
+        if name == "==" {
+            return false;
+        }
+        let Some(t) = self.implementation(inheritance, m, n) else {
+            return false;
+        };
+        let Some(d) = self.program.class(m).decl else {
+            return false;
+        };
+        let a = &self.program.unit(d.unit).ast;
+        let wrong = |(_, e): &(String, ast::ExprId)| {
+            given(a, *e).is_some_and(|given| !self.takes(t, d.unit, &given))
+        };
+        uses.iter().filter(|(used, _)| used == name).any(wrong)
+    }
+
+    /// The type of the implementation of `n` that `super` reaches in the mixin `m`, a method
+    /// or a setter: that of its `on` type, when it has only one (`lookupInstanceMember`).
+    /// With more, or with none implemented, `super` has the interface.
+    fn implementation(
+        &mut self,
+        inheritance: &mut InheritanceManager,
+        m: ClassId,
+        n: &MemberName,
+    ) -> Option<TypeId> {
+        let outline = self.outline;
+        let mut seen = vec![m];
+        let &[mut on] = outline.classes[m.0 as usize].on.as_ref() else {
+            return None;
+        };
+        loop {
+            let Type::Interface { class, args, .. } = self.table.get(on).clone() else {
+                return None;
+            };
+            if seen.contains(&class) {
+                return None;
             }
+            seen.push(class);
+            let data = &outline.classes[class.0 as usize];
+            let map: HashMap<TypeParamId, TypeId> = data
+                .type_params
+                .iter()
+                .copied()
+                .zip(args.iter().copied())
+                .collect();
+            let interface = {
+                let mut p = OutlineProvider {
+                    program: self.program,
+                    interner: self.interner,
+                    core: self.core,
+                    outline,
+                    table: &mut *self.table,
+                };
+                inheritance.interface(&mut p, class)
+            };
+            if let Some(member) = interface.implemented.get(n) {
+                if member.kind == Kind::Getter {
+                    return None;
+                }
+                let t = match interface.map.get(n) {
+                    Some(seen) => self.widened(member.ty, seen.ty, &member.the_covariant),
+                    None => member.ty,
+                };
+                return Some(ops::substitute(t, &map, self.table));
+            }
+            // What a mixin does not declare is that of its own `on` type.
+            if self.program.class(class).kind != ClassKind::Mixin {
+                return None;
+            }
+            let &[above] = data.on.as_ref() else {
+                return None;
+            };
+            on = ops::substitute(above, &map, self.table);
         }
     }
-    output
+
+    /// The type `t` of an implementation with the `covariant` parameters of the interface,
+    /// whose member is of type `seen`: the front end makes that member over the
+    /// implementation, unless the interface has more parameters.
+    fn widened(&mut self, t: TypeId, seen: TypeId, covariant: &[Param]) -> TypeId {
+        let Type::Function {
+            type_params,
+            ret,
+            positional,
+            optional,
+            named,
+            nullable,
+        } = self.table.get(t).clone()
+        else {
+            return t;
+        };
+        let Type::Function {
+            positional: first,
+            optional: then,
+            named: others,
+            ..
+        } = self.table.get(seen).clone()
+        else {
+            return t;
+        };
+        let has = positional.len() + optional.len();
+        if covariant.is_empty() || first.len() + then.len() > has || others.len() > named.len() {
+            return t;
+        }
+        let (mut positional, mut optional, mut named) = (positional, optional, named);
+        for p in covariant {
+            match *p {
+                Param::Index(i) => {
+                    let Some(&wide) = first.iter().chain(then.iter()).nth(i) else {
+                        continue;
+                    };
+                    let own = positional.iter_mut().chain(optional.iter_mut()).nth(i);
+                    if let Some(x) = own {
+                        *x = wide;
+                    }
+                }
+                Param::MemberName(name) => {
+                    let wide = others.iter().find(|x| x.0 == name);
+                    let own = named.iter_mut().find(|x| x.0 == name);
+                    if let Some((x, wide)) = own.zip(wide) {
+                        x.1 = wide.1;
+                    }
+                }
+            }
+        }
+        self.table.intern(Type::Function {
+            type_params,
+            ret,
+            positional,
+            optional,
+            named,
+            nullable,
+        })
+    }
+
+    /// Whether a member of type `t` takes the arguments `given`, expressions of `unit`.
+    fn takes(&mut self, t: TypeId, unit: UnitId, given: &Given) -> bool {
+        let Type::Function {
+            type_params,
+            positional,
+            optional,
+            named,
+            ..
+        } = self.table.get(t).clone()
+        else {
+            return true;
+        };
+        let (values, names) = given;
+        let missing = (named.iter())
+            .any(|(n, _, required)| *required && !names.iter().any(|(given, _)| given == n));
+        if values.len() < positional.len()
+            || values.len() > positional.len() + optional.len()
+            || missing
+        {
+            return false;
+        }
+        let taken = positional.iter().chain(optional.iter()).copied();
+        let mut pairs: Vec<(ast::ExprId, TypeId)> = values.iter().copied().zip(taken).collect();
+        for (n, value) in names {
+            let Some((_, ty, _)) = named.iter().find(|(other, _, _)| other == n) else {
+                return false;
+            };
+            pairs.push((*value, *ty));
+        }
+        pairs.into_iter().all(|(value, ty)| {
+            // The type arguments of the call are those of the interface's method.
+            ops::mentions_parameters(ty, &type_params, self.table) || self.fits(unit, value, ty)
+        })
+    }
+
+    /// Whether the expression `value` of `unit` can be given to a parameter of type `ty`.
+    fn fits(&mut self, unit: UnitId, value: ast::ExprId, ty: TypeId) -> bool {
+        let types = self.bodies.units.get(unit.0 as usize);
+        let Some(t) = types.and_then(|u| u.get_type(value)) else {
+            return true;
+        };
+        // The compilers check a `dynamic` value when it is passed.
+        if matches!(self.table.get(t), Type::Dynamic) {
+            return true;
+        }
+        if crate::super_parameters::is_double_context(ty, self.table, self.core)
+            && crate::super_parameters::is_integer_literal(self.program.unit(unit), value)
+        {
+            return true;
+        }
+        let mut env = SubtypeEnv::new(self.table, &self.outline.hierarchy, self.core);
+        is_subtype(t, ty, &mut env)
+    }
 }
 
 /// The element model key for an analyzer name (the setter `x=` is `x_=`;
@@ -254,8 +521,93 @@ fn type_for_subtype(
     })
 }
 
+/// Whether `member`, which `super` reaches, is a correct override of one of type `seen`.
+fn correct_override(
+    table: &mut TypeTable,
+    core: &CoreTypes,
+    outline: &OutlineTypes,
+    member: &InterfaceMember,
+    seen: TypeId,
+) -> bool {
+    let own = type_for_subtype(table, core, member.ty, &member.the_covariant);
+    let mut env = SubtypeEnv::new(table, &outline.hierarchy, core);
+    is_subtype(own, seen, &mut env)
+}
+
+/// The methods and setters of the program that `super` reaches in an application of a mixin
+/// without being a correct override of what the `on` types of the mixin have. Where the
+/// front end takes such an application, a call may have an argument that the member does not
+/// take, by its type or by their number, and the member has to check them.
+pub fn reached_with_more(
+    program: &Program,
+    interner: &Interner,
+    table: &mut TypeTable,
+    core: &CoreTypes,
+    outline: &OutlineTypes,
+) -> HashSet<FunctionElementId> {
+    let mut found = HashSet::new();
+    let mut inheritance = InheritanceManager::default();
+    let mut uses_by_mixin: HashMap<ClassId, Vec<(String, ast::ExprId)>> = HashMap::new();
+    for (i, class) in program.classes.iter().enumerate() {
+        if class.decl.is_none() || program.library(class.library).is_sdk {
+            continue;
+        }
+        let applied: Vec<(ClassId, Box<[TypeId]>)> = (outline.classes[i].mixins.iter())
+            .filter_map(|&t| match table.get(t) {
+                Type::Interface { class, args, .. } => Some((*class, args.clone())),
+                _ => None,
+            })
+            .collect();
+        for (k, (m, args)) in applied.into_iter().enumerate() {
+            let data = &outline.classes[m.0 as usize];
+            if program.class(m).kind != ClassKind::Mixin || data.on.is_empty() {
+                continue;
+            }
+            let uses: &[(String, ast::ExprId)] = uses_by_mixin
+                .entry(m)
+                .or_insert_with(|| uses_through_super(program, m));
+            if uses.is_empty() {
+                continue;
+            }
+            let mut interface = |c: ClassId| {
+                let mut p = OutlineProvider {
+                    program,
+                    interner,
+                    core,
+                    outline,
+                    table: &mut *table,
+                };
+                inheritance.interface(&mut p, c)
+            };
+            let (of_class, of_mixin) = (interface(ClassId(i as u32)), interface(m));
+            let params = data.type_params.iter().copied();
+            let map: HashMap<TypeParamId, TypeId> = params.zip(args.iter().copied()).collect();
+            for (name, _) in uses {
+                let Some(key) = model_key(interner, name) else {
+                    continue;
+                };
+                let n = MemberName::new(interner, program.class(m).library, key);
+                let member = of_class.super_implemented.get(k).and_then(|x| x.get(&n));
+                let seen = of_mixin.super_implemented.last().and_then(|x| x.get(&n));
+                let Some((member, seen)) = member.zip(seen) else {
+                    continue;
+                };
+                if member.kind == Kind::Getter || member.function == seen.function {
+                    continue;
+                }
+                let seen = ops::substitute(seen.ty, &map, table);
+                if !correct_override(table, core, outline, member, seen) {
+                    found.insert(member.function);
+                }
+            }
+        }
+    }
+    found
+}
+
 /// The decisions for the `with` mixins of the declarations of `libs`:
-/// `(classe, posição no with)` → `None` (nothing reported) or the report.
+/// `(classe, posição no with)` → `None` (nothing reported) or the report. With `bodies`, the
+/// inferred bodies of a program that is being compiled, as the compilers decide.
 pub fn decisions(
     program: &Program,
     interner: &Interner,
@@ -263,10 +615,11 @@ pub fn decisions(
     core: &CoreTypes,
     outline: &OutlineTypes,
     libs: &[LibraryId],
+    bodies: Option<&BodyTypes>,
 ) -> HashMap<(ClassId, usize), Option<Diagnostic>> {
     let mut output = HashMap::new();
     let mut inheritance = InheritanceManager::default();
-    let mut names_by_mixin: HashMap<ClassId, Vec<String>> = HashMap::new();
+    let mut uses_by_mixin: HashMap<ClassId, Vec<(String, ast::ExprId)>> = HashMap::new();
     let enum_ = program
         .classes
         .iter()
@@ -376,10 +729,15 @@ pub fn decisions(
             }
             // `_checkForMixinSuperInvokedMembers`.
             if decision.is_none() {
-                let names = names_by_mixin
+                let uses: &[(String, ast::ExprId)] = uses_by_mixin
                     .entry(m)
-                    .or_insert_with(|| names_invoked_through_super(program, m))
-                    .clone();
+                    .or_insert_with(|| uses_through_super(program, m));
+                let mut names: Vec<&String> = Vec::new();
+                for (name, _) in uses {
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
                 if !names.is_empty() {
                     let interface = {
                         let mut p = OutlineProvider {
@@ -415,7 +773,7 @@ pub fn decisions(
                                 the_name.clone(),
                             ),
                         };
-                        let Some(key) = model_key(interner, &the_name) else {
+                        let Some(key) = model_key(interner, the_name) else {
                             decision = Some(Diagnostic::with_code(
                                 missing_code,
                                 sp,
@@ -452,17 +810,21 @@ pub fn decisions(
                         } else {
                             ops::substitute(from_mixin.ty, &map, table)
                         };
-                        let this_one = type_for_subtype(
-                            table,
-                            core,
-                            super_member_of.ty,
-                            &super_member_of.the_covariant,
-                        );
-                        let correct = {
-                            let mut env = SubtypeEnv::new(table, &outline.hierarchy, core);
-                            is_subtype(this_one, mixin_type, &mut env)
-                        };
-                        if !correct {
+                        let correct =
+                            correct_override(table, core, outline, &super_member_of, mixin_type);
+                        let refused = !correct
+                            && bodies.is_none_or(|bodies| {
+                                let mut front_end = FrontEnd {
+                                    program,
+                                    interner,
+                                    core,
+                                    outline,
+                                    bodies,
+                                    table: &mut *table,
+                                };
+                                front_end.refuses(&mut inheritance, m, uses, the_name, &n)
+                            });
+                        if refused {
                             let (t1, t2) = (
                                 table.format(mixin_type, interner, program),
                                 table.format(super_member_of.ty, interner, program),

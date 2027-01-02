@@ -12115,3 +12115,188 @@ const dynamic dyn = 'a'; const dynamic nul = null; const bool yes = true;
 Object c7() => const [if (yes) 1, if (bool.fromEnvironment('q')) 2];
 bool s0(Object? o) { if (o case const (true ? null : (const [if (false) (const [if (dyn) 1])]))) return true; return false; }
 void main() {}
+=== refused 4
+class Box { Object? grow(int v) => 'Box $v'; }
+abstract class W { Object? grow(num v); }
+abstract class Base extends Box implements W {}
+mixin M on Base { Object? run() => super.grow(1.5); }
+class K extends Base with M { Object? grow(num v) => 0; }
+void main() {}
+=== refused 4
+class Box { Object? grow(int v) => 'Box $v'; }
+abstract class W { Object? grow(int v, {int? y}); }
+abstract class Base extends Box implements W {}
+mixin M on Base { Object? run() => super.grow(1, y: 2); }
+class K extends Base with M { Object? grow(int v, {int? y}) => 0; }
+void main() {}
+=== refused 4
+class Box { Object? grow(int v) => 'Box $v'; }
+abstract class W { Object? grow(int v, [int? y]); }
+abstract class Base extends Box { Object? grow(int v, [int? y]); }
+mixin M on Base { Object? run() => super.grow(1, 2); }
+class K extends Base with M { Object? grow(int v, [int? y]) => 0; }
+void main() {}
+=== refused 4
+class Box { set s(int v) => print('Box $v'); }
+abstract class W { set s(num v); }
+abstract class Base extends Box implements W {}
+mixin M on Base { Object? run() { super.s = 1.5; return 0; } }
+class K extends Base with M { set s(num v) {} }
+void main() {}
+=== refused 4
+abstract class Base { Object? grow(int v, [int? y]); noSuchMethod(i) => 'nsm ${i.positionalArguments}'; }
+class Box { Object? grow(int v) => 'Box $v'; }
+abstract class Low extends Box implements Base { noSuchMethod(i) => 'nsm ${i.positionalArguments}'; }
+mixin M on Low { Object? run() => super.grow(1, 2); }
+class K extends Low with M { Object? grow(int v, [int? y]) => 0; }
+void main() {}
+=== refused 5
+class Box { Object? grow(int v) => 'Box $v'; }
+abstract class W { Object? grow(int v, [int? y]); }
+abstract class Base extends Box implements W {}
+mixin L on Base { Object? other() => super.grow(1); }
+mixin M on L { Object? run() => super.grow(1, 2); }
+class K extends Base with L, M { Object? grow(int v, [int? y]) => 0; }
+void main() {}
+=== refused 4
+class Box { Object? grow(int v, int w) => 'Box $v $w'; }
+abstract class W { Object? grow(int v, [int? w]); }
+abstract class Base extends Box implements W {}
+mixin M on Base { Object? run() => super.grow(1); }
+class K extends Base with M { Object? grow(int v, [int? w]) => 0; }
+void main() {}
+=== refused 4
+class Box { Object? operator [](int v) => 'Box $v'; void operator []=(int i, int v) => print('set $i $v'); Object? operator +(int v) => 'plus $v'; }
+abstract class W { Object? operator [](num v); void operator []=(num i, num v); Object? operator +(num v); }
+abstract class Base extends Box implements W {}
+mixin M on Base { Object? run() => super[1.5]; }
+class K extends Base with M { Object? operator [](num v) => 0; void operator []=(num i, num v) {} Object? operator +(num v) => 0; }
+void main() {}
+=== refused 4
+class Box { Object? operator [](int v) => 'Box $v'; void operator []=(int i, int v) => print('set $i $v'); Object? operator +(int v) => 'plus $v'; }
+abstract class W { Object? operator [](num v); void operator []=(num i, num v); Object? operator +(num v); }
+abstract class Base extends Box implements W {}
+mixin M on Base { Object? run() => super + 1.5; }
+class K extends Base with M { Object? operator [](num v) => 0; void operator []=(num i, num v) {} Object? operator +(num v) => 0; }
+void main() {}
+=== refused 4
+class Box { Object? operator [](int v) => 'Box $v'; void operator []=(int i, int v) => print('set $i $v'); Object? operator +(int v) => 'plus $v'; }
+abstract class W { Object? operator [](num v); void operator []=(num i, num v); Object? operator +(num v); }
+abstract class Base extends Box implements W {}
+mixin M on Base { Object? run() { super[1] = 1.5; return 0; } }
+class K extends Base with M { Object? operator [](num v) => 0; void operator []=(num i, num v) {} Object? operator +(num v) => 0; }
+void main() {}
+=== refused 4
+class Box { int s = 1; }
+abstract class W { set s(num v); int get s; }
+abstract class Base extends Box implements W {}
+mixin M on Base { Object? run() { super.s = 1.5; return super.s; } }
+class K extends Base with M { set s(num v) {} }
+void main() {}
+=== refused 4
+class Box<T> { Object? grow(List<T> v) => 'Box $v'; }
+abstract class W<T> { Object? grow(Iterable<T> v, [T? y]); }
+abstract class Base<T> extends Box<T> implements W<T> {}
+mixin M<T> on Base<T> { Object? run(Iterable<T> v) => super.grow(v); Object? ok(List<T> v) => super.grow(v); }
+class K extends Base<int> with M<int> { Object? grow(Iterable<int> v, [int? y]) => 0; }
+void main() {}
+=== refused 4
+class Box { void grow(int v) {} }
+abstract class W { void grow(covariant Object? v, [int y]); }
+abstract class Base extends Box implements W {}
+mixin M on Base { void two(Object? v) => super.grow(v); }
+class K extends Base with M { void grow(Object? v, [int y = 0]) {} }
+void main() {}
+=== accepted
+class Box { Object? grow(int v) => 'Box $v'; }
+abstract class W { Object? grow(covariant Object? v); }
+abstract class Base extends Box implements W {}
+mixin M on Base { Object? run() => super.grow('text'); }
+class K extends Base with M {}
+void main() {}
+=== accepted
+class Box { Object? grow(int v) => 'Box $v'; }
+abstract class W { Object? grow(int v, [int? y]); }
+mixin M on Box, W { Object? run() => super.grow(1, 2); }
+abstract class Base extends Box implements W {}
+class K extends Base with M { Object? grow(int v, [int? y]) => 0; }
+void main() {}
+=== accepted
+class Box { Object? grow(int v) => 'Box $v'; }
+abstract class W { Object? grow(int v, [int? y]); }
+mixin M on W, Box { Object? run() => super.grow(1, 2); }
+abstract class Base extends Box implements W {}
+class K extends Base with M { Object? grow(int v, [int? y]) => 0; }
+void main() {}
+=== accepted
+class Box { Object? grow(int v) => 'Box $v'; }
+abstract class W { Object? grow(int v, [int? y]); }
+mixin M on W { Object? run() => super.grow(1, 2); }
+abstract class Base extends Box implements W {}
+class K extends Base with M { Object? grow(int v, [int? y]) => 0; }
+void main() {}
+=== accepted
+class Box { Object? grow(int v) => 'Box $v'; }
+class Mid extends Box { Object? grow(num v, [int? y]) => 'Mid $v $y'; }
+mixin M on Box { Object? run() => super.grow(1); }
+mixin N on Mid { Object? runs() => super.grow(1.5, 2); }
+class K extends Mid with M, N {}
+void main() {}
+=== accepted
+class Box { Object? grow(int v) => 'Box $v'; }
+abstract class W { Object? grow(num v, [int? y]); }
+abstract class Base extends Box implements W {}
+mixin M on Base { Object? run() => super.grow(1); }
+class K extends Base with M { Object? grow(num v, [int? y]) => 0; }
+void main() {}
+=== accepted
+class Box { Object? grow(int v) => 'Box $v'; }
+abstract class W { Object? grow(num v); }
+abstract class Base extends Box implements W {}
+mixin M on Base { Object? run(dynamic v) => super.grow(v); }
+class K extends Base with M { Object? grow(num v) => 0; }
+void main() {}
+=== accepted
+class Box { Object? grow(double v) => 'Box $v'; }
+abstract class W { Object? grow(num v); }
+abstract class Base extends Box implements W {}
+mixin M on Base { Object? run() => super.grow(1); }
+class K extends Base with M { Object? grow(num v) => 0; }
+void main() {}
+=== accepted
+class Box<T> { Object? grow(List<T> v) => 'Box $v'; }
+abstract class W<T> { Object? grow(Iterable<T> v, [T? y]); }
+abstract class Base<T> extends Box<T> implements W<T> {}
+mixin M<T> on Base<T> { Object? ok(List<T> v) => super.grow(v); }
+class K extends Base<int> with M<int> { Object? grow(Iterable<int> v, [int? y]) => 0; }
+void main() {}
+=== accepted
+class Box { Object? grow<T>(T v) => 'Box $T $v'; }
+abstract class W { Object? grow<T>(T v, [T? w]); }
+abstract class Base extends Box implements W {}
+mixin M on Base { Object? run() => super.grow<int>(1); }
+class K extends Base with M { Object? grow<T>(T v, [T? w]) => 0; }
+void main() {}
+=== accepted
+class Box { set s(int v) => print('Box $v'); int get s => 3; }
+abstract class W { set s(num v); int get s; }
+abstract class Base extends Box implements W {}
+mixin M on Base { Object? run() { super.s++; super.s += 2; super.s = 1; return super.s; } }
+class K extends Base with M { set s(num v) {} }
+void main() {}
+=== accepted
+class Box { Object? grow(int v) => 'Box $v'; }
+abstract class W { Object? grow(int v, [int? y]); }
+abstract class Base extends Box implements W {}
+mixin M on Base { Object? run() { Object? f = super.grow; return f is Object? Function(int); } }
+class K extends Base with M { Object? grow(int v, [int? y]) => 0; }
+void main() {}
+=== missed 5
+class Box { Object? grow(int v) => 'Box $v'; }
+abstract class W { Object? grow(int v, [int? y]); }
+mixin G { Object? grow(int v, [int? y]) => 'G $v $y'; }
+abstract class Base extends Box implements W {}
+mixin M on Base { Object? run() => super.grow(1, 2); }
+class K extends Base with G, M { Object? grow(int v, [int? y]) => 0; }
+void main() {}
+// Valid by the language: what `super` reaches in the application takes both arguments.

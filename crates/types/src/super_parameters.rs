@@ -202,7 +202,7 @@ fn literal_type(
 }
 
 /// `1`, `-1` or one of them in parentheses.
-fn is_integer_literal(unit: &Unit, e: ast::ExprId) -> bool {
+pub(crate) fn is_integer_literal(unit: &Unit, e: ast::ExprId) -> bool {
     match &unit.ast.expr(e).kind {
         ExprKind::Int(_) => true,
         ExprKind::Parenthesized(x)
@@ -215,7 +215,7 @@ fn is_integer_literal(unit: &Unit, e: ast::ExprId) -> bool {
 }
 
 /// `isDoubleContext`: `double`, `double?`, or `FutureOr` of one of them.
-fn is_double_context(mut ty: TypeId, table: &TypeTable, core: &CoreTypes) -> bool {
+pub(crate) fn is_double_context(mut ty: TypeId, table: &TypeTable, core: &CoreTypes) -> bool {
     while let Type::FutureOr { arg, .. } = table.get(ty) {
         ty = *arg;
     }

@@ -822,6 +822,7 @@ impl<'a> BodyInferrer<'a> {
         self.offer_ready_variables();
         self.note_unfit_private_members();
         self.note_forwarders();
+        self.note_reached_with_more();
         (self.body_types, self.diagnostics, self.warning_units)
     }
 
@@ -856,6 +857,19 @@ impl<'a> BodyInferrer<'a> {
     fn note_forwarders(&mut self) {
         if self.table.for_compile {
             self.outline.forwarders = crate::override_checks::forwarders(
+                self.program,
+                self.interner,
+                self.table,
+                self.core,
+                self.outline,
+            );
+        }
+    }
+
+    /// [`crate::resolve::OutlineTypes::reached_with_more`], for the compilers.
+    fn note_reached_with_more(&mut self) {
+        if self.table.for_compile {
+            self.outline.reached_with_more = crate::phase_mixins::reached_with_more(
                 self.program,
                 self.interner,
                 self.table,

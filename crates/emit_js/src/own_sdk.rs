@@ -1181,6 +1181,49 @@ pub fn covariance_checks(
     out
 }
 
+/// The check of the number of arguments and of their names, on entry of a method that
+/// `super` in a mixin reaches where the mixin sees more parameters
+/// ([`dartforge_types::OutlineTypes::reached_with_more`]): JavaScript would leave the others
+/// out. As in the VM, no `noSuchMethod` of the class sees the call.
+pub(crate) fn arguments_check(
+    e: &FnEmitter,
+    fid: dartforge_elements::model::FunctionElementId,
+    names: &[crate::body::ParameterName],
+) -> String {
+    let ctx = e.ctx;
+    let f = ctx.program.function(fid);
+    if !ctx.outline.reached_with_more.contains(&fid) || f.kind != FunctionKind::Function {
+        return String::new();
+    }
+    let (named, positional): (Vec<_>, Vec<_>) =
+        (names.iter()).partition(|(kind, _, _)| *kind == ast::ParameterKind::Named);
+    let types = match no_reify_generic_fn(ctx, fid) {
+        true => 0,
+        false => e.fn_type_params.len(),
+    };
+    let parameters = types + positional.len() + usize::from(!named.is_empty());
+    let mut wrong = vec![format!("arguments.length > {parameters}")];
+    let required = (positional.iter()).rfind(|(kind, _, _)| *kind == ast::ParameterKind::Required);
+    if let Some((_, _, js)) = required {
+        wrong.push(format!("{js} === void 0"));
+    }
+    if !named.is_empty() {
+        let keys: Vec<String> = (named.iter())
+            .map(|(_, name, _)| js::string_literal(&ctx.named_key(name)))
+            .collect();
+        wrong.push(format!(
+            "opts && Object.keys(opts).some(k => ![{}].includes(k))",
+            keys.join(", ")
+        ));
+    }
+    let name = e.m.dart_symbol(ctx, Some(f.library), ctx.name(f.name));
+    format!(
+        "if ({}) dart.throw(new core.NoSuchMethodError._withInvocation(this, \
+         new core._Invocation.method({name}, null, [...arguments], null)));\n",
+        wrong.join(" || ")
+    )
+}
+
 /// Covariance checks of the parameters of an instance method of a program
 /// class, as the DDC emits them (`T.as(x)` on entry): a parameter written
 /// `covariant`, one whose type mentions a type parameter of the class in a
@@ -1194,7 +1237,8 @@ pub fn covariance_checks(
 /// program reads as a value.
 ///
 /// A function or a method that JavaScript may call checks every parameter too, at the
-/// levels that check them ([`FnEmitter::checks_entry`]).
+/// levels that check them ([`FnEmitter::checks_entry`]), and so does one that `super` in a
+/// mixin reaches with a wider type ([`dartforge_types::OutlineTypes::reached_with_more`]).
 pub fn user_covariance_checks(
     e: &FnEmitter,
     fid: dartforge_elements::model::FunctionElementId,
@@ -1249,6 +1293,7 @@ pub fn user_covariance_checks(
         }
         let checked = every
             || called_by_javascript
+            || ctx.outline.reached_with_more.contains(&fid)
             || p.covariant
             || occurs_covariantly(&l.ty, &class_param_ids, true)
             || class.is_some_and(|c| overrides_covariant(ctx, c, fid, i, p));

@@ -1626,6 +1626,7 @@ pub(crate) fn function_text(
             extra_prologue.push_str(&e.entry_checks(Callable::Member(fid), ps));
         }
     }
+    extra_prologue.push_str(&crate::own_sdk::arguments_check(&e, fid, &names));
     extra_prologue.push_str(&crate::own_sdk::user_covariance_checks(&e, fid, ps));
     e.sdk_number_comparison = crate::own_sdk::modulo_number_comparison(&mut e, fid);
     let body = if let Some(body) = crate::ssa::body_text(&mut e, fid) {

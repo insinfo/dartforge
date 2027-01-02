@@ -285,6 +285,11 @@ pub struct OutlineTypes {
     /// ([`OutlineTypes::forwarder`]). Filled for the compilers, by each inference of
     /// the bodies, for the whole program.
     pub forwarders: crate::override_checks::Forwarders,
+    /// The members of the program that `super` in a mixin reaches where they take less than
+    /// what the mixin sees ([`crate::phase_mixins::reached_with_more`]): they check the
+    /// arguments of a call. Filled for the compilers, by each inference of the bodies, for
+    /// the whole program.
+    pub reached_with_more: std::collections::HashSet<FunctionElementId>,
     /// The type of each type annotation that the outline resolved (signatures,
     /// clauses, bounds, and the annotations inside them), by unit and node: the
     /// analyzer's `TypeAnnotation.type`. Those of the bodies are in
@@ -376,6 +381,7 @@ impl OutlineTypes {
         self.unfit_private_members.clear();
         self.repeated_private_names = None;
         self.forwarders.clear();
+        self.reached_with_more.clear();
         self.written_types
             .retain(|(u, _), _| (u.0 as usize) < at.units);
         self.representation_cycles
@@ -908,6 +914,7 @@ impl<'a> OutlineResolver<'a> {
             unfit_private_members: HashMap::new(),
             repeated_private_names: None,
             forwarders: HashMap::new(),
+            reached_with_more: std::collections::HashSet::new(),
             inferred_overrides: false,
             overrides_from,
             overrides_again: Default::default(),

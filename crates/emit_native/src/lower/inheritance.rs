@@ -11,6 +11,7 @@ use super::fn_builder::FnBuilder;
 use super::members::{Evaluated, full_linearization, has_body};
 use super::sdk_source::{self, AccessKind};
 use super::typed_entry::{MadeOver, covariant_parameter, narrowed_parameters};
+use crate::context::Context;
 use crate::hir::*;
 use dartforge_diagnostics::Span;
 use dartforge_elements::model::{ClassId, FunctionKind, VariableId};
@@ -51,6 +52,27 @@ pub struct SuperTarget {
     /// What the superclass checks besides the implementation, where the front end makes a
     /// member there.
     pub made_over: Option<MadeOver>,
+}
+
+/// Whether the method `fid` of the program takes the arguments `evaluated`, by their number
+/// and by their names. In a mixin, `super.m(...)` is checked against the `on` types, and the
+/// method that an application has under it may have fewer parameters: the call throws a
+/// `NoSuchMethodError`, which no `noSuchMethod` of the class sees.
+fn takes_arguments(ctx: &Context, fid: usize, evaluated: &[Evaluated]) -> bool {
+    let data = (ctx.outline.functions.get(fid)).filter(|_| super::user_function(ctx, fid));
+    let Some(data) = data else {
+        return true;
+    };
+    let of = |kind: ParameterKind| data.parameters.iter().filter(move |p| p.kind == kind);
+    let required = of(ParameterKind::Required).count();
+    let positional = required + of(ParameterKind::Optional).count();
+    let given = evaluated.iter().filter(|(name, _)| name.is_none()).count();
+    let mut names = evaluated.iter().filter_map(|(name, _)| *name);
+    (required..=positional).contains(&given)
+        && names.all(|n| of(ParameterKind::Named).any(|p| p.external_name == Some(n)))
+        && of(ParameterKind::Named)
+            .filter(|p| p.required)
+            .all(|p| (evaluated.iter()).any(|(name, _)| name.is_some() && *name == p.external_name))
 }
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
@@ -398,6 +420,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     if s.ctx.program.functions[f].kind == FunctionKind::Getter {
                         let v = s.call_direct(f, Some(this), Vec::new());
                         return s.call_function_value(v, evaluated);
+                    }
+                    if !takes_arguments(s.ctx, f, evaluated) {
+                        let name = s.ctx.symbol_name(name).to_string();
+                        return s.throw_nsm(&name);
                     }
                     if let Some((call, arguments)) = site {
                         s.arm_tuple(f, call, arguments);

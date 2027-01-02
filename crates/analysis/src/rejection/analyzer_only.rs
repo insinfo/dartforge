@@ -21,8 +21,6 @@ pub const NOT_IN_THE_CFE: &[&str] = &[
     // `covariant` in a local function, a function expression or a function
     // type; where the CFE forbids it, the parser gives another error.
     "invalid_use_of_covariant",
-    // The signature a mixin's `super.m` needs against the one it finds.
-    "mixin_application_concrete_super_invoked_member_type",
 ];
 
 /// Is `d`, found in `unit`, an error the CFE does not give there?
