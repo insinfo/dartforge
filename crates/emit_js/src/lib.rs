@@ -37,6 +37,7 @@ mod settled;
 mod ssa;
 pub mod static_slots;
 mod super_parameters;
+mod super_uses;
 pub mod type_check;
 mod typed_loops;
 mod typed_read_guards;

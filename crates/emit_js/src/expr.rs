@@ -4863,7 +4863,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 null_aware,
             } => {
                 let (tjs, tty, mut guards) = self.emit_target(*target);
-                let tty = self.index_target_ty(*target, tty, "[]");
+                let tty = self.operator_target_ty(*target, tty, "[]");
                 let (recv, recv_ty) = if *null_aware {
                     let t = self.temp();
                     guards.push(Guard {
@@ -4954,18 +4954,56 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
-    /// Type of the superclass (Object when there is no `extends`).
+    /// The type of `super`: the superclass, or the first of the types after the `on` of
+    /// a mixin (`Object` without either). The interfaces of a mixin give it nothing.
     pub fn super_ty(&self) -> Ty {
         self.class
             .and_then(|c| {
-                self.ctx
-                    .direct_supers(&self.ctx.this_ty(c))
-                    .first()
-                    .cloned()
+                match self.ctx.program.class(c).kind {
+                    ClassKind::Mixin => self.on_types(c),
+                    _ => self.ctx.direct_supers(&self.ctx.this_ty(c)),
+                }
+                .into_iter()
+                .next()
             })
             .filter(|t| matches!(t, Ty::Iface { .. }))
             .or_else(|| self.ctx.object.map(Ty::iface))
             .unwrap_or(Ty::Dynamic)
+    }
+
+    /// The types after the `on` of the mixin `c`, as it sees them: the last of its
+    /// direct supertypes.
+    fn on_types(&self, c: ClassId) -> Vec<Ty> {
+        let mut supers = self.ctx.direct_supers(&self.ctx.this_ty(c));
+        supers.split_off(supers.len() - self.ctx.outline.classes[c.0 as usize].on.len())
+    }
+
+    /// Of the types after the `on` of the mixin `c`, the one whose member `name` fits all
+    /// the others: a class that has them all implements that one (`combine` of the common
+    /// inference). `B` in `on A, B` with `A.f(int x)` and `B.f(Object? x)`.
+    fn on_type_for(&self, c: ClassId, name: &str, setter: bool) -> Option<Ty> {
+        let mut found: Vec<(Ty, Ty)> = (self.on_types(c).into_iter())
+            .filter_map(|t| {
+                let m = self.ctx.lookup_member(&t, name, setter, self.lib)?;
+                let member = self.ctx.member_ty(&m);
+                Some((t, member))
+            })
+            .collect();
+        let fits = |(_, a): &(Ty, Ty), (_, b): &(Ty, Ty)| match setter {
+            true => self.ctx.proves_subtype(b, a),
+            false => {
+                let (a, b) = Ty::with_same_params(a, b);
+                self.ctx.proves_subtype(&a, &b)
+            }
+        };
+        let best = match found.as_slice() {
+            [] => return None,
+            [_] => 0,
+            all => (all.iter())
+                .position(|a| all.iter().all(|b| fits(a, b)))
+                .unwrap_or(0),
+        };
+        Some(found.swap_remove(best).0)
     }
 
     /// The type of `super` for the member `name`: the last mixin applied to the
@@ -4993,6 +5031,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 return t;
             }
         }
+        if self.ctx.program.class(c).kind == ClassKind::Mixin {
+            return self.on_type_for(c, name, setter).unwrap_or(base);
+        }
         if self
             .ctx
             .lookup_member(&base, name, setter, self.lib)
@@ -5013,20 +5054,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         base
     }
 
-    /// The type that has the `operator` (`[]` or `[]=`) of an index over
-    /// `target`, of type `ty`: over `super`, that of [`Self::super_ty_for`].
-    fn index_target_ty(&self, target: ExprId, ty: Ty, operator: &str) -> Ty {
+    /// The type that has the `operator` (`[]`, `[]=` or a unary one) applied to
+    /// `target`, of type `ty`: on `super`, that of [`Self::super_ty_for`].
+    fn operator_target_ty(&self, target: ExprId, ty: Ty, operator: &str) -> Ty {
         if matches!(self.expr(target).kind, ExprKind::Super) {
             self.super_ty_for(operator, false)
         } else {
             ty
         }
-    }
-
-    /// `super` cannot be written here (an `async` body, a constructor):
-    /// members go through the superclass's prototype, with `this`.
-    pub fn super_by_prototype(&self) -> bool {
-        self.async_kind != AsyncKind::None || self.explicit_super
     }
 
     /// The member `super.name` resolves to is a field stored directly on the
@@ -5357,28 +5392,61 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// The prototype of the superclass, in the body of a constructor: that is a
+    /// function outside the class, without `super`. A mixin has no such body.
+    fn super_prototype(&self) -> Option<String> {
+        let c = self.class.filter(|_| self.explicit_super)?;
+        Some(format!(
+            "Object.getPrototypeOf({}.prototype)",
+            self.class_ref(c)
+        ))
+    }
+
     /// `super{access}` read with `this` as the receiver.
     pub fn super_read(&self, access: &str) -> String {
-        if self.super_by_prototype() {
-            format!(
-                "dart.global.Reflect.get({}, {}, this)",
-                self.super_ref(),
+        match self.super_prototype() {
+            Some(prototype) => format!(
+                "dart.global.Reflect.get({prototype}, {}, this)",
                 access_key(access)
-            )
-        } else {
-            format!("super{access}")
+            ),
+            None => self.m.super_uses.read(access),
         }
     }
 
-    pub fn super_ref(&self) -> String {
-        if !self.super_by_prototype() {
-            "super".to_string()
-        } else {
-            match self.class {
-                Some(c) => format!("Object.getPrototypeOf({}.prototype)", self.class_ref(c)),
-                None => "super".to_string(),
+    /// The call of the method `super{access}`.
+    pub fn super_call(&self, access: &str, arguments: &[String]) -> String {
+        match self.super_prototype() {
+            Some(prototype) => {
+                let arguments: String = arguments.iter().map(|a| format!(", {a}")).collect();
+                format!("{prototype}{access}.call(this{arguments})")
             }
+            None => self.m.super_uses.call(access, arguments),
         }
+    }
+
+    /// The call of an operator, the method `access` of `receiver`.
+    fn operator_call(&self, receiver: &str, access: &str, arguments: &[String]) -> String {
+        if receiver == "super" {
+            self.super_call(access, arguments)
+        } else {
+            format!("{receiver}{access}({})", arguments.join(", "))
+        }
+    }
+
+    /// `super{access} = {value}`, whose value is `value`.
+    fn super_write(&mut self, access: &str, value: &Js) -> Js {
+        let value = value.at(P_ASSIGN);
+        let code = match self.super_prototype() {
+            Some(prototype) => {
+                let t = self.temp();
+                format!(
+                    "({t} = {value}, dart.global.Reflect.set({prototype}, {}, {t}, this), {t})",
+                    access_key(access)
+                )
+            }
+            None => self.m.super_uses.write(access, &value),
+        };
+        Js::new(code, P_ASSIGN)
     }
 
     /// The extension and the `x` of an explicit application `Ext(x)` or
@@ -6180,7 +6248,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     };
                 }
                 (
-                    Js::prim(format!("{}{access}({})", recv.at(P_PRIMARY), idx.code)),
+                    Js::prim(self.operator_call(
+                        &recv.at(P_PRIMARY),
+                        &access,
+                        std::slice::from_ref(&idx.code),
+                    )),
                     ty,
                 )
             }
@@ -6275,6 +6347,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             UnaryOp::Neg => {
                 let (v, vty) = self.emit_expr(operand, None);
                 let vty = self.receiver_ty(operand, vty);
+                let vty = self.operator_target_ty(operand, vty, "unary-");
                 self.forced_ext = self.operator_extension(e);
                 if self.forced_ext.is_none() && self.ctx.is_num_like_nullable(&vty) {
                     let v = self.not_null(&v, &vty);
@@ -6298,7 +6371,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             _ => Ty::Dynamic,
                         };
                         let access = self.member_access(&vty, "unary-", false);
-                        let js = Js::prim(format!("{}{access}()", v.at(P_PRIMARY)));
+                        let call = self.operator_call(&v.at(P_PRIMARY), &access, &[]);
+                        let js = Js::prim(call);
                         (
                             self.operator_check(js, e, operand, &vty, "unary-", &ret),
                             ret,
@@ -6317,6 +6391,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             UnaryOp::BitNot => {
                 let (v, vty) = self.emit_expr(operand, None);
                 let vty = self.receiver_ty(operand, vty);
+                let vty = self.operator_target_ty(operand, vty, "~");
                 self.forced_ext = self.operator_extension(e);
                 if self.forced_ext.is_none() && self.ctx.is_num_like_nullable(&vty) {
                     let v = self.not_null(&v, &vty);
@@ -6343,7 +6418,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             _ => Ty::Dynamic,
                         };
                         let access = self.member_access(&vty, "~", false);
-                        let js = Js::prim(format!("{}{access}()", v.at(P_PRIMARY)));
+                        let call = self.operator_call(&v.at(P_PRIMARY), &access, &[]);
+                        let js = Js::prim(call);
                         (self.operator_check(js, e, operand, &vty, "~", &ret), ret)
                     }
                     None => self.unary_extension_call(&v, &vty, "~").unwrap_or_else(|| {
@@ -6976,11 +7052,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             let to = self.common_operand_type(right);
             let (r, _) = self.emit_expr(right, to.as_ref());
             let access = self.member_access(&sup_ty, mname, false);
-            let call = if self.super_by_prototype() {
-                format!("{}{access}.call(this, {})", self.super_ref(), r.code)
-            } else {
-                format!("super{access}({})", r.code)
-            };
+            let call = self.super_call(&access, std::slice::from_ref(&r.code));
             let ret = if is_eq {
                 self.ctx.t_bool()
             } else {
@@ -7599,27 +7671,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             Ty::Dynamic,
                         );
                     }
-                    if self.super_by_prototype() {
-                        // The setter of the superclass with `this` as the
-                        // receiver; the expression's value is the value.
-                        let t = self.temp();
-                        return (
-                            Js::new(
-                                format!(
-                                    "({t} = {}, dart.global.Reflect.set({}, {}, {t}, this), {t})",
-                                    v.at(P_ASSIGN),
-                                    self.super_ref(),
-                                    access_key(&access)
-                                ),
-                                P_ASSIGN,
-                            ),
-                            Ty::Dynamic,
-                        );
-                    }
-                    return (
-                        Js::new(format!("super{access} = {}", v.at(P_ASSIGN)), P_ASSIGN),
-                        Ty::Dynamic,
-                    );
+                    return (self.super_write(&access, v), Ty::Dynamic);
                 }
                 let (rjs, rty, mut guards) = self.emit_target(*recv);
                 let (recv_js, recv_ty) = if *null_aware {
@@ -7687,7 +7739,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 null_aware,
             } => {
                 let (rjs, rty, mut guards) = self.emit_target(*recv);
-                let rty = self.index_target_ty(*recv, rty, "[]=");
+                let rty = self.operator_target_ty(*recv, rty, "[]=");
                 let (recv_js, recv_ty) = if *null_aware {
                     let t = self.temp();
                     guards.push(Guard {
@@ -7943,7 +7995,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 )
             } else if member.is_some() {
                 let access = self.member_access(recv_ty, "[]=", false);
-                format!("{recv_js}{access}({index}, {value})")
+                self.operator_call(&recv_js, &access, &[index, value])
             } else if let Some((ext, _, subst)) = extension {
                 let e = self.ctx.program.extension(ext);
                 let lib_var = self.lib_var(e.library);
@@ -7984,7 +8036,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             format!("dart.dsend({recv_js}, '_set', [{index}, {value}])")
         } else if member.is_some() {
             let access = self.member_access(recv_ty, "[]=", false);
-            format!("{recv_js}{access}({index}, {value})")
+            self.operator_call(&recv_js, &access, &[index, value.clone()])
         } else if let Some((ext, _, subst)) = extension {
             let e = self.ctx.program.extension(ext);
             let lib_var = self.lib_var(e.library);
@@ -8459,8 +8511,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     let get = self.member_access(&sup_ty, &n, false);
                     let set = self.member_access(&sup_ty, &n, true);
                     let storage = self.super_field_storage(&sup_ty, &n, false);
-                    let by_prototype = self.super_by_prototype();
-                    let sr = self.super_ref();
                     let read = if storage {
                         format!("this{get}")
                     } else {
@@ -8476,18 +8526,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                     P_ASSIGN,
                                 );
                             }
-                            if by_prototype {
-                                let t = s.temp();
-                                return Js::new(
-                                    format!(
-                                        "({t} = {}, dart.global.Reflect.set({sr}, {}, {t}, this), {t})",
-                                        v.at(P_ASSIGN),
-                                        access_key(&set)
-                                    ),
-                                    P_ASSIGN,
-                                );
-                            }
-                            Js::new(format!("super{set} = {}", v.at(P_ASSIGN)), P_ASSIGN)
+                            s.super_write(&set, v)
                         }),
                     )
                 } else {
@@ -8538,8 +8577,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let (rjs, rty, guards) = self.emit_target(*recv);
                 self.compound_guards.extend(guards);
                 let rty = if *null_aware { rty.non_null() } else { rty };
-                let rty2 = self.index_target_ty(*recv, rty.clone(), "[]=");
-                let rty = self.index_target_ty(*recv, rty, "[]");
+                let rty2 = self.operator_target_ty(*recv, rty.clone(), "[]=");
+                let rty = self.operator_target_ty(*recv, rty, "[]");
                 let recv_js = self.compound_receiver(rjs, *null_aware);
                 let explicit = self.forced_ext;
                 let forced = explicit.or_else(|| self.compound_extension(target));

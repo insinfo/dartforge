@@ -5,6 +5,7 @@ use crate::Emitted;
 use crate::body::{AsyncKind, FnEmitter, OwnParameters, js_member_name, static_member_name};
 use crate::ctx::Ctx;
 use crate::js::{self, Js, P_ASSIGN, Writer};
+use crate::super_uses::SuperUses;
 use crate::ty::Ty;
 use dartforge_diagnostics::Diagnostic;
 use dartforge_elements::model::{
@@ -42,6 +43,8 @@ pub struct ModState {
     pub const_slots: RefCell<BTreeMap<String, u32>>,
     /// Private descriptor guards required by emitted typed-array loop versions.
     pub typed_read_guard_libraries: RefCell<BTreeSet<u32>>,
+    /// The uses of `super` of the class being emitted.
+    pub super_uses: SuperUses,
 }
 
 impl ModState {
@@ -60,6 +63,7 @@ impl ModState {
             instantiation_libraries: RefCell::new(BTreeSet::new()),
             const_slots: RefCell::new(BTreeMap::new()),
             typed_read_guard_libraries: RefCell::new(BTreeSet::new()),
+            super_uses: SuperUses::default(),
         }
     }
     pub fn use_sdk(&self, name: &str) {
@@ -493,6 +497,10 @@ fn emit_fragment(ctx: &Ctx, m: ModState, key: FragmentKey) -> Fragment {
         FragmentKey::Rest(l) => emit_library_rest(ctx, &m, LibraryId(l), &mut w),
         FragmentKey::Runtime => crate::own_sdk::emit_runtime(ctx, &m, &mut w),
     }
+    debug_assert!(
+        !crate::super_uses::has_marks(&w.out),
+        "`super` outside its class"
+    );
     Fragment::new(w.out, m)
 }
 
@@ -2713,6 +2721,17 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
 
     // JS superclass.
     let super_ref = superclass_js(ctx, m, c, w);
+    // The name that the calls of its helpers for `super` read them from. A mixin has one
+    // in `mixinOn`, and so does a class that is a mixin too, here and there. A local of the
+    // program whose name starts with `t$` ends with `$` or a number (`js::ident`,
+    // `js::renamed`), and none of these does.
+    let mixed_in = !is_mixin && ctx.is_mixed_in(c);
+    let home = match (is_mixin, mixed_in) {
+        (true, _) => "t$home".to_string(),
+        (_, true) => format!("t$home${lvar}${cname}$m"),
+        _ => cref.clone(),
+    };
+    m.super_uses.start(home.clone(), "super");
 
     // Class body.
     let mut cw = Writer {
@@ -3490,19 +3509,29 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     }
 
     // Class declaration.
+    let (text, helpers) = m.super_uses.finish(std::mem::take(&mut cw.out), "  ");
+    cw.out = text + &helpers;
+    let helpers = !helpers.is_empty();
     ext_methods.sort();
     ext_methods.dedup();
     ext_accessors.sort();
     ext_accessors.dedup();
     // Mixin with native interface members: the `defineExtension*` calls go
     // inside `mixinOn`, on the class of each application — that is the one that
-    // enters the prototype chain (`compiler.dart:1236-1248`).
-    let ext_in_mixin = is_mixin && (!ext_methods.is_empty() || !ext_accessors.is_empty());
+    // enters the prototype chain (`compiler.dart:1236-1248`). That class has a name
+    // there, which the calls of its helpers for `super` use too.
+    let ext_in_mixin =
+        is_mixin && (helpers || !ext_methods.is_empty() || !ext_accessors.is_empty());
     // The class expression's own name: a JS reserved word gets a `$`.
     let cid = js::ident(&cname);
+    // That of the class of an application, inside `mixinOn`.
+    let applied = match helpers {
+        true => home,
+        false => format!("{cid}$m"),
+    };
     let head = if ext_in_mixin {
         format!(
-            "{cref} = class {cid} extends core.Object {{{shell}}};\n{cref}[dart.mixinOn] = {cid}$mixin_super => {{\nconst {cid}$m = class {cid} extends {cid}$mixin_super {{",
+            "{cref} = class {cid} extends core.Object {{{shell}}};\n{cref}[dart.mixinOn] = {cid}$mixin_super => {{\nconst {applied} = class {cid} extends {cid}$mixin_super {{",
             shell = mixin_shell(&mixin_statics)
         )
     } else if is_mixin {
@@ -3528,6 +3557,9 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     w.line(&head);
     w.push_raw(&cw.out);
     w.line("};");
+    if mixed_in && helpers {
+        w.line(&format!("const {applied} = {cref};"));
+    }
     // A class (not a `mixin`) that some class applies as a mixin and whose
     // members use `super` (`class B { toString() => 'B(${super.toString()})'; }`
     // in a 2.19 library, `class D extends R with B`): `applyMixin` copies the
@@ -3540,7 +3572,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         && (cw.out.contains("super[") || cw.out.contains("super."))
     {
         w.line(&format!(
-            "{cref}[dart.mixinOn] = {cid}$mixin_super => {{\nconst {cid}$m = class {cid} extends {cid}$mixin_super {{"
+            "{cref}[dart.mixinOn] = {cid}$mixin_super => {{\nconst {applied} = class {cid} extends {cid}$mixin_super {{"
         ));
         w.push_raw(&cw.out);
         w.line("};");
@@ -3550,7 +3582,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         if !ext_methods.is_empty() {
             let items: Vec<String> = ext_methods.iter().map(|n| js::string_literal(n)).collect();
             w.line(&format!(
-                "dart.defineExtensionMethods({cid}$m, [{}]);",
+                "dart.defineExtensionMethods({applied}, [{}]);",
                 items.join(", ")
             ));
         }
@@ -3560,11 +3592,11 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 .map(|n| js::string_literal(n))
                 .collect();
             w.line(&format!(
-                "dart.defineExtensionAccessors({cid}$m, [{}]);",
+                "dart.defineExtensionAccessors({applied}, [{}]);",
                 items.join(", ")
             ));
         }
-        w.line(&format!("return {cid}$m;\n}};"));
+        w.line(&format!("return {applied};\n}};"));
     }
     // One call per class: `dart.lateFields(C.prototype, {finals}, {others})`,
     // with the key as a property of the object literal (`_x$1c: "_x"`, which
@@ -3629,7 +3661,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         if !ext_methods.is_empty() {
             let items: Vec<String> = ext_methods.iter().map(|n| js::string_literal(n)).collect();
             w.line(&format!(
-                "dart.defineExtensionMethods({cname}$m, [{}]);",
+                "dart.defineExtensionMethods({applied}, [{}]);",
                 items.join(", ")
             ));
         }
@@ -3639,11 +3671,11 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 .map(|n| js::string_literal(n))
                 .collect();
             w.line(&format!(
-                "dart.defineExtensionAccessors({cname}$m, [{}]);",
+                "dart.defineExtensionAccessors({applied}, [{}]);",
                 items.join(", ")
             ));
         }
-        w.line(&format!("return {cname}$m;\n}};"));
+        w.line(&format!("return {applied};\n}};"));
         ext_methods.clear();
         ext_accessors.clear();
     }
@@ -5435,11 +5467,14 @@ fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String 
         } else {
             format!("{app}$copy")
         };
-        crate::emit_line!(w, "const {copy} = class {copy} extends {base} {{}};");
         let fields_init = if own_fields.is_empty() {
+            crate::emit_line!(w, "const {copy} = class {copy} extends {base} {{}};");
             format!("if ({mref}[dart.mixinNew]) {mref}[dart.mixinNew].call(this);")
         } else {
-            crate::emit_line!(w, "dart.applyMixin({copy}, {mref});");
+            // `super` in these accessors is above the copied methods, which are in
+            // `copy`: a helper there, with a key that is not that of one of the mixin's.
+            let home = format!("t$copy${copy}$m");
+            m.super_uses.start(home.clone(), "own super");
             let mut pairs = Writer {
                 indent: 1,
                 ..Writer::default()
@@ -5456,8 +5491,22 @@ fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String 
                 &mut aliases,
             );
             debug_assert!(late.is_empty(), "a repeated mixin's late field is virtual");
+            let pairs = m.super_uses.suspend(&pairs.out);
+            let (pairs, helpers) = m.super_uses.finish(pairs, "  ");
+            let helpers = match helpers.as_str() {
+                "" => helpers,
+                _ => format!("\n{helpers}"),
+            };
+            crate::emit_line!(
+                w,
+                "const {copy} = class {copy} extends {base} {{{helpers}}};"
+            );
+            if !helpers.is_empty() {
+                crate::emit_line!(w, "const {home} = {copy};");
+            }
+            crate::emit_line!(w, "dart.applyMixin({copy}, {mref});");
             crate::emit_line!(w, "const {app} = class {app} extends {copy} {{");
-            w.push_raw(&pairs.out);
+            w.push_raw(&pairs);
             w.line("};");
             // The symbols that the mixin gives read the storages of the first
             // application.

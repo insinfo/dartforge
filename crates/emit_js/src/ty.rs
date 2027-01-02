@@ -137,6 +137,27 @@ impl Ty {
         self.subst_prop(&map)
     }
 
+    /// The types of two generic functions with as many type parameters, without them, and
+    /// with those of `a` in both. Other types stay.
+    pub fn with_same_params(a: &Ty, b: &Ty) -> (Ty, Ty) {
+        let (mut a, mut b) = (a.clone(), b.clone());
+        if let (Ty::Fn { type_params: p, .. }, Ty::Fn { type_params: q, .. }) = (&mut a, &mut b)
+            && p.len() == q.len()
+        {
+            let (p, q) = (std::mem::take(p), std::mem::take(q));
+            let same = p.into_iter().zip(q).map(|(p, q)| {
+                let param = Ty::Param {
+                    id: p.id,
+                    name: p.name,
+                    nullable: false,
+                };
+                (q.id, param)
+            });
+            b = b.subst(&same.collect());
+        }
+        (a, b)
+    }
+
     /// Substitutes type parameters using the map.
     pub fn subst(&self, map: &HashMap<u32, Ty>) -> Ty {
         if map.is_empty() {

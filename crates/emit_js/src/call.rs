@@ -99,7 +99,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     let (receiver, is_super) = if self.super_field_storage(&sup_ty, &n, false) {
                         ("this".to_string(), false)
                     } else {
-                        (self.super_ref(), true)
+                        ("super".to_string(), true)
                     };
                     let (js, ty) = self.emit_method_call(
                         &Js::prim(receiver),
@@ -279,6 +279,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         )
                     }
                 }
+            }
+            // `super(x)`: the `call` of the superclass.
+            ExprKind::Super => {
+                let sup_ty = self.super_ty_for("call", false);
+                let receiver = Js::prim("super");
+                let (js, ty) = self
+                    .emit_method_call(&receiver, &sup_ty, "call", arguments, expected, true, None);
+                (js, ty, vec![])
             }
             // `a?[0](x)`, `a?.f(x)(y)`, `a?.f!(x)`: the call is a selector of
             // the chain, which skips it (and its arguments) when `a` is null.
@@ -1221,18 +1229,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         }
                         let mut all = targs;
                         all.extend(args);
-                        if is_super && self.super_by_prototype() {
-                            return (
-                                Js::prim(format!(
-                                    "{}{access}.call(this{})",
-                                    recv.at(P_PRIMARY),
-                                    all.iter().map(|a| format!(", {a}")).collect::<String>()
-                                )),
-                                ret,
-                            );
+                        if is_super {
+                            return (Js::prim(self.super_call(&access, &all)), ret);
                         }
-                        if !is_super
-                            && all.is_empty()
+                        if all.is_empty()
                             && let Some(js) = self.empty_call(recv, recv_ty, &m)
                         {
                             return (js, ret);
@@ -1452,7 +1452,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                 return (Js::new(seq.join(", "), P_COMMA).paren(), ret);
                             }
                         }
-                        let mut getter = Js::prim(format!("{}{access}", recv.at(P_PRIMARY)));
+                        let mut getter = Js::prim(if is_super {
+                            self.super_read(&access)
+                        } else {
+                            format!("{}{access}", recv.at(P_PRIMARY))
+                        });
                         if !is_super && let Some(r) = node.and_then(|n| self.called_receiver(n)) {
                             getter = self.contravariant_read_check(
                                 getter, node, r, recv_ty, name, &member, true,
@@ -1485,14 +1489,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     } else {
                         format!(".{}", crate::body::js_member_name(name))
                     };
-                    let call = if self.super_by_prototype() {
-                        let mut with_this = vec!["this".to_string()];
-                        with_this.extend(all);
-                        format!("{}{access}.call({})", recv.code, with_this.join(", "))
-                    } else {
-                        format!("{}{access}({})", recv.code, all.join(", "))
-                    };
-                    return (Js::prim(call), Ty::Dynamic);
+                    return (Js::prim(self.super_call(&access, &all)), Ty::Dynamic);
                 }
                 self.emit_dsend(recv, name, arguments)
             }

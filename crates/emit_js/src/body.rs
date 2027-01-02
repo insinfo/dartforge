@@ -1969,6 +1969,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         body: &str,
         ret_ty: &Ty,
     ) -> String {
+        let suspended = || self.m.super_uses.suspend(body);
         let inner_ty = match ret_ty {
             Ty::Iface { args, .. } if !args.is_empty() => args[0].clone(),
             Ty::FutureOr { arg, .. } => (**arg).clone(),
@@ -2005,6 +2006,7 @@ return async._asyncStartSync(t$body, t$completer);\n}}"
                 )
             }
             AsyncKind::Async => {
+                let body = &suspended();
                 self.m.use_sdk("async");
                 let rti = self.rti(&inner_ty);
                 // Production: a state machine instead of the generator
@@ -2042,6 +2044,7 @@ return async._asyncStartSync(t$body, t$completer);\n}}"
                 )
             }
             AsyncKind::AsyncStar => {
+                let body = &suspended();
                 self.m.use_sdk("async");
                 let rti = self.rti(&inner_ty);
                 format!(
@@ -2059,6 +2062,7 @@ return async._streamOfController(t$controller);\n}}"
                 )
             }
             AsyncKind::SyncStar => {
+                let body = &suspended();
                 self.m.use_sdk("async");
                 // Production: the same state machine. The arrows keep `this`,
                 // and the body starts with a copy, for each iterator, of the
