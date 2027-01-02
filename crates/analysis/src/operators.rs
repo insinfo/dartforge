@@ -1,7 +1,8 @@
 //! The arity of `operator` methods, as in the analyzer's
 //! `ErrorVerifier._checkForWrongNumberOfParametersForOperator`, optional
 //! parameters (`_checkForOptionalParameterInOperator`) and the return type of
-//! `[]=` (`_checkForNonVoidReturnTypeForOperator`).
+//! `[]=` (`_checkForNonVoidReturnTypeForOperator`), whose `void` the caller
+//! decides (through the aliases of the program).
 
 use crate::Unit;
 use dartforge_diagnostics::Diagnostic;
@@ -12,9 +13,14 @@ use dartforge_frontend::ast::{
 use dartforge_intern::{Interner, SymbolId};
 
 /// Checks the operator members of classes, mixins, enums, extensions and extension types.
-pub fn arity(unit: Unit<'_>, names: &Interner) -> Vec<Diagnostic> {
+/// `is_void` says whether a type written in the unit is `void` (`type is
+/// VoidType`, through any chain of aliases).
+pub fn arity(
+    unit: Unit<'_>,
+    names: &Interner,
+    is_void: &dyn Fn(TypeId) -> bool,
+) -> Vec<Diagnostic> {
     let ast = unit.ast;
-    let void_aliases = void_aliases(unit);
     let mut out = Vec::new();
     for &id in &unit.unit.declarations {
         let members = match &ast.decl(id).kind {
@@ -83,11 +89,10 @@ pub fn arity(unit: Unit<'_>, names: &Interner) -> Vec<Diagnostic> {
                 }
             }
             // `_checkForNonVoidReturnTypeForOperator`: `[]=` with a written
-            // type that is not `void` (nor an alias of `void` declared in the
-            // unit).
+            // type that is not `void` (nor an alias of `void`).
             if text == "[]="
                 && let Some(t) = function.return_type
-                && !is_void(ast, &void_aliases, t)
+                && !is_void(t)
             {
                 out.push(Diagnostic::with_code(
                     c::NON_VOID_RETURN_FOR_OPERATOR,
@@ -100,26 +105,35 @@ pub fn arity(unit: Unit<'_>, names: &Interner) -> Vec<Diagnostic> {
     out
 }
 
-/// The unit's `typedef`s that are aliases of `void`.
-fn void_aliases(unit: Unit<'_>) -> Vec<SymbolId> {
+/// `type is VoidType` by the written form alone, for a unit read without its
+/// program (the editor's syntactic pass): `void`, or an alias of it declared
+/// in the unit, through a chain of such aliases as long as the unit declares
+/// it.
+pub fn local_void<'a>(unit: Unit<'a>) -> impl Fn(TypeId) -> bool + 'a {
     let ast = unit.ast;
-    unit.unit
-        .declarations
-        .iter()
-        .filter_map(|&id| match &ast.decl(id).kind {
-            DeclKind::Typedef(d) => match d.kind {
-                TypedefKind::Alias(t) if matches!(ast.ty(t).kind, TypeKind::Void) => {
-                    Some(d.name.sym)
-                }
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect()
+    // The unit's aliases of `void`, to a fixpoint: a round that changes
+    // something adds an alias whose body is `void` or an alias already found,
+    // and none is taken out, so the rounds are at most the unit's typedefs.
+    let mut aliases: Vec<SymbolId> = Vec::new();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &id in &unit.unit.declarations {
+            if let DeclKind::Typedef(d) = &ast.decl(id).kind
+                && let TypedefKind::Alias(t) = d.kind
+                && !aliases.contains(&d.name.sym)
+                && written_void(ast, &aliases, t)
+            {
+                aliases.push(d.name.sym);
+                changed = true;
+            }
+        }
+    }
+    move |t| written_void(ast, &aliases, t)
 }
 
-/// `type is VoidType` by the written form: `void` or a local alias of it.
-fn is_void(ast: &Ast, aliases: &[SymbolId], t: TypeId) -> bool {
+/// `void`, or one of `aliases` written without arguments or prefix.
+fn written_void(ast: &Ast, aliases: &[SymbolId], t: TypeId) -> bool {
     match &ast.ty(t).kind {
         TypeKind::Void => true,
         TypeKind::Named { name, args } => {
@@ -167,14 +181,12 @@ mod tests {
         ] {
             let mut names = Interner::new();
             let parsed = parse(source, &mut names);
-            let found = arity(
-                Unit {
-                    ast: &parsed.ast,
-                    unit: &parsed.unit,
-                    source,
-                },
-                &names,
-            );
+            let unit = Unit {
+                ast: &parsed.ast,
+                unit: &parsed.unit,
+                source,
+            };
+            let found = arity(unit, &names, &local_void(unit));
             let start = source.find(&format!("operator {operator}")).unwrap() + "operator ".len();
             assert!(
                 found.iter().any(|d| d.code == Some(code)
@@ -192,14 +204,12 @@ mod tests {
             "class A { operator -() => this; operator -(a) => this; operator -(a, b) => this; }";
         let mut names = Interner::new();
         let parsed = parse(source, &mut names);
-        let found = arity(
-            Unit {
-                ast: &parsed.ast,
-                unit: &parsed.unit,
-                source,
-            },
-            &names,
-        );
+        let unit = Unit {
+            ast: &parsed.ast,
+            unit: &parsed.unit,
+            source,
+        };
+        let found = arity(unit, &names, &local_void(unit));
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(
             found[0].code,
@@ -218,14 +228,12 @@ mod tests {
         let source = "typedef V = void;\nclass A {\n  operator ==([dynamic a]) => true;\n  operator <({a = 1}) => true;\n  operator >({required a}) => true;\n  operator +([a, b]) => 0;\n  int operator []=(a, b) => 0;\n  V operator []=(a, b) {}\n}";
         let mut names = Interner::new();
         let parsed = parse(source, &mut names);
-        let found = arity(
-            Unit {
-                ast: &parsed.ast,
-                unit: &parsed.unit,
-                source,
-            },
-            &names,
-        );
+        let unit = Unit {
+            ast: &parsed.ast,
+            unit: &parsed.unit,
+            source,
+        };
+        let found = arity(unit, &names, &local_void(unit));
         let v: Vec<(&str, &str)> = found
             .iter()
             .map(|d| {
@@ -244,5 +252,21 @@ mod tests {
                 ("non_void_return_for_operator", "int"),
             ]
         );
+    }
+
+    /// The editor's syntactic pass follows a chain of aliases of `void`
+    /// declared in the unit, in any order (FE111).
+    #[test]
+    fn index_return_through_a_chain_of_local_aliases() {
+        let source = "typedef V2 = V1;\ntypedef V1 = V0;\ntypedef V0 = void;\nclass A {\n  V2 operator []=(a, b) {}\n}";
+        let mut names = Interner::new();
+        let parsed = parse(source, &mut names);
+        let unit = Unit {
+            ast: &parsed.ast,
+            unit: &parsed.unit,
+            source,
+        };
+        let found = arity(unit, &names, &local_void(unit));
+        assert!(found.is_empty(), "{found:?}");
     }
 }

@@ -710,7 +710,10 @@ fn library_errors(
                     .features
                     .has(dartforge_frontend::features::Feature::Macros),
         ));
-        here.extend(crate::operators::arity(*u, interner));
+        let unit = ids[i];
+        here.extend(crate::operators::arity(*u, interner, &|t| {
+            crate::members::is_void_annotation(program, unit, u.ast, t)
+        }));
         found.extend(here.into_iter().map(|d| (ids[i], d)));
     }
     found.extend(crate::imports::deferred_extensions(program, lib));

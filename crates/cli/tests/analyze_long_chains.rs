@@ -1,0 +1,265 @@
+//! Long chains in valid programs (FE111): named mixin applications, aliases of
+//! `void` and bounds of type parameters, each longer than the fixed depth it
+//! used to have. `analyze` reports what `dart analyze` 3.6.2 and 3.14.5 report
+//! on the same programs: nothing, except the nullable iterator of the chain
+//! bounded by `dynamic`, which both report.
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+/// A reduced `dart:core`: the classes the programs name.
+const CORE: &str = "library dart.core;
+class Object {
+  const Object();
+  bool operator ==(Object other) => true;
+  external int get hashCode;
+}
+class Null {}
+class bool {}
+abstract class num {}
+abstract class int extends num {}
+abstract class double extends num {}
+abstract class String {}
+abstract class Function {}
+abstract class Iterable<E> {
+  int get length;
+}
+abstract class List<E> implements Iterable<E> {}
+";
+
+struct Fixture {
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new(files: &[(&str, String)]) -> Self {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/analyze-long-chains-tests")
+            .join(format!(
+                "{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+        std::fs::create_dir_all(root.join("sdk/lib/core")).unwrap();
+        std::fs::write(
+            root.join("sdk/lib/libraries.json"),
+            r#"{"dartdevc":{"libraries":{"core":{"uri":"core/core.dart","patches":[]}}}}"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("sdk/lib/core/core.dart"), CORE).unwrap();
+        std::fs::write(
+            root.join("pubspec.yaml"),
+            "name: chains_fixture\nenvironment:\n  sdk: ^3.6.0\n",
+        )
+        .unwrap();
+        for (name, text) in files {
+            std::fs::write(root.join(name), text).unwrap();
+        }
+        Self { root }
+    }
+
+    fn analyze(&self, all: bool) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dartforge"));
+        command
+            .args(["analyze", "--format=json", "--sdk-path"])
+            .arg(self.root.join("sdk"));
+        if all {
+            command.arg("--all");
+        }
+        command
+            .arg(self.root.join("main.dart"))
+            .env("TMPDIR", &self.root)
+            .output()
+            .unwrap()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// The codes of the report, sorted.
+fn codes(output: &Output) -> Vec<String> {
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut codes: Vec<String> = report["diagnostics"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no diagnostics: {report}"))
+        .iter()
+        .map(|d| d["code"].as_str().unwrap_or("").to_string())
+        .collect();
+    codes.sort();
+    codes
+}
+
+/// `mixin M {}` and the named applications `A1` to `An`, each over the one
+/// before it, from `A0`.
+fn applications(n: usize) -> String {
+    let mut text = String::from("mixin M {}\n");
+    for i in 1..=n {
+        text.push_str(&format!("class A{i} = A{} with M;\n", i - 1));
+    }
+    text
+}
+
+/// The type parameters `X0 extends first` to `X(n-1)`, each bounded by the
+/// one before it.
+fn bounds(first: &str, n: usize) -> String {
+    let mut text = format!("X0 extends {first}");
+    for i in 1..n {
+        text.push_str(&format!(", X{i} extends X{}", i - 1));
+    }
+    text
+}
+
+/// `typedef V0 = void;` and the aliases `V1` to `Vn`, each of the one before.
+fn void_aliases(n: usize) -> String {
+    let mut text = String::from("typedef V0 = void;\n");
+    for i in 1..=n {
+        text.push_str(&format!("typedef V{i} = V{};\n", i - 1));
+    }
+    text
+}
+
+#[test]
+fn long_chains_in_valid_programs_give_no_false_error() {
+    let cases: Vec<(&str, Vec<(&str, String)>, i32, Vec<&str>)> = vec![
+        (
+            "70 named mixin applications to the constructor",
+            vec![(
+                "main.dart",
+                format!(
+                    "class A0 {{ final int v; A0(this.v); }}\n{}void main() {{ A70(7); }}\n",
+                    applications(70)
+                ),
+            )],
+            0,
+            vec![],
+        ),
+        (
+            "implicit constructor over 17 named applications",
+            vec![(
+                "main.dart",
+                format!(
+                    "class A0 {{}}\n{}class C extends A17 {{}}\nvoid main() {{ C(); }}\n",
+                    applications(17)
+                ),
+            )],
+            0,
+            vec![],
+        ),
+        (
+            "super parameter over 17 named applications",
+            vec![(
+                "main.dart",
+                format!(
+                    "class A0 {{ final int x; A0(this.x); }}\n{}class C extends A17 {{ C(super.x); }}\nvoid main() {{ C(4); }}\n",
+                    applications(17)
+                ),
+            )],
+            0,
+            vec![],
+        ),
+        (
+            "setter typed by 11 aliases of void",
+            vec![(
+                "main.dart",
+                format!(
+                    "{}class K {{ V11 set value(int v) {{}} }}\nvoid main() {{ K().value = 3; }}\n",
+                    void_aliases(11)
+                ),
+            )],
+            0,
+            vec![],
+        ),
+        (
+            "operator typed by two aliases of void",
+            vec![(
+                "main.dart",
+                format!(
+                    "{}class K {{ V1 operator []=(int i, int v) {{}} }}\nvoid main() {{ K()[0] = 1; }}\n",
+                    void_aliases(1)
+                ),
+            )],
+            0,
+            vec![],
+        ),
+        (
+            "operator typed by an imported alias of void",
+            vec![
+                ("a.dart", "typedef V = void;\n".to_string()),
+                (
+                    "main.dart",
+                    "import 'a.dart';\nclass K { V operator []=(int i, int v) {} }\nvoid main() { K()[0] = 1; }\n"
+                        .to_string(),
+                ),
+            ],
+            0,
+            vec![],
+        ),
+        (
+            "pattern for-in over 17 bounds",
+            vec![(
+                "main.dart",
+                format!(
+                    "void f<{}>(X16 x) {{ for (var (a) in x) {{ a; }} }}\nvoid main() {{}}\n",
+                    bounds("List<int>", 17)
+                ),
+            )],
+            0,
+            vec![],
+        ),
+        (
+            "for-in over 18 bounds to dynamic",
+            vec![(
+                "main.dart",
+                format!(
+                    "void f<{}>(X17 x) {{ for (var a in x) {{ a; }} }}\nvoid main() {{}}\n",
+                    bounds("dynamic", 18)
+                ),
+            )],
+            3,
+            vec!["unchecked_use_of_nullable_value"],
+        ),
+        (
+            "member over 18 bounds to dynamic",
+            vec![(
+                "main.dart",
+                format!(
+                    "Object? f<{}>(X17 x) => x.length;\nvoid main() {{}}\n",
+                    bounds("dynamic", 18)
+                ),
+            )],
+            0,
+            vec![],
+        ),
+        (
+            "implicit call over 17 bounds to an extension type",
+            vec![(
+                "main.dart",
+                format!(
+                    "extension type E(int _) {{ int call() => 1; }}\nint f<{}>(X16 x) => x();\nvoid main() {{}}\n",
+                    bounds("E", 17)
+                ),
+            )],
+            0,
+            vec![],
+        ),
+    ];
+    for (name, files, exit, want) in cases {
+        let f = Fixture::new(&files);
+        for all in [false, true] {
+            let output = f.analyze(all);
+            assert_eq!(codes(&output), want, "{name}, all={all}");
+            assert_eq!(output.status.code(), Some(exit), "{name}, all={all}");
+        }
+    }
+}

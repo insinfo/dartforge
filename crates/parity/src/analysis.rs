@@ -2645,9 +2645,11 @@ impl Engine {
                 ));
                 found.extend(with_phase(
                     phase::ERROR_VERIFIER,
-                    dartforge_analysis::operators::arity(*u, interner)
-                        .into_iter()
-                        .map(|d| (i, d)),
+                    dartforge_analysis::operators::arity(*u, interner, &|t| {
+                        dartforge_analysis::members::is_void_annotation(program, ids[i], u.ast, t)
+                    })
+                    .into_iter()
+                    .map(|d| (i, d)),
                 ));
             }
             // Unused privates: the `UnusedLocalElementsVerifier` runs on every

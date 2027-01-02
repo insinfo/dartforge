@@ -216,11 +216,13 @@ impl<'a> BodyInferrer<'a> {
                 param,
                 bound,
                 nullable,
-            } => self.derived_future_type(bound, 0).or_else(|| {
-                let x = self.table.intern(Type::TypeParameter { param, nullable });
-                self.derived_future_type(x, 0)
-            }),
-            _ => self.derived_future_type(t, 0),
+            } => self
+                .derived_future_type(bound, &mut Vec::new())
+                .or_else(|| {
+                    let x = self.table.intern(Type::TypeParameter { param, nullable });
+                    self.derived_future_type(x, &mut Vec::new())
+                }),
+            _ => self.derived_future_type(t, &mut Vec::new()),
         };
         let (arg, nullable) = match f.map(|f| self.table.get(f)) {
             Some(Type::FutureOr { arg, nullable }) => (*arg, *nullable),
@@ -280,15 +282,18 @@ impl<'a> BodyInferrer<'a> {
     /// `FutureOr<U>` itself, the one of the bound for a type variable, and `F?` for
     /// `S?` when `S` derives `F` — also in the bounds: `X extends Y?` with `Y extends
     /// Future<int>` derives `Future<int>?`. Chains of bounds are as long as the
-    /// program declares them; the limit only stops the cyclic ones, which are errors.
-    fn derived_future_type(&mut self, t: TypeId, depth: u32) -> Option<TypeId> {
-        if depth > 1000 {
-            return None;
-        }
+    /// program declares them: `seen` holds the type parameters already passed,
+    /// and one passed again is a circular bound (an error that stays in the
+    /// model), which derives nothing. Between two parameters the steps only
+    /// take off a `?` or go to an intersection's bound, interned before it.
+    fn derived_future_type(&mut self, t: TypeId, seen: &mut Vec<TypeParamId>) -> Option<TypeId> {
         let ty = self.table.get(t).clone();
         if ty.is_declared_nullable() {
             let s = self.non_null(t);
-            let f = self.derived_future_type(s, depth + 1)?;
+            if s == t {
+                return None;
+            }
+            let f = self.derived_future_type(s, seen)?;
             return Some(self.nullable(f));
         }
         match ty {
@@ -299,10 +304,14 @@ impl<'a> BodyInferrer<'a> {
                 Some(self.future(arg))
             }
             Type::TypeParameter { param, .. } if param != self.core.unknown_param => {
+                if seen.contains(&param) {
+                    return None;
+                }
+                seen.push(param);
                 let bound = self.table.param(param).bound;
-                self.derived_future_type(bound, depth + 1)
+                self.derived_future_type(bound, seen)
             }
-            Type::Intersection { bound, .. } => self.derived_future_type(bound, depth + 1),
+            Type::Intersection { bound, .. } => self.derived_future_type(bound, seen),
             _ => None,
         }
     }

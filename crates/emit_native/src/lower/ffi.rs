@@ -1771,14 +1771,16 @@ impl NativeTypes {
 }
 
 /// The native signature of the function type `t` written in an annotation
-/// (following `typedef`s, including from another unit).
+/// (following `typedef`s, including from another unit, through a chain as long
+/// as the program declares it). `seen` holds the indexes of the `typedef`s
+/// already passed: one passed again is a circular alias, an error.
 fn annotation_signature(
     ctx: &Context,
     types: &NativeTypes,
     ast: &ast::Ast,
     t: ast::TypeId,
     lib: dartforge_elements::model::LibraryId,
-    depth: usize,
+    seen: &mut Vec<usize>,
 ) -> Result<NativeSignature, String> {
     let from_params = |ast: &ast::Ast,
                        lib,
@@ -1812,30 +1814,35 @@ fn annotation_signature(
             parameters,
             ..
         } => from_params(ast, lib, *return_type, parameters),
-        ast::TypeKind::Named { name, .. } if depth < 8 => {
+        ast::TypeKind::Named { name, .. } => {
             let name_str = ctx
                 .interner
                 .resolve(name.last().ok_or("type without a name")?.sym);
             // The `typedef` with that name, preferably from the same library.
-            let mut candidates: Vec<&dartforge_elements::model::TypedefElement> = ctx
+            let mut candidates: Vec<(usize, &dartforge_elements::model::TypedefElement)> = ctx
                 .program
                 .typedefs
                 .iter()
-                .filter(|td| ctx.symbol_name(td.name) == name_str)
+                .enumerate()
+                .filter(|(_, td)| ctx.symbol_name(td.name) == name_str)
                 .collect();
-            candidates.sort_by_key(|td| td.library != lib);
-            let Some(td) = candidates.first() else {
+            candidates.sort_by_key(|(_, td)| td.library != lib);
+            let Some(&(index, td)) = candidates.first() else {
                 return Err(
                     "@Native variable (pointer to native data) is not supported yet".to_string(),
                 );
             };
+            if seen.contains(&index) {
+                return Err("unexpected native signature in @Native".to_string());
+            }
+            seen.push(index);
             let u = ctx.program.unit(td.decl.unit);
             let ast::DeclKind::Typedef(decl) = &u.ast.decls[td.decl.decl.0 as usize].kind else {
                 return Err(format!("`{name_str}` is not a typedef"));
             };
             match &decl.kind {
                 ast::TypedefKind::Alias(target) => {
-                    annotation_signature(ctx, types, &u.ast, *target, td.library, depth + 1)
+                    annotation_signature(ctx, types, &u.ast, *target, td.library, seen)
                 }
                 ast::TypedefKind::Legacy {
                     return_type,
@@ -1870,7 +1877,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             ));
         };
         let lib = self.ctx.program.functions[fid].library;
-        let signature = annotation_signature(self.ctx, &types, ast, nf, lib, 0);
+        let signature = annotation_signature(self.ctx, &types, ast, nf, lib, &mut Vec::new());
         let signature = match signature {
             Ok(x) => x,
             Err(m) => return Some(self.unsupported(&m, span)),

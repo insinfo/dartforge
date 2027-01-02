@@ -879,10 +879,12 @@ impl Program {
 
     /// The class whose constructors `class` has: itself, or, through a chain
     /// of mixin applications (`class E = A with M;`, `class F = E with N;`),
-    /// the superclass that is not an application.
+    /// the superclass that is not an application. Each step goes to another
+    /// class, so a chain without a cycle ends within the number of classes;
+    /// a circular one (an error that stays in the model) gives `None`.
     pub fn constructors_class(&self, class: ClassId) -> Option<ClassId> {
         let mut c = class;
-        for _ in 0..64 {
+        for _ in 0..=self.classes.len() {
             let k = self.class(c);
             if k.kind != ClassKind::MixinApplication || !k.constructors.is_empty() {
                 return Some(c);

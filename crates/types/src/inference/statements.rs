@@ -1822,14 +1822,19 @@ fn for_in_invalid_type(
         if inf.is_dynamic(t) || inf.table.is_invalid(t) || inf.the_is_unknown(t) {
             return false;
         }
+        // Through the chain of bounds, as long as the program declares it: a
+        // parameter already passed is a circular bound (an error that stays in
+        // the model), and ends the walk where it is.
         let mut b = t;
-        for _ in 0..16 {
+        let mut seen = Vec::new();
+        loop {
             match inf.table.get(b) {
                 Type::TypeParameter { param, .. } => {
                     let l = inf.table.param(*param).bound;
-                    if l == b {
+                    if l == b || seen.contains(param) {
                         break;
                     }
+                    seen.push(*param);
                     b = l;
                 }
                 Type::Intersection { bound, .. } => b = *bound,
@@ -1860,18 +1865,21 @@ fn for_in_invalid_type(
         // variable; the CFE refuses it.
         return inf.table.for_compile;
     }
-    // `resolveToBound`.
+    // `resolveToBound`, through the whole chain of bounds (a parameter already
+    // passed is a circular bound, an error, and ends the walk).
     let mut base = t;
-    for _ in 0..16 {
+    let mut seen = Vec::new();
+    loop {
         match inf.table.get(base) {
             Type::TypeParameter {
                 param,
                 nullable: false,
             } => {
                 let b = inf.table.param(*param).bound;
-                if b == base {
+                if b == base || seen.contains(param) {
                     break;
                 }
+                seen.push(*param);
                 base = b;
             }
             Type::Intersection { bound, .. } => base = *bound,

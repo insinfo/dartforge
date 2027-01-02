@@ -820,12 +820,13 @@ fn build_exported(program: &mut Program, interner: &Interner, libraries: &[usize
             }
         }
     }
-    // Iterates transitive reexports until reaching a fixpoint
+    // Iterates transitive reexports until reaching a fixpoint, as many rounds
+    // as the chains of exports need: a round that changes something fills a
+    // getter or setter slot that was empty, and no slot is emptied again, so
+    // the rounds are at most the slots there are to fill.
     let mut changed = true;
-    let mut iterations = 0;
-    while changed && iterations < 500 {
+    while changed {
         changed = false;
-        iterations += 1;
         for &lib_idx in libraries {
             if program.libraries[lib_idx].exports.is_empty() {
                 continue;

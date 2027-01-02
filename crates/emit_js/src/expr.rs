@@ -9038,7 +9038,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             nullable: false,
         };
         let own = current.clone();
-        for _ in 0..64 {
+        // Up the same chain of applications as `constructor_or_forwarded`:
+        // each step goes to another class, at most the number of classes.
+        for _ in 0..=self.ctx.program.classes.len() {
             let Ty::Iface { class: c, args, .. } = &current else {
                 return None;
             };

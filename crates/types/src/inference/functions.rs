@@ -1925,9 +1925,12 @@ fn super_constructor(
         }
         key = inf.sym.empty?;
     }
+    // Through the mixin applications to the class that declares constructors:
+    // each step goes to another class, so a hierarchy without a cycle ends
+    // within the number of classes (a circular one is an error).
     let mut current = s;
     let mut passed_on = false;
-    for _ in 0..16 {
+    for _ in 0..=inf.program.classes.len() {
         let ce = inf.program.class(current);
         if ce.kind == ClassKind::MixinApplication {
             current = ce.supertype_class?;

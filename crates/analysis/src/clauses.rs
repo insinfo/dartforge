@@ -750,7 +750,9 @@ fn evaluate(l: &Reader<'_>, lib: LibraryId, id: ClassId) -> Option<GateResult> {
 
 /// The unnamed constructor a class offers a subclass: `Ok(f)` declared,
 /// `Err(())` the synthetic one without parameters; in a mixin application, the
-/// generative one forwarded from the base.
+/// generative one forwarded from the base. Each application steps to another
+/// class, so the walk ends within the number of classes when the hierarchy has
+/// no cycle (a circular one, already an error, gives `None`).
 fn superclass_unnamed_constructor(
     l: &Reader<'_>,
     s: ClassId,
@@ -758,7 +760,7 @@ fn superclass_unnamed_constructor(
     let empty = l.names.lookup("");
     let mut current = s;
     let mut forwarded = false;
-    for _ in 0..16 {
+    for _ in 0..=l.program.classes.len() {
         let ce = l.program.class(current);
         if ce.kind == ClassKind::MixinApplication {
             current = ce.supertype_class?;

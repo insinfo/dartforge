@@ -1079,7 +1079,11 @@ impl Analyzer for SyntacticAnalyzer {
                 unit, &names, wildcard, skipped,
             ))
             .chain(dartforge_analysis::externals::initializers(unit))
-            .chain(dartforge_analysis::operators::arity(unit, &names));
+            .chain(dartforge_analysis::operators::arity(
+                unit,
+                &names,
+                &dartforge_analysis::operators::local_void(unit),
+            ));
         // `// ignore:` as in `dartforge analyze` (the same filter).
         let ignored = dartforge_parity::filters::IgnoreComments::from_text(text);
         let lines = dartforge_parity::json::LineIndex::new(text);

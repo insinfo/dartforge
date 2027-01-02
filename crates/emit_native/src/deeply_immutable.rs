@@ -101,18 +101,23 @@ impl Validator<'_> {
             .any(|(uri, classes)| *uri == library.uri && classes.contains(&name))
     }
 
-    /// Nullability does not matter, and a type variable is its bound.
+    /// Nullability does not matter, and a type variable is its bound, through
+    /// the whole chain of bounds: a parameter already passed is a circular
+    /// bound, which the front end has refused already.
     fn is_immutable_type(&self, ty: TypeId) -> bool {
         let mut ty = ty;
-        for _ in 0..64 {
+        let mut seen = Vec::new();
+        loop {
             match self.table.get(ty) {
                 Type::Null => return true,
                 Type::Interface { class, .. } => return self.is_marked(*class),
-                Type::TypeParameter { param, .. } => ty = self.table.param(*param).bound,
+                Type::TypeParameter { param, .. } if !seen.contains(param) => {
+                    seen.push(*param);
+                    ty = self.table.param(*param).bound;
+                }
                 _ => return false,
             }
         }
-        false
     }
 
     fn element(&self, unit: UnitId, name: &[Name]) -> Option<Element> {

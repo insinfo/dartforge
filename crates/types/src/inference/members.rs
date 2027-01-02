@@ -575,14 +575,18 @@ impl<'a> BodyInferrer<'a> {
             self.table.get(recv),
             Type::TypeParameter { .. } | Type::Intersection { .. }
         ) {
+            // The whole chain of bounds: a parameter already passed is a
+            // circular bound (an error) and ends the walk.
             let mut b = recv;
-            for _ in 0..16 {
+            let mut seen = Vec::new();
+            loop {
                 match self.table.get(b) {
                     Type::TypeParameter { param, .. } => {
                         let l = self.table.param(*param).bound;
-                        if l == b {
+                        if l == b || seen.contains(param) {
                             break;
                         }
+                        seen.push(*param);
                         b = l;
                     }
                     Type::Intersection { bound, .. } => b = *bound,
@@ -680,13 +684,15 @@ impl<'a> BodyInferrer<'a> {
         // a type parameter whose (resolved) bound is `dynamic` or invalid.
         {
             let mut b = recv;
-            for _ in 0..16 {
+            let mut seen = Vec::new();
+            loop {
                 match self.table.get(b) {
                     Type::TypeParameter { param, .. } => {
                         let l = self.table.param(*param).bound;
-                        if l == b {
+                        if l == b || seen.contains(param) {
                             break;
                         }
+                        seen.push(*param);
                         b = l;
                     }
                     Type::Intersection { bound, .. } => b = *bound,
@@ -716,15 +722,24 @@ impl<'a> BodyInferrer<'a> {
     /// `t` is a type parameter without a written `?` whose (resolved) bound is an
     /// extension type without one: potentially nullable for the type system
     /// (the extension type is not a subtype of `Object`), but usable without a
-    /// null check in an implicit call, and everywhere for the CFE.
+    /// null check in an implicit call, and everywhere for the CFE. The chain of
+    /// bounds is followed as long as the program declares it; a parameter
+    /// already passed is a circular bound (an error): not bounded.
     pub(crate) fn bounded_by_extension_type(&self, t: TypeId) -> bool {
         let mut b = t;
-        for _ in 0..16 {
+        let mut seen = Vec::new();
+        loop {
             match self.table.get(b) {
                 Type::TypeParameter {
                     param,
                     nullable: false,
-                } => b = self.table.param(*param).bound,
+                } => {
+                    if seen.contains(param) {
+                        return false;
+                    }
+                    seen.push(*param);
+                    b = self.table.param(*param).bound;
+                }
                 Type::Intersection { bound, .. } => b = *bound,
                 Type::ExtensionType {
                     nullable: false, ..
@@ -732,7 +747,6 @@ impl<'a> BodyInferrer<'a> {
                 _ => return false,
             }
         }
-        false
     }
 
     /// Arguments of extension `e` for the receiver, if it applies.

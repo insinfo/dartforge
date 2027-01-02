@@ -239,6 +239,56 @@ fn test_cyclic_reexports() {
     assert!(lib_b.exported.contains_key(&sym_b));
 }
 
+/// Chains of reexports longer than any fixed number of rounds (FE111): 600
+/// libraries in a chain the loader finds from its head, and 600 that the
+/// importer lists from the tail, so that whatever the order of the rounds one
+/// chain brings its name one library per round.
+#[test]
+fn test_long_reexport_chains() {
+    let tmp = tempdir().unwrap();
+    let sdk = empty_sdk(tmp.path());
+    let mut interner = Interner::new();
+
+    let proj_dir = tmp.path().join("proj");
+    fs::create_dir_all(&proj_dir).unwrap();
+    const N: usize = 600;
+    for i in 0..N {
+        fs::write(
+            proj_dir.join(format!("a{i}.dart")),
+            format!("export 'a{}.dart';\n", i + 1),
+        )
+        .unwrap();
+        fs::write(
+            proj_dir.join(format!("b{i}.dart")),
+            format!("export 'b{}.dart';\n", i + 1),
+        )
+        .unwrap();
+    }
+    fs::write(proj_dir.join(format!("a{N}.dart")), "int fromA() => 1;\n").unwrap();
+    fs::write(proj_dir.join(format!("b{N}.dart")), "int fromB() => 2;\n").unwrap();
+    let mut main = String::from("import 'a0.dart';\n");
+    for i in (0..=N).rev() {
+        main.push_str(&format!("import 'b{i}.dart';\n"));
+    }
+    main.push_str("void main() {}\n");
+    let main_dart = proj_dir.join("main.dart");
+    fs::write(&main_dart, main).unwrap();
+
+    let prog = load(&main_dart, &sdk, None, &mut interner).expect("loads the chains");
+    let lib = |name: &str| {
+        prog.libraries
+            .iter()
+            .find(|l| l.uri.ends_with(&format!("/{name}")))
+            .unwrap()
+    };
+    let from_a = interner.intern("fromA");
+    let from_b = interner.intern("fromB");
+    assert!(lib("a0.dart").exported.contains_key(&from_a));
+    assert!(lib("b0.dart").exported.contains_key(&from_b));
+    assert!(lib("main.dart").scope.contains_key(&from_a));
+    assert!(lib("main.dart").scope.contains_key(&from_b));
+}
+
 #[test]
 fn test_local_shadowing() {
     let tmp = tempdir().unwrap();

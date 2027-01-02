@@ -414,8 +414,6 @@ pub struct BodyInferrer<'a> {
     visited_initializer: Vec<bool>,
     extensions: HashMap<u32, Rc<[ExtensionId]>>,
     pub(crate) sym: Symbols,
-    /// Depth of nested top-level inferences (stack protection).
-    top_depth: u32,
     /// Auxiliary parameters (E, K, V) for collection literal inference.
     pub(crate) collection_params_cache: Option<[crate::table::TypeParamId; 3]>,
     /// New parameters, per class, for constructor inference.
@@ -723,7 +721,6 @@ impl<'a> BodyInferrer<'a> {
             visited_initializer: vec![false; nvars],
             extensions: HashMap::new(),
             sym: Symbols::new(interner),
-            top_depth: 0,
             collection_params_cache: None,
             constructor_params: HashMap::new(),
             promotion_by_library: HashMap::new(),
@@ -1036,7 +1033,12 @@ impl<'a> BodyInferrer<'a> {
     }
 
     /// Type of a top-level variable or field, inferring the initializer on
-    /// demand when the type was omitted.
+    /// demand when the type was omitted. A variable read by the initializer
+    /// is inferred first, in a nested call, as deep as the program's chain of
+    /// such variables: a cycle stops at [`VarState::InProgress`], and the
+    /// nesting runs on the compiler's deep stack (measured at most 12 KiB per
+    /// variable: at least 5,000 fit in 64 MiB, the 32-bit stack, and 85,000 in
+    /// 1 GiB).
     pub(crate) fn variable_type(&mut self, vid: VariableId) -> TypeId {
         let d = &self.outline.variables[vid.0 as usize];
         if let Some(t) = d.declared_type {
@@ -1051,11 +1053,7 @@ impl<'a> BodyInferrer<'a> {
             }
             VarState::Pending => {}
         }
-        if self.top_depth > 200 {
-            return self.core.dynamic_;
-        }
         self.vars_state[vid.0 as usize] = VarState::InProgress;
-        self.top_depth += 1;
         let diags_before = self.diagnostics.len();
         let saved_unit = self.current_unit;
         self.variable_stack.push(vid);
@@ -1076,7 +1074,6 @@ impl<'a> BodyInferrer<'a> {
             self.diagnostics.truncate(diags_before);
             self.warning_units.truncate(diags_before);
         }
-        self.top_depth -= 1;
         self.outline.variables[vid.0 as usize].inferred = Some(t);
         self.vars_state[vid.0 as usize] = VarState::Ready;
         self.visited_initializer[vid.0 as usize] = true;

@@ -40,6 +40,51 @@ struct Ctx<'a> {
     super_in_primary: bool,
 }
 
+/// `type is VoidType` for a written annotation in unit `u`: `void`, or an
+/// alias (`typedef V = void;`, declared here or imported) that expands to it,
+/// through a chain of aliases as long as the program declares it. Each step
+/// goes to another alias; one already passed is a circular alias (an error
+/// that stays in the model), which is not `void`.
+pub fn is_void_annotation(program: &Program, u: UnitId, ast_: &ast::Ast, t: ast::TypeId) -> bool {
+    let (mut u, mut ast_, mut t) = (u, ast_, t);
+    let mut seen = Vec::new();
+    loop {
+        let (name, args) = match &ast_.ty(t).kind {
+            TypeKind::Void => return true,
+            TypeKind::Named { name, args } => (name, args),
+            _ => return false,
+        };
+        if !args.is_empty() {
+            return false;
+        }
+        let b = match &name[..] {
+            [n] => program.lookup_in_unit(u, n.sym),
+            [p, n] => program.lookup_prefixed_in_unit(u, p.sym, n.sym),
+            _ => None,
+        };
+        let Some(Element::Typedef(tid)) = b.and_then(|b| b.getter) else {
+            return false;
+        };
+        if seen.contains(&tid) {
+            return false;
+        }
+        seen.push(tid);
+        let td = program.typedef(tid);
+        let ast_td = &program.unit(td.decl.unit).ast;
+        let DeclKind::Typedef(d) = &ast_td.decl(td.decl.decl).kind else {
+            return false;
+        };
+        match d.kind {
+            TypedefKind::Alias(body) => {
+                u = td.decl.unit;
+                ast_ = ast_td;
+                t = body;
+            }
+            TypedefKind::Legacy { .. } => return false,
+        }
+    }
+}
+
 fn diag(code: Code, span: Span, args: &[&str]) -> Diagnostic {
     Diagnostic::with_code(code, span, args.iter().copied())
 }
@@ -137,35 +182,6 @@ impl Ctx<'_> {
         self.out.push((self.u, diag(code, span, args)));
     }
 
-    /// `type is VoidType` for a written annotation: `void`, or an alias
-    /// (`typedef V = void;`) that expands to it.
-    fn is_void(&self, u: UnitId, ast_: &ast::Ast, t: ast::TypeId, depth: u32) -> bool {
-        let node = ast_.ty(t);
-        match &node.kind {
-            TypeKind::Void => true,
-            TypeKind::Named { name, args } if args.is_empty() && depth < 8 => {
-                let b = match &name[..] {
-                    [n] => self.program.lookup_in_unit(u, n.sym),
-                    [p, n] => self.program.lookup_prefixed_in_unit(u, p.sym, n.sym),
-                    _ => None,
-                };
-                let Some(Element::Typedef(tid)) = b.and_then(|b| b.getter) else {
-                    return false;
-                };
-                let td = self.program.typedef(tid);
-                let ast_td = &self.program.unit(td.decl.unit).ast;
-                let DeclKind::Typedef(d) = &ast_td.decl(td.decl.decl).kind else {
-                    return false;
-                };
-                match d.kind {
-                    TypedefKind::Alias(body) => self.is_void(td.decl.unit, ast_td, body, depth + 1),
-                    TypedefKind::Legacy { .. } => false,
-                }
-            }
-            _ => false,
-        }
-    }
-
     /// `_checkForWrongNumberOfParametersForSetter` and
     /// `_checkForNonVoidReturnTypeForSetter`. A setter without a parameter
     /// list gets an empty one in the parser's recovery.
@@ -176,7 +192,7 @@ impl Ctx<'_> {
             self.report(c::WRONG_NUMBER_OF_PARAMETERS_FOR_SETTER, name.span, &[]);
         }
         if let Some(t) = f.return_type
-            && !self.is_void(self.u, self.ast, t, 0)
+            && !is_void_annotation(self.program, self.u, self.ast, t)
         {
             self.report(c::NON_VOID_RETURN_FOR_SETTER, self.ast.ty(t).span, &[]);
         }
