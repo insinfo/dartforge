@@ -175,6 +175,9 @@ pub struct Graph {
     hashes: Vec<(GValue, u32)>,
     /// The last message of `Isolate.exit`: its objects are the same ones in the destination.
     moved: bool,
+    /// The layout epoch of the heap that the nodes came from
+    /// ([`crate::heap::Heap::layout_epoch`]).
+    epoch: u64,
 }
 
 /// What a weak object of a message holds. In a copy only an object that something else of the
@@ -1011,6 +1014,7 @@ fn copy_to_graph(root: i64, carry: Carry) -> Result<Graph, IllegalMessage> {
         weak: reached.weak,
         hashes,
         moved,
+        epoch: HEAP.with(|heap| heap.borrow().layout_epoch),
         ..Graph::bare(reached.nodes, r)
     })
 }
@@ -1058,7 +1062,43 @@ impl Graph {
             weak: Vec::new(),
             hashes: Vec::new(),
             moved: false,
+            epoch: crate::heap::LAYOUT_EPOCH.load(std::sync::atomic::Ordering::Acquire),
         }
+    }
+
+    /// This graph with the object layouts of the epoch `to`: a reload changed them while the
+    /// message waited. As [`crate::heap::Heap::migrate_instances`] does to the objects.
+    #[cold]
+    fn with_layouts_of(&self, to: u64) -> Graph {
+        let mut graph = self.clone();
+        for change in layout_changes_between(self.epoch, to) {
+            let origin = |no: &GNode| match no {
+                GNode::Instance { cid, .. } => change.get(&i64::from(*cid)),
+                _ => None,
+            };
+            graph.lates = (graph.lates.iter())
+                .filter_map(|&(i, field)| match origin(&graph.nodes[i].0) {
+                    // A negative index is not of a field.
+                    Some(origin) if field >= 0 => {
+                        let to = origin.iter().position(|&from| from == field)?;
+                        Some((i, to as i64))
+                    }
+                    _ => Some((i, field)),
+                })
+                .collect();
+            for (no, _) in &mut graph.nodes {
+                let Some(origin) = origin(no) else { continue };
+                if let GNode::Instance { fields, .. } = no {
+                    let old = std::mem::take(fields);
+                    let field = |&from: &i64| usize::try_from(from).ok().and_then(|i| old.get(i));
+                    *fields = (origin.iter())
+                        .map(|from| field(from).copied().unwrap_or((GValue::Word(0), false)))
+                        .collect();
+                }
+            }
+        }
+        graph.epoch = to;
+        graph
     }
 
     /// A single-value graph, without nodes (runtime answers): `null` or
@@ -1582,6 +1622,14 @@ fn allocate_attachment(no: &GNode) -> Option<i64> {
 /// `Ref` position). All nodes are allocated first, rooted, and the edges
 /// linked afterwards — the graph may have cycles.
 fn materialize(g: &Graph) -> i64 {
+    let epoch = HEAP.with(|heap| heap.borrow().layout_epoch);
+    let current;
+    let g = if g.epoch < epoch {
+        current = g.with_layouts_of(epoch);
+        &current
+    } else {
+        g
+    };
     let same = g.origin == isolate_id();
     // The method tables of the classes this isolate has not seen yet.
     if !g.tables.is_empty() {
@@ -2007,6 +2055,46 @@ mod tests_owners_materialization {
         });
         post_to_queue(&queue, 123, graph);
         assert!(queue.messages.lock().unwrap().normal.is_empty());
+        HEAP.with(|h| {
+            h.replace(previous);
+        });
+    }
+
+    /// Two reloads change a class while a message with an object of it waits.
+    #[test]
+    fn a_message_that_waits_takes_the_layouts_of_the_destination() {
+        const CLASS: i64 = 70_001;
+        let previous = HEAP.with(|h| h.replace(Heap::new(false)));
+        let object = HEAP.with(|h| {
+            let mut h = h.borrow_mut();
+            let fields = [1, 2, 3].map(|v| (smi::of(v).unwrap(), true));
+            let object = h.new_object(CLASS, &fields);
+            h.mark_late((object, 1));
+            h.mark_late((object, 2));
+            object
+        });
+        let graph = copy_to_graph(object, Carry::Share).ok().unwrap();
+        // The first one exchanges the last two and adds a field; the second one takes the
+        // first field away.
+        for plan in [&[1, CLASS, 4, 0, -1, 2, 1][..], &[1, CLASS, 3, 1, 2, 3][..]] {
+            // SAFETY: the words of the plan.
+            unsafe { dartforge_set_migration(plan.as_ptr(), plan.len() as i64) };
+        }
+        apply_pending_migration();
+        let read = |object: i64| {
+            HEAP.with(|h| {
+                let h = h.borrow();
+                let fields = h.object(object).unwrap().to_vec();
+                let late = [0, 1, 2].map(|i| h.late_initialized((object, i)));
+                (fields.iter().map(|f| f.0).collect::<Vec<_>>(), late)
+            })
+        };
+        let words = vec![0, smi::of(3).unwrap(), smi::of(2).unwrap()];
+        let expected = (words, [false, true, true]);
+        assert_eq!(read(object), expected);
+        let arrived = materialize(&graph);
+        assert_ne!(arrived, object);
+        assert_eq!(read(arrived), expected);
         HEAP.with(|h| {
             h.replace(previous);
         });
@@ -2809,27 +2897,43 @@ pub extern "C" fn dartforge_request_at_safepoint(
 // releases them (`dartforge_release_isolates`); each one redoes its own registrations
 // of the new generation (the runtime state is per isolate) before continuing.
 
-/// The isolates alive in the event loop (those that serve requests).
-fn live_isolates() -> &'static std::sync::Mutex<Vec<std::sync::Arc<IsolateQueue>>> {
-    static V: std::sync::OnceLock<std::sync::Mutex<Vec<std::sync::Arc<IsolateQueue>>>> =
-        std::sync::OnceLock::new();
-    V.get_or_init(Default::default)
+/// The isolates that a publication stops: those that run code of the program, which serve
+/// requests in the event loop.
+struct LiveIsolates {
+    queues: Vec<std::sync::Arc<IsolateQueue>>,
+    /// Between [`dartforge_stop_isolates`] and [`dartforge_release_isolates`].
+    publishing: bool,
+}
+
+static LIVE_ISOLATES: std::sync::Mutex<LiveIsolates> = std::sync::Mutex::new(LiveIsolates {
+    queues: Vec::new(),
+    publishing: false,
+});
+
+/// Signals the end of a publication.
+static PUBLISHED: std::sync::Condvar = std::sync::Condvar::new();
+
+fn live_isolates() -> std::sync::MutexGuard<'static, LiveIsolates> {
+    LIVE_ISOLATES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 thread_local! {
     static LIVE_REGISTERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// This isolate entered the loop: it is now stopped during publications.
+/// This isolate starts: from now on a publication waits for it to reach the event loop, and
+/// stops it there. One that is in progress ends first: the heap, the tables and the code of
+/// this isolate are all of before it or all of after it.
 fn register_live_isolate() {
     if LIVE_REGISTERED.with(|r| r.replace(true)) {
         return;
     }
     let queue = QUEUE.with(|f| f.clone());
-    live_isolates()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(queue);
+    let mut live = live_isolates();
+    while live.publishing {
+        live = PUBLISHED.wait(live).unwrap_or_else(|e| e.into_inner());
+    }
+    live.queues.push(queue);
 }
 
 /// This isolate ended: it leaves the registry, and its pending requests are
@@ -2841,8 +2945,8 @@ fn remove_live_isolate() {
     }
     let mine = isolate_id();
     let pending_list = {
-        let mut live_set = live_isolates().lock().unwrap_or_else(|e| e.into_inner());
-        live_set.retain(|f| f.id != mine);
+        let mut live = live_isolates();
+        live.queues.retain(|f| f.id != mine);
         QUEUE.with(|f| {
             std::mem::take(
                 &mut f
@@ -2901,8 +3005,9 @@ pub extern "C" fn dartforge_stop_isolates() -> usize {
     let barrier = std::sync::Arc::new(WriteBarrier::default());
     let mut n = 0;
     {
-        let live_set = live_isolates().lock().unwrap_or_else(|e| e.into_inner());
-        for f in live_set.iter().filter(|f| f.id != mine) {
+        let mut live = live_isolates();
+        live.publishing = true;
+        for f in live.queues.iter().filter(|f| f.id != mine) {
             let datum = std::sync::Arc::into_raw(barrier.clone()) as usize;
             f.messages
                 .lock()
@@ -2940,6 +3045,8 @@ pub extern "C" fn dartforge_release_isolates(
     barrier.state.lock().unwrap_or_else(|e| e.into_inner()).1 =
         Some([area, register, rti, constants]);
     barrier.sig_num.notify_all();
+    live_isolates().publishing = false;
+    PUBLISHED.notify_all();
 }
 
 /// Whether something other than events waits for the loop: a request at the

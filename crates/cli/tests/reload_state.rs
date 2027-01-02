@@ -636,6 +636,35 @@ fn cli_a_constant_is_found_by_its_contents_after_a_migration() {
     );
 }
 
+/// A `late` field that was written stays written, and one that was not does not, when the
+/// edit exchanges two, puts one before the others, in the class or in its superclass, or
+/// takes one away. The one that comes back later is new.
+#[test]
+fn cli_late_fields_keep_their_state_when_they_move() {
+    check_live_versions(
+        "late_fields",
+        &[
+            "v1 1 two | 3 unset | unset four | 5 | 6 7",
+            "v2 1 two | 3 unset | unset four | 10 unset 5 | 7",
+            "v3 1 two | 3 unset | unset four | unset 5 | unset 7",
+        ],
+    );
+}
+
+/// A message sent before two edits of the class of its objects arrives after them, with the
+/// fields of the last one.
+#[test]
+fn cli_a_message_that_waits_has_the_fields_of_the_new_code() {
+    check_live_versions(
+        "late_message",
+        &[
+            "v1 1 two | 3 unset | 5 six",
+            "v2 z 1 two | z 3 unset | z 5 six",
+            "v3 1 two c1 | 3 unset c3 | 5 six c5",
+        ],
+    );
+}
+
 /// An object outlives its class, which comes back with other fields: it is an object of
 /// the new one, and the fields that both have keep their values.
 #[test]

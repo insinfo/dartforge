@@ -4275,7 +4275,8 @@ impl Heap {
     /// Migrates the objects of the classes in `plan` to the new layout (J03):
     /// each new position receives the value of the indicated old one (`-1`: zero, which
     /// is `null` for the nullable field and "uninitialized" for `late`), and
-    /// the initialized-`late` marks follow the field.
+    /// the initialized-`late` marks follow the field. The new place of one mark can be the
+    /// old place of another: all of them leave before the first one goes in.
     pub fn migrate_instances(&mut self, plan: &crate::hash::HashMap<i64, Vec<i64>>) {
         let mut blocks = Vec::new();
         self.objects.for_each_live(|b| blocks.push(b));
@@ -4305,18 +4306,18 @@ impl Heap {
             .copied()
             .filter(|&(_, i)| i >= 0)
             .collect();
+        let mut moved = Vec::new();
         for (h, i) in marks {
-            let Some(class_id) = self.object_class(h) else {
+            let Some(origin) = self.object_class(h).and_then(|class| plan.get(&class)) else {
                 continue;
             };
-            let Some(origin) = plan.get(&class_id) else {
-                continue;
-            };
-            let new_area = origin.iter().position(|&o| o == i);
             self.late_fields_initialized.remove(&(h, i));
-            if let Some(j) = new_area {
-                self.mark_late((h, j as i64));
+            if let Some(j) = origin.iter().position(|&o| o == i) {
+                moved.push((h, j as i64));
             }
+        }
+        for key in moved {
+            self.mark_late(key);
         }
         let changed = self.canonical_entries(|h| plan.contains_key(&i64::from(self.class(h))));
         self.rekey(changed);
@@ -6283,6 +6284,30 @@ mod object_space {
         heap.migrate_instances(&[(300, vec![1, 0])].into_iter().collect());
         assert_ne!(constant(&mut heap, 1, 2), first);
         assert_eq!(constant(&mut heap, 2, 1), first);
+    }
+
+    /// The new place of a `late` mark can be the old one of another: in every order of the
+    /// table of the marks, both fields stay written.
+    #[test]
+    fn late_marks_follow_fields_that_exchange_places() {
+        let mut heap = Heap::new(false);
+        let object = heap.new_object(300, &[(1, false), (2, false), (0, false)]);
+        heap.mark_late((object, 0));
+        heap.mark_late((object, 1));
+        heap.migrate_instances(&[(300, vec![2, 1, 0])].into_iter().collect());
+        let marks = |heap: &Heap| [0, 1, 2].map(|i| heap.late_initialized((object, i)));
+        assert_eq!(marks(&heap), [false, true, true]);
+        heap.migrate_instances(&[(300, vec![0, 2, 1])].into_iter().collect());
+        assert_eq!(marks(&heap), [false, true, true]);
+        // The first one leaves, and comes back without what it had.
+        heap.migrate_instances(&[(300, vec![2])].into_iter().collect());
+        assert_eq!(marks(&heap), [true, false, false]);
+        heap.migrate_instances(&[(300, vec![-1, 0])].into_iter().collect());
+        assert_eq!(marks(&heap), [false, true, false]);
+        assert_eq!(
+            heap.object(object).unwrap().to_vec(),
+            [(0, false), (2, false)]
+        );
     }
 
     /// A value of an enum that changed twice has one entry, with what it has now.

@@ -916,14 +916,24 @@ fn show_trace() {
     });
 }
 
-/// The migration of the object layouts of the last structural reload (J03), with
-/// its epoch: per class, the old position of each new field (`-1`: none).
-fn pending_migration()
--> &'static std::sync::Mutex<Option<(u64, std::sync::Arc<HashMap<i64, Vec<i64>>>)>> {
-    static M: std::sync::OnceLock<
-        std::sync::Mutex<Option<(u64, std::sync::Arc<HashMap<i64, Vec<i64>>>)>>,
-    > = std::sync::OnceLock::new();
-    M.get_or_init(Default::default)
+/// A change of the object layouts: per class, the old position of each new field
+/// (`-1`: none).
+type LayoutChange = std::sync::Arc<HashMap<i64, Vec<i64>>>;
+
+/// The changes of the structural reloads (J03), in order, each with the epoch that it
+/// starts. All of them stay: a message that waits has the layouts of when it was sent.
+fn layout_changes() -> &'static std::sync::Mutex<Vec<(u64, LayoutChange)>> {
+    static M: std::sync::Mutex<Vec<(u64, LayoutChange)>> = std::sync::Mutex::new(Vec::new());
+    &M
+}
+
+/// What takes an object from the layouts of the epoch `from` to those of `to`, in order.
+fn layout_changes_between(from: u64, to: u64) -> Vec<LayoutChange> {
+    let all = layout_changes().lock().unwrap_or_else(|e| e.into_inner());
+    all.iter()
+        .filter(|(epoch, _)| (from + 1..=to).contains(epoch))
+        .map(|(_, change)| change.clone())
+        .collect()
 }
 
 /// Sets the migration of the publication in progress (J03): `data` is
@@ -960,30 +970,20 @@ pub unsafe extern "C" fn dartforge_set_migration(data: *const i64, n: i64) {
         }
         i += 2 + len;
     }
+    let mut all = layout_changes().lock().unwrap_or_else(|e| e.into_inner());
     let epoch = crate::heap::LAYOUT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
-    *pending_migration()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some((epoch, std::sync::Arc::new(plan)));
+    all.push((epoch, std::sync::Arc::new(plan)));
 }
 
-/// Applies the pending migration to this isolate's heap, if it is not at its epoch
-/// yet. A heap created after the migration is already born at the new epoch.
+/// Takes this isolate's heap to the current layouts, if it does not have them yet. A heap
+/// created after the last reload is already born with them.
 fn apply_pending_migration() {
     let current = crate::heap::LAYOUT_EPOCH.load(std::sync::atomic::Ordering::Acquire);
-    let plan = pending_migration()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
     HEAP.with(|h| {
         let mut h = h.borrow_mut();
-        if h.layout_epoch >= current {
-            return;
+        for change in layout_changes_between(h.layout_epoch, current) {
+            h.migrate_instances(&change);
         }
-        if let Some((epoch, plan)) = plan
-            && epoch == current
-        {
-            h.migrate_instances(&plan);
-        }
-        h.layout_epoch = current;
+        h.layout_epoch = h.layout_epoch.max(current);
     });
 }
