@@ -364,7 +364,7 @@ impl<'a> BodyInferrer<'a> {
 
     /// The front end of the compilers tears the `call` of an object off in the
     /// context `ctx`: a function type, `Function` or the `FutureOr` of one.
-    fn tears_off_call(&self, ctx: TypeId) -> bool {
+    pub(crate) fn tears_off_call(&self, ctx: TypeId) -> bool {
         let ctx = match self.table.get(ctx) {
             Type::FutureOr { arg, .. } => *arg,
             _ => ctx,

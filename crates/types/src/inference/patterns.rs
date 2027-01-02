@@ -1085,6 +1085,7 @@ pub(crate) fn pattern_assignment(
         (infer(inf, cx, the_value, s), None)
     };
     record_coercion(inf, cx, p, s, t);
+    record_function_context(inf, cx, the_value, s, t);
     if matching::enabled(inf) {
         matching::irrefutable(inf, cx, p, t, false, true, None);
     } else {
@@ -1106,6 +1107,27 @@ fn record_coercion(inf: &mut BodyInferrer<'_>, cx: &Body, p: PatternId, s: TypeI
         inf.body_types.units[cx.unit.0 as usize]
             .pattern_coercions
             .insert(p, s);
+    }
+}
+
+/// Records, in a compilation, the schema `s` that `the_value` of type `t` took as
+/// context when it is that of a function, which a backend reads to instantiate a generic
+/// one and to tear off the `call` of an object. A `dynamic` value is converted by
+/// [`record_coercion`].
+fn record_function_context(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    the_value: ExprId,
+    s: TypeId,
+    t: TypeId,
+) {
+    let takes = inf.table.for_compile && !inf.is_dynamic(t) && inf.tears_off_call(s);
+    let recorded = &mut inf.body_types.units[cx.unit.0 as usize].parameter_types;
+    if takes {
+        recorded.insert(the_value, s);
+    } else if !recorded.is_empty() {
+        // A closure body may be inferred more than once.
+        recorded.remove(&the_value);
     }
 }
 

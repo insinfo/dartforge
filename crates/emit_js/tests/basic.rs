@@ -117,6 +117,10 @@ fn literal_in_a_promoted_context() {
     check("literal_in_a_promoted_context");
 }
 #[test]
+fn dynamic_index_through_an_interface() {
+    check("dynamic_index_through_an_interface");
+}
+#[test]
 fn p7_patterns() {
     check("p7_patterns");
 }

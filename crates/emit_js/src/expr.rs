@@ -2152,7 +2152,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             ExprKind::Assign { op, target, value } => self.emit_assign(*op, *target, *value, e),
             ExprKind::PatternAssign { pattern, value } => {
-                let (mut vjs, vty) = self.emit_expr(*value, None);
+                let context = self.common_operand_type(*value);
+                let (mut vjs, vty) = self.emit_expr(*value, context.as_ref());
                 if vty.is_dynamic() {
                     vjs = self.coerce_to_pattern(*pattern, vjs);
                 }
@@ -6100,11 +6101,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// parameter of the operator `name` (`[]` or `[]=`) like any argument. The
     /// explicit extension of the receiver is not that of the index.
     fn emit_index_operand(&mut self, index: ExprId, recv_ty: &Ty, name: &str) -> Js {
-        let expected = self.index_operand_ty(recv_ty, name);
+        let expected = self.index_context(index, recv_ty, name);
         let forced = self.forced_ext.take();
         let (js, _) = self.emit_expr(index, expected.as_ref());
         self.forced_ext = forced;
         js
+    }
+
+    /// The type that `index` is converted to: that of the signature chosen by the
+    /// common inference, where it records one, or that of the operator `name` of
+    /// `recv_ty`. The two differ for a member that an extension type implements,
+    /// which the object may declare with a wider parameter.
+    fn index_context(&self, index: ExprId, recv_ty: &Ty, name: &str) -> Option<Ty> {
+        (self.common_operand_type(index)).or_else(|| self.index_operand_ty(recv_ty, name))
     }
 
     /// The type of the index that the operator `name` of `recv_ty` takes.
@@ -8428,13 +8437,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     None => read_owner.and_then(|c| operator(self, c, "[]=")),
                 };
                 // The signature of an accessor of the object is the one of the type
-                // that the extension type implements, recorded for a `dynamic`
-                // index, and not the one of the representation.
+                // that the extension type implements, and not the one of the
+                // representation.
                 let ctx_i = match read_op {
                     Some((c, f)) => self.ext_type_param(Some(recv_e), c, f, 0),
-                    None => self
-                        .common_operand_type(*index)
-                        .or_else(|| self.index_operand_ty(&rty, "[]")),
+                    None => self.index_context(*index, &rty, "[]"),
                 };
                 let (ijs, _) = self.emit_expr(*index, ctx_i.as_ref());
                 let written = match write_op {
@@ -8599,10 +8606,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let recv_js = self.compound_receiver(rjs, *null_aware);
                 let explicit = self.forced_ext;
                 let forced = explicit.or_else(|| self.compound_extension(target));
+                let reading = explicit.or_else(|| self.operator_extension(target));
+                self.forced_ext = reading;
+                let read = self.index_context(*index, &rty, "[]");
                 self.forced_ext = forced;
-                let written = self.index_operand_ty(&rty2, "[]=");
-                self.forced_ext = explicit.or_else(|| self.operator_extension(target));
-                let read = self.index_operand_ty(&rty, "[]");
+                let written = self.index_write_ty(*index, &rty2, read.as_ref());
+                self.forced_ext = reading;
                 let cast = self.index_write_cast(*index, read, written);
                 let ijs = self.emit_index_operand(*index, &rty, "[]");
                 let idx_js = self.temp();

@@ -5211,7 +5211,9 @@ fn binary_operator_with_target_member(
 /// Records the parameter `p` that receives `arg`, the operand of an operator,
 /// when its type `t` is `dynamic`: a backend converts it to `p`
 /// (`ensureAssignableResult(rightType, …)` in `_computeBinaryExpression`,
-/// 3.14.5 `inference_visitor.dart:7665`).
+/// 3.14.5 `inference_visitor.dart:7665`). In a compilation also when `p` takes a
+/// function: it is the context that instantiates a generic one and tears off the
+/// `call` of an object.
 pub(crate) fn record_operand(
     inf: &mut BodyInferrer<'_>,
     cx: &Body,
@@ -5219,9 +5221,9 @@ pub(crate) fn record_operand(
     t: TypeId,
     p: TypeId,
 ) {
-    let dynamic = inf.is_dynamic(t);
+    let converted = inf.is_dynamic(t) || inf.table.for_compile && inf.tears_off_call(p);
     let recorded = &mut inf.body_types.units[cx.unit.0 as usize].parameter_types;
-    if dynamic {
+    if converted {
         recorded.insert(arg, p);
     } else if !recorded.is_empty() {
         // A closure body may be inferred more than once.

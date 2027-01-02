@@ -238,7 +238,9 @@ pub struct UnitBodyTypes {
     /// `staticParameterElement.type`), by the argument expression (the value of
     /// a named argument): that of the already instantiated invoked type. Of an
     /// operator (`a + b`, `a += b`, `a[b]`, `a[b] = c`), only the operand of
-    /// type `dynamic`, which a backend converts to it. A relational pattern
+    /// type `dynamic`, which a backend converts to it, and, in a compilation, the
+    /// one of a parameter that takes a function; also the value of a pattern
+    /// assignment whose schema takes one, with that schema. A relational pattern
     /// also records an extension operator’s parameter for contextual typing. The index of a compound
     /// assignment has the parameter of `[]`. The same for the `a` of an explicit
     /// `Ext(a)`, with the type the extension is on. And the element, key or
