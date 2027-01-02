@@ -4336,14 +4336,16 @@ impl Heap {
             (*b).metadata = u32::try_from(value).expect("metadata beyond 32 bits")
         };
     }
-    /// Visits the handle, the class and the metadata of each object of the space that is
-    /// live, or that died since the last collection.
+    /// Visits the handle, the class and the type in the metadata (0 = none, as
+    /// [`Self::metadata`]) of each object of the space that is live, or that died since the
+    /// last collection.
     pub fn for_each_live_object(&mut self, mut f: impl FnMut(i64, i32, i64)) {
         self.objects.for_each_live(|b| {
             // SAFETY: occupied block of the space.
             #[allow(unsafe_code)]
             let (class, metadata) = unsafe { ((*b).class_id, (*b).metadata) };
-            f(b as i64 + HANDLE_OFFSET, class, i64::from(metadata));
+            let ty = crate::layout::type_word(metadata);
+            f(b as i64 + HANDLE_OFFSET, class, i64::from(ty));
         });
     }
 

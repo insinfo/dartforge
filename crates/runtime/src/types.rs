@@ -3439,6 +3439,45 @@ mod tests_list_tuple_types {
         .join()
         .unwrap();
     }
+
+    /// The publication of a reload looks for the objects of a class that changed among all the
+    /// objects, and a string that went in a message has a mark where the others have a type.
+    #[test]
+    fn a_text_of_a_message_has_no_type_that_a_reload_changes() {
+        std::thread::spawn(|| {
+            let (text, list) = HEAP.with(|heap| {
+                let mut heap = heap.borrow_mut();
+                let text = heap.allocate_str("sent");
+                heap.set_global_root(-500_000, text);
+                let list =
+                    heap.new_list(crate::layout::cid::LIST, 2, crate::lists::Element::General);
+                heap.set_global_root(-500_001, list);
+                assert_ne!(heap.share_text(text), 0);
+                (text, list)
+            });
+            let (before, after) = (70_001, 70_002);
+            let (old, new) = RTI.with(|u| {
+                let mut u = u.borrow_mut();
+                (
+                    u.interface(before, vec![T_NULL]),
+                    u.interface(after, vec![T_NULL]),
+                )
+            });
+            HEAP.with(|heap| {
+                let mut heap = heap.borrow_mut();
+                heap.set_metadata(list, old + 1);
+                let mark = heap.text_mark(text);
+                let changes = [(before, after)].into_iter().collect();
+                RTI.with(|u| keep_created_types(&mut heap, &mut u.borrow_mut(), &changes));
+                assert_eq!(heap.metadata(list), new + 1);
+                assert_eq!(heap.text_mark(text), mark);
+                heap.set_global_root(-500_000, 0);
+                heap.set_global_root(-500_001, 0);
+            });
+        })
+        .join()
+        .unwrap();
+    }
 }
 
 #[cfg(test)]
