@@ -478,7 +478,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// `e` tears off a constructor: `C.new`, `C.name`, also of an alias. The
     /// primary constructor of an extension type and the ones a named mixin
     /// application forwards have no function to resolve to.
-    fn names_constructor(&self, ast: &ast::Ast, e: ExprId) -> bool {
+    pub(super) fn names_constructor(&self, ast: &ast::Ast, e: ExprId) -> bool {
         if matches!(
             self.ctx.get_resolved(self.unit_id, e),
             Some(Resolved::Constructor(_))

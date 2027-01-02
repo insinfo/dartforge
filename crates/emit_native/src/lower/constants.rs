@@ -224,7 +224,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     Some(Resolved::Member {
                         member: MemberRef::Function(f),
                         ..
-                    }) if self.ctx.program.functions[f.0 as usize].static_ => Some(f.0 as usize),
+                    })
+                    | Some(Resolved::ExtensionMember { member: f, .. })
+                        if self.ctx.program.functions[f.0 as usize].static_ =>
+                    {
+                        Some(f.0 as usize)
+                    }
                     _ => None,
                 };
                 if let Some(fid) = tearoff {

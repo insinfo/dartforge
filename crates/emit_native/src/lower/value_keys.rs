@@ -250,7 +250,9 @@ impl FnBuilder<'_, '_> {
                 | ExprKind::Is { .. }
                 | ExprKind::TypeArguments { .. } => true,
                 ExprKind::Property { .. } => {
-                    self.measured_text(ast, e).is_some() || self.names_a_type(e)
+                    self.measured_text(ast, e).is_some()
+                        || self.names_a_type(e)
+                        || self.names_constructor(ast, e)
                 }
                 ExprKind::Identifier(n) => {
                     self.local_consts.get(n.sym).is_none() && self.names_a_type(e)

@@ -188,7 +188,10 @@ impl Evaluated<'_> {
             self.program.class(class).kind == ClassKind::Enum
                 && self.interner.resolve(name) == "values"
         };
-        match self.place.resolved(e)? {
+        let Some(resolved) = self.place.resolved(e) else {
+            return (self.names_primary_constructor(ast, e)).then_some(Named::Declaration);
+        };
+        match resolved {
             Resolved::Element(Element::Variable(v)) => self.constant_variable(*v),
             Resolved::Element(Element::Function(f)) => self.torn_off(*f, true),
             // The inference gives to `.id` the declaration of its context.
@@ -205,11 +208,49 @@ impl Evaluated<'_> {
                 MemberRef::Variable(v) => self.constant_variable(*v),
                 MemberRef::Function(f) => self.torn_off(*f, false),
             },
+            Resolved::ExtensionMember { member, .. } => self.torn_off(*member, false),
             Resolved::Element(Element::Class(_) | Element::Typedef(_))
             | Resolved::Constructor(_)
             | Resolved::ForwardedConstructor { .. } => Some(Named::Declaration),
             _ => None,
         }
+    }
+
+    /// `e` is `E.new` or `E.name`, the primary constructor of an extension type, which is no
+    /// element: the inference gives it a type and no declaration.
+    fn names_primary_constructor(&self, ast: &ast::Ast, e: ExprId) -> bool {
+        let ExprKind::Property { target, name, .. } = &ast.expr(e).kind else {
+            return false;
+        };
+        let target = match &ast.expr(*target).kind {
+            ExprKind::TypeArguments { target, .. } => *target,
+            _ => *target,
+        };
+        // A field of a record has no declaration either.
+        let of_type = matches!(
+            self.place.resolved(target),
+            Some(Resolved::Element(Element::Class(_) | Element::Typedef(_)))
+        );
+        let types = &self.bodies.units[self.unit.0 as usize];
+        let declared = match types.get_type(e).map(|t| self.table.get(t)) {
+            Some(Type::Function { ret, .. }) if of_type => match self.table.get(*ret) {
+                Type::ExtensionType { decl, .. } => self.program.class(*decl).decl,
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(d) = declared else {
+            return false;
+        };
+        let ast::DeclKind::ExtensionType(header) = &self.program.unit(d.unit).ast.decl(d.decl).kind
+        else {
+            return false;
+        };
+        let written = match self.interner.resolve(name.sym) {
+            "new" => self.interner.lookup(""),
+            _ => Some(name.sym),
+        };
+        header.constructor_key(self.interner) == written
     }
 
     fn constant_variable(&self, v: VariableId) -> Option<Named> {
