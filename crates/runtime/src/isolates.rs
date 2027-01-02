@@ -23,8 +23,9 @@
 // `Isolate.exit` and `kill` unwind the isolate (the VM's `UnwindError`): the
 // pending exception cannot be caught (`exceptions.rs`). Control is served between
 // events and also at the safepoint of each loop iteration
-// ([`dartforge_safepoint`], the role of the VM's stack check): an immediate
-// `kill` or `ping` reach an isolate stuck in a loop without events; those
+// ([`dartforge_safepoint`]) and at the entry of each function that calls another (the
+// stack check, as in the VM: [`dartforge_stack_overflow`]): an immediate
+// `kill` or `ping` reach an isolate stuck in a loop or a recursion without events; those
 // with `beforeNextEvent` wait for the current event to finish
 // ([`ends_before_next_event`]).
 
@@ -202,24 +203,19 @@ fn serve_control() {
         return;
     }
     while let Some(g) = next_control() {
-        let waits = with_control_message(&g, |msg| {
-            let waits = waits_for_the_event(msg);
-            if !waits {
-                handle_control_message(msg);
-            }
-            waits
-        });
-        if waits {
+        if waits_for_the_event(&g) {
             with_state(|e| e.before_next_event.push_back(g));
+        } else {
+            handle_control_message(g);
         }
     }
 }
 
 /// A `ping` or `kill` (`[0, type, …, priority]`) that is not immediate: it is served
 /// when control is back in the event loop, in the order of arrival.
-fn waits_for_the_event(msg: i64) -> bool {
-    let items = control_items(msg);
-    let int = |i: usize| items.get(i).and_then(|v| int_from(*v));
+fn waits_for_the_event(msg: &Graph) -> bool {
+    let items = msg.control_items();
+    let int = |i: usize| items.get(i).and_then(|v| msg.int_at(v));
     matches!(int(1), Some(OOB_PING | OOB_KILL)) && int(3).is_some_and(|p| p != IMMEDIATE_PRIORITY)
 }
 
@@ -237,7 +233,7 @@ fn ends_before_next_event() -> bool {
             None => Err(false),
         });
         match message {
-            Ok(g) => with_control_message(&g, handle_control_message),
+            Ok(g) => handle_control_message(g),
             Err(ended) => return ended,
         }
     }
@@ -252,24 +248,23 @@ fn waits_before_next_event() -> bool {
     })
 }
 
-/// Keeps the owner of the materialized message until handling ends. Publication in
-/// the slot happens before any allocation or Dart call.
-fn with_control_message<R>(graph: &Graph, handle_it: impl FnOnce(i64) -> R) -> R {
-    let msg = materialize(graph);
-    let frame = HEAP.with(|h| {
-        let mut h = h.borrow_mut();
-        let frame = h.push_owning_frame(1);
-        h.set_root(frame, 0, msg);
-        frame
-    });
-    let result = handle_it(msg);
-    HEAP.with(|h| h.borrow_mut().pop_frame(frame));
-    result
-}
-
 #[cfg(test)]
 mod tests_control_owner {
     use super::*;
+
+    /// The message of `graph` in this isolate's heap, as the argument of a native.
+    fn with_control_message<R>(graph: &Graph, handle_it: impl FnOnce(i64) -> R) -> R {
+        let msg = materialize(graph);
+        let frame = HEAP.with(|h| {
+            let mut h = h.borrow_mut();
+            let frame = h.push_owning_frame(1);
+            h.set_root(frame, 0, msg);
+            frame
+        });
+        let result = handle_it(msg);
+        HEAP.with(|h| h.borrow_mut().pop_frame(frame));
+        result
+    }
 
     fn send_kill(cap: Option<i64>, priority: i64) {
         let cap = cap.map_or(Portable::Null, |id| Portable::FromRuntime {
@@ -378,6 +373,101 @@ mod tests_control_owner {
             send_kill(Some(cap), IMMEDIATE_PRIORITY);
             assert_eq!(dartforge_exception_pending(), 1);
             assert_eq!(dartforge_exception_catchable(), 0);
+            shut_down_isolate();
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn a_ping_at_the_entry_of_a_function_makes_no_object() {
+        std::thread::spawn(|| {
+            dartforge_context();
+            let (send, receive) = std::sync::mpsc::channel();
+            let to = open_native_port(std::sync::Arc::new(move |_, g| {
+                send.send((g.nodes.len(), g.to_portable())).unwrap();
+            }));
+            let to = Portable::FromRuntime {
+                cid: crate::layout::cid::SEND_PORT,
+                id: to,
+            };
+            let list = Portable::List(vec![
+                Portable::Str("answer".into()),
+                Portable::Int(i64::MAX),
+            ]);
+            let allocations = || HEAP.with(|h| h.borrow().stats().allocations);
+            // The answer, and how many objects it is.
+            for (answer, objects) in [(list, 3), (Portable::Int(1), 0), (Portable::Null, 0)] {
+                let ping = vec![
+                    Portable::Int(0),
+                    Portable::Int(OOB_PING),
+                    to.clone(),
+                    Portable::Int(IMMEDIATE_PRIORITY),
+                    answer.clone(),
+                ];
+                let fixed = Portable::List(ping).to_graph();
+                // The same message as a list that grows.
+                let mut growable = fixed.clone();
+                let fields = vec![(GValue::Word(5), false), (fixed.root, true)];
+                growable.root = GValue::No(growable.nodes.len());
+                growable.nodes.push((
+                    GNode::Instance {
+                        cid: crate::layout::cid::GROWABLE_LIST,
+                        fields,
+                    },
+                    0,
+                ));
+                for message in [fixed, growable] {
+                    post_control(with_state(|e| e.control), message);
+                    let before = allocations();
+                    assert_eq!(dartforge_stack_overflow(), 0);
+                    assert_eq!(allocations(), before);
+                    let (nodes, got) = receive.try_recv().unwrap();
+                    assert_eq!(
+                        (nodes, format!("{got:?}")),
+                        (objects, format!("{answer:?}"))
+                    );
+                }
+            }
+            shut_down_isolate();
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn a_kill_from_another_thread_unwinds_at_the_entry_of_a_function() {
+        std::thread::spawn(|| {
+            dartforge_context();
+            let (control, cap) = with_state(|e| (e.control, e.termination));
+            let kill = |cap: i64| {
+                let cap = Portable::FromRuntime {
+                    cid: crate::layout::cid::CAPABILITY,
+                    id: cap,
+                };
+                Portable::List(vec![
+                    Portable::Int(0),
+                    Portable::Int(OOB_KILL),
+                    cap,
+                    Portable::Int(IMMEDIATE_PRIORITY),
+                ])
+            };
+            // Served and refused: the function goes on.
+            std::thread::spawn(move || post_control(control, kill(cap + 1).to_graph()))
+                .join()
+                .unwrap();
+            assert_eq!(dartforge_stack_overflow(), 0);
+            std::thread::spawn(move || post_control(control, kill(cap).to_graph()))
+                .join()
+                .unwrap();
+            assert_eq!(dartforge_stack_overflow(), 1);
+            assert_eq!(
+                (
+                    dartforge_exception_pending(),
+                    dartforge_exception_catchable()
+                ),
+                (1, 0)
+            );
             shut_down_isolate();
         })
         .join()
@@ -547,36 +637,16 @@ mod tests_control_owner {
     }
 }
 
-/// The elements of a control message: a core list (`lists.rs`), unboxed in the
-/// storage's form.
-fn control_items(msg: i64) -> Vec<crate::heap::Value> {
-    HEAP.with(|h| {
-        let h = h.borrow();
-        if !crate::layout::is_object(msg) || !h.is_list(msg) {
-            return Vec::new();
-        }
-        (0..h.list_len(msg)).map(|i| h.list_get(msg, i)).collect()
-    })
-}
-
-/// `IsolateMessageHandler::HandleLibMessage`: `[0, type, …]`.
-fn handle_control_message(msg: i64) {
-    use crate::heap::Value;
-    let items = control_items(msg);
-    let Some(ty) = items.get(1).and_then(|v| int_from(*v)) else {
+/// `IsolateMessageHandler::HandleLibMessage`: `[0, type, …]`. The message is read where
+/// it is, and its answer goes on as the copy that it already is: no object is made here
+/// and no Dart code runs ([`serve_request_at_entry`]).
+fn handle_control_message(msg: Graph) {
+    let items = msg.control_items();
+    let Some(ty) = items.get(1).and_then(|v| msg.int_at(v)) else {
         return;
     };
-    let object = |i: usize| match items.get(i) {
-        Some(Value::Ref(r)) => *r,
-        _ => 0,
-    };
-    let id = |i: usize| object_id(object(i));
-    // The element in a `Ref` position (boxes the scalar of a compact list).
-    let value = |i: usize| {
-        items
-            .get(i)
-            .map_or(0, |v| HEAP.with(|h| h.borrow_mut().to_ref(*v)))
-    };
+    let id = |i: usize| items.get(i).and_then(|v| msg.id_at(v));
+    let value = |i: usize| items.get(i).copied().unwrap_or(GValue::Word(0));
     match ty {
         OOB_PAUSE | OOB_RESUME => {
             let (Some(cap), Some(resume)) = (id(2), id(3)) else {
@@ -594,15 +664,14 @@ fn handle_control_message(msg: i64) {
             });
         }
         OOB_PING => {
-            let Some(port) = id(2) else { return };
-            let response = value(4);
-            if let Ok(g) = copy_to_graph(response, Carry::Copy) {
-                post(port, g);
-            }
+            let (Some(port), response) = (id(2), value(4)) else {
+                return;
+            };
+            post(port, msg.part(response));
         }
         OOB_KILL => {
             let Some(cap) = id(2) else { return };
-            let immediate = items.get(3).and_then(|v| int_from(*v)) == Some(IMMEDIATE_PRIORITY);
+            let immediate = items.get(3).and_then(|v| msg.int_at(v)) == Some(IMMEDIATE_PRIORITY);
             with_state(|e| {
                 if cap == e.termination {
                     e.shut_down = true;
@@ -611,10 +680,10 @@ fn handle_control_message(msg: i64) {
             });
         }
         OOB_LISTEN_EXIT => {
-            let Some(port) = id(2) else { return };
-            let Ok(response) = copy_to_graph(value(3), Carry::Copy) else {
+            let (Some(port), response) = (id(2), value(3)) else {
                 return;
             };
+            let response = msg.part(response);
             with_state(|e| {
                 e.exit_listeners.retain(|(p, _)| *p != port);
                 e.exit_listeners.push((port, response));
@@ -638,11 +707,7 @@ fn handle_control_message(msg: i64) {
         }
         OOB_ERRORS_FATAL => {
             let Some(cap) = id(2) else { return };
-            let fatal = match items.get(3) {
-                Some(Value::Bool(b)) => *b,
-                Some(Value::Ref(r)) => HEAP.with(|h| h.borrow().bool_of(*r)) == Some(true),
-                _ => false,
-            };
+            let fatal = items.get(3).is_some_and(|v| msg.is_true_at(v));
             with_state(|e| {
                 if cap == e.termination {
                     e.errors_fatal = fatal;

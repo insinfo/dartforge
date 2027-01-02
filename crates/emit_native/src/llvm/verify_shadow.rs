@@ -123,7 +123,9 @@ fn collection(line: &str, helpers: &HashMap<&str, bool>) -> bool {
                     | "df.is_object"
                     | "df.young_child"
                     | "df.throw"
-                    // Builds the error without collecting (`Heap::defer_collection`).
+                    // Serves a request, which makes no object, or builds the error
+                    // without collecting (`Heap::defer_collection`).
+                    | "df.stack_low"
                     | "dartforge_stack_overflow"
             ) {
                 return false;

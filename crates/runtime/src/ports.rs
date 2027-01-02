@@ -123,6 +123,24 @@ enum GNode {
     FromRuntime { cid: i32, id: i64 },
 }
 
+impl GNode {
+    /// The edges of the node.
+    fn values_mut(&mut self) -> Vec<&mut GValue> {
+        match self {
+            GNode::Instance { fields, .. } => fields.iter_mut().map(|(v, _)| v).collect(),
+            GNode::Refs { refs, .. } => refs.iter_mut().collect(),
+            GNode::View { base, .. } => vec![base],
+            GNode::Compact { .. }
+            | GNode::RawHandle { .. }
+            | GNode::Text(_)
+            | GNode::Accumulator(_)
+            | GNode::ReProgram { .. }
+            | GNode::Typed { .. }
+            | GNode::FromRuntime { .. } => Vec::new(),
+        }
+    }
+}
+
 /// A copied message: the nodes (with the RTI metadata of each) and the root.
 #[derive(Clone)]
 pub struct Graph {
@@ -842,6 +860,157 @@ impl Graph {
     pub fn from_int(v: i64) -> Graph {
         Portable::Int(v).to_graph()
     }
+
+    fn node(&self, v: &GValue) -> Option<&GNode> {
+        match *v {
+            GValue::No(i) => self.nodes.get(i).map(|(node, _)| node),
+            _ => None,
+        }
+    }
+
+    /// The elements of a control message (`[0, type, …]`), read where they are: whoever
+    /// serves it may be at the entry of a function, where nothing may allocate in the
+    /// heap or run Dart code. A list of numbers alone asks for nothing: a port or a
+    /// capability is an object.
+    fn control_items(&self) -> &[GValue] {
+        use crate::layout::cid;
+        let (length, storage) = match self.node(&self.root) {
+            // The length (field 0, raw) and the storage (field 1).
+            Some(GNode::Instance {
+                cid: cid::GROWABLE_LIST,
+                fields,
+            }) => match fields.get(..2) {
+                Some([(GValue::Word(n), false), (storage, _)]) => {
+                    (usize::try_from(*n).unwrap_or(0), self.node(storage))
+                }
+                _ => return &[],
+            },
+            list => (usize::MAX, list),
+        };
+        match storage {
+            Some(GNode::Refs { cid: c, refs, .. }) if cid::is_fixed_list(*c) => {
+                &refs[..length.min(refs.len())]
+            }
+            _ => &[],
+        }
+    }
+
+    /// The `int` that the reference `v` is.
+    fn int_at(&self, v: &GValue) -> Option<i64> {
+        match *v {
+            GValue::Word(w) => (w != 0 && smi::is_smi(w)).then(|| smi::value(w)),
+            _ => match self.node(v)? {
+                GNode::RawHandle {
+                    cid: crate::layout::cid::MINT,
+                    words,
+                    ..
+                } => words.first().copied(),
+                _ => None,
+            },
+        }
+    }
+
+    /// The `_id` of the `_SendPort` or `_Capability` that `v` is, as [`object_id`].
+    fn id_at(&self, v: &GValue) -> Option<i64> {
+        match self.node(v)? {
+            GNode::FromRuntime { id, .. } => Some(*id),
+            GNode::Instance { fields, .. } => match fields.first()? {
+                (GValue::Word(bits), false) => Some(*bits),
+                (v, true) => self.int_at(v),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether `v` is `true`.
+    fn is_true_at(&self, v: &GValue) -> bool {
+        matches!(*v, GValue::Static(h) if portable_from_static(h).bool() == Some(true))
+    }
+
+    /// The message whose value is `v`, of this graph, without the nodes that `v` does not
+    /// reach: the destination creates every node of a message.
+    fn part(mut self, v: GValue) -> Graph {
+        let mut place = vec![None; self.nodes.len()];
+        let mut stack = vec![v];
+        loop {
+            while let Some(v) = stack.pop() {
+                if let GValue::No(i) = v
+                    && place[i].is_none()
+                {
+                    place[i] = Some(0);
+                    stack.extend(self.nodes[i].0.values_mut().into_iter().map(|v| *v));
+                }
+            }
+            // An entry whose key stays takes its value along, which can reach other keys.
+            stack.extend(self.weak.iter().filter_map(|edge| match *edge {
+                WeakEdge::Entry(holder, key, value @ GValue::No(i)) => {
+                    let key_stays = !matches!(key, GValue::No(k) if place[k].is_none());
+                    (key_stays && place[holder].is_some() && place[i].is_none()).then_some(value)
+                }
+                _ => None,
+            }));
+            if stack.is_empty() {
+                break;
+            }
+        }
+        // The nodes that stay keep their order.
+        for (new, old) in place.iter_mut().flatten().enumerate() {
+            *old = new;
+        }
+        let moved = |v: &mut GValue| {
+            if let GValue::No(i) = v
+                && let Some(new) = place[*i]
+            {
+                *i = new;
+            }
+        };
+        let stays = |v: &GValue| !matches!(v, GValue::No(i) if place[*i].is_none());
+        // What a weak object holds goes only if something else reaches it, as in a copy.
+        self.weak.retain_mut(|edge| {
+            let (holder, values) = match edge {
+                WeakEdge::Target(holder, target) => (holder, vec![target]),
+                WeakEdge::Entry(holder, key, value) => (holder, vec![key, value]),
+            };
+            let Some(new) = place[*holder] else {
+                return false;
+            };
+            if !values.iter().all(|v| stays(v)) {
+                return false;
+            }
+            *holder = new;
+            values.into_iter().for_each(&moved);
+            true
+        });
+        self.instantiations.retain_mut(|(i, _)| match place[*i] {
+            Some(new) => {
+                *i = new;
+                true
+            }
+            None => false,
+        });
+        self.hashes.retain_mut(|(v, _)| {
+            let stays = stays(v);
+            moved(v);
+            stays
+        });
+        let mut kept = place.iter().map(Option::is_some);
+        self.nodes.retain(|_| kept.next() == Some(true));
+        for (node, _) in &mut self.nodes {
+            node.values_mut().into_iter().for_each(&moved);
+        }
+        self.root = v;
+        moved(&mut self.root);
+        self.lates = (self.lates.iter())
+            .filter_map(|&(i, field)| Some((place[i]?, field)))
+            .collect();
+        // The nodes have the indices of their types, and not all of them say their class.
+        if self.nodes.is_empty() {
+            self.types = None;
+            self.tables.clear();
+        }
+        self
+    }
 }
 
 /// A value the runtime reads or builds outside a heap (the messages of the
@@ -1521,6 +1690,85 @@ mod tests_owners_materialization {
     use super::*;
 
     #[test]
+    fn a_part_of_a_message_has_only_what_its_value_reaches() {
+        let instance = |cid: i32, to: &[usize]| {
+            let fields = to.iter().map(|&i| (GValue::No(i), true)).collect();
+            (GNode::Instance { cid, fields }, 0)
+        };
+        let text = GNode::Text(Text::from_rust_str("text"));
+        let table = |cid: i64| (cid, MethodTable::from([[cid, 0]]));
+        let whole = Graph {
+            nodes: vec![
+                // The list of the message.
+                instance(900, &[1, 2, 2, 3]),
+                instance(901, &[1, 4]),
+                // The value: a cycle and a text that come before and after it.
+                instance(902, &[4, 5, 2]),
+                (GNode::FromRuntime { cid: 903, id: 7 }, 0),
+                (text, 0),
+                instance(902, &[2]),
+                // Only the entry of node 5 reaches these, one through the other.
+                instance(904, &[]),
+                instance(905, &[]),
+                // And this one, by a key that is no node.
+                instance(906, &[]),
+            ],
+            types: Some(MessageTypes::default()),
+            tables: vec![table(900), table(901), table(902)],
+            lates: vec![(1, 0), (2, 1), (5, 0)],
+            instantiations: vec![(1, (10, 11)), (5, (12, 13))],
+            weak: vec![
+                WeakEdge::Target(5, GValue::No(1)),
+                WeakEdge::Target(5, GValue::No(4)),
+                WeakEdge::Target(1, GValue::No(4)),
+                WeakEdge::Entry(5, GValue::No(6), GValue::No(7)),
+                WeakEdge::Entry(5, GValue::No(2), GValue::No(6)),
+                WeakEdge::Entry(5, GValue::No(3), GValue::Word(0)),
+                WeakEdge::Entry(5, GValue::Constant(0), GValue::No(8)),
+            ],
+            hashes: vec![(GValue::No(1), 21), (GValue::No(4), 22)],
+            ..Graph::bare(Vec::new(), GValue::No(0))
+        };
+        let part = whole.clone().part(GValue::No(2));
+        assert!(matches!(part.root, GValue::No(0)));
+        let GNode::Instance { cid: 902, fields } = &part.nodes[0].0 else {
+            panic!("{:?}", part.nodes);
+        };
+        let to: Vec<_> = (fields.iter())
+            .map(|(v, _)| match v {
+                GValue::No(i) => *i,
+                _ => usize::MAX,
+            })
+            .collect();
+        assert_eq!(to, [1, 2, 0]);
+        assert!(matches!(part.nodes[1].0, GNode::Text(_)));
+        assert!(
+            matches!(&part.nodes[2].0, GNode::Instance { cid: 902, fields }
+            if matches!(fields[..], [(GValue::No(0), true)]))
+        );
+        assert_eq!(part.nodes.len(), 6);
+        assert_eq!(part.lates, [(0, 1), (2, 0)]);
+        assert_eq!(part.instantiations, [(2, (12, 13))]);
+        assert!(matches!(
+            part.weak[..],
+            [
+                WeakEdge::Target(2, GValue::No(1)),
+                WeakEdge::Entry(2, GValue::No(3), GValue::No(4)),
+                WeakEdge::Entry(2, GValue::No(0), GValue::No(3)),
+                WeakEdge::Entry(2, GValue::Constant(0), GValue::No(5)),
+            ]
+        ));
+        assert!(matches!(part.hashes[..], [(GValue::No(1), 22)]));
+        assert!(part.types.is_some());
+        // A value outside the nodes takes none along.
+        let none = whole.part(GValue::Word(0));
+        assert!(matches!(none.root, GValue::Word(0)));
+        assert!(none.nodes.is_empty() && none.tables.is_empty() && none.lates.is_empty());
+        assert!(none.weak.is_empty() && none.instantiations.is_empty() && none.hashes.is_empty());
+        assert!(none.types.is_none());
+    }
+
+    #[test]
     fn closed_queue_discards_graph_without_querying_dead_handle() {
         let previous = HEAP.with(|h| h.replace(Heap::new(true)));
         let queue = QUEUE.with(|f| f.clone());
@@ -1861,10 +2109,11 @@ pub struct IsolateQueue {
     waker: Waker,
     /// Synchronized installation: senders borrow under this lock; only the owner clones.
     native_pump: NativePumpSlot<NativePump>,
-    /// The address of the interrupt request of the isolate's thread
-    /// (`Context::interrupt`), or 0 after it ended. A control message
-    /// sets it: the generated code reads it at the safepoint of each loop
-    /// iteration and calls [`dartforge_safepoint`], which serves the control without
+    /// The address of the context of the isolate's thread
+    /// (`heap::Context`), or 0 after it ended. A control message
+    /// puts a request there ([`request_interrupt`]): the generated code finds it at the
+    /// safepoint of each loop iteration and at the entry of each function that calls
+    /// another, and the runtime serves the control without
     /// waiting for the next event — an immediate `kill` or `ping` reach
     /// an isolate stuck in a loop without events, like the VM's stack
     /// check. The mutex guarantees nobody writes after the thread zeroed it.
@@ -2009,7 +2258,7 @@ impl Waker {
     fn wait_for(&self, _deadline: std::time::Duration) {}
 }
 
-/// Zeroes the interrupt request address when the thread ends (before
+/// Zeroes the address of the context when the thread ends (before
 /// the memory of its `thread_local`s is freed).
 struct InterruptGuard(std::sync::Arc<IsolateQueue>);
 
@@ -2043,7 +2292,7 @@ fn next_port_id() -> i64 {
 thread_local! {
     static QUEUE: std::sync::Arc<IsolateQueue> = {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let target = crate::heap::CONTEXT.with(|c| &c.interrupt as *const std::sync::atomic::AtomicU8 as usize);
+        let target = crate::heap::CONTEXT.with(|c| std::ptr::from_ref(c) as usize);
         let queue = std::sync::Arc::new(IsolateQueue {
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             messages: std::sync::Mutex::new(Queues::default()),
@@ -2056,7 +2305,7 @@ thread_local! {
         INTERRUPT_GUARD.with(|g| *g.borrow_mut() = Some(guard));
         queue
     };
-    /// Zeroes the interrupt request address at the end of the thread.
+    /// Zeroes the address of the context at the end of the thread.
     static INTERRUPT_GUARD: RefCell<Option<InterruptGuard>> = const { RefCell::new(None) };
     /// Open ports of this isolate → whether they keep the isolate alive.
     static OPEN_PORTS: RefCell<crate::hash::HashMap<i64, bool>> = RefCell::new(crate::hash::HashMap::default());
@@ -2155,10 +2404,7 @@ fn post_control(port: i64, graph: Graph) {
         if *target != 0 {
             // SAFETY: the context of the isolate's thread, alive while the
             // address has not been zeroed (with this mutex) by its guard.
-            unsafe {
-                (*(*target as *const std::sync::atomic::AtomicU8))
-                    .store(1, std::sync::atomic::Ordering::Release)
-            };
+            unsafe { request_interrupt(*target as *const crate::heap::Context) };
         }
         drop(target);
         f.notify();
@@ -2168,7 +2414,10 @@ fn post_control(port: i64, graph: Graph) {
 /// Clears this isolate's interrupt request (whoever serves it will drain the
 /// control queue next; a message arriving later sets it again).
 fn clear_interrupt_request() {
-    crate::heap::CONTEXT.with(|c| c.interrupt.store(0, std::sync::atomic::Ordering::Relaxed));
+    crate::heap::CONTEXT.with(|c| {
+        c.interrupt.store(0, std::sync::atomic::Ordering::SeqCst);
+        set_stack_limit(c, c.stack_floor.get());
+    });
 }
 
 // ---------------------------------------------------------------------------

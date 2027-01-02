@@ -109,7 +109,7 @@ fn nested_constant_failure_cannot_reach_parent_publication_after_optimization() 
         assert!(!visited.is_empty());
         let ir = crate::llvm::LlvmEmitter::new(&module).emit_all();
         assert!(
-            ir.contains("call void @dartforge_stack_overflow()"),
+            ir.contains("call preserve_allcc i8 @df.stack_low()"),
             "actual emitted getter prologues are fallible"
         );
         #[cfg(target_os = "macos")]
@@ -145,6 +145,7 @@ fn native_failure_and_retry(module: &Module, parent: &Function, ir: &str) {
         let end = start + ir[start..].find("\n}\n").unwrap() + 3;
         emitted.push_str(&ir[start..end]);
     }
+    emitted.push_str(crate::llvm::STACK_LOW);
     emitted.push_str("declare i64 @df.box_int(i64)\ndeclare void @df.barrier(i64, i64)\ndeclare ptr @df.get_area()\n");
     // Only table addresses are needed by the mock allocator, not registration.
     let mut table_stubs = String::new();
@@ -176,7 +177,7 @@ void *area_alias(void) __asm__("_df.get_area");
 void *area_alias(void) {{ return area; }}
 int64_t box_int(int64_t value) __asm__("_df.box_int");
 int64_t box_int(int64_t value) {{ assert(value == 7); return (value << 1) | 1; }}
-void dartforge_stack_overflow(void) {{ context[0] = 1; }}
+uint8_t dartforge_stack_overflow(void) {{ context[0] = 1; return 1; }}
 uint8_t dartforge_exception_pending(void) {{ return context[0]; }}
 void dartforge_exception_clear(void) {{ context[0] = 0; }}
 int64_t dartforge_object_new_t(int64_t cid, int64_t fields, void *table) {{

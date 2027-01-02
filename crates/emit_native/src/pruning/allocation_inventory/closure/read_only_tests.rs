@@ -14,6 +14,7 @@ fn read_only_memory_observes_empty_allocations_and_preserves_pointer_exposure() 
         " %x = load i64, ptr %p, align 8",
         " %x = load i64, ptr %\"p\", align 8",
         " %x = load volatile i8, ptr %p, align 1",
+        " %x = load atomic i64, ptr %p unordered, align 8",
         " %x = getelementptr inbounds i8, ptr %p, i64 8",
         " %x = inttoptr i64 %address to ptr",
         " %x = ptrtoint ptr %p to i64",
@@ -51,6 +52,12 @@ fn read_only_memory_does_not_hide_writes_allocations_or_unknown_boundaries() {
         " %x = load i64, ptr %p\n %n = cmpxchg ptr %p, i64 0, i64 1 seq_cst seq_cst",
         " %x = load i64, ptr @managed_image",
         " %x = load i64, ptr %p, align 3",
+        " %x = load i64, ptr %p unordered, align 8",
+        " %x = load atomic i64, ptr %p, align 8",
+        " %x = load atomic i64, ptr %p unordered",
+        " %x = load atomic i64, ptr %p seq_cst, align 8",
+        " %x = load atomic i64, ptr %p unordered, align 3",
+        " %x = load atomic i64, ptr %p unordered, align 8 store i64 900, ptr %p",
     ] {
         assert!(function(body)["transitive_classes"].is_null(), "{body}");
     }

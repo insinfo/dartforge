@@ -780,7 +780,8 @@ fn roots_frame_on_every_ret() {
         .expect("stack check in the prologue");
     assert!(
         prologue.contains("pilha.estouro:")
-            && prologue.contains("call void @dartforge_stack_overflow()"),
+            && prologue.contains("call preserve_allcc i8 @df.stack_low()")
+            && prologue.contains("br i1 %pilhat, label %pilha.ok, label %pilha.sai"),
         "{body}"
     );
     assert!(
@@ -1313,7 +1314,7 @@ fn check_cleanup_objects(ir: &str) {
         declare i32 @dartforge_personality_cleanup_itanium(...)
         declare i32 @llvm.eh.typeid.for(ptr)
         declare ptr @dartforge_context()
-        declare void @dartforge_stack_overflow()
+        declare preserve_allcc i8 @df.stack_low()
         declare i1 @llvm.expect.i1(i1, i1)
         declare void @df.throw()
         declare void @dartforge_arc_retain(i64)
@@ -1895,7 +1896,7 @@ fn stack_check_reads_the_stack_pointer_register() {
         "{body}"
     );
     assert!(
-        body.contains("%pilhal = load i64, ptr %pilhalp")
+        body.contains("%pilhal = load atomic i64, ptr %pilhalp unordered")
             && body.contains("%pilhab = icmp ult i64 %pilhasp, %pilhal"),
         "{body}"
     );
@@ -1950,7 +1951,8 @@ fn a_large_frame_is_checked_before_the_body() {
     let jump = entry.find("musttail call i64 @wide$deep()");
     assert!(need.is_some() && need < jump, "{entry}");
     assert!(
-        entry.contains("call void @dartforge_stack_overflow()"),
+        entry.contains("call preserve_allcc i8 @df.stack_low()")
+            && entry.contains("br i1 %served, label %ask, label %stop"),
         "{entry}"
     );
     let header = (ir.lines())

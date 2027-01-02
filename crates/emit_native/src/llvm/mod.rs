@@ -1374,6 +1374,9 @@ impl<'a> LlvmEmitter<'a> {
             self.out.push_str(&rti_eval_site_helper());
             self.out.push_str(&rti_eval_probe_helper());
         }
+        if !crate::target::is_wasm() {
+            self.out.push_str(STACK_LOW);
+        }
         self.out.push_str(&rti_is_probe_helper());
         if self.outlined_helpers.iter().any(|h| h == "rti_test") {
             self.out.push_str(&rti_test_helper());
@@ -2135,9 +2138,10 @@ impl<'a> LlvmEmitter<'a> {
             }
             if block.id.0 == 0 {
                 // Roots by maps: the calls of the prologue (the area of the module,
-                // the stack overflow, the conversions of the parameters) may
+                // the conversions of the parameters) may
                 // collect, with the rooted parameters live — every
-                // rooted parameter is live at the entry.
+                // rooted parameter is live at the entry. The one of the stack check
+                // does not ([`STACK_LOW`]).
                 if !self.rooted_set.is_empty() {
                     let params: Vec<ValueId> = func
                         .params
@@ -4150,11 +4154,16 @@ impl<'a> LlvmEmitter<'a> {
         };
         writeln!(
             self.out,
-            "  %room = call i64 @dartforge_stack_room(i64 {frame})\n\
+            "  br label %ask\n\
+             ask:\n\
+             \x20 %room = call i64 @dartforge_stack_room(i64 {frame})\n\
              \x20 %over = icmp eq i64 %room, 0\n\
              \x20 br i1 %over, label %overflow, label %body\n\
              overflow:\n\
-             \x20 call void @dartforge_stack_overflow()\n\
+             \x20 %stops = call preserve_allcc i8 @df.stack_low()\n\
+             \x20 %served = icmp eq i8 %stops, 0\n\
+             \x20 br i1 %served, label %ask, label %stop\n\
+             stop:\n\
              \x20 {failed}\n\
              body:\n\
              \x20 {result}musttail call {ret_ty} @{deep}({params})\n\
@@ -6758,7 +6767,12 @@ impl<'a> LlvmEmitter<'a> {
     /// `sp`/`rsp`, the VM's `cmp sp, [thr + stack_limit]`) below
     /// `Context::stack_limit` throws `StackOverflowError`
     /// (`dartforge_stack_overflow`) and the function returns with the exception
-    /// pending, before chaining the roots frame. Only in the functions that
+    /// pending, before chaining the roots frame. A request for the isolate (an immediate
+    /// `kill`, a `ping`) is also there: the limit goes above every stack, the runtime
+    /// serves it, and the function goes on (the VM's `Thread::ScheduleInterrupts`).
+    /// Another thread writes that limit, so the load is atomic; `unordered` keeps it
+    /// inside the comparison on x86-64 and lets the optimizer move other loads across
+    /// it. Only in the functions that
     /// call (those that have `%ctx`): a leaf does not deepen the stack. Before,
     /// the address of a marker `alloca` stood for the stack pointer: 16 bytes of
     /// frame per activation (`fib`: 0x40 → 0x30, which then fits the pre-indexed
@@ -6776,8 +6790,19 @@ impl<'a> LlvmEmitter<'a> {
             layout::context::STACK_LIMIT
         )
         .unwrap();
-        writeln!(o, "  %pilhal = load i64, ptr %pilhalp, align 8").unwrap();
-        if crate::target::is_wasm() {
+        let wasm = crate::target::is_wasm();
+        let atomic = if wasm {
+            ("", "")
+        } else {
+            (" atomic", " unordered")
+        };
+        writeln!(
+            o,
+            "  %pilhal = load{} i64, ptr %pilhalp{}, align 8",
+            atomic.0, atomic.1
+        )
+        .unwrap();
+        if wasm {
             writeln!(o, "  %pilhaspp = call ptr @llvm.stacksave.p0()").unwrap();
             writeln!(o, "  %pilhasp = ptrtoint ptr %pilhaspp to i64").unwrap();
             writeln!(o, "  %pilhabl = icmp ult i64 %pilhasp, %pilhal").unwrap();
@@ -6817,7 +6842,15 @@ impl<'a> LlvmEmitter<'a> {
         .unwrap();
         writeln!(o, "  br i1 %pilhax, label %pilha.estouro, label %pilha.ok").unwrap();
         writeln!(o, "pilha.estouro:").unwrap();
-        writeln!(o, "  call void @dartforge_stack_overflow()").unwrap();
+        if wasm {
+            // A single isolate, without requests: it is the end of the stack.
+            writeln!(o, "  call i8 @dartforge_stack_overflow()").unwrap();
+        } else {
+            writeln!(o, "  %pilhag = call preserve_allcc i8 @df.stack_low()").unwrap();
+            writeln!(o, "  %pilhat = icmp eq i8 %pilhag, 0").unwrap();
+            writeln!(o, "  br i1 %pilhat, label %pilha.ok, label %pilha.sai").unwrap();
+            writeln!(o, "pilha.sai:").unwrap();
+        }
         if self.stack_trace.is_some() {
             writeln!(o, "  call void @dartforge_call_trace_exit()").unwrap();
         }
@@ -8634,6 +8667,7 @@ const MAP_LEAVES: &[&str] = &[
     "df.is_object",
     "df.young_child",
     "df.throw",
+    "df.stack_low",
     "dartforge_effects_before",
     "dartforge_effects_after",
     "dartforge_effects_level",
@@ -8788,6 +8822,18 @@ declare void @dartforge_register_ports(ptr, i64)
 define internal void @df.throw() noreturn noinline cold {
   call void @llvm.wasm.throw(i32 0, ptr null)
   unreachable
+}
+";
+
+/// `@df.stack_low()`: a prologue found its stack pointer below `Context::stack_limit`.
+/// Calls the runtime ([`dartforge_runtime::abi::dartforge_stack_overflow`]) and keeps
+/// the registers of the function, which goes on with its arguments when the answer is
+/// 0: the code that runs when there is nothing to do saves none of them for that. A GC
+/// leaf: the runtime does not collect there.
+pub(crate) const STACK_LOW: &str =
+    "define internal preserve_allcc i8 @df.stack_low() noinline cold \"gc-leaf-function\" {
+  %r = call i8 @dartforge_stack_overflow()
+  ret i8 %r
 }
 ";
 

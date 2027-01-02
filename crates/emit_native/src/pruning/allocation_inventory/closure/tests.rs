@@ -327,6 +327,14 @@ fn direct_calls_publish_typed_operands_without_changing_allocation_facts() {
 }
 
 #[test]
+fn a_helper_that_keeps_the_registers_contributes_what_it_calls() {
+    let ir = "define internal preserve_allcc i8 @helper() noinline cold {\n %r = call i8 @inner()\n ret i8 %r\n}\ndefine i8 @inner() {\n %v = call i64 @dartforge_object_new(i64 300, i64 2)\n ret i8 0\n}\ndefine i8 @body() {\n %r = call preserve_allcc i8 @helper()\n ret i8 %r\n}\n";
+    assert_eq!(state(&audit(&[("sdk", ir)]), "body"), Some(vec![300]));
+    let opaque = ir.replace("call i8 @inner()", "call i8 @opaque()");
+    assert_eq!(state(&audit(&[("sdk", &opaque)]), "body"), None);
+}
+
+#[test]
 fn quoted_operand_delimiters_escapes_and_comments_do_not_change_the_call_abi() {
     for operand in [
         "ptr @\"a),[b]{c}<d>\"",

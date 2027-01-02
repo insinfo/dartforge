@@ -535,7 +535,8 @@ pub struct Context {
     /// The isolate's interrupt request (offset 32): the control port
     /// sets it, from another thread, when a control message arrives
     /// (`ports.rs`). The generated code reads it, atomically, at the start of each loop
-    /// iteration (the J01 safepoint).
+    /// iteration (the J01 safepoint); the entry of a function finds the request in
+    /// [`Context::stack_limit`].
     pub interrupt: std::sync::atomic::AtomicU8,
     /// The header of [`EMPTY_OBJECT`] (offset 40): the inline read
     /// of a field of something that is not an object of the space uses this object
@@ -577,8 +578,11 @@ pub struct Context {
     /// each function that calls another compares the address of its frame with it
     /// and, below it, throws `StackOverflowError` instead of overflowing the system
     /// stack (the VM's `stack_overflow_check`). 0 = not computed yet
-    /// (fragment `gc_roots.rs`, `dartforge_context`); 1 = no known limit.
-    pub stack_limit: Slot<std::cell::Cell<usize>>,
+    /// (fragment `gc_roots.rs`, `dartforge_context`); 1 = no known limit;
+    /// [`STACK_REQUEST`] = the isolate has a request, which the prologue then finds
+    /// without a test of its own. That value comes from another thread, hence the
+    /// atomic; the others are also in [`Context::stack_floor`].
+    pub stack_limit: Slot<std::sync::atomic::AtomicUsize>,
     /// The thread's [`ThreadTables`] (offset 384, `layout::context::TABLES`),
     /// set by the first `dartforge_context` of the thread, before any generated
     /// code reads it.
@@ -601,7 +605,14 @@ pub struct Context {
     /// The room on the stack in which any frame is taken to fit
     /// (`dartforge_stack_room`), set with [`Context::stack_limit`].
     pub enough_stack: Slot<std::cell::Cell<usize>>,
+    /// What [`Context::stack_limit`] is without a request (the VM's
+    /// `saved_stack_limit_`). Only this thread reads and writes it.
+    pub stack_floor: Slot<std::cell::Cell<usize>>,
 }
+
+/// [`Context::stack_limit`] while the isolate has a request: above every stack (the
+/// VM's `kInterruptStackLimit`).
+pub const STACK_REQUEST: usize = usize::MAX;
 
 /// The lookup tables of a thread that the generated code reads through
 /// [`Context::tables`] (`layout::thread_tables`): a thread-local apart from the
@@ -722,7 +733,7 @@ thread_local! {
             subtype_width: Slot::new(std::cell::Cell::new(0)),
             true_value: Slot::new((&raw const dartforge_true).cast::<u8>().wrapping_add(HANDLE_OFFSET as usize)),
             false_value: Slot::new((&raw const dartforge_false).cast::<u8>().wrapping_add(HANDLE_OFFSET as usize)),
-            stack_limit: Slot::new(std::cell::Cell::new(0)),
+            stack_limit: Slot::new(std::sync::atomic::AtomicUsize::new(0)),
             tables: Slot::new(std::cell::Cell::new(std::ptr::null())),
             reuse: [const { Slot::new(std::cell::Cell::new(std::ptr::null_mut())) }; crate::layout::context::REUSE_CLASSES + 1],
             reuse_taken: Slot::new(std::cell::Cell::new(0)),
@@ -730,6 +741,7 @@ thread_local! {
             n_candidates: Slot::new(std::cell::Cell::new(0)),
             candidates_cap: Slot::new(std::cell::Cell::new(0)),
             enough_stack: Slot::new(std::cell::Cell::new(0)),
+            stack_floor: Slot::new(std::cell::Cell::new(0)),
         }
     };
 }

@@ -163,7 +163,9 @@ fn signature(text: &str) -> Option<(String, Abi, Vec<String>)> {
         return None;
     }
     // Calling conventions, return attributes and constant-expression callees
-    // need their own ABI rules; this first inventory does not guess them.
+    // need their own ABI rules; this first inventory does not guess them. In
+    // `preserve_allcc` the values go as in the C convention: only the registers that the
+    // callee keeps are others.
     let prefix_words: Vec<_> = prefix.split_whitespace().collect();
     if prefix_words[..prefix_words.len().checked_sub(1)?]
         .iter()
@@ -173,6 +175,7 @@ fn signature(text: &str) -> Option<(String, Abi, Vec<String>)> {
                 "define"
                     | "declare"
                     | "call"
+                    | "preserve_allcc"
                     | "internal"
                     | "private"
                     | "dso_local"

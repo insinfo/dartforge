@@ -29,9 +29,9 @@ pub extern "C" fn dartforge_context() -> *const crate::heap::Context {
             c.tables
                 .set(crate::heap::TABLES.with(|t| std::ptr::from_ref(t)));
         }
-        if c.stack_limit.get() == 0 {
+        if c.stack_floor.get() == 0 {
             let (limit, enough) = thread_stack();
-            c.stack_limit.set(limit);
+            set_stack_limit(c, limit);
             c.enough_stack.set(enough);
             if c.areas.get().is_null() {
                 c.areas.set(empty_area_table());
@@ -39,12 +39,16 @@ pub extern "C" fn dartforge_context() -> *const crate::heap::Context {
             #[cfg(target_arch = "wasm32")]
             if c.empties.get().is_null() {
                 // SAFETY: the empty object lives for the whole process.
-                c.empties.set(unsafe { &raw const (*crate::heap::empty_object()).header });
+                c.empties
+                    .set(unsafe { &raw const (*crate::heap::empty_object()).header });
             }
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             publish_in_tsd(c);
             #[cfg(target_arch = "wasm32")]
-            WASM_CONTEXT.store(std::ptr::from_ref(c).cast_mut(), std::sync::atomic::Ordering::Relaxed);
+            WASM_CONTEXT.store(
+                std::ptr::from_ref(c).cast_mut(),
+                std::sync::atomic::Ordering::Relaxed,
+            );
         }
         c as *const crate::heap::Context
     })
@@ -85,12 +89,16 @@ fn publish_in_tsd(c: &crate::heap::Context) {
     // slot value it would read null. Neither happens in practice; both abort,
     // before any Dart code of the thread.
     let Some(key) = key else {
-        fatal_context("pthread_key_create failed: no thread-specific key left for the Dart context");
+        fatal_context(
+            "pthread_key_create failed: no thread-specific key left for the Dart context",
+        );
     };
     // SAFETY: the key exists; the value is the address of this thread's context,
     // which does not change while the thread lives.
     if unsafe { pthread_setspecific(key, c) } != 0 {
-        fatal_context("pthread_setspecific failed: the Dart context of this thread could not be published");
+        fatal_context(
+            "pthread_setspecific failed: the Dart context of this thread could not be published",
+        );
     }
     crate::heap::dartforge_context_slot.store(key * 8, Ordering::Release);
 }
@@ -143,7 +151,8 @@ static FOUND_STACK_LIMIT: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 /// macOS `pthread_get_stacksize_np` goes on with the size from before; on Linux the
 /// top is that of the frame that raised it.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-static RAISED_STACK: [std::sync::atomic::AtomicUsize; 2] = [const { std::sync::atomic::AtomicUsize::new(0) }; 2];
+static RAISED_STACK: [std::sync::atomic::AtomicUsize; 2] =
+    [const { std::sync::atomic::AtomicUsize::new(0) }; 2];
 
 /// The main thread has the stack of the soft limit of the process, 8 MiB by default:
 /// the program raises it to [`crate::layout::PROGRAM_STACK`] when it starts. A
@@ -175,7 +184,10 @@ pub fn raise_stack_limit() {
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 fn extend_stack(limit: &ResourceLimit, wanted: u64) -> Option<usize> {
-    let raised = ResourceLimit { soft: wanted, hard: limit.hard };
+    let raised = ResourceLimit {
+        soft: wanted,
+        hard: limit.hard,
+    };
     // SAFETY: a local structure with the layout of `struct rlimit` in 64 bits.
     if unsafe { setrlimit(RLIMIT_STACK, &raised) } != 0 {
         return None;
@@ -210,7 +222,8 @@ fn extend_stack(limit: &ResourceLimit, wanted: u64) -> Option<usize> {
     let (low, top) = stack_bounds().filter(|(low, high)| (high - low) as u64 == limit.soft)?;
     let bottom = top - wanted as usize;
     // `struct vm_region_basic_info_64`: the protection and the greatest one come first.
-    let (mut address, mut size, mut info, mut count, mut object) = (bottom as u64, 0u64, [0i32; 9], 9u32, 0u32);
+    let (mut address, mut size, mut info, mut count, mut object) =
+        (bottom as u64, 0u64, [0i32; 9], 9u32, 0u32);
     // SAFETY: local variables, with the size of `info` in `count`.
     let found = unsafe {
         mach_vm_region(
@@ -230,7 +243,8 @@ fn extend_stack(limit: &ResourceLimit, wanted: u64) -> Option<usize> {
         && info[1] & READ_WRITE == READ_WRITE;
     // SAFETY: the pages between the wanted bottom and the accessible part of the
     // stack are the ones that the system reserved for it, still without access.
-    (reserved && unsafe { mprotect(bottom as *mut u8, low - bottom, READ_WRITE) } == 0).then_some(top)
+    (reserved && unsafe { mprotect(bottom as *mut u8, low - bottom, READ_WRITE) } == 0)
+        .then_some(top)
 }
 
 /// In the child of a `fork`, before it becomes another program: that one gets the
@@ -264,7 +278,11 @@ fn thread_stack() -> (usize, usize) {
     // without slack, building and throwing the `StackOverflowError` overflows the
     // stack. (4 KiB were not enough on Windows x86-64, but they are for the code
     // with roots by maps on macOS arm64.)
-    let slack = if crate::heap::sabotage("slack") { 0 } else { crate::layout::STACK_SLACK };
+    let slack = if crate::heap::sabotage("slack") {
+        0
+    } else {
+        crate::layout::STACK_SLACK
+    };
     match stack_bounds() {
         Some((low, high)) if low != 0 => {
             let limit = (low + slack).max(high.saturating_sub(DART_STACK));
@@ -296,7 +314,11 @@ fn stack_bounds() -> Option<(usize, usize)> {
     unsafe extern "C" {
         fn pthread_self() -> usize;
         fn pthread_getattr_np(t: usize, a: *mut PthreadAttr) -> i32;
-        fn pthread_attr_getstack(a: *const PthreadAttr, address: *mut usize, size: *mut usize) -> i32;
+        fn pthread_attr_getstack(
+            a: *const PthreadAttr,
+            address: *mut usize,
+            size: *mut usize,
+        ) -> i32;
         fn pthread_attr_destroy(a: *mut PthreadAttr) -> i32;
     }
     let mut a = PthreadAttr([0; 64]);
@@ -325,8 +347,13 @@ fn stack_bounds() -> Option<(usize, usize)> {
     unsafe {
         let t = pthread_self();
         let high = pthread_get_stackaddr_np(t);
-        let [top, raised] = [0, 1].map(|k| RAISED_STACK[k].load(std::sync::atomic::Ordering::Relaxed));
-        let size = if high == top { raised } else { pthread_get_stacksize_np(t) };
+        let [top, raised] =
+            [0, 1].map(|k| RAISED_STACK[k].load(std::sync::atomic::Ordering::Relaxed));
+        let size = if high == top {
+            raised
+        } else {
+            pthread_get_stacksize_np(t)
+        };
         Some((high.saturating_sub(size), high))
     }
 }
@@ -342,26 +369,104 @@ fn stack_bounds() -> Option<(usize, usize)> {
         static __stack_high: u8;
     }
     // SAFETY: symbols the linker defines; only their addresses are taken.
-    let (low, high) = unsafe { (&raw const __stack_low as usize, &raw const __stack_high as usize) };
+    let (low, high) = unsafe {
+        (
+            &raw const __stack_low as usize,
+            &raw const __stack_high as usize,
+        )
+    };
     (low < high).then_some((low, high))
 }
 
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos", target_arch = "wasm32")))]
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "macos",
+    target_arch = "wasm32"
+)))]
 fn stack_bounds() -> Option<(usize, usize)> {
     None
 }
 
+/// Sets the limit that the prologues of this thread compare with. A request stays in
+/// its place: whoever makes one writes it before the limit ([`request_interrupt`]),
+/// and it is read here after the limit, in the single order of `SeqCst`. So either
+/// this thread sees the request, or the other one writes the limit last.
+fn set_stack_limit(c: &crate::heap::Context, limit: usize) {
+    use std::sync::atomic::Ordering::SeqCst;
+    c.stack_floor.set(limit);
+    c.stack_limit.store(limit, SeqCst);
+    if cfg!(not(target_arch = "wasm32")) && c.interrupt.load(SeqCst) != 0 {
+        c.stack_limit.store(crate::heap::STACK_REQUEST, SeqCst);
+    }
+}
+
+/// Asks the thread of `context` to serve its control queue, from any thread: the next
+/// iteration of a loop finds the request in `Context::interrupt`, and the next
+/// prologue finds it in `Context::stack_limit`.
+///
+/// # Safety
+/// `context` is that of a live thread.
+#[allow(unsafe_code)]
+unsafe fn request_interrupt(context: *const crate::heap::Context) {
+    use std::sync::atomic::Ordering::SeqCst;
+    // SAFETY: references to the two atomics alone; the rest of the context belongs to
+    // its thread.
+    let (interrupt, limit) = unsafe { (&(*context).interrupt, &(*context).stack_limit) };
+    interrupt.store(1, SeqCst);
+    // A WebAssembly module has a single isolate, without requests.
+    if cfg!(not(target_arch = "wasm32")) {
+        limit.store(crate::heap::STACK_REQUEST, SeqCst);
+    }
+}
+
+/// The prologue may have found a request instead of the end of the stack: serves it, as
+/// [`dartforge_safepoint`] does in a loop, and returns whether the isolate unwinds.
+/// `None` at the end of the stack, which comes before the request, as in the VM
+/// (`DRT_InterruptOrStackOverflow`).
+///
+/// It neither allocates in the heap nor runs Dart code ([`handle_control_message`] reads
+/// the message where it is): the references that the function received are in no frame
+/// yet, nor are those of a caller that takes the call for one that does not collect
+/// (`Heap::defer_collection`).
+fn serve_request_at_entry() -> Option<u8> {
+    let (limit, floor) = crate::heap::CONTEXT.with(|c| {
+        (
+            c.stack_limit.load(std::sync::atomic::Ordering::Relaxed),
+            c.stack_floor.get(),
+        )
+    });
+    let here = std::ptr::from_ref(&limit) as usize;
+    if limit != crate::heap::STACK_REQUEST || here < floor {
+        return None;
+    }
+    let unwinding = unwinding_now();
+    // Also when there is nothing to serve, or nobody to serve it: the limit goes back.
+    clear_interrupt_request();
+    dartforge_safepoint();
+    Some(u8::from(!unwinding && unwinding_now()))
+}
+
 /// A function's prologue found the frame below the stack limit
-/// (`Context::stack_limit`; on WebAssembly also the engine stack budget):
+/// (`Context::stack_limit`; on WebAssembly also the engine stack budget). With a
+/// request for the isolate, serves it. Otherwise
 /// throws the SDK's `StackOverflowError`, and the function returns with the
 /// pending exception, as after a call that threw. The limit is disabled while
 /// the error is built (the stack trace and the allocation use the slack; the
-/// engine budget gets its reserve) and enabled again afterwards.
+/// engine budget gets its reserve) and enabled again afterwards. Returns 0 when the
+/// function goes on.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_stack_overflow() {
+pub extern "C" fn dartforge_stack_overflow() -> u8 {
+    if let Some(unwinds) = serve_request_at_entry() {
+        return unwinds;
+    }
     #[cfg(target_arch = "wasm32")]
     ENGINE_BUDGET.fetch_add(ENGINE_RESERVE, std::sync::atomic::Ordering::Relaxed);
-    let limit = crate::heap::CONTEXT.with(|c| c.stack_limit.replace(1));
+    let limit = crate::heap::CONTEXT.with(|c| {
+        let limit = c.stack_floor.get();
+        set_stack_limit(c, 1);
+        limit
+    });
     // No collection while the error is built and thrown: the callers on the
     // stack may hold live references outside their roots frames across a call
     // the emitter proved non-collecting, and the overflow is the only
@@ -372,9 +477,10 @@ pub extern "C" fn dartforge_stack_overflow() {
         with_roots(&[error], || dartforge_exception_throw(error, 3));
     }
     HEAP.with(|heap| heap.borrow_mut().defer_collection(false));
-    crate::heap::CONTEXT.with(|c| c.stack_limit.set(limit));
+    crate::heap::CONTEXT.with(|c| set_stack_limit(c, limit));
     #[cfg(target_arch = "wasm32")]
     ENGINE_BUDGET.fetch_sub(ENGINE_RESERVE, std::sync::atomic::Ordering::Relaxed);
+    1
 }
 
 /// Is there room on the stack for a frame of up to `frame` bytes? The entry of a
@@ -384,9 +490,16 @@ pub extern "C" fn dartforge_stack_overflow() {
 /// is left (`Context::enough_stack`): a program that fits must not fail because of
 /// the estimate. Of the 16 MiB of [`DART_STACK`], a frame that really takes more than
 /// that half has over 340 thousand references alive at once.
+/// With a request for the isolate the answer is no: [`dartforge_stack_overflow`] serves
+/// it, and the entry asks again.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_stack_room(frame: i64) -> i64 {
-    let (limit, enough) = crate::heap::CONTEXT.with(|c| (c.stack_limit.get(), c.enough_stack.get()));
+    let (limit, enough) = crate::heap::CONTEXT.with(|c| {
+        (
+            c.stack_limit.load(std::sync::atomic::Ordering::Relaxed),
+            c.enough_stack.get(),
+        )
+    });
     let here = std::ptr::from_ref(&limit) as usize;
     let room = here.checked_sub(limit);
     i64::from(room.is_some_and(|room| room >= (frame as usize).min(enough)))
@@ -523,7 +636,11 @@ static NEXT_AREA_ID: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64
 /// An area changed address (reload): this thread's table is emptied and each
 /// module goes through the runtime once again.
 fn forget_area_table() {
-    AREA_TABLE.with(|t| t.borrow_mut().iter_mut().for_each(|p| *p = std::ptr::null_mut()));
+    AREA_TABLE.with(|t| {
+        t.borrow_mut()
+            .iter_mut()
+            .for_each(|p| *p = std::ptr::null_mut())
+    });
     LAST_AREA.with(|u| u.set((0, 0)));
 }
 
@@ -580,7 +697,11 @@ pub const CONSTANT_DELETED: i64 = 3;
 /// `area` is the area of the program, with the slots of the `n` rows of `table`;
 /// their getters are functions of the new generation, already published.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dartforge_refresh_constants(area: *mut i64, table: *const ConstantSlot, n: i64) {
+pub unsafe extern "C" fn dartforge_refresh_constants(
+    area: *mut i64,
+    table: *const ConstantSlot,
+    n: i64,
+) {
     // SAFETY: guaranteed by the caller.
     let rows = unsafe { std::slice::from_raw_parts(table, usize::try_from(n).unwrap_or(0)) };
     let slot = |i: i64| area.wrapping_add(i as usize);
@@ -601,7 +722,8 @@ pub unsafe extern "C" fn dartforge_refresh_constants(area: *mut i64, table: *con
         match row.kind {
             CONSTANT_DELETED => {
                 // SAFETY: a constant of the module, zero terminated.
-                let name = unsafe { std::ffi::CStr::from_ptr(row.getter as *const std::ffi::c_char) };
+                let name =
+                    unsafe { std::ffi::CStr::from_ptr(row.getter as *const std::ffi::c_char) };
                 let name = name.to_string_lossy();
                 HEAP.with(|h| h.borrow_mut().delete_enum_value(old, &name));
             }
@@ -648,7 +770,10 @@ pub unsafe extern "C" fn dartforge_refresh_constants(area: *mut i64, table: *con
 /// `descriptor` as in [`dartforge_globals_area`]; `id` points to the
 /// `@df.area_id` of the same module.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dartforge_globals_area_id(descriptor: *const i64, id: *const std::sync::atomic::AtomicI64) -> *mut i64 {
+pub unsafe extern "C" fn dartforge_globals_area_id(
+    descriptor: *const i64,
+    id: *const std::sync::atomic::AtomicI64,
+) -> *mut i64 {
     use std::sync::atomic::Ordering;
     // SAFETY: guaranteed by the caller.
     let p = unsafe { dartforge_globals_area(descriptor) };
@@ -715,9 +840,19 @@ pub unsafe extern "C" fn dartforge_globals_area(descriptor: *const i64) -> *mut 
         if raw < 0 {
             let m = usize::try_from(*descriptor.add(2)).unwrap_or(0);
             let slots = std::slice::from_raw_parts(descriptor.add(3), m);
-            (*descriptor, &[][..], Some(raw.unsigned_abs() as usize), slots)
+            (
+                *descriptor,
+                &[][..],
+                Some(raw.unsigned_abs() as usize),
+                slots,
+            )
         } else {
-            (*descriptor, std::slice::from_raw_parts(descriptor.add(2), raw as usize), None, &[][..])
+            (
+                *descriptor,
+                std::slice::from_raw_parts(descriptor.add(2), raw as usize),
+                None,
+                &[][..],
+            )
         }
     };
     let p = AREAS.with(|areas| {
@@ -726,7 +861,12 @@ pub unsafe extern "C" fn dartforge_globals_area(descriptor: *const i64) -> *mut 
             return a.slots.as_mut_ptr();
         }
         if let Some(n) = lean {
-            areas.push(GlobalsArea { descriptors: vec![d], key, names: Vec::new(), slots: vec![0; n] });
+            areas.push(GlobalsArea {
+                descriptors: vec![d],
+                key,
+                names: Vec::new(),
+                slots: vec![0; n],
+            });
             let p = areas.last_mut().expect("just pushed").slots.as_mut_ptr();
             let refs: Vec<u32> = ref_slots
                 .iter()
@@ -753,13 +893,23 @@ pub unsafe extern "C" fn dartforge_globals_area(descriptor: *const i64) -> *mut 
                 return a.slots.as_mut_ptr();
             }
             let mut old_value = areas.remove(i);
-            let mut new_area = GlobalsArea { descriptors: vec![d], key, names: names.to_vec(), slots: new_slots(names.len()) };
+            let mut new_area = GlobalsArea {
+                descriptors: vec![d],
+                key,
+                names: names.to_vec(),
+                slots: new_slots(names.len()),
+            };
             migrate_area(&old_value, &mut new_area);
             RETIRED_AREAS.with(|x| x.borrow_mut().push(std::mem::take(&mut old_value.slots)));
             areas.push(new_area);
             forget_area_table();
         } else {
-            areas.push(GlobalsArea { descriptors: vec![d], key, names: names.to_vec(), slots: new_slots(names.len()) });
+            areas.push(GlobalsArea {
+                descriptors: vec![d],
+                key,
+                names: names.to_vec(),
+                slots: new_slots(names.len()),
+            });
         }
         areas.last_mut().expect("just pushed").slots.as_mut_ptr()
     });
@@ -825,11 +975,18 @@ fn migrate_area(old_value: &GlobalsArea, new_area: &mut GlobalsArea) {
     HEAP.with(|heap| {
         let mut heap = heap.borrow_mut();
         for (i, &name) in old_value.names.iter().enumerate() {
-            let dest = if is_cache(name) { None } else { new_area.names.iter().position(|&n| n == name) };
+            let dest = if is_cache(name) {
+                None
+            } else {
+                new_area.names.iter().position(|&n| n == name)
+            };
             match dest {
                 Some(j) => {
                     new_area.slots[j] = old_value.slots[i];
-                    heap.move_global_root(address(&old_value.slots, i), address(&new_area.slots, j));
+                    heap.move_global_root(
+                        address(&old_value.slots, i),
+                        address(&new_area.slots, j),
+                    );
                 }
                 None => heap.release_global_root(address(&old_value.slots, i)),
             }
@@ -913,7 +1070,9 @@ mod tests_gc_roots {
         std::thread::Builder::new()
             .stack_size(64 * 1024 * 1024)
             .spawn(|| {
-                let Some((low, high)) = stack_bounds() else { return };
+                let Some((low, high)) = stack_bounds() else {
+                    return;
+                };
                 let here = &low as *const usize as usize;
                 assert!(low < here && here < high);
                 let (limit, enough) = thread_stack();
@@ -925,6 +1084,92 @@ mod tests_gc_roots {
             .unwrap();
     }
 
+    /// A request for this thread, as [`post_control`] makes it from any thread.
+    #[allow(unsafe_code)]
+    fn request() {
+        // SAFETY: the context of this thread.
+        crate::heap::CONTEXT.with(|c| unsafe { request_interrupt(c) });
+    }
+
+    /// The request and the limit of this thread, and its limit without a request.
+    fn limits() -> (u8, usize, usize) {
+        use std::sync::atomic::Ordering::SeqCst;
+        crate::heap::CONTEXT.with(|c| {
+            (
+                c.interrupt.load(SeqCst),
+                c.stack_limit.load(SeqCst),
+                c.stack_floor.get(),
+            )
+        })
+    }
+
+    #[test]
+    fn the_prologue_finds_a_request_in_the_stack_limit() {
+        use crate::heap::STACK_REQUEST;
+        std::thread::spawn(|| {
+            // Made before the limit of the thread is known: it stays.
+            request();
+            dartforge_context();
+            let (_, limit, floor) = limits();
+            assert!(limit == STACK_REQUEST && floor != 0 && floor != STACK_REQUEST);
+            // Served: the function goes on, with the limit of before.
+            assert_eq!(dartforge_stack_overflow(), 0);
+            assert_eq!(limits(), (0, floor, floor));
+            assert_eq!(dartforge_exception_pending(), 0);
+            // Nothing to serve any more (a loop did it): the limit comes back.
+            request();
+            crate::heap::CONTEXT
+                .with(|c| c.interrupt.store(0, std::sync::atomic::Ordering::SeqCst));
+            assert_eq!(dartforge_stack_overflow(), 0);
+            assert_eq!(limits(), (0, floor, floor));
+            // The end of the stack comes first, and the request waits for the next
+            // prologue.
+            request();
+            crate::heap::CONTEXT.with(|c| set_stack_limit(c, STACK_REQUEST - 1));
+            assert_eq!(dartforge_stack_overflow(), 1);
+            assert_eq!(
+                (
+                    dartforge_exception_pending(),
+                    dartforge_exception_catchable()
+                ),
+                (1, 1)
+            );
+            assert_eq!(limits(), (1, STACK_REQUEST, STACK_REQUEST - 1));
+            dartforge_exception_clear();
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn no_request_is_lost_between_two_threads() {
+        std::thread::spawn(|| {
+            dartforge_context();
+            let context = crate::heap::CONTEXT.with(|c| std::ptr::from_ref(c) as usize);
+            let other = std::thread::spawn(move || {
+                for _ in 0..200_000 {
+                    // SAFETY: the thread of the context waits for this one.
+                    unsafe { request_interrupt(context as *const crate::heap::Context) };
+                }
+            });
+            while !other.is_finished() {
+                clear_interrupt_request();
+            }
+            other.join().unwrap();
+            // Either the last one was cleared, or the prologue finds it.
+            let (interrupt, limit, _) = limits();
+            assert!(interrupt == 0 || limit == crate::heap::STACK_REQUEST);
+            assert_eq!(
+                dartforge_stack_overflow(),
+                u8::from(limit != crate::heap::STACK_REQUEST)
+            );
+            dartforge_exception_clear();
+        })
+        .join()
+        .unwrap();
+    }
+
     #[test]
     fn a_large_frame_has_room_until_the_limit_or_while_half_of_the_stack_is_left() {
         /// The answers for a frame of `frame` bytes, and for one larger than any
@@ -933,33 +1178,45 @@ mod tests_gc_roots {
         fn answers(left: usize, frame: usize) -> (i64, i64) {
             let mut used = [0u8; 16 * 1024];
             std::hint::black_box(&mut used);
-            let limit = crate::heap::CONTEXT.with(|c| c.stack_limit.get());
+            let limit = crate::heap::CONTEXT.with(|c| c.stack_floor.get());
             if used.as_ptr() as usize - limit > left {
                 let result = answers(left, frame);
                 std::hint::black_box(&mut used);
                 return result;
             }
-            (dartforge_stack_room(frame as i64), dartforge_stack_room(1 << 30))
+            (
+                dartforge_stack_room(frame as i64),
+                dartforge_stack_room(1 << 30),
+            )
         }
         // The stack is what the system gave the thread, not always the same.
         for size in [DART_STACK / 8, DART_STACK] {
             // Nor always what was asked for: glibc keeps the stack of a thread that
             // ended, and gives this one to the next that asks for less.
-            std::thread::Builder::new().stack_size(2 * size).spawn(|| ()).unwrap().join().unwrap();
+            std::thread::Builder::new()
+                .stack_size(2 * size)
+                .spawn(|| ())
+                .unwrap()
+                .join()
+                .unwrap();
             std::thread::Builder::new()
                 .stack_size(size)
                 .spawn(move || {
                     dartforge_context();
-                    let Some((low, high)) = stack_bounds() else { return };
+                    let Some((low, high)) = stack_bounds() else {
+                        return;
+                    };
                     let enough = crate::heap::CONTEXT.with(|c| c.enough_stack.get());
                     assert!(enough <= (high - low) / 2 && enough <= DART_STACK / 2);
                     assert_eq!(dartforge_stack_room(1 << 30), 1);
                     assert_eq!(answers(enough * 3 / 2, enough / 4), (1, 1));
                     assert_eq!(answers(enough * 3 / 4, enough / 4), (1, 0));
                     assert_eq!(answers(enough / 5, enough / 4), (0, 0));
-                    // The heap asks for an error.
-                    crate::heap::CONTEXT.with(|c| c.stack_limit.set(usize::MAX));
+                    // With a request, the entry goes to who serves it and asks again.
+                    request();
                     assert_eq!(dartforge_stack_room(1), 0);
+                    assert_eq!(dartforge_stack_overflow(), 0);
+                    assert_eq!(dartforge_stack_room(1), 1);
                 })
                 .unwrap()
                 .join()

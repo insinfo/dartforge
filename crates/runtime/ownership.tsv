@@ -906,7 +906,7 @@ dartforge_set_main_arguments	bytes:native,usize:native	void:scalar	0	1	pending
 dartforge_set_migration	ptr:native,i64:scalar	void:scalar	0	1	pending
 dartforge_set_program_package_config	bytes:native,usize:native	void:scalar	0	1	pending
 dartforge_set_program_script	bytes:native,usize:native	void:scalar	0	1	pending
-dartforge_stack_overflow	-	void:scalar	0	1	pending-dart
+dartforge_stack_overflow	-	u8:scalar	0	1	pending-dart
 dartforge_stack_overflow_error_new	-	ref:unowned	0	1	pending-dart
 dartforge_stack_room	i64:scalar	i64:scalar	0	0	normal
 dartforge_stack_trace_get	-	ref:unowned	0	1	pending

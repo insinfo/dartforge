@@ -1188,9 +1188,10 @@ pub const EXTERNS: &[Extern] = &[
         decl: "declare i64 @dartforge_stack_overflow_error_new()",
         effects: CONSERVATIVE,
     },
-    // The prologue found the stack at the limit (`Context::limite_da_pilha`).
+    // The prologue found the stack at the limit (`Context::stack_limit`), or a request
+    // for the isolate there: 0 when the function goes on.
     Extern {
-        decl: "declare void @dartforge_stack_overflow()",
+        decl: "declare i8 @dartforge_stack_overflow()",
         effects: CONSERVATIVE,
     },
     Extern {

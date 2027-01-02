@@ -160,21 +160,30 @@ pub(super) fn operand(value: &str, ty: &str) -> bool {
 }
 
 /// Read-only address operations keep no implicit allocation obligation. Stores,
-/// atomics, aggregate forms, metadata and unsupported syntax remain unproved.
+/// aggregate forms, metadata, unsupported syntax and atomics remain unproved, except a
+/// load that is atomic without an order (the stack limit in a prologue).
 pub(super) fn allocation_neutral(operation: &str) -> bool {
     let Some(tokens) = tokens(operation) else {
         return false;
     };
     match tokens.first().copied() {
         Some("load") => {
-            let start = 1 + usize::from(tokens.get(1) == Some(&"volatile"));
+            let atomic = tokens.get(1) == Some(&"atomic");
+            let start = 1 + usize::from(atomic || tokens.get(1) == Some(&"volatile"));
             let Some([ty, ",", "ptr", pointer]) = tokens.get(start..start + 4) else {
                 return false;
             };
             if width(ty).is_none() || !operand(pointer, "ptr") {
                 return false;
             }
-            match &tokens[start + 4..] {
+            let tail = &tokens[start + 4..];
+            let tail = match tail.strip_prefix(&["unordered"]) {
+                // LLVM asks for the alignment of an atomic access.
+                Some(rest) if atomic && !rest.is_empty() => rest,
+                None if !atomic => tail,
+                _ => return false,
+            };
+            match tail {
                 [] => true,
                 [",", "align", alignment] => {
                     alignment.parse::<u32>().is_ok_and(u32::is_power_of_two)
