@@ -70,6 +70,10 @@ pub(crate) struct FunctionCtx {
     /// `hasLegalReturnType`: false after `illegal_*_return_type`, which silences
     /// the check of the returned expressions.
     pub legal_return: bool,
+    /// The exhaustive `switch` statements that the end of this function follows, while its
+    /// return type is not known: what runs no case gives `null`
+    /// (`UnitBodyTypes::trusted_switches`).
+    pub open_switches: Vec<ast::ExprId>,
 }
 
 /// Kind and display name of the executable (the analyzer's
@@ -171,6 +175,9 @@ pub(crate) struct Body {
     /// Stack of `break`/`continue` targets (labels and loops): flow models
     /// accumulated at the jumps.
     pub jumps: Vec<JumpTarget>,
+    /// Nothing runs between the end of the statement about to be inferred and that of the
+    /// innermost target of `jumps`, or of the function without one.
+    pub at_end: bool,
     /// Type of `this` (class, mixin, enum, extension type or the extension's `on`).
     pub this_type: Option<TypeId>,
     /// Names written inside closures (write capture, which prevents promotion).
@@ -295,6 +302,17 @@ pub(crate) struct JumpTarget {
     pub continues: Vec<Flow>,
 }
 
+impl JumpTarget {
+    /// The states of the jumps that go to where the end of its last statement goes.
+    pub fn arrivals(&self) -> &[Flow] {
+        if self.the_loop {
+            &self.continues
+        } else {
+            &self.breaks
+        }
+    }
+}
+
 impl Body {
     pub fn new(
         inf: &mut BodyInferrer<'_>,
@@ -333,6 +351,7 @@ impl Body {
             switch_scrutinee: None,
             static_member: false,
             jumps: Vec::new(),
+            at_end: false,
             this_type: None,
             written_in_closure: Vec::new(),
             pending_labels: Vec::new(),

@@ -614,6 +614,20 @@ fn cli_objects_of_a_class_that_nothing_creates_keep_their_members() {
     check_live_versions("unmade", &["v1 [9, 2]", "v2 [9, 2]", "v3 [9, 2, 20, 90]"]);
 }
 
+/// An exhaustive `switch` with an object of a class, or a value of an enum, that left
+/// the program: it goes on where that is sound, and throws where the code after it counts
+/// on one of the cases.
+#[test]
+fn cli_an_exhaustive_switch_without_the_case_of_the_object_throws() {
+    check_live_versions(
+        "exhaustive",
+        &[
+            "v1 [d, 4, 1, d, 5, 4, 4, 4, 4, d, 1]",
+            "v2 [none, error, error, null, error, error, error, 1, error, null, error]",
+        ],
+    );
+}
+
 /// A closure keeps the code that it was created with when what it captures has
 /// another type in the new text, also when only a test before it gives the type.
 #[test]

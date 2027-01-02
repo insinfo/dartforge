@@ -276,6 +276,11 @@ pub struct UnitBodyTypes {
     /// What the code of a literal or local function knows when it starts, where it
     /// knows something (`if (x is String) return () => x.length;`).
     pub entry_promotions: std::collections::HashMap<ast::FunctionId, EntryPromotions>,
+    /// The exhaustive `switch` statements without a `default`, by the expression of the
+    /// value, whose following code is only sound because one of the cases ran: no case
+    /// reaches it and the function has no value to give, or they all assign a variable
+    /// or test a type. A program that is reloaded may have an object of no case.
+    pub trusted_switches: std::collections::HashSet<ast::ExprId>,
     /// The `PatternField.element` of each object pattern field that found a
     /// member, by the field's subpattern.
     pub field_elements: std::collections::HashMap<ast::PatternId, Resolved>,
@@ -358,6 +363,7 @@ impl UnitBodyTypes {
             index_write_types: std::collections::HashMap::new(),
             index_functions: std::collections::HashMap::new(),
             entry_promotions: std::collections::HashMap::new(),
+            trusted_switches: std::collections::HashSet::new(),
             field_elements: std::collections::HashMap::new(),
             relational_operators: std::collections::HashMap::new(),
             double_increments: std::collections::HashSet::new(),
@@ -401,6 +407,7 @@ impl UnitBodyTypes {
             && self.index_write_types.is_empty()
             && self.index_functions.is_empty()
             && self.entry_promotions.is_empty()
+            && self.trusted_switches.is_empty()
             && self.field_elements.is_empty()
             && self.relational_operators.is_empty()
             && self.double_increments.is_empty()

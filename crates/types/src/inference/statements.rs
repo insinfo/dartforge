@@ -23,6 +23,8 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
     let a = &inf.program.unit(cx.unit).ast;
     let st = a.stmt(s);
     let span = st.span;
+    // Of this statement; each one that holds others says it of them.
+    let at_end = std::mem::replace(&mut cx.at_end, false);
     match &st.kind {
         StmtKind::Block(stmts) => {
             cx.push_scope();
@@ -49,6 +51,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
                     cx.dead_code = Some(cx.flow_ends.len());
                     cx.dead_origin = Some(s);
                 }
+                cx.at_end = at_end && stmts.last() == Some(&x);
                 infer_statement(inf, cx, x);
             }
             cx.block_ends.pop();
@@ -86,12 +89,14 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
                 None => expr::checked_condition(inf, cx, *condition),
             };
             cx.flow = vf;
+            cx.at_end = at_end;
             flow_branch(inf, cx, *then);
             if case_pattern.is_some() {
                 cx.pop_scope();
             }
             let after_then = std::mem::replace(&mut cx.flow, ff);
             if let Some(e) = else_ {
+                cx.at_end = at_end;
                 flow_branch(inf, cx, *e);
             }
             let after_else = std::mem::replace(&mut cx.flow, before);
@@ -114,6 +119,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
                 continues: Vec::new(),
             });
             cx.flow = vf;
+            cx.at_end = true;
             flow_branch(inf, cx, *body);
             let tgt = cx.jumps.pop().unwrap();
             let mut exits = vec![ff];
@@ -136,6 +142,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
                 breaks: Vec::new(),
                 continues: Vec::new(),
             });
+            cx.at_end = true;
             branch(inf, cx, *body);
             let tgt = cx.jumps.pop().unwrap();
             let mut the_conts = vec![cx.flow.clone()];
@@ -257,6 +264,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
             cx.flow = vf;
             let dead_before = cx.dead_code.is_some();
             cx.dead_origin = None;
+            cx.at_end = true;
             flow_branch(inf, cx, *body);
             // `_reportForUpdaters`: the dead fragment started in the body (or in a
             // direct statement of it) and ended there: the updates are also dead
@@ -361,6 +369,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
                 breaks: Vec::new(),
                 continues: Vec::new(),
             });
+            cx.at_end = true;
             flow_branch(inf, cx, *body);
             let tgt = cx.jumps.pop().unwrap();
             let after = cx.flow.clone();
@@ -383,6 +392,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
             let mut not_matched = after_value.clone();
             // All cases match the same reference to the value (T6).
             let outer_scrutinee = cx.switch_scrutinee.replace(None);
+            let arrivals_before = cx.jumps.last().map(|target| target.arrivals().len());
             cx.jumps.push(JumpTarget {
                 labels: the_labels,
                 the_loop: false,
@@ -534,6 +544,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
                 // (the `LocalScope` of the `SwitchMember`'s `statements`): using before
                 // declaring is `REFERENCED_BEFORE_DECLARATION`.
                 declare_forwards(inf, cx, &the_body);
+                let last = the_body.last().copied();
                 for s in the_body {
                     if pattern_flow
                         && !cx.flow.reachable
@@ -544,6 +555,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
                         inf.warning(DEAD_CODE.template.to_string(), Span { start, end });
                         cx.dead_code = Some(cx.flow_ends.len());
                     }
+                    cx.at_end = last == Some(s);
                     infer_statement(inf, cx, s);
                 }
                 if pattern_flow && body_end.is_some() {
@@ -577,10 +589,20 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
             let tgt = cx.jumps.pop().unwrap();
             cx.switch_scrutinee = outer_scrutinee;
             exits.extend(tgt.breaks);
-            if !has_default_value && !exhaustive_switch(inf, cx, t, cases) {
-                exits.push(not_matched);
+            let trusting = !has_default_value && exhaustive_switch(inf, cx, t, cases);
+            if !has_default_value && !trusting {
+                exits.push(not_matched.clone());
             }
             cx.flow = inf.join_all(cx, &after_value, &exits);
+            let trusted =
+                trusting && trusts_cases(inf, cx, *value, not_matched, at_end, arrivals_before);
+            let switches = &mut inf.body_types.units[cx.unit.0 as usize].trusted_switches;
+            if trusted {
+                switches.insert(*value);
+            } else {
+                // A body inferred again, in another context.
+                switches.remove(value);
+            }
             cx.flow.unsplit(around);
         }
         StmtKind::Break(label) => {
@@ -797,6 +819,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
             );
             if body_and_loop {
                 cx.pending_labels.extend(ls);
+                cx.at_end = at_end;
                 infer_statement(inf, cx, *body);
             } else {
                 let around = cx.flow.split();
@@ -808,6 +831,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
                     breaks: Vec::new(),
                     continues: Vec::new(),
                 });
+                cx.at_end = true;
                 infer_statement(inf, cx, *body);
                 let tgt = cx.jumps.pop().unwrap();
                 let mut exits = vec![cx.flow.clone()];
@@ -1152,6 +1176,78 @@ fn exhaustive_switch(
         }
     }
     exhaustive
+}
+
+/// The code after an exhaustive `switch` on `value` without a `default` takes for granted
+/// that a case ran (`UnitBodyTypes::trusted_switches`): with the value of no case
+/// (`missed`) the state after it, which is `cx.flow`, would be another one, and not only
+/// for a variable that may be null. `at_end`: [`Body::at_end`] of the `switch`;
+/// `arrivals_before`: how many jumps the target around it had before.
+fn trusts_cases(
+    inf: &mut BodyInferrer<'_>,
+    cx: &mut Body,
+    value: ExprId,
+    mut missed: Flow,
+    at_end: bool,
+    arrivals_before: Option<usize>,
+) -> bool {
+    if !missed.locally_reachable() {
+        return false;
+    }
+    let known = cx.flow.clone();
+    if known.locally_reachable() {
+        return changes_state(inf, cx, &known, &missed);
+    }
+    // No case ends where the `switch` does. What follows, or a later join that left this
+    // path out, counts on that.
+    if !at_end {
+        return true;
+    }
+    if let (Some(target), Some(before)) = (cx.jumps.last(), arrivals_before) {
+        // The end of the target: only its jumps are known to arrive there.
+        let (split, arrived) = (target.split, target.arrivals()[before..].to_vec());
+        missed.unsplit(split);
+        let known = inf.join_all(cx, &missed, &arrived);
+        return !known.locally_reachable() || changes_state(inf, cx, &known, &missed);
+    }
+    // The end of the function, with `null` for a value.
+    let Some(f) = cx.functions.last_mut() else {
+        return false;
+    };
+    if matches!(
+        f.modifier,
+        AsyncModifier::SyncStar | AsyncModifier::AsyncStar
+    ) {
+        return false;
+    }
+    if f.the_return.is_none() {
+        f.open_switches.push(value);
+        return false;
+    }
+    let context = f.return_context;
+    !super::functions::takes_null(inf, context, 0)
+}
+
+/// Whether a path that arrives with `missed` takes something from what the state `known`
+/// says: a tested type, or the value of a variable that may not be null.
+fn changes_state(inf: &mut BodyInferrer<'_>, cx: &mut Body, known: &Flow, missed: &Flow) -> bool {
+    let any = inf.join(cx, known, missed);
+    for (i, known) in known.vars.iter().enumerate() {
+        let id = LocalId(i as u32);
+        let (Some(known), Some(any)) = (known, any.model(id)) else {
+            continue;
+        };
+        if known.chain != any.chain {
+            return true;
+        }
+        if known.assigned && !any.assigned {
+            let declared = cx.locals[i].ty;
+            if !super::functions::takes_null(inf, declared, 0) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// `TypeSystemImpl.isAlwaysExhaustive` (analyzer 7.7.1,

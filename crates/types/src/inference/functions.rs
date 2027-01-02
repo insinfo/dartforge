@@ -148,6 +148,7 @@ pub(crate) fn infer_declared_function(inf: &mut BodyInferrer<'_>, f: FunctionEle
                 returned_expressions: Vec::new(),
                 executable,
                 legal_return,
+                open_switches: Vec::new(),
             });
             function_body(inf, &mut cx, &af.body, af.modifier, ret, None);
             // `checkForBodyMayCompleteNormally` at the function/method name.
@@ -367,6 +368,7 @@ pub(crate) fn infer_declared_function(inf: &mut BodyInferrer<'_>, f: FunctionEle
                 returned_expressions: Vec::new(),
                 executable,
                 legal_return: true,
+                open_switches: Vec::new(),
             });
             // `flowEnd(ConstructorDeclaration)`: the analyzer does not trim the
             // constructor at the last statement; the fragment goes to its end.
@@ -414,6 +416,7 @@ pub(crate) fn infer_declared_function(inf: &mut BodyInferrer<'_>, f: FunctionEle
                     returned_expressions: Vec::new(),
                     executable: inf.declared_executable(f),
                     legal_return: true,
+                    open_switches: Vec::new(),
                 };
                 verify_expression_return(inf, &cx2, &fc, x, tx);
             }
@@ -2421,6 +2424,7 @@ fn function_body(
         FunctionBody::Block(s) => {
             let end = end.unwrap_or_else(|| statements::flow_end(inf, cx, *s));
             statements::enter_flow(cx, end);
+            cx.at_end = true;
             statements::infer_statement(inf, cx, *s);
             statements::exit_flow(cx);
         }
@@ -2469,6 +2473,28 @@ fn legal_return_type(
     !illegal
 }
 
+/// `isPotentiallyNonNullable` is `!isNullable` (type_system.dart:1242-1284):
+/// `dynamic`, invalid, the unknown `_`, `void` and `Null` are nullable,
+/// and `FutureOr<T>` is nullable if `T` is (`FutureOr<_>`, the context of
+/// a closure passed to `Future.delayed`, is nullable).
+pub(super) fn takes_null(inf: &mut BodyInferrer<'_>, t: TypeId, bottom: u32) -> bool {
+    if bottom > 32 {
+        return false;
+    }
+    if inf.is_dynamic(t)
+        || inf.table.is_invalid(t)
+        || inf.the_is_unknown(t)
+        || matches!(inf.table.get(t), Type::Void | Type::Null)
+    {
+        return true;
+    }
+    match inf.table.get(t).clone() {
+        Type::FutureOr { arg, nullable } => nullable || takes_null(inf, arg, bottom + 1),
+        Type::Intersection { bound, .. } => takes_null(inf, bound, bottom + 1),
+        _ => inf.the_is_nullable(t),
+    }
+}
+
 /// `ResolverVisitor.checkForBodyMayCompleteNormally`
 /// (`an611:src/generated/resolver.dart:522-603`), with the end of the block
 /// body reachable: without a return context, nothing (`catchError` is another
@@ -2498,28 +2524,7 @@ fn body_completes_normally(
             return;
         }
     }
-    // `isPotentiallyNonNullable` is `!isNullable` (type_system.dart:1242-1284):
-    // `dynamic`, invalid, the unknown `_`, `void` and `Null` are nullable,
-    // and `FutureOr<T>` is nullable if `T` is (`FutureOr<_>`, the context of
-    // a closure passed to `Future.delayed`, is nullable).
-    fn is_nullable(inf: &mut BodyInferrer<'_>, t: TypeId, bottom: u32) -> bool {
-        if bottom > 32 {
-            return false;
-        }
-        if inf.is_dynamic(t)
-            || inf.table.is_invalid(t)
-            || inf.the_is_unknown(t)
-            || matches!(inf.table.get(t), Type::Void | Type::Null)
-        {
-            return true;
-        }
-        match inf.table.get(t).clone() {
-            Type::FutureOr { arg, nullable } => nullable || is_nullable(inf, arg, bottom + 1),
-            Type::Intersection { bound, .. } => is_nullable(inf, bound, bottom + 1),
-            _ => inf.the_is_nullable(t),
-        }
-    }
-    if !is_nullable(inf, rt, 0) {
+    if !takes_null(inf, rt, 0) {
         inf.warning_with_args(
             ce::BODY_MIGHT_COMPLETE_NORMALLY,
             where_,
@@ -3183,6 +3188,7 @@ fn function_literal(
         returned_expressions: Vec::new(),
         executable,
         legal_return,
+        open_switches: Vec::new(),
     });
     let saved_jumps = std::mem::take(&mut cx.jumps);
     let saved_cascades = std::mem::take(&mut cx.cascades);
@@ -3203,6 +3209,7 @@ fn function_literal(
         FunctionBody::Block(s) => {
             let end = statements::flow_end(inf, cx, *s);
             statements::enter_flow(cx, end);
+            cx.at_end = true;
             statements::infer_statement(inf, cx, *s);
             statements::exit_flow(cx);
             let reachable = cx.flow.reachable;
@@ -3322,6 +3329,16 @@ fn function_literal(
                 && matches!(inf.table.get(flattened), Type::Void);
             if fc.executable.is_none() && !generator && !void_arrow {
                 closure_returns(inf, cx, &fc, static_, static_);
+            }
+            if !generator && !fc.open_switches.is_empty() {
+                let value = match m {
+                    AsyncModifier::Async => inf.future_value_type(static_),
+                    _ => static_,
+                };
+                if !takes_null(inf, value, 0) {
+                    let unit = &mut inf.body_types.units[cx.unit.0 as usize];
+                    unit.trusted_switches.extend(&fc.open_switches);
+                }
             }
             // `_checkReturnWithoutValue` (`return_type_verifier.dart:278-295`) with
             // the closure's return type, the inferred one: `return;` where it (the

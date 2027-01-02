@@ -830,6 +830,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     ) {
         let v = self.lower_expr(ast, value);
         let exit = self.new_block();
+        // In a program that is reloaded, a live object may be of a class that no case
+        // has any more: what follows an exhaustive `switch` counts on one of them.
+        let missed = (self.ctx.reloadable
+            && self.ctx.bodies.units[self.unit_id.0 as usize]
+                .trusted_switches
+                .contains(&value))
+        .then(|| self.new_block());
         let external_labels = std::mem::take(&mut self.pending_labels);
         for &l in &external_labels {
             self.labeled_break_targets.insert(l, exit);
@@ -865,7 +872,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             // value selects the body (`Terminator::Switch`), instead of one
             // identity test per case, each one reading the constant.
             let v = self.coerce(v, Type::Ref);
-            let default_target = plan.default_case.map_or(exit, |i| bodies[i]);
+            let default_target = plan
+                .default_case
+                .map_or(missed.unwrap_or(exit), |i| bodies[i]);
             if plan.nullable {
                 // `null` matches no constant: the `default`, or the exit.
                 let is_null = self.emit(
@@ -933,7 +942,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             self.close_match(outer);
             // No case matched: leaves.
-            self.terminate(Terminator::Branch(exit));
+            self.terminate(Terminator::Branch(missed.unwrap_or(exit)));
+        }
+        if let Some(missed) = missed {
+            self.set_block(missed);
+            self.throw_no_case();
         }
         // `case A(:final x): case B(:final x): body` has a single `x`
         // observable in the body. Each test above created its own local; before
@@ -1171,15 +1184,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.set_block(next_item);
         }
         self.close_match(outer);
-        let msg = self.emit(
-            Instruction::Const(Constant::String(
-                "switch sem caso correspondente".to_string(),
-            )),
-            Type::Ref,
-        );
-        let e = self.new_runtime_error("dartforge_state_error_new", vec![(msg, Type::Ref)]);
-        self.emit_throw_op(e);
-        self.terminate(Terminator::Unreachable);
+        self.throw_no_case();
         self.set_block(join);
         if entries.is_empty() {
             return Self::zero_value(ty);
@@ -1191,6 +1196,19 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             },
             ty,
         )
+    }
+
+    /// An exhaustive `switch` whose value is of no case: ends the block with the error.
+    fn throw_no_case(&mut self) {
+        let msg = self.emit(
+            Instruction::Const(Constant::String(
+                "switch sem caso correspondente".to_string(),
+            )),
+            Type::Ref,
+        );
+        let e = self.new_runtime_error("dartforge_state_error_new", vec![(msg, Type::Ref)]);
+        self.emit_throw_op(e);
+        self.terminate(Terminator::Unreachable);
     }
 
     /// `if (e case p when g) S else T`.
