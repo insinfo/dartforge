@@ -2,7 +2,22 @@
 // an immediate `kill`: every function that calls another serves the requests at its
 // entry, with its arguments intact (N281).
 import 'dart:async';
+import 'dart:ffi';
 import 'dart:isolate';
+
+final _allocate = DynamicLibrary.process().lookupFunction<
+    Pointer<Int32> Function(IntPtr), Pointer<Int32> Function(int)>('malloc');
+
+/// The time is also over when the main isolate has the answer, which it writes in the
+/// memory that the two share: the recursion ends soon if it answers, and after 700 ms if
+/// it does not.
+class Limit extends Stopwatch {
+  Limit(this.answered);
+  final Pointer<Int32> answered;
+  @override
+  int get elapsedMilliseconds =>
+      answered.value != 0 ? 700 : super.elapsedMilliseconds;
+}
 
 /// Calls itself until the time is over.
 void tree(Stopwatch watch, int depth) {
@@ -115,9 +130,9 @@ Object run(String name, Stopwatch watch) {
   return 0;
 }
 
-void work((SendPort, String) message) {
-  final (out, name) = message;
-  final watch = Stopwatch()..start();
+void work((SendPort, String, int) message) {
+  final (out, name, answered) = message;
+  final watch = Limit(Pointer.fromAddress(answered))..start();
   out.send('busy');
   try {
     out.send(run(name, watch));
@@ -130,15 +145,17 @@ void work((SendPort, String) message) {
 Future<void> check(
     String name, void Function(Isolate, SendPort) requests) async {
   final port = ReceivePort();
+  final answered = _allocate(4)..value = 0;
   final isolate = await Isolate.spawn(
     work,
-    (port.sendPort, name),
+    (port.sendPort, name, answered.address),
     onExit: port.sendPort,
   );
   final seen = <Object?>[];
   await for (final message in port) {
     seen.add(message);
     if (message == 'busy') requests(isolate, port.sendPort);
+    if (message == 'ping') answered.value = 1;
     if (message == null) break;
   }
   print('$name: $seen');
