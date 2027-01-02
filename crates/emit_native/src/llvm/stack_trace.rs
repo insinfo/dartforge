@@ -710,6 +710,11 @@ mod tests {
                 "df.a$2edart.C.new$3anamed.0s89abcdef01234567$clo0$e331902f6",
                 "new C.named.<anonymous closure>",
             ),
+            (
+                "df.a$2edart..top.0t3b076736c963a3b9$clo0$e331902f6$clo1",
+                "top.<anonymous closure>.<anonymous closure>",
+            ),
+            ("df.a$2edart.C.x.0t1f$clo0", "C.x.<anonymous closure>"),
         ] {
             assert_eq!(function(symbol).stack_trace_name(), name);
         }

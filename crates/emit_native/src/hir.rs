@@ -930,14 +930,15 @@ impl Function {
 /// `X.<name>`, a member of an extension loses the `ext:`, a character that no symbol has
 /// (`$2b`) is itself again, and the fingerprints and the body suffixes (`$e…`, `$d…`, `$q…`,
 /// `$async`, `$ent`, `$new`, `$app<k>` of a copy for another application of a mixin, the
-/// repetition `$<k>`) are dropped, and so is the number of a signature (`.0s…`).
+/// repetition `$<k>`) are dropped, and so is the number of a signature (`.0s…`) or of the
+/// type of a variable (`.0t…`).
 /// `name`: that of a symbol in another form.
 pub fn function_name(symbol: &str, name: &str) -> String {
     let base = match symbol.strip_prefix("dart_main") {
         Some(rest) => format!("main{rest}"),
         None => path_in_library(symbol).unwrap_or(name).to_string(),
     };
-    let base = without_signature(&base);
+    let base = without_numbers(&base);
     // `context::escape_str`: two digits, of a sign of the name of a member or of an unnamed
     // extension (`_extension#2`). A local function has none, and `$25` after its name is its
     // repetition.
@@ -994,13 +995,17 @@ pub(crate) fn path_in_library(symbol: &str) -> Option<&str> {
 }
 
 /// `path` without the number that `lower/reload_functions.rs` adds to a function with another
-/// signature than at first (`.0s<digits>`).
-fn without_signature(path: &str) -> String {
-    let Some((member, rest)) = path.split_once(".0s") else {
-        return path.to_string();
-    };
-    let parts = rest.trim_start_matches(|c: char| c.is_ascii_hexdigit());
-    format!("{member}{parts}")
+/// signature than at first (`.0s<digits>`), and without the one that
+/// `lower/reload_variables.rs` adds to a variable for its type (`.0t<digits>`).
+fn without_numbers(path: &str) -> String {
+    let mut path = path.to_string();
+    for mark in [".0s", ".0t"] {
+        if let Some((member, rest)) = path.split_once(mark) {
+            let parts = rest.trim_start_matches(|c: char| c.is_ascii_hexdigit());
+            path = format!("{member}{parts}");
+        }
+    }
+    path
 }
 
 /// A part that the lowering adds to a symbol after the name of a member.

@@ -157,12 +157,15 @@ pub fn generative_constructor(ctx: &Context, fid: usize) -> bool {
 }
 
 /// The name that the front end of the VM gives the unnamed extension `e`: how many
-/// extensions it adds to the library before, the named ones first (`_buildOutlineNodes` of
-/// its `SourceLibraryBuilder`).
+/// extensions it adds to the library before (`_buildOutlineNodes` of its
+/// `SourceLibraryBuilder`), before Dart 3.14 the named ones first.
 fn unnamed_extension(ctx: &Context, e: dartforge_elements::model::ExtensionId) -> String {
+    let in_order = (ctx.program).platform_since(dartforge_frontend::LanguageVersion::DART_3_14);
     let library = ctx.program.extension(e).library;
     let before = (ctx.program.extensions.iter().enumerate())
-        .filter(|(i, x)| x.library == library && (x.name.is_some() || *i < e.0 as usize))
+        .filter(|(i, x)| {
+            x.library == library && (!in_order && x.name.is_some() || *i < e.0 as usize)
+        })
         .count();
     format!("_extension#{before}")
 }
