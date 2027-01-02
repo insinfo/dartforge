@@ -153,12 +153,15 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP121 | dartdevc | resultado errado sem aviso | uma função do JavaScript guardada num campo de um objeto Dart recebe esse objeto como `this` ao ser chamada | continua no 3.14.5 | não buscado |
 | UP194 | dartdevc | resultado errado sem aviso | `o.f(1)`, com `f` um campo ou getter de tipo `Function` ou `dynamic` cujo valor não aceita a chamada, roda o `noSuchMethod` de `o` e devolve o resultado dele, em vez de lançar `NoSuchMethodError` | continua no 3.14.5 | não buscado |
 | UP196 | analyzer | parada do `dart analyze` | `import 'package:p/c%23/a.dart'`, com uma pasta `c#` em `lib/` cujo arquivo importa outro da mesma pasta: o programa compila e roda, e o `dart analyze` termina com um erro interno | continua no 3.14.5 | não buscado |
+| UP200 | Compilador comum (CFE) | programa válido recusado | um setter ou campo herdado que só uma interface torna `covariant`, com um tipo mais estreito, é recusado; o método igual é aceito | continua no 3.14.5 | — |
 | UP122 | dart2js | resultado errado sem aviso | depois de um objeto de classe desconhecida, um objeto do navegador sem construtor próprio (`DOMFileSystem`) deixa de ser reconhecido por `is` | continua no 3.14.5 | não buscado |
 | UP134 | dartdevc | resultado errado sem aviso | onde `FontFaceSet` não é global (Chrome 103), todo `EventTarget` é um `FontFaceSet` | continua no 3.14.5 | não buscado |
 | UP158 | dart2js | resultado errado | uma função do JavaScript criada em outra página (outro objeto global) não pode ser chamada depois de lida de um objeto: `NoSuchMethodError` | continua no 3.14.5 | não buscado |
 | UP172 | dart2js | resultado errado sem aviso | `if` e `!` sobre uma variável `final` de valor `true` de uma biblioteca adiada tomam o outro ramo, depois de carregada | continua no 3.14.5 | não buscado |
 | UP173 | dart2js | resultado errado sem aviso | uma função usada só como valor padrão de um membro que o `noSuchMethod` responde é compilada como se o parâmetro dela fosse sempre `null` | continua no 3.14.5 | não buscado |
 | UP152 | CFE | parada do compilador | `import` ou `part of` com um endereço de arquivo que tem consulta ou fragmento (`a.dart?x`) dá "Crash when compiling" em vez de um erro na diretiva | continua no 3.14.5 | não buscado |
+| UP167 | Compilador comum (CFE) | programa válido recusado | uma closure no corpo de um caso de `switch` expressão não pode atribuir à variável do padrão | continua no 3.14.5 | — |
+| UP170 | dart2js, dartdevc | resultado errado sem aviso | `'$x'` constante dá outro texto que `'$x'` na execução, para `-0.0` e acima de 2^53 | continua no 3.14.5 | — |
 | UP146 | dart2js | resultado errado sem aviso | uma função dentro do inicializador de um campo de instância não compartilha a variável do `for` que ela captura: lê `undefined`, e o que ela escreve se perde; com construtor que redireciona, o compilador cai | continua no 3.14.5 | — |
 | UP147 | Compilador comum (CFE) | programa inválido derruba o compilador | ciclo de typedef pelo argumento de um alias genérico (`typedef A = Id<A>;` com `typedef Id<T> = T;`): estouro de pilha em vez de `cyclicTypedef` | continua no 3.14.5 | não buscado |
 | UP148 | Compilador comum (CFE) | programa válido derruba o compilador | onze aliases genéricos aninhados, cada um usando o anterior duas vezes (`typedef D1<X> = D0<D0<X>>;`), num `extends`: estouro de pilha no `dart run`, no `dart compile js` e no dartdevc | continua no 3.14.5 | não buscado |
@@ -3094,6 +3097,41 @@ void main() {}
 - **Actual:** `dart run` of 3.6.2 and 3.14.5 stops with "Crash when compiling: Stack Overflow", and `dart compile js` of 3.14.5 with "The compiler crashed when compiling this element". The same happens with two typedefs whose bounds cite each other raw (`typedef L1<T extends L2> = T; typedef L2<T extends L1> = T; typedef A = L1;`).
 - **Notes:** the stack repeats the frames of UP147 (`type_alias_builder.dart:437,527`, `named_type_builder.dart:982` in 3.14.5). `A` uses `Loop` without arguments, so its parameter takes its bound, `Loop` raw again, and the chain of aliases ends at that parameter once more. Unlike UP147, the cycle passes through a bound and not a written argument.
 - *Origem:* FE93 (debate da v2), 01/01/2027.
+### UP167
+
+**CFE: a closure in the body of a switch expression case cannot assign to the pattern variable**
+
+```dart
+int f() => switch (1) {
+  var x => (() {
+      x = 42;
+      return 0;
+    })() + x,
+};
+void main() => print(f());
+```
+
+- **Expected:** Prints `42`. The assignment is in the body of the case, not in the guard. `dart analyze` 3.6.2 and 3.14.5 finds no error, and the front end accepts the same closure in the body of a `switch` statement and of an `if` with `case`.
+- **Actual:** `dart run` and dart2js 3.6.2 and 3.14.5: `Pattern variables can't be assigned inside the guard of the enclosing guarded pattern.` The loop `for (x in [42]) {}` in the closure fails in the same way.
+- *Origem:* investigação da N284, 01/01/2027.
+
+### UP170
+
+**dart2js and dartdevc: a constant interpolation of a number above 2^53 or of negative zero has another text**
+
+```dart
+const big = 1e22, zero = -0.0, exact = 4611686018427387904.0;
+String text(double x) => '$x';
+void main() {
+  print(const ['$big', '$zero', '$exact']);
+  print([text(big), text(zero), text(exact)]);
+}
+```
+
+- **Expected:** The same text in both lines, as in the VM: `[1e+22, -0.0, 4611686018427388000]` with the numbers of JavaScript.
+- **Actual:** dart2js 3.6.2 and 3.14.5: `[10000000000000000000000, 0, 4611686018427387904]` and `[1e+22, -0.0, 4611686018427388000]`. dartdevc of both versions has the same difference for the first two, and writes `0` for the negative zero in the second line.
+- **Notes:** `visitStringConcatenation` of `pkg/front_end/lib/src/kernel/constant_evaluator.dart` writes an integral `double` as a `BigInt` with the number semantics of JavaScript.
+- *Origem:* investigação da FE114, 01/01/2027.
 
 ### UP141
 
@@ -3140,6 +3178,31 @@ const inner = 'other';
 - **Actual:** `dart analyze .` ends with exit code 255 on 3.6.2 (`Bad state: No library: package:p/c#/a.dart`) and 4 on 3.14.5 (`Missing library: package:p/c#/a.dart`). Without `lib/b.dart` only 3.6.2 ends this way.
 - **Notes:** `PackageMapUriResolver.pathToUri` (`analyzer/lib/src/source/package_map_resolver.dart`) builds the address of a file by reading `package:p/c#/a.dart` as a text, so the `#` starts a fragment and the file has two addresses.
 - *Origem:* 01/01/2027, FE99.
+
+### UP200
+
+**CFE: an inherited setter that only an interface makes `covariant` is refused, and the same method is accepted**
+
+```dart
+class Plain {
+  set size(int v) {}
+  void grow(int v) {}
+}
+
+abstract class AnySize {
+  set size(covariant num v);
+  void grow(covariant num v);
+}
+
+class Sized extends Plain implements AnySize {}
+
+void main() => print(Sized());
+```
+
+- **Expected:** no error. A parameter of the interface of a class is covariant when the one of a direct superinterface is (language specification, "Covariant Parameters"), and `int` is a subtype of `num`. `dart analyze` 3.6.2 and 3.14.5 finds no issue.
+- **Actual:** `dart run` and dart2js 3.6.2 and 3.14.5: *The implementation of 'size' in the non-abstract class 'Sized' does not conform to its interface.* `grow` has no error. The same with an inherited field, a field of a mixin and a class with `noSuchMethod`.
+- **Notes:** `pkg/front_end/lib/src/source/source_class_builder.dart`: the check of methods takes the `covariant` of both parameters (`declaredParameter.isCovariantByDeclaration || interfaceParameter.isCovariantByDeclaration`), and the one of setters only that of the declared parameter, unless the member is a field.
+- *Origem:* investigação da N352, `corpus/js/1289_inherited_setters_that_an_interface_makes_covariant`, 01/01/2027.
 
 ### UP194
 
