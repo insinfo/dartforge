@@ -402,7 +402,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.require(ok, failure);
             }
             PatternKind::Relational { op, value: operand } => {
-                let c = self.lower_expr(ast, *operand);
+                let c = self.lower_in_const_context(ast, *operand);
                 // `!=` negates the `==` that another pattern may have evaluated.
                 let negated = *op == BinaryOp::NotEq;
                 let op = if negated { BinaryOp::Eq } else { *op };

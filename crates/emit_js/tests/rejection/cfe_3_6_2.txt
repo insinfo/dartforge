@@ -11376,3 +11376,170 @@ void main() { Object o = <Object, int>{Duration.zero: 1}; switch (o) { case {Dur
 === accepted
 const d = Duration(seconds: 1), e = Duration(seconds: 2);
 void main() { Object o = <Object, int>{Duration.zero: 1}; switch (o) { case {d: _, e: _}: print('a'); default: print('b'); } }
+=== accepted
+class C { const C(this.v); const C.zero() : v = 0; const factory C.red(int v) = C; factory C.plain(int v) => C(v); final int v; }
+mixin M {}
+class D { const D(); }
+class MD = D with M;
+extension type const E1(int i) { const E1.named(this.i); const E1.twice(int a) : i = a * 2; const E1.to(int a) : this(a); const factory E1.red(int i) = E1; factory E1.plain(int i) => E1(i); }
+extension type E2(int i) {}
+extension type const EC(C c) {}
+extension type const G<T>(T v) {}
+extension type const Checked(int i) { const Checked.positive(this.i) : assert(i > 0); }
+typedef A1 = E1;
+int v = 1;
+const k = 1;
+void r0(Object? o) { if (o case == E1(1)) print(1); }
+void k0(Object? o) { if (o case {E1(1): _}) print(1); }
+int s0(Object? o) => switch (o) { == E1(1) => 1, _ => 2 };
+void r1(Object? o) { if (o case == new E1(1)) print(1); }
+void k1(Object? o) { if (o case {new E1(1): _}) print(1); }
+int s1(Object? o) => switch (o) { == new E1(1) => 1, _ => 2 };
+void r2(Object? o) { if (o case == E1.new(1)) print(1); }
+void k2(Object? o) { if (o case {E1.new(1): _}) print(1); }
+int s2(Object? o) => switch (o) { == E1.new(1) => 1, _ => 2 };
+void r3(Object? o) { if (o case == E1.named(1)) print(1); }
+void k3(Object? o) { if (o case {E1.named(1): _}) print(1); }
+int s3(Object? o) => switch (o) { == E1.named(1) => 1, _ => 2 };
+void r4(Object? o) { if (o case == E1.twice(1)) print(1); }
+void k4(Object? o) { if (o case {E1.twice(1): _}) print(1); }
+int s4(Object? o) => switch (o) { == E1.twice(1) => 1, _ => 2 };
+void r5(Object? o) { if (o case == E1.to(1)) print(1); }
+void k5(Object? o) { if (o case {E1.to(1): _}) print(1); }
+int s5(Object? o) => switch (o) { == E1.to(1) => 1, _ => 2 };
+void r6(Object? o) { if (o case == E1.red(1)) print(1); }
+void k6(Object? o) { if (o case {E1.red(1): _}) print(1); }
+int s6(Object? o) => switch (o) { == E1.red(1) => 1, _ => 2 };
+void r7(Object? o) { if (o case == A1(1)) print(1); }
+void k7(Object? o) { if (o case {A1(1): _}) print(1); }
+int s7(Object? o) => switch (o) { == A1(1) => 1, _ => 2 };
+void r8(Object? o) { if (o case == A1.named(1)) print(1); }
+void k8(Object? o) { if (o case {A1.named(1): _}) print(1); }
+int s8(Object? o) => switch (o) { == A1.named(1) => 1, _ => 2 };
+void r9(Object? o) { if (o case == G(1)) print(1); }
+void k9(Object? o) { if (o case {G(1): _}) print(1); }
+int s9(Object? o) => switch (o) { == G(1) => 1, _ => 2 };
+void r10(Object? o) { if (o case == G<int>(1)) print(1); }
+void k10(Object? o) { if (o case {G<int>(1): _}) print(1); }
+int s10(Object? o) => switch (o) { == G<int>(1) => 1, _ => 2 };
+void r11(Object? o) { if (o case == E1(k)) print(1); }
+void k11(Object? o) { if (o case {E1(k): _}) print(1); }
+int s11(Object? o) => switch (o) { == E1(k) => 1, _ => 2 };
+void r12(Object? o) { if (o case == EC(const C(1))) print(1); }
+void k12(Object? o) { if (o case {EC(const C(1)): _}) print(1); }
+int s12(Object? o) => switch (o) { == EC(const C(1)) => 1, _ => 2 };
+void r13(Object? o) { if (o case == Checked.positive(1)) print(1); }
+void k13(Object? o) { if (o case {Checked.positive(1): _}) print(1); }
+int s13(Object? o) => switch (o) { == Checked.positive(1) => 1, _ => 2 };
+void r14(Object? o) { if (o case == int.fromEnvironment('a')) print(1); }
+void k14(Object? o) { if (o case {int.fromEnvironment('a'): _}) print(1); }
+int s14(Object? o) => switch (o) { == int.fromEnvironment('a') => 1, _ => 2 };
+void r15(Object? o) { if (o case == new int.fromEnvironment('a')) print(1); }
+void k15(Object? o) { if (o case {new int.fromEnvironment('a'): _}) print(1); }
+int s15(Object? o) => switch (o) { == new int.fromEnvironment('a') => 1, _ => 2 };
+void r16(Object? o) { if (o case == String.fromEnvironment('a', defaultValue: 'b')) print(1); }
+void k16(Object? o) { if (o case {String.fromEnvironment('a', defaultValue: 'b'): _}) print(1); }
+int s16(Object? o) => switch (o) { == String.fromEnvironment('a', defaultValue: 'b') => 1, _ => 2 };
+void r17(Object? o) { if (o case == bool.fromEnvironment('a')) print(1); }
+void k17(Object? o) { if (o case {bool.fromEnvironment('a'): _}) print(1); }
+int s17(Object? o) => switch (o) { == bool.fromEnvironment('a') => 1, _ => 2 };
+void r18(Object? o) { if (o case == bool.hasEnvironment('a')) print(1); }
+void k18(Object? o) { if (o case {bool.hasEnvironment('a'): _}) print(1); }
+int s18(Object? o) => switch (o) { == bool.hasEnvironment('a') => 1, _ => 2 };
+void r19(Object? o) { if (o case == (E1(1), b: E1(2))) print(1); }
+void k19(Object? o) { if (o case {(E1(1), b: E1(2)): _}) print(1); }
+int s19(Object? o) => switch (o) { == (E1(1), b: E1(2)) => 1, _ => 2 };
+void r20(Object? o) { if (o case == '${E1(1)}') print(1); }
+void k20(Object? o) { if (o case {'${E1(1)}': _}) print(1); }
+int s20(Object? o) => switch (o) { == '${E1(1)}' => 1, _ => 2 };
+void r21(Object? o) { if (o case == (false ? E1(v) : 2)) print(1); }
+void k21(Object? o) { if (o case {(false ? E1(v) : 2): _}) print(1); }
+int s21(Object? o) => switch (o) { == (false ? E1(v) : 2) => 1, _ => 2 };
+void r22(Object? o) { if (o case == (false ? C(1) : 2)) print(1); }
+void k22(Object? o) { if (o case {(false ? C(1) : 2): _}) print(1); }
+int s22(Object? o) => switch (o) { == (false ? C(1) : 2) => 1, _ => 2 };
+void r23(Object? o) { if (o case == const [E1(1)]) print(1); }
+void k23(Object? o) { if (o case {const [E1(1)]: _}) print(1); }
+int s23(Object? o) => switch (o) { == const [E1(1)] => 1, _ => 2 };
+void r24(Object? o) { if (o case == -E1(1).i + int.fromEnvironment('a')) print(1); }
+void k24(Object? o) { if (o case {(-E1(1).i + int.fromEnvironment('a')): _}) print(1); }
+int s24(Object? o) => switch (o) { == -E1(1).i + int.fromEnvironment('a') => 1, _ => 2 };
+void main() {}
+=== every 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66
+class C { const C(this.v); const C.zero() : v = 0; const factory C.red(int v) = C; factory C.plain(int v) => C(v); final int v; }
+mixin M {}
+class D { const D(); }
+class MD = D with M;
+extension type const E1(int i) { const E1.named(this.i); const E1.twice(int a) : i = a * 2; const E1.to(int a) : this(a); const factory E1.red(int i) = E1; factory E1.plain(int i) => E1(i); }
+extension type E2(int i) {}
+extension type const EC(C c) {}
+extension type const G<T>(T v) {}
+extension type const Checked(int i) { const Checked.positive(this.i) : assert(i > 0); }
+typedef A1 = E1;
+int v = 1;
+const k = 1;
+void r0(Object? o) { if (o case == E2(1)) print(1); }
+void k0(Object? o) { if (o case {E2(1): _}) print(1); }
+int s0(Object? o) => switch (o) { == E2(1) => 1, _ => 2 };
+void r1(Object? o) { if (o case == E1(v)) print(1); }
+void k1(Object? o) { if (o case {E1(v): _}) print(1); }
+int s1(Object? o) => switch (o) { == E1(v) => 1, _ => 2 };
+void r2(Object? o) { if (o case == E1.plain(1)) print(1); }
+void k2(Object? o) { if (o case {E1.plain(1): _}) print(1); }
+int s2(Object? o) => switch (o) { == E1.plain(1) => 1, _ => 2 };
+void r3(Object? o) { if (o case == EC(C(1))) print(1); }
+void k3(Object? o) { if (o case {EC(C(1)): _}) print(1); }
+int s3(Object? o) => switch (o) { == EC(C(1)) => 1, _ => 2 };
+void r4(Object? o) { if (o case == G([1])) print(1); }
+void k4(Object? o) { if (o case {G([1]): _}) print(1); }
+int s4(Object? o) => switch (o) { == G([1]) => 1, _ => 2 };
+void r5(Object? o) { if (o case == Checked.positive(0)) print(1); }
+void k5(Object? o) { if (o case {Checked.positive(0): _}) print(1); }
+int s5(Object? o) => switch (o) { == Checked.positive(0) => 1, _ => 2 };
+void r6(Object? o) { if (o case == C(1)) print(1); }
+void k6(Object? o) { if (o case {C(1): _}) print(1); }
+int s6(Object? o) => switch (o) { == C(1) => 1, _ => 2 };
+void r7(Object? o) { if (o case == new C(1)) print(1); }
+void k7(Object? o) { if (o case {new C(1): _}) print(1); }
+int s7(Object? o) => switch (o) { == new C(1) => 1, _ => 2 };
+void r8(Object? o) { if (o case == C.zero()) print(1); }
+void k8(Object? o) { if (o case {C.zero(): _}) print(1); }
+int s8(Object? o) => switch (o) { == C.zero() => 1, _ => 2 };
+void r9(Object? o) { if (o case == C.red(1)) print(1); }
+void k9(Object? o) { if (o case {C.red(1): _}) print(1); }
+int s9(Object? o) => switch (o) { == C.red(1) => 1, _ => 2 };
+void r10(Object? o) { if (o case == C.plain(1)) print(1); }
+void k10(Object? o) { if (o case {C.plain(1): _}) print(1); }
+int s10(Object? o) => switch (o) { == C.plain(1) => 1, _ => 2 };
+void r11(Object? o) { if (o case == MD()) print(1); }
+void k11(Object? o) { if (o case {MD(): _}) print(1); }
+int s11(Object? o) => switch (o) { == MD() => 1, _ => 2 };
+void r12(Object? o) { if (o case == Duration()) print(1); }
+void k12(Object? o) { if (o case {Duration(): _}) print(1); }
+int s12(Object? o) => switch (o) { == Duration() => 1, _ => 2 };
+void r13(Object? o) { if (o case == Symbol('a')) print(1); }
+void k13(Object? o) { if (o case {Symbol('a'): _}) print(1); }
+int s13(Object? o) => switch (o) { == Symbol('a') => 1, _ => 2 };
+void r14(Object? o) { if (o case == [E1(1)]) print(1); }
+void k14(Object? o) { if (o case {[E1(1)]: _}) print(1); }
+int s14(Object? o) => switch (o) { == [E1(1)] => 1, _ => 2 };
+void r15(Object? o) { if (o case == (C(1), 1)) print(1); }
+void k15(Object? o) { if (o case {(C(1), 1): _}) print(1); }
+int s15(Object? o) => switch (o) { == (C(1), 1) => 1, _ => 2 };
+void r16(Object? o) { if (o case == int.fromEnvironment('a', defaultValue: v)) print(1); }
+void k16(Object? o) { if (o case {int.fromEnvironment('a', defaultValue: v): _}) print(1); }
+int s16(Object? o) => switch (o) { == int.fromEnvironment('a', defaultValue: v) => 1, _ => 2 };
+void r17(Object? o) { if (o case == const [new E1(1)]) print(1); }
+void k17(Object? o) { if (o case {const [new E1(1)]: _}) print(1); }
+int s17(Object? o) => switch (o) { == const [new E1(1)] => 1, _ => 2 };
+void main() {}
+=== refused 4
+class A { const A(this.b) : x = b ? const A(false) : null; final bool b; final A? x; }
+const a = A(true);
+class C { const C(this.v); final int v; }
+void main() { if (a as Object case == C(1)) print(1); }
+=== accepted
+class A { const A(this.b) : x = b ? const A(false) : null; final bool b; final A? x; }
+const a = A(true);
+extension type const E(int v) {}
+void main() { if (a as Object case == E(1) || {E(2): _}) print(1); }

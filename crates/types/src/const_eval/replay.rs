@@ -1013,7 +1013,7 @@ impl<'a> Roots<'_, 'a> {
                     of_pattern: true,
                     ..Ctx::simple(u, self.m.program.unit(u).library)
                 };
-                self.copy(&cx, e, true, None, None);
+                self.copy(&cx, e, false, None, None);
             }
             Site::Variable(v) => self.variable(v),
             Site::Local(offset) => {

@@ -75,3 +75,15 @@ class C { const C.named(this.v); final int v; }
 class L { const L(int p) : x = .named(p); final C x; }
 const l = L(1);
 void main() {}
+=== accepted
+extension type const E(int i) { const E.named(this.i); }
+void f(E e) { if (e case == .named(1)) print('y'); if (<E, int>{e: 1} case {.named(1): _}) print('z'); if (e case == .new(1)) print('n'); }
+void main() { f(E(1)); }
+=== refused 2
+class C { const C.named(this.v); final int v; }
+void f(C c) { if (c case == .named(1)) print('y'); }
+void main() {}
+=== refused 2
+class C { const C.named(this.v); final int v; }
+void f(C c) { if (<C, int>{c: 1} case {.named(1): _}) print('y'); }
+void main() {}

@@ -1214,17 +1214,26 @@ impl<'a> Engine<'a> {
                 constructor,
                 ty,
             } => {
-                if !matches!(keyword, Some(ast::CreationKeyword::Const))
-                    && !(keyword.is_none() && in_const)
-                {
-                    return self.generic(u, e, false);
+                let const_ = match keyword {
+                    Some(keyword) => *keyword == ast::CreationKeyword::Const,
+                    None => in_const,
+                };
+                let name = self.program.written_constructor(u, *ty, *constructor);
+                if !const_ {
+                    let called = match self.resolved(u, e) {
+                        Some(Resolved::Constructor(f)) => self.is_called(*f),
+                        _ => (self.created_extension_primary(u, e, name.map(|n| n.sym)))
+                            .is_some_and(|(_, const_)| const_),
+                    };
+                    if in_const || !called || !self.any_form(cx) {
+                        return self.generic(u, e, false);
+                    }
                 }
                 let Some(Resolved::Constructor(f)) = self.resolved(u, e) else {
                     // The forwarded constructor of a mixin application.
-                    let name = self.program.written_constructor(u, *ty, *constructor);
                     if let Some((f, typ)) = self.forwarded_constructor(u, e, name.map(|n| n.sym)) {
                         let kw = self.creation_keyword(u, e, keyword.is_some());
-                        let r = self.call_constructor(cx, e, f, arguments, kw, Some(typ));
+                        let r = self.call_constructor(cx, e, (f, Some(typ)), arguments, kw, const_);
                         return self.format_constructor_error(u, e, r);
                     }
                     // `const E(0)` through the primary constructor of an extension
@@ -1232,13 +1241,13 @@ impl<'a> Engine<'a> {
                     return match self.created_extension_primary(u, e, name.map(|n| n.sym)) {
                         Some(primary) => {
                             let kw = self.creation_keyword(u, e, keyword.is_some());
-                            self.extension_primary(cx, e, primary, arguments, kw)
+                            self.extension_primary(cx, e, primary, arguments, kw, const_)
                         }
                         None => self.inv(u, e, c::INVALID_CONSTANT),
                     };
                 };
                 let kw = self.creation_keyword(u, e, keyword.is_some());
-                let r = self.call_constructor(cx, e, *f, arguments, kw, None);
+                let r = self.call_constructor(cx, e, (*f, None), arguments, kw, const_);
                 self.format_constructor_error(u, e, r)
             }
             ExprKind::Call { target, arguments } => {
@@ -1249,12 +1258,13 @@ impl<'a> Engine<'a> {
                     );
                     // A shorthand stores its explicit keyword on the target,
                     // unlike an ordinary InstanceCreation expression.
-                    if !in_const && !explicit_const {
+                    let const_ = in_const || explicit_const;
+                    let f = *f;
+                    if !const_ && !(self.any_form(cx) && self.is_called(f)) {
                         return self.generic(u, e, false);
                     }
-                    let f = *f;
                     let keyword = self.creation_keyword(u, e, explicit_const);
-                    let r = self.call_constructor(cx, e, f, arguments, keyword, None);
+                    let r = self.call_constructor(cx, e, (f, None), arguments, keyword, const_);
                     return self.format_constructor_error(u, e, r);
                 }
                 let tgt = *target;
@@ -1271,7 +1281,7 @@ impl<'a> Engine<'a> {
                         return self.inv(u, e, c::CONST_WITH_NON_CONST);
                     }
                     let keyword = self.creation_keyword(u, e, explicit_const);
-                    let r = self.call_constructor(cx, e, f, arguments, keyword, Some(typ));
+                    let r = self.call_constructor(cx, e, (f, Some(typ)), arguments, keyword, true);
                     return self.format_constructor_error(u, e, r);
                 }
                 // The primary constructor of an extension type (`A(true)`,
@@ -1279,11 +1289,12 @@ impl<'a> Engine<'a> {
                 // is worth the representation (`_fieldMap[representation]`, 3.6.2
                 // `evaluation.dart:2573-2578`), the evaluated argument.
                 if let Some(primary) = self.called_extension_primary(u, tgt) {
-                    if !in_const && !explicit_const {
+                    let const_ = in_const || explicit_const;
+                    if !const_ && !(self.any_form(cx) && primary.1) {
                         return self.generic(u, e, false);
                     }
                     let keyword = self.creation_keyword(u, e, explicit_const);
-                    return self.extension_primary(cx, e, primary, arguments, keyword);
+                    return self.extension_primary(cx, e, primary, arguments, keyword, const_);
                 }
                 // `assert(…)` as an expression is a `FunctionExpressionInvocation`
                 // (the generic `visitNode`), not a `MethodInvocation`.
@@ -3849,6 +3860,7 @@ impl<'a> Engine<'a> {
         (k, const_): (ClassId, bool),
         arguments: &ast::Arguments,
         keyword: Option<Span>,
+        in_const_args: bool,
     ) -> R {
         let u = cx.unit;
         if !const_ {
@@ -3858,7 +3870,7 @@ impl<'a> Engine<'a> {
         }
         self.mark_creation_arguments(u, e, arguments);
         let typ = self.the_static(u, e);
-        let r = self.primary_value(cx, k, typ, arguments, true);
+        let r = self.primary_value(cx, k, typ, arguments, in_const_args);
         self.format_constructor_error(u, e, r)
     }
 
@@ -5013,7 +5025,7 @@ impl<'a> Engine<'a> {
     /// `_reportNotPotentialConstants`: the first node that is not potentially
     /// constant, as `INVALID_CONSTANT`.
     fn not_potentially_constant(&self, cx: &Ctx, e: ExprId, in_const: bool) -> Option<R> {
-        if cx.of_pattern && self.table.for_compile {
+        if self.any_form(cx) {
             return None;
         }
         let mut nodes = Vec::new();
@@ -5024,6 +5036,26 @@ impl<'a> Engine<'a> {
             *n,
             c::INVALID_CONSTANT,
         ))))
+    }
+
+    /// The constant may have any form: the compiler looks only at the value of the operand
+    /// of a relational pattern and of the key of a map pattern.
+    fn any_form(&self, cx: &Ctx) -> bool {
+        cx.of_pattern && self.table.for_compile
+    }
+
+    /// To the compiler a creation through `f` is the call of a function that it evaluates,
+    /// with `const` or not: a constant constructor of an extension type, or a query of the
+    /// environment (`visitStaticInvocation`, 3.14.5 `constant_evaluator.dart:5181`).
+    fn is_called(&self, f: FunctionElementId) -> bool {
+        let f = self.program.function(self.program.public(f));
+        let of_extension_type =
+            || (f.class).is_some_and(|k| self.program.class(k).kind == ClassKind::ExtensionType);
+        let of_environment = || {
+            Some(f.library) == self.core.core_library
+                && [self.sym_from_environment, self.sym_has_environment].contains(&Some(f.name))
+        };
+        f.const_ && (of_extension_type() || of_environment())
     }
 
     // -- Constructors ----------------------------------------------------------
@@ -5124,10 +5156,10 @@ impl<'a> Engine<'a> {
         &mut self,
         cx: &Ctx,
         e: ExprId,
-        f: FunctionElementId,
+        (f, typ): (FunctionElementId, Option<TypeId>),
         args: &ast::Arguments,
         the_keyword: Option<Span>,
-        typ: Option<TypeId>,
+        in_const_args: bool,
     ) -> R {
         let u = cx.unit;
         let forwarded = typ.is_some();
@@ -5146,7 +5178,7 @@ impl<'a> Engine<'a> {
             (f, typ),
             &CallArguments::Ast(args),
             the_keyword,
-            true,
+            in_const_args,
         );
         // To the analyzer the forwarded constructor calls `super(x, …)` with its
         // parameters, and one without a value is not a constant.
