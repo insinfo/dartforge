@@ -591,6 +591,29 @@ fn cli_a_removed_function_still_chooses_by_the_enum_value() {
     check_live_versions("enums", &["v1 [LRT, LRT] 0", "v2 [LRT, LRT] 2"]);
 }
 
+/// An object of a class that left the program, or that stopped extending another, is
+/// read and called through its own class: fields, methods, accessors, tear-offs and a
+/// generic class, and in the third version a member that gives another type now and a
+/// superclass that did not exist.
+#[test]
+fn cli_objects_of_a_class_that_left_keep_their_members() {
+    check_live_versions(
+        "strangers",
+        &[
+            "v1 [i 1121 21 true, e 1301 3 false, a 1022 3 true, a 1022 3 true] [a, 2, only, 41, 40, 40 [41, 42] 41, 51 error error 42 error]",
+            "v2 [i 1133 21 true, e 1297 3 false, error error error error, a 1010 3 true] [error, 2, only, 43, 40, 42 [41, 42] 41, 51 error error 42 error]",
+            "v3 [i 1133 21 error 21, e 1297 3 error 3, error error error error error, a 1010 3 5 3] [error, 2, only, 43, 40, 42 [41, 42] 41, 51 error error 42 error]",
+        ],
+    );
+}
+
+/// A live object keeps its members when the new text has its class and creates no
+/// object of it, also those that no earlier version used.
+#[test]
+fn cli_objects_of_a_class_that_nothing_creates_keep_their_members() {
+    check_live_versions("unmade", &["v1 [9, 2]", "v2 [9, 2]", "v3 [9, 2, 20, 90]"]);
+}
+
 /// A closure keeps the code that it was created with when what it captures has
 /// another type in the new text, also when only a test before it gives the type.
 #[test]

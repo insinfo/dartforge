@@ -776,13 +776,53 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// All arguments have a guaranteed type (constants or marked):
-    /// the call may use the typed entry.
+    /// the call may use the typed entry ([`Self::typed_entry_serves`]).
     pub(super) fn all_checked(&self, evaluated: &[Evaluated]) -> bool {
         // An unboxed scalar (`i64`, `double`, `bool`) already tells the type.
         evaluated.iter().all(|(_, v)| match v {
             Operand::Constant(_) => true,
             Operand::Val(id) => self.checked_args.contains(id) || self.operand_type(v) != Type::Ref,
         })
+    }
+
+    /// The entry that only checks the covariant parameters serves a call by selector
+    /// with these arguments. Not while a live object may be of a class that left the
+    /// program (`Context::has_strangers`): the parameters of its members are those of
+    /// another text, and only its full entry checks them.
+    pub(super) fn typed_entry_serves(&self, evaluated: &[Evaluated]) -> bool {
+        !self.ctx.any_strangers() && self.all_checked(evaluated)
+    }
+
+    /// The value `v` that a selector gave for a member of `class` declared with the type
+    /// `t`, of an object that may be of a class that left the program
+    /// (`Context::has_strangers`): its own member is that of another text and may give
+    /// another type. A type that has type parameters is checked where the static type of
+    /// the receiver is known ([`Self::is_contravariant`]).
+    pub(super) fn check_stranger_value(&mut self, class: Option<ClassId>, t: TypeId, v: &Operand) {
+        if self.is_terminated()
+            || !class.is_some_and(|c| self.ctx.has_strangers(c))
+            || top(self.ctx, t)
+            || !closed(self.ctx, t)
+        {
+            return;
+        }
+        let rti = self.type_rti(t);
+        let v = self.coerce(v.clone(), Type::Ref);
+        self.cast_rti_in(v, rti, super::rti::CastContext::Implicit);
+    }
+
+    /// [`Self::check_stranger_value`] of `v`, what a read or a call of the member `fid`
+    /// gave.
+    pub(super) fn check_stranger_result(&mut self, fid: usize, v: &Operand) {
+        let f = &self.ctx.program.functions[fid];
+        let t = match f.variable {
+            Some(field) => super::members::variable_type(self.ctx, field),
+            None => match self.ctx.outline.functions.get(fid) {
+                Some(o) => o.return_type,
+                None => return,
+            },
+        };
+        self.check_stranger_value(f.class, t, v);
     }
 
     /// Before the direct call to the program member `target` (dispatch of
@@ -1047,7 +1087,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return false;
         };
         class.is_some_and(|c| {
-            !self.ctx.is_extension_type(c) && mentions_covariant(self.ctx, ty, c, false)
+            !self.ctx.is_extension_type(c)
+                && (mentions_covariant(self.ctx, ty, c, false)
+                    // What `check_stranger_value` leaves to the reader.
+                    || self.ctx.has_strangers(c) && !closed(self.ctx, ty))
         })
     }
 

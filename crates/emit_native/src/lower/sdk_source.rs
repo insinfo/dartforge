@@ -83,8 +83,9 @@ pub fn closed_class(ctx: &Context, cid: ClassId) -> bool {
 pub fn closed_member(ctx: &Context, cid: ClassId, name_str: &str) -> bool {
     let class = &ctx.program.classes[cid.0 as usize];
     if !ctx.program.library(class.library).is_sdk {
-        // Program class: the program knows all its subtypes.
-        return true;
+        // Program class: the program knows all its subtypes, except those that
+        // left it in a reload.
+        return !ctx.has_strangers(cid);
     }
     name_str.starts_with('_') || closed_class(ctx, cid) || class_closed_by_modifier(ctx, cid)
 }
@@ -367,7 +368,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let s = selector_string(self.ctx, ty, name_str, lib);
         let s = if typed_receiver
             && matches!(ty, AccessKind::Call | AccessKind::Write)
-            && self.all_checked(evaluated)
+            && self.typed_entry_serves(evaluated)
         {
             super::typed_entry::typed_selector(&s)
         } else {
@@ -490,7 +491,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let s = selector_string(self.ctx, ty, &name_str, f.library);
         // Typed receiver and guaranteed arguments: the entry that only checks
         // the covariant ones (`typed_entry.rs`).
-        let s = if matches!(ty, AccessKind::Call | AccessKind::Write) && self.all_checked(evaluated)
+        let s = if matches!(ty, AccessKind::Call | AccessKind::Write)
+            && self.typed_entry_serves(evaluated)
         {
             super::typed_entry::typed_selector(&s)
         } else {
@@ -504,6 +506,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Operand::Constant(Constant::Int(0))
         };
         let r = self.call_by_selector_with_tuple(recv, s, evaluated, tuple);
+        if ty != AccessKind::Write {
+            self.check_stranger_result(decl_fid, &r);
+        }
         let ret = self.return_repr(decl_fid);
         Some(if matches!(ret, Type::Void) {
             Operand::Constant(Constant::Null)
@@ -630,7 +635,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.set_block(pattern);
         let name_str = key.strip_suffix("_=").unwrap_or(key);
         let s = selector_string(self.ctx, ty, name_str, library);
-        let s = if matches!(ty, AccessKind::Call | AccessKind::Write) && self.all_checked(evaluated)
+        let s = if matches!(ty, AccessKind::Call | AccessKind::Write)
+            && self.typed_entry_serves(evaluated)
         {
             super::typed_entry::typed_selector(&s)
         } else {
@@ -701,6 +707,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         let s = selector_string(self.ctx, AccessKind::Read, &name_str, v.library);
         let r = self.call_by_selector(obj, s, &[]);
+        let t = super::members::variable_type(self.ctx, vid);
+        self.check_stranger_value(Some(cid), t, &r);
         let repr = self.field_repr(vid);
         Some(self.coerce(r, repr))
     }
@@ -1830,7 +1838,9 @@ pub enum Implementation {
     Field(VariableId),
     /// A concrete class without the member (it implements the interface
     /// only): the call goes to its `noSuchMethod` — a forwarder or the
-    /// `NoSuchMethodError`. No single function stands for every receiver.
+    /// `NoSuchMethodError`. No single function stands for every receiver. Also
+    /// what an object of a class that left the program in a reload runs
+    /// (`Context::has_strangers`).
     NoSuchMethod,
 }
 
@@ -1877,6 +1887,11 @@ fn implementations_without_memo(
         if !exit.contains(&i) {
             exit.push(i);
         }
+    }
+    // What a live object of a class that left the program runs is not here: as
+    // with a class that has no implementation, the call goes by the selector.
+    if ctx.has_strangers(cid) && !exit.contains(&Implementation::NoSuchMethod) {
+        exit.push(Implementation::NoSuchMethod);
     }
     exit
 }

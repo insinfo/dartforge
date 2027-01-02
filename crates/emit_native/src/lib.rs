@@ -467,6 +467,9 @@ pub fn emit_reloadable_ir_with_flags(
                 area: ir_area(ir),
                 ids: context::ir_ids(ir),
                 shapes: context::ir_shapes(ir),
+                edges: context::ir_edges(ir),
+                former: context::ir_class_list(ir, "; df.former"),
+                made: context::ir_class_list(ir, "; df.made"),
                 enum_values: llvm::refresh::ir_enum_values(ir),
                 environment: ir_environment(ir)?,
                 flags: ir_dart_flags(ir)?,
@@ -528,6 +531,11 @@ struct PreviousGeneration {
     area: Option<Vec<i64>>,
     ids: std::collections::HashMap<(String, String), u32>,
     shapes: Vec<(usize, Vec<String>)>,
+    /// The subtyping edges, and the classes with strangers (`Context::has_strangers`).
+    edges: Vec<(u32, u32)>,
+    former: Vec<u32>,
+    /// The classes that it or an earlier one could create an object of.
+    made: Vec<u32>,
     enum_values: Vec<hir::ConstantSlot>,
     environment: Option<dartforge_elements::environment::CompilationEnvironment>,
     flags: Option<DartFlags>,
@@ -615,10 +623,16 @@ fn emit_ir_internal(
                 .into(),
         );
     }
-    let (previous_area, previous_ids, previous_enum_values) = match previous {
+    let (previous_area, previous_classes, previous_enum_values) = match previous {
         Some(previous) => (
             previous.area,
-            Some((previous.ids, previous.shapes)),
+            Some((
+                previous.ids,
+                previous.shapes,
+                previous.edges,
+                previous.former,
+                previous.made,
+            )),
             previous.enum_values,
         ),
         None => (None, None, Vec::new()),
@@ -805,7 +819,7 @@ fn emit_ir_internal(
     );
     let contract_report = contracts::inspect(&normalized_annotations, &program, options.contracts)?;
 
-    let entry_roots =
+    let mut entry_roots =
         native_world::entry_points(&program, &interner, &mut table, &core, &outline, &bodies);
 
     let te = erasure::compute(&program, &outline, &mut table);
@@ -834,6 +848,12 @@ fn emit_ir_internal(
     ctx.stack_trace = symbolic_stack_trace;
     ctx.from_source = source_libraries.into_iter().collect();
     ctx.uses_dart_async = uses_dart_async;
+    // A live object of a class that nothing creates any more keeps its members.
+    if let Some((ids, _, _, _, made)) = &previous_classes {
+        entry_roots
+            .instantiated_classes
+            .extend(ctx.classes_with_ids(ids, made));
+    }
     // The closed world of the program (C7, `native_world.rs`): what `main`
     // does not reach is not lowered.
     let t_world = Instant::now();
@@ -880,9 +900,13 @@ fn emit_ir_internal(
     // program loaded (`context::IdTable`).
     let ids = sdk_module::sdk_class_ids(&sdk_dir, environment.as_deref())?;
     let ctx = ctx.with_source_sdk_and_ids(ids);
-    let ctx = match previous_ids {
-        Some((ids, shapes)) => ctx.with_previous_ids(ids, shapes),
-        None => ctx,
+    let (ctx, previously_made) = match previous_classes {
+        Some((ids, shapes, edges, former, made)) => (
+            ctx.with_previous_ids(ids, shapes)
+                .with_previous_edges(&edges, &former),
+            made,
+        ),
+        None => (ctx, Vec::new()),
     };
     let front_duration = t_front.elapsed();
     let cpu_hir = dartforge_instrument::cpu_time();
@@ -892,7 +916,9 @@ fn emit_ir_internal(
     let mut hir_module = lower::lower_program(&ctx);
     hir_module.program_ids = ctx.program_ids();
     hir_module.program_shapes = ctx.record_shapes[ctx.sdk_shapes..].to_vec();
+    hir_module.former_supertypes = ctx.program_former_supertypes();
     if !prune {
+        hir_module.made_classes = ctx.made_classes(previously_made);
         hir_module.constant_slots = lower::constants::slots(&ctx, &hir_module);
         llvm::refresh::add_deleted_values(&mut hir_module.constant_slots, previous_enum_values);
     }

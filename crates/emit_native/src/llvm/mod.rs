@@ -1191,6 +1191,12 @@ impl<'a> LlvmEmitter<'a> {
             .unwrap();
         }
         self.emit_enum_lines();
+        for id in &self.module.former_supertypes {
+            writeln!(self.out, "; df.former {id}").unwrap();
+        }
+        for id in &self.module.made_classes {
+            writeln!(self.out, "; df.made {id}").unwrap();
+        }
         for (positional, names) in &self.module.program_shapes {
             writeln!(self.out, "; df.shape {positional} {}", names.join(",")).unwrap();
         }

@@ -156,6 +156,9 @@ pub struct Context<'a> {
     /// id; a new class gets an id above all of them (the live objects
     /// in the heap keep the id).
     previous_ids: Option<std::collections::HashMap<(String, String), u32>>,
+    /// The ids of the program classes that had, in some generation of this
+    /// session, a subtype that is not one any more ([`Self::has_strangers`]).
+    former_supertypes: std::collections::BTreeSet<u32>,
     /// The closed world of the program (`native_world.rs`): a program function or
     /// global outside it becomes a body that throws. `None`: no pruning
     /// (the SDK modules, `DARTFORGE_NO_PROGRAM_PRUNING=1`).
@@ -497,6 +500,7 @@ impl<'a> Context<'a> {
                 != Ok("0"),
             te: crate::erasure::ExtensionTypes::default(),
             previous_ids: None,
+            former_supertypes: Default::default(),
             debug_info: None,
             dwarf: false,
             stack_trace: false,
@@ -556,6 +560,131 @@ impl<'a> Context<'a> {
         own.retain(|shape| !self.record_shapes.contains(shape));
         self.record_shapes.append(&mut own);
         self
+    }
+
+    /// With the subtyping edges `(child, parent)` of the live generation and the
+    /// classes it already had in [`Self::program_former_supertypes`]: the classes of
+    /// this one that a live object may have as its type without being, in this
+    /// program, of a subtype of them. To call after [`Self::with_previous_ids`].
+    pub fn with_previous_edges(mut self, edges: &[(u32, u32)], former: &[u32]) -> Self {
+        use std::collections::{BTreeMap, BTreeSet, HashMap};
+        let mut parents: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for &(child, parent) in edges {
+            parents.entry(child).or_default().push(parent);
+        }
+        let present: HashMap<u32, dartforge_elements::model::ClassId> = (0..)
+            .map(dartforge_elements::model::ClassId)
+            .zip(&self.class_ids)
+            .filter_map(|(class, id)| Some(((*id)?, class)))
+            .collect();
+        let of_sdk = |c: dartforge_elements::model::ClassId| {
+            self.program.library(self.program.class(c).library).is_sdk
+        };
+        let mut found: BTreeSet<u32> = former.iter().copied().collect();
+        for &child in parents.keys() {
+            let mut above = BTreeSet::new();
+            let mut pending = vec![child];
+            while let Some(c) = pending.pop() {
+                for &p in parents.get(&c).into_iter().flatten() {
+                    if above.insert(p) {
+                        pending.push(p);
+                    }
+                }
+            }
+            for parent in above {
+                let still = match (present.get(&child), present.get(&parent)) {
+                    (_, Some(&p)) if of_sdk(p) => true,
+                    (Some(&c), Some(&p)) => crate::lower::members::subclass_of(&self, c, p),
+                    // `Object` has no id of its own (0).
+                    _ => parent == 0,
+                };
+                if !still {
+                    found.insert(parent);
+                }
+            }
+        }
+        // What is of a class is of its supertypes, also of those it gained since.
+        let seen: Vec<_> = found.iter().filter_map(|id| present.get(id)).collect();
+        let mut above = Vec::new();
+        for &class in seen {
+            let data = self.outline.hierarchy.get(class);
+            above.extend(
+                data.into_iter()
+                    .flat_map(|d| d.supertypes.keys())
+                    .filter(|&&c| !of_sdk(c))
+                    .filter_map(|c| self.class_ids.get(c.0 as usize).copied().flatten()),
+            );
+        }
+        found.extend(above);
+        self.former_supertypes = found;
+        self
+    }
+
+    /// A live object may have the program class `cid` as its type and be of no subtype
+    /// of it that this program knows: its class left the program in a reload, or is not
+    /// a subtype of `cid` any more. Such a class is not closed: what an object of it
+    /// runs is in the method table of the object.
+    pub fn has_strangers(&self, cid: dartforge_elements::model::ClassId) -> bool {
+        !self.former_supertypes.is_empty()
+            && self
+                .class_id_of(cid)
+                .is_some_and(|id| self.former_supertypes.contains(&id))
+    }
+
+    /// Some class of the session has strangers ([`Self::has_strangers`]).
+    pub fn any_strangers(&self) -> bool {
+        !self.former_supertypes.is_empty()
+    }
+
+    /// The program classes whose `(library, class)` has in `ids` one of the ids `made`.
+    /// Before the numbering of the classes ([`Self::with_previous_ids`]).
+    pub fn classes_with_ids(
+        &self,
+        ids: &std::collections::HashMap<(String, String), u32>,
+        made: &[u32],
+    ) -> Vec<dartforge_elements::model::ClassId> {
+        let made: std::collections::HashSet<u32> = made.iter().copied().collect();
+        (0..self.program.classes.len() as u32)
+            .map(dartforge_elements::model::ClassId)
+            .filter(|&c| {
+                let class = self.program.class(c);
+                let key = || {
+                    (
+                        self.library_name(class.library),
+                        self.interner.resolve(class.name).to_string(),
+                    )
+                };
+                !self.program.library(class.library).is_sdk
+                    && !class.modifiers.abstract_
+                    && !crate::lower::members::is_mixin(self, c)
+                    && !self.is_extension_type(c)
+                    && ids.get(&key()).is_some_and(|id| made.contains(id))
+            })
+            .collect()
+    }
+
+    /// The ids of the program classes that an object of this session may have: those
+    /// that this program creates, and `previous`, those of the earlier generations.
+    pub fn made_classes(&self, previous: Vec<u32>) -> Vec<u32> {
+        let mut made: std::collections::BTreeSet<u32> = previous.into_iter().collect();
+        made.extend(
+            (0..self.program.classes.len() as u32)
+                .map(dartforge_elements::model::ClassId)
+                .filter(|&c| {
+                    !self.program.library(self.program.class(c).library).is_sdk
+                        && self.world.as_ref().is_none_or(|w| {
+                            w.class_level(c) == dartforge_world::ClassLevel::Instantiated
+                        })
+                })
+                .filter_map(|c| self.class_id_of(c)),
+        );
+        made.into_iter().collect()
+    }
+
+    /// The ids of the classes with strangers, also of those that are not in this
+    /// program and may come back (`hir::Module::former_supertypes`).
+    pub fn program_former_supertypes(&self) -> Vec<u32> {
+        self.former_supertypes.iter().copied().collect()
     }
 
     /// The ids of the program classes, `(id, library, class)`. On a
@@ -1395,6 +1524,26 @@ pub fn ir_ids(ir: &str) -> std::collections::HashMap<(String, String), u32> {
             let id = p.next()?.parse().ok()?;
             Some(((unescape(p.next()?)?, unescape(p.next()?)?), id))
         })
+        .collect()
+}
+
+/// The subtyping edges `(child, parent)` written into the IR by a generation
+/// (`; df.cone-parent <child> <parent>`).
+pub fn ir_edges(ir: &str) -> Vec<(u32, u32)> {
+    ir.lines()
+        .filter_map(|l| {
+            let (child, parent) = l.strip_prefix("; df.cone-parent ")?.split_once(' ')?;
+            Some((child.parse().ok()?, parent.parse().ok()?))
+        })
+        .collect()
+}
+
+/// The ids in the lines `<prefix> <id>` written into the IR by a generation: the
+/// classes with strangers (`; df.former`) and those that some generation could
+/// create an object of (`; df.made`).
+pub fn ir_class_list(ir: &str, prefix: &str) -> Vec<u32> {
+    ir.lines()
+        .filter_map(|l| l.strip_prefix(prefix)?.strip_prefix(' ')?.parse().ok())
         .collect()
 }
 

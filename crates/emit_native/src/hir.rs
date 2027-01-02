@@ -1402,6 +1402,14 @@ pub struct Module {
     /// the order of their ids: written in the IR (`; df.shape …`) so that the next
     /// generation gives the same id to the same shape (`Context::with_previous_ids`).
     pub program_shapes: Vec<(usize, Vec<String>)>,
+    /// The ids of the program classes that had a subtype in some generation that is
+    /// not one any more (`Context::has_strangers`): written in the IR (`; df.former …`)
+    /// for the next generations. Empty outside a reload.
+    pub former_supertypes: Vec<u32>,
+    /// The ids of the program classes that this generation or an earlier one could
+    /// create an object of, only in a module of the JIT (`; df.made …`): the next
+    /// generation keeps their members (`Context::made_classes`).
+    pub made_classes: Vec<u32>,
     /// The constants of the program with a slot in the globals area, only in a
     /// module of the JIT: the next generation of a reload gives those already read
     /// their new value (`llvm/refresh.rs`).

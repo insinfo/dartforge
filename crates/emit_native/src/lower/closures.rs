@@ -2056,6 +2056,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     },
                     Type::Ref,
                 );
+                e.check_stranger_result(fid, &r);
                 e.terminate(Terminator::Return(Some(r)));
             } else if let Some((vals, args_for_tuple, desc_for_tuple)) = e
                 .unpack_closure(

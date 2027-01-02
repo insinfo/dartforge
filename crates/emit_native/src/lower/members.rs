@@ -1956,7 +1956,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             decl.name
         };
         let mut exit = Vec::new();
-        let mut open = false;
+        // What a live object of a class that left the program runs is only in its
+        // method table.
+        let mut open = ctx.has_strangers(cdecl);
         for &kid in ctx.subtypes(cdecl).iter() {
             let class_ref = &ctx.program.classes[kid.0 as usize];
             if !ctx.compiled_library(class_ref.library) {
@@ -2019,7 +2021,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let s = super::sdk_source::selector_string(self.ctx, ty, &name_str, f.library);
         // Guaranteed arguments: the entry that only checks the covariant ones
         // (`typed_entry.rs`), as the SDK dispatch of `call_source_member` does.
-        let s = if matches!(ty, AccessKind::Call | AccessKind::Write) && self.all_checked(evaluated)
+        let s = if matches!(ty, AccessKind::Call | AccessKind::Write)
+            && self.typed_entry_serves(evaluated)
         {
             super::typed_entry::typed_selector(&s)
         } else {
@@ -2036,6 +2039,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // ones with its own defaults, which may not be those of `decl_fid`. The
         // `noSuchMethod` forwarder has the defaults of the member it forwards.
         let r = self.call_by_selector_with_tuple(recv, s, evaluated, tuple);
+        if ty != AccessKind::Write {
+            self.check_stranger_result(decl_fid, &r);
+        }
         if ret == Type::Void {
             Operand::Constant(Constant::Null)
         } else {
@@ -2078,8 +2084,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let (impls, open) = self.implementations(decl_fid);
         // Some concrete class answers through its `noSuchMethod` (with no
         // implementation at all, the paths below decide, the program enums'
-        // implicit `index`/`name` included).
-        if open && !impls.is_empty() {
+        // implicit `index`/`name` included, which no other class has).
+        let strangers = self.ctx.program.functions[decl_fid]
+            .class
+            .is_some_and(|c| self.ctx.has_strangers(c) && !super::enums::is_enum(self.ctx, c));
+        if open && (!impls.is_empty() || strangers) {
             return self.call_member_by_selector(
                 recv,
                 decl_fid,
