@@ -349,7 +349,7 @@ escopos) e reescrito por emenda, como o `dart2js` escreve o seu:
 mid(i) {
   let t$completer = async._makeAsyncAwaitCompleter(T), t$goto = 0, a, b;
   let t$body = async._wrapJsFunctionForAsync((t$code, t$res) => {
-    if (t$code === 1) return async._asyncRethrow(t$res, t$completer);
+    if (t$code === 1) { async._undelivered = false; try { return async._asyncRethrow(t$res, t$completer); } catch (t$x) { async._undelivered = true; throw t$x; } }
     switch (t$goto) {
       case 0: t$goto = 1; return async._asyncAwait(leaf(i), t$body);
       case 1: a = t$res; t$goto = 2; return async._asyncAwait(leaf(i + 1), t$body);
@@ -368,6 +368,14 @@ mid(i) {
   depois do primeiro `await`, como o `dart2js`). A ordem do laço de eventos
   é a do gerador, que já era a da VM: some só o objeto gerador, os
   resultados `{value, done}` e as molduras.
+* **Um erro da própria entrega** (a pilha que acaba dentro do
+  `_asyncRethrow`, uma zona que lança ao agendar) sai do passo com a marca
+  `async._undelivered`, e o laço do `_wrapJsFunctionForAsync` o leva a quem
+  chamou (JS345). O laço põe a marca também antes de chamar o
+  passo com um erro, e o passo a tira: um passo em que já não há pilha para
+  entrar seria chamado sem fim. O caminho normal não lê a marca. Um `return`
+  dentro de um `try … catch` copiado guarda o valor em `t$ret` e entrega fora
+  dele: o `catch` é do valor, não da entrega.
 * **Código sem `yield` é copiado como está**, renomeando só as variáveis
   içadas; `return`, `break` e `continue` que saem da parte copiada viram
   saltos (`t$goto = N; break;`, ou `continue t$sm` de dentro de um laço ou

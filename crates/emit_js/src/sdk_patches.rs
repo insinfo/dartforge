@@ -1816,6 +1816,44 @@ Object? _continuationType<T>() => TYPE_REF<dynamic Function(T)>();
         "  return Zone.current.registerBinaryCallback((int errorCode, dynamic result) {\n",
         "  if (identical(Zone._current, _rootZone)) return unsafeCast(protected);\n  return Zone.current.registerBinaryCallback((int errorCode, dynamic result) {\n",
     ),
+    // JS345. An error of the delivery of the result (the end of the stack, a zone
+    // that throws) goes to the caller, and not to a `catch` of the
+    // function: it has a mark. The step marks the errors of `_asyncRethrow` and
+    // `_asyncStarHelper` (`async_machine::deliver`). The loop sets the mark before it
+    // calls the step with an error, and the step takes it away: one that it cannot even
+    // enter would be called for ever. `patch_dart_sdk` has the same for the development
+    // profile.
+    (
+        None,
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "void _asyncReturn(Object? object, _AsyncAwaitCompleter completer) {\n  completer.complete(object);\n}\n",
+        r#"void _asyncReturn(Object? object, _AsyncAwaitCompleter completer) {
+  // A `catch` starts with a call, and there may be no stack for it.
+  var delivered = false;
+  try {
+    completer.complete(object);
+    delivered = true;
+  } finally {
+    if (!delivered) _undelivered = true;
+  }
+}
+
+/// Whether the error on its way out of a step is one of the delivery of its result.
+bool _undelivered = false;
+"#,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "              } catch (error) {\n                result = error;\n",
+        "              } catch (error) {\n                if (#) {\n                  # = false;\n                  throw error;\n                }\n                # = true;\n                result = error;\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "function,\n      async_status_codes.ERROR",
+        "_undelivered,\n      _undelivered,\n      _undelivered,\n      function,\n      async_status_codes.ERROR",
+    ),
     // JS297. A final static whose initializer reads it: the read runs the
     // initializer again, as on the VM and in dart2js (`lazyFinal` of
     // `fragment_emitter.dart`). A recursion that does not end is a
@@ -3467,6 +3505,10 @@ const IN_A_STRING: &[(&str, &str)] = &[
     ("ddc_runtime/operations.dart", "    init = null;\n"),
     ("ddc_runtime/operations.dart", "      init = null;\n"),
     ("ddc_runtime/errors.dart", "          error[#] = this;\n"),
+    (
+        "js_dev_runtime/patch/async_patch.dart",
+        "              } catch (error) {\n",
+    ),
 ];
 
 /// How a patch finds its text.
@@ -3957,6 +3999,7 @@ mod tests {
         "_Utils.asRti(_Utils.arrayAt(named, i + 2)), genericContext) +",
         "String _functionRtiToString(Rti functionType, List<String>? genericContext,",
         "void _awaitOnObject(Object? object, _WrappedAsyncBody bodyFunction) {",
+        "function,",
         "if (compare == null) {",
         "var result =",
         "final class NativeByteBuffer extends JavaScriptObject implements ByteBuffer {",

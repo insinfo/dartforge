@@ -24,8 +24,27 @@ fn new_directory(name: &str) -> PathBuf {
 #[test]
 #[ignore = "requires Dart 3.6.2 and Node on PATH"]
 fn async_state_machine_matches_the_vm() {
+    matches_the_vm("async_state_machine");
+}
+
+/// The zone refuses what delivers the result: the error goes to the caller.
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn errors_of_an_async_end_go_to_the_caller() {
+    matches_the_vm("errors_of_an_async_end");
+}
+
+/// Each call gives the end of the stack to the one above, and the program ends.
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn the_end_of_the_stack_in_an_async_function_goes_to_the_caller() {
+    matches_the_vm("overflow_of_an_async_function");
+}
+
+fn matches_the_vm(program: &str) {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../emit_js/tests/programs/async_state_machine.dart");
+        .join(format!("../emit_js/tests/programs/{program}.dart"));
+    let awaits = std::fs::read_to_string(&source).unwrap().contains("await ");
     let vm = Command::new("dart")
         .arg("run")
         .arg(&source)
@@ -37,21 +56,25 @@ fn async_state_machine_matches_the_vm() {
         String::from_utf8_lossy(&vm.stderr)
     );
     let expected = String::from_utf8(vm.stdout).unwrap().replace("\r\n", "\n");
-    let directory = new_directory("vm");
-    for (level, switch) in [
-        ("-O1", "1"),
-        ("-O2", "1"),
-        ("-O4", "1"),
-        ("-O1", "0"),
-        ("-O4", "0"),
+    let directory = new_directory(program);
+    // The last has the generator also in the functions without `await`.
+    for (level, switch, without_await) in [
+        ("-O1", "1", "1"),
+        ("-O2", "1", "1"),
+        ("-O3", "1", "1"),
+        ("-O4", "1", "1"),
+        ("-O1", "0", "1"),
+        ("-O4", "0", "1"),
+        ("-O1", "0", "0"),
     ] {
-        let artifact = directory.join(format!("out{level}{switch}.js"));
+        let artifact = directory.join(format!("out{level}{switch}{without_await}.js"));
         let result = Command::new(env!("CARGO_BIN_EXE_dartforge-jsprod"))
             .arg(&source)
             .arg("-o")
             .arg(&artifact)
             .arg(level)
             .env("DARTFORGE_JSPROD_ASYNC_MACHINE", switch)
+            .env("DARTFORGE_JSPROD_SYNC_ASYNC_BODIES", without_await)
             .output()
             .unwrap();
         assert!(
@@ -63,7 +86,8 @@ fn async_state_machine_matches_the_vm() {
         if level == "-O1" {
             // Not minified: the state machines are visible.
             let js = std::fs::read_to_string(&artifact).unwrap();
-            assert_eq!(js.contains("switch (t$goto)"), switch == "1");
+            let machines = switch == "1" && awaits;
+            assert_eq!(js.contains("switch (t$goto)"), machines);
         }
         let run = Command::new("node")
             .args(["-e", "globalThis.self=globalThis;require(process.argv[1])"])

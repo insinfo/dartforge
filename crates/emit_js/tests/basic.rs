@@ -99,6 +99,16 @@ fn p6_async() {
 fn async_state_machine() {
     check("async_state_machine");
 }
+/// The zone refuses what delivers the result of an `async` or `async*` function.
+#[test]
+fn errors_of_an_async_end() {
+    check("errors_of_an_async_end");
+}
+/// The end of the stack inside an `async` function goes to the caller.
+#[test]
+fn overflow_of_an_async_function() {
+    check("overflow_of_an_async_function");
+}
 #[test]
 fn main_arguments() {
     check("main_arguments");

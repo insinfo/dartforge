@@ -1,5 +1,6 @@
 //! Body emitter: scopes, local types, rti environment and statements.
 
+use crate::async_machine::{TAKEN, deliver};
 use crate::ctx::{Ctx, Member, MemberKind};
 use crate::js::{self, Js, P_ASSIGN, P_COND, P_UNARY, Writer};
 use crate::module::ModState;
@@ -1973,7 +1974,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             // the end in its first step: a plain function in place of the
             // generator, with the same completer, the same zone-registered
             // step (`_wrapJsFunctionForAsync`) and the same start, return and
-            // error paths. The arrow keeps `this`; a body naming the
+            // error paths: an error makes the step run again with it, and only
+            // deliver it. The arrow keeps `this`; a body naming the
             // JavaScript `arguments` keeps the generator.
             // `DARTFORGE_JSPROD_SYNC_ASYNC_BODIES=0` keeps the generator.
             AsyncKind::Async
@@ -1988,12 +1990,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 format!(
                     "{head}\n{prologue}let t$completer = async._makeAsyncAwaitCompleter({rti});\n\
 let t$body = async._wrapJsFunctionForAsync((t$code, t$res) => {{\n\
-  let t$v;\n\
-  try {{ t$v = (() => {{\n{body}}})(); }}\n\
-  catch (t$e) {{ return async._asyncRethrow(t$e, t$completer); }}\n\
-  return async._asyncReturn(t$v, t$completer);\n\
+  if (t$code === 1) {{ {TAKEN} {} }}\n\
+  return async._asyncReturn((() => {{\n{body}}})(), t$completer);\n\
 }});\n\
-return async._asyncStartSync(t$body, t$completer);\n}}"
+return async._asyncStartSync(t$body, t$completer);\n}}",
+                    deliver("async._asyncRethrow(t$res, t$completer)")
                 )
             }
             AsyncKind::Async => {
@@ -2026,12 +2027,14 @@ return async._asyncStartSync(t$body, t$completer);\n}}"
 let t$gen = (function*() {{\n{body}}}).call(this);\n\
 let t$body = async._wrapJsFunctionForAsync((t$code, t$res) => {{\n\
   let t$r;\n\
+  if (t$code === 1) {TAKEN}\n\
   try {{ t$r = t$code === 1 ? t$gen.throw(t$res) : t$gen.next(t$res); }}\n\
-  catch (t$e) {{ return async._asyncRethrow(t$e, t$completer); }}\n\
+  catch (t$e) {{ {} }}\n\
   if (t$r.done) return async._asyncReturn(t$r.value, t$completer);\n\
   return async._asyncAwait(t$r.value, t$body, t$completer);\n\
 }});\n\
-return async._asyncStartSync(t$body, t$completer);\n}}"
+return async._asyncStartSync(t$body, t$completer);\n}}",
+                    deliver("async._asyncRethrow(t$e, t$completer)")
                 )
             }
             AsyncKind::AsyncStar => {
@@ -2043,13 +2046,16 @@ return async._asyncStartSync(t$body, t$completer);\n}}"
 let t$controller;\n\
 let t$body = async._wrapJsFunctionForAsync((t$code, t$res) => {{\n\
   let t$r;\n\
+  if (t$code === 1) {TAKEN}\n\
   try {{ t$r = t$code === 2 ? t$gen.return(void 0) : t$code === 1 ? t$gen.throw(t$res) : t$gen.next(t$res); }}\n\
-  catch (t$e) {{ return async._asyncStarHelper(t$e, 1, t$controller); }}\n\
-  if (t$r.done) return async._asyncStarHelper(null, 0, t$controller);\n\
+  catch (t$e) {{ {} }}\n\
+  if (t$r.done) {}\n\
   return async._asyncStarHelper(t$r.value, t$body, t$controller);\n\
 }});\n\
 t$controller = async._makeAsyncStarStreamController({rti}, t$body);\n\
-return async._streamOfController(t$controller);\n}}"
+return async._streamOfController(t$controller);\n}}",
+                    deliver("async._asyncStarHelper(t$e, 1, t$controller)"),
+                    deliver("async._asyncStarHelper(null, 0, t$controller)")
                 )
             }
             AsyncKind::SyncStar => {

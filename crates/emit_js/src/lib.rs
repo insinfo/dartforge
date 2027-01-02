@@ -1734,6 +1734,16 @@ dart._lateTearoff = function _lateTearoff(context, immediateMethodTargetOrLabel,
   if (completer.isCompleted) completer = async._makeAsyncAwaitCompleter(dart_rti._Universe.eval(dart_rti._theUniverse(), "@", true));
 "#,
         ),
+        // JS345: an error of the delivery itself goes to the caller (see
+        // `sdk_patches`).
+        (
+            "async._asyncReturn = function _asyncReturn(object, completer) {\n  completer.complete(object);\n",
+            "async._asyncReturn = function _asyncReturn(object, completer) {\n  try {\n    completer.complete(object);\n  } catch (error) {\n    async._undelivered = true;\n    throw error;\n  }\n",
+        ),
+        (
+            "        } catch (error) {\n          result = error;\n",
+            "        } catch (error) {\n          if (async._undelivered) {\n            async._undelivered = false;\n            throw error;\n          }\n          async._undelivered = true;\n          result = error;\n",
+        ),
         (
             "async._asyncAwait = function _asyncAwait(object, bodyFunction, completer) {\n  async._awaitOnObject(object, bodyFunction);\n",
             "async._asyncAwait = function _asyncAwait(object, bodyFunction, completer) {\n  async._awaitOnObject(object, bodyFunction, completer);\n",
@@ -1760,7 +1770,23 @@ dart._lateTearoff = function _lateTearoff(context, immediateMethodTargetOrLabel,
 "#,
         ),
     ];
-    replace_each(text, EDITS.iter().chain(LAZY_FIELD_EDITS))
+    steps_of_the_sdk(replace_each(text, EDITS.iter().chain(LAZY_FIELD_EDITS)))
+}
+
+/// The `async` functions of `dart_sdk.js` itself, with what the steps of ours do for the
+/// loop of [`patch_dart_sdk`] (JS345).
+fn steps_of_the_sdk(text: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str> {
+    const STEP: &str = "(t$errorCode, t$result) => {\n";
+    if !text.contains(STEP) {
+        return text;
+    }
+    let taken = async_machine::TAKEN;
+    let mut text = text.replace(STEP, &format!("{STEP}if (t$errorCode === 1) {taken}\n"));
+    for error in ["t$result", "t$currentError", "t$errorStack.at(-1)"] {
+        let call = format!("async._asyncRethrow({error}, t$completer)");
+        text = text.replace(&format!("return {call};"), &async_machine::deliver(&call));
+    }
+    text.into()
 }
 
 /// The edits of `dart.defineLazyField` in [`patch_dart_sdk`].

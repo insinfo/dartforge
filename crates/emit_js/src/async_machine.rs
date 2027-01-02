@@ -73,11 +73,24 @@ impl Mode {
     /// The end of the body with an error that nothing in it catches.
     fn fail(self, error: &str) -> String {
         match self {
-            Mode::Async => format!("return async._asyncRethrow({error}, t$completer);"),
+            Mode::Async => deliver(&format!("async._asyncRethrow({error}, t$completer)")),
             Mode::SyncStar => format!("return t$it[_datum] = {error}, 3;"),
         }
     }
 }
+
+/// The statement that runs `call`, which gives to a future or to a stream the error that
+/// ends a function, or to a stream its end. The mark tells the loop of
+/// `_wrapJsFunctionForAsync` (`sdk_patches`) that an error of `call` itself goes to the
+/// caller. `call` cannot set it: there may be no stack to enter it.
+pub(crate) fn deliver(call: &str) -> String {
+    format!("try {{ return {call}; }} catch (t$x) {{ async._undelivered = true; throw t$x; }}")
+}
+
+/// What a step does first with an error. The loop sets the mark before it calls the step
+/// with one: an error that comes back with the mark did not enter the step, for lack of
+/// stack, and goes to the caller too.
+pub(crate) const TAKEN: &str = "async._undelivered = false;";
 
 /// The text that replaces the generator, from the completer to the
 /// `_asyncStartSync` (the caller writes the head and the prologue).
@@ -297,8 +310,14 @@ fn lower(
             .count(),
     };
     vars.append(&mut lw.hoisted);
+    let taken = match mode {
+        Mode::Async => format!("{TAKEN} "),
+        Mode::SyncStar => String::new(),
+    };
     let mut before = if lw.has_try {
-        "if (t$code === 1) { t$err = t$res; t$goto = t$handler; }\n".to_string()
+        format!("if (t$code === 1) {{ {taken}t$err = t$res; t$goto = t$handler; }}\n")
+    } else if mode == Mode::Async {
+        format!("if (t$code === 1) {{ {taken}{} }}\n", mode.fail("t$res"))
     } else {
         format!("if (t$code === 1) {}\n", mode.fail("t$res"))
     };
@@ -972,12 +991,15 @@ impl Lower<'_> {
 
     /// The `return` of a value already evaluated (`value`: an expression).
     /// `local_finally`: from copied code inside a JavaScript `try … finally`
-    /// of its own, which must run before the completion.
+    /// of its own, which must run before the completion. `local_catch`: inside a
+    /// `try … catch` of its own, which has the errors of the value and not those of
+    /// the completion.
     fn return_text(
         &mut self,
         value: &str,
         verbatim: bool,
         local_finally: bool,
+        local_catch: bool,
     ) -> Result<String, Refusal> {
         let (state, fdepth, assign) = match self.inline_returns.last() {
             Some(ir) => {
@@ -993,7 +1015,7 @@ impl Lower<'_> {
                 // Without a completer to call, a JavaScript `finally` around
                 // it already runs first.
                 let sync = self.mode == Mode::SyncStar;
-                if self.finallies.is_empty() && (sync || !local_finally) {
+                if self.finallies.is_empty() && (sync || !(local_finally || local_catch)) {
                     return Ok(self.mode.complete(value));
                 }
                 let assign = if sync {
@@ -1039,6 +1061,7 @@ impl Lower<'_> {
             switches: 0,
             labels: native_loop.unwrap_or_default().to_vec(),
             local_finally: 0,
+            local_catch: 0,
             steps: native_loop.is_some(),
             refusal: None,
         };
@@ -1449,7 +1472,7 @@ impl Lower<'_> {
                     Some(a) => self.expr(a)?,
                     None => "void 0".into(),
                 };
-                let t = self.return_text(&v, false, false)?;
+                let t = self.return_text(&v, false, false, false)?;
                 self.emit(&t);
                 self.reachable = false;
             }
@@ -2673,6 +2696,8 @@ struct Render<'r, 's> {
     labels: Vec<String>,
     /// JavaScript `try … finally` of the copied code around this point.
     local_finally: u32,
+    /// The same of its `try … catch`.
+    local_catch: u32,
     /// In a [`Lower::native_loop`].
     steps: bool,
     refusal: Option<Refusal>,
@@ -2694,6 +2719,7 @@ impl Render<'_, '_> {
             switches: self.switches,
             labels: self.labels.clone(),
             local_finally: self.local_finally,
+            local_catch: self.local_catch,
             steps: self.steps,
             refusal: None,
         };
@@ -2760,7 +2786,8 @@ impl<'a> Visit<'a> for Render<'_, '_> {
                 self.visit_statement(s);
             }
             let span = Span::new(it[start].span().start, it[end - 1].span().end);
-            let (around, switches, local_finally) = (self.loops, self.switches, self.local_finally);
+            let (around, switches) = (self.loops, self.switches);
+            let (local_finally, local_catch) = (self.local_finally, self.local_catch);
             let labels = self.labels.clone();
             let text = self.lw.in_region(&loops, |lw| {
                 let mut r = Render {
@@ -2771,6 +2798,7 @@ impl<'a> Visit<'a> for Render<'_, '_> {
                     switches,
                     labels,
                     local_finally,
+                    local_catch,
                     steps: false,
                     refusal: None,
                 };
@@ -2901,10 +2929,8 @@ impl<'a> Visit<'a> for Render<'_, '_> {
         };
         // A copied `finally` runs before the completion, as in the generator.
         let verbatim = self.loops + self.switches > 0;
-        match self
-            .lw
-            .return_text(&value, verbatim, self.local_finally > 0)
-        {
+        let (local_finally, local_catch) = (self.local_finally > 0, self.local_catch > 0);
+        match (self.lw).return_text(&value, verbatim, local_finally, local_catch) {
             Ok(t) if t.starts_with("return ") => self.edits.push((it.span.start, it.span.end, t)),
             Ok(t) => self
                 .edits
@@ -2984,8 +3010,17 @@ impl<'a> Visit<'a> for Render<'_, '_> {
             self.refusal = Some("a loop that may turn without a yield");
             return;
         }
-        if it.finalizer.is_none() || self.depth > 0 {
+        if self.depth > 0 {
             walk::walk_try_statement(self, it);
+            return;
+        }
+        if it.finalizer.is_none() {
+            self.local_catch += 1;
+            self.visit_block_statement(&it.block);
+            self.local_catch -= 1;
+            if let Some(h) = &it.handler {
+                self.visit_catch_clause(h);
+            }
             return;
         }
         self.local_finally += 1;
@@ -3068,6 +3103,27 @@ mod tests {
             "{out}"
         );
         assert!(out.contains(", t$goto = 0, a, b;"), "{out}");
+    }
+
+    /// An error of the delivery of the result goes to the caller (JS345).
+    #[test]
+    fn the_handlers_of_the_body_do_not_take_an_error_of_the_delivery() {
+        let out = lower("(yield f());\n").unwrap();
+        let fail = "if (t$code === 1) { async._undelivered = false; \
+                    try { return async._asyncRethrow(t$res, t$completer); } \
+                    catch (t$x) { async._undelivered = true; throw t$x; } }\n";
+        assert!(out.contains(fail), "{out}");
+        let body = "(yield f());\ntry {\n  return g();\n} catch (e) {\n  return 2;\n}\n";
+        let out = lower(body).unwrap();
+        let taken = "if (t$code === 1) { async._undelivered = false; t$err = t$res;";
+        assert!(out.contains(taken), "{out}");
+        assert!(out.contains("{ t$ret = g(); t$goto = 2; break; }"), "{out}");
+        assert!(
+            out.contains("case 2:\nreturn async._asyncReturn(t$ret, t$completer);"),
+            "{out}"
+        );
+        let handler = "return async._asyncReturn(2, t$completer);";
+        assert!(out.contains(handler), "{out}");
     }
 
     #[test]
