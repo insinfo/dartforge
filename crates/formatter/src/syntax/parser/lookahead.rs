@@ -9,7 +9,7 @@
 
 use dartforge_frontend::token::{Keyword, Op};
 
-use super::{Parser, WordStyle, word_style};
+use super::{MAX_DEPTH, Parser, WordStyle, word_style};
 
 /// Shape of the type found (fasta's `TypeInfo`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,6 +194,18 @@ impl Parser<'_> {
         decl: bool,
         accepts_word: bool,
     ) -> TypeInfo {
+        let open = self.types_ahead.get();
+        if open >= MAX_DEPTH {
+            self.too_deep.set(true);
+            return TypeInfo::none_(i);
+        }
+        self.types_ahead.set(open + 1);
+        let info = self.type_at_x(i, required_, decl, accepts_word);
+        self.types_ahead.set(open);
+        info
+    }
+
+    fn type_at_x(&self, i: usize, required_: bool, decl: bool, accepts_word: bool) -> TypeInfo {
         let n = i;
         if !self.valid_type_ref(n) && !self.op(n, Op::LParen) {
             if self.built_in(n) {

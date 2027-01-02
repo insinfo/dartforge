@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// the recursion over nested expressions. Only the pages it touches take
 /// memory.
 #[cfg(target_pointer_width = "64")]
-const STACK: usize = 1 << 30;
+pub const STACK: usize = 1 << 30;
 #[cfg(not(target_pointer_width = "64"))]
-const STACK: usize = 64 << 20;
+pub const STACK: usize = 64 << 20;
 
 /// Runs `f` on a thread with the stack of a compilation, and waits for it. The
 /// caller's stack may be small: 1 MB in the main thread on Windows, 2 MB in a

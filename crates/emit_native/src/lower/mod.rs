@@ -677,7 +677,7 @@ fn lower_functions(ctx: &Context, module: &mut Module, functions: &[usize]) {
                 let (chunks, done_set, next_item) = (&chunks, &done_set, &next_item);
                 std::thread::Builder::new()
                     // The same stack as the compilation thread (`lib.rs`).
-                    .stack_size(64 << 20)
+                    .stack_size(dartforge_elements::parallel::STACK)
                     .spawn_scoped(s, move || {
                         loop {
                             let i = next_item.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

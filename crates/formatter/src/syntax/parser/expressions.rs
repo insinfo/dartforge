@@ -110,10 +110,7 @@ fn escape_error(b: &[u8]) -> Option<&'static str> {
 impl Parser<'_> {
     /// `parseExpression`.
     pub(super) fn expression(&mut self) -> R<NodeId> {
-        self.enter_()?;
-        let r = self.inner_expression();
-        self.leave();
-        r
+        self.in_expression(Self::inner_expression)
     }
 
     fn inner_expression(&mut self) -> R<NodeId> {
@@ -131,11 +128,12 @@ impl Parser<'_> {
 
     /// `parseExpressionWithoutCascade`.
     pub(super) fn expression_without_cascade(&mut self) -> R<NodeId> {
-        if self.kw(self.pos, Keyword::Throw) {
-            return self.throw_(false);
-        }
         self.enter_()?;
-        let r = self.precedence(prec::ASSIGNMENT, false, ConstCtx::NoneKind);
+        let r = if self.kw(self.pos, Keyword::Throw) {
+            self.throw_(false)
+        } else {
+            self.precedence(prec::ASSIGNMENT, false, ConstCtx::NoneKind)
+        };
         self.leave();
         r
     }
@@ -434,12 +432,14 @@ impl Parser<'_> {
                     e = self.cascade(e)?;
                 } else if token_level == prec::ASSIGNMENT {
                     let op_tok = self.consume_operator();
+                    self.enter_()?;
                     let rhs = if self.kw(self.pos, Keyword::Throw) {
-                        self.throw_(false)?
+                        self.throw_(false)
                     } else {
-                        self.precedence(level as u8, cascades, ConstCtx::NoneKind)?
+                        self.precedence(level as u8, cascades, ConstCtx::NoneKind)
                     };
-                    e = self.assignment(e, op_tok, rhs)?;
+                    self.leave();
+                    e = self.assignment(e, op_tok, rhs?)?;
                 } else if token_level == prec::POSTFIX {
                     if self.op(self.pos, Op::PlusPlus)
                         || self.op(self.pos, Op::MinusMinus)

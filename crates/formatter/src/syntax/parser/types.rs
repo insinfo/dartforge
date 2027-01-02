@@ -34,6 +34,13 @@ impl Parser<'_> {
     /// Reads a type that ends exactly before `end_index` (computed by
     /// [`Parser::type_at`]).
     pub(super) fn type_until(&mut self, end_index: usize) -> R<NodeId> {
+        self.enter_()?;
+        let r = self.type_until_x(end_index);
+        self.leave();
+        r
+    }
+
+    fn type_until_x(&mut self, end_index: usize) -> R<NodeId> {
         let start_ = self.pos;
         let mut kind_: Option<NodeId> = None;
         let initial_gft = self.word(self.pos, "Function")

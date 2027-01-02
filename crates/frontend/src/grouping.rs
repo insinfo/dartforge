@@ -275,11 +275,12 @@ fn steps(source: &str, tokens: &[Token]) -> Vec<Step> {
 
 /// The result of a `discardBeginGroupUntil`.
 enum GroupSearch {
-    /// The top group is the expected one (after discarding the `<`).
-    Direct,
+    /// The top group is the expected one (after discarding the `<`): the stack
+    /// height with it on top.
+    Direct(usize),
     /// Found further down: the stack height with it on top.
     Below(usize),
-    /// There is no opener of that kind: the stack goes back to what it was.
+    /// There is no opener of that kind.
     NoneFound,
 }
 
@@ -300,29 +301,23 @@ fn matches_here(closer: Group, opener: Group) -> bool {
     }
 }
 
-/// The `discardBeginGroupUntil` loop, without deciding the recovery. Leaves
-/// the stack as fasta leaves it: without the `<` on top in the direct case.
-fn search(stack: &mut Vec<(Group, usize)>, closer: Group) -> GroupSearch {
-    let original = stack.clone();
+/// The `discardBeginGroupUntil` loop, without deciding the recovery nor
+/// changing the stack.
+fn search(stack: &[(Group, usize)], closer: Group) -> GroupSearch {
     let mut first = true;
-    loop {
-        discard_less(stack);
-        let Some(&(top_level, _)) = stack.last() else {
-            break;
-        };
-        if matches_here(closer, top_level) {
-            if first {
-                return GroupSearch::Direct;
-            }
-            return GroupSearch::Below(stack.len());
+    for (at, &(opener, _)) in stack.iter().enumerate().rev() {
+        if opener == Group::Less {
+            continue;
+        }
+        if matches_here(closer, opener) {
+            return if first {
+                GroupSearch::Direct(at + 1)
+            } else {
+                GroupSearch::Below(at + 1)
+            };
         }
         first = false;
-        stack.pop();
-        if stack.is_empty() {
-            break;
-        }
     }
-    *stack = original;
     GroupSearch::NoneFound
 }
 
@@ -383,17 +378,14 @@ fn simulated_effect(effect: GroupEffect, stack: &mut Vec<(Group, usize)>, recove
         GroupEffect::DiscardLt => discard_less(stack),
         GroupEffect::Greater(n) => apply_greater(stack, n),
         GroupEffect::Closes(g) => {
-            let height = stack.len();
             match search(stack, g) {
-                GroupSearch::Direct => {
-                    stack.pop();
-                }
+                GroupSearch::Direct(h) => stack.truncate(h - 1),
                 GroupSearch::Below(h) => {
                     *recoveries += 1;
                     // `insertSyntheticClosers`: one `unmatchedBeginGroup` per entry above the
                     // one found, the `<` included.
-                    *recoveries += height - h;
-                    stack.pop();
+                    *recoveries += stack.len() - h;
+                    stack.truncate(h - 1);
                 }
                 GroupSearch::NoneFound => *recoveries += 1,
             }
@@ -486,34 +478,28 @@ pub fn group_tokens(
                 GroupEffect::DiscardLt => discard_less(&mut stack),
                 GroupEffect::Greater(n) => apply_greater(&mut stack, n),
                 GroupEffect::Closes(g) => {
-                    let original = stack.clone();
-                    match search(&mut stack, g) {
-                        GroupSearch::Direct => {
-                            stack.pop();
-                        }
+                    match search(&stack, g) {
+                        GroupSearch::Direct(h) => stack.truncate(h - 1),
                         GroupSearch::NoneFound => {}
                         GroupSearch::Below(h) => {
                             let interpolation_in_middle =
-                                original[h..].iter().any(|e| e.0 == Group::Interpolation);
+                                stack[h..].iter().any(|e| e.0 == Group::Interpolation);
                             let option1 = {
-                                let mut s = stack.clone();
-                                s.pop();
-                                let r = simulate(&steps, i + 1, &mut s, original.len() - h);
+                                let mut s = stack[..h - 1].to_vec();
+                                let r = simulate(&steps, i + 1, &mut s, stack.len() - h);
                                 r + s.len()
                             };
                             let option2 = {
-                                let mut s = original.clone();
+                                let mut s = stack.clone();
                                 let r = simulate(&steps, i + 1, &mut s, 0);
                                 r + s.len() + 1
                             };
                             let interpolation_closer = g == Group::Interpolation;
-                            if !interpolation_closer
-                                && (option2 < option1 || interpolation_in_middle)
+                            // Option 2 leaves the closer as a plain token.
+                            if interpolation_closer
+                                || (option1 <= option2 && !interpolation_in_middle)
                             {
-                                // Option 2: the closer stays as a plain token.
-                                stack = original;
-                            } else {
-                                for &(e, opener) in original[h..].iter().rev() {
+                                for &(e, opener) in stack[h..].iter().rev() {
                                     unmatched(
                                         e,
                                         opener,
@@ -524,7 +510,7 @@ pub fn group_tokens(
                                         &mut closers,
                                     );
                                 }
-                                stack.pop();
+                                stack.truncate(h - 1);
                             }
                         }
                     }

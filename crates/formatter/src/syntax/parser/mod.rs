@@ -40,6 +40,8 @@ mod statements;
 mod types;
 pub mod verify;
 
+use std::cell::Cell;
+
 use dartforge_frontend::token::{Keyword, Op};
 
 use super::token::{SyntaxError, Tk, Token, TokenKind, Tokens};
@@ -48,10 +50,18 @@ use super::tree::{Node, NodeId, Tree};
 /// Result of the parser functions.
 type R<T> = Result<T, SyntaxError>;
 
-/// Maximum nesting depth of expressions and statements, like fasta's 500
-/// (`expressionDepth`/`statementDepth`), which reports `StackOverflow`
-/// beyond that.
-const MAX_DEPTH: u32 = 500;
+/// How many expressions may be open, and how many statements, as in the SDK's
+/// parser (`expressionDepth` and `statementDepth`).
+const MAX_NESTED: u32 = 501;
+
+/// How many levels of any kind may be open. The SDK's parser does not count
+/// conditionals, assignments, collection elements, types nor patterns:
+/// `dart format` stops with its stack, between 1,500 and 2,400 of them. A limit
+/// far above that would let the splitter run for hours.
+const MAX_DEPTH: u32 = 2500;
+
+/// The error beyond those limits.
+const TOO_NESTED: &str = "The file has too many nested expressions or statements.";
 
 /// fasta precedences (`token.dart`).
 mod prec {
@@ -291,6 +301,13 @@ pub(crate) struct Parser<'f> {
     /// First use of a feature above the version in effect.
     version_error: Option<SyntaxError>,
     depth: u32,
+    expression_depth: u32,
+    statement_depth: u32,
+    /// How many types a look ahead has open ([`Self::type_at`]).
+    types_ahead: Cell<u32>,
+    /// A look ahead stopped at [`MAX_DEPTH`]. What it answered says nothing
+    /// about the syntax, so the error that follows is [`TOO_NESTED`].
+    too_deep: Cell<bool>,
     /// `isLastPatternAllowedInsideUnaryPattern` do fasta.
     unary_pattern_ok: bool,
 }
@@ -348,6 +365,10 @@ impl<'f> Parser<'f> {
             version: (3, 6),
             version_error: None,
             depth: 0,
+            expression_depth: 0,
+            statement_depth: 0,
+            types_ahead: Cell::new(0),
+            too_deep: Cell::new(false),
             unary_pattern_ok: false,
         })
     }
@@ -510,6 +531,11 @@ impl<'f> Parser<'f> {
     // --------------------------------------------------------------- errors
 
     fn error_at(&self, i: usize, msg: &str) -> SyntaxError {
+        let msg = if self.too_deep.take() {
+            TOO_NESTED
+        } else {
+            msg
+        };
         token_error(self.source, self.tk(i), msg)
     }
 
@@ -676,9 +702,10 @@ impl<'f> Parser<'f> {
             self.async_kind,
             self.loop_,
             self.functions,
-            self.depth,
+            (self.depth, self.expression_depth, self.statement_depth),
             self.unary_pattern_ok,
         );
+        let too_deep = self.too_deep.get();
         let r = f(self);
         let reached = self.pos;
         self.pos = pos;
@@ -687,21 +714,37 @@ impl<'f> Parser<'f> {
         self.async_kind = async_kind;
         self.loop_ = loop_;
         self.functions = functions;
-        self.depth = prof;
+        (self.depth, self.expression_depth, self.statement_depth) = prof;
         self.unary_pattern_ok = unary;
+        self.too_deep.set(too_deep);
         r.ok().map(|_| reached)
     }
 
     fn enter_(&mut self) -> R<()> {
+        self.enter_below(self.depth, MAX_DEPTH)
+    }
+
+    /// [`Self::enter_`] when fewer than `limit` of the `open` ones are.
+    fn enter_below(&mut self, open: u32, limit: u32) -> R<()> {
         self.depth += 1;
-        if self.depth > MAX_DEPTH {
-            return Err(self.error("The file has too many nested expressions or statements."));
+        if open >= limit || self.depth > MAX_DEPTH || self.too_deep.get() {
+            return Err(self.error(TOO_NESTED));
         }
         Ok(())
     }
 
     fn leave(&mut self) {
         self.depth -= 1;
+    }
+
+    /// Runs `f` as one more open expression.
+    fn in_expression<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        self.enter_below(self.expression_depth, MAX_NESTED)?;
+        self.expression_depth += 1;
+        let r = f(self);
+        self.expression_depth -= 1;
+        self.leave();
+        r
     }
 }
 

@@ -1587,9 +1587,14 @@ mod tests {
 
     #[test]
     fn depth_limit() {
-        let depth = super::super::MAX_DEPTH as usize + 10;
-        let src = format!("{}x{}", "(".repeat(depth), ")".repeat(depth));
-        let out = pattern(&src);
+        // The stack of a test is too small for the limit in a debug build.
+        let nested = |n: usize| {
+            let run = move || pattern(&format!("{}x{}", "(".repeat(n), ")".repeat(n)));
+            let thread = std::thread::Builder::new().stack_size(1 << 30);
+            std::thread::scope(|s| thread.spawn_scoped(s, run).unwrap().join().unwrap())
+        };
+        assert!(nested(1000).result.is_ok());
+        let out = nested(super::super::MAX_DEPTH as usize + 10);
         assert!(out.result.is_err());
         assert!(
             out.diagnostics

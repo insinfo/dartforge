@@ -17,6 +17,7 @@
 //! hidden [`dartforge_lsp::TYPED_ANALYSIS_ARGUMENT`]), so that its program
 //! never stays in the server's memory.
 
+use dartforge_elements::parallel::on_deep_stack;
 use dartforge_lsp::transport::{read_message, write_message};
 use dartforge_lsp::{SemanticAnalyzer, Server};
 use serde_json::Value;
@@ -46,10 +47,10 @@ fn run(arguments: Vec<String>) -> i32 {
         return dartforge_lsp::typed_analysis_child();
     }
     if arguments.first().map(String::as_str) == Some(dartforge_lsp::REFERENCE_SEARCH_ARGUMENT) {
-        return dartforge_lsp::reference_search_child();
+        return on_deep_stack(dartforge_lsp::reference_search_child);
     }
     if arguments.first().map(String::as_str) == Some(dartforge_lsp::REFERENCE_INDEX_ARGUMENT) {
-        return dartforge_lsp::reference_index_child();
+        return on_deep_stack(dartforge_lsp::reference_index_child);
     }
     if arguments.iter().any(|a| a == "--version" || a == "-V") {
         println!("dartforge-lsp {}", env!("CARGO_PKG_VERSION"));

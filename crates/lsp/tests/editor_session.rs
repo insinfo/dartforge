@@ -819,6 +819,54 @@ fn reference_search_in_a_child_process_finds_the_same() {
     assert_eq!(here, child);
 }
 
+/// The child of a search has the stack of the server: the main thread of a
+/// process, 1 MB on Windows, does not hold a deep source of the project.
+#[test]
+fn reference_search_in_a_child_process_takes_deep_sources() {
+    let dir = Scratch::new("search-deep");
+    let sdk = write_sdk(&dir.0);
+    dir.write("app/pubspec.yaml", "name: app\n");
+    dir.write(
+        "app/.dart_tool/package_config.json",
+        r#"{"configVersion":2,"packages":[{"name":"app","rootUri":"../","packageUri":"lib/","languageVersion":"3.6"}]}"#,
+    );
+    dir.write("app/lib/src/model.dart", MODEL);
+    let deep = format!(
+        "import 'model.dart';\nfinal Report? report = null;\nfinal bool b = {}true;\n{}int{}? l;\n",
+        "!".repeat(4_900),
+        "List<".repeat(4_900),
+        ">".repeat(4_900),
+    );
+    dir.write("app/lib/src/deep.dart", &deep);
+    let model = uri_of(&dir.0.join("app/lib/src/model.dart"));
+    let sdk_lib = sdk.join("lib");
+    let mut s = Session::start(&[
+        ("DARTFORGE_SDK_LIB", Some(sdk_lib.to_str().unwrap())),
+        // Nothing fits in the server: the search goes to the child.
+        ("DARTFORGE_LSP_WIDE_MIB", Some("0")),
+        ("DARTFORGE_LSP_DEBUG", None),
+        ("RUST_LOG", None),
+    ]);
+    handshake(&mut s, Some(&dir.0.join("app")), json!({}));
+    s.notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {"uri": model, "languageId": "dart", "version": 1, "text": MODEL}}),
+    );
+    let r = s.at(
+        "textDocument/references",
+        &model,
+        position(MODEL, "Report", 0, 1),
+        json!({"context": {"includeDeclaration": true}}),
+    );
+    let (code, stderr, notifications, errors) = s.finish();
+    assert_healthy(code, &stderr, &notifications, &errors);
+    let found = r["result"].as_array().cloned().unwrap_or_default();
+    let deep = found
+        .iter()
+        .any(|l| l["uri"].as_str().is_some_and(|u| u.ends_with("deep.dart")));
+    assert!(deep, "{r}");
+}
+
 #[test]
 fn package_config_change_reaches_open_documents() {
     let dir = Scratch::new("config");
