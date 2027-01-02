@@ -852,6 +852,22 @@ fn cli_old_code_calls_the_functions_of_the_new_text() {
     );
 }
 
+/// A `void` function that gains or loses `=> e`, `return e;` or `async`, which hand a
+/// value back, is the same function for the code of the earlier versions. So is a method
+/// that gains an override with a result.
+#[test]
+fn cli_old_code_calls_a_void_function_that_gives_a_value_now() {
+    check_live_versions(
+        "void",
+        &[
+            "v1 10",
+            "v2 120 [arrow 130 130, block null 140, result 240 240, later a future 250, \
+             sooner null 260, method 270 270, inherited null 271, static 281 281, \
+             statement 301 301, tear-off 311 311]",
+        ],
+    );
+}
+
 /// An exhaustive `switch` with an object of a class, or a value of an enum, that left
 /// the program: it goes on where that is sound, and throws where the code after it counts
 /// on one of the cases.

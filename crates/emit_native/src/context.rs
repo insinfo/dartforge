@@ -1234,11 +1234,26 @@ impl<'a> Context<'a> {
             return crate::hir::Type::Ref;
         };
         let t = self.to_hir_type(d.return_type);
-        if t == crate::hir::Type::Void && (self.arrow_void(fid) || self.void_returns_value(fid)) {
+        if t == crate::hir::Type::Void
+            && (self.edit_gives_result(fid) || self.arrow_void(fid) || self.void_returns_value(fid))
+        {
             crate::hir::Type::Ref
         } else {
             t
         }
+    }
+
+    /// An edit may give the `void` function `fid` of the program one of the bodies that
+    /// hand a value back, or take it away. In a session that gets edits it always returns
+    /// `Ref`: with another return type the function would have another entry, and the code
+    /// of the earlier versions would go on calling the old one.
+    fn edit_gives_result(&self, fid: usize) -> bool {
+        let f = &self.program.functions[fid];
+        self.open_text
+            && f.kind == dartforge_elements::model::FunctionKind::Function
+            && !f.external
+            && !(f.class.is_none() && self.symbol_name(f.name) == "main")
+            && !self.program.library(f.library).is_sdk
     }
 
     /// A `void` function or method whose value the VM still hands back (a
