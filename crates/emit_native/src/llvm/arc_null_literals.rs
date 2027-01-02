@@ -423,6 +423,8 @@ fn a_phi_after_a_box_names_the_block_that_exists() {
     };
     let program = |n: Operand, before: Option<Instruction>| {
         let mut module = produced(boxed(n), Type::Ref);
+        // Only the code with these counts has the box inline.
+        module.arc_prompt_death = true;
         let f = &mut module.functions[0];
         if let Some(before) = before {
             let first = (ValueId(7), before, Type::Ref);
