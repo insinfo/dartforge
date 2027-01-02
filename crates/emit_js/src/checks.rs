@@ -644,7 +644,9 @@ fn bool_value(ctx: &Ctx, unit: UnitId, x: ExprId, seen: &mut Vec<Element>) -> Op
 /// ngdart's `unsafeCast`; or `=> o` with trusted downcasts): `dart2js`
 /// inlines it (`dart2js:tryInline`) into its argument, and the production
 /// profile writes its calls the same way (`call.rs`). Not one that converts
-/// what it returns (`int Function(int) f(T Function<T>(T) g) => g;`).
+/// what it returns (`int Function(int) f(T Function<T>(T) g) => g;`), nor one with
+/// `dart2js:never-inline`, which is called: its entry may check the parameter
+/// ([`crate::own_sdk::user_covariance_checks`]).
 pub fn trusted_identity(ctx: &Ctx, fid: FunctionElementId) -> bool {
     if !ctx.production() {
         return false;
@@ -678,7 +680,11 @@ pub fn trusted_identity(ctx: &Ctx, fid: FunctionElementId) -> bool {
     if converted(ctx, unit, x) {
         return false;
     }
-    let checks = Checks::of_function(ctx, fid);
+    let pragmas = function_pragmas(ctx, fid);
+    if pragmas.contains(&Pragma::NeverInline) {
+        return false;
+    }
+    let checks = Checks::level_default(ctx).with_pragmas(&pragmas);
     let (value, trusted) = match &a.expr(x).kind {
         ExprKind::As { value, .. } => (*value, !checks.explicit_casts),
         ExprKind::Identifier(_) => (x, !checks.downcasts),
