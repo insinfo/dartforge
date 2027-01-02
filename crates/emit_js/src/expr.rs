@@ -290,22 +290,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if is_static {
             return None;
         }
-        let kind = self.ctx.declared_member(*owner, name, setter)?;
-        // The emitter's member kind must be the same declaration: the target
-        // node of a compound write keeps a single resolution (the setter's),
-        // and reading it does not use that.
-        let same = match (kind, *member) {
-            (
-                MemberKind::Method(f) | MemberKind::Getter(f) | MemberKind::Setter(f),
-                MemberRef::Function(g),
-            ) => f == g,
-            (MemberKind::Field(v), MemberRef::Function(g)) => p.function(g).variable == Some(v),
-            (MemberKind::Field(v), MemberRef::Variable(w)) => v == w,
-            _ => false,
-        };
-        if !same {
-            return None;
-        }
+        let kind = self.declares(*owner, *member, name, setter)?;
         let params = &self.ctx.class_params[owner.0 as usize];
         let mut subst = HashMap::default();
         if !params.is_empty() {
@@ -322,6 +307,31 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             kind,
             subst,
         })
+    }
+
+    /// The kind of `member` as the accessor `name` of `owner`, if it is that one: the
+    /// target node of a compound write keeps a single resolution (the setter's), and
+    /// reading it does not use that.
+    fn declares(
+        &self,
+        owner: ClassId,
+        member: MemberRef,
+        name: &str,
+        setter: bool,
+    ) -> Option<MemberKind> {
+        let kind = self.ctx.declared_member(owner, name, setter)?;
+        let same = match (kind, member) {
+            (
+                MemberKind::Method(f) | MemberKind::Getter(f) | MemberKind::Setter(f),
+                MemberRef::Function(g),
+            ) => f == g,
+            (MemberKind::Field(v), MemberRef::Function(g)) => {
+                self.ctx.program.function(g).variable == Some(v)
+            }
+            (MemberKind::Field(v), MemberRef::Variable(w)) => v == w,
+            _ => false,
+        };
+        same.then_some(kind)
     }
 
     /// Translates the common resolution `r` of the identifier `sym` into the
@@ -4917,7 +4927,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     return (r.0, r.1, vec![]);
                 }
                 if let ExprKind::Super = self.expr(*target).kind {
-                    let sup_ty = self.super_ty_for(&n, false);
+                    let sup_ty = self.super_ty_for(&n, false, Some(e));
                     let m = self.ctx.lookup_member(&sup_ty, &n, false, self.lib);
                     let ty = m
                         .as_ref()
@@ -4991,7 +5001,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 null_aware,
             } => {
                 let (tjs, tty, mut guards) = self.emit_target(*target);
-                let tty = self.operator_target_ty(*target, tty, "[]");
+                let tty = self.operator_target_ty(e, *target, tty, "[]");
                 let (recv, recv_ty) = if *null_aware {
                     let t = self.temp();
                     guards.push(Guard {
@@ -5134,11 +5144,56 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         Some(found.swap_remove(best).0)
     }
 
+    /// The type of `super` for the member `name` of the access `e`: that of the class whose
+    /// member the common resolution found, where the emitter's own lookup in the supertypes
+    /// finds another one, such as the member of the superclass's superclass that a mixin of
+    /// the superclass replaces.
+    pub fn super_ty_for(&self, name: &str, setter: bool, e: Option<ExprId>) -> Ty {
+        let found = self.super_ty_by_name(name, setter);
+        let Some((c, owner)) = self
+            .class
+            .zip(e.and_then(|e| self.super_owner(e, name, setter)))
+        else {
+            return found;
+        };
+        match self.lookup_member_here(&found, name, setter) {
+            Some(m) if m.class != owner => {
+                (self.ctx.as_super(&self.ctx.this_ty(c), owner)).unwrap_or(found)
+            }
+            _ => found,
+        }
+    }
+
+    /// The class of the member with a body, or the field, that `super.name` at `e` is for
+    /// the common resolution.
+    fn super_owner(&self, e: ExprId, name: &str, setter: bool) -> Option<ClassId> {
+        let unit = self.ctx.bodies.units.get(self.unit.0 as usize)?;
+        // A compound target has the setter, and its getter apart.
+        [self.common_resolution(e), unit.compound_getters.get(&e)]
+            .into_iter()
+            .flatten()
+            .find_map(|r| match *r {
+                Resolved::Member {
+                    class,
+                    member,
+                    via_super: true,
+                } => match self.declares(class, member, name, setter)? {
+                    MemberKind::Method(f) | MemberKind::Getter(f) | MemberKind::Setter(f)
+                        if self.ctx.program.function(f).abstract_ =>
+                    {
+                        None
+                    }
+                    _ => Some(class),
+                },
+                _ => None,
+            })
+    }
+
     /// The type of `super` for the member `name`: the last mixin applied to the
     /// class that has it (`extends B with M`), since a mixin covers the
     /// superclass, or else the superclass. The key of the access comes from this
     /// type: a mixin outside a native interface has only the plain name.
-    pub fn super_ty_for(&self, name: &str, setter: bool) -> Ty {
+    fn super_ty_by_name(&self, name: &str, setter: bool) -> Ty {
         let base = self.super_ty();
         let Some(c) = self.class else { return base };
         let this = self.ctx.this_ty(c);
@@ -5184,9 +5239,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// The type that has the `operator` (`[]`, `[]=` or a unary one) applied to
     /// `target`, of type `ty`: on `super`, that of [`Self::super_ty_for`].
-    fn operator_target_ty(&self, target: ExprId, ty: Ty, operator: &str) -> Ty {
+    fn operator_target_ty(&self, e: ExprId, target: ExprId, ty: Ty, operator: &str) -> Ty {
         if matches!(self.expr(target).kind, ExprKind::Super) {
-            self.super_ty_for(operator, false)
+            self.super_ty_for(operator, false, Some(e))
         } else {
             ty
         }
@@ -6590,7 +6645,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             UnaryOp::Neg => {
                 let (v, vty) = self.emit_expr(operand, None);
                 let vty = self.receiver_ty(operand, vty);
-                let vty = self.operator_target_ty(operand, vty, "unary-");
+                let vty = self.operator_target_ty(e, operand, vty, "unary-");
                 self.forced_ext = self.operator_extension(e);
                 if self.forced_ext.is_none() && self.ctx.is_num_like_nullable(&vty) {
                     let v = self.not_null(&v, &vty);
@@ -6634,7 +6689,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             UnaryOp::BitNot => {
                 let (v, vty) = self.emit_expr(operand, None);
                 let vty = self.receiver_ty(operand, vty);
-                let vty = self.operator_target_ty(operand, vty, "~");
+                let vty = self.operator_target_ty(e, operand, vty, "~");
                 self.forced_ext = self.operator_extension(e);
                 if self.forced_ext.is_none() && self.ctx.is_num_like_nullable(&vty) {
                     let v = self.not_null(&v, &vty);
@@ -7288,6 +7343,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     binop_name(op)
                 },
                 false,
+                Some(e),
             );
             let name = binop_name(op);
             let is_eq = matches!(op, BinaryOp::Eq | BinaryOp::NotEq);
@@ -7479,8 +7535,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         _ => {}
                     }
                 }
-                let rty = self.type_of(*recv);
-                let rty = self.receiver_ty(*recv, rty);
+                let rty = match self.expr(*recv).kind {
+                    ExprKind::Super => self.super_ty_for(&n, true, Some(target)),
+                    _ => {
+                        let rty = self.type_of(*recv);
+                        self.receiver_ty(*recv, rty)
+                    }
+                };
                 if let Some(m) = self.access_member(Some(target), &rty.non_null(), &n, true) {
                     return Some(self.ctx.member_ty(&m));
                 }
@@ -7490,6 +7551,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             ExprKind::Index { target: recv, .. } => {
                 let rty = self.type_of(*recv);
                 let rty = self.receiver_ty(*recv, rty);
+                let rty = self.operator_target_ty(target, *recv, rty, "[]=");
                 match self
                     .ctx
                     .lookup_member(&rty.non_null(), "[]=", false, self.lib)
@@ -7897,7 +7959,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     );
                 }
                 if let ExprKind::Super = self.expr(*recv).kind {
-                    let sup_ty = self.super_ty_for(&n, true);
+                    let sup_ty = self.super_ty_for(&n, true, Some(target));
                     let access = self.member_access(&sup_ty, &n, true);
                     if self.super_field_storage(&sup_ty, &n, true) {
                         return (
@@ -7973,7 +8035,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 null_aware,
             } => {
                 let (rjs, rty, mut guards) = self.emit_target(*recv);
-                let rty = self.operator_target_ty(*recv, rty, "[]=");
+                let rty = self.operator_target_ty(target, *recv, rty, "[]=");
                 let (recv_js, recv_ty) = if *null_aware {
                     let t = self.temp();
                     guards.push(Guard {
@@ -8741,7 +8803,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         }),
                     )
                 } else if let ExprKind::Super = self.expr(*recv).kind {
-                    let sup_ty = self.super_ty_for(&n, false);
+                    let sup_ty = self.super_ty_for(&n, false, Some(target));
                     let m = self.ctx.lookup_member(&sup_ty, &n, false, self.lib);
                     let rt = m.map(|m| self.ctx.member_ty(&m)).unwrap_or(Ty::Dynamic);
                     let get = self.member_access(&sup_ty, &n, false);
@@ -8813,8 +8875,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let (rjs, rty, guards) = self.emit_target(*recv);
                 self.compound_guards.extend(guards);
                 let rty = if *null_aware { rty.non_null() } else { rty };
-                let rty2 = self.operator_target_ty(*recv, rty.clone(), "[]=");
-                let rty = self.operator_target_ty(*recv, rty, "[]");
+                let rty2 = self.operator_target_ty(target, *recv, rty.clone(), "[]=");
+                let rty = self.operator_target_ty(target, *recv, rty, "[]");
                 let recv_js = self.compound_receiver(rjs, *null_aware);
                 let explicit = self.forced_ext;
                 let forced = explicit.or_else(|| self.compound_extension(target));

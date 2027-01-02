@@ -93,7 +93,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     return (r.0, r.1, vec![]);
                 }
                 if let ExprKind::Super = self.expr(*recv).kind {
-                    let sup_ty = self.super_ty_for(&n, false);
+                    let sup_ty = self.super_ty_for(&n, false, Some(target));
                     // A field stored on the instance (no accessors): its value
                     // is `this`'s, called (`super._f(x)`).
                     let (receiver, is_super) = if self.super_field_storage(&sup_ty, &n, false) {
@@ -282,7 +282,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             // `super(x)`: the `call` of the superclass.
             ExprKind::Super => {
-                let sup_ty = self.super_ty_for("call", false);
+                let sup_ty = self.super_ty_for("call", false, None);
                 let receiver = Js::prim("super");
                 let (js, ty) = self
                     .emit_method_call(&receiver, &sup_ty, "call", arguments, expected, true, None);

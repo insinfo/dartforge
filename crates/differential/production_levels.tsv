@@ -118,3 +118,4 @@
 3	1181_omitted_parameters_of_a_private_member	parameter check	the covariant parameters of a private member of another library are no longer checked before its `NoSuchMethodError`, as in dart2js
 3	1009_conversions_of_members_written_in_place	implicit downcast	the `dynamic` values that the getters, the setters and the functions convert no longer throw `TypeError`, as in dart2js
 3	1289_inherited_setters_that_an_interface_makes_covariant	parameter check	the covariant setters take a value of the wrong type, and the field of type `int` keeps it
+3	1286_super_and_a_mixin_of_the_superclass	implicit downcast	the `dynamic` arguments of `super.g(x)` and of `super.kept = x` are no longer converted to the type of the parameter and of the field
