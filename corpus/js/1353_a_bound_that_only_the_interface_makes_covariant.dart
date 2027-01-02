@@ -1,4 +1,7 @@
 // vm-wrong: the method that the class has over the inherited one checks the type arguments against the bounds, which the interface makes covariant ("Covariant Parameters", and `isCovariantByClass` of a type parameter in the front end). The VM 3.6.2 does not check them, and `bound<String>` runs with a type argument that is no `num`; the VM 3.14.5 and dart2js throw.
+// ddc-wrong: a method of a mixin does not check its type arguments against the bound that the interface makes covariant (UP267).
+// sdk-3.14: vm-right
+// sdk-3.14: ddc-wrong: a method of a mixin does not check its type arguments against the bound that the interface makes covariant (UP267).
 // A class inherits a generic method, and the bound of its type parameter uses the type
 // parameter of an interface of the class: a call through the interface may give a type
 // argument that the method does not take. JS384.

@@ -1,3 +1,5 @@
+// ddc-wrong: dartdevc 3.6.2 says that `super.m == m` where an interface makes the parameter of the inherited method covariant (UP266); the VM and dart2js are right.
+// sdk-3.14: vm-right
 // A parameter is covariant for the keyword or for a type parameter of the class. A class
 // has a method of its own over an inherited one where its interface adds one of the two, or
 // makes the bound of a type parameter covariant: `super.m == m` is false. N365.

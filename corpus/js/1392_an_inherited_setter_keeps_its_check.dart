@@ -1,3 +1,4 @@
+// ddc-wrong: dartdevc 3.6.2 and 3.14.5 do not find the inherited setter of a final field that overrides an assignable one (UP14); the VM and dart2js are right.
 // A setter that a class inherits, and that the word `covariant` of a supertype makes
 // covariant, checks the value at every level: `dart2js -O3` leaves the checks of the
 // parameters out, and keeps the cast that the front end writes over an inherited member.
