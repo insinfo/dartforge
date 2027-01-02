@@ -11939,3 +11939,49 @@ void main() {
   print(switch (l) { < 1 => 1, _ => 4 });
   print(switch (const N(1)) { < 1 => 1, _ => 4 });
 }
+=== every 13 14 16 17 18 19 20 21 22 23 24 30 31 32
+typedef F = int Function(int);
+typedef G = T Function<T>(T);
+T id<T>(T x) => x;
+class C { const C(); int call(int x) => x; }
+class N { const N(); }
+const c = C();
+extension type const X(C c) implements C {}
+main() {
+  final List<C> cs = [c];
+  final List<G> gs = [id];
+  final dynamic d = cs;
+  final List<dynamic> ds = [id<int>];
+  print(<F>[...cs]);
+  print(<F>{...cs});
+  print(<F, int>{...{c: 1}});
+  print(<F, int>{...<C, int>{c: 1}});
+  print(<int, F>{...<int, C>{1: c}});
+  print(<F>[...gs]);
+  print(<F>{...gs});
+  print(<F, int>{...<G, int>{id: 1}});
+  print(<Function>[...cs]);
+  print(<F>[...<X>[X(c)]]);
+  print(<F>[...<N>[N()]]);
+  print(<F>[if (d != null) ...cs else ...gs]);
+  print(<F>[for (final x in cs) ...[x]]);
+  print(<F>[for (final x in gs) ...[x]]);
+  print(<F>[...ds]);
+  print(<F>[...?d]);
+  print(<F>[...[c], ...{id}]);
+  final List<F> l = [...cs];
+  final List<F> m = [...gs];
+  const k = <F>[...<G>[id]];
+  const k2 = <F>[...[id]];
+}
+=== accepted
+// The elements of a spread literal are converted; those of another collection are not (FE176).
+typedef F = int Function(int);
+T id<T>(T x) => x;
+class C { const C(); int call(int x) => x; }
+main() {
+  final cs = [const C()];
+  final dynamic d = <F>[...[C(), id]];
+  print(<F>[...[C()], ...{id}, for (final c in cs) ...[c], ...d, ...?d]);
+  print(<F, int>{...{C(): 1}});
+}

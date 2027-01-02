@@ -324,6 +324,17 @@ fn implicit_tearoff(inf: &mut BodyInferrer<'_>, of: TypeId, for_: TypeId) -> boo
     }
 }
 
+/// Whether what a spread gives, of type `of`, may go to the literal. The front end of the
+/// compilers converts no value there (`isAssignable`, 3.14.5
+/// `inference_visitor.dart:4688`): neither the `call` of an object nor the instantiation of a
+/// generic function.
+fn spread_assignable(inf: &mut BodyInferrer<'_>, of: TypeId, for_: TypeId) -> bool {
+    if inf.table.for_compile {
+        return inf.is_dynamic(of) || inf.sub(of, for_);
+    }
+    inf.assignable(of, for_) || implicit_tearoff(inf, of, for_)
+}
+
 /// `LiteralElementVerifier` (an611:src/error/literal_element_verifier.dart:52-325),
 /// called by `ErrorVerifier` for every literal (const or not) with the final
 /// static type: element, key/value and spread against the literal's type. In a
@@ -501,7 +512,7 @@ fn verify_elements(
                         (m[0], args[0], ce::MAP_KEY_TYPE_NOT_ASSIGNABLE),
                         (m[1], args[1], ce::MAP_VALUE_TYPE_NOT_ASSIGNABLE),
                     ] {
-                        if !inf.assignable(of, for_) && !implicit_tearoff(inf, of, for_) {
+                        if !spread_assignable(inf, of, for_) {
                             inf.warning_with_args(
                                 code,
                                 sp,
@@ -519,7 +530,7 @@ fn verify_elements(
                     let (Some(of), Some(for_)) = (i.first().copied(), args.first().copied()) else {
                         continue;
                     };
-                    if !inf.assignable(of, for_) && !implicit_tearoff(inf, of, for_) {
+                    if !spread_assignable(inf, of, for_) {
                         let code = if shape == Shape::List {
                             ce::LIST_ELEMENT_TYPE_NOT_ASSIGNABLE
                         } else {
