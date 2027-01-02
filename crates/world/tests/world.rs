@@ -542,6 +542,33 @@ fn units_of_deferred_accesses() {
     assert!(wrong.is_empty(), "failures:\n{}", wrong.join("\n"));
 }
 
+/// The object of an extension type is where its functions first run.
+#[test]
+#[ignore = "compiles against the SDK (bodies inferred); run with --ignored"]
+fn units_of_extension_types() {
+    let wrong = wrong_units(
+        "1275_extension_types_shared_with_a_deferred_library",
+        &[],
+        &[
+            // A member runs in the initial file.
+            ("Number", "initial"),
+            ("Cast", "initial"),
+            ("Bound", "initial"),
+            // The primary constructor is a function there.
+            ("Torn", "initial"),
+            ("TornGeneric", "initial"),
+            ("TornNamed", "initial"),
+            ("TornConstant", "initial"),
+            ("TornAliased", "initial"),
+            ("Target", "initial"),
+            ("Box", "initial"),
+            // Its call is only the value.
+            ("Called", "second"),
+        ],
+    );
+    assert!(wrong.is_empty(), "failures:\n{}", wrong.join("\n"));
+}
+
 /// The default values that the `noSuchMethod` forwarders of a class pass on are
 /// live, and a function among them may be called with any argument.
 #[test]

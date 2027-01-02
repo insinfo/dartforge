@@ -195,7 +195,14 @@ pub(crate) fn compute(m: View<'_, '_>, initial: &World) -> Units {
             .values()
             .chain(class.constructors.values()))
         .any(|&f| initial.is_live_function(f))
-            || (class.fields.iter()).any(|&v| p.variable(v).static_ && initial.is_live_variable(v));
+            || (class.fields.iter()).any(|&v| p.variable(v).static_ && initial.is_live_variable(v))
+            // The members of an extension type are static functions of its object:
+            // what runs them does not construct it (`value as Name`, a member
+            // inherited from another extension type). An `external` one is a member of
+            // the JavaScript object.
+            || class.kind == ClassKind::ExtensionType
+                && (class.instance_members.values())
+                    .any(|&f| initial.is_live_function(f) && !p.function(f).external);
         if runs {
             keep[c] = true;
         }
@@ -269,7 +276,11 @@ pub(crate) fn compute(m: View<'_, '_>, initial: &World) -> Units {
             next.entry(from).or_default().push(target);
         } else if object {
             // The initial file names many classes only as types.
-            from_every.push(target);
+            match instance_of(to) {
+                // It reads the primary constructor (`Engine::use_constructor_function`).
+                Some(c) if p.class(c).kind == ClassKind::ExtensionType => keep[c.0 as usize] = true,
+                _ => from_every.push(target),
+            }
         }
     }
     // What comes with an element: the class of a static member, of a

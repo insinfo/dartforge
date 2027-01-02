@@ -285,9 +285,10 @@ pub(crate) fn node(c: Cause) -> u32 {
 }
 
 /// A use of `c` that needs its object in the graph of [`Engine::edges`]: an
-/// instance of `c` or of a subclass is made. [`node`] of a class is any other
-/// use (a type, a static member). The two high bits are zero, as in the root,
-/// which nothing uses.
+/// instance of `c` or of a subclass is made, or the primary constructor of an
+/// extension type is read as a function. [`node`] of a class is any other use (a
+/// type, a static member). The two high bits are zero, as in the root, which
+/// nothing uses.
 pub(crate) fn instance_node(c: ClassId) -> u32 {
     c.0 + 1
 }
@@ -2966,6 +2967,17 @@ impl<'a> Engine<'a> {
             if let Some(sc) = self.super_constructor(c, n) {
                 self.use_constructor_from_initializer(sc);
             }
+        }
+    }
+
+    /// The constructor `name` of `c` as a function: torn off, or the target of a
+    /// redirection. The primary constructor of an extension type is no element. Its
+    /// function is in the object of the type, and only this says that it is read.
+    pub(crate) fn use_constructor_function(&mut self, c: ClassId, name: &str) {
+        if self.e.program.class(c).kind == ClassKind::ExtensionType
+            && self.constructor(c, name).is_none()
+        {
+            self.edge(instance_node(c));
         }
     }
 

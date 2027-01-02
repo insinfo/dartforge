@@ -148,6 +148,7 @@ pub(crate) fn of_function(m: &mut Engine<'_>, f: FunctionElementId) {
                 ast_type(m, &ctx, r.ty);
                 if let Some((dc, ctor_name)) = class_and_constructor(m, &ctx, r.ty, r.constructor) {
                     m.create(dc, ctor_name, false);
+                    m.use_constructor_function(dc, ctor_name);
                 }
             } else if !c.factory && !explicit {
                 // Implicit super: the superclass's unnamed constructor.
@@ -2332,6 +2333,9 @@ fn static_member(
             // A call (`C.name(..)`) or a tearoff (`C.name` without a call):
             // only the tearoff cites the static `_#name#tearOff`.
             m.create(c, text, tearoff);
+            if tearoff {
+                m.use_constructor_function(c, text);
+            }
         }
         StaticTarget::Extension(x) => m.use_extension_static(x, name),
         StaticTarget::Prefix(pre) => {
