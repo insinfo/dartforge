@@ -158,10 +158,21 @@ impl Ty {
         (a, b)
     }
 
-    /// Substitutes type parameters using the map.
+    /// Substitutes the free type parameters using the map: those that a generic
+    /// function type inside declares stay, also where the map has them, as in the
+    /// type of a local function read in its own body.
     pub fn subst(&self, map: &HashMap<u32, Ty>) -> Ty {
         if map.is_empty() {
             return self.clone();
+        }
+        let mut free;
+        let mut map = map;
+        if let Ty::Fn { type_params, .. } = self
+            && type_params.iter().any(|p| map.contains_key(&p.id))
+        {
+            free = map.clone();
+            free.retain(|id, _| type_params.iter().all(|p| p.id != *id));
+            map = &free;
         }
         match self {
             Ty::Dynamic | Ty::Void | Ty::Never | Ty::Null => self.clone(),
@@ -304,13 +315,23 @@ impl Ty {
                 named,
                 ..
             } => {
-                ret.collect_params(out);
-                pos.iter().for_each(|a| a.collect_params(out));
-                opt.iter().for_each(|a| a.collect_params(out));
-                named.iter().for_each(|(_, t, _)| t.collect_params(out));
-                type_params.iter().for_each(|p| p.bound.collect_params(out));
-                // The function type's own parameters are bound; remove them.
-                out.retain(|id| !type_params.iter().any(|p| p.id == *id));
+                // The function type's own parameters are bound. The same one may be
+                // free beside it, in the type of a function read in its own body.
+                let mut inside = Vec::new();
+                ret.collect_params(&mut inside);
+                pos.iter().for_each(|a| a.collect_params(&mut inside));
+                opt.iter().for_each(|a| a.collect_params(&mut inside));
+                named
+                    .iter()
+                    .for_each(|(_, t, _)| t.collect_params(&mut inside));
+                type_params
+                    .iter()
+                    .for_each(|p| p.bound.collect_params(&mut inside));
+                for id in inside {
+                    if !type_params.iter().any(|p| p.id == id) && !out.contains(&id) {
+                        out.push(id);
+                    }
+                }
             }
             Ty::Record { pos, named, .. } => {
                 pos.iter().for_each(|a| a.collect_params(out));

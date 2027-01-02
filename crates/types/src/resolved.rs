@@ -157,6 +157,10 @@ pub struct UnitBodyTypes {
     /// by the tear-off expression: the closure has the instantiated type and
     /// carries the arguments, as in the VM.
     pub tearoff_instantiations: std::collections::HashMap<ast::ExprId, Box<[TypeId]>>,
+    /// The generic type that each expression of [`Self::tearoff_instantiations`]
+    /// has before the instantiation, with the promotions of the flow: its static
+    /// type is the one after it.
+    pub instantiated_functions: std::collections::HashMap<ast::ExprId, TypeId>,
     /// The type of each pattern that exhaustiveness reads (the analyzer's
     /// `PatternConverter`, `an611:src/generated/exhaustiveness.dart:520-680`):
     /// the declared type of a variable (also of one that an assignment pattern
@@ -322,6 +326,7 @@ impl UnitBodyTypes {
             function_runtime_types: std::collections::HashMap::new(),
             instantiations: std::collections::HashMap::new(),
             tearoff_instantiations: std::collections::HashMap::new(),
+            instantiated_functions: std::collections::HashMap::new(),
             pattern_types: std::collections::HashMap::new(),
             pattern_coercions: std::collections::HashMap::new(),
             extension_fields: std::collections::HashMap::new(),
@@ -364,6 +369,7 @@ impl UnitBodyTypes {
             && self.function_runtime_types.is_empty()
             && self.instantiations.is_empty()
             && self.tearoff_instantiations.is_empty()
+            && self.instantiated_functions.is_empty()
             && self.pattern_types.is_empty()
             && self.pattern_coercions.is_empty()
             && self.extension_fields.is_empty()

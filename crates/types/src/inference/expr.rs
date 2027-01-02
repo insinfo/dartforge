@@ -2113,6 +2113,7 @@ fn instantiate_in_context_with(
     };
     let unit = &mut inf.body_types.units[cx.unit.0 as usize];
     let instantiations = if record_type {
+        unit.instantiated_functions.insert(e, t);
         &mut unit.tearoff_instantiations
     } else {
         &mut unit.implicit_call_instantiations

@@ -109,6 +109,10 @@ fn p7_dynamic() {
     check("p7_dynamic");
 }
 #[test]
+fn generic_literal_in_a_context() {
+    check("generic_literal_in_a_context");
+}
+#[test]
 fn p7_patterns() {
     check("p7_patterns");
 }

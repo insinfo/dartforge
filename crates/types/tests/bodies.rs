@@ -304,6 +304,17 @@ fn implicit_instantiation_in_a_partial_context() {
             ["dynamic", "dynamic", "num", "num", "int"]
         );
         assert_eq!(written(&unit.implicit_call_instantiations), ["int"]);
+        // Each has the generic function it instantiates, with as many parameters.
+        let functions = &unit.instantiated_functions;
+        assert_eq!(functions.len(), unit.tearoff_instantiations.len());
+        for (e, types) in &unit.tearoff_instantiations {
+            let dartforge_types::table::Type::Function { type_params, .. } =
+                table.get(functions[e])
+            else {
+                panic!("the instantiation of a type that is not of a function");
+            };
+            assert_eq!(type_params.len(), types.len());
+        }
     }
 }
 

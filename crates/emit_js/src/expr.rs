@@ -617,10 +617,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// the common inference where it is the one of a function or of an object and `ty`
     /// is not. A local keeps here its declared type after `o as C; o(0)`, and a type
     /// variable its own after a promotion; the call would be a dynamic one, whose
-    /// result has no type to check.
+    /// result has no type to check. The function that a local has here may be another
+    /// one: the nullable of before a loop that tests it, or that of an earlier value.
     pub(crate) fn called_ty(&self, e: ExprId, ty: Ty) -> Ty {
         if matches!(ty, Ty::Fn { .. }) {
-            return ty;
+            return match self.value_type(e) {
+                Some(
+                    called @ Ty::Fn {
+                        nullable: false, ..
+                    },
+                ) => called,
+                _ => ty,
+            };
         }
         let called = self.receiver_ty(e, self.refine_by_common(e, ty.clone()));
         match &called {
@@ -703,6 +711,24 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.common_ty_in_scope(id)
     }
 
+    /// The type of the value of `e` in the common inference, which for a generic
+    /// function that the context instantiates is the generic one:
+    /// [`Self::common_type`] is that of the instantiation, which
+    /// [`Self::coerce_to`] still has to make.
+    fn value_type(&self, e: ExprId) -> Option<Ty> {
+        let common = self.common_type(e)?;
+        if matches!(&common, Ty::Fn { type_params, .. } if type_params.is_empty())
+            && let Some(&generic) = self.ctx.bodies.units[self.unit.0 as usize]
+                .instantiated_functions
+                .get(&e)
+        {
+            // The `?` of a null-aware chain is only in the type of the whole.
+            return (self.common_ty_in_scope(generic))
+                .map(|generic| generic.with_nullable(common.is_nullable()));
+        }
+        Some(common)
+    }
+
     /// Type arguments the common inference chose for the generic call whose
     /// argument list is `arguments`, if all of them can be reified here.
     /// `n` is the number of type parameters the emitter expects; another
@@ -783,9 +809,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if e.0 == u32::MAX || self.ctx.is_write_target(self.unit, e) {
             return ty;
         }
-        match self.common_type(e) {
-            // The common type of a generic function value in a non-generic
-            // context is already its instantiation, which `coerce_to` makes.
+        match self.value_type(e) {
+            // The emitter has a generic function where the inference recorded an
+            // instantiated one and no instantiation here: `coerce_to` makes it.
             Some(Ty::Fn { type_params, .. })
                 if type_params.is_empty()
                     && matches!(&ty, Ty::Fn { type_params, .. } if !type_params.is_empty()) =>
@@ -1911,13 +1937,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 // The runtime type of a generator without a written return
                 // type (the CFE's rule, which gives the `runtimeType`) takes
                 // precedence over the static one, which follows the analyzer
-                // (`tipos_de_execucao_de_funcoes`).
+                // (`tipos_de_execucao_de_funcoes`). That of a generic function that
+                // its own context instantiates is the one before, which has the type
+                // parameters that the body reads.
                 let common = self
                     .ctx
                     .bodies
                     .units
                     .get(self.unit.0 as usize)
-                    .and_then(|u| u.function_runtime_type(*fid).or_else(|| u.get_type(e)))
+                    .and_then(|u| {
+                        u.function_runtime_type(*fid)
+                            .or_else(|| u.instantiated_functions.get(&e).copied())
+                            .or_else(|| u.get_type(e))
+                    })
                     .filter(|_| self.declared_context_closure != Some(e));
                 let r = self.emit_function_expr(*fid, expected, common, true);
                 self.in_const = saved_const;
@@ -3567,18 +3599,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     Some(Resolved::Local(_) | Resolved::Parameter { .. })
                         if !self.ctx.is_write_target(self.unit, e) =>
                     {
-                        match self.common_type(e) {
-                            // A generic function in a non-generic context:
-                            // the common type is the instantiation that
-                            // `coerce_to` still has to make.
-                            Some(Ty::Fn { type_params, .. })
-                                if type_params.is_empty()
-                                    && matches!(&ty, Ty::Fn { type_params, .. } if !type_params.is_empty()) =>
-                            {
-                                ty
-                            }
-                            common => common.unwrap_or(ty),
-                        }
+                        self.value_type(e).unwrap_or(ty)
                     }
                     _ => ty,
                 };

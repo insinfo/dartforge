@@ -2324,15 +2324,27 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 *p.bound = bt;
             }
         }
-        // Common signature, only for a non-generic function (a generic one
-        // binds its own parameters, which the translation above covers in the body).
-        let common_fn = match common {
-            Some(id) if tps.is_empty() => self.common_ty_in_scope(id).filter(|t| matches!(t, Ty::Fn { type_params, nullable: false, .. } if type_params.is_empty())),
+        // A signature says something about this function only with as many type
+        // parameters (the rule of the inference), for which it takes the own ones.
+        let own: Vec<Ty> = (tps.iter())
+            .map(|p| Ty::Param {
+                id: p.id,
+                name: p.name.clone(),
+                nullable: false,
+            })
+            .collect();
+        let of_own = |t: Ty| match &t {
+            Ty::Fn { type_params, .. } if type_params.len() == own.len() => {
+                Some(t.instantiate_function(&own))
+            }
             _ => None,
         };
+        let common_fn = (common.and_then(|id| self.common_ty_in_scope(id)))
+            .filter(|t| !t.is_nullable())
+            .and_then(of_own);
         let expected_fn = match (&common_fn, expected) {
             (Some(c), _) => Some(c.clone()),
-            (None, Some(Ty::Fn { .. })) => expected.cloned(),
+            (None, Some(t)) => of_own(t.clone()),
             _ => None,
         };
         let common_ret = match (&common_fn, f.return_type) {
