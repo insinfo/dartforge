@@ -1639,8 +1639,8 @@ pub(crate) fn function_text(
 /// }
 /// ```
 ///
-/// The return value is cast to the declared type when it does not depend on the
-/// class's type parameters (the method's own are in scope).
+/// The covariant parameters, the bounds that mention the type parameters of the class
+/// and the result are checked against their types in `c`, the class that forwards.
 fn nsm_forwarder(
     ctx: &Ctx,
     m: &ModState,
@@ -1651,6 +1651,7 @@ fn nsm_forwarder(
 ) -> String {
     let f = ctx.program.function(fid);
     let data = &ctx.outline.functions[fid.0 as usize];
+    let method = crate::ctx::MemberKind::Method(fid);
     // The defaults are constants of the library (and class) that declares the
     // abstract member: they resolve in its scope.
     let (unit, declaring_class) = match f.node {
@@ -1660,9 +1661,10 @@ fn nsm_forwarder(
     let mut e = FnEmitter::new(ctx, m, unit, Some(declaring_class), false);
     let mut params_js: Vec<String> = Vec::new();
     let mut types: Vec<Ty> = Vec::new();
+    let combined = type_parameters(forwarded_member_type(ctx, c, method));
     for &pid in data.type_params.iter() {
         let p = ctx.ty_param_of(pid);
-        let jsn = js::ident(&p.name);
+        let jsn = e.type_param_js_name(&p.name);
         e.fn_type_params.push((p.id, jsn.clone()));
         params_js.push(jsn);
         types.push(Ty::Param {
@@ -1752,22 +1754,32 @@ fn nsm_forwarder(
         }
         _ => "null".to_string(),
     };
-    let ret = ctx.ty_of(data.return_type);
-    let mut used = Vec::new();
-    ret.collect_params(&mut used);
-    let method_only = used.iter().all(|id| {
-        types
-            .iter()
-            .any(|t| matches!(t, Ty::Param { id: p, .. } if p == id))
-    });
+    // In the class that forwards, whose type parameters the checks can read.
+    let mut seen = FnEmitter::new(ctx, m, class_unit, Some(c), false);
+    let names_js = e.fn_type_params.iter().map(|(_, js)| js.clone());
+    seen.fn_type_params = combined.iter().map(|p| p.id).zip(names_js).collect();
+    seen.checks = forwarder_checks(ctx, c, fid);
+    prologue.push_str(&finish_body(&mut e));
+    if seen.checks.parameters {
+        let name = |i: usize| seen.fn_type_params[i].1.clone();
+        prologue.push_str(&forwarded_bound_checks(&seen, c, fid, name));
+        for (i, ty) in covariant_parameters(ctx, c, fid) {
+            if !crate::own_sdk::is_top(ctx, &ty) {
+                prologue.push_str(&format!("{}[_as]({});\n", seen.rti(&ty), names[i].2));
+            }
+        }
+    }
     // The CFE's `as` on the forwarder's result is an implicit downcast
     // (`isTypeError`), trusted from `-O3` up.
-    let cast = if matches!(ret, Ty::Dynamic | Ty::Void) || !method_only || !e.checks.downcasts {
+    let ret = match forwarded_member_type(ctx, c, method) {
+        Ty::Fn { ret, .. } => *ret,
+        _ => Ty::Dynamic,
+    };
+    let cast = if matches!(ret, Ty::Dynamic | Ty::Void) || !seen.checks.downcasts {
         String::new()
     } else {
-        format!("{}[_as]", e.rti(&ret))
+        format!("{}[_as]", seen.rti(&ret))
     };
-    prologue.push_str(&finish_body(&mut e));
     format!(
         "({}) {{
 {prologue}return {cast}(dart.noSuchMethod(this, new core._Invocation.method({sym}, {types_js}, [{}], {map})));
@@ -3064,7 +3076,11 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                                 "new core._Invocation.method({sym}, null, args, null)"
                             ))
                         ));
-                        method_sigs.push((raw, forwarded_member_type(ctx, c, mk)));
+                        let defaults = forwarder_defaults(ctx, c, f);
+                        if !defaults.is_empty() {
+                            generic_methods.push((raw.clone(), defaults));
+                        }
+                        method_sigs.push((raw, forwarder_type(ctx, c, f)));
                     }
                     crate::ctx::MemberKind::Getter(_) => {
                         cw.line(&format!(
@@ -3104,13 +3120,12 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     // implements Invariant<T>`: `T Function(T)` with `c`'s own
                     // `T`), not with the declaring interface's parameters,
                     // which `c`'s instance cannot evaluate.
-                    let seen = forwarded_member_type(ctx, c, crate::ctx::MemberKind::Method(fid));
+                    let seen = forwarder_type(ctx, c, fid);
                     method_sigs.push((jsname.clone(), seen));
                     // A generic forwarder's default type arguments (`dart.bind`
                     // and dynamic calls read them).
-                    let data = &ctx.outline.functions[fid.0 as usize];
-                    if !data.type_params.is_empty() {
-                        let defaults = ctx.default_type_arguments(fid, |_| false);
+                    let defaults = forwarder_defaults(ctx, c, fid);
+                    if !defaults.is_empty() {
                         generic_methods.push((jsname.clone(), defaults));
                     }
                     if natives.contains(&name) {
@@ -3119,7 +3134,8 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 }
                 crate::ctx::MemberKind::Getter(fid) => {
                     let ret = forwarded_member_type(ctx, c, crate::ctx::MemberKind::Getter(fid));
-                    let cast = if matches!(ret, Ty::Dynamic | Ty::Void) || !se.checks.downcasts {
+                    let checked = forwarder_checks(ctx, c, fid).downcasts;
+                    let cast = if matches!(ret, Ty::Dynamic | Ty::Void) || !checked {
                         String::new()
                     } else {
                         format!("{}[_as]", se.rti(&ret))
@@ -3132,8 +3148,8 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 }
                 crate::ctx::MemberKind::Setter(fid) => {
                     let value = forwarded_member_type(ctx, c, crate::ctx::MemberKind::Setter(fid));
-                    let check = if !matches!(value, Ty::Dynamic | Ty::Void) && se.checks.parameters
-                    {
+                    let checked = forwarder_checks(ctx, c, fid).parameters;
+                    let check = if !matches!(value, Ty::Dynamic | Ty::Void) && checked {
                         format!("{}[_as](v); ", se.rti(&value))
                     } else {
                         String::new()
@@ -3889,7 +3905,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     let alias_method = |n: &str| keep_aliases && inherited_native_method_signatures.contains(n);
     let alias_accessor = |n: &str| keep_aliases && inherited_native_aliases.contains(n);
     method_sigs.retain(|(n, _)| ctx.signature_live(signature_name(n)) || alias_method(n));
-    generic_methods.retain(|(n, _)| ctx.signature_live(n) || alias_method(n));
+    generic_methods.retain(|(n, _)| ctx.signature_live(signature_name(n)) || alias_method(n));
     // Late fields and virtual private fields use a separate storage key.
     // Dynamic accesses need the accessor's public/library-private key too.
     for f in fields
@@ -5813,9 +5829,21 @@ fn trivial_constructor(
             .is_some_and(|sym| go(ctx, ctx.requires_rti(c), s, sym, 0))
 }
 
-/// The interface member's type expressed in the forwarding class's parameters.
+/// The interface member's type expressed in the forwarding class's parameters: that of
+/// the combined member, where `c` passes the member to `noSuchMethod`.
 fn forwarded_member_type(ctx: &Ctx, c: ClassId, kind: crate::ctx::MemberKind) -> Ty {
     use crate::ctx::MemberKind;
+    if let MemberKind::Method(f) | MemberKind::Getter(f) | MemberKind::Setter(f) = kind {
+        let made = ctx.forwarder(c, f);
+        if let Some(combined) = made.ty.filter(|_| made.function == f) {
+            match (kind, seen_from(ctx, c, made.class, ctx.ty_of(combined))) {
+                (MemberKind::Method(_), ty) => return ty,
+                (MemberKind::Getter(_), Ty::Fn { ret, .. }) => return *ret,
+                (_, Ty::Fn { mut pos, .. }) if pos.len() == 1 => return pos.remove(0),
+                _ => {}
+            }
+        }
+    }
     let (owner, raw) = match kind {
         MemberKind::Method(f) => (ctx.program.function(f).class, ctx.fn_ty(f)),
         MemberKind::Getter(f) => (
@@ -5842,6 +5870,147 @@ fn forwarded_member_type(ctx: &Ctx, c: ClassId, kind: crate::ctx::MemberKind) ->
     }
 }
 
+/// The type of the method of `c` that forwards `fid` to `noSuchMethod`, as the CFE
+/// makes it (`_createNoSuchMethodForwarder`) from the combined member of the interface:
+/// an optional parameter without a default is `null` when it is omitted, so it takes
+/// `null` whatever its type is, and a covariant one is `Object?`, because the method
+/// checks it.
+pub(crate) fn forwarder_type(ctx: &Ctx, c: ClassId, fid: FunctionElementId) -> Ty {
+    let mut ty = forwarded_member_type(ctx, c, crate::ctx::MemberKind::Method(fid));
+    let covariant = covariant_parameters(ctx, c, fid);
+    for (i, p) in crate::own_sdk::ast_params(ctx, fid).iter().enumerate() {
+        let covariant = covariant.iter().any(|(k, _)| *k == i);
+        let required = p.kind == ast::ParameterKind::Required || p.required;
+        if !covariant && (required || p.default_value.is_some()) {
+            continue;
+        }
+        if let Some(t) = parameter_type(ctx, &mut ty, i, p) {
+            *t = match ctx.object {
+                Some(class) if covariant => Ty::Iface {
+                    class,
+                    args: Vec::new(),
+                    nullable: true,
+                },
+                _ => t.with_nullable(true),
+            };
+        }
+    }
+    ty
+}
+
+/// The default type arguments of the method of `c` that forwards the generic `fid`, in
+/// the type parameters of `c`. None of a method that is not generic.
+fn forwarder_defaults(ctx: &Ctx, c: ClassId, fid: FunctionElementId) -> Vec<Ty> {
+    let method = crate::ctx::MemberKind::Method(fid);
+    let type_params = type_parameters(forwarded_member_type(ctx, c, method));
+    // The bounds are in the type parameters of `c`, and the defaults that the analysis
+    // recorded in those of the class that the type comes from.
+    let made = ctx.forwarder(c, fid);
+    let from = match made.ty {
+        Some(_) if made.function == fid => made.class,
+        _ => ctx.program.function(fid).class.unwrap_or(c),
+    };
+    let of_class = |k: ClassId, id| ctx.class_params[k.0 as usize].iter().any(|p| p.id == id);
+    let keep = |id| of_class(c, id) || of_class(from, id);
+    (ctx.default_arguments(&type_params, keep).into_iter())
+        .map(|d| seen_from(ctx, c, from, d))
+        .collect()
+}
+
+/// The checks of the method of `c` that forwards `fid`: the one that the class of the
+/// method declares is that declaration, with its `dart2js` pragmas.
+fn forwarder_checks(ctx: &Ctx, c: ClassId, fid: FunctionElementId) -> crate::checks::Checks {
+    use crate::checks::Checks;
+    let f = ctx.program.function(fid);
+    if f.class != Some(ctx.forwarder(c, fid).class) {
+        return Checks::level_default(ctx);
+    }
+    match f.variable {
+        Some(v) => Checks::of_variable(ctx, v),
+        None => Checks::of_function(ctx, fid),
+    }
+}
+
+/// The type that the function type `ty` has for `p`, the parameter `i` of a declaration.
+fn parameter_type<'t>(
+    ctx: &Ctx,
+    ty: &'t mut Ty,
+    i: usize,
+    p: &ast::Parameter,
+) -> Option<&'t mut Ty> {
+    let Ty::Fn {
+        pos, opt, named, ..
+    } = ty
+    else {
+        return None;
+    };
+    if p.kind != ast::ParameterKind::Named {
+        return pos.iter_mut().chain(opt.iter_mut()).nth(i);
+    }
+    let name = ctx.name(p.external_name()?.sym);
+    (named.iter_mut())
+        .find(|(n, _, _)| n == name)
+        .map(|(_, t, _)| t)
+}
+
+fn type_parameters(ty: Ty) -> Vec<crate::ty::TyParam> {
+    match ty {
+        Ty::Fn { type_params, .. } => type_params,
+        _ => Vec::new(),
+    }
+}
+
+/// The parameters of `fid` that the method of `c` forwarding it checks, by index,
+/// with their types in the parameters of `c`.
+fn covariant_parameters(ctx: &Ctx, c: ClassId, fid: FunctionElementId) -> Vec<(usize, Ty)> {
+    let owner = ctx.program.function(fid).class.unwrap_or(c);
+    let made_for = ctx.forwarder(c, fid).class;
+    let mut combined = forwarded_member_type(ctx, c, crate::ctx::MemberKind::Method(fid));
+    (crate::own_sdk::ast_params(ctx, fid).iter().enumerate())
+        .filter(|&(i, p)| {
+            crate::own_sdk::param_covariant_in(ctx, owner, fid, i)
+                || crate::own_sdk::overrides_covariant(ctx, made_for, fid, i, p)
+        })
+        .filter_map(|(i, p)| Some((i, parameter_type(ctx, &mut combined, i, p)?.clone())))
+        .collect()
+}
+
+/// The checks of the type parameters of `fid` whose bounds mention the type
+/// parameters of its class, or whose bounds in a method that it overrides do, in the
+/// method of `c` that forwards it: `name(i)` is the type argument `i`.
+fn forwarded_bound_checks(
+    e: &FnEmitter,
+    c: ClassId,
+    fid: FunctionElementId,
+    name: impl Fn(usize) -> String,
+) -> String {
+    use crate::own_sdk::{is_top, occurs_covariantly, overrides_class_bounded};
+    let ctx = e.ctx;
+    let owner = ctx.program.function(fid).class.unwrap_or(c);
+    let ids = ctx.covariant_param_ids(owner);
+    let made_for = ctx.forwarder(c, fid).class;
+    let mut out = String::new();
+    let method = crate::ctx::MemberKind::Method(fid);
+    let combined = type_parameters(forwarded_member_type(ctx, c, method));
+    let type_params = &ctx.outline.functions[fid.0 as usize].type_params;
+    for (i, (&p, seen)) in type_params.iter().zip(combined).enumerate() {
+        let p = ctx.ty_param_of(p);
+        let bound = *seen.bound;
+        if !is_top(ctx, &bound)
+            && (occurs_covariantly(&p.bound, &ids, true)
+                || overrides_class_bounded(ctx, made_for, fid, i))
+        {
+            out.push_str(&format!(
+                "dart.checkTypeBound({}, {}, {}); ",
+                name(i),
+                e.rti(&bound),
+                js::string_literal(&p.name)
+            ));
+        }
+    }
+    out
+}
+
 /// The type `raw` of a declaration of `owner`, a supertype of `c`, in the
 /// parameters of `c`.
 fn seen_from(ctx: &Ctx, c: ClassId, owner: ClassId, raw: Ty) -> Ty {
@@ -5862,52 +6031,40 @@ fn seen_from(ctx: &Ctx, c: ClassId, owner: ClassId, raw: Ty) -> Ty {
 /// before it throws. The thrower receives every argument in `args`: the type
 /// arguments, the positional ones and the object of the named ones.
 fn thrower_checks(e: &mut FnEmitter, c: ClassId, fid: FunctionElementId) -> String {
-    use crate::own_sdk::{is_top, occurs_covariantly, overrides_covariant};
     let ctx = e.ctx;
-    let Some(owner) = ctx.program.function(fid).class else {
-        return String::new();
-    };
     if !e.checks.parameters {
         return String::new();
     }
     let data = &ctx.outline.functions[fid.0 as usize];
-    let ids = ctx.covariant_param_ids(owner);
     let outer = e.fn_type_params.len();
-    let mut out = String::new();
-    for (i, &p) in data.type_params.iter().enumerate() {
-        e.fn_type_params
-            .push((ctx.ty_param_of(p).id, format!("args[{i}]")));
+    let method = crate::ctx::MemberKind::Method(fid);
+    let combined = type_parameters(forwarded_member_type(ctx, c, method));
+    for (i, p) in combined.iter().enumerate() {
+        e.fn_type_params.push((p.id, format!("args[{i}]")));
     }
-    for (i, &p) in data.type_params.iter().enumerate() {
-        let p = ctx.ty_param_of(p);
-        if !is_top(ctx, &p.bound)
-            && (occurs_covariantly(&p.bound, &ids, true)
-                || occurs_covariantly(&p.bound, &ids, false))
-        {
-            out.push_str(&format!(
-                "dart.checkTypeBound(args[{i}], {}, {}); ",
-                e.rti(&seen_from(ctx, c, owner, (*p.bound).clone())),
-                js::string_literal(&p.name)
-            ));
-        }
-    }
+    let mut out = forwarded_bound_checks(e, c, fid, |i| format!("args[{i}]"));
     let first = data.type_params.len();
     let parameters = crate::own_sdk::ast_params(ctx, fid);
     let positional = parameters
         .iter()
         .filter(|p| p.kind != ast::ParameterKind::Named)
         .count();
-    for (i, (p, declared)) in parameters.iter().zip(data.parameters.iter()).enumerate() {
-        let ty = seen_from(ctx, c, owner, ctx.ty_of(declared.ty));
-        if is_top(ctx, &ty) || !overrides_covariant(ctx, c, fid, i, p) {
+    for (i, ty) in covariant_parameters(ctx, c, fid) {
+        if crate::own_sdk::is_top(ctx, &ty) {
             continue;
         }
+        let p = &parameters[i];
         let rti = e.rti(&ty);
         let at = first + i;
+        // Without a default, an omitted one is a `null` that the type refuses.
+        let given = |passed: String, value: String| match p.default_value {
+            Some(_) => format!("if ({passed}) {rti}[_as]({value}); "),
+            None => format!("{rti}[_as]({passed} ? {value} : null); "),
+        };
         out.push_str(&match p.kind {
             ast::ParameterKind::Required => format!("{rti}[_as](args[{at}]); "),
             ast::ParameterKind::Optional => {
-                format!("if (args.length > {at}) {rti}[_as](args[{at}]); ")
+                given(format!("args.length > {at}"), format!("args[{at}]"))
             }
             ast::ParameterKind::Named => {
                 let Some(name) = p.external_name().or(p.name) else {
@@ -5915,10 +6072,9 @@ fn thrower_checks(e: &mut FnEmitter, c: ClassId, fid: FunctionElementId) -> Stri
                 };
                 let key = ctx.named_key(ctx.name(name.sym));
                 let options = format!("args[{}]", first + positional);
-                format!(
-                    "if ({options} && {}) {rti}[_as]({options}{}); ",
-                    js::has_named(&options, &key),
-                    js::prop_access(&key)
+                given(
+                    format!("{options} && {}", js::has_named(&options, &key)),
+                    format!("{options}{}", js::prop_access(&key)),
                 )
             }
         });

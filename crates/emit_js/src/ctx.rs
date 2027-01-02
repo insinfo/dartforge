@@ -3594,12 +3594,22 @@ impl<'a> Ctx<'a> {
     /// program, when there is exactly one and it is closed and not generic:
     /// then the tear-off of any `name` method has that runtime type, whatever
     /// the receiver's class (an override with another type, an explicitly
-    /// `covariant` parameter, whose forwarding stubs have another type, a
+    /// `covariant` parameter, whose forwarding stubs have another type, a method
+    /// passing the call to `noSuchMethod` that takes more than it declares, a
     /// getter or a field of the same name anywhere give `None`).
     pub fn single_method_type(&self, name: dartforge_intern::SymbolId) -> Option<Ty> {
         let mut memo = self.single_method_types.borrow_mut();
         let map = memo.get_or_insert_with(|| {
             let mut map: HashMap<dartforge_intern::SymbolId, Option<Ty>> = HashMap::default();
+            for f in self.outline.forwarders.values() {
+                let function = self.program.function(f.function);
+                if function.kind == FunctionKind::Function
+                    && crate::module::forwarder_type(self, f.class, f.function)
+                        != self.fn_ty(f.function)
+                {
+                    map.insert(function.name, None);
+                }
+            }
             for (i, f) in self.program.functions.iter().enumerate() {
                 if f.class.is_none() || f.static_ || f.extension.is_some() {
                     continue;

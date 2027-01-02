@@ -103,3 +103,11 @@
 3	1243_adds_into_lists_typed_by_overrides_promotions_and_other_objects	parameter check	the `add` of a `String` through a wider static type no longer throws `TypeError`, and the lists print it, as in dart2js
 3	1238_checked_read_inside_an_accessor_written_in_place	implicit downcast	the reads of `_cell` through a wider static type no longer throw `TypeError`, as in dart2js
 3	1124_sync_star_operands_and_current_are_checked	implicit downcast	the `dynamic` operand of a `yield*` is no longer checked, and a value that is not an `Iterable` gives no values instead of a `TypeError`
+3	1143_forwarder_to_no_such_method	parameter check	the covariant parameters, the bounds and the result of a method that passes the call to `noSuchMethod` are no longer checked, as in dart2js
+3	1171_interface_of_a_forwarder	parameter check	the covariant parameters and the result of a method that passes the call to `noSuchMethod` are no longer checked, as in dart2js
+3	1178_class_bounds_of_a_forwarder	parameter check	the type arguments of dynamic calls are no longer checked against their bounds, as in dart2js
+3	1231_combined_type_of_a_forwarder	parameter check	the parameters and the result of a method that passes the call to `noSuchMethod` are no longer checked, as in dart2js
+3	1256_forwarders_with_the_types_of_the_class	parameter check	the type arguments, the parameters and the result of a method that passes the call to `noSuchMethod` are no longer checked, as in dart2js
+3	1257_forwarders_of_the_superclass_and_of_the_class	parameter check	the type arguments, the parameters and the result of a method that passes the call to `noSuchMethod` are no longer checked, as in dart2js
+3	1247_covariance_over_an_inherited_implementation	parameter check	the covariant parameter of an inherited method takes a value of the wrong type, as in dart2js
+3	1181_omitted_parameters_of_a_private_member	parameter check	the covariant parameters of a private member of another library are no longer checked before its `NoSuchMethodError`, as in dart2js

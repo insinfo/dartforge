@@ -1191,12 +1191,11 @@ pub fn user_covariance_checks(
     // A type parameter whose bound mentions the class's type parameters is
     // checked against the bound of the receiver's instantiation.
     if !no_reify_generic_fn(ctx, fid) {
-        let overrides = overrides_class_bounded(ctx, c, fid);
-        for &tp in ctx.outline.functions[fid.0 as usize].type_params.iter() {
+        let type_params = &ctx.outline.functions[fid.0 as usize].type_params;
+        for (i, &tp) in type_params.iter().enumerate() {
             let param = ctx.ty_param_of(tp);
-            let mentions = overrides && !is_top(ctx, &param.bound)
-                || occurs_covariantly(&param.bound, &class_param_ids, true)
-                || occurs_covariantly(&param.bound, &class_param_ids, false);
+            let mentions = !is_top(ctx, &param.bound) && overrides_class_bounded(ctx, c, fid, i)
+                || occurs_covariantly(&param.bound, &class_param_ids, true);
             let Some((_, js)) = e.fn_type_params.iter().find(|(id, _)| *id == param.id) else {
                 continue;
             };
@@ -1227,18 +1226,16 @@ pub fn user_covariance_checks(
     out
 }
 
-/// Whether the generic method `fid` of `c` overrides a supertype method
-/// whose type parameter bounds mention that supertype's type parameters (the
-/// override keeps the CFE's bound check).
-fn overrides_class_bounded(
+/// Whether the method `fid` of `c` overrides a supertype method in which the
+/// bound of the type parameter `i` mentions that supertype's type parameters (the
+/// override keeps the CFE's check of that bound).
+pub(crate) fn overrides_class_bounded(
     ctx: &Ctx,
     c: ClassId,
     fid: dartforge_elements::model::FunctionElementId,
+    i: usize,
 ) -> bool {
     let f = ctx.program.function(fid);
-    if ctx.outline.functions[fid.0 as usize].type_params.is_empty() {
-        return false;
-    }
     let mut seen = HashSet::default();
     let mut queue: Vec<ClassId> = ctx.class_supers[c.0 as usize]
         .iter()
@@ -1252,11 +1249,8 @@ fn overrides_class_bounded(
             let ids: HashSet<u32> = ctx.covariant_param_ids(k);
             if ctx.outline.functions[g.0 as usize]
                 .type_params
-                .iter()
-                .any(|&tp| {
-                    let b = ctx.ty_param_of(tp).bound;
-                    occurs_covariantly(&b, &ids, true) || occurs_covariantly(&b, &ids, false)
-                })
+                .get(i)
+                .is_some_and(|&tp| occurs_covariantly(&ctx.ty_param_of(tp).bound, &ids, true))
             {
                 return true;
             }
@@ -1353,7 +1347,7 @@ pub(crate) fn setter_param_checked(
 }
 
 /// Parameter `j` of method `g` declared in `k` is covariant there.
-fn param_covariant_in(ctx: &Ctx, k: ClassId, g: FunctionElementId, j: usize) -> bool {
+pub(crate) fn param_covariant_in(ctx: &Ctx, k: ClassId, g: FunctionElementId, j: usize) -> bool {
     let ps = &ctx.outline.functions[g.0 as usize].parameters;
     let ids: HashSet<u32> = ctx.covariant_param_ids(k);
     occurs_covariantly(&ctx.ty_of(ps[j].ty), &ids, true)
