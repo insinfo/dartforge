@@ -108,8 +108,12 @@ fn camel_upper(s: &str) -> Option<String> {
 
 /// A lint rule enabled in the `analysis_options.yaml` that applies to the
 /// file (`codeStyleOptions`).
-fn enabled_rule(path: Option<&std::path::Path>, name: &str) -> bool {
-    path.is_some_and(|c| crate::refactorings_exec::rule_enabled_in(c, name))
+fn enabled_rule(
+    path: Option<&std::path::Path>,
+    name: &str,
+    sdk: Option<dartforge_elements::sdk::SdkVersion>,
+) -> bool {
+    path.is_some_and(|c| crate::refactorings_exec::rule_enabled_in(c, name, sdk))
 }
 
 impl<'a, 'c> Isp<'a, 'c> {
@@ -937,7 +941,8 @@ impl<'a, 'c> Isp<'a, 'c> {
         else {
             return;
         };
-        let include_types = enabled_rule(self.path.as_deref(), "always_specify_types");
+        let sdk = self.query.program.sdk_version;
+        let include_types = enabled_rule(self.path.as_deref(), "always_specify_types", sdk);
         let indent = self.line_indent();
         let mut parameters: Vec<(String, TypeId, u8, bool)> = Vec::new();
         for (i, &t) in positional.iter().enumerate() {

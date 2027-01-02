@@ -1389,15 +1389,17 @@ impl PhaseTimes {
 struct LintRules {
     root: PathBuf,
     on: bool,
+    sdk: Option<SdkVersion>,
     root_options: Option<std::rc::Rc<crate::filters::AnalysisOptions>>,
     by_file: HashMap<PathBuf, std::rc::Rc<crate::filters::AnalysisOptions>>,
 }
 
 impl LintRules {
-    fn new(root: &Path, on: bool) -> LintRules {
+    fn new(root: &Path, on: bool, sdk: Option<SdkVersion>) -> LintRules {
         LintRules {
             root: root.to_path_buf(),
             on,
+            sdk,
             root_options: None,
             by_file: HashMap::new(),
         }
@@ -1409,6 +1411,7 @@ impl LintRules {
         if !self.on {
             return None;
         }
+        let sdk = self.sdk;
         if let Some(file) =
             path.and_then(|p| crate::filters::AnalysisOptions::from_subfolder(p, &self.root))
         {
@@ -1416,7 +1419,7 @@ impl LintRules {
                 self.by_file
                     .entry(file.clone())
                     .or_insert_with(|| {
-                        std::rc::Rc::new(crate::filters::AnalysisOptions::read_file(&file))
+                        std::rc::Rc::new(crate::filters::AnalysisOptions::read_file(&file, sdk))
                     })
                     .clone(),
             );
@@ -1424,7 +1427,7 @@ impl LintRules {
         Some(
             self.root_options
                 .get_or_insert_with(|| {
-                    std::rc::Rc::new(crate::filters::AnalysisOptions::read(&self.root))
+                    std::rc::Rc::new(crate::filters::AnalysisOptions::read(&self.root, sdk))
                 })
                 .clone(),
         )
@@ -1875,7 +1878,7 @@ impl Engine {
         let mut analysis = AnalysisResult::default();
         let keep_bodies = resident.as_ref().is_some_and(|r| r.keep_bodies);
         let mut times = PhaseTimes::from_env();
-        let mut lint_rules = LintRules::new(root, self.lints_from_options);
+        let mut lint_rules = LintRules::new(root, self.lints_from_options, self.sdk_version());
         let mut own: BTreeMap<PathBuf, String> = BTreeMap::new();
         let mut imports = String::new();
         // The libraries the entry imports, for the kept world's key.

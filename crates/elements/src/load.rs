@@ -584,6 +584,7 @@ fn load_lenient_(
         .filter(|(_, library)| library.supported)
         .map(|(name, _)| name.clone())
         .collect();
+    program.sdk_version = sdk.version;
     program.compilation_environment = sdk.compilation_environment.clone();
     program.private_library_access = sdk.private_library_access();
     let mut uri_to_library: HashMap<String, LibraryId> = program

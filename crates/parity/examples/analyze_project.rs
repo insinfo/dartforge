@@ -27,7 +27,7 @@ fn main() {
     };
     let reps: usize = args.get(1).and_then(|r| r.parse().ok()).unwrap_or(1);
     let engine = Engine::discover().expect("SDK");
-    let options = dartforge_parity::filters::AnalysisOptions::read(&root);
+    let options = dartforge_parity::filters::AnalysisOptions::read(&root, engine.sdk_version());
     let files = dartforge_parity::projects::files(&root, &options);
     let packages = root.join(".dart_tool/package_config.json");
     let packages = packages.is_file().then_some(packages);

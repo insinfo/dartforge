@@ -635,12 +635,13 @@ pub(crate) fn fix(
                 }
             }
             "yield_of_invalid_type" => {
-                let strict = project
-                    .program()
-                    .unit(unit)
-                    .path
-                    .as_deref()
-                    .is_some_and(|c| crate::ignore_diagnostic::file_options(c).0.strict_casts);
+                let program = project.program();
+                let strict = program.unit(unit).path.as_deref().is_some_and(|c| {
+                    let sdk = program.sdk_version;
+                    crate::ignore_diagnostic::file_options(c, sdk)
+                        .0
+                        .strict_casts
+                });
                 let cx = crate::refactorings::Context::new(project, unit);
                 if let Some(o) = cx.nullable_return(d.span, strict) {
                     output.push(action(

@@ -10,6 +10,7 @@ use crate::Edit;
 use crate::actions::CodeAction;
 use dartforge_analysis::non_dart::yaml::{self, Node, Value};
 use dartforge_diagnostics::{Diagnostic, Span};
+use dartforge_elements::sdk::SdkVersion;
 use std::path::{Path, PathBuf};
 use url::Url;
 
@@ -45,16 +46,18 @@ fn starts_with_ignore(line: &str) -> bool {
 }
 
 /// The options that apply to the file and the path of the
-/// `analysis_options.yaml` (`analysisOptions.file`), when it exists.
+/// `analysis_options.yaml` (`analysisOptions.file`), when it exists, as the SDK
+/// `sdk` reads them.
 pub(crate) fn file_options(
     path: &Path,
+    sdk: Option<SdkVersion>,
 ) -> (dartforge_parity::filters::AnalysisOptions, Option<PathBuf>) {
     let root = crate::project::project_root(path);
     let file = dartforge_parity::filters::AnalysisOptions::from_subfolder(path, &root)
         .unwrap_or_else(|| root.join("analysis_options.yaml"));
     let exists = file.is_file();
     (
-        dartforge_parity::filters::AnalysisOptions::read_file(&file),
+        dartforge_parity::filters::AnalysisOptions::read_file(&file, sdk),
         exists.then_some(file),
     )
 }
@@ -68,10 +71,11 @@ pub(crate) fn ignore(
     diagnostics: &[Diagnostic],
     start_: usize,
     end: usize,
+    sdk: Option<SdkVersion>,
 ) -> Vec<CodeAction> {
     let path = crate::project::uri_file(uri);
     let (options, options_file) = match path.as_deref() {
-        Some(c) => file_options(c),
+        Some(c) => file_options(c, sdk),
         None => (dartforge_parity::filters::AnalysisOptions::default(), None),
     };
     let tx = crate::refactorings_exec::Text::new(text);

@@ -1603,8 +1603,15 @@ impl Analyzer for SemanticAnalyzer {
         output.extend(all);
         output.push(crate::actions::organize_imports(uri, text));
         // The ignore ones come last, like Dart's priority.
-        let ignore =
-            crate::ignore_diagnostic::ignore(uri, text, &diagnostics, line_start_, line_end);
+        let version = self.sdk.as_ref().and_then(|sdk| sdk.version);
+        let ignore = crate::ignore_diagnostic::ignore(
+            uri,
+            text,
+            &diagnostics,
+            line_start_,
+            line_end,
+            version,
+        );
         if self.sdk.is_none() {
             output.extend(ignore);
             return output;

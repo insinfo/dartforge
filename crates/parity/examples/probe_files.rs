@@ -101,7 +101,7 @@ fn run(args: &[String]) -> Result<bool, String> {
         &setup.dir,
         &sources,
         Some(&setup.config),
-        &filters::AnalysisOptions::read(&setup.dir),
+        &filters::AnalysisOptions::read(&setup.dir, engine.sdk_version()),
         &execution,
     );
     let mut sum = [0usize; 4];

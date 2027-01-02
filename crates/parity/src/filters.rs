@@ -14,6 +14,8 @@
 //! rewritten on 2026-10-04 without compiling or running).
 
 use dartforge_diagnostics::{Diagnostic, Severity};
+use dartforge_elements::sdk::SdkVersion;
+use dartforge_frontend::LanguageVersion;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use yaml_rust2::{Yaml, YamlLoader};
@@ -23,6 +25,10 @@ use yaml_rust2::{Yaml, YamlLoader};
 /// a real YAML reader, with the `include:`s merged.
 #[derive(Debug, Default, Clone)]
 pub struct AnalysisOptions {
+    /// The SDK whose analyzer the options are read for: 3.14 reads the lint
+    /// rules and the `include:`s in another way. `None` when it is not known,
+    /// which is read as 3.6.
+    pub sdk: Option<SdkVersion>,
     /// The options file's folder: the `exclude` globs are relative to it.
     /// `None` for options made from a loose text.
     pub folder: Option<PathBuf>,
@@ -41,7 +47,9 @@ pub struct AnalysisOptions {
     pub strict_raw_types: bool,
     /// `analyzer: enable-experiment:`.
     pub experiments: Vec<String>,
-    /// `linter: rules:` — rule → enabled (the list form enables each item).
+    /// `linter: rules:` — rule → enabled, by the name of our table
+    /// ([`dartforge_analysis::lints::rule`]), whatever the case it is written in
+    /// with an SDK that does not look at it.
     pub rules: BTreeMap<String, bool>,
     /// `analyzer: optional-checks: chrome-os-manifest-checks`: enables the
     /// `AndroidManifest.xml` validator.
@@ -124,6 +132,70 @@ fn map_from_text(text: &str) -> Yaml {
     }
 }
 
+/// The file of the `include:` `uri` of `file` (relative to it, or `package:`),
+/// when there is one.
+fn included_file(
+    file: &Path,
+    uri: &str,
+    packages: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    let included = if uri.starts_with("package:") {
+        packages(uri)
+    } else {
+        file.parent().map(|p| p.join(uri))
+    };
+    included.filter(|p| p.is_file())
+}
+
+/// The path by which the files of a chain of `include:`s are compared: that of
+/// `a/../b.yaml` is the one of `b.yaml`.
+fn identity(file: &Path) -> PathBuf {
+    std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf())
+}
+
+/// What a value of `analyzer: errors:` makes of its diagnostic: another
+/// severity, or nothing published (`None`); `false`, as text or as a boolean, is
+/// a synonym of `ignore`. Any other value configures nothing.
+fn error_severity(value: &Yaml) -> Option<Option<Severity>> {
+    let action = match value {
+        Yaml::String(s) => s.to_lowercase(),
+        Yaml::Boolean(b) => b.to_string(),
+        _ => return None,
+    };
+    Some(match action.as_str() {
+        "ignore" | "false" => None,
+        "info" => Some(Severity::Info),
+        "warning" => Some(Severity::Warning),
+        "error" => Some(Severity::Error),
+        _ => return None,
+    })
+}
+
+/// The codes of `analyzer: errors:` in lower case, so that [`merge`] finds the
+/// one that two files write in different cases. Of two in the same file, the
+/// first that configures something stays (`ErrorProcessor.getProcessor`, 3.6).
+fn with_codes_in_lower_case(mut options: Yaml) -> Yaml {
+    let key = |name: &str| Yaml::String(name.to_string());
+    let Yaml::Hash(map) = &mut options else {
+        return options;
+    };
+    if let Some(Yaml::Hash(analyzer)) = map.get_mut(&key("analyzer"))
+        && let Some(Yaml::Hash(errors)) = analyzer.get_mut(&key("errors"))
+    {
+        for (code, value) in std::mem::take(errors) {
+            let code = match code {
+                Yaml::String(s) => Yaml::String(s.to_lowercase()),
+                other => other,
+            };
+            let first = errors.entry(code).or_insert_with(|| value.clone());
+            if error_severity(first).is_none() {
+                *first = value;
+            }
+        }
+    }
+    options
+}
+
 /// `getOptionsFromSource`: the file's map with the `include:` (a scalar,
 /// relative to the file or `package:`) merged underneath, recursively.
 /// `visited` breaks cycles (the original does not detect them while loading).
@@ -135,17 +207,13 @@ fn map_from_file(
     let Ok(text) = std::fs::read_to_string(file) else {
         return Yaml::Hash(Default::default());
     };
-    visited.push(file.to_path_buf());
-    let options = map_from_text(&text);
-    let included = options["include"].as_str().and_then(|uri| {
-        if uri.starts_with("package:") {
-            packages(uri)
-        } else {
-            file.parent().map(|p| p.join(uri))
-        }
-    });
+    visited.push(identity(file));
+    let options = with_codes_in_lower_case(map_from_text(&text));
+    let included = options["include"]
+        .as_str()
+        .and_then(|uri| included_file(file, uri, packages));
     match included {
-        Some(parent) if parent.is_file() && !visited.contains(&parent) => {
+        Some(parent) if !visited.contains(&identity(&parent)) => {
             merge(map_from_file(&parent, packages, visited), options)
         }
         _ => options,
@@ -155,15 +223,21 @@ fn map_from_file(
 impl AnalysisOptions {
     /// Reads `<root>/analysis_options.yaml`, if it exists, with the
     /// `include:`s (the `package:` ones through the `package_config.json`
-    /// above the root).
-    pub fn read(root: &Path) -> AnalysisOptions {
-        AnalysisOptions::read_file(&root.join("analysis_options.yaml"))
+    /// above the root), as the analyzer of the SDK `sdk` does.
+    pub fn read(root: &Path, sdk: Option<SdkVersion>) -> AnalysisOptions {
+        AnalysisOptions::read_file(&root.join("analysis_options.yaml"), sdk)
     }
 
-    /// Reads an options file with the `include:`s merged.
-    pub fn read_file(file: &Path) -> AnalysisOptions {
+    /// Reads an options file with its `include:`s. Before 3.14 the maps of the
+    /// files are merged into one; since 3.14 each file is applied over those it
+    /// includes (`analysis_options_parser.dart`, `_ApplyState`).
+    pub fn read_file(file: &Path, sdk: Option<SdkVersion>) -> AnalysisOptions {
+        let mut o = AnalysisOptions {
+            sdk,
+            ..AnalysisOptions::default()
+        };
         if !dartforge_elements::fs_cache::is_file(file) {
-            return AnalysisOptions::default();
+            return o;
         }
         let config = dartforge_elements::config::PackageConfig::discover(file)
             .and_then(|p| dartforge_elements::config::PackageConfig::load_valid(&p).ok());
@@ -172,71 +246,171 @@ impl AnalysisOptions {
                 .as_ref()
                 .and_then(|c| c.resolve_package_uri(uri).ok())
         };
-        let map = map_from_file(file, &packages, &mut Vec::new());
-        let mut o = AnalysisOptions::from_map(&map);
+        if o.since_3_14() {
+            o.apply_file(file, &packages, &mut Vec::new());
+        } else {
+            o.apply(&map_from_file(file, &packages, &mut Vec::new()));
+        }
         o.folder = file.parent().map(Path::to_path_buf);
         o
     }
 
     /// The options of a loose text (without following `include:`).
     pub fn from_text(text: &str) -> AnalysisOptions {
-        AnalysisOptions::from_map(&map_from_text(text))
+        let mut o = AnalysisOptions::default();
+        o.apply(&map_from_text(text));
+        o
     }
 
-    /// `applyOptions` (`apply_options.dart:179-237`) over the already merged map.
-    fn from_map(map: &Yaml) -> AnalysisOptions {
-        let mut o = AnalysisOptions::default();
+    /// The options are read as the analyzer of 3.14 or newer reads them.
+    pub(crate) fn since_3_14(&self) -> bool {
+        self.sdk
+            .is_some_and(|v| v.language >= LanguageVersion::new(3, 14))
+    }
+
+    /// Applies what `file` includes, in order, and then `file` itself
+    /// (`_applyParsedFiles`, 3.14: an `include:` is a URI or a list of them).
+    /// `chain` holds the files that led here: one that includes itself is not
+    /// read again.
+    fn apply_file(
+        &mut self,
+        file: &Path,
+        packages: &dyn Fn(&str) -> Option<PathBuf>,
+        chain: &mut Vec<PathBuf>,
+    ) {
+        let Ok(text) = std::fs::read_to_string(file) else {
+            return;
+        };
+        let map = map_from_text(&text);
+        chain.push(identity(file));
+        let include = &map["include"];
+        let uris: Vec<&str> = match include.as_str() {
+            Some(uri) => vec![uri],
+            None => strings(include),
+        };
+        for uri in uris {
+            if let Some(included) = included_file(file, uri, packages)
+                && !chain.contains(&identity(&included))
+            {
+                self.apply_file(&included, packages, chain);
+            }
+        }
+        chain.pop();
+        self.apply(&map);
+    }
+
+    /// Adds what an options map configures: the merged one before 3.14
+    /// (`apply_options.dart:179-237`), that of one file since 3.14, where a
+    /// section of the wrong kind leaves what the included files gave.
+    fn apply(&mut self, map: &Yaml) {
+        let since_3_14 = self.since_3_14();
         let analyzer = &map["analyzer"];
         if let Some(errors) = analyzer["errors"].as_hash() {
             for (k, v) in errors.iter() {
-                let (Some(k), Some(v)) = (k.as_str(), v.as_str()) else {
+                let Some(k) = k.as_str() else { continue };
+                let Some(severity) = error_severity(v) else {
                     continue;
                 };
-                let sev = match v.to_lowercase().as_str() {
-                    "ignore" => None,
-                    "info" => Some(Severity::Info),
-                    "warning" => Some(Severity::Warning),
-                    "error" => Some(Severity::Error),
-                    _ => continue,
-                };
-                o.errors.insert(k.to_lowercase(), sev);
-            }
-        }
-        for g in strings(&analyzer["exclude"]) {
-            o.exclude.push(g.to_string());
-            // `x/**` also excludes the folder `x` itself.
-            if let Some(folder) = g.strip_suffix("/**") {
-                o.exclude.push(folder.to_string());
-            }
-        }
-        for n in strings(&analyzer["cannot-ignore"]) {
-            o.unignorable.insert(n.to_lowercase());
-        }
-        let language = &analyzer["language"];
-        o.strict_casts = language["strict-casts"].as_bool().unwrap_or(false);
-        o.strict_inference = language["strict-inference"].as_bool().unwrap_or(false);
-        o.strict_raw_types = language["strict-raw-types"].as_bool().unwrap_or(false);
-        o.experiments = strings(&analyzer["enable-experiment"])
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        let checks = &analyzer["optional-checks"];
-        o.chrome_os_manifest_checks = checks.as_str() == Some("chrome-os-manifest-checks")
-            || checks["chrome-os-manifest-checks"]
-                .as_bool()
-                .unwrap_or(false);
-        let rules = &map["linter"]["rules"];
-        for r in strings(rules) {
-            o.rules.insert(r.to_string(), true);
-        }
-        if let Some(m) = rules.as_hash() {
-            for (k, v) in m.iter() {
-                if let (Some(k), Some(v)) = (k.as_str(), v.as_bool()) {
-                    o.rules.insert(k.to_string(), v);
+                // The same code in two cases: the last entry since 3.14
+                // (`_applyErrorProcessors`), the first one before
+                // (`ErrorProcessor.getProcessor`).
+                if since_3_14 {
+                    self.errors.insert(k.to_lowercase(), severity);
+                } else {
+                    self.errors.entry(k.to_lowercase()).or_insert(severity);
                 }
             }
         }
-        o
+        for g in strings(&analyzer["exclude"]) {
+            self.exclude.push(g.to_string());
+            // `x/**` also excludes the folder `x` itself.
+            if let Some(folder) = g.strip_suffix("/**") {
+                self.exclude.push(folder.to_string());
+            }
+        }
+        for n in strings(&analyzer["cannot-ignore"]) {
+            self.unignorable.insert(n.to_lowercase());
+        }
+        let language = &analyzer["language"];
+        let set = |option: &mut bool, key: &str| {
+            if let Some(on) = language[key].as_bool() {
+                *option = on;
+            }
+        };
+        set(&mut self.strict_casts, "strict-casts");
+        set(&mut self.strict_inference, "strict-inference");
+        set(&mut self.strict_raw_types, "strict-raw-types");
+        // The experiments of a file replace those of the files it includes.
+        if let Some(experiments) = analyzer["enable-experiment"].as_vec() {
+            self.experiments = experiments
+                .iter()
+                .filter_map(Yaml::as_str)
+                .map(str::to_string)
+                .collect();
+        }
+        let checks = &analyzer["optional-checks"];
+        if checks.as_str() == Some("chrome-os-manifest-checks") {
+            self.chrome_os_manifest_checks = true;
+        } else if let Some(on) = checks["chrome-os-manifest-checks"].as_bool() {
+            self.chrome_os_manifest_checks = on;
+        }
+        self.apply_rules(&map["linter"]);
+    }
+
+    /// The lint rules of a `linter:` section (`lint/config.dart`): a list of
+    /// names, or a map of names to values where a map is a group of rules.
+    fn apply_rules(&mut self, linter: &Yaml) {
+        let since_3_14 = self.since_3_14();
+        if since_3_14 && !matches!(linter, Yaml::Hash(_) | Yaml::Null | Yaml::BadValue) {
+            // `_ParsedLinterDataKind.invalid`.
+            self.rules.clear();
+        }
+        // 3.14 reads a text as a severity, which enables the rule
+        // (`ConfiguredSeverity`); before, a text is `true`, `false` or nothing.
+        let value = |v: &Yaml| match v {
+            Yaml::Boolean(on) => Some(*on),
+            Yaml::String(s) if since_3_14 => Some(s != "disable"),
+            Yaml::String(s) => s.parse().ok(),
+            _ => None,
+        };
+        let rules = &linter["rules"];
+        let mut entries: Vec<(&str, bool)> =
+            strings(rules).into_iter().map(|r| (r, true)).collect();
+        for (k, v) in rules.as_hash().into_iter().flatten() {
+            let Some(name) = k.as_str() else { continue };
+            if let Some(on) = value(v) {
+                entries.push((name, on));
+                continue;
+            }
+            for (k, v) in v.as_hash().into_iter().flatten() {
+                if let (Some(name), Some(on)) = (k.as_str(), value(v)) {
+                    entries.push((name, on));
+                }
+            }
+        }
+        if !since_3_14 {
+            // The name as it is registered; of two entries, the one that
+            // enables the rule.
+            for (name, on) in entries {
+                *self.rules.entry(name.to_string()).or_insert(false) |= on;
+            }
+            return;
+        }
+        // A name written twice keeps the place of the first entry and the value
+        // of the last one; then the names are compared without the case, and the
+        // last one wins.
+        let mut written: Vec<(&str, bool)> = Vec::with_capacity(entries.len());
+        for (name, on) in entries {
+            match written.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, value)) => *value = on,
+                None => written.push((name, on)),
+            }
+        }
+        for (name, on) in written {
+            let name = dartforge_analysis::lints::rule_in_any_case(name)
+                .map_or_else(|| name.to_lowercase(), |r| r.name.to_string());
+            self.rules.insert(name, on);
+        }
     }
 
     /// The options file nearest to `file`, going up, strictly below `root`
@@ -783,11 +957,14 @@ impl IgnoreComments {
     }
 
     /// Does the `ignore` comment silence the lint named `name` (the rule's)
-    /// with unique name `unique` on line `line`? `type=lint` also applies.
+    /// with unique name `unique` on line `line`? The names are compared without
+    /// the case, and `type=lint` also applies.
     pub fn ignores_lint(&self, name: &str, unique: &str, line: usize) -> bool {
+        // The comment's names are in lower case; those of three rules are not.
+        let (name, unique) = (name.to_lowercase(), unique.to_lowercase());
         let matches = |list: &Vec<Ignored>| {
             list.iter().any(|e| match e {
-                Ignored::Name { name: n, .. } => n == name || n == unique,
+                Ignored::Name { name: n, .. } => *n == name || *n == unique,
                 Ignored::Type { kind } => kind == "lint",
             })
         };
@@ -871,12 +1048,318 @@ linter:
     r2: false
 ",
         );
-        let o = AnalysisOptions::from_map(&merge(base, top));
+        let mut o = AnalysisOptions::default();
+        o.apply(&merge(base, top));
         assert_eq!(o.exclude, vec!["a", "b", "c"]);
         assert_eq!(o.errors.get("dead_code"), Some(&Some(Severity::Error)));
         assert_eq!(o.errors.get("todo"), Some(&None));
         assert_eq!(o.rules.get("r1"), Some(&true));
         assert_eq!(o.rules.get("r2"), Some(&false));
+    }
+
+    /// The options of a text as the analyzer of the SDK `sdk` reads them.
+    fn read_by(sdk: &str, text: &str) -> AnalysisOptions {
+        let mut o = AnalysisOptions {
+            sdk: SdkVersion::parse(sdk),
+            ..AnalysisOptions::default()
+        };
+        o.apply(&map_from_text(text));
+        o
+    }
+
+    /// The names of the rules that the options enable.
+    fn enabled(o: &AnalysisOptions) -> Vec<&str> {
+        let on = o.rules.iter().filter(|(_, on)| **on);
+        on.map(|(name, _)| name.as_str()).collect()
+    }
+
+    /// The rules that each form of `linter: rules:` enables, in 3.6.2 and in
+    /// 3.14.5 (FE145; `dart analyze` of both on a program that breaks the rules).
+    #[test]
+    fn lint_rules_of_each_sdk() {
+        const PRINT: &[&str] = &["avoid_print"];
+        const WHERE: &[&str] = &["prefer_iterable_whereType"];
+        const BOTH: &[&str] = &["avoid_print", "prefer_iterable_whereType"];
+        let registered = |names: &[&str]| -> Vec<String> {
+            let known = names
+                .iter()
+                .filter(|n| dartforge_analysis::lints::rule(n).is_some());
+            known.map(|n| n.to_string()).collect()
+        };
+        type Row = (
+            &'static str,
+            &'static [&'static str],
+            &'static [&'static str],
+        );
+        let rows: [Row; 17] = [
+            ("[avoid_print, prefer_iterable_whereType]", BOTH, BOTH),
+            ("[Avoid_Print, prefer_iterable_wheretype]", &[], BOTH),
+            ("{Avoid_Print: true, avoid_print: false}", &[], &[]),
+            ("{avoid_print: false, Avoid_Print: true}", &[], PRINT),
+            ("{style: {avoid_print: true}}", PRINT, PRINT),
+            (
+                "{avoid_print: true, style: {avoid_print: false}}",
+                PRINT,
+                &[],
+            ),
+            (
+                "{style: {avoid_print: false}, avoid_print: true}",
+                PRINT,
+                PRINT,
+            ),
+            (
+                "{avoid_print: false, style: {avoid_print: true}}",
+                PRINT,
+                PRINT,
+            ),
+            (
+                "{style: {avoid_print: true}, avoid_print: false}",
+                PRINT,
+                &[],
+            ),
+            // The third entry takes the place of the first one.
+            (
+                "{Avoid_Print: true, avoid_print: false, style: {Avoid_Print: true}}",
+                &[],
+                &[],
+            ),
+            (
+                "{avoid_print: 'true', prefer_iterable_whereType: True}",
+                BOTH,
+                BOTH,
+            ),
+            (
+                "{avoid_print: 'false', prefer_iterable_whereType: 'False'}",
+                &[],
+                BOTH,
+            ),
+            (
+                "{avoid_print: error, prefer_iterable_whereType: warning}",
+                &[],
+                BOTH,
+            ),
+            (
+                "{avoid_print: ignore, prefer_iterable_whereType: other}",
+                &[],
+                BOTH,
+            ),
+            (
+                "{avoid_print: error, prefer_iterable_whereType: disable}",
+                &[],
+                PRINT,
+            ),
+            (
+                "{style: {avoid_print: error, prefer_iterable_whereType: 'true'}}",
+                WHERE,
+                BOTH,
+            ),
+            (
+                "{avoid_print: false, prefer_iterable_whereType: 1}",
+                &[],
+                &[],
+            ),
+        ];
+        for (rules, old, new) in rows {
+            let text = format!("linter:\n  rules: {rules}\n");
+            for (sdk, expected) in [("3.6.2", old), ("3.14.5", new)] {
+                let o = read_by(sdk, &text);
+                assert_eq!(registered(&enabled(&o)), expected, "{sdk} {rules}");
+            }
+        }
+    }
+
+    /// What `errors:` takes, and which of two entries for the same code wins
+    /// (FE145; `dart analyze` 3.6.2 and 3.14.5).
+    #[test]
+    fn error_severities_of_each_sdk() {
+        const IGNORED: Option<Option<Severity>> = Some(None);
+        const ERROR: Option<Option<Severity>> = Some(Some(Severity::Error));
+        const WARNING: Option<Option<Severity>> = Some(Some(Severity::Warning));
+        for (errors, old, new) in [
+            ("{avoid_print: false}", IGNORED, IGNORED),
+            ("{avoid_print: 'False'}", IGNORED, IGNORED),
+            ("{AVOID_PRINT: Ignore}", IGNORED, IGNORED),
+            ("{avoid_print: true}", None, None),
+            ("{avoid_print: nonsense}", None, None),
+            ("{Avoid_Print: error, avoid_print: warning}", ERROR, WARNING),
+            ("{avoid_print: warning, Avoid_Print: error}", WARNING, ERROR),
+        ] {
+            let text = format!("analyzer:\n  errors: {errors}\n");
+            for (sdk, expected) in [("3.6.2", old), ("3.14.5", new)] {
+                let found = read_by(sdk, &text).errors.get("avoid_print").copied();
+                assert_eq!(found, expected, "{sdk} {errors}");
+            }
+        }
+    }
+
+    /// The names of a lint rule and of an `ignore` comment are compared without
+    /// the case, also when the rule's has capitals.
+    #[test]
+    fn a_lint_is_ignored_in_any_case() {
+        let name = "prefer_iterable_whereType";
+        for written in [
+            "prefer_iterable_whereType",
+            "PREFER_ITERABLE_WHERETYPE",
+            "prefer_iterable_wheretype",
+        ] {
+            let line = IgnoreComments::from_text(&format!("// ignore: {written}\nf();\n"));
+            assert!(line.ignores_lint(name, name, 2), "{written}");
+            assert!(!line.ignores_lint("avoid_print", "avoid_print", 2));
+        }
+    }
+
+    /// The `include:`s of each SDK (FE145): the files of the folder, the options
+    /// file being `a.yaml`, and the rules on and the severity of `avoid_print`
+    /// that come out.
+    #[test]
+    fn includes_of_each_sdk() {
+        type Files = &'static [(&'static str, &'static str)];
+        type Found = (&'static [&'static str], Option<Option<Severity>>);
+        const ERROR: Option<Option<Severity>> = Some(Some(Severity::Error));
+        const ON: &str = "linter:\n  rules: [avoid_print]\n";
+        const DEAD: &str = "analyzer:\n  errors: {AVOID_print: ignore}\n";
+        let rows: [(Files, Found, Found); 11] = [
+            // The same code in two cases: the file that includes wins (the
+            // answer of 3.6 changes from one run to the next).
+            (
+                &[
+                    (
+                        "a.yaml",
+                        "include: b.yaml\nanalyzer:\n  errors: {avoid_print: error}\n",
+                    ),
+                    ("b.yaml", DEAD),
+                ],
+                (&[], ERROR),
+                (&[], ERROR),
+            ),
+            (
+                &[
+                    (
+                        "a.yaml",
+                        "include: b.yaml\nanalyzer:\n  errors: {Avoid_Print: other, avoid_print: error}\n",
+                    ),
+                    ("b.yaml", DEAD),
+                ],
+                (&[], ERROR),
+                (&[], ERROR),
+            ),
+            // A list of files, in order; `z.yaml` is applied twice.
+            (
+                &[
+                    (
+                        "a.yaml",
+                        "include: [b.yaml, c.yaml]\nlinter:\n  rules: {avoid_print: true}\n",
+                    ),
+                    (
+                        "b.yaml",
+                        "include: z.yaml\nlinter:\n  rules: {empty_catches: false}\n",
+                    ),
+                    ("c.yaml", "include: z.yaml\n"),
+                    ("z.yaml", "linter:\n  rules: [empty_catches]\n"),
+                ],
+                (&["avoid_print"], None),
+                (&["avoid_print", "empty_catches"], None),
+            ),
+            // A cycle through a folder.
+            (
+                &[
+                    (
+                        "a.yaml",
+                        "include: sub/b.yaml\nlinter:\n  rules: [avoid_print]\n",
+                    ),
+                    (
+                        "sub/b.yaml",
+                        "include: ../a.yaml\nlinter:\n  rules: [empty_catches]\n",
+                    ),
+                ],
+                (&["avoid_print", "empty_catches"], None),
+                (&["avoid_print", "empty_catches"], None),
+            ),
+            // A group is not a map of booleans: the merge takes it alone.
+            (
+                &[
+                    (
+                        "a.yaml",
+                        "include: b.yaml\nlinter:\n  rules: {g: {avoid_print: true}}\n",
+                    ),
+                    ("b.yaml", "linter:\n  rules: [empty_catches]\n"),
+                ],
+                (&["avoid_print"], None),
+                (&["avoid_print", "empty_catches"], None),
+            ),
+            (
+                &[
+                    ("a.yaml", "include: b.yaml\nlinter:\n  rules: none\n"),
+                    ("b.yaml", ON),
+                ],
+                (&[], None),
+                (&["avoid_print"], None),
+            ),
+            (
+                &[
+                    ("a.yaml", "include: b.yaml\nlinter: none\n"),
+                    ("b.yaml", ON),
+                ],
+                (&[], None),
+                (&[], None),
+            ),
+            (
+                &[
+                    ("a.yaml", "include: b.yaml\nlinter:\n  rules:\n"),
+                    ("b.yaml", ON),
+                ],
+                (&["avoid_print"], None),
+                (&["avoid_print"], None),
+            ),
+            // A section of the wrong kind hides the included one before 3.14.
+            (
+                &[
+                    ("a.yaml", "include: b.yaml\nanalyzer: none\n"),
+                    ("b.yaml", "analyzer:\n  errors: {avoid_print: error}\n"),
+                ],
+                (&[], None),
+                (&[], ERROR),
+            ),
+            // So does a value that is no severity.
+            (
+                &[
+                    (
+                        "a.yaml",
+                        "include: b.yaml\nanalyzer:\n  errors: {avoid_print: other}\n",
+                    ),
+                    ("b.yaml", "analyzer:\n  errors: {avoid_print: error}\n"),
+                ],
+                (&[], None),
+                (&[], ERROR),
+            ),
+            // The included file with a syntax error gives nothing.
+            (
+                &[
+                    (
+                        "a.yaml",
+                        "include: b.yaml\nlinter:\n  rules: [avoid_print]\n",
+                    ),
+                    ("b.yaml", "linter:\n  rules: [empty_catches]\n  other: [\n"),
+                ],
+                (&["avoid_print"], None),
+                (&["avoid_print"], None),
+            ),
+        ];
+        for (files, old, new) in rows {
+            let folder = tempfile::tempdir().unwrap();
+            for (name, text) in files {
+                let path = folder.path().join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            }
+            for (sdk, (rules, severity)) in [("3.6.2", old), ("3.14.5", new)] {
+                let file = folder.path().join("a.yaml");
+                let o = AnalysisOptions::read_file(&file, SdkVersion::parse(sdk));
+                assert_eq!(enabled(&o), rules, "{sdk} {files:?}");
+                let found = o.errors.get("avoid_print").copied();
+                assert_eq!(found, severity, "{sdk} {files:?}");
+            }
+        }
     }
 
     /// `// ignore:` and `// ignore_for_file:` apply to errors too

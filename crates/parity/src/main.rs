@@ -284,7 +284,7 @@ fn scoreboard(a: &Args, workers: usize) -> (String, bool) {
             &dir,
             &sources,
             Some(&cfg),
-            &filters::AnalysisOptions::read(&dir),
+            &filters::AnalysisOptions::read(&dir, engine.sdk_version()),
             &execution(workers, batch),
         );
         eprintln!("group {name}: {:.1} s", t.elapsed().as_secs_f64());
@@ -870,7 +870,7 @@ fn cmd_projects(a: &Args) -> ExitCode {
             let _ = writeln!(s, "{}: missing at {} (skipped)", p.name, p.path.display());
             continue;
         }
-        let options = filters::AnalysisOptions::read(&p.path);
+        let options = filters::AnalysisOptions::read(&p.path, engine.sdk_version());
         if a.oracle {
             let t = Instant::now();
             eprintln!("{}: oracle {}…", p.name, p.sdk.version());
@@ -1012,7 +1012,7 @@ fn mutations(a: &Args, engine: &Engine, list: &[Project]) -> String {
                 continue;
             }
         };
-        let options = filters::AnalysisOptions::read(&copy);
+        let options = filters::AnalysisOptions::read(&copy, engine.sdk_version());
         let files = projects::files(&copy, &options);
         let mut ms: Vec<Mutation> = if a.rerecord {
             projects::choose(p, &copy, &files, a.mutations.max(1))

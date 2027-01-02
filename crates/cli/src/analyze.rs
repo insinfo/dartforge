@@ -206,7 +206,8 @@ pub fn run(
             let mut v = Vec::new();
             for target in &absolutes {
                 let root = package_root(target);
-                let options = dartforge_parity::filters::AnalysisOptions::read(&root);
+                let options =
+                    dartforge_parity::filters::AnalysisOptions::read(&root, engine.sdk_version());
                 // A `pubspec.yaml` named on the command line (as `pub publish`
                 // passes it) is analyzed as a pubspec, not as Dart.
                 if target.is_file() && target.file_name().is_some_and(|n| n == "pubspec.yaml") {

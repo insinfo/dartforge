@@ -58,7 +58,7 @@ pub fn json_diagnostics(
             match filters::AnalysisOptions::from_subfolder(p, root) {
                 Some(file) => {
                     if !by_subfolder.contains_key(&file) {
-                        let read = filters::AnalysisOptions::read_file(&file);
+                        let read = filters::AnalysisOptions::read_file(&file, options.sdk);
                         by_subfolder.insert(file.clone(), read);
                     }
                     by_subfolder.get(&file)
@@ -123,10 +123,8 @@ pub fn json_diagnostics(
                 x.span == y.span && x.code.unique == y.code.unique && x.args == y.args
             });
             for r in reports {
-                let severity = match options.errors.get(r.code.name) {
-                    Some(None) => continue,
-                    Some(Some(s)) => s.name(),
-                    None => "INFO",
+                let Some(severity) = lint_severity(r.code, options) else {
+                    continue;
                 };
                 // `cannot-ignore` with the lint's name: `// ignore:` does not silence it.
                 if options.lint_ignorable(r.code.name, r.code.unique)
@@ -138,30 +136,66 @@ pub fn json_diagnostics(
                 {
                     continue;
                 }
-                out.push(json::DiagJson {
-                    code: r.code.name.to_string(),
-                    severity: severity.to_string(),
-                    error_type: "LINT".to_string(),
-                    location: json::Local {
-                        file: path.to_string(),
-                        range: json::JsonRange {
-                            start: lines.position(r.span.start),
-                            end: lines.position(r.span.end.max(r.span.start)),
-                        },
-                    },
-                    problem_message: r.message(),
-                    correction_message: r.correction(),
-                    context_messages: Vec::new(),
-                    documentation: r
-                        .code
-                        .documented
-                        .then(|| format!("https://dart.dev/diagnostics/{}", r.code.name)),
-                });
+                out.push(lint_to_json(&path, &lines, &r, severity, options));
             }
         }
     }
     json::sort(&mut out);
     out
+}
+
+/// The severity with which the options publish a lint rule's report: that of
+/// `errors:`, whose names are in lower case, or `INFO`; `None` when `errors:`
+/// ignores the rule.
+fn lint_severity(
+    code: &dartforge_analysis::lints::LintCode,
+    options: &filters::AnalysisOptions,
+) -> Option<&'static str> {
+    match options.errors.get(&code.name.to_lowercase()) {
+        Some(severity) => severity.map(|s| s.name()),
+        None => Some("INFO"),
+    }
+}
+
+/// A lint rule's report, in JSON v1. `dart analyze` prints every code in lower
+/// case. The documentation is the page of the diagnostic or, without one, that
+/// of the rule, under the name that the rule has in the SDK: since 3.14 none has
+/// capitals.
+fn lint_to_json(
+    file: &str,
+    lines: &json::LineIndex<'_>,
+    r: &dartforge_analysis::lints::rules::LintReport,
+    severity: &str,
+    options: &filters::AnalysisOptions,
+) -> json::DiagJson {
+    let code = r.code.name.to_lowercase();
+    let name = if options.since_3_14() {
+        code.as_str()
+    } else {
+        r.code.name
+    };
+    let section = if r.code.documented {
+        "diagnostics"
+    } else {
+        "lints"
+    };
+    let documentation = format!("https://dart.dev/{section}/{name}");
+    json::DiagJson {
+        severity: severity.to_string(),
+        error_type: "LINT".to_string(),
+        location: json::Local {
+            file: file.to_string(),
+            range: json::JsonRange {
+                start: lines.position(r.span.start),
+                end: lines.position(r.span.end.max(r.span.start)),
+            },
+        },
+        problem_message: r.message(),
+        correction_message: r.correction(),
+        context_messages: Vec::new(),
+        documentation: Some(documentation),
+        code,
+    }
 }
 
 /// A report on a non-Dart file, in JSON v1.
@@ -281,7 +315,8 @@ pub fn options_diagnostics(root: &Path, sdk: Option<SdkVersion>) -> Vec<json::Di
 /// JSON v1, without those silenced by `# ignore:`/`# ignore_for_file:` (the
 /// `IgnoreInfo.forYaml` at the end of `validatePubspec`). Without the file,
 /// nothing. The validator's warnings come out as it gives them; the lints
-/// take the options' `errors:`.
+/// take the options' `errors:`. `dart analyze` gives no documentation page for
+/// what it reports on a pubspec.
 pub fn pubspec_diagnostics(root: &Path, options: &filters::AnalysisOptions) -> Vec<json::DiagJson> {
     let file = root.join("pubspec.yaml");
     let Ok(text) = std::fs::read_to_string(&file) else {
@@ -307,10 +342,7 @@ pub fn pubspec_diagnostics(root: &Path, options: &filters::AnalysisOptions) -> V
             problem_message: r.message(),
             correction_message: r.correction(),
             context_messages: Vec::new(),
-            documentation: r
-                .code
-                .documented
-                .then(|| format!("https://dart.dev/diagnostics/{}", r.code.name)),
+            documentation: None,
         })
         .collect();
     if options.rules.values().any(|enabled| *enabled) {
@@ -319,29 +351,12 @@ pub fn pubspec_diagnostics(root: &Path, options: &filters::AnalysisOptions) -> V
             if ignored.ignores(r.code.name, r.code.unique, r.span.start) {
                 continue;
             }
-            let severity = match options.errors.get(r.code.name) {
-                Some(None) => continue,
-                Some(Some(s)) => s.name(),
-                None => "INFO",
+            let Some(severity) = lint_severity(r.code, options) else {
+                continue;
             };
             out.push(json::DiagJson {
-                code: r.code.name.to_string(),
-                severity: severity.to_string(),
-                error_type: "LINT".to_string(),
-                location: json::Local {
-                    file: path.to_string(),
-                    range: json::JsonRange {
-                        start: lines.position(r.span.start),
-                        end: lines.position(r.span.end.max(r.span.start)),
-                    },
-                },
-                problem_message: r.message(),
-                correction_message: r.correction(),
-                context_messages: Vec::new(),
-                documentation: r
-                    .code
-                    .documented
-                    .then(|| format!("https://dart.dev/diagnostics/{}", r.code.name)),
+                documentation: None,
+                ..lint_to_json(&path, &lines, &r, severity, options)
             });
         }
     }
@@ -525,6 +540,15 @@ pub fn run_ours(
     run
 }
 
+/// The options of a batch, whose records take those of the project later: only
+/// the SDK, by which the options of a subfolder are read.
+fn no_options(engine: &Engine) -> filters::AnalysisOptions {
+    filters::AnalysisOptions {
+        sdk: engine.sdk_version(),
+        ..filters::AnalysisOptions::default()
+    }
+}
+
 /// A batch on the same thread; on a panic, each file on its own.
 fn analyze_batch(
     engine: &Engine,
@@ -535,10 +559,7 @@ fn analyze_batch(
     let attempt = |files: &[PathBuf]| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let a = engine.analyze(root, files, packages);
-            (
-                records(&a, root, &filters::AnalysisOptions::default(), false),
-                a.ambiguous,
-            )
+            (records(&a, root, &no_options(engine), false), a.ambiguous)
         }))
     };
     if let Ok((r, amb)) = attempt(batch) {
@@ -684,10 +705,7 @@ pub fn run_child_batch(
         .stack_size(1 << 30)
         .spawn(move || {
             let a = engine.analyze(&r2, &a2, p2.as_deref());
-            (
-                records(&a, &r2, &filters::AnalysisOptions::default(), false),
-                a.ambiguous,
-            )
+            (records(&a, &r2, &no_options(&engine), false), a.ambiguous)
         })
         .expect("thread")
         .join();

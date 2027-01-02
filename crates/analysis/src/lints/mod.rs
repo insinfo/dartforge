@@ -610,3 +610,10 @@ pub fn run_with(
 pub fn rule(name: &str) -> Option<&'static RuleInfo> {
     table_g::RULES.iter().find(|r| r.name == name)
 }
+
+/// The registered rule named `name`, whatever its case: the registry of the
+/// analyzer of 3.14 does not look at it (`lint/registry.dart`).
+pub fn rule_in_any_case(name: &str) -> Option<&'static RuleInfo> {
+    let mut rules = table_g::RULES.iter();
+    rules.find(|r| r.name.eq_ignore_ascii_case(name))
+}

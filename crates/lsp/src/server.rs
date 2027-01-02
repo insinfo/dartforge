@@ -2227,17 +2227,14 @@ impl<A: Analyzer> Server<A> {
                                 .any(|c| c.as_os_str() == "test");
                             let finals = std::path::Path::new(&file).parent().is_some_and(|_| {
                                 let path = std::path::Path::new(&file);
-                                let root = crate::project::project_root(path);
-                                let options =
-                                    dartforge_parity::filters::AnalysisOptions::from_subfolder(
-                                        path, &root,
-                                    )
-                                    .unwrap_or_else(|| root.join("analysis_options.yaml"));
-                                dartforge_parity::filters::AnalysisOptions::read_file(&options)
-                                    .rules
-                                    .get("prefer_final_locals")
-                                    .copied()
-                                    .unwrap_or(false)
+                                let sdk = self.analyzer.sdk_for_diagnostics();
+                                crate::refactorings_exec::rule_enabled_in(
+                                    path,
+                                    "prefer_final_locals",
+                                    sdk.and_then(|lib| {
+                                        dartforge_elements::sdk::SdkVersion::of_lib(&lib)
+                                    }),
+                                )
                             });
                             let mut matcher = crate::fuzzy_matcher::Matcher::new(
                                 prefix,

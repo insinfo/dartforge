@@ -80,6 +80,9 @@ pub struct Program {
     /// the entry does not import. Environment queries must not reuse another
     /// compilation's SDK profile from process-global state.
     pub supported_sdk_libraries: HashSet<String>,
+    /// The version of this load's SDK, when it declares one
+    /// ([`crate::sdk::SdkLayout::version`]).
+    pub sdk_version: Option<crate::sdk::SdkVersion>,
     /// Immutable declarations for compiler constant evaluation; absent in analysis.
     pub compilation_environment: Option<std::sync::Arc<crate::environment::CompilationEnvironment>>,
     /// Access to platform-private libraries for this compilation or analysis.

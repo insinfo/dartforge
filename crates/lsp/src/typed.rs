@@ -1051,7 +1051,7 @@ fn work(
                 // Not an analysis the client sees: the server stays idle.
                 drop(e);
                 let package = if in_workspace {
-                    package_files(&mut listed, &root, &BTreeSet::new())
+                    package_files(&mut listed, sdk_lib, &root, &BTreeSet::new())
                 } else {
                     Vec::new()
                 };
@@ -1189,7 +1189,7 @@ fn work(
             resident = None;
         }
         let of_package = if in_workspace {
-            package_files(&mut listed, &root, &changed)
+            package_files(&mut listed, sdk_lib, &root, &changed)
         } else {
             Vec::new()
         };
@@ -2577,9 +2577,11 @@ fn api_affected(
 /// when a changed file was created or deleted (it is, or is not, in the list
 /// against the disk), when the options file changed, or after
 /// [`LISTING_AGE`]: walking the package's tree cost ~12 ms per analysis on
-/// `new_sali`'s frontend.
+/// a large application's frontend. The options are read as those of the SDK at
+/// `sdk_lib`.
 fn package_files(
     listed: &mut HashMap<PathBuf, (Instant, Vec<PathBuf>)>,
+    sdk_lib: &Path,
     root: &Path,
     changed: &BTreeSet<PathBuf>,
 ) -> Vec<PathBuf> {
@@ -2608,7 +2610,8 @@ fn package_files(
             return files.clone();
         }
     }
-    let options = dartforge_parity::filters::AnalysisOptions::read(root);
+    let sdk = dartforge_elements::sdk::SdkVersion::of_lib(sdk_lib);
+    let options = dartforge_parity::filters::AnalysisOptions::read(root, sdk);
     let files = dartforge_parity::projects::files(root, &options);
     listed.insert(root.to_path_buf(), (Instant::now(), files.clone()));
     files
@@ -2980,7 +2983,7 @@ fn analyze_package(
         .cloned()
         .collect();
     let open = &open[..];
-    let options = dartforge_parity::filters::AnalysisOptions::read(root);
+    let options = dartforge_parity::filters::AnalysisOptions::read(root, engine.sdk_version());
     if open.is_empty() && others.is_empty() {
         return excluded_output;
     }

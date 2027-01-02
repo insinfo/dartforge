@@ -253,3 +253,55 @@ fn names_of_a_part_of_another_library_are_not_found() {
         ]
     );
 }
+
+/// A rule whose name has capitals takes `errors:` and the `ignore` comments in any
+/// case, and is printed in lower case with its page, as with `dart analyze` 3.6.2;
+/// with 3.14.5 it is also enabled in any case, and its page has no capitals (FE145).
+#[test]
+fn a_lint_rule_with_capitals_is_read_and_printed_as_in_each_sdk() {
+    for (sdk, rule, page) in [
+        (
+            "3.6.2",
+            "no_runtimeType_toString",
+            "no_runtimeType_toString",
+        ),
+        (
+            "3.14.5",
+            "No_RuntimeType_ToString",
+            "no_runtimetype_tostring",
+        ),
+    ] {
+        let f = Fixture::new(
+            "class A {\n  String toString() => '$runtimeType';\n\
+             \x20 // ignore: no_runtimeType_toString\n  String get a => '$runtimeType';\n\
+             \x20 String get b => '$runtimeType'; // ignore: NO_RUNTIMETYPE_TOSTRING\n}\n",
+        );
+        std::fs::write(f.root.join("version"), sdk).unwrap();
+        std::fs::write(
+            f.root.join("sdk/core/core.dart"),
+            "class Object {\n  Type get runtimeType => throw this;\n  String toString() => '';\n}\n\
+             class bool {} class num {} class int extends num {} class double extends num {}\n\
+             class Null {} class String {} class Type {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            f.root.join("analysis_options.yaml"),
+            format!(
+                "analyzer:\n  errors:\n    No_RuntimeType_toString: warning\n\
+                 linter:\n  rules:\n    - {rule}\n"
+            ),
+        )
+        .unwrap();
+        let output = f.analyze(false);
+        assert_eq!(output.status.code(), Some(2), "{sdk}");
+        let found = report(&output);
+        let found = found["diagnostics"].as_array().unwrap();
+        assert_eq!(found.len(), 1, "{sdk} {found:?}");
+        let d = &found[0];
+        assert_eq!(d["code"], "no_runtimetype_tostring", "{sdk}");
+        assert_eq!(d["severity"], "WARNING", "{sdk}");
+        assert_eq!(d["location"]["range"]["start"]["line"], 2, "{sdk}");
+        let page = format!("https://dart.dev/lints/{page}");
+        assert_eq!(d["documentation"], page.as_str(), "{sdk}");
+    }
+}

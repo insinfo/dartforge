@@ -63,7 +63,7 @@ fn main() {
         .or_else(|| std::env::var("DARTFORGE_SDK_LIB").ok().map(PathBuf::from))
         .expect("SDK lib (argument or DARTFORGE_SDK_LIB)");
     let engine = dartforge_parity::analysis::Engine::new(&sdk_lib).expect("SDK");
-    let options = dartforge_parity::filters::AnalysisOptions::read(&root);
+    let options = dartforge_parity::filters::AnalysisOptions::read(&root, engine.sdk_version());
     let files = dartforge_parity::projects::files(&root, &options);
     let package_config = root.join(".dart_tool").join("package_config.json");
     let package_config = package_config.is_file().then_some(package_config);

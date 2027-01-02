@@ -64,7 +64,7 @@ fn check_with_analyze(file: &std::path::Path, publication: &Value) -> String {
     let engine = dartforge_parity::analysis::Engine::discover().expect("SDK");
     let config = root.join(".dart_tool/package_config.json");
     let config = config.is_file().then_some(config);
-    let options = dartforge_parity::filters::AnalysisOptions::read(&root);
+    let options = dartforge_parity::filters::AnalysisOptions::read(&root, engine.sdk_version());
     let analysis = engine.analyze(&root, &[file.to_path_buf()], config.as_deref());
     let mut cli: Vec<(String, u64, u64)> =
         dartforge_parity::json_diagnostics(&analysis, &root, &options, true)

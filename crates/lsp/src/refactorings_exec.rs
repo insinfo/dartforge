@@ -408,18 +408,24 @@ impl Context<'_> {
 /// The lint rule `name` is enabled for the unit's file (the
 /// `analysis_options.yaml` of the subfolder or of the root).
 pub(crate) fn enabled_rule(p: &Project, unit: UnitId, name: &str) -> bool {
-    let Some(path) = p.program().unit(unit).path.as_deref() else {
+    let program = p.program();
+    let Some(path) = program.unit(unit).path.as_deref() else {
         return false;
     };
-    rule_enabled_in(path, name)
+    rule_enabled_in(path, name, program.sdk_version)
 }
 
-/// Like [`enabled_rule`], by file path.
-pub(crate) fn rule_enabled_in(path: &std::path::Path, name: &str) -> bool {
+/// Like [`enabled_rule`], by file path, with the options as the SDK `sdk` reads
+/// them.
+pub(crate) fn rule_enabled_in(
+    path: &std::path::Path,
+    name: &str,
+    sdk: Option<dartforge_elements::sdk::SdkVersion>,
+) -> bool {
     let root = crate::project::project_root(path);
     let file = dartforge_parity::filters::AnalysisOptions::from_subfolder(path, &root)
         .unwrap_or_else(|| root.join("analysis_options.yaml"));
-    dartforge_parity::filters::AnalysisOptions::read_file(&file)
+    dartforge_parity::filters::AnalysisOptions::read_file(&file, sdk)
         .rules
         .get(name)
         .copied()
