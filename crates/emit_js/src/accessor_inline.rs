@@ -26,12 +26,13 @@
 //!   body may run code that assigns the local); a body that evaluates something
 //!   before `this` (an operation) needs such a receiver as well. A getter with
 //!   `@pragma('dart2js:never-inline')` (or `noInline`) is left alone, and so
-//!   is one whose body needs an implicit cast (the read's type must be a
-//!   subtype of the getter's).
+//!   is one whose body converts a value: a downcast of `dynamic`, by the types
+//!   that the class declares (those of the receiver say less: a `C<dynamic>`
+//!   may be a `C<int>`), or the instantiation or the tear-off of a function.
 //! * **Setters.** A setter `=> chain.f = value` (or the block with that one
 //!   statement), with `value` its parameter and `chain` reads of final fields
 //!   from `this`, is written at an assignment `recv.name = v` with the same
-//!   single-target rule: `recv.chain.f = v`. The original evaluates `v` before
+//!   rules: `recv.chain.f = v`. The original evaluates `v` before
 //!   the chain; final fields read the same before and after, without effects.
 //! * **Final fields of `this`.** In a synchronous instance method, a final
 //!   field of `this` stored as a plain property (not `late`, not overridden,
@@ -45,6 +46,7 @@
 //! turn them off.
 
 use crate::body::FnEmitter;
+use crate::checks::Checks;
 use crate::ctx::{Ctx, Member, MemberKind};
 use crate::js::{Js, P_ASSIGN, P_PRIMARY};
 use crate::ty::Ty;
@@ -55,6 +57,7 @@ use dartforge_elements::model::{
 use dartforge_frontend::ast::{self, BinaryOp, ExprId, ExprKind, FunctionBody, StmtKind};
 use dartforge_intern::SymbolId;
 use dartforge_types::resolved::{MemberRef, Resolved};
+use dartforge_types::table::Type;
 use rustc_hash::FxHashMap as HashMap;
 
 /// The largest body (in expression nodes) that is inlined.
@@ -312,8 +315,18 @@ const OPERATORS: [BinaryOp; 9] = [
     BinaryOp::GtEq,
 ];
 
+/// The type of `e` is `dynamic` as the class has it. A `T` that is `dynamic` only
+/// in the type of the receiver is another thing: the class converts nothing there.
+fn is_dynamic(ctx: &Ctx, unit: UnitId, e: ExprId) -> bool {
+    (ctx.bodies.units.get(unit.0 as usize))
+        .and_then(|types| types.get_type(e))
+        .is_none_or(|t| matches!(ctx.table.get(t), Type::Dynamic))
+}
+
 /// What [`shape`] counts in a body.
 struct Count {
+    /// The member checks its implicit downcasts.
+    downcasts: bool,
     nodes: u32,
     /// The evaluations of `this`.
     this_uses: u32,
@@ -324,8 +337,9 @@ struct Count {
 }
 
 impl Count {
-    fn new() -> Count {
+    fn new(ctx: &Ctx, fid: FunctionElementId) -> Count {
         Count {
+            downcasts: Checks::of_function(ctx, fid).downcasts,
             nodes: 0,
             this_uses: 0,
             pure: true,
@@ -367,11 +381,15 @@ fn effect_free_read(ctx: &Ctx, member: MemberRef) -> bool {
         && single_target(ctx, &receiver, class, &[ctx.program.function(fid).name])
 }
 
-/// Checks the shape of a getter body: `Some(chain)` when it is inlinable,
-/// counting the nodes and the evaluations of `this`.
+/// Checks the shape of a getter body: `Some(chain)` when it is inlinable, counting
+/// the nodes and the evaluations of `this`. A body that converts a value (to a
+/// function, or from `dynamic` to what an operator takes) is not.
 fn shape(ctx: &Ctx, unit: UnitId, e: ExprId, count: &mut Count) -> Option<bool> {
     count.nodes += 1;
     if count.nodes > MAX_NODES {
+        return None;
+    }
+    if crate::checks::converted(ctx, unit, e) {
         return None;
     }
     let ast = &ctx.program.unit(unit).ast;
@@ -435,10 +453,19 @@ fn shape(ctx: &Ctx, unit: UnitId, e: ExprId, count: &mut Count) -> Option<bool> 
         {
             shape(ctx, unit, *left, count)?;
             shape(ctx, unit, *right, count)?;
+            let types = ctx.bodies.units.get(unit.0 as usize)?;
+            let receiver = types.get_type(*left).map(|t| ctx.ty_of(t));
+            // The operand of a number is converted where the operator is written.
+            if count.downcasts
+                && is_dynamic(ctx, unit, *right)
+                && !(receiver.as_ref()).is_some_and(|t| ctx.is_num_like_nullable(t))
+                && (types.parameter_types.get(right))
+                    .is_some_and(|&t| !crate::own_sdk::is_top(ctx, &ctx.ty_of(t)))
+            {
+                return None;
+            }
             // The operator of any other class is code of the program.
-            count.pure &= (ctx.bodies.units.get(unit.0 as usize))
-                .and_then(|u| u.get_type(*left))
-                .is_some_and(|t| ctx.is_js_primitive(&ctx.ty_of(t).non_null()));
+            count.pure &= receiver.is_some_and(|t| ctx.is_js_primitive(&t.non_null()));
             Some(false)
         }
         _ => None,
@@ -452,8 +479,17 @@ fn getter(ctx: &Ctx, fid: FunctionElementId) -> Option<Getter> {
     // A getter that reads itself does not get past this entry.
     ctx.accessor_memo.borrow_mut().getters.insert(fid, None);
     let found = body_expr(ctx, fid).and_then(|(unit, expr)| {
-        let mut count = Count::new();
+        let mut count = Count::new(ctx, fid);
         let chain = shape(ctx, unit, expr, &mut count)?;
+        // The object may have the type `int` where the caller sees a `T` as `Object?`
+        // or `dynamic`, which takes anything (JS250).
+        if count.downcasts
+            && is_dynamic(ctx, unit, expr)
+            && !matches!(ctx.fn_ty(fid), Ty::Fn { ret, .. } if crate::own_sdk::is_top(ctx, &ret))
+        {
+            let name = ctx.program.function(fid).name;
+            return why("implicit cast", ctx.interner.resolve(name));
+        }
         Some(Getter {
             unit,
             expr,
@@ -503,6 +539,9 @@ fn setter(ctx: &Ctx, fid: FunctionElementId) -> Option<Setter> {
         if !value_is_param {
             return why(&format!("value {:?}", resolved(ctx, unit, *value)), name);
         }
+        if crate::checks::converted(ctx, unit, *value) {
+            return why("converted value", name);
+        }
         match &ast.expr(*target).kind {
             ExprKind::Identifier(_) => {}
             ExprKind::Property {
@@ -510,7 +549,7 @@ fn setter(ctx: &Ctx, fid: FunctionElementId) -> Option<Setter> {
                 null_aware: false,
                 ..
             } => {
-                if shape(ctx, unit, *chain, &mut Count::new()) != Some(true) {
+                if shape(ctx, unit, *chain, &mut Count::new(ctx, fid)) != Some(true) {
                     return why("target chain", name);
                 }
             }
@@ -726,7 +765,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// casts. `dynamic`, alone or inside a type, proves nothing (JS141).
     fn fits_unchecked(&self, fid: FunctionElementId, got: &Ty, want: &Ty) -> bool {
         self.ctx.proves_subtype(got, want)
-            || (!crate::checks::Checks::of_function(self.ctx, fid).downcasts
+            || (!Checks::of_function(self.ctx, fid).downcasts
                 && self.ctx.fits_with_check(got, want))
     }
 
@@ -895,7 +934,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let saved = (self.unit, self.lib, self.checks);
         self.unit = unit;
         self.lib = self.ctx.lib_of_class(class);
-        self.checks = crate::checks::Checks::of_function(self.ctx, fid);
+        self.checks = Checks::of_function(self.ctx, fid);
         self.inline_depth += 1;
         let r = f(self);
         self.inline_depth -= 1;

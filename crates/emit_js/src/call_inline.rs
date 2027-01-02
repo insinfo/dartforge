@@ -15,7 +15,8 @@
 //!   is left out; any other statement keeps the call. The body is read in the
 //!   function's library, with the parameters bound to the arguments, so a
 //!   nested call goes through the same emission (and is inlined or guarded
-//!   in turn). `DARTFORGE_JSPROD_PREFER_INLINE=0` turns it off.
+//!   in turn). A parameter that the body calls keeps its declared type.
+//!   `DARTFORGE_JSPROD_PREFER_INLINE=0` turns it off.
 //! * **Identity guard.** A top-level function whose first statement is
 //!   `if (identical(p, q)) return <bool literal>;`, with `p` and `q`
 //!   parameters, is called as `a === b || f(a, b)` (`a !== b && f(a, b)` for
@@ -155,6 +156,35 @@ fn small(ast: &ast::Ast, e: ExprId, nodes: &mut u32) -> bool {
                     .all(|a| a.name.is_none() && small(ast, a.value, nodes))
         }
         _ => false,
+    }
+}
+
+/// Marks in `called` the parameters of `params` that the body calls in `e`
+/// ([`small`]).
+fn called_params(
+    ctx: &Ctx,
+    unit: UnitId,
+    params: &[ast::Parameter],
+    e: ExprId,
+    called: &mut [bool],
+) {
+    match &ctx.program.unit(unit).ast.expr(e).kind {
+        ExprKind::Parenthesized(x) | ExprKind::Unary { operand: x, .. } => {
+            called_params(ctx, unit, params, *x, called);
+        }
+        ExprKind::Binary { left, right, .. } => {
+            called_params(ctx, unit, params, *left, called);
+            called_params(ctx, unit, params, *right, called);
+        }
+        ExprKind::Call { target, arguments } => {
+            if let Some(i) = is_param(ctx, unit, params, *target) {
+                called[i as usize] = true;
+            }
+            for a in arguments.args.iter() {
+                called_params(ctx, unit, params, a.value, called);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -565,8 +595,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
         let body = self.inlinable_body(fid)?;
         let (_, _, params) = plain_function(self.ctx, fid)?;
-        let ret = match self.element_ref(Element::Function(fid))? {
-            (_, Ty::Fn { ret, .. }) => *ret,
+        let (declared, ret) = match self.element_ref(Element::Function(fid))? {
+            (_, Ty::Fn { pos, opt, ret, .. }) => (pos.into_iter().chain(opt), *ret),
             _ => return None,
         };
         // The conditions are `bool` and the result is of the return type
@@ -588,11 +618,23 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
         let mut late = vec![false; params.len()];
         let mut called = false;
+        let mut invoked = vec![false; params.len()];
         for e in body.guards.iter().map(|g| g.0).chain([body.result]) {
             reads_after_call(self.ctx, body.unit, params, e, &mut called, &mut late);
+            called_params(self.ctx, body.unit, params, e, &mut invoked);
         }
         // Every `None` of `plain_arguments` comes before it emits anything.
-        let (mut effects, values) = self.plain_arguments(fid, params, arguments, &late)?;
+        let (mut effects, mut values) = self.plain_arguments(fid, params, arguments, &late)?;
+        // A call converts its arguments and its result by the type that the parameter
+        // declares. The type of the argument may take more (a subclass whose `call`
+        // takes an `Object?`), and the call of a `Function` or of a `dynamic` value
+        // leaves the number of arguments to the run time (JS250).
+        for (((_, ty), declared), _) in (values.iter_mut().zip(declared))
+            .zip(invoked)
+            .filter(|(_, invoked)| *invoked)
+        {
+            *ty = declared;
+        }
         // The body is the function's: its library, its checks, no class, no extension.
         let saved = (self.unit, self.lib, self.checks);
         let saved_scope = (
