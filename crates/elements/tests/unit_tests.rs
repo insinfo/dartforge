@@ -868,10 +868,13 @@ fn a_file_is_a_part_only_once() {
 /// `part of` with a URI names the file of the `part` directive: the forms that the VM of
 /// 3.6.2 and of 3.14.5 accepts. Otherwise the error is at the `part` directive, with the words
 /// of `dart analyze` 3.6.2.
+///
+/// A compilation takes the library by its URI, and the analysis by its file
+/// ([`dartforge_elements::sdk::SdkLayout::libraries_by_uri`]).
 #[test]
 fn part_of_names_the_file_that_includes_it() {
     let dir = tempdir().unwrap();
-    let sdk = empty_sdk(dir.path());
+    let mut sdk = empty_sdk(dir.path());
     let proj = dir.path().canonicalize().unwrap().join("proj");
     fs::create_dir_all(proj.join("lib/src")).unwrap();
     fs::create_dir_all(proj.join("bin/src")).unwrap();
@@ -882,7 +885,8 @@ fn part_of_names_the_file_that_includes_it() {
     )
     .unwrap();
     let mut names = Interner::new();
-    let mut errors = |folder: &str, library: &str, part: &str| {
+    let mut errors = |by_uri: bool, folder: &str, library: &str, part: &str| {
+        sdk.libraries_by_uri = by_uri;
         let main = proj.join(folder).join("a.dart");
         fs::write(&main, format!("{library}part 'src/p.dart';\n")).unwrap();
         fs::write(proj.join(folder).join("src/p.dart"), part).unwrap();
@@ -916,7 +920,10 @@ fn part_of_names_the_file_that_includes_it() {
             format!("part of '{}';\n", file_uri("bin/a.dart")),
         ),
     ] {
-        assert_eq!(errors(folder, library, &part), [""; 0], "{library}{part}");
+        for by_uri in [true, false] {
+            let found = errors(by_uri, folder, library, &part);
+            assert_eq!(found, [""; 0], "{by_uri} {library}{part}");
+        }
     }
     let other =
         "Expected this library to be part of 'package:p/a.dart', not 'package:p/src/p.dart'.";
@@ -938,20 +945,21 @@ fn part_of_names_the_file_that_includes_it() {
         ),
         ("", "part of 'a.dart';\n".to_string(), other),
         ("", "part of '${x}.dart';\n".to_string(), other),
-        // The library is `package:p/a.dart`, whatever its file is.
-        (
-            "",
-            format!("part of '{}';\n", file_uri("lib/a.dart")),
-            other,
-        ),
         (
             "",
             "int x = 1;\n".to_string(),
             "The included part 'package:p/src/p.dart' must have a part-of directive.",
         ),
     ] {
-        assert_eq!(errors("lib", library, &part), [message], "{library}{part}");
+        for by_uri in [true, false] {
+            let found = errors(by_uri, "lib", library, &part);
+            assert_eq!(found, [message], "{by_uri} {library}{part}");
+        }
     }
+    // For a compilation the library is `package:p/a.dart`, whatever its file is.
+    let by_file = format!("part of '{}';\n", file_uri("lib/a.dart"));
+    assert_eq!(errors(true, "lib", "", &by_file), [other]);
+    assert_eq!(errors(false, "lib", "", &by_file), [""; 0]);
 }
 
 /// For the analysis, `part of` names a file, whatever address it has: a part inside a
