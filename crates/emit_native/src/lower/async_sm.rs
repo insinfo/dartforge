@@ -6,7 +6,7 @@
 //!
 //! * **the stub `f`** (the usual symbol): creates the **frame** — a heap
 //!   object —, the `Completer` (`_makeAsyncAwaitCompleter`), the closure of the body
-//!   (guarded by `_wrapBody`) and starts the body
+//!   (typed by `_wrapBody`) and starts the body
 //!   synchronously (`_asyncStartSync`), returning `completer.future`;
 //! * **the body `f$async(env, code, result)`**, a closure with the
 //!   frame in its environment. The entry block reads the frame and jumps on the
@@ -20,7 +20,8 @@
 //! pending exception path — the `try`/`catch`/`finally` that surround the
 //! `await` are those of the lowering (the same `exception_target` as before the
 //! suspension). An exception that reaches the top of the body goes to `_asyncRethrow`
-//! (`completer.completeError`); `return v` goes to `_asyncReturn`.
+//! (`completer.completeError`); `return v` goes to `_asyncReturn`. An error of
+//! `_asyncRethrow` itself goes to the caller of the body.
 //!
 //! **What crosses an `await` lives in the frame** (contract G: the frame is
 //! reached through heap edges — the environment of the body closure, the
@@ -697,7 +698,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
-    /// The body closure over the frame, guarded (`_wrapBody`) and kept in the frame.
+    /// The body closure over the frame, with its type (`_wrapBody`), kept in the frame.
     fn close_body(&mut self, frame: Operand, symbol_ent: String, span: Span) -> Operand {
         let env = self.emit(
             Instruction::AllocEnv {

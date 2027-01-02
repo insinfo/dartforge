@@ -8,8 +8,8 @@
 // here is dart2js's (`_internal/js_runtime/lib/async_patch.dart`): the `async`
 // body becomes a state machine (P6), the frame lives in the heap, and each
 // `await` registers the continuation `body(statusCode, res)`. The members below
-// are dart2js's, without `JS(...)`: the exception loop dart2js writes in JS
-// (`_wrapJsFunctionForAsync`) is written in Dart in `_wrapBody`.
+// are dart2js's, without `JS(...)` and without the exception loop
+// (`_wrapJsFunctionForAsync`), which our bodies do not need (`_wrapBody`).
 //
 // All the source `dart:async` requires from a patch is this (its four
 // `external`s): `_trySetStackTrace`, `Timer._createTimer`,
@@ -319,24 +319,19 @@ dynamic _asyncRethrow(
   completer.completeError(error, stackTrace);
 }
 
-/// Guards the body: if resuming throws, the body is called again with `_ERROR`
-/// — the loop dart2js writes in JS in `_wrapJsFunctionForAsync`.
+/// The body of an `async` or `async*` function as a closure with its type.
+///
+/// An error that leaves the body goes to the caller. The body has a handler for every
+/// error of the program (`_asyncRethrow`, `_asyncStarError`), so what leaves it is an
+/// error of that handler: the end of the stack, or a zone that throws.
 @pragma("vm:entry-point", "call")
 @pragma("dartforge:hidden-frame")
 _WrappedAsyncBody _wrapBody(@pragma('vm:awaiter-link') _WrappedAsyncBody body) {
-  void guarded(int code, dynamic res) {
-    while (true) {
-      try {
-        body(code, res);
-        break;
-      } catch (e, s) {
-        res = _DfAsyncError(e, s);
-        code = _ERROR;
-      }
-    }
+  void resume(int code, dynamic res) {
+    body(code, res);
   }
 
-  return guarded;
+  return resume;
 }
 
 // ─── sync* ──────────────────────────────────────────────────────────────────

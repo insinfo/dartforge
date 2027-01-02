@@ -1120,7 +1120,9 @@ retorna, e o bloco de retomada só é alcançado pelo `switch` da entrada. Com
 `código == _ERROR` o erro é lançado no ponto do `await` com o rastro dele e
 segue o caminho de exceção pendente de sempre (os `try`/`catch`/`finally` em
 volta são os do lowering). Exceção que chega ao topo vai a `_asyncRethrow`;
-`return v` vai a `_asyncReturn` (o gancho está em `FnBuilder::terminate`).
+`return v` vai a `_asyncReturn` (o gancho está em `FnBuilder::terminate`). Erro
+do próprio `_asyncRethrow` (o fim da pilha, uma zona que lança: N366) sai do corpo
+para quem o chamou.
 
 *O que atravessa um `await` mora no quadro*, por duas passadas sobre a HIR do
 corpo pronto, que não dependem de como cada construto foi baixado: todo
