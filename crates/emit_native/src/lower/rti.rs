@@ -2302,6 +2302,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let base = self.tearoff_recipe(self.ctx.outline.functions[fid].signature, fid, &[]);
         let own_class = self.ctx.program.functions[fid].class;
         let mut groups: Vec<(Recipe, Option<ClassId>, Vec<u32>)> = Vec::new();
+        let mut group_of: HashMap<(String, Option<ClassId>), usize> = HashMap::new();
         for (id, g, extra) in super::typed_entry::tearoff_variants(self.ctx, fid) {
             let Some(sig) = self.ctx.outline.functions.get(g).map(|o| o.signature) else {
                 continue;
@@ -2312,18 +2313,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 continue;
             }
             let class = if r.variables { class } else { None };
-            match groups
-                .iter_mut()
-                .find(|(x, c, _)| x.text == r.text && *c == class)
-            {
+            let group = *(group_of.entry((r.text.clone(), class))).or_insert(groups.len());
+            match groups.get_mut(group) {
                 Some((_, _, ids)) => ids.push(id),
                 None => groups.push((r, class, vec![id])),
             }
-        }
-        // A tear-off reached through many classes keeps the static type
-        // rather than a long chain of tests.
-        if groups.iter().map(|(_, _, ids)| ids.len()).sum::<usize>() > 64 {
-            return Vec::new();
         }
         groups
     }
@@ -2352,31 +2346,22 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Type::I64,
         );
         let join = self.new_block();
+        let other = self.new_block();
+        let mut cases = Vec::new();
+        let targets: Vec<BlockId> = (variants.iter())
+            .map(|(_, _, ids)| {
+                let hit = self.new_block();
+                cases.extend(ids.iter().map(|&id| (i64::from(id), hit)));
+                hit
+            })
+            .collect();
+        self.terminate(Terminator::Switch {
+            val: class,
+            default: other,
+            cases,
+        });
         let saved_class = self.enclosing_class;
-        for (r, owner, ids) in variants {
-            let mut cond: Option<Operand> = None;
-            for id in ids {
-                let eq = self.emit(
-                    Instruction::ICmp(
-                        ICmpOp::Eq,
-                        class.clone(),
-                        Operand::Constant(Constant::Int(i64::from(id))),
-                    ),
-                    Type::I1,
-                );
-                cond = Some(match cond {
-                    Some(c) => self.emit(Instruction::Or(c, eq), Type::I1),
-                    None => eq,
-                });
-            }
-            let Some(cond) = cond else { continue };
-            let hit = self.new_block();
-            let next = self.new_block();
-            self.terminate(Terminator::CondBranch {
-                cond,
-                then_block: hit,
-                else_block: next,
-            });
+        for ((r, owner, _), hit) in variants.into_iter().zip(targets) {
             self.set_block(hit);
             if owner.is_some() {
                 self.enclosing_class = owner;
@@ -2385,8 +2370,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.define_rti(clo.clone(), ty);
             self.enclosing_class = saved_class;
             self.terminate(Terminator::Branch(join));
-            self.set_block(next);
         }
+        self.set_block(other);
         let ty = self.recipe_rti(&base);
         self.define_rti(clo, ty);
         self.terminate(Terminator::Branch(join));
