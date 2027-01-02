@@ -3712,23 +3712,25 @@ impl<'a> Engine<'a> {
     }
 
     /// Constructor called by `super.name(..)` from `k`: climbs the synthetic
-    /// mixin applications until it finds the one that declares it.
+    /// mixin applications until it finds the one that declares it, however
+    /// long the chain. At most one step per class: the superclasses of a
+    /// program that reaches here have no cycle, and the bound ends the walk in
+    /// any case.
     pub(crate) fn super_constructor(&self, k: ClassId, name: &str) -> Option<FunctionElementId> {
         let p = self.e.program;
         let mut cur = p.class(k).supertype_class;
-        let mut n = 0;
-        while let Some(s) = cur {
+        for _ in 0..p.classes.len() {
+            let s = cur?;
             if let Some(f) = self.constructor(s, name) {
                 return Some(f);
             }
             // A mixin application (synthetic or `class C = S with M`): the
             // emitter writes constructors that only forward to the superclass.
             let no_ctor = p.class(s).constructors.is_empty();
-            if (p.class(s).decl.is_some() && !no_ctor) || n > 32 {
+            if p.class(s).decl.is_some() && !no_ctor {
                 return None;
             }
             cur = p.class(s).supertype_class;
-            n += 1;
         }
         None
     }
