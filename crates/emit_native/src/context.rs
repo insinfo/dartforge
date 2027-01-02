@@ -35,6 +35,11 @@ pub struct Context<'a> {
     constant_strings: std::sync::OnceLock<
         std::collections::HashMap<(UnitId, dartforge_frontend::ast::ExprId), Vec<u8>>,
     >,
+    /// [`Context::environment`], where the program has none.
+    environment: std::sync::OnceLock<dartforge_elements::environment::CompilationEnvironment>,
+    /// [`Context::environment_name`], by unit.
+    environment_names:
+        std::sync::RwLock<std::collections::HashMap<UnitId, constant_strings::UnitNames>>,
     /// `JSValue` of `dart:_js_helper` and its members, found once (the
     /// WebAssembly target's JavaScript interop, `lower/js_interop.rs`).
     pub(crate) js_value: std::sync::OnceLock<Option<crate::lower::js_interop::JsHelpers>>,
@@ -477,6 +482,8 @@ impl<'a> Context<'a> {
             shorthand_members: shorthands::members(program, bodies),
             subtype_table: std::sync::Mutex::new(None),
             constant_strings: std::sync::OnceLock::new(),
+            environment: std::sync::OnceLock::new(),
+            environment_names: Default::default(),
             js_value: std::sync::OnceLock::new(),
             js_annotations: std::sync::OnceLock::new(),
             code_units: std::sync::OnceLock::new(),

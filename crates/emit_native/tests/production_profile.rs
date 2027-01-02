@@ -20,6 +20,11 @@ fn sdk() -> PathBuf {
 }
 
 fn compile(entry: &Path, exe: &Path, flags: DartFlags) {
+    compile_with_definitions(entry, exe, flags, &[]);
+}
+
+fn compile_with_definitions(entry: &Path, exe: &Path, flags: DartFlags, definitions: &[&str]) {
+    let defines = definitions.iter().map(|d| d.to_string()).collect();
     let (entry, exe, sdk) = (entry.to_path_buf(), exe.to_path_buf(), sdk());
     std::thread::Builder::new()
         .stack_size(1 << 30)
@@ -30,7 +35,7 @@ fn compile(entry: &Path, exe: &Path, flags: DartFlags) {
                 packages: None,
                 timings: false,
                 optimize: true,
-                defines: Vec::new(),
+                defines,
                 language_version: None,
                 experiments: Vec::new(),
                 debug: false,
@@ -99,6 +104,45 @@ void main() {
     assert_eq!(
         run(&development),
         "AssertionError: message true\nevaluated: 2\nbox refused\nproduct: false\nhas product: true\nprofile: true\ntext: false\n"
+    );
+}
+
+/// An executable has the definitions of its compilation in constants only: a query that is
+/// not one finds no `a`, also inside a text and as the name of another query. The lines are
+/// those of `dart compile exe -Da=5` of 3.6.2 and 3.14.5.
+#[test]
+#[ignore = "compiles the source SDK in production (slow when cold); runs in CI"]
+fn a_query_outside_a_constant_does_not_see_the_definitions() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("queries.dart");
+    std::fs::write(
+        &entry,
+        r#"
+void main() {
+  print('${int.fromEnvironment('a')} ${const int.fromEnvironment('a')}');
+  print('x' + String.fromEnvironment('a'));
+  print('x${'${new int.fromEnvironment('a')}'}');
+  print(bool.fromEnvironment(bool.hasEnvironment('a') ? 'dart.none' : 'dart.isVM'));
+  print(const bool.fromEnvironment(bool.hasEnvironment('a') ? 'dart.none' : 'dart.isVM'));
+  for (const k = 'v${int.fromEnvironment('a')}';;) {
+    print(k);
+    break;
+  }
+  print([for (const x = int.fromEnvironment('a'); i < 1; i++) 'w$x']);
+  print(bool.fromEnvironment(identical(n + 'b', 'ab') ? 'dart.isVM' : 'none'));
+  print(const bool.fromEnvironment(identical(n + 'b', 'ab') ? 'dart.isVM' : 'none'));
+}
+
+const n = 'a';
+int i = 0;
+"#,
+    )
+    .unwrap();
+    let exe = dir.path().join("queries.exe");
+    compile_with_definitions(&entry, &exe, DartFlags::PRODUCTION, &["a=5"]);
+    assert_eq!(
+        run(&exe),
+        "0 5\nx\nx0\ntrue\nfalse\nv5\n[w5]\nfalse\ntrue\n"
     );
 }
 

@@ -16,7 +16,7 @@ use crate::resolved::{BodyTypes, MemberRef, Resolved};
 use crate::subtyping::{SubtypeEnv, is_subtype};
 use crate::table::{CoreTypes, Type, TypeId, TypeParamId, TypeTable};
 use dartforge_diagnostics::{Code, Span, codes::compile_time_error as c};
-use dartforge_elements::environment::EnvironmentInteger;
+use dartforge_elements::environment::{CompilationEnvironment, EnvironmentInteger};
 use dartforge_elements::model::{
     ClassId, ClassKind, Element, FunctionElementId, FunctionKind, FunctionRef, LibraryId, Program,
     TypedefId, UnitId, VariableId, VariableRef,
@@ -224,6 +224,9 @@ pub struct Engine<'a> {
     pub body: &'a BodyTypes,
     /// Libraries whose bodies (and initializers) were inferred.
     pub the_inferred: &'a HashSet<LibraryId>,
+    /// The declarations of the compilation: those of the program, unless the caller has
+    /// others.
+    pub environment: Option<&'a CompilationEnvironment>,
     vars: HashMap<VariableId, VarState>,
     vars_stack: Vec<VariableId>,
     cyclic: HashSet<VariableId>,
@@ -302,6 +305,7 @@ impl<'a> Engine<'a> {
             outline,
             body,
             the_inferred,
+            environment: program.compilation_environment.as_deref(),
             vars: HashMap::new(),
             vars_stack: Vec::new(),
             cyclic: HashSet::new(),
@@ -5691,7 +5695,7 @@ impl<'a> Engine<'a> {
             }
             // A compilation has the declarations that the conditional imports see, and the
             // analyzer has none, so that every name has its default value.
-            let environment = self.program.compilation_environment.as_deref();
+            let environment = self.environment;
             let name = first.and_then(Value::as_text);
             if self.table.for_compile && (environment.is_none() || name.is_none()) {
                 return Constant::Value(self.unknown(typ));
@@ -5740,7 +5744,7 @@ impl<'a> Engine<'a> {
             && cls.is_some()
             && cls == self.core.bool_class
         {
-            let Some(environment) = &self.program.compilation_environment else {
+            let Some(environment) = self.environment else {
                 let known = (!self.table.for_compile).then_some(false);
                 return Constant::Value(Value::bool_(self.core, known));
             };

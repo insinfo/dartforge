@@ -152,7 +152,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                             text.push_str(std::str::from_utf8(t.as_bytes()).ok()?)
                         }
                         ast::StringPart::Interpolation(x) => {
-                            let k = self.constant_key(ast, *x, true)?;
+                            let k = self.constant_key(ast, *x, in_const)?;
                             match k.as_str() {
                                 "n" => text.push_str("null"),
                                 "b:true" => text.push_str("true"),
@@ -194,8 +194,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 c.key().map(str::to_string)
             }
             ExprKind::Binary { op, left, right } => {
-                let a = self.constant_key(ast, *left, true)?;
-                let b = self.constant_key(ast, *right, true)?;
+                let a = self.constant_key(ast, *left, in_const)?;
+                let b = self.constant_key(ast, *right, in_const)?;
                 let int = |k: &str| k.strip_prefix("i:").and_then(|v| v.parse::<i64>().ok());
                 let known = match (op, int(&a), int(&b)) {
                     (ast::BinaryOp::Add, Some(x), Some(y)) => {
@@ -724,11 +724,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             _ => (self.forwarded_creation(ast, e)?.0 as usize, true),
         };
         if let Some((kind, has)) =
-            self.environment_factory(dartforge_elements::model::FunctionElementId(fid as u32))
+            (self.ctx).environment_factory(dartforge_elements::model::FunctionElementId(fid as u32))
         {
             let key = arguments.args.iter().find(|a| a.name.is_none())?.value;
-            self.environment_key(self.unit_id, key, 0)?;
-            return match self.environment_value(self.unit_id, key, kind, has) {
+            self.ctx.environment_name(self.unit_id, key, true)?;
+            return match self.environment_value(self.unit_id, key, true, (kind, has)) {
                 Some(Constant::Bool(value)) => Some(format!("b:{value}")),
                 Some(Constant::Int(value)) => Some(format!("i:{value}")),
                 Some(Constant::String(value)) => Some(format!("s:{value:?}")),
@@ -1205,7 +1205,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     pub(super) fn constant_string(&self, ast: &ast::Ast, e: ExprId) -> Option<String> {
         // Outside a constant context a `const` variable is read through its
         // getter, which marks the constant (its identity across isolates).
-        // An interpolation of constants folds anywhere, as in the CFE.
+        // An interpolation of constants folds anywhere, as in the CFE; a query of the
+        // environment outside a constant is not one.
         let interpolation =
             matches!(&ast.expr(e).kind, ExprKind::String(s) if s.constant_value().is_none());
         let folds = interpolation
@@ -1231,7 +1232,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         {
             return None;
         }
-        serde_string(&self.constant_key(ast, e, true)?)
+        serde_string(&self.constant_key(ast, e, self.in_const_context)?)
     }
 
     /// The value of the local constant `c`, seen from a function that does not have its

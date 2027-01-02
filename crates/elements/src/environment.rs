@@ -356,6 +356,24 @@ impl CompilationEnvironment {
         })
     }
 
+    /// The declarations of a compilation that takes no definitions: `values`, the same in
+    /// a constant and at run time.
+    ///
+    /// ```
+    /// use dartforge_elements::environment::{CompilationEnvironment, EnvironmentTarget};
+    /// let values = [("dart.vm.product".to_string(), "true".to_string())].into();
+    /// let env = CompilationEnvironment::of_values(EnvironmentTarget::NativeAot, values);
+    /// assert_eq!(env.boolean("dart.vm.product"), Some(true));
+    /// assert_eq!(env.runtime_get("dart.vm.product"), Some("true"));
+    /// ```
+    pub fn of_values(target: EnvironmentTarget, values: BTreeMap<String, String>) -> Self {
+        Self {
+            target,
+            runtime_values: values.clone(),
+            values,
+        }
+    }
+
     /// Installs the same immutable context for loading, queries and SDK caching.
     ///
     /// ```

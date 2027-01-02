@@ -2239,19 +2239,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         // Environment factories are evaluated by the native compiler, while
         // their argument expressions retain normal evaluation order outside const.
-        if let Some((kind, has)) = self.environment_factory(ctor_fid) {
+        if let Some((kind, has)) = self.ctx.environment_factory(ctor_fid) {
             if self.in_const_context
-                && args
-                    .iter()
-                    .find(|a| a.name.is_none())
-                    .is_some_and(|a| self.environment_key(self.unit_id, a.value, 0).is_none())
+                && args.iter().find(|a| a.name.is_none()).is_some_and(|a| {
+                    (self.ctx.environment_name(self.unit_id, a.value, true)).is_none()
+                })
             {
                 return self.unsupported("constant compilation environment name", span);
             }
-            let value = args
-                .iter()
-                .find(|a| a.name.is_none())
-                .and_then(|a| self.environment_value(self.unit_id, a.value, kind, has));
+            let value = args.iter().find(|a| a.name.is_none()).and_then(|a| {
+                let in_const = self.in_const_context;
+                self.environment_value(self.unit_id, a.value, in_const, (kind, has))
+            });
             let evaluated = self.evaluate_args(ast, args);
             // dart2wasm has the environment only for constants: a `new
             // bool.hasEnvironment(…)` (or any non-constant environment

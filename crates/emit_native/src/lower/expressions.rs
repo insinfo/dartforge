@@ -1876,7 +1876,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         self.creation_type = self.ctx.get_type_raw(self.unit_id, expr_id);
                         let saved = self.in_const_context;
                         if *keyword == Some(ast::CreationKeyword::Const)
-                            && self.environment_factory(fid).is_some()
+                            && self.ctx.environment_factory(fid).is_some()
                         {
                             self.in_const_context = true;
                         }

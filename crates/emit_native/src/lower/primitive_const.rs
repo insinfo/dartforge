@@ -12,7 +12,6 @@
 
 use super::fn_builder::FnBuilder;
 use super::known_constants::noted;
-use super::locals::LocalConsts;
 use crate::hir::*;
 use dartforge_elements::model::{Element, UnitId, VariableId, VariableRef};
 use dartforge_frontend::ast::{self, BinaryOp, ExprKind, UnaryOp};
@@ -144,12 +143,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let Resolved::Constructor(fid) = self.ctx.get_resolved(unit, e)? else {
                     return None;
                 };
-                let (kind, has) = self.environment_factory(*fid)?;
+                let (kind, has) = self.ctx.environment_factory(*fid)?;
                 let key = arguments.args.iter().find(|a| a.name.is_none())?.value;
-                // In the initializer of another declaration.
-                let reader = self.constant_reader(unit, LocalConsts::default());
-                reader.environment_key(unit, key, 0)?;
-                match reader.environment_value(unit, key, kind, has) {
+                self.ctx.environment_name(unit, key, true)?;
+                match self.environment_value(unit, key, true, (kind, has)) {
                     Some(Constant::Bool(value)) => Some(Primitive::Bool(value)),
                     Some(Constant::Int(value)) => Some(Primitive::Int(value)),
                     Some(_) => None,
