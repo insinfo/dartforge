@@ -1728,7 +1728,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             // The default value is constant (§9.2.2): const context.
             let saved = std::mem::replace(&mut self.in_const_context, true);
-            let v = self.lower_expr_of(unit, e);
+            let class = self.ctx.program.functions[fid].class;
+            let v = self.in_another_declaration(class, |b| b.lower_expr_of(unit, e));
             self.in_const_context = saved;
             return Some(v);
         }
@@ -2506,7 +2507,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         while c != until {
             let sup = self.ctx.program.classes[c.0 as usize].supertype_class;
             for (m, application) in own_applications(self.ctx, c) {
-                self.initialize_fields(m, application);
+                self.initialize_fields(m, application, false);
             }
             let Some(s) = sup else { break };
             c = s;
@@ -2605,13 +2606,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// 1 for the constructor of the class itself. A class that others apply as a
     /// mixin has `Object` as its superclass, so its own fields are the first ones
     /// (`class A extends M`, `class B extends A with M`).
-    fn initialize_fields(&mut self, cid: ClassId, application: usize) {
+    ///
+    /// `sees_parameters`: the constructor being lowered is the one that the header of `cid`
+    /// declares (Dart 3.13), whose parameters the initializers see.
+    fn initialize_fields(&mut self, cid: ClassId, application: usize, sees_parameters: bool) {
         let saved = self.enclosing_class.replace(cid);
-        self.initialize_fields_of(cid, application);
+        self.initialize_fields_of(cid, application, sees_parameters);
         self.enclosing_class = saved;
     }
 
-    fn initialize_fields_of(&mut self, cid: ClassId, application: usize) {
+    fn initialize_fields_of(&mut self, cid: ClassId, application: usize, sees_parameters: bool) {
         let this = self.this_param.clone().expect("constructor has this");
         let fields: Vec<VariableId> = self.ctx.program.classes[cid.0 as usize].fields.clone();
         for vid in fields {
@@ -2625,12 +2629,30 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let Some(init) = self.variable_initializer_in(vid) else {
                 continue;
             };
-            let v = self.lower_initializer_of(unit, init, variable_type(self.ctx, vid));
+            let ty = variable_type(self.ctx, vid);
+            let v = if sees_parameters {
+                self.lower_initializer_of(unit, init, ty)
+            } else {
+                self.in_another_declaration(Some(cid), |b| b.lower_initializer_of(unit, init, ty))
+            };
             let span = self.ctx.program.unit(unit).ast.expr(init).span;
             // Only the write: the initializer may read the field of another object.
             let saved = self.field_application.replace((cid, application));
             self.store_field(this.clone(), vid, v, span);
             self.field_application = saved;
+        }
+    }
+
+    /// The header of `cid` declares its constructor (Dart 3.13).
+    fn has_primary_constructor(&self, cid: ClassId) -> bool {
+        let program = self.ctx.program;
+        let Some(d) = program.classes[cid.0 as usize].decl else {
+            return false;
+        };
+        match &program.unit(d.unit).ast.decl(d.decl).kind {
+            ast::DeclKind::Class(c) => c.primary_constructor.is_some(),
+            ast::DeclKind::Enum(e) => e.primary_constructor.is_some(),
+            _ => false,
         }
     }
 
@@ -2684,7 +2706,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // application `S with M` is a class whose constructor initializes `M`
         // and calls that of `S`).
         for (m, application) in own_applications(self.ctx, cid) {
-            self.initialize_fields(m, application);
+            self.initialize_fields(m, application, false);
         }
         let Some(sup) = self.ctx.program.classes[cid.0 as usize].supertype_class else {
             return;
@@ -2765,7 +2787,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
 
         // 1. Field initializers of the class itself.
-        self.initialize_fields(cid, 1);
+        self.initialize_fields(cid, 1, self.has_primary_constructor(cid));
 
         // 2. `this.x` parameters.
         for (i, p) in ctor.parameters.iter().enumerate() {
@@ -2857,7 +2879,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// Synthetic constructor: field initializers and `super()`.
     pub fn lower_synthetic_constructor(&mut self, ast: &ast::Ast, cid: ClassId) {
-        self.initialize_fields(cid, 1);
+        self.initialize_fields(cid, 1, false);
         let span = self.ctx.program.classes[cid.0 as usize]
             .decl
             .map(|d| ast.decl(d.decl).span)

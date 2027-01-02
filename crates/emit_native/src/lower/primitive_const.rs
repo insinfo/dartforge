@@ -11,6 +11,7 @@
 //! `String` is left out (the canonical literal has its own identity).
 
 use super::fn_builder::FnBuilder;
+use super::locals::LocalConsts;
 use crate::hir::*;
 use dartforge_elements::model::{Element, UnitId, VariableId, VariableRef};
 use dartforge_frontend::ast::{self, BinaryOp, ExprKind, UnaryOp};
@@ -142,8 +143,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 };
                 let (kind, has) = self.environment_factory(*fid)?;
                 let key = arguments.args.iter().find(|a| a.name.is_none())?.value;
-                self.environment_key(unit, key, 0)?;
-                match self.environment_value(unit, key, kind, has) {
+                // In the initializer of another declaration.
+                let reader = self.constant_reader(unit, LocalConsts::default());
+                reader.environment_key(unit, key, 0)?;
+                match reader.environment_value(unit, key, kind, has) {
                     Some(Constant::Bool(value)) => Some(Primitive::Bool(value)),
                     Some(Constant::Int(value)) => Some(Primitive::Int(value)),
                     Some(_) => None,

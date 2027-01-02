@@ -18,7 +18,7 @@
 
 use super::fn_builder::FnBuilder;
 use crate::hir::*;
-use dartforge_elements::model::UnitId;
+use dartforge_elements::model::{ClassId, UnitId};
 use dartforge_frontend::ast::ExprId;
 use dartforge_intern::SymbolId;
 use std::collections::HashMap;
@@ -345,6 +345,56 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         r
     }
 
+    /// `run` with none of the variables and constants of this body in scope.
+    fn outside_the_body<R>(&mut self, run: impl FnOnce(&mut Self) -> R) -> R {
+        let scopes = std::mem::take(&mut self.scopes);
+        let consts = std::mem::take(&mut self.local_consts);
+        self.open_scope();
+        let scope = self.scopes.last_mut().expect("scope of the expression");
+        // A `throw` in the expression also leaves the scopes it cannot name.
+        scope.unnamed = scopes
+            .iter()
+            .flat_map(LocalScope::finalizables)
+            .cloned()
+            .collect();
+        let r = run(self);
+        self.scopes = scopes;
+        self.local_consts = consts;
+        r
+    }
+
+    /// `run` for an expression that `class`, or a library, writes and this body evaluates: a
+    /// default value, the initializer of a field, an element of a constant. It sees no name of
+    /// this body, and its type variables are those of `class`, which `this` keeps.
+    pub(super) fn in_another_declaration<R>(
+        &mut self,
+        class: Option<ClassId>,
+        run: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let saved = (
+            std::mem::replace(&mut self.enclosing_class, class),
+            std::mem::take(&mut self.function_type_params),
+            std::mem::take(&mut self.local_params),
+            std::mem::replace(&mut self.class_by_tuple, false),
+            self.this_extension.take(),
+            self.this_ext_type.take(),
+            std::mem::replace(&mut self.member_class, class),
+            self.type_tuple.take(),
+        );
+        let r = self.outside_the_body(run);
+        (
+            self.enclosing_class,
+            self.function_type_params,
+            self.local_params,
+            self.class_by_tuple,
+            self.this_extension,
+            self.this_ext_type,
+            self.member_class,
+            self.type_tuple,
+        ) = saved;
+        r
+    }
+
     /// A builder that only evaluates constants, in the unit `unit` and with the
     /// local constants `consts`.
     pub(super) fn constant_reader(&self, unit: UnitId, consts: LocalConsts) -> FnBuilder<'a, 'c> {
@@ -614,17 +664,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         init: &LateInitializer,
         ty: Option<dartforge_types::TypeId>,
     ) -> Operand {
-        let scopes = std::mem::take(&mut self.scopes);
-        let consts = std::mem::replace(&mut self.local_consts, init.consts.clone());
         let level = std::mem::replace(&mut self.level, init.level);
-        self.open_scope();
+        let value = self.outside_the_body(|b| b.lower_late_initializer_alone(init, ty));
+        self.level = level;
+        value
+    }
+
+    /// [`Self::lower_late_initializer`], with no other local visible.
+    fn lower_late_initializer_alone(
+        &mut self,
+        init: &LateInitializer,
+        ty: Option<dartforge_types::TypeId>,
+    ) -> Operand {
+        self.local_consts = init.consts.clone();
         let scope = self.scopes.last_mut().expect("scope of the initializer");
-        // A `throw` in the initializer also leaves the scopes it cannot name.
-        scope.unnamed = scopes
-            .iter()
-            .flat_map(LocalScope::finalizables)
-            .cloned()
-            .collect();
         for (s, l) in init.names.iter() {
             scope.bind(*s, l.clone());
         }
@@ -640,10 +693,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Some(t) => self.lower_initializer_of(init.unit, init.expression, t),
             None => self.lower_initializer_expression(init.unit, init.expression),
         };
-        self.scopes = scopes;
-        self.local_consts = consts;
         self.local_params = params;
-        self.level = level;
         value
     }
 

@@ -2,6 +2,7 @@
 //! and of analyzer constant evaluation, which intentionally keeps queries unknown.
 
 use super::fn_builder::FnBuilder;
+use super::locals::LocalConsts;
 use crate::hir::{Constant, Instruction, Operand, Terminator, Type};
 use dartforge_diagnostics::Span;
 use dartforge_elements::model::{Element, FunctionElementId, UnitId, VariableRef};
@@ -418,7 +419,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     VariableRef::Field { unit, .. } | VariableRef::TopLevel { unit, .. } => unit,
                     _ => return None,
                 };
-                self.environment_key(other, self.variable_initializer_in(vid)?, depth + 1)
+                let init = self.variable_initializer_in(vid)?;
+                self.constant_reader(other, LocalConsts::default())
+                    .environment_key(other, init, depth + 1)
             }
             _ => None,
         }
@@ -491,7 +494,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     VariableRef::Field { unit, .. } | VariableRef::TopLevel { unit, .. } => unit,
                     _ => return None,
                 };
-                self.environment_boolean(other, self.variable_initializer_in(vid)?, depth + 1)
+                let init = self.variable_initializer_in(vid)?;
+                self.constant_reader(other, LocalConsts::default())
+                    .environment_boolean(other, init, depth + 1)
             }
             _ => None,
         }

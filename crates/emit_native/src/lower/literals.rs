@@ -830,12 +830,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// `e` names a `const` (top-level or static, of this or of another
     /// unit) whose initializer is a list, set or map literal:
-    /// the unit and the literal.
+    /// the unit, the class and the literal.
     fn constant_literal(
         &self,
         ast: &ast::Ast,
         e: ExprId,
-    ) -> Option<(dartforge_elements::model::UnitId, ExprId)> {
+    ) -> Option<(
+        dartforge_elements::model::UnitId,
+        Option<dartforge_elements::model::ClassId>,
+        ExprId,
+    )> {
         use dartforge_elements::model::{Element, VariableRef};
         use dartforge_types::resolved::{MemberRef, Resolved};
         if !matches!(
@@ -878,7 +882,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             ast_c.expr(init).kind,
             ast::ExprKind::List { .. } | ast::ExprKind::SetOrMap { .. }
         )
-        .then_some((unit_ref, init))
+        .then_some((unit_ref, var.class, init))
     }
 
     /// The top-level function `name` of library `uri`.
@@ -974,7 +978,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // getter still in progress — the `StackOverflowError` of the reentrant
                 // global (corpus/native/120).
                 if self.in_const_context
-                    && let Some((unit_ref, init)) = self.constant_literal(ast, *value)
+                    && let Some((unit_ref, class, init)) = self.constant_literal(ast, *value)
                 {
                     let ctx = self.ctx;
                     let ast_c = &ctx.program.unit(unit_ref).ast;
@@ -984,9 +988,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         _ => unreachable!("constant_literal returns a literal"),
                     };
                     let saved = std::mem::replace(&mut self.unit_id, unit_ref);
-                    for el in element_list.iter() {
-                        self.collection_element(ast_c, target.clone(), typ, el, span, expected);
-                    }
+                    self.in_another_declaration(class, |b| {
+                        for el in element_list.iter() {
+                            b.collection_element(ast_c, target.clone(), typ, el, span, expected);
+                        }
+                    });
                     self.unit_id = saved;
                     return;
                 }

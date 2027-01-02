@@ -11,6 +11,7 @@
 //! evaluate as a constant) is lowered as before, without canonicalization.
 
 use super::fn_builder::FnBuilder;
+use super::locals::LocalConsts;
 use crate::hir::*;
 use dartforge_elements::model::Element;
 use dartforge_frontend::ast::{
@@ -507,16 +508,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     _ => return None,
                 };
                 let init = self.variable_initializer_in(vid)?;
-                if unit_ref == self.unit_id {
-                    return self.spread_parts(ast, init, map);
-                }
-                // A `const` of another unit (another library or another
-                // `part`): the initializer is an `ExprId` of *its* AST, read
-                // with its resolutions and source. With the current AST, the
-                // index pointed to another expression (the key came out wrong,
-                // `identical` gave false) or outside the arena (panic).
-                let mut other =
-                    FnBuilder::new(self.ctx, unit_ref, String::new(), String::new(), Type::Ref);
+                // The initializer is an `ExprId` of the AST of its unit, read with its
+                // resolutions and source, and does not see the constants of this
+                // body. With the current AST, the index pointed to another
+                // expression (the key came out wrong, `identical` gave false) or
+                // outside the arena (panic).
+                let mut other = self.constant_reader(unit_ref, LocalConsts::default());
                 other.keys_by_value = self.keys_by_value.clone();
                 let ast_other = &self.ctx.program.unit(unit_ref).ast;
                 other.spread_parts(ast_other, init, map)
