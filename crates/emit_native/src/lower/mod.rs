@@ -94,30 +94,6 @@ pub(crate) fn mark_replaceable(module: &mut Module) {
     }
 }
 
-pub fn sanitize_symbol(name: &str) -> String {
-    name.chars()
-        .map(|c| match c {
-            '+' => "_plus_".to_string(),
-            '-' => "_minus_".to_string(),
-            '*' => "_mul_".to_string(),
-            '/' => "_div_".to_string(),
-            '%' => "_mod_".to_string(),
-            '~' => "_tilde_".to_string(),
-            '<' => "_lt_".to_string(),
-            '>' => "_gt_".to_string(),
-            '=' => "_eq_".to_string(),
-            '!' => "_excl_".to_string(),
-            '[' => "_lbr_".to_string(),
-            ']' => "_rbr_".to_string(),
-            '&' => "_amp_".to_string(),
-            '|' => "_pipe_".to_string(),
-            '^' => "_caret_".to_string(),
-            c if c.is_ascii_alphanumeric() || c == '_' => c.to_string(),
-            _ => format!("_x{:02x}_", c as u32),
-        })
-        .collect()
-}
-
 /// Brent's test for a chain whose next link depends only on the current one (a
 /// chain of bounds, of representations): `repeats` is given each link in turn and
 /// says `true` only once the chain has come back to a link it passed, which a
@@ -180,6 +156,17 @@ pub fn generative_constructor(ctx: &Context, fid: usize) -> bool {
     }
 }
 
+/// The name that the front end of the VM gives the unnamed extension `e`: how many
+/// extensions it adds to the library before, the named ones first (`_buildOutlineNodes` of
+/// its `SourceLibraryBuilder`).
+fn unnamed_extension(ctx: &Context, e: dartforge_elements::model::ExtensionId) -> String {
+    let library = ctx.program.extension(e).library;
+    let before = (ctx.program.extensions.iter().enumerate())
+        .filter(|(i, x)| x.library == library && (x.name.is_some() || *i < e.0 as usize))
+        .count();
+    format!("_extension#{before}")
+}
+
 /// The owner of a member in the symbol: the class, the extension (`ext:<name>`) or
 /// empty for the top level.
 fn owner_in_symbol(
@@ -196,7 +183,7 @@ fn owner_in_symbol(
         let x = ctx.program.extension(e);
         return match x.name {
             Some(n) => format!("ext:{}", ctx.symbol_name(n)),
-            None => format!("ext:@{}", x.decl.decl.0),
+            None => format!("ext:{}", unnamed_extension(ctx, e)),
         };
     }
     String::new()
@@ -206,11 +193,13 @@ fn owner_in_symbol(
 /// §7.4): `df.<library>.<owner>.<member>`, derived from the **path** of the
 /// declaration — never from internal indices of the front end —, with each part
 /// escaped (`context::escape_str`). The member is the name; a setter ends with
-/// `=`; a constructor is `new` or `new:<name>`. The `main` of the entry
+/// `=`; a constructor is `new` or `new:<name>`, and that of an extension type, which the
+/// official compilers make a function, is `:<name>`. The `main` of the entry
 /// library is `dart_main`. Inserting or reordering declarations does not change the
-/// symbol of any other: it is the key of the per-library object cache and of
-/// reload (hot reload R1). In a session that gets edits, a signature that the function did
-/// not have at first adds a number to it ([`reload_functions`]).
+/// symbol of any other, except those of an unnamed extension: it is the key of the
+/// per-library object cache and of reload (hot reload R1). In a session that gets edits, a
+/// signature that the function did not have at first adds a number to it
+/// ([`reload_functions`]).
 pub fn symbol_of(ctx: &Context, fid: usize) -> String {
     if ctx.entry_main == Some(fid) {
         return "dart_main".to_string();
@@ -250,7 +239,9 @@ fn path_symbol(
     let name_str = ctx.symbol_name(f.name);
     let member = match f.kind {
         FunctionKind::Constructor | FunctionKind::SyntheticConstructor => {
-            if name_str.is_empty() {
+            if class.is_some_and(|c| ctx.is_extension_type(c)) {
+                format!(":{name_str}")
+            } else if name_str.is_empty() {
                 "new".to_string()
             } else {
                 format!("new:{name_str}")
@@ -885,6 +876,8 @@ fn lower_function_application(
             FunctionKind::Constructor | FunctionKind::SyntheticConstructor
         )
         && let Some(class) = element.class
+        // That of an extension type has no `new`: its symbol gives the name.
+        && !ctx.is_extension_type(class)
     {
         let class = ctx.symbol_name(ctx.program.class(class).name);
         let member = ctx.symbol_name(element.name);

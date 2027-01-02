@@ -685,8 +685,63 @@ mod tests {
             ("df.a$2edart..f$inner$24", "f.inner"),
             ("df.a$2edart..a$24", "a$"),
             ("df.a$2edart.C.newest", "C.newest"),
+            ("df.a$2edart.X.$3a", "X."),
+            (
+                "df.a$2edart.X.$3anamed$clo0$e331902f6",
+                "X.named.<anonymous closure>",
+            ),
+            ("df.a$2edart.ext$3aOn.$2b", "On.+"),
+            (
+                "df.a$2edart.ext$3aOn.new$clo0",
+                "On.new.<anonymous closure>",
+            ),
+            (
+                "df.a$2edart.ext$3a_extension$232.m$f$e331902f6",
+                "_extension#2.m.f",
+            ),
+            ("df.late.a$2edart.C.x", "C.x"),
+            ("df.late.a$2edart.C.x$app1$clo0", "C.x.<anonymous closure>"),
+            ("df.late.a$2edart.C.x$clo0$app1", "C.x.<anonymous closure>"),
+            ("df.a$2edart.M.m$app2", "M.m"),
+            ("df.a$2edart.M.m$app2$f$e331902f6", "M.m.f"),
+            ("df.a$2edart.C.max$max_x", "C.max.max_x"),
+            ("df.a$2edart..f.0s1f", "f"),
+            (
+                "df.a$2edart.C.new$3anamed.0s89abcdef01234567$clo0$e331902f6",
+                "new C.named.<anonymous closure>",
+            ),
         ] {
             assert_eq!(function(symbol).stack_trace_name(), name);
+        }
+        // Every name of a local function is read back as it was written.
+        for name in [
+            "f",
+            "a$b",
+            "$",
+            "$$",
+            "_x",
+            "_x24_",
+            "_x24$",
+            "_x2$",
+            "a_x",
+            "_$x",
+            "x_x24",
+            "async",
+            "async_",
+            "ent",
+            "clo",
+            "clo1",
+            "d1234abcd",
+            "e1234abcg",
+            "_",
+            "__x__",
+            "app1",
+        ] {
+            let symbol = format!(
+                "df.a$2edart..f${}$e331902f6",
+                crate::hir::local_name_part(name)
+            );
+            assert_eq!(function(&symbol).stack_trace_name(), format!("f.{name}"));
         }
     }
 

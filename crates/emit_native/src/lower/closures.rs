@@ -123,7 +123,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let base = format!(
                     "{}${}",
                     self.func.symbol,
-                    super::sanitize_symbol(self.ctx.symbol_name(s))
+                    crate::hir::local_name_part(self.ctx.symbol_name(s))
                 );
                 let mut name = base.clone();
                 let mut k = 1;

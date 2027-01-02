@@ -926,30 +926,27 @@ impl Function {
 /// the Dart qualified one, taken from the stable symbol `df.<library>.<class>.<member>`, with
 /// the parts that the lowering adds replaced as the VM writes them: `$clo<k>` becomes
 /// `.<anonymous closure>`, `$<name>` of a local function becomes `.<name>`, the constructor
-/// `C.new:<name>` becomes `new C.<name>`, a character that no symbol has (`$2b`) is itself
-/// again, and the fingerprints and the body suffixes (`$e…`, `$d…`, `$q…`, `$async`, `$ent`,
-/// `$new`, the repetition `$<k>`) are dropped. `name`: that of a symbol in another form.
+/// `C.new:<name>` becomes `new C.<name>`, that of an extension type (`X.:<name>`) becomes
+/// `X.<name>`, a member of an extension loses the `ext:`, a character that no symbol has
+/// (`$2b`) is itself again, and the fingerprints and the body suffixes (`$e…`, `$d…`, `$q…`,
+/// `$async`, `$ent`, `$new`, `$app<k>` of a copy for another application of a mixin, the
+/// repetition `$<k>`) are dropped, and so is the number of a signature (`.0s…`).
+/// `name`: that of a symbol in another form.
 pub fn function_name(symbol: &str, name: &str) -> String {
     let base = match symbol.strip_prefix("dart_main") {
         Some(rest) => format!("main{rest}"),
-        None => symbol
-            .strip_prefix("df.")
-            .and_then(|rest| rest.split_once('.'))
-            .map(|(_, name)| name.trim_start_matches('.').to_string())
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| name.to_string()),
+        None => path_in_library(symbol).unwrap_or(name).to_string(),
     };
-    let printing = |s: &str, p: char| {
-        s.len() == 9 && s.starts_with(p) && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
-    };
-    // `context::escape_str`: two digits, of a sign of the name of a member. A local function
-    // has none, and `$25` after its name is its repetition.
+    let base = without_signature(&base);
+    // `context::escape_str`: two digits, of a sign of the name of a member or of an unnamed
+    // extension (`_extension#2`). A local function has none, and `$25` after its name is its
+    // repetition.
     let escaped = |p: &str| {
         let digits = p
             .get(..2)
             .filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))?;
         let sign = char::from(u8::from_str_radix(digits, 16).ok()?);
-        "$%&*+-/:<=>[]^|~"
+        "#$%&*+-/:<=>[]^|~"
             .contains(sign)
             .then(|| (sign, p[2..].to_string()))
     };
@@ -962,28 +959,21 @@ pub fn function_name(symbol: &str, name: &str) -> String {
             name.push_str(&rest);
             continue;
         }
-        if p.is_empty()
-            || p == "async"
-            || p == "ent"
-            || p == "new"
-            || printing(p, 'e')
-            || printing(p, 'd')
-            || printing(p, 'q')
-            || p.bytes().all(|b| b.is_ascii_digit())
-        {
+        if p.bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
-        if let Some(k) = p.strip_prefix("clo")
-            && !k.is_empty()
-            && k.bytes().all(|b| b.is_ascii_digit())
-        {
-            local = true;
-            name.push_str(".<anonymous closure>");
-            continue;
+        match added_part(p) {
+            Some(Added::Dropped) => continue,
+            Some(Added::Closure) => name.push_str(".<anonymous closure>"),
+            None => {
+                name.push('.');
+                push_local_name(&mut name, p);
+            }
         }
         local = true;
-        name.push('.');
-        name.push_str(p);
+    }
+    if let Some(member) = name.strip_prefix("ext:") {
+        return member.to_string();
     }
     if let Some((class, member)) = name.split_once('.')
         && let Some(rest) = member.strip_prefix("new")
@@ -991,7 +981,97 @@ pub fn function_name(symbol: &str, name: &str) -> String {
     {
         return format!("new {class}{}", rest.replacen(':', ".", 1));
     }
-    name
+    name.replacen(".:", ".", 1)
+}
+
+/// The part of the stable symbol `symbol` after the library (which comes escaped, without
+/// dots): `<class>.<member>`, or the member alone. That of the getter of a `late` field is
+/// the path of the field.
+pub(crate) fn path_in_library(symbol: &str) -> Option<&str> {
+    let rest = symbol.strip_prefix("df.")?;
+    let (_, name) = rest.strip_prefix("late.").unwrap_or(rest).split_once('.')?;
+    Some(name.trim_start_matches('.')).filter(|n| !n.is_empty())
+}
+
+/// `path` without the number that `lower/reload_functions.rs` adds to a function with another
+/// signature than at first (`.0s<digits>`).
+fn without_signature(path: &str) -> String {
+    let Some((member, rest)) = path.split_once(".0s") else {
+        return path.to_string();
+    };
+    let parts = rest.trim_start_matches(|c: char| c.is_ascii_hexdigit());
+    format!("{member}{parts}")
+}
+
+/// A part that the lowering adds to a symbol after the name of a member.
+enum Added {
+    /// `clo<k>`: an anonymous closure.
+    Closure,
+    /// The fingerprints and the body suffixes, which no name shows.
+    Dropped,
+}
+
+/// `p` is `word` and a number.
+fn numbered(p: &str, word: &str) -> bool {
+    p.strip_prefix(word)
+        .is_some_and(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The part `p` of a symbol, between two `$`, if the lowering added it.
+fn added_part(p: &str) -> Option<Added> {
+    let fingerprint = p.len() == 9
+        && p.starts_with(['d', 'e', 'q'])
+        && p[1..].bytes().all(|b| b.is_ascii_hexdigit());
+    if numbered(p, "clo") {
+        return Some(Added::Closure);
+    }
+    (fingerprint || numbered(p, "app") || matches!(p, "" | "async" | "ent" | "new"))
+        .then_some(Added::Dropped)
+}
+
+/// The part of a symbol (`$<name>`) that names the local function `name`. `$` separates the
+/// parts, so it becomes `_x24_`; for every name to be read back as it was written
+/// ([`function_name`]), the `_` of what would be read as one of these (`_x24_`, `_x24$`) is
+/// escaped too, and so is the first character of a name that looks like a part the lowering
+/// adds (`async`, `clo1`).
+pub(crate) fn local_name_part(name: &str) -> String {
+    let reads_as_escape = |rest: &str| {
+        let Some([a, b, end]) = (rest.strip_prefix('x')).and_then(|r| r.as_bytes().first_chunk())
+        else {
+            return false;
+        };
+        a.is_ascii_hexdigit() && b.is_ascii_hexdigit() && matches!(end, b'_' | b'$')
+    };
+    let mut part = String::with_capacity(name.len());
+    for (i, c) in name.char_indices() {
+        if c == '$'
+            || (c == '_' && reads_as_escape(&name[i + 1..]))
+            || (i == 0 && added_part(name).is_some())
+        {
+            part.push_str(&format!("_x{:02x}_", c as u32));
+        } else {
+            part.push(c);
+        }
+    }
+    part
+}
+
+/// Adds to `out` the name that [`local_name_part`] wrote as `part`.
+fn push_local_name(out: &mut String, part: &str) {
+    let mut rest = part;
+    while let Some(i) = rest.find("_x") {
+        out.push_str(&rest[..i]);
+        let code = (rest.get(i + 2..i + 4))
+            .filter(|_| rest[i + 2..].get(2..).is_some_and(|r| r.starts_with('_')))
+            .and_then(|digits| u8::from_str_radix(digits, 16).ok());
+        let (text, length) = match code {
+            Some(code) => (char::from(code), 5),
+            None => ('_', 1),
+        };
+        out.push(text);
+        rest = &rest[i + length..];
+    }
+    out.push_str(rest);
 }
 
 /// A function copied by HIR inlining.
