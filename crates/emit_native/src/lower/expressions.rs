@@ -955,6 +955,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     Some(Resolved::Element(el)) => {
                         return self.read_element(el, span);
                     }
+                    Some(Resolved::Dynamic) if let Some(this) = self.this_param.clone() => {
+                        return self.read_member_of_this(this, sym, expr_id, span);
+                    }
                     // Not what the library calls `T`, a class for one.
                     Some(Resolved::TypeParameter(_))
                         if let Some(r) = self.type_variable_recipe(sym) =>
@@ -997,25 +1000,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     && let Some(t) = self.this_param.clone()
                 {
                     return t;
-                }
-                // `$1` without a receiver, in the body of an extension on a record;
-                // also a named field of the record of the `on` (`sqlPrefix` in the
-                // extension on `({String? sqlPrefix, bool isNullable})` of
-                // drift): the implicit `this` reads the field (inference leaves
-                // the identifier as `dynamic`).
-                let on_field = self.this_extension.is_some_and(|(_, on)| {
-                    matches!(self.ctx.table.get(self.ctx.erase(on)),
-                        dartforge_types::table::Type::Record { named, .. } if named.iter().any(|(n, _)| *n == sym))
-                });
-                if (on_field || self.ctx.symbol_name(sym).starts_with('$'))
-                    && let Some(t) = self.this_param.clone()
-                    && let Some(op) = {
-                        let name_str = self.ctx.symbol_name(sym).to_string();
-                        let mut pat = |s: &mut Self| s.throw_nsm(&name_str);
-                        self.read_record_field(t, self.ctx.symbol_name(sym), &mut pat)
-                    }
-                {
-                    return op;
                 }
                 // `x` in the body of a constructor with `this.x`: inference
                 // resolves it as a parameter, but the initializing parameter is not
@@ -2181,6 +2165,25 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             prop_name,
             &[],
         )
+    }
+
+    /// `name` for `this.name`, a member that only the object has (`Resolved::Dynamic`): in an
+    /// extension on a function, a record (`$1`, or a named field) or `dynamic`.
+    fn read_member_of_this(
+        &mut self,
+        this: Operand,
+        name: dartforge_intern::SymbolId,
+        expr_id: ExprId,
+        span: dartforge_diagnostics::Span,
+    ) -> Operand {
+        let name = self.ctx.symbol_name(name).to_string();
+        let object = this.clone();
+        let mut member =
+            |s: &mut Self| s.property_by_selector(object.clone(), &name, expr_id, span);
+        match self.read_record_field(this, &name, &mut member) {
+            Some(field) => field,
+            None => member(self),
+        }
     }
 
     /// An implicit member (`x` = `this.x`) that belongs to the SDK (the extension on an

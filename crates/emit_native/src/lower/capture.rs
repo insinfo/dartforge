@@ -1057,6 +1057,8 @@ fn needs_receiver(
             },
             Some(Resolved::ExtensionMember { member, .. }) => of_instance(*member),
             Some(Resolved::TypeParameter(p)) => class_params.contains(p),
+            // `this.name`, in an extension on a function, a record or `dynamic`.
+            Some(Resolved::Dynamic) => true,
             _ => false,
         },
         ExprKind::Call { .. }

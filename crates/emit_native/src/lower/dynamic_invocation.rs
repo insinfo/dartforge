@@ -272,16 +272,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// The static type of `e` (an expression read as a value) is `dynamic`.
     /// With the extension types kept: the members of one are static even when
-    /// its representation is `dynamic`. `this`, `super` and the receiver of a
-    /// cascade section never are (the cascade's own target is checked).
+    /// its representation is `dynamic`. `this` is in an extension on `dynamic`; `super`
+    /// and the receiver of a cascade section never are (the cascade's own target is
+    /// checked).
     fn is_dynamic(&self, ast: &ast::Ast, e: ExprId) -> bool {
         use dartforge_elements::model::Element;
         use dartforge_types::resolved::Resolved;
-        if matches!(
-            ast.expr(e).kind,
-            ExprKind::This | ExprKind::Super | ExprKind::CascadeTarget
-        ) {
-            return false;
+        match ast.expr(e).kind {
+            ExprKind::This => return self.dynamic_this(),
+            ExprKind::Super | ExprKind::CascadeTarget => return false,
+            _ => {}
         }
         // An import prefix or a type named as the target of a static member is
         // not a value (inference gives it no type).
@@ -303,6 +303,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.ctx
             .get_type_raw(self.unit_id, e)
             .is_some_and(|t| self.dynamic_type(t))
+    }
+
+    /// The `this` here is the one of an extension on `dynamic`.
+    pub(super) fn dynamic_this(&self) -> bool {
+        (self.implicit_receiver()).is_some_and(|t| self.dynamic_type(t))
+    }
+
+    /// `e` is a name that means a member of a `dynamic` `this`.
+    fn member_of_dynamic_this(&self, e: ExprId) -> bool {
+        use dartforge_types::resolved::Resolved;
+        let resolved = self.ctx.get_resolved(self.unit_id, e);
+        matches!(resolved, Some(Resolved::Dynamic)) && self.dynamic_this()
     }
 
     /// `dynamic`, or a type variable whose bound is (`S extends dynamic`: its
@@ -328,10 +340,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
-    /// `t.x` or `t[i]` with a `dynamic` `t` (the target of an assignment or
-    /// of `++`).
+    /// `t.x` or `t[i]` with a `dynamic` `t`, also the `this` that `x` does not write (the
+    /// target of an assignment or of `++`).
     fn dynamic_place(&self, ast: &ast::Ast, e: ExprId) -> bool {
         match &ast.expr(e).kind {
+            ExprKind::Identifier(_) => self.member_of_dynamic_this(e),
             ExprKind::Property { target, .. } | ExprKind::Index { target, .. } => {
                 self.is_dynamic(ast, *target)
             }
@@ -350,6 +363,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 target, name: n, ..
             } => (self.is_dynamic(ast, *target) && !matches!(name(n), "hashCode" | "runtimeType"))
                 .then_some("member of a dynamic receiver"),
+            ExprKind::Identifier(n) => (self.member_of_dynamic_this(expr)
+                && !matches!(name(n), "hashCode" | "runtimeType"))
+            .then_some("member of a dynamic receiver"),
             ExprKind::Index { target, .. } => self
                 .is_dynamic(ast, *target)
                 .then_some("index of a dynamic receiver"),
@@ -359,6 +375,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     name: n,
                     ..
                 } => (self.is_dynamic(ast, *receiver)
+                    && !(name(n) == "toString" && arguments.args.is_empty()))
+                .then_some("method of a dynamic receiver"),
+                ExprKind::Identifier(n) => (self.member_of_dynamic_this(*target)
                     && !(name(n) == "toString" && arguments.args.is_empty()))
                 .then_some("method of a dynamic receiver"),
                 _ => None,

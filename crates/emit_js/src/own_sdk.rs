@@ -130,7 +130,7 @@ fn private_invocation_keys(ctx: &Ctx) -> HashMap<LibraryId, HashSet<String>> {
             continue;
         }
         for (i, expr) in unit.ast.exprs.iter().enumerate() {
-            if let ExprKind::Property { name, .. } = &expr.kind
+            if let ExprKind::Property { name, .. } | ExprKind::Identifier(name) = &expr.kind
                 && matches!(body.get_resolved(ExprId(i as u32)), Some(Resolved::Dynamic))
                 && ctx.name(name.sym).starts_with('_')
             {

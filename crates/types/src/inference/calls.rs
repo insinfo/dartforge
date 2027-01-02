@@ -2713,23 +2713,7 @@ pub(crate) fn the_call(
                         r
                     };
                     if m.method {
-                        // Numeric refinement of `remainder`/`clamp`.
-                        if let Some(sym) = [inf.sym.remainder, inf.sym.clamp]
-                            .into_iter()
-                            .flatten()
-                            .find(|s| *s == name.sym)
-                        {
-                            let types: Vec<TypeId> = args
-                                .args
-                                .iter()
-                                .map(|x| {
-                                    inf.body_types.units[cx.unit.0 as usize]
-                                        .get_type(x.value)
-                                        .unwrap_or(inf.core.dynamic_)
-                                })
-                                .collect();
-                            r = expr::refine_numeric(inf, r_ty, &m, sym, &types, r);
-                        }
+                        r = refine_number_method(inf, cx, r_ty, &m, name.sym, args, r);
                     }
                     (r, short_circuit)
                 }
@@ -2746,28 +2730,10 @@ pub(crate) fn the_call(
                 }
                 Search::Dynamic => {
                     resolver(inf, cx, target, Resolved::Dynamic);
-                    // `Object` methods keep their type even on `dynamic`, when the
-                    // arguments match them (`_resolveReceiverDynamicBounded`, 3.6.2
-                    // `method_invocation_resolver.dart`: as many arguments as
-                    // parameters, none named); `n.noSuchMethod()` is a dynamic call.
                     let o = inf.core.object;
-                    let matches_arguments =
-                        |inf: &BodyInferrer<'_>, t: TypeId| match inf.table.get(t) {
-                            Type::Function {
-                                positional,
-                                optional,
-                                named,
-                                ..
-                            } => {
-                                args.args.iter().all(|a| a.name.is_none())
-                                    && args.args.len()
-                                        == positional.len() + optional.len() + named.len()
-                            }
-                            _ => false,
-                        };
                     if let Some(m) = inf.interface_member(o, name.sym, false)
                         && m.method
-                        && matches_arguments(inf, m.ty)
+                        && object_method_takes(inf, m.ty, args)
                     {
                         record_type(inf, cx, target, m.ty);
                         {
@@ -2899,7 +2865,20 @@ pub(crate) fn the_call(
             // The invocation belongs to the callee's null-shorting chain
             // (`a?.f(x)()`, `a?.l[0]()`: a `FunctionExpressionInvocation` is a
             // `NullShortableExpression`); a parenthesized callee closes its own.
-            let (t, short_circuit) = expr::infer_at(inf, cx, target, u, true);
+            let (mut t, short_circuit) = expr::infer_at(inf, cx, target, u, true);
+            // `toString(x: 1)` on a `dynamic` `this`, as `this.toString(x: 1)`.
+            if inf.table.for_compile
+                && matches!(a.expr(target).kind, ExprKind::Identifier(_))
+                && matches!(
+                    inf.body_types.units[cx.unit.0 as usize].get_resolved(target),
+                    Some(Resolved::Dynamic)
+                )
+                && cx.this_type.is_some_and(|this| inf.is_dynamic(this))
+                && !object_method_takes(inf, t, args)
+            {
+                t = inf.core.dynamic_;
+                record_type(inf, cx, target, t);
+            }
             if let Some((x, ext_args)) = cx.overlays.get(&target).cloned() {
                 if let Some(call) = inf.sym.call {
                     if let Some(m) = inf.explicit_extension_member(x, &ext_args, call, false) {
@@ -2981,11 +2960,66 @@ pub(crate) fn the_call(
             } else {
                 define_target(inf, None, span);
             }
-            let (r, _) = invoke_value(inf, cx, (e, span), t, args, ctx, explicit);
+            let (mut r, _) = invoke_value(inf, cx, (e, span), t, args, ctx, explicit);
             inf.inference_entity = None;
             inf.arity_target = None;
+            // `clamp(a, b)` in an extension on a number is `this.clamp(a, b)` in the CFE. The
+            // analyzer refines only the type of a call with its receiver.
+            if inf.table.for_compile
+                && let ExprKind::Identifier(n) = &a.expr(target).kind
+                && [inf.sym.remainder, inf.sym.clamp].contains(&Some(n.sym))
+                && let Some(this) = cx.this_type.filter(|_| !cx.the_static)
+                && matches!(
+                    inf.body_types.units[cx.unit.0 as usize].get_resolved(target),
+                    Some(Resolved::Member { .. })
+                )
+                && let Search::Finding(m) = inf.lookup_member(cx.lib, this, n.sym, false)
+            {
+                r = refine_number_method(inf, cx, this, &m, n.sym, args, r);
+            }
             (r, short_circuit)
         }
+    }
+}
+
+/// The result of the call `name(args)` of the member `m` of a receiver of type `recv`: `r`, or
+/// what the types of the arguments of `remainder` and `clamp` of a number give.
+fn refine_number_method(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    recv: TypeId,
+    m: &InterfaceMember,
+    name: dartforge_intern::SymbolId,
+    args: &ast::Arguments,
+    r: TypeId,
+) -> TypeId {
+    if ![inf.sym.remainder, inf.sym.clamp].contains(&Some(name)) {
+        return r;
+    }
+    let of = |x: &ast::Argument| {
+        inf.body_types.units[cx.unit.0 as usize]
+            .get_type(x.value)
+            .unwrap_or(inf.core.dynamic_)
+    };
+    let types: Vec<TypeId> = args.args.iter().map(of).collect();
+    expr::refine_numeric(inf, recv, m, name, &types, r)
+}
+
+/// A method of `Object`, of type `t`, keeps its type in a call with `args` on a `dynamic`
+/// receiver (`_resolveReceiverDynamicBounded`, 3.6.2 `method_invocation_resolver.dart`): there are
+/// as many arguments as parameters, none named. `n.noSuchMethod()` is a dynamic call.
+fn object_method_takes(inf: &BodyInferrer<'_>, t: TypeId, args: &ast::Arguments) -> bool {
+    match inf.table.get(t) {
+        Type::Function {
+            positional,
+            optional,
+            named,
+            ..
+        } => {
+            args.args.iter().all(|a| a.name.is_none())
+                && args.args.len() == positional.len() + optional.len() + named.len()
+        }
+        _ => false,
     }
 }
 

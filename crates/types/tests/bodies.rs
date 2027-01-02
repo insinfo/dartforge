@@ -534,6 +534,34 @@ void main() {}
     assert_refused_lines(source, &sdk);
 }
 
+/// A name in an extension on a type variable is a member of `this`, also in a call: one that
+/// two extensions give, and neither is more specific, is refused (FE165). The lines are those
+/// that the front end of the VM refuses.
+#[test]
+fn a_name_that_two_extensions_give_to_a_type_variable() {
+    let Some((_, sdk)) = get_real_sdk() else {
+        return;
+    };
+    let source = r#"
+class A { int own(int x) => x; }
+extension X on A { int add(int x) => 1; int get g => 1; set s(int v) {} int only() => 1; }
+extension Y on A { int add(int x) => 2; int get g => 2; set s(int v) {} int own(int x) => 2; }
+extension E<T extends A> on T {
+  int a() => own(1) + only();
+  int b() => add(1); // refused
+  int c() => this.add(1); // refused
+  int d() => g; // refused
+  void e() { s = 1; } // refused
+}
+extension F on A {
+  int a() => own(1) + only();
+  int b() => add(1); // refused
+}
+void main() {}
+"#;
+    assert_refused_lines(source, &sdk);
+}
+
 /// `super` has the member that the front end of the compilers makes in the superclass where
 /// the word `covariant` of an interface lets a parameter take more than the inherited one
 /// (FE166): not under an abstract declaration, a member of the program, or one that was

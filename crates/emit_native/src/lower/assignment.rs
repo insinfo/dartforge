@@ -625,6 +625,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         v
     }
 
+    /// `recv.name = v` through the dynamic class. Even a nonexistent setter goes through the
+    /// selector: the runtime produces the `NoSuchMethodError`.
+    fn assign_by_selector(
+        &mut self,
+        ast: &ast::Ast,
+        recv: Operand,
+        name: &str,
+        op: ast::AssignOp,
+        value: Rhs,
+    ) -> Operand {
+        use super::sdk_source::AccessKind;
+        let cur = matches!(op, ast::AssignOp::Compound(_))
+            .then(|| self.call_by_name(recv.clone(), AccessKind::Read, name, &[]));
+        let v = self.combine(ast, op, cur, value);
+        self.call_by_name(recv, AccessKind::Write, name, &[(None, v.clone())]);
+        v
+    }
+
     fn lower_assignment_inner(
         &mut self,
         ast: &ast::Ast,
@@ -712,6 +730,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     Some(Resolved::Element(Element::Function(f))) => {
                         let scope = self.ctx.program.lookup_in_unit(self.unit_id, sym);
                         self.assign_top_level_accessor(f, sym, ast, op, value, span, scope)
+                    }
+                    // `this.x = v` with a setter that only the object has.
+                    Some(Resolved::Dynamic) if let Some(this) = self.this_param.clone() => {
+                        let n = self.ctx.symbol_name(sym).to_string();
+                        self.assign_by_selector(ast, this, &n, op, value)
                     }
                     _ if self.lookup_local(sym).is_some_and(|l| l.ty.is_vector()) => {
                         // Unboxed SIMD local (`simd.rs`): the value comes as a vector.
@@ -911,26 +934,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let Some((_, member)) = self.user_member(target, *recv, name.sym, true) else {
                     let n = self.ctx.symbol_name(name.sym).to_string();
                     if self.dynamic_receiver(*recv) || self.never_receiver(*recv) {
-                        // Even a nonexistent setter goes through the selector: the
-                        // runtime produces the `NoSuchMethodError`. The RHS is
-                        // evaluated after the receiver, as in Dart.
+                        // The RHS is evaluated after the receiver, as in Dart.
                         let recv_op = self.lower_expr(ast, *recv);
-                        let cur = composite.then(|| {
-                            self.call_by_name(
-                                recv_op.clone(),
-                                super::sdk_source::AccessKind::Read,
-                                &n,
-                                &[],
-                            )
-                        });
-                        let v = self.combine(ast, op, cur, value);
-                        self.call_by_name(
-                            recv_op,
-                            super::sdk_source::AccessKind::Write,
-                            &n,
-                            &[(None, v.clone())],
-                        );
-                        return v;
+                        return self.assign_by_selector(ast, recv_op, &n, op, value);
                     }
                     return self.unsupported(&format!("assignment to `{n}`"), span);
                 };

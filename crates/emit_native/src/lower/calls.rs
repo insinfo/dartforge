@@ -198,6 +198,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     expr.span,
                 );
             }
+            if let Some(Resolved::Dynamic) = resolved
+                && let Some(this) = self.this_param.clone()
+            {
+                return self.call_member_of_this(ast, this, id.sym, arguments);
+            }
             // An SDK method called without a receiver (in the body of an extension
             // on an SDK type): through the selector, with `this`.
             if let Some(Resolved::Member {
@@ -1244,6 +1249,35 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return self.call_function_value(recv_op, evaluated);
         }
         self.method_by_selector_evaluated(m_name, recv_op, arguments, evaluated)
+    }
+
+    /// `name(args)` for `this.name(args)`, a member that only the object has
+    /// (`Resolved::Dynamic`): in an extension on a function, a record or `dynamic`.
+    fn call_member_of_this(
+        &mut self,
+        ast: &ast::Ast,
+        this: Operand,
+        name: dartforge_intern::SymbolId,
+        arguments: &ast::Arguments,
+    ) -> Operand {
+        let name = self.ctx.symbol_name(name).to_string();
+        let evaluated = self.evaluate_args(ast, &arguments.args);
+        let dynamic = self.dynamic_this();
+        let object = this.clone();
+        let mut member = |s: &mut Self| {
+            let object = object.clone();
+            match name.as_str() {
+                "call" if dynamic => s.call_member_named_call(object, arguments, &evaluated),
+                "call" => s.call_function_value(object, &evaluated),
+                _ => s.method_by_selector_evaluated(&name, object, arguments, &evaluated),
+            }
+        };
+        let field = dartforge_frontend::ast::record_position(&name).is_some()
+            || !self.shapes_with_field(&name).is_empty();
+        if field {
+            return self.call_record_field(this, &name, &evaluated, &mut member);
+        }
+        member(self)
     }
 
     /// `d.call(…)` with `d` dynamic: a closure is called; any other object is asked

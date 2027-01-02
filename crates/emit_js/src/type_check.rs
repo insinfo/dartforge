@@ -344,8 +344,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             .map(|r| shared_key(self.ctx, r))
             .unwrap_or_else(|| "unresolved".to_string());
         // Name without a declaration (`dynamic`/`Never` as a value, undefined
-        // name): neither side has an element.
-        if emitter == shared || (emitter == "unknown" && shared == "unresolved") {
+        // name, a member that only the object has): neither side has an element.
+        if emitter == shared
+            || (emitter == "unknown" && matches!(shared.as_str(), "unresolved" | "dynamic"))
+        {
             return;
         }
         let category = format!("{} × {}", key_kind(&emitter), key_kind(&shared));

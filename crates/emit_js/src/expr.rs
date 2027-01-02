@@ -484,16 +484,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 // extension: the emitter dispatches on `$this` (getter or
                 // setter) and finds the same extension.
                 if self.extension_this.is_some() {
-                    return Some(IdentTarget::ExtThisMember(Member {
-                        class: self.ctx.object.unwrap_or(ClassId(0)),
-                        kind: MemberKind::Field(dartforge_elements::model::VariableId(0)),
-                        subst: HashMap::default(),
-                    }));
+                    return Some(self.member_of_extension_this());
                 }
                 // Another extension applicable to the class's `this`: the
                 // emitter dispatches on the `this` receiver and finds the same
                 // extension.
                 (self.class.is_some() && !self.is_static).then_some(IdentTarget::ThisExt)
+            }
+            // A member that only the object has, as `$this.name`: the `call` of a
+            // function, the field of a record or what goes through `dynamic`.
+            Resolved::Dynamic if self.extension_this.is_some() => {
+                Some(self.member_of_extension_this())
             }
             Resolved::Member {
                 via_super: true, ..
@@ -502,6 +503,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             | Resolved::Constructor(_)
             | Resolved::ForwardedConstructor { .. } => None,
         }
+    }
+
+    /// A member of the `$this` of an extension without a declaration in a class: the
+    /// emission of the access finds it, by its name.
+    fn member_of_extension_this(&self) -> IdentTarget {
+        IdentTarget::ExtThisMember(Member {
+            class: self.ctx.object.unwrap_or(ClassId(0)),
+            kind: MemberKind::Field(dartforge_elements::model::VariableId(0)),
+            subst: HashMap::default(),
+        })
     }
 
     /// `Ty` of a `TypeTable` type parameter in scope in this emission (of the
@@ -4350,17 +4361,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             return (self.dynamic_property(recv, name, None), Ty::Dynamic);
         }
         let Some(m) = member else {
-            // A record's own field wins over an extension's getter.
-            let record_field = match &recv_nn {
-                Ty::Record { pos, named, .. } => {
-                    dartforge_frontend::ast::record_position(name).is_some_and(|i| i <= pos.len())
-                        || named.iter().any(|(n, _)| n == name)
-                }
-                _ => false,
-            };
             // Extension? The `call` of one is only what the inference chose.
-            if !record_field
-                && name != "call"
+            if name != "call"
                 && let Some(r) = self.try_extension_get(recv, recv_ty, name)
             {
                 return r;
@@ -4734,9 +4736,24 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             self.match_type(&on, recv_ty, &params, &mut subst);
             return Some((forced, fid, subst));
         }
-        // A type variable bounded by `dynamic` is a dynamic receiver: no
-        // extension applies.
-        if matches!(recv_ty, Ty::Param { .. }) && self.ctx.resolve_param_bound(recv_ty).is_dynamic()
+        let resolved;
+        let bound = if matches!(recv_ty, Ty::Param { .. }) {
+            resolved = self.ctx.resolve_param_bound(recv_ty);
+            // A type variable bounded by `dynamic` is a dynamic receiver: no
+            // extension applies.
+            if resolved.is_dynamic() {
+                return None;
+            }
+            &resolved
+        } else {
+            recv_ty
+        };
+        // A record's own field wins over an extension's getter or method, also through
+        // the bound of a type variable.
+        if !setter
+            && let Ty::Record { pos, named, .. } = bound
+            && (dartforge_frontend::ast::record_position(name).is_some_and(|i| i <= pos.len())
+                || named.iter().any(|(n, _)| n == name))
         {
             return None;
         }
@@ -8028,6 +8045,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     tgt @ (IdentTarget::ExtThisMember(_)
                     | IdentTarget::ExtMember(..)
                     | IdentTarget::ExtStatic(..)) => {
+                        // A setter that only the object has, if it does.
+                        if let Some(Resolved::Dynamic) = self.common_resolution(target) {
+                            let this = Js::prim("$this");
+                            let js = self.dynamic_property(&this, &name, Some(v));
+                            return (js, vty.clone());
+                        }
                         let t = self.extension_this.clone().unwrap_or(Ty::Dynamic);
                         // A static setter of the extension itself.
                         if let IdentTarget::ExtStatic(ext, _) = tgt {

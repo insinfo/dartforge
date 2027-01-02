@@ -844,6 +844,32 @@ pub(crate) fn undefined_name_without_this(inf: &mut BodyInferrer<'_>, cx: &Body,
     inf.warning(msg, n.span);
 }
 
+/// `name`, read on `recv`, is the `call` of a function: `recv` is a function type, `Function`
+/// or a type variable with such a bound.
+fn is_call_of_function(inf: &BodyInferrer<'_>, recv: TypeId, name: SymbolId) -> bool {
+    let function = || {
+        let bound = inf.resolve_to_bound(recv);
+        matches!(
+            inf.table.get(bound),
+            Type::Function {
+                nullable: false,
+                ..
+            }
+        )
+    };
+    Some(name) == inf.sym.call && (inf.has_call_of_function(recv) || function())
+}
+
+/// The type of `name` read on a `dynamic` receiver: `Object`'s `hashCode`, `runtimeType`,
+/// `toString`… keep theirs.
+fn member_type_on_dynamic(inf: &mut BodyInferrer<'_>, name: SymbolId) -> TypeId {
+    let o = inf.core.object;
+    match inf.interface_member(o, name, false) {
+        Some(m) => m.ty,
+        None => inf.core.dynamic_,
+    }
+}
+
 /// The invocation `the_name(args)` without a target (`MethodInvocationResolver._resolveReceiverNull`,
 /// `an611:src/dart/resolver/method_invocation_resolver.dart:559-657`) when the
 /// lexical lookup finds no getter: without `this`, `UNDEFINED_FUNCTION`; with
@@ -912,6 +938,20 @@ pub(crate) fn undefined_targetless_invocation(
         return false;
     }
     inf.extension_ambiguity = None;
+    // What `this` has is called as in `this.the_name(args)`, whatever its type is: also the
+    // bound of a type variable, a function, a record or `dynamic`.
+    if cx.this_type.is_some() && !cx.the_static {
+        match inf.lookup_member(cx.lib, this, n.sym, false) {
+            // Ambiguous extensions (`_resolveReceiverNull` → `TypePropertyResolver`):
+            // only the ambiguity, at the name.
+            Search::Dynamic if inf.extension_ambiguity.is_some() => {
+                inf.report_extension_ambiguity(n.span);
+                return true;
+            }
+            Search::Finding(_) | Search::Dynamic | Search::NeverType => return false,
+            Search::Missing => {}
+        }
+    }
     match lookup_through_this(inf, cx, this, n.sym, false) {
         // Ambiguous extensions (`_resolveReceiverNull` → `TypePropertyResolver`):
         // only the ambiguity, at the name.
@@ -1626,6 +1666,11 @@ fn identifier(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, n: ast::Name
                     _ => inf.core.dynamic_,
                 };
             }
+            // The `call` of a function is the function, with the type of `this`.
+            if inf.table.for_compile && is_call_of_function(inf, this, n.sym) {
+                resolver(inf, cx, e, Resolved::Dynamic);
+                return this;
+            }
             match inf.lookup_member(cx.lib, this, n.sym, false) {
                 Search::Finding(m) => {
                     resolve_member(inf, cx, e, &m);
@@ -1640,8 +1685,17 @@ fn identifier(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, n: ast::Name
                     undefined_name_without_this(inf, cx, n);
                     inf.table.invalid(inf.core.dynamic_)
                 }
-                Search::Dynamic => inf.core.dynamic_,
-                Search::NeverType => inf.core.never,
+                // A member that only the object has: the name is `this.name`, through
+                // `dynamic`.
+                Search::Dynamic | Search::NeverType => {
+                    if inf.table.for_compile {
+                        resolver(inf, cx, e, Resolved::Dynamic);
+                    }
+                    match inf.table.get(this) {
+                        Type::Never => inf.core.never,
+                        _ => member_type_on_dynamic(inf, n.sym),
+                    }
+                }
                 Search::Missing => {
                     undefined_read_name(inf, cx, n, Lexical::Nothing);
                     inf.table.invalid(inf.core.dynamic_)
@@ -4397,12 +4451,7 @@ fn property(
         }
         Search::Dynamic => {
             resolver(inf, cx, e, Resolved::Dynamic);
-            // `Object`'s `hashCode`, `runtimeType`, `toString`… also apply on `dynamic`.
-            let o = inf.core.object;
-            match inf.interface_member(o, name.sym, false) {
-                Some(m) => m.ty,
-                None => inf.core.dynamic_,
-            }
+            member_type_on_dynamic(inf, name.sym)
         }
         // A `Never` receiver (analyzer 3.6.2): in the form `id.x`
         // (`PrefixedIdentifier`) the result is `Never`; in the others
@@ -7067,7 +7116,13 @@ pub(crate) fn name_write_type(
                     undefined_name_without_this(inf, cx, n);
                     inf.core.dynamic_
                 }
-                _ => inf.core.dynamic_,
+                // `this.name = value`, through `dynamic`, as in the read.
+                Search::Dynamic | Search::NeverType => {
+                    if inf.table.for_compile {
+                        resolver(inf, cx, tgt, Resolved::Dynamic);
+                    }
+                    inf.core.dynamic_
+                }
             }
         }
         NameRef::ConstantEnum(v) => inf.variable_type(v),
