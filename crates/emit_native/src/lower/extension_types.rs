@@ -635,8 +635,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let MemberRef::Function(f) = m else {
             return None;
         };
-        let getter = self.ctx.program.functions[f.0 as usize].kind
-            == dartforge_elements::model::FunctionKind::Getter;
+        use dartforge_elements::model::FunctionKind;
+        let getter = matches!(
+            self.ctx.program.functions[f.0 as usize].kind,
+            FunctionKind::Getter | FunctionKind::ImplicitAccessor
+        );
         (!getter && !self.is_representation(m)).then_some(f.0 as usize)
     }
 

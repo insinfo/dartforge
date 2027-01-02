@@ -283,10 +283,10 @@ pub fn variable_type(ctx: &Context, vid: VariableId) -> TypeId {
         .unwrap_or(ctx.core.dynamic_)
 }
 
-/// An `external` variable of the program that nothing implements: not an
-/// FFI field (of a `Struct`/`Union`, or `@Native`), not interop. As in the
-/// VM, its accessors throw `NoSuchMethodError` (`external_fields`).
-pub fn external_without_implementation(ctx: &Context, vid: VariableId) -> bool {
+/// An `external` variable of the program that is no field of a `Struct` or `Union` and no
+/// interop: its accessors are functions, which call the one of its `@Native` or, without
+/// it, throw `NoSuchMethodError` ([`FnBuilder::external_accessor`]).
+pub fn external_accessors(ctx: &Context, vid: VariableId) -> bool {
     let v = &ctx.program.variables[vid.0 as usize];
     if !v.external || ctx.program.library(v.library).is_sdk {
         return false;
@@ -294,18 +294,6 @@ pub fn external_without_implementation(ctx: &Context, vid: VariableId) -> bool {
     if let Some(c) = v.class
         && super::ffi::composites(ctx).is_some_and(|k| k.classes.contains_key(&c))
     {
-        return false;
-    }
-    let annotated = match v.node {
-        dartforge_elements::model::VariableRef::TopLevel { unit, decl, .. } => {
-            !ctx.program.unit(unit).ast.decls[decl.0 as usize]
-                .metadata
-                .is_empty()
-        }
-        _ => false,
-    };
-    if annotated {
-        // `@Native`/`@JS` top-level variables have their own lowering.
         return false;
     }
     [v.getter, v.setter]
@@ -657,9 +645,71 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         })
     }
 
+    /// What reading the variable `vid` or, with `write`, writing it does when its accessors
+    /// are functions ([`external_accessors`]); `this` is the object, or the value that an
+    /// extension is on. `None` for any other variable. A static one with `@Native` has
+    /// its own path ([`Self::read_native_variable`]), and the front end refuses a
+    /// `@Native` that cannot be the setter.
+    fn external_accessor(
+        &mut self,
+        vid: VariableId,
+        this: Option<&Operand>,
+        write: bool,
+        span: Span,
+    ) -> Option<Operand> {
+        if !external_accessors(self.ctx, vid) {
+            return None;
+        }
+        if !write
+            && let Some(this) = this
+            && let Some(r) = self.call_native_getter(vid, this, span)
+        {
+            return Some(r);
+        }
+        let name = (self.ctx).symbol_name(self.ctx.program.variable(vid).name);
+        Some(match write {
+            true => self.throw_nsm(&format!("{name}=")),
+            false => self.throw_nsm(name),
+        })
+    }
+
+    /// The accessor `fid` of the variable `vid` called like a function: that of an
+    /// instance of an extension or of an extension type has no other way. `None` when the
+    /// variable is not `external`.
+    pub fn call_external_accessor(
+        &mut self,
+        fid: usize,
+        vid: VariableId,
+        this: Option<&Operand>,
+        args: &[Operand],
+    ) -> Option<Operand> {
+        let variable = self.ctx.program.variable(vid);
+        if !variable.external {
+            return None;
+        }
+        let write = variable.setter.is_some_and(|f| f.0 as usize == fid);
+        let span = Span { start: 0, end: 0 };
+        let Some(this) = this.filter(|_| !variable.static_) else {
+            return Some(match args.first().filter(|_| write) {
+                Some(value) => self.store_global(vid, value.clone(), span),
+                None => self.read_global(vid, span),
+            });
+        };
+        Some(match args.first().filter(|_| write) {
+            Some(value) => {
+                self.store_field(this.clone(), vid, value.clone(), span);
+                Operand::Constant(Constant::Null)
+            }
+            None => self.read_field(this.clone(), vid, span),
+        })
+    }
+
     /// Reads an instance field in the representation of its declared type.
     pub fn read_field(&mut self, obj: Operand, vid: VariableId, span: Span) -> Operand {
         if let Some(r) = self.read_ffi_field(obj.clone(), vid) {
+            return r;
+        }
+        if let Some(r) = self.external_accessor(vid, Some(&obj), false, span) {
             return r;
         }
         if self.ctx.arc_memory
@@ -724,11 +774,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if self.store_ffi_field(obj.clone(), vid, val.clone()) {
             return;
         }
-        if external_without_implementation(self.ctx, vid) {
-            let name = self
-                .ctx
-                .symbol_name(self.ctx.program.variables[vid.0 as usize].name);
-            self.throw_nsm(&format!("{name}="));
+        if (self.external_accessor(vid, Some(&obj), true, span)).is_some() {
             return;
         }
         let var = &self.ctx.program.variables[vid.0 as usize];
@@ -1260,12 +1306,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// Field read; if `late` with an initializer, initializes on the first read.
     pub fn read_field_with_late(&mut self, obj: Operand, vid: VariableId, span: Span) -> Operand {
-        if external_without_implementation(self.ctx, vid) {
-            let name = self
-                .ctx
-                .symbol_name(self.ctx.program.variables[vid.0 as usize].name);
-            return self.throw_nsm(name);
-        }
         if let Some(r) = self.read_source_field(obj.clone(), vid) {
             return r;
         }
@@ -3089,11 +3129,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if let Some(v) = self.read_native_variable(vid, span) {
             return v;
         }
-        if external_without_implementation(self.ctx, vid) {
-            let name = self
-                .ctx
-                .symbol_name(self.ctx.program.variables[vid.0 as usize].name);
-            return self.throw_nsm(name);
+        if let Some(v) = self.external_accessor(vid, None, false, span) {
+            return v;
         }
         // Primitive `const`: the constant, without the getter (`primitive_const.rs`).
         if let Some(v) = self.read_primitive_const(vid) {
@@ -3211,11 +3248,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.call_direct(setter, None, vec![val.clone()]);
             return val;
         }
-        if external_without_implementation(self.ctx, vid) {
-            let name = self
-                .ctx
-                .symbol_name(self.ctx.program.variables[vid.0 as usize].name);
-            self.throw_nsm(&format!("{name}="));
+        if self.external_accessor(vid, None, true, span).is_some() {
             return val;
         }
         if !self

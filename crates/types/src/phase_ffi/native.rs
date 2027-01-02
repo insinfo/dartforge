@@ -316,10 +316,12 @@ impl<'a> V<'a> {
         };
         let (owner, static_) = of.owner(self.program);
         let owner = owner.filter(|_| !static_);
-        let receiver = owner.map(|o| self.receiver_type(o));
+        let receiver = owner.map(|o| self.receiver_type(o, matches!(of, Of::Variable(_))));
         // A member of an object, and not of an extension or of an extension type.
-        let of_object = receiver.is_some_and(|t| matches!(self.ty(t), Type::Interface { .. }))
-            && !matches!(owner, Some(Element::Extension(_)));
+        let of_object = match owner {
+            Some(Element::Class(c)) => self.program.class(c).kind != ClassKind::ExtensionType,
+            _ => false,
+        };
         let mut procedures = Vec::new();
         for (data, signature, ret) in list {
             let Type::Function {
@@ -350,14 +352,19 @@ impl<'a> V<'a> {
         procedures
     }
 
-    /// The type of `this` in the class or extension `owner`.
-    fn receiver_type(&mut self, owner: Element) -> TypeId {
+    /// The type of `this` in a member of the class or extension `owner`. In the accessors
+    /// of a `variable` of an extension type it is the declared type of the representation,
+    /// and not the extension type as in its methods and getters.
+    fn receiver_type(&mut self, owner: Element, variable: bool) -> TypeId {
         let outline = self.outline;
         let class = match owner {
             Element::Extension(x) => return outline.extensions[x.0 as usize].on,
             Element::Class(c) => c,
             _ => return self.core.dynamic_,
         };
+        if variable && let Some(v) = self.program.class(class).representation {
+            return self.variable_type(v);
+        }
         let parameters = &outline.classes[class.0 as usize].type_params;
         let args = (parameters.iter())
             .map(|&param| {

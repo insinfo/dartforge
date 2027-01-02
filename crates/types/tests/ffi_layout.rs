@@ -413,7 +413,7 @@ fn a_native_declaration_has_the_types_of_its_annotation() {
         format!("Expected type '{t}' to be a valid and instantiated subtype of 'NativeType'.")
     };
     // The declaration, the text that the error is at and the message of the front end.
-    let cases: [(&str, &str, String); 23] = [
+    let cases: [(&str, &str, String); 26] = [
         ("@Native<Int32>() int x = 0;", "x", external.into()),
         ("@Native<Int32>() int get x => 0;", "x", external.into()),
         ("enum E { @Native<Int32>() x }", "x", external.into()),
@@ -456,6 +456,21 @@ fn a_native_declaration_has_the_types_of_its_annotation() {
             "extension type T(int v) { @Native<Int32 Function(Int32)>() external int f(); }",
             "f",
             of("int Function(T)", "int Function(int)", abs),
+        ),
+        (
+            "extension type T(int v) { @Native<Int32 Function(Int32)>() external int get f; }",
+            "f",
+            of("int Function(T)", "int Function(int)", abs),
+        ),
+        (
+            "extension type T(Object v) { @Native<Int32 Function(Int32)>() external final int f; }",
+            "f",
+            of("int Function(Object)", "int Function(int)", abs),
+        ),
+        (
+            "extension type T(int v) { @Native<Int32>() external final int f; }",
+            "f",
+            no_type("Int32"),
         ),
         (
             "@Native<Int32 Function(Int32)>() external String f(int x);",
@@ -580,6 +595,27 @@ fn a_native_declaration_may_be_wider_than_its_annotation() {
         @Native<Void Function(Pointer<NativeFunction<Void Function(Handle)>>)>(isLeaf: true)
         external void i(Pointer<NativeFunction<Void Function(Handle)>> x);
         @Native<Int32>() class L { @Native<Int32>() L(); }";
+    let Some(errors) = refused(source) else {
+        return;
+    };
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn the_field_of_an_extension_type_takes_its_representation() {
+    let source = "import 'dart:nativewrappers';
+        base class K extends NativeFieldWrapperClass1 {}
+        extension type I(int v) implements int {}
+        extension type A(int v) { @Native<Int32 Function(Int32)>() external final int f; }
+        extension type B(Pointer<Void> v) {
+          @Native<Int32 Function(Pointer<Void>)>() external final int f;
+        }
+        extension type C(K v) { @Native<Int32 Function(Pointer<Void>)>() external final int f; }
+        extension type D(I v) { @Native<Int32 Function(Int32)>() external final int f; }
+        extension type E(int v) implements int {
+          @Native<Int32 Function(Int32)>() external int get f;
+          @Native<Int32 Function(Int32)>() external int g();
+        }";
     let Some(errors) = refused(source) else {
         return;
     };

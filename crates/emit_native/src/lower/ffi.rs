@@ -1446,8 +1446,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         )
     }
 
-    /// The annotations of an `external` variable, top-level or a static field, that
-    /// has a `@Native`, and their unit.
+    /// The annotations of an `external` variable that has a `@Native`, and their unit.
     fn native_variable(
         &self,
         vid: dartforge_elements::model::VariableId,
@@ -1466,7 +1465,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let ast = &self.ctx.program.unit(unit).ast;
                 (unit, &ast.decls[decl.0 as usize].metadata[..])
             }
-            VariableRef::Field { unit, member, .. } if v.static_ => {
+            VariableRef::Field { unit, member, .. } => {
                 let ast = &self.ctx.program.unit(unit).ast;
                 (unit, &ast.members[member.0 as usize].metadata[..])
             }
@@ -1571,11 +1570,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // With the type of a function it is a getter that calls it.
         if matches!(self.ctx.table.get(native.native_type), T::Function { .. }) {
             let v = self.call_native_function(native, name, &[], &[], span);
-            let declared = super::members::variable_type(self.ctx, vid);
-            return Some(match self.ctx.to_hir_type(declared) {
-                Type::Void => Operand::Constant(Constant::Null),
-                t => self.coerce(v, t),
-            });
+            return Some(self.native_getter_result(vid, v));
         }
         let (symbol, typ) = match self.native_data(unit, metadata, name)? {
             Ok(x) => x,
@@ -1583,6 +1578,37 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         };
         let base = self.native_variable_base(&symbol);
         Some(self.read_ffi_memory(base, Operand::Constant(Constant::Int(0)), typ))
+    }
+
+    /// Read of an `external` variable of an instance, an extension or an extension type
+    /// with `@Native`: the native function takes `this` (`None`: it has no `@Native`).
+    pub fn call_native_getter(
+        &mut self,
+        vid: dartforge_elements::model::VariableId,
+        this: &Operand,
+        span: dartforge_diagnostics::Span,
+    ) -> Option<Operand> {
+        let (_, _, native) = self.native_variable(vid)?;
+        let variable = self.ctx.program.variable(vid);
+        let fields = (variable.getter).map(|f| self.native_field_arguments(f.0 as usize, true));
+        let this = std::slice::from_ref(this);
+        let fields = fields.unwrap_or_default();
+        let v = self.call_native_function(native, variable.name, this, &fields, span);
+        Some(self.native_getter_result(vid, v))
+    }
+
+    /// The result `v` of the native function that the getter of `vid` calls, as a value of
+    /// the type of the variable.
+    fn native_getter_result(
+        &mut self,
+        vid: dartforge_elements::model::VariableId,
+        v: Operand,
+    ) -> Operand {
+        let declared = super::members::variable_type(self.ctx, vid);
+        match self.ctx.to_hir_type(declared) {
+            Type::Void => Operand::Constant(Constant::Null),
+            t => self.coerce(v, t),
+        }
     }
 
     /// Write of an `@Native` variable (`false`: it is not one).
@@ -1834,16 +1860,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// Of each argument of the `@Native` function `fid`, whether it is an object with a
     /// native field by its declared type: `NativeFieldWrapperClass1` or a class below it.
-    /// With `this` the first one is the object of a method, or that of an extension.
+    /// With `this` the first one is the object of a method, that of an extension, or the
+    /// representation that a variable of an extension type is on.
     fn native_field_arguments(&self, fid: usize, this: bool) -> Vec<bool> {
         let function = &self.ctx.program.functions[fid];
         let wrapper = |t: TypeId| match self.ctx.table.get(t) {
             T::Interface { class, .. } => self.has_native_field(*class),
             _ => false,
         };
-        let object = this.then(|| match function.extension {
-            Some(e) => wrapper(self.ctx.outline.extensions[e.0 as usize].on),
-            None => function.class.is_some_and(|c| self.has_native_field(c)),
+        let representation = (function.variable.and(function.class))
+            .and_then(|c| self.ctx.program.class(c).representation);
+        let object = this.then(|| match (function.extension, representation) {
+            (Some(e), _) => wrapper(self.ctx.outline.extensions[e.0 as usize].on),
+            (_, Some(v)) => wrapper(super::members::variable_type(self.ctx, v)),
+            _ => function.class.is_some_and(|c| self.has_native_field(c)),
         });
         let parameters = self.ctx.outline.functions[fid].parameters.iter();
         (object.into_iter())

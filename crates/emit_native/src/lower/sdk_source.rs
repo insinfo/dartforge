@@ -1204,7 +1204,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.coerce(r, ret)
             });
         }
-        if !f.external || f.variable.is_some() {
+        if let Some(v) = f.variable {
+            return self.call_external_accessor(fid, v, this.as_ref(), args);
+        }
+        if !f.external {
             return None;
         }
         if let Some(p) = f.patched_by
@@ -2035,14 +2038,13 @@ fn field_symbol(ctx: &Context, vid: VariableId) -> String {
     )
 }
 
-/// The implemented instance member (it has a body, is a field, or is `external`
-/// with a patch or a native).
+/// The implemented instance member (it has a body, is a field, or is `external`, also
+/// without a patch or a native: the call throws `NoSuchMethodError`, and neither the member
+/// that it overrides nor a `noSuchMethod` answers).
 pub(super) fn implemented(ctx: &Context, fid: usize) -> bool {
     let f = &ctx.program.functions[fid];
-    if let Some(v) = f.variable {
-        // An `external` field nothing implements answers like an absent
-        // member: the dispatch falls into `noSuchMethod`.
-        return !f.abstract_ && !super::members::external_without_implementation(ctx, v);
+    if f.variable.is_some() {
+        return !f.abstract_;
     }
     if f.external {
         return true;

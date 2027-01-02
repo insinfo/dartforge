@@ -65,11 +65,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         span: Span,
     ) -> Operand {
         let f = &self.ctx.program.functions[fid];
-        // An `external` field of an interop type (`external int x;`) has
-        // accessors without a body: the interop lowering is their body.
-        let interop = super::js_members::interop_member(self.ctx, fid).is_some();
+        // An `external` variable (`external int x;`) has accessors without a body: what
+        // it is for interop or for `dart:ffi` is their body, or the error of a member
+        // without one.
+        let external = f.variable.map(|v| self.ctx.program.variable(v).external);
         if !super::user_function(self.ctx, fid)
-            || !(super::members::has_body(self.ctx, fid) || interop)
+            || !(super::members::has_body(self.ctx, fid) || external == Some(true))
         {
             return self.unsupported("SDK extension member", span);
         }
@@ -83,7 +84,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return self.unsupported("extension member without an extension", span);
         };
         let recv = self.coerce(recv, r);
-        if f.kind == FunctionKind::Getter && (is_call || !evaluated.is_empty()) {
+        // The setter of a variable is no call.
+        let value_called = match f.kind {
+            FunctionKind::Getter => is_call || !evaluated.is_empty(),
+            FunctionKind::ImplicitAccessor => is_call,
+            _ => false,
+        };
+        if value_called {
             let v = self.call_direct(fid, Some(recv), Vec::new());
             return self.call_function_value(v, evaluated);
         }

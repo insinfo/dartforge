@@ -3,17 +3,16 @@
 //!
 //! A statically checked call cannot miss: the receiver's class has the member
 //! the static type promises (an implementation or a `noSuchMethod` forwarder),
-//! and the arguments fit its signature — except in a program with an
-//! `external` field nothing implements, or with a class that cannot have the
-//! private members of another library's supertype ([`static_calls_may_miss`]),
-//! which registers the helpers whatever it calls. Only a dynamic invocation — a member of
-//! a `dynamic` receiver (also a type variable bounded by `dynamic`), a call of
-//! a value whose static type is not a function type (`Function`, `dynamic`, a
-//! type variable), a relational pattern —, a
-//! `noSuchMethod` forwarder, `Function.apply` and the dynamic operators of the
-//! runtime can make the runtime build an `Invocation` and call `noSuchMethod`
-//! (`runtime/src/selectors.rs`, `closures.rs`, `dispatch.rs`), as in
-//! dart2wasm, whose TFA keeps `noSuchMethod` only for dynamic calls.
+//! and the arguments fit its signature — except in a program with a class that
+//! cannot have the private members of another library's supertype
+//! ([`static_calls_may_miss`]), which registers the helpers whatever it calls.
+//! Only a dynamic invocation — a member of a `dynamic` receiver (also a type
+//! variable bounded by `dynamic`), a call of a value whose static type is not a
+//! function type (`Function`, `dynamic`, a type variable), a relational pattern
+//! —, a `noSuchMethod` forwarder, `Function.apply` and the dynamic operators of
+//! the runtime can make the runtime build an `Invocation` and call
+//! `noSuchMethod` (`runtime/src/selectors.rs`, `closures.rs`, `dispatch.rs`),
+//! as in dart2wasm, whose TFA keeps `noSuchMethod` only for dynamic calls.
 //!
 //! Each dynamic invocation calls `dartforge_dynamic_invocation` (an empty
 //! runtime function the module's LTO removes), and the two Dart helpers of
@@ -104,18 +103,13 @@ pub fn guarded_helper(ctx: &Context, name: &str) -> Option<&'static [&'static st
 
 /// Whether a statically checked call of the program can miss its member
 /// and reach `noSuchMethod` (the program then registers the helpers under a
-/// guard that always holds, [`ALWAYS`]). Two cases, found by the whole
-/// `tests/language` suite on wasm:
-///
-/// * an `external` instance field nothing implements: its accessors are not
-///   in the class's table, and the VM answers `NoSuchMethodError`
-///   (`external_fields`);
-/// * a concrete class whose supertype from another library declares private
-///   instance members the class cannot have: an interface it implements, or
-///   an abstract private member of a class it extends. The other library's
-///   statically checked call of that member misses, or reaches the stub that
-///   throws `NoSuchMethodError` (`private_name_implementation`,
-///   `sdk_source::generate_nsm_forwarder`).
+/// guard that always holds, [`ALWAYS`]): a concrete class whose supertype from
+/// another library declares private instance members the class cannot have, an
+/// interface it implements or an abstract private member of a class it extends.
+/// The other library's statically checked call of that member misses, or reaches
+/// the stub that throws `NoSuchMethodError` (`private_name_implementation`,
+/// `sdk_source::generate_nsm_forwarder`). Found by the whole `tests/language`
+/// suite on wasm.
 ///
 /// Conservative: a supertype with private members only implemented counts,
 /// whether or not some call of them exists.
@@ -125,12 +119,6 @@ pub fn static_calls_may_miss(ctx: &Context) -> bool {
     for (k, class) in program.classes.iter().enumerate() {
         if program.library(class.library).is_sdk {
             continue;
-        }
-        if class.fields.iter().any(|&v| {
-            !program.variables[v.0 as usize].static_
-                && super::members::external_without_implementation(ctx, v)
-        }) {
-            return true;
         }
         // No object is of an extension type.
         if class.modifiers.is_abstract() || ctx.is_extension_type(ClassId(k as u32)) {

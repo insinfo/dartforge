@@ -1150,7 +1150,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // An extension getter is read before the arguments are evaluated (an
         // instance getter of a class is read after them).
         let f = &self.ctx.program.functions[fid];
-        if f.kind == dartforge_elements::model::FunctionKind::Getter && !f.static_ {
+        use dartforge_elements::model::FunctionKind;
+        if matches!(
+            f.kind,
+            FunctionKind::Getter | FunctionKind::ImplicitAccessor
+        ) && !f.static_
+        {
             self.extension_access = Some(ExtensionSite::Expression(access));
             let v = self.read_extension(recv, fid, receiver, span);
             self.extension_access = None;
