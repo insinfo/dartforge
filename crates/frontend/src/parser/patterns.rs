@@ -962,48 +962,29 @@ impl<'s, 'i> Parser<'s, 'i> {
 
     // -- Lookaheads -------------------------------------------------------
 
-    /// If a variable pattern's `type identifier` is at `pos`, the position of
-    /// the identifier. Applies the SDK rule that `TYPE as`/`TYPE when` is not a
-    /// variable, and pre-filters the forms that are never a type before asking
-    /// [`Parser::looks_like_type_then_identifier`].
+    /// If a variable pattern's `type identifier` is at `pos`, the position of the
+    /// identifier (`computeVariablePatternType`): a type and then a name, whatever comes
+    /// after it. A pattern has no conditional, so the `?` of `A<int>? x =>` is always that
+    /// of the type, and `int? x?` is a null check. `TYPE as` and `TYPE when` are no
+    /// variable.
     fn variable_pattern_type_end(&self, pos: usize) -> Option<usize> {
-        let candidate = match self.kind_of(pos) {
-            Kind::Ident => match self.kind_of(pos + 1) {
-                Kind::Ident => pos + 1,
-                // `int? x`: a pattern has no conditional (the constant is a
-                // `unaryExpression`), so `T? name` is always a type and a variable,
-                // whatever follows — including another `?` (`int? x?`, a null check).
-                Kind::Op(Op::Question) if self.kind_of(pos + 2) == Kind::Ident => pos + 2,
-                Kind::Op(Op::Dot | Op::Lt | Op::Question) => {
-                    if !self.looks_like_type_then_identifier(pos) {
-                        return None;
-                    }
-                    self.skip_type(pos)?
-                }
-                _ => return None,
-            },
-            Kind::Keyword(Keyword::Void) => self.skip_type(pos)?,
+        match self.kind_of(pos) {
+            Kind::Ident | Kind::Keyword(Keyword::Void) => {}
+            // `(1, x)`: only with a name after it can the group be a type.
             Kind::Op(Op::LParen) => {
-                let close = self.matching_close(pos)?;
-                let ident = if self.kind_of(close + 1) == Kind::Op(Op::Question) {
-                    close + 2
-                } else {
-                    close + 1
-                };
-                if self.kind_of(ident) != Kind::Ident
-                    || self.is_pattern_terminator(ident)
-                    || !self.looks_like_type_then_identifier(pos)
-                {
+                let after = self.matching_close(pos)? + 1;
+                let after = after + usize::from(self.kind_of(after) == Kind::Op(Op::Question));
+                if self.kind_of(after) != Kind::Ident {
                     return None;
                 }
-                ident
             }
             _ => return None,
-        };
-        if self.kind_of(candidate) != Kind::Ident || self.is_pattern_terminator(candidate) {
-            return None;
         }
-        Some(candidate)
+        let name = self.skip_type_before_name(pos)?;
+        let named = self.kind_of(name) == Kind::Ident
+            && self.looks_like_name(name)
+            && !self.is_pattern_terminator(name);
+        named.then_some(name)
     }
 
     /// `as` and `when` end the previous pattern instead of naming a variable.
@@ -1747,6 +1728,57 @@ mod tests {
                 PatternKind::Variable { ty: Some(_), .. }
             ));
             assert!(out.rest.starts_with("when"));
+        }
+
+        /// The type is the same whatever comes after the name.
+        #[test]
+        fn a_type_and_a_name_before_any_token() {
+            let types = [
+                "int?",
+                "A<num>?",
+                "a.B?",
+                "a.B<num>?",
+                "(int, int)?",
+                "(A<num>?, {int a})?",
+                "void Function()?",
+                "int? Function()?",
+                "A<num>? Function(int)?",
+                "A<num> Function()?",
+                "T Function<T>(T)?",
+                "Function?",
+                "Function()?",
+                "Function<T>(T)?",
+                "Map<String, A<num?>>?",
+            ];
+            let followers = ["", "=>", ":", ",", ")", "]", "}", "when", "=", "in"];
+            for ty in types.iter().flat_map(|t| [*t, t.trim_end_matches('?')]) {
+                for start in ["", "final "] {
+                    for name in ["x", "_", "on", "async"] {
+                        for after in followers {
+                            let src = format!("{start}{ty} {name} {after}");
+                            let out = pattern(&src);
+                            assert!(out.diagnostics.is_empty(), "{src}");
+                            let (PatternKind::Variable { ty: Some(id), .. }
+                            | PatternKind::Wildcard { ty: Some(id) }) = out.kind()
+                            else {
+                                panic!("{src}: {:?}", out.kind());
+                            };
+                            assert_eq!(out.ast.ty(*id).nullable, ty.ends_with('?'), "{src}");
+                            assert_eq!(out.rest.trim(), after, "{src}");
+                        }
+                    }
+                }
+                let out = ok(&format!("{ty} x || {ty} x"));
+                assert!(matches!(out.kind(), PatternKind::Or { .. }), "{ty}");
+                let out = ok(&format!("{ty} x && {ty} y"));
+                assert!(matches!(out.kind(), PatternKind::And { .. }), "{ty}");
+                let out = ok(&format!("{ty} x?"));
+                assert!(matches!(out.kind(), PatternKind::NullCheck(_)), "{ty}");
+                let out = ok(&format!("{ty} x!"));
+                assert!(matches!(out.kind(), PatternKind::NullAssert(_)), "{ty}");
+                let out = ok(&format!("{ty} x as int"));
+                assert!(matches!(out.kind(), PatternKind::Cast { .. }), "{ty}");
+            }
         }
 
         #[test]
