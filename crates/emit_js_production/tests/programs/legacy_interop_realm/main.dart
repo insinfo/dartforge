@@ -2,7 +2,7 @@
 // off an interop object: called by its type, as a `Function`, by `dynamic`, and
 // out of a field, a record and a list (JS215).
 // The program of `dart2js` cannot call a function of another page once it is torn
-// off (UP158), nor read `caller` of a function by `dynamic`; here both work.
+// off (UP158); here it works.
 @JS()
 library realm;
 
@@ -16,6 +16,12 @@ external dynamic eval(String code);
 @JS()
 class Box {
   external int inc(int x);
+}
+
+@JS()
+@anonymous
+class Called {
+  external int caller();
 }
 
 class Holder {
@@ -72,4 +78,9 @@ void main() {
   attempt('same function in a record', () => identical(same.valueOf, valueOf));
   final dynamic caller = eval('Object.defineProperty(() => 0, "caller", {value: () => 42})');
   attempt('own caller', () => '${caller.caller()} ${caller.caller != null}');
+  // A member that no class of `package:js` declares is none of it (JS158).
+  final dynamic arguments =
+      eval('Object.defineProperty(() => 0, "arguments", {value: () => 42})');
+  attempt('own arguments', () => arguments.arguments());
+  attempt('own arguments read', () => arguments.arguments);
 }

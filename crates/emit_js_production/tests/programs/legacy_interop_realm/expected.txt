@@ -22,3 +22,5 @@ record true 42
 record read 1
 same function in a record true
 own caller 42 true
+own arguments true false
+own arguments read true false
