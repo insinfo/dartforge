@@ -173,6 +173,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP198 | Compilador comum (CFE) | programa válido recusado | `for (var (a) in x)`, um `for` com padrão sobre `x` de tipo `X extends List<int>` (ou `Iterable<int>`; e `await for` com `Stream<int>`), é recusado: "must implement 'Iterable<dynamic>'"; o `for` sem padrão aceita; parente da UP66 | continua no 3.14.5 | não buscado |
 | UP199 | dart2js `-O3`, `-O4` | programa válido lança | com `@pragma('dart2js:parameter:check')`, `d.bound<int>()` num método `bound<T extends num>` lança "The type argument 'int' is not a subtype of the type variable bound 'num'"; em `-O1`, em `-O2` e na VM imprime `int` | continua no 3.14.5 | não buscado |
 | UP204 | dart2js | parada do compilador | `T? read<T extends (T?, int)>(dynamic value)`, com o parâmetro de tipo dentro de um registro no próprio limite: o compilador termina com "Internal Error" (Stack Overflow) | corrigido no 3.14.5 | não buscado |
+| UP201 | dart2js | resultado errado sem aviso | `super.x = v` numa mixin não confere o valor contra o campo `covariant` mais estreito que a superclasse tem: um `int?` guarda um texto | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -3279,6 +3280,39 @@ void main() {}
 - **Actual:** `dart analyze` 3.6.2 and 3.14.5 report nothing. `const f = p.C;` is refused (`const_initialized_with_non_constant_value_from_deferred_library`). The same in a literal, a default value, an annotation and a pattern.
 - **Notes:** The constructor reference is evaluated without a look at the prefix of its type.
 - *Origem:* leitura da especificação EXTNEW (N263), 01/01/2027.
+
+### UP201
+
+**dart2js: a write through `super` in a mixin does not check the value of a covariant field**
+
+```dart
+class A {
+  Object? field;
+}
+
+class B extends A {
+  @override
+  covariant int? field;
+}
+
+mixin M on A {
+  void write(Object? x) => super.field = x;
+}
+
+class C extends B with M {}
+
+void main() {
+  final c = C();
+  c.write('text'); // Expected: TypeError
+  final int? n = c.field;
+  print(n);
+}
+```
+
+- **Expected:** `TypeError`, as the VM gives in 3.6.2 and 3.14.5.
+- **Actual:** dart2js 3.6.2 (`-O1`, `-O2`) and 3.14.5 (`-O2`) print `text`: an `int?` variable holds a string. With a setter in the place of the field, the value is checked.
+- **Notes:** `visitSuperPropertySet` (`pkg/compiler/lib/src/ssa/builder.dart`) calls the member directly, and for a field that is an assignment: the check belongs to the setter of the field, which is not called.
+- *Origem:* N388, `corpus/native/1295_super_in_a_mixin_and_covariant_parameters`, 01/01/2027.
 
 ### UP198
 
