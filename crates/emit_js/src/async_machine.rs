@@ -1260,45 +1260,57 @@ impl Lower<'_> {
             Statement::ForOfStatement(f) => &f.body,
             _ => return false,
         };
-        let mut again = false;
-        self.passes(body, &mut again) || again
+        let mut labels = InnerLabels {
+            yields: &self.yields,
+            found: Vec::new(),
+        };
+        labels.visit_statement(body);
+        let mut turns = Turns {
+            inner_labels: labels.found,
+            again: false,
+        };
+        self.passes(body, &mut turns) || turns.again
     }
 
     /// Whether `s` may come to its end, without an error, and without a `yield`.
-    /// `again` is set when a jump that may start another turn is reached so.
-    fn passes(&self, s: &Statement<'_>, again: &mut bool) -> bool {
-        let all =
-            |stmts: &[Statement<'_>], again: &mut bool| stmts.iter().all(|s| self.passes(s, again));
+    /// `turns.again` is set when a jump that may start another turn is reached so.
+    fn passes(&self, s: &Statement<'_>, turns: &mut Turns) -> bool {
+        let all = |stmts: &[Statement<'_>], turns: &mut Turns| {
+            stmts.iter().all(|s| self.passes(s, turns))
+        };
         if self.has_yield(s.span()) {
             match s {
                 Statement::ExpressionStatement(_) => return false,
-                Statement::BlockStatement(b) => return all(&b.body, again),
+                Statement::BlockStatement(b) => return all(&b.body, turns),
                 Statement::IfStatement(i) => {
-                    let then = self.passes(&i.consequent, again);
-                    let other = (i.alternate.as_ref()).is_none_or(|a| self.passes(a, again));
+                    let then = self.passes(&i.consequent, turns);
+                    let other = (i.alternate.as_ref()).is_none_or(|a| self.passes(a, turns));
                     return then || other;
                 }
                 Statement::TryStatement(t) => {
-                    return all(&t.block.body, again)
-                        && (t.finalizer.as_ref()).is_none_or(|f| all(&f.body, again));
+                    return all(&t.block.body, turns)
+                        && (t.finalizer.as_ref()).is_none_or(|f| all(&f.body, turns));
                 }
                 _ => {}
             }
         }
         let mut jumps = Jumps {
             yields: &self.yields,
+            own: &self.pending_labels,
+            inner_labels: &turns.inner_labels,
             inner: 0,
+            finallies: 0,
             found: false,
         };
         jumps.visit_statement(s);
-        *again |= jumps.found;
+        turns.again |= jumps.found;
         match s {
             Statement::ReturnStatement(_)
             | Statement::ThrowStatement(_)
             | Statement::ContinueStatement(_)
             | Statement::BreakStatement(_) => false,
-            Statement::LabeledStatement(l) => self.passes(&l.body, again),
-            Statement::DoWhileStatement(w) => self.passes(&w.body, again),
+            Statement::LabeledStatement(l) => self.passes(&l.body, turns),
+            Statement::DoWhileStatement(w) => self.passes(&w.body, turns),
             _ => true,
         }
     }
@@ -2486,11 +2498,44 @@ impl<'a> Visit<'a> for NumberWrites<'_> {
     }
 }
 
-/// Whether a statement of a loop has a jump that may start another turn of it.
+/// What [`Lower::passes`] knows of a loop.
+struct Turns {
+    /// The labels of [`InnerLabels`].
+    inner_labels: Vec<String>,
+    /// A jump that may start another turn is reached without a `yield`.
+    again: bool,
+}
+
+/// The labels in the body of a loop whose statement has a `yield`: a jump to one of
+/// them may go over that `yield`. What has none passes anyway.
+struct InnerLabels<'s> {
+    yields: &'s [u32],
+    found: Vec<String>,
+}
+
+impl<'a> Visit<'a> for InnerLabels<'_> {
+    fn visit_expression(&mut self, _it: &Expression<'a>) {}
+    fn visit_function(&mut self, _it: &oxc_ast::ast::Function<'a>, _flags: ScopeFlags) {}
+    fn visit_class(&mut self, _it: &oxc_ast::ast::Class<'a>) {}
+    fn visit_labeled_statement(&mut self, it: &oxc_ast::ast::LabeledStatement<'a>) {
+        if starts_in(self.yields, it.span) {
+            self.found.push(it.label.name.to_string());
+        }
+        walk::walk_labeled_statement(self, it);
+    }
+}
+
+/// Whether a statement of a loop has a jump that may start another turn of it. One that
+/// leaves the loop, to its own label with `break` or to one around it, does not.
 struct Jumps<'s> {
     yields: &'s [u32],
+    /// The labels of the loop.
+    own: &'s [String],
+    inner_labels: &'s [String],
     /// Loops without a `yield` around this point.
     inner: u32,
+    /// Blocks with a `finally` around this point.
+    finallies: u32,
     found: bool,
 }
 
@@ -2505,12 +2550,39 @@ impl<'a> Visit<'a> for Jumps<'_> {
         walk::walk_statement(self, it);
         self.inner -= u32::from(inner);
     }
+    fn visit_try_statement(&mut self, it: &oxc_ast::ast::TryStatement<'a>) {
+        let finally = u32::from(it.finalizer.is_some());
+        self.finallies += finally;
+        self.visit_block_statement(&it.block);
+        if let Some(h) = &it.handler {
+            self.visit_catch_clause(h);
+        }
+        self.finallies -= finally;
+        if let Some(f) = &it.finalizer {
+            self.visit_block_statement(f);
+        }
+    }
     fn visit_continue_statement(&mut self, it: &oxc_ast::ast::ContinueStatement<'a>) {
-        self.found |= it.label.is_some() || self.inner == 0;
+        self.found |= match &it.label {
+            None => self.inner == 0,
+            Some(l) => {
+                is_one(self.own, l.name.as_str()) || is_one(self.inner_labels, l.name.as_str())
+            }
+        };
     }
     fn visit_break_statement(&mut self, it: &oxc_ast::ast::BreakStatement<'a>) {
-        self.found |= it.label.is_some();
+        // The states cannot leave code that computes through its `finally`
+        // (`Render::jump`): a loop of JavaScript can.
+        let refused = self.finallies > 0;
+        self.found |= it.label.as_ref().is_some_and(|l| {
+            let label = l.name.as_str();
+            is_one(self.inner_labels, label) || refused && is_one(self.own, label)
+        });
     }
+}
+
+fn is_one(labels: &[String], name: &str) -> bool {
+    labels.iter().any(|l| l == name)
 }
 
 /// What a part of the body does besides computing with variables.
@@ -3190,10 +3262,19 @@ mod tests {
             out.contains("{ h = h$1; t$goto = 2; continue t$sm; }"),
             "{out}"
         );
+        // Also to a block, which is not a loop.
+        let out = lower_iterator(
+            "let h = 7;\nb: {\n  for (let k = 0; k < 9; k = k + 1) {\n    h = h + k;\n    if (h > n) {\n      break b;\n    }\n  }\n  yield h;\n}\ng(h);\n",
+        )
+        .unwrap();
+        assert!(
+            out.contains("{ h = h$1; t$goto = 1; continue t$sm; }"),
+            "{out}"
+        );
         // Not through a `finally` that may still write them.
         assert_eq!(
             lower_iterator(
-                "let h = 7;\na: while (true) {\n  for (let k = 0; k < 9; k = k + 1) {\n    try {\n      break a;\n    } finally {\n      h = h + k;\n    }\n  }\n  yield h;\n}\n"
+                "let h = 7;\nb: {\n  for (let k = 0; k < 9; k = k + 1) {\n    try {\n      break b;\n    } finally {\n      h = h + k;\n    }\n  }\n  yield h;\n}\n"
             ),
             Err("jump out of a loop through its finally")
         );
@@ -3203,6 +3284,51 @@ mod tests {
         )
         .unwrap();
         assert!(!out.contains("h$1") && !out.contains("t$busy"), "{out}");
+    }
+
+    #[test]
+    fn a_jump_that_leaves_a_loop_is_not_another_turn() {
+        let inner = |label: &str, jump: &str| {
+            lower_iterator(&format!(
+                "let h = 7;\n{label}while (h < n) {{\n  for (let k = 0; k < 9; k = k + 1) {{\n    h = h + k;\n    if (h > 99) {{\n      {jump}\n    }}\n  }}\n  yield h;\n}}\n"
+            ))
+            .unwrap()
+        };
+        let is_loop = |out: &str| out.contains("while (h$1 < n)");
+        for jump in ["break a;", "break;", "continue;", "return;"] {
+            let out = inner("a: ", jump);
+            assert!(!is_loop(&out), "{jump}: {out}");
+        }
+        let out = inner("a: ", "continue a;");
+        assert!(is_loop(&out) && out.contains("continue a;"), "{out}");
+        // Of two loops, a jump of the inner one to the outer one is a turn of that one.
+        let nested = |jump: &str| {
+            lower_iterator(&format!(
+                "let h = 7;\na: while (h < n) {{\n  do {{\n    for (let k = 0; k < 9; k = k + 1) {{\n      h = h + k;\n      if (h > 99) {{\n        {jump}\n      }}\n    }}\n    yield h;\n  }} while (h < 50);\n  yield 1;\n}}\n"
+            ))
+            .unwrap()
+        };
+        let out = nested("continue a;");
+        assert!(is_loop(&out) && out.contains("do {"), "{out}");
+        let out = nested("break a;");
+        assert!(!is_loop(&out) && !out.contains("do {"), "{out}");
+        // A jump over a `yield` of the same turn leads to another one.
+        let out = lower_iterator(
+            "let h = 7;\nwhile (h < n) {\n  b: {\n    for (let k = 0; k < 9; k = k + 1) {\n      h = h + k;\n      if (h > 99) {\n        break b;\n      }\n    }\n    yield h;\n  }\n}\n",
+        )
+        .unwrap();
+        assert!(is_loop(&out) && out.contains("break b;"), "{out}");
+        // The states cannot go through the `finally` of a loop that computes.
+        let out = lower_iterator(
+            "let h = 7;\na: while (h < n) {\n  for (let k = 0; k < 9; k = k + 1) {\n    try {\n      break a;\n    } finally {\n      h = h + k;\n    }\n  }\n  yield h;\n}\ng(h);\n",
+        )
+        .unwrap();
+        assert!(
+            is_loop(&out)
+                && out.contains("      break a;\n    } finally {\n      h$1 = h$1 + k;\n")
+                && out.contains("h = h$1;\n}\nt$goto = 2; break;\n"),
+            "{out}"
+        );
     }
 
     #[test]
