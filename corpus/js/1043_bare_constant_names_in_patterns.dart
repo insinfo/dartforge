@@ -1,3 +1,4 @@
+// ddc-wrong: dartdevc 3.6.2 and 3.14.5 go to an earlier case that has the same constant as the labeled one (UP129); the VM and dart2js are right.
 // A bare name in a pattern is the nearest constant with that name: a local one, a
 // static of the class, mixin, extension or enum around it, or one of the library;
 // in a closure too.
@@ -227,11 +228,18 @@ String functions() {
   return switch (alias) { one => 'local', alias => 'library', _ => '-' };
 }
 
+// Where the DDC goes round without end: stops it there.
+int turns = 0;
+void turn() {
+  if (++turns > 1000) throw 'too many turns';
+}
+
 // A value can be the text that the emitter writes for a label.
 int labels<T extends String>(T value) {
   const k = 'x';
   switch (value) {
     case 'x':
+      turn();
       continue again;
     again:
     case k:

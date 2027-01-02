@@ -1,3 +1,4 @@
+// ddc-wrong: dartdevc 3.6.2 and 3.14.5 call the object of a getter whose type is a type parameter with a class as its bound as a function of JavaScript (UP214), and it is none; the VM and dart2js are right.
 // A getter whose type is a type parameter is read after the arguments of the
 // call, like one whose type is the bound.
 

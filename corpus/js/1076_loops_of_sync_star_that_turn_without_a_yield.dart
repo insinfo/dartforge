@@ -1,3 +1,5 @@
+// diverge-ddc: the DDC goes over the list with the for-of of JavaScript, which does not compare the length (UP18)
+// prod-follows-vm: the reference of production is dart2js, which compares the length at each step
 // Loops of a `sync*` that may go round without a `yield`, and loops that compute
 // between two of them: every way to leave and to come back to one.
 Iterable<int> filter(Iterable<int> xs, int every) sync* {
@@ -194,11 +196,12 @@ void main() {
   }
   print(order);
 
-  // A list changed while its values are given.
+  // A list changed while its values are given. Nothing else ends the loop of the DDC.
   final changing = [1, 2, 3, 4];
   try {
     for (final x in filter(changing, 2)) {
       changing.add(x);
+      if (changing.length > 50) break;
     }
   } on ConcurrentModificationError {
     print('changed');

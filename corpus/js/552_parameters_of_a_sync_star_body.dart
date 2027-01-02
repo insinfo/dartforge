@@ -1,3 +1,4 @@
+// ddc-wrong: dartdevc 3.6.2 and 3.14.5 keep one copy of the named parameters for all the iterators (UP52), so the second one of `c` starts at 0; the VM and dart2js are right.
 // Each iterator of a `sync*` function starts from the arguments, whatever another one assigned to the parameters.
 Iterable<int> a(int n) sync* {
   yield n++;

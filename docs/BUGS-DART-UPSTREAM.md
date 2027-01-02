@@ -184,6 +184,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP207 | Compilador comum (CFE), dart2js | programa inválido aceito, e parada do compilador | `enum C<T> { a; static final b = <T>[]; }`, com a variável de tipo num membro estático de um enum: a VM compila e usa `dynamic`, e o dart2js termina com "Internal Error"; o `dart analyze` recusa. No campo estático de uma extension também é aceito, sem a parada | continua no 3.14.5 | não buscado |
 | UP208 | Compilador comum (CFE) | programa inválido aceito | `extension type Z(int i) { const Z.b(int i) : this(i); }`, um construtor `const` que redireciona para um que não é `const`: o `dart analyze` recusa, e o compilador só quando a constante é usada | continua no 3.14.5 | não buscado |
 | UP209 | analyzer | programa inválido aceito | `static Object? m() => E<T>.new;` numa `class C<T>`: o compilador recusa, o `dart analyze` não | continua no 3.14.5 | não buscado |
+| UP214 | dartdevc | programa válido lança | chamar um campo ou *getter* cujo tipo é um parâmetro de tipo com uma classe que tem `call` no limite: `greeter()`, com `G extends Greeter`, vira uma chamada de função do JavaScript sobre o objeto, e dá `TypeError` | continua no 3.14.5 | não buscado |
+| UP215 | dartdevc | programa válido termina com erro | lançar, ou receber num `await`, um objeto do JavaScript que não aceita propriedade nova (`Object.freeze`, `Object.seal`, um `Proxy`): o `catch` recebe outro erro, e depois do `await` a função não continua | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -3594,6 +3596,67 @@ void main() => print(C.m());
 - **Actual:** no issue.
 - **Notes:** `ErrorVerifier.visitConstructorReference` does not visit the children of the node.
 - *Origem:* FE141, 01/01/2027.
+
+### UP214
+
+**dartdevc: a call of a field or getter whose type is a type parameter bounded by a class with `call` is a call of a JavaScript function**
+
+```dart
+class Greeter {
+  String call() => 'hello';
+}
+
+class Box<G extends Greeter> {
+  final G greeter;
+  Box(this.greeter);
+  String run() => greeter();
+}
+
+void main() {
+  print(Box(Greeter()).run());
+}
+```
+
+- **Expected:** `hello`, as `dart run` and `dart compile js`, 3.6.2 and 3.14.5, print.
+- **Actual:** the program compiled by dartdevc 3.6.2 and 3.14.5 throws `TypeError: this.greeter is not a function`: the call is written `this.greeter()`, without the `call` of the object.
+- **Notes:** with a getter it is the same. A parameter of that type, `run<G extends Greeter>(G g) => g()`, is right, and so is `greeter.call()`. From outside of the class, `Box(Greeter()).greeter()` fails with 3.6.2 only.
+- *Origem:* `corpus/js/1073_getter_of_a_type_variable_after_the_arguments`, 02/01/2027.
+
+### UP215
+
+**dartdevc: an object of JavaScript that refuses a new property cannot be thrown, and an `await` that fails with it never goes on**
+
+```dart
+import 'dart:js_interop';
+
+@JS('Object.freeze')
+external JSObject freeze(JSObject o);
+
+@JS('Object')
+extension type Plain._(JSObject o) implements JSObject {
+  external Plain();
+}
+
+Future<void> main() async {
+  final Object error = freeze(Plain());
+  try {
+    throw error;
+  } catch (e) {
+    print(identical(e, error));
+  }
+  try {
+    await Future<void>.error(error, StackTrace.empty);
+  } catch (e) {
+    print(identical(e, error));
+  }
+  print('end');
+}
+```
+
+- **Expected:** `true`, `true` and `end`, as `dart compile js` 3.6.2 and 3.14.5 prints.
+- **Actual:** with dartdevc 3.6.2 and 3.14.5 the first line is `false`: the `catch` receives `TypeError: Cannot add property Symbol(_jsError), object is not extensible`. The `await` ends the program with the same error, which the `catch` around it does not see.
+- **Notes:** the constructor of `DartError` (`js_dev_runtime/private/ddc_runtime/errors.dart`) links the object to the error with `error[_jsError] = this`. `Object.seal`, `Object.preventExtensions` and a `Proxy` whose `set` throws behave the same.
+- *Origem:* `corpus/js/1138_objects_that_refuse_a_property`, 02/01/2027.
 
 ## Como repetir
 
