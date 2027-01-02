@@ -35,9 +35,12 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A push to main never cancels the run in progress: the run ends, and of the
+# pushes that came meanwhile only the newest waits for its turn. With pushes
+# closer together than a run, cancelling would leave main without any result.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
