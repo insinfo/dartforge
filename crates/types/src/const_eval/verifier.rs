@@ -2759,6 +2759,11 @@ impl Verifier<'_, '_> {
                     return false;
                 };
                 if !cond.state.is_bool() {
+                    // A `dynamic`. `dart analyze` says nothing of it here.
+                    if self.m.table.for_compile && !cond.actually_unknown() {
+                        let span = self.m.span(self.unit, *condition);
+                        self.report(c::NON_BOOL_CONDITION, span, Vec::new());
+                    }
                     return false;
                 }
                 match cond.as_bool() {
