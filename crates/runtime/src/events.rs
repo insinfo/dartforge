@@ -602,7 +602,7 @@ pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
         return;
     };
     // In the loop, the isolate serves requests at the safepoint (`ports.rs`).
-    register_live_isolate();
+    register_live_isolate("main");
     let mut native_poll_budget = 0u8;
     // The last event threw, which ends the message of the timers being served.
     let mut threw = false;

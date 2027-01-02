@@ -11,6 +11,8 @@ dartforge_arc_record_from_refs_owned_v1	ptr:native,i64:scalar	ref:owned	1	1	norm
 dartforge_arc_string_join_owned_v1	ptr:native,i64:scalar	ref:owned	0	1	normal
 dartforge_arc_rti_string_owned_v1	i64:native	ref:owned	0	1	normal
 dartforge_arc_rti_object_type_owned_v1	i64:native	ref:owned	0	1	normal
+dartforge_awaited_isolates	ptr:native,i64:scalar	i64:scalar	0	0	normal
+dartforge_isolates_to_confirm	-	i64:scalar	0	0	normal
 dartforge_rti_init_table	ptr:native,i64:scalar	void:scalar	0	0	normal
 dartforge_rti_init_table_compressed	ptr:native,i64:scalar	void:scalar	0	0	normal
 dartforge_ffi_closure_address	ref:borrow	i64:scalar	0	1	pending
@@ -914,7 +916,7 @@ dartforge_stack_room	i64:scalar	i64:scalar	0	0	normal
 dartforge_stack_trace_get	-	ref:unowned	0	1	pending
 dartforge_stack_trace_string	ref:borrow	ref:unowned	0	1	normal
 dartforge_state_error_new	ref:borrow	ref:unowned	0	1	pending-dart
-dartforge_stop_isolates	-	usize:native	0	1	pending-dart
+dartforge_stop_isolates	i64:scalar	usize:native	0	1	pending-dart
 dartforge_string_allocate	i64:scalar,i64:scalar	ref:unowned	0	1	normal
 dartforge_string_concat	ref:borrow,ref:borrow	ref:unowned	0	1	normal
 dartforge_string_equals	ref:borrow,ref:borrow	i8:scalar	0	0	normal

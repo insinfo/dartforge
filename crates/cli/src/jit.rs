@@ -919,8 +919,8 @@ fn live_reload(
     let from_source = session.uses_source_sdk();
     let mut live_ir = std::sync::Arc::new(ir.text);
     let result = session.with_live_program(|live| -> Result<i32, Box<dyn std::error::Error>> {
-        live.on_safepoint_wait(|| {
-            eprintln!("[reload] waiting for the program to reach a safepoint (between two events)…");
+        live.on_safepoint_wait(|isolates| {
+            eprintln!("[reload] waiting for the program to reach a safepoint (between two events); still computing: {isolates}");
         });
         let report = live.publish("app", &live_ir)?;
         eprintln!("[reload] generation {}: state preserved in the same session", report.generation);

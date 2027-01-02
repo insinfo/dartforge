@@ -33,7 +33,7 @@
 //! globals that only they reached; anything outside the shape the emitter writes
 //! makes the IR go through whole, without a delta.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 /// What is known about the published implementation of a stable entry.
@@ -301,7 +301,13 @@ pub(crate) struct Delta {
     /// What the generation publishes: the program functions defined in the output
     /// IR, with each one's fingerprint.
     pub new_items: HashMap<String, Published>,
+    /// A number for what the registrations of the generation tell the runtime: the text of
+    /// `excluded`, without that of the constants, and the method tables.
+    pub registrations: u64,
 }
+
+/// The start of the name of the function that gives the method table of a class.
+const METHOD_TABLE: &str = "df.mt.";
 
 /// The delta of `ir` against the implementations `live_list`. `excluded`:
 /// functions that the new generation always defines (the registrations). `None`
@@ -321,6 +327,7 @@ pub(crate) fn delta(
         .filter(|it| it.ty == Type::Function { local: false })
         .filter_map(|it| Some((it.name.as_str(), fn_signature(it.text)?)))
         .collect();
+    let mut registrations = BTreeMap::new();
     for (i, item) in m.items.iter().enumerate() {
         if item.ty != (Type::Function { local: false }) {
             continue;
@@ -331,6 +338,11 @@ pub(crate) fn delta(
             fingerprint: fingerprint(&m, i, &locals),
             fn_signature,
         };
+        let registers =
+            excluded.contains(&item.name.as_str()) && item.name != crate::reload::CONSTANT_REFRESH;
+        if registers || item.name.starts_with(METHOD_TABLE) {
+            registrations.insert(item.name.as_str(), published.fingerprint);
+        }
         let keep = !mutable
             && !excluded.contains(&item.name.as_str())
             && live_list.get(&item.name) == Some(&published)
@@ -350,11 +362,17 @@ pub(crate) fn delta(
             new_items.insert(item.name.clone(), published);
         }
     }
+    let registrations = {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        registrations.hash(&mut h);
+        h.finish()
+    };
     if kept_fns.is_empty() {
         return Some(Delta {
             ir: ir.to_string(),
             kept_fns: Vec::new(),
             new_items,
+            registrations,
         });
     }
     // What is still reached: from the program functions that stay defined and
@@ -416,6 +434,7 @@ pub(crate) fn delta(
         ir: out,
         kept_fns: names,
         new_items,
+        registrations,
     })
 }
 
@@ -533,5 +552,25 @@ b0:
         let d = delta(V1, &HashMap::new(), &[]).unwrap();
         assert!(d.kept_fns.is_empty());
         assert_eq!(d.ir, V1);
+    }
+
+    #[test]
+    fn a_body_is_not_a_registration_and_a_method_table_is() {
+        let ir = "@df.mt.C$d = private constant [3 x i64] [i64 7, i64 1, i64 11]\n\
+                  define ptr @df.mt.C() {\nb0:\n  ret ptr @df.mt.C$d\n}\n\
+                  define void @df.register.program() {\nb0:\n  ret void\n}\n\
+                  define i64 @f() {\nb0:\n  ret i64 1\n}\n";
+        let registrations = |ir: &str| {
+            let d = delta(ir, &HashMap::new(), &["df.register.program"]).unwrap();
+            d.registrations
+        };
+        assert_eq!(
+            registrations(ir),
+            registrations(&ir.replace("ret i64 1", "ret i64 2"))
+        );
+        assert_ne!(
+            registrations(ir),
+            registrations(&ir.replace("i64 11", "i64 12"))
+        );
     }
 }

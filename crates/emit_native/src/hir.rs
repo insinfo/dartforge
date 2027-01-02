@@ -1480,6 +1480,10 @@ pub struct Module {
     pub replaceable: std::collections::HashSet<String>,
     /// The module has `df.move_variables`, which the publication calls.
     pub moves_variables: bool,
+    /// What the constants and the enum values of the program are made of, only in a module of
+    /// the JIT that moves no variable (`; df.values …`): a generation with the number of the
+    /// live one has nothing to refresh.
+    pub values_hash: Option<i64>,
     /// The constants of the program with a slot in the globals area, only in a
     /// module of the JIT: the next generation of a reload gives those already read
     /// their new value (`llvm/refresh.rs`).

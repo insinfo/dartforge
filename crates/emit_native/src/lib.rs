@@ -978,6 +978,8 @@ fn emit_ir_internal(
         hir_module.made_classes = ctx.made_classes(previously_made);
         hir_module.live_members = native_world::live_members(&ctx, previously_live);
         hir_module.reload_guards = reload_guards::of_program(&ctx, previous_guards);
+        hir_module.values_hash =
+            (!hir_module.moves_variables).then(|| lower::constants::values_hash(&ctx));
         hir_module.constant_slots = lower::constants::slots(&ctx, &hir_module);
         llvm::refresh::add_deleted_values(
             &mut hir_module.constant_slots,

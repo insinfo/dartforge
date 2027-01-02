@@ -825,10 +825,16 @@ pub unsafe extern "C" fn dartforge_globals_area_id(
     p
 }
 
+/// How many slots an area made with `n` of them can have without a new address: code that
+/// runs while a generation is published goes on with the address it has.
+pub const fn area_capacity(n: usize) -> usize {
+    n + n / 2 + 256
+}
+
 /// Zeroed slots for `n` names, with slack for the following generations to grow in
 /// place.
 fn new_slots(n: usize) -> Vec<i64> {
-    let mut v = Vec::with_capacity(n + n / 2 + 256);
+    let mut v = Vec::with_capacity(area_capacity(n));
     v.resize(n, 0);
     v
 }

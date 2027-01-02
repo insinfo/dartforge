@@ -66,6 +66,7 @@
 use dartforge_abi::image_symbols::{LEGACY_RTI_START, RTI_START};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::CString;
+use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 
@@ -201,6 +202,27 @@ pub(crate) struct Reloadable {
     /// each stable entry; the next generation declares, instead of compiling,
     /// the function whose code is the same (`crate::delta`).
     published_list: HashMap<String, crate::delta::Published>,
+    /// What the live version told the runtime and the heaps of the isolates.
+    facts: Facts,
+    /// How many slots the globals area of every live isolate can have without a new address.
+    area_room: usize,
+    /// Somebody else has it while the main isolate, which was computing, has not taken the
+    /// registrations of a publication ([`ffi::Publication::later`]).
+    late: Arc<()>,
+}
+
+/// What a generation says besides the bodies of its functions. An edit that changes none of
+/// it has nothing to convert in an isolate: it is published while the program computes.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Facts {
+    /// [`crate::delta::Delta::registrations`]; `None`: unknown.
+    registrations: Option<u64>,
+    /// What the constants are made of (`; df.values …`); `None`: unknown, or an edit that
+    /// moves variables.
+    values: Option<String>,
+    /// The functions whose signature is not that of their first entry, with the entry they
+    /// have ([`Reloadable::aliases`]).
+    renamed: Vec<(String, String)>,
 }
 
 /// Address of a stable entry, with the signature the session registered.
@@ -398,7 +420,9 @@ impl JitSession {
     ///   running, or at the event safepoint of the main isolate with the
     ///   other isolates stopped at theirs (`dartforge_stop_isolates`) — in
     ///   none of them is there a Dart frame on the stack; `hot_reload` takes `&mut self`,
-    ///   so nothing of the session runs in parallel;
+    ///   so nothing of the session runs in parallel. An edit of bodies does not
+    ///   wait for an isolate that computes, and then no generation is unloaded
+    ///   until that isolate reached its safepoint;
     /// * **no address** of it is stored: every reference to a program
     ///   function, also that of a closure or of a tear-off, is the stable
     ///   trampoline's; the runtime copies the method tables and forgets the
@@ -460,12 +484,13 @@ impl JitSession {
 
     /// [`JitSession::hot_reload`] with the publication handed to `safepoint`,
     /// which runs it on the thread of the running program, between two events of the
-    /// main isolate's loop (`crate::live`), and only returns afterwards.
+    /// main isolate's loop (`crate::live`), and only returns afterwards. An edit of
+    /// bodies does not wait for an isolate that computes ([`ffi::Publication::later`]).
     pub(crate) fn hot_reload_at_safepoint(
         &mut self,
         name: &str,
         fresh_ir: &str,
-        safepoint: &mut dyn FnMut(ffi::Task),
+        safepoint: &mut dyn FnMut(ffi::Publication),
     ) -> Result<HotReloadReport, JitError> {
         if !self.reloadables.iter().any(|module| module.name == name) {
             return Err(JitError {
@@ -555,7 +580,7 @@ impl JitSession {
         &mut self,
         name: &str,
         ir: &str,
-        safepoint: Option<&mut dyn FnMut(ffi::Task)>,
+        safepoint: Option<&mut dyn FnMut(ffi::Publication)>,
     ) -> Result<HotReloadReport, JitError> {
         self.install_generation_with_stubs(
             name,
@@ -569,7 +594,7 @@ impl JitSession {
         &mut self,
         name: &str,
         ir: &str,
-        safepoint: Option<&mut dyn FnMut(ffi::Task)>,
+        safepoint: Option<&mut dyn FnMut(ffi::Publication)>,
         stub_materialization: StubMaterialization,
     ) -> Result<HotReloadReport, JitError> {
         let binding = crate::environment_binding(ir)?;
@@ -585,7 +610,7 @@ impl JitSession {
         &mut self,
         name: &str,
         ir: &str,
-        safepoint: Option<&mut dyn FnMut(ffi::Task)>,
+        safepoint: Option<&mut dyn FnMut(ffi::Publication)>,
         stub_materialization: StubMaterialization,
     ) -> Result<HotReloadReport, JitError> {
         let started = Instant::now();
@@ -607,7 +632,7 @@ impl JitSession {
             .iter()
             .find(|m| m.name == name)
             .map_or(&empties_list, |m| &m.published_list);
-        let (generation_ir, kept_fns, mut new_items) = match crate::delta::delta(
+        let (generation_ir, kept_fns, mut new_items, registrations) = match crate::delta::delta(
             ir,
             live_list,
             &[
@@ -618,8 +643,18 @@ impl JitSession {
                 CONSTANT_REFRESH,
             ],
         ) {
-            Some(d) => (std::borrow::Cow::Owned(d.ir), d.kept_fns, d.new_items),
-            None => (std::borrow::Cow::Borrowed(ir), Vec::new(), HashMap::new()),
+            Some(d) => (
+                std::borrow::Cow::Owned(d.ir),
+                d.kept_fns,
+                d.new_items,
+                Some(d.registrations),
+            ),
+            None => (
+                std::borrow::Cow::Borrowed(ir),
+                Vec::new(),
+                HashMap::new(),
+                None,
+            ),
         };
         let phase = Instant::now();
         let prior_frames = self
@@ -1237,6 +1272,30 @@ impl JitSession {
         };
         let link = phase.elapsed();
 
+        renamed.sort();
+        let facts = Facts {
+            registrations,
+            values: ir
+                .lines()
+                .find_map(|l| l.strip_prefix("; df.values ").map(str::to_owned)),
+            renamed,
+        };
+        let slots_in_area = area_slots(ir);
+        let runtime = records.map(|(runtime, ..)| runtime);
+        // Nothing to convert, neither in the heap nor in what the runtime knows: an isolate
+        // that computes goes on with the code it has on the stack, and its next calls reach
+        // the new bodies. The globals area cannot change address under it.
+        let only_bodies = existing.is_some_and(|index| {
+            let live = &self.reloadables[index];
+            facts.registrations.is_some()
+                && facts.values.is_some()
+                && facts == live.facts
+                && slots_in_area.is_some_and(|n| n <= live.area_room)
+        }) && encoded_plan.is_none()
+            && copies.is_empty()
+            && runtime.is_some_and(|r| r.publishes_while_computing());
+        let patience = only_bodies.then_some(ffi::PATIENCE);
+
         // Publication: swapping the pointers. From here on every new call
         // reaches this generation's implementation.
         let phase = Instant::now();
@@ -1245,6 +1304,7 @@ impl JitSession {
         // The new entries come in already registered (the cell still null:
         // no published code calls them); the task only carries addresses.
         let mut swaps = Vec::with_capacity(published.len());
+        let mut first_bodies = Vec::new();
         for (signature, address) in published.iter().zip(&addresses) {
             if let Some(slot) = slots.remove(&signature.name) {
                 module.entries.insert(
@@ -1260,13 +1320,33 @@ impl JitSession {
                 .entries
                 .get(&signature.name)
                 .expect("the contract check guarantees the existing entry");
-            swaps.push((ffi::Cell::of(&entry.slot), *address as usize));
+            let swap = (ffi::Cell::of(&entry.slot), *address as usize);
+            if entry.generation == 0 {
+                first_bodies.push(swap);
+            } else {
+                swaps.push(swap);
+            }
         }
+        // An isolate that computes may call a new body at once: what that one calls for the
+        // first time is already there.
+        first_bodies.append(&mut swaps);
+        let swaps = first_bodies;
         // With a running program, the task runs at the main isolate's
         // safepoint and first stops the other isolates at their
-        // safepoints: no Dart frame of any isolate sees the swap halfway.
-        let task: ffi::Task = Box::new(move || {
-            let stopped_flag = records.map(|(runtime, ..)| (runtime, runtime.stop_isolates()));
+        // safepoints: no Dart frame of any isolate sees the swap halfway. An edit
+        // of bodies leaves behind those that compute, also the main one.
+        let held = module.late.clone();
+        let later = records.filter(|_| only_bodies).map(
+            |(runtime, area, register, rti, constants)| -> ffi::Task {
+                Box::new(move || {
+                    runtime.publish_records(area, register, rti, constants);
+                    drop(held);
+                })
+            },
+        );
+        let swap = Box::new(move |on_program_thread: bool| {
+            let stopped_flag =
+                records.map(|(runtime, ..)| (runtime, runtime.stop_isolates(patience)));
             for copy in copies {
                 copy.apply();
             }
@@ -1279,7 +1359,9 @@ impl JitSession {
                 if let Some(plan) = &encoded_plan {
                     runtime.set_migration(plan);
                 }
-                runtime.publish_records(area, register, rti, constants);
+                if on_program_thread {
+                    runtime.publish_records(area, register, rti, constants);
+                }
                 if let Some((_, p)) = stopped_flag {
                     runtime.release_isolates(p, area, register, rti, constants);
                 }
@@ -1288,11 +1370,12 @@ impl JitSession {
         let wait_entry = Instant::now();
         let safepoint_wait = match safepoint {
             Some(execute_fn) => {
-                execute_fn(task);
+                execute_fn(ffi::Publication { swap, later });
                 wait_entry.elapsed()
             }
             None => {
-                task();
+                drop(later);
+                swap(true);
                 Duration::ZERO
             }
         };
@@ -1310,6 +1393,13 @@ impl JitSession {
         module.aliases.extend(new_aliases);
         module.published_list.extend(new_items);
         module.globals = globals;
+        module.facts = facts;
+        // An area that did not fit in its address got another one, with more room.
+        let slots_in_area = slots_in_area.unwrap_or(0);
+        module.area_room = match generation {
+            1 => dartforge_runtime::abi::area_capacity(slots_in_area),
+            _ => module.area_room.max(slots_in_area),
+        };
         module.generations.push((generation, tracker));
         if let Some(created) = stub_tracker {
             module.stubs.push(created);
@@ -1323,12 +1413,27 @@ impl JitSession {
         // generation's memory (method tables copied, area descriptors
         // forgotten at publication). Only a stable entry whose function disappeared
         // from the new code still points to the old body: its generation stays.
+        // So do all of them while an isolate that computes has not reached its
+        // safepoint; the next publication looks again.
         let phase = Instant::now();
+        let computing = || {
+            runtime.is_some_and(|r| r.isolates_to_confirm() > 0)
+                || Arc::strong_count(&self.reloadables[index].late) > 1
+        };
+        let end = phase + ffi::PATIENCE;
+        while only_bodies && computing() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let computing = only_bodies && computing();
         let module = &mut self.reloadables[index];
         let reached_fns: HashSet<u32> = module.entries.values().map(|e| e.generation).collect();
         let mut retained_list = Vec::with_capacity(module.generations.len());
         for (g, resource_tracker) in std::mem::take(&mut module.generations) {
-            if self.lljit.retains_callback_code() || g == generation || reached_fns.contains(&g) {
+            if computing
+                || self.lljit.retains_callback_code()
+                || g == generation
+                || reached_fns.contains(&g)
+            {
                 retained_list.push((g, resource_tracker));
             } else if resource_tracker.remove().is_err() {
                 // LLVM did not unload: the generation stays retained, as before.
@@ -1382,6 +1487,9 @@ impl JitSession {
             generations: Vec::new(),
             stubs: Vec::new(),
             published_list: HashMap::new(),
+            facts: Facts::default(),
+            area_room: 0,
+            late: Arc::new(()),
         });
         self.reloadables.len() - 1
     }
@@ -1522,11 +1630,23 @@ fn check_contract(
     Ok(())
 }
 
+/// How many slots the globals area of the IR of a generation has.
+fn area_slots(ir: &str) -> Option<usize> {
+    let words = (ir.lines()).find_map(|l| l.strip_prefix("@df.area = private constant ["))?;
+    // The key and the length come before the names.
+    words
+        .split(' ')
+        .next()?
+        .parse::<usize>()
+        .ok()?
+        .checked_sub(2)
+}
+
 /// The functions that the publication of a generation calls: the globals area with
 /// its layout, the registrations it redoes and the constants already read.
 const AREA_PREPARATION: &str = "df.prepare_area";
 const PROGRAM_REGISTRY: &str = "df.register.program";
-const CONSTANT_REFRESH: &str = "df.prepare_constants";
+pub(crate) const CONSTANT_REFRESH: &str = "df.prepare_constants";
 
 /// The program's class ids are positional: an edit that inserts or
 /// reorders classes changes the class of an id that already has objects in the heap.
@@ -1791,6 +1911,9 @@ mod tests {
             generations: Vec::new(),
             stubs: Vec::new(),
             published_list: HashMap::new(),
+            facts: Facts::default(),
+            area_room: 0,
+            late: Arc::new(()),
         }];
         let reference = ["df_fn_1".to_owned()];
         let error = check_references(&reference, &[], &modules, &HashSet::new(), true).unwrap_err();

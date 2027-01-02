@@ -27,6 +27,24 @@ use dartforge_types::table::{Type as DartType, TypeId, TypeParamId};
 #[cfg(test)]
 mod cache_failure_tests;
 
+/// A number for what the constants ([`super::value_keys::constants_hash`]) and the enum
+/// values of the program are made of, without the SDK.
+pub(crate) fn values_hash(ctx: &crate::context::Context) -> i64 {
+    let mut text = format!("{:x}", super::value_keys::constants_hash(ctx));
+    for unit in &ctx.program.units {
+        if !super::value_keys::of_program(ctx, unit.library) {
+            continue;
+        }
+        for d in &unit.unit.declarations {
+            let d = unit.ast.decl(*d);
+            if matches!(d.kind, ast::DeclKind::Enum(_)) {
+                text.push_str(&unit.source[d.span.start..d.span.end]);
+            }
+        }
+    }
+    super::closures::hash_name(&text)
+}
+
 /// The constants of the program that have a slot in the globals area of `module`: the
 /// `const` variables, the enum values and the canonical constants of the expressions.
 pub(crate) fn slots(ctx: &crate::context::Context, module: &Module) -> Vec<ConstantSlot> {

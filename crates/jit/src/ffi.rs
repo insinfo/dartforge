@@ -76,6 +76,7 @@ use llvm_sys::target_machine::{
 use std::ffi::{CStr, CString, c_char};
 use std::mem::ManuallyDrop;
 use std::ptr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod context_tls;
@@ -1995,6 +1996,26 @@ pub(crate) fn set_package_config_in_library(
 /// A task that runs on the program thread.
 pub(crate) type Task = Box<dyn FnOnce() + Send>;
 
+/// Swaps the code. The argument says whether the thread of the program runs it, which then
+/// takes the registrations too.
+pub(crate) type Swap = Box<dyn FnOnce(bool) + Send>;
+
+/// [`Publication::later`], for the main isolate. The argument says whether it runs at a
+/// safepoint; `false`: the isolate ended.
+pub(crate) type Later = Box<dyn FnOnce(bool) + Send>;
+
+/// The publication of a generation.
+pub(crate) struct Publication {
+    pub(crate) swap: Swap,
+    /// When the program may compute meanwhile: what its thread runs after the swap, at the
+    /// next safepoint of the main isolate or at its end.
+    pub(crate) later: Option<Task>,
+}
+
+/// How long a publication that does not need the isolates stopped waits for them: those at
+/// the event loop answer at once, and see the whole swap.
+pub(crate) const PATIENCE: Duration = Duration::from_millis(100);
+
 /// The functions of the session's runtime that live reload uses: those of this
 /// process's runtime, or those of the source SDK library (the runtime state
 /// of the program is the library's).
@@ -2009,34 +2030,66 @@ pub(crate) struct ReloadRuntime {
     free: usize,
     /// `dartforge_set_migration` (J03); 0 in an old SDK library.
     migrate: usize,
+    /// `dartforge_isolates_to_confirm` and `dartforge_awaited_isolates`; 0 in an old SDK
+    /// library, whose publications wait for all the isolates.
+    confirm: usize,
+    awaited: usize,
 }
 
-/// The request handed to the runtime: the task (taken by whoever runs it) and the
+/// What a request has for the main isolate.
+enum Work {
+    /// [`Publication::swap`].
+    Swap(Swap),
+    /// The isolate ended without serving it.
+    Refused(Swap),
+    /// The watcher swapped the code.
+    Later(Later),
+}
+
+/// The request handed to the runtime: the work (taken by whoever runs it) and the
 /// answer, which the watcher waits for.
 struct ReloadRequest {
-    task: std::sync::Mutex<Option<Task>>,
+    work: std::sync::Mutex<Option<Work>>,
     /// `Some(true)`: it ran at the safepoint; `Some(false)`: the isolate ended
-    /// without serving it and the task is still in `task`.
+    /// without serving it and the work is [`Work::Refused`].
     response: std::sync::Mutex<Option<bool>>,
     sig_num: std::sync::Condvar,
+}
+
+impl ReloadRequest {
+    fn work(&self) -> std::sync::MutexGuard<'_, Option<Work>> {
+        self.work.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The swap that nobody ran.
+    fn withdraw(&self) -> Swap {
+        match self.work().take() {
+            Some(Work::Swap(swap) | Work::Refused(swap)) => swap,
+            _ => unreachable!("a refused request keeps the work"),
+        }
+    }
 }
 
 /// What the runtime calls at the safepoint (`execute_fn` = 1) or on discard
 /// (`execute_fn` = 0), exactly once per accepted request.
 extern "C" fn serve_reload_request(datum: usize, execute_fn: i32) {
-    // SAFETY: `datum` is the address of the `ReloadRequest` that
-    // `ReloadRuntime::at_safepoint` keeps alive until reading the answer, and the
-    // runtime calls this function only once per accepted request.
-    let request = unsafe { &*(datum as *const ReloadRequest) };
-    if execute_fn != 0 {
-        let task = request
-            .task
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        if let Some(task) = task {
-            task();
+    // SAFETY: `datum` is the reference to the `ReloadRequest` that
+    // `ReloadRuntime::at_safepoint` handed over, and the runtime calls this function
+    // only once per accepted request.
+    let request = unsafe { Arc::from_raw(datum as *const ReloadRequest) };
+    // While the watcher swaps the code it has the lock.
+    let mut work = request.work();
+    match work.take() {
+        Some(Work::Swap(swap)) if execute_fn == 0 => *work = Some(Work::Refused(swap)),
+        Some(Work::Swap(swap)) => {
+            drop(work);
+            swap(true);
         }
+        Some(Work::Later(later)) => {
+            drop(work);
+            later(execute_fn != 0);
+        }
+        other => *work = other,
     }
     *request.response.lock().unwrap_or_else(|e| e.into_inner()) = Some(execute_fn != 0);
     request.sig_num.notify_all();
@@ -2052,6 +2105,8 @@ impl ReloadRuntime {
             stop: dartforge_runtime::abi::dartforge_stop_isolates as *const () as usize,
             free: dartforge_runtime::abi::dartforge_release_isolates as *const () as usize,
             migrate: dartforge_runtime::abi::dartforge_set_migration as *const () as usize,
+            confirm: dartforge_runtime::abi::dartforge_isolates_to_confirm as *const () as usize,
+            awaited: dartforge_runtime::abi::dartforge_awaited_isolates as *const () as usize,
         }
     }
 
@@ -2073,13 +2128,49 @@ impl ReloadRuntime {
             ));
         }
         let migrate = address_in_library(module, c"dartforge_set_migration");
+        let confirm = address_in_library(module, c"dartforge_isolates_to_confirm");
+        let awaited = address_in_library(module, c"dartforge_awaited_isolates");
         Ok(Self {
             request_fn: request_fn as usize,
             publish: publish as usize,
             stop: stop as usize,
             free: free as usize,
             migrate: migrate as usize,
+            confirm: confirm as usize,
+            awaited: awaited as usize,
         })
+    }
+
+    /// Can a publication leave behind an isolate that computes?
+    pub(crate) fn publishes_while_computing(&self) -> bool {
+        self.confirm != 0
+    }
+
+    /// How many isolates may still have code of the previous generations on the stack.
+    pub(crate) fn isolates_to_confirm(&self) -> i64 {
+        if self.confirm == 0 {
+            return 0;
+        }
+        // SAFETY: `confirm` is `dartforge_isolates_to_confirm` (`ports.rs`).
+        unsafe { std::mem::transmute::<usize, extern "C" fn() -> i64>(self.confirm)() }
+    }
+
+    /// The names of the isolates that a publication waits for, with `, ` between them.
+    fn awaited_isolates(&self) -> String {
+        if self.awaited == 0 {
+            return String::new();
+        }
+        let mut names = [0u8; 256];
+        // SAFETY: `awaited` is `dartforge_awaited_isolates` (`ports.rs`), which writes at
+        // most the length of the buffer.
+        let n = unsafe {
+            std::mem::transmute::<usize, unsafe extern "C" fn(*mut u8, i64) -> i64>(self.awaited)(
+                names.as_mut_ptr(),
+                names.len() as i64,
+            )
+        };
+        let n = usize::try_from(n).unwrap_or(0).min(names.len());
+        String::from_utf8_lossy(&names[..n]).into_owned()
     }
 
     /// Does the runtime know how to migrate live instances (J03)?
@@ -2103,49 +2194,71 @@ impl ReloadRuntime {
         }
     }
 
-    /// Runs `task` at the main isolate's safepoint, on its thread, and
-    /// waits. `Err(task)` (the task did NOT run) when there is no main
-    /// isolate in the loop, or when it ended before serving it.
-    /// `waiting` is called once if the isolate takes long to reach the
-    /// safepoint (long synchronous code).
-    pub(crate) fn at_safepoint(&self, task: Task, waiting: &mut dyn FnMut()) -> Result<(), Task> {
-        let request = ReloadRequest {
-            task: std::sync::Mutex::new(Some(task)),
+    /// Runs `swap` at the main isolate's safepoint, on its thread, and waits. With `later`
+    /// it waits for [`PATIENCE`] only, and then runs `swap` on this thread, while the main
+    /// isolate computes, which runs `later` afterwards. `Err` gives both back (the
+    /// code was NOT swapped) when there is no main isolate in the loop, or when it ended
+    /// before serving it. `waiting` is called once if the isolates take long to reach the
+    /// safepoint (long synchronous code), with the names of those.
+    pub(crate) fn at_safepoint(
+        &self,
+        swap: Swap,
+        mut later: Option<Later>,
+        waiting: &mut dyn FnMut(&str),
+    ) -> Result<(), (Swap, Option<Later>)> {
+        let request = Arc::new(ReloadRequest {
+            work: std::sync::Mutex::new(Some(Work::Swap(swap))),
             response: std::sync::Mutex::new(None),
             sig_num: std::sync::Condvar::new(),
-        };
+        });
+        let datum = Arc::into_raw(request.clone()) as usize;
         // SAFETY: `request_fn` is `dartforge_request_at_safepoint` (`ports.rs`),
-        // with this signature; the request lives until the answer below.
+        // with this signature; an accepted request returns the reference `datum` in
+        // `serve_reload_request`.
         let accepted = unsafe {
             let request_fn: extern "C" fn(extern "C" fn(usize, i32), usize) -> i32 =
                 std::mem::transmute(self.request_fn);
-            request_fn(
-                serve_reload_request,
-                &request as *const ReloadRequest as usize,
-            )
+            request_fn(serve_reload_request, datum)
         };
         if accepted == 0 {
-            let task = request
-                .task
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take();
-            return Err(task.expect("a refused request keeps the task"));
+            // SAFETY: nobody else has the reference of a refused request.
+            drop(unsafe { Arc::from_raw(datum as *const ReloadRequest) });
+            return Err((request.withdraw(), later));
         }
         let mut response = request.response.lock().unwrap_or_else(|e| e.into_inner());
         let mut notified = false;
         // An accepted request is answered exactly once (at the safepoint
-        // or at the end of the isolate): waiting without a deadline is what keeps the request
-        // alive while the runtime has its address.
+        // or at the end of the isolate).
         while response.is_none() {
+            let patience = later.as_ref().map_or(Duration::from_secs(2), |_| PATIENCE);
             let (r, deadline) = request
                 .sig_num
-                .wait_timeout(response, Duration::from_secs(2))
+                .wait_timeout(response, patience)
                 .unwrap_or_else(|e| e.into_inner());
             response = r;
-            if deadline.timed_out() && response.is_none() && !notified {
+            if !deadline.timed_out() || response.is_some() {
+                continue;
+            }
+            if let Some(after) = later.take() {
+                drop(response);
+                let mut work = request.work();
+                match work.take() {
+                    Some(Work::Swap(swap)) => {
+                        swap(false);
+                        *work = Some(Work::Later(after));
+                        return Ok(());
+                    }
+                    // The main isolate runs it, or has just ended.
+                    other => {
+                        *work = other;
+                        later = Some(after);
+                    }
+                }
+                drop(work);
+                response = request.response.lock().unwrap_or_else(|e| e.into_inner());
+            } else if !notified {
                 notified = true;
-                waiting();
+                waiting(&self.awaited_isolates());
             }
         }
         let ran = response.expect("respondido");
@@ -2153,19 +2266,17 @@ impl ReloadRuntime {
         if ran {
             return Ok(());
         }
-        let task = request
-            .task
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        Err(task.expect("a discarded request keeps the task"))
+        Err((request.withdraw(), later))
     }
 
     /// Stops the other isolates at their safepoint (called on the thread of the
     /// main isolate, at its safepoint) and returns the stop.
-    pub(crate) fn stop_isolates(&self) -> usize {
+    /// With `patience`, those that compute for longer than that stay behind, and go on with
+    /// the code they have on the stack ([`Self::isolates_to_confirm`]).
+    pub(crate) fn stop_isolates(&self, patience: Option<Duration>) -> usize {
+        let patience = patience.map_or(-1, |p| p.as_millis() as i64);
         // SAFETY: `stop` is `dartforge_stop_isolates` (`ports.rs`).
-        unsafe { std::mem::transmute::<usize, extern "C" fn() -> usize>(self.stop)() }
+        unsafe { std::mem::transmute::<usize, extern "C" fn(i64) -> usize>(self.stop)(patience) }
     }
 
     /// Releases the stop: each isolate redoes the registrations of the new generation.

@@ -1210,6 +1210,9 @@ impl<'a> LlvmEmitter<'a> {
         for line in &self.module.live_members {
             writeln!(self.out, "; df.live {line}").unwrap();
         }
+        if let Some(hash) = self.module.values_hash {
+            writeln!(self.out, "; df.values {hash:x}").unwrap();
+        }
         crate::reload_guards::write(&mut self.out, &self.module.reload_guards);
         crate::lower::reload_variables::write(&mut self.out, &self.module.variable_slots);
         for (positional, names) in &self.module.program_shapes {

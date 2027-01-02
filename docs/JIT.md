@@ -541,6 +541,11 @@ versões anteriores continua a ler e a escrever a mesma variável, e lança `Typ
 valor não é do tipo que ele conhece. Um valor que não é do tipo novo fica só com o código
 antigo, e o texto novo começa pelo inicializador (`lower/reload_variables.rs`).
 
+Uma edição que só muda o corpo de funções não tem nada a converter, e não espera por um
+isolado que está calculando sem chegar ao laço de eventos: as próximas chamadas dele já
+rodam o texto novo, e o código anterior fica na memória até ele chegar ao laço. As outras
+edições esperam por todos os isolados, e o aviso diz o nome dos que ainda calculam.
+
 Algumas edições não entram no programa em execução: argumentos de tipo da superclasse que
 mudam o tipo de um campo herdado, uma classe que ganha ou perde um parâmetro de tipo, e um
 `enum` que vira classe ou o contrário. A mensagem diz o arquivo, a linha e o que mudou (`[reload] the edit needs a restart: …`), e

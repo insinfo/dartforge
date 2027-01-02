@@ -1223,6 +1223,23 @@ fn cli_a_variable_that_changes_its_type_keeps_its_value() {
     );
 }
 
+/// An isolate whose entry computes without reaching the event loop does not hold an edit
+/// that only changes the bodies of functions: the main isolate runs the new text, and the
+/// next calls of the entry reach it too. Later, in its event loop, that isolate takes an
+/// edit that moves the fields of its object.
+#[test]
+fn cli_an_isolate_that_computes_does_not_hold_an_edit_of_bodies() {
+    check_live_versions(
+        "computing",
+        &[
+            "v1 computing 1",
+            "v2 computing 2",
+            "v3 ended 3, fields 1 2",
+            "v4 ended 4, fields 1 2",
+        ],
+    );
+}
+
 /// An edit that would leave a value where the new code reads another type does not go in:
 /// the CLI says what changed and where, and the program goes on with its state. The next
 /// edit, without those changes, goes in.

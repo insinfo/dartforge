@@ -3344,7 +3344,8 @@ pub extern "C" fn dartforge_request_at_safepoint(
 /// The isolates that a publication stops: those that run code of the program, which serve
 /// requests in the event loop.
 struct LiveIsolates {
-    queues: Vec<std::sync::Arc<IsolateQueue>>,
+    /// Each one with its debug name.
+    queues: Vec<(std::sync::Arc<IsolateQueue>, String)>,
     /// Between [`dartforge_stop_isolates`] and [`dartforge_release_isolates`].
     publishing: bool,
 }
@@ -3357,6 +3358,10 @@ static LIVE_ISOLATES: std::sync::Mutex<LiveIsolates> = std::sync::Mutex::new(Liv
 /// Signals the end of a publication.
 static PUBLISHED: std::sync::Condvar = std::sync::Condvar::new();
 
+/// How many isolates did not take yet the registrations of a publication: one that computes
+/// may have frames of the previous code until it does ([`dartforge_isolates_to_confirm`]).
+static TO_CONFIRM: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
 fn live_isolates() -> std::sync::MutexGuard<'static, LiveIsolates> {
     LIVE_ISOLATES.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -3365,10 +3370,10 @@ thread_local! {
     static LIVE_REGISTERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// This isolate starts: from now on a publication waits for it to reach the event loop, and
+/// This isolate, `name`, starts: from now on a publication waits for it to reach the event loop, and
 /// stops it there. One that is in progress ends first: the heap, the tables and the code of
 /// this isolate are all of before it or all of after it.
-fn register_live_isolate() {
+fn register_live_isolate(name: &str) {
     if LIVE_REGISTERED.with(|r| r.replace(true)) {
         return;
     }
@@ -3377,7 +3382,7 @@ fn register_live_isolate() {
     while live.publishing {
         live = PUBLISHED.wait(live).unwrap_or_else(|e| e.into_inner());
     }
-    live.queues.push(queue);
+    live.queues.push((queue, name.to_string()));
 }
 
 /// This isolate ended: it leaves the registry, and its pending requests are
@@ -3390,7 +3395,7 @@ fn remove_live_isolate() {
     let mine = isolate_id();
     let pending_list = {
         let mut live = live_isolates();
-        live.queues.retain(|f| f.id != mine);
+        live.queues.retain(|(f, _)| f.id != mine);
         QUEUE.with(|f| {
             std::mem::take(
                 &mut f
@@ -3416,6 +3421,14 @@ struct WriteBarrier {
 
 /// The stop request, in an isolate that is not the main one.
 extern "C" fn stop_this_isolate(datum: usize, execute_fn: i32) {
+    /// On every way out: this isolate has nothing of the previous code anymore.
+    struct Confirmed;
+    impl Drop for Confirmed {
+        fn drop(&mut self) {
+            TO_CONFIRM.fetch_sub(1, std::sync::atomic::Ordering::Release);
+        }
+    }
+    let _confirmed = Confirmed;
     // SAFETY: `datum` is an `Arc<Barreira>` handed over by `dartforge_stop_isolates`
     // (one reference per request, returned here).
     let barrier = unsafe { std::sync::Arc::from_raw(datum as *const WriteBarrier) };
@@ -3442,16 +3455,25 @@ extern "C" fn stop_this_isolate(datum: usize, execute_fn: i32) {
 
 /// Stops all live isolates other than this one at their safepoint and returns the
 /// stop, which [`dartforge_release_isolates`] ends. Called at the
-/// main isolate's safepoint.
+/// main isolate's safepoint, or by a thread that is no isolate.
+///
+/// With `patience`, in milliseconds, it does not wait longer than that for the isolates that
+/// compute: each of them takes the registrations of the new generation when it reaches its
+/// safepoint ([`dartforge_isolates_to_confirm`]). Negative: it waits for all of them.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_stop_isolates() -> usize {
-    let mine = isolate_id();
+pub extern "C" fn dartforge_stop_isolates(patience: i64) -> usize {
+    let mine = LIVE_REGISTERED.with(|r| r.get()).then(isolate_id);
+    let end = u64::try_from(patience)
+        .ok()
+        .map(|patience| crate::clock::Instant::now() + std::time::Duration::from_millis(patience));
     let barrier = std::sync::Arc::new(WriteBarrier::default());
     let mut n = 0;
     {
         let mut live = live_isolates();
         live.publishing = true;
-        for f in live.queues.iter().filter(|f| f.id != mine) {
+        let others = live.queues.iter().map(|(f, _)| f);
+        for f in others.filter(|f| Some(f.id) != mine) {
+            TO_CONFIRM.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let datum = std::sync::Arc::into_raw(barrier.clone()) as usize;
             f.messages
                 .lock()
@@ -3464,13 +3486,65 @@ pub extern "C" fn dartforge_stop_isolates() -> usize {
     }
     let mut state = barrier.state.lock().unwrap_or_else(|e| e.into_inner());
     while state.0 < n {
+        let Some(end) = end else {
+            state = barrier
+                .sig_num
+                .wait(state)
+                .unwrap_or_else(|e| e.into_inner());
+            continue;
+        };
+        let left = end.saturating_duration_since(crate::clock::Instant::now());
+        if left.is_zero() {
+            break;
+        }
         state = barrier
             .sig_num
-            .wait(state)
-            .unwrap_or_else(|e| e.into_inner());
+            .wait_timeout(state, left)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
     }
     drop(state);
     std::sync::Arc::into_raw(barrier) as usize
+}
+
+/// How many isolates still have to take the registrations of a publication that did not wait
+/// for them: while it is not 0, the code of the previous generations stays in memory.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_isolates_to_confirm() -> i64 {
+    TO_CONFIRM.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// The debug names of the isolates that did not reach yet the safepoint that a publication
+/// asked for, with `, ` between them. Returns how many bytes it wrote.
+///
+/// # Safety
+/// `text` points to `capacity` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dartforge_awaited_isolates(text: *mut u8, capacity: i64) -> i64 {
+    let asked = |f: &IsolateQueue| {
+        let messages = f.messages.lock().unwrap_or_else(|e| e.into_inner());
+        !messages.safepoints.is_empty()
+    };
+    let main = main_isolate()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .filter(|f| asked(f));
+    // The main one is among the others only after its `main` returned.
+    let mut names: Vec<String> = live_isolates()
+        .queues
+        .iter()
+        .filter(|(f, _)| asked(f) && main.as_ref().is_none_or(|m| m.id != f.id))
+        .map(|(_, name)| name.clone())
+        .collect();
+    if main.is_some() {
+        names.insert(0, "main".to_string());
+    }
+    let names = names.join(", ");
+    let n = names.len().min(usize::try_from(capacity).unwrap_or(0));
+    // SAFETY: `n` is at most the capacity of the buffer.
+    unsafe { std::ptr::copy_nonoverlapping(names.as_ptr(), text, n) };
+    n as i64
 }
 
 /// Releases the isolates of the stop `stopped_flag`: each one redoes the registrations of the

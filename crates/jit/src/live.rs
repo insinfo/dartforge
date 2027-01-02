@@ -24,13 +24,18 @@
 //! `main` is **not** run again by a reload: the running program starts calling
 //! the new code from the next event on (a timer, a message, a connection). Calls
 //! already in progress finish in the body they entered.
+//!
+//! An edit that only changes the bodies of functions has nothing to convert in the heap, and
+//! does not wait for an isolate that computes: the code is swapped while it runs, its next
+//! calls reach the new bodies, and the previous ones stay in memory until it reaches its own
+//! safepoint.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crate::ffi::{self, Task};
+use crate::ffi::{self, Later, Publication, Task};
 use crate::{
     ENTRY_SYMBOL, EntryReport, HotReloadReport, JitError, JitSession, PROGRAM_STACK_BYTES,
 };
@@ -55,7 +60,7 @@ pub struct LiveProgram<'s> {
     /// The program was told to run and has not answered yet.
     busy: Arc<AtomicBool>,
     /// Called when the isolate takes long to reach the safepoint.
-    on_wait: Box<dyn FnMut() + 's>,
+    on_wait: Box<dyn FnMut(&str) + 's>,
 }
 
 impl JitSession {
@@ -114,7 +119,7 @@ impl JitSession {
                 commands,
                 results,
                 busy,
-                on_wait: Box::new(|| {}),
+                on_wait: Box::new(|_| {}),
             };
             Ok(body(&mut alive))
             // `alive` goes out of scope here: without the command sender, the
@@ -130,8 +135,10 @@ impl<'s> LiveProgram<'s> {
     }
 
     /// Sets what to do when publication waits more than 2 s for the safepoint
-    /// (the main isolate is in a long synchronous stretch).
-    pub fn on_safepoint_wait(&mut self, f: impl FnMut() + 's) {
+    /// (an isolate is in a long synchronous stretch): `f` takes the names of the isolates
+    /// that did not reach it, with `, ` between them. An edit that only changes the bodies
+    /// of functions does not wait.
+    pub fn on_safepoint_wait(&mut self, f: impl FnMut(&str) + 's) {
         self.on_wait = Box::new(f);
     }
 
@@ -168,8 +175,9 @@ impl<'s> LiveProgram<'s> {
             on_wait,
             ..
         } = self;
-        let mut at_safepoint =
-            |task: Task| run_in_program(task, &runtime, commands, busy, on_wait.as_mut());
+        let mut at_safepoint = |publication: Publication| {
+            run_in_program(publication, &runtime, commands, busy, on_wait.as_mut())
+        };
         session.hot_reload_at_safepoint(name, ir, &mut at_safepoint)
     }
 
@@ -234,19 +242,32 @@ impl<'s> LiveProgram<'s> {
     }
 }
 
-/// Runs `task` on the program thread: at the main isolate's safepoint if it is in
+/// Publishes on the program thread: at the main isolate's safepoint if it is in
 /// the loop; otherwise, between two commands, with the program stopped.
 fn run_in_program(
-    mut task: Task,
+    publication: Publication,
     runtime: &ffi::ReloadRuntime,
     commands: &mpsc::Sender<Command>,
     busy: &AtomicBool,
-    on_wait: &mut dyn FnMut(),
+    on_wait: &mut dyn FnMut(&str),
 ) {
+    let Publication { mut swap, later } = publication;
+    // A program that ends first leaves it to its thread, which may run `main` again.
+    let commands_at_end = commands.clone();
+    let mut later = later.map(|task| -> Later {
+        Box::new(move |at_safepoint| {
+            if at_safepoint {
+                task();
+            } else {
+                let (done, _) = mpsc::channel();
+                let _ = commands_at_end.send(Command::Run(task, done));
+            }
+        })
+    });
     loop {
-        match runtime.at_safepoint(task, on_wait) {
+        match runtime.at_safepoint(swap, later, on_wait) {
             Ok(()) => return,
-            Err(returned) => task = returned,
+            Err(returned) => (swap, later) = returned,
         }
         if busy.load(Ordering::Acquire) {
             // The program was told to run and has not marked the main isolate yet
@@ -256,6 +277,7 @@ fn run_in_program(
             continue;
         }
         let (done, wait_for) = mpsc::channel();
+        let task: Task = Box::new(move || swap(true));
         if commands.send(Command::Run(task, done)).is_ok() {
             // Stopped: the thread runs the task as soon as it takes the command.
             let _ = wait_for.recv();

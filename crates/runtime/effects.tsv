@@ -110,6 +110,7 @@ dartforge_argument_error_new	1	1	1
 dartforge_argument_error_not_null	1	1	0
 dartforge_argument_error_value	1	1	1
 dartforge_assertion_error_new	1	1	1
+dartforge_awaited_isolates	0	0	0
 dartforge_box_int	1	1	0
 dartforge_call_trace_entry	1	1	0
 dartforge_call_trace_exit	1	1	0
@@ -184,6 +185,7 @@ dartforge_globals_area_id	0	0	0
 dartforge_identical	1	1	0
 dartforge_init	1	1	1
 dartforge_is_subclass	0	0	0
+dartforge_isolates_to_confirm	0	0	0
 dartforge_iteravel_get_bits	1	1	1
 dartforge_iteravel_get_ref	1	1	1
 dartforge_js_call	1	1	1

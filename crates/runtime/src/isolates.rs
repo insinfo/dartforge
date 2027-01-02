@@ -1083,7 +1083,7 @@ fn with_isolate_entry<R>(
 fn run_isolate(p: IsolateRequest) {
     let call = p.entrypoints.call;
     // Before the heap of this thread and the first generated code.
-    register_live_isolate();
+    register_live_isolate(&p.name);
     // This thread's context, published before its first generated prologue
     // (`gc_roots::publish_in_tsd`: the production prologue reads the slot
     // without a null check; with exceptions by tables `dart_v0` already enters
