@@ -1028,7 +1028,10 @@ impl<'a> Resolver<'a> {
     }
 
     /// The arguments of a written supertype (`extends LabeledList<T>`), with
-    /// the parameters of the class below replaced by its arguments.
+    /// the parameters of the class below replaced by its arguments. Written
+    /// through a `typedef` (`extends L<int>` with `typedef L<X> =
+    /// Box<List<X>>`), they are those of the alias's expansion
+    /// ([`Self::through_alias`]), not the written ones.
     fn supertype_arguments(
         &self,
         written: (
@@ -1045,7 +1048,45 @@ impl<'a> Resolver<'a> {
         let Some(text) = u.source.get(sp.start..sp.end) else {
             return vec![None; n];
         };
-        let (_, written) = split_arguments(text.trim().trim_end_matches('?'));
+        let (head, written) = split_arguments(text.trim().trim_end_matches('?'));
+        let argument = |a: &String| -> Option<String> {
+            let words: Vec<&str> = a
+                .split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$')
+                .filter(|p| !p.is_empty())
+                .collect();
+            let mut pairs = Vec::new();
+            for p in &words {
+                if let Some((n, v)) = troca.iter().find(|(n, _)| n == p) {
+                    pairs.push((*n, v.clone()?));
+                }
+            }
+            // A free name that the supertype mentions without being a
+            // parameter of this class is another type (from the scope of
+            // whoever wrote it): not valid.
+            let only_params = words
+                .iter()
+                .all(|p| troca.iter().any(|(n, _)| n == p) || !free.iter().any(|l| l == p));
+            let new_text = replace_words(a, &pairs);
+            // What the supertype writes besides the parameters belongs to
+            // the scope of the unit that writes it: anchored there, it is
+            // valid in any other (§A3).
+            let new_text = u
+                .path
+                .as_deref()
+                .and_then(|p| self.anchor(p, &new_text, free))
+                .unwrap_or(new_text);
+            (only_params && written_the_same_in_every_scope(&new_text, free)).then_some(new_text)
+        };
+        let element = match head.split_once('.') {
+            Some((prefix, simple)) => self.element_at(u.library, Some(prefix), simple),
+            None => self.element_at(u.library, None, head),
+        };
+        if let Some(Element::Typedef(tid)) = element {
+            let args = written.iter().map(&argument).collect();
+            return self
+                .through_alias(tid, args, superclass, free, &mut Vec::new())
+                .unwrap_or_else(|| vec![None; n]);
+        }
         if written.is_empty() {
             return self
                 .instantiate(superclass, &[], free)
@@ -1054,38 +1095,131 @@ impl<'a> Resolver<'a> {
         if written.len() != n {
             return vec![None; n];
         }
-        written
-            .iter()
-            .map(|a| {
-                let words: Vec<&str> = a
-                    .split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$')
-                    .filter(|p| !p.is_empty())
-                    .collect();
-                let mut pairs = Vec::new();
-                for p in &words {
-                    if let Some((n, v)) = troca.iter().find(|(n, _)| n == p) {
-                        pairs.push((*n, v.clone()?));
-                    }
+        written.iter().map(&argument).collect()
+    }
+
+    /// The arguments of `superclass` in the expansion of the alias `tid`
+    /// applied to `args` (each valid in any scope, `None` when unknown), as
+    /// the analyzer expands it: an alias of an alias (`typedef L2<Y> =
+    /// L<Y>`) and an alias of a parameter (`typedef Id<X> = X`) are followed
+    /// to the class. A raw alias takes the bound of each parameter, or
+    /// `dynamic` without one; a bound that mentions a parameter of the alias
+    /// is unknown. From Dart 3.7 (`Feature::WildcardVariables` of the alias's
+    /// unit) a parameter named `_` binds nothing, and the `_` of the body is
+    /// the library's. An argument of `superclass` that mentions a parameter
+    /// whose argument is unknown is unknown. `seen` holds the aliases on the
+    /// way: a cycle, a legacy `typedef`, a wrong number of arguments or an
+    /// expansion that is not `superclass` give `None`.
+    fn through_alias(
+        &self,
+        mut tid: dartforge_elements::model::TypedefId,
+        mut args: Vec<Option<String>>,
+        superclass: ClassId,
+        free: &[String],
+        seen: &mut Vec<dartforge_elements::model::TypedefId>,
+    ) -> Option<Vec<Option<String>>> {
+        use dartforge_frontend::ast;
+        loop {
+            if seen.contains(&tid) {
+                return None;
+            }
+            seen.push(tid);
+            let decl = self.program.typedef(tid).decl;
+            let u = self.program.unit(decl.unit);
+            let ast::DeclKind::Typedef(d) = &u.ast.decl(decl.decl).kind else {
+                return None;
+            };
+            let ast::TypedefKind::Alias(body) = d.kind else {
+                return None;
+            };
+            let path = u.path.as_deref()?;
+            let text = |t: ast::TypeId| {
+                let sp = u.ast.ty(t).span;
+                (u.source.get(sp.start..sp.end)).map(str::trim)
+            };
+            let words = |s: &str| -> Vec<String> {
+                s.split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$')
+                    .filter(|w| !w.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            };
+            let wildcards = u
+                .features
+                .has(dartforge_frontend::Feature::WildcardVariables);
+            // What each parameter binds in the body.
+            let names: Vec<Option<&str>> = (d.type_params.iter())
+                .map(|p| {
+                    let name = self.interner.resolve(p.name.sym);
+                    (!(wildcards && name == "_")).then_some(name)
+                })
+                .collect();
+            let own: Vec<String> = names.iter().flatten().map(|n| n.to_string()).collect();
+            let given: Vec<Option<String>> = if args.is_empty() && !names.is_empty() {
+                (d.type_params.iter())
+                    .map(|p| match p.bound {
+                        None => Some("dynamic".to_string()),
+                        Some(bound) => {
+                            let bound = text(bound)?;
+                            if words(bound).iter().any(|w| own.contains(w)) {
+                                None
+                            } else {
+                                self.anchor(path, bound, &[])
+                            }
+                        }
+                    })
+                    .collect()
+            } else if args.len() == names.len() {
+                std::mem::take(&mut args)
+            } else {
+                return None;
+            };
+            let unknown: Vec<&str> = (names.iter().zip(&given))
+                .filter_map(|(n, a)| if a.is_none() { *n } else { None })
+                .collect();
+            let pairs: Vec<(&str, String)> = (names.iter().zip(&given))
+                .filter_map(|(n, a)| Some(((*n)?, a.clone()?)))
+                .collect();
+            // A supertype is never nullable (`Box<int>?` after `extends` is an
+            // error), so the `?` of the body goes; the one of a bound stays
+            // (`X extends num?` instantiates to `num?`).
+            let body = self.anchor(path, text(body)?.trim_end_matches('?'), &own)?;
+            let expanded = replace_words(&body, &pairs);
+            let (head, inner) = split_arguments(&expanded);
+            let element = match split_anchor(head) {
+                Some(_) => self.anchored(head)?,
+                None => self.element_at(u.library, None, head)?,
+            };
+            let inner: Vec<Option<String>> = inner
+                .into_iter()
+                .map(|a| {
+                    let known = !words(&a).iter().any(|w| unknown.contains(&w.as_str()));
+                    known.then_some(a)
+                })
+                .collect();
+            match element {
+                // An alias of an alias: the next step, in a loop so that a long
+                // chain takes no stack.
+                Element::Typedef(next) => {
+                    tid = next;
+                    args = inner;
                 }
-                // A free name that the supertype mentions without being a
-                // parameter of this class is another type (from the scope of
-                // whoever wrote it): not valid.
-                let only_params = words
-                    .iter()
-                    .all(|p| troca.iter().any(|(n, _)| n == p) || !free.iter().any(|l| l == p));
-                let new_text = replace_words(a, &pairs);
-                // What the supertype writes besides the parameters belongs to
-                // the scope of the unit that writes it: anchored there, it is
-                // valid in any other (§A3).
-                let new_text = u
-                    .path
-                    .as_deref()
-                    .and_then(|p| self.anchor(p, &new_text, free))
-                    .unwrap_or(new_text);
-                (only_params && written_the_same_in_every_scope(&new_text, free))
-                    .then_some(new_text)
-            })
-            .collect()
+                Element::Class(c) if c == superclass => {
+                    if inner.is_empty() {
+                        return self.instantiate(c, &[], free);
+                    }
+                    if inner.len() != self.program.class(c).type_params.len() {
+                        return None;
+                    }
+                    return Some(
+                        inner
+                            .into_iter()
+                            .map(|a| a.filter(|a| written_the_same_in_every_scope(a, free)))
+                            .collect(),
+                    );
+                }
+                _ => return None,
+            }
+        }
     }
 
     /// The member `sym` seen from `class` with arguments `args`, in Dart's
@@ -1408,6 +1542,57 @@ mod tests {
             import_path(module, module).unwrap(),
             "callback_component.dart"
         );
+    }
+
+    /// Aliases in a cycle (invalid programs, which the compilers refuse): the
+    /// expansion ends with no answer, without a depth limit (`seen` of
+    /// [`Resolver::through_alias`]).
+    #[test]
+    fn aliases_in_a_cycle_give_no_answer() {
+        use dartforge_elements::load::load_lenient;
+        use dartforge_elements::sdk::SdkLayout;
+        let sdk_dir =
+            SdkLayout::discover().unwrap_or_else(|| PathBuf::from("C:/tools/dartsdk-3.6.2/lib"));
+        let Ok(sdk) = SdkLayout::load(&sdk_dir, "dartdevc") else {
+            eprintln!("SDK unavailable; the cycles were not checked");
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let main = directory.path().join("main.dart");
+        std::fs::write(
+            &main,
+            "class Box<T> {}\n\
+             typedef A<X> = B<X>;\n\
+             typedef B<X> = A<X>;\n\
+             typedef Loop<T extends Loop> = T;\n\
+             typedef Grow<X> = Grow<List<X>>;\n\
+             void main() {}\n",
+        )
+        .unwrap();
+        let mut names = Interner::new();
+        let (program, _) = load_lenient(&main, &sdk, None, &mut names);
+        let resolver = Resolver::new(&program, &names);
+        let lib = resolver.library(&main).expect("library of main.dart");
+        let boxed = match resolver.element_at(lib, None, "Box") {
+            Some(Element::Class(c)) => c,
+            other => panic!("Box: {other:?}"),
+        };
+        let int = || vec![Some("int".to_string())];
+        for (name, args) in [
+            ("A", int()),
+            ("B", int()),
+            ("Loop", vec![]),
+            ("Grow", int()),
+        ] {
+            let Some(Element::Typedef(tid)) = resolver.element_at(lib, None, name) else {
+                panic!("{name} is not a typedef");
+            };
+            assert_eq!(
+                resolver.through_alias(tid, args, boxed, &[], &mut Vec::new()),
+                None,
+                "{name}"
+            );
+        }
     }
 
     /// `T?` of a nullable argument keeps one `?`; the other `?` stay.

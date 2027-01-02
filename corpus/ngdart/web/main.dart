@@ -317,7 +317,14 @@ import 'package:corpus_ngdart/src/j131_projetado_e_pedidos.template.dart' as j13
 import 'package:corpus_ngdart/src/j132_consulta_de_visao_por_token.template.dart' as j132;
 import 'package:corpus_ngdart/src/j133_svg.template.dart' as j133;
 import 'package:corpus_ngdart/src/j135_propriedade_do_elemento_do_filho.template.dart' as j135;
+import 'package:corpus_ngdart/src/k01_supertipo_por_alias.template.dart' as k01;
+import 'package:corpus_ngdart/src/k02_alias_de_alias.template.dart' as k02;
+import 'package:corpus_ngdart/src/k03_alias_cru_com_limite.template.dart' as k03;
+import 'package:corpus_ngdart/src/k04_alias_com_prefixo.template.dart' as k04;
+import 'package:corpus_ngdart/src/k05_alias_que_ignora_o_parametro.template.dart' as k05;
+import 'package:corpus_ngdart/src/k06_alias_cru_com_limite_anulavel.template.dart' as k06;
 import 'package:corpus_ngdart/src/k07_parametro_anulavel_com_argumento_anulavel.template.dart' as k07;
+import 'package:corpus_ngdart/src/k08_alias_anulavel_com_argumento_anulavel.template.dart' as k08;
 
 void main() {
   print([
@@ -642,6 +649,13 @@ void main() {
     j132.J132UsaNgFactory,
     j133.J133UsaNgFactory,
     j135.J135UsaNgFactory,
+    k01.K01SupertipoPorAliasNgFactory,
+    k02.K02AliasDeAliasNgFactory,
+    k03.K03AliasCruComLimiteNgFactory,
+    k04.K04AliasComPrefixoNgFactory,
+    k05.K05AliasQueIgnoraOParametroNgFactory,
+    k06.K06AliasCruComLimiteAnulavelNgFactory,
     k07.K07ParametroAnulavelComArgumentoAnulavelNgFactory,
+    k08.K08AliasAnulavelComArgumentoAnulavelNgFactory,
   ].length);
 }
