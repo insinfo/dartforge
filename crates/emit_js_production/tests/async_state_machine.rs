@@ -505,11 +505,12 @@ fn a_finally_that_throws_in_a_loop_leaves_no_state() {
 Future<int> waits(int n) async {\n  var sum = 0;\n  for (var i = 0; i < n; i++) {\n    try {\n      try {\n        sum += await later(1);\n      } finally {\n        await later(0);\n        throw i;\n      }\n    } catch (_) {}\n  }\n  return sum;\n}\n\
 Iterable<int> values(int n) sync* {\n  for (var i = 0; i < n; i++) {\n    try {\n      try {\n        yield i;\n      } finally {\n        throw i;\n      }\n    } catch (_) {}\n  }\n}\n\
 Future<void> main() async {\n  print(await waits(400));\n  print(values(400).last);\n}\n";
-    // The stack is the only array of the program that gets one number at a time.
+    // The stack gets one number at a time. So does the one of the reader of types, which
+    // has a dozen entries; one entry for each turn would be 400.
     let before = "const push = Array.prototype.push; let most = 0;\
 Array.prototype.push = function(...a) { const n = push.apply(this, a); \
 if (a.length === 1 && typeof a[0] === 'number' && n > most) most = n; return n; };\
-process.on('exit', () => console.log(most < 9 ? 'short' : 'long ' + most))";
+process.on('exit', () => console.log(most < 50 ? 'short' : 'long ' + most))";
     for level in ["-O1", "-O4"] {
         let (js, printed) = run_production(&directory, source, level, before);
         assert_eq!(printed, "400\n399\nshort\n", "{level}");

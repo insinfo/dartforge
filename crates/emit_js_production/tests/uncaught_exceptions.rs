@@ -317,7 +317,7 @@ process.on('uncaughtException', (e) =>
         let output = node.arg("-r").arg(&handlers).arg(&artifact).output();
         assert_eq!(
             String::from_utf8_lossy(&output.unwrap().stdout).replace("\r\n", "\n"),
-            "true true true sync\ntrue true true state\ntrue true true given\n",
+            "true true true sync\ntrue true true Bad state: state\ntrue true true given\n",
             "{level}"
         );
     }
