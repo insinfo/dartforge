@@ -455,7 +455,7 @@ def production_js(test, official=False):
         return compile_failure(c, o, e)
     # CJS keeps browser shims out of generated source and supports async tests.
     with open(os.path.join(d, "run.cjs"), "w", encoding="utf-8") as f:
-        f.write(JS_PRELUDE)
+        f.write(UNCAUGHT + JS_PRELUDE)
     c, o, e = run([NODE, "run.cjs"], d)
     return {"code": c, "out": o, "err": clip(e)}
 
@@ -1004,8 +1004,10 @@ def error_messages(r):
     the integer literals they cite (the compilers may stop at another one)."""
     found = set()
     lines = r["err"].splitlines()
-    # Node prints first the line of the source that threw, with a mark under it.
-    mark = next((i for i, line in enumerate(lines[:6]) if line.strip() and not line.strip(" ^")), -1)
+    # Node prints first the line of the source that threw, with a mark under it. The mark
+    # of a refusal is under its message.
+    mark = -1 if r["code"] == -1000 else next(
+        (i for i, line in enumerate(lines[:6]) if line.strip() and not line.strip(" ^")), -1)
     for line in lines[mark + 1:]:
         line = line.strip()
         if r["code"] == -1000:

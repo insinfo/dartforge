@@ -306,6 +306,9 @@ class RunnerTests(unittest.TestCase):
         for program in ("x" * 90000, "throw new (dart.DartError)(exception);"):
             shown = result(1, "", suite.clip("/w/main.js:1\n%s\n   ^\n\n<ref *1> DartError: Expect.fail('a')\n    at b (/w/main.js:1:2)\n" % program))
             self.assertEqual(suite.error_messages(shown), {"DartError: Expect.fail('a')"})
+        # A refusal shows its line of the source under the message.
+        refusal = result(-1000, "", "a.dart:3:9: Error: The integer literal 9223372036854775807 can't be represented exactly in JavaScript.\n  x = 9223372036854775807;\n      ^\n")
+        self.assertEqual(suite.error_messages(refusal), {"The integer literal can't be represented exactly in JavaScript"})
         self.assertEqual(why("c.dart", refused("x"), result(252), None, "native"), "crash: r")
         self.assertEqual(why("c.dart", refused("x"), result(252), None, "jit"), "crash: r")
         self.assertIsNone(why("c.dart", refused("x"), result(254), None, "native"))
