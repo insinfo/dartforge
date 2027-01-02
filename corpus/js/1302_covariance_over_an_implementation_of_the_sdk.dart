@@ -1,3 +1,4 @@
+// ddc-wrong: dartdevc 3.6.2 and 3.14.5 stop at the covariance check of a generic method whose parameter has its type variable (UP221), and a class that only checks the argument of `==` checks `null` too (UP223); the VM and dart2js are right.
 // A method that the class inherits from the SDK, with a parameter that only an interface
 // of the program makes covariant: the class checks it before the method runs, through
 // any of its types, and the torn-off method has the type of what the class checks. JS359.

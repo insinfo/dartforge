@@ -1,3 +1,4 @@
+// ddc-wrong: dartdevc 3.6.2 and 3.14.5 call the object, and not what its getter `call` of type `dynamic` or `Function` gives, in `o.g(1)` (UP226); the VM and dart2js are right.
 // `value(…)` where the `call` of the value is a getter: what it gives is called, also
 // through a `call` that is another getter, of an extension, of an extension type or of a
 // class. The last getter of a class is read after the arguments, the others before them.

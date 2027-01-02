@@ -1,3 +1,4 @@
+// ddc-wrong: dartdevc 3.6.2 and 3.14.5 keep one storage for the fields of a mixin that is twice in the chain of superclasses (UP69); the VM is right.
 // prod-follows-vm: dart2js keeps one storage for the fields of a mixin that is twice in the chain of superclasses (UP69).
 // The second copy of a mixin has its own field, and the class of the application also
 // checks what the `super` of a later mixin writes there. JS365.
