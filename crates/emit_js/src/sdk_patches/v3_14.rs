@@ -1,12 +1,11 @@
-//! The patches of `PATCHES` whose text is another one in SDK 3.14, in the same
-//! format and with the same switches: the reason of each is there. What only
-//! exists here is what 3.14 changed in the runtime under the emitter: the
-//! method tear-offs.
+//! The patches of `PATCHES` whose text is another one in SDK 3.14, not only in
+//! other lines, in the same format and with the same switches: the reason of each
+//! is there. What only exists here is what 3.14 changed in the runtime under the
+//! emitter: the method tear-offs.
 
 use super::Patch;
 
 const OPERATIONS: &str = "_internal/js_dev_runtime/private/ddc_runtime/operations.dart";
-const ERRORS: &str = "_internal/js_dev_runtime/private/ddc_runtime/errors.dart";
 const CLASSES: &str = "_internal/js_dev_runtime/private/ddc_runtime/classes.dart";
 const INTERCEPTORS: &str = "_internal/js_dev_runtime/private/interceptors.dart";
 const RTI: &str = "_internal/js_shared/lib/rti.dart";
@@ -98,7 +97,9 @@ Object _lateTearoff(
     (
         None,
         INTERCEPTORS,
-        r#"      '# === #._boundObject '
+        r#"    return JS<bool>(
+      '!',
+      '# === #._boundObject '
           '&& #._boundName === #._boundName '
           '&& #._boundMethodTarget === #._boundMethodTarget',
       boundObj,
@@ -108,7 +109,9 @@ Object _lateTearoff(
       originalFn,
       otherFn,
     );"#,
-        r#"      '# === #._boundObject && #._boundMethod === #._boundMethod',
+        r#"    return JS<bool>(
+      '!',
+      '# === #._boundObject && #._boundMethod === #._boundMethod',
       boundObj,
       otherFn,
       originalFn,
@@ -185,71 +188,6 @@ Object _lateTearoff(
     // The bind helper can handle finding the toString method for null or Dart
 "#,
     ),
-    (
-        Some("DARTFORGE_JSPROD_GBIND_PATCH"),
-        OPERATIONS,
-        r#"  var result = JS(
-    '',
-    '(...args) => #.apply(null, #.concat(args))',
-    f,
-    typeArgs,
-  );"#,
-        r#"  var result = JS<bool>('!', '#.length === 1', typeArgs)
-      ? JS('', '((g, t) => function(a, b) { switch (arguments.length) { case 1: return g(t, a); case 2: return g(t, a, b); case 0: return g(t); default: return g.apply(null, [t, ...arguments]); } })(#, #[0])', f, typeArgs)
-      : JS('', '(...args) => #.apply(null, #.concat(args))', f, typeArgs);"#,
-    ),
-    (
-        None,
-        OPERATIONS,
-        r#"        '#.hasOwnProperty(#) || #.hasOwnProperty(#)',
-        requiredNamed,
-        name,
-        optionalNamed,
-        name,
-"#,
-        r#"        '# in # || # in #',
-        name,
-        requiredNamed,
-        name,
-        optionalNamed,
-"#,
-    ),
-    (
-        None,
-        OPERATIONS,
-        "            (name) => !JS<bool>('!', '#.hasOwnProperty(#)', namedActuals, name),\n",
-        "            (name) => !JS<bool>('!', 'Object.prototype.hasOwnProperty.call(#, #)', namedActuals, name),\n",
-    ),
-    (
-        None,
-        OPERATIONS,
-        "    // Check the provided type arguments against the instantiated bounds.\n    for (var i = 0; i < typeParameterCount; i++) {\n",
-        "    // Check the provided type arguments against the instantiated bounds.\n    if (!JS_GET_FLAG('OMIT_IMPLICIT_CHECKS')) for (var i = 0; i < typeParameterCount; i++) {\n",
-    ),
-    (
-        None,
-        OPERATIONS,
-        "    if (setterType != null) {\n      return JS(\n",
-        "    if (setterType != null) {\n      if (JS_GET_FLAG('OMIT_IMPLICIT_CHECKS')) {\n        return JS('', '#[#] = #', obj, f, value);\n      }\n      return JS(\n",
-    ),
-    (
-        Some("DARTFORGE_JSPROD_FLOOR_PATCHES"),
-        OPERATIONS,
-        r#"    return Map.unmodifiable(
-      Map.fromIterable(
-        getOwnPropertyNames(namedArgs),
-        key: _dartSymbol,
-        value: (k) => JS('', '#[#]', namedArgs, k),
-      ),
-    );
-"#,
-        r#"    var map = <Symbol, dynamic>{};
-    for (var k in getOwnPropertyNames(namedArgs)) {
-      map[_dartSymbol(k)] = JS('', '#[#]', namedArgs, k);
-    }
-    return UnmodifiableMapView<Symbol, dynamic>(map);
-"#,
-    ),
     // The parts of a program are loaded by our bundle (`$__dfLoad`).
     (
         None,
@@ -283,54 +221,6 @@ Object _lateTearoff(
     // Passing"#,
     ),
     (
-        Some("DARTFORGE_JSPROD_FLOOR_PATCHES"),
-        ERRORS,
-        "      message.contains('call stack')) {",
-        "      JS<bool>('!', '#.includes(#)', message, 'call stack')) {",
-    ),
-    (
-        Some("DARTFORGE_JSPROD_FLOOR_PATCHES"),
-        ERRORS,
-        "      message.contains('too much recursion')) {",
-        "      JS<bool>('!', '#.includes(#)', message, 'too much recursion')) {",
-    ),
-    (
-        Some("DARTFORGE_JSPROD_FLOOR_PATCHES"),
-        "_internal/js_dev_runtime/private/profile.dart",
-        "trackCall(obj) {\n  if (JS<bool>('!', '!#', _trackProfile)) return;\n",
-        "trackCall(obj) {}\n\n_sampledCall(obj) {\n",
-    ),
-    (
-        Some("DARTFORGE_JSPROD_FLOOR_PATCHES"),
-        CLASSES,
-        r#"  if (JS('!', '# === #.Object', jsType, global_)) {
-    var extName = JS<String>('!', '#.name', dartExtType);
-    _warn(
-      "Attempting to install properties from non-Object type '$extName' onto the native JS Object.",
-    );
-    return;
-  }
-"#,
-        "  // Production: `_ontoObject` checks the JavaScript `Object` in the callers\n  // that can pass it.\n",
-    ),
-    (
-        Some("DARTFORGE_JSPROD_FAST_PROTOTYPES"),
-        CLASSES,
-        r#"  _installProperties(
-    jsProto,
-    dartExtType,
-    JS('', '#[#]', jsProto, _extensionType),
-  );
-"#,
-        r#"  // Production: collected first, so that each member is defined once on
-  // `jsProto` (a redefinition makes V8 turn the prototype into a dictionary).
-  var staged = JS<Object>('!', 'Object.create(null)');
-  _installProperties(
-      staged, dartExtType, JS('', '#[#]', jsProto, _extensionType));
-  copyTheseProperties(jsProto, staged, getOwnPropertySymbols(staged));
-"#,
-    ),
-    (
         None,
         RTI,
         "  static const int kindGenericFunctionParameter = 13;\n",
@@ -338,68 +228,6 @@ Object _lateTearoff(
   static const int kindFunctionTarget = kindFunction;
   static const int kindGenericFunctionTarget = kindGenericFunction;
   static const int kindGenericFunctionHead = kindFunction;
-"#,
-    ),
-    (
-        Some("DARTFORGE_JSPROD_GENERIC_FUNCTIONS_GATE"),
-        RTI,
-        r#"      switch (Rti._getKind(base)) {
-        case Rti.kindFunction:
-          push(
-            stack,
-            _Universe._lookupGenericFunctionRti("#,
-        r#"      switch (Rti._getKind(base)) {
-        case Rti.kindGenericFunctionHead:
-          push(
-            stack,
-            _Universe._lookupGenericFunctionRti("#,
-    ),
-    (
-        None,
-        RTI,
-        r#"            _Utils.asRti(_Utils.arrayAt(named, i + 2)),
-            genericContext,
-          ) +
-          ' ' +
-          _Utils.asString(_Utils.arrayAt(named, i));
-"#,
-        r#"            _Utils.asRti(_Utils.arrayAt(named, i + 2)),
-            genericContext,
-          ) +
-          ' ' +
-          (JS_GET_FLAG('NAMED_SOURCE_NAMES')
-              ? _namedParameterName(_Utils.asString(_Utils.arrayAt(named, i)))
-              : _Utils.asString(_Utils.arrayAt(named, i)));
-"#,
-    ),
-    (
-        None,
-        RTI,
-        "String _functionRtiToString(\n  Rti functionType,\n",
-        r#"/// The source name of a named parameter whose key the production profile
-/// shortened (`dart.namedSourceName`).
-String _namedParameterName(String key) =>
-    JS('String', 'dart.namedSourceName(#)', key);
-
-/// The position (`0, 3, 6…`) in `named` (triples of key, `required` and
-/// type, sorted by key) of the `k ~/ 3`-th named parameter in the order of
-/// the source names, the order the VM prints (an insertion sort: a method
-/// called in a template is a live selector for the closed world).
-int _namedParameterAt(Object named, int k) => JS('int', '''(() => {
-  let order = [], n = 0;
-  for (let i = 0; i < $named.length; i += 3) {
-    let x = dart.namedSourceName($named[i]), j = n++;
-    while (j > 0 && dart.namedSourceName($named[order[j - 1]]) > x) {
-      order[j] = order[j - 1];
-      j--;
-    }
-    order[j] = i;
-  }
-  return order[$k / 3];
-})()''');
-
-String _functionRtiToString(
-  Rti functionType,
 "#,
     ),
     (
@@ -412,66 +240,6 @@ String _functionRtiToString(
       return _onValue(sourceResult);
     }
     return zone._runUnaryZoned<FutureOr<T>, S>(zone, _onValue, sourceResult);
-"#,
-    ),
-    (
-        Some("DARTFORGE_JSPROD_AWAIT_CALLBACKS"),
-        "_internal/js_dev_runtime/patch/async_patch.dart",
-        r#"  FutureOr<dynamic> Function(dynamic) thenCallback = (result) =>
-      bodyFunction(async_status_codes.SUCCESS, result);
-
-  Function errorCallback = (dynamic error, StackTrace stackTrace) {
-"#,
-        r#"  FutureOr<dynamic> Function(dynamic)? thenCallback =
-      unsafeCast(JS('', '#.\$awaitThen', bodyFunction));
-  Function? errorCallback = unsafeCast(JS('', '#.\$awaitError', bodyFunction));
-  if (thenCallback == null || errorCallback == null) {
-    thenCallback =
-        (result) => bodyFunction(async_status_codes.SUCCESS, result);
-    errorCallback = (dynamic error, StackTrace stackTrace) {
-"#,
-    ),
-    // The line between the two is the one that `DARTFORGE_JSPROD_AWAITED_ERRORS`
-    // changes, before these.
-    (
-        Some("DARTFORGE_JSPROD_AWAIT_CALLBACKS"),
-        "_internal/js_dev_runtime/patch/async_patch.dart",
-        "    bodyFunction(async_status_codes.ERROR, wrappedException);\n  };\n",
-        r#"      bodyFunction(async_status_codes.ERROR, wrappedException);
-    };
-    JS('', '#.\$awaitThen = #', bodyFunction, thenCallback);
-    JS('', '#.\$awaitError = #', bodyFunction, errorCallback);
-  }
-"#,
-    ),
-    (
-        Some("DARTFORGE_JSPROD_PRIMITIVE_SORT"),
-        "_internal/js_dev_runtime/private/js_array.dart",
-        "    if (compare == null) {\n      Sort.sort(\n        this,\n",
-        r#"    if (compare == null) {
-      if (JS<bool>('!', r'''((a) => {
-        const n = a.length, kind = n > 1 ? typeof a[0] : "";
-        if (kind !== "number" && kind !== "string") return false;
-        for (let i = 1; i < n; i++) if (typeof a[i] !== kind) return false;
-        a.sort(kind === "string" ? (x, y) => x < y ? -1 : x > y ? 1 : 0 :
-          (x, y) => x < y ? -1 : x > y ? 1 : x === y ? (x !== 0 || (1 / x < 0) === (1 / y < 0) ? 0 : 1 / x < 0 ? -1 : 1) : x !== x ? (y !== y ? 0 : 1) : -1);
-        return true;
-      })(#)''', this)) {
-        return;
-      }
-      Sort.sort(
-        this,
-"#,
-    ),
-    // The text of a buffer (JS166).
-    (
-        super::NATIVE_TEXT,
-        "_internal/js_dev_runtime/private/native_typed_data.dart",
-        "abstract final class NativeByteBuffer extends JavaScriptObject\n    implements ByteBuffer {\n",
-        r#"abstract final class NativeByteBuffer extends JavaScriptObject
-    implements ByteBuffer {
-  String toString() => "Instance of 'NativeByteBuffer'";
-
 "#,
     ),
 ];

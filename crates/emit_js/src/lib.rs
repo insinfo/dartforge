@@ -1477,6 +1477,7 @@ pub fn require_supported_sdk(sdk: &dartforge_elements::sdk::SdkLayout) -> Result
 /// assert!(dartforge_emit_js::patch_dart_sdk(line).contains(r#""Y" + dart.strSafe(i - 1)"#));
 /// let call = "  if (typeof obj == \"function\" && name == \"call\") {\n    return dart.dgcall(obj, typeArgs, args, named);";
 /// assert!(dartforge_emit_js::patch_dart_sdk(call).contains("|| dart.isJsInterop(obj))"));
+/// assert_eq!(dartforge_emit_js::patch_dart_sdk("a;\r\nb;\r\n"), "a;\nb;\n");
 /// ```
 pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
     const EDITS: &[(&str, &str)] = &[
@@ -1792,7 +1793,12 @@ fn replace_each<'t>(
     text: &'t str,
     edits: impl IntoIterator<Item = &'t (&'static str, &'static str)>,
 ) -> std::borrow::Cow<'t, str> {
-    let mut out = std::borrow::Cow::Borrowed(text);
+    // A copy with the line ends of Windows: the corrections have `\n`.
+    let mut out = if text.contains("\r\n") {
+        std::borrow::Cow::Owned(text.replace("\r\n", "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    };
     for (old, new) in edits {
         if out.contains(old) {
             out = std::borrow::Cow::Owned(out.replacen(old, new, 1));

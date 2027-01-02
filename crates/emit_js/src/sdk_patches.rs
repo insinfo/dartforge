@@ -24,14 +24,17 @@
 //!
 //! The patched file replaces the original through the overlay of
 //! [`SdkLayout`] (the content changes, the path stays), so the SDK cache key
-//! covers it. A patch whose text is not found (another SDK) is skipped: the
-//! original is still correct, only larger, or it behaves as in development.
+//! covers it. Every patch finds its text in the SDKs 3.6.2 and 3.14.5, which the
+//! tests check. In another one, a patch without its text is left out, and the
+//! compilation says which ([`apply`]): the output is larger, or has the defect
+//! that the patch corrects.
 
 use dartforge_elements::sdk::{SdkLayout, SdkVersion};
 use dartforge_elements::sdk_symbols::write_by_content;
 use dartforge_frontend::LanguageVersion;
 use std::path::{Path, PathBuf};
 
+mod tokens;
 mod v3_14;
 
 /// The JavaScript function that finds the native class of an object by its
@@ -141,8 +144,9 @@ type Patch = (
     &'static str,
 );
 
-/// The patches of SDK 3.6.2. A later SDK takes the ones whose text it still has
-/// and its own ([`patches_of`]).
+/// The patches of the SDK, in the text of 3.6.2: one that 3.14 only breaks into
+/// other lines is found there too ([`tokens`]). [`ONLY_3_6`] and [`ONLY_3_14`] say
+/// which are of one version.
 const PATCHES: &[Patch] = &[
     // `Uri.base` where there is no `location`, such as in Node: `null`, as in
     // dart2js, which makes `Uri.base` throw an `UnsupportedError`; not `''`,
@@ -431,18 +435,7 @@ const PATCHES: &[Patch] = &[
 "#,
         "Object? inspect(Object? object) {\n",
     ),
-    (
-        None,
-        DEVELOPER,
-        LOG_3_6,
-        "  // Nothing, as in dart2js 3.6.2.\n}",
-    ),
-    (
-        None,
-        DEVELOPER,
-        LOG_3_14,
-        "  // Nothing, as in dart2js 3.14.5.\n}",
-    ),
+    (None, DEVELOPER, LOG, "  // Nothing, as in dart2js.\n}"),
     (
         None,
         DEVELOPER,
@@ -522,14 +515,14 @@ final bool _hasUserTiming = JS<bool>(
     (
         None,
         "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
-        "      if (!JS<bool>('!', '#.hasOwnProperty(#) || #.hasOwnProperty(#)',\n          requiredNamed, name, optionalNamed, name)) {",
-        "      if (!JS<bool>('!', '# in # || # in #', name, requiredNamed, name,\n          optionalNamed)) {",
+        "JS<bool>('!', '#.hasOwnProperty(#) || #.hasOwnProperty(#)',\n          requiredNamed, name, optionalNamed, name)",
+        "JS<bool>('!', '# in # || # in #', name, requiredNamed, name,\n          optionalNamed)",
     ),
     (
         None,
         "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
-        "            !JS<bool>('!', '#.hasOwnProperty(#)', namedActuals, name));",
-        "            !JS<bool>('!', 'Object.prototype.hasOwnProperty.call(#, #)',\n                namedActuals, name));",
+        "JS<bool>('!', '#.hasOwnProperty(#)', namedActuals, name)",
+        "JS<bool>('!', 'Object.prototype.hasOwnProperty.call(#, #)',\n                namedActuals, name)",
     ),
     // `WeakReference` and `Finalizer` where JavaScript has no `WeakRef` or no
     // `FinalizationRegistry`, which the DDC's patch uses without asking: what
@@ -695,6 +688,16 @@ final bool _hasUserTiming = JS<bool>(
         "      name = name.substring(name.indexOf(Recipe.librarySeparatorString) + 1);",
         "      name = _Utils.substring(name,\n          _Utils.stringIndexOf(name, Recipe.librarySeparatorString, 0) + 1, name.length);",
     ),
+    // The type parameters of a generic function type print as on the VM
+    // (`TypeParameter::CanonicalNameCString`): `Y0`, `Y1`… and, inside
+    // `n` enclosing type parameters, `F<n>Y0`…, where `dart2js` and DDC
+    // print `T<n + 1>`.
+    (
+        None,
+        "_internal/js_shared/lib/rti.dart",
+        "      genericContext.add('T${offset + i}');\n",
+        "      genericContext.add(offset == 0 ? 'Y${i - 1}' : 'F${offset}Y${i - 1}');\n",
+    ),
     // `_rtiToString` grows and reads the generic context, a `List<String>`
     // it owns, with the checked list operations: `add` kept `checkGrowable`
     // and `UnsupportedError`, `[]` kept `diagnoseIndexError` and
@@ -703,8 +706,8 @@ final bool _hasUserTiming = JS<bool>(
     (
         Some("DARTFORGE_JSPROD_FLOOR_PATCHES"),
         "_internal/js_shared/lib/rti.dart",
-        "      genericContext.add('T${offset + i}');",
-        "      JS('', '#.push(#)', genericContext, 'T${offset + i}');",
+        "      genericContext.add(offset == 0 ? 'Y${i - 1}' : 'F${offset}Y${i - 1}');",
+        "      JS('', '#.push(#)', genericContext,\n          offset == 0 ? 'Y${i - 1}' : 'F${offset}Y${i - 1}');",
     ),
     (
         Some("DARTFORGE_JSPROD_FLOOR_PATCHES"),
@@ -1110,31 +1113,14 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
     (
         None,
         "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
-        "      // Check the provided type arguments against the instantiated bounds.\n      for (var i = 0; i < typeParameterCount; i++) {",
-        "      // Check the provided type arguments against the instantiated bounds.\n      if (!JS_GET_FLAG('OMIT_IMPLICIT_CHECKS')) for (var i = 0; i < typeParameterCount; i++) {",
+        "      for (var i = 0; i < typeParameterCount; i++) {",
+        "      if (!JS_GET_FLAG('OMIT_IMPLICIT_CHECKS')) for (var i = 0; i < typeParameterCount; i++) {",
     ),
     (
         None,
         "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
         "    if (setterType != null) {\n      return JS('', '#[#] = #.#(#)', obj, f, setterType,",
         "    if (setterType != null) {\n      if (JS_GET_FLAG('OMIT_IMPLICIT_CHECKS')) {\n        return JS('', '#[#] = #', obj, f, value);\n      }\n      return JS('', '#[#] = #.#(#)', obj, f, setterType,",
-    ),
-    // The type parameters of a generic function type print as on the VM
-    // (`TypeParameter::CanonicalNameCString`): `Y0`, `Y1`… and, inside
-    // `n` enclosing type parameters, `F<n>Y0`…, where `dart2js` and DDC
-    // print `T<n + 1>`.
-    (
-        None,
-        "_internal/js_shared/lib/rti.dart",
-        "      genericContext.add('T${offset + i}');\n",
-        "      genericContext.add(offset == 0 ? 'Y${i - 1}' : 'F${offset}Y${i - 1}');\n",
-    ),
-    // The same line after the `push` patch above.
-    (
-        None,
-        "_internal/js_shared/lib/rti.dart",
-        "      JS('', '#.push(#)', genericContext, 'T${offset + i}');\n",
-        "      JS('', '#.push(#)', genericContext,\n          offset == 0 ? 'Y${i - 1}' : 'F${offset}Y${i - 1}');\n",
     ),
     // A dynamic call names a program library's private member by its
     // production property (`_other$1c`, the library tag after the name,
@@ -3135,25 +3121,7 @@ class NullThrownFromJavaScriptException implements Exception {
           '\nCaught in Dart at:\n\n$trace';
     }
 "#,
-        r#"    // Nothing more, as in dart2js 3.6.2.
-"#,
-    ),
-    (
-        JS_VALUES,
-        "_internal/js_dev_runtime/private/ddc_runtime/errors.dart",
-        r#"    if (trace.isEmpty || _jsObjectMissingTrace != null) {
-      String jsToString;
-      try {
-        jsToString = JS('', '"" + #', _jsObjectMissingTrace);
-      } catch (_) {
-        jsToString = '<error converting JS object to string>';
-      }
-      trace =
-          'Non-error `$jsToString` thrown by JS does not have stack trace.'
-          '\nCaught in Dart at:\n\n$trace';
-    }
-"#,
-        r#"    // Nothing more, as in dart2js 3.14.5.
+        r#"    // Nothing more, as in dart2js.
 "#,
     ),
     // A frozen object can be thrown, and has the same hash code each time. The
@@ -3372,35 +3340,203 @@ mixin _UnmodifiableTypedListMixin<N, L extends List<N>, TD extends TypedData>
     ),
 ];
 
-/// The patches of an SDK of `version`: those of 3.6.2 and, from 3.14 on, those
-/// written for its text. A patch that is not of the SDK does not find its text.
-fn patches_of(version: Option<SdkVersion>) -> impl Iterator<Item = &'static Patch> {
-    let new = version.is_some_and(|v| v.language >= LanguageVersion::new(3, 14));
-    PATCHES.iter().chain(if new { v3_14::PATCHES } else { &[] })
+/// The end of the file and the beginning of the text of each patch of
+/// [`PATCHES`] that only the SDK 3.6.2 has: 3.14 does not have the code, or a
+/// patch for what it has in its place.
+const ONLY_3_6: &[(&str, &str)] = &[
+    (
+        "ddc_runtime/operations.dart",
+        "  if (obj == null ||\n      JS<bool>('!', '#[#] !== void 0', obj, extensionSymbol(",
+    ),
+    ("ddc_runtime/operations.dart", "bind(obj, name, method) {\n"),
+    (
+        "ddc_runtime/operations.dart",
+        "  var methodType = getMethodType(obj, name);\n",
+    ),
+    (
+        "ddc_runtime/operations.dart",
+        "/// Binds the `call` method of an interface type",
+    ),
+    (
+        "ddc_runtime/errors.dart",
+        "  throw internal.LateError(name);\n",
+    ),
+    (
+        "lib/rti.dart",
+        "  static const int kindGenericFunctionParameter = 14;\n",
+    ),
+    (
+        "async/future_impl.dart",
+        "  FutureOr<T> handleValue(S sourceResult) {\n    return _zone.runUnary<",
+    ),
+    (
+        "private/linked_hash_map.dart",
+        "      value = JS('', 'null');\n",
+    ),
+    (
+        "ddc_runtime/operations.dart",
+        "  if (!_ddcDeferredLoading) {\n    var result = ",
+    ),
+    (
+        "ddc_runtime/operations.dart",
+        "  final result = JS<bool>('!', '# !== void 0', probe)\n",
+    ),
+    (
+        "ddc_runtime/operations.dart",
+        "      : JS('', '#.toString()', obj);\n",
+    ),
+    (
+        "ddc_runtime/operations.dart",
+        "  return bind(obj, 'toString', null);\n",
+    ),
+];
+
+/// The same for the patches of [`PATCHES`] that only the SDK 3.14 has.
+const ONLY_3_14: &[(&str, &str)] = &[
+    (
+        "private/linked_hash_map.dart",
+        "    V value = ifAbsent();\n",
+    ),
+    (
+        "ddc_runtime/operations.dart",
+        "  if (JS<bool>('!', '# !== void 0', probe)) {\n    // If this",
+    ),
+    (
+        "ddc_runtime/operations.dart",
+        "  var result = JS('', '#.toString()', obj);\n",
+    ),
+    (
+        "ddc_runtime/operations.dart",
+        "  return tearoff(obj, null, 'toString');\n",
+    ),
+];
+
+/// Whether `patch` is one of `list`.
+fn is_listed(list: &[(&str, &str)], patch: &Patch) -> bool {
+    (list.iter()).any(|(file, text)| patch.1.ends_with(file) && patch.2.starts_with(text))
 }
 
-/// The body of `log` of `dart:developer` in the SDK 3.6.2.
-const LOG_3_6: &str = r##"  Object items =
+/// The patches that begin or end inside a string of the SDK: text of JavaScript,
+/// which is no code of Dart. Each line names them as in [`ONLY_3_6`].
+const IN_A_STRING: &[(&str, &str)] = &[
+    (
+        "ddc_runtime/runtime.dart",
+        "        $window.FontFaceSet = Object.getPrototypeOf(",
+    ),
+    ("ddc_runtime/errors.dart", "      constructor(error) {\n"),
+    (
+        "ddc_runtime/errors.dart",
+        "'''class DartError extends Error {\n",
+    ),
+    ("ddc_runtime/errors.dart", "        return #(this[#]);\n"),
+    (
+        "ddc_runtime/errors.dart",
+        "'''class RethrownDartError extends # {\n",
+    ),
+    ("ddc_runtime/errors.dart", "#(this[#]) + \"\\\\n\";\n"),
+    (
+        "ddc_runtime/operations.dart",
+        "  // Tracks if these local variables have been saved",
+    ),
+    ("ddc_runtime/operations.dart", "  if (setter != null) {\n"),
+    (
+        "ddc_runtime/runtime.dart",
+        "    // These settings must be configured before the application",
+    ),
+    (
+        "ddc_runtime/runtime.dart",
+        "    var globalState = (typeof window != \"undefined\") ? window",
+    ),
+    (
+        "ddc_runtime/runtime.dart",
+        "    // By default, stack traces cutoff at 10.",
+    ),
+    (
+        "ddc_runtime/operations.dart",
+        "      if ($name[0] === '_') {\n",
+    ),
+    ("ddc_runtime/errors.dart", "      get message() {\n"),
+    (
+        "ddc_runtime/operations.dart",
+        "    if (init == null) return value;\n",
+    ),
+    (
+        "ddc_runtime/operations.dart",
+        "    // Must set before calling init in case it is recursive.\n",
+    ),
+    ("ddc_runtime/operations.dart", "    init = null;\n"),
+    ("ddc_runtime/operations.dart", "      init = null;\n"),
+    ("ddc_runtime/errors.dart", "          error[#] = this;\n"),
+];
+
+/// How a patch finds its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Search {
+    /// It is code of Dart: in the same lines, or else in others ([`tokens`]).
+    Code,
+    /// Byte by byte only: a part of a string ([`IN_A_STRING`]), or code with a
+    /// comment at one end, which says which place it is.
+    Bytes,
+    /// Byte by byte, and the SDK may not have it: it is of another version.
+    OtherVersion,
+}
+
+/// The patches that an SDK of `version` takes, those of [`PATCHES`] and, from
+/// 3.14 on, those written for its text, and how each finds it. One of the other
+/// version is still tried, for an SDK that took the code from there.
+fn patches_of(version: Option<SdkVersion>) -> impl Iterator<Item = (&'static Patch, Search)> {
+    let (others, own): (_, &[Patch]) = if is_3_14(version) {
+        (ONLY_3_6, v3_14::PATCHES)
+    } else {
+        (ONLY_3_14, &[])
+    };
+    let of_common = move |p| match is_listed(others, p) {
+        true => (p, Search::OtherVersion),
+        false => (p, search_of(p)),
+    };
+    (PATCHES.iter().map(of_common)).chain(own.iter().map(|p| (p, search_of(p))))
+}
+
+/// How `patch` finds its text in an SDK that has it.
+fn search_of(patch: &Patch) -> Search {
+    let old = patch.2.trim();
+    let last = old.lines().last().unwrap_or_default();
+    match is_listed(IN_A_STRING, patch) || old.starts_with("//") || last.contains("//") {
+        true => Search::Bytes,
+        false => Search::Code,
+    }
+}
+
+/// Whether `version` has the code of SDK 3.14.
+fn is_3_14(version: Option<SdkVersion>) -> bool {
+    version.is_some_and(|v| v.language >= LanguageVersion::new(3, 14))
+}
+
+/// A patch of one file.
+#[derive(Debug, PartialEq, Eq)]
+struct Edit<'e> {
+    switch: Option<&'e str>,
+    old: &'e str,
+    new: &'e str,
+    search: Search,
+}
+
+impl Edit<'_> {
+    /// What tells it from the other patches of the file, in one line: the beginning
+    /// of its text, and the switch.
+    fn name(&self) -> String {
+        let words: Vec<&str> = self.old.split_whitespace().collect();
+        let text: String = words.join(" ").chars().take(120).collect();
+        match self.switch {
+            Some(switch) => format!("{text} ({switch})"),
+            None => text,
+        }
+    }
+}
+
+/// The body of `log` of `dart:developer`.
+const LOG: &str = r##"  Object items =
       JS('!', '{ message: #, name: #, level: # }', message, name, level);
-  if (time != null) JS('', '#.time = #', items, time);
-  if (sequenceNumber != null) {
-    JS('', '#.sequenceNumber = #', items, sequenceNumber);
-  }
-  if (zone != null) JS('', '#.zone = #', items, zone);
-  if (error != null) JS('', '#.error = #', items, error);
-  if (stackTrace != null) JS('', '#.stackTrace = #', items, stackTrace);
-
-  JS('', 'console.debug("dart.developer.log", #)', items);
-}"##;
-
-/// The same body in the SDK 3.14.5, which formats it otherwise.
-const LOG_3_14: &str = r##"  Object items = JS(
-    '!',
-    '{ message: #, name: #, level: # }',
-    message,
-    name,
-    level,
-  );
   if (time != null) JS('', '#.time = #', items, time);
   if (sequenceNumber != null) {
     JS('', '#.sequenceNumber = #', items, sequenceNumber);
@@ -3430,47 +3566,6 @@ const LEGACY_PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
         "_internal/js_dev_runtime/private/regexp_helper.dart",
         "            'return new RegExp(#, # + # + # + # + #);'\n            '} catch (e) {'\n            'return e;'\n            '}'\n            '})()',\n        source,\n        m,\n        i,\n        u,\n        s,\n        g);\n",
         "            'return new RegExp(#, # + # + # + # + #);'\n            '} catch (e) {'\n            'try {'\n            'return dartforgeRegExp(#, # + # + # + # + #);'\n            '} catch (_) {'\n            'return e;'\n            '}'\n            '}'\n            '})()',\n        source,\n        m,\n        i,\n        u,\n        s,\n        g,\n        source,\n        m,\n        i,\n        u,\n        s,\n        g);\n",
-    ),
-    // The same in the text of 3.14.
-    (
-        None,
-        "_internal/js_dev_runtime/private/regexp_helper.dart",
-        r#"          'return new RegExp(#, # + # + # + # + #);'
-          '} catch (e) {'
-          'return e;'
-          '}'
-          '})()',
-      source,
-      m,
-      i,
-      u,
-      s,
-      g,
-    );
-"#,
-        r#"          'return new RegExp(#, # + # + # + # + #);'
-          '} catch (e) {'
-          'try {'
-          'return dartforgeRegExp(#, # + # + # + # + #);'
-          '} catch (_) {'
-          'return e;'
-          '}'
-          '}'
-          '})()',
-      source,
-      m,
-      i,
-      u,
-      s,
-      g,
-      source,
-      m,
-      i,
-      u,
-      s,
-      g,
-    );
-"#,
     ),
 ];
 
@@ -3522,17 +3617,25 @@ fn switched_off(switch: Option<&str>) -> bool {
 
 /// Applies `PATCHES` to `sdk` as overlay replacements. The patched files
 /// are written once, by content, under `dir`. With `legacy_browsers`, also
-/// `LEGACY_PATCHES`.
+/// `LEGACY_PATCHES`. A patch that is not applied is a warning, unless it is of
+/// another version.
 pub fn apply(sdk: &mut SdkLayout, dir: &Path, legacy_browsers: bool) {
-    let mut by_file: Vec<(&str, Vec<(&str, &str)>)> = Vec::new();
+    let mut by_file: Vec<(&str, Vec<Edit>)> = Vec::new();
     let legacy = if legacy_browsers { LEGACY_PATCHES } else { &[] };
-    for &(switch, file, old, new) in patches_of(sdk.version).chain(legacy) {
+    let legacy = legacy.iter().map(|p| (p, search_of(p)));
+    for (&(switch, file, old, new), search) in patches_of(sdk.version).chain(legacy) {
         if switched_off(switch) {
             continue;
         }
+        let edit = Edit {
+            switch,
+            old,
+            new,
+            search,
+        };
         match by_file.iter_mut().find(|(f, _)| *f == file) {
-            Some((_, v)) => v.push((old, new)),
-            None => by_file.push((file, vec![(old, new)])),
+            Some((_, v)) => v.push(edit),
+            None => by_file.push((file, vec![edit])),
         }
     }
     let mut patched = Vec::new();
@@ -3541,15 +3644,35 @@ pub fn apply(sdk: &mut SdkLayout, dir: &Path, legacy_browsers: bool) {
         if sdk.replacements.contains_key(&original) {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&original) else {
+        let text = match std::fs::read_to_string(&original) {
+            Ok(text) => text,
+            Err(e) => {
+                eprintln!(
+                    "warning: {}: {e}: the corrections of this file were not made",
+                    original.display()
+                );
+                continue;
+            }
+        };
+        let (text, missed) = apply_edits(&text, &edits);
+        for edit in missed {
+            eprintln!(
+                "warning: {file} of this SDK does not have once the text of a correction: {}",
+                edit.name()
+            );
+        }
+        let Some(text) = text else {
             continue;
         };
-        let Some(text) = apply_edits(&text, &edits) else {
-            continue;
-        };
-        if let Some(path) = write_by_content(dir, file, &text) {
-            patched.push(original.clone());
-            sdk.replacements.insert(original, path);
+        match write_by_content(dir, file, &text) {
+            Some(path) => {
+                patched.push(original.clone());
+                sdk.replacements.insert(original, path);
+            }
+            None => eprintln!(
+                "warning: {file}: the corrections cannot be written in {}",
+                dir.display()
+            ),
         }
     }
     if switched_off(NATIVE_TEXT) {
@@ -3558,12 +3681,22 @@ pub fn apply(sdk: &mut SdkLayout, dir: &Path, legacy_browsers: bool) {
     // The superclass exists only in a patched `interceptors.dart`.
     let interceptors =
         normalize(&(sdk.root).join("_internal/js_dev_runtime/private/interceptors.dart"));
-    let has_superclass = (sdk.replacements.get(&interceptors))
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .is_some_and(|t| t.contains(&format!("class {} extends", WEB_SUPERCLASS.1)));
+    let source = sdk.replacements.get(&interceptors).unwrap_or(&interceptors);
+    let has_superclass = match std::fs::read_to_string(source) {
+        Ok(text) => text.contains(&format!("class {} extends", WEB_SUPERCLASS.1)),
+        Err(e) => {
+            eprintln!(
+                "warning: {}: {e}: the browser's classes were not corrected",
+                source.display()
+            );
+            return;
+        }
+    };
+    // The correction that declares it was named above.
     if !has_superclass {
         return;
     }
+    let mut without = Vec::new();
     for file in WEB_LIBRARIES {
         let original = normalize(&sdk.root.join(file));
         // A library with patches of its own gets the superclass as well.
@@ -3572,13 +3705,37 @@ pub fn apply(sdk: &mut SdkLayout, dir: &Path, legacy_browsers: bool) {
             Some(_) => continue,
             None => &original,
         };
-        let Ok(text) = std::fs::read_to_string(source) else {
-            continue;
+        let text = match std::fs::read_to_string(source) {
+            Ok(text) => text,
+            Err(e) => {
+                eprintln!(
+                    "warning: {}: {e}: the corrections of this file were not made",
+                    source.display()
+                );
+                continue;
+            }
         };
-        let text = text.replace(WEB_SUPERCLASS.0, WEB_SUPERCLASS.1);
-        if let Some(path) = write_by_content(dir, file, &text) {
-            sdk.replacements.insert(original, path);
+        if !text.contains(WEB_SUPERCLASS.0) {
+            without.push(*file);
+            continue;
         }
+        let text = text.replace(WEB_SUPERCLASS.0, WEB_SUPERCLASS.1);
+        match write_by_content(dir, file, &text) {
+            Some(path) => {
+                sdk.replacements.insert(original, path);
+            }
+            None => eprintln!(
+                "warning: {file}: the corrections cannot be written in {}",
+                dir.display()
+            ),
+        }
+    }
+    if !without.is_empty() {
+        eprintln!(
+            "warning: {} of this SDK does not have the text of a correction: {}",
+            without.join(", "),
+            WEB_SUPERCLASS.0
+        );
     }
 }
 
@@ -3621,25 +3778,64 @@ fn reverse_and_roundtrip(selected: &str, edits: &[(&str, &str)]) -> Option<Strin
             canonical = canonical.replacen(&new, &old, 1);
         }
     }
-    (apply_edits(&canonical, edits)?.as_str() == selected).then_some(canonical)
+    let exact = |&(old, new): &(_, _)| Edit {
+        switch: None,
+        old,
+        new,
+        search: Search::OtherVersion,
+    };
+    let edits: Vec<_> = edits.iter().map(exact).collect();
+    (apply_edits(&canonical, &edits).0?.as_str() == selected).then_some(canonical)
 }
 
-fn apply_edits(source: &str, edits: &[(&str, &str)]) -> Option<String> {
+/// `source` with the edits, in order, or `None` if it is the same, and the edits
+/// whose text it does not have once, unless they are of another version. A text of
+/// code that is not there byte by byte is looked for by its tokens
+/// ([`tokens::places`]), and not taken for the one statement after an `if`; the
+/// white space and the comments around it stay.
+fn apply_edits<'a, 'e>(source: &str, edits: &'a [Edit<'e>]) -> (Option<String>, Vec<&'a Edit<'e>>) {
+    let crlf = source.contains("\r\n");
     let mut text = source.to_owned();
     let mut changed = false;
-    for &(old, new) in edits {
-        let crlf = text.contains("\r\n");
-        let (old, new) = if crlf {
-            (old.replace('\n', "\r\n"), new.replace('\n', "\r\n"))
-        } else {
-            (old.to_owned(), new.to_owned())
+    let mut missed = Vec::new();
+    for edit in edits {
+        let lines = |t: &str| match crlf {
+            true => t.replace('\n', "\r\n"),
+            false => t.to_owned(),
         };
-        if text.matches(&old).count() == 1 {
-            text = text.replacen(&old, &new, 1);
-            changed = true;
-        }
+        let (old, new) = (lines(edit.old), lines(edit.new));
+        let by_tokens = match (text.matches(&old).count(), edit.search) {
+            (1, _) => {
+                text = text.replacen(&old, &new, 1);
+                changed = true;
+                continue;
+            }
+            (0, Search::Code) => tokens::places(&text, edit.old).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let [
+            tokens::Place {
+                range,
+                is_body: false,
+            },
+        ] = &by_tokens[..]
+        else {
+            if edit.search != Search::OtherVersion {
+                missed.push(edit);
+            }
+            continue;
+        };
+        // A comment at the end of `new` does not take the rest of the line.
+        let rest = text[range.end..].lines().next().unwrap_or_default();
+        let comment = (new.trim().lines().last()).is_some_and(|l| l.contains("//"));
+        let end = match comment && !rest.trim().is_empty() {
+            true => lines("\n"),
+            false => String::new(),
+        };
+        text.replace_range(range.clone(), &format!("{}{end}", new.trim()));
+        changed = true;
     }
-    changed.then_some(text)
+    (changed.then_some(text), missed)
 }
 
 /// Resolves `.` and `..` lexically, like the key of the overlay
@@ -3664,32 +3860,230 @@ fn normalize(p: &Path) -> PathBuf {
 mod tests {
     use super::PATCHES;
 
-    /// The patches of `dart:developer`, of `Uri.base`, of the JavaScript errors and
-    /// of the iterator of a `sync*` find their text in both SDKs, one `log` body in
-    /// each.
+    /// Every patch of the SDK at `lib`, in order, finds its text in one place, the
+    /// ones of the other version find none, and only those of `IN_OTHER_LINES` find
+    /// it by its tokens. The files are read with the line ends `\n` and `\r\n`, and
+    /// what comes out has no error of syntax in the language of the SDK.
+    fn check_the_patches(lib: &std::path::Path, version: super::SdkVersion) {
+        use super::Search;
+        use super::tokens::{is_in_code, is_in_string, places};
+        let features = dartforge_frontend::features::LibraryFeatures::new(version.language, &[]);
+        let is_3_14 = super::is_3_14(Some(version));
+        let in_lines = |t: &str, crlf| match crlf {
+            true => t.replace('\n', "\r\n"),
+            false => t.to_owned(),
+        };
+        for crlf in [false, true] {
+            let read = |file: &str| {
+                let text = std::fs::read_to_string(lib.join(file)).unwrap();
+                in_lines(&text.replace("\r\n", "\n"), crlf)
+            };
+            let mut texts: std::collections::BTreeMap<&str, String> = Default::default();
+            let mut in_other_lines = Vec::new();
+            let legacy = (super::LEGACY_PATCHES.iter()).map(|p| (p, super::search_of(p)));
+            for (patch, search) in super::patches_of(Some(version)).chain(legacy) {
+                let &(switch, file, old, new) = patch;
+                let text = texts.entry(file).or_insert_with(|| read(file));
+                let by_tokens = places(text, old);
+                let bytes = in_lines(old, crlf);
+                let exact: Vec<usize> = text.match_indices(&bytes).map(|(at, _)| at).collect();
+                let right = match (search, &exact[..], by_tokens.as_deref()) {
+                    (Search::OtherVersion, [], None | Some([])) => true,
+                    // The same place in any form.
+                    (Search::Code, &[at], Some([p])) => {
+                        at <= p.range.start && p.range.end <= at + bytes.len()
+                    }
+                    (Search::Code, [], Some([_])) => {
+                        in_other_lines.push(old.trim().lines().next().unwrap());
+                        true
+                    }
+                    (Search::Bytes, &[at], None | Some([])) => {
+                        let in_string = super::is_listed(super::IN_A_STRING, patch);
+                        let start = at + bytes.len() - bytes.trim_start().len();
+                        let end = at + bytes.trim_end().len();
+                        (is_in_string(text, start) || is_in_string(text, end)) == in_string
+                            && (in_string || is_in_code(text, start))
+                    }
+                    _ => false,
+                };
+                assert!(right, "{file}, {search:?}, {exact:?}, {by_tokens:?}: {old}");
+                if search == Search::OtherVersion {
+                    continue;
+                }
+                let edits = [super::Edit {
+                    switch,
+                    old,
+                    new,
+                    search,
+                }];
+                let (changed, missed) = super::apply_edits(text, &edits);
+                assert!(missed.is_empty(), "{file}: {old}");
+                let changed = changed.unwrap();
+                *text = changed;
+            }
+            let expected: &[&str] = if is_3_14 { IN_OTHER_LINES } else { &[] };
+            assert_eq!(in_other_lines, expected);
+            for file in super::WEB_LIBRARIES {
+                let text = texts.entry(*file).or_insert_with(|| read(file));
+                assert!(text.contains(super::WEB_SUPERCLASS.0), "{file}");
+                *text = text.replace(super::WEB_SUPERCLASS.0, super::WEB_SUPERCLASS.1);
+            }
+            let mut interner = dartforge_intern::Interner::new();
+            for (file, text) in texts {
+                let parsed = dartforge_frontend::parser::parse_with(&text, &mut interner, features);
+                assert!(
+                    parsed.diagnostics.is_empty(),
+                    "{file}: {:?}",
+                    parsed.diagnostics
+                );
+            }
+        }
+    }
+
+    /// The first line of each patch of [`PATCHES`] that the SDK 3.14.5 has in other
+    /// lines, in the order they are made.
+    const IN_OTHER_LINES: &[&str] = &[
+        "Object items =",
+        "JS<bool>('!', '#.hasOwnProperty(#) || #.hasOwnProperty(#)',",
+        "error) &&",
+        "error) &&",
+        "trackCall(obj) {",
+        "return Map.unmodifiable(Map.fromIterable(getOwnPropertyNames(namedArgs),",
+        "if (JS('!', '# === #.Object', jsType, global_)) {",
+        "_installProperties(",
+        "switch (Rti._getKind(base)) {",
+        "for (var i = 0; i < typeParameterCount; i++) {",
+        "if (setterType != null) {",
+        "_Utils.asRti(_Utils.arrayAt(named, i + 2)), genericContext) +",
+        "String _functionRtiToString(Rti functionType, List<String>? genericContext,",
+        "void _awaitOnObject(Object? object, _WrappedAsyncBody bodyFunction) {",
+        "if (compare == null) {",
+        "var result =",
+        "final class NativeByteBuffer extends JavaScriptObject implements ByteBuffer {",
+        "if (trace.isEmpty || _jsObjectMissingTrace != null) {",
+        "'return new RegExp(#, # + # + # + # + #);'",
+    ];
+
+    /// The version of the SDK at `lib`.
+    fn version_of(lib: &std::path::Path) -> super::SdkVersion {
+        let version = dartforge_elements::sdk_discovery::sdk_version(lib).unwrap();
+        super::SdkVersion::parse(&version).unwrap()
+    }
+
     #[test]
-    fn the_runtime_patches_apply_to_the_installed_sdk() {
+    fn every_patch_finds_its_text_in_the_installed_sdk() {
         let Some(lib) = dartforge_elements::sdk::SdkLayout::discover() else {
+            eprintln!("no SDK; test skipped");
             return;
         };
-        for (switch, file, old, _) in PATCHES {
-            let runtime = *file == super::DEVELOPER
-                || old.contains("rimitives.currentUri();")
-                || (file.ends_with("async_patch.dart") && old.contains(" _yieldStar("))
-                || old.starts_with("  bool moveNext() {\n    Object? errorValue;")
-                || *switch == Some("DARTFORGE_JSPROD_AWAITED_ERRORS")
-                || *switch == Some("DARTFORGE_JSPROD_ERROR_CONSTRUCTOR");
-            if !runtime || [super::LOG_3_6, super::LOG_3_14].contains(old) {
-                continue;
-            }
-            let text = std::fs::read_to_string(lib.join(file)).unwrap();
-            let text = text.replace("\r\n", "\n");
-            assert_eq!(text.matches(old).count(), 1, "{file}: {old}");
+        check_the_patches(&lib, version_of(&lib));
+    }
+
+    /// The same in the SDK of `DARTFORGE_SDK_LIB_3_14`.
+    #[test]
+    fn every_patch_finds_its_text_in_3_14() {
+        let Some(lib) = std::env::var_os("DARTFORGE_SDK_LIB_3_14") else {
+            eprintln!("DARTFORGE_SDK_LIB_3_14 not set; test skipped");
+            return;
+        };
+        let lib = std::path::Path::new(&lib);
+        let version = version_of(lib);
+        assert!(super::is_3_14(Some(version)), "{}", lib.display());
+        check_the_patches(lib, version);
+    }
+
+    /// Each line of the lists names one patch, and a warning does too.
+    #[test]
+    fn the_lists_and_the_warnings_name_one_patch_each() {
+        let of_one_version = super::ONLY_3_6.iter().chain(super::ONLY_3_14);
+        for line in of_one_version.chain(super::IN_A_STRING) {
+            let all = (PATCHES.iter())
+                .chain(super::v3_14::PATCHES)
+                .chain(super::LEGACY_PATCHES);
+            let named = all.filter(|p| super::is_listed(&[*line], p));
+            assert_eq!(named.count(), 1, "{line:?}");
         }
-        let text = std::fs::read_to_string(lib.join(super::DEVELOPER)).unwrap();
-        let text = text.replace("\r\n", "\n");
-        let found = [super::LOG_3_6, super::LOG_3_14].map(|b| text.matches(b).count());
-        assert_eq!(found.iter().sum::<usize>(), 1);
+        for own in [&[][..], super::v3_14::PATCHES] {
+            let mut names = std::collections::BTreeSet::new();
+            for &(switch, file, old, new) in PATCHES.iter().chain(own).chain(super::LEGACY_PATCHES)
+            {
+                let search = super::Search::Code;
+                let edit = super::Edit {
+                    switch,
+                    old,
+                    new,
+                    search,
+                };
+                assert!(names.insert((file, edit.name())), "{file}: {}", edit.name());
+            }
+        }
+    }
+
+    #[test]
+    fn a_patch_finds_its_text_in_other_lines_and_says_when_it_does_not() {
+        use super::Search::{Bytes, Code, OtherVersion};
+        let edit = |old, new, search| super::Edit {
+            switch: None,
+            old,
+            new,
+            search,
+        };
+        let edits = [
+            edit("  f(a, b);\n", "  g(a,\n    b);\n", Code),
+            edit("h();", "i();", Code),
+            edit("j();", "// gone\n", Code),
+            edit("k(\n);", "l();", OtherVersion),
+            edit("n(\n);", "o();", Bytes),
+        ];
+        let apply = |source: &str| {
+            let (text, missed) = super::apply_edits(source, &edits[..4]);
+            (text.unwrap_or_default(), missed)
+        };
+        let done = |text: &str| (text.to_string(), vec![]);
+        assert_eq!(
+            apply("  f(a, b);\n  h(); j();"),
+            done("  g(a,\n    b);\n  i(); // gone\n")
+        );
+        assert_eq!(
+            apply("    f(\n      a,\n      b,\n    );\n  h();\n  j( );\n"),
+            done("    g(a,\n    b);\n  i();\n  // gone\n")
+        );
+        // What comes after in the same line stays.
+        assert_eq!(
+            apply("  f(a,\r\n    b);\r\n  h(); j( ); m();\r\n"),
+            done("  g(a,\r\n    b);\r\n  i(); // gone\r\n m();\r\n")
+        );
+        assert_eq!(
+            apply("h(); f(a, c); j();"),
+            ("i(); f(a, c); // gone\n".into(), vec![&edits[0]])
+        );
+        // Two places: neither is taken.
+        assert_eq!(
+            apply("f(a, b,); f(a,b); h(); j();"),
+            ("f(a, b,); f(a,b); i(); // gone\n".into(), vec![&edits[0]])
+        );
+        // The patch of another version: only byte by byte, and it may be absent.
+        assert_eq!(super::apply_edits("k();", &edits[3..4]), (None, vec![]));
+        assert_eq!(
+            super::apply_edits("k(\n);", &edits[3..4]).0.as_deref(),
+            Some("l();")
+        );
+        // The one statement after an `if` or an `else` is not taken for another.
+        for text in ["if (a) f(a, b,);", "if (a) {} else f(a, b,);"] {
+            assert_eq!(
+                super::apply_edits(text, &edits[..1]),
+                (None, vec![&edits[0]])
+            );
+        }
+        // Inside a string: only byte by byte, and it is missed.
+        assert_eq!(
+            super::apply_edits("n();", &edits[4..]),
+            (None, vec![&edits[4]])
+        );
+        assert_eq!(
+            super::apply_edits("'n(\n);'", &edits[4..]).0.as_deref(),
+            Some("'o();'")
+        );
     }
 
     #[test]
@@ -3699,7 +4093,7 @@ mod tests {
             ("second-original", "second-patched"),
         ];
         let original = "first-original; second-original";
-        let selected = super::apply_edits(original, &edits).unwrap();
+        let selected = "first-patched; second-patched".to_string();
         assert_eq!(
             super::reverse_and_roundtrip(&selected, &edits).as_deref(),
             Some(original)
@@ -3744,31 +4138,6 @@ mod tests {
             }
             let recovered = super::original_if_current_patch(file, &text);
             assert!(recovered.as_deref() == Some(canonical.as_str()), "{file}");
-        }
-    }
-
-    /// Each patch written for 3.14 finds its text once in the SDK of
-    /// `DARTFORGE_SDK_LIB_3_14`.
-    #[test]
-    fn the_patches_of_3_14_are_of_3_14() {
-        let Some(lib) = std::env::var_os("DARTFORGE_SDK_LIB_3_14") else {
-            eprintln!("DARTFORGE_SDK_LIB_3_14 not set; test skipped");
-            return;
-        };
-        let read = |file: &str| {
-            let text = std::fs::read_to_string(std::path::Path::new(&lib).join(file)).unwrap();
-            text.replace("\r\n", "\n")
-        };
-        let mut texts = std::collections::HashMap::new();
-        // In order: a patch may be over the result of another.
-        for (_, file, old, new) in super::patches_of(super::SdkVersion::parse("3.14.5")) {
-            let text = texts.entry(*file).or_insert_with(|| read(file));
-            let own = (super::v3_14::PATCHES.iter()).any(|p| p.1 == *file && p.2 == *old);
-            let found = text.matches(old).count();
-            assert!(found == 1 || !own, "{file}: {found} of {old}");
-            if found == 1 {
-                *text = text.replacen(old, new, 1);
-            }
         }
     }
 

@@ -1,6 +1,7 @@
 //! The files of the Dart SDK that DartForge changes (`sdk_patches`, `native_sdk/`)
 //! have no error of types and no warning that the original file does not have:
-//! a compilation prints nothing about the SDK, so a mistake there would be silent.
+//! a compilation says which correction the SDK does not take, and nothing of what the
+//! corrected files have wrong.
 
 use dartforge_elements::model::LibraryId;
 use dartforge_elements::sdk::SdkLayout;
