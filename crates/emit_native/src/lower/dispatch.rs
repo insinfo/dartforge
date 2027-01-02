@@ -88,14 +88,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// The receiver has no useful static type to find the member: no type
-    /// (closure body), `dynamic`, `Object`/`Object?`.
+    /// (closure body), `dynamic` (also as a bound), `Object`/`Object?`.
     pub fn dynamic_receiver(&self, e: dartforge_frontend::ast::ExprId) -> bool {
         let Some(t) = self.ctx.get_type(self.unit_id, e) else {
             return true;
         };
-        t == self.ctx.core.dynamic_
-            || t == self.ctx.core.object
-            || t == self.ctx.core.object_nullable
+        self.dynamic_type(t) || t == self.ctx.core.object || t == self.ctx.core.object_nullable
     }
 
     /// The receiver `e` has no value to access: of type `Never`, or `Null` under

@@ -9293,4 +9293,17 @@ void bB6() async { num x = 0; if (x is int) { await for (x in Stream.fromIterabl
 void bB7() { num x = 0; if (x is int) { g([for (x in [1.5]) x]); } }
 class bD4 { final int Function()? f; bD4(int? x) : f = (x == null ? null : () => x + 1) { x = 0; } }
 void bA1<T>(T? x, T y) { if (x is Object) return; var l = [x]; l.add(y); }
+=== accepted
+Future<void> f<T extends dynamic>(T a, T? b) async { for (final e in a) { print(e); } for (int e in b) { print(e); } await for (final e in a) { print(e); } print([for (var e in b) e.foo]); }
+Future<void> g<U, T extends dynamic>(U a) async { if (a is T) { for (final e in a) { print(e); } print([for (int e in a) e]); await for (final e in a) { print(e); } } }
+void main() {}
+=== every 1 2 3 4 5 6 7 8
+void p<T extends dynamic>(T a) { for (var (e) in a) { print(e); } }
+void c<T extends dynamic>(T a) { for (const e in a) { print(1); } }
+void l<T extends dynamic>(T a) { print([for (final (e) in a) e]); }
+void u<T>(T a) { for (final e in a) { print(e); } }
+void o<T extends Object?>(T? a) { for (final e in a) { print(e); } }
+Future<void> w<T extends dynamic>(T a) async { await for (var (e) in a) { print(e); } }
+void q<U, T extends dynamic>(U a) { if (a is T) { for (var (e) in a) { print(e); } } }
+void r<U, T extends Object?>(U a) { if (a is T) { for (final e in a) { print(e); } } }
 void main() {}

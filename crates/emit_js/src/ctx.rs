@@ -4593,6 +4593,13 @@ impl<'a> Ctx<'a> {
                 if self.proves_subtype(&bn, &an) {
                     return an.with_nullable(nullable);
                 }
+                // `T extends dynamic` and another type give `dynamic`, whose value is
+                // checked where a type is asked of it.
+                if [&an, &bn].into_iter().any(|t| {
+                    matches!(t, Ty::Param { .. }) && self.resolve_param_bound(t).is_dynamic()
+                }) {
+                    return Ty::Dynamic;
+                }
                 // int/double → num
                 if self.is_num_like(&an) && self.is_num_like(&bn) {
                     return self.t_num().with_nullable(nullable);

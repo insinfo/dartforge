@@ -1986,6 +1986,16 @@ const CASES: &[AnalyzerCase] = &[
             ("invalid_annotation", 31, 1, 6),
         ],
     ),
+    (
+        "iterator_of_a_dynamic_bound.dart",
+        "Future<void> f<T extends dynamic>(T a, T? b) async {\n  for (final e in a) {\n    print(e);\n  }\n  for (int e in b) {\n    print(e);\n  }\n  await for (final e in a) {\n    print(e);\n  }\n  print([for (final e in a) e]);\n}\n",
+        &[
+            ("unchecked_use_of_nullable_value", 2, 19, 1),
+            ("unchecked_use_of_nullable_value", 5, 17, 1),
+            ("unchecked_use_of_nullable_value", 8, 25, 1),
+            ("unchecked_use_of_nullable_value", 11, 26, 1),
+        ],
+    ),
 ];
 
 #[test]

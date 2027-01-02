@@ -188,6 +188,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP215 | dartdevc | programa válido termina com erro | lançar, ou receber num `await`, um objeto do JavaScript que não aceita propriedade nova (`Object.freeze`, `Object.seal`, um `Proxy`): o `catch` recebe outro erro, e depois do `await` a função não continua | continua no 3.14.5 | não buscado |
 | UP217 | dartdevc | resultado errado sem aviso | um `LinkedHashSet` ou `LinkedHashMap` com `equals` e `hashCode` próprios junta `-0.0` e `0.0` mesmo quando a igualdade os separa, e guarda `0.0` quando ela os junta | continua no 3.14.5 | talvez relacionada: [#65054](https://github.com/dart-lang/sdk/issues/65054), aberta |
 | UP231 | Compilador comum (CFE) | resultado errado sem aviso | em `E(x)?.m`, `E(x).m = v` e `E(x).m += v`, com `E` uma extensão, `x` é inferido sem o tipo estendido como contexto: `E(cast(null))?.d` escreve `null` em vez de lançar `TypeError` | corrigido no 3.14.5 | não buscado |
+| UP220 | dart2js `-O3`, `-O4` | programa válido derruba o compilador | uma função local genérica com a variável de tipo da função de fora no limite, `S extends T`: "Internal Error: Runtime type information not available for type_variable_local" | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -3689,6 +3690,24 @@ void main() {
 - **Actual:** with dartdevc 3.6.2 and 3.14.5: `1`, `1 2 2` and `false`.
 - **Notes:** `CustomHashMap` and `CustomHashSet` (`js_dev_runtime/private/custom_hash_map.dart`, `custom_hash_set.dart`) find the key in their buckets with the given equality, then use it as the key of a JavaScript `Map` or `Set`, which joins `-0` and `0` (`SameValueZero`) and stores `0`.
 - *Origem:* `corpus/js/1345_custom_equality_that_separates_the_two_zeros`, 02/01/2027.
+
+### UP220
+
+**dart2js: -O3 and -O4 crash on a local generic function bounded by a type variable of the function around it**
+
+```dart
+Object? outer<T>(T a) {
+  Object? inner<S extends T>(S b) => b;
+  return inner(a);
+}
+
+void main() => print(outer(1));
+```
+
+- **Expected:** `1`, as `dart run` and `dart compile js -O2` print.
+- **Actual:** `dart compile js -O3` and `-O4`, with 3.6.2 and 3.14.5, end with "Internal Error: Runtime type information not available for type_variable_local(j:type_variable(outer.T)) in (local(outer#b), local(outer#inner)) for j:closure_call(outer_inner.call)" and "The compiler is broken".
+- **Notes:** these levels omit the implicit checks, and the type argument of `inner` still needs `T`.
+- *Origem:* variante de `corpus/js/1346`, 02/01/2027.
 
 ## Como repetir
 

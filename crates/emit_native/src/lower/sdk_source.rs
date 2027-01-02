@@ -350,7 +350,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let typed = self
             .ctx
             .get_type(self.unit_id, target)
-            .is_some_and(|t| t != self.ctx.core.dynamic_);
+            .is_some_and(|t| !self.dynamic_type(t));
         self.call_by_name_with_typed_receiver(recv, typed, ty, name_str, evaluated)
     }
 
@@ -3811,7 +3811,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.ctx.core.iterable_class
         };
         let Some(class) = class else { return };
-        if self.is_terminated() || !self.dynamic_expression(iterable) {
+        let dynamic =
+            (self.ctx.get_type(self.unit_id, iterable)).is_some_and(|t| self.dynamic_type(t));
+        if self.is_terminated() || !dynamic {
             return;
         }
         let rti = self.recipe_rti(&super::rti::Recipe {

@@ -1076,7 +1076,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if matches!(
                     op,
                     BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq
-                ) && self.ctx.get_type(self.unit_id, *left) == Some(self.ctx.core.dynamic_)
+                ) && (self.ctx.get_type(self.unit_id, *left))
+                    .is_some_and(|t| self.dynamic_type(t))
                     && self.ctx.get_type(self.unit_id, expr_id) == Some(self.ctx.core.dynamic_)
                     && let Some((name_str, _)) = super::dispatch::operator(*op)
                 {
@@ -1189,11 +1190,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 };
                 // `(1 as dynamic) + 'x'`: the value on the left is known, but its
                 // static type is `dynamic`, so nobody checked the argument. The
-                // entry of the operator has to. Two numbers have an instruction,
+                // entry of the operator has to. Also `a + 'x'` with an `a` of type
+                // `T extends dynamic`, whose operators are those of `dynamic`. Two numbers have an instruction,
                 // except a `double` with an operator of `int` alone.
                 let bits = Self::int_operator(*op);
                 let direct = |t: Type| t == Type::I64 || !bits && Self::is_numeric_scalar(t);
-                if l_ty.is_none_or(|t| t == self.ctx.core.dynamic_)
+                if l_ty.is_none_or(|t| self.dynamic_type(t))
                     && !matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
                     && !(direct(self.operand_type(&lop)) && direct(self.operand_type(&rop)))
                     && let Some((name_str, _)) = super::dispatch::operator(*op)

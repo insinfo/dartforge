@@ -78,6 +78,25 @@ impl<'a> BodyInferrer<'a> {
         matches!(self.table.get(t), Type::Dynamic)
     }
 
+    /// `dynamic`, or a type variable, also as `T?` or promoted, whose chain of bounds
+    /// ends at it. A variable already passed is a circular bound (an error), and ends
+    /// the walk.
+    pub(crate) fn has_dynamic_bound(&self, t: TypeId) -> bool {
+        let mut t = t;
+        let mut seen = Vec::new();
+        loop {
+            t = match self.table.get(t) {
+                Type::TypeParameter { param, .. } if !seen.contains(param) => {
+                    seen.push(*param);
+                    self.table.param(*param).bound
+                }
+                Type::Intersection { bound, .. } => *bound,
+                Type::Dynamic => return true,
+                _ => return false,
+            };
+        }
+    }
+
     /// **BOTTOM**(`t`).
     pub(crate) fn is_bottom(&mut self, t: TypeId) -> bool {
         let env = self.env();

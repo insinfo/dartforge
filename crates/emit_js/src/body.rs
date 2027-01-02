@@ -3197,7 +3197,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
         }
         let (ijs, ity) = self.emit_expr(iterable, None);
         self.bare_list = saved_bare;
-        let (ijs, ity) = self.checked_iterable(ijs, ity, await_);
+        let (ijs, ity) = self.checked_iterable(iterable, ijs, ity, await_);
         let elem_ty = if await_ {
             self.ctx
                 .stream_

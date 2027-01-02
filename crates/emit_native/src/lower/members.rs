@@ -970,9 +970,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 T::Dynamic => true,
                 T::Intersection { bound, .. } => self.iterates_dynamic(*bound, stream),
                 T::TypeParameter { param, .. } => {
-                    let bound = self.ctx.table.param(*param).bound;
-                    // An unbounded one is not iterable.
-                    bound != core.dynamic_ && self.iterates_dynamic(bound, stream)
+                    self.iterates_dynamic(self.ctx.table.param(*param).bound, stream)
                 }
                 _ => false,
             };

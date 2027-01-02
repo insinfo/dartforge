@@ -1647,6 +1647,17 @@ pub(crate) fn for_in_header(
     };
     let t = infer(inf, cx, iterable, ctx);
     expr::void_use(inf, cx, iterable, t);
+    // The compilers see `T extends dynamic`, also as `T?` or `U & T`, as `dynamic`
+    // (`inferForInIterable`, `nonTypeParameterBound`); the analyzer refuses it, and both
+    // refuse it under a pattern (`analyzePatternForIn`).
+    let t = if inf.table.for_compile
+        && !matches!(target, ast::ForInTarget::Pattern { .. })
+        && inf.has_dynamic_bound(t)
+    {
+        inf.core.dynamic_
+    } else {
+        t
+    };
     // `ForResolver._forEachParts` (`for_resolver.dart:164-169`).
     expr::nullable_dereference(inf, cx, iterable, t, dartforge_diagnostics::codes::compile_time_error::UNCHECKED_USE_OF_NULLABLE_VALUE_AS_ITERATOR);
     // `_computeForEachElementType` (`for_resolver.dart:92-116`): a `dynamic`

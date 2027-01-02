@@ -3079,7 +3079,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 await_,
             } => {
                 let (ijs, ity) = self.emit_expr(*iterable, None);
-                let (ijs, ity) = self.checked_iterable(ijs, ity, *await_);
+                let (ijs, ity) = self.checked_iterable(*iterable, ijs, ity, *await_);
                 let et = if *await_ {
                     self.ctx.stream_
                 } else {
@@ -7690,14 +7690,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// The iterable of a `for`-in over a `dynamic` value, cast to
     /// `Iterable<dynamic>` (`Stream<dynamic>` for `await for`) as the CFE does.
-    pub fn checked_iterable(&self, js: Js, ty: Ty, stream: bool) -> (Js, Ty) {
+    pub fn checked_iterable(&self, iterable: ExprId, js: Js, ty: Ty, stream: bool) -> (Js, Ty) {
         let class = if stream {
             self.ctx.stream_
         } else {
             self.ctx.iterable_
         };
+        // A type variable promoted to another one has the members of that one.
+        let promoted = match &ty {
+            Ty::Param { .. } => self.promoted_bound(iterable),
+            _ => None,
+        };
+        let receiver = promoted.as_ref().unwrap_or(&ty);
+        let dynamic = self.ctx.resolve_param_bound(receiver).is_dynamic();
         match class {
-            Some(class) if ty.is_dynamic() => {
+            Some(class) if dynamic => {
                 let target = Ty::iface_args(class, vec![Ty::Dynamic]);
                 if self.checks.downcasts {
                     (self.as_cast(&js, &target), target)
