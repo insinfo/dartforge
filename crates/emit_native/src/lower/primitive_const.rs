@@ -11,6 +11,7 @@
 //! `String` is left out (the canonical literal has its own identity).
 
 use super::fn_builder::FnBuilder;
+use super::known_constants::noted;
 use super::locals::LocalConsts;
 use crate::hir::*;
 use dartforge_elements::model::{Element, UnitId, VariableId, VariableRef};
@@ -18,7 +19,7 @@ use dartforge_frontend::ast::{self, BinaryOp, ExprKind, UnaryOp};
 use dartforge_types::resolved::{MemberRef, Resolved};
 
 #[derive(Clone, Copy)]
-enum Primitive {
+pub(super) enum Primitive {
     Int(i64),
     Double(f64),
     Bool(bool),
@@ -76,7 +77,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             _ => return None,
         };
         let init = self.variable_initializer_in(vid)?;
-        let v = self.evaluate_primitive(unit, init, prof)?;
+        let v = noted(&self.ctx.known_constants.primitives, (vid, prof), || {
+            self.evaluate_primitive(unit, init, prof)
+        })?;
         // Only when the type of the variable is exactly that of the value: `const
         // double x = 1` (the integer literal becomes `double` from the context) and
         // `const num`/`Object` keep the getter.

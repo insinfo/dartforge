@@ -188,6 +188,8 @@ pub struct Context<'a> {
     /// after the construction of the context.
     pub implementations_memo:
         std::sync::RwLock<std::collections::HashMap<DispatchKey, Implementations>>,
+    /// What the lowering has read of the constants that have a name.
+    pub(crate) known_constants: crate::lower::known_constants::KnownConstants,
     /// `Context::void_returns_value`, by function.
     pub void_value_memo: std::sync::RwLock<std::collections::HashMap<usize, bool>>,
     /// `capture::uses_parameters_in_closure`, by method.
@@ -522,6 +524,7 @@ impl<'a> Context<'a> {
             ffi_annotations: Default::default(),
             repeated_mixins: std::sync::OnceLock::new(),
             implementations_memo: Default::default(),
+            known_constants: Default::default(),
             void_value_memo: Default::default(),
             parameters_in_closure_memo: Default::default(),
             world: None,

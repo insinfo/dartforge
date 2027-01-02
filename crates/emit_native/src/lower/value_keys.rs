@@ -42,18 +42,6 @@ pub struct Reading {
 
 pub type ValueKeys = Rc<Reading>;
 
-/// A longer key is replaced by its hash: a constant with many copies of another
-/// one in it does not multiply the text.
-const LONGEST: usize = 1024;
-
-pub(super) fn shortened(key: String) -> String {
-    if key.len() <= LONGEST || key.starts_with("s:") {
-        return key;
-    }
-    let hash = super::closures::hash_name(&key) as u64;
-    format!("h:{hash:016x}:{}", key.len())
-}
-
 /// `library` is not one of the SDK.
 pub(super) fn of_program(ctx: &Context, library: LibraryId) -> bool {
     !ctx.program.library(library).is_sdk && !ctx.from_source.contains(&library)
@@ -265,7 +253,7 @@ impl FnBuilder<'_, '_> {
     /// value. What it reads enters by value; a type is the text that names it in its file,
     /// and [`types_hash`] says what the text means.
     pub(super) fn operation_key(&self, ast: &ast::Ast, e: ExprId) -> Option<String> {
-        let key = |x: ExprId| self.constant_key(ast, x, true);
+        let key = |x: ExprId| self.part_key(ast, x);
         let keys = |all: &[ExprId]| {
             Some(
                 all.iter()
@@ -341,7 +329,7 @@ impl FnBuilder<'_, '_> {
     }
 
     fn element_by_form(&self, ast: &ast::Ast, el: &CollectionElement) -> Option<String> {
-        let key = |x: ExprId| self.constant_key(ast, x, true);
+        let key = |x: ExprId| self.part_key(ast, x);
         Some(match el {
             CollectionElement::Expression(x) => key(*x)?,
             CollectionElement::NullAwareExpression(x) => format!("?{}", key(*x)?),
@@ -380,7 +368,7 @@ impl FnBuilder<'_, '_> {
     }
 
     /// The text from `start` to `end`, with the file, whose imports say what its names are.
-    fn text_in_file(&self, start: usize, end: usize) -> String {
+    pub(super) fn text_in_file(&self, start: usize, end: usize) -> String {
         self.reads_a_type();
         let library = self.ctx.program.unit(self.unit_id).library;
         let units = &self.ctx.program.library(library).units;
@@ -426,7 +414,7 @@ impl FnBuilder<'_, '_> {
     }
 
     /// `target` is the function `identical` of `dart:core`.
-    fn is_identical(&self, ast: &ast::Ast, target: ExprId) -> bool {
+    pub(super) fn is_identical(&self, ast: &ast::Ast, target: ExprId) -> bool {
         let name = match &ast.expr(target).kind {
             ExprKind::Identifier(n) => n,
             ExprKind::Property { name, .. } => name,

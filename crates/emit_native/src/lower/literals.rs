@@ -857,10 +857,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         span: Span,
         expected: &[TypeId],
     ) -> bool {
+        if self.adds_nothing(at) {
+            return true;
+        }
         let ctx = self.ctx;
         let ast = &ctx.program.unit(at.unit).ast;
         let elements = match &ast.expr(at.e).kind {
-            ast::ExprKind::Null => return true,
             ast::ExprKind::List { elements, .. } if typ != Collection::Map => elements,
             ast::ExprKind::SetOrMap { elements, .. }
                 if self.reader_of(at).literal_is_set(at.e, elements)
@@ -945,8 +947,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // In a constant context the elements are those of the literal that gives the
                 // constant (`written.rs`), as in its key: `const [...c]` with
                 // `const c = [1, 2]` has the getter of `c`, and reading `c` here would call
-                // the getter that is running (corpus/native/120, 1371).
+                // the getter that is running (corpus/native/120, 1371). When the key does
+                // not tell the elements, it has that of `c` inside: another getter, which
+                // is read (corpus/native/1375).
                 if self.in_const_context
+                    && self.spread_parts(*value, typ == Collection::Map).is_some()
                     && let Some(at) = self.written_constant(*value)
                     && self.append_written(target.clone(), typ, &at, span, expected)
                 {

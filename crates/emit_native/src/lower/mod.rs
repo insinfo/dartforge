@@ -30,6 +30,7 @@ pub mod inheritance;
 pub mod intrinsics;
 pub mod js_interop;
 pub mod js_members;
+pub(crate) mod known_constants;
 mod layouts_arc;
 /// The inline members of `_List`/`_GrowableList` (P3 of the unified space).
 pub mod lists;

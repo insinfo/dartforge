@@ -977,10 +977,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
                 // A local `const` seen from inside the getter of a canonical
                 // constant: its initializer, again.
-                if let Some(c) = self.local_consts.get(sym) {
-                    let (init, outer) = (c.initializer(), c.outer.clone());
-                    return self
-                        .with_local_consts(outer, |b| b.lower_in_const_context(ast, init));
+                if self.local_consts.get(sym).is_some() {
+                    let consts = self.local_consts.clone();
+                    let c = consts.get(sym).expect("visible constant");
+                    return self.lower_local_constant(ast, c);
                 }
                 // `dynamic` and `Never` denote `Type` objects without an element in
                 // the outline. Before the lookups by name below, which would find a
