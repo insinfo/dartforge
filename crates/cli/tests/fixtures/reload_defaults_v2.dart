@@ -10,6 +10,8 @@ String more(int a, [int b = 3, int c = 4]) => '$a $b $c';
 String wider(num a, [int b = 3]) => '$a $b';
 String result([int a = 2]) => 's$a';
 String needs(int a, int b) => 'needs now $a $b';
+int asks({required int a}) => a;
+void nothing(int a) {}
 String object([K k = const K(name: 'b')]) => '$k';
 String generic<T>(T a, [int b = 2]) => '$T $a $b';
 String list({List<int> of = const [1, 2]}) => '$of';
@@ -28,6 +30,7 @@ class C {
     z += more;
   }
   static String of([int a = 2]) => 'of $a';
+  static double must(int a) => a + 0.5;
   String toString() => '$runtimeType $z';
 }
 

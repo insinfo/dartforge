@@ -10,7 +10,8 @@
 //!
 //! A call that leaves arguments out does not know the default values that the function will
 //! have. It goes to an entry of its own, for the parameters that it passes and no other
-//! ([`LeftOut`]), which each generation defines again with the values of its text.
+//! ([`LeftOut`]), which each generation defines again with the values of its text. When the
+//! function requires one of those left out, the entry throws a `NoSuchMethodError`.
 
 use super::fn_builder::FnBuilder;
 use super::reload_variables::{letter_of, type_of};
@@ -251,8 +252,8 @@ pub(crate) fn suffixes(ctx: &Context) -> HashMap<usize, String> {
     all
 }
 
-/// The position among the parameters of `fid` of each one of `old`, when the function
-/// serves the calls compiled for `old`, which pass all the parameters that it has.
+/// The position among the parameters of `fid` of each one of `old`, when the function takes
+/// all of them.
 fn positions(ctx: &Context, fid: usize, old: &FunctionEntry) -> Option<Vec<usize>> {
     let now = parameters(ctx, fid);
     let mut positional = (0..now.len()).filter(|&i| now[i].kind != ParameterKind::Named);
@@ -266,18 +267,22 @@ fn positions(ctx: &Context, fid: usize, old: &FunctionEntry) -> Option<Vec<usize
             })?,
         });
     }
-    let passed = |i: &usize| !now[*i].required || found.contains(i);
-    (0..now.len()).all(|i| passed(&i)).then_some(found)
+    Some(found)
 }
 
-/// The earlier signatures whose calls the function `fid` takes, in this generation, with
-/// the parameters that they pass.
-fn served<'c>(ctx: &'c Context, fid: usize) -> Vec<(&'c FunctionEntry, Vec<usize>)> {
+/// The function `fid` requires a parameter that is not in `passed`.
+fn lacks(ctx: &Context, fid: usize, passed: &[usize]) -> bool {
+    let mut now = parameters(ctx, fid).iter().enumerate();
+    now.any(|(i, p)| p.required && !passed.contains(&i))
+}
+
+/// The earlier signatures of `fid`, with the parameters that their calls pass, when the
+/// function takes all of them. It may still require others ([`lacks`]).
+fn earlier<'c>(ctx: &'c Context, fid: usize) -> Vec<(&'c FunctionEntry, Vec<usize>)> {
     if ctx.previous_functions.is_empty() || !has_entry(ctx, fid) {
         return Vec::new();
     }
     let path = super::function_path(ctx, fid);
-    let plain = plain(ctx, fid);
     let now = identity(ctx, fid, &all_passed(ctx, fid));
     let has_this = receiver(ctx, fid).is_some() || extended(ctx, fid).is_some();
     let constructor = super::generative_constructor(ctx, fid);
@@ -287,7 +292,29 @@ fn served<'c>(ctx: &'c Context, fid: usize) -> Vec<(&'c FunctionEntry, Vec<usize
         .filter(|e| e.this.is_some() == has_this && e.getter == getter)
         .filter(|e| !constructor || e.result == Type::Void)
         .filter_map(|e| Some((e, positions(ctx, fid, e)?)))
-        .filter(|(e, passed)| (plain && e.plain) || e.identity == identity(ctx, fid, passed))
+        .collect()
+}
+
+/// The earlier signatures whose calls the function `fid` takes, in this generation, with
+/// the parameters that they pass.
+fn served<'c>(ctx: &'c Context, fid: usize) -> Vec<(&'c FunctionEntry, Vec<usize>)> {
+    let mut all = earlier(ctx, fid);
+    let plain = !all.is_empty() && plain(ctx, fid);
+    all.retain(|(e, passed)| {
+        !lacks(ctx, fid, passed) && ((plain && e.plain) || e.identity == identity(ctx, fid, passed))
+    });
+    all
+}
+
+/// The entries of the calls that leave out an argument that `fid` requires now. A
+/// constructor has none: the object is not made (`lower/reload_objects.rs`).
+fn refused<'c>(ctx: &'c Context, fid: usize) -> Vec<&'c FunctionEntry> {
+    if super::generative_constructor(ctx, fid) {
+        return Vec::new();
+    }
+    let all = earlier(ctx, fid).into_iter();
+    all.filter(|(e, passed)| e.of_shape() && lacks(ctx, fid, passed))
+        .map(|(e, _)| e)
         .collect()
 }
 
@@ -378,6 +405,9 @@ pub(super) fn lower(ctx: &Context, module: &mut Module) {
             defined.insert(old.symbol());
             adapter(ctx, module, unit, fid, old, &positions);
         }
+        for old in refused(ctx, fid) {
+            refusal(ctx, module, unit, fid, old);
+        }
     }
     // A default value may be an object whose constructor has default values too.
     loop {
@@ -454,6 +484,62 @@ fn unit_of(ctx: &Context, fid: usize) -> Option<UnitId> {
     }
 }
 
+/// The start of the entry `old` of the function `fid`: its receiver, its arguments, and the
+/// type arguments of the call, which are those of the class when the flag says so.
+struct Start<'a, 'c> {
+    b: FnBuilder<'a, 'c>,
+    this: Option<Operand>,
+    values: Vec<Operand>,
+    tuple: Option<(Operand, bool)>,
+}
+
+fn start<'a, 'c>(
+    ctx: &'c Context<'a>,
+    unit: UnitId,
+    fid: usize,
+    old: &FunctionEntry,
+) -> Start<'a, 'c> {
+    let f = &ctx.program.functions[fid];
+    let symbol = old.symbol();
+    let name = ctx.symbol_name(f.name).to_string();
+    let mut b = FnBuilder::new(ctx, unit, symbol.clone(), name, old.result);
+    if ctx.arc_memory && old.result == Type::Ref {
+        b.dart_ref_returns.insert(symbol);
+    }
+    let this = (old.this).map(|t| Operand::Val(b.add_param_dart("this".to_string(), t)));
+    let values: Vec<Operand> = (old.parameters.iter())
+        .map(|(_, t)| Operand::Val(b.add_param_dart("arg".to_string(), *t)))
+        .collect();
+    let of_class = f.class.is_some_and(|c| {
+        matches!(f.node, FunctionRef::Constructor { .. })
+            && (f.factory || ctx.is_extension_type(c))
+            && b.generic_class(c)
+    });
+    let tuple = (b.generic_function(fid) || of_class).then(|| {
+        (
+            Operand::Val(b.add_param_rti("$types".to_string())),
+            of_class,
+        )
+    });
+    Start {
+        b,
+        this,
+        values,
+        tuple,
+    }
+}
+
+/// The entry `old` of the function `fid`, which requires an argument that the calls of `old`
+/// leave out.
+fn refusal(ctx: &Context, module: &mut Module, unit: UnitId, fid: usize, old: &FunctionEntry) {
+    let Start { mut b, .. } = start(ctx, unit, fid, old);
+    let name = ctx.symbol_name(ctx.program.functions[fid].name);
+    b.throw_nsm(name);
+    let value = b.default_return_operand_opt();
+    b.terminate(Terminator::Return(value));
+    b.finish(module);
+}
+
 /// The entry `old` over the function `fid`, whose parameters `positions` are those of `old`
 /// and whose other ones take their default values.
 fn adapter(
@@ -464,27 +550,15 @@ fn adapter(
     old: &FunctionEntry,
     positions: &[usize],
 ) {
-    let f = &ctx.program.functions[fid];
-    let symbol = old.symbol();
-    let name = ctx.symbol_name(f.name).to_string();
     // The same types on both sides, which may mention type parameters.
     let same = old.identity == identity(ctx, fid, positions);
-    let mut b = FnBuilder::new(ctx, unit, symbol.clone(), name, old.result);
+    let Start {
+        mut b,
+        this,
+        values,
+        tuple,
+    } = start(ctx, unit, fid, old);
     b.gives_defaults = true;
-    if ctx.arc_memory && old.result == Type::Ref {
-        b.dart_ref_returns.insert(symbol);
-    }
-    let this = (old.this).map(|t| Operand::Val(b.add_param_dart("this".to_string(), t)));
-    let values: Vec<Operand> = (old.parameters.iter())
-        .map(|(_, t)| Operand::Val(b.add_param_dart("arg".to_string(), *t)))
-        .collect();
-    let constructed = f.class.filter(|&c| {
-        matches!(f.node, FunctionRef::Constructor { .. })
-            && (f.factory || ctx.is_extension_type(c))
-            && b.generic_class(c)
-    });
-    let tuple = (b.generic_function(fid) || constructed.is_some())
-        .then(|| Operand::Val(b.add_param_rti("$types".to_string())));
     let this = match (this, extended(ctx, fid)) {
         (Some(v), Some(on)) if !same => {
             let v = b.checked_argument(v, on);
@@ -507,8 +581,8 @@ fn adapter(
     }
     let mut args = b.match_args(fid, &evaluated);
     match tuple {
-        Some(t) if constructed.is_some() => args.push(t),
-        t => b.armed_tuple = t,
+        Some((types, true)) => args.push(types),
+        t => b.armed_tuple = t.map(|(types, _)| types),
     }
     let value = b.call_direct(fid, this, args);
     if !b.is_terminated() {

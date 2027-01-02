@@ -12,6 +12,8 @@ String more(int a, [int b = 2]) => '$a $b';
 String wider(int a, [int b = 2]) => '$a $b';
 int result([int a = 1]) => a;
 String needs(int a, [int b = 1]) => 'needs $a $b';
+int asks({int a = 1}) => a;
+void nothing([int a = 1]) {}
 String object([K k = const K()]) => '$k';
 String generic<T>(T a, [int b = 1]) => '$T $a $b';
 String list({List<int> of = const [1]}) => '$of';
@@ -30,6 +32,7 @@ class C {
     z += more;
   }
   static String of([int a = 1]) => 'of $a';
+  static double must([int a = 1]) => a + 0.5;
   String toString() => '$runtimeType $z';
 }
 
@@ -100,6 +103,12 @@ void main() {
     return r;
   };
   saved['needs'] = () => needs(1);
+  saved['asks'] = () => 'asks ${asks()}';
+  saved['static'] = () => 'static ${C.must().floor()}';
+  saved['void'] = () {
+    nothing();
+    return 'void';
+  };
   saved['must'] = () => Must();
   saved['object'] = () => object();
   saved['generic'] = () => generic<num>(1);
