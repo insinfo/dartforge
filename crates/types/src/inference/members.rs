@@ -601,7 +601,14 @@ impl<'a> BodyInferrer<'a> {
                 return Search::Dynamic;
             }
         }
-        let nullable = self.the_is_nullable(recv) && !matches!(self.table.get(recv), Type::Null);
+        // `T extends B?` may be null (`isPotentiallyNullable`), until it is promoted.
+        let nullable = match self.table.get(recv) {
+            Type::Null => false,
+            Type::TypeParameter { .. } | Type::Intersection { .. } => {
+                self.receiver_may_be_null(recv)
+            }
+            _ => self.the_is_nullable(recv),
+        };
         // Nullable receiver: only `Object`'s members through the interface; the
         // rest may come from extensions on the nullable type.
         if nullable {
@@ -634,6 +641,15 @@ impl<'a> BodyInferrer<'a> {
         if par.is_some() {
             return Search::Missing;
         }
+        // `Function`, also through the bound of a type variable, has a `call` that
+        // takes any arguments, before that of any extension (`TypePropertyResolver`;
+        // `_findNonExtensionTargetInternal`, 3.14.5 `inference_visitor_base.dart:6492`).
+        if Some(name) == self.sym.call
+            && (!setter || !self.table.for_compile)
+            && self.has_call_of_function(recv)
+        {
+            return Search::Dynamic;
+        }
         if let Some(m) = self.extension_member(lib, recv, name, setter) {
             return Search::Finding(m);
         }
@@ -645,16 +661,17 @@ impl<'a> BodyInferrer<'a> {
                 return Search::Finding(m);
             }
         }
-        // `f.call` with `f` of type `Function` (from `dart:core`): no error and
-        // dynamic (`TypePropertyResolver`,
-        // an611:src/dart/resolver/type_property_resolver.dart:186-191).
-        if !nullable
-            && Some(name) == self.sym.call
-            && matches!(self.table.get(recv), Type::Interface { class, .. } if Some(*class) == self.core.function_class)
-        {
-            return Search::Dynamic;
-        }
         Search::Missing
+    }
+
+    /// `t`, or the bound of the type variable that it is, is `Function` and not
+    /// `Function?`.
+    pub(crate) fn has_call_of_function(&self, t: TypeId) -> bool {
+        matches!(
+            self.table.get(self.resolve_to_bound(t)),
+            Type::Interface { class, nullable: false, .. }
+                if Some(*class) == self.core.function_class
+        )
     }
 
     /// Accessing `name` on a potentially nullable receiver requires a null

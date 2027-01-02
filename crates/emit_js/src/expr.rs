@@ -4331,8 +4331,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
                 _ => false,
             };
-            // Extension?
-            if !record_field && let Some(r) = self.try_extension_get(recv, recv_ty, name) {
+            // Extension? The `call` of one is only what the inference chose.
+            if !record_field
+                && name != "call"
+                && let Some(r) = self.try_extension_get(recv, recv_ty, name)
+            {
                 return r;
             }
             if name == "call"

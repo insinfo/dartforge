@@ -399,6 +399,18 @@ impl<'a> MemberResolver<'a> {
         match t {
             // dynamic receiver: everything is resolved dynamically
             Type::Dynamic => Some((Resolved::Dynamic, self.core.dynamic_)),
+            // `Function` has a `call` that takes any arguments, before that of any
+            // extension.
+            Type::Interface {
+                class,
+                nullable: false,
+                ..
+            } if Some(class) == self.core.function_class
+                && !is_setter
+                && self.interner.resolve(name) == "call" =>
+            {
+                Some((Resolved::Dynamic, receiver_ty))
+            }
             // Class / mixin / enum interface type
             Type::Interface { class, args, .. } => self
                 .lookup_in_class(class, &args, name, is_setter, false)

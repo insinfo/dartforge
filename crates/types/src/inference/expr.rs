@@ -4289,7 +4289,8 @@ fn property(
     // function (or none on `Function`) without an error, but
     // `PropertyElementResolver._resolve` drops its `callFunctionType`: no
     // getter, so the read is `dynamic` (3.6.2 `property_element_resolver.dart:
-    // 440-445, 480-503`, `type_property_resolver.dart:183-201`).
+    // 440-445, 480-503`, `type_property_resolver.dart:183-201`). A nullable bound has
+    // only the `call` of an extension.
     if !check_null
         && !cx.overlays.contains_key(&target)
         && Some(name.sym) == inf.sym.call
@@ -4299,11 +4300,14 @@ fn property(
         )
     {
         let bound = inf.resolve_to_bound(recv);
-        let function_bound = match inf.table.get(bound) {
-            Type::Function { .. } => true,
-            Type::Interface { class, .. } => Some(*class) == inf.core.function_class,
-            _ => false,
-        };
+        let function_bound = inf.has_call_of_function(bound)
+            || matches!(
+                inf.table.get(bound),
+                Type::Function {
+                    nullable: false,
+                    ..
+                }
+            );
         if function_bound {
             resolver(inf, cx, e, Resolved::Dynamic);
             return (inf.core.dynamic_, short_circuit);
@@ -7671,8 +7675,10 @@ fn property_write(
         );
         inf.attach_non_promotion(since, cx, Some(target), name.span);
     }
-    // A method of the class's interface takes precedence over a same-named extension setter.
-    if let Some(m) = inf.interface_member(recv, name.sym, false)
+    // A method of the class's interface takes precedence over a same-named extension
+    // setter, but not over the one of an extension on the nullable type.
+    if (check_null || !inf.receiver_may_be_null(recv))
+        && let Some(m) = inf.interface_member(recv, name.sym, false)
         && m.method
         && m.function
             .is_some_and(|f| inf.program.function(f).kind == FunctionKind::Function)

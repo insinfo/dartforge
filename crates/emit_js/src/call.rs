@@ -563,22 +563,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             {
                 self.emit_method_call(f, fty, "call", arguments, expected, false, None)
             }
-            // A `call` method of an applicable extension, or a getter whose value
-            // is called.
-            _ if !fty.is_dynamic()
-                && !matches!(fty, Ty::Never)
-                && !matches!(fty, Ty::Iface { class, .. } if Some(*class) == self.ctx.function_)
-                && self
-                    .find_extension_member(fty, "call", false)
-                    .is_some_and(|(_, fid, _)| {
-                        matches!(
-                            self.ctx.program.function(fid).kind,
-                            FunctionKind::Function | FunctionKind::Getter
-                        )
-                    }) =>
-            {
-                self.emit_method_call(f, fty, "call", arguments, expected, false, None)
-            }
             _ => {
                 let (args, named, _) = self.emit_args_plain(arguments);
                 let named_js = named.map(|n| format!(", {n}")).unwrap_or_default();
@@ -1777,7 +1761,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
             }
             None => {
-                if let Some(r) = self.try_extension_call(recv, &recv_nn, name, arguments, expected)
+                // The `call` of an extension is only the one that the inference chose.
+                if name != "call"
+                    && let Some(r) =
+                        self.try_extension_call(recv, &recv_nn, name, arguments, expected)
                 {
                     return r;
                 }
