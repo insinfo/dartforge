@@ -4406,9 +4406,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 };
                 // Production: when every method with this name has the same
                 // closed type, the tear-off takes it here instead of from the
-                // class's signature table (`dart.tbind`, a production patch),
-                // and the name needs no signature entry.
+                // class's signature table, and the name needs no signature entry.
+                // `dart.tbind` is a patch of the SDK that is compiled with the
+                // program: `dart_sdk.js` has none.
                 if self.ctx.production()
+                    && self.ctx.sdk.is_some()
                     && dartforge_elements::env_switch!("DARTFORGE_JSPROD_TYPED_BIND")
                         .is_none_or(|v| v != "0")
                     && dartforge_elements::env_switch!("DARTFORGE_JSPROD_SDK_PATCHES")

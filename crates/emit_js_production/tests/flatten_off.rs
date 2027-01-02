@@ -4,7 +4,8 @@
 //! name *strings* of tear-offs and of late fields are renamed before the
 //! callees are, so a private method torn off still finds its property (the
 //! names below are unusual so that no other method shares them). Both
-//! settings match the VM.
+//! settings match the VM, and so does the program over `dart_sdk.js`
+//! (`--sdk-ddc`), which has no `dart.tbind` (JS394).
 
 use std::process::Command;
 
@@ -63,12 +64,13 @@ fn tear_offs_and_late_fields_without_flattening() {
         String::from_utf8_lossy(&vm.stderr)
     );
     let expected = String::from_utf8(vm.stdout).unwrap().replace("\r\n", "\n");
-    for switch in ["1", "0"] {
-        let artifact = directory.join(format!("flatten{switch}.js"));
+    for (switch, sdk) in [("1", "--own-sdk"), ("0", "--own-sdk"), ("1", "--sdk-ddc")] {
+        let artifact = directory.join(format!("flatten{switch}{sdk}.js"));
         let result = Command::new(env!("CARGO_BIN_EXE_dartforge-jsprod"))
             .arg(&source)
             .arg("-o")
             .arg(&artifact)
+            .arg(sdk)
             .env("DARTFORGE_JSPROD_FLATTEN", switch)
             .output()
             .unwrap();
@@ -85,13 +87,13 @@ fn tear_offs_and_late_fields_without_flattening() {
             .unwrap();
         assert!(
             run.status.success() && run.stderr.is_empty(),
-            "DARTFORGE_JSPROD_FLATTEN={switch}: {}",
+            "{sdk} DARTFORGE_JSPROD_FLATTEN={switch}: {}",
             String::from_utf8_lossy(&run.stderr)
         );
         assert_eq!(
             String::from_utf8(run.stdout).unwrap().replace("\r\n", "\n"),
             expected,
-            "DARTFORGE_JSPROD_FLATTEN={switch}"
+            "{sdk} DARTFORGE_JSPROD_FLATTEN={switch}"
         );
     }
     let _ = std::fs::remove_dir_all(&directory);
