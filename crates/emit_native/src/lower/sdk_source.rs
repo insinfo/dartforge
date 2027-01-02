@@ -2426,7 +2426,7 @@ fn generate_nsm_forwarder(
                     },
                     Type::I64,
                 );
-                let tuple = b.tuple_or_bounds(fid, own.clone());
+                let tuple = b.tuple_or_bounds_of(fid, own.clone(), &this);
                 // The passed type arguments against their bounds, as the VM's
                 // forwarder entry (`(a.m as dynamic)<String>(…)` with `m<T
                 // extends num>`).
