@@ -1418,7 +1418,10 @@ impl FnBuilder<'_, '_> {
 
     /// The implicit setter of the instance field `vid` (`x=`), if the field
     /// has one.
-    fn implicit_setter(&self, vid: dartforge_elements::model::VariableId) -> Option<usize> {
+    pub(super) fn implicit_setter(
+        &self,
+        vid: dartforge_elements::model::VariableId,
+    ) -> Option<usize> {
         let var = &self.ctx.program.variables[vid.0 as usize];
         let class = var.class?;
         let name = self.ctx.symbol_name(var.name);

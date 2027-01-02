@@ -281,6 +281,21 @@ fn covariant_through(ctx: &Context, c: ClassId, fid: usize, i: usize) -> bool {
     overridden_with(ctx, c, fid, i, covariant_in)
 }
 
+/// The name of `fid` among the members of a class: that of a setter has a suffix.
+fn member_key(ctx: &Context, fid: usize) -> Option<SymbolId> {
+    let f = &ctx.program.functions[fid];
+    let name = ctx.symbol_name(f.name);
+    // The accessors of a field have its name: the one with a parameter is the setter.
+    let setter = f.kind == dartforge_elements::model::FunctionKind::Setter
+        || f.variable.is_some()
+            && (ctx.outline.functions.get(fid)).is_some_and(|o| !o.parameters.is_empty());
+    if setter && !name.ends_with("_=") {
+        ctx.interner.lookup(&format!("{name}_="))
+    } else {
+        Some(f.name)
+    }
+}
+
 /// `test` holds for the parameter that corresponds to the `i`-th one of `fid`
 /// in a same-named member of some supertype of class `c`.
 fn overridden_with(
@@ -294,14 +309,9 @@ fn overridden_with(
     let Some(data) = ctx.outline.hierarchy.get(c) else {
         return false;
     };
-    let name = ctx.symbol_name(f.name);
-    let key = if f.kind == dartforge_elements::model::FunctionKind::Setter && !name.ends_with("_=")
-    {
-        ctx.interner.lookup(&format!("{name}_="))
-    } else {
-        Some(f.name)
+    let Some(key) = member_key(ctx, fid) else {
+        return false;
     };
-    let Some(key) = key else { return false };
     // `c` itself counts with a declaration of its own other than `fid` (an
     // abstract redeclaration over an inherited implementation).
     data.supertypes.keys().chain(std::iter::once(&c)).any(|&s| {
@@ -590,6 +600,50 @@ fn written_covariant(ctx: &Context, fid: usize, i: usize) -> bool {
                 .is_some_and(|c| overridden_with(ctx, c, fid, i, written)))
 }
 
+/// The parameters of `fid`, the member that `super` finds in `above`, the classes under an
+/// application of `mixin`, that may take less than those of the member that the `on` types of
+/// `mixin` have: the keyword `covariant`, in `fid` or in any declaration of the superclass,
+/// lets an override do that. A parameter that only a type parameter of the class makes
+/// covariant does not: the superclass has the type arguments of the `on` type.
+pub(super) fn narrowed_parameters(
+    ctx: &Context,
+    mixin: ClassId,
+    above: &[ClassId],
+    fid: usize,
+) -> Vec<usize> {
+    let count = (ctx.outline.functions.get(fid)).map_or(0, |o| o.parameters.len());
+    let Some(key) = member_key(ctx, fid).filter(|_| count > 0) else {
+        return Vec::new();
+    };
+    let library = ctx.program.functions[fid].library;
+    let others = |c: ClassId| {
+        let above = ctx.outline.hierarchy.get(c).into_iter();
+        (above.flat_map(|d| d.supertypes.keys().copied()))
+            .filter_map(|s| ctx.declared_for(s, key, library))
+            .map(|g| g.0 as usize)
+            .filter(|&g| g != fid)
+    };
+    // `super` was resolved to `fid` itself.
+    if others(mixin).next().is_none() {
+        return Vec::new();
+    }
+    let own = above
+        .iter()
+        .filter_map(|&c| ctx.declared_for(c, key, library));
+    let declared: std::collections::HashSet<usize> = (above.iter().flat_map(|&c| others(c)))
+        .chain(own.map(|g| g.0 as usize))
+        .collect();
+    (0..count)
+        .filter(|&i| {
+            written_covariant(ctx, fid, i)
+                || declared.iter().any(|&g| {
+                    corresponding(ctx, fid, i, g)
+                        .is_some_and(|j| covariant_as(ctx, g, j, Covariance::Written))
+                })
+        })
+        .collect()
+}
+
 /// Method `fid` gets the typed entry: its `$c` checks some
 /// parameter that the typed call waives.
 pub fn needs_typed_entry(ctx: &Context, fid: usize) -> bool {
@@ -745,6 +799,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         recv: &Operand,
         evaluated: &[Evaluated],
     ) {
+        let ctx = self.ctx;
+        self.check_target_parameters(target, recv, evaluated, &|i| {
+            covariant_parameter(ctx, target, i)
+        });
+    }
+
+    /// [`Self::check_target_covariants`], of the parameters that `checked` says.
+    pub(super) fn check_target_parameters(
+        &mut self,
+        target: usize,
+        recv: &Operand,
+        evaluated: &[Evaluated],
+        checked: &dyn Fn(usize) -> bool,
+    ) {
         if !super::user_function(self.ctx, target) {
             return;
         }
@@ -770,7 +838,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             };
             if let Some(v) = v
                 && !top(self.ctx, p.ty)
-                && covariant_parameter(self.ctx, target, i)
+                && checked(i)
             {
                 checks.push((i, v));
             }

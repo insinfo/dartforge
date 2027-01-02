@@ -8,6 +8,7 @@
 
 use super::fn_builder::FnBuilder;
 use super::members::{Evaluated, has_body};
+use super::typed_entry::{covariant_parameter, narrowed_parameters};
 use crate::hir::*;
 use dartforge_diagnostics::Span;
 use dartforge_elements::model::{FunctionKind, VariableId};
@@ -41,6 +42,15 @@ pub enum SuperMember {
     Enum(dartforge_elements::model::ClassId),
     /// `super` inside a `mixin`: the target depends on the application.
     OfMixin,
+}
+
+/// What `super.name` found for one class that applies the mixin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuperTarget {
+    pub member: SuperMember,
+    /// The parameters that may take less than those of the member that the `on` types
+    /// have, which are checked before the call ([`narrowed_parameters`]).
+    pub narrowed: Vec<usize>,
 }
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
@@ -132,7 +142,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         &self,
         name: SymbolId,
         setter: bool,
-    ) -> Vec<(i64, SuperMember)> {
+    ) -> Vec<(i64, SuperTarget)> {
         let Some(mixin) = self.enclosing_class else {
             return Vec::new();
         };
@@ -164,7 +174,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             else {
                 continue;
             };
-            exit.push((i64::from(id), self.search_after(kid, &lin, pos, name, key)));
+            let member = self.search_after(kid, &lin, pos, name, key);
+            let called = match member {
+                SuperMember::Function(f) | SuperMember::Application(f, _) => Some(f),
+                SuperMember::Field(v) | SuperMember::FieldOfApplication(v, _) if setter => {
+                    self.implicit_setter(v)
+                }
+                _ => None,
+            };
+            let narrowed = called.map_or_else(Vec::new, |f| {
+                narrowed_parameters(self.ctx, mixin, &lin[pos + 1..], f)
+            });
+            exit.push((i64::from(id), SuperTarget { member, narrowed }));
         }
         exit
     }
@@ -177,24 +198,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         t
     }
 
-    /// Performs `use_site` with the target of `super.name`: directly, or — inside a
-    /// mixin — by the dynamic class of `this` (`switch`), with the `Ref`
-    /// result at a join.
+    /// Performs `use_site` with the target of `super.name` and its narrowed parameters:
+    /// directly, or — inside a mixin — by the dynamic class of `this` (`switch`), with the
+    /// `Ref` result at a join.
     fn with_super_target(
         &mut self,
         this: Operand,
         name: SymbolId,
         setter: bool,
         span: Span,
-        use_site: &mut dyn FnMut(&mut Self, SuperMember, Operand) -> Operand,
+        use_site: &mut dyn FnMut(&mut Self, SuperMember, &[usize], Operand) -> Operand,
     ) -> Operand {
         // The copy of an application is the member itself for the use site,
         // with the direct call and the tear-off reaching that copy
         // (`application_of`, `target_symbol`).
-        let mut use_site = |s: &mut Self, target: SuperMember, this: Operand| match target {
+        let mut use_site = |s: &mut Self, target: &SuperTarget, this: Operand| match target.member {
             SuperMember::Application(f, application) => {
                 let saved = s.application_of.replace((f, application));
-                let r = use_site(s, SuperMember::Function(f), this);
+                let r = use_site(s, SuperMember::Function(f), &target.narrowed, this);
                 s.application_of = saved;
                 r
             }
@@ -202,15 +223,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let mixin = s.ctx.program.variables[v.0 as usize].class;
                 let saved = s.field_application;
                 s.field_application = mixin.map(|m| (m, application));
-                let r = use_site(s, SuperMember::Field(v), this);
+                let r = use_site(s, SuperMember::Field(v), &target.narrowed, this);
                 s.field_application = saved;
                 r
             }
-            target => use_site(s, target, this),
+            member => use_site(s, member, &target.narrowed, this),
         };
-        let target = self.super_member(name, setter);
-        if target != SuperMember::OfMixin {
-            return use_site(self, target, this);
+        let member = self.super_member(name, setter);
+        if member != SuperMember::OfMixin {
+            // The member that the inference resolved: the static types are enough.
+            let narrowed = Vec::new();
+            return use_site(self, &SuperTarget { member, narrowed }, this);
         }
         let targets = self.mixin_super_targets(name, setter);
         if targets.is_empty() {
@@ -225,15 +248,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             },
             Type::I64,
         );
-        let mut distinct: Vec<SuperMember> = Vec::new();
+        let mut distinct: Vec<&SuperTarget> = Vec::new();
         for (_, a) in &targets {
-            if !distinct.contains(a) {
-                distinct.push(*a);
+            if !distinct.contains(&a) {
+                distinct.push(a);
             }
         }
-        let blocks: Vec<(SuperMember, BlockId)> =
-            distinct.iter().map(|a| (*a, self.new_block())).collect();
-        let block_of = |a: SuperMember| {
+        let blocks: Vec<(&SuperTarget, BlockId)> =
+            distinct.iter().map(|&a| (a, self.new_block())).collect();
+        let block_of = |a: &SuperTarget| {
             blocks
                 .iter()
                 .find(|(x, _)| *x == a)
@@ -244,7 +267,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.terminate(Terminator::Switch {
             val: cls,
             default: blocks[0].1,
-            cases: targets.iter().map(|(id, a)| (*id, block_of(*a))).collect(),
+            cases: targets.iter().map(|(id, a)| (*id, block_of(a))).collect(),
         });
         let mut entries = Vec::new();
         for (a, b) in blocks.clone() {
@@ -285,21 +308,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let Some(this) = self.this_for_super(span) else {
             return Operand::Constant(Constant::Null);
         };
-        self.with_super_target(
-            this,
-            name,
-            false,
-            span,
-            &mut |s, target, this| match target {
+        self.with_super_target(this, name, false, span, &mut |s, target, narrowed, this| {
+            match target {
                 SuperMember::Function(f) => {
                     if s.ctx.program.functions[f].kind == FunctionKind::Getter {
                         let v = s.call_direct(f, Some(this), Vec::new());
                         return s.call_function_value(v, evaluated);
                     }
-                    let args = s.match_args(f, evaluated);
                     if let Some((call, arguments)) = site {
                         s.arm_tuple(f, call, arguments);
                     }
+                    s.check_target_parameters(f, &this, evaluated, &|i| narrowed.contains(&i));
+                    let args = s.match_args(f, evaluated);
                     s.call_direct(f, Some(this), args)
                 }
                 SuperMember::Field(v) => {
@@ -329,8 +349,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         s.super_beyond_program(this, name, access, evaluated, site, span)
                     }
                 },
-            },
-        )
+            }
+        })
     }
 
     /// `super.name` lido.
@@ -343,7 +363,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             name,
             false,
             span,
-            &mut |s, target, this| match target {
+            &mut |s, target, _, this| match target {
                 SuperMember::Function(f) => {
                     if s.ctx.program.functions[f].kind == FunctionKind::Getter {
                         s.call_direct(f, Some(this), Vec::new())
@@ -380,14 +400,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             name,
             true,
             span,
-            &mut |s, target, this| match target {
+            &mut |s, target, narrowed, this| match target {
                 SuperMember::Function(f) => {
-                    let args = s.match_args(f, &[(None, v2.clone())]);
+                    let written = [(None, v2.clone())];
+                    s.check_target_parameters(f, &this, &written, &|i| narrowed.contains(&i));
+                    let args = s.match_args(f, &written);
                     s.call_direct(f, Some(this), args);
                     v2.clone()
                 }
                 SuperMember::Field(v) => {
-                    s.store_field(this, v, v2.clone(), span);
+                    if let Some(setter) = s.implicit_setter(v) {
+                        let written = [(None, v2.clone())];
+                        s.check_target_parameters(setter, &this, &written, &|i| {
+                            narrowed.contains(&i)
+                        });
+                    }
+                    if !s.is_terminated() {
+                        s.store_field(this, v, v2.clone(), span);
+                    }
                     v2.clone()
                 }
                 SuperMember::OfMixin
@@ -533,12 +563,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         };
         let equality = op_name_str == "==";
         let op_name = op_name_str.to_string();
+        let ctx = self.ctx;
         self.with_super_target(
             this,
             sym,
             false,
             span,
-            &mut |s, target, this| match target {
+            &mut |s, target, narrowed, this| match target {
                 SuperMember::Function(f) => {
                     // A covariant parameter (`operator ==(covariant num
                     // other)`) checks the argument, as the member's entry does.
@@ -546,7 +577,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     s.with_member_type_context(f, Some(this.clone()), None, |b| {
                         b.check_entry_arguments_with(f, std::slice::from_ref(&value), true);
                     });
-                    let args = s.match_args(f, &[(None, right.clone())]);
+                    let argument = [(None, right.clone())];
+                    s.check_target_parameters(f, &this, &argument, &|i| {
+                        narrowed.contains(&i) && !covariant_parameter(ctx, f, i)
+                    });
+                    let args = s.match_args(f, &argument);
                     s.call_direct(f, Some(this), args)
                 }
                 _ if equality => s.identical(this, right.clone()),

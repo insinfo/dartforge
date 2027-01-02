@@ -551,7 +551,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     SuperMember::OfMixin => self
                         .mixin_super_targets(method_name.sym, false)
                         .into_iter()
-                        .any(|(_, m)| is_value(self, m)),
+                        .any(|(_, t)| is_value(self, t.member)),
                     m => is_value(self, m),
                 };
                 if value_member {
