@@ -671,6 +671,20 @@ impl<'a> BodyInferrer<'a> {
         name: SymbolId,
         setter: bool,
     ) -> bool {
+        if !self.receiver_may_be_null(recv) {
+            return false;
+        }
+        let o = self.core.object;
+        if self.interface_member(o, name, setter).is_some() {
+            return false;
+        }
+        self.extension_member(lib, recv, name, setter).is_none()
+    }
+
+    /// A receiver of type `recv` gives only the members of `Object` and those of the
+    /// extensions on its own type, because it may be null (the CFE's
+    /// `!hasNonObjectMemberAccess`).
+    pub(crate) fn receiver_may_be_null(&mut self, recv: TypeId) -> bool {
         match self.table.get(recv) {
             Type::Dynamic | Type::Never | Type::Void => return false,
             // `type_property_resolver.dart:91-96`: an extension type is nullable
@@ -709,14 +723,7 @@ impl<'a> BodyInferrer<'a> {
         if self.table.for_compile && self.bounded_by_extension_type(recv) {
             return false;
         }
-        if self.the_is_unknown(recv) || self.is_non_nullable(recv) {
-            return false;
-        }
-        let o = self.core.object;
-        if self.interface_member(o, name, setter).is_some() {
-            return false;
-        }
-        self.extension_member(lib, recv, name, setter).is_none()
+        !self.the_is_unknown(recv) && !self.is_non_nullable(recv)
     }
 
     /// `t` is a type parameter without a written `?` whose (resolved) bound is an

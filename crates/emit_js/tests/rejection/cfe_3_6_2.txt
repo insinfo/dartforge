@@ -9027,3 +9027,15 @@ void main() => print([X.a, X.b]);
 class E<X> { const E(); }
 enum C<T> { a<int>(); const C(); static final b = E<T>; static Object? c() => E<List<T>>; }
 void main() => print([C.b, C.c()]);
+=== refused 1
+typedef F = int Function(int); extension E on F? { int call(int x) => x; } extension E2 on F? { int call(int x) => x; } void main() { F? f = [null, (int x) => x].first; print(f(1)); }
+=== refused 1
+typedef F = int Function(int); extension E on F { int call(int x) => x; } void main() { F? f = [null, (int x) => x].first; print(f(1)); }
+=== refused 1
+typedef F = int Function(int); extension E on F? { int get call => 3; } void main() { F? f = [null, (int x) => x].first; print(f(1)); }
+=== refused 1
+typedef F = int Function(int); extension E on F? { int call(String x) => 3; } void main() { F? f = [null, (int x) => x].first; print(f(1)); }
+=== refused 1
+typedef F = int Function(int); extension E on int { F? get call => (x) => x; } void main() { int f = 3; print(f(1)); }
+=== accepted
+typedef F = int Function(int); extension E on F? { String call(int x) => "$x"; } void main() { F? f = [null, (int x) => x].first; String s = f(1); print(s); }

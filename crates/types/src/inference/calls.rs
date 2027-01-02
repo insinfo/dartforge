@@ -9,7 +9,7 @@ use super::expr::{
     self, NameRef, TypeRef, infer, infer_free, record_type, resolve_name, resolver, the_receiver,
     type_reference,
 };
-use super::members::Search;
+use super::members::{InterfaceMember, Search};
 use crate::codes::*;
 use crate::constraints::{GenericInferrer, instantiate_function};
 use crate::resolved::Resolved;
@@ -952,6 +952,60 @@ fn closure_with_set(inf: &mut BodyInferrer<'_>, cx: &Body, argument: ExprId, par
     }
 }
 
+/// The `call` of an extension that applies to `t`, which may be null. The front end
+/// of the compilers looks for it before the `call` that `t` has without the null
+/// (`findInterfaceMember`, 3.14.5 `inference_visitor_base.dart:1440-1461`), and the
+/// analyzer only where `t` is `Null`.
+fn nullable_call(inf: &mut BodyInferrer<'_>, cx: &Body, t: TypeId) -> Option<InterfaceMember> {
+    let null = matches!(inf.table.get(t), Type::Null);
+    if !null && !(inf.table.for_compile && inf.receiver_may_be_null(t)) {
+        return None;
+    }
+    let call = inf.sym.call?;
+    inf.extension_ambiguity = None;
+    inf.extension_member(cx.lib, t, call, false)
+}
+
+/// `value(…)` in `e`, where `m` is the getter `call` of an extension: what it returns
+/// is called as any other value (`_inferExtensionInvocation`, 3.14.5
+/// `inference_visitor_base.dart:2677`). `None` when that cannot be called.
+fn invoke_extension_getter(
+    inf: &mut BodyInferrer<'_>,
+    cx: &mut Body,
+    e: ExprId,
+    m: &InterfaceMember,
+    args: &ast::Arguments,
+    ctx: TypeId,
+    explicit: Option<Vec<TypeId>>,
+) -> Option<(TypeId, TypeId)> {
+    let value = inf.resolve_to_bound(m.ty);
+    let called = match inf.table.get(value).clone() {
+        Type::Dynamic
+        | Type::Function {
+            nullable: false, ..
+        } => value,
+        Type::Interface {
+            class,
+            nullable: false,
+            ..
+        } if Some(class) == inf.core.function_class => inf.core.dynamic_,
+        Type::Interface {
+            nullable: false, ..
+        } => {
+            let call = inf.sym.call?;
+            let member = inf.interface_member(value, call, false)?;
+            if !member.method {
+                return None;
+            }
+            inf.implicit_call = true;
+            member.ty
+        }
+        _ => return None,
+    };
+    expr::resolve_member(inf, cx, e, m);
+    Some(invoke(inf, cx, called, args, ctx, explicit))
+}
+
 /// Invokes a value of type `t` (function, object with `call`, `dynamic`).
 fn invoke_value(
     inf: &mut BodyInferrer<'_>,
@@ -984,16 +1038,28 @@ fn invoke_value(
     // result is `dynamic` (not `Never`: there is no dead code after it).
     // `null(…)` with an extension's `call` that applies to `Null`
     // (`extension on Object? { call() … }`): that member.
-    if matches!(inf.table.get(t), Type::Null)
-        && let Some(call) = inf.sym.call
-        && let Search::Finding(m) = inf.lookup_member(cx.lib, t, call, false)
-        && m.of_extension
-        && m.method
-    {
-        super::expr::resolve_member(inf, cx, e, &m);
-        inf.arity_target = tgt;
-        inf.implicit_call = true;
-        return invoke(inf, cx, m.ty, args, ctx, explicit);
+    if let Some(m) = nullable_call(inf, cx, t) {
+        if m.method {
+            super::expr::resolve_member(inf, cx, e, &m);
+            inf.arity_target = tgt;
+            inf.implicit_call = true;
+            return invoke(inf, cx, m.ty, args, ctx, explicit);
+        }
+        if inf.table.for_compile {
+            inf.arity_target = tgt;
+            if let Some(r) = invoke_extension_getter(inf, cx, e, &m, args, ctx, explicit) {
+                return r;
+            }
+            inf.arity_target = None;
+            if let ExprKind::Call { target, .. } = &inf.program.unit(cx.unit).ast.expr(e).kind {
+                let sp = inf.span_expr(cx.unit, *target);
+                inf.warning_with_code(dartforge_diagnostics::codes::compile_time_error::INVOCATION_OF_NON_FUNCTION_EXPRESSION, sp, &[]);
+            }
+            for a in args.args.iter() {
+                infer_free(inf, cx, a.value);
+            }
+            return (inf.table.invalid(inf.core.dynamic_), t);
+        }
     }
     if matches!(inf.table.get(t), Type::Null)
         && let ExprKind::Call { target, .. } = &inf.program.unit(cx.unit).ast.expr(e).kind
@@ -1190,13 +1256,14 @@ fn invoke_value(
                     }
                     if !m.method {
                         // The CFE calls what the extension's getter returns.
-                        if inf.table.for_compile
-                            && m.of_extension
-                            && matches!(inf.table.get(m.ty), Type::Function { .. })
-                        {
-                            super::expr::resolve_member(inf, cx, e, &m);
+                        if inf.table.for_compile && m.of_extension {
                             inf.arity_target = tgt;
-                            return invoke(inf, cx, m.ty, args, ctx, explicit);
+                            if let Some(r) =
+                                invoke_extension_getter(inf, cx, e, &m, args, ctx, explicit)
+                            {
+                                return r;
+                            }
+                            inf.arity_target = None;
                         }
                         return call_not_method(inf, cx);
                     }
