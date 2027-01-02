@@ -395,6 +395,7 @@ pub fn mentions_params(ctx: &Context, t: TypeId, params: &[TypeParamId]) -> bool
     let m = |x: &TypeId| mentions_params(ctx, *x, params);
     match ctx.table.get(t) {
         T::TypeParameter { param, .. } => params.contains(param),
+        T::Intersection { param, bound, .. } => params.contains(param) || m(bound),
         T::Interface { args, .. } | T::ExtensionType { args, .. } => args.iter().any(m),
         T::FutureOr { arg, .. } => m(arg),
         T::Function {
@@ -551,12 +552,10 @@ pub fn covariant_parameter(ctx: &Context, fid: usize, i: usize) -> bool {
 }
 
 /// The parameters of `fid` that its entry checks, in the order of the VM: the
-/// dynamic entry checks the ones that are not covariant and calls the method,
-/// which checks first the ones with the keyword `covariant`, written or
-/// inherited, and then the ones covariant by the class. With `only_covariants`
-/// (the typed entry), without the first ones. In the method that class `forwarder`
-/// passes to `noSuchMethod`, every member of its interface makes them covariant, and
-/// those are checked in the order of the declaration.
+/// dynamic entry checks the ones that are not covariant and calls the method, which
+/// checks the others ([`covariant_order`]). With `only_covariants` (the typed entry),
+/// without the first ones. In the method that class `forwarder` passes to
+/// `noSuchMethod`, every member of its interface makes them covariant.
 pub fn check_order(
     ctx: &Context,
     fid: usize,
@@ -568,36 +567,74 @@ pub fn check_order(
         covariant_parameter(ctx, fid, i)
             || forwarder.is_some_and(|c| covariant_through(ctx, c, fid, i))
     };
-    let mut checked: Vec<(u8, usize)> = (parameters.iter().enumerate())
+    let checked = (parameters.iter().enumerate())
         .filter(|(_, p)| {
             checked_at_entry(ctx, fid, p.ty) || checked_with_type_arguments(ctx, fid, p.ty)
         })
-        .map(|(i, _)| i)
-        .filter(|&i| !only_covariants || covariant(i))
-        .map(|i| (0, i))
-        .collect();
-    if checked.len() > 1 && ctx.program.functions[fid].class.is_some() {
-        for (rank, i) in &mut checked {
-            *rank = match covariant(*i) {
-                false => 0,
-                true if forwarder.is_some() || written_covariant(ctx, fid, *i) => 1,
-                true => 2,
-            };
-        }
-        checked.sort_unstable();
+        .map(|(i, _)| i);
+    let (last, mut order): (Vec<usize>, Vec<usize>) = checked.partition(|&i| covariant(i));
+    if only_covariants {
+        order.clear();
     }
-    checked.into_iter().map(|(_, i)| i).collect()
+    order.extend(covariant_order(ctx, fid, forwarder, last, |i| *i));
+    order
 }
 
-/// Parameter `i` of `fid` has the keyword `covariant`, written in the member
-/// or in one that it overrides.
-fn written_covariant(ctx: &Context, fid: usize, i: usize) -> bool {
+/// Parameter `i` of `fid` has the keyword `covariant`, written in the member or in one
+/// that it overrides (of the interface of class `forwarder`, in [`check_order`]).
+fn written_covariant(ctx: &Context, fid: usize, i: usize, forwarder: Option<ClassId>) -> bool {
     let written = |ctx: &Context, g, j| covariant_as(ctx, g, j, Covariance::Written);
     !of_extension_type(ctx, fid)
         && (written(ctx, fid, i)
-            || ctx.program.functions[fid]
-                .class
+            || (forwarder.or(ctx.program.functions[fid].class))
                 .is_some_and(|c| overridden_with(ctx, c, fid, i, written)))
+}
+
+/// The covariant parameters `all` of `fid` in the order of the VM. A call that knows the
+/// type arguments of the receiver enters the method after the checks of the ones covariant
+/// by the class. Where nothing else comes before these, the VM has them first, with an
+/// entry of their own; otherwise the method skips them by a test, after the checks of the
+/// ones with the keyword `covariant` (`ChooseEntryPointStyle`).
+fn covariant_order<P>(
+    ctx: &Context,
+    fid: usize,
+    forwarder: Option<ClassId>,
+    all: Vec<P>,
+    index: impl Fn(&P) -> usize,
+) -> Vec<P> {
+    let (written, by_class): (Vec<P>, Vec<P>) =
+        (all.into_iter()).partition(|p| written_covariant(ctx, fid, index(p), forwarder));
+    let (first, last) = if written.is_empty()
+        || by_class.is_empty()
+        || prepares_arguments(ctx, fid, forwarder.is_some())
+    {
+        (written, by_class)
+    } else {
+        (by_class, written)
+    };
+    first.into_iter().chain(last).collect()
+}
+
+/// The VM does something in method `fid` before it checks the arguments: it reads the type
+/// arguments or the optional ones, makes the state of an `async` or generator body, or the
+/// context of a closure that uses a parameter or `this`. The method that passes the call to
+/// `noSuchMethod` (`forwarder`) has no body of the program.
+fn prepares_arguments(ctx: &Context, fid: usize, forwarder: bool) -> bool {
+    let signature = &ctx.outline.functions[fid];
+    if !signature.type_params.is_empty()
+        || (signature.parameters.iter()).any(|p| p.kind != ParameterKind::Required)
+    {
+        return true;
+    }
+    let f = &ctx.program.functions[fid];
+    let FunctionRef::Function { unit, function } = f.node else {
+        return false;
+    };
+    let class = f.class.map(|c| &ctx.outline.classes[c.0 as usize]);
+    let class_params = class.map_or(&[][..], |c| &c.type_params[..]);
+    !forwarder
+        && (ctx.program.unit(unit).ast.function(function).modifier != ast::AsyncModifier::None
+            || super::capture::uses_parameters_in_closure(ctx, unit, function, class_params))
 }
 
 /// The parameters of `fid`, the member that `super` finds in `above`, the classes under an
@@ -635,7 +672,7 @@ pub(super) fn narrowed_parameters(
         .collect();
     (0..count)
         .filter(|&i| {
-            written_covariant(ctx, fid, i)
+            written_covariant(ctx, fid, i, None)
                 || declared.iter().any(|&g| {
                     corresponding(ctx, fid, i, g)
                         .is_some_and(|j| covariant_as(ctx, g, j, Covariance::Written))
@@ -884,9 +921,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
         }
         // The order of the VM ([`check_order`]).
-        if checks.len() > 1 {
-            checks.sort_by_key(|(i, _)| !written_covariant(self.ctx, target, *i));
-        }
+        let checks = covariant_order(self.ctx, target, None, checks, |(i, _)| *i);
         for (i, v) in checks {
             if self.is_terminated() {
                 break;

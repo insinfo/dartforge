@@ -174,6 +174,16 @@ pub struct Context<'a> {
         std::sync::RwLock<std::collections::HashMap<DispatchKey, Implementations>>,
     /// `Context::void_returns_value`, by function.
     pub void_value_memo: std::sync::RwLock<std::collections::HashMap<usize, bool>>,
+    /// `capture::uses_parameters_in_closure`, by method.
+    pub(crate) parameters_in_closure_memo: std::sync::RwLock<
+        std::collections::HashMap<
+            (
+                dartforge_elements::model::UnitId,
+                dartforge_frontend::ast::FunctionId,
+            ),
+            bool,
+        >,
+    >,
     /// The subtypes of each class (`Context::subtypes`), computed on the
     /// first query.
     pub subtypes_memo: std::sync::RwLock<
@@ -488,6 +498,7 @@ impl<'a> Context<'a> {
             repeated_mixins: std::sync::OnceLock::new(),
             implementations_memo: Default::default(),
             void_value_memo: Default::default(),
+            parameters_in_closure_memo: Default::default(),
             world: None,
             subtypes_memo: Default::default(),
             implementations_by_class_memo: Default::default(),

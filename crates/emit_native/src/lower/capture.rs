@@ -27,13 +27,16 @@
 //! block, `for` (the loop variable), `catch`, `case`, parameters.
 
 use crate::context::Context;
-use dartforge_elements::model::UnitId;
+use dartforge_diagnostics::Span;
+use dartforge_elements::model::{FunctionElementId, UnitId};
 use dartforge_frontend::ast::{
     self, CollectionElement, ExprId, ExprKind, ForInTarget, ForInit, FunctionBody, FunctionId,
     ListPatternElement, PatternId, PatternKind, StmtId, StmtKind, UnaryOp,
 };
 use dartforge_intern::SymbolId;
-use dartforge_types::resolved::Resolved;
+use dartforge_types::TypeId;
+use dartforge_types::resolved::{MemberRef, Resolved};
+use dartforge_types::table::TypeParamId;
 use std::collections::{HashMap, HashSet};
 
 /// A declaration seen by the walk: the offset of the name and the function
@@ -99,6 +102,18 @@ struct Walk<'x, 'a> {
     /// parameter — the variable only needs a cell if some escaping
     /// function also captures it.
     directs: Option<HashSet<FunctionId>>,
+    /// What [`uses_parameters_in_closure`] asks for. With it, the initializer of a `late`
+    /// variable is a function, and an `assert` that is not compiled has nothing.
+    nested: Option<Nested>,
+}
+
+/// The places of a body that the VM looks at for the context of its closures.
+#[derive(Default)]
+struct Nested {
+    /// The functions of depth 1.
+    functions: Vec<Span>,
+    /// The `assert` statements that are not compiled.
+    ignored: Vec<Span>,
 }
 
 /// How a name is used.
@@ -146,6 +161,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             outside_lates: HashSet::new(),
             call_target: None,
             directs: None,
+            nested: None,
         }
     }
 
@@ -276,6 +292,7 @@ impl<'x, 'a> Walk<'x, 'a> {
 
     fn function_of(&mut self, fid: FunctionId, local: bool) {
         let f = self.ast.function(fid);
+        self.note_nested(f.span);
         self.stack.push(local.then_some(fid));
         self.prof += 1;
         self.open();
@@ -286,6 +303,12 @@ impl<'x, 'a> Walk<'x, 'a> {
         self.close();
         self.prof -= 1;
         self.stack.pop();
+    }
+
+    fn note_nested(&mut self, span: Span) {
+        if let Some(nested) = self.nested.as_mut().filter(|_| self.prof == 0) {
+            nested.functions.push(span);
+        }
     }
 
     fn parameters(&mut self, params: &[ast::Parameter]) {
@@ -309,8 +332,17 @@ impl<'x, 'a> Walk<'x, 'a> {
 
     fn variable_list(&mut self, list: &ast::VariableList) {
         for v in list.variables.iter() {
-            if let Some(i) = v.initializer {
-                self.expr(i);
+            match v.initializer {
+                Some(i) if list.late && self.nested.is_some() => {
+                    self.note_nested(self.ast.expr(i).span);
+                    self.stack.push(None);
+                    self.prof += 1;
+                    self.expr(i);
+                    self.prof -= 1;
+                    self.stack.pop();
+                }
+                Some(i) => self.expr(i),
+                None => {}
             }
             self.declare(v.name);
             if list.late {
@@ -481,6 +513,10 @@ impl<'x, 'a> Walk<'x, 'a> {
             }
             StmtKind::Labeled { body, .. } => self.stmt(*body),
             StmtKind::Assert { condition, message } => {
+                if let Some(nested) = self.nested.as_mut().filter(|_| !self.ctx.enable_asserts) {
+                    nested.ignored.push(ast.stmt(s).span);
+                    return;
+                }
                 self.expr(*condition);
                 if let Some(m) = message {
                     self.expr(*m);
@@ -857,6 +893,97 @@ impl Walk<'_, '_> {
             self.body(c);
         }
     }
+}
+
+/// A function inside the method `function` uses a parameter of it or its receiver, as the
+/// VM counts them (`scope_builder.cc`): the initializer of a `late` variable is a function,
+/// an `assert` counts only where it is compiled, and a type with one of `class_params`, the
+/// type parameters of the class, reads the receiver. Found once: every call of the method
+/// asks.
+pub fn uses_parameters_in_closure(
+    ctx: &Context,
+    unit: UnitId,
+    function: FunctionId,
+    class_params: &[TypeParamId],
+) -> bool {
+    let memo = &ctx.parameters_in_closure_memo;
+    let known = memo.read().unwrap_or_else(|e| e.into_inner());
+    if let Some(&known) = known.get(&(unit, function)) {
+        return known;
+    }
+    drop(known);
+    let uses = find_parameters_in_closure(ctx, unit, function, class_params);
+    let mut memo = memo.write().unwrap_or_else(|e| e.into_inner());
+    memo.insert((unit, function), uses);
+    uses
+}
+
+fn find_parameters_in_closure(
+    ctx: &Context,
+    unit: UnitId,
+    function: FunctionId,
+    class_params: &[TypeParamId],
+) -> bool {
+    let ast = &ctx.program.unit(unit).ast;
+    let f = ast.function(function);
+    let parameters = f.parameters.as_deref().unwrap_or(&[]);
+    let mut walk = Walk::new(ctx, unit, ast);
+    walk.nested = Some(Nested::default());
+    walk.walk(&Root {
+        parameters,
+        body: Some(&f.body),
+        initializers: &[],
+    });
+    let nested = walk.nested.unwrap_or_default();
+    if nested.functions.is_empty() {
+        return false;
+    }
+    let mut names = parameters.iter().filter_map(|p| p.name);
+    if names.any(|n| walk.captured.contains(&n.span.start)) {
+        return true;
+    }
+    let within = |start: usize, end: usize| {
+        let in_one = |all: &[Span]| all.iter().any(|s| s.start <= start && end <= s.end);
+        in_one(&nested.functions) && !in_one(&nested.ignored)
+    };
+    let of_class = |t: TypeId| super::typed_entry::mentions_params(ctx, t, class_params);
+    let of_instance = |f: FunctionElementId| !ctx.program.functions[f.0 as usize].static_;
+    let reads_receiver = |(i, e): (usize, &ast::Expr)| {
+        let id = ExprId(i as u32);
+        within(e.span.start, e.span.end)
+            && match &e.kind {
+                ExprKind::This | ExprKind::Super => true,
+                ExprKind::Identifier(_) => match ctx.get_resolved(unit, id) {
+                    Some(Resolved::Member { member, .. }) => match member {
+                        MemberRef::Variable(v) => !ctx.program.variables[v.0 as usize].static_,
+                        MemberRef::Function(f) => of_instance(*f),
+                    },
+                    Some(Resolved::ExtensionMember { member, .. }) => of_instance(*member),
+                    Some(Resolved::TypeParameter(p)) => class_params.contains(p),
+                    _ => false,
+                },
+                ExprKind::Call { .. }
+                    if !matches!(ctx.get_resolved(unit, id), Some(Resolved::Constructor(_))) =>
+                {
+                    false
+                }
+                ExprKind::Call { .. }
+                | ExprKind::InstanceCreation { .. }
+                | ExprKind::List { .. }
+                | ExprKind::SetOrMap { .. }
+                | ExprKind::FunctionExpression(_) => ctx.get_type(unit, id).is_some_and(of_class),
+                _ => false,
+            }
+    };
+    let types = &ctx.bodies.units[unit.0 as usize];
+    ast.exprs.iter().enumerate().any(reads_receiver)
+        || (types.local_types.iter()).any(|(at, t)| within(*at, *at) && of_class(*t))
+        || (types.instantiations.iter())
+            .any(|(at, all)| within(*at, *at) && all.iter().any(|t| of_class(*t)))
+        || types.annotation_types.iter().any(|(written, t)| {
+            let span = ast.ty(*written).span;
+            within(span.start, span.end) && of_class(*t)
+        })
 }
 
 /// The names a piece of code uses without declaring them.

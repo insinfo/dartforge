@@ -51,7 +51,7 @@ int length(String s) => s.length;
 T same<T>(T x) => x;
 
 // The parameters that are not covariant are checked first, then the ones with `covariant`, then the ones that are
-// covariant by the class.
+// covariant by the class. (Without optional or type parameters the last two change places: case 1311.)
 class Order<E> {
   Object? m(E a, int b, [covariant num c = 1, int d = 2]) => 'ok';
   Object? n({E? a, int b = 1, covariant num c = 1, int d = 2}) => 'ok';
