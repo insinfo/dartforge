@@ -1200,6 +1200,7 @@ impl<'a> LlvmEmitter<'a> {
         for line in &self.module.live_members {
             writeln!(self.out, "; df.live {line}").unwrap();
         }
+        crate::reload_guards::write(&mut self.out, &self.module.reload_guards);
         for (positional, names) in &self.module.program_shapes {
             writeln!(self.out, "; df.shape {positional} {}", names.join(",")).unwrap();
         }

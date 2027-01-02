@@ -1121,3 +1121,103 @@ fn cli_evaluated_constants_follow_the_edit() {
         ],
     );
 }
+
+/// An edit that would leave a value where the new code reads another type does not go in:
+/// the CLI says what changed and where, and the program goes on with its state. The next
+/// edit, without those changes, goes in.
+#[test]
+fn cli_an_edit_that_needs_a_restart_does_not_go_in() {
+    for memory in ["tracing", "arc"] {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let version = |k: usize| fixtures.join(format!("reload_restart_v{k}.dart"));
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/tmp-reload-restart-{memory}-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("fixture directory");
+        let input = dir.join("main.dart");
+        edit(&version(1), &input);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_dartforge"))
+            .arg("reload")
+            .arg(&input)
+            .args(["--interval", "50"])
+            .arg(format!("--memory={memory}"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("CLI");
+        let (tx, rx) = mpsc::channel();
+        let mut readers = Vec::new();
+        let stdout = child.stdout.take().expect("stdout");
+        let stderr = child.stderr.take().expect("stderr");
+        let sources: [Box<dyn std::io::Read + Send>; 2] = [Box::new(stdout), Box::new(stderr)];
+        for source in sources {
+            let tx = tx.clone();
+            readers.push(std::thread::spawn(move || {
+                for line in BufReader::new(source).lines() {
+                    let Ok(line) = line else { break };
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        drop(tx);
+
+        // The program prints all the time: the deadline is of each step.
+        let (mut lines, mut step) = (Vec::new(), 1);
+        let mut deadline = Instant::now() + DEADLINE;
+        while Instant::now() < deadline
+            && let Ok(line) = rx.recv_timeout(DEADLINE)
+        {
+            let next = match step {
+                1 => line.starts_with("v1 "),
+                2 => line.contains("the running version carries on as it was"),
+                _ => line.starts_with("v3 "),
+            };
+            if lines.last() != Some(&line) {
+                lines.push(line);
+            }
+            if next {
+                step += 1;
+                if step > 3 {
+                    break;
+                }
+                edit(&version(step), &input);
+                deadline = Instant::now() + DEADLINE;
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        drop(rx);
+        for reader in readers {
+            reader.join().expect("reader");
+        }
+        std::fs::remove_dir_all(&dir).expect("fixture cleanup");
+
+        let text = lines.join("\n");
+        let count = |wanted: &str| lines.iter().filter(|l| l.as_str() == wanted).count();
+        assert_eq!(
+            count("main"),
+            1,
+            "{memory}: main does not run again\n{text}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.starts_with("v2 ")),
+            "{memory}\n{text}"
+        );
+        assert!(count("v1 41 8 true") >= 1, "{memory}\n{text}");
+        assert_eq!(count("v3 42 9 true"), 1, "{memory}\n{text}");
+        for change in [
+            "main.dart:3: `E` was an enum and is a class now",
+            "main.dart:8: `G` changed its number of type parameters from 1 to 2",
+            "main.dart:18: the type arguments of the superclass give `P.v` another type (S<int> to S<String>)",
+            "main.dart:22: the variable `n` changed its type from int to String",
+        ] {
+            assert!(
+                lines.iter().any(|l| l.ends_with(change)),
+                "{memory}: {change}\n{text}"
+            );
+        }
+    }
+}

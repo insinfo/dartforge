@@ -3,6 +3,7 @@
 use dartforge_elements::model::ClassId;
 use dartforge_intern::SymbolId;
 use dartforge_types::table::{Type, TypeId, TypeParamId, TypeTable};
+use std::collections::{HashMap, HashSet};
 
 /// Encodes a resolved type, excluding alias spelling and transient arena IDs.
 /// Declaration resolvers must return unambiguous length-prefixed owner keys;
@@ -14,17 +15,33 @@ pub(super) fn encode(
     parameter: &dyn Fn(TypeParamId) -> Option<String>,
     name: &dyn Fn(SymbolId) -> String,
 ) -> Option<String> {
+    encode_with(table, ty, class, parameter, name, &HashMap::new()).map(|(text, _)| text)
+}
+
+/// [`encode`] with the encoded types of some type parameters, and whether `ty` has one of
+/// them.
+fn encode_with(
+    table: &TypeTable,
+    ty: TypeId,
+    class: &dyn Fn(ClassId) -> Option<String>,
+    parameter: &dyn Fn(TypeParamId) -> Option<String>,
+    name: &dyn Fn(SymbolId) -> String,
+    arguments: &HashMap<TypeParamId, String>,
+) -> Option<(String, bool)> {
     let mut encoder = Encoder {
         table,
         class,
         parameter,
         name,
+        arguments,
+        replaced: false,
         binders: Vec::new(),
         active_parameters: Vec::new(),
         active_types: Vec::new(),
         nodes_remaining: 16_384,
     };
-    Some(format!("type-v1:{}", encoder.ty(ty)?))
+    let text = format!("type-v1:{}", encoder.ty(ty)?);
+    Some((text, encoder.replaced))
 }
 
 /// Length prefixes prevent URI, name and structural delimiter collisions.
@@ -37,6 +54,8 @@ struct Encoder<'a> {
     class: &'a dyn Fn(ClassId) -> Option<String>,
     parameter: &'a dyn Fn(TypeParamId) -> Option<String>,
     name: &'a dyn Fn(SymbolId) -> String,
+    arguments: &'a HashMap<TypeParamId, String>,
+    replaced: bool,
     binders: Vec<Vec<TypeParamId>>,
     active_parameters: Vec<TypeParamId>,
     active_types: Vec<TypeId>,
@@ -61,6 +80,10 @@ impl Encoder<'_> {
             if let Some(index) = params.iter().position(|&p| p == param) {
                 return Some(format!("B{depth}:{index}:{};", u8::from(nullable)));
             }
+        }
+        if let Some(argument) = self.arguments.get(&param) {
+            self.replaced = true;
+            return Some(format!("S{}{}", u8::from(nullable), atom(argument)));
         }
         if self.active_parameters.len() >= 128 {
             return None;
@@ -217,7 +240,7 @@ impl Encoder<'_> {
 }
 
 impl super::Context<'_> {
-    pub(super) fn layout_type_identity(&self, ty: TypeId) -> Option<String> {
+    pub(crate) fn layout_type_identity(&self, ty: TypeId) -> Option<String> {
         encode(
             self.table,
             ty,
@@ -225,6 +248,74 @@ impl super::Context<'_> {
             &|param| self.layout_parameter_key(param),
             &|name| self.symbol_name(name).to_owned(),
         )
+    }
+
+    /// The fields that `class` inherits with a type that the type arguments of its
+    /// superclasses and mixins decide: name, declaring class and the identity of that type,
+    /// as an object of `class` has it.
+    pub(crate) fn inherited_field_types(&self, class: ClassId) -> Vec<(String, String, String)> {
+        let encoded = |ty, arguments: &HashMap<TypeParamId, String>| {
+            encode_with(
+                self.table,
+                ty,
+                &|class| self.layout_class_key(class),
+                &|param| self.layout_parameter_key(param),
+                &|name| self.symbol_name(name).to_owned(),
+                arguments,
+            )
+        };
+        let shown = |ty| {
+            let text = self.table.format(ty, self.interner, self.program);
+            format!("?{}", atom(&text))
+        };
+        // The arguments of each class above, in terms of the parameters of `class`. A mixin
+        // applied twice has those of both applications.
+        let mut arguments: HashMap<TypeParamId, String> = HashMap::new();
+        let (mut pending, mut seen) = (vec![class], HashSet::new());
+        while let Some(current) = pending.pop() {
+            if !seen.insert(current) {
+                continue;
+            }
+            let types = &self.outline.classes[current.0 as usize];
+            for &above in types.mixins.iter().chain(&types.supertype) {
+                let Type::Interface { class, args, .. } =
+                    self.table.get(self.table.canonical(above))
+                else {
+                    continue;
+                };
+                let parameters = &self.outline.classes[class.0 as usize].type_params;
+                for (&parameter, &argument) in parameters.iter().zip(args.iter()) {
+                    let text = encoded(argument, &arguments)
+                        .map_or_else(|| shown(argument), |(text, _)| text);
+                    (arguments.entry(parameter).or_default()).push_str(&atom(&text));
+                }
+                pending.push(*class);
+            }
+        }
+        if arguments.is_empty() {
+            return Vec::new();
+        }
+        let mut fields = Vec::new();
+        for variable in crate::lower::members::layout(self, class) {
+            let var = self.program.variable(variable);
+            let Some(owner) = var.class.filter(|&owner| owner != class) else {
+                continue;
+            };
+            let ty = crate::lower::members::variable_type(self, variable);
+            if let Some((identity, true)) = encoded(ty, &arguments) {
+                let owner = self.program.class(owner);
+                fields.push((
+                    self.symbol_name(var.name).to_owned(),
+                    format!(
+                        "{}:{}",
+                        self.library_name(owner.library),
+                        self.symbol_name(owner.name)
+                    ),
+                    identity,
+                ));
+            }
+        }
+        fields
     }
 
     fn layout_class_key(&self, class: ClassId) -> Option<String> {

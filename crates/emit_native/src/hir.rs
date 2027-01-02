@@ -1414,6 +1414,8 @@ pub struct Module {
     /// the JIT (`; df.live …`): the next generation compiles what its text still has
     /// (`native_world::live_members`).
     pub live_members: Vec<String>,
+    /// What a hot reload may not change yet, only in a module of the JIT (`; df.guard …`).
+    pub reload_guards: Vec<crate::reload_guards::Guard>,
     /// The constants of the program with a slot in the globals area, only in a
     /// module of the JIT: the next generation of a reload gives those already read
     /// their new value (`llvm/refresh.rs`).

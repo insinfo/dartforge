@@ -817,6 +817,15 @@ fn live_reload(
                     eprintln!("[reload] the edit changed the program's runtime profile");
                     request_restart();
                 }
+                let refused = dartforge_emit_native::reload_guards::changes(&live_ir, &ir.text);
+                if !refused.is_empty() {
+                    for change in &refused {
+                        eprintln!("[reload] the edit needs a restart: {change}");
+                    }
+                    eprintln!("[reload] the running version carries on as it was; stop it and start it again to run the new code");
+                    std::thread::sleep(interval);
+                    continue;
+                }
                 let running = live.running();
                 match live.publish("app", &ir.text) {
                     Ok(report) => {

@@ -536,6 +536,13 @@ novo (R1b de `docs/PESQUISA-HOT-RELOAD.md`, `crates/jit/src/vivo.rs`):
    estáticos (a área de globais migra pelo nome), timers, portas e conexões
    continuam.
 
+Algumas edições não entram no programa em execução: uma variável que muda de tipo,
+argumentos de tipo da superclasse que mudam o tipo de um campo herdado, uma classe que
+ganha ou perde um parâmetro de tipo, e um `enum` que vira classe ou o contrário. A
+mensagem diz o arquivo, a linha e o que mudou (`[reload] the edit needs a restart: …`), e
+o programa continua na versão que estava rodando. Desfeita a mudança, as próximas edições
+entram; para rodar o texto novo, pare o comando e execute-o de novo.
+
 Se o programa já terminou, a geração é publicada na thread dele (o estado do
 runtime é por thread, e a thread é a mesma a sessão inteira) e o `main` roda
 de novo sobre o mesmo estado — é o que `crates/cli/tests/reload_state.rs`

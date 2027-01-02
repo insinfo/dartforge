@@ -33,6 +33,7 @@ pub mod object_cache;
 pub mod optimize;
 pub mod partition;
 pub mod pruning;
+pub mod reload_guards;
 pub mod sdk_module;
 pub mod source;
 pub mod summary;
@@ -474,6 +475,7 @@ pub fn emit_reloadable_ir_with_flags(
                     .filter_map(|l| l.strip_prefix("; df.live ").map(str::to_string))
                     .collect(),
                 enum_values: llvm::refresh::ir_enum_values(ir),
+                guards: reload_guards::of_ir(ir),
                 environment: ir_environment(ir)?,
                 flags: ir_dart_flags(ir)?,
             })
@@ -542,6 +544,7 @@ struct PreviousGeneration {
     /// What it or an earlier one compiled (`native_world::live_members`).
     live: Vec<String>,
     enum_values: Vec<hir::ConstantSlot>,
+    guards: Vec<reload_guards::Guard>,
     environment: Option<dartforge_elements::environment::CompilationEnvironment>,
     flags: Option<DartFlags>,
 }
@@ -628,21 +631,23 @@ fn emit_ir_internal(
                 .into(),
         );
     }
-    let (previous_area, previous_classes, previously_live, previous_enum_values) = match previous {
-        Some(previous) => (
-            previous.area,
-            Some((
-                previous.ids,
-                previous.shapes,
-                previous.edges,
-                previous.former,
-                previous.made,
-            )),
-            previous.live,
-            previous.enum_values,
-        ),
-        None => (None, None, Vec::new(), Vec::new()),
-    };
+    let (previous_area, previous_classes, previously_live, previous_enum_values, previous_guards) =
+        match previous {
+            Some(previous) => (
+                previous.area,
+                Some((
+                    previous.ids,
+                    previous.shapes,
+                    previous.edges,
+                    previous.former,
+                    previous.made,
+                )),
+                previous.live,
+                previous.enum_values,
+                previous.guards,
+            ),
+            None => (None, None, Vec::new(), Vec::new(), Vec::new()),
+        };
     if let Some(v) = options.language_version {
         sdk.set_language(v)?;
     }
@@ -928,6 +933,7 @@ fn emit_ir_internal(
     if !prune {
         hir_module.made_classes = ctx.made_classes(previously_made);
         hir_module.live_members = native_world::live_members(&ctx, previously_live);
+        hir_module.reload_guards = reload_guards::of_program(&ctx, previous_guards);
         hir_module.constant_slots = lower::constants::slots(&ctx, &hir_module);
         llvm::refresh::add_deleted_values(
             &mut hir_module.constant_slots,
