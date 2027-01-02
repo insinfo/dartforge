@@ -55,6 +55,8 @@ use dartforge_frontend::parents::{Parent, Parents};
 use dartforge_intern::{Interner, SymbolId};
 use std::collections::{HashMap, HashSet};
 
+mod native;
+
 /// `_primitiveIntegerNativeTypesFixedSize`.
 const FIXED_INTEGERS: [&str; 8] = [
     "Int8", "Int16", "Int32", "Int64", "Uint8", "Uint16", "Uint32", "Uint64",
@@ -316,11 +318,13 @@ struct NotKnown;
 /// The value of a `Native` annotation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeAnnotation {
-    /// The native type: of the function, or of what the variable holds;
-    /// `dynamic` when the annotation has no type argument.
+    /// The native type: of the function, or of what the variable holds. Without a
+    /// type argument in the annotation it is the one that the declaration implies.
     pub native_type: TypeId,
     /// The name of the symbol, when it is not that of the declaration.
     pub symbol: Option<String>,
+    /// `isLeaf`: the native code does not call Dart.
+    pub leaf: bool,
 }
 
 /// The values of the annotations by (unit, offset of the annotation), and why
@@ -444,10 +448,9 @@ pub fn layout_annotations(
     if !program.libraries.iter().any(|l| l.uri == "dart:ffi") {
         return found;
     }
-    // By unit: the classes, the native variables and the `external` functions.
-    type Functions = HashMap<ast::FunctionId, FunctionElementId>;
-    let mut units: std::collections::BTreeMap<UnitId, (Vec<ClassId>, Vec<VariableId>, Functions)> =
-        Default::default();
+    // By unit: the classes, and the functions and variables.
+    type OfUnit<'a> = (Vec<ClassId>, Vec<native::Annotated<'a>>);
+    let mut units: std::collections::BTreeMap<UnitId, OfUnit<'_>> = Default::default();
     for (i, class) in program.classes.iter().enumerate() {
         let of_ffi = class.supertype_class.is_some_and(|s| {
             let s = program.class(s);
@@ -465,29 +468,11 @@ pub fn layout_annotations(
             of_unit.0.push(ClassId(i as u32));
         }
     }
-    for (i, variable) in program.variables.iter().enumerate() {
-        if variable.external
-            && libraries.contains(&variable.library)
-            && let Some(unit) = match variable.node {
-                VariableRef::TopLevel { unit, .. } => Some(unit),
-                // A field that is not static is part of a compound.
-                VariableRef::Field { unit, .. } => variable.static_.then_some(unit),
-                _ => None,
-            }
-        {
-            units.entry(unit).or_default().1.push(VariableId(i as u32));
-        }
+    for declared in native::annotated(program, interner, table, core, outline, libraries) {
+        let of_unit = units.entry(declared.unit).or_default();
+        of_unit.1.push(declared);
     }
-    for (i, element) in program.functions.iter().enumerate() {
-        if element.external
-            && libraries.contains(&element.library)
-            && let FunctionRef::Function { unit, function } = element.node
-        {
-            let of_unit = units.entry(unit).or_default();
-            of_unit.2.insert(function, FunctionElementId(i as u32));
-        }
-    }
-    for (unit, (classes, variables, functions)) in units {
+    for (unit, (classes, declarations)) in units {
         let Some(mut v) = V::of_unit(
             program,
             interner,
@@ -503,31 +488,13 @@ pub fn layout_annotations(
         for c in classes {
             v.class_layout(c, &mut found);
         }
-        for variable in variables {
-            v.native_variable_layout(variable, &mut found);
-        }
-        for (function, metadata) in native_functions(v.a) {
-            if let Some(&f) = functions.get(&function) {
-                v.native_function_layout(f, function, metadata, &mut found);
-            }
+        for declared in declarations {
+            v.native_layout(declared, &mut found);
         }
     }
+    // In the order of the source, which is not that of the elements.
+    (found.errors).sort_by_key(|(unit, span, _)| (unit.0, span.start));
     found
-}
-
-/// The annotations of each `external` function and method of a unit.
-fn native_functions(a: &ast::Ast) -> impl Iterator<Item = (ast::FunctionId, &[ast::Annotation])> {
-    let functions = a.decls.iter().filter_map(|d| match d.kind {
-        DeclKind::Function(f) => Some((f, &d.metadata[..])),
-        _ => None,
-    });
-    let methods = a.members.iter().filter_map(|m| match m.kind {
-        MemberKind::Method(f) => Some((f, &m.metadata[..])),
-        _ => None,
-    });
-    functions
-        .chain(methods)
-        .filter(|(f, metadata)| !metadata.is_empty() && a.function(*f).external)
 }
 
 impl<'a> V<'a> {
@@ -697,6 +664,7 @@ impl<'a> V<'a> {
                 said.native = Some(NativeAnnotation {
                     native_type: native_type.unwrap_or(self.core.dynamic_),
                     symbol,
+                    leaf: matches!(argument("isLeaf"), Some(InstanceState::Bool(Some(true)))),
                 });
             }
             ("Packed", "") => said.packing = integer("memberAlignment"),
@@ -864,83 +832,6 @@ impl<'a> V<'a> {
             }
             let last = i + 1 == members.len();
             self.field_layout(name, declared, &values, last, found);
-        }
-    }
-
-    /// The annotations of the `external` function or accessor `f`. One that stands for
-    /// data is not in an instance and has the type of a field, and that of an instance
-    /// method of an object takes the object first.
-    fn native_function_layout(
-        &mut self,
-        f: FunctionElementId,
-        node: ast::FunctionId,
-        metadata: &'a [ast::Annotation],
-        found: &mut LayoutAnnotations,
-    ) {
-        let values = self.layout_values(metadata, found);
-        let Some(native) = values.iter().find_map(|v| v.native.as_ref()) else {
-            return;
-        };
-        let element = self.program.function(f);
-        let member = element.class.is_some() || element.extension.is_some();
-        let accessor = matches!(element.kind, FunctionKind::Getter | FunctionKind::Setter);
-        let parameters = match self.table_ref().get(native.native_type) {
-            Type::Function { positional, .. } => Some(positional),
-            _ => None,
-        };
-        // The receiver of a class, a mixin or an enum is an object of the heap; that
-        // of an extension or of an extension type is an argument like the others.
-        let of_object = !element.static_
-            && (element.class)
-                .is_some_and(|c| self.program.class(c).kind != ClassKind::ExtensionType);
-        let refused = if let Some(parameters) = parameters {
-            let handle = (parameters.first()).is_some_and(|t| self.is_ffi_t(*t, "Handle"));
-            (of_object && !handle).then_some(
-                "The first parameter of the native function of an instance method must be a \
-                 'Handle'.",
-            )
-        } else if !accessor {
-            None
-        } else if member && !element.static_ {
-            Some("Native fields must be static.")
-        } else if self.is_ffi_t(native.native_type, "Handle") {
-            Some(
-                "Unsupported type for native fields. Native fields only support pointers, \
-                 compounds and numeric types.",
-            )
-        } else {
-            None
-        };
-        if let Some(message) = refused {
-            let node = self.a.function(node);
-            let at = node.name.map_or(node.span, |n| n.span);
-            found.errors.push((self.u, at, message.to_string()));
-        }
-    }
-
-    fn native_variable_layout(&mut self, v: VariableId, found: &mut LayoutAnnotations) {
-        let (list, index) = match self.program.variable(v).node {
-            VariableRef::TopLevel { decl, index, .. } => {
-                match &self.a.decls[decl.0 as usize].kind {
-                    DeclKind::Variables(list) => (list, index),
-                    _ => return,
-                }
-            }
-            VariableRef::Field { member, index, .. } => match &self.a.member(member).kind {
-                MemberKind::Field(list) => (list, index),
-                _ => return,
-            },
-            _ => return,
-        };
-        let Some(name) = list.variables.get(index).map(|v| v.name) else {
-            return;
-        };
-        let (_, metadata) = self.element_annotations(Declaration::Variable(v));
-        let values = self.layout_values(metadata, found);
-        let native = values.iter().any(|v| self.ffi_class(v.class, "Native"));
-        let declared = self.variable_type(v);
-        if native && self.is_ffi_t(declared, "Array") {
-            self.field_layout(name, declared, &values, false, found);
         }
     }
 

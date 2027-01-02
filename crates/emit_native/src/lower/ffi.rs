@@ -1446,12 +1446,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         )
     }
 
-    /// An `external` variable with `@Native<T>()`, top-level or a static field: the
-    /// symbol and the type of the data (`None`: it is not one).
+    /// The annotations of an `external` variable, top-level or a static field, that
+    /// has a `@Native`, and their unit.
     fn native_variable(
         &self,
         vid: dartforge_elements::model::VariableId,
-    ) -> Option<Result<(Vec<u8>, FieldType), String>> {
+    ) -> Option<(
+        dartforge_elements::model::UnitId,
+        &'c [ast::Annotation],
+        &'c NativeAnnotation,
+    )> {
         use dartforge_elements::model::VariableRef;
         let v = &self.ctx.program.variables[vid.0 as usize];
         if !v.external {
@@ -1460,39 +1464,56 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let (unit, metadata) = match v.node {
             VariableRef::TopLevel { unit, decl, .. } => {
                 let ast = &self.ctx.program.unit(unit).ast;
-                (unit, &ast.decls[decl.0 as usize].metadata)
+                (unit, &ast.decls[decl.0 as usize].metadata[..])
             }
             VariableRef::Field { unit, member, .. } if v.static_ => {
                 let ast = &self.ctx.program.unit(unit).ast;
-                (unit, &ast.members[member.0 as usize].metadata)
+                (unit, &ast.members[member.0 as usize].metadata[..])
             }
             _ => return None,
         };
-        let declared = super::members::variable_type(self.ctx, vid);
-        self.native_data(unit, metadata, v.name, declared)
+        let native = native_annotation(self.ctx, unit, metadata)?;
+        Some((unit, metadata, native))
+    }
+
+    /// The symbol of the data of the variable `vid`, when it has a `@Native`. One that
+    /// calls a function has no address.
+    fn native_variable_symbol(
+        &self,
+        vid: dartforge_elements::model::VariableId,
+    ) -> Option<Vec<u8>> {
+        let (_, _, native) = self.native_variable(vid)?;
+        if matches!(self.ctx.table.get(native.native_type), T::Function { .. }) {
+            return None;
+        }
+        let name = self.ctx.program.variables[vid.0 as usize].name;
+        Some(native_symbol(self.ctx, native, name))
     }
 
     /// The symbol and the type of the data that the `external` variable, getter or
-    /// setter `name` of type `declared` stands for, by its `@Native<T>()`.
+    /// setter `name` stands for, by its `@Native<T>()`.
     fn native_data(
         &self,
         unit: dartforge_elements::model::UnitId,
         metadata: &[ast::Annotation],
         name: dartforge_intern::SymbolId,
-        declared: TypeId,
     ) -> Option<Result<(Vec<u8>, FieldType), String>> {
         let native = native_annotation(self.ctx, unit, metadata)?;
+        let native_type = native.native_type;
         let Some(types) = NativeTypes::of_program(self.ctx) else {
             return Some(Err("@Native without dart:ffi".to_string()));
         };
         let symbol = native_symbol(self.ctx, native, name);
         // `@Array(d0, d1…)` on the variable: the data is the C vector, with the
-        // elements of the declared type (`Array<Array<…<E>>>`), like an `@Array`
+        // elements of the native type (`Array<Array<…<E>>>`), like an `@Array`
         // field of a struct.
-        if let Some(size) = metadata
-            .iter()
-            .filter_map(|an| self.ctx.ffi_annotations.get(&(unit, an.span.start)))
-            .find(|value| types.array == Some(value.class))
+        let array = matches!(self.ctx.table.get(native_type), T::Interface { class, .. }
+            if types.array == Some(*class));
+        if array
+            && let Some(size) = metadata
+                .iter()
+                .filter_map(|an| self.ctx.ffi_annotations.get(&(unit, an.span.start)))
+                .find(|value| types.array == Some(value.class))
         {
             let Some((dims, variable)) = array_size(size).filter(|(dims, _)| !dims.is_empty())
             else {
@@ -1500,7 +1521,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     "@Array of an @Native variable without constant dimensions".to_string(),
                 ));
             };
-            let Some(elem) = native_array_element(self.ctx, &types, declared, dims.len()) else {
+            let Some(elem) = native_array_element(self.ctx, &types, native_type, dims.len()) else {
                 return Some(Err(
                     "@Native of `Array` with an element that is not a native type".to_string(),
                 ));
@@ -1514,10 +1535,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 },
             )));
         }
-        if matches!(self.ctx.table.get(native.native_type), T::Dynamic) {
-            return Some(Err("@Native variable without the type argument".to_string()));
-        }
-        let typ = match types.native_type(self.ctx, native.native_type) {
+        let typ = match types.native_type(self.ctx, native_type) {
             Ok((NativeType::Prim(CType::Void), _)) => {
                 return Some(Err("`Void` @Native variable".to_string()));
             }
@@ -1548,7 +1566,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         vid: dartforge_elements::model::VariableId,
         span: dartforge_diagnostics::Span,
     ) -> Option<Operand> {
-        let (symbol, typ) = match self.native_variable(vid)? {
+        let (unit, metadata, native) = self.native_variable(vid)?;
+        let name = self.ctx.program.variables[vid.0 as usize].name;
+        // With the type of a function it is a getter that calls it.
+        if matches!(self.ctx.table.get(native.native_type), T::Function { .. }) {
+            let v = self.call_native_function(native, name, &[], span);
+            let declared = super::members::variable_type(self.ctx, vid);
+            return Some(match self.ctx.to_hir_type(declared) {
+                Type::Void => Operand::Constant(Constant::Null),
+                t => self.coerce(v, t),
+            });
+        }
+        let (symbol, typ) = match self.native_data(unit, metadata, name)? {
             Ok(x) => x,
             Err(m) => return Some(self.unsupported(&m, span)),
         };
@@ -1563,7 +1592,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         val: Operand,
         span: dartforge_diagnostics::Span,
     ) -> bool {
-        let Some(r) = self.native_variable(vid) else {
+        let Some((unit, metadata, _)) = self.native_variable(vid) else {
+            return false;
+        };
+        let name = self.ctx.program.variables[vid.0 as usize].name;
+        let Some(r) = self.native_data(unit, metadata, name) else {
             return false;
         };
         let (symbol, typ) = match r {
@@ -1619,21 +1652,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Some(Element::Function(f)) => {
                 let fid = f.0 as usize;
                 match self.ctx.program.functions[fid].variable {
-                    Some(vid) => self
-                        .native_variable(vid)
-                        .and_then(Result::ok)
-                        .map(|(s, _)| s),
+                    Some(vid) => self.native_variable_symbol(vid),
                     None => function_metadata(self.ctx, fid).and_then(|(unit, meta)| {
                         let native = native_annotation(self.ctx, unit, meta)?;
-                        let name = self.ctx.program.functions[fid].name;
-                        Some(native_symbol(self.ctx, native, name))
+                        let function = &self.ctx.program.functions[fid];
+                        let calls = function.kind == FunctionKind::Getter
+                            && matches!(self.ctx.table.get(native.native_type), T::Function { .. });
+                        (!calls).then(|| native_symbol(self.ctx, native, function.name))
                     }),
                 }
             }
-            Some(Element::Variable(vid)) => self
-                .native_variable(vid)
-                .and_then(Result::ok)
-                .map(|(s, _)| s),
+            Some(Element::Variable(vid)) => self.native_variable_symbol(vid),
             _ => None,
         };
         let Some(symbol) = symbol else {
@@ -1731,27 +1760,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     ) -> Option<Operand> {
         let (unit, meta) = function_metadata(self.ctx, fid)?;
         let native = native_annotation(self.ctx, unit, meta)?;
-        let Some(types) = NativeTypes::of_program(self.ctx) else {
-            return Some(self.unsupported("@Native without dart:ffi", span));
-        };
-        if matches!(self.ctx.table.get(native.native_type), T::Dynamic) {
-            return Some(self.unsupported(
-                "@Native without the type argument of the native signature",
-                span,
-            ));
-        }
         let function = &self.ctx.program.functions[fid];
         let name = function.name;
         let accessor = matches!(function.kind, FunctionKind::Getter | FunctionKind::Setter);
         if accessor && !matches!(self.ctx.table.get(native.native_type), T::Function { .. }) {
             return Some(self.native_accessor(fid, unit, meta, args, span));
         }
-        let signature = match types.native_signature(self.ctx, native.native_type) {
-            Ok(x) => x,
-            Err(m) => return Some(self.unsupported(&m, span)),
-        };
-        let symbol = native_symbol(self.ctx, native, name);
-        let target = self.symbol_address(&symbol);
+        // The parameters with a name are not part of the native call.
+        let parameters = self.ctx.outline.functions[fid].parameters.iter();
+        let named = parameters.filter(|p| p.kind == ParameterKind::Named);
+        let args = &args[..args.len().saturating_sub(named.count())];
         let with_this: Vec<Operand>;
         let args = match this {
             Some(this) => {
@@ -1760,19 +1778,41 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             None => args,
         };
-        if args.len() != signature.params.len() {
-            return Some(self.unsupported(
-                "@Native with an arity different from the native signature",
-                span,
-            ));
-        }
         let dart_ret = self.return_repr(fid);
-        let r = self.signature_native_call(target, args, &signature, None);
+        let r = self.call_native_function(native, name, args, span);
         Some(if dart_ret == Type::Void {
             Operand::Constant(Constant::Null)
         } else {
             self.coerce(r, dart_ret)
         })
+    }
+
+    /// The call of the native function of the declaration `name` with `args`. The
+    /// front end has already compared its signature with the declaration
+    /// (`dartforge_types::phase_ffi`).
+    fn call_native_function(
+        &mut self,
+        native: &NativeAnnotation,
+        name: dartforge_intern::SymbolId,
+        args: &[Operand],
+        span: dartforge_diagnostics::Span,
+    ) -> Operand {
+        let Some(types) = NativeTypes::of_program(self.ctx) else {
+            return self.unsupported("@Native without dart:ffi", span);
+        };
+        let signature = match types.native_signature(self.ctx, native.native_type) {
+            Ok(x) => x,
+            Err(m) => return self.unsupported(&m, span),
+        };
+        if args.len() != signature.params.len() {
+            return self.unsupported(
+                "@Native with an arity different from the native signature",
+                span,
+            );
+        }
+        let symbol = native_symbol(self.ctx, native, name);
+        let target = self.symbol_address(&symbol);
+        self.signature_native_call(target, args, &signature, None)
     }
 
     /// The getter or setter `fid` of native data (`@Native<Int32>() external int
@@ -1785,10 +1825,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         args: &[Operand],
         span: dartforge_diagnostics::Span,
     ) -> Operand {
-        let data = &self.ctx.outline.functions[fid];
-        let declared = (data.parameters.first()).map_or(data.return_type, |p| p.ty);
         let name = self.ctx.program.functions[fid].name;
-        let (symbol, typ) = match self.native_data(unit, meta, name, declared) {
+        let (symbol, typ) = match self.native_data(unit, meta, name) {
             Some(Ok(x)) => x,
             Some(Err(m)) => return self.unsupported(&m, span),
             None => return self.unsupported("@Native accessor without the annotation", span),
