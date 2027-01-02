@@ -599,19 +599,38 @@ pub const fn instance_words(n: usize) -> usize {
 /// The high half of the word of [`scopes_word`].
 const SCOPES: i64 = 0x5C0B_E500;
 
-/// The last value of the context of a closure that holds variables of more than one scope,
-/// for the copy of a message: a program expects those of each scope one turn after those of
-/// the scope inside it. Bit `k` says that position `k` starts the next scope out; the
-/// positions from 32 on are of the last one. `levels`: the level of the scope of each
-/// position. `None` when they are all of one.
+/// The last value of the context of a closure whose variables are not all found in the same
+/// turn, for the copy of a message: a program expects those of each scope one turn after those
+/// of the scope inside it, and a scope counts also when the closure uses no variable of it.
+/// `turns`: for each position, how many turns it comes after the one before, and the first one
+/// after the context. From bit 0 on, a 1 is a turn and a 0 is the next position; what has no
+/// bit comes in the last turn. `None` when there is no turn.
 ///
 /// After a number of the program, which could be the same, there is always a word:
 /// [`ONE_TURN`] when there is nothing to say.
-pub fn scopes_word(levels: &[u32]) -> Option<i64> {
-    let scopes = (levels.windows(2).take(31).enumerate())
-        .filter(|(_, pair)| pair[0] != pair[1])
-        .fold(0u32, |bits, (k, _)| bits | (1 << (k + 1)));
-    (scopes != 0).then_some((SCOPES << 32) | i64::from(scopes))
+pub fn scopes_word(turns: &[usize]) -> Option<i64> {
+    let (mut bits, mut at) = (0u32, 0);
+    for &turns in turns {
+        for bit in at..at + turns {
+            bits |= u32::from(bit < 32) << (bit % 32);
+        }
+        at += turns + 1;
+    }
+    (bits != 0).then_some((SCOPES << 32) | i64::from(bits))
+}
+
+/// The positions, of the `len` of a context, that come in the turn whose first bit in `scopes`
+/// ([`scopes_in`]) is `from`, and the first bit of the next turn.
+pub fn turn(scopes: u32, from: u32, len: usize) -> (std::ops::Range<usize>, Option<u32>) {
+    let word = u64::from(scopes);
+    // The zeros before a bit are the positions before it.
+    let position = |bit: u32| (!word & ((1u64 << bit) - 1)).count_ones() as usize;
+    let rest = word >> from;
+    if rest == 0 {
+        return (position(from)..len, None);
+    }
+    let next = from + rest.trailing_zeros();
+    (position(from)..position(next).min(len), Some(next + 1))
 }
 
 /// The last value of the context of a closure that holds only the type arguments of the
@@ -824,19 +843,28 @@ mod layout_tests {
     use super::*;
 
     #[test]
-    fn scopes_start_where_the_level_changes() {
-        let of = |levels: &[u32]| scopes_word(levels).map(scopes_in);
+    fn scopes_say_the_turn_of_each_position() {
+        let of = |turns: &[usize]| scopes_word(turns).map(scopes_in);
         assert_eq!(of(&[]), None);
-        assert_eq!(of(&[3, 3, 3]), None);
-        assert_eq!(of(&[2, 1, 1, 0]), Some(0b1010));
-        // A level that the closure captures nothing of leaves no trace.
-        assert_eq!(of(&[5, 0]), Some(0b10));
-        // The last scope takes what no bit can say.
-        let mut many = vec![1; 40];
-        many[39] = 0;
+        assert_eq!(of(&[0, 0, 0]), None);
+        assert_eq!(of(&[0, 1, 0, 1]), Some(0b1_0010));
+        // A scope without a variable of the closure, between two and before the first.
+        assert_eq!(of(&[0, 2]), Some(0b110));
+        assert_eq!(of(&[1]), Some(0b1));
+        // What no bit can say comes in the last turn.
+        let mut many = vec![0; 40];
+        many[39] = 1;
         assert_eq!(of(&many), None);
         many[31] = 2;
         assert_eq!(of(&many), Some(1 << 31));
+        // Two positions, two turns, and one position.
+        let scopes = of(&[0, 0, 2]).unwrap();
+        assert_eq!(turn(scopes, 0, 3), (0..2, Some(3)));
+        assert_eq!(turn(scopes, 3, 3), (2..2, Some(4)));
+        assert_eq!(turn(scopes, 4, 3), (2..3, None));
+        assert_eq!(turn(0, 0, 3), (0..3, None));
+        assert_eq!(turn(1 << 31, 0, 40), (0..31, Some(32)));
+        assert_eq!(turn(1 << 31, 32, 40), (31..40, None));
         for number in [0, -1, 1 << 40, i64::MIN, 0b1010, NO_VARIABLE, ONE_TURN] {
             assert_eq!(scopes_in(number), 0);
         }

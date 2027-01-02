@@ -98,6 +98,59 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             })
     }
 
+    /// The scopes around the functions nested in `root` ([`Self::scopes_word`]), if they are not
+    /// known from the function around it.
+    pub(super) fn note_scopes(&mut self, unit: UnitId, ast: &ast::Ast, root: &Root) {
+        if !self.ctx.sends_messages {
+            return;
+        }
+        for (function, levels) in capture::scopes_around(self.ctx, unit, ast, root, self.level) {
+            let key = (unit, function);
+            if !self.scopes_around.contains_key(&key) {
+                std::rc::Rc::make_mut(&mut self.scopes_around).insert(key, levels);
+            }
+        }
+    }
+
+    /// The word that tells the copy of a message in which turn each variable of the context of
+    /// the closure `fid` is found ([`dartforge_runtime::layout::scopes_word`]). `receiver`: the
+    /// position of the receiver among `captures`.
+    fn scopes_word(
+        &self,
+        fid: FunctionId,
+        captures: &[(SymbolId, super::locals::Local)],
+        receiver: Option<usize>,
+    ) -> Option<i64> {
+        if !self.ctx.sends_messages {
+            return None;
+        }
+        let mut levels: Vec<u32> = captures.iter().map(|(_, l)| l.level).collect();
+        if let Some(at) = receiver {
+            levels.insert(at, 0);
+        }
+        if levels.is_empty() && self.type_tuple.is_some() {
+            return Some(dartforge_runtime::layout::NO_VARIABLE);
+        }
+        let around = self.scopes_around.get(&(self.unit_id, fid));
+        let between = |outer: u32, inner: u32| {
+            around.map_or(0, |all| {
+                all.iter().filter(|&&l| outer < l && l < inner).count()
+            })
+        };
+        let mut inner = None;
+        let turns: Vec<usize> = (levels.into_iter())
+            .map(|level| match inner.replace(level) {
+                Some(last) if last == level => 0,
+                Some(last) => 1 + between(level, last),
+                None => between(level, u32::MAX),
+            })
+            .collect();
+        dartforge_runtime::layout::scopes_word(&turns).or_else(|| {
+            (self.ends_with_a_number(captures, receiver))
+                .then_some(dartforge_runtime::layout::ONE_TURN)
+        })
+    }
+
     /// Pre-pass of the cells (before declaring the parameters).
     /// With the direct local functions (`direct_functions.rs`), except in an
     /// `async`/generator body (`without_directs`).
@@ -112,6 +165,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             .filter(|(_, l)| l.late.is_some())
             .map(|(s, _)| *s)
             .collect();
+        // One walk over the outermost function finds those of all.
+        if self.scopes_around.is_empty() {
+            self.note_scopes(self.unit_id, ast, &root);
+        }
         let c = capture::analyze_with(
             self.ctx,
             self.unit_id,
@@ -440,8 +497,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // (the frame keeps the environment), generic, type tuple, `late`. The copy of a
         // message knows this form by the class of the value (`held_by_closure`, runtime), and a
         // closure over null by a program that sends messages is not of it: that is how one
-        // without variables looks, which a message does not copy (`shared_in_the_vm`).
+        // without variables looks, which a message does not copy (`shared_in_the_vm`). Nor is
+        // one whose context has a word.
+        let scopes = self.scopes_word(fid, &captures, with_this.then_some(this_at));
         let direct = f.modifier == AsyncModifier::None
+            && scopes.is_none()
             && !generic
             && self.type_tuple.is_none()
             && match (with_this, &captures[..]) {
@@ -501,6 +561,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         );
         b.mixin_application = self.mixin_application;
         b.level = self.level + 1;
+        b.scopes_around = self.scopes_around.clone();
         // The local `const`s in scope (a default value may name one): their
         // initializers, which are constant, evaluated again.
         b.local_consts = self.local_consts.clone();
@@ -951,23 +1012,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let t = self.coerce(t, Type::I64);
             values.push(t);
         }
-        if self.ctx.sends_messages {
-            // Last, where no body reads: for the copy of a message only.
-            let mut levels: Vec<u32> = captures.iter().map(|(_, l)| l.level).collect();
-            if with_this {
-                levels.insert(this_at, 0);
-            }
-            let word = if levels.is_empty() && self.type_tuple.is_some() {
-                Some(dartforge_runtime::layout::NO_VARIABLE)
-            } else {
-                let receiver = with_this.then_some(this_at);
-                dartforge_runtime::layout::scopes_word(&levels).or_else(|| {
-                    (!direct && self.ends_with_a_number(&captures, receiver))
-                        .then_some(dartforge_runtime::layout::ONE_TURN)
-                })
-            };
-            values.extend(word.map(|word| Operand::Constant(Constant::Int(word))));
-        }
+        // Last, where no body reads: for the copy of a message only.
+        values.extend(scopes.map(|word| Operand::Constant(Constant::Int(word))));
         let env = if direct {
             let v = values.pop().expect("the value of the direct environment");
             self.coerce(v, Type::Ref)

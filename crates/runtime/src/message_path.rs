@@ -48,9 +48,9 @@ pub unsafe extern "C" fn dartforge_register_closure_place(
 #[derive(Clone, Copy)]
 enum WayStep {
     Object(i64),
-    /// The variables of a closure from a position on, up to the end of their scope: a context
-    /// of the VM.
-    Scope(i64, usize),
+    /// The variables of one scope of a closure, by its first bit ([`crate::layout::turn`]): a
+    /// context of the VM.
+    Scope(i64, u32),
 }
 
 /// The way from the message `root` to the object `refused` of this isolate ([`way_to`]).
@@ -115,7 +115,7 @@ fn way_to(heap: &Heap, root: i64, target: i64, outside: bool) -> String {
                 }
             }
             WayStep::Scope(h, first) => {
-                let (variables, next) = scope_variables(heap, h, first);
+                let (_, variables, next) = scope_variables(heap, h, first);
                 if let Some(next) = next {
                     steps.push((WayStep::Scope(h, next), i));
                 }
@@ -129,9 +129,9 @@ fn way_to(heap: &Heap, root: i64, target: i64, outside: bool) -> String {
     String::new()
 }
 
-/// The values of the variables of closure `h` from position `first` up to the end of their
-/// scope (0 for what is no object), and where the next scope out starts.
-fn scope_variables(heap: &Heap, h: i64, first: usize) -> (Vec<i64>, Option<usize>) {
+/// The scope of closure `h` whose first bit is `from`: the position of its first variable, the
+/// values of its variables (0 for what is no object), and where the next scope out starts.
+fn scope_variables(heap: &Heap, h: i64, from: u32) -> (usize, Vec<i64>, Option<u32>) {
     use crate::layout::cid;
     let in_cell = |x: i64| {
         if !crate::layout::is_object(x) || heap.is_static(x) || heap.class(x) != cid::CELL {
@@ -144,22 +144,22 @@ fn scope_variables(heap: &Heap, h: i64, first: usize) -> (Vec<i64>, Option<usize
     };
     let (x, is_ref) = function_of_closure(heap, h).context;
     if !is_ref || !crate::layout::is_object(x) {
-        return (Vec::new(), None);
+        return (0, Vec::new(), None);
     }
     if heap.is_static(x) || heap.class(x) != cid::CONTEXT {
         // The only variable is in the place of the context.
-        return (vec![in_cell(x)], None);
+        return (0, vec![in_cell(x)], None);
     }
     let context = heap.object(x).expect("live context");
-    let scopes = scopes_of(heap, x);
-    let next = (first + 1..context.len().min(32)).find(|k| scopes >> k & 1 != 0);
-    let values = (first..next.unwrap_or(context.len()))
+    let (positions, next) = crate::layout::turn(scopes_of(heap, x), from, context.len());
+    let first = positions.start;
+    let values = positions
         .map(|k| match context.field(k) {
             (value, true) => in_cell(value),
             _ => 0,
         })
         .collect();
-    (values, next)
+    (first, values, next)
 }
 
 /// How long the text of a way gets, in bytes. The VM has no limit, and a message of some
@@ -197,15 +197,15 @@ fn told_way(heap: &Heap, steps: &[(WayStep, usize)], mut at: usize, target: i64)
     text
 }
 
-/// What the way says of closure `h`, whose scope that starts at position `first` holds
-/// `held`, and its library. Nothing registers those of the SDK.
-fn place_in_closure(heap: &Heap, h: i64, first: usize, held: i64) -> (String, Option<String>) {
+/// What the way says of closure `h`, whose scope with the first bit `from` holds `held`, and
+/// its library. Nothing registers those of the SDK.
+fn place_in_closure(heap: &Heap, h: i64, from: u32, held: i64) -> (String, Option<String>) {
     let code = function_of_closure(heap, h).code;
     let places = closure_places().read().unwrap_or_else(|e| e.into_inner());
     let mut lines = places.get(&code).map(|place| place.lines());
     let library = lines.as_mut().and_then(|l| l.next()).map(str::to_string);
     let function = lines.as_mut().and_then(|l| l.next()).unwrap_or_default();
-    let (variables, _) = scope_variables(heap, h, first);
+    let (first, variables, _) = scope_variables(heap, h, from);
     let variable = (variables.iter().position(|v| *v == held))
         .and_then(|k| lines.as_mut().and_then(|l| l.nth(first + k)));
     let place = match variable {

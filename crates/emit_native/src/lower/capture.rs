@@ -45,6 +45,16 @@ use std::collections::{HashMap, HashSet};
 struct Decl {
     offset: usize,
     prof: u32,
+    /// The number of its scope.
+    scope: usize,
+}
+
+/// The names of a scope.
+struct Scope {
+    names: HashMap<SymbolId, Decl>,
+    number: usize,
+    /// How many functions, loops and initializers of `late` variables are around it.
+    level: u32,
 }
 
 /// A single walk over the body of a function, with the scope stack.
@@ -52,7 +62,11 @@ struct Walk<'x, 'a> {
     ctx: &'x Context<'a>,
     unit: UnitId,
     ast: &'x ast::Ast,
-    scopes: Vec<HashMap<SymbolId, Decl>>,
+    scopes: Vec<Scope>,
+    /// The number of the last scope.
+    last_scope: usize,
+    /// The level of the next one ([`Scope::level`]).
+    level: u32,
     prof: u32,
     /// Declarations of depth 0 read or written from inside a
     /// nested function.
@@ -119,6 +133,10 @@ struct Nested {
     functions: Vec<Span>,
     /// The `assert` statements that are not compiled.
     ignored: Vec<Span>,
+    /// The scopes, by number, with a variable that a function inside them uses.
+    captured: HashSet<usize>,
+    /// The scopes around each nested function, from the outside in: the number and the level.
+    around: HashMap<FunctionId, Vec<(usize, u32)>>,
 }
 
 /// How a name is used.
@@ -148,7 +166,13 @@ impl<'x, 'a> Walk<'x, 'a> {
             ctx,
             unit,
             ast,
-            scopes: vec![HashMap::new()],
+            scopes: vec![Scope {
+                names: HashMap::new(),
+                number: 0,
+                level: 0,
+            }],
+            last_scope: 0,
+            level: 0,
             prof: 0,
             captured: HashSet::new(),
             assigned: HashSet::new(),
@@ -199,7 +223,12 @@ impl<'x, 'a> Walk<'x, 'a> {
     }
 
     fn open(&mut self) {
-        self.scopes.push(HashMap::new());
+        self.last_scope += 1;
+        self.scopes.push(Scope {
+            names: HashMap::new(),
+            number: self.last_scope,
+            level: self.level,
+        });
     }
 
     fn close(&mut self) {
@@ -207,18 +236,20 @@ impl<'x, 'a> Walk<'x, 'a> {
     }
 
     fn declare(&mut self, name: ast::Name) {
+        let scope = self.scopes.last_mut().expect("scope");
         let d = Decl {
             offset: name.span.start,
             prof: self.prof,
+            scope: scope.number,
         };
-        self.scopes.last_mut().expect("scope").insert(name.sym, d);
+        scope.names.insert(name.sym, d);
         if !self.class_params.is_empty() {
             self.reads_type(self.ctx.local_type(self.unit, name.span.start));
         }
     }
 
     fn lookup(&self, sym: SymbolId) -> Option<Decl> {
-        self.scopes.iter().rev().find_map(|e| e.get(&sym).copied())
+        (self.scopes.iter().rev()).find_map(|e| e.names.get(&sym).copied())
     }
 
     /// The initializer `init` of the `late` local `sym`, which a nested function
@@ -228,7 +259,7 @@ impl<'x, 'a> Walk<'x, 'a> {
         let depth = self
             .scopes
             .iter()
-            .rposition(|e| e.contains_key(&sym))
+            .rposition(|e| e.names.contains_key(&sym))
             .map_or(self.scopes.len(), |i| i + 1);
         let inner = self.scopes.split_off(depth);
         self.expr(init);
@@ -256,6 +287,11 @@ impl<'x, 'a> Walk<'x, 'a> {
         let writes = matches!(used, Use::Written | Use::Stored);
         match self.lookup(sym) {
             Some(d) => {
+                if self.prof > d.prof
+                    && let Some(nested) = &mut self.nested
+                {
+                    nested.captured.insert(d.scope);
+                }
                 let crossed = self.stack[(d.prof as usize).min(self.stack.len())..].to_vec();
                 if let Some(&f) = self.local_functions.get(&d.offset) {
                     self.refs.push((f, used == Use::Called, crossed.clone()));
@@ -329,14 +365,22 @@ impl<'x, 'a> Walk<'x, 'a> {
     fn function_of(&mut self, fid: FunctionId, local: bool) {
         let f = self.ast.function(fid);
         self.note_nested(f.span);
+        if let Some(nested) = &mut self.nested {
+            let scopes = &self.scopes;
+            // The initializer of a `late` variable is walked again where a function reads it.
+            (nested.around.entry(fid))
+                .or_insert_with(|| scopes.iter().map(|s| (s.number, s.level)).collect());
+        }
         self.stack.push(local.then_some(fid));
         self.prof += 1;
+        self.level += 1;
         self.open();
         if let Some(params) = &f.parameters {
             self.parameters(params);
         }
         self.body(&f.body);
         self.close();
+        self.level -= 1;
         self.prof -= 1;
         self.stack.pop();
     }
@@ -372,7 +416,9 @@ impl<'x, 'a> Walk<'x, 'a> {
                     self.note_nested(self.ast.expr(i).span);
                     self.stack.push(None);
                     self.prof += 1;
+                    self.level += 1;
                     self.expr(i);
+                    self.level -= 1;
                     self.prof -= 1;
                     self.stack.pop();
                 }
@@ -464,6 +510,7 @@ impl<'x, 'a> Walk<'x, 'a> {
                 body,
                 ..
             } => {
+                self.level += 1;
                 self.open();
                 match init {
                     Some(ForInit::Variables(l)) => self.variable_list(l),
@@ -482,6 +529,7 @@ impl<'x, 'a> Walk<'x, 'a> {
                 }
                 self.stmt(*body);
                 self.close();
+                self.level -= 1;
             }
             StmtKind::ForIn {
                 target,
@@ -490,18 +538,24 @@ impl<'x, 'a> Walk<'x, 'a> {
                 ..
             } => {
                 self.expr(*iterable);
+                self.level += 1;
                 self.open();
                 self.for_in_target(target);
                 self.stmt(*body);
                 self.close();
+                self.level -= 1;
             }
             StmtKind::While { condition, body } => {
+                self.level += 1;
                 self.expr(*condition);
                 self.stmt(*body);
+                self.level -= 1;
             }
             StmtKind::DoWhile { body, condition } => {
+                self.level += 1;
                 self.stmt(*body);
                 self.expr(*condition);
+                self.level -= 1;
             }
             StmtKind::Switch { value, cases } => {
                 self.expr(*value);
@@ -610,7 +664,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             }
             PatternKind::Variable { name, .. } => {
                 let other = self.second_side
-                    && (self.scopes.last()).is_some_and(|s| s.contains_key(&name.sym));
+                    && (self.scopes.last()).is_some_and(|s| s.names.contains_key(&name.sym));
                 if !other {
                     self.declare(*name);
                 }
@@ -693,6 +747,7 @@ impl<'x, 'a> Walk<'x, 'a> {
                 body,
                 ..
             } => {
+                self.level += 1;
                 self.open();
                 match init {
                     Some(ForInit::Variables(l)) => self.variable_list(l),
@@ -711,6 +766,7 @@ impl<'x, 'a> Walk<'x, 'a> {
                 }
                 self.element(body);
                 self.close();
+                self.level -= 1;
             }
             CollectionElement::ForIn {
                 target,
@@ -719,10 +775,12 @@ impl<'x, 'a> Walk<'x, 'a> {
                 ..
             } => {
                 self.expr(*iterable);
+                self.level += 1;
                 self.open();
                 self.for_in_target(target);
                 self.element(body);
                 self.close();
+                self.level -= 1;
             }
         }
     }
@@ -864,6 +922,7 @@ pub struct Captures {
 }
 
 /// The body of a function to analyze: parameters and the executable parts.
+#[derive(Clone, Copy)]
 pub struct Root<'x> {
     pub parameters: &'x [ast::Parameter],
     pub body: Option<&'x FunctionBody>,
@@ -934,6 +993,35 @@ pub fn analyze_with(
         assigned: p.assigned,
         directs,
     }
+}
+
+/// The levels of the scopes around each function nested in `root`, lowered at the level
+/// `level` ([`super::fn_builder::FnBuilder::level`]), that hold a variable which some function
+/// captures, from the outside in. The VM makes one context for each
+/// (`LocalScope::AllocateVariables`, `runtime/vm/scopes.cc`), and the closure holds all of
+/// them, whatever it uses.
+pub fn scopes_around(
+    ctx: &Context,
+    unit: UnitId,
+    ast: &ast::Ast,
+    root: &Root,
+    level: u32,
+) -> Vec<(FunctionId, Vec<u32>)> {
+    let mut walk = Walk::new(ctx, unit, ast);
+    walk.nested = Some(Nested::default());
+    walk.level = level;
+    walk.scopes[0].level = level;
+    walk.walk(root);
+    let nested = walk.nested.unwrap_or_default();
+    let levels = |scopes: Vec<(usize, u32)>| {
+        let held = (scopes.into_iter()).filter(|(number, _)| nested.captured.contains(number));
+        let mut levels: Vec<u32> = held.map(|(_, level)| level).collect();
+        levels.dedup();
+        levels
+    };
+    (nested.around.into_iter())
+        .map(|(function, scopes)| (function, levels(scopes)))
+        .collect()
 }
 
 impl Walk<'_, '_> {

@@ -309,6 +309,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         );
         b.mixin_application = self.mixin_application;
         b.level = self.level;
+        b.scopes_around = self.scopes_around.clone();
         // `return e` and `yield e`: `e` against the value or the element type.
         b.return_context = ret.and_then(|t| self.suspended_value_type(t, ty));
         let env = Operand::Val(b.add_param("env".to_string(), Type::Ref));

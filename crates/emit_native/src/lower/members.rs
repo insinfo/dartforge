@@ -1723,6 +1723,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             initializers: &[],
         };
         let ast = &self.ctx.program.unit(unit).ast;
+        self.note_scopes(unit, ast, &root);
         let mut cells = super::capture::analyze(self.ctx, unit, ast, root).cells;
         // The offsets are those of one unit.
         if unit == self.unit_id {

@@ -232,6 +232,17 @@ pub struct FnBuilder<'a, 'c> {
     /// now. A program sees the variables of each of them that a closure captures as one scope
     /// ([`dartforge_runtime::layout::scopes_word`]); a block opens none.
     pub level: u32,
+    /// The levels around each nested function that hold a captured variable
+    /// (`capture::scopes_around`), in a program that sends messages.
+    pub scopes_around: std::rc::Rc<
+        HashMap<
+            (
+                dartforge_elements::model::UnitId,
+                dartforge_frontend::ast::FunctionId,
+            ),
+            Vec<u32>,
+        >,
+    >,
     /// Set in a builder that reads the keys of constants by value.
     pub keys_by_value: Option<super::value_keys::ValueKeys>,
     /// Inside a `try` statement or a local function: the program can see the
@@ -550,6 +561,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             in_const_context: false,
             local_consts: super::locals::LocalConsts::default(),
             level: 0,
+            scopes_around: Default::default(),
             keys_by_value: None,
             in_try_or_local_function: false,
             match_cache: None,

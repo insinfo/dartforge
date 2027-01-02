@@ -344,8 +344,8 @@ enum Later {
     /// the value.
     Value(usize, i64),
     /// The variables of the next scope out of a closure: the node of its context, the context
-    /// and the position of the first one.
-    Scope(usize, i64, usize),
+    /// and the first bit of its word ([`crate::layout::scopes_word`]) for that scope.
+    Scope(usize, i64, u32),
 }
 
 /// The scopes of the variables in `h`, an object of any class ([`crate::layout::scopes_word`]);
@@ -555,16 +555,15 @@ impl Reached {
     }
 
     /// Finds the variables of one scope that the context `h`, of node `i`, holds: from the
-    /// position `from` on. Those of the next scope out come one turn later.
-    fn scope(&mut self, heap: &Heap, i: usize, h: i64, from: usize) {
+    /// bit `from` of its word on. Those of the next scope out come one turn later.
+    fn scope(&mut self, heap: &Heap, i: usize, h: i64, from: u32) {
         let object = heap.object(h).expect("live context");
-        let scopes = scopes_of(heap, h);
-        let next = (from + 1..object.len().min(32)).find(|&k| (scopes >> k) & 1 == 1);
+        let (positions, next) = crate::layout::turn(scopes_of(heap, h), from, object.len());
         if let Some(next) = next {
             self.later
                 .push_back((self.found.len(), Later::Scope(i, h, next)));
         }
-        for k in from..next.unwrap_or(object.len()) {
+        for k in positions {
             let (x, is_ref) = object.field(k);
             if is_ref {
                 let value = self.captured(heap, x, false);
@@ -2517,8 +2516,9 @@ mod tests_owners_materialization {
             [3, 4, 5].map(class)
         };
         assert_eq!(classes(7), [INNER, OUTER, DEEP]);
-        let word = scopes_word(&[1, 0]).expect("two scopes");
-        assert_eq!(classes(word), [INNER, DEEP, OUTER]);
+        let word = |turns: &[usize]| scopes_word(turns).expect("more than one turn");
+        assert_eq!(classes(word(&[0, 1])), [INNER, DEEP, OUTER]);
+        assert_eq!(classes(word(&[1, 0])), [DEEP, INNER, OUTER]);
         HEAP.with(|h| {
             h.replace(previous);
         });
