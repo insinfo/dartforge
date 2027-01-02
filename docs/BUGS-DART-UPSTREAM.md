@@ -221,6 +221,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP253 | analyzer | programa válido recusado | o limite superior de dois tipos aninhados 100 níveis (`List<List<…int>>` e `List<List<…double>>`) sai `Object?` no 3.14.5, e devolver ou atribuir o resultado ao tipo de mesma forma com `num` dá `return_of_invalid_type`; com 99 níveis não dá, e o analyzer 3.6.2 e `dart run` 3.6.2 e 3.14.5 aceitam | regressão no 3.14.5 | não buscado |
 | UP260 | Compilador comum (CFE) | resultado errado sem aviso | a atribuição a um setter de `extension` ou de *extension type*, usada como valor, avalia o lado direito antes do objeto: `print(a().s = b())` chama `b` e depois `a` | continua no 3.14.5 | não buscado |
 | UP262 | dart2js | resultado errado sem aviso | um `break` de bloco que passa por dois `try` perde a escrita do `finally` de fora, e com `await` no `finally` outro objeto é escrito no lugar | continua no 3.14.5 | não buscado |
+| UP255 | dartdevc | resultado errado sem aviso | um mapa ou conjunto comum (`{}`, `LinkedHashMap`, `HashMap`, `LinkedHashSet`, `HashSet`) guarda um `NaN` só, onde `NaN == NaN` é falso e a VM guarda cada um; as cópias (`Map.of`, `toSet`) também | continua no 3.14.5 | não buscado |
+| UP256 | VM | parada de programa válido | `entries` de um `LinkedHashMap` com uma chave `NaN` lança `TypeError` ao ser percorrido (procura o valor de cada chave) | corrigido no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -4332,6 +4334,44 @@ void main() {
 - **Actual:** dart2js 3.6.2 and 3.14.5, from `-O1` to `-O4`, print `tGzxtxtGzx`: the `G` of the second turn is lost.
 - **Notes:** The JavaScript keeps the value of `b` as it was at the `break`, and uses it after the block, where the `finally` has written another one. The program is right without the closure in the `for`, and with `continue` or `return` in the place of the `break`. Where the `finally` of an `async` function of this shape has an `await`, the text of a `StringBuffer` can become `Instance of '_Future<Null>'`.
 - *Origem:* matriz de fluxo de controle, 02/01/2027.
+
+### UP255
+
+**dartdevc: a default map or set keeps one NaN**
+
+```dart
+void main() {
+  final m = <double, int>{};
+  m[double.nan] = 1;
+  m[double.nan] = 2;
+  m[1.5] = 3;
+  final s = <double>{}..add(double.nan)..add(double.nan);
+  print('${m.length} ${Map.of(m).length} ${s.length} ${s.toSet().length}');
+}
+```
+
+- **Expected:** `3 3 2 2`, as the VM 3.6.2 and 3.14.5 and `dart compile js` 3.6.2 and 3.14.5 print: `NaN == NaN` is false, so each NaN is a key of its own.
+- **Actual:** dartdevc 3.6.2 and 3.14.5 print `2 2 1 1`. The same with keys of type `num`, `Object` and `dynamic`, with `LinkedHashMap`, `HashMap`, `LinkedHashSet` and `HashSet`.
+- **Notes:** `LinkedMap`, `LinkedSet`, `IdentityMap` and `IdentitySet` (`_internal/js_dev_runtime/private/linked_hash_map.dart`, `linked_hash_set.dart`, `identity_hash_map.dart`) keep a number key directly in a JavaScript `Map` or `Set`, which compares with `SameValueZero`: every NaN is one key. UP235 is the same with an equality of its own.
+- *Origem:* JS401, `corpus/js/1409_nan_keys_of_the_default_maps_and_sets`, 02/01/2027.
+
+### UP256
+
+**VM: the entries of a LinkedHashMap with a NaN key throw**
+
+```dart
+void main() {
+  final m = <double, int>{};
+  m[double.nan] = 1;
+  print(m.length);
+  print(m.entries.toList());
+}
+```
+
+- **Expected:** `1` and `[MapEntry(NaN: 1)]`, as the VM 3.14.5 prints; `m.forEach` gives that entry in 3.6.2 too.
+- **Actual:** the VM 3.6.2 prints `1` and throws "type 'Null' is not a subtype of type 'int' in type cast".
+- **Notes:** in 3.6.2 `entries` is that of `MapBase`, `keys.map((key) => MapEntry(key, this[key] as V))`, and `this[NaN]` is `null`. Fixed in 3.14.5.
+- *Origem:* JS401, 02/01/2027; o dartforge segue o 3.6.2 em `entries` e não usa `entries` no espalhamento `{...m}`.
 
 ## Como repetir
 

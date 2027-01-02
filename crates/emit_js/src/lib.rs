@@ -142,32 +142,49 @@ macro_rules! custom_hash_set_table_js {
 }
 
 /// The classes of the JavaScript `Map` and `Set` behind the `LinkedMap`,
-/// `LinkedSet`, `IdentityMap` and `IdentitySet` of `dart_sdk.js` (JS164, the
+/// `LinkedSet`, `IdentityMap` and `IdentitySet` of `dart_sdk.js` (the
 /// development profile; the production one patches the places where a key
-/// goes in, `_oddKey` in `sdk_patches.rs`). `-0.0 == 0.0`, and the collection
-/// holds the zero added first, as on the VM: the table notes `$negativeZero`
-/// when a zero comes in and it had none, and from a `-0` on `keys`, `values`
-/// and `entries` give its zero as `-0`.
+/// goes in, `_oddKey` in `sdk_patches.rs`), which compare with
+/// `SameValueZero`:
+/// * `-0.0 == 0.0`, and the collection holds the zero added first, as on the
+///   VM (JS164): the table notes `$negativeZero` when a zero comes in and it
+///   had none;
+/// * `NaN == NaN` is false, and each `NaN` that comes in is a key of its own
+///   that no read finds (JS401): it goes in as an object of its own (`Nan`),
+///   and the table notes `$nan`.
+///
+/// From a `-0` or a `NaN` on, `keys`, `values` and `entries` give them back.
+/// Where a key goes in, one that is not a number pays a `typeof` in place of
+/// the `=== 0` it paid before, and a number above zero one comparison more;
+/// nothing changes where a key is read.
 macro_rules! first_zero_map_js {
     () => {
         r#"(() => {
+  class Nan {}
   class FirstZeroMap extends Map {
     set(k, v) {
-      if (k === 0 && !super.has(0)) this.$negativeZero = 1 / k < 0;
+      if (typeof k === "number" && !(k > 0 || k < 0)) {
+        if (k !== k) {
+          this.$nan = true;
+          k = new Nan();
+        } else if (!super.has(0)) this.$negativeZero = 1 / k < 0;
+      }
       return super.set(k, v);
     }
     keys() {
       let i = super.keys();
-      if (this.$negativeZero !== true) return i;
+      if (this.$negativeZero !== true && this.$nan !== true) return i;
       return (function* (t) {
-        for (let k of i) yield k === 0 && t.$negativeZero === true ? -0 : k;
+        for (let k of i) yield k === 0 && t.$negativeZero === true ? -0 : k instanceof Nan ? NaN : k;
       })(this);
     }
     entries() {
       let i = super.entries();
-      if (this.$negativeZero !== true) return i;
+      if (this.$negativeZero !== true && this.$nan !== true) return i;
       return (function* (t) {
-        for (let e of i) yield e[0] === 0 && t.$negativeZero === true ? [-0, e[1]] : e;
+        for (let e of i) {
+          yield e[0] === 0 && t.$negativeZero === true ? [-0, e[1]] : e[0] instanceof Nan ? [NaN, e[1]] : e;
+        }
       })(this);
     }
     forEach(f, a) {
@@ -184,23 +201,31 @@ macro_rules! first_zero_map_js {
 macro_rules! first_zero_set_js {
     () => {
         r#"(() => {
+  class Nan {}
   class FirstZeroSet extends Set {
     add(k) {
-      if (k === 0 && !super.has(0)) this.$negativeZero = 1 / k < 0;
+      if (typeof k === "number" && !(k > 0 || k < 0)) {
+        if (k !== k) {
+          this.$nan = true;
+          k = new Nan();
+        } else if (!super.has(0)) this.$negativeZero = 1 / k < 0;
+      }
       return super.add(k);
     }
     values() {
       let i = super.values();
-      if (this.$negativeZero !== true) return i;
+      if (this.$negativeZero !== true && this.$nan !== true) return i;
       return (function* (t) {
-        for (let k of i) yield k === 0 && t.$negativeZero === true ? -0 : k;
+        for (let k of i) yield k === 0 && t.$negativeZero === true ? -0 : k instanceof Nan ? NaN : k;
       })(this);
     }
     entries() {
       let i = super.entries();
-      if (this.$negativeZero !== true) return i;
+      if (this.$negativeZero !== true && this.$nan !== true) return i;
       return (function* (t) {
-        for (let e of i) yield e[0] === 0 && t.$negativeZero === true ? [-0, -0] : e;
+        for (let e of i) {
+          yield e[0] === 0 && t.$negativeZero === true ? [-0, -0] : e[0] instanceof Nan ? [NaN, NaN] : e;
+        }
       })(this);
     }
     forEach(f, a) {

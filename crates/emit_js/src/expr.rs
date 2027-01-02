@@ -31,6 +31,11 @@ pub(crate) use dartforge_types::resolved::ExtensionSite;
 #[derive(Clone, Copy)]
 pub(crate) struct ExtensionAccess(pub ExtensionId, pub ExtensionSite);
 
+/// What a map spread passes to the `add` of its literal ahead of
+/// `entries\u{0}map` (`emit_collection_element`): the literal adds the map
+/// whole.
+const MAP_SPREAD: char = '\u{1}';
+
 impl Place for FnEmitter<'_, '_> {
     fn resolved(&self, e: ExprId) -> Option<&Resolved> {
         self.common_resolution(e)
@@ -2955,7 +2960,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         code
                     }
                 };
-                if let Some(vt) = value_ty {
+                if value_ty.is_some() && !converted {
+                    // A map whose entries need no conversion is added whole,
+                    // as the CFE writes it (`addAll`): the map is read by its
+                    // `forEach`, not key by key, so a key that finds nothing
+                    // (a `NaN`, JS401) is copied too. The literal's own
+                    // `add` writes it ([`MAP_SPREAD`]); a constant one goes
+                    // through the entries given.
+                    let entries = self.member_access(&vty.non_null(), "entries", false);
+                    add(self, format!("{MAP_SPREAD}{entries}\u{0}{t}"));
+                } else if let Some(vt) = value_ty {
                     // Map: iterate over the entries.
                     let entries = self.member_access(&vty.non_null(), "entries", false);
                     let x = self.temp();
@@ -3322,9 +3336,22 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 crate::emit_line!(self.w, "{t} = new {cls}.new({rti});");
             }
             let set = self.member_access(&map_ty, "[]=", false);
+            let add_all = self.member_access(&map_ty, "addAll", false);
             let t2 = t.clone();
             for el in elements {
                 self.emit_collection_element(el, &kt, Some(&vt), &|s: &mut Self, v: String| {
+                    if let Some(spread) = v.strip_prefix(MAP_SPREAD) {
+                        let (entries, m) = spread.split_once('\u{0}').unwrap_or(("", spread));
+                        if const_ {
+                            let x = s.temp();
+                            crate::open_block!(s.w, "for ({x} of {m}{entries}) {{");
+                            crate::emit_line!(s.w, "{t2}.push({x}.key, {x}.value);");
+                            s.w.close("}");
+                        } else {
+                            crate::emit_line!(s.w, "{t2}{add_all}({m});");
+                        }
+                        return;
+                    }
                     let (k, val) = v.split_once('\u{0}').unwrap_or((&v, "null"));
                     if const_ {
                         crate::emit_line!(s.w, "{t2}.push({k}, {val});");

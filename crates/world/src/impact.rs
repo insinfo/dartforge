@@ -2075,6 +2075,22 @@ fn walk_pattern(m: &mut Engine<'_>, ctx: &Context, id: PatternId) {
 
 // ---------------------------------------------------------------- expressions
 
+/// Whether `el` holds a spread, at any depth of `if` and `for`.
+fn has_spread(el: &CollectionElement) -> bool {
+    match el {
+        CollectionElement::Spread { .. } => true,
+        CollectionElement::If { then, else_, .. } => {
+            has_spread(then) || else_.as_deref().is_some_and(has_spread)
+        }
+        CollectionElement::For { body, .. } | CollectionElement::ForIn { body, .. } => {
+            has_spread(body)
+        }
+        CollectionElement::Expression(_)
+        | CollectionElement::NullAwareExpression(_)
+        | CollectionElement::MapEntry { .. } => false,
+    }
+}
+
 fn walk_element(m: &mut Engine<'_>, ctx: &Context, el: &CollectionElement) {
     match el {
         CollectionElement::Expression(x) | CollectionElement::NullAwareExpression(x) => {
@@ -2705,6 +2721,11 @@ fn uses(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
             {
                 m.new_external_selector("add");
                 m.new_external_selector("[]=");
+                // A map spread that needs no conversion is `map.addAll(m)`
+                // (JS401); `addAll` of a set stays with it, a small excess.
+                if elements.iter().any(has_spread) {
+                    m.new_external_selector("addAll");
+                }
             }
         }
         ExprKind::Record {
