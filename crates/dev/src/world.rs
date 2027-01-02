@@ -24,6 +24,7 @@ use dartforge_elements::model::{ClassId, LibraryId, Program, UnitId};
 use dartforge_elements::redeclare::{NewUnit, redeclare};
 use dartforge_intern::Interner;
 use dartforge_types::const_eval::citations::Citations;
+use dartforge_types::js_annotations;
 use dartforge_types::resolved::UnitBodyTypes;
 use dartforge_types::{BodyTypes, CoreTypes, OutlineTypes, SharedInference, TypeTable};
 use std::collections::{HashMap, HashSet};
@@ -79,6 +80,9 @@ pub(crate) struct World {
     pub placements: Vec<u64>,
     /// What emission knows of the declarations.
     pub facts: dartforge_emit_js::ctx::FactsCache,
+    /// What the annotations of interop of the program are read from, computed by
+    /// [`World::lend_cited`].
+    interop: Option<Vec<js_annotations::Source>>,
     /// The bodies of libraries inferred only for the constants that others
     /// cite, by unit ([`World::lend_cited`]).
     cited: HashMap<LibraryId, Vec<(usize, UnitBodyTypes)>>,
@@ -129,6 +133,7 @@ impl World {
             numbering: Numbering::of(&program),
             placements: placements(&program, interner, &outline, &table),
             facts: Default::default(),
+            interop: None,
             cited: HashMap::new(),
             shared: SharedInference::default(),
             outline_diagnostics: units.into_iter().zip(diagnostics).collect(),
@@ -249,6 +254,11 @@ impl World {
             }
             self.cited.remove(&self.program.unit(*unit).library);
         }
+        if !changes.is_empty() {
+            // The places of the annotations move with the text, and none appears without
+            // a declaration again.
+            self.interop = self.interop.take().filter(Vec::is_empty);
+        }
         if !redeclaring.is_empty() {
             self.redeclare(interner, redeclaring)?;
         }
@@ -317,6 +327,7 @@ impl World {
             self.cited.remove(l);
         }
         self.facts.clear();
+        self.interop = None;
         Some(())
     }
 
@@ -353,7 +364,8 @@ impl World {
 
     /// Gives `bodies` (inferred for `inferred`) the bodies of the libraries whose
     /// constants those cite, and adds them to `inferred`: a constant expression is
-    /// judged and emitted by its value, as in a compilation of the whole program.
+    /// judged and emitted by its value, as in a compilation of the whole program. So
+    /// are the annotations of interop of all the program, which the emission reads.
     /// What was inferred for an earlier edit is used again; the libraries lent
     /// return with [`World::return_cited`].
     pub fn lend_cited(
@@ -365,6 +377,13 @@ impl World {
         let mut lent = Vec::new();
         let of: Vec<LibraryId> = inferred.iter().copied().collect();
         let mut citations = Citations::new(&self.program, interner, bodies, &of);
+        let (program, table, outline) = (&self.program, &self.table, &self.outline);
+        let mut libraries = (0u32..).zip(&program.libraries);
+        if libraries.any(|(i, l)| !l.is_sdk && !inferred.contains(&LibraryId(i))) {
+            let sources = (self.interop)
+                .get_or_insert_with(|| js_annotations::sources(program, interner, table, outline));
+            citations.annotations(program, sources);
+        }
         loop {
             let cited = citations.libraries(&self.program);
             if cited.is_empty() {

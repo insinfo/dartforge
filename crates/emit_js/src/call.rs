@@ -2389,7 +2389,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     &self.ctx.bodies.units[self.unit.0 as usize],
                     fid,
                     arguments,
-                    || self.ctx.js_exports(),
+                    || self.ctx.js_annotations(),
                     !self.ctx.production(),
                 ) {
                     return self.emit_js_export(fid, arguments, export);

@@ -20,6 +20,9 @@ use dartforge_frontend::ast::{self, DeclKind, ExprId, ExprKind, MemberKind, Para
 use dartforge_types::annotations::annotated_constant;
 use dartforge_types::const_eval::evaluation::Engine;
 use dartforge_types::const_eval::value::{Field, InstanceState};
+use dartforge_types::js_annotations::{
+    self, ANONYMOUS, ANY_JS, DART_JS, EXPORT, NATIVE, PACKAGE_JS, STATIC, TRUST,
+};
 use dartforge_types::resolved::{MemberRef, Resolved};
 use dartforge_types::{SubtypeEnv, Type, TypeId, TypeParamId, TypeTable, is_subtype};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -28,19 +31,6 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
 mod exports;
-
-/// `@JS` of `package:js`.
-const PACKAGE_JS: u8 = 1;
-/// `@JS` of `dart:js_interop`.
-const DART_JS: u8 = 2;
-/// `@JS` of either.
-const ANY_JS: u8 = PACKAGE_JS | DART_JS;
-const ANONYMOUS: u8 = 4;
-const STATIC: u8 = 8;
-const TRUST: u8 = 16;
-const EXPORT: u8 = 32;
-/// `@Native` of the SDK's own libraries.
-const NATIVE: u8 = 64;
 
 /// The annotations of a declaration that the checks read.
 #[derive(Clone, Default)]
@@ -99,7 +89,10 @@ pub(super) fn errors(
     found: &mut Vec<(UnitId, Diagnostic)>,
 ) {
     let program = a.program;
-    let interop = program.libraries.iter().any(|l| is_interop(&l.uri));
+    let interop = program
+        .libraries
+        .iter()
+        .any(|l| js_annotations::declares_them(&l.uri));
     let engine = Engine::new(
         program, a.interner, a.table, a.core, a.outline, a.bodies, a.inferred,
     );
@@ -164,14 +157,6 @@ fn tests_of_the_sdk(file: Option<&Path>, folders: &[&str]) -> bool {
         .any(|f| (file.match_indices(f)).any(|(at, _)| !file[..at].ends_with("generated_")))
 }
 
-/// Is `uri` one of the libraries that declare the annotations?
-fn is_interop(uri: &str) -> bool {
-    matches!(
-        uri,
-        "package:js/js.dart" | "dart:_js_annotations" | "dart:js_interop"
-    )
-}
-
 /// A named parameter: its name, its type and whether it is `required`.
 type Named = (String, TypeId, bool);
 
@@ -227,23 +212,7 @@ impl Checks<'_> {
 
     /// The kind of the annotation whose value is of `class`.
     fn annotation_kind(&self, class: ClassId) -> u8 {
-        let c = self.program.class(class);
-        let uri = self.uri(c.library);
-        if uri == "dart:_js_helper" && self.name(c.name) == "Native" {
-            return NATIVE;
-        }
-        if !is_interop(uri) {
-            return 0;
-        }
-        match self.name(c.name) {
-            "JS" if uri == "dart:js_interop" => DART_JS,
-            "JS" => PACKAGE_JS,
-            "_Anonymous" => ANONYMOUS,
-            "_StaticInterop" => STATIC,
-            "_TrustTypes" => TRUST,
-            "JSExport" => EXPORT,
-            _ => 0,
-        }
+        js_annotations::kind(self.program, self.engine.interner, class)
     }
 
     /// Can the call `m` of a constructor be one of the annotations, by what its name
@@ -267,46 +236,36 @@ impl Checks<'_> {
         }
     }
 
-    /// The annotations that the value of the constant `v` may be: those of its type, for
-    /// a constant of a library, and `JSExport`, which counts by its value, also for a
-    /// static one and for one of the type `Object`. The emitters do not know the others
-    /// behind these. `override` of the SDK is of the type `Object`, and is none of them.
-    fn constant_kinds(&self, v: VariableId) -> u8 {
-        let variable = self.program.variable(v);
-        let kinds = match variable.node {
-            VariableRef::Field { .. } => EXPORT,
-            _ => u8::MAX,
-        };
+    /// Can the value of the constant `v` be one of the annotations, by its type? One of
+    /// the type `Object` can, and `override` of the SDK is none of them.
+    fn may_be_mark(&self, v: VariableId) -> bool {
         let types = &self.outline.variables[v.0 as usize];
         let Some(t) = types.inferred.or(types.declared_type) else {
-            return kinds;
+            return true;
         };
         let Type::Interface { class, .. } = self.table().get(t) else {
-            return kinds;
+            return true;
         };
         let c = self.program.class(*class);
         let object = Some(c.library) == self.program.core && self.name(c.name) == "Object";
-        if object && !self.program.library(variable.library).is_sdk {
-            return EXPORT;
-        }
-        kinds & self.annotation_kind(*class)
+        let library = self.program.variable(v).library;
+        self.annotation_kind(*class) != 0 || (object && !self.program.library(library).is_sdk)
     }
 
     /// What the annotations `metadata` say of a declaration of `unit`: a member of
-    /// `class`, or one of the library.
+    /// `owner`, a class or an extension, or one of the library.
     fn marks(
         &mut self,
         unit: UnitId,
-        class: Option<ClassId>,
+        owner: Option<Element>,
         metadata: &[ast::Annotation],
     ) -> Marks {
         let mut out = Marks::default();
         for m in metadata {
             let (program, outline) = (self.program, self.outline);
-            let constant = annotated_constant(program, outline, self.table(), unit, class, m);
-            let kinds = constant.map_or(u8::MAX, |v| self.constant_kinds(v));
+            let constant = annotated_constant(program, outline, self.table(), unit, owner, m);
             let value = match constant {
-                Some(v) if kinds != 0 => {
+                Some(v) if self.may_be_mark(v) => {
                     (self.engine.variable_value(v)).and_then(|c| c.value().cloned())
                 }
                 None if self.may_mark(unit, m) => self.engine.evaluate_annotation(unit, m),
@@ -318,7 +277,7 @@ impl Checks<'_> {
             let Type::Interface { class, .. } = self.table().get(value.ty) else {
                 continue;
             };
-            let kind = self.annotation_kind(*class) & kinds;
+            let kind = self.annotation_kind(*class);
             out.kinds |= kind;
             let InstanceState::Generic { fields, .. } = &value.state else {
                 continue;
@@ -380,7 +339,9 @@ impl Checks<'_> {
                     }
                     DeclKind::Typedef(_) => continue,
                 };
-                let class = program.index().unit_classes[uid.0 as usize]
+                let index = program.index();
+                let extension = index.unit_extensions[uid.0 as usize].get(&did);
+                let class = index.unit_classes[uid.0 as usize]
                     .get(&did)
                     .copied()
                     .or_else(|| {
@@ -392,12 +353,15 @@ impl Checks<'_> {
                         let mut of = program.augmentations.iter();
                         of.find(|(_, all)| all.contains(&here)).map(|(&c, _)| c)
                     });
+                let owner = class
+                    .map(Element::Class)
+                    .or(extension.map(|&e| Element::Extension(e)));
                 for &mid in members {
                     let m = unit.ast.member(mid);
                     if m.metadata.is_empty() {
                         continue;
                     }
-                    let marks = self.marks(uid, class, &m.metadata);
+                    let marks = self.marks(uid, owner, &m.metadata);
                     if marks.kinds == 0 {
                         continue;
                     }

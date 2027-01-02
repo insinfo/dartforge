@@ -1648,9 +1648,9 @@ pub(crate) struct Engine<'a> {
     /// Words of the live `JS()` *templates*: JavaScript names that property
     /// renaming must not touch.
     js_names: HashSet<String>,
-    /// The `@JSExport` annotations of the program, read when it first exports an
+    /// The interop annotations of the program, read when it first exports an
     /// object.
-    pub(crate) js_exports: std::sync::OnceLock<dartforge_types::js_export::Annotations>,
+    pub(crate) js_annotations: std::sync::OnceLock<dartforge_types::js_annotations::Annotations>,
     /// Constant conditions (production profile with the SDK in the world).
     pub(crate) constants: Option<Constants<'a>>,
     /// Parameters always `null` (`params.rs`), with [`Engine::constants`].
@@ -2049,7 +2049,7 @@ impl<'a> Engine<'a> {
             hier,
             names_by_cone: vec![Vec::new(); p.classes.len()],
             js_names: HashSet::default(),
-            js_exports: std::sync::OnceLock::new(),
+            js_annotations: std::sync::OnceLock::new(),
             constants: None,
             params: None,
             invoked: None,

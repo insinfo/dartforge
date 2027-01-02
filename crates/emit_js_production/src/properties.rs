@@ -12,8 +12,7 @@
 //! `js_util.getProperty`). A name that reaches run time as a *string* keeps its
 //! source name: the program's output does not change.
 
-use dartforge_elements::model::{ClassId, FunctionKind, Program};
-use dartforge_intern::Interner;
+use dartforge_elements::model::{ClassId, FunctionKind};
 use dartforge_types::table::Type;
 use rustc_hash::FxHashSet as HashSet;
 
@@ -254,8 +253,20 @@ impl Names {
     }
 }
 
-fn has_interop_annotation(p: &Program, i: &Interner, c: ClassId) -> bool {
-    let Some(d) = p.class(c).decl else {
+/// The class `c` is of the browser or of the program's JavaScript, or an export gives its
+/// members to JavaScript.
+fn has_interop_annotation(ctx: &dartforge_emit_js::ctx::Ctx<'_>, c: ClassId) -> bool {
+    use dartforge_types::js_annotations::{ANONYMOUS, ANY_JS, EXPORT, STATIC};
+    let (p, i) = (ctx.program, ctx.interner);
+    let kinds = ANY_JS | ANONYMOUS | STATIC | EXPORT;
+    if (ctx.js_annotations().class(c)).is_some_and(|of| of.has(kinds)) {
+        return true;
+    }
+    let Some(d) = p
+        .class(c)
+        .decl
+        .filter(|_| p.library(p.class(c).library).is_sdk)
+    else {
         return false;
     };
     p.unit(d.unit).ast.decl(d.decl).metadata.iter().any(|a| {
@@ -292,7 +303,7 @@ pub fn compute(
     let interop: Vec<bool> = (0..p.classes.len())
         .map(|k| {
             let c = ClassId(k as u32);
-            has_interop_annotation(p, i, c)
+            has_interop_annotation(&ctx, c)
                 || ctx.is_js_class(c)
                 || p.class(c).kind == ClassKind::ExtensionType
         })

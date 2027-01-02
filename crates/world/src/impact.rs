@@ -2581,9 +2581,9 @@ fn uses(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
                 f,
                 arguments,
                 || {
-                    m.js_exports.get_or_init(|| {
-                        dartforge_types::js_export::Annotations::read(
-                            p, e.interner, e.table, e.outline, e.bodies,
+                    m.js_annotations.get_or_init(|| {
+                        dartforge_types::js_annotations::Annotations::read(
+                            p, e.interner, e.table, e.outline, e.bodies, false,
                         )
                     })
                 },

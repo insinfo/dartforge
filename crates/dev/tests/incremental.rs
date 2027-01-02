@@ -39,6 +39,13 @@ const Object override = Object();
 void print(Object? o) {}
 "#;
 
+const INTEROP: &str = r#"
+library dart.js_interop;
+class JS { final String? name; const JS([this.name]); }
+class _StaticInterop { const _StaticInterop(); }
+const _StaticInterop staticInterop = _StaticInterop();
+"#;
+
 /// What a compilation must do with a revision.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Expect {
@@ -62,10 +69,15 @@ impl Project {
         std::fs::create_dir_all(dir.join("sdk/lib/core")).unwrap();
         std::fs::write(
             dir.join("sdk/lib/libraries.json"),
-            r#"{"dartdevc":{"libraries":{"core":{"uri":"core/core.dart","patches":[]}}}}"#,
+            r#"{"dartdevc":{"libraries":{
+                "core":{"uri":"core/core.dart","patches":[]},
+                "js_interop":{"uri":"js_interop/js_interop.dart","patches":[]}
+            }}}"#,
         )
         .unwrap();
         std::fs::write(dir.join("sdk/lib/core/core.dart"), CORE).unwrap();
+        std::fs::create_dir_all(dir.join("sdk/lib/js_interop")).unwrap();
+        std::fs::write(dir.join("sdk/lib/js_interop/js_interop.dart"), INTEROP).unwrap();
         Project { tmp, dir }
     }
 
@@ -421,6 +433,61 @@ fn constants_are_followed_across_libraries() {
         ),
         (&[("main.dart", &main("Derived()"))], Kept),
         (&[("main.dart", &main("Shape()"))], Refused),
+    ]);
+}
+
+/// The JavaScript name of a function comes from constants of a library that does not
+/// compile again, or that its caller does not import.
+#[test]
+fn interop_annotations_have_the_values_of_their_constants() {
+    let names = |part: &str, whole: &str| {
+        format!(
+            "import 'dart:js_interop';\n\
+             const part = '{part}';\n\
+             const Object whole = {whole};\n\
+             const tag = whole;\n"
+        )
+    };
+    let a = "import 'dart:js_interop';\nimport 'names.dart';\n\
+             @JS('one.$part') external int first();\n@tag external int second();\n";
+    let main = |more: &str| {
+        format!("import 'a.dart';\nvoid main() {{ print(first()); print(second()); }}\n{more}")
+    };
+    scenario(&[
+        (
+            &[
+                ("main.dart", &main("int n() { return 1; }\n")),
+                ("a.dart", a),
+                ("names.dart", &names("two", "JS('three')")),
+            ],
+            Loaded,
+        ),
+        (&[("main.dart", &main("int n() { return 2; }\n"))], Kept),
+        (&[("main.dart", &main("int m() { return 2; }\n"))], Kept),
+        (&[("names.dart", &names("zwei", "JS('three')"))], Kept),
+        (&[("names.dart", &names("zwei", "JS('drei')"))], Kept),
+        (&[("main.dart", &main("int k() { return 3; }\n"))], Kept),
+        // Without the annotation, `second` is an external function of nobody.
+        (&[("names.dart", &names("zwei", "1"))], Refused),
+        (&[("names.dart", &names("two", "JS('three')"))], Kept),
+    ]);
+}
+
+/// The `override` of an annotated member is the constant of its class.
+#[test]
+fn a_constant_of_the_class_hides_the_annotation_of_the_sdk() {
+    let a = |annotation: &str| {
+        format!(
+            "import 'dart:js_interop';\n\
+             @JS() @staticInterop class A {{ static const override = JS('length');\n\
+             {annotation} external static int count(); }}\n"
+        )
+    };
+    let main = "import 'a.dart';\nvoid main() { print(A.count()); }\n";
+    scenario(&[
+        (&[("main.dart", main), ("a.dart", &a("@override"))], Loaded),
+        (&[("a.dart", &a(""))], Kept),
+        (&[("a.dart", &a("@override"))], Kept),
     ]);
 }
 

@@ -40,6 +40,8 @@ use dartforge_elements::model::{LibraryId, Program, UnitId};
 use dartforge_frontend::ast::{
     self, Ast, DeclKind, FunctionBody, MemberKind, Parameter, TypeKind, TypeParameter, VariableList,
 };
+use dartforge_intern::SymbolId;
+use dartforge_types::js_annotations;
 use std::collections::HashSet;
 
 /// 64-bit FNV-1a: cheap and stable across runs (Rust's `DefaultHasher`
@@ -99,12 +101,6 @@ pub fn library_hashes(program: &Program, lib: LibraryId) -> LibraryHashes {
         h.num(u64::from(version.major) << 16 | u64::from(version.minor));
         h.sep();
     }
-    // `package:js`, `dart:js_interop`…: there an annotation changes how the
-    // dependents call the declaration.
-    let interop = program.library(lib).imports.iter().any(|i| {
-        let uri = &program.library(i.library).uri;
-        uri.starts_with("dart:") && uri.contains("js") || uri.starts_with("package:js/")
-    });
     let mut private = Private::default();
     // Until Dart 3.0 any class can be mixed in.
     let mixins = version < dartforge_frontend::LanguageVersion::new(3, 0);
@@ -117,7 +113,8 @@ pub fn library_hashes(program: &Program, lib: LibraryId) -> LibraryHashes {
             ast: &u.ast,
             f: &mut api,
             private: &mut private,
-            interop,
+            program,
+            constants: member_constants(&u.ast),
             mixins,
             unit: uid,
         };
@@ -143,7 +140,8 @@ pub fn library_hashes(program: &Program, lib: LibraryId) -> LibraryHashes {
                 ast: &u.ast,
                 f: &mut api,
                 private: &mut private,
-                interop,
+                program,
+                constants: member_constants(&u.ast),
                 mixins,
                 unit: uid,
             };
@@ -169,7 +167,8 @@ pub fn library_hashes(program: &Program, lib: LibraryId) -> LibraryHashes {
             ast: &u.ast,
             f: &mut alone,
             private: &mut private,
-            interop,
+            program,
+            constants: member_constants(&u.ast),
             mixins,
             unit: uid,
         };
@@ -193,14 +192,27 @@ struct Private {
     members: Vec<(UnitId, Span, ast::MemberId)>,
 }
 
+/// The names of the constants that the classes and extensions of a unit declare.
+fn member_constants(ast: &Ast) -> HashSet<SymbolId> {
+    let lists = ast.members.iter().filter_map(|m| match &m.kind {
+        MemberKind::Field(list) if list.const_ => Some(list),
+        _ => None,
+    });
+    lists
+        .flat_map(|l| l.variables.iter().map(|v| v.name.sym))
+        .collect()
+}
+
 /// Walks the tree mixing in only what is visible from outside.
 struct Hasher<'a> {
     source: &'a str,
     ast: &'a Ast,
     f: &'a mut Fnv,
     private: &'a mut Private,
-    /// The library imports JS interop.
-    interop: bool,
+    program: &'a Program,
+    /// The constants that are members of a class or extension of the unit: in an
+    /// annotation of another member, the name is theirs before the library's.
+    constants: HashSet<SymbolId>,
     /// Any class of the library can be mixed in.
     mixins: bool,
     unit: UnitId,
@@ -235,10 +247,12 @@ impl<'a> Hasher<'a> {
         self.text(self.ast.expr(e).span);
     }
 
-    /// The annotations that change how a dependent uses the declaration.
+    /// The annotations that change how a dependent uses the declaration: those of
+    /// JavaScript interop change how it calls it.
     fn metadata(&mut self, metadata: &[ast::Annotation]) {
-        if self.interop {
-            for m in metadata {
+        for m in metadata {
+            let hidden = (m.name.first()).is_some_and(|n| self.constants.contains(&n.sym));
+            if hidden || js_annotations::may_be_one(self.program, self.unit, m) {
                 self.text(m.span);
             }
         }

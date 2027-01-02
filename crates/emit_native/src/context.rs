@@ -38,9 +38,8 @@ pub struct Context<'a> {
     /// `JSValue` of `dart:_js_helper` and its members, found once (the
     /// WebAssembly target's JavaScript interop, `lower/js_interop.rs`).
     pub(crate) js_value: std::sync::OnceLock<Option<crate::lower::js_interop::JsHelpers>>,
-    /// The `@JSExport` annotations of the program, read for the first export of an
-    /// object (`lower/js_members.rs`).
-    pub(crate) js_exports: std::sync::OnceLock<dartforge_types::js_export::Annotations>,
+    /// [`Context::js_annotations`], read on first use.
+    pub(crate) js_annotations: std::sync::OnceLock<dartforge_types::js_annotations::Annotations>,
     /// `CodeUnits` of `dart:_internal` (what `String.codeUnits` returns): its
     /// class id and the position of its `_string` field, found once
     /// (`lower/typed_items.rs`, the inline `[]` of an `int` list).
@@ -471,7 +470,7 @@ impl<'a> Context<'a> {
             subtype_table: std::sync::Mutex::new(None),
             constant_strings: std::sync::OnceLock::new(),
             js_value: std::sync::OnceLock::new(),
-            js_exports: std::sync::OnceLock::new(),
+            js_annotations: std::sync::OnceLock::new(),
             code_units: std::sync::OnceLock::new(),
             types_hash: std::sync::OnceLock::new(),
             constants_hash: std::sync::OnceLock::new(),

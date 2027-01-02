@@ -16,11 +16,11 @@ use crate::hir::*;
 use crate::js_interop::Kind;
 use dartforge_diagnostics::Span;
 use dartforge_elements::model::{
-    ClassId, ClassKind, Element, FunctionElement, FunctionElementId, FunctionKind, FunctionRef,
-    LibraryId, VariableRef,
+    ClassId, ClassKind, FunctionElementId, FunctionKind, FunctionRef, LibraryId,
 };
 use dartforge_frontend::ast;
 use dartforge_intern::SymbolId;
+use dartforge_types::js_annotations::{ANONYMOUS, ANY_JS, Annotations, Interop, STATIC};
 use dartforge_types::table::{Type as Ty, TypeId};
 
 /// What the trampoline of an interop member does.
@@ -142,139 +142,41 @@ fn recombine(selector: &str, receiver: &str) -> String {
     out
 }
 
-/// The metadata on the declaration of `f` (the member, the top-level function,
-/// the constructor, or the variable of an implicit accessor), with its unit.
-fn function_metadata<'p>(
-    ctx: &'p Context,
-    f: &FunctionElement,
-) -> Option<(dartforge_elements::model::UnitId, &'p [ast::Annotation])> {
-    if let Some(v) = f.variable {
-        return match ctx.program.variables[v.0 as usize].node {
-            VariableRef::TopLevel { unit, decl, .. } => {
-                Some((unit, &*ctx.program.unit(unit).ast.decl(decl).metadata))
-            }
-            VariableRef::Field { unit, member, .. } => {
-                Some((unit, &*ctx.program.unit(unit).ast.member(member).metadata))
-            }
-            _ => None,
-        };
-    }
-    match f.node {
-        FunctionRef::Function { unit, function } => {
-            let a = &ctx.program.unit(unit).ast;
-            let meta = a
-                .members
-                .iter()
-                .find(|m| matches!(m.kind, ast::MemberKind::Method(id) if id == function))
-                .map(|m| &*m.metadata)
-                .or_else(|| {
-                    a.decls
-                        .iter()
-                        .find(|d| matches!(d.kind, ast::DeclKind::Function(id) if id == function))
-                        .map(|d| &*d.metadata)
-                })?;
-            Some((unit, meta))
-        }
-        FunctionRef::Constructor { unit, member } => {
-            Some((unit, &*ctx.program.unit(unit).ast.member(member).metadata))
-        }
-        FunctionRef::None => None,
-    }
-}
-
-fn class_metadata<'p>(
-    ctx: &'p Context,
-    c: ClassId,
-) -> Option<(dartforge_elements::model::UnitId, &'p [ast::Annotation])> {
-    let d = ctx.program.classes[c.0 as usize].decl?;
-    Some((d.unit, &*ctx.program.unit(d.unit).ast.decl(d.decl).metadata))
-}
-
-/// The element an annotation names, resolved in its unit.
-fn annotation_element(
-    ctx: &Context,
-    unit: dartforge_elements::model::UnitId,
-    a: &ast::Annotation,
-) -> Option<Element> {
-    let binding = match &a.name[..] {
-        [name] => ctx.program.lookup_in_unit(unit, name.sym),
-        [prefix, name] => {
-            // `p.JS(...)` with an import prefix, or `JS.named(...)`.
-            ctx.program
-                .lookup_prefixed_in_unit(unit, prefix.sym, name.sym)
-                .or_else(|| ctx.program.lookup_in_unit(unit, prefix.sym))
-        }
-        [prefix, name, _] => ctx
-            .program
-            .lookup_prefixed_in_unit(unit, prefix.sym, name.sym),
-        _ => None,
-    }?;
-    binding.getter
-}
-
-fn interop_library(ctx: &Context, lib: LibraryId) -> bool {
-    matches!(
-        ctx.program.library(lib).uri.as_str(),
-        "dart:js_interop" | "dart:_js_annotations"
-    )
-}
-
-/// `@JS(…)` among `metadata`: `Some("")` for `@JS()`, `Some(name)` for `@JS('name')`.
-fn js_annotation(
-    ctx: &Context,
-    unit: dartforge_elements::model::UnitId,
-    metadata: &[ast::Annotation],
-) -> Option<String> {
-    metadata.iter().find_map(|a| {
-        let Some(Element::Class(c)) = annotation_element(ctx, unit, a) else {
-            return None;
-        };
-        let class = &ctx.program.classes[c.0 as usize];
-        if ctx.symbol_name(class.name) != "JS" || !interop_library(ctx, class.library) {
-            return None;
-        }
-        let name = a
-            .arguments
-            .as_ref()
-            .and_then(|args| args.args.first())
-            .and_then(
-                |arg| match &ctx.program.unit(unit).ast.expr(arg.value).kind {
-                    ast::ExprKind::String(s) => s.constant_value().map(|v| v.to_string_lossy()),
-                    _ => None,
-                },
+impl Context<'_> {
+    /// The interop annotations of the program and of the SDK, whose own members are
+    /// interop too on this target.
+    pub(crate) fn js_annotations(&self) -> &Annotations {
+        self.js_annotations.get_or_init(|| {
+            Annotations::read(
+                self.program,
+                self.interner,
+                self.table,
+                self.outline,
+                self.bodies,
+                true,
             )
-            .unwrap_or_default();
-        Some(name)
-    })
+        })
+    }
 }
 
-/// `@staticInterop` or `@anonymous` (the constants of `dart:_js_annotations`).
-fn has_marker(
-    ctx: &Context,
-    unit: dartforge_elements::model::UnitId,
-    metadata: &[ast::Annotation],
-    marker: &str,
-) -> bool {
-    metadata.iter().any(|a| {
-        matches!(annotation_element(ctx, unit, a), Some(Element::Variable(v))
-            if ctx.symbol_name(ctx.program.variables[v.0 as usize].name) == marker
-                && interop_library(ctx, ctx.program.variables[v.0 as usize].library))
-    })
+/// The name in the `@JS` of `of`: empty for `@JS()`, `None` without the annotation.
+fn js_annotation(of: Option<&Interop>) -> Option<String> {
+    of.filter(|i| i.has(ANY_JS)).map(|i| i.js.clone())
+}
+
+/// The name in the `@JS` of the class `c` ([`js_annotation`]).
+fn class_js_name(ctx: &Context, c: ClassId) -> Option<String> {
+    js_annotation(ctx.js_annotations().class(c))
+}
+
+/// Whether the class `c` has an annotation of one of `kinds`.
+fn class_has(ctx: &Context, c: ClassId, kinds: u8) -> bool {
+    (ctx.js_annotations().class(c)).is_some_and(|i| i.has(kinds))
 }
 
 /// The `@JS` name of a library (`@JS('a.b') library;`), or "".
 fn library_js_name(ctx: &Context, lib: LibraryId) -> String {
-    let Some(&unit) = ctx.program.library(lib).units.first() else {
-        return String::new();
-    };
-    ctx.program
-        .unit(unit)
-        .unit
-        .directives
-        .iter()
-        .filter(|d| matches!(d.kind, ast::DirectiveKind::Library { .. }))
-        .find_map(|d| js_annotation(ctx, unit, &d.metadata))
-        .unwrap_or_default()
+    js_annotation(ctx.js_annotations().library(lib)).unwrap_or_default()
 }
 
 /// dart2wasm's `_getTopLevelJSString`: the `@JS` name (or `written`),
@@ -298,11 +200,7 @@ fn top_level_js_string(
 
 /// Whether `c` is a `@JS` class (`package:js`, `@staticInterop`).
 fn js_class(ctx: &Context, c: ClassId) -> bool {
-    class_metadata(ctx, c).is_some_and(|(u, meta)| js_annotation(ctx, u, meta).is_some())
-}
-
-fn static_interop_class(ctx: &Context, c: ClassId) -> bool {
-    class_metadata(ctx, c).is_some_and(|(u, meta)| has_marker(ctx, u, meta, "staticInterop"))
+    class_has(ctx, c, ANY_JS)
 }
 
 /// dart2wasm's "interop extension type": its representation is a JS type of
@@ -332,7 +230,7 @@ pub(crate) fn interop_extension_type(ctx: &Context, c: ClassId) -> bool {
         };
         match ctx.table.get(t) {
             Ty::ExtensionType { decl, .. } => current = *decl,
-            Ty::Interface { class, .. } => return static_interop_class(ctx, *class),
+            Ty::Interface { class, .. } => return class_has(ctx, *class, STATIC),
             _ => return false,
         }
     }
@@ -354,13 +252,20 @@ fn interop_on_type(ctx: &Context, t: TypeId) -> bool {
     false
 }
 
+/// The name in the `@JS` of the function or accessor `fid` ([`js_annotation`]).
+fn function_js_name(ctx: &Context, fid: usize) -> Option<String> {
+    let id = FunctionElementId(fid as u32);
+    js_annotation(ctx.js_annotations().function(ctx.program, id))
+}
+
 /// The JavaScript name of a member: its `@JS` name, otherwise its Dart name
 /// (a setter's without the `=`).
-fn member_js_name(ctx: &Context, f: &FunctionElement) -> String {
-    let own = function_metadata(ctx, f)
-        .and_then(|(u, meta)| js_annotation(ctx, u, meta))
-        .filter(|n| !n.is_empty());
-    own.unwrap_or_else(|| ctx.symbol_name(f.name).trim_end_matches('=').to_string())
+fn member_js_name(ctx: &Context, fid: usize) -> String {
+    let own = function_js_name(ctx, fid).filter(|n| !n.is_empty());
+    own.unwrap_or_else(|| {
+        let name = ctx.symbol_name(ctx.program.functions[fid].name);
+        name.trim_end_matches('=').to_string()
+    })
 }
 
 /// Whether `fid` is the setter of a field or variable (its implicit accessor
@@ -427,7 +332,7 @@ pub(crate) fn interop_member(ctx: &Context, fid: usize) -> Option<Result<Interop
             if !interop_extension_type(ctx, c) {
                 return None;
             }
-            let own = class_metadata(ctx, c).and_then(|(u, meta)| js_annotation(ctx, u, meta));
+            let own = class_js_name(ctx, c);
             let class_string =
                 top_level_js_string(ctx, own, ctx.symbol_name(class.name), f.library);
             if constructor {
@@ -446,7 +351,7 @@ pub(crate) fn interop_member(ctx: &Context, fid: usize) -> Option<Result<Interop
                 Ok(s) => s,
                 Err(e) => return Some(Err(e)),
             };
-            let name = member_js_name(ctx, f);
+            let name = member_js_name(ctx, fid);
             return Some(Ok(if f.static_ {
                 InteropMember {
                     shape,
@@ -462,12 +367,11 @@ pub(crate) fn interop_member(ctx: &Context, fid: usize) -> Option<Result<Interop
             }));
         }
         if js_class(ctx, c) {
-            let own = class_metadata(ctx, c).and_then(|(u, meta)| js_annotation(ctx, u, meta));
+            let own = class_js_name(ctx, c);
             let class_string =
                 top_level_js_string(ctx, own, ctx.symbol_name(class.name), class.library);
             if f.factory {
-                let anonymous = class_metadata(ctx, c)
-                    .is_some_and(|(u, meta)| has_marker(ctx, u, meta, "anonymous"));
+                let anonymous = class_has(ctx, c, ANONYMOUS);
                 return Some(Ok(InteropMember {
                     shape: if anonymous {
                         Shape::ObjectLiteral
@@ -488,7 +392,7 @@ pub(crate) fn interop_member(ctx: &Context, fid: usize) -> Option<Result<Interop
             return Some(Ok(InteropMember {
                 shape,
                 instance: false,
-                selector: format!("{class_string}.{}", member_js_name(ctx, f)),
+                selector: format!("{class_string}.{}", member_js_name(ctx, fid)),
             }));
         }
         return None;
@@ -508,11 +412,10 @@ pub(crate) fn interop_member(ctx: &Context, fid: usize) -> Option<Result<Interop
         return Some(Ok(InteropMember {
             shape,
             instance: true,
-            selector: member_js_name(ctx, f),
+            selector: member_js_name(ctx, fid),
         }));
     }
-    let (unit, meta) = function_metadata(ctx, f)?;
-    let own = js_annotation(ctx, unit, meta)?;
+    let own = function_js_name(ctx, fid)?;
     let shape = match operator(accessor_shape(ctx, fid)) {
         Ok(s) => s,
         Err(e) => return Some(Err(e)),
@@ -871,7 +774,7 @@ pub(crate) enum ExportMember {
 /// member), each with `@JSExport` or in a class with `@JSExport`, by export
 /// name (`@JSExport('name')` or the Dart name), in declaration order. What an
 /// annotation says is the same as for the JavaScript targets
-/// (`dartforge_types::js_export::Annotations`).
+/// (`dartforge_types::js_annotations`).
 pub(crate) fn exports_of(ctx: &Context, c: ClassId) -> Vec<(String, ExportMember)> {
     let mut chain = Vec::new();
     let mut current = Some(c);
@@ -899,18 +802,10 @@ pub(crate) fn exports_of(ctx: &Context, c: ClassId) -> Vec<(String, ExportMember
         Some(m) => m.1 = entry,
         None => members.push((key, entry)),
     };
-    let annotations = ctx.js_exports.get_or_init(|| {
-        dartforge_types::js_export::Annotations::read(
-            ctx.program,
-            ctx.interner,
-            ctx.table,
-            ctx.outline,
-            ctx.bodies,
-        )
-    });
+    let annotations = ctx.js_annotations();
     for k in chain {
         let class = &ctx.program.classes[k.0 as usize];
-        let export_name = |f| annotations.name(ctx.program, ctx.interner, k, f);
+        let export_name = |f| annotations.export_name(ctx.program, ctx.interner, k, f);
         for (i, f) in ctx.program.functions.iter().enumerate() {
             if f.class != Some(k) || f.static_ || f.abstract_ || f.external || f.factory {
                 continue;
@@ -1336,8 +1231,7 @@ impl FnBuilder<'_, '_> {
             "JSTypedArray" if decl == core => (3, String::new()),
             _ => {
                 let class = &self.ctx.program.classes[decl.0 as usize];
-                let own = class_metadata(self.ctx, decl)
-                    .and_then(|(u, meta)| js_annotation(self.ctx, u, meta));
+                let own = class_js_name(self.ctx, decl);
                 (
                     2,
                     top_level_js_string(

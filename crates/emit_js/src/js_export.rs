@@ -6,19 +6,21 @@ use crate::js::{self, Js, P_ASSIGN};
 use crate::ty::Ty;
 use dartforge_elements::model::{FunctionElementId, FunctionKind};
 use dartforge_frontend::ast;
-use dartforge_types::js_export::{Annotations, Export};
+use dartforge_types::js_annotations::Annotations;
+use dartforge_types::js_export::Export;
 use rustc_hash::FxHashSet;
 
 impl Ctx<'_> {
-    /// The `@JSExport` annotations of the program, read on first use.
-    pub(crate) fn js_exports(&self) -> &Annotations {
-        self.emission.js_exports.get_or_init(|| {
+    /// The interop annotations of the program, read on first use.
+    pub fn js_annotations(&self) -> &Annotations {
+        self.emission.js_annotations.get_or_init(|| {
             Annotations::read(
                 self.program,
                 self.interner,
                 self.table,
                 self.outline,
                 self.bodies,
+                false,
             )
         })
     }
@@ -27,7 +29,8 @@ impl Ctx<'_> {
     /// object of their class is exported. No text of the program shows who reads
     /// them: they are never renamed.
     pub fn export_names(&self) -> FxHashSet<String> {
-        self.js_exports().names(self.program, self.interner)
+        self.js_annotations()
+            .export_names(self.program, self.interner)
     }
 }
 

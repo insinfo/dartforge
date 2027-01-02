@@ -256,7 +256,7 @@ impl Writes {
                 resolved,
                 wrapper,
                 arguments,
-                || ctx.js_exports(),
+                || ctx.js_annotations(),
                 false,
             ) else {
                 continue;

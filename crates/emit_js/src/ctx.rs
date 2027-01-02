@@ -10,6 +10,7 @@ use dartforge_elements::model::{
 use dartforge_frontend::ast;
 use dartforge_frontend::ast::DeclKind as DeclKindRef;
 use dartforge_intern::{Interner, SymbolId};
+use dartforge_types::js_annotations::{ANONYMOUS, ANY_JS, DART_JS, Interop, STATIC};
 use dartforge_types::resolve::OutlineTypes;
 use dartforge_types::resolved::BodyTypes;
 use dartforge_types::table::{CoreTypes, Type, TypeId, TypeParamId, TypeTable};
@@ -223,8 +224,8 @@ pub(crate) struct EmissionFacts {
     class_supers: std::sync::OnceLock<Vec<Box<[ClassId]>>>,
     /// [`Ctx::class_subs`], computed on first use.
     class_subs: std::sync::OnceLock<Vec<Vec<ClassId>>>,
-    /// [`Ctx::js_exports`], read on first use.
-    pub(crate) js_exports: std::sync::OnceLock<dartforge_types::js_export::Annotations>,
+    /// [`Ctx::js_annotations`], read on first use.
+    pub(crate) js_annotations: std::sync::OnceLock<dartforge_types::js_annotations::Annotations>,
     /// [`Ctx::field_writes`], computed on first use.
     field_writes: std::sync::OnceLock<crate::field_writes::Writes>,
     /// [`Ctx::late_once`], computed on first use.
@@ -355,6 +356,11 @@ impl std::ops::Deref for Ctx<'_> {
     fn deref(&self) -> &Facts {
         &self.facts
     }
+}
+
+/// The name in the `@JS('name')` of a declaration, when one gives it.
+fn js_name(of: &Interop) -> Option<String> {
+    (!of.js.is_empty()).then(|| of.js.clone())
 }
 
 /// JS interop class (the DDC's `js_interop.dart`: `usesJSInterop`,
@@ -586,28 +592,10 @@ impl<'a> Ctx<'a> {
     // JS interop (package:js): the DDC's `js_interop.dart`
     // -----------------------------------------------------------------------
 
-    /// Annotation `@JS`/`@JS('name')`: `Some(name)`; others: `None`.
-    fn ann_js(&self, unit: UnitId, a: &ast::Annotation) -> Option<Option<String>> {
-        let last = a.name.last()?;
-        if self.interner.resolve(last.sym) != "JS" || a.name.len() > 2 {
-            return None;
-        }
-        let name = a
-            .arguments
-            .as_ref()
-            .and_then(|args| self.constant_text(unit, args.args.first()?.value));
-        Some(name.filter(|n| !n.is_empty()))
-    }
-
     /// The name in the `@JS('name')` annotation of the class `c`, when it has
-    /// one (of any library, the SDK's included).
+    /// one.
     pub fn js_annotation_name(&self, c: ClassId) -> Option<String> {
-        let decl = self.program.class(c).decl?;
-        let d = self.program.unit(decl.unit).ast.decl(decl.decl);
-        d.metadata
-            .iter()
-            .find_map(|a| self.ann_js(decl.unit, a).flatten())
-            .filter(|n| !n.is_empty())
+        self.js_annotations().class(c).and_then(js_name)
     }
 
     fn ann_is(&self, a: &ast::Annotation, name: &str) -> bool {
@@ -629,151 +617,61 @@ impl<'a> Ctx<'a> {
         self.facts_mut().sdk_interop_lib = (program.libraries.iter())
             .position(|l| l.uri == "dart:js_interop")
             .map(|i| LibraryId(i as u32));
-        let mut fn_index: HashMap<(u32, u32), FunctionElementId> = HashMap::default();
-        let mut ctor_index: HashMap<(u32, u32), FunctionElementId> = HashMap::default();
-        for (i, f) in self.program.functions.iter().enumerate() {
-            match f.node {
-                dartforge_elements::model::FunctionRef::Function { unit, function } => {
-                    fn_index.insert((unit.0, function.0), FunctionElementId(i as u32));
-                }
-                dartforge_elements::model::FunctionRef::Constructor { unit, member } => {
-                    ctor_index.insert((unit.0, member.0), FunctionElementId(i as u32));
-                }
-                _ => {}
-            }
-        }
-        let mut var_index: HashMap<(u32, u32, usize), VariableId> = HashMap::default();
-        for (i, v) in self.program.variables.iter().enumerate() {
-            match v.node {
-                dartforge_elements::model::VariableRef::TopLevel { unit, decl, index } => {
-                    var_index.insert((unit.0, decl.0, index), VariableId(i as u32));
-                }
-                dartforge_elements::model::VariableRef::Field {
-                    unit,
-                    member,
-                    index,
-                } => {
-                    var_index.insert((unit.0, member.0 | (1 << 31), index), VariableId(i as u32));
-                }
-                _ => {}
-            }
-        }
+        let annotations = self.js_annotations();
+        let annotated = |of: &Interop| of.has(ANY_JS).then(|| js_name(of));
         let mut js_classes = HashMap::default();
-        let mut js_libs = HashMap::default();
-        let mut fn_js = HashMap::default();
-        let mut var_js = HashMap::default();
-        let mut js_interop_fns = HashSet::default();
-        let mut js_interop_vars = HashSet::default();
-        let mut js_interop_libs = HashSet::default();
-        for (li, lib) in self.program.libraries.iter().enumerate() {
-            let lib_id = LibraryId(li as u32);
-            if !self.follows_interop_rules(lib_id) {
-                continue;
-            }
-            for (ui, &uid) in lib.units.iter().enumerate() {
-                let unit = self.program.unit(uid);
-                if ui == 0 {
-                    for d in &unit.unit.directives {
-                        if let ast::DirectiveKind::Library { .. } = d.kind {
-                            for a in &d.metadata {
-                                if let Some(n) = self.ann_js(uid, a) {
-                                    js_libs.insert(lib_id, n);
-                                    if self.ann_is_js_interop(uid, a) {
-                                        js_interop_libs.insert(lib_id);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                for &did in &unit.unit.declarations {
-                    let d = unit.ast.decl(did);
-                    let members: &[ast::MemberId] = match &d.kind {
-                        DeclKindRef::Class(cd) => &cd.members,
-                        DeclKindRef::Mixin(md) => &md.members,
-                        DeclKindRef::Enum(ed) => &ed.members,
-                        DeclKindRef::Extension(ed) => &ed.members,
-                        DeclKindRef::ExtensionType(ed) => &ed.members,
-                        DeclKindRef::Function(fid) => {
-                            if let Some(&fe) = fn_index.get(&(uid.0, fid.0)) {
-                                for a in d.metadata.iter() {
-                                    if let Some(n) = self.ann_js(uid, a) {
-                                        fn_js.insert(fe, n);
-                                        if self.ann_is_js_interop(uid, a) {
-                                            js_interop_fns.insert(fe);
-                                        }
-                                    }
-                                }
-                            }
-                            continue;
-                        }
-                        DeclKindRef::Variables(list) => {
-                            for (idx, _) in list.variables.iter().enumerate() {
-                                if let Some(&vid) = var_index.get(&(uid.0, did.0, idx)) {
-                                    for a in d.metadata.iter() {
-                                        if let Some(n) = self.ann_js(uid, a) {
-                                            var_js.insert(vid, n);
-                                            if self.ann_is_js_interop(uid, a) {
-                                                js_interop_vars.insert(vid);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            continue;
-                        }
-                        DeclKindRef::Typedef(_) => continue,
-                    };
-                    for &mid in members {
-                        let mem = unit.ast.member(mid);
-                        if mem.metadata.is_empty() {
-                            continue;
-                        }
-                        let js_name = mem.metadata.iter().find_map(|a| self.ann_js(uid, a));
-                        let Some(js_name) = js_name else { continue };
-                        match &mem.kind {
-                            ast::MemberKind::Method(fid) => {
-                                if let Some(&fe) = fn_index.get(&(uid.0, fid.0)) {
-                                    fn_js.insert(fe, js_name);
-                                }
-                            }
-                            ast::MemberKind::Constructor(_) => {
-                                if let Some(&fe) = ctor_index.get(&(uid.0, mid.0)) {
-                                    fn_js.insert(fe, js_name);
-                                }
-                            }
-                            ast::MemberKind::Field(list) => {
-                                for (idx, _) in list.variables.iter().enumerate() {
-                                    if let Some(&vid) =
-                                        var_index.get(&(uid.0, mid.0 | (1 << 31), idx))
-                                    {
-                                        var_js.insert(vid, js_name.clone());
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let js_libs: HashMap<LibraryId, Option<String>> = annotations
+            .libraries()
+            .filter_map(|(l, of)| Some((l, annotated(of)?)))
+            .collect();
+        let fn_js = annotations
+            .functions()
+            .filter_map(|(f, of)| Some((f, annotated(of)?)))
+            .collect();
+        let var_js = annotations
+            .variables()
+            .filter_map(|(v, of)| Some((v, annotated(of)?)))
+            .collect();
+        // Those of a member do not say how its result is checked: its library does.
+        let js_interop_fns = annotations
+            .functions()
+            .filter(|(f, of)| {
+                let f = program.function(*f);
+                of.has(DART_JS) && f.class.is_none() && f.extension.is_none()
+            })
+            .map(|(f, _)| f)
+            .collect();
+        let js_interop_vars = annotations
+            .variables()
+            .filter(|(v, of)| {
+                let v = program.variable(*v);
+                of.has(DART_JS) && v.class.is_none() && v.extension.is_none()
+            })
+            .map(|(v, _)| v)
+            .collect();
+        let js_interop_libs = annotations
+            .libraries()
+            .filter(|(_, of)| of.has(DART_JS))
+            .map(|(l, _)| l)
+            .collect();
         for (i, c) in self.program.classes.iter().enumerate() {
             if !self.follows_interop_rules(c.library) {
                 continue;
             }
             let Some(decl) = c.decl else { continue };
             let d = self.program.unit(decl.unit).ast.decl(decl.decl);
-            let mut info: Option<JsClass> = None;
-            for a in d.metadata.iter() {
-                if let Some(n) = self.ann_js(decl.unit, a) {
-                    info.get_or_insert_with(JsClass::default).name = n;
-                }
-            }
-            if let Some(info) = info.as_mut() {
-                info.anonymous = d.metadata.iter().any(|a| self.ann_is(a, "anonymous"));
-                info.static_interop = d.metadata.iter().any(|a| self.ann_is(a, "staticInterop"));
-                if info.name.is_none() && !info.static_interop && c.kind == ClassKind::Class {
-                    info.name = self.name(c.name).strip_prefix("JS$").map(str::to_owned);
-                }
+            let annotation = annotations.class(ClassId(i as u32));
+            let mut info = annotation.filter(|of| of.has(ANY_JS)).map(|of| JsClass {
+                name: js_name(of),
+                anonymous: of.has(ANONYMOUS),
+                static_interop: of.has(STATIC),
+            });
+            if let Some(info) = info.as_mut()
+                && info.name.is_none()
+                && !info.static_interop
+                && c.kind == ClassKind::Class
+            {
+                info.name = self.name(c.name).strip_prefix("JS$").map(str::to_owned);
             }
             // `dart:js_interop`/package:web: `extension type X._(JSObject _)`
             // with `external` members is interop with or without an `@JS()`
@@ -920,21 +818,6 @@ impl<'a> Ctx<'a> {
             self.dynamic_interop_names.contains(name)
         };
         declared.then(|| js::prop_access(js::legacy_name(name)))
-    }
-
-    /// The annotation `a` of `unit` is `dart:js_interop`'s `@JS` (`package:js`
-    /// re-exports the one of `dart:_js_annotations`).
-    fn ann_is_js_interop(&self, unit: UnitId, a: &ast::Annotation) -> bool {
-        let binding = match &a.name[..] {
-            [n] => self.program.lookup_in_unit(unit, n.sym),
-            [p, n] => self.program.lookup_prefixed_in_unit(unit, p.sym, n.sym),
-            _ => None,
-        };
-        matches!(
-            binding.and_then(|b| b.getter),
-            Some(Element::Class(c))
-                if self.program.library(self.program.class(c).library).uri == "dart:js_interop"
-        )
     }
 
     /// Annotation `@JSName('x')` (from `dart:_js_helper`): the JS name of the native member.

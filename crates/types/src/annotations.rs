@@ -904,8 +904,8 @@ pub(crate) fn extension_static_field(
 }
 
 /// The variable whose value is the annotation `m`, written in unit `u` on a
-/// declaration of the library or, with `class`, on a member of that class:
-/// `@x`, `@p.x`, `@C.x`, `@p.C.x` and the static `@x` of the class itself, where `C` may
+/// declaration of the library or, with `owner`, on a member of that class or extension:
+/// `@x`, `@p.x`, `@C.x`, `@p.C.x` and the static `@x` of the owner itself, where `C` may
 /// also be an extension or a `typedef` of a class. `None` when `m` calls a constructor or
 /// its name is not one of a variable.
 pub fn annotated_constant(
@@ -913,7 +913,7 @@ pub fn annotated_constant(
     outline: &crate::OutlineTypes,
     table: &crate::TypeTable,
     u: UnitId,
-    class: Option<dartforge_elements::model::ClassId>,
+    owner: Option<Element>,
     m: &ast::Annotation,
 ) -> Option<dartforge_elements::model::VariableId> {
     if m.arguments.is_some() {
@@ -944,16 +944,13 @@ pub fn annotated_constant(
             .lookup_prefixed_in_unit(u, prefix, name)
             .and_then(|b| b.getter)
     };
-    // The members of the class come before the names of the library.
+    // The members of the owner come before the names of the library.
     let member = |name: SymbolId| {
-        class.is_some_and(|c| {
-            let c = program.class(c);
-            c.static_members.contains_key(&name) || c.instance_members.contains_key(&name)
-        })
+        owner.is_some_and(|o| crate::js_annotations::has_member(program, o, Some(name)))
     };
     match &m.name[..] {
-        [x] => match class {
-            Some(c) if member(x.sym) => of_class(c, x.sym),
+        [x] => match owner {
+            Some(o) if member(x.sym) => static_of(o, x.sym),
             _ => variable(in_unit(x.sym)?),
         },
         [first, x] if !member(first.sym) => match in_unit(first.sym) {

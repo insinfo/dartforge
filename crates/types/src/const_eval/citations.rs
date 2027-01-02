@@ -12,6 +12,7 @@
 //! A constructor also has the default values that its `super.x` take from the
 //! constructors above ([`crate::super_parameters`]).
 
+use crate::js_annotations::Source;
 use crate::resolved::{BodyTypes, MemberRef, Resolved};
 use crate::super_parameters::{declaration, written_default};
 use dartforge_diagnostics::Span;
@@ -34,6 +35,12 @@ enum Cited {
     Class(ClassId),
     /// The default value of a parameter of a constructor, by its index.
     Default(FunctionElementId, usize),
+    /// The expressions of an annotation, by its place.
+    Annotation {
+        unit: UnitId,
+        start: usize,
+        end: usize,
+    },
 }
 
 /// The walk over the constants that some libraries cite, across libraries.
@@ -88,6 +95,19 @@ impl Citations {
         c
     }
 
+    /// Cites also what the annotations of interop `sources` are read from: the emission
+    /// of a library reads those of all the program.
+    pub fn annotations(&mut self, program: &Program, sources: &[Source]) {
+        for source in sources {
+            match *source {
+                Source::Constant(v) => self.variable(program, v),
+                Source::Written(unit, Span { start, end }) => {
+                    self.cite(program, Cited::Annotation { unit, start, end });
+                }
+            }
+        }
+    }
+
     /// The libraries of the constants still to be looked at, in the program's
     /// order. The walk goes on ([`Citations::follow`]) when the bodies of all of
     /// them are there; it is over when there is none.
@@ -114,6 +134,9 @@ impl Citations {
                     if let Some((u, span)) = default_span(program, f, i) {
                         spans.entry(u.0).or_default().push(span);
                     }
+                }
+                Cited::Annotation { unit, start, end } => {
+                    spans.entry(unit.0).or_default().push(Span { start, end });
                 }
             }
         }
@@ -326,6 +349,7 @@ fn library_of(program: &Program, cited: Cited) -> LibraryId {
         Cited::Variable(v) => program.variable(v).library,
         Cited::Class(k) => program.class(k).library,
         Cited::Default(f, _) => program.function(f).library,
+        Cited::Annotation { unit, .. } => program.unit(unit).library,
     }
 }
 
