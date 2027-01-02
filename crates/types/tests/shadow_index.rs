@@ -22,8 +22,18 @@ fn dart_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// On the stack of a compilation: the corpus has sources nested up to the limits of the
+/// parser, and the thread of a test may be too small for them in a debug build.
 #[test]
 fn index_answers_like_the_walk() {
+    let thread = std::thread::Builder::new().stack_size(1 << 30);
+    let check = thread.spawn(check_corpus).unwrap();
+    check
+        .join()
+        .unwrap_or_else(|p| std::panic::resume_unwind(p));
+}
+
+fn check_corpus() {
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
     let mut files = Vec::new();
     dart_files(&corpus, &mut files);

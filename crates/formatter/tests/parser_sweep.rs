@@ -82,9 +82,20 @@ fn sweep(root: &Path) -> io::Result<Sweep> {
     Ok(result)
 }
 
+/// On the stack that `dartforge format` and the editor give the formatter: the
+/// repository has sources nested up to the limits of the parser, and the thread of a
+/// test is too small for them in a debug build.
 #[test]
 #[ignore = "sweeps the repository and the installed SDK"]
 fn sweep_of_repository_and_sdk() {
+    let thread = std::thread::Builder::new().stack_size(1 << 30);
+    let sweep = thread.spawn(check_repository_and_sdk).unwrap();
+    sweep
+        .join()
+        .unwrap_or_else(|p| std::panic::resume_unwind(p));
+}
+
+fn check_repository_and_sdk() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let Sweep {
         accepted: ok,
