@@ -2659,6 +2659,12 @@ impl<'a> Ctx<'a> {
         })
     }
 
+    /// The field `name` that the extension `ext` declares.
+    pub fn extension_field(&self, ext: ExtensionId, name: SymbolId) -> Option<VariableId> {
+        let mut fields = self.program.extension(ext).fields.iter().copied();
+        fields.find(|&v| self.program.variable(v).name == name)
+    }
+
     pub fn declared_static(&self, c: ClassId, name: &str, setter: bool) -> Option<MemberKind> {
         let class = self.program.class(c);
         let key = if setter {

@@ -1,4 +1,4 @@
-//! Where the production profile keeps the static fields of a class.
+//! Where the production profile keeps the static fields of a class or extension.
 //!
 //! The DDC contract defines them on the class: `dart.defineLazy(L.C, {get x()
 //! {…}})`. A class is a function, and V8 turns a function whose accessor is
@@ -15,6 +15,9 @@
 //! property after the first read, and a field with a literal initializer
 //! becomes a JavaScript variable (`flatten.rs`).
 //!
+//! A static field of an extension is already on the library object, as
+//! `"E|x"`; here it is `E$x`.
+//!
 //! The name is an identifier, which the minifier shortens; a string key with a
 //! character that Dart names do not have would stay long. `C$x` may also be the
 //! name of a declaration of the library, or come from two fields (`x` of
@@ -22,10 +25,11 @@
 //! else has it. The names depend only on the declarations, so every round and
 //! every module of an emission writes the same ones.
 //!
-//! What stays on the class: a `late` field without an initializer (its
-//! accessors test a storage property), a field beside a setter that the program
-//! declares with its name (one property defines the pair) and an `external`
-//! field.
+//! What keeps the place it has in development: a `late` field without an
+//! initializer (its accessors test a storage property), a field of a class
+//! beside a setter that the program declares with its name (one property
+//! defines the pair; an extension's setter is a function of its own) and an
+//! `external` field.
 
 use crate::ctx::{Ctx, MemberKind};
 use dartforge_elements::model::{
@@ -68,25 +72,27 @@ impl StaticSlots {
             taken[class.library.0 as usize].insert(name);
         }
         let mut slots = StaticSlots::default();
+        let mut owners: HashMap<LibraryId, HashMap<String, Owner>> = HashMap::default();
+        let mut reserve = |library: LibraryId, of: &str, name: &str, owner: Owner| {
+            let mut slot = format!("{of}${name}");
+            while !taken[library.0 as usize].insert(slot.clone()) {
+                slot.push('$');
+            }
+            owners
+                .entry(library)
+                .or_default()
+                .insert(slot.clone(), owner);
+            slot
+        };
         let values = interner.lookup("values");
         for (i, class) in program.classes.iter().enumerate() {
             let class_name = interner.resolve(class.name);
-            let taken = &mut taken[class.library.0 as usize];
-            let owners = slots.owners.entry(class.library).or_default();
-            let mut reserve = |name: &str, owner: Owner| {
-                let mut slot = format!("{class_name}${name}");
-                while !taken.insert(slot.clone()) {
-                    slot.push('$');
-                }
-                owners.insert(slot.clone(), owner);
-                slot
-            };
             if class.kind == ClassKind::Enum
                 && let Some(&getter) = values.and_then(|v| class.static_members.get(&v))
                 && matches!(program.function(getter).node, FunctionRef::None)
                 && program.function(getter).variable.is_none()
             {
-                let slot = reserve("values", Owner::Values(getter));
+                let slot = reserve(class.library, class_name, "values", Owner::Values(getter));
                 slots.values.insert(getter, slot);
             }
             for &field in class.enum_constants.iter().chain(&class.fields) {
@@ -98,10 +104,33 @@ impl StaticSlots {
                 {
                     continue;
                 }
-                let slot = reserve(interner.resolve(variable.name), Owner::Field(field));
+                let name = interner.resolve(variable.name);
+                let slot = reserve(class.library, class_name, name, Owner::Field(field));
                 slots.fields.insert(field, slot);
             }
         }
+        // The unnamed extensions of each library, in order.
+        let mut unnamed: HashMap<LibraryId, usize> = HashMap::default();
+        for extension in &program.extensions {
+            let of = match extension.name {
+                Some(name) => interner.resolve(name).to_string(),
+                None => {
+                    let index = unnamed.entry(extension.library).or_default();
+                    *index += 1;
+                    format!("_extension${}", *index - 1)
+                }
+            };
+            for &field in &extension.fields {
+                let variable = program.variable(field);
+                if !variable.static_ || variable.external || written_first(program, field) {
+                    continue;
+                }
+                let name = interner.resolve(variable.name);
+                let slot = reserve(extension.library, &of, name, Owner::Field(field));
+                slots.fields.insert(field, slot);
+            }
+        }
+        slots.owners = owners;
         slots
     }
 
@@ -167,7 +196,7 @@ impl Ctx<'_> {
     /// this compiler does not emit (its lazy fields keep the getter), and for the
     /// members [`StaticSlots`] leaves there.
     pub fn static_slot(&self, c: ClassId, mk: MemberKind) -> Option<&str> {
-        if !self.production() || self.sdk.is_none() {
+        if !self.has_slots() {
             return None;
         }
         let slots = self.static_slots();
@@ -182,5 +211,17 @@ impl Ctx<'_> {
             MemberKind::Method(_) => None,
         };
         slot.map(String::as_str)
+    }
+
+    /// The same for the static field `v` of an extension.
+    pub fn extension_slot(&self, v: VariableId) -> Option<&str> {
+        if !self.has_slots() {
+            return None;
+        }
+        self.static_slots().fields.get(&v).map(String::as_str)
+    }
+
+    fn has_slots(&self) -> bool {
+        self.production() && self.sdk.is_some()
     }
 }

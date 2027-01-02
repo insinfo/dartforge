@@ -1143,7 +1143,8 @@ pub(crate) fn emit_library_rest_parts(
     } else {
         emit_top_variables(ctx, m, lib, &variables, body);
     }
-    // Extension statics: `L['Ext|name']`.
+    // Extension statics: `L['Ext|name']`, or `L.Ext$name`
+    // (`crate::static_slots`).
     if !ext_variables.is_empty() {
         let mut lazy: Vec<String> = Vec::new();
         for vid in ext_variables {
@@ -1193,32 +1194,28 @@ pub(crate) fn emit_library_rest_parts(
                 }
                 None => "return null;".to_string(),
             };
-            let mut entry = format!(
-                "get [{}]() {{\n{}\n}}",
-                js::string_literal(&key),
-                indent(&init)
-            );
-            if !v.final_ && !v.const_ {
-                entry.push_str(&format!(
-                    ",\nset [{}](value) {{}}",
-                    js::string_literal(&key)
-                ));
-            }
+            let key = ctx.extension_slot(vid).unwrap_or(&key);
             if markers {
                 body.push_raw(&format!("//@dartforge:v{}\n", vid.0));
-                crate::emit_line!(body, "dart.defineLazy({lvar}, {{");
-                body.push_raw(&indent(&entry));
-                body.push_raw("\n});\n");
-                body.push_raw("//@dartforge:r\n");
-                continue;
             }
-            lazy.push(entry);
+            if let Some(lit) = eager_literal(ctx, &init, key) {
+                body.line(&format!("{lvar}{} = {lit};", js::prop_access(key)));
+            } else {
+                let mut entry = format!("get {}() {{\n{}\n}}", js::prop_key(key), indent(&init));
+                if !v.final_ && !v.const_ {
+                    entry.push_str(&format!(",\nset {}(value) {{}}", js::prop_key(key)));
+                }
+                if markers {
+                    define_lazy(body, &lvar, &[entry]);
+                } else {
+                    lazy.push(entry);
+                }
+            }
+            if markers {
+                body.push_raw("//@dartforge:r\n");
+            }
         }
-        if !lazy.is_empty() {
-            crate::emit_line!(body, "dart.defineLazy({lvar}, {{");
-            body.push_raw(&indent(&lazy.join(",\n")));
-            body.push_raw("\n});\n");
-        }
+        define_lazy(body, &lvar, &lazy);
     }
 }
 

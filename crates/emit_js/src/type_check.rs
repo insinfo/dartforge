@@ -32,8 +32,7 @@ use crate::ctx::{Ctx, Member, MemberKind};
 use crate::expr::IdentTarget;
 use crate::ty::{Ty, TyParam};
 use dartforge_elements::model::{Element, UnitId};
-use dartforge_frontend::ast::{ExprId, ExprKind};
-use dartforge_intern::SymbolId;
+use dartforge_frontend::ast::ExprId;
 use dartforge_types::resolved::{MemberRef, Resolved};
 use dartforge_types::table::{Type, TypeId};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -332,11 +331,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if !c.borrow_mut().targets_seen.insert((self.unit.0, e.0)) {
             return;
         }
-        let name = match &self.expr(e).kind {
-            ExprKind::Identifier(n) => Some(n.sym),
-            _ => None,
-        };
-        let Some(emitter) = emitter_key(self.ctx, target, name) else {
+        let Some(emitter) = emitter_key(self.ctx, target) else {
             return;
         };
         c.borrow_mut().checked_targets += 1;
@@ -954,10 +949,10 @@ fn element_key(ctx: &Ctx, el: &Element) -> String {
     }
 }
 
-/// Key of the target the emitter resolved for identifier `name`; `None` for
+/// Key of the target the emitter resolved for an identifier; `None` for
 /// targets without a stable identity (member found by name on the extension's
 /// `$this`, extension applicable to `this`).
-fn emitter_key(ctx: &Ctx, target: &IdentTarget, name: Option<SymbolId>) -> Option<String> {
+fn emitter_key(ctx: &Ctx, target: &IdentTarget) -> Option<String> {
     let member = |mk: &MemberKind| match *mk {
         MemberKind::Method(f) | MemberKind::Getter(f) | MemberKind::Setter(f) => {
             element_key(ctx, &Element::Function(f))
@@ -975,18 +970,7 @@ fn emitter_key(ctx: &Ctx, target: &IdentTarget, name: Option<SymbolId>) -> Optio
             element_key(ctx, &Element::Function(*f))
         }
         IdentTarget::Unknown => "unknown".into(),
-        // Static field of the extension: the emitter keeps the extension; the
-        // field is the one with the same name.
-        IdentTarget::ExtField(x) => {
-            let name = name?;
-            let v = ctx
-                .program
-                .extension(*x)
-                .fields
-                .iter()
-                .find(|&&v| ctx.program.variable(v).name == name)?;
-            element_key(ctx, &Element::Variable(*v))
-        }
+        IdentTarget::ExtField(_, v) => element_key(ctx, &Element::Variable(*v)),
         IdentTarget::ExtThisMember(_) | IdentTarget::ThisExt => return None,
     })
 }

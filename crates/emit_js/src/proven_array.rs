@@ -132,11 +132,13 @@ pub(crate) fn list_element(ctx: &Ctx, ty: &Ty) -> Option<Ty> {
     }
 }
 
-/// A final, non-`late` variable of user code whose initializer is a fresh
-/// list literal: the element type.
+/// A final variable of user code, not a `late` instance field, whose
+/// initializer is a fresh list literal: the element type.
 fn literal_list_variable(ctx: &Ctx, vid: VariableId) -> Option<Ty> {
     let v = ctx.program.variable(vid);
-    if !v.final_ || v.late || v.const_ || v.external || ctx.libs[v.library.0 as usize].is_sdk {
+    let late_instance = v.late && v.class.is_some() && !v.static_;
+    if !v.final_ || late_instance || v.const_ || v.external || ctx.libs[v.library.0 as usize].is_sdk
+    {
         return None;
     }
     let (unit, list, index) = declaration(ctx, vid)?;
@@ -469,6 +471,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     | IdentTarget::Static(_, MemberKind::Field(v)) => {
                         literal_list_variable(self.ctx, v)
                     }
+                    IdentTarget::ExtField(_, v) => literal_list_variable(self.ctx, v),
                     IdentTarget::ThisMember(m) => match m.kind {
                         MemberKind::Getter(f)
                             if self.ctx.program.function(f).variable.is_none() =>
@@ -507,7 +510,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             }
                         },
                     },
-                    // `prefix.x`
+                    // `prefix.x`, and `E.x` with the field of an extension
                     Resolved::Element(dartforge_elements::model::Element::Variable(v))
                         if self.ctx.program.variable(*v).class.is_none() =>
                     {

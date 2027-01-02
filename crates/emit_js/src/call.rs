@@ -260,20 +260,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             .unwrap_or((Js::prim("null"), Ty::Dynamic));
                         (js, ty, vec![])
                     }
-                    IdentTarget::ExtField(ext) => {
-                        let e = self.ctx.program.extension(ext);
-                        let lib_var = self.lib_var(e.library);
-                        let ext_name = self.extension_js_name(ext);
-                        let ty = e
-                            .fields
-                            .iter()
-                            .find(|v| self.ctx.program.variable(**v).name == id.sym)
-                            .map(|v| self.ctx.var_ty(*v))
-                            .unwrap_or(Ty::Dynamic);
-                        let f = Js::prim(format!(
-                            "{lib_var}[{}]",
-                            js::string_literal(&format!("{ext_name}|{n}"))
-                        ));
+                    IdentTarget::ExtField(ext, v) => {
+                        let ty = self.ctx.var_ty(v);
+                        let f = Js::prim(self.extension_field_ref(ext, v));
                         let (r, rt) = self.emit_fn_value_call(&f, &ty, arguments, expected);
                         (r, rt, vec![])
                     }

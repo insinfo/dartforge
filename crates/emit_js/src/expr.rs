@@ -9,7 +9,7 @@ use crate::js::{
 };
 use crate::ty::Ty;
 use dartforge_elements::model::{
-    ClassId, ClassKind, Element, ExtensionId, FunctionKind, LibraryId,
+    ClassId, ClassKind, Element, ExtensionId, FunctionKind, LibraryId, VariableId,
 };
 use dartforge_frontend::ast::{
     self, AssignOp, BinaryOp, CollectionElement, ExprId, ExprKind, UnaryOp,
@@ -61,7 +61,7 @@ pub enum IdentTarget {
         dartforge_elements::model::FunctionElementId,
     ),
     /// Static field of the extension itself.
-    ExtField(dartforge_elements::model::ExtensionId),
+    ExtField(dartforge_elements::model::ExtensionId, VariableId),
     Unknown,
 }
 
@@ -91,11 +91,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             if let Some(fid) = member(&e.static_members) {
                 return IdentTarget::ExtStatic(ext, fid);
             }
-            if e.fields
-                .iter()
-                .any(|v| self.ctx.program.variable(*v).name == sym)
-            {
-                return IdentTarget::ExtField(ext);
+            if let Some(v) = self.ctx.extension_field(ext, sym) {
+                return IdentTarget::ExtField(ext, v);
             }
         }
         if let Some(t) = self.extension_this.clone() {
@@ -340,7 +337,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 // emitter accesses it through the extension.
                 Element::Variable(v) if p.variable(v).extension.is_some() => {
                     let x = p.variable(v).extension?;
-                    (self.current_extension == Some(x)).then_some(IdentTarget::ExtField(x))
+                    (self.current_extension == Some(x)).then_some(IdentTarget::ExtField(x, v))
                 }
                 Element::Variable(v) if p.variable(v).class.is_some() => None,
                 Element::Function(f)
@@ -3654,24 +3651,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.choose_extension(Some(e), &n);
                 self.emit_member_get(&Js::prim("this"), &t, &n, None)
             }
-            IdentTarget::ExtField(ext) => {
-                let e = self.ctx.program.extension(ext);
-                let ext_name = self.extension_js_name(ext);
-                let lib_var = self.lib_var(e.library);
-                let ty = e
-                    .fields
-                    .iter()
-                    .find(|v| self.ctx.program.variable(**v).name == sym)
-                    .map(|v| self.ctx.var_ty(*v))
-                    .unwrap_or(Ty::Dynamic);
-                (
-                    Js::prim(format!(
-                        "{lib_var}[{}]",
-                        js::string_literal(&format!("{ext_name}|{n}"))
-                    )),
-                    ty,
-                )
-            }
+            IdentTarget::ExtField(ext, v) => (
+                Js::prim(self.extension_field_ref(ext, v)),
+                self.ctx.var_ty(v),
+            ),
             IdentTarget::ExtStatic(ext, fid) => {
                 let e = self.ctx.program.extension(ext);
                 let ext_name = self.extension_js_name(ext);
@@ -4357,6 +4340,27 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                 }
                 format!("_extension#{idx}")
+            }
+        }
+    }
+
+    /// The static field `v` of the extension `ext`, on its library object.
+    pub(crate) fn extension_field_ref(
+        &self,
+        ext: dartforge_elements::model::ExtensionId,
+        v: VariableId,
+    ) -> String {
+        let variable = self.ctx.program.variable(v);
+        let library = self.lib_var(variable.library);
+        match self.ctx.extension_slot(v) {
+            Some(slot) => format!("{library}.{slot}"),
+            None => {
+                let key = format!(
+                    "{}|{}",
+                    self.extension_js_name(ext),
+                    self.name(variable.name)
+                );
+                format!("{library}[{}]", js::string_literal(&key))
             }
         }
     }
@@ -5475,16 +5479,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let sym = self.ctx.sym(name)?;
         let ext_name = self.extension_js_name(ext);
         let lib_var = self.lib_var(e.library);
-        if let Some(&vid) = e
-            .fields
-            .iter()
-            .find(|v| self.ctx.program.variable(**v).name == sym)
-        {
+        if let Some(vid) = self.ctx.extension_field(ext, sym) {
             return Some((
-                Js::prim(format!(
-                    "{lib_var}[{}]",
-                    js::string_literal(&format!("{ext_name}|{name}"))
-                )),
+                Js::prim(self.extension_field_ref(ext, vid)),
                 self.ctx.var_ty(vid),
             ));
         }
@@ -7392,7 +7389,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         }
                         (Js::prim("null"), Ty::Dynamic)
                     }
-                    IdentTarget::ExtField(ext) => {
+                    IdentTarget::ExtField(ext, field) => {
                         let e = self.ctx.program.extension(ext);
                         let lib_var = self.lib_var(e.library);
                         let ext_name = self.extension_js_name(ext);
@@ -7407,15 +7404,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                 vty.clone(),
                             );
                         }
+                        let target = self.extension_field_ref(ext, field);
                         (
-                            Js::new(
-                                format!(
-                                    "{lib_var}[{}] = {}",
-                                    js::string_literal(&format!("{ext_name}|{name}")),
-                                    v.at(P_ASSIGN)
-                                ),
-                                P_ASSIGN,
-                            ),
+                            Js::new(format!("{target} = {}", v.at(P_ASSIGN)), P_ASSIGN),
                             vty.clone(),
                         )
                     }
@@ -7566,21 +7557,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     let lib_var = self.lib_var(e.library);
                     let ext_name = self.extension_js_name(ext);
                     let setter = crate::module::extension_setter(self.ctx, ext, &n);
-                    if let Some(&vid) = e
-                        .fields
-                        .iter()
-                        .find(|v| self.ctx.program.variable(**v).name == name.sym)
+                    if let Some(vid) = self
+                        .ctx
+                        .extension_field(ext, name.sym)
                         .filter(|_| setter.is_none())
                     {
+                        let target = self.extension_field_ref(ext, vid);
                         return (
-                            Js::new(
-                                format!(
-                                    "{lib_var}[{}] = {}",
-                                    js::string_literal(&format!("{ext_name}|{n}")),
-                                    v.at(P_ASSIGN)
-                                ),
-                                P_ASSIGN,
-                            ),
+                            Js::new(format!("{target} = {}", v.at(P_ASSIGN)), P_ASSIGN),
                             self.ctx.var_ty(vid),
                         );
                     }

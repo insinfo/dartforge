@@ -1190,8 +1190,8 @@ impl Generator<'_, '_, '_> {
         if v.external || ctx.is_js_var(f) || v.class.is_some_and(|c| ctx.is_js_class(c)) {
             return refuse("ssa: static of JavaScript");
         }
-        if v.extension.is_some() {
-            return refuse("ssa: static of an extension");
+        if let Some(extension) = v.extension {
+            return Ok(self.e.extension_field_ref(extension, f));
         }
         Ok(match v.class {
             Some(c) => self
