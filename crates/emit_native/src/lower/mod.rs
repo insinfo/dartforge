@@ -46,6 +46,7 @@ mod primitive_clamp;
 pub mod primitive_const;
 mod primitive_multiply;
 pub mod records;
+mod reload_objects;
 pub mod reload_variables;
 pub mod rti;
 pub mod runtime_errors;
@@ -1465,6 +1466,7 @@ fn lower_globals_and_rest(ctx: &Context, mut module: Module) -> Module {
         sdk_source::lower_global_or_reject(ctx, &mut module, vid, unit, repr);
     }
     reload_variables::lower(ctx, &mut module);
+    reload_objects::lower(ctx, &mut module);
 
     keep_first_definitions(&mut module);
 

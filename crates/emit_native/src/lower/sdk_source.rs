@@ -84,7 +84,7 @@ pub fn closed_member(ctx: &Context, cid: ClassId, name_str: &str) -> bool {
     let class = &ctx.program.classes[cid.0 as usize];
     if !ctx.program.library(class.library).is_sdk {
         // Program class: the program knows all its subtypes, except those that
-        // left it in a reload.
+        // left it in a reload or that an edit may bring.
         return !ctx.has_strangers(cid);
     }
     name_str.starts_with('_') || closed_class(ctx, cid) || class_closed_by_modifier(ctx, cid)
@@ -441,8 +441,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return None;
         }
         // A record with named fields is a shape of the program, not a class:
-        // `Record`'s members are not closed in the SDK when shapes exist.
-        let open_record = !self.ctx.record_shapes.is_empty()
+        // `Record`'s members are not closed in the SDK when shapes exist, or when an edit
+        // may bring the first one.
+        let open_record = (self.ctx.open_text || !self.ctx.record_shapes.is_empty())
             && [
                 self.ctx.sdk_class("core", "Record"),
                 self.ctx.sdk_class("core", "_Record"),
@@ -1839,7 +1840,7 @@ pub enum Implementation {
     /// A concrete class without the member (it implements the interface
     /// only): the call goes to its `noSuchMethod` — a forwarder or the
     /// `NoSuchMethodError`. No single function stands for every receiver. Also
-    /// what an object of a class that left the program in a reload runs
+    /// what an object of a class that this text does not know runs, in a reload
     /// (`Context::has_strangers`).
     NoSuchMethod,
 }
@@ -2964,7 +2965,7 @@ pub fn lower_field_adapters(ctx: &Context, module: &mut Module, vid: VariableId)
 }
 
 /// The unit that declares the class (where its adapters are lowered).
-fn unit_of(ctx: &Context, cid: ClassId) -> Option<dartforge_elements::model::UnitId> {
+pub(super) fn unit_of(ctx: &Context, cid: ClassId) -> Option<dartforge_elements::model::UnitId> {
     let c = &ctx.program.classes[cid.0 as usize];
     c.decl
         .map(|d| d.unit)

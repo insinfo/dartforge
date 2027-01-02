@@ -868,6 +868,48 @@ fn cli_old_code_calls_a_void_function_that_gives_a_value_now() {
     );
 }
 
+/// Code of an earlier version over objects of the classes of the new one: what runs is
+/// the member of the object, and not one that the program had when the code was written.
+#[test]
+fn cli_old_code_uses_the_members_of_the_new_classes() {
+    check_live_versions(
+        "dispatch",
+        &[
+            "v1 18 10",
+            "v2 [method 20/101 1, interface 20/101 1, getter 20/101 1, setter 3/160 3, \
+             read 101/101 3, write 4/108 4, index 20/101 1, default 20/101 1, call 20/101 1, \
+             this 20/101 1, tear-off 20/101 1, chain 20/101 1, is true/101 true, as 20/101 1, \
+             switch A 20/101 B, dynamic 20/101 1, cascade 220/220 6, null 20/101 1]",
+        ],
+    );
+}
+
+/// Code of an earlier version makes an object of the class as the program has it now,
+/// with the fields that the edit brought.
+#[test]
+fn cli_old_code_makes_objects_of_the_new_classes() {
+    check_live_versions(
+        "shape",
+        &[
+            "v1 15",
+            "v2 [create Instance of 'A', create C C 1 22 three, create G G<int> 3 [3], \
+             create with mixin D 6 8 three, tear-off C C 1 22 three, mixin super 7 1, \
+             mixin field 6 6, mixin write 50 50, record false false, \
+             record text (1, x: 2) true, list 2, iterable 9, compare 9, same mixin super 1, \
+             same mixin field 5]",
+        ],
+    );
+    // For a constructor that left, or takes another parameter, there is no object to make.
+    check_live_versions(
+        "constructors",
+        &[
+            "v1 4 [More 1, Same 1, Arity 1, Abstract 1]",
+            "v2 Abstract y 1 [NoSuchMethodError, NoSuchMethodError, NoSuchMethodError, \
+             Abstract y 1]",
+        ],
+    );
+}
+
 /// An exhaustive `switch` with an object of a class, or a value of an enum, that left
 /// the program: it goes on where that is sound, and throws where the code after it counts
 /// on one of the cases.

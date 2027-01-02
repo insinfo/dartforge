@@ -2505,8 +2505,43 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             return self.call_direct(fid, None, args);
         }
+        if let Some(symbol) = super::reload_objects::maker(self.ctx, cid) {
+            let rti = if generic {
+                explicit_rti.or_else(|| ty.map(|t| self.type_rti(t)))
+            } else {
+                None
+            };
+            let rti = rti.unwrap_or(Operand::Constant(Constant::Int(0)));
+            let constructor = super::reload_objects::constructor_key(self, fid);
+            let obj = self.emit_call_with_check(
+                Instruction::CallStatic {
+                    symbol,
+                    args: vec![rti, constructor],
+                    ret_ty: Type::Ref,
+                },
+                Type::Ref,
+            );
+            if !self.is_terminated() {
+                self.call_direct(fid, Some(obj.clone()), args);
+            }
+            return obj;
+        }
+        let obj = self.new_object(cid);
+        // RTI: the instance of a generic class keeps the type (`C<T…>`).
+        if generic && let Some(r) = explicit_rti.or_else(|| ty.map(|t| self.type_rti(t))) {
+            self.define_rti(obj.clone(), r);
+        }
+        if concrete.is_some() {
+            self.initialize_application_mixins(obj.clone(), cid, cid_ctor);
+        }
+        self.call_direct(fid, Some(obj.clone()), args);
+        obj
+    }
+
+    /// An object of the class `cid`, with its fields not written yet.
+    pub(super) fn new_object(&mut self, cid: ClassId) -> Operand {
         let fields = layout(self.ctx, cid).len() + super::enums::layout_base(self.ctx, cid);
-        let obj = self.emit(
+        self.emit(
             Instruction::CallRuntime {
                 name: "dartforge_object_new".to_string(),
                 args: vec![
@@ -2521,22 +2556,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 ret_ty: Type::Ref,
             },
             Type::Ref,
-        );
-        // RTI: the instance of a generic class keeps the type (`C<T…>`).
-        if generic && let Some(r) = explicit_rti.or_else(|| ty.map(|t| self.type_rti(t))) {
-            self.define_rti(obj.clone(), r);
-        }
-        if concrete.is_some() {
-            self.initialize_application_mixins(obj.clone(), cid, cid_ctor);
-        }
-        self.call_direct(fid, Some(obj.clone()), args);
-        obj
+        )
     }
 
     /// The forwarding constructors of the mixin applications from `of` to
     /// `until` (exclusive): each one initializes the fields of its mixins, from the
     /// last to the first, before the superclass constructor.
-    fn initialize_application_mixins(&mut self, obj: Operand, of: ClassId, until: ClassId) {
+    pub(super) fn initialize_application_mixins(
+        &mut self,
+        obj: Operand,
+        of: ClassId,
+        until: ClassId,
+    ) {
         let saved = self.this_param.replace(obj);
         let saved_finalizable = self.finalizable_this;
         self.finalizable_this = self.ctx.classify_finalizable_class(of);

@@ -112,7 +112,8 @@ pub struct Context<'a> {
     /// The program of a session that gets edits, which is reloadable too. Code that
     /// lives through an edit calls the functions that the program has then, so it has no
     /// copy of a function of the program and keeps no fact about one
-    /// (`lower::mark_replaceable`).
+    /// (`lower::mark_replaceable`), nor about the classes ([`Self::has_strangers`],
+    /// `lower/reload_objects.rs`).
     pub open_text: bool,
     /// Per library: the body of its functions is compiled (the program's;
     /// with [`Context::with_source_sdk`], also those of the source SDK).
@@ -680,7 +681,17 @@ impl<'a> Context<'a> {
     /// of it that this program knows: its class left the program in a reload, or is not
     /// a subtype of `cid` any more. Such a class is not closed: what an object of it
     /// runs is in the method table of the object.
+    ///
+    /// In a session that gets edits no class of the program is closed: the next text may
+    /// give it a subclass, or another member to a subclass that it has, and the code of
+    /// this one goes on running.
     pub fn has_strangers(&self, cid: dartforge_elements::model::ClassId) -> bool {
+        if self.open_text
+            && !self.program.library(self.program.class(cid).library).is_sdk
+            && !self.is_extension_type(cid)
+        {
+            return true;
+        }
         !self.former_supertypes.is_empty()
             && self
                 .class_id_of(cid)
@@ -689,7 +700,7 @@ impl<'a> Context<'a> {
 
     /// Some class of the session has strangers ([`Self::has_strangers`]).
     pub fn any_strangers(&self) -> bool {
-        !self.former_supertypes.is_empty()
+        self.open_text || !self.former_supertypes.is_empty()
     }
 
     /// The program classes whose `(library, class)` has in `ids` one of the ids `made`.
