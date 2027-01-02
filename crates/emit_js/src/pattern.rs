@@ -395,7 +395,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// The member `name` of the non-null primitive type `t` is declared by
     /// the type itself, not added by an extension (`String < String`).
-    fn primitive_member(&self, t: &Ty, name: &str) -> bool {
+    pub(crate) fn primitive_member(&self, t: &Ty, name: &str) -> bool {
         !t.is_nullable()
             && self.ctx.is_js_primitive(t)
             && self.ctx.lookup_member(t, name, false, self.lib).is_some()
@@ -441,7 +441,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     }
 
     /// A number, string (without interpolation), `true`, `false` or `null`.
-    fn literal(&self, e: ast::ExprId) -> bool {
+    pub(crate) fn literal(&self, e: ast::ExprId) -> bool {
         match &self.expr(e).kind {
             ast::ExprKind::Int(_)
             | ast::ExprKind::Double(_)

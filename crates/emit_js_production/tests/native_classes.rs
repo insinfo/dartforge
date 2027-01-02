@@ -164,6 +164,11 @@ fn only_dom_and_interop_programs_need_lookup_by_tag() {
             let text = std::fs::read_to_string(&artifact).unwrap();
             assert_eq!(text.contains("HTML"), with, "{name} {level}");
             assert_eq!(text.contains("WeakSet"), name != "plain", "{name} {level}");
+            if (with, level) == (false, "-O1") {
+                for helper in ["adoptRead", "adoptNative"] {
+                    assert!(!text.contains(helper), "{name} {helper}");
+                }
+            }
         }
     }
 }
@@ -361,6 +366,81 @@ fn a_list_of_another_window_is_a_list_however_it_comes() {
                 expected,
                 "{level} ssa={ssa}"
             );
+        }
+    }
+}
+
+/// An object of another window, or of a class that is no global, has the members of Dart
+/// at its first use, and a list of the browser is read directly, with each operand
+/// evaluated once. Nothing is put in `window`.
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn an_object_of_the_browser_has_its_class_at_its_use() {
+    let programs = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
+    let source = programs.join("foreign_page.dart");
+    let prelude = programs.join("foreign_page.cjs");
+    let directory = Scratch::new("JS240");
+    let reference = directory.0.join("reference.js");
+    let output = Command::new("dart")
+        .args(["compile", "js", "-O1", "--no-source-maps"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&reference)
+        .output()
+        .unwrap();
+    successful(output, "dart2js");
+    let expected = node(&prelude, &reference, "dart2js");
+    assert!(expected.contains("canvas: 5\n"), "{expected}");
+    for level in ["-O1", "-O2", "-O3", "-O4"] {
+        for ssa in ["0", "1"] {
+            let artifact = directory.0.join(format!("ours{level}{ssa}.js"));
+            compile(&source, &artifact, level, ssa);
+            let what = format!("{level} ssa={ssa}");
+            let answer = node(&prelude, &artifact, &what);
+            // The loop of the SSA is the iterator of `ListMixin`, which notices a change
+            // of the length in another place.
+            let same = |l: &&str| {
+                !(level == "-O4" && l.starts_with("range ")
+                    || ssa == "1" && l.starts_with("changed "))
+            };
+            let answer: Vec<&str> = answer.lines().filter(same).collect();
+            let expected: Vec<&str> = expected.lines().filter(same).collect();
+            assert_eq!(answer, expected, "{what}");
+            let text = std::fs::read_to_string(&artifact).unwrap();
+            assert!(!text.contains("webkitSpeechRecognitionError"), "{what}");
+            // The forms are really there (-O1 is not minified).
+            if (level, ssa) == ("-O1", "0") {
+                for form in [
+                    "childNodes)), t$",
+                    "childNodes)).length",
+                    "] : null) ?? ",
+                    ".getAttribute(\"a\")",
+                    " ?? dart.adoptRead(",
+                ] {
+                    assert!(text.contains(form), "{what} lacks {form:?}");
+                }
+                // The length is read or compared at each step only where the body may
+                // write, and only there is an index of the counter compared with it.
+                let between = |from: &str, to: &str| {
+                    let (_, rest) = text.split_once(from).unwrap();
+                    rest.split_once(to).unwrap().0
+                };
+                let compares = "throwConcurrentModificationError";
+                let (reads, writes) = (between("only reads", "a name hidden"), "\"writes\"");
+                assert!(!reads.contains(compares), "{what}");
+                assert!(!reads.contains(" ?? "), "{what}: {reads}");
+                let each_step = |text: &str| {
+                    let mut loops = text.lines().filter(|l| l.contains("for ("));
+                    loops.any(|l| l.split(';').nth(1).is_some_and(|c| c.contains(".length")))
+                };
+                assert!(!each_step(reads), "{what}: {reads}");
+                let hidden = between("a name hidden", writes);
+                assert!(each_step(hidden), "{what}: {hidden}");
+                assert!(
+                    between(writes, "index with an effect").contains(compares),
+                    "{what}"
+                );
+            }
         }
     }
 }

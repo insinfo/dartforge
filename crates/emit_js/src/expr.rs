@@ -3133,7 +3133,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     self.pop_scope();
                     return;
                 }
-                let source = self.open_array_walk(*iterable, &ijs, &ity);
+                let source = self.open_array_walk(*iterable, &ijs, &ity, false);
                 match target {
                     ast::ForInTarget::Declared { name, ty, .. } if source.is_some() => {
                         let t = ty.map(|t| self.resolve_type(t)).unwrap_or(et.clone());
@@ -4215,7 +4215,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         {
             return None;
         }
-        self.indexable_receiver(recv_ty)?;
+        if self.indexable_receiver(recv_ty).is_none() && !self.host_list_receiver(recv_ty) {
+            return None;
+        }
         let length = format!("{}.length", recv.at(P_PRIMARY));
         Some(match name {
             "length" => (Js::prim(length), self.ctx.t_int()),
@@ -4337,8 +4339,20 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             );
         };
         let ty = self.ctx.member_ty(&m);
+        // A native getter, by its name in JavaScript.
+        if matches!(m.kind, MemberKind::Getter(_))
+            && recv.code != "super"
+            && let Some((f, js)) = self.ctx.host_member(recv_ty, name, false, self.lib)
+        {
+            let read = format!("{}{}", recv.at(P_PRIMARY), js::prop_access(&js));
+            return (
+                Js::prim(crate::own_sdk::native_value(self.ctx, f, read)),
+                ty,
+            );
+        }
         let access = self.member_access(recv_ty, name, false);
-        let js = format!("{}{access}", recv.at(P_PRIMARY));
+        let host = self.native_receiver(recv, recv_ty, name, false);
+        let js = format!("{}{access}", host.at(P_PRIMARY));
         if self.ctx.is_js_member_kind(&m.kind) {
             // Interop: direct property; `tearoffInterop` for methods.
             return match m.kind {
@@ -4375,7 +4389,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         ty,
                     );
                 }
-                (Js::prim(format!("dart.bind({}, {key})", recv.code)), ty)
+                (Js::prim(format!("dart.bind({}, {key})", host.code)), ty)
             }
             _ => {
                 if let Some(r) = self.inline_getter(recv, recv_ty, &m, &ty) {
@@ -4387,7 +4401,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 if let Some(r) = self.late_field_read(recv, recv_ty, &m, &js) {
                     return (r, ty);
                 }
-                (Js::prim(js), ty)
+                (self.native_read(recv, recv_ty, name, &access), ty)
             }
         }
     }
@@ -5030,11 +5044,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     (tjs, tty)
                 };
                 self.choose_extension(Some(e), &n);
-                // A proven array (`crate::proven_array`): the native length.
+                // A proven array or a list of the browser (`crate::proven_array`): the
+                // native length.
                 if matches!(n.as_str(), "length" | "isEmpty" | "isNotEmpty")
                     && self.forced_ext.is_none()
-                    && let Some(array) = self.proven_array(*target)
-                    && let Some((js, ty)) = self.native_length_get(&recv, &array, &n)
+                    && let Some((js, ty)) =
+                        self.native_length_get(&recv, &self.array_view(*target, &recv_ty), &n)
                 {
                     let ty = if *null_aware {
                         ty.with_nullable(true)
@@ -6547,38 +6562,50 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     return self.js_index_get(recv, idx, &m.kind, ty);
                 }
                 // Trusted index bounds (`-O4`, `dart2js:index-bounds:trust`)
-                // on a receiver the world proves an indexable primitive: the
-                // JavaScript element, without the range check.
-                if !self.checks.index_bounds
-                    && let Ty::Iface {
-                        class,
-                        nullable: false,
-                        ..
-                    } = recv_ty
-                    && self
-                        .ctx
-                        .filter
-                        .is_some_and(|f| f.indexable_primitive(*class))
-                {
-                    return (
-                        Js::prim(format!("{}[{}]", recv.at(P_PRIMARY), idx.code)),
-                        ty,
-                    );
+                // on a receiver the world proves an indexable primitive, or a list
+                // of the browser: the JavaScript element, without the range check.
+                let host_list = self.host_list_receiver(recv_ty);
+                let direct = host_list || self.indexable_receiver(recv_ty).is_some();
+                // The `[]` of the library gives a rectangle its class too.
+                let adopt = host_list && self.ctx.adopts_result(&ty);
+                let element = |x: String| {
+                    Js::prim(if adopt {
+                        format!("dart.adoptNative({x})")
+                    } else {
+                        x
+                    })
+                };
+                // In range by the condition of the loop ([`Self::page_walk`]).
+                let walked = host_list
+                    && node.is_some_and(|n| match self.expr(n).kind {
+                        ExprKind::Index { target, index, .. } => {
+                            self.page_walks.iter().any(|&(list, i)| {
+                                self.counter_name(target, list) && self.counter_name(index, i)
+                            })
+                        }
+                        _ => false,
+                    });
+                if (!self.checks.index_bounds || walked) && direct {
+                    let read = element(format!("{}[{}]", recv.at(P_PRIMARY), idx.code));
+                    return (read, ty);
                 }
                 let access = self.member_access(recv_ty, "[]", false);
+                // A class of the browser with `[]` that is no list (`DataTransferItemList`).
+                let recv = &self.native_receiver(recv, recv_ty, "[]", false);
                 // Checked bounds (`-O1` to `-O3`) on the same receivers, with a
-                // receiver and an index without calls: the JavaScript
-                // element, and the checked `[]` only when that is `undefined`
-                // or `null` — out of range, where it throws the `RangeError`,
-                // or a `null` element, which it returns again
+                // receiver and an index without calls, or a list of the browser: the
+                // JavaScript element, and the checked `[]` only when that is
+                // `undefined` or `null` — out of range, where it throws the
+                // `RangeError`, or a `null` element, which it returns again
                 // (`DARTFORGE_JSPROD_CHECKED_READS=0` keeps the call). Both are
                 // used twice, so what reads a property, maybe a getter, goes
-                // through a temporary.
+                // through a temporary, and so does the call that often gives a
+                // list of the browser.
+                let pure = is_pure_operand(&recv.code) && is_pure_operand(&idx.code);
                 if self.checks.index_bounds
-                    && self.indexable_receiver(recv_ty).is_some()
+                    && direct
                     && recv.code != "super"
-                    && is_pure_operand(&recv.code)
-                    && is_pure_operand(&idx.code)
+                    && (pure || host_list)
                     && dartforge_elements::env_switch!("DARTFORGE_JSPROD_CHECKED_READS")
                         .is_none_or(|v| v != "0")
                 {
@@ -6600,17 +6627,37 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         let t = self.temp();
                         (format!("{t} = {}", idx.at(P_ASSIGN)), t)
                     };
-                    // The older form of `??` reads the element twice.
-                    return if self.ctx.legacy_browsers() {
-                        (
-                            Js::prim(format!(
-                                "({r0}[{i0}] == null ? {r}{access}({i}) : {r}[{i}])"
-                            )),
-                            ty,
+                    // `-1` and `4294967295` may be names of elements of an `HTMLCollection`.
+                    // No list is longer than what the mask keeps.
+                    let index = |i: &str| i.parse().is_ok_and(|n: i32| n >= 0);
+                    let first = if host_list && !index(&i) {
+                        let group = |x: &str| {
+                            if js::is_js_ident(x) {
+                                x.to_string()
+                            } else {
+                                format!("({x})")
+                            }
+                        };
+                        let kept = if fixed {
+                            String::new()
+                        } else {
+                            format!("{r} = {}, ", recv.at(P_ASSIGN))
+                        };
+                        format!(
+                            "({kept}({} & 2147483647) === {} ? {r}[{i}] : null)",
+                            group(&i0),
+                            group(&i)
                         )
                     } else {
-                        (Js::prim(format!("({r0}[{i0}] ?? {r}{access}({i}))")), ty)
+                        format!("{r0}[{i0}]")
                     };
+                    // The older form of `??` reads the element twice.
+                    let read = if self.ctx.legacy_browsers() {
+                        format!("({first} == null ? {r}{access}({i}) : {r}[{i}])")
+                    } else {
+                        format!("({first} ?? {r}{access}({i}))")
+                    };
+                    return (element(read), ty);
                 }
                 (
                     Js::prim(self.operator_call(
@@ -7913,8 +7960,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             return (js, Ty::Dynamic);
                         }
                         let access = self.member_access(&t, &name, true);
+                        let recv = self.native_receiver(&Js::prim("$this"), &t, &name, true);
                         (
-                            Js::new(format!("$this{access} = {}", v.at(P_ASSIGN)), P_ASSIGN),
+                            Js::new(
+                                format!("{}{access} = {}", recv.at(P_PRIMARY), v.at(P_ASSIGN)),
+                                P_ASSIGN,
+                            ),
                             Ty::Dynamic,
                         )
                     }
@@ -8083,6 +8134,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     js
                 } else {
                     let access = self.member_access(&recv_ty, &n, true);
+                    let recv_js = self.native_receiver(&recv_js, &recv_ty, &n, true);
                     let interop = setter.is_some_and(|m| self.ctx.is_js_member_kind(&m.kind));
                     let v = if interop {
                         self.assert_interop(v.clone(), vty)
@@ -8639,7 +8691,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             return js;
         }
         let access = self.member_access(recv_ty, name, true);
-        Js::new(format!("{recv}{access} = {}", v.at(P_ASSIGN)), P_ASSIGN)
+        let recv = self.native_receiver(&this, recv_ty, name, true);
+        Js::new(
+            format!("{}{access} = {}", recv.at(P_PRIMARY), v.at(P_ASSIGN)),
+            P_ASSIGN,
+        )
     }
 
     /// The write of `recv[index] op= v` through the operator of the object, or

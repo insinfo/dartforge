@@ -12,11 +12,11 @@ use dartforge_intern::SymbolId;
 use rustc_hash::FxHashSet as HashSet;
 
 impl FnEmitter<'_, '_> {
-    fn counter_name(&self, expression: ExprId, name: SymbolId) -> bool {
+    pub(crate) fn counter_name(&self, expression: ExprId, name: SymbolId) -> bool {
         matches!(self.expr(expression).kind, ExprKind::Identifier(n) if n.sym == name)
     }
 
-    fn counter_decimal(&self, expression: ExprId, expected: Option<u32>) -> bool {
+    pub(crate) fn counter_decimal(&self, expression: ExprId, expected: Option<u32>) -> bool {
         let ExprKind::Int(span) = self.expr(expression).kind else {
             return false;
         };

@@ -96,9 +96,18 @@ pub struct Facts {
     /// members accessed through `dartx`.
     pub ext_set: HashSet<ClassId>,
     pub native_set: HashSet<ClassId>,
+    /// The types of Dart that an object of JavaScript can have: those of an array,
+    /// of typed data and of an object of the browser that is a list, a map or a
+    /// rectangle. At their use nothing says that the object is not one of Dart.
+    pub native_interfaces: HashSet<ClassId>,
     /// An object of another window or a `Proxy` can come
     /// ([`Program::needs_native_dispatch`]), and the library has the patches for it.
     pub native_dispatch: bool,
+    /// `JavaScriptIndexingBehavior` of `dart:_js_helper`, which the lists that the
+    /// browser makes have.
+    pub js_indexing: Option<ClassId>,
+    /// The list that a native member gives (`@Returns('NodeList')`), by function.
+    pub native_lists: HashMap<u32, ClassId>,
     /// Direct supertypes (types instantiated in terms of the class's parameters).
     pub class_supers: Vec<Vec<Ty>>,
     pub class_params: Vec<Vec<TyParam>>,
@@ -540,6 +549,7 @@ impl<'a> Ctx<'a> {
             symbol_: find_class("dart:core", "Symbol"),
             comparable_: find_class("dart:core", "Comparable"),
             js_array: find_class("dart:_interceptors", "JSArray"),
+            js_indexing: find_class("dart:_js_helper", "JavaScriptIndexingBehavior"),
             linked_hash_map: find_class("dart:collection", "LinkedHashMap"),
             linked_hash_set: find_class("dart:collection", "LinkedHashSet"),
             jsstring: find_class("dart:_interceptors", "JSString"),
@@ -929,8 +939,13 @@ impl<'a> Ctx<'a> {
 
     /// Annotation `@JSName('x')` (from `dart:_js_helper`): the JS name of the native member.
     fn ann_js_name(&self, unit: UnitId, a: &ast::Annotation) -> Option<String> {
+        self.annotation_text(unit, a, "JSName")
+    }
+
+    /// The text of the annotation `@name('text')`.
+    fn annotation_text(&self, unit: UnitId, a: &ast::Annotation, name: &str) -> Option<String> {
         let last = a.name.last()?;
-        if self.interner.resolve(last.sym) != "JSName" {
+        if self.interner.resolve(last.sym) != name {
             return None;
         }
         let args = a.arguments.as_ref()?;
@@ -943,6 +958,7 @@ impl<'a> Ctx<'a> {
     /// `@Native` class.
     fn compute_js_names(&mut self) {
         let mut map: HashMap<u32, String> = HashMap::default();
+        let mut lists: HashMap<u32, ClassId> = HashMap::default();
         let classes: Vec<ClassId> = self.ext_set.iter().copied().collect();
         for c in classes {
             let class = self.program.class(c);
@@ -958,8 +974,16 @@ impl<'a> Ctx<'a> {
             // field declaration (the implicit accessors inherit the name).
             let mut by_function: HashMap<u32, String> = HashMap::default();
             let mut by_field: HashMap<u32, String> = HashMap::default();
+            let mut list_of: HashMap<u32, ClassId> = HashMap::default();
             for &mid in members {
                 let mem = unit.ast.member(mid);
+                if let ast::MemberKind::Method(fid) = &mem.kind
+                    && let Some(types) = (mem.metadata.iter())
+                        .find_map(|a| self.annotation_text(decl.unit, a, "Returns"))
+                    && let Some(list) = self.annotated_list(class.library, &types)
+                {
+                    list_of.insert(fid.0, list);
+                }
                 let Some(js_name) = mem
                     .metadata
                     .iter()
@@ -977,7 +1001,7 @@ impl<'a> Ctx<'a> {
                     ast::MemberKind::Constructor(_) => {}
                 }
             }
-            if by_function.is_empty() && by_field.is_empty() {
+            if by_function.is_empty() && by_field.is_empty() && list_of.is_empty() {
                 continue;
             }
             for &fid in class
@@ -987,6 +1011,9 @@ impl<'a> Ctx<'a> {
             {
                 let f = self.program.function(fid);
                 if let dartforge_elements::model::FunctionRef::Function { function, .. } = f.node {
+                    if let Some(&list) = list_of.get(&function.0) {
+                        lists.insert(fid.0, list);
+                    }
                     if let Some(n) = by_function.get(&function.0) {
                         map.insert(fid.0, n.clone());
                         continue;
@@ -1004,6 +1031,25 @@ impl<'a> Ctx<'a> {
             }
         }
         self.facts_mut().js_names = map;
+        self.facts_mut().native_lists = lists;
+    }
+
+    /// The first class of `types`, the text of a `@Returns` of `library` (`A|B|Null`), if
+    /// each one that it names is a list that the browser makes.
+    fn annotated_list(&self, library: LibraryId, types: &str) -> Option<ClassId> {
+        let mut first = None;
+        for name in types.split('|').filter(|&n| n != "Null") {
+            let sym = self.interner.lookup(name)?;
+            let declared = self.program.library(library).declared.get(&sym)?;
+            let Some(Element::Class(c)) = declared.getter else {
+                return None;
+            };
+            if !self.is_subclass(c, self.js_indexing?) {
+                return None;
+            }
+            first = first.or(Some(c));
+        }
+        first
     }
 
     /// Representation type of an extension type, with the arguments
@@ -2034,6 +2080,32 @@ impl<'a> Ctx<'a> {
         if let Some(o) = self.object {
             ext_set.insert(o);
         }
+        let uri = |c: ClassId| self.program.library(self.lib_of_class(c)).uri.as_str();
+        let mut native_interfaces = HashSet::default();
+        let mut queue: Vec<ClassId> = (native_set.iter().copied())
+            .filter(|&c| {
+                Some(c) == self.js_array
+                    || uri(c) == "dart:_native_typed_data"
+                    || self.is_web_library(self.lib_of_class(c))
+            })
+            .collect();
+        let mut seen: HashSet<ClassId> = queue.iter().copied().collect();
+        while let Some(c) = queue.pop() {
+            if Some(c) != self.object
+                && uri(c) != "dart:_interceptors"
+                && !self.is_web_library(self.lib_of_class(c))
+            {
+                native_interfaces.insert(c);
+            }
+            for s in &self.class_supers[c.0 as usize] {
+                if let Some(s) = s.class()
+                    && seen.insert(s)
+                {
+                    queue.push(s);
+                }
+            }
+        }
+        self.facts_mut().native_interfaces = native_interfaces;
         self.facts_mut().ext_set = ext_set;
         self.facts_mut().native_set = native_set;
     }
@@ -2445,6 +2517,221 @@ impl<'a> Ctx<'a> {
             t = if n { b.with_nullable(true) } else { b };
         }
         t
+    }
+    /// Whether the runtime has `adoptNative`: the production one, compiled with the
+    /// program (not with `--sdk-ddc`), of a program with the DOM or interop.
+    pub fn finds_native_classes(&self) -> bool {
+        self.production() && self.sdk.is_some() && self.native_dispatch
+    }
+    /// Whether `c` is, or implements, a type of Dart that an object of JavaScript
+    /// can have ([`Facts::native_interfaces`]), and such an object can be a `c`.
+    fn native_interface(&self, c: ClassId) -> bool {
+        self.ext_set.contains(&c)
+            && (self.native_interfaces.contains(&c)
+                || (self.class_supers(c).iter()).any(|k| self.native_interfaces.contains(k)))
+    }
+
+    /// Whether a value of type `t` gets its class in the member of the web library
+    /// that got it from the browser: its uses are those of any list of the program,
+    /// and none asks whether it came from another window.
+    pub fn adopts_result(&self, t: &Ty) -> bool {
+        self.finds_native_classes()
+            && matches!(t, Ty::Iface { class, .. } if self.native_interface(*class))
+    }
+    /// Whether the member `name` of a receiver of type `ty` is found by a symbol on
+    /// an object that the browser made, and nothing before gave the object its class:
+    /// one of another window, or of a class without a global constructor. dart2js
+    /// looks for the class there too (`getInterceptor`). A list, a map or a rectangle
+    /// got it from the member that gave it ([`Self::adopts_result`]). `lib` is the
+    /// library of the access.
+    pub fn adopts_receiver(&self, ty: &Ty, name: &str, setter: bool, lib: LibraryId) -> bool {
+        if !self.finds_native_classes() {
+            return false;
+        }
+        let Ty::Iface { class, .. } = self.resolve_param_bound(ty) else {
+            return false;
+        };
+        self.ext_set.contains(&class)
+            && self.is_web_library(self.lib_of_class(class))
+            && !self.native_interface(class)
+            && (name.starts_with('_') || self.is_ext_member(ty, name, setter))
+            // A write goes out by the name of JavaScript (`FnEmitter::member_access`).
+            && !(setter && self.host_member(ty, name, true, lib).is_some())
+    }
+    /// The native member of a web library that the member `name` of a receiver of type
+    /// `ty` is, and its name in JavaScript, when every such object is one of the
+    /// browser and has this member: the access needs no class, as in dart2js
+    /// (`tryInlineNativeGetter` of `ssa/optimize.dart`). `lib` is the library of the
+    /// access, which a private name belongs to.
+    pub fn host_member(
+        &self,
+        ty: &Ty,
+        name: &str,
+        setter: bool,
+        lib: LibraryId,
+    ) -> Option<(FunctionElementId, String)> {
+        if !self.finds_native_classes() {
+            return None;
+        }
+        let Ty::Iface { class, .. } = self.resolve_param_bound(ty) else {
+            return None;
+        };
+        if !self.native_set.contains(&class) || !self.is_web_library(self.lib_of_class(class)) {
+            return None;
+        }
+        let (fid, is_field) = self.native_forwarded_member(class, name, setter)?;
+        let f = self.program.function(fid);
+        if is_field || !self.is_web_library(f.library) || name.starts_with('_') && f.library != lib
+        {
+            return None;
+        }
+        let forwarded = if f.external || self.has_native_body(fid) {
+            None
+        } else if setter {
+            return None;
+        } else {
+            Some(self.native_forwarder(fid)?)
+        };
+        // No class below replaces it. Most names are of one class only.
+        let key = self.sym(&if setter {
+            format!("{name}_=")
+        } else {
+            name.to_string()
+        })?;
+        let alone = (self.member_declarers().get(&key)).is_some_and(|all| all.len() == 1);
+        let same = |k: ClassId| {
+            self.native_set.contains(&k)
+                && (alone
+                    || (self.native_forwarded_member(k, name, setter))
+                        .is_some_and(|(other, _)| other == fid))
+        };
+        if !self.filter?.every_instance(class, &same) {
+            return None;
+        }
+        if let Some(inner) = forwarded {
+            return self.host_member(ty, inner, false, f.library);
+        }
+        let js = (self.js_names.get(&fid.0)).map_or_else(|| name.to_string(), String::clone);
+        Some((fid, js))
+    }
+    /// Whether every object of type `c`, a class of a web library, is one of the browser
+    /// that is equal to itself only: none is of a class of the program that implements
+    /// `c`, or has an operator of its own (`DomRectReadOnly` asks the other object).
+    pub fn browser_identity(&self, c: ClassId) -> bool {
+        let by_identity = |k: ClassId| {
+            self.native_set.contains(&k)
+                && self
+                    .native_forwarded_member(k, "==", false)
+                    .is_none_or(|(f, _)| !self.is_web_library(self.program.function(f).library))
+        };
+        self.finds_native_classes()
+            && self.native_set.contains(&c)
+            && self.is_web_library(self.lib_of_class(c))
+            && (self.filter).is_some_and(|f| f.every_instance(c, &by_identity))
+    }
+    /// The native member that the method `fid` only calls, with its own parameters in
+    /// order, after `assert(p != null)` of parameters that cannot be null
+    /// (`Element.getAttribute`). dart2js writes it at the call (`dart2js:tryInline`).
+    fn native_forwarder(&self, fid: FunctionElementId) -> Option<&'a str> {
+        let f = self.program.function(fid);
+        let dartforge_elements::model::FunctionRef::Function { unit, function } = f.node else {
+            return None;
+        };
+        let ast = &self.program.unit(unit).ast;
+        let af = ast.function(function);
+        if af.kind != ast::FunctionKind::Function
+            || af.static_
+            || af.modifier != ast::AsyncModifier::None
+            || !af.type_params.is_empty()
+        {
+            return None;
+        }
+        let parameters: Vec<SymbolId> = (af.parameters.as_ref()?.iter())
+            .map(|p| {
+                (p.kind == ast::ParameterKind::Required && !p.this_ && !p.super_)
+                    .then_some(p.name?.sym)
+            })
+            .collect::<Option<_>>()?;
+        let Ty::Fn { pos, .. } = self.fn_ty(fid) else {
+            return None;
+        };
+        let ast::FunctionBody::Block(body) = af.body else {
+            return None;
+        };
+        let ast::StmtKind::Block(statements) = &ast.stmt(body).kind else {
+            return None;
+        };
+        let (last, asserts) = statements.split_last()?;
+        // The assertion of something that the type already says.
+        let holds = |condition: ast::ExprId| {
+            let ast::ExprKind::Binary {
+                op: ast::BinaryOp::NotEq,
+                left,
+                right,
+            } = ast.expr(condition).kind
+            else {
+                return false;
+            };
+            let ast::ExprKind::Identifier(name) = &ast.expr(left).kind else {
+                return false;
+            };
+            matches!(ast.expr(right).kind, ast::ExprKind::Null)
+                && (parameters.iter().zip(&pos))
+                    .any(|(&p, t)| p == name.sym && !self.is_potentially_nullable(t))
+        };
+        if !(asserts.iter()).all(|&s| {
+            matches!(ast.stmt(s).kind, ast::StmtKind::Assert { condition, .. } if holds(condition))
+        }) {
+            return None;
+        }
+        let (ast::StmtKind::Return(Some(call)) | ast::StmtKind::Expression(call)) =
+            ast.stmt(*last).kind
+        else {
+            return None;
+        };
+        let ast::ExprKind::Call { target, arguments } = &ast.expr(call).kind else {
+            return None;
+        };
+        let ast::ExprKind::Identifier(callee) = &ast.expr(*target).kind else {
+            return None;
+        };
+        let same = arguments.type_args.is_empty()
+            && arguments.args.len() == parameters.len()
+            && (arguments.args.iter().zip(&parameters)).all(|(a, &p)| {
+                a.name.is_none()
+                    && matches!(&ast.expr(a.value).kind, ast::ExprKind::Identifier(n) if n.sym == p)
+            });
+        // Declared by the class itself, so the name can be nothing else.
+        let inner = *(self.program.class(f.class?).instance_members).get(&callee.sym)?;
+        let g = self.program.function(inner);
+        (same
+            && !parameters.contains(&callee.sym)
+            && g.kind == FunctionKind::Function
+            && (g.external || self.has_native_body(inner)))
+        .then(|| self.interner.resolve(callee.sym))
+    }
+    /// Whether every object of class `c` is a list that the browser made, whose
+    /// `length` and `[]` in the library are the ones of JavaScript, after a test of
+    /// the index (`JavaScriptIndexingBehavior`).
+    pub fn host_list(&self, c: ClassId) -> bool {
+        let Some(indexing) = self.js_indexing.filter(|_| self.finds_native_classes()) else {
+            return false;
+        };
+        let list = |k: ClassId| {
+            self.native_set.contains(&k)
+                && self.is_web_library(self.lib_of_class(k))
+                && self.is_subclass(k, indexing)
+        };
+        list(c) && self.filter.is_some_and(|f| f.every_instance(c, &list))
+    }
+    /// The class of the list that the native member `fid` gives by its annotation, when
+    /// it is the list that its type says.
+    pub fn returned_list(&self, fid: FunctionElementId) -> Option<ClassId> {
+        let c = *self.native_lists.get(&fid.0)?;
+        let declared = self.ty_of(self.outline.functions[fid.0 as usize].return_type);
+        (self.host_list(c)
+            && self.as_super(&Ty::iface(c), self.list_?).as_ref() == Some(&declared.non_null()))
+        .then_some(c)
     }
     /// A value of type `t` may be `null` (the CFE's `isPotentiallyNullable`):
     /// besides the nullable types, a type variable whose bound may be nullable
@@ -3965,10 +4252,11 @@ impl<'a> Ctx<'a> {
                         return true; // Dart body: always symbolized
                     }
                     // `_isNullCheckableNative`: only `external` procedures of a
-                    // web library with a potentially non-nullable return.
+                    // web library with a potentially non-nullable return, or one
+                    // that finds the class of what it returns.
                     if !is_field && external && self.is_web_library(f.library) {
                         let ret = self.ty_of(self.outline.functions[fid.0 as usize].return_type);
-                        if !ret.is_nullable() {
+                        if !ret.is_nullable() || self.adopts_result(&ret) {
                             return true;
                         }
                     }

@@ -2649,6 +2649,9 @@ pub fn emit_intrinsic(
             let simple = text
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$' | b'.'));
+            if e.ctx.is_web_library(e.lib) && e.ctx.adopts_result(&ty) {
+                return Some((Js::prim(format!("dart.adoptNative(({text}))")), ty));
+            }
             Some((
                 if simple {
                     Js::prim(text)
@@ -2883,8 +2886,7 @@ pub fn native_key(m: &ModState, name: &str) -> String {
 
 /// Body of an `external` (or `native`) instance member of a native class
 /// (`_emitNativeFunctionBody`, `compiler.dart:2322-2343`): the JS property with
-/// the same name (or the `@JSName` one). In a web library, a non-nullable return
-/// goes through `dart.checkNativeNonNull`.
+/// the same name (or the `@JSName` one), through [`native_value`].
 pub fn native_external_member(
     ctx: &Ctx,
     head: &str,
@@ -2892,29 +2894,44 @@ pub fn native_external_member(
     dart_name: &str,
     kind: ast::FunctionKind,
 ) -> String {
-    let f = ctx.program.function(fid);
     let jsn = ctx
         .js_names
         .get(&fid.0)
         .cloned()
         .unwrap_or_else(|| dart_name.to_string());
     let access = format!("this{}", js::prop_access(&jsn));
-    let web = ctx.is_web_library(f.library);
-    let ret = ctx.ty_of(ctx.outline.functions[fid.0 as usize].return_type);
-    let check = |x: String| {
-        if web && !ret.is_nullable() && !matches!(ret, Ty::Void | Ty::Dynamic) {
-            format!("dart.checkNativeNonNull({x})")
-        } else {
-            x
-        }
-    };
     match kind {
-        ast::FunctionKind::Getter => format!("{head}() {{\n  return {};\n}}", check(access)),
+        ast::FunctionKind::Getter => format!(
+            "{head}() {{\n  return {};\n}}",
+            native_value(ctx, fid, access)
+        ),
         ast::FunctionKind::Setter => format!("{head}(v) {{\n  {access} = v;\n}}"),
         _ => format!(
             "{head}(...args) {{\n  return {};\n}}",
-            check(format!("{access}.apply(this, args)"))
+            native_value(ctx, fid, format!("{access}.apply(this, args)"))
         ),
+    }
+}
+
+/// `x`, what the native member `fid` of JavaScript gives, as the program gets it. Of a
+/// web library: a result that cannot be `null` is checked, except where the level
+/// trusts the types (`-O3` and `-O4`, as in dart2js), and a list gets its class
+/// ([`Ctx::adopts_result`]).
+pub fn native_value(ctx: &Ctx, fid: FunctionElementId, x: String) -> String {
+    if !ctx.is_web_library(ctx.program.function(fid).library) {
+        return x;
+    }
+    let ret = ctx.ty_of(ctx.outline.functions[fid.0 as usize].return_type);
+    let checked = ctx.filter.is_none_or(|f| !f.omit_implicit_checks());
+    let x = if checked && !ret.is_nullable() && !matches!(ret, Ty::Void | Ty::Dynamic) {
+        format!("dart.checkNativeNonNull({x})")
+    } else {
+        x
+    };
+    if ctx.adopts_result(&ret) {
+        format!("dart.adoptNative({x})")
+    } else {
+        x
     }
 }
 

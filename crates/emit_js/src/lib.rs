@@ -30,6 +30,7 @@ mod late_once;
 pub mod module;
 mod nonnegative;
 pub mod own_sdk;
+mod page_reads;
 pub mod pattern;
 mod proven_array;
 pub use dartforge_analysis::rejection;

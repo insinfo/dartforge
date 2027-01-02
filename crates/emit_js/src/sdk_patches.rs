@@ -65,7 +65,11 @@ mod v3_14;
 macro_rules! native_class_by_tag {
     () => {
         r##"((classes, key, install, lists, ...more) => {
-  const unknown = new WeakSet(), made = new WeakSet(), frozen = new WeakMap(), bare = {}, tagKey = Symbol.toStringTag, peers = new Map(), shared = new Set();
+  const unknown = new WeakSet(), made = new WeakSet(), frozen = new WeakMap(), bare = {}, tagKey = Symbol.toStringTag, peers = new Map(), shared = new Set(), guards = new WeakSet();
+  // The prototypes with a class of above that `registered` may still add members to. An
+  // engine without `WeakRef` keeps those of a window that is gone.
+  const weak = (proto) => globalThis.WeakRef ? new WeakRef(proto) : {deref: () => proto};
+  let marked = [], limit = 64;
   const own = (object, name) => Object.prototype.hasOwnProperty.call(object, name);
   const define = (object, name, value) => Object.defineProperty(object, name, {value, writable: true, configurable: true});
   // The prototypes from `first` up. A proxy may answer with one that it gave before, or
@@ -136,6 +140,46 @@ macro_rules! native_class_by_tag {
     if (first !== null && !list) unknown.add(first);
     return known;
   };
+  // The names of the members that the classes from `type` up to `base` declare.
+  const declared = (type, base, names) => {
+    for (; typeof type == "function" && type !== base; type = Object.getPrototypeOf(type)) {
+      for (const name of Object.getOwnPropertySymbols(type.prototype)) names.add(name);
+    }
+    return names;
+  };
+  // A use asks for the member before the class. So the members of `proto` with these
+  // names first look for the class of the object: it may be one below, with its own.
+  const guard = (proto, names) => {
+    for (const name of Object.getOwnPropertySymbols(proto)) {
+      const had = names.has(name) && Object.getOwnPropertyDescriptor(proto, name);
+      if (!had || !had.configurable || guards.has(had.get)) continue;
+      const at = (object) => {
+        if (object !== proto && Object.getPrototypeOf(object) !== proto) {
+          find(object, proto);
+          for (const below of chain(Object.getPrototypeOf(object))) {
+            if (below === proto) break;
+            const member = Object.getOwnPropertyDescriptor(below, name);
+            if (member) return member;
+          }
+        }
+        return had;
+      };
+      const get = function() {
+        const member = at(this);
+        return member.get ? member.get.call(this) : member.value;
+      };
+      guards.add(get);
+      Object.defineProperty(proto, name, {
+        get,
+        set(value) {
+          const member = at(this);
+          if (member.set) member.set.call(this, value);
+          else if (member.writable) define(this, name, value);
+        },
+        configurable: true
+      });
+    }
+  };
   const mark = (proto, found, list) => {
     let peer = proto.constructor;
     if (typeof peer != "function" || peer.prototype !== proto) {
@@ -145,6 +189,15 @@ macro_rules! native_class_by_tag {
     }
     install(peer, found);
     look(proto, found);
+    if (!list) {
+      const names = new Set();
+      for (const type of classes.values()) if (found.isPrototypeOf(type)) declared(type, found, names);
+      if (names.size) guard(proto, names);
+      if (marked.push([weak(proto), found]) > limit) {
+        marked = marked.filter(([above]) => above.deref());
+        limit = 2 * marked.length + 64;
+      }
+    }
   };
   const look = (proto, found) => {
     for (const marker of [key, ...more]) Object.defineProperty(proto, marker, {
@@ -173,9 +226,16 @@ macro_rules! native_class_by_tag {
   lookup.list = (object) => classes.get(view.call(object));
   lookup.registered = (peer, type) => {
     const proto = peer == null ? null : peer.prototype;
+    for (const [above, base] of marked) {
+      const at = base.isPrototypeOf(type) && above.deref();
+      if (at) guard(at, declared(type, base, new Set()));
+    }
     if (proto == null) {
       share(Object.getPrototypeOf(type));
       share(classes.get("EventTarget"));
+      for (let base = Object.getPrototypeOf(type); typeof base == "function"; base = Object.getPrototypeOf(base)) {
+        for (const above of peers.get(base) || []) guard(above, declared(type, base, new Set()));
+      }
     } else if (own(proto, key)) {
       if (shared.has(type)) look(proto, type);
       else if (peers.has(type)) peers.get(type).push(proto);
@@ -3683,8 +3743,53 @@ void adoptArray(obj) {
   } catch (_) {}
 }
 
+/// Gives [obj] its class, if it is an object of JavaScript that does not have it
+/// yet: one of another window, or of a class without a global constructor. The
+/// result is [obj]. The emitter calls it where a web library gets an object that
+/// is a list, a map or a rectangle (`Ctx::adopts_result`).
+adoptNative(obj) {
+  try {
+    if (JS<bool>('!', '# != null && #[#] == null && !(# instanceof #)', obj, obj,
+        _objectType, obj, JS_CLASS_REF(Object))) {
+      JS('', '#(#)', _nativeClassByTag, obj);
+    }
+  } catch (_) {
+    // A proxy that throws has no class.
+  }
+  return obj;
+}
+
+/// The member [name] of [obj], an object of a class of the browser, where the read gave
+/// null: the object may have no class yet. A member that is there is not read again.
+adoptRead(obj, name) => JS<bool>('!', '# in Object(#)', name, obj)
+    ? null
+    : JS('', '#[#]', adoptNative(obj), name);
+
 bool isJsInterop(obj) {
 "##,
+    ),
+    // The class of an object without a global constructor is found at its use
+    // (`Ctx::adopts_receiver`, `Ctx::adopts_result`), as in dart2js, so nothing is put in
+    // `window`. Without a filter (`--no-user-prune`) nothing looks for it there.
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/runtime.dart",
+        "bool polyfill(window) => ",
+        r##"bool polyfill(window) {
+  if (!JS_GET_FLAG('WEB_PEERS')) return _polyfill(window);
+  if (JS<bool>('!', '#[#] === true', window, _polyfilled)) return false;
+  JS('', '#[#] = true', window, _polyfilled);
+  return true;
+}
+
+bool _polyfill(window) => "##,
+    ),
+    // `_children` is this text, whose class its annotation already says.
+    (
+        HOST_OBJECTS,
+        "html/dart2js/html_dart2js.dart",
+        "_childElements = element._children as HtmlCollection,",
+        "_childElements = JS<HtmlCollection>('!', '#.children', element),",
     ),
     (
         HOST_OBJECTS,

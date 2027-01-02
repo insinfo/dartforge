@@ -39,7 +39,8 @@ use crate::ctx::{Ctx, MemberKind};
 use crate::expr::IdentTarget;
 use crate::ty::Ty;
 use dartforge_elements::model::{
-    FunctionElementId, FunctionKind, FunctionRef, UnitId, VariableId, VariableRef,
+    ClassId, ClassKind, FunctionElementId, FunctionKind, FunctionRef, UnitId, VariableId,
+    VariableRef,
 };
 use dartforge_frontend::ast::{self, ExprId, ExprKind};
 use dartforge_types::resolved::{MemberRef, Resolved};
@@ -662,12 +663,76 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// `recv_ty`, or `JSArray<E>` when the receiver expression `e` is a
     /// proven array. `E` comes from `recv_ty`, a `List<E>`: the element type of
     /// the proof is the declared one, which may name the type parameters of the
-    /// field's class instead of the arguments of the receiver (JS335).
+    /// field's class instead of the arguments of the receiver (JS335). Or the class
+    /// of the list of the browser that it is.
     pub(crate) fn array_view(&self, e: ExprId, recv_ty: &Ty) -> Ty {
         self.array_type(|s| {
             let declared = s.proven_array_element(e)?;
             Some(list_element(s.ctx, recv_ty).unwrap_or(declared))
         })
+        .or_else(|| self.host_list_value(e).map(Ty::iface))
         .unwrap_or_else(|| recv_ty.clone())
+    }
+
+    /// The class of the list of the browser that `e` is: what a native member gives, by
+    /// its annotation ([`Ctx::returned_list`]), or a final local with this value.
+    /// dart2js reads the same annotation (`fromNativeBehavior` of `ssa/types.dart`).
+    pub(crate) fn host_list_value(&self, e: ExprId) -> Option<ClassId> {
+        if !self.ctx.finds_native_classes() {
+            return None;
+        }
+        let member = |access: ExprId, target: ExprId, name: ast::Name, kind: FunctionKind| {
+            if !self.member_of_class(access) {
+                return None;
+            }
+            let recv = self.common_type(target)?;
+            let name = self.name(name.sym);
+            let (f, _) = self.ctx.host_member(&recv, name, false, self.lib)?;
+            (self.ctx.program.function(f).kind == kind)
+                .then(|| self.ctx.returned_list(f))
+                .flatten()
+        };
+        match &self.expr(e).kind {
+            ExprKind::Parenthesized(i) => self.host_list_value(*i),
+            // `x!` is the value of `x`.
+            ExprKind::Unary {
+                op: ast::UnaryOp::NullAssert,
+                operand,
+            } => self.host_list_value(*operand),
+            ExprKind::Identifier(name) => {
+                let r = self.common_resolution(e)?;
+                match self.target_from_resolution(name.sym, r)? {
+                    IdentTarget::Local(..) => self.lookup_local(name.sym)?.host_list,
+                    _ => None,
+                }
+            }
+            ExprKind::Property {
+                target,
+                name,
+                null_aware: false,
+            } => member(e, *target, *name, FunctionKind::Getter),
+            ExprKind::Call { target: access, .. } => match &self.expr(*access).kind {
+                ExprKind::Property {
+                    target,
+                    name,
+                    null_aware: false,
+                } => member(*access, *target, *name, FunctionKind::Function),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The access `e` is of a member that a class declares, and not an extension type: the
+    /// type of the receiver is then the one that it represents, whose member of the same
+    /// name is another.
+    pub(crate) fn member_of_class(&self, e: ExprId) -> bool {
+        matches!(self.common_resolution(e), Some(Resolved::Member { class, .. })
+            if self.ctx.program.class(*class).kind != ClassKind::ExtensionType)
+    }
+
+    /// `ty` is a class whose objects are all lists of the browser ([`Ctx::host_list`]).
+    pub(crate) fn host_list_receiver(&self, ty: &Ty) -> bool {
+        matches!(ty, Ty::Iface { class, nullable: false, .. } if self.ctx.host_list(*class))
     }
 }

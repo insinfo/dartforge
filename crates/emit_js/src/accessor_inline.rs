@@ -939,6 +939,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             // What the setter's own body writes (a field's setter that checks
             // the value, or another setter, is called the same way).
             let access = e.member_access(&chain_ty, &field, true);
+            let chain = e.native_receiver(&chain, &chain_ty, &field, true);
             Some(Js::new(
                 format!("{}{access} = {}", chain.at(P_PRIMARY), v.at(P_ASSIGN)),
                 P_ASSIGN,

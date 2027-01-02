@@ -979,9 +979,11 @@ impl Generator<'_, '_, '_> {
                         let receiver = object(&texts[0]);
                         return Ok(Js::prim(format!("{receiver}[{key}]({})", texts[1].code)));
                     }
-                    let access = self.e.member_access(&ty.non_null(), name, true);
+                    let to = ty.non_null();
+                    let access = self.e.member_access(&to, name, true);
+                    let recv = self.e.native_receiver(&texts[0], &to, name, true);
                     Js::new(
-                        format!("{}{access} = {}", object(&texts[0]), texts[1].at(P_ASSIGN)),
+                        format!("{}{access} = {}", object(&recv), texts[1].at(P_ASSIGN)),
                         P_ASSIGN,
                     )
                 }
@@ -1516,12 +1518,25 @@ impl Generator<'_, '_, '_> {
             }
             _ => {}
         }
-        let callee = format!("{}{}", object(recv), self.e.member_access(&lt, name, false));
+        // A native method, by its name in JavaScript.
+        let host = ctx.host_member(&lt, name, false, self.e.lib);
+        let callee = match &host {
+            Some((_, js)) => format!("{}{}", object(recv), js::prop_access(js)),
+            None => {
+                let access = self.e.member_access(&lt, name, false);
+                let recv = self.e.native_receiver(recv, &lt, name, false);
+                format!("{}{access}", object(&recv))
+            }
+        };
         let args = self.arguments(
             call,
             texts.into_iter().skip(1).collect::<Vec<_>>().into_iter(),
         );
-        Ok(Js::prim(format!("{callee}({args})")))
+        let value = format!("{callee}({args})");
+        Ok(Js::prim(match host {
+            Some((f, _)) => crate::own_sdk::native_value(ctx, f, value),
+            None => value,
+        }))
     }
 }
 

@@ -188,6 +188,11 @@ pub trait Liveness {
     fn omit_implicit_checks(&self) -> bool {
         false
     }
+    /// Whether the program has an object below `c`, and the class of every one passes
+    /// `test`.
+    fn every_instance(&self, _c: ClassId, _test: &dyn Fn(ClassId) -> bool) -> bool {
+        false
+    }
     /// Whether the program can have a value that the scripts of the page choose,
     /// such as a `Proxy` (`dartforge_world::World::host_values_seen`).
     fn host_values(&self) -> bool {

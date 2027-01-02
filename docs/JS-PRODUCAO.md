@@ -791,6 +791,16 @@ os membros são lidos do protótipo. Quem faz isso são as operações do runtim
 dinâmica. Um programa sem interop e sem DOM não tem nada disso. Um programa só com
 DOM só tem se lê um membro cujo valor a página escolhe, como `CustomEvent.detail`.
 
+Um objeto do navegador recebe a classe no uso, como no `getInterceptor` do
+`dart2js`, e não na carga (JS240, JS219): um membro nativo é lido pelo nome do
+JavaScript, sem classe (`Ctx::host_member`); um membro com corpo em Dart procura a
+classe do receptor (`Ctx::adopts_receiver`), mas só quando a primeira leitura não
+acha o membro (`FnEmitter::native_read`, `native_callee`); uma lista recebe a classe
+no membro que a dá (`Ctx::adopts_result`), e o `length`, o índice e o `for`-`in`
+dela são os do JavaScript (`Ctx::host_list`). O `length` sai do laço quando o corpo
+só lê a página (`page_reads.rs`), como no `dart2js`. Nada é posto em `window`: a
+página vê as classes globais que tem.
+
 Diferenças do `dart2js`, de propósito: em todas o nosso dá o que o motor diz.
 
 - Um `Proxy` de um `Uint8Array` não é lista. No `dart2js` ele só vira lista depois

@@ -62,6 +62,9 @@ pub struct Local {
     /// Reads use it as an array; a store of an element keeps the array's
     /// check (JS311).
     pub wide_array: bool,
+    /// A final local that holds a list of the browser
+    /// ([`FnEmitter::host_list_value`]).
+    pub host_list: Option<ClassId>,
     /// A final local without a declared type, initialized by a generative
     /// constructor call: its runtime type is exactly its static type, type
     /// arguments included (a covariant field written through it needs no
@@ -258,6 +261,9 @@ pub struct FnEmitter<'m, 'a> {
     pub in_foreign_js: bool,
     /// Proven raw selectors only inside the guarded branch of a typed read loop.
     pub(crate) typed_loop_raw: HashMap<ExprId, Ty>,
+    /// The list and the counter of each loop being written whose reads `nodes[i]` are in
+    /// range ([`FnEmitter::page_walk`]).
+    pub(crate) page_walks: Vec<(SymbolId, SymbolId)>,
     /// Certified SDK modulo-result comparison; no class-wide numeric assumptions.
     pub(crate) sdk_number_comparison: Option<ExprId>,
     /// Confined fresh-list append sites certified in this function body.
@@ -431,6 +437,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             shared_params: HashMap::default(),
             in_foreign_js: false,
             typed_loop_raw: HashMap::default(),
+            page_walks: Vec::new(),
             sdk_number_comparison: None,
             fresh_list_append: HashMap::default(),
             counter_modulo: HashSet::default(),
@@ -491,6 +498,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 late: None,
                 array: false,
                 wide_array: false,
+                host_list: None,
                 exact: false,
                 constant: false,
                 value: None,
@@ -569,6 +577,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 late: None,
                 array: false,
                 wide_array: false,
+                host_list: None,
                 exact: false,
                 constant: false,
                 value: None,
@@ -828,6 +837,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// JS property name of an instance member (getter/method/field).
     /// Returns `.name`, `[$name]`, `[_private]` or `['+']`.
     pub fn member_access(&self, recv_ty: &Ty, name: &str, setter: bool) -> String {
+        // A write of a native member has no result to look at: it goes out as in
+        // dart2js, by the name of JavaScript.
+        if setter && let Some((_, js)) = self.ctx.host_member(recv_ty, name, true, self.lib) {
+            return js::prop_access(&js);
+        }
         // SDK mode: a member with `@JSExportName('Symbol.iterator')` is accessed
         // by the exported name, as it is declared.
         if self.ctx.sdk.is_some() {
@@ -875,6 +889,65 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             return format!("[{}]", self.dartx(&js_name));
         }
         js::prop_access(&js_name)
+    }
+
+    /// The receiver `recv` of the member `name`, as the access by a symbol reads it
+    /// ([`crate::ctx::Ctx::adopts_receiver`]).
+    pub fn native_receiver(&self, recv: &Js, ty: &Ty, name: &str, setter: bool) -> Js {
+        // `this` was found by a member of its class.
+        if matches!(recv.code.as_str(), "this" | "super")
+            || !self.ctx.adopts_receiver(ty, name, setter, self.lib)
+        {
+            return recv.clone();
+        }
+        Js::prim(format!("dart.adoptNative({})", recv.at(P_ASSIGN)))
+    }
+
+    /// `recv` as first read, and again. A name without a property is its own text, and
+    /// anything else goes through a temporary.
+    fn read_twice(&mut self, recv: &Js) -> (String, String) {
+        if crate::settled::reads_no_property(&recv.code) && js::is_js_ident(&recv.code) {
+            return (recv.code.clone(), recv.code.clone());
+        }
+        let t = self.temp();
+        (format!("({t} = {})", recv.at(P_ASSIGN)), t)
+    }
+
+    /// The value of the getter or field `name` of `recv`, where `access` is `[symbol]`.
+    /// Most objects have it already: the class is looked for only where the read gives
+    /// `null`, and `adoptRead` does not read again a member that is there.
+    pub fn native_read(&mut self, recv: &Js, ty: &Ty, name: &str, access: &str) -> Js {
+        let key = access.strip_prefix('[').and_then(|a| a.strip_suffix(']'));
+        match key {
+            Some(key)
+                if !matches!(recv.code.as_str(), "this" | "super")
+                    && self.ctx.adopts_receiver(ty, name, false, self.lib) =>
+            {
+                let (first, again) = self.read_twice(recv);
+                Js::prim(if self.ctx.legacy_browsers() {
+                    let t = self.temp();
+                    format!(
+                        "({t} = {first}{access}, {t} == null ? dart.adoptRead({again}, {key}) : {t})"
+                    )
+                } else {
+                    format!("({first}{access} ?? dart.adoptRead({again}, {key}))")
+                })
+            }
+            _ => Js::prim(format!("{}{access}", recv.at(js::P_PRIMARY))),
+        }
+    }
+
+    /// The receiver of a call of the method `name`, in the same way.
+    pub fn native_callee(&mut self, recv: &Js, ty: &Ty, name: &str, access: &str) -> Js {
+        if matches!(recv.code.as_str(), "this" | "super")
+            || !self.ctx.adopts_receiver(ty, name, false, self.lib)
+        {
+            return recv.clone();
+        }
+        let (first, again) = self.read_twice(recv);
+        Js::prim(format!(
+            "({first}{access} ? {again} : dart.adoptNative({again}))"
+        ))
     }
 
     /// Member access by the JS declaration name (inside the class itself).
@@ -1757,6 +1830,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         late: None,
                         array: false,
                         wide_array: false,
+                        host_list: None,
                         exact: false,
                         constant: false,
                         value: None,
@@ -2443,9 +2517,24 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                     self.w.close("}");
                     self.w.open("else {");
                 }
-                let cond_js = match condition {
-                    Some(c) => self.emit_cond(*c).0.code,
-                    None => String::new(),
+                // A list of the browser, and a body that only reads the page.
+                let walk = (!versioned && init_js.starts_with("let "))
+                    .then(|| self.page_walk(init, *condition, updates, *body))
+                    .flatten();
+                let names = walk.and_then(|(list, index)| {
+                    let list = self.lookup_local(list)?.js.clone();
+                    Some((list, self.lookup_local(index)?.js.clone()))
+                });
+                let (init_js, cond_js) = match (names, condition) {
+                    (Some((list, index)), _) => {
+                        let n = self.loop_temp();
+                        (
+                            format!("{init_js}, {n} = {list}.length"),
+                            format!("{index} < {n}"),
+                        )
+                    }
+                    (None, Some(c)) => (init_js, self.emit_cond(*c).0.code),
+                    (None, None) => (init_js, String::new()),
                 };
                 self.emit_loop_label(label.as_deref());
                 self.w.open(&format!(
@@ -2454,7 +2543,11 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 ));
                 self.push_scope();
                 self.continue_scopes.push(false);
+                self.page_walks.extend(walk);
                 self.emit_stmt(*body);
+                if walk.is_some() {
+                    self.page_walks.pop();
+                }
                 self.continue_scopes.pop();
                 self.pop_scope();
                 self.w.close("}");
@@ -2809,6 +2902,16 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                         l.array = true;
                         l.wide_array = wide;
                     }
+                    // `final nodes = element.childNodes;`. The type of the element is
+                    // the same one (`Ctx::returned_list`).
+                    if list.final_
+                        && !list.const_
+                        && declared.is_none()
+                        && let Some(c) = self.host_list_value(e)
+                        && let Some(l) = self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
+                    {
+                        l.host_list = Some(c);
+                    }
                     if list.final_
                         && declared.is_none()
                         && self.generative_construction(e)
@@ -3135,7 +3238,9 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
             crate::emit_line!(self.w, "yield {it}.cancel();");
             self.w.close("}");
         } else {
-            let source = self.open_array_walk(iterable, &ijs, &ity);
+            let reads =
+                matches!(target, ast::ForInTarget::Declared { .. }) && self.page_reads(body, &[]);
+            let source = self.open_array_walk(iterable, &ijs, &ity, reads);
             match pattern {
                 Some(p) if p.0 != u32::MAX => {
                     match &source {
@@ -3211,9 +3316,38 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
         iterable: ExprId,
         ijs: &Js,
         ity: &Ty,
+        reads: bool,
     ) -> Option<String> {
         if !self.ctx.production() {
             return None;
+        }
+        // A list of the browser, as an array: a live one may change inside the loop, and
+        // dart2js compares its length too (`_buildForInIndexable` of `ssa/builder.dart`),
+        // but not where the body only `reads` the page ([`Self::page_reads`]).
+        let view = self.array_view(iterable, ity);
+        if self.host_list_receiver(&view) {
+            let (list, n, i) = (self.loop_temp(), self.loop_temp(), self.loop_temp());
+            let compare = if reads {
+                String::new()
+            } else {
+                self.m.use_sdk("_js_helper");
+                format!(
+                    "{list}.length === {n} || _js_helper.throwConcurrentModificationError({list}), "
+                )
+            };
+            crate::open_block!(
+                self.w,
+                "for (let {list} = {}, {n} = {list}.length, {i} = 0; {i} < {n}; {compare}{i}++) {{",
+                ijs.at(P_ASSIGN)
+            );
+            let element = (self.ctx.list_)
+                .and_then(|l| self.ctx.as_super(&view, l))
+                .and_then(|l| l.args().first().cloned());
+            return Some(if element.is_some_and(|t| self.ctx.adopts_result(&t)) {
+                format!("dart.adoptNative({list}[{i}])")
+            } else {
+                format!("{list}[{i}]")
+            });
         }
         if let Some(fixed) = self.walked_array(iterable, ity) {
             let (list, i) = (self.loop_temp(), self.loop_temp());

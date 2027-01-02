@@ -1427,7 +1427,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         match self.access_member(node, &recv_nn, name, false) {
             Some(m) => {
                 let mty = self.ctx.member_ty(&m);
-                let access = self.member_access(&recv_nn, name, false);
+                // A native method, by its name in JavaScript (`Ctx::host_member`).
+                let host = (!is_super && matches!(m.kind, MemberKind::Method(_)))
+                    .then(|| self.ctx.host_member(&recv_nn, name, false, self.lib))
+                    .flatten();
+                let access = match &host {
+                    Some((_, js)) => js::prop_access(js),
+                    None => self.member_access(&recv_nn, name, false),
+                };
                 match m.kind {
                     MemberKind::Method(_) if self.ctx.is_js_member_kind(&m.kind) => {
                         // Interop: no type arguments, `assertInterop` on functions,
@@ -1527,12 +1534,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         {
                             return (js, ret);
                         }
+                        let arguments = all.join(", ");
+                        if let Some((f, _)) = host {
+                            let call = format!("{}{access}({arguments})", recv.at(P_PRIMARY));
+                            let value = crate::own_sdk::native_value(self.ctx, f, call);
+                            return (Js::prim(value), ret);
+                        }
+                        let recv = self.native_callee(recv, &recv_nn, name, &access);
                         (
-                            Js::prim(format!(
-                                "{}{access}({})",
-                                recv.at(P_PRIMARY),
-                                all.join(", ")
-                            )),
+                            Js::prim(format!("{}{access}({arguments})", recv.at(P_PRIMARY))),
                             ret,
                         )
                     }

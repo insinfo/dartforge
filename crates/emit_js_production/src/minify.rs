@@ -350,6 +350,8 @@ const DART_WITHOUT_NAMES: &[&str] = &[
     "registerExtension",
     "jsInteropNullCheck",
     "checkNativeNonNull",
+    "adoptNative",
+    "adoptRead",
 ];
 
 /// JavaScript methods whose *string* is a property name

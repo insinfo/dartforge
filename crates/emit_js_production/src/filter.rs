@@ -397,6 +397,9 @@ impl Liveness for Adapter<'_> {
     fn omit_implicit_checks(&self) -> bool {
         self.omit_implicit_checks
     }
+    fn every_instance(&self, c: ClassId, test: &dyn Fn(ClassId) -> bool) -> bool {
+        self.instances_all(c, test)
+    }
     fn host_values(&self) -> bool {
         self.host_values
     }
