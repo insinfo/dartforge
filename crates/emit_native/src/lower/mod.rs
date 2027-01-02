@@ -619,6 +619,12 @@ fn lower_classes_and_functions(ctx: &Context, mut module: Module) -> Module {
     // The functions made since then, as the `toString` of a type and of a record as a
     // value, may need what the others already had.
     keep_first_definitions(&mut module);
+    // E3: the verifier runs over the finished module, after the last function was made; a
+    // problem here is a compiler bug, and the module is not emitted.
+    if module.errors.is_empty() {
+        let problems = verifier::verify(&module);
+        module.errors.extend(problems);
+    }
     stack_trace_tearoffs(ctx, &mut module);
     crate::optimize::arc::analysis::origins::register(&mut module, 0, ctx.arc_memory);
     module
@@ -1518,13 +1524,6 @@ fn lower_globals_and_rest(ctx: &Context, mut module: Module) -> Module {
     }
     // RTI: the type universe of the remaining recipes (`rti.rs`).
     rti::register_universe(ctx, &mut module);
-
-    // E3: the verifier runs over the finished module; a problem here is a compiler
-    // bug, and the module is not emitted.
-    if module.errors.is_empty() {
-        let problems = verifier::verify(&module);
-        module.errors.extend(problems);
-    }
 
     // Record shapes with a named field (P3, `records.rs`): one "class"
     // per shape, with a generated `toString()`, and the structural equality.
