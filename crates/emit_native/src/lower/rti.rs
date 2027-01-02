@@ -1245,8 +1245,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     fn entry_checks(&self, fid: usize, only_covariants: bool) -> Vec<EntryCheck> {
-        let created_in = self.forwarder.map(|m| m.class).or(self.created_in);
-        super::typed_entry::entry_checks(self.ctx, fid, created_in, only_covariants)
+        let passes = (self.forwarder)
+            .map(|m| super::typed_entry::MadeOver::find(self.ctx, m.class, &[m.class], fid));
+        let made_over = passes.as_ref().or(self.made_over.as_ref());
+        super::typed_entry::entry_checks(self.ctx, fid, made_over, only_covariants)
     }
 
     /// The runtime type that the argument of the parameter `i` of `fid`, of type
@@ -2350,21 +2352,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         recv: Option<Operand>,
         tuple: Option<Operand>,
     ) {
-        self.define_tearoff_rti_in(clo, fid, recv, tuple, false);
+        self.define_tearoff_rti_in(clo, fid, recv, tuple, &[]);
     }
 
-    /// The type of the tear-off of the instance method `fid` from `recv`:
-    /// that of what the receiver's class runs (an override, or a forwarding
-    /// stub that makes a parameter covariant), unless `exact` (`super.m`
-    /// tears off `fid` itself).
-    pub fn define_method_tearoff_rti(
+    /// Stores the type of `clo`, the function of the instance method `fid` bound to `recv`,
+    /// in a member that makes the parameters `covariant` so too
+    /// ([`Self::member_tearoff`]).
+    pub(super) fn define_method_tearoff_rti(
         &mut self,
         clo: Operand,
         fid: usize,
         recv: Operand,
-        exact: bool,
+        covariant: &[usize],
     ) {
-        self.define_tearoff_rti_in(clo, fid, Some(recv), None, !exact);
+        self.define_tearoff_rti_in(clo, fid, Some(recv), None, covariant);
     }
 
     /// Stores the signature of the tear-off `clo` of the method, made from `made`, that
@@ -2377,7 +2378,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     ) {
         let fid = made.function.0 as usize;
         let signature = (made.ty).unwrap_or(self.ctx.outline.functions[fid].signature);
-        let covariant = super::typed_entry::added_covariant(self.ctx, made.class, fid);
+        let over = [made.class];
+        let over = super::typed_entry::MadeOver::find(self.ctx, made.class, &over, fid);
+        let covariant = over.parameters();
         let outer = self.forwarder.replace(made);
         self.with_member_type_context(fid, Some(recv), None, |b| {
             let saved = (b.finalizable_this, b.class_by_tuple);
@@ -2396,7 +2399,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         fid: usize,
         recv: Option<Operand>,
         tuple: Option<Operand>,
-        by_receiver: bool,
+        covariant: &[usize],
     ) {
         let Some(sig) = self.ctx.outline.functions.get(fid).map(|d| d.signature) else {
             return;
@@ -2417,19 +2420,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 .filter(|&c| !self.ctx.is_extension_type(c));
             self.class_by_tuple = false;
         }
-        let variants = if by_receiver && self.this_param.is_some() && tuple.is_none() {
-            self.tearoff_rti_variants(fid)
-        } else {
-            Vec::new()
-        };
         self.type_tuple = tuple;
-        let r = self.tearoff_recipe(sig, fid, &[], None);
-        if variants.is_empty() {
-            let ty = self.recipe_rti(&r);
-            self.define_rti(clo, ty);
-        } else {
-            self.define_tearoff_rti_by_class(clo, r, variants);
-        }
+        let r = self.tearoff_recipe(sig, fid, covariant, None);
+        let ty = self.recipe_rti(&r);
+        self.define_rti(clo, ty);
         (
             self.this_param,
             self.finalizable_this,
@@ -2437,96 +2431,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.class_by_tuple,
             self.type_tuple,
         ) = saved;
-    }
-
-    /// The recipes of the tear-off of the method `fid` that differ from its
-    /// static signature's, per receiver class (`typed_entry::tearoff_variants`):
-    /// an override with other parameter types, or a forwarding stub that
-    /// makes a parameter covariant. Each carries the class its variables are
-    /// read in and the heap class ids that reify it.
-    fn tearoff_rti_variants(&self, fid: usize) -> Vec<(Recipe, Option<ClassId>, Vec<u32>)> {
-        let signature = self.ctx.outline.functions[fid].signature;
-        let base = self.tearoff_recipe(signature, fid, &[], None);
-        let own_class = self.ctx.program.functions[fid].class;
-        let mut groups: Vec<(Recipe, Option<ClassId>, Vec<u32>)> = Vec::new();
-        let mut group_of: HashMap<(String, Option<ClassId>), usize> = HashMap::new();
-        for variant in super::typed_entry::tearoff_variants(self.ctx, fid) {
-            let (id, g) = (variant.class, variant.function);
-            let combined = variant.forwarder.and_then(|f| Some((f.ty?, Some(f.class))));
-            let (sig, class) = match (combined, self.ctx.outline.functions.get(g)) {
-                (Some(x), _) => x,
-                (None, Some(o)) => (o.signature, self.ctx.program.functions[g].class),
-                (None, None) => continue,
-            };
-            let forwarder = variant.forwarder.map(|f| f.class);
-            let r = self.tearoff_recipe(sig, g, &variant.covariant, forwarder);
-            if r.text == base.text && (!r.variables || class == own_class) {
-                continue;
-            }
-            let class = if r.variables { class } else { None };
-            let group = *(group_of.entry((r.text.clone(), class))).or_insert(groups.len());
-            match groups.get_mut(group) {
-                Some((_, _, ids)) => ids.push(id),
-                None => groups.push((r, class, vec![id])),
-            }
-        }
-        groups
-    }
-
-    /// Stores in `clo` the recipe of the group of `variants` the receiver's
-    /// class (`this_param`) belongs to, and the static recipe `base` for the
-    /// other classes.
-    fn define_tearoff_rti_by_class(
-        &mut self,
-        clo: Operand,
-        base: Recipe,
-        variants: Vec<(Recipe, Option<ClassId>, Vec<u32>)>,
-    ) {
-        let Some(recv) = self.this_param.clone() else {
-            let ty = self.recipe_rti(&base);
-            self.define_rti(clo, ty);
-            return;
-        };
-        let recv = self.coerce(recv, Type::Ref);
-        let class = self.emit(
-            Instruction::CallRuntime {
-                name: "dartforge_value_class".to_string(),
-                args: vec![(recv, Type::Ref)],
-                ret_ty: Type::I64,
-            },
-            Type::I64,
-        );
-        let join = self.new_block();
-        let other = self.new_block();
-        let mut cases = Vec::new();
-        let targets: Vec<BlockId> = (variants.iter())
-            .map(|(_, _, ids)| {
-                let hit = self.new_block();
-                cases.extend(ids.iter().map(|&id| (i64::from(id), hit)));
-                hit
-            })
-            .collect();
-        self.terminate(Terminator::Switch {
-            val: class,
-            default: other,
-            cases,
-        });
-        let saved_class = self.enclosing_class;
-        for ((r, owner, _), hit) in variants.into_iter().zip(targets) {
-            self.set_block(hit);
-            if owner.is_some() {
-                self.enclosing_class = owner;
-            }
-            let ty = self.recipe_rti(&r);
-            self.define_rti(clo.clone(), ty);
-            self.enclosing_class = saved_class;
-            self.terminate(Terminator::Branch(join));
-        }
-        self.set_block(other);
-        let ty = self.recipe_rti(&base);
-        self.define_rti(clo, ty);
-        self.terminate(Terminator::Branch(join));
-        self.set_block(join);
     }
 
     /// The type that the class `c`, written in an expression, denotes with the
@@ -2677,8 +2581,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// The runtime type of the tear-off of `fid`, whose signature is `sig`:
     /// as in the VM, a covariant parameter (written `covariant`, or generic
     /// covariant in the class) is reified as `Object?` — the method checks it.
-    /// `extra`: the parameters a forwarding stub of the receiver's class makes
-    /// covariant besides those of `fid`. `forwarder`: the class that the method was
+    /// `extra`: the parameters that a member made over `fid` makes covariant besides its
+    /// own. `forwarder`: the class that the method was
     /// made for, when it passes the call to `noSuchMethod`.
     fn tearoff_recipe(
         &self,
@@ -2974,32 +2878,25 @@ pub fn register_universe(ctx: &Context, module: &mut Module) {
         let value = hash.coerce(value, Type::Ref);
         hash.terminate(Terminator::Return(Some(value)));
         hash.finish(module);
-        let mut text = FnBuilder::new(
-            ctx,
-            u,
-            "df.$type.toString$c".to_string(),
-            "toString".to_string(),
-            Type::Ref,
-        );
-        let recv = Operand::Val(text.add_param("this".to_string(), Type::Ref));
-        text.add_param_vector(DartEntryVector::Arguments);
-        text.add_param_vector(DartEntryVector::Descriptor);
-        text.declare_arc_uniform_return();
-        let value = text.emit_call_with_check(
-            Instruction::CallStatic {
-                symbol: symbol.clone(),
-                args: vec![recv],
-                ret_ty: Type::Ref,
-            },
-            Type::Ref,
-        );
-        text.terminate(Terminator::Return(Some(value)));
-        text.finish(module);
+        let call = |b: &mut FnBuilder<'_, '_>, this: Operand| {
+            b.emit_call_with_check(
+                Instruction::CallStatic {
+                    symbol: symbol.clone(),
+                    args: vec![this],
+                    ret_ty: Type::Ref,
+                },
+                Type::Ref,
+            )
+        };
+        let entries =
+            super::sdk_source::text_entries(ctx, module, u, &symbol, &call, &|b, this| {
+                b.text_tearoff(this, &symbol, &call)
+            });
         let mut methods = vec![
             ("c:==".to_string(), "df.$type.$3d$3d$c".to_string()),
             ("g:hashCode".to_string(), "df.$type.hashCode$c".to_string()),
-            ("c:toString".to_string(), "df.$type.toString$c".to_string()),
         ];
+        methods.extend(entries);
         // `_Type` is created by the runtime, outside the element hierarchy of the
         // program. It still inherits the members of `Object`, including the
         // private getter used by `identityHashCode(Object)` in hashSeed.

@@ -1992,41 +1992,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             .insert(symbol.to_string(), (name, is_static));
     }
 
+    /// The function `recv.m`, where `fid` is the `m` of the static type: that of the member
+    /// that the class of the object has, which its `g:` entry makes. The VM tears off the
+    /// same function whoever asks for it.
     pub fn method_tearoff(&mut self, recv: Operand, fid: usize, span: Span) -> Operand {
-        self.method_tearoff_with(recv, fid, span, false)
-    }
-
-    /// The tear-off of `super.m`: bound to the superclass method `fid` itself,
-    /// not to the implementation that dispatching on the receiver would choose.
-    pub fn super_method_tearoff(&mut self, recv: Operand, fid: usize, span: Span) -> Operand {
-        self.method_tearoff_with(recv, fid, span, true)
-    }
-
-    fn method_tearoff_with(
-        &mut self,
-        recv: Operand,
-        fid: usize,
-        span: Span,
-        exact: bool,
-    ) -> Operand {
         if let Some(error) = self.interop_tearoff(fid, span) {
             return error;
         }
-        // A member nothing overrides tears off the same entry with and without
-        // `super.`: `super.m == m` holds, as in the VM (the same function and
-        // receiver).
-        // A mixin member with a copy per application (`members::applications_of`):
-        // the tear-off is that of the copy the receiver runs, which the `g:`
-        // entry of its class makes (the VM tears off the implementation:
-        // equal to `super.m` of that application, not to another copy's).
-        // Inside that entry, or for `super.m` (`application_of`), the copy is
-        // torn off exactly.
-        // The `g:` entry of a class that passes the member to `noSuchMethod` makes the
-        // tear-off of that method, whatever `fid` is where it has a body.
-        let copy = matches!(self.application_of, Some((f, _)) if f == fid);
-        let forwarder = self.forwarder.filter(|m| m.function.0 as usize == fid);
-        let copies = super::members::applications_of(self.ctx, fid);
-        if !exact && !copy && forwarder.is_none() && copies > 1 {
+        if super::members::applications_of(self.ctx, fid) > 1 || self.tearoff_by_selector(fid) {
             let f = &self.ctx.program.functions[fid];
             let selector = super::sdk_source::selector_string(
                 self.ctx,
@@ -2035,127 +2008,116 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 f.library,
             );
             let recv = self.coerce(recv, Type::Ref);
-            return self.call_by_selector(recv, selector, &[]);
+            let c = self.call_by_selector(recv, selector, &[]);
+            let signature = self.ctx.outline.functions[fid].signature;
+            self.check_stranger_value(f.class, signature, &c);
+            return c;
         }
-        let by_selector = forwarder.is_some() || self.tearoff_by_selector(fid);
-        let exact = copy || (exact && by_selector);
-        let target = self.target_symbol(fid);
-        let symbol_ent = if exact {
-            format!("{target}$tears")
-        } else {
-            format!("{target}$tearm")
-        };
-        self.note_tearoff(&symbol_ent, fid);
+        let implementation = self.single_implementation(fid).unwrap_or(fid);
+        self.member_tearoff(recv, implementation, None)
+    }
+
+    /// The function bound to `recv` of the implementation `fid` itself (`super.m`, the
+    /// `g:` entry of `m`), or of the member that the front end makes over it in a class
+    /// whose interface makes more of it covariant (`made_over`), which its name has: on one
+    /// object, each such member has more than the one of the superclass.
+    pub(super) fn member_tearoff(
+        &mut self,
+        recv: Operand,
+        fid: usize,
+        made_over: Option<&super::typed_entry::MadeOver>,
+    ) -> Operand {
+        let recv = self.coerce(recv, Type::Ref);
+        let mut symbol = self.target_symbol(fid);
+        if let Some(m) = made_over {
+            symbol.push_str(&format!("$cov{}", m.name()));
+        }
+        symbol.push_str("$tearm");
+        let application_of = self.application_of;
+        let c = self.bound_function(&recv, symbol, fid, &mut |e, receiver, args, desc| {
+            e.application_of = application_of;
+            e.made_over = made_over.cloned();
+            let infos = e.function_params(fid);
+            let types = e.type_parameter_count(fid);
+            let vals = e.unpack_closure(&infos, args.clone(), desc.clone(), types)?;
+            // The arguments checked as in the uniform entry (" of 'name'"), with the
+            // receiver in place of `this`, before the direct call.
+            let saved = (e.this_param.replace(receiver.clone()), e.enclosing_class);
+            e.enclosing_class = e.ctx.program.functions[fid].class;
+            e.check_entry_arguments(fid, &vals);
+            (e.this_param, e.enclosing_class) = saved;
+            // A generic method: the call's type arguments (the slot after the arguments; the
+            // bounds without them) and the parameters, in the order of the entry.
+            if e.generic_function(fid) {
+                let own = e.slot_tuple(&args, &desc);
+                let t = e.tuple_or_bounds_of(fid, own.clone(), &receiver);
+                let object = Some(receiver.clone());
+                e.check_method_type_arguments(fid, &vals, object, t.clone(), Some(own), false);
+                e.armed_tuple = Some(t);
+            }
+            let evaluated: Vec<Evaluated> = (e.ctx.outline.functions[fid].parameters.iter())
+                .zip(vals)
+                .map(|(p, v)| {
+                    let named = p.kind == ParameterKind::Named;
+                    (p.external_name.filter(|_| named), v)
+                })
+                .collect();
+            let args = e.match_args(fid, &evaluated);
+            Some(e.call_direct(fid, Some(receiver), args))
+        });
+        let covariant = made_over.map(|m| m.parameters()).unwrap_or_default();
+        self.define_method_tearoff_rti(c.clone(), fid, recv, &covariant);
+        c
+    }
+
+    /// The `toString` of `recv` as a function, where no declaration has the text that
+    /// `text` makes: that of an enum, of a `Type`, of a record with names and of a stack
+    /// trace. `symbol` names the entry of the function.
+    pub(super) fn text_tearoff(
+        &mut self,
+        recv: Operand,
+        symbol: &str,
+        text: &dyn Fn(&mut Self, Operand) -> Operand,
+    ) -> Operand {
+        let recv = self.coerce(recv, Type::Ref);
+        let member = super::sdk_source::object_to_string(self.ctx);
+        let fid = member.expect("`Object` has `toString`");
+        let symbol = format!("{symbol}$tearm");
+        let c = self.bound_function(&recv, symbol, fid, &mut |e, receiver, args, desc| {
+            e.unpack_closure(&[], args, desc, 0)?;
+            Some(text(e, receiver))
+        });
+        self.define_method_tearoff_rti(c.clone(), fid, recv, &[]);
+        c
+    }
+
+    /// A closure over `recv` with the entry `symbol`, whose `body` gets the object, the
+    /// arguments and their descriptor, and gives what the call returns (`None` where they
+    /// do not match). It has the name of `fid`.
+    pub(super) fn bound_function(
+        &mut self,
+        recv: &Operand,
+        symbol: String,
+        fid: usize,
+        body: &mut dyn FnMut(&mut Self, Operand, Operand, Operand) -> Option<Operand>,
+    ) -> Operand {
+        self.note_tearoff(&symbol, fid);
         if self.ctx.arc_memory {
-            self.arc_shared_functions.insert(symbol_ent.clone());
+            self.arc_shared_functions.insert(symbol.clone());
         }
-        if !self.done_entries.contains(&symbol_ent) {
-            self.done_entries.insert(symbol_ent.clone());
-            let infos = self.function_params(fid);
-            let name = self
-                .ctx
-                .symbol_name(self.ctx.program.functions[fid].name)
-                .to_string();
-            let mut e = FnBuilder::new(self.ctx, self.unit_id, symbol_ent.clone(), name, Type::Ref);
-            e.application_of = self.application_of;
-            let clo = Operand::Val(e.add_param("closure".to_string(), Type::Ref));
+        if self.done_entries.insert(symbol.clone()) {
+            let name = self.ctx.symbol_name(self.ctx.program.functions[fid].name);
+            let (unit, name) = (self.unit_id, name.to_string());
+            let mut e = FnBuilder::new(self.ctx, unit, symbol.clone(), name, Type::Ref);
+            let closure = Operand::Val(e.add_param("closure".to_string(), Type::Ref));
             let args = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
             let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
             e.declare_arc_uniform_return();
-            let env = e.closure_context(clo);
+            let env = e.closure_context(closure);
             let receiver = e.emit(Instruction::EnvGet { env, index: 0 }, Type::Ref);
-            if !exact && by_selector {
-                // The tear-off is that of the implementation that the dispatch chooses
-                // (as in the VM): the arguments are checked by its
-                // parameters, and the omitted optional ones get its
-                // defaults, not those of the static member. `Def<E>` with
-                // `hash(Object? e)` implementing `Eq<E>.hash(E e)`, taken
-                // from a `Def<Never>`, accepts any argument (the
-                // `DefaultEquality<Never>` of `package:collection` in
-                // freezed's `SetEquality<String>().equals`, B01). The vector
-                // of arguments, the descriptor and the type tuple go as
-                // they came to the entry of the implementation through the selector without the
-                // `t`, the one that checks everything (`typed_entry.rs`).
-                let f = &self.ctx.program.functions[fid];
-                let selector = super::sdk_source::selector_string(
-                    self.ctx,
-                    super::sdk_source::AccessKind::Call,
-                    self.ctx.symbol_name(f.name),
-                    f.library,
-                );
-                let r = e.emit_call_with_check(
-                    Instruction::CallSelectorForward {
-                        arc_owned: false,
-                        selector,
-                        recv: receiver,
-                        args,
-                        desc,
-                    },
-                    Type::Ref,
-                );
-                e.check_stranger_result(fid, &r);
-                e.terminate(Terminator::Return(Some(r)));
-            } else if let Some((vals, args_for_tuple, desc_for_tuple)) = e
-                .unpack_closure(
-                    &infos,
-                    args.clone(),
-                    desc.clone(),
-                    self.type_parameter_count(fid),
-                )
-                .map(|v| (v, args, desc))
+            if let Some(r) = body(&mut e, receiver, args, desc)
+                && !e.is_terminated()
             {
-                // Single implementation: the arguments checked as in the
-                // uniform entry (" of 'name'"), with the receiver kept
-                // in place of `this`, before the direct call. An SDK member
-                // with a single implementation: the check is that of its
-                // entry (the parameter names are its own).
-                let checked = if exact {
-                    fid
-                } else {
-                    self.single_implementation(fid).unwrap_or(fid)
-                };
-                let saved = (e.this_param.replace(receiver.clone()), e.enclosing_class);
-                e.enclosing_class = self.ctx.program.functions[checked].class;
-                e.check_entry_arguments(checked, &vals);
-                (e.this_param, e.enclosing_class) = saved;
-                // A generic method: the call's type arguments (the slot after
-                // the arguments; the bounds without them), against the bounds,
-                // and the parameters that mention them.
-                if e.generic_function(fid) {
-                    let own = e.slot_tuple(&args_for_tuple, &desc_for_tuple);
-                    let t = e.tuple_or_bounds_of(fid, own.clone(), &receiver);
-                    e.check_method_type_arguments(
-                        checked,
-                        &vals,
-                        Some(receiver.clone()),
-                        t.clone(),
-                        Some(own),
-                        false,
-                    );
-                    e.armed_tuple = Some(t);
-                }
-                let evaluated: Vec<Evaluated> = self.ctx.outline.functions[fid]
-                    .parameters
-                    .iter()
-                    .zip(vals)
-                    .map(|(p, v)| {
-                        (
-                            if p.kind == ParameterKind::Named {
-                                p.external_name
-                            } else {
-                                None
-                            },
-                            v,
-                        )
-                    })
-                    .collect();
-                let r = if exact {
-                    let args = e.match_args(fid, &evaluated);
-                    e.call_direct(fid, Some(receiver), args)
-                } else {
-                    e.bounds_hold = true;
-                    e.call_member(receiver, fid, &evaluated, span)
-                };
                 let r = if matches!(e.operand_type(&r), Type::Void) {
                     Operand::Constant(Constant::Null)
                 } else {
@@ -2165,33 +2127,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             self.absorb(e);
         }
-        let recv = self.coerce(recv, Type::Ref);
-        let env = self.emit(
-            Instruction::AllocEnv {
-                values: vec![recv.clone()],
-            },
-            Type::Ref,
-        );
-        let c = self.emit(
-            Instruction::AllocClosure {
-                code_symbol: symbol_ent,
-                env,
-            },
-            Type::Ref,
-        );
-        match forwarder {
-            Some(made) => self.define_forwarded_tearoff_rti(c.clone(), made, recv),
-            None => self.define_method_tearoff_rti(c.clone(), fid, recv, exact),
-        }
-        c
+        let values = vec![recv.clone()];
+        let env = self.emit(Instruction::AllocEnv { values }, Type::Ref);
+        let code_symbol = symbol;
+        self.emit(Instruction::AllocClosure { code_symbol, env }, Type::Ref)
     }
 
-    /// The entry of the tear-off of `fid` calls through the selector instead of checking
-    /// the arguments by the parameters of `fid` and calling directly: `fid` may
-    /// not be the implementation that the receiver runs (an abstract member or
-    /// one overridden in the program, or an open SDK member), and an override
-    /// may widen the type of a parameter (`Object?` in place of the `E` of the
-    /// interface). Every class has the selector table (source SDK).
+    /// The function `o.m` may not be that of `fid`: an abstract member, one overridden in
+    /// the program, an open SDK member, or one over which a subclass has a member that
+    /// checks more parameters. Every class has the selector table (source SDK).
     fn tearoff_by_selector(&self, fid: usize) -> bool {
         use super::sdk_source::{Implementation, closed_member, implementations};
         let f = &self.ctx.program.functions[fid];
@@ -2202,6 +2146,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let name = self.ctx.symbol_name(f.name).to_string();
         !closed_member(self.ctx, cid, &name)
             || implementations(self.ctx, cid, &name)[..] != [Implementation::Function(fid)]
+            || (self.ctx.subtypes(cid).iter())
+                .any(|&c| super::typed_entry::covariance_stub(self.ctx, c, fid))
     }
 
     /// What a name without a resolution (closure body) is through the lexical scope,

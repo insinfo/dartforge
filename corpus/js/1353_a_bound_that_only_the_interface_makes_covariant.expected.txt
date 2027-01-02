@@ -1,0 +1,48 @@
+TypeError
+bound int 1
+TypeError
+free int x
+TypeError
+TypeError
+two String List<int> x [1]
+TypeError
+free int x
+TypeError
+bound int 1
+TypeError
+free int x
+TypeError
+TypeError
+two String List<int> x [1]
+TypeError
+free int x
+TypeError
+bound int 1
+TypeError
+free int x
+TypeError
+TypeError
+two String List<int> x [1]
+TypeError
+free int x
+TypeError
+mixed int 1
+TypeError
+mixed free int x
+TypeError
+TypeError
+mixed two String List<int> x [1]
+TypeError
+mixed free int x
+TypeError
+mixed int 1
+TypeError
+mixed free int x
+TypeError
+TypeError
+mixed two String List<int> x [1]
+TypeError
+mixed free int x
+[true, false]
+takes
+TypeError

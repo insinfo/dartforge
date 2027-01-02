@@ -3086,6 +3086,15 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             if !live {
                 continue;
             }
+            // That of a superclass serves, as in the CFE (`hasValidImplementation`).
+            if !inaccessible
+                && let crate::ctx::MemberKind::Method(f)
+                | crate::ctx::MemberKind::Getter(f)
+                | crate::ctx::MemberKind::Setter(f) = mk
+                && ctx.forwarder(c, f).class != c
+            {
+                continue;
+            }
             let sym = if matches!(mk, crate::ctx::MemberKind::Setter(_)) {
                 m.dart_symbol(ctx, declaring, &format!("{name}="))
             } else {
@@ -3234,12 +3243,12 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     // check a parameter this class's interface makes covariant.
     if !is_mixin {
         let mut se = FnEmitter::new(ctx, m, unit, Some(c), false);
-        for stub in crate::own_sdk::covariance_stubs(ctx, c) {
+        for stub in crate::own_sdk::covariance_stubs(ctx, c, None) {
             if !ctx.selector_live(&stub.name) {
                 continue;
             }
             let (jsname, method) = covariance_stub_method(ctx, &mut se, c, &stub);
-            // Without a test, only the type of the tear-off changes.
+            // Without code, only the type of the tear-off changes.
             if let Some(method) = method {
                 // The symbol of the SDK has the method that checks too.
                 if natives.contains(&stub.name) {
@@ -3247,87 +3256,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 }
                 cw.line(&method);
             }
-            // Reified with the checked parameters as `Object?`.
-            let object_q = ctx.t_object_q();
-            let reified = match stub.signature {
-                Ty::Fn {
-                    type_params,
-                    ret,
-                    mut pos,
-                    mut opt,
-                    mut named,
-                    nullable,
-                } => {
-                    // The parameters the implementation already checks
-                    // (covariant there, by the word or by the class) are `Object?` too.
-                    let owner = ctx.program.function(stub.implementation).class;
-                    let mut positional = 0;
-                    let own: Vec<crate::own_sdk::StubParam> =
-                        crate::own_sdk::ast_params(ctx, stub.implementation)
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(i, p)| {
-                                let named = p.kind == ast::ParameterKind::Named;
-                                let index = positional;
-                                if !named {
-                                    positional += 1;
-                                }
-                                if !crate::own_sdk::param_covariant_in(
-                                    ctx,
-                                    owner?,
-                                    stub.implementation,
-                                    i,
-                                ) && !crate::own_sdk::overrides_covariant(
-                                    ctx,
-                                    owner?,
-                                    stub.implementation,
-                                    i,
-                                    p,
-                                ) {
-                                    return None;
-                                }
-                                Some(if named {
-                                    crate::own_sdk::StubParam::Named(
-                                        ctx.name(p.name?.sym).to_string(),
-                                    )
-                                } else {
-                                    crate::own_sdk::StubParam::Positional(index)
-                                })
-                            })
-                            .collect();
-                    for param in stub
-                        .checks
-                        .iter()
-                        .map(|check| &check.param)
-                        .chain(own.iter())
-                    {
-                        match param {
-                            crate::own_sdk::StubParam::Positional(i) => {
-                                if *i < pos.len() {
-                                    pos[*i] = object_q.clone();
-                                } else if let Some(t) = opt.get_mut(*i - pos.len()) {
-                                    *t = object_q.clone();
-                                }
-                            }
-                            crate::own_sdk::StubParam::Named(n) => {
-                                if let Some(e) = named.iter_mut().find(|(m, _, _)| m == n) {
-                                    e.1 = object_q.clone();
-                                }
-                            }
-                        }
-                    }
-                    Ty::Fn {
-                        type_params,
-                        ret,
-                        pos,
-                        opt,
-                        named,
-                        nullable,
-                    }
-                }
-                t => t,
-            };
-            method_sigs.push((jsname, reified));
+            method_sigs.push((jsname, covariance_stub_type(ctx, stub)));
         }
     }
 
@@ -3896,13 +3825,8 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     // A native interface member of a Dart class also shows up under the `dartx` key
     // (`compiler.dart:1702-1720`), which is the one that a tear-off or a dynamic call
     // through the symbol looks for: without it, it finds the signature of a superclass.
-    // Production profile: outside a native peer's prototype chain the `dartx`
-    // key is only read by a tear-off through the symbol
-    // (`Liveness::symbol_signature`).
-    let symbol_read =
-        |n: &str| !ctx.production() || ctx.in_native_chain(c) || ctx.symbol_signature_live(n);
     let with_dartx = |items: &mut Vec<String>, n: &str, value: &str| {
-        if !native_class && natives.contains(n) && symbol_read(n) {
+        if !native_class && natives.contains(n) && symbol_signature_read(ctx, c, n) {
             items.push(format!("{}: {value}", crate::own_sdk::native_key(m, n)));
         }
     };
@@ -3991,17 +3915,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         .iter()
         .filter(|f| ctx.signature_live(&f.name))
         .collect();
-    // Production profile: a signature that does not depend on the instance's
-    // type arguments is the rti itself, not a `_ti => rti` function
-    // (`rtiFromSignature` and the other readers of the runtime only call the
-    // entry when it is a function); the whole object is already built lazily.
-    let sig_value = |code: String| {
-        if ctx.production() && !code.contains("_ti") {
-            code
-        } else {
-            format!("_ti => {code}")
-        }
-    };
+    let sig_value = |code: String| signature_value(ctx, code);
     // `dart.bind` looks up the signature and its defaults with the same key.
     let method_entry = |items: &mut Vec<String>, n: &str, value: String| {
         items.push(format!("{}: {value}", sig_key(n, &se, c)));
@@ -5461,9 +5375,9 @@ fn setter_stub_accessors(
 }
 
 /// The name in the signatures of the method that `stub` gives to class `c`, or to an
-/// application of a mixin of `c`, and its code, when it tests some argument. `se` emits
-/// in `c`. The method has the name of the declarations: its symbol of the SDK, if any, is
-/// an alias that `defineExtensionMethods` copies from that name.
+/// application of a mixin of `c`, and its code, if it needs one. `se` emits in `c`. The
+/// method has the name of the declarations: its symbol of the SDK, if any, is an alias that
+/// `defineExtensionMethods` copies from that name.
 fn covariance_stub_method(
     ctx: &Ctx,
     se: &mut FnEmitter,
@@ -5489,6 +5403,13 @@ fn covariance_stub_method(
     // `==` with `null` is false before any check.
     if stub.name == "==" {
         checks.push_str("if (args[0] == null) return false; ");
+    }
+    for (i, bound, name) in &stub.bounds {
+        checks.push_str(&format!(
+            "dart.checkTypeBound(args[{i}], {}, {}); ",
+            se.rti(bound),
+            js::string_literal(name)
+        ));
     }
     for check in stub.checks.iter().filter(|check| check.tested) {
         let rti = se.rti(&check.ty);
@@ -5529,9 +5450,122 @@ fn covariance_stub_method(
         let key = js::prop_key(&name);
         (name, key, access)
     };
-    let method = (stub.checks.iter().any(|check| check.tested))
-        .then(|| format!("{key}(...args) {{ {checks}return super{access}(...args); }}"));
+    // Without a test it is still another method, as in dart2js: `super.m == m` is false.
+    let tests = !stub.bounds.is_empty() || stub.checks.iter().any(|check| check.tested);
+    let method = if stub.copied && !tests {
+        None
+    } else if !tests {
+        let named = usize::from(positional < data.parameters.len());
+        let all: Vec<String> = (0..offset + positional + named)
+            .map(|i| format!("a{i}"))
+            .collect();
+        let all = all.join(", ");
+        Some(format!("{key}({all}) {{ return super{access}({all}); }}"))
+    } else {
+        Some(format!(
+            "{key}(...args) {{ {checks}return super{access}(...args); }}"
+        ))
+    };
     (jsname, method)
+}
+
+/// The reified type of the method that `stub` gives: the parameters that it checks are
+/// `Object?`, and so are those that the implementation checks (covariant there, by the
+/// word or by the class).
+fn covariance_stub_type(ctx: &Ctx, stub: crate::own_sdk::CovarianceStub) -> Ty {
+    let object_q = ctx.t_object_q();
+    match stub.signature {
+        Ty::Fn {
+            type_params,
+            ret,
+            mut pos,
+            mut opt,
+            mut named,
+            nullable,
+        } => {
+            // The parameters the implementation already checks
+            // (covariant there, by the word or by the class) are `Object?` too.
+            let owner = ctx.program.function(stub.implementation).class;
+            let mut positional = 0;
+            let own: Vec<crate::own_sdk::StubParam> =
+                crate::own_sdk::ast_params(ctx, stub.implementation)
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, p)| {
+                        let named = p.kind == ast::ParameterKind::Named;
+                        let index = positional;
+                        if !named {
+                            positional += 1;
+                        }
+                        if !crate::own_sdk::param_covariant_in(ctx, owner?, stub.implementation, i)
+                            && !crate::own_sdk::overrides_covariant(
+                                ctx,
+                                owner?,
+                                stub.implementation,
+                                i,
+                                p,
+                            )
+                        {
+                            return None;
+                        }
+                        Some(if named {
+                            crate::own_sdk::StubParam::Named(ctx.name(p.name?.sym).to_string())
+                        } else {
+                            crate::own_sdk::StubParam::Positional(index)
+                        })
+                    })
+                    .collect();
+            for param in stub
+                .checks
+                .iter()
+                .map(|check| &check.param)
+                .chain(own.iter())
+            {
+                match param {
+                    crate::own_sdk::StubParam::Positional(i) => {
+                        if *i < pos.len() {
+                            pos[*i] = object_q.clone();
+                        } else if let Some(t) = opt.get_mut(*i - pos.len()) {
+                            *t = object_q.clone();
+                        }
+                    }
+                    crate::own_sdk::StubParam::Named(n) => {
+                        if let Some(e) = named.iter_mut().find(|(m, _, _)| m == n) {
+                            e.1 = object_q.clone();
+                        }
+                    }
+                }
+            }
+            Ty::Fn {
+                type_params,
+                ret,
+                pos,
+                opt,
+                named,
+                nullable,
+            }
+        }
+        t => t,
+    }
+}
+
+/// An entry of a signature. Production profile: one that does not depend on the
+/// instance's type arguments is the rti itself, not a `_ti => rti` function
+/// (`rtiFromSignature` and the other readers of the runtime only call the
+/// entry when it is a function); the whole object is already built lazily.
+fn signature_value(ctx: &Ctx, code: String) -> String {
+    if ctx.production() && !code.contains("_ti") {
+        code
+    } else {
+        format!("_ti => {code}")
+    }
+}
+
+/// Somebody reads the signature of the member `name` of `c` under its `dartx` key.
+/// Production profile: outside a native peer's prototype chain the key is only read by a
+/// tear-off through the symbol (`Liveness::symbol_signature`).
+fn symbol_signature_read(ctx: &Ctx, c: ClassId, name: &str) -> bool {
+    !ctx.production() || ctx.in_native_chain(c) || ctx.symbol_signature_live(name)
 }
 
 /// JS reference to the superclass (with the mixin applications emitted before it).
@@ -5577,8 +5611,8 @@ fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String 
         } else {
             Vec::new()
         };
-        // The methods that check what `super` gives to those of the application, in a
-        // later mixin: in a class above the copied ones and above those pairs.
+        // The methods that check what is given to those of the application: in a class above
+        // the copied ones and above those pairs. Their types are for a tear-off.
         let mut checks = Writer {
             indent: 1,
             ..Writer::default()
@@ -5590,16 +5624,28 @@ fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String 
         };
         let unit = class.decl.map_or(UnitId(0), |d| d.unit);
         let mut se = FnEmitter::new(ctx, m, unit, Some(c), false);
-        for stub in crate::own_sdk::application_stubs(ctx, c, &mixins, i) {
+        let mut types = FnEmitter::new(ctx, m, unit, Some(c), false);
+        types.sig_mode = true;
+        let mut signatures: Vec<String> = Vec::new();
+        for stub in crate::own_sdk::covariance_stubs(ctx, c, Some(i)) {
             if !ctx.selector_live(&stub.name) {
                 continue;
             }
             let (name, method) = covariance_stub_method(ctx, &mut se, c, &stub);
+            let of_sdk = native(&stub.name);
             if let Some(method) = method {
                 checks.line(&method);
-                if native(&stub.name) {
+                if of_sdk {
                     methods.push(js::string_literal(&name));
                 }
+            }
+            if ctx.signature_live(signature_name(&name)) {
+                let symbol = (of_sdk && symbol_signature_read(ctx, c, &stub.name))
+                    .then(|| crate::own_sdk::native_key(m, &stub.name));
+                let ty = covariance_stub_type(ctx, stub);
+                let value = signature_value(ctx, types.rti(&ty));
+                signatures.push(format!("{}: {value}", sig_key(&name, &types, c)));
+                signatures.extend(symbol.map(|symbol| format!("{symbol}: {value}")));
             }
         }
         for stub in ctx.setter_stubs().of_application(c, i) {
@@ -5612,15 +5658,16 @@ fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String 
                 accessors.push(js::string_literal(ctx.name(stub.name)));
             }
         }
-        let copy = if own_fields.is_empty() && checks.out.is_empty() {
+        let checked = !checks.out.is_empty() || !signatures.is_empty();
+        let copy = if own_fields.is_empty() && !checked {
             app.clone()
         } else {
             format!("{app}$copy")
         };
         // The class with the pairs, and the one under the checks.
-        let pairs_class = match checks.out.is_empty() {
-            true => app.clone(),
-            false => format!("{app}$fields"),
+        let pairs_class = match checked {
+            true => format!("{app}$fields"),
+            false => app.clone(),
         };
         let below = match own_fields.is_empty() {
             true => &copy,
@@ -5690,7 +5737,7 @@ fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String 
             emit_field_inits(ctx, m, mx, &own_fields, &HashSet::default(), &mut init);
             format!("{{\n{}}}", init.out)
         };
-        if !checks.out.is_empty() {
+        if checked {
             crate::emit_line!(w, "const {app} = class {app} extends {below} {{");
             w.push_raw(&checks.out);
             w.line("};");
@@ -5700,6 +5747,13 @@ fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String 
                 let names = names.join(", ");
                 crate::emit_line!(w, "dart.defineExtension{define}({app}, [{names}]);");
             }
+        }
+        if !signatures.is_empty() {
+            let signatures = signatures.join(", ");
+            crate::emit_line!(
+                w,
+                "dart.setMethodSignature({app}, () => Object.setPrototypeOf({{{signatures}}}, dart.getMethods(Object.getPrototypeOf({app}))));"
+            );
         }
         // Forwarding constructors to the superclass, which may be an
         // application too: it has the constructors that it forwards.

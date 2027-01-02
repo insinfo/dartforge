@@ -483,10 +483,9 @@ fn adopt_tearoff(code: i64) {
     }
 }
 
-/// Registers the identity `key` of the tear-off entry `code` (a hash of the
-/// selector of an instance method, of the symbol otherwise):
-/// [`dartforge_native_Closure_equals`] and the closure's hash compare keys,
-/// not codes.
+/// Registers the identity `key` of the tear-off entry `code` (a hash of its
+/// symbol): [`dartforge_native_Closure_equals`] and the closure's hash compare
+/// keys, not codes.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_register_tearoff_key(code: *const u8, key: i64) {
     TEAROFF_KEYS.with(|map| map.borrow_mut().insert(code as usize as i64, key));

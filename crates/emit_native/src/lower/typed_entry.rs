@@ -41,7 +41,6 @@ use dartforge_frontend::ast::MemberKind;
 use dartforge_frontend::ast::{self, ParameterKind};
 use dartforge_intern::SymbolId;
 use dartforge_types::TypeId;
-use dartforge_types::override_checks::Forwarder;
 use dartforge_types::resolved::{MemberRef, Resolved};
 use dartforge_types::table::{Type as T, TypeParamId, TypeParamOwner};
 use std::collections::HashMap;
@@ -209,7 +208,7 @@ fn corresponding(ctx: &Context, fid: usize, i: usize, g: usize) -> Option<usize>
 
 /// What makes a parameter covariant, and so, after the ones that are not, the
 /// order in which the VM checks it ([`method_checks`]).
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Covariance {
     /// The keyword `covariant`.
     Written,
@@ -267,12 +266,18 @@ fn inherited_covariant(ctx: &Context, fid: usize, i: usize) -> bool {
     if of_extension_type(ctx, fid) {
         return false;
     }
-    if covariant_in(ctx, fid, i) {
-        return true;
-    }
-    let f = &ctx.program.functions[fid];
-    let Some(c) = f.class else { return false };
-    covariant_through(ctx, c, fid, i)
+    [Covariance::Written, Covariance::ByClass]
+        .into_iter()
+        .any(|how| covariant_for(ctx, fid, i, how))
+}
+
+/// [`inherited_covariant`], for one of the reasons.
+fn covariant_for(ctx: &Context, fid: usize, i: usize, how: Covariance) -> bool {
+    let there = |ctx: &Context, g, j| covariant_as(ctx, g, j, how);
+    !of_extension_type(ctx, fid)
+        && (there(ctx, fid, i)
+            || (ctx.program.functions[fid].class)
+                .is_some_and(|c| overridden_with(ctx, c, fid, i, there)))
 }
 
 /// A same-named member of some supertype of class `c` makes parameter `i` of
@@ -329,10 +334,82 @@ fn any_overridden(ctx: &Context, c: ClassId, fid: usize, test: impl Fn(usize) ->
     })
 }
 
-/// The member of class `c` that checks for `fid` is the copy of a mixin member that the
-/// application has, with its body: what makes its parameters covariant is already in the
-/// superclass or in the mixins. That of `class C = S with M implements I` is `C` itself.
-fn copied_from_mixin(ctx: &Context, c: ClassId, fid: usize) -> bool {
+/// What a member that the front end makes over an inherited one checks besides what that one
+/// does. It makes one only where there is something (`ForwardingNode.finalize`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MadeOver {
+    /// The parameters that have another reason to be covariant.
+    parameters: Vec<(usize, Covariance)>,
+    /// The type parameters whose bounds the method checks.
+    bounds: Vec<usize>,
+    /// The member is the copy of a mixin member that the application has, with its body.
+    copied: bool,
+}
+
+impl MadeOver {
+    /// What the interfaces of the classes `over` add to `fid`, which class `c` or one below
+    /// it in `over` inherits.
+    pub fn find(ctx: &Context, c: ClassId, over: &[ClassId], fid: usize) -> Self {
+        let signature = &ctx.outline.functions[fid];
+        let reasons = [Covariance::Written, Covariance::ByClass];
+        let parameters: Vec<(usize, Covariance)> = (0..signature.parameters.len())
+            .flat_map(|i| reasons.map(|how| (i, how)))
+            .filter(|&(i, how)| !covariant_for(ctx, fid, i, how))
+            .filter(|&(i, how)| {
+                let there = |ctx: &Context, g, j| covariant_as(ctx, g, j, how);
+                !of_extension_type(ctx, fid)
+                    && (over.iter()).any(|&c| overridden_with(ctx, c, fid, i, there))
+            })
+            .collect();
+        let bounds: Vec<usize> = (0..signature.type_params.len())
+            .filter(|&i| !covariant_bound(ctx, fid, i))
+            .filter(|&i| {
+                let there = |g: usize| bound_mentions_class(ctx, g, i);
+                !of_extension_type(ctx, fid)
+                    && over.iter().any(|&c| any_overridden(ctx, c, fid, there))
+            })
+            .collect();
+        let copied = copied_from_mixin(ctx, c, fid, &parameters, &bounds);
+        Self {
+            parameters,
+            bounds,
+            copied,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.parameters.is_empty() && self.bounds.is_empty()
+    }
+
+    /// The parameters that are covariant for a reason that the inherited member has not.
+    pub fn parameters(&self) -> Vec<usize> {
+        self.parameters.iter().map(|(i, _)| *i).collect()
+    }
+
+    /// What tells this member from the others that an object may have over the inherited
+    /// one: each has more than the one of the superclass.
+    pub fn name(&self) -> String {
+        let parameters = self.parameters.iter().map(|(i, how)| match how {
+            Covariance::Written => format!("w{i}"),
+            Covariance::ByClass => format!("c{i}"),
+        });
+        let bounds = self.bounds.iter().map(|i| format!("b{i}"));
+        let copied = self.copied.then(|| "m".to_string());
+        parameters.chain(bounds).chain(copied).collect()
+    }
+}
+
+/// The member of class `c` that checks for `fid`, with the covariant `parameters` and
+/// `bounds` that `fid` has not, is the copy of a mixin member that the application has,
+/// with its body: what makes them covariant is already in the superclass or in the mixins.
+/// That of `class C = S with M implements I` is `C` itself.
+fn copied_from_mixin(
+    ctx: &Context,
+    c: ClassId,
+    fid: usize,
+    parameters: &[(usize, Covariance)],
+    bounds: &[usize],
+) -> bool {
     let class = |c: ClassId| &ctx.program.classes[c.0 as usize];
     let Some(mixin) = ctx.program.functions[fid].class else {
         return false;
@@ -364,19 +441,11 @@ fn copied_from_mixin(ctx: &Context, c: ClassId, fid: usize) -> bool {
                 .any(|g| g.0 as usize != fid && test(g.0 as usize))
         })
     };
-    let count = ctx.outline.functions[fid].parameters.len();
-    (0..count).all(|i| {
-        let covariant =
-            |g: usize| corresponding(ctx, fid, i, g).is_some_and(|j| covariant_in(ctx, g, j));
-        inherited_covariant(ctx, fid, i)
-            || !any_overridden(ctx, c, fid, covariant)
-            || there(&covariant)
-    }) && bounded(ctx, fid).into_iter().all(|i| {
-        let covariant = |g: usize| bound_mentions_class(ctx, g, i);
-        covariant_bound(ctx, fid, i, None)
-            || !any_overridden(ctx, c, fid, covariant)
-            || there(&covariant)
-    })
+    (parameters.iter()).all(|&(i, how)| {
+        there(&|g: usize| {
+            corresponding(ctx, fid, i, g).is_some_and(|j| covariant_as(ctx, g, j, how))
+        })
+    }) && (bounds.iter()).all(|&i| there(&|g: usize| bound_mentions_class(ctx, g, i)))
 }
 
 /// `m` is `mixin`, or a class that applies it and is a mixin too (`mixin class A = S with
@@ -387,21 +456,21 @@ fn applies(ctx: &Context, m: ClassId, mixin: ClassId) -> bool {
 
 /// The bound of the type parameter `i` of `fid` is checked by the method, and not before a
 /// dynamic call: it uses a type parameter of the class, in `fid` or in a member that `fid`
-/// overrides (in the interface of class `created_in`, in [`entry_checks`]).
-fn covariant_bound(ctx: &Context, fid: usize, i: usize, created_in: Option<ClassId>) -> bool {
+/// overrides.
+fn covariant_bound(ctx: &Context, fid: usize, i: usize) -> bool {
     !of_extension_type(ctx, fid)
         && (bound_mentions_class(ctx, fid, i)
-            || (created_in.or(ctx.program.functions[fid].class))
+            || (ctx.program.functions[fid].class)
                 .is_some_and(|c| any_overridden(ctx, c, fid, |g| bound_mentions_class(ctx, g, i))))
 }
 
-/// The bound of the type parameter `i` of `g` uses a type parameter of its class.
+/// The bound of the type parameter `i` of `g` uses a type parameter of its class where a
+/// wider class gives a wider bound (`buildTypeParametersAndFormals` in the front end).
 fn bound_mentions_class(ctx: &Context, g: usize, i: usize) -> bool {
     let parameter = ctx.outline.functions[g].type_params.get(i);
     let bound = parameter.map(|&p| ctx.table.param(p).bound);
-    (ctx.program.functions[g].class.zip(bound)).is_some_and(|(c, bound)| {
-        mentions_covariant(ctx, bound, c, true) || mentions_covariant(ctx, bound, c, false)
-    })
+    (ctx.program.functions[g].class.zip(bound))
+        .is_some_and(|(c, bound)| mentions_covariant(ctx, bound, c, true))
 }
 
 /// The type parameters of `fid` with a bound that does not accept everything.
@@ -415,12 +484,11 @@ fn bounded(ctx: &Context, fid: usize) -> Vec<usize> {
         .collect()
 }
 
-/// Class `cid` inherits the implementation `fid` from another class while its
-/// own interface makes some parameter of it covariant, or the bound of some type
-/// parameter, that `fid` does not check (`class D extends C implements I<B>` with
+/// Class `cid` inherits the implementation `fid` from another class while its own
+/// interface gives some parameter of it, or the bound of some type parameter, a reason to
+/// be covariant that `fid` does not have (`class D extends C implements I<B>` with
 /// `C.f(B x)` and `I<T>.f(T x)`): where the VM puts a forwarding stub in `cid` that
-/// checks the arguments against the implementation's parameters (the CFE's
-/// `isCovariantByClass`), the table of `cid` has entries of its own
+/// checks the arguments against the implementation's parameters, the table of `cid` has entries of its own
 /// (`sdk_source::created_symbol`), with the checks of [`entry_checks`] in `cid`. For an
 /// implementation of the SDK, a typed call enters by the one that checks everything.
 pub fn covariance_stub(ctx: &Context, cid: ClassId, fid: usize) -> bool {
@@ -436,15 +504,7 @@ pub fn covariance_stub(ctx: &Context, cid: ClassId, fid: usize) -> bool {
     {
         return false;
     }
-    let n = ctx
-        .outline
-        .functions
-        .get(fid)
-        .map_or(0, |o| o.parameters.len());
-    (0..n).any(|i| !inherited_covariant(ctx, fid, i) && covariant_through(ctx, cid, fid, i))
-        || bounded(ctx, fid)
-            .into_iter()
-            .any(|i| !covariant_bound(ctx, fid, i, None) && covariant_bound(ctx, fid, i, Some(cid)))
+    !MadeOver::find(ctx, cid, &[cid], fid).is_empty()
 }
 
 /// The `$c` entry checks parameter `ty` of `fid`
@@ -546,94 +606,6 @@ fn mentions_function_params(ctx: &Context, t: TypeId, bound: &[TypeParamId]) -> 
     }
 }
 
-/// What the instance method `fid` is in a compiled concrete subtype of its class.
-pub struct TearoffVariant {
-    /// The id of the subtype.
-    pub class: u32,
-    /// The implementation, or the declaration that the method passing the call to
-    /// `noSuchMethod` has.
-    pub function: usize,
-    /// The parameters that the subtype's own interface makes covariant beyond those
-    /// of `function` (the VM's forwarding stub).
-    pub covariant: Vec<usize>,
-    /// What the method passing the call to `noSuchMethod` was made from.
-    pub forwarder: Option<Forwarder>,
-}
-
-/// The instance method `fid` in each compiled concrete subtype of its class. The
-/// tear-off reifies the type of what the receiver runs, as the VM tears off the
-/// implementation (or the stub) of the dynamic class. Of a method of the SDK, only the
-/// subtypes of the program: those of the SDK keep the type of the declaration, and the
-/// module of the SDK is the same for every program.
-pub fn tearoff_variants(ctx: &Context, fid: usize) -> Vec<TearoffVariant> {
-    use dartforge_elements::model::FunctionKind;
-    let f = &ctx.program.functions[fid];
-    let Some(cdecl) = f.class else {
-        return Vec::new();
-    };
-    if f.static_
-        || f.variable.is_some()
-        || f.kind != FunctionKind::Function
-        || !super::user_function(ctx, fid)
-    {
-        return Vec::new();
-    }
-    let of_sdk = ctx.program.library(f.library).is_sdk;
-    if of_sdk && ctx.sdk_library {
-        return Vec::new();
-    }
-    let mut exit = Vec::new();
-    for &kid in ctx.subtypes(cdecl).iter() {
-        let class_ref = &ctx.program.classes[kid.0 as usize];
-        if !ctx.compiled_library(class_ref.library)
-            || (of_sdk && ctx.program.library(class_ref.library).is_sdk)
-            || class_ref.modifiers.is_abstract()
-            || super::members::is_mixin(ctx, kid)
-            || super::sdk_source::unfit_private_member(ctx, kid, fid).is_some()
-        {
-            continue;
-        }
-        let Some(id) = ctx.class_id_of(kid) else {
-            continue;
-        };
-        let mut implemented = false;
-        let program = (super::members::linearization(ctx, kid).into_iter())
-            .filter_map(|c| Some(ctx.declared_for(c, f.name, f.library)?.0 as usize))
-            .filter(|&g| super::members::has_body(ctx, g))
-            .inspect(|_| implemented = true)
-            .find(|&g| super::user_function(ctx, g));
-        let (g, forwarder) = match program {
-            Some(g) => (g, None),
-            None if !implemented => {
-                let made_from = super::sdk_source::forwarder(ctx, kid, fid);
-                (made_from.function.0 as usize, Some(made_from))
-            }
-            // The one of a class of the SDK.
-            None => continue,
-        };
-        if ctx.program.functions[g].kind != FunctionKind::Function {
-            continue;
-        }
-        let seen_by = forwarder.map_or(kid, |f| f.class);
-        exit.push(TearoffVariant {
-            class: id,
-            function: g,
-            covariant: added_covariant(ctx, seen_by, g),
-            forwarder,
-        });
-    }
-    exit
-}
-
-/// The parameters of `fid` that the interface of class `c` makes covariant beyond those
-/// that are so in `fid`.
-pub fn added_covariant(ctx: &Context, c: ClassId, fid: usize) -> Vec<usize> {
-    let n = (ctx.outline.functions.get(fid)).map_or(0, |o| o.parameters.len());
-    (0..n)
-        .filter(|&i| !inherited_covariant(ctx, fid, i) && covariant_through(ctx, c, fid, i))
-        .collect()
-}
-
 /// Parameter `i` of `fid` is covariant in the method that class `c` forwards to
 /// `noSuchMethod`: in any member of its interface with the name.
 pub fn covariant_in_forwarder(ctx: &Context, c: ClassId, fid: usize, i: usize) -> bool {
@@ -658,19 +630,19 @@ pub enum EntryCheck {
 /// What the entry of `fid` checks, in the order of the VM: the dynamic entry checks what is
 /// not covariant, the bounds first, and calls the method, which checks the rest
 /// ([`method_checks`]). With `only_covariants` (the typed entry), without the first ones.
-/// The member may be one that the front end makes in class `created_in`, which checks for
-/// the inherited `fid` or passes the call to `noSuchMethod`: every member of the interface
-/// of that class makes its parameters covariant.
+/// The member may be one that the front end makes over the inherited `fid`, or to pass the
+/// call to `noSuchMethod`: every member of the interface of its class makes its parameters
+/// covariant (`made_over`).
 pub fn entry_checks(
     ctx: &Context,
     fid: usize,
-    created_in: Option<ClassId>,
+    made_over: Option<&MadeOver>,
     only_covariants: bool,
 ) -> Vec<EntryCheck> {
     let parameters = &ctx.outline.functions[fid].parameters;
     let covariant = |i: usize| {
         covariant_parameter(ctx, fid, i)
-            || created_in.is_some_and(|c| covariant_through(ctx, c, fid, i))
+            || made_over.is_some_and(|m| m.parameters.iter().any(|(j, _)| *j == i))
     };
     let checked = (parameters.iter().enumerate())
         .filter(|(_, p)| {
@@ -678,25 +650,23 @@ pub fn entry_checks(
         })
         .map(|(i, _)| i);
     let (last, first): (Vec<usize>, Vec<usize>) = checked.partition(|&i| covariant(i));
-    let (last_bounds, first_bounds): (Vec<usize>, Vec<usize>) =
-        (bounded(ctx, fid).into_iter()).partition(|&i| covariant_bound(ctx, fid, i, created_in));
+    let (last_bounds, first_bounds): (Vec<usize>, Vec<usize>) = (bounded(ctx, fid).into_iter())
+        .partition(|i| {
+            covariant_bound(ctx, fid, *i) || made_over.is_some_and(|m| m.bounds.contains(i))
+        });
     let mut order = Vec::new();
     if !only_covariants {
         order.extend(first_bounds.into_iter().map(EntryCheck::Bound));
         order.extend(first.into_iter().map(EntryCheck::Parameter));
     }
-    order.extend(method_checks(ctx, fid, created_in, last_bounds, last));
+    order.extend(method_checks(ctx, fid, made_over, last_bounds, last));
     order
 }
 
 /// Parameter `i` of `fid` has the keyword `covariant`, written in the member or in one
-/// that it overrides (of the interface of class `created_in`, in [`entry_checks`]).
-fn written_covariant(ctx: &Context, fid: usize, i: usize, created_in: Option<ClassId>) -> bool {
-    let written = |ctx: &Context, g, j| covariant_as(ctx, g, j, Covariance::Written);
-    !of_extension_type(ctx, fid)
-        && (written(ctx, fid, i)
-            || (created_in.or(ctx.program.functions[fid].class))
-                .is_some_and(|c| overridden_with(ctx, c, fid, i, written)))
+/// that it overrides.
+fn written_covariant(ctx: &Context, fid: usize, i: usize) -> bool {
+    covariant_for(ctx, fid, i, Covariance::Written)
 }
 
 /// The covariant `bounds` and `parameters` of `fid` in the order of the VM. A call that
@@ -707,15 +677,17 @@ fn written_covariant(ctx: &Context, fid: usize, i: usize, created_in: Option<Cla
 fn method_checks(
     ctx: &Context,
     fid: usize,
-    created_in: Option<ClassId>,
+    made_over: Option<&MadeOver>,
     bounds: Vec<usize>,
     parameters: Vec<usize>,
 ) -> Vec<EntryCheck> {
-    let (written, by_class): (Vec<usize>, Vec<usize>) =
-        (parameters.into_iter()).partition(|&i| written_covariant(ctx, fid, i, created_in));
+    let (written, by_class): (Vec<usize>, Vec<usize>) = (parameters.into_iter()).partition(|&i| {
+        written_covariant(ctx, fid, i)
+            || made_over.is_some_and(|m| m.parameters.contains(&(i, Covariance::Written)))
+    });
     let after = written.is_empty()
         || bounds.is_empty() && by_class.is_empty()
-        || prepares_arguments(ctx, fid, created_in);
+        || prepares_arguments(ctx, fid, made_over);
     let written = written.into_iter().map(EntryCheck::Parameter);
     let of_class = (bounds.into_iter().map(EntryCheck::Bound))
         .chain(by_class.into_iter().map(EntryCheck::Parameter));
@@ -729,8 +701,8 @@ fn method_checks(
 /// The VM does something in method `fid` before it checks the arguments: it reads the type
 /// arguments or the optional ones, makes the state of an `async` or generator body, or the
 /// context of a closure that uses a parameter or `this`. The one that the front end makes
-/// in class `created_in` has no body of the program, unless it is a copy.
-fn prepares_arguments(ctx: &Context, fid: usize, created_in: Option<ClassId>) -> bool {
+/// has no body of the program, unless it is a copy.
+fn prepares_arguments(ctx: &Context, fid: usize, made_over: Option<&MadeOver>) -> bool {
     let signature = &ctx.outline.functions[fid];
     if !signature.type_params.is_empty()
         || (signature.parameters.iter()).any(|p| p.kind != ParameterKind::Required)
@@ -743,7 +715,7 @@ fn prepares_arguments(ctx: &Context, fid: usize, created_in: Option<ClassId>) ->
     };
     let class = f.class.map(|c| &ctx.outline.classes[c.0 as usize]);
     let class_params = class.map_or(&[][..], |c| &c.type_params[..]);
-    created_in.is_none_or(|c| copied_from_mixin(ctx, c, fid))
+    made_over.is_none_or(|m| m.copied)
         && (ctx.program.unit(unit).ast.function(function).modifier != ast::AsyncModifier::None
             || super::capture::uses_parameters_in_closure(ctx, unit, function, class_params))
 }
@@ -783,7 +755,7 @@ pub(super) fn narrowed_parameters(
         .collect();
     (0..count)
         .filter(|&i| {
-            written_covariant(ctx, fid, i, None)
+            written_covariant(ctx, fid, i)
                 || declared.iter().any(|&g| {
                     corresponding(ctx, fid, i, g)
                         .is_some_and(|j| covariant_as(ctx, g, j, Covariance::Written))
@@ -994,7 +966,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Vec::new()
         } else {
             (bounded(ctx, target).into_iter())
-                .filter(|&i| covariant_bound(ctx, target, i, None))
+                .filter(|&i| covariant_bound(ctx, target, i))
                 .collect()
         };
         let checked = |i| covariant_parameter(ctx, target, i);

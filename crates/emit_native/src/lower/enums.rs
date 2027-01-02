@@ -708,6 +708,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         )
     }
 
+    /// [`Self::enum_value_text`] as a function: the `toString` of an enum that has none,
+    /// and the `super.toString` of any.
+    pub(super) fn enum_text_tearoff(&mut self, cid: ClassId, this: Operand) -> Operand {
+        let class = self.ctx.program.class(cid);
+        let symbol = format!(
+            "df.{}.{}.$enumText",
+            crate::context::escape_str(&self.ctx.library_name(class.library)),
+            crate::context::escape_str(self.ctx.symbol_name(class.name))
+        );
+        self.text_tearoff(this, &symbol, &|e, this| e.enum_value_text(cid, this))
+    }
+
     /// Default `toString()` of an enum: `Enum.value`.
     pub fn lower_enum_to_string(&mut self, cid: ClassId) {
         // Body called as a Dart function (by `toString$c` and by

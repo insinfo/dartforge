@@ -2125,10 +2125,11 @@ fn method_table_and_created(
             let mut by = |ty: AccessKind, a: Adapter, base: &str| {
                 let s = selector_string(ctx, ty, name_str, f.library);
                 if seen_set.insert(s.clone()) && live {
-                    // The tear-off is that of the implementation.
-                    let own = (stub && !of_sdk && a != Adapter::Read)
+                    // A function has the type and the identity of the member of the class,
+                    // also over an implementation of the SDK.
+                    let own = (stub && (!of_sdk || a == Adapter::Read))
                         .then(|| created_symbol(ctx, cid, base));
-                    if own.is_some() {
+                    if own.is_some() && !created.contains(&(fid, application)) {
                         created.push((fid, application));
                     }
                     let base = own.as_deref().unwrap_or(base);
@@ -2182,6 +2183,47 @@ fn method_table_and_created(
         }
     }
     (exit, created)
+}
+
+/// The method `toString` of `Object`.
+pub(super) fn object_to_string(ctx: &Context) -> Option<usize> {
+    let name = ctx.interner.lookup("toString")?;
+    let members = &ctx.program.class(ctx.core.object_class?).instance_members;
+    members.get(&name).map(|f| f.0 as usize)
+}
+
+/// The `c:` and `g:` entries of a `toString` that no declaration has, with the symbols
+/// `<base>$c` and `<base>$g`: `text` makes the string of the object, and `tearoff` its
+/// function ([`FnBuilder::text_tearoff`]). Returns the lines of the method table.
+pub(super) fn text_entries<'a, 'c>(
+    ctx: &'c Context<'a>,
+    module: &mut Module,
+    unit: UnitId,
+    base: &str,
+    text: &dyn Fn(&mut FnBuilder<'a, 'c>, Operand) -> Operand,
+    tearoff: &dyn Fn(&mut FnBuilder<'a, 'c>, Operand) -> Operand,
+) -> [(String, String); 2] {
+    [(Adapter::Call, "c:toString"), (Adapter::Read, "g:toString")].map(|(a, selector)| {
+        let symbol = format!("{base}{}", a.suffix());
+        let name = "toString".to_string();
+        let mut b = FnBuilder::new(ctx, unit, symbol.clone(), name.clone(), Type::Ref);
+        let this = Operand::Val(b.add_param("this".to_string(), Type::Ref));
+        let args = Operand::Val(b.add_param_vector(DartEntryVector::Arguments));
+        let desc = Operand::Val(b.add_param_vector(DartEntryVector::Descriptor));
+        b.declare_arc_uniform_return();
+        if a == Adapter::Call {
+            b.nsm_on_mismatch = Some((this.clone(), name, 0));
+        }
+        let matches = b.unpack_closure(&[], args, desc, 0).is_some();
+        b.nsm_on_mismatch = None;
+        if matches {
+            let make = if a == Adapter::Call { text } else { tearoff };
+            let r = make(&mut b, this);
+            b.terminate(Terminator::Return(Some(r)));
+        }
+        b.finish(module);
+        (selector.to_string(), symbol)
+    })
 }
 
 /// The class (or a superclass of the program) declares `noSuchMethod`: that of
@@ -2416,12 +2458,11 @@ fn generate_nsm_forwarder(
     let args = Operand::Val(b.add_param_vector(DartEntryVector::Arguments));
     let desc = Operand::Val(b.add_param_vector(DartEntryVector::Descriptor));
     b.declare_arc_uniform_return();
-    // The tear-off of a forwarded method: a closure that calls the receiver's
-    // forwarder through the selector, as the VM tears off the forwarder.
+    // The tear-off of the method itself, as in the VM: a call of it with a wrong number
+    // of arguments throws, and does not go to `noSuchMethod`.
     if ty == AccessKind::Read && f.variable.is_none() && f.kind == FunctionKind::Function {
         if b.unpack(&[], args, desc).is_some() {
-            let span = Span { start: 0, end: 0 };
-            let c = b.method_tearoff(this, fid, span);
+            let c = b.forwarded_tearoff(this, made_from, thrower);
             b.terminate(Terminator::Return(Some(c)));
         }
         b.finish(module);
@@ -2669,9 +2710,11 @@ fn lower_function_adapters_at(
         Some(c) => created_symbol(ctx, c, &base),
         None => base,
     };
+    let made_over = created_in.map(|c| super::typed_entry::MadeOver::find(ctx, c, &[c], fid));
     let adapters: &[Adapter] = match f.kind {
         FunctionKind::Setter => &[Adapter::Write],
-        _ if created_in.is_some() => &[Adapter::Call],
+        // `method_table_and_created` has the line `c:` of the SDK's own entry.
+        _ if created_in.is_some() && ctx.program.library(f.library).is_sdk => &[Adapter::Read],
         FunctionKind::Getter => &[Adapter::Read, Adapter::Call],
         _ => &[Adapter::Call, Adapter::Read],
     };
@@ -2705,7 +2748,7 @@ fn lower_function_adapters_at(
             Type::Ref,
         );
         b.in_adapter = true;
-        b.created_in = created_in;
+        b.made_over = made_over.clone();
         b.guaranteed_arity = typed;
         // A member with copies: each entry is that of its copy (the first
         // included, so that its `g:` entry tears it off exactly).
@@ -2747,7 +2790,10 @@ fn lower_function_adapters_at(
                     b.finish(module);
                     continue;
                 }
-                b.method_tearoff(recv, fid, span)
+                match b.interop_tearoff(fid, span) {
+                    Some(error) => error,
+                    None => b.member_tearoff(recv, fid, made_over.as_ref()),
+                }
             }
             _ => {
                 let infos = b.function_params(fid);
@@ -3281,25 +3327,22 @@ pub fn lower_adapters_and_tables(ctx: &Context, module: &mut Module) {
                 && ctx.program.library(class.library).uri == "dart:core"
                 && let Some(u) = unit_of(ctx, cid)
             {
-                let symbol = "df.$stackTrace.toString$c".to_string();
-                let mut b =
-                    FnBuilder::new(ctx, u, symbol.clone(), "toString".to_string(), Type::Ref);
-                let this = Operand::Val(b.add_param("this".to_string(), Type::Ref));
-                b.add_param_vector(DartEntryVector::Arguments);
-                b.add_param_vector(DartEntryVector::Descriptor);
-                b.declare_arc_uniform_return();
-                let text = b.emit(
-                    Instruction::CallRuntime {
-                        name: "dartforge_stack_trace_string".to_string(),
-                        args: vec![(this, Type::Ref)],
-                        ret_ty: Type::Ref,
-                    },
-                    Type::Ref,
-                );
-                b.terminate(Terminator::Return(Some(text)));
-                b.finish(module);
-                table.retain(|(s, _)| s != "c:toString");
-                table.push(("c:toString".to_string(), symbol));
+                let base = "df.$stackTrace.toString";
+                let text = |b: &mut FnBuilder<'_, '_>, this: Operand| {
+                    b.emit(
+                        Instruction::CallRuntime {
+                            name: "dartforge_stack_trace_string".to_string(),
+                            args: vec![(this, Type::Ref)],
+                            ret_ty: Type::Ref,
+                        },
+                        Type::Ref,
+                    )
+                };
+                let entries = text_entries(ctx, module, u, base, &text, &|b, this| {
+                    b.text_tearoff(this, base, &text)
+                });
+                table.retain(|(s, _)| !entries.iter().any(|(e, _)| e == s));
+                table.extend(entries);
             }
             // The layout generated for enums keeps `_Enum._name` in field 1.
             // SDK extensions (byName/asNameMap) read that field through the
@@ -3386,30 +3429,21 @@ pub fn lower_adapters_and_tables(ctx: &Context, module: &mut Module) {
                     crate::context::escape_str(&ctx.library_name(class.library)),
                     crate::context::escape_str(ctx.symbol_name(class.name))
                 );
-                let symbol = format!("{base}$c");
-                let mut b = FnBuilder::new(
-                    ctx,
-                    decl.unit,
-                    symbol.clone(),
-                    "toString".to_string(),
-                    Type::Ref,
-                );
-                let this = Operand::Val(b.add_param("this".to_string(), Type::Ref));
-                b.add_param_vector(DartEntryVector::Arguments);
-                b.add_param_vector(DartEntryVector::Descriptor);
-                b.declare_arc_uniform_return();
-                let text = b.emit_call_with_check(
-                    Instruction::CallStatic {
-                        symbol: base,
-                        args: vec![this],
-                        ret_ty: Type::Ref,
-                    },
-                    Type::Ref,
-                );
-                b.terminate(Terminator::Return(Some(text)));
-                b.finish(module);
-                table.retain(|(s, _)| s != "c:toString");
-                table.push(("c:toString".to_string(), symbol));
+                let text = |b: &mut FnBuilder<'_, '_>, this: Operand| {
+                    b.emit_call_with_check(
+                        Instruction::CallStatic {
+                            symbol: base.clone(),
+                            args: vec![this],
+                            ret_ty: Type::Ref,
+                        },
+                        Type::Ref,
+                    )
+                };
+                let entries = text_entries(ctx, module, decl.unit, &base, &text, &|b, this| {
+                    b.enum_text_tearoff(cid, this)
+                });
+                table.retain(|(s, _)| !entries.iter().any(|(e, _)| e == s));
+                table.extend(entries);
             }
             // `noSuchMethod` forwarders: the class with its own `noSuchMethod`
             // answers every member of its interfaces that it does not
@@ -4338,28 +4372,20 @@ pub fn record_shape_tables(ctx: &Context, module: &mut Module) {
     for k in ctx.defined_shapes() {
         let id = crate::context::SHAPE_BASE_ID + k as u32;
         let base = format!("df.$record.{k}");
-        // toString$c
-        let mut b = FnBuilder::new(
-            ctx,
-            u,
-            format!("{base}.toString$c"),
-            "toString".to_string(),
-            Type::Ref,
-        );
-        let recv = Operand::Val(b.add_param("this".to_string(), Type::Ref));
-        b.add_param_vector(DartEntryVector::Arguments);
-        b.add_param_vector(DartEntryVector::Descriptor);
-        b.declare_arc_uniform_return();
-        let r = b.emit_call_with_check(
-            Instruction::CallStatic {
-                symbol: format!("{base}.toString"),
-                args: vec![recv],
-                ret_ty: Type::Ref,
-            },
-            Type::Ref,
-        );
-        b.terminate(Terminator::Return(Some(r)));
-        b.finish(module);
+        let text = format!("{base}.toString");
+        let call = |b: &mut FnBuilder<'_, '_>, this: Operand| {
+            b.emit_call_with_check(
+                Instruction::CallStatic {
+                    symbol: text.clone(),
+                    args: vec![this],
+                    ret_ty: Type::Ref,
+                },
+                Type::Ref,
+            )
+        };
+        let entries = text_entries(ctx, module, u, &text, &call, &|b, this| {
+            b.text_tearoff(this, &text, &call)
+        });
         // ==$c
         let mut b = FnBuilder::new(
             ctx,
@@ -4414,15 +4440,14 @@ pub fn record_shape_tables(ctx: &Context, module: &mut Module) {
         b.terminate(Terminator::Return(Some(r)));
         b.finish(module);
         let mut table: Vec<(String, String)> = vec![
-            ("c:toString".to_string(), format!("{base}.toString$c")),
             ("c:==".to_string(), format!("{base}.$3d$3d$c")),
             // The typed entries (a receiver of static type `Record` or a
             // record type) have the same convention and check nothing here.
             ("tc:toString".to_string(), format!("{base}.toString$c")),
             ("tc:==".to_string(), format!("{base}.$3d$3d$c")),
             ("g:hashCode".to_string(), format!("{base}.hashCode$g")),
-            ("c:hashCode".to_string(), format!("{base}.hashCode$g")),
         ];
+        table.extend(entries);
         // The program reads a field by the shapes that have it (`records.rs`).
         // The compiled SDK knows none of the shapes of the program: an untyped
         // access in it (`object.toJson()` in `jsonEncode`) asks the table.

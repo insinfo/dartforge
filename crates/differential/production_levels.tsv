@@ -127,4 +127,8 @@
 3	1302_covariance_over_an_implementation_of_the_sdk	parameter check	the parameters covariant by the type parameter of `List` in the `add`, `insert` and `remove` of a `ListMixin<int>` take a value of the wrong type, as in dart2js
 3	1313_the_keyword_covariant_of_another_supertype	parameter check	the methods of the mixins take a value of the wrong type, as in dart2js
 3	1323_the_type_of_a_detached_method	parameter check	the methods taken with `super` take a value of the wrong type, as in dart2js
+3	1324_the_identity_of_a_detached_method	parameter check	the methods of the program take a value of the wrong type, as in dart2js
+3	1176_the_function_of_a_member	parameter check	the function of a member with a covariant parameter, called with a value of the wrong type, no longer throws `TypeError`
+3	1352_a_class_adds_a_reason_to_check	parameter check	the methods of the program take a value of the wrong type, as in dart2js
+3	1353_a_bound_that_only_the_interface_makes_covariant	parameter check	a type argument outside its bound no longer throws `TypeError`
 3	1343_the_type_of_a_method_taken_from_the_sdk	parameter check	a list of `int` takes a `double` and a text, which no longer throw `TypeError`, as in dart2js

@@ -320,8 +320,8 @@ pub struct FnBuilder<'a, 'c> {
     /// (`OutlineTypes::forwarder`).
     pub(crate) forwarder: Option<Forwarder>,
     /// In the entry of a member that the front end makes in a class, which checks for the
-    /// inherited one (`typed_entry::covariance_stub`): that class.
-    pub(crate) created_in: Option<ClassId>,
+    /// inherited one (`typed_entry::covariance_stub`): what it checks besides.
+    pub(crate) made_over: Option<super::typed_entry::MadeOver>,
     /// The type arguments of the method being called are known to fit its bounds: it is one
     /// of `this`, whose type arguments the static types used, or they were checked before.
     pub(crate) bounds_hold: bool,
@@ -570,7 +570,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             instantiating: None,
             nsm_on_mismatch: None,
             forwarder: None,
-            created_in: None,
+            made_over: None,
             bounds_hold: false,
             return_context: None,
             pending_compound: None,
