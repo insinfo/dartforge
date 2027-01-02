@@ -222,7 +222,7 @@ pub(crate) fn single_target(ctx: &Ctx, recv_ty: &Ty, owner: ClassId, names: &[Sy
 /// declare them there, and an access throws `NoSuchMethodError`.
 pub(crate) fn inherits_from(ctx: &Ctx, k: ClassId, owner: ClassId, name: SymbolId) -> bool {
     let class = ctx.program.class(k);
-    if class.modifiers.abstract_
+    if class.modifiers.is_abstract()
         || matches!(class.kind, ClassKind::Mixin | ClassKind::ExtensionType)
     {
         return true;

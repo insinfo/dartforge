@@ -130,8 +130,7 @@ pub fn fixed_subtype_cids(ctx: &Context, cid: ClassId) -> (Vec<i64>, bool) {
     for &k in ctx.subtypes(cid).iter() {
         let class = &ctx.program.classes[k.0 as usize];
         if !ctx.compiled_library(class.library)
-            || class.modifiers.abstract_
-            || class.modifiers.sealed
+            || class.modifiers.is_abstract()
             || super::members::is_mixin(ctx, k)
         {
             continue;
@@ -1868,7 +1867,7 @@ fn implementations_without_memo(
     for &kid in ctx.subtypes(cid).iter() {
         let class = &ctx.program.classes[kid.0 as usize];
         if !ctx.compiled_library(class.library)
-            || class.modifiers.abstract_
+            || class.modifiers.is_abstract()
             || super::members::is_mixin(ctx, kid)
         {
             continue;
@@ -1969,7 +1968,7 @@ fn implementations_by_class_without_memo(
     for &kid in ctx.subtypes(cid).iter() {
         let class = &ctx.program.classes[kid.0 as usize];
         if !ctx.compiled_library(class.library)
-            || class.modifiers.abstract_
+            || class.modifiers.is_abstract()
             || super::members::is_mixin(ctx, kid)
         {
             continue;
@@ -2257,7 +2256,7 @@ fn private_member_inaccessible(ctx: &Context, cid: ClassId, fid: usize) -> bool 
         .any(|k| {
             let class = &ctx.program.classes[k.0 as usize];
             class.library == f.library
-                && !class.modifiers.abstract_
+                && !class.modifiers.is_abstract()
                 && (ctx.declared_for(k, key, f.library).is_some()
                     || ctx.outline.hierarchy.get(k).is_some_and(|d| {
                         (d.supertypes.keys())
@@ -3167,7 +3166,7 @@ pub fn lower_adapters_and_tables(ctx: &Context, module: &mut Module) {
             }
             adapters_or_reject(ctx, module, |m| lower_field_adapters(ctx, m, vid));
         }
-        let concrete = !class.modifiers.abstract_ && !super::members::is_mixin(ctx, cid);
+        let concrete = !class.modifiers.is_abstract() && !super::members::is_mixin(ctx, cid);
         if concrete && let Some(id) = ctx.class_id_of(cid) {
             let mut table = method_table(ctx, cid);
             // The VM implements `_StackTrace.toString` in C++, without a Dart
@@ -3349,7 +3348,7 @@ pub fn lower_adapters_and_tables(ctx: &Context, module: &mut Module) {
     for (k, class) in ctx.program.classes.iter().enumerate() {
         let cid = ClassId(k as u32);
         if !ctx.compiled_library(class.library)
-            || class.modifiers.abstract_
+            || class.modifiers.is_abstract()
             || super::members::is_mixin(ctx, cid)
         {
             continue;
@@ -4556,3 +4555,6 @@ mod helper_tests {
         assert_eq!(found, listed);
     }
 }
+
+#[cfg(test)]
+mod accessor_tests;

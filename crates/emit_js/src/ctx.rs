@@ -2932,7 +2932,7 @@ impl<'a> Ctx<'a> {
             let mut forwarders: HashMap<ClassId, HashSet<SymbolId>> = HashMap::default();
             for (i, k) in self.program.classes.iter().enumerate() {
                 let c = ClassId(i as u32);
-                if k.modifiers.abstract_
+                if k.modifiers.is_abstract()
                     || k.kind == ClassKind::Mixin
                     || self.libs[k.library.0 as usize].is_sdk
                     || !self.has_user_nsm(c)
@@ -2964,7 +2964,7 @@ impl<'a> Ctx<'a> {
                 for i in 0..self.program.classes.len() as u32 {
                     let d = ClassId(i);
                     let class = self.program.class(d);
-                    if class.modifiers.abstract_
+                    if class.modifiers.is_abstract()
                         || matches!(class.kind, ClassKind::Mixin | ClassKind::ExtensionType)
                     {
                         continue;

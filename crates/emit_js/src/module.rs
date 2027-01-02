@@ -3032,7 +3032,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     let user_nsm = ctx.has_user_nsm(c);
     // The signature entries of those throwers, with the library of the member.
     let mut throwers: HashMap<String, LibraryId> = HashMap::default();
-    if !class.modifiers.abstract_
+    if !class.modifiers.is_abstract()
         && !is_mixin
         && (user_nsm || foreign_private_supertype(ctx, c))
         && ctx.class_level(c) == crate::filter::Level::Instantiated
@@ -4656,7 +4656,7 @@ fn forwarded_by_superclass(
     ctx.unfit_private_member(c, name, setter, library).is_none()
         && std::iter::successors(ctx.superclass_of(c), |&k| ctx.superclass_of(k)).any(|k| {
             ctx.lib_of_class(k) == library
-                && !ctx.program.class(k).modifiers.abstract_
+                && !ctx.program.class(k).modifiers.is_abstract()
                 && ctx.has_user_nsm(k)
                 && std::iter::once(&k).chain(ctx.class_supers(k)).any(|&s| {
                     ctx.lib_of_class(s) == library && ctx.declared_member(s, name, setter).is_some()
@@ -6156,7 +6156,7 @@ fn declares_js_iterator(ctx: &Ctx, c: ClassId) -> bool {
     }
     let declared = (ctx.sym("iterator")).is_some_and(|s| class.instance_members.contains_key(&s));
     // An abstract class that only names the interface leaves it to its subclasses.
-    (declared || !class.modifiers.abstract_) && !inherits_js_iterator(ctx, c, iterable)
+    (declared || !class.modifiers.is_abstract()) && !inherits_js_iterator(ctx, c, iterable)
 }
 
 /// Does a superclass or a mixin of `c` bring `[Symbol.iterator]`?

@@ -148,7 +148,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             // The classes of the source SDK also apply mixins with `super`
             // (`_ConstMap` with `_ImmutableLinkedHashMapMixin`).
             if !self.ctx.compiled_library(class.library)
-                || class.modifiers.abstract_
+                || class.modifiers.is_abstract()
                 || super::members::is_mixin(self.ctx, kid)
             {
                 continue;

@@ -481,7 +481,7 @@ pub fn tearoff_variants(ctx: &Context, fid: usize) -> Vec<TearoffVariant> {
         let class_ref = &ctx.program.classes[kid.0 as usize];
         if !ctx.compiled_library(class_ref.library)
             || (of_sdk && ctx.program.library(class_ref.library).is_sdk)
-            || class_ref.modifiers.abstract_
+            || class_ref.modifiers.is_abstract()
             || super::members::is_mixin(ctx, kid)
             || super::sdk_source::unfit_private_member(ctx, kid, fid).is_some()
         {

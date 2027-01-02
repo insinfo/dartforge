@@ -173,7 +173,7 @@ impl Adapter<'_> {
         if class.kind == dartforge_elements::model::ClassKind::ExtensionType {
             return true;
         }
-        (class.modifiers.abstract_ || class.kind == dartforge_elements::model::ClassKind::Mixin)
+        (class.modifiers.is_abstract() || class.kind == dartforge_elements::model::ClassKind::Mixin)
             && !matches!(
                 self.program.library(class.library).uri.as_str(),
                 "dart:_interceptors"

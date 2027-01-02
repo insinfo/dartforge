@@ -366,6 +366,14 @@ pub struct ClassModifiers {
     pub macro_: bool,
 }
 
+impl ClassModifiers {
+    /// No object has exactly this class, as `abstract` and `sealed` say (the
+    /// `isAbstract` of the CFE).
+    pub fn is_abstract(&self) -> bool {
+        self.abstract_ || self.sealed
+    }
+}
+
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct ClassDecl {
     pub modifiers: ClassModifiers,

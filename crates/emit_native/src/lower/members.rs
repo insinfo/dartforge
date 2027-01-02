@@ -146,7 +146,7 @@ pub fn repeated_mixins<'a>(ctx: &'a Context<'_>) -> &'a std::collections::HashMa
         for (i, class) in ctx.program.classes.iter().enumerate() {
             let cid = ClassId(i as u32);
             if !ctx.compiled_library(class.library)
-                || class.modifiers.abstract_
+                || class.modifiers.is_abstract()
                 || is_mixin(ctx, cid)
             {
                 continue;
@@ -1962,7 +1962,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             if !ctx.compiled_library(class_ref.library) {
                 continue;
             }
-            if (class_ref.modifiers.abstract_ && kid != cdecl) || is_mixin(ctx, kid) {
+            if (class_ref.modifiers.is_abstract() && kid != cdecl) || is_mixin(ctx, kid) {
                 continue;
             }
             // The class answers with a member that throws.
@@ -1991,7 +1991,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             // A concrete class that only implements the interface (a mock with
             // `noSuchMethod`): its forwarder is in the method table.
-            open |= !found && !class_ref.modifiers.abstract_;
+            open |= !found && !class_ref.modifiers.is_abstract();
         }
         (exit, open)
     }

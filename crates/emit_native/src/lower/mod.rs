@@ -464,7 +464,7 @@ fn register_program_classes(ctx: &Context, module: &mut Module) {
             continue;
         };
         let cid = dartforge_elements::model::ClassId(c_idx as u32);
-        if class_id == 0 || class.modifiers.abstract_ || members::is_mixin(ctx, cid) {
+        if class_id == 0 || class.modifiers.is_abstract() || members::is_mixin(ctx, cid) {
             module.pruning_metadata_only_class_ids.insert(class_id);
         }
         let fields = members::layout(ctx, cid);
