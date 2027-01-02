@@ -5741,6 +5741,7 @@ mod tests {
     /// The first line of each patch of [`PATCHES`] that the SDK 3.14.5 has in other
     /// lines, in the order they are made.
     const IN_OTHER_LINES: &[&str] = &[
+        "typeArguments: JS('!', '# || []', typeArgs),",
         "Object items =",
         "JS<bool>('!', '#.hasOwnProperty(#) || #.hasOwnProperty(#)',",
         "error) &&",
