@@ -1812,6 +1812,15 @@ fn setter_reasons(ctx: &Ctx, classes: &[ClassId], name: SymbolId, library: Libra
     out
 }
 
+/// A type of the SDK that the class `c` has lets a value of another type reach the setter
+/// `name`, by its own type arguments: `first` of a `List<num>` that is a `List<int>`. That
+/// write uses the symbol of the name.
+pub(crate) fn sdk_setter_varies(ctx: &Ctx, c: ClassId, name: SymbolId) -> bool {
+    let mut types = with_supertypes(ctx, c);
+    types.retain(|&k| ctx.libs[ctx.lib_of_class(k).0 as usize].is_sdk);
+    setter_reasons(ctx, &types, name, ctx.lib_of_class(c))[1]
+}
+
 /// The setter `name` that the class `c` inherits, its class and its type in `c`, where the
 /// front end writes a cast over it in `c` itself or, without `whole`, in the application of
 /// the last mixin of `applied`. Without parameter checks (`-O3`, `-O4`) `dart2js` keeps that
@@ -1846,8 +1855,16 @@ fn setter_cast(
         Some((k, ty))
     })?;
     // The member of a mixin is copied into the application, with no stub over it there.
-    if !whole && applied.last() == Some(&owner)
-        || ctx.libs[ctx.lib_of_class(owner).0 as usize].is_sdk
+    if !whole && applied.last() == Some(&owner) {
+        return None;
+    }
+    // How a field of the SDK is stored does not depend on the program.
+    if ctx.libs[ctx.lib_of_class(owner).0 as usize].is_sdk
+        && ctx
+            .program
+            .function(ctx.declared_for(owner, key, library)?)
+            .kind
+            != FunctionKind::Setter
     {
         return None;
     }

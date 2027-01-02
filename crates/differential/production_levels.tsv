@@ -137,3 +137,4 @@
 3	1346_a_type_variable_whose_bound_is_dynamic	dynamic-call argument check	the operators and members called on a value of type `T extends dynamic` no longer check their argument, and `next(a ?? 1)` no longer converts its `dynamic` value to `int`, as in dart2js
 3	1347_loops_over_a_type_variable_whose_bound_is_dynamic	implicit downcast	the source of a loop and its elements are no longer converted to `Iterable<dynamic>` and to the type of the variable, as in dart2js
 3	1363_a_class_and_type_parameters_named_by_a_wildcard	parameter check	the type arguments of dynamic generic calls are no longer checked against their bounds
+3	1399_a_list_setter_over_a_class_that_is_iterable	parameter check	a list of `int` takes a `double` through a setter written in the program, which no longer throws `TypeError`, as in dart2js

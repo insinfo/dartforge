@@ -3271,6 +3271,12 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             if stub.getter && !own {
                 cw.line(&get);
             }
+            if natives.contains(name)
+                && !ext_accessors.iter().any(|n| n == name)
+                && crate::own_sdk::sdk_setter_varies(ctx, c, stub.name)
+            {
+                ext_accessors.push(name.to_string());
+            }
         }
     }
 
