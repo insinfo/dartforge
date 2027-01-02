@@ -705,7 +705,7 @@ pub unsafe extern "C" fn dartforge_refresh_constants(
     // SAFETY: guaranteed by the caller.
     let rows = unsafe { std::slice::from_raw_parts(table, usize::try_from(n).unwrap_or(0)) };
     let slot = |i: i64| area.wrapping_add(i as usize);
-    let mut read = Vec::new();
+    let (mut read, mut deleted, mut refreshed) = (Vec::new(), Vec::new(), Vec::new());
     for row in rows {
         let (value, ready) = (slot(row.value), slot(row.ready));
         // SAFETY: slots of the area, which only this thread writes.
@@ -726,6 +726,7 @@ pub unsafe extern "C" fn dartforge_refresh_constants(
                     unsafe { std::ffi::CStr::from_ptr(row.getter as *const std::ffi::c_char) };
                 let name = name.to_string_lossy();
                 HEAP.with(|h| h.borrow_mut().delete_enum_value(old, &name));
+                deleted.push(old);
             }
             CONSTANT_OBJECT => {
                 HEAP.with(|h| h.borrow_mut().forget_constant(old));
@@ -735,6 +736,7 @@ pub unsafe extern "C" fn dartforge_refresh_constants(
             _ => {}
         }
     }
+    HEAP.with(|h| h.borrow_mut().rekey_constants(&deleted));
     for (row, old) in read {
         // The getter is Dart code of the program, `() -> Object`.
         if row.kind == CONSTANT_OBJECT {
@@ -759,7 +761,9 @@ pub unsafe extern "C" fn dartforge_refresh_constants(
         unsafe { *value = old };
         dartforge_gc_global_root(value as i64, old);
         dartforge_gc_global_root(ready as i64, 0);
+        refreshed.push(old);
     }
+    HEAP.with(|h| h.borrow_mut().rekey_constants(&refreshed));
 }
 
 /// The slow path of `@df.get_area`: the area (`dartforge_globals_area`) and,

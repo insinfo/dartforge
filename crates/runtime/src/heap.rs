@@ -2563,9 +2563,25 @@ impl Heap {
     /// map or set is an instance with the list of its entries. Anything else comes
     /// back as it is.
     pub fn canonical_instance(&mut self, h: i64) -> i64 {
+        let Some(key) = self.canonical_key(h) else {
+            return h;
+        };
+        if let Some(&canonical) = self.canonical_instances.get(&key) {
+            return canonical;
+        }
+        // The table is an owner (`owning_roots`): its new entry counts at once. The
+        // nursery's promotion recounted it; the pure ARC never did.
+        self.arc_swap_owning_root(h, 0);
+        self.canonical_instances.insert(key, h);
+        h
+    }
+
+    /// The key of `h` in `canonical_instances`, from its contents; `None` for what has no
+    /// entry there.
+    fn canonical_key(&mut self, h: i64) -> Option<Vec<i64>> {
         use crate::layout::cid;
         if !is_object(h) {
-            return h;
+            return None;
         }
         let class = self.class(h);
         let mut key = vec![i64::from(class), self.metadata(h)];
@@ -2585,13 +2601,10 @@ impl Heap {
             }
             key.extend_from_slice(&words[n + 1..]);
         } else {
-            let Some(o) = self.object(h) else {
-                return h;
-            };
+            let fields = self.object(h)?.to_vec();
             if matches!(class, cid::MINT | cid::DOUBLE | cid::BOOL) {
-                return h;
+                return None;
             }
-            let fields = o.to_vec();
             key.push(fields.len() as i64);
             for (i, (bits, is_ref)) in fields.into_iter().enumerate() {
                 if !is_ref {
@@ -2611,14 +2624,7 @@ impl Heap {
                 self.push_value_key(&mut key, Value::Ref(bits));
             }
         }
-        if let Some(&canonical) = self.canonical_instances.get(&key) {
-            return canonical;
-        }
-        // The table is an owner (`owning_roots`): its new entry counts at once. The
-        // nursery's promotion recounted it; the pure ARC never did.
-        self.arc_swap_owning_root(h, 0);
-        self.canonical_instances.insert(key, h);
-        h
+        Some(key)
     }
 
     /// Appends to a canonical key the identity of the value `v`: numbers and
@@ -4228,27 +4234,41 @@ impl Heap {
         });
     }
 
+    /// The entries of the table of canonical constants for the objects that `of` accepts.
+    fn canonical_entries(&self, of: impl Fn(i64) -> bool) -> Vec<(Vec<i64>, i64)> {
+        (self.canonical_instances.iter())
+            .filter(|&(_, &h)| of(h))
+            .map(|(key, &h)| (key.clone(), h))
+            .collect()
+    }
+
     /// Gives other metadata, another type, to objects of the space: to each one and, for a
-    /// canonical constant, to its key. If another object already has that key, it stays the
-    /// one that the key finds, and the table goes on owning this one.
+    /// canonical constant, to its key.
     pub fn set_metadata_of(&mut self, objects: &crate::hash::HashMap<i64, i64>) {
         for (&h, &metadata) in objects {
             self.set_metadata(h, metadata);
         }
-        let changed: Vec<(Vec<i64>, i64)> = (self.canonical_instances.iter())
-            .filter(|(_, h)| objects.contains_key(h))
-            .map(|(key, &h)| (key.clone(), h))
-            .collect();
+        let changed = self.canonical_entries(|h| objects.contains_key(&h));
+        self.rekey(changed);
+    }
+
+    /// Gives the keys of their contents to the `changed` entries of the table of canonical
+    /// constants, whose objects have others now. If another object already has that key, it
+    /// stays the one that the key finds, and the table goes on owning this one.
+    fn rekey(&mut self, changed: Vec<(Vec<i64>, i64)>) {
         for (key, _) in &changed {
             self.canonical_instances.remove(key);
         }
-        for (mut key, h) in changed {
-            key[1] = objects[&h];
-            if self.canonical_instances.contains_key(&key) {
+        for (old, h) in changed {
+            let mut key = self.canonical_key(h).unwrap_or(old);
+            if (self.canonical_instances.get(&key)).is_some_and(|&other| other != h) {
                 // No constant has this one: the keys of a class and a length are of one size.
                 key.push(h);
             }
-            self.canonical_instances.insert(key, h);
+            if self.canonical_instances.insert(key, h).is_some() {
+                // It had two entries, from two times: the table owns it once.
+                self.arc_swap_owning_root(0, h);
+            }
         }
     }
 
@@ -4298,12 +4318,18 @@ impl Heap {
                 self.mark_late((h, j as i64));
             }
         }
+        let changed = self.canonical_entries(|h| plan.contains_key(&i64::from(self.class(h))));
+        self.rekey(changed);
     }
 
     /// The object `old` takes the fields and the type arguments of `new`, of the same
     /// class: the new contents of a value of an `enum` on a reload
     /// (`dartforge_refresh_constants`). `new` is no constant any more.
+    /// [`Self::rekey_constants`] follows, for all of them.
     pub fn take_contents(&mut self, old: i64, new: i64) {
+        if old == new {
+            return;
+        }
         self.forget_constant(new);
         self.permanents.remove(&new);
         let (Some(fields), metadata) = (self.object(new).map(|o| o.to_vec()), self.metadata(new))
@@ -4316,7 +4342,7 @@ impl Heap {
     }
 
     /// The value `h` of an `enum` that no longer has it, as the VM leaves one: index
-    /// -1 and the text `name`.
+    /// -1 and the text `name`. [`Self::rekey_constants`] follows, for all of them.
     pub fn delete_enum_value(&mut self, h: i64, name: &str) {
         let name = self.string_literal(crate::text::Text::from_rust_str(name).view());
         self.forget_constant(h);
@@ -4327,6 +4353,15 @@ impl Heap {
         fields[1] = (name, true);
         let b = self.live_block(h);
         self.swap_fields(b, &fields);
+    }
+
+    /// The canonical constants among `objects` have other contents: a new constant with
+    /// the contents that one of them had is not that object.
+    pub fn rekey_constants(&mut self, objects: &[i64]) {
+        if !objects.is_empty() {
+            let changed = self.canonical_entries(|h| objects.contains(&h));
+            self.rekey(changed);
+        }
     }
 
     /// No getter produces the object `h` any more: a message to another isolate copies it.
@@ -6233,6 +6268,38 @@ mod object_space {
         owned.sort_unstable();
         owned.dedup();
         assert!(owned.contains(&first) && owned.contains(&second));
+    }
+
+    /// A canonical constant whose fields change places is found by what it has now.
+    #[test]
+    fn a_canonical_constant_changes_its_layout() {
+        let mut heap = Heap::new(false);
+        let constant = |heap: &mut Heap, a: i64, b: i64| {
+            let fields = [(smi::of(a).unwrap(), true), (smi::of(b).unwrap(), true)];
+            let h = heap.new_object(300, &fields);
+            heap.canonical_instance(h)
+        };
+        let first = constant(&mut heap, 1, 2);
+        heap.migrate_instances(&[(300, vec![1, 0])].into_iter().collect());
+        assert_ne!(constant(&mut heap, 1, 2), first);
+        assert_eq!(constant(&mut heap, 2, 1), first);
+    }
+
+    /// A value of an enum that changed twice has one entry, with what it has now.
+    #[test]
+    fn a_constant_with_two_entries_keeps_one() {
+        let mut heap = Heap::new(false);
+        let value = heap.new_object(300, &[(smi::of(1).unwrap(), true)]);
+        assert_eq!(heap.canonical_instance(value), value);
+        for now in [2, 3] {
+            heap.set_field(value, 0, smi::of(now).unwrap(), true);
+            assert_eq!(heap.canonical_instance(value), value);
+        }
+        assert_eq!(heap.canonical_instances.len(), 3);
+        heap.rekey_constants(&[value]);
+        assert_eq!(heap.canonical_instances.len(), 1);
+        let same = heap.new_object(300, &[(smi::of(3).unwrap(), true)]);
+        assert_eq!(heap.canonical_instance(same), value);
     }
 
     /// A number in a list of any kind of value is a box: its value counts.

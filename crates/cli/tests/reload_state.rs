@@ -626,6 +626,16 @@ fn cli_constants_follow_the_edit() {
     );
 }
 
+/// The fields of a constant class change places: a new constant is not an old one that
+/// had the same words in other fields.
+#[test]
+fn cli_a_constant_is_found_by_its_contents_after_a_migration() {
+    check_live_versions(
+        "canonical",
+        &["v1 1 2 1 2 true", "v2 2 1 1 2 false", "v3 1 2 1 2 true"],
+    );
+}
+
 /// An object outlives its class, which comes back with other fields: it is an object of
 /// the new one, and the fields that both have keep their values.
 #[test]
