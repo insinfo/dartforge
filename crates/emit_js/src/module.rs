@@ -1922,19 +1922,10 @@ fn emit_extension_function(
     };
     let data = &ctx.outline.extensions[ext.0 as usize];
     let on_ty = ctx.ty_of(data.on);
-    // The extension's type parameters come first.
-    let ext_tps: Vec<(u32, String)> = data
-        .type_params
-        .iter()
-        .map(|p| {
-            let tp = ctx.ty_param_of(*p);
-            (tp.id, js::ident(&tp.name))
-        })
-        .collect();
     let (text, _) = if f.static_ {
         function_text_ext(ctx, m, fid, &[], None, ext)
     } else {
-        function_text_ext(ctx, m, fid, &ext_tps, Some(&on_ty), ext)
+        function_text_ext(ctx, m, fid, &data.type_params, Some(&on_ty), ext)
     };
     w.line(&format!("{lvar}[{}] = {text};", js::string_literal(&key)));
 }
@@ -1943,7 +1934,7 @@ fn function_text_ext(
     ctx: &Ctx,
     m: &ModState,
     fid: FunctionElementId,
-    ext_tps: &[(u32, String)],
+    ext_tps: &[dartforge_types::table::TypeParamId],
     this_ty: Option<&Ty>,
     ext: dartforge_elements::model::ExtensionId,
 ) -> (String, AsyncKind) {
@@ -1956,9 +1947,13 @@ fn function_text_ext(
     e.current_extension = Some(ext);
     let data = &ctx.outline.functions[fid.0 as usize];
     let mut params_js: Vec<String> = Vec::new();
-    for (id, jsn) in ext_tps {
-        e.fn_type_params.push((*id, jsn.clone()));
-        params_js.push(jsn.clone());
+    // The extension's type parameters come first, named here as those of the
+    // member: an emitter gives each name once.
+    for &pid in ext_tps {
+        let p = ctx.ty_param_of(pid);
+        let jsn = e.type_param_js_name(&p.name);
+        e.fn_type_params.push((p.id, jsn.clone()));
+        params_js.push(jsn);
     }
     for &pid in data.type_params.iter() {
         let p = ctx.ty_param_of(pid);

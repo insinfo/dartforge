@@ -1087,21 +1087,14 @@ pub(crate) fn emit_extension_type(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut W
     let pruned = |f: FunctionElementId| ctx.fn_state(f) == crate::filter::State::Stub;
     let mut static_fields = Vec::new();
     // The primary constructor: identity.
-    let tps: Vec<String> = ctx.class_params[c.0 as usize]
-        .iter()
-        .map(|p| js::ident(&p.name))
-        .collect();
     {
         let primary = ed
             .constructor
             .map(|n| ctx.name(n.sym).to_string())
             .unwrap_or_default();
         // A type parameter may have any name, and two parameters cannot share one.
-        let mut value = "v".to_string();
-        while tps.contains(&value) {
-            value.push('$');
-        }
-        let mut ps = tps.clone();
+        let (e, mut ps, _) = member_emitter(ctx, m, c, unit);
+        let value = e.free_name("v".into());
         ps.push(value.clone());
         cw.line(&format!(
             "static {}({}) {{ return {value}; }}",

@@ -494,7 +494,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// parameter of the functions around has it. Dart looks the names of the
     /// parameters up before those of the type parameters (`f<T>(int T)`), and
     /// both are parameters of one JavaScript function.
-    fn free_name(&self, base: String) -> String {
+    pub(crate) fn free_name(&self, base: String) -> String {
         let taken = |n: &str| {
             self.param_names.iter().any(|p| p == n)
                 || self.fn_type_params.iter().any(|(_, j)| j == n)
