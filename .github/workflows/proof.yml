@@ -115,6 +115,7 @@ jobs:
           export DARTFORGE_BIN=$PWD/target/release/dartforge
           c=0; ./target/release/dartforge-differential --production --level ${{ matrix.level }} --jobs 4 --quiet > report.txt 2> progress.txt || c=$?
           grep -E '^(DartForge |FAIL|PROD!|DEV!)|DDC≠VM' report.txt || tail -40 report.txt progress.txt
+          sh scripts/print-failures.sh report.txt
           line=$(grep -m1 '^DartForge ' report.txt || echo 'no scoreboard')
           { echo "### $TITLE"; echo '```text'; grep -E '^(DartForge |FAIL|PROD!|DEV!)' report.txt | cut -c1-300; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           echo "::notice title=$TITLE::$line (code $c)"
@@ -141,6 +142,7 @@ jobs:
             line=$(grep -m1 '^DartForge ' report-$r.txt || echo 'no scoreboard')
             [ "$line" != 'no scoreboard' ] || tail -40 report-$r.txt progress-$r.txt
             { echo "### $TITLE, corpus/$s"; echo '```text'; grep -E '^(DartForge |FAIL|PROD!|DEV!)' report-$r.txt | cut -c1-300; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+            sh scripts/print-failures.sh report-$r.txt
             echo "::notice title=$TITLE, corpus/$s::$line (code $c)"
             [ "$c" = 0 ] || bad=$c
             # A report that covers less than the folder proves nothing.
@@ -318,6 +320,7 @@ jobs:
             line=$(grep -m1 -E '^DartForge ' report-$s.txt || true)
             echo "::notice title=${{ matrix.part }} ${{ matrix.os }} corpus/$s::$line (code $c)"
             { echo "### ${{ matrix.part }} ${{ matrix.os }} corpus/$s"; echo '```text'; grep -E '^(DartForge |JIT × AOT|FAIL|DART!)' report-$s.txt | cut -c1-300; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+            sh scripts/print-failures.sh report-$s.txt
             [ "$c" -le 1 ] && [ -n "$line" ] || { tail -40 report-$s.txt progress-$s.txt; bad=1; }
             sh scripts/check-native-report.sh report-$s.txt | tee -a "$GITHUB_STEP_SUMMARY" || bad=1
           done
@@ -342,6 +345,7 @@ jobs:
             line=$(grep -m1 -E '^DartForge ' report-$r.txt || true)
             echo "::notice title=${{ matrix.part }} ${{ matrix.os }} corpus/$s, library 3.14.5::$line (code $c)"
             { echo "### ${{ matrix.part }} ${{ matrix.os }} corpus/$s, library 3.14.5"; echo '```text'; grep -E '^(DartForge |JIT × AOT|FAIL|DART!)' report-$r.txt | cut -c1-300; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+            sh scripts/print-failures.sh report-$r.txt
             [ "$c" -le 1 ] && [ -n "$line" ] || { tail -40 report-$r.txt progress-$r.txt; bad=1; }
             sh scripts/check-native-report.sh report-$r.txt | tee -a "$GITHUB_STEP_SUMMARY" || bad=1
             # A report that covers less than the folder proves nothing.

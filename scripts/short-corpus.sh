@@ -40,9 +40,7 @@ run() {
   if ! grep -E '^(DartForge |JIT × AOT|FAIL|PROD!|DEV!|DARTFAIL|DART!|DDC!)|DDC≠VM' "$out" | cut -c1-300; then
     tail -40 "$out" "$reports/$title.progress.txt"; bad=1; return
   fi
-  # What each red program printed, beside what the VM printed: the machine is gone
-  # when somebody asks. Every mode repeats the same programs, so the lines are few.
-  awk '/^[^ ]/ { red = /^(FAIL|PROD!|DEV!|DARTFAIL|DART!)/ } red' "$out" | head -150 | cut -c1-640
+  sh scripts/print-failures.sh "$out"
   if [ "$known" = 1 ]; then
     [ "$code" -le 1 ] && sh scripts/check-native-report.sh "$out" || bad=1
   elif [ "$code" != 0 ]; then bad=1; fi
