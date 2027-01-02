@@ -166,6 +166,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP147 | Compilador comum (CFE) | programa inválido derruba o compilador | ciclo de typedef pelo argumento de um alias genérico (`typedef A = Id<A>;` com `typedef Id<T> = T;`): estouro de pilha em vez de `cyclicTypedef` | continua no 3.14.5 | não buscado |
 | UP148 | Compilador comum (CFE) | programa válido derruba o compilador | onze aliases genéricos aninhados, cada um usando o anterior duas vezes (`typedef D1<X> = D0<D0<X>>;`), num `extends`: estouro de pilha no `dart run`, no `dart compile js` e no dartdevc | continua no 3.14.5 | não buscado |
 | UP154 | Compilador comum (CFE) | programa inválido derruba o compilador | typedef usado sem argumentos cujo parâmetro tem como limite o próprio typedef cru (`typedef Loop<T extends Loop> = T;` e `typedef A = Loop;`), ou dois assim que se citam: estouro de pilha em vez do erro de ciclo | continua no 3.14.5 | não buscado |
+| UP164 | VM | ordem errada | as microtarefas criadas dentro do callback de um `Finalizer` só rodam depois do próximo evento, que pode demorar ou nunca vir | igual no 3.6.2 e no 3.14.5 | não buscado |
 | UP137 | VM | programa que não termina | no Linux, `Directory('não existe').watch()` dá o erro certo, mas o observador do inotify fica ligado e o processo nunca acaba | só existe no 3.14.5; o 3.6.2 está certo | — |
 | UP141 | VM | queda da VM em programa válido | um laço vazio que nunca termina dentro de um `try` (`try { while (true) {} } finally { … }`) derruba a VM quando ela otimiza a função | só existe no 3.14.5; o 3.6.2 está certo | não buscado |
 | UP138 | analyzer | programa válido recusado | `super.x` com `super.new()` escrito: "No associated positional super constructor parameter" | corrigido no 3.14.5 | — |
@@ -3464,6 +3465,43 @@ antes disso.
   (`parser_impl.dart`) não tem `=>`, `else` nem `==`. Falta conferir a gramática.
 - **Parâmetros nomeados `toString` e `constructor` no dartdevc:** a mesma causa do
   UP15 pode atingir esses nomes; o programa mínimo só cobre `hasOwnProperty`.
+
+### UP164
+
+**VM: microtasks scheduled by the callback of a `Finalizer` wait for the next event**
+
+```dart
+import 'dart:async';
+import 'dart:isolate';
+import 'dart:typed_data';
+
+final clock = Stopwatch()..start();
+final finalizer = Finalizer<int>((_) {
+  final at = clock.elapsedMilliseconds;
+  scheduleMicrotask(() {
+    print('the microtask waited for the timer: ${clock.elapsedMilliseconds - at > 500}');
+  });
+});
+
+@pragma('vm:never-inline')
+void attach() => finalizer.attach(Object(), 1);
+
+void main() {
+  attach();
+  final keep = RawReceivePort((_) {});
+  Timer(const Duration(milliseconds: 10), () {
+    for (var i = 0; i < 200; i++) {
+      Uint8List(1024 * 1024);
+    }
+    Timer(const Duration(milliseconds: 1000), keep.close);
+  });
+}
+```
+
+- **Expected:** `false`. The callback is an event, and the microtasks that it schedules run when it ends, before the event loop takes the next event.
+- **Actual:** 3.6.2 and 3.14.5 print `true`: the microtask runs about a second later, after the callback of the timer. By the source, an isolate that receives nothing more never runs it.
+- **Notes:** `IsolateMessageHandler::HandleMessage` (`runtime/vm/isolate.cc`) calls `_handleFinalizerMessage`, and nothing runs the microtasks after it. For an ordinary message `_RawReceivePort._handleMessage` calls `_runPendingImmediateCallback`, and `_Timer._runTimers` does the same after each timer; `_FinalizerImpl._handleFinalizerMessage` (`sdk/lib/_internal/vm/lib/finalizer_patch.dart`) does not.
+- *Origem:* leitura da N312, 01/01/2027. O nosso executável imprime `false`.
 
 ### UP137
 
