@@ -449,6 +449,17 @@ impl Reached {
             Held::AtItsTurn if class == cid::CONTEXT => self.captured(heap, x, instantiation),
             Held::AtItsTurn => self.value(heap, x),
         });
+        if let GNode::Instance { cid, fields } = &mut no
+            && let Some((text @ GValue::Same(_), _)) = fields.first_mut()
+            && let GValue::Same(buffer) = *text
+            && heap.is_string(buffer)
+            && WRITES_ITS_TEXT.with(|w| w.borrow().contains(&i64::from(*cid)))
+        {
+            *text = GValue::No(self.nodes.len());
+            self.nodes
+                .push((block_node(heap, buffer, &mut GValue::Word), 0));
+            self.found.push(0);
+        }
         // The mark of an initializer that is running (an index below -1) stays: it
         // does not run in the copy.
         if let GNode::Instance { cid, fields } = &no {
@@ -618,6 +629,9 @@ thread_local! {
     static IMMUTABLE: RefCell<crate::hash::HashSet<i64>> = RefCell::new(crate::hash::HashSet::default());
     /// What leaves the isolate group, and the name of what does not, by the same lines.
     static OUTSIDE: RefCell<crate::hash::HashMap<i64, Outside>> = RefCell::new(crate::hash::HashMap::default());
+    /// The classes that write into the string of their first field, a `StringBuffer`, by the
+    /// same lines. Any other string is a value, which a message to the same isolate shares.
+    static WRITES_ITS_TEXT: RefCell<crate::hash::HashSet<i64>> = RefCell::new(crate::hash::HashSet::default());
     /// The class of the `Expando`s, registered by the same lines.
     static EXPANDOS: RefCell<crate::hash::HashSet<i64>> = RefCell::new(crate::hash::HashSet::default());
     /// The description of the last refused message.
@@ -666,6 +680,10 @@ fn register_unsendable_class(class: i64, line: &str) {
         IMMUTABLE.with(|i| i.borrow_mut().insert(class));
     }
     if matches!(kind, "I" | "N" | "X" | "T") {
+        return;
+    }
+    if kind == "B" {
+        WRITES_ITS_TEXT.with(|w| w.borrow_mut().insert(class));
         return;
     }
     if kind == "E" {
@@ -2209,6 +2227,51 @@ mod tests_owners_materialization {
         assert_eq!(classes(7), [INNER, OUTER, DEEP]);
         let word = scopes_word(&[1, 0]).expect("two scopes");
         assert_eq!(classes(word), [INNER, DEEP, OUTER]);
+        HEAP.with(|h| {
+            h.replace(previous);
+        });
+    }
+
+    /// A `StringBuffer` writes into the string that it holds, so its copy has one of its own;
+    /// the other strings are shared, also those of its other fields.
+    #[test]
+    fn the_text_an_object_writes_into_is_copied() {
+        const BUFFER: i64 = 9_000_001;
+        const OTHER: i64 = 9_000_002;
+        register_unsendable_class(BUFFER, "B");
+        let previous = HEAP.with(|h| h.replace(Heap::new(true)));
+        let nodes = |class: i64| {
+            let (frame, list) = HEAP.with(|h| {
+                let mut h = h.borrow_mut();
+                let frame = h.push_frame_with_slots(3);
+                let text = h.allocate_str("written");
+                h.set_root(frame, 0, text);
+                let name = h.allocate_str("a field of a subclass");
+                h.set_root(frame, 1, name);
+                let object = h.new_object(class, &[(text, true), (name, true)]);
+                h.set_root(frame, 2, object);
+                let after = h.new_object(OTHER, &[(name, true)]);
+                h.set_root(frame, 0, after);
+                (
+                    frame,
+                    h.ref_list(crate::layout::cid::LIST, &[object, after]),
+                )
+            });
+            let nodes = copy_to_graph(list, Carry::Share).ok().unwrap().nodes;
+            HEAP.with(|h| h.borrow_mut().pop_frame(frame));
+            nodes
+        };
+        // The list, the object, the one after it, and the text.
+        let buffer = nodes(BUFFER);
+        assert!(matches!(&buffer[1].0, GNode::Instance { fields, .. }
+            if matches!(fields[..], [(GValue::No(3), true), (GValue::Same(_), true)])));
+        assert!(matches!(&buffer[2].0, GNode::Instance { cid, .. } if i64::from(*cid) == OTHER));
+        assert!(matches!(&buffer[3].0, GNode::Text(t) if t.to_dart_string() == "written"));
+        let other = nodes(OTHER);
+        assert_eq!(other.len(), 3);
+        assert!(matches!(&other[1].0, GNode::Instance { fields, .. }
+            if fields.iter().all(|f| matches!(f.0, GValue::Same(_)))));
+        WRITES_ITS_TEXT.with(|w| w.borrow_mut().remove(&BUFFER));
         HEAP.with(|h| {
             h.replace(previous);
         });

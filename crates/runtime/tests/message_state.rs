@@ -155,6 +155,7 @@ const NOT_ABOUT_OBJECTS: &[&str] = &[
     "ports.rs static OUTSIDE",
     "ports.rs static R",
     "ports.rs static T",
+    "ports.rs static WRITES_ITS_TEXT",
     "selectors.rs static METHODS",
     "selectors.rs static N",
     "space.rs ObjectSpace.map",

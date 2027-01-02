@@ -19,6 +19,9 @@
 //! sets, typed data, ports and the types of those (`MessageSerializer::Trace`,
 //! `runtime/vm/message_snapshot.cc`).
 //!
+//! `StringBuffer` and the classes that extend it write into the string that they hold: a
+//! message copies that one, also where it shares every other string.
+//!
 //! The compiler knows the whole hierarchy, so it writes one line per such class
 //! in the RTI table (`U<class> <kind> …`, read by `runtime/src/ports.rs`) and
 //! sending a message costs the one lookup by class it already did.
@@ -65,6 +68,7 @@ const TYPES_THAT_LEAVE: &[(&str, &str)] = &[
 /// * `U<class> S <kind>`: the same, only while the first field is not `null`;
 /// * `U<class> I [kind]`: its instances cannot change, and do not leave the group when they
 ///   are a `kind`;
+/// * `U<class> B`: sent, with a copy of the string of its first field;
 /// * `U<class> E`: sent, and the copy of an `Expando` finds its entries again;
 /// * `U<class> N <kind>`: sent, but does not leave the group;
 /// * `U<class> X`: its instances leave the group;
@@ -112,6 +116,9 @@ pub(super) fn line(ctx: &Context, c: ClassId) -> Option<String> {
         || extends(ctx, c, "dart:nativewrappers", "NativeFieldWrapperClass1")
         || ancestors.is_some_and(|d| d.supertypes.keys().any(|&s| is_marked(ctx, s)));
     if !marked {
+        if extends(ctx, c, "dart:core", "StringBuffer") {
+            return Some(format!("U{id} B\n"));
+        }
         return has_pragma(ctx, c, "vm:deeply-immutable").then(|| format!("U{id} I\n"));
     }
     // The VM declares its timer in `dart:isolate`.
