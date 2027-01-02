@@ -123,8 +123,6 @@ pub struct AsyncState {
     pub raw_return: bool,
     /// The symbolic stack trace (§13.14): the position of each `await`, by state.
     pub waits: Vec<(i64, (u32, u32))>,
-    /// In a generator, the `Iterable<T>` or the `Stream<T>` that it returns.
-    pub stream: Option<TypeId>,
 }
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
@@ -380,7 +378,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             suspensions: Vec::new(),
             raw_return: false,
             waits: Vec::new(),
-            stream: ret.filter(|_| b.return_context.is_some()),
         }));
         // The symbolic stack trace (§13.14): the stub stays out of the stack trace (the VM has
         // a single frame for the function), and the resumed `async` body starts the
@@ -812,6 +809,30 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.set_block(follow);
     }
 
+    /// The implicit downcast of the `dynamic` operand `value` of a `yield*`. Its type is
+    /// an `Iterable` or a `Stream` also where the return type of the function is not one
+    /// (`dynamic`, `Object`) or is nullable: `null` is never an operand.
+    fn downcast_delegated(&mut self, value: &Operand, stream: bool) {
+        let class = if stream {
+            self.ctx.core.stream_class
+        } else {
+            self.ctx.core.iterable_class
+        };
+        let Some(class) = class.filter(|_| !self.is_terminated()) else {
+            return;
+        };
+        let (element, variables) = match self.return_context.map(|t| self.type_recipe(t)) {
+            Some(r) => (r.text, r.variables),
+            None => ("D".to_string(), false),
+        };
+        let rti = self.recipe_rti(&super::rti::Recipe {
+            text: format!("C{}<{element}>", self.ctx.id_rti(class)),
+            variables,
+        });
+        let v = self.coerce(value.clone(), Type::Ref);
+        self.cast_rti_in(v, rti, super::rti::CastContext::Implicit);
+    }
+
     /// `yield e` and `yield* e` (specification §18.16, §18.17) in a
     /// `sync*` or `async*` body.
     pub fn lower_yield(&mut self, ast: &ast::Ast, star: bool, e: ast::ExprId, span: Span) {
@@ -822,15 +843,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         let v = self.lower_expr(ast, e);
         // The implicit downcast of a `dynamic` value, at the position of the
-        // statement: to the element type, or in a `yield*` to the return type.
-        let state = self.async_state.as_ref().expect("generator body");
-        let target = if star {
-            state.stream
-        } else {
-            self.return_context
-        };
-        if let Some(t) = target.filter(|_| self.dynamic_expression(e)) {
-            self.downcast_dynamic(&v, t);
+        // statement: to the element type, or in a `yield*` to the `Iterable` or the
+        // `Stream` of it.
+        if self.dynamic_expression(e) {
+            if star {
+                self.downcast_delegated(&v, ty == Some(BodyType::AsyncStar));
+            } else if let Some(t) = self.return_context {
+                self.downcast_dynamic(&v, t);
+            }
         }
         let v = if matches!(self.operand_type(&v), Type::Void) {
             Operand::Constant(Constant::Null)

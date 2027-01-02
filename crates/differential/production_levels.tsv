@@ -108,6 +108,7 @@
 3	1243_adds_into_lists_typed_by_overrides_promotions_and_other_objects	parameter check	the `add` of a `String` through a wider static type no longer throws `TypeError`, and the lists print it, as in dart2js
 3	1238_checked_read_inside_an_accessor_written_in_place	implicit downcast	the reads of `_cell` through a wider static type no longer throw `TypeError`, as in dart2js
 3	1124_sync_star_operands_and_current_are_checked	implicit downcast	the `dynamic` operand of a `yield*` is no longer checked, and a value that is not an `Iterable` gives no values instead of a `TypeError`
+3	1301_yield_star_checks_a_dynamic_operand_in_every_generator	implicit downcast	the `dynamic` operand of a `yield*` is no longer checked, and a value of the wrong type gives its values, or none, instead of a `TypeError`
 3	1143_forwarder_to_no_such_method	parameter check	the covariant parameters, the bounds and the result of a method that passes the call to `noSuchMethod` are no longer checked, as in dart2js
 3	1171_interface_of_a_forwarder	parameter check	the covariant parameters and the result of a method that passes the call to `noSuchMethod` are no longer checked, as in dart2js
 3	1178_class_bounds_of_a_forwarder	parameter check	the type arguments of dynamic calls are no longer checked against their bounds, as in dart2js
