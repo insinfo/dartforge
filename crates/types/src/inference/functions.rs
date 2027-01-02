@@ -4500,14 +4500,7 @@ fn instantiate_async_value(
     {
         return expr::instantiate_implicit_call(inf, cx, inner, t, value);
     }
-    if let Some(t) = expr::record_implicit_call(inf, cx, inner, t, value) {
-        return t;
-    }
-    let instantiated = expr::instantiate_in_context(inf, cx, e, t, value);
-    if instantiated != t {
-        expr::record_type(inf, cx, e, instantiated);
-    }
-    instantiated
+    expr::convert_value(inf, cx, e, t, value)
 }
 
 /// `=> e`: the analyzer's `verifyExpressionFunctionBody`: a return (after

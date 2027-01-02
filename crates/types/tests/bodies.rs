@@ -501,7 +501,8 @@ int Function(int) w9(bool b, E e, G f) => b ? e : f; // refused
 /// branches of `?:` and in the operands of `??`
 /// (`_shouldSkipImplicitCallTearOffDueToForm` of the analyzer, and the front
 /// end of the compilers): the whole expression is converted, when the type of
-/// both sides still has a `call`.
+/// both sides still has a `call`. For the compilers, neither in the cases of a
+/// `switch` expression nor in the operand of `await`.
 #[test]
 fn implicit_calls_skip_conditional_branches() {
     let Some((_, sdk)) = get_real_sdk() else {
@@ -521,11 +522,20 @@ void w6(F? g, C c) { F f = g ?? c; } // refused
 F w7(bool b, C c) => (b ? (c) : inc); // refused
 F w8(C? c) => c ?? inc; // refused
 Future<F> w9(bool b, C c) async => b ? c : inc; // refused
+F w10(int n, C c) => switch (n) { 1 => c, _ => inc }; // refused
+F w11(int n, E c) => switch (n) { 1 => inc, _ => c }; // refused
+Future<F> w12(bool b, C c) async { final F f = b ? await c : inc; return f; } // refused
 F r1(bool b, C c) => b ? c : c;
 F r2(C? c, C d) => c ?? d;
 F r3(F? g, C c) { g ??= c; return g; }
 F r4(bool b, E c) => b ? c : c;
 F r5(E? c, E d) => c ?? d;
+F r6(int n, C c) => switch (n) { 1 => c, _ => (c) };
+F r7(int n, E c) => switch (n) { _ => c };
+F r8(bool b, int n, C c) => b ? (switch (n) { _ => c }) : c;
+F r9(int n, C c) => (switch (n) { 1 => c, _ => null }) ?? c;
+Future<F> r10(bool b, C c) async { final F f = b ? await c : c; return f; }
+Future<F> r11(bool b, C c) async => await c;
 "#;
     assert_refused_lines(source, &sdk);
 }

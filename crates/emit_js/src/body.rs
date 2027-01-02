@@ -128,9 +128,6 @@ pub struct FnEmitter<'m, 'a> {
     /// (implicit `call` tear-off, downcast) apply to the enclosing expression
     /// (`_shouldSkipImplicitCallReferenceDueToForm`).
     pub uncoerced: rustc_hash::FxHashSet<ExprId>,
-    /// Inside the constant of a pattern, which is not converted to the type of the value
-    /// that it is compared with: only what the common inference converted is.
-    pub in_pattern_constant: bool,
     /// The next [`Self::emit_method_call`] calls a member through an implicit
     /// `this` (`m(arg)`): the identifier.
     pub implicit_this_call: Option<ExprId>,
@@ -366,7 +363,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             ret_ty: Ty::Dynamic,
             deferred_checked: rustc_hash::FxHashSet::default(),
             uncoerced: rustc_hash::FxHashSet::default(),
-            in_pattern_constant: false,
             implicit_this_call: None,
             expanding_bounds: std::cell::RefCell::new(Vec::new()),
             constructor: None,

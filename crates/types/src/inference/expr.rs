@@ -27,9 +27,51 @@ use dartforge_intern::SymbolId;
 pub(crate) fn infer(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, ctx: TypeId) -> TypeId {
     let (t, ctx) = infer_keeping_context(inf, cx, e, ctx);
     // `(e)` passes its context on: the reference replaces the expression inside.
-    let inner = inside_parentheses(inf, cx, e);
     // The implicit `call` reference has the (instantiated) type of the method.
-    record_implicit_call(inf, cx, inner, t, ctx).unwrap_or(t)
+    convert_value(inf, cx, e, t, ctx)
+}
+
+/// The conversion to a function of the value `e`, of type `t`, written where `write`
+/// is expected, when `e` was inferred in another context.
+pub(crate) fn convert_value(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    e: ExprId,
+    t: TypeId,
+    write: TypeId,
+) -> TypeId {
+    let inner = inside_parentheses(inf, cx, e);
+    match record_implicit_call(inf, cx, inner, t, write) {
+        Some(call) => call,
+        None => instantiate_whole(inf, cx, e, t, write),
+    }
+}
+
+/// For a backend, the implicit instantiation of the generic function of type `t`
+/// that `e` gives, where `e` is used: the front end of the compilers converts the
+/// value of the whole expression (`ensureAssignable`, 3.14.5
+/// `inference_visitor_base.dart:930`). Only a tear-off is instantiated where it is
+/// written ([`instantiate_at_node`]), and its type is no longer a generic one here.
+fn instantiate_whole(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    mut e: ExprId,
+    t: TypeId,
+    ctx: TypeId,
+) -> TypeId {
+    if !inf.table.for_compile {
+        return t;
+    }
+    let inner = inside_parentheses(inf, cx, e);
+    let instantiated = instantiate_in_context(inf, cx, inner, t, ctx);
+    if instantiated != t {
+        record_type(inf, cx, e, instantiated);
+        while let ExprKind::Parenthesized(i) = &ast(inf, cx).expr(e).kind {
+            e = *i;
+            record_type(inf, cx, e, instantiated);
+        }
+    }
+    instantiated
 }
 
 /// `e` without the parentheses around it.
@@ -44,6 +86,9 @@ pub(crate) fn inside_parentheses(inf: &BodyInferrer<'_>, cx: &Body, mut e: ExprI
 /// tear-off of `e` (`_shouldSkipImplicitCallReferenceDueToForm`, 3.6.2
 /// `resolver.dart:4195-4221`): the target of a cascade, a branch of a
 /// conditional and an operand of `??` (the conversion applies to the whole).
+/// For a backend also the case of a `switch` expression and the operand of
+/// `await` ([`infer_converted_outside`]), and the instantiation of a generic
+/// function that is not a tear-off ([`instantiate_whole`]).
 pub(crate) fn infer_without_implicit_call(
     inf: &mut BodyInferrer<'_>,
     cx: &mut Body,
@@ -51,6 +96,22 @@ pub(crate) fn infer_without_implicit_call(
     ctx: TypeId,
 ) -> TypeId {
     infer_keeping_context(inf, cx, e, ctx).0
+}
+
+/// Infers the case of a `switch` expression or the operand of an `await`. The
+/// analyzer converts it there; the front end of the compilers converts the value
+/// of the whole expression, where it is used (`ensureAssignable`).
+pub(crate) fn infer_converted_outside(
+    inf: &mut BodyInferrer<'_>,
+    cx: &mut Body,
+    e: ExprId,
+    ctx: TypeId,
+) -> TypeId {
+    if inf.table.for_compile {
+        infer_without_implicit_call(inf, cx, e, ctx)
+    } else {
+        infer(inf, cx, e, ctx)
+    }
 }
 
 /// The inference of [`infer`] before the implicit `call` tear-off; also
@@ -85,7 +146,7 @@ fn infer_keeping_context(
 /// expression kinds whose `visit…` calls it: with `getImplicitCallMethod`
 /// (`error_detection_helpers.dart:312-334`), the expression becomes `.call`.
 /// Returns the type of that reference: the method's, instantiated by the
-/// context.
+/// context. The front end of the compilers converts an expression of any kind.
 pub(crate) fn record_implicit_call(
     inf: &mut BodyInferrer<'_>,
     cx: &Body,
@@ -93,22 +154,23 @@ pub(crate) fn record_implicit_call(
     t: TypeId,
     ctx: TypeId,
 ) -> Option<TypeId> {
-    let inserting_kind = matches!(
-        &ast(inf, cx).expr(e).kind,
-        ExprKind::As { .. }
-            | ExprKind::Assign { .. }
-            | ExprKind::Await(_)
-            | ExprKind::Binary { .. }
-            | ExprKind::Cascade { .. }
-            | ExprKind::Conditional { .. }
-            | ExprKind::Call { .. }
-            | ExprKind::InstanceCreation { .. }
-            | ExprKind::Index { .. }
-            | ExprKind::Unary { .. }
-            | ExprKind::Identifier(_)
-            | ExprKind::Property { .. }
-            | ExprKind::This
-    );
+    let inserting_kind = inf.table.for_compile
+        || matches!(
+            &ast(inf, cx).expr(e).kind,
+            ExprKind::As { .. }
+                | ExprKind::Assign { .. }
+                | ExprKind::Await(_)
+                | ExprKind::Binary { .. }
+                | ExprKind::Cascade { .. }
+                | ExprKind::Conditional { .. }
+                | ExprKind::Call { .. }
+                | ExprKind::InstanceCreation { .. }
+                | ExprKind::Index { .. }
+                | ExprKind::Unary { .. }
+                | ExprKind::Identifier(_)
+                | ExprKind::Property { .. }
+                | ExprKind::This
+        );
     if !inserting_kind {
         return None;
     }
@@ -2043,46 +2105,54 @@ pub(crate) fn field_read(
 /// would infer `P<Never> Function(Never)`, which `build` does not accept.
 /// The front end of the compilers does close it when the function is read from
 /// a variable, and refuses the program (docs/BUGS-DART-UPSTREAM.md, UP25).
-pub(crate) fn instantiate_in_context(
+fn instantiate_in_context(
     inf: &mut BodyInferrer<'_>,
     cx: &Body,
     e: ExprId,
     t: TypeId,
     ctx: TypeId,
 ) -> TypeId {
-    if cx.unconverted.contains(&e) && !names_a_function(inf, cx, e) {
-        return t;
-    }
     instantiate_in_context_with(inf, cx, e, t, ctx, true)
 }
 
-/// Whether `e`, a constant already inferred, is the name of a function or of a
-/// constructor: not of a variable, nor an operation (`a ?? b`, `a!`, `a as T`).
-fn names_a_function(inf: &BodyInferrer<'_>, cx: &Body, e: ExprId) -> bool {
-    if matches!(
-        ast(inf, cx).expr(e).kind,
-        ExprKind::Binary { .. } | ExprKind::Unary { .. } | ExprKind::As { .. }
-    ) {
-        return false;
+/// [`instantiate_in_context`] of `e` where it is written. The analyzer does so with
+/// an expression of any kind; the front end of the compilers, only with the tear-off
+/// of a declared function, method or constructor (`instantiateTearOff`, 3.14.5
+/// `inference_visitor.dart:511`, `:553`, `:576`, `:624`, `:1455` and
+/// `inference_visitor_base.dart:4214`, `:4304`, `:5452`, `:5571`). The `call` of a
+/// function is no tear-off: it is the function.
+fn instantiate_at_node(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    e: ExprId,
+    t: TypeId,
+    ctx: TypeId,
+) -> TypeId {
+    if inf.table.for_compile && !is_tear_off(inf, cx, e) {
+        return t;
     }
-    match inf.body_types.units[cx.unit.0 as usize].get_resolved(e) {
-        Some(
-            Resolved::Local(_)
-            | Resolved::Element(Element::Variable(_))
-            | Resolved::Member {
-                member: MemberRef::Variable(_),
-                ..
-            },
-        ) => false,
+    instantiate_in_context(inf, cx, e, t, ctx)
+}
+
+/// `e` names a declared function, local or not, a method or a constructor.
+fn is_tear_off(inf: &BodyInferrer<'_>, cx: &Body, e: ExprId) -> bool {
+    let function = match inf.body_types.units[cx.unit.0 as usize].get_resolved(e) {
+        Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. }) => return true,
+        Some(Resolved::Local(id)) => return cx.local_functions.contains(id),
         Some(
             Resolved::Element(Element::Function(f))
             | Resolved::Member {
                 member: MemberRef::Function(f),
                 ..
-            },
-        ) => inf.program.function(*f).variable.is_none(),
-        _ => true,
-    }
+            }
+            | Resolved::ExtensionMember { member: f, .. },
+        ) => *f,
+        _ => return false,
+    };
+    matches!(
+        &ast(inf, cx).expr(e).kind,
+        ExprKind::Identifier(_) | ExprKind::Property { .. }
+    ) && inf.program.function(function).kind == FunctionKind::Function
 }
 
 /// [`instantiate_in_context`] of the `call`, of type `t`, that `e` refers to
@@ -2323,7 +2393,7 @@ pub(crate) fn infer_at(
         }
         ExprKind::Identifier(n) => {
             let t = identifier(inf, cx, e, *n);
-            instantiate_in_context(inf, cx, e, t, ctx)
+            instantiate_at_node(inf, cx, e, t, ctx)
         }
         // `ResolverVisitor`'s `_thisType` applies to the whole body of the
         // declaration, also in static members, field initializers and
@@ -2332,7 +2402,7 @@ pub(crate) fn infer_at(
         ExprKind::This => match cx.this_type {
             // In an extension of a generic function type. The analyzer does not
             // instantiate it (docs/BUGS-DART-UPSTREAM.md, UP61).
-            Some(t) => instantiate_in_context(inf, cx, e, t, ctx),
+            Some(t) => instantiate_at_node(inf, cx, e, t, ctx),
             None if !cx.untyped_this => analyzer_this_type(inf, cx).unwrap_or(inf.core.dynamic_),
             None => inf.core.dynamic_,
         },
@@ -2454,7 +2524,7 @@ pub(crate) fn infer_at(
         // (`:2081`), besides identifiers and properties.
         ExprKind::FunctionExpression(f) => {
             let t = functions::function_expression(inf, cx, *f, ctx, e);
-            instantiate_in_context(inf, cx, e, t, ctx)
+            instantiate_at_node(inf, cx, e, t, ctx)
         }
         ExprKind::Property {
             target,
@@ -2463,7 +2533,7 @@ pub(crate) fn infer_at(
         } => {
             let (t, c) = property(inf, cx, e, *target, *name, *null_aware);
             short_circuit = c;
-            instantiate_in_context(inf, cx, e, t, ctx)
+            instantiate_at_node(inf, cx, e, t, ctx)
         }
         ExprKind::Index {
             target,
@@ -2472,7 +2542,7 @@ pub(crate) fn infer_at(
         } => {
             let (t, c) = read_index(inf, cx, e, *target, *index, *null_aware, ctx);
             short_circuit = c;
-            instantiate_in_context(inf, cx, e, t, ctx)
+            instantiate_at_node(inf, cx, e, t, ctx)
         }
         ExprKind::Call { .. } => {
             if let Some(t) = shorthands::construction(inf, cx, e, ctx) {
@@ -2481,7 +2551,7 @@ pub(crate) fn infer_at(
                 let (t, c) = calls::the_call(inf, cx, e, ctx);
                 short_circuit = c;
                 null_free_api(inf, cx, e, t);
-                instantiate_in_context(inf, cx, e, t, ctx)
+                instantiate_at_node(inf, cx, e, t, ctx)
             }
         }
         ExprKind::TypeArguments { target, type_args } => {
@@ -2703,11 +2773,11 @@ pub(crate) fn infer_at(
         }
         ExprKind::Unary { op, operand } => {
             let t = unary(inf, cx, e, *op, *operand, ctx, &mut short_circuit);
-            instantiate_in_context(inf, cx, e, t, ctx)
+            instantiate_at_node(inf, cx, e, t, ctx)
         }
         ExprKind::Binary { op, left, right } => {
             let t = binary(inf, cx, e, *op, *left, *right, ctx);
-            instantiate_in_context(inf, cx, e, t, ctx)
+            instantiate_at_node(inf, cx, e, t, ctx)
         }
         ExprKind::Conditional {
             condition,
@@ -2785,11 +2855,11 @@ pub(crate) fn infer_at(
                 inf.promote(&mut f, id, decl, t);
                 cx.flow = f;
             }
-            instantiate_in_context(inf, cx, e, t, ctx)
+            instantiate_at_node(inf, cx, e, t, ctx)
         }
         ExprKind::Assign { op, target, value } => {
             let t = assignment(inf, cx, e, *op, (*target, *value, ctx), &mut short_circuit);
-            instantiate_in_context(inf, cx, e, t, ctx)
+            instantiate_at_node(inf, cx, e, t, ctx)
         }
         ExprKind::PatternAssign { pattern, value } => {
             patterns::pattern_assignment(inf, cx, *pattern, *value)
@@ -2929,7 +2999,7 @@ pub(crate) fn infer_at(
         ExprKind::CascadeTarget => cx.cascades.last().copied().unwrap_or(inf.core.dynamic_),
         ExprKind::Await(i) => {
             let k1 = await_context(inf, ctx);
-            let t1 = infer(inf, cx, *i, k1);
+            let t1 = infer_converted_outside(inf, cx, *i, k1);
             void_use(inf, cx, *i, t1);
             // `AWAIT_OF_INCOMPATIBLE_TYPE` at the `await`
             // (an611:src/generated/error_verifier.dart:2214-2223).
@@ -2948,7 +3018,7 @@ pub(crate) fn infer_at(
             let (t, tested) = inf.await_type(t1);
             let recorded = &mut inf.body_types.units[cx.unit.0 as usize].awaits;
             recorded.insert(e, (t, tested));
-            instantiate_in_context(inf, cx, e, t, ctx)
+            instantiate_at_node(inf, cx, e, t, ctx)
         }
         ExprKind::Throw(i) => {
             // The operand's context is `Object` (`visitThrowExpression`).
@@ -6700,8 +6770,7 @@ fn assignment(
                 } else {
                     write
                 };
-                let t = record_implicit_call(inf, cx, the_value, t, write_context).unwrap_or(t);
-                (t, None)
+                (convert_value(inf, cx, the_value, t, write_context), None)
             };
             if let Some(id) = local {
                 let decl = cx.local(id).ty;
@@ -6809,7 +6878,7 @@ fn assignment(
                 // not coerced to the promoted type.
                 let tv = if local.is_some() {
                     let (t, _) = infer_keeping_context(inf, cx, the_value, read);
-                    record_implicit_call(inf, cx, the_value, t, write).unwrap_or(t)
+                    convert_value(inf, cx, the_value, t, write)
                 } else {
                     infer(inf, cx, the_value, write)
                 };

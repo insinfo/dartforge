@@ -78,54 +78,10 @@ pub(crate) fn enabled(inf: &BodyInferrer<'_>) -> bool {
 
 /// The type of the constant `e` of a pattern, in the context `t`, the type of the value
 /// that it is compared with. The front end of the compilers converts it no further
-/// (`analyzeConstantPattern`): the name of a generic function is instantiated by the
-/// context, as everywhere; a variable that holds one and the result of `??`, `!` or
-/// `as` are not, and an object with a `call` stays the object.
+/// (`analyzeConstantPattern`): only the name of a function is instantiated, where it is
+/// written.
 fn infer_constant(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, t: TypeId) -> TypeId {
-    if !inf.table.for_compile {
-        return infer(inf, cx, e, t);
-    }
-    let mut values = Vec::new();
-    values_of(&inf.program.unit(cx.unit).ast, e, &mut values);
-    let saved = std::mem::replace(&mut cx.unconverted, values);
-    let r = expr::infer_without_implicit_call(inf, cx, e, t);
-    cx.unconverted = saved;
-    r
-}
-
-/// The parts of `e` that give its value, and `e` itself when it is an operation. The
-/// context can also come from the left of a `??`.
-fn values_of(a: &ast::Ast, e: ExprId, values: &mut Vec<ExprId>) {
-    match &a.expr(e).kind {
-        ast::ExprKind::Parenthesized(x) => values_of(a, *x, values),
-        ast::ExprKind::Conditional { then, else_, .. } => {
-            values_of(a, *then, values);
-            values_of(a, *else_, values);
-        }
-        ast::ExprKind::Binary {
-            op: ast::BinaryOp::IfNull,
-            left,
-            right,
-        } => {
-            values.push(e);
-            values_of(a, *left, values);
-            values_of(a, *right, values);
-        }
-        // A constant for the front end of 3.6.2.
-        ast::ExprKind::Unary {
-            op: ast::UnaryOp::NullAssert,
-            operand,
-        } => {
-            values.push(e);
-            values_of(a, *operand, values);
-        }
-        ast::ExprKind::Identifier(_)
-        | ast::ExprKind::Property { .. }
-        | ast::ExprKind::DotShorthand { .. }
-        | ast::ExprKind::As { .. } => values.push(e),
-        // No other constant is a function that a context instantiates.
-        _ => {}
-    }
+    expr::infer_converted_outside(inf, cx, e, t)
 }
 
 fn language_patterns(inf: &BodyInferrer<'_>, cx: &Body) -> bool {

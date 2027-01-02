@@ -629,7 +629,7 @@ pub fn trusted_identity(ctx: &Ctx, fid: FunctionElementId) -> bool {
 
 /// Whether the value of `e` is converted to its context by a new object: the
 /// instantiation of a generic function or the tear-off of a `call`.
-pub(crate) fn converted(ctx: &Ctx, unit: UnitId, e: ExprId) -> bool {
+fn converted(ctx: &Ctx, unit: UnitId, e: ExprId) -> bool {
     ctx.bodies.units.get(unit.0 as usize).is_some_and(|types| {
         types.tearoff_instantiation(e).is_some() || types.implicit_calls.contains(&e)
     })

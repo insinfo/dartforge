@@ -734,12 +734,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     }
 
     /// The constant `e` of a pattern, or a key of a map pattern, which is compared with a
-    /// value of type `matched`.
+    /// value of type `matched`: it is not converted to that type.
     fn emit_pattern_constant(&mut self, e: ast::ExprId, matched: &Ty) -> (Js, Ty) {
-        let saved = std::mem::replace(&mut self.in_pattern_constant, true);
-        let constant = self.emit_expr(e, Some(matched));
-        self.in_pattern_constant = saved;
-        constant
+        self.uncoerced.insert(e);
+        self.emit_expr(e, Some(matched))
     }
 
     #[allow(clippy::too_many_arguments)]

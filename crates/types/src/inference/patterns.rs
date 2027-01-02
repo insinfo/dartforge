@@ -1181,7 +1181,7 @@ pub(crate) fn switch_expression(
             );
             cx.dead_code = Some(cx.flow_ends.len());
         }
-        let tc = infer(inf, cx, c.body, ctx);
+        let tc = super::expr::infer_converted_outside(inf, cx, c.body, ctx);
         if new_ {
             super::statements::exit_flow(cx);
         }

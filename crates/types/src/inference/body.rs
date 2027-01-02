@@ -138,10 +138,6 @@ pub(crate) struct Body {
     /// refutable (`context.makeRefutable()`), without reporting again or
     /// checking the required type.
     pub forced_refutable: bool,
-    /// The expressions that give the value of the constant of a pattern being analyzed,
-    /// for a compiler: one that is not the name of a function is not converted to its
-    /// context.
-    pub unconverted: Vec<ast::ExprId>,
     /// The integer literal operand of a unary `-` being analyzed
     /// (`IntegerLiteral.immediatelyNegated`).
     pub negated_literal: Option<ast::ExprId>,
@@ -319,7 +315,6 @@ impl Body {
             forced_version: None,
             refutable_pattern: false,
             forced_refutable: false,
-            unconverted: Vec::new(),
             negated_literal: None,
             variables_in_guard: Vec::new(),
             pattern_hidden: Vec::new(),

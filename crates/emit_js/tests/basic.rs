@@ -121,6 +121,10 @@ fn dynamic_index_through_an_interface() {
     check("dynamic_index_through_an_interface");
 }
 #[test]
+fn dynamic_case_of_a_switch() {
+    check("dynamic_case_of_a_switch");
+}
+#[test]
 fn p7_patterns() {
     check("p7_patterns");
 }

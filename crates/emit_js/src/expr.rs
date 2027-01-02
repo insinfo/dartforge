@@ -759,14 +759,23 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// the context alone: in `P<num> Function(int) f = P.new;` the lower bound
     /// `int` of the parameter wins over the upper bound `num` of the result.
     fn common_implicit_instantiation(&self, e: ExprId) -> Option<Vec<Ty>> {
+        let types = self.recorded_instantiation(e)?;
+        types.iter().map(|&t| self.common_ty_in_scope(t)).collect()
+    }
+
+    /// The common inference instantiated `e` implicitly, whether or not the type
+    /// arguments are in scope here.
+    fn is_instantiated(&self, e: ExprId) -> bool {
+        self.recorded_instantiation(e).is_some()
+    }
+
+    fn recorded_instantiation(&self, e: ExprId) -> Option<&[dartforge_types::table::TypeId]> {
         if e.0 == u32::MAX {
             return None;
         }
         let unit = self.ctx.bodies.units.get(self.unit.0 as usize)?;
-        let types = unit
-            .tearoff_instantiation(e)
-            .or_else(|| unit.implicit_call_instantiations.get(&e).map(|a| &**a))?;
-        types.iter().map(|&t| self.common_ty_in_scope(t)).collect()
+        unit.tearoff_instantiation(e)
+            .or_else(|| unit.implicit_call_instantiations.get(&e).map(|a| &**a))
     }
 
     /// Converts a type from the common inference into a `Ty` when every free
@@ -912,13 +921,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
         }
         match expected {
-            Some(_)
-                if self.in_pattern_constant
-                    && !crate::checks::converted(self.ctx, self.unit, e) =>
-            {
-                self.uncoerced.remove(&e);
-                (js, ty)
-            }
             Some(exp) => {
                 let (js, ty) = self.implicit_call_of_bound(e, js, ty, exp);
                 let whole = !self.uncoerced.remove(&e);
@@ -956,6 +958,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     // context expects, and stays as it is.
                     return (js, ty);
                 }
+                if let Some(types) = &inferred
+                    && whole
+                    && !matches!(exp, Ty::FutureOr { .. })
+                    && self.instantiates_unseen(e, &ty)
+                {
+                    return self.instantiated_unseen(e, js, &ty, types);
+                }
                 let ty = if whole {
                     self.converted_ty(e, ty, exp)
                 } else {
@@ -975,6 +984,67 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             None => (js, ty),
         }
+    }
+
+    /// The type `ty` of `e`, which the common inference instantiates, does not show a
+    /// generic function: `Function` joins two that write their parameters apart, and the
+    /// operand of `e!` may be a promoted field. The name of a function says what it is.
+    fn instantiates_unseen(&self, e: ExprId, ty: &Ty) -> bool {
+        !self.is_implicit_call(e)
+            && !matches!(ty, Ty::Fn { type_params, .. } if !type_params.is_empty())
+            && !matches!(
+                &self.expr(e).kind,
+                ExprKind::Identifier(_) | ExprKind::Property { .. }
+            )
+    }
+
+    /// The instantiation with `types` of the value `js` of `e`
+    /// ([`Self::instantiates_unseen`]).
+    fn instantiated_unseen(&mut self, e: ExprId, js: Js, ty: &Ty, types: &[Ty]) -> (Js, Ty) {
+        let target = self.common_type(e).unwrap_or(Ty::Dynamic);
+        let constant = self.in_const && !types.iter().any(Ty::mentions_params);
+        let rtis: Vec<String> = types.iter().map(|t| self.rti(t)).collect();
+        let nullable = ty.is_nullable() || target.is_nullable();
+        (self.instantiated(js, nullable, &rtis, constant), target)
+    }
+
+    /// The common inference instantiated a tear-off that gives the value of `e`.
+    fn instantiates_inside(&self, e: ExprId) -> bool {
+        match &self.expr(e).kind {
+            ExprKind::Parenthesized(x)
+            | ExprKind::Cascade { target: x, .. }
+            | ExprKind::Unary {
+                op: UnaryOp::NullAssert,
+                operand: x,
+            } => self.instantiates_inside(*x),
+            ExprKind::Conditional { then, else_, .. }
+            | ExprKind::Binary {
+                op: BinaryOp::IfNull,
+                left: then,
+                right: else_,
+            } => self.instantiates_inside(*then) || self.instantiates_inside(*else_),
+            ExprKind::Switch { cases, .. } => {
+                cases.iter().any(|c| self.instantiates_inside(c.body))
+            }
+            ExprKind::Identifier(_) | ExprKind::Property { .. } => {
+                !self.is_implicit_call(e) && self.is_instantiated(e)
+            }
+            _ => false,
+        }
+    }
+
+    /// The value `js` of `e`, of type `ty`, emitted without its context: a tear-off takes
+    /// the instantiation that the common inference recorded.
+    fn instantiated_tear_off(&mut self, e: ExprId, js: Js, ty: Ty) -> (Js, Ty) {
+        if self.is_implicit_call(e) {
+            return (js, ty);
+        }
+        let (Some(types), Some(target)) =
+            (self.common_implicit_instantiation(e), self.common_type(e))
+        else {
+            return (js, ty);
+        };
+        self.coerce_inferred(js, ty, &target, false, Some(&types), Some(e))
     }
 
     /// The tear-off of `call` that the common inference put around `e`, where the type
@@ -1175,12 +1245,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let Some(unit) = self.ctx.bodies.units.get(self.unit.0 as usize) else {
             return (js, ty);
         };
-        let instantiated = unit.tearoff_instantiation(e).is_some();
-        // The `call` is that of the expression inside the parentheses.
+        // The conversion is that of the expression inside the parentheses.
         let mut inner = e;
         while let ExprKind::Parenthesized(i) = &self.expr(inner).kind {
             inner = *i;
         }
+        let instantiated = unit.tearoff_instantiation(inner).is_some();
         if !instantiated && !unit.implicit_calls.contains(&inner) {
             return (js, ty);
         }
@@ -1198,7 +1268,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let generic = matches!(&ty, Ty::Fn { type_params, .. } if !type_params.is_empty());
         if instantiated
             && !generic
-            && let (Some(target), Some(types)) = (&target, self.common_implicit_instantiation(e))
+            && let (Some(target), Some(types)) =
+                (&target, self.common_implicit_instantiation(inner))
         {
             let rtis: Vec<String> = types.iter().map(|t| self.rti(t)).collect();
             let nullable = ty.is_nullable() || target.is_nullable();
@@ -1215,11 +1286,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let Some(target) = target else {
             return (js, ty);
         };
-        let inferred = self
-            .common_implicit_instantiation(e)
-            .or_else(|| self.common_implicit_instantiation(inner));
+        let inferred = self.common_implicit_instantiation(inner);
         let ty = self.converted_ty(e, ty, &target);
-        self.coerce_inferred(js, ty, &target, true, inferred.as_deref(), Some(e))
+        self.coerce_inferred(js, ty, &target, true, inferred.as_deref(), Some(inner))
     }
 
     /// Implicit coercions: instantiation of a generic tearoff and `.call` of a callable class.
@@ -1227,8 +1296,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.coerce_with(js, ty, expected, true)
     }
 
-    /// [`Self::coerce_to`]; without `whole`, only the generic instantiation:
-    /// the downcast and the `call` tear-off apply to the enclosing expression.
+    /// [`Self::coerce_to`]; without `whole`, only the generic instantiation of a
+    /// tear-off, which the common inference recorded: any other conversion applies to
+    /// the enclosing expression.
     fn coerce_with(&mut self, js: Js, ty: Ty, expected: &Ty, whole: bool) -> (Js, Ty) {
         self.coerce_inferred(js, ty, expected, whole, None, None)
     }
@@ -1245,7 +1315,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         inferred: Option<&[Ty]>,
         node: Option<ExprId>,
     ) -> (Js, Ty) {
-        if !whole && !matches!(ty, Ty::Fn { .. }) {
+        // Type arguments that cannot be written here are found again in the context.
+        let instantiates = inferred.is_some() || node.is_some_and(|e| self.is_instantiated(e));
+        if !whole && !(instantiates && matches!(ty, Ty::Fn { .. })) {
             return (js, ty);
         }
         if ty.is_dynamic() && !self.in_const {
@@ -2042,7 +2114,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 // static type also includes the discarded operand.
                 self.uncoerced.insert(branch);
                 let (js, ty) = self.emit_expr(branch, expected);
-                (js, self.common_type(e).unwrap_or(ty))
+                // A generic function that the whole instantiates is still generic.
+                let generic = matches!(&ty, Ty::Fn { type_params, .. } if !type_params.is_empty());
+                let ty = match self.common_type(e) {
+                    Some(t) if !generic || self.common_implicit_instantiation(e).is_none() => t,
+                    _ => ty,
+                };
+                (js, ty)
             }
             ExprKind::Conditional {
                 condition,
@@ -4759,14 +4837,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         } = &expr.kind
         {
             let operand = *operand;
-            let (v, vty, guards) = if self.in_pattern_constant {
-                // The matched type instantiates the operand, and a constant has no guard.
-                let (v, vty) = self.emit_expr(operand, expected);
-                (v, vty, vec![])
-            } else if self.is_selector(operand) {
-                self.emit_selector(operand, None)
+            // The context instantiates a tear-off inside the operand and converts nothing
+            // else of it.
+            let context = expected
+                .filter(|_| self.instantiates_inside(operand))
+                .map(|t| t.with_nullable(true));
+            let (v, vty, guards) = if self.is_selector(operand) {
+                // Another `!` passes the context on.
+                let (v, vty, guards) = self.emit_selector(operand, context.as_ref());
+                let (v, vty) = self.instantiated_tear_off(operand, v, vty);
+                (v, vty, guards)
             } else {
-                let (v, vty) = self.emit_expr(operand, None);
+                if context.is_some() {
+                    self.uncoerced.insert(operand);
+                }
+                let (v, vty) = self.emit_expr(operand, context.as_ref());
                 (v, vty, vec![])
             };
             if !self.may_be_null(operand, &vty) {
@@ -8770,6 +8855,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let (gjs, _) = self.emit_expr(g, Some(&self.ctx.t_bool()));
                 full = format!("({full}) && {}", gjs.at(P_AND));
             }
+            // Any conversion but that of a tear-off is of the whole, as in a conditional.
+            self.uncoerced.insert(c.body);
             let (bjs, bty) = self.emit_expr(c.body, expected);
             result_ty = Some(match result_ty {
                 None => bty,
