@@ -152,6 +152,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP116 | dartdevc | resultado errado sem aviso | chamada dinâmica de um nome que o JavaScript dá a todo objeto (`a.hasOwnProperty('x')`, `f.bind(null)`) chega ao método do JavaScript, em vez de dar `NoSuchMethodError` | continua no 3.14.5 | não buscado |
 | UP121 | dartdevc | resultado errado sem aviso | uma função do JavaScript guardada num campo de um objeto Dart recebe esse objeto como `this` ao ser chamada | continua no 3.14.5 | não buscado |
 | UP194 | dartdevc | resultado errado sem aviso | `o.f(1)`, com `f` um campo ou getter de tipo `Function` ou `dynamic` cujo valor não aceita a chamada, roda o `noSuchMethod` de `o` e devolve o resultado dele, em vez de lançar `NoSuchMethodError` | continua no 3.14.5 | não buscado |
+| UP196 | analyzer | parada do `dart analyze` | `import 'package:p/c%23/a.dart'`, com uma pasta `c#` em `lib/` cujo arquivo importa outro da mesma pasta: o programa compila e roda, e o `dart analyze` termina com um erro interno | continua no 3.14.5 | não buscado |
 | UP122 | dart2js | resultado errado sem aviso | depois de um objeto de classe desconhecida, um objeto do navegador sem construtor próprio (`DOMFileSystem`) deixa de ser reconhecido por `is` | continua no 3.14.5 | não buscado |
 | UP134 | dartdevc | resultado errado sem aviso | onde `FontFaceSet` não é global (Chrome 103), todo `EventTarget` é um `FontFaceSet` | continua no 3.14.5 | não buscado |
 | UP158 | dart2js | resultado errado | uma função do JavaScript criada em outra página (outro objeto global) não pode ser chamada depois de lida de um objeto: `NoSuchMethodError` | continua no 3.14.5 | não buscado |
@@ -3080,6 +3081,33 @@ void main() {
 - **Actual:** in 3.14.5 `dart run` aborts as soon as the loop is optimized, with `flow_graph_compiler.cc: 361: error: expected: src.constant().ptr() != Object::optimized_out().ptr()`. Seen on macOS arm64 and Linux x64, with and without `--enable-asserts`, and with `catch` in place of `finally`.
 - **Notes:** it does not depend on the variables of the function. A loop that counts (`for (var i = 0;; i++) {}`) does not abort. When another isolate kills the one that loops, the result depends on which comes first, the kill or the optimized code.
 - *Origem:* `corpus/native/531` na rodada com a 3.14.5, 01/01/2027.
+
+### UP196
+
+**analyzer: a folder with `#` in its name ends `dart analyze` with an internal error**
+
+A package `p` with four files:
+
+```dart
+// bin/main.dart
+import 'package:p/c%23/a.dart';
+void main() => print(f());
+
+// lib/c#/a.dart
+import 'b.dart';
+int f() => inner + 1;
+
+// lib/c#/b.dart
+const inner = 1;
+
+// lib/b.dart
+const inner = 'other';
+```
+
+- **Expected:** no error: `dart run bin/main.dart` prints `2` on both versions.
+- **Actual:** `dart analyze .` ends with exit code 255 on 3.6.2 (`Bad state: No library: package:p/c#/a.dart`) and 4 on 3.14.5 (`Missing library: package:p/c#/a.dart`). Without `lib/b.dart` only 3.6.2 ends this way.
+- **Notes:** `PackageMapUriResolver.pathToUri` (`analyzer/lib/src/source/package_map_resolver.dart`) builds the address of a file by reading `package:p/c#/a.dart` as a text, so the `#` starts a fragment and the file has two addresses.
+- *Origem:* 01/01/2027, FE99.
 
 ### UP194
 

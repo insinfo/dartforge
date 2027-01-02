@@ -7,6 +7,7 @@
 //! elements and the hierarchy by name. Bodies are not analyzed here.
 #![allow(clippy::too_many_arguments, clippy::collapsible_if)]
 
+pub mod address;
 pub mod augmentation;
 pub mod config;
 pub mod distribution;

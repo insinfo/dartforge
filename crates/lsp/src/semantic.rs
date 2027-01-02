@@ -1230,6 +1230,7 @@ pub(crate) fn owning_library(
     text: &str,
     documents: Option<&DocumentStore>,
 ) -> Option<std::path::PathBuf> {
+    use dartforge_elements::address::analyzed_address;
     use dartforge_elements::generated::key;
     use dartforge_frontend::ast::DirectiveKind;
     if !text.contains("part") {
@@ -1248,17 +1249,10 @@ pub(crate) fn owning_library(
             ),
             _ => None,
         })?;
+    let packages = dartforge_elements::PackageConfig::discover(path)
+        .and_then(|config| dartforge_elements::PackageConfig::load(&config).ok());
     if let Some(uri) = uri {
-        if uri.starts_with("package:") {
-            let config = dartforge_elements::config::PackageConfig::discover(path)?;
-            return dartforge_elements::config::PackageConfig::load(&config)
-                .ok()?
-                .resolve_package_uri(&uri)
-                .ok()
-                .map(|p| key(&p));
-        }
-        let named = dartforge_elements::load::file_of_uri(path.parent()?, &uri);
-        return Some(key(&named));
+        return analyzed_address(&uri, path, packages.as_ref()).path();
     }
     let target = key(path);
     let root = crate::project::project_root(path);
@@ -1280,7 +1274,7 @@ pub(crate) fn owning_library(
             let analyzed = dartforge_frontend::parser::parse(&source, &mut names);
             analyzed.unit.directives.iter().any(|d| match &d.kind {
                 DirectiveKind::Part { uri } => dartforge_elements::load::string_lit_value(uri)
-                    .and_then(|u| candidate.parent().map(|dir| key(&dir.join(u))))
+                    .and_then(|u| analyzed_address(&u, candidate, packages.as_ref()).path())
                     .is_some_and(|p| p == target),
                 _ => false,
             })

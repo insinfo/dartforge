@@ -1,0 +1,127 @@
+; The file that the analyzer finds for an address, in a directive of two files:
+; address | in package:p/d/e/a.dart | in /t/50%/x y/a.dart
+; The `lib/` of `p` is /t/p/lib. `invalid`: Uri.tryParse refuses it. `none`: no file.
+; Written by Dart 3.6.2, with `Uri` and the rules of `_buildDirectiveUri` and of the
+; `file:` and `package:` resolvers of the analyzer; Dart 3.14.5 gives the same table.
+; No file of the table exists, which counts for `package:/p/c.dart` only.
+c.dart | /t/p/lib/d/e/c.dart | /t/50%/x y/c.dart
+./c.dart | /t/p/lib/d/e/c.dart | /t/50%/x y/c.dart
+../c.dart | /t/p/lib/d/c.dart | /t/50%/c.dart
+../../c.dart | /t/p/lib/c.dart | /t/c.dart
+../../../c.dart | /t/p/lib/c.dart | /c.dart
+../../../../../c.dart | /t/p/lib/c.dart | /c.dart
+x/../c.dart | /t/p/lib/d/e/c.dart | /t/50%/x y/c.dart
+x/./c.dart | /t/p/lib/d/e/x/c.dart | /t/50%/x y/x/c.dart
+x/.. | /t/p/lib/d/e/ | /t/50%/x y/
+.. | /t/p/lib/d/ | /t/50%/
+. | /t/p/lib/d/e/ | /t/50%/x y/
+./ | /t/p/lib/d/e/ | /t/50%/x y/
+x/ | /t/p/lib/d/e/x/ | /t/50%/x y/x/
+/c.dart | /t/p/lib/c.dart | /c.dart
+/x/c.dart | /t/p/lib/x/c.dart | /x/c.dart
+//h/c.dart | none | /c.dart
+//h | none | /
+// | none | /
+///c.dart | none | /c.dart
+//h:80/c.dart | none | /c.dart
+//h:0/c.dart | none | /c.dart
+//h:x/c.dart | invalid | invalid
+//h:/c.dart | none | /c.dart
+//u@h/c.dart | none | /c.dart
+//[::1]/c.dart | none | /c.dart
+//%FF/c.dart | none | /c.dart
+//[::1]:8/c.dart | none | /c.dart
+//[fe80::1%25en0]/c.dart | none | /c.dart
+//[::g]/c.dart | invalid | invalid
+//[::1/c.dart | invalid | invalid
+//[::1]x/c.dart | invalid | invalid
+//p/c.dart | none | /c.dart
+//a b/c.dart | none | /c.dart
+c.dart? | /t/p/lib/d/e/c.dart | /t/50%/x y/c.dart
+c.dart?q | /t/p/lib/d/e/c.dart | /t/50%/x y/c.dart
+c.dart?q/../r | /t/p/lib/d/e/c.dart | /t/50%/x y/c.dart
+c.dart?x:y | /t/p/lib/d/e/c.dart | /t/50%/x y/c.dart
+c.dart# | none | /t/50%/x y/c.dart
+c.dart#f | none | none
+c.dart?q# | none | /t/50%/x y/c.dart
+c.dart?q#f | none | none
+?q | /t/p/lib/d/e/a.dart | /t/50%/x y/a.dart
+# | none | /t/50%/x y/a.dart
+#f | none | none
+%63.dart | /t/p/lib/d/e/c.dart | /t/50%/x y/c.dart
+%2e%2e/c.dart | /t/p/lib/d/c.dart | /t/50%/c.dart
+%2E/c.dart | /t/p/lib/d/e/c.dart | /t/50%/x y/c.dart
+x%2Fc.dart | /t/p/lib/d/e/x/c.dart | /t/50%/x y/x/c.dart
+x%5Cc.dart | /t/p/lib/d/e/x\c.dart | /t/50%/x y/x\c.dart
+a%20b.dart | /t/p/lib/d/e/a b.dart | /t/50%/x y/a b.dart
+a b.dart | /t/p/lib/d/e/a b.dart | /t/50%/x y/a b.dart
+a%b.dart | /t/p/lib/d/e/a%b.dart | /t/50%/x y/a%b.dart
+a%zz.dart | /t/p/lib/d/e/a%zz.dart | /t/50%/x y/a%zz.dart
+a%25b.dart | /t/p/lib/d/e/a%b.dart | /t/50%/x y/a%b.dart
+a%C3%A9.dart | /t/p/lib/d/e/aé.dart | /t/50%/x y/aé.dart
+aé.dart | /t/p/lib/d/e/aé.dart | /t/50%/x y/aé.dart
+a+b.dart | /t/p/lib/d/e/a+b.dart | /t/50%/x y/a+b.dart
+a\b.dart | /t/p/lib/d/e/a/b.dart | /t/50%/x y/a/b.dart
+..\c.dart | /t/p/lib/d/c.dart | /t/50%/c.dart
+\\h\c.dart | none | /c.dart
+a:c.dart | none | none
+1:c.dart | invalid | invalid
+:c.dart | invalid | invalid
+_a:c.dart | invalid | invalid
+./a:c.dart | /t/p/lib/d/e/a:c.dart | /t/50%/x y/a:c.dart
+x/a:c.dart | /t/p/lib/d/e/x/a:c.dart | /t/50%/x y/x/a:c.dart
+a+b:c.dart | none | none
+http:c.dart | none | none
+http://h/c.dart | none | none
+HTTP://h/c.dart | none | none
+asset:p/lib/c.dart | none | none
+dart:core | none | none
+DART:core | none | none
+file:c.dart | /c.dart | /c.dart
+file:/t/c.dart | /t/c.dart | /t/c.dart
+file:///t/c.dart | /t/c.dart | /t/c.dart
+file:///t/x/../c.dart | /t/c.dart | /t/c.dart
+file:///t/%63.dart | /t/c.dart | /t/c.dart
+file:///t/c.dart?q | /t/c.dart | /t/c.dart
+file:///t/c.dart# | none | none
+file:///t/c.dart#f | none | none
+FILE:///t/c.dart | /t/c.dart | /t/c.dart
+FILE:///t/c.dart# | /t/c.dart | /t/c.dart
+file://h/t/c.dart | /t/c.dart | /t/c.dart
+file://[::1]/t/c.dart | /t/c.dart | /t/c.dart
+file: | / | /
+file:// | / | /
+package:p/c.dart | /t/p/lib/c.dart | /t/p/lib/c.dart
+package:p/d/../c.dart | /t/p/lib/c.dart | /t/p/lib/c.dart
+package:p/../c.dart | none | none
+package:p/../q/c.dart | none | none
+package:p/./c.dart | /t/p/lib/c.dart | /t/p/lib/c.dart
+package:p/%63.dart | /t/p/lib/c.dart | /t/p/lib/c.dart
+package:%70/c.dart | /t/p/lib/c.dart | /t/p/lib/c.dart
+package:p/c.dart?q | /t/p/lib/c.dart | /t/p/lib/c.dart
+package:p/c.dart# | none | none
+package:p/c.dart#f | none | none
+package:p/a b.dart | /t/p/lib/a b.dart | /t/p/lib/a b.dart
+package:p/a%20b.dart | /t/p/lib/a b.dart | /t/p/lib/a b.dart
+package:p/a%2Fb.dart | /t/p/lib/a/b.dart | /t/p/lib/a/b.dart
+package:p//c.dart | /c.dart | /c.dart
+package:/p/c.dart | none | none
+package:/p/../c.dart | none | none
+package://p/c.dart | none | none
+package:p | none | none
+package:p/ | /t/p/lib/ | /t/p/lib/
+package: | none | none
+package:/ | none | none
+package:.../c.dart | none | none
+package:unknown/c.dart | none | none
+PACKAGE:p/c.dart | /t/p/lib/c.dart | /t/p/lib/c.dart
+package:P/c.dart | none | none
+data:,x | none | none
+data:text/dart,x | none | none
+data:text,x | invalid | invalid
+data:;base64,QQ== | none | none
+data:;base64,Q | invalid | invalid
+data:;base64,%51Q== | none | none
+data:;base64,%5 | invalid | invalid
+data:x | invalid | invalid
+data: | invalid | invalid

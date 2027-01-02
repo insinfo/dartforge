@@ -1,4 +1,5 @@
 //! Loader of the transitive closure of Dart libraries.
+use crate::address::{AddressTarget, analyzed_address_in, is_plain};
 use crate::config::PackageConfig;
 use crate::model::*;
 use crate::outline;
@@ -969,29 +970,50 @@ fn load_lenient_(
                         let Some(base_path) = &unit_path else {
                             continue;
                         };
-                        // `part 'package:p/x.dart'` (`diff_match_patch`): the URI is already
-                        // absolute; the rest is relative to the library's.
-                        let absolute = Some(package_address(&uri))
-                            .filter(|u| u.starts_with("package:"))
-                            .map(std::borrow::Cow::into_owned);
-                        let by_uri = absolute
-                            .or_else(|| resolve_relative_to_package(&unit_uri, &uri))
-                            .and_then(|u| {
-                                let (u, file) = package_target(u, &package_config).ok()?;
-                                let file = match file {
-                                    Some(file) => file,
-                                    None => package_config.resolve_package_uri(&u).ok()?,
-                                };
-                                Some((file, u))
-                            });
-                        let (canonical_part, part_uri) = match by_uri {
-                            Some(x) => x,
-                            None => {
-                                let dir = base_path.parent().unwrap_or(Path::new("."));
-                                let p =
-                                    file_of_directive(dir, &uri, package_config.libraries_by_uri);
-                                let u = file_uri(&p, &package_config);
-                                (p, u)
+                        let (canonical_part, part_uri) = if !program.libraries[lib_id.0 as usize]
+                            .is_sdk
+                            && follows_the_analyzer(&unit_uri, &package_config)
+                        {
+                            let target =
+                                analyzed_address_in(&uri, &unit_uri, base_path, &package_config);
+                            let AddressTarget::File { path, package } = target else {
+                                let unit = &program.units[unit_id.0 as usize];
+                                let span = directive_uri_span(unit, dir_idx);
+                                let d = Diagnostic::new(no_file_at(&uri), span);
+                                diagnostics.push(d.at(base_path.to_string_lossy(), span));
+                                continue;
+                            };
+                            let uri = package
+                                .unwrap_or_else(|| canonical_file_uri(&path, &package_config));
+                            (library_path(&uri, &package_config).unwrap_or(path), uri)
+                        } else {
+                            // `part 'package:p/x.dart'` (`diff_match_patch`): the URI is
+                            // already absolute; the rest is relative to the library's.
+                            let absolute = Some(package_address(&uri))
+                                .filter(|u| u.starts_with("package:"))
+                                .map(std::borrow::Cow::into_owned);
+                            let by_uri = absolute
+                                .or_else(|| resolve_relative_to_package(&unit_uri, &uri))
+                                .and_then(|u| {
+                                    let (u, file) = package_target(u, &package_config).ok()?;
+                                    let file = match file {
+                                        Some(file) => file,
+                                        None => package_config.resolve_package_uri(&u).ok()?,
+                                    };
+                                    Some((file, u))
+                                });
+                            match by_uri {
+                                Some(x) => x,
+                                None => {
+                                    let dir = base_path.parent().unwrap_or(Path::new("."));
+                                    let p = file_of_directive(
+                                        dir,
+                                        &uri,
+                                        package_config.libraries_by_uri,
+                                    );
+                                    let u = file_uri(&p, &package_config);
+                                    (p, u)
+                                }
                             }
                         };
                         let canonical_part = if program.libraries[lib_id.0 as usize].is_sdk {
@@ -1464,8 +1486,13 @@ fn read_substitute(sdk: &SdkLayout, path: &Path) -> Option<ReadFile> {
 
 /// Path of the main file of a `package:` or `file:` library.
 fn library_path(lib_uri: &str, package_config: &PackageConfig) -> Option<PathBuf> {
-    if lib_uri.starts_with("package:") {
-        package_config.resolve_package_uri(lib_uri).ok()
+    if let Some(path) = lib_uri.strip_prefix("package:") {
+        if package_config.libraries_by_uri {
+            return package_config.resolve_package_uri(lib_uri).ok();
+        }
+        // The address of a library of the analysis has the path as it is on the disk.
+        let (name, path) = path.split_once('/')?;
+        package_config.file_in_package(name, path)
     } else if let Ok(url) = Url::parse(lib_uri) {
         let p = url.to_file_path().ok()?;
         // `file:` without a file in place: the `build_runner` generated file, if
@@ -1596,27 +1623,7 @@ pub fn package_address(uri: &str) -> std::borrow::Cow<'_, str> {
         from = at + 3;
     }
     plain.push_str(&path[from..]);
-    if dots(&plain) {
-        // `_removeDotSegments` of `dart:core`.
-        let mut kept: Vec<&str> = Vec::new();
-        let mut folder = false;
-        for segment in plain.split('/') {
-            folder = matches!(segment, "." | "..");
-            match segment {
-                "." => {}
-                ".." => {
-                    if kept.pop().is_some() && kept.is_empty() {
-                        kept.push("");
-                    }
-                }
-                _ => kept.push(segment),
-            }
-        }
-        if folder {
-            kept.push("");
-        }
-        plain = kept.join("/");
-    }
+    let plain = crate::address::without_dots(&plain);
     Cow::Owned(format!("{name}{plain}{rest}"))
 }
 
@@ -2019,7 +2026,7 @@ fn get_or_create_library(
 /// root come ready from [`PackageConfig`] (canonicalized once at load time)
 /// and the path arrives canonical (entry, part or relative import, each one
 /// canonicalized once by whoever discovered it).
-fn canonical_file_uri(canonical: &Path, package_config: &PackageConfig) -> String {
+pub(crate) fn canonical_file_uri(canonical: &Path, package_config: &PackageConfig) -> String {
     // On Windows `canonicalize` returns `\?\C:\…`; the package directories are
     // without the prefix, so the path is too.
     let canonical = crate::config::without_verbatim(canonical.to_path_buf());
@@ -2104,6 +2111,35 @@ pub fn resolve_relative_to_package(base: &str, rel: &str) -> Option<String> {
     Some(out)
 }
 
+/// Does a directive of the library or part `uri` have the addresses of `dart analyze`
+/// ([`crate::address::analyzed_address`])? A compilation follows the CFE, and the SDK has
+/// its own layout.
+fn follows_the_analyzer(uri: &str, package_config: &PackageConfig) -> bool {
+    !package_config.libraries_by_uri && !uri.starts_with("dart:")
+}
+
+/// The library that `uri` names there, when a look at the text is enough, as it is for
+/// almost every import of a package: the path of the file is then computed once, when the
+/// library leaves the queue.
+fn common_address(uri: &str, base_uri: &str, package_config: &PackageConfig) -> Option<String> {
+    let in_package = uri.strip_prefix("package:");
+    let path = in_package.unwrap_or(uri);
+    let folder = |s: &str| matches!(s, "." | "..");
+    if !is_plain(path, "/")
+        || path.split('/').any(str::is_empty)
+        || path.rsplit('/').next().is_some_and(folder)
+        || base_uri.contains(['%', '?', '#'])
+    {
+        return None;
+    }
+    let Some(path) = in_package else {
+        return resolve_relative_to_package(base_uri, uri);
+    };
+    let (name, _) = path.split_once('/')?;
+    (package_config.packages.contains_key(name) && !path.split('/').any(folder))
+        .then(|| uri.to_string())
+}
+
 /// The library or part at the `package:` address `uri`, with the file when it is known.
 /// Only the package is checked, and the path is computed once, when the library leaves
 /// the queue ([`library_path`]), unless the address has another spelling (`%20`, and in
@@ -2146,6 +2182,7 @@ fn resolve_directive_target(
     if uri_str.is_empty() {
         return Ok((base_uri.to_string(), base_path.map(Path::to_path_buf)));
     }
+    let written = uri_str;
     let uri_str = &*package_address(uri_str);
     if let Some(sdk_name) = uri_str.strip_prefix("dart:") {
         // `dart:math/`: a library for `dart analyze`, none for the compilation.
@@ -2173,6 +2210,19 @@ fn resolve_directive_target(
             Err(format!(
                 "the Dart library 'dart:{sdk_name}' is not available on this platform"
             ))
+        }
+    } else if let Some(file) = base_path
+        && follows_the_analyzer(base_uri, package_config)
+    {
+        if let Some(uri) = common_address(written, base_uri, package_config) {
+            return Ok((uri, None));
+        }
+        match analyzed_address_in(written, base_uri, file, package_config) {
+            AddressTarget::File { path, package } => {
+                let uri = package.unwrap_or_else(|| canonical_file_uri(&path, package_config));
+                Ok((uri, None))
+            }
+            AddressTarget::Invalid | AddressTarget::NoFile => Err(no_file_at(written)),
         }
     } else if uri_str.starts_with("package:") {
         package_target(uri_str.to_string(), package_config)
@@ -2424,9 +2474,21 @@ fn part_of_names(
     config: &PackageConfig,
     by_file: bool,
 ) -> bool {
-    let named = match resolve_relative_to_package(&part.uri, uri) {
-        Some(named) => named,
-        None => package_address(uri).into_owned(),
+    let analyzed = part
+        .path
+        .as_deref()
+        .filter(|_| follows_the_analyzer(&part.uri, config))
+        .map(|file| analyzed_address_in(uri, &part.uri, file, config));
+    let (named, known) = match analyzed {
+        Some(AddressTarget::File { path, package }) => {
+            let named = package.unwrap_or_else(|| canonical_file_uri(&path, config));
+            (named, Some(path))
+        }
+        Some(AddressTarget::Invalid | AddressTarget::NoFile) => return false,
+        None => match resolve_relative_to_package(&part.uri, uri) {
+            Some(named) => (named, None),
+            None => (package_address(uri).into_owned(), None),
+        },
     };
     if named == including.uri {
         return true;
@@ -2439,17 +2501,13 @@ fn part_of_names(
     if !by_file && package(&named) != package(&including.uri) {
         return false;
     }
-    let path = if named.starts_with("package:") {
+    let path = if known.is_some() {
+        known
+    } else if named.starts_with("package:") {
         config.resolve_package_uri(&named).ok()
     } else {
         let dir = part.path.as_deref().and_then(Path::parent);
-        let dir = dir.unwrap_or(Path::new("."));
-        // The analyzer reads the address as that of any directive (`a.dart?q`, `a.dart/`).
-        Some(if by_file {
-            file_of_directive(dir, &named, false)
-        } else {
-            file_of_uri(dir, &named)
-        })
+        Some(file_of_uri(dir.unwrap_or(Path::new(".")), &named))
     };
     let is_including = |path: &Path| {
         including

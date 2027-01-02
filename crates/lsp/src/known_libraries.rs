@@ -269,8 +269,8 @@ pub(crate) struct LibraryIndex {
     summaries: HashMap<PathBuf, (Fingerprint, Summary)>,
 }
 
-/// The directive URI resolver: `dart:` through the SDK, `package:` through
-/// the `package_config`, relative ones through the file's folder.
+/// The directive URI resolver: `dart:` through the SDK, and the others as the analysis
+/// reads them ([`dartforge_elements::address`]).
 pub(crate) struct Resolver<'a> {
     pub sdk: Option<&'a SdkLayout>,
     pub packages: Option<PackageConfig>,
@@ -286,18 +286,7 @@ impl Resolver<'_> {
         if let Some(name) = uri.strip_prefix("dart:") {
             return self.sdk?.libraries.get(name).map(|l| l.path.clone());
         }
-        if uri.starts_with("package:") {
-            return self.packages.as_ref()?.resolve_package_uri(uri).ok();
-        }
-        if uri.starts_with("file:") {
-            return Url::parse(uri).ok()?.to_file_path().ok();
-        }
-        Url::from_file_path(from)
-            .ok()?
-            .join(uri)
-            .ok()?
-            .to_file_path()
-            .ok()
+        dartforge_elements::address::analyzed_address(uri, from, self.packages.as_ref()).path()
     }
 }
 

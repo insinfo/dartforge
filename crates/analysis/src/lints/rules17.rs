@@ -825,9 +825,6 @@ pub fn run(
     });
     if enabled("conditional_uri_does_not_exist") && has_configurations {
         let file = program.unit(s.unit).path.clone();
-        let base = file
-            .as_ref()
-            .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
         let config = file.as_ref().and_then(|p| {
             p.ancestors()
                 .skip(1)
@@ -849,20 +846,12 @@ pub fn run(
                 let exists = if let Some(name) = address.strip_prefix("dart:") {
                     let name = name.split('/').next().unwrap_or("");
                     !name.is_empty() && SDK_LIBRARIES.contains(&name)
-                } else if let Some(rest) = address.strip_prefix("package:") {
-                    match (rest.split_once('/'), &packages) {
-                        (Some((package, rel)), Some(pc)) => pc
-                            .package_dirs
-                            .iter()
-                            .find(|(n, _)| n == package)
-                            .is_some_and(|(_, dir)| dir.join(rel).is_file()),
-                        _ => false,
-                    }
-                } else if text.contains(':') {
-                    // Another scheme: the source is not a known file.
-                    true
+                } else if let Some(file) = &file {
+                    dartforge_elements::address::analyzed_address(&text, file, packages.as_ref())
+                        .path()
+                        .is_some_and(|path| path.is_file())
                 } else {
-                    base.as_ref().is_some_and(|b| b.join(&text).is_file())
+                    false
                 };
                 if !exists {
                     report(

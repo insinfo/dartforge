@@ -20,6 +20,7 @@
 
 use crate::bridge;
 use dartforge_diagnostics::{Diagnostic, Span, codes};
+use dartforge_elements::address::{AddressTarget, address_of, analyzed_address, directive_text};
 use dartforge_elements::model::{LibraryId, Program, UnitId};
 use dartforge_elements::sdk::SdkLayout;
 use dartforge_frontend::ast::DirectiveKind;
@@ -361,7 +362,7 @@ fn shift(old: &str, new: &str) -> impl Fn(usize) -> Option<usize> {
 
 /// The first library of `w`'s program after the frozen prefix (from library
 /// `from` on, before the synthetic entry) that the libraries an entry with
-/// `imports` (paths relative to the package root) imports do not reach
+/// `imports` (the texts of its directives) imports do not reach
 /// through imports and exports; the number of libraries when there is none.
 /// A file the program does not have yet reaches nothing in it.
 fn first_unreached(w: &World, imports: &BTreeSet<String>, from: usize) -> usize {
@@ -369,9 +370,10 @@ fn first_unreached(w: &World, imports: &BTreeSet<String>, from: usize) -> usize 
     let entry = program
         .entry
         .map_or(program.libraries.len(), |e| e.0 as usize);
+    let base = w.root.join(ENTRY);
     let wanted: HashSet<PathBuf> = imports
         .iter()
-        .map(|rel| key(&w.root.join(rel.replace("%20", " "))))
+        .filter_map(|text| analyzed_address(text, &base, None).path())
         .collect();
     let mut seen = vec![false; program.libraries.len()];
     let mut stack: Vec<LibraryId> = program
@@ -1507,57 +1509,6 @@ fn canonical(p: &Path) -> PathBuf {
 
 pub use dartforge_elements::load::is_part;
 
-/// The `package:` address of `uri`, a relative one in a directive of a file of
-/// the directory `base`, when that directory is in the `lib/` of a package.
-fn uri_in_package(
-    uri: &str,
-    base: &Path,
-    config: Option<&dartforge_elements::PackageConfig>,
-) -> Option<String> {
-    // The package needs no search for the other addresses.
-    if dartforge_elements::load::has_scheme(uri) || uri.starts_with("//") {
-        return None;
-    }
-    let file = base.join("x.dart");
-    let (package, rel) = config?.package_of_file(&file)?;
-    let rel = rel.to_string_lossy().replace('\\', "/");
-    dartforge_elements::load::resolve_relative_to_package(&format!("package:{package}/{rel}"), uri)
-}
-
-/// The path of a directive URI written in a file of the directory `base`, found
-/// as the loading does; `dart:` and the schemes other than `file:` have none.
-fn resolve_directive_uri(
-    uri: &str,
-    base: &Path,
-    config: Option<&dartforge_elements::PackageConfig>,
-) -> Option<PathBuf> {
-    let uri = &*dartforge_elements::load::package_address(uri);
-    if uri.starts_with("package:") {
-        return config?.resolve_package_uri(uri).ok();
-    }
-    let file = uri
-        .get(..5)
-        .is_some_and(|s| s.eq_ignore_ascii_case("file:"));
-    if dartforge_elements::load::has_scheme(uri) && !file {
-        return None;
-    }
-    if let Some(named) = uri_in_package(uri, base, config) {
-        return config?.resolve_package_uri(&named).ok();
-    }
-    Some(dartforge_elements::load::file_of_directive(
-        base, uri, false,
-    ))
-}
-
-/// [`resolve_directive_uri`] as a key of the open texts.
-fn directive_key(
-    uri: &str,
-    base: &Path,
-    config: Option<&dartforge_elements::PackageConfig>,
-) -> PathBuf {
-    key(&resolve_directive_uri(uri, base, config).unwrap_or_else(|| base.join(uri)))
-}
-
 /// Does part `a` have a known library (`PartOfUriKnownFileKind.library` /
 /// `PartOfNameFileKind.library`)? That of the `part of 'uri'`, which exists
 /// and includes it through a `part` directive; or, by name, a library of the
@@ -1571,16 +1522,14 @@ fn part_has_library(
 ) -> bool {
     let mut names = dartforge_intern::Interner::new();
     let parsed = dartforge_frontend::parser::parse(text, &mut names);
-    let base = a.parent().map(Path::to_path_buf).unwrap_or_default();
     let target = key(a);
     // Does library `lib` (text) include `target` through `part`?
     let includes = |lib_path: &Path, lib_text: &str| -> bool {
         let mut n2 = dartforge_intern::Interner::new();
         let lib = dartforge_frontend::parser::parse(lib_text, &mut n2);
-        let lib_base = lib_path.parent().map(Path::to_path_buf).unwrap_or_default();
         lib.unit.directives.iter().any(|d| match &d.kind {
             DirectiveKind::Part { uri } => dartforge_elements::load::string_lit_value(uri)
-                .and_then(|u| resolve_directive_uri(&u, &lib_base, config))
+                .and_then(|u| analyzed_address(&u, lib_path, config).path())
                 .is_some_and(|c| key(&c) == target),
             _ => false,
         })
@@ -1593,7 +1542,7 @@ fn part_has_library(
             let Some(u) = dartforge_elements::load::string_lit_value(lit) else {
                 return false;
             };
-            let Some(lib_path) = resolve_directive_uri(&u, &base, config) else {
+            let Some(lib_path) = analyzed_address(&u, a, config).path() else {
                 return false;
             };
             let lib_text = texts
@@ -1654,10 +1603,9 @@ fn library_outside_batch(
     let includes = |lib_path: &Path, lib_text: &str| -> bool {
         let mut n2 = dartforge_intern::Interner::new();
         let lib = dartforge_frontend::parser::parse(lib_text, &mut n2);
-        let lib_base = lib_path.parent().map(Path::to_path_buf).unwrap_or_default();
         lib.unit.directives.iter().any(|d| match &d.kind {
             DirectiveKind::Part { uri } => dartforge_elements::load::string_lit_value(uri)
-                .and_then(|u| resolve_directive_uri(&u, &lib_base, config))
+                .and_then(|u| analyzed_address(&u, lib_path, config).path())
                 .is_some_and(|c| key(&c) == target),
             _ => false,
         })
@@ -1672,7 +1620,7 @@ fn library_outside_batch(
     };
     if let Some(lit) = uri {
         let u = dartforge_elements::load::string_lit_value(lit)?;
-        let path = resolve_directive_uri(&u, &base, config)?;
+        let path = analyzed_address(&u, a, config).path()?;
         let t = read(&path)?;
         return (!in_batch(&path) && !is_part(&t) && includes(&path, &t)).then_some(path);
     }
@@ -1719,7 +1667,7 @@ fn library_outside_batch(
 }
 
 /// Generated-file suffixes (`file_paths.isGenerated`, analyzer 6.11.0).
-fn is_generated(uri: &str) -> bool {
+fn is_generated(path: &str) -> bool {
     [
         ".g.dart",
         ".pb.dart",
@@ -1729,27 +1677,7 @@ fn is_generated(uri: &str) -> bool {
         ".template.dart",
     ]
     .iter()
-    .any(|s| uri.ends_with(s))
-}
-
-/// Does file `target` exist as a `build_runner` output
-/// (`.dart_tool/build/generated/<package>/<rel>`, from `lib/` or any other
-/// folder of the package)? The analyzer sees them.
-fn generated_by_build(c: &dartforge_elements::PackageConfig, target: &Path) -> bool {
-    c.generated_in_place_of(target).is_some()
-        || c.package_dirs.iter().any(|(name, dir)| {
-            target
-                .strip_prefix(dir)
-                .ok()
-                .and_then(|rel| {
-                    c.generated_path(
-                        name,
-                        &rel.to_string_lossy()
-                            .replace(std::path::MAIN_SEPARATOR, "/"),
-                    )
-                })
-                .is_some()
-        })
+    .any(|s| path.ends_with(s))
 }
 
 impl Engine {
@@ -1976,33 +1904,14 @@ impl Engine {
                 && let Some(lib) =
                     library_outside_batch(a, &text, root, &read, package_config.as_ref(), texts)
             {
-                let rel = lib
-                    .strip_prefix(root)
-                    .unwrap_or(&lib)
-                    .to_string_lossy()
-                    .replace('\\', "/")
-                    .replace(' ', "%20");
+                let rel = directive_text(lib.strip_prefix(root).unwrap_or(&lib));
                 imports.push_str(&format!("import '{rel}' as _dfb{i};\n"));
                 import_set.insert(rel);
                 own.insert(key(a), text);
                 continue;
             }
             if as_library {
-                let rel = a
-                    .strip_prefix(root)
-                    .unwrap_or(a)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                let rel: String = rel
-                    .chars()
-                    .map(|c| {
-                        if c == ' ' {
-                            "%20".to_string()
-                        } else {
-                            c.to_string()
-                        }
-                    })
-                    .collect();
+                let rel = directive_text(a.strip_prefix(root).unwrap_or(a));
                 imports.push_str(&format!("import '{rel}' as _dfp{i};\n"));
                 import_set.insert(rel);
             }
@@ -2032,12 +1941,7 @@ impl Engine {
             if part {
                 continue;
             }
-            let rel = c
-                .strip_prefix(root)
-                .unwrap_or(c)
-                .to_string_lossy()
-                .replace('\\', "/")
-                .replace(' ', "%20");
+            let rel = directive_text(c.strip_prefix(root).unwrap_or(c));
             if import_set.insert(rel.clone()) {
                 imports.push_str(&format!("import '{rel}' as _dfc{i};\n"));
             }
@@ -2461,12 +2365,10 @@ impl Engine {
         let config = packages.and_then(|p| dartforge_elements::PackageConfig::load(p).ok());
         for (k, u) in &unit_of {
             let unit = program.unit(*u);
-            let base = unit
-                .path
-                .as_deref()
-                .and_then(Path::parent)
-                .unwrap_or(root)
-                .to_path_buf();
+            let file = match unit.path.as_deref() {
+                Some(path) => path.to_path_buf(),
+                None => root.join("x.dart"),
+            };
             // `_resolveLibraryDocImportDirective`: the `@docImport`s of the
             // `library` directive's doc with a missing target
             // (`URI_DOES_NOT_EXIST_IN_DOC_IMPORT`).
@@ -2487,8 +2389,9 @@ impl Engine {
                     continue;
                 }
                 let Some(uri) = i.uri else { continue };
+                let target = analyzed_address(&uri, &file, config.as_ref());
                 // `_reportImportDirectiveErrors`: `dart-ext:` instead of the missing target.
-                if uri.starts_with("dart-ext:") {
+                if uri.starts_with("dart-ext:") && target != AddressTarget::Invalid {
                     let d = Diagnostic::with_code(
                         codes::compile_time_error::USE_OF_NATIVE_EXTENSION,
                         i.literal,
@@ -2497,18 +2400,23 @@ impl Engine {
                     analysis.report(k, d, phase::DIRECTIVES);
                     continue;
                 }
-                if texts.contains_key(&directive_key(&uri, &base, config.as_ref())) {
-                    continue;
-                }
-                if self
-                    .directive_without_target(&uri, &base, config.as_ref(), i.literal, false)
-                    .is_some()
-                {
-                    let d = Diagnostic::with_code(
-                        codes::warning::URI_DOES_NOT_EXIST_IN_DOC_IMPORT,
-                        i.literal,
-                        [uri.as_str()],
-                    );
+                if let Some(d) = self.directive_without_target(
+                    &uri,
+                    &target,
+                    config.as_ref(),
+                    texts,
+                    i.literal,
+                    false,
+                ) {
+                    let d = if d.code == Some(codes::compile_time_error::INVALID_URI) {
+                        d
+                    } else {
+                        Diagnostic::with_code(
+                            codes::warning::URI_DOES_NOT_EXIST_IN_DOC_IMPORT,
+                            i.literal,
+                            [uri.as_str()],
+                        )
+                    };
                     analysis.report(k, d, phase::DIRECTIVES);
                 }
             }
@@ -2523,9 +2431,10 @@ impl Engine {
                 let Some(text) = dartforge_elements::load::string_lit_value(lit) else {
                     continue;
                 };
+                let target = analyzed_address(&text, &file, config.as_ref());
                 // `USE_OF_NATIVE_EXTENSION` (`library_analyzer.dart:672-684`, `:906-916`):
                 // an import or export of `dart-ext:`, instead of the missing target.
-                if !part && text.starts_with("dart-ext:") {
+                if !part && text.starts_with("dart-ext:") && target != AddressTarget::Invalid {
                     let d = Diagnostic::with_code(
                         codes::compile_time_error::USE_OF_NATIVE_EXTENSION,
                         lit.span,
@@ -2534,19 +2443,18 @@ impl Engine {
                     analysis.report(k, d, phase::DIRECTIVES);
                     continue;
                 }
-                // An open document, maybe not saved yet, exists for the editor.
-                let open = texts.contains_key(&directive_key(&text, &base, config.as_ref()));
-                if open && !part {
-                    continue;
-                }
-                let missing = (!open).then(|| {
-                    self.directive_without_target(&text, &base, config.as_ref(), lit.span, part)
-                });
-                if let Some(d) = missing.flatten() {
+                if let Some(d) = self.directive_without_target(
+                    &text,
+                    &target,
+                    config.as_ref(),
+                    texts,
+                    lit.span,
+                    part,
+                ) {
                     analysis.report(k, d, phase::DIRECTIVES);
                 } else if part
                     && let Some(target_uri) =
-                        self.part_without_part_of(&text, &base, config.as_ref(), program, texts)
+                        self.part_without_part_of(&text, &target, config.as_ref(), program, texts)
                 {
                     // `_resolvePartDirective` (`library_analyzer.dart:971-1032`):
                     // the file exists and is not a part.
@@ -3825,24 +3733,26 @@ impl Engine {
     }
 
     /// The target of a `part` exists and has no `part of` (its `kind` is not
-    /// `PartFileKind`): its `uriStr` (that of the loaded unit, otherwise
-    /// `dart:`/`package:` as written, otherwise `file:///…`).
+    /// `PartFileKind`): its `uriStr`.
     fn part_without_part_of(
         &self,
         uri: &str,
-        base: &Path,
+        target: &AddressTarget,
         config: Option<&dartforge_elements::PackageConfig>,
         program: &dartforge_elements::model::Program,
         texts: &HashMap<std::path::PathBuf, String>,
     ) -> Option<String> {
-        let uri = &*dartforge_elements::load::package_address(uri);
-        let path = if let Some(name) = uri.strip_prefix("dart:") {
-            match name.split_once('/') {
+        let address = dartforge_elements::load::package_address(uri);
+        let (path, of_sdk) = if let Some(name) = address.strip_prefix("dart:") {
+            let path = match name.split_once('/') {
                 Some((lib, rest)) => self.sdk.libraries.get(lib)?.path.parent()?.join(rest),
                 None => self.sdk.libraries.get(name)?.path.clone(),
-            }
+            };
+            (path, true)
+        } else if let AddressTarget::File { path, .. } = target {
+            (path.clone(), false)
         } else {
-            resolve_directive_uri(uri, base, config)?
+            return None;
         };
         let k = key(&path);
         let loaded = program
@@ -3874,91 +3784,70 @@ impl Engine {
                 )
             }
         };
-        if part {
-            return None;
-        }
-        let loaded = loaded.map(|u| &u.uri).or_else(|| {
-            let mut foreign = program.libraries.iter().flat_map(|l| &l.foreign_parts);
-            foreign.find(|(p, _)| key(p) == k).map(|(_, uri)| uri)
-        });
-        if let Some(uri) = loaded
-            && !uri.is_empty()
-        {
-            return Some(uri.clone());
-        }
-        if dartforge_elements::load::has_scheme(uri) {
-            return Some(uri.to_string());
-        }
-        let abs = k.to_string_lossy().replace('\\', "/");
-        Some(format!(
-            "file://{}{abs}",
-            if abs.starts_with('/') { "" } else { "/" }
-        ))
+        (!part).then(|| {
+            if of_sdk {
+                address.into_owned()
+            } else {
+                address_of(&path, config)
+            }
+        })
     }
 
-    /// `URI_DOES_NOT_EXIST` / `URI_HAS_NOT_BEEN_GENERATED`
-    /// (`library_analyzer.dart:670-720`): the directive's target does not exist.
+    /// `INVALID_URI`, `URI_DOES_NOT_EXIST` or `URI_HAS_NOT_BEEN_GENERATED`
+    /// (`library_analyzer.dart:670-720`, `:902-945`, `:995-1034`): the target of the
+    /// directive does not exist. An open document not saved yet exists for the editor.
     fn directive_without_target(
         &self,
         uri: &str,
-        base: &Path,
+        target: &AddressTarget,
         config: Option<&dartforge_elements::PackageConfig>,
+        texts: &HashMap<PathBuf, String>,
         span: Span,
         part: bool,
     ) -> Option<Diagnostic> {
-        if uri.is_empty() {
-            // `import ''` resolves to the library itself, which exists.
-            return None;
-        }
-        let address = dartforge_elements::load::package_address(uri);
-        let exists = if let Some(name) = address.strip_prefix("dart:") {
-            match name.split_once('/') {
-                Some((lib, "")) => self.sdk_libraries.contains(lib),
-                // `dart:async/future.dart`: a file next to the `dart:async` library.
-                Some((lib, rest)) => self
-                    .sdk
-                    .libraries
-                    .get(lib)
-                    .and_then(|l| l.path.parent())
-                    .is_some_and(|d| dartforge_elements::fs_cache::is_file(&d.join(rest))),
-                None => self.sdk_libraries.contains(name),
-            }
-        } else if address.starts_with("package:") {
-            resolve_directive_uri(uri, base, config)
-                .is_some_and(|p| dartforge_elements::fs_cache::is_file(&p))
-        } else if dartforge_elements::load::has_scheme(uri) {
-            // Other schemes (`dart-ext:`, `http:`): out of scope.
-            return None;
-        } else {
-            let target = directive_key(uri, base, config);
-            dartforge_elements::fs_cache::is_file(&target)
-                || config.is_some_and(|c| generated_by_build(c, &target))
+        use codes::compile_time_error::{
+            INVALID_URI, URI_DOES_NOT_EXIST, URI_HAS_NOT_BEEN_GENERATED,
         };
-        if exists {
-            return None;
-        }
-        let code = if !address.starts_with("dart:") && is_generated(uri) {
-            codes::compile_time_error::URI_HAS_NOT_BEEN_GENERATED
-        } else {
-            codes::compile_time_error::URI_DOES_NOT_EXIST
-        };
-        // In a `part` with a relative URI, the analyzer shows the resolved URI
-        // (`package:p/a.dart` in a package, `file:///…/a.dart` outside one); in
-        // `import`/`export`, the directive's text.
-        if part && !dartforge_elements::load::has_scheme(uri) {
-            if let Some(named) = uri_in_package(uri, base, config) {
-                return Some(Diagnostic::with_code(code, span, [named.as_str()]));
+        let without_file = match target {
+            AddressTarget::Invalid => INVALID_URI,
+            AddressTarget::File { path, .. } => {
+                if texts.contains_key(path) || dartforge_elements::fs_cache::is_file(path) {
+                    return None;
+                }
+                let code = if is_generated(&path.to_string_lossy()) {
+                    URI_HAS_NOT_BEEN_GENERATED
+                } else {
+                    URI_DOES_NOT_EXIST
+                };
+                // A `part` shows the address of the file; the others, the text.
+                let shown = part.then(|| address_of(path, config));
+                let shown = shown.as_deref().unwrap_or(uri);
+                return Some(Diagnostic::with_code(code, span, [shown]));
             }
-            let abs = directive_key(uri, base, config)
-                .to_string_lossy()
-                .replace('\\', "/");
-            let file_uri = format!(
-                "file://{}{abs}",
-                if abs.starts_with('/') { "" } else { "/" }
-            );
-            return Some(Diagnostic::with_code(code, span, [file_uri.as_str()]));
-        }
-        Some(Diagnostic::with_code(code, span, [uri]))
+            AddressTarget::NoFile => {
+                let address = dartforge_elements::load::package_address(uri);
+                let library = address
+                    .strip_prefix("dart:")
+                    .map(|name| name.split_once('/').ok_or(name));
+                let exists = match library {
+                    Some(Ok((lib, ""))) => self.sdk_libraries.contains(lib),
+                    // `dart:async/future.dart`: a file next to the `dart:async` library.
+                    Some(Ok((lib, rest))) => self
+                        .sdk
+                        .libraries
+                        .get(lib)
+                        .and_then(|l| l.path.parent())
+                        .is_some_and(|d| dartforge_elements::fs_cache::is_file(&d.join(rest))),
+                    Some(Err(name)) => self.sdk_libraries.contains(name),
+                    None => false,
+                };
+                if exists {
+                    return None;
+                }
+                URI_DOES_NOT_EXIST
+            }
+        };
+        Some(Diagnostic::with_code(without_file, span, [uri]))
     }
 }
 

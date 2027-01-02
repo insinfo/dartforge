@@ -30,7 +30,6 @@ use dartforge_elements::model::{Element, UnitId};
 use dartforge_frontend::ast::{self, DeclKind, DirectiveKind, ExprKind};
 use dartforge_types::{MemberRef, Resolved};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 use url::Url;
 
 /// A code action offered to the editor.
@@ -1366,24 +1365,11 @@ fn create_file(project: &Project, unit: UnitId, _uri: &str, d: &Diagnostic) -> O
     }
     let text = literal.constant_value()?.as_str()?.to_string();
     let current = u.path.clone()?;
-    // `referencedSource`: `package:` through the `package_config`, `file:`, or
-    // relative to the unit.
-    let target: PathBuf = if text.starts_with("package:") {
-        let configuration = dartforge_elements::config::PackageConfig::discover(&current)
-            .and_then(|c| dartforge_elements::config::PackageConfig::load(&c).ok())?;
-        configuration.resolve_package_uri(&text).ok()?
-    } else if text.starts_with("file:") {
-        Url::parse(&text).ok()?.to_file_path().ok()?
-    } else if text.contains(':') {
-        return None;
-    } else {
-        Url::from_file_path(&current)
-            .ok()?
-            .join(&text)
-            .ok()?
-            .to_file_path()
-            .ok()?
-    };
+    // `referencedSource`.
+    let packages = dartforge_elements::PackageConfig::discover(&current)
+        .and_then(|c| dartforge_elements::PackageConfig::load(&c).ok());
+    let target =
+        dartforge_elements::address::analyzed_address(&text, &current, packages.as_ref()).path()?;
     let name = target.file_name()?.to_string_lossy().into_owned();
     let content = if part {
         let library = p

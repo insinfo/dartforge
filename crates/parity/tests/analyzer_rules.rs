@@ -4,6 +4,7 @@
 //! expectation below is what the oracle reported (code, line, column,
 //! length), and nothing beyond that may come out.
 
+use dartforge_elements::generated::key;
 use dartforge_parity::analysis::Engine;
 use dartforge_parity::corpus::{self, Group};
 use dartforge_parity::oracle::OracleSdk;
@@ -1896,6 +1897,230 @@ fn literal_constructor_in_a_constant_context() {
         .collect();
     let code = "non_const_call_to_literal_constructor".to_string();
     assert_eq!(found, vec![(code.clone(), 7, 11), (code, 9, 12)]);
+}
+
+/// Every spelling of the address of a directive, in `lib/` and outside it, as
+/// `dart analyze` 3.14.5 answers for a `part` (3.6.2 is equal). Each line of the table
+/// has the folder, the address, the answer and the address of the message; `/HERE` is the
+/// package, and `SELF` the file with the directive. An `import` and an `export` of the
+/// same address have the same answer with the text as written.
+#[test]
+#[cfg(unix)]
+fn directive_addresses() {
+    let engine = engine();
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = repo.join(format!("target/tmp-agent/spellings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join(".dart_tool")).unwrap();
+    // The messages have the canonical path.
+    let root = std::fs::canonicalize(&root).unwrap();
+    let place = root.to_str().unwrap();
+    let write = |name: &str, text: &str| {
+        let file = root.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    write("pubspec.yaml", "name: py\nenvironment:\n  sdk: ^3.6.0\n");
+    write(
+        ".dart_tool/package_config.json",
+        r#"{"configVersion":2,"packages":[{"name":"py","rootUri":"../","packageUri":"lib/","languageVersion":"3.6"}]}"#,
+    );
+    write("lib/c.dart", "");
+    write("lib/c.g.dart", "");
+    write("bin/c.dart", "");
+    write("lib/part.dart", "part of 'nobody.dart';\n");
+    write("bin/part.dart", "part of 'nobody.dart';\n");
+    let mut sources = Vec::new();
+    let mut expected = Vec::new();
+    for (n, line) in include_str!("directive_addresses.txt").lines().enumerate() {
+        let [folder, address, answer, shown] = line.split('\t').collect::<Vec<_>>()[..] else {
+            panic!("{line}");
+        };
+        let literal = address.replace("/HERE", place).replace('\\', r"\\");
+        let part = format!("{folder}/part{n}.dart");
+        write(&part, &format!("library l;\npart '{literal}';\n"));
+        sources.push(root.join(&part));
+        let code = match answer {
+            "part" => None,
+            "library" => Some("part_of_non_part"),
+            "missing" => Some("uri_does_not_exist"),
+            "generated" => Some("uri_has_not_been_generated"),
+            "invalid" => Some("invalid_uri"),
+            _ => panic!("{line}"),
+        };
+        if let Some(code) = code {
+            let shown = shown
+                .replace("/HERE", place)
+                .replace("SELF", &format!("part{n}.dart"));
+            expected.push((part, code.to_string(), Some(shown)));
+        }
+        for directive in ["import", "export"] {
+            let file = format!("{folder}/{directive}{n}.dart");
+            write(&file, &format!("{directive} '{literal}';\n"));
+            sources.push(root.join(&file));
+            let text = address.replace("/HERE", place);
+            expected.extend(match code {
+                Some("part_of_non_part") | None => None,
+                Some(_) if address.starts_with("dart-ext:") => {
+                    Some((file, "use_of_native_extension".to_string(), None))
+                }
+                Some(code) => Some((file, code.to_string(), Some(text))),
+            });
+        }
+    }
+    let ex = Execution {
+        workers: 1,
+        batch_size: 1000,
+        progress: false,
+        isolate: None,
+        max_time: std::time::Duration::from_secs(600),
+    };
+    let r = run_ours(
+        &engine,
+        &root,
+        &sources,
+        Some(&root.join(".dart_tool/package_config.json")),
+        &filters::AnalysisOptions::default(),
+        &ex,
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    let codes = [
+        "part_of_non_part",
+        "uri_does_not_exist",
+        "uri_has_not_been_generated",
+        "invalid_uri",
+        "use_of_native_extension",
+    ];
+    let mut found: Vec<(String, String, Option<String>)> = r
+        .records
+        .iter()
+        .filter(|x| codes.contains(&x.code.as_str()))
+        .map(|x| {
+            // The address is between the first ` '` and the last quote.
+            let message = x.problem_message.as_str();
+            let shown = message.find(" '").and_then(|at| {
+                let rest = &message[at + 2..];
+                Some(rest[..rest.rfind('\'')?].to_string())
+            });
+            (x.file.clone(), x.code.clone(), shown)
+        })
+        .collect();
+    found.sort();
+    expected.sort();
+    assert_eq!(found, expected);
+}
+
+/// The program that the analysis reads has the files that its diagnostics name: with a
+/// query, an empty fragment, a host or escapes in the address, and with an open document
+/// that is not on the disk (`dart analyze` 3.6.2 and 3.14.5).
+#[test]
+#[cfg(unix)]
+fn names_through_the_address_of_a_directive() {
+    let engine = engine();
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = repo.join(format!("target/tmp-agent/names-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let root = std::fs::canonicalize(&root).unwrap();
+    let files = [
+        ("lib/c.dart", "int c() => 1;\n"),
+        ("lib/fragment.dart", "import 'c.dart#f';\nint y() => c();\n"),
+        (
+            "lib/host.dart",
+            "import '//a/py/c.dart';\nint y() => c();\n",
+        ),
+        ("lib/escape.dart", "export '%63.dart?q';\n"),
+        ("bin/c.dart", "int c() => 1;\nint d = 'c';\n"),
+        (
+            "bin/query.dart",
+            "import 'c.dart?q';\nvoid main() => print(c());\n",
+        ),
+        (
+            "bin/empty.dart",
+            "import 'c.dart#';\nvoid main() => print(c());\n",
+        ),
+        (
+            "bin/slash.dart",
+            "import 'package:/py/c.dart';\nvoid main() => print(c());\n",
+        ),
+        (
+            "bin/scheme.dart",
+            "import 'FILE:///HERE/bin/c.dart#';\nvoid main() => print(c());\n",
+        ),
+        (
+            "bin/zone.dart",
+            "import 'package:py/escape.dart';\n\
+             import '//[fe80::1%25en0]/HERE/bin/c.dart' as z;\n\
+             void main() => print(c() + z.c());\n",
+        ),
+        (
+            "bin/whole.dart",
+            "part 'p.dart?q';\nvoid main() => print(v);\n",
+        ),
+        (
+            "bin/p.dart",
+            "part of 'whole.dart#';\nfinal v = 1;\nint w = 'p';\n",
+        ),
+        (
+            "bin/a b/whole.dart",
+            "part 'x%20y.dart';\nvoid main() => print(v);\n",
+        ),
+        (
+            "bin/a b/x y.dart",
+            "part of 'whole.dart?q';\nfinal v = 1;\nint w = 'x';\n",
+        ),
+    ];
+    let write = |name: &str, text: &str| {
+        let file = root.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, text).unwrap();
+        file
+    };
+    let sources: Vec<PathBuf> = files
+        .iter()
+        .map(|(name, text)| write(name, &text.replace("/HERE", root.to_str().unwrap())))
+        .collect();
+    let open = write(
+        "open.dart",
+        "import 'new.dart?q';\npart 'new_part.dart#';\nvoid main() => print(n() + v);\n",
+    );
+    let config = write(
+        ".dart_tool/package_config.json",
+        r#"{"configVersion":2,"packages":[{"name":"py","rootUri":"../","packageUri":"lib/","languageVersion":"3.6"}]}"#,
+    );
+    let ex = Execution {
+        workers: 1,
+        batch_size: 100,
+        progress: false,
+        isolate: None,
+        max_time: std::time::Duration::from_secs(600),
+    };
+    let options = filters::AnalysisOptions::default();
+    let r = run_ours(&engine, &root, &sources, Some(&config), &options, &ex);
+    let texts = [
+        ("new.dart", "int n() => 1;\n"),
+        ("new_part.dart", "part of 'open.dart?q';\nfinal v = 1;\n"),
+    ]
+    .map(|(name, text)| (key(&root.join(name)), text.to_string()));
+    let batch = std::slice::from_ref(&open);
+    let unsaved = engine.analyze_with(&root, batch, Some(&config), &texts.into(), &|| false);
+    let _ = std::fs::remove_dir_all(&root);
+    let mut found: Vec<(&str, usize, &str)> = r
+        .records
+        .iter()
+        .map(|x| (x.file.as_str(), x.line, x.code.as_str()))
+        .collect();
+    found.sort();
+    let expected = [
+        ("bin/a b/x y.dart", 3, "invalid_assignment"),
+        ("bin/c.dart", 2, "invalid_assignment"),
+        ("bin/p.dart", 3, "invalid_assignment"),
+        ("lib/fragment.dart", 1, "uri_does_not_exist"),
+        ("lib/fragment.dart", 2, "undefined_function"),
+    ];
+    assert_eq!(found, expected);
+    let unsaved = unsaved.unwrap();
+    assert!(unsaved.files[&key(&open)].diags.is_empty());
 }
 
 /// A relative address in a package's `lib/`: `..` stops at its root, `%20` is

@@ -376,31 +376,10 @@ fn resolve(base: &Url, literal: &StringLit) -> Option<String> {
     if path.starts_with("dart:") {
         return None;
     }
-    let target = if path.starts_with("package:") {
-        let uri = Url::parse(path).ok()?;
-        if uri.query().is_some() || uri.fragment().is_some() {
-            return None;
-        }
-        let origin = base.to_file_path().ok()?;
-        let config = PackageConfig::discover(&origin)?;
-        let config = PackageConfig::load(&config).ok()?;
-        let name = path.strip_prefix("package:")?.split('/').next()?;
-        // The compilation resolver falls back to `references/pub`; in the LSP,
-        // navigation must follow only the mapping of the open project.
-        if !config.packages.contains_key(name) {
-            return None;
-        }
-        config.resolve_package_uri(path).ok()?
-    } else {
-        let resolved = base.join(path).ok()?;
-        if resolved.scheme() != "file"
-            || resolved.query().is_some()
-            || resolved.fragment().is_some()
-        {
-            return None;
-        }
-        resolved.to_file_path().ok()?
-    };
+    let origin = base.to_file_path().ok()?;
+    let config = PackageConfig::discover(&origin).and_then(|c| PackageConfig::load(&c).ok());
+    let target =
+        dartforge_elements::address::analyzed_address(path, &origin, config.as_ref()).path()?;
     if !target.is_file() {
         return None;
     }

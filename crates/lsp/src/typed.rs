@@ -2333,14 +2333,13 @@ fn folder_packages(folders: &[PathBuf]) -> Vec<PathBuf> {
 
 /// The files the directives of `text` (the file at `path`) point to, by
 /// [`key`], each with whether the directive is a `part` or a `part of`; and
-/// the API signature of the text. `package:` URIs resolve through `packages`;
-/// other schemes (`dart:`) have no file.
+/// the API signature of the text. The addresses are read as the analysis reads them
+/// ([`dartforge_elements::address`]); `dart:` and the other schemes have no file.
 fn facts(path: &Path, text: &str, packages: Option<&dartforge_elements::PackageConfig>) -> Facts {
     let mut names = dartforge_intern::Interner::new();
     let parsed = dartforge_frontend::parser::parse(text, &mut names);
     let (signature, api) =
         dartforge_elements::incremental::api_signature_and_digest(text, &parsed.ast, &parsed.unit);
-    let base = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut targets = Vec::new();
     for d in &parsed.unit.directives {
         use dartforge_frontend::ast::DirectiveKind as K;
@@ -2353,25 +2352,8 @@ fn facts(path: &Path, text: &str, packages: Option<&dartforge_elements::PackageC
         let Some(uri) = lit.and_then(dartforge_elements::load::string_lit_value) else {
             continue;
         };
-        let target = if let Some(rest) = uri.strip_prefix("package:") {
-            let Some((package, rel)) = rest.split_once('/') else {
-                continue;
-            };
-            let Some(dir) = packages.and_then(|c| {
-                c.package_dirs
-                    .iter()
-                    .find(|(n, _)| n == package)
-                    .map(|(_, d)| d.clone())
-            }) else {
-                continue;
-            };
-            dir.join(rel)
-        } else if uri.contains(':') && !uri.starts_with("file:") {
-            continue;
-        } else {
-            dartforge_elements::load::file_of_uri(&base, &uri)
-        };
-        targets.push((key(&target), part));
+        let target = dartforge_elements::address::analyzed_address(&uri, path, packages);
+        targets.extend(target.path().map(|target| (target, part)));
     }
     Facts {
         path: path.to_path_buf(),

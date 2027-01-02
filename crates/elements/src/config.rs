@@ -434,6 +434,29 @@ impl PackageConfig {
         })
     }
 
+    /// Whether `path` is a file of the disk or one of the sources in memory.
+    pub(crate) fn has_file(&self, path: &Path) -> bool {
+        let in_memory = self.generated_sources.as_ref();
+        in_memory.is_some_and(|g| g.contains(path)) || crate::fs_cache::is_file(path)
+    }
+
+    /// `path`, the file `rel_path` of the `lib/` of a package, or the one that
+    /// `build_runner` generated for it (ngdart's `.template.dart`…) when it does not exist:
+    /// `<project root>/.dart_tool/build/generated/<package>/lib/<x>`.
+    fn or_generated(&self, pkg_name: &str, rel_path: &str, path: PathBuf) -> PathBuf {
+        if self.has_file(&path) {
+            return path;
+        }
+        self.generated_path(pkg_name, rel_path).unwrap_or(path)
+    }
+
+    /// The file `rel_path`, written without escapes, of the `lib/` of a package.
+    pub(crate) fn file_in_package(&self, pkg_name: &str, rel_path: &str) -> Option<PathBuf> {
+        let folder = self.packages.get(pkg_name)?.package_uri.to_file_path();
+        let path = folder.ok()?.join(rel_path);
+        Some(self.or_generated(pkg_name, rel_path, path))
+    }
+
     /// Resolves a `package:name/path.dart` URI to a local file path.
     pub fn resolve_package_uri(&self, uri: &str) -> Result<PathBuf, String> {
         let remainder = uri
@@ -468,22 +491,7 @@ impl PackageConfig {
             let path = file_url
                 .to_file_path()
                 .map_err(|_| format!("URL does not represent a local file: {file_url}"))?;
-            if self
-                .generated_sources
-                .as_ref()
-                .is_some_and(|g| g.contains(&path))
-            {
-                return Ok(path);
-            }
-            if crate::fs_cache::is_file(&path) {
-                return Ok(path);
-            }
-            // Overlay of build_runner generated files (ngdart's `.template.dart`…):
-            // `<project root>/.dart_tool/build/generated/<package>/lib/<x>`.
-            if let Some(generated) = self.generated_path(pkg_name, rel_path) {
-                return Ok(generated);
-            }
-            Ok(path)
+            Ok(self.or_generated(pkg_name, rel_path, path))
         } else {
             // Fallback: looks in references/pub/<pkg_name>-<version>/lib/<rel_path>
             let pub_dir = Path::new("references/pub");
