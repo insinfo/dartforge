@@ -1170,46 +1170,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 return_type,
                 type_params,
                 parameters,
-            } => {
-                // Type parameters of the function type: new ids.
-                let mut tps = Vec::new();
-                let mut scoped = self.fn_type_params.clone();
-                let saved_len = scoped.len();
-                let _ = saved_len;
-                let mut me_params: Vec<(u32, String)> = Vec::new();
-                for tp in type_params.iter() {
-                    let p = self.ctx.fresh_param(self.name(tp.name.sym), Ty::Dynamic);
-                    me_params.push((p.id, p.name.clone()));
-                    tps.push(p);
-                }
-                // Resolves bounds and signature with the parameters in scope.
-                let this_ptr: *const FnEmitter<'m, 'a> = self;
-                let _ = this_ptr;
-                let sub = self.with_fn_params(&me_params);
-                for (tp, p) in type_params.iter().zip(tps.iter_mut()) {
-                    if let Some(b) = tp.bound {
-                        let bt = sub.resolve_type(b);
-                        self.ctx.set_bound(p.id, bt.clone());
-                        *p.bound = bt;
-                    } else {
-                        *p.bound = self.ctx.t_object_q();
-                        self.ctx.set_bound(p.id, self.ctx.t_object_q());
-                    }
-                }
-                let ret = return_type
-                    .map(|r| sub.resolve_type(r))
-                    .unwrap_or(Ty::Dynamic);
-                let (pos, opt, named) = sub.resolve_params(parameters);
-                scoped.truncate(saved_len);
-                Ty::Fn {
-                    type_params: tps,
-                    ret: Box::new(ret),
-                    pos,
-                    opt,
-                    named,
-                    nullable,
-                }
-            }
+            } => self.function_ty(*return_type, type_params, parameters, nullable),
             ast::TypeKind::Record { positional, named } => {
                 let pos = positional.iter().map(|t| self.resolve_type(*t)).collect();
                 let mut named: Vec<(String, Ty)> = named
@@ -1223,6 +1184,53 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     nullable,
                 }
             }
+        }
+    }
+
+    /// The type of a function written in full, or in the form of a parameter
+    /// (`void f<T>(T t)?`).
+    fn function_ty(
+        &self,
+        return_type: Option<ast::TypeId>,
+        type_params: &[ast::TypeParameter],
+        parameters: &[ast::Parameter],
+        nullable: bool,
+    ) -> Ty {
+        // Type parameters of the function type: new ids.
+        let mut tps = Vec::new();
+        let mut scoped: Vec<(u32, String)> = Vec::new();
+        for tp in type_params.iter() {
+            let p = self.ctx.fresh_param(self.name(tp.name.sym), Ty::Dynamic);
+            scoped.push((p.id, p.name.clone()));
+            tps.push(p);
+        }
+        // Resolves bounds and signature with the parameters in scope.
+        let inner;
+        let sub = if scoped.is_empty() {
+            self
+        } else {
+            inner = self.with_fn_params(&scoped);
+            &inner
+        };
+        for (tp, p) in type_params.iter().zip(tps.iter_mut()) {
+            let bound = match tp.bound {
+                Some(b) => sub.resolve_type(b),
+                None => self.ctx.t_object_q(),
+            };
+            self.ctx.set_bound(p.id, bound.clone());
+            *p.bound = bound;
+        }
+        let ret = return_type
+            .map(|r| sub.resolve_type(r))
+            .unwrap_or(Ty::Dynamic);
+        let (pos, opt, named) = sub.resolve_params(parameters);
+        Ty::Fn {
+            type_params: tps,
+            ret: Box::new(ret),
+            pos,
+            opt,
+            named,
+            nullable,
         }
     }
 
@@ -1260,16 +1268,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// Type of a formal parameter (annotation, old function form, or dynamic).
     pub fn param_ty(&self, p: &ast::Parameter) -> Ty {
         if let Some(fp) = &p.function_parameters {
-            let ret = p.ty.map(|t| self.resolve_type(t)).unwrap_or(Ty::Dynamic);
-            let (pos, opt, named) = self.resolve_params(fp);
-            return Ty::Fn {
-                type_params: vec![],
-                ret: Box::new(ret),
-                pos,
-                opt,
-                named,
-                nullable: false,
-            };
+            return self.function_ty(p.ty, &p.function_type_params, fp, p.function_nullable);
         }
         match p.ty {
             Some(t) => self.resolve_type(t),
@@ -1810,11 +1809,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             // External name (the key in `opts`): the public one of a 3.12 private
             // named parameter; the local one stays `name`.
             let external = p.external_name().unwrap_or(name);
-            // An old-style generic function parameter (`bar<V>(V v)`) takes
-            // the signature's type, which keeps its type parameters.
-            let from_signature = p.ty.is_none() && p.function_parameters.is_none()
-                || !p.function_type_params.is_empty() && tys.is_some();
-            let mut ty = if from_signature {
+            let mut ty = if p.ty.is_none() && p.function_parameters.is_none() {
                 match p.kind {
                     ast::ParameterKind::Required => {
                         pos_expected.get(pi).cloned().unwrap_or(Ty::Dynamic)
@@ -1840,7 +1835,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         false,
                         self.lib,
                     ) {
-                        if p.ty.is_none() {
+                        if p.ty.is_none() && p.function_parameters.is_none() {
                             ty = self.ctx.member_ty(&m);
                         }
                     }

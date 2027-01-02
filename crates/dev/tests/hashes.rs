@@ -204,6 +204,27 @@ fn private_body_does_not_change_the_api_and_signature_does() {
         "the JS did not change, nothing to rewrite"
     );
 
+    // 3f. The `?` of a parameter written as a function is API.
+    for (written, changed) in [
+        ("int f(int x)", 1),
+        ("int f(int x)?", 1),
+        ("int f(int x)?", 0),
+    ] {
+        std::fs::write(
+            &support,
+            format!("int one(int x) => x;\nint twice(int x, [{written} = one]) => x;\n"),
+        )
+        .unwrap();
+        session.file_changed(&support);
+        let r = session.compile().expect("parameter written as a function");
+        assert_eq!(
+            r.api_changed.len(),
+            changed,
+            "{written}: {:?}",
+            r.api_changed
+        );
+    }
+
     // 4. Nothing changes: no library reports a change and nothing is rewritten.
     let r = session.compile().expect("no edit");
     assert!(r.body_changed.is_empty(), "{:?}", r.body_changed);

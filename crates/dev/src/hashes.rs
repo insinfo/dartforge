@@ -340,6 +340,7 @@ impl<'a> Hasher<'a> {
             self.type_params(&p.function_type_params);
             if let Some(fp) = &p.function_parameters {
                 self.tag("p:fn");
+                self.f.bool(p.function_nullable);
                 self.params(fp);
             }
         }
