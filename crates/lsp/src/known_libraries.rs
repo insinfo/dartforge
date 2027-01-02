@@ -586,7 +586,7 @@ pub(crate) fn candidates(
     // `lib/src`).
     if pubspec
         && let Some(config) =
-            PackageConfig::discover(target).and_then(|c| PackageConfig::load(&c).ok())
+            PackageConfig::discover(target).and_then(|c| PackageConfig::load_valid(&c).ok())
     {
         let deps = dependencies(&root, outside);
         let mut packages: Vec<_> = config

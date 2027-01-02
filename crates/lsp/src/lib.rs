@@ -1005,7 +1005,7 @@ impl SyntacticAnalyzer {
             .and_then(|p| {
                 let cfg = dartforge_elements::config::PackageConfig::discover(p)?;
                 if !self.configs.contains_key(&cfg) {
-                    let read = dartforge_elements::config::PackageConfig::load(&cfg).ok()?;
+                    let read = dartforge_elements::config::PackageConfig::load_valid(&cfg).ok()?;
                     self.configs.insert(cfg.clone(), read);
                 }
                 self.configs

@@ -2,6 +2,7 @@
 //! URIs.
 use crate::generated::Generation;
 use dartforge_frontend::LanguageVersion;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,12 +15,14 @@ pub struct PackageInfo {
     pub root_uri: Url,
     pub package_uri: Url,
     /// The package's `languageVersion`: the default version of its libraries
-    /// (`docs/VERSOES-LINGUAGEM.md`). `None` when the entry does not have one.
+    /// (`docs/VERSOES-LINGUAGEM.md`). `None` when the entry does not have one, or has
+    /// one that is not `x.y`. A number above the ones a [`LanguageVersion`] holds is the
+    /// highest of them: no tool knows that version either.
     pub language_version: Option<LanguageVersion>,
-    /// The text of `languageVersion` when it exists but is not `x.y`: it is a
-    /// compile error for the package's libraries (the CFE says
+    /// The text of `languageVersion`. Without a [`PackageInfo::language_version`], it is
+    /// a compile error for the package's libraries (the CFE says
     /// `LanguageVersionInvalidInDotPackages`).
-    pub invalid_language_version: Option<String>,
+    pub language_version_text: Option<String>,
 }
 
 /// Mapping of packages to their directories and language versions.
@@ -27,6 +30,11 @@ pub struct PackageInfo {
 pub struct PackageConfig {
     /// Path of the file read, if any.
     pub origin: Option<PathBuf>,
+    /// `configVersion`: 2, or 0 and 1, which only the older SDKs read.
+    pub version: u8,
+    /// What `package:package_config` refuses in entries of the file. The other entries
+    /// stay usable: a compilation reports the errors and fails, as the CFE does.
+    pub errors: Vec<String>,
     pub packages: HashMap<String, PackageInfo>,
     /// `(name, canonical packageUri directory, without the `\\?\` prefix)`,
     /// computed once at load time: mapping a file path to `package:x/…` happens
@@ -54,9 +62,31 @@ pub struct PackageConfig {
     pub hidden: Option<Arc<std::collections::HashSet<PathBuf>>>,
     /// [`crate::sdk::SdkLayout::libraries_by_uri`] of this load.
     pub libraries_by_uri: bool,
+    /// The directories of each package by the text of their addresses, with no link
+    /// followed: what a compilation tells the package of a file by.
+    texts: Vec<PackageTexts>,
+    /// `(canonical path, the same by the text)` of the folders, or of the file, where a
+    /// program is behind a link ([`PackageConfig::note_entry`]).
+    entry_texts: Vec<(PathBuf, PathBuf)>,
     /// [`PackageConfig::package_dirs`] by directory (the first one of each,
     /// in their order), built on the first [`PackageConfig::package_of_file`].
     dir_index: std::sync::OnceLock<HashMap<PathBuf, usize>>,
+}
+
+/// See [`PackageConfig::texts`].
+#[derive(Debug, Clone)]
+struct PackageTexts {
+    name: String,
+    public: PathBuf,
+    root: PathBuf,
+}
+
+/// `package:` and the file `rest` of the public directory of the package `name`.
+fn address(name: &str, rest: &Path) -> String {
+    format!(
+        "package:{name}/{}",
+        rest.to_string_lossy().replace('\\', "/")
+    )
 }
 
 /// The plain form of a Windows verbatim path, as `canonicalize` returns them
@@ -116,6 +146,31 @@ pub fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
     crate::fs_cache::canonicalize(path)
 }
 
+/// The JSON of a `package_config.json`, for the tools that copy the file or read one field.
+/// It may start with a byte order mark, which Dart's UTF-8 decoder drops.
+///
+/// # Errors
+/// `text` is not JSON.
+pub fn package_config_json(text: &str) -> serde_json::Result<serde_json::Value> {
+    serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text))
+}
+
+/// The directory that `text`, the `rootUri` of an entry of the file in the folder `base`,
+/// names, or its `packageUri` when `base` is that directory: for the tools that copy the
+/// file or look at the folders themselves.
+pub fn package_folder(base: &Path, text: &str) -> Option<Url> {
+    let base = Url::from_directory_path(lexical_absolute(base)).ok()?;
+    crate::package_list::resolve(&base, text, "").ok()
+}
+
+/// `path` from the root of the disk, without `.` and `..`, by its text: no link is
+/// followed, as in Dart's `Uri.base.resolveUri`. It is the file that the official tools
+/// open for a path of the command line.
+pub fn lexical_absolute(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    crate::load::normalize(&absolute)
+}
+
 /// Resolves directory links through the nearest existing ancestor, retaining
 /// missing child directories for a package's first unsaved source file.
 fn canonical_package_directory(path: &Path) -> PathBuf {
@@ -157,20 +212,95 @@ impl PackageConfig {
             .is_some_and(|o| o.contains(&crate::generated::key(path)))
     }
 
+    /// Notes that the program was given as `text` ([`lexical_absolute`]), when links make
+    /// its file another path, `canonical`.
+    pub(crate) fn note_entry(&mut self, text: &Path, canonical: &Path) {
+        let (mut text, mut canonical) = (text, canonical);
+        while let (Some(a), Some(b)) = (text.file_name(), canonical.file_name()) {
+            let (Some(above), Some(above_canonical)) = (text.parent(), canonical.parent()) else {
+                break;
+            };
+            if a != b {
+                break;
+            }
+            (text, canonical) = (above, above_canonical);
+        }
+        if text != canonical {
+            self.entry_texts
+                .push((canonical.to_path_buf(), text.to_path_buf()));
+        }
+    }
+
+    /// `canonical` as the program names it, next to its entry: the official tools never
+    /// follow a link to tell which package a file is in.
+    fn text_of<'a>(&self, canonical: &'a Path) -> Cow<'a, Path> {
+        for (real, text) in &self.entry_texts {
+            if let Ok(rest) = canonical.strip_prefix(real) {
+                let whole = rest.as_os_str().is_empty();
+                return Cow::Owned(if whole { text.clone() } else { text.join(rest) });
+            }
+        }
+        Cow::Borrowed(canonical)
+    }
+
+    /// The package that a compilation tells the file `text` is of, and whether the file is
+    /// in its public directory: the outermost package with such a directory around the file,
+    /// and without one the innermost package with the root around it, as in
+    /// `TriePackageTree.packageOf` of `package:package_config`. The analysis takes the
+    /// innermost public directory ([`PackageConfig::package_of_file`]).
+    fn owner_by_text(&self, text: &Path) -> Option<(&PackageTexts, bool)> {
+        let length = |path: &Path| path.as_os_str().len();
+        let public = self.texts.iter().filter(|p| text.starts_with(&p.public));
+        if let Some(package) = public.min_by_key(|p| length(&p.public)) {
+            return Some((package, true));
+        }
+        let around = self.texts.iter().filter(|p| text.starts_with(&p.root));
+        Some((around.max_by_key(|p| length(&p.root))?, false))
+    }
+
+    /// The address of the program at `canonical` in a compilation: the `package:` one in
+    /// the public directory of a package (`KernelTarget.getEntryPointUri` of the CFE), or
+    /// `Err` with whether the program is in another folder of a package.
+    pub(crate) fn entry_address(&self, canonical: &Path) -> Result<String, bool> {
+        let text = self.text_of(canonical);
+        let package = match self.owner_by_text(&text) {
+            Some((package, true)) => package,
+            other => return Err(other.is_some()),
+        };
+        let named = self.address_in(&package.name, canonical);
+        let rest = text.strip_prefix(&package.public).unwrap_or(&text);
+        Ok(named.unwrap_or_else(|| address(&package.name, rest)))
+    }
+
+    /// The address of the file `canonical` in the package `name`, whatever other package
+    /// has a public directory around it or inside it.
+    pub(crate) fn address_in(&self, name: &str, canonical: &Path) -> Option<String> {
+        let (name, dir) = self.package_dirs.iter().find(|(n, _)| n == name)?;
+        Some(address(name, canonical.strip_prefix(dir).ok()?))
+    }
+
     /// The package the library with URI `uri` (file at `path`) belongs to, by
     /// the rule of `accepted/2.8/language-versioning`: `package:x/…` belongs to
     /// `x`; a file belongs to the package whose root (`rootUri`) contains it,
-    /// the innermost one when they nest.
+    /// the innermost one when they nest. In a compilation, a file of a public directory
+    /// belongs to the package of that directory first, and the directories are those in
+    /// the text of the addresses.
     pub fn library_package(&self, uri: &str, path: Option<&Path>) -> Option<&PackageInfo> {
         if let Some(rest) = uri.strip_prefix("package:") {
             let name_ = rest.split('/').next().unwrap_or("");
             return self.packages.get(name_);
         }
         let path = path?;
-        self.root_dirs
+        if self.libraries_by_uri
+            && let Some((package, _)) = self.owner_by_text(&self.text_of(path))
+        {
+            return self.packages.get(&package.name);
+        }
+        let (name, _) = self
+            .root_dirs
             .iter()
-            .find(|(_, dir)| path.starts_with(dir))
-            .and_then(|(name_, _)| self.packages.get(name_))
+            .find(|(_, dir)| path.starts_with(dir))?;
+        self.packages.get(name)
     }
 
     /// Path of a file generated by build_runner, when it exists:
@@ -226,10 +356,14 @@ impl PackageConfig {
     }
 
     /// Finds the `package_config.json` file, searching from the directory of
-    /// `entry` and walking up the directory tree.
+    /// `entry` and walking up the directory tree. The path is the absolute one, with `.`
+    /// and `..` resolved by the text alone, as in the CFE (`_findPackages`): the program
+    /// `main.dart` has the folders above the current directory, and no folder that the path
+    /// only passes through (`a/../b/main.dart`) counts.
     pub fn discover(entry: &Path) -> Option<PathBuf> {
-        let parent = if crate::fs_cache::is_dir(entry) {
-            entry
+        let entry = lexical_absolute(entry);
+        let parent = if crate::fs_cache::is_dir(&entry) {
+            entry.as_path()
         } else {
             entry.parent()?
         };
@@ -242,6 +376,19 @@ impl PackageConfig {
         None
     }
 
+    /// [`PackageConfig::load`] for a tool that does not go on with a file that has
+    /// [`PackageConfig::errors`].
+    ///
+    /// # Errors
+    /// Those of [`PackageConfig::load`], and the first error of an entry.
+    pub fn load_valid(path: &Path) -> Result<Self, String> {
+        let config = Self::load(path)?;
+        match config.errors.first() {
+            Some(e) => Err(e.clone()),
+            None => Ok(config),
+        }
+    }
+
     /// Loads and validates the `.dart_tool/package_config.json` v2 file.
     ///
     /// Content and package directory identities are rechecked after a disk
@@ -252,8 +399,8 @@ impl PackageConfig {
     /// [`crate::fs_cache::clear`] and [`crate::fs_cache::forget`] invalidate it.
     ///
     /// # Errors
-    /// Returns a message on I/O failure, invalid JSON or a `configVersion`
-    /// other than 2.
+    /// Returns a message on I/O failure and on a file without a usable list of packages.
+    /// What is wrong in one entry is in [`PackageConfig::errors`].
     pub fn load(path: &Path) -> Result<Self, String> {
         type Cache = HashMap<
             PathBuf,
@@ -265,6 +412,9 @@ impl PackageConfig {
             ),
         >;
         static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
+        // `rootUri` starts at the folder by the text of the path; the links are followed in
+        // what it gives.
+        let path = &lexical_absolute(path);
         let stamp = crate::unit_cache::FileStamp::read(path);
         let generation = crate::fs_cache::trusted_generation();
         let generated = path
@@ -285,7 +435,14 @@ impl PackageConfig {
         }
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("could not read {}: {e}", path.display()))?;
-        let loaded = Self::load_text(path, &text)?;
+        let problem = |e: String| {
+            let path = path.display();
+            format!("{path}: Problem in packages configuration file: {e}")
+        };
+        let mut loaded = Self::load_text(path, &text).map_err(problem)?;
+        for error in &mut loaded.errors {
+            *error = problem(std::mem::take(error));
+        }
         if let Some(stamp) = stamp {
             cache
                 .lock()
@@ -299,88 +456,44 @@ impl PackageConfig {
     }
 
     fn load_text(path: &Path, text: &str) -> Result<Self, String> {
-        let json: serde_json::Value = serde_json::from_str(text)
-            .map_err(|e| format!("invalid JSON in {}: {e}", path.display()))?;
-
-        if json.get("configVersion").and_then(|v| v.as_u64()) != Some(2) {
-            return Err(format!("configVersion of {} must be 2", path.display()));
-        }
-
-        let entries = json
-            .get("packages")
-            .and_then(|v| v.as_array())
-            .ok_or_else(|| format!("field 'packages' missing in {}", path.display()))?;
-
-        let canonical_dir = path
-            .parent()
-            .and_then(|p| canonicalize(p).ok())
-            .unwrap_or_else(|| path.parent().unwrap_or(Path::new(".")).to_path_buf());
-        let base_url = Url::from_directory_path(&canonical_dir)
-            .map_err(|_| format!("invalid path for URL: {}", canonical_dir.display()))?;
-
-        let mut packages = HashMap::new();
-        for entry in entries {
-            let name = entry
-                .get("name")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| format!("package without a name in {}", path.display()))?;
-
-            let root_str = entry
-                .get("rootUri")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| format!("package '{name}' without rootUri in {}", path.display()))?;
-            // `rootUri` is a directory but pub writes it without a trailing `/`
-            // (`.../collection-1.19.1`); without the slash, `join("lib/")` would replace
-            // the last segment instead of descending into it.
-            let root_dir = if root_str.ends_with('/') {
-                root_str.to_string()
-            } else {
-                format!("{root_str}/")
-            };
-            let root_uri = base_url
-                .join(&root_dir)
-                .map_err(|e| format!("invalid rootUri in '{name}': {e}"))?;
-
-            let package_str = entry
-                .get("packageUri")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            // Makes sure package_uri ends with '/' so child files can be joined
-            let normalized_pkg = if package_str.is_empty() || package_str.ends_with('/') {
-                package_str.to_string()
-            } else {
-                format!("{package_str}/")
-            };
-            let package_uri = root_uri
-                .join(&normalized_pkg)
-                .map_err(|e| format!("invalid packageUri in '{name}': {e}"))?;
-
-            // Package files share the canonical directory identity of entry files
-            // and editor overlays. Resolve directory links once per configuration;
-            // existing and unsaved children then use the same lexical base.
-            let package_uri = package_uri
-                .to_file_path()
-                .ok()
-                .and_then(|path| Url::from_directory_path(canonical_package_directory(&path)).ok())
-                .unwrap_or(package_uri);
-
-            let version_text = entry.get("languageVersion").and_then(|v| v.as_str());
-            let language_version = version_text.and_then(LanguageVersion::parse);
-            let invalid_language_version = version_text
-                .filter(|_| language_version.is_none())
-                .map(str::to_string);
-
-            packages.insert(
-                name.to_string(),
-                PackageInfo {
-                    name: name.to_string(),
+        let folder = path.parent().unwrap_or(path);
+        let base = Url::from_directory_path(folder)
+            .map_err(|()| format!("no URI for the folder {}", folder.display()))?;
+        let read = crate::package_list::read(text, &base)?;
+        let canonical = |uri: Url| {
+            let directory = uri.to_file_path().ok().map(|path| {
+                // Package files share the canonical directory identity of entry files
+                // and editor overlays. Resolve directory links once per configuration;
+                // existing and unsaved children then use the same lexical base.
+                Url::from_directory_path(canonical_package_directory(&path)).ok()
+            });
+            directory.flatten().unwrap_or(uri)
+        };
+        let texts: Vec<PackageTexts> = read
+            .packages
+            .iter()
+            .filter_map(|p| {
+                Some(PackageTexts {
+                    name: p.name.clone(),
+                    public: p.package_uri.to_file_path().ok()?,
+                    root: p.root_uri.to_file_path().ok()?,
+                })
+            })
+            .collect();
+        let packages: HashMap<String, PackageInfo> = read
+            .packages
+            .into_iter()
+            .map(|p| {
+                let package_uri = canonical(p.package_uri);
+                let root_uri = canonical(p.root_uri);
+                let info = PackageInfo {
                     root_uri,
                     package_uri,
-                    language_version,
-                    invalid_language_version,
-                },
-            );
-        }
+                    ..p
+                };
+                (info.name.clone(), info)
+            })
+            .collect();
 
         let mut root_dirs: Vec<(String, PathBuf)> = packages
             .values()
@@ -423,6 +536,8 @@ impl PackageConfig {
 
         Ok(Self {
             origin: Some(path.to_path_buf()),
+            version: read.version,
+            errors: read.errors,
             packages,
             package_dirs,
             root_dirs,
@@ -430,6 +545,8 @@ impl PackageConfig {
             generated_sources: None,
             hidden: None,
             libraries_by_uri: false,
+            texts,
+            entry_texts: Vec::new(),
             dir_index: std::sync::OnceLock::new(),
         })
     }
@@ -515,12 +632,10 @@ impl PackageConfig {
                 }
             }
 
-            let origin = self
-                .origin
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "configuration not found".to_string());
-            Err(format!("package '{pkg_name}' not mapped in {origin}"))
+            Err(match &self.origin {
+                Some(file) => format!("package '{pkg_name}' not mapped in {}", file.display()),
+                None => format!("package '{pkg_name}' not mapped: no package_config.json"),
+            })
         }
     }
 }

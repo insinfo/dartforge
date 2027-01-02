@@ -52,20 +52,16 @@ fn runtime_package_config(
         .map(Path::to_path_buf)
         .or_else(|| dartforge_elements::config::PackageConfig::discover(input))
         .map(|path| {
+            // Match PackageConfig::load: relative rootUri values use the parent in the
+            // text of the path, not the target of a link.
+            let path = dartforge_elements::config::lexical_absolute(&path);
             if !std::fs::metadata(&path)?.is_file() {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     "The package configuration must be a file",
                 ));
             }
-            // Match PackageConfig::load: relative rootUri values use the
-            // canonical selected parent, not a symlinked file's target parent.
-            let parent = path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(Path::new("."));
-            let parent = dartforge_elements::config::canonicalize(parent)?;
-            Ok(parent.join(path.file_name().expect("a file has a basename")))
+            Ok(path)
         })
         .transpose()
 }
@@ -973,7 +969,8 @@ mod argument_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("dartforge-runtime-packages-{unique}"));
+        let root = dartforge_elements::config::canonicalize(&std::env::temp_dir()).unwrap();
+        let root = root.join(format!("dartforge-runtime-packages-{unique}"));
         std::fs::create_dir_all(root.join("project/bin")).unwrap();
         std::fs::create_dir_all(root.join("project/.dart_tool")).unwrap();
         let input = root.join("project/bin/main.dart");
@@ -1003,7 +1000,8 @@ mod argument_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("dartforge-runtime-package-symlink-{unique}"));
+        let root = dartforge_elements::config::canonicalize(&std::env::temp_dir()).unwrap();
+        let root = root.join(format!("dartforge-runtime-package-symlink-{unique}"));
         std::fs::create_dir_all(root.join("project/.dart_tool")).unwrap();
         std::fs::create_dir_all(root.join("shared")).unwrap();
         std::fs::create_dir_all(root.join("dependency/lib")).unwrap();

@@ -114,6 +114,7 @@ pub fn source_libraries_of(program: &dartforge_elements::Program) -> Vec<&'stati
 pub fn sdk_sources_layout(mut sdk: SdkLayout) -> SdkLayout {
     sdk.user_import_errors.clear();
     sdk.refuses_private_imports = false;
+    sdk.without_packages = true;
     sdk
 }
 

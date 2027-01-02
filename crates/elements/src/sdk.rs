@@ -198,6 +198,9 @@ pub struct SdkLayout {
     /// (`PartIncludeWithFile.includedPart`). A compilation keeps the unit, and the error
     /// of the directive stops it.
     pub only_own_parts: bool,
+    /// No `package_config.json` is searched for: on for the entries that only import the
+    /// SDK's own libraries, written in a temporary folder, which may be inside a project.
+    pub without_packages: bool,
 }
 
 /// Command-line language options: `--language-version x.y` (the current
@@ -362,6 +365,7 @@ impl SdkLayout {
             disk_names: false,
             libraries_by_uri: false,
             only_own_parts: false,
+            without_packages: false,
         })
     }
 
@@ -456,6 +460,7 @@ impl SdkLayout {
             disk_names: false,
             libraries_by_uri: false,
             only_own_parts: false,
+            without_packages: false,
         })
     }
 

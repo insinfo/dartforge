@@ -180,7 +180,7 @@ fn compare_uris(a: &str, b: &str) -> std::cmp::Ordering {
 /// package's `lib/`, otherwise `file:`.
 fn path_uri(path: &Path) -> String {
     let configuration = dartforge_elements::config::PackageConfig::discover(path)
-        .and_then(|p| dartforge_elements::config::PackageConfig::load(&p).ok());
+        .and_then(|p| dartforge_elements::config::PackageConfig::load_valid(&p).ok());
     let canonical = match (
         path.parent()
             .and_then(|p| dartforge_elements::config::canonicalize(p).ok()),
@@ -332,7 +332,7 @@ impl Constructor {
                     .path
                     .as_deref()
                     .and_then(dartforge_elements::config::PackageConfig::discover)
-                    .and_then(|p| dartforge_elements::config::PackageConfig::load(&p).ok());
+                    .and_then(|p| dartforge_elements::config::PackageConfig::load_valid(&p).ok());
                 if let Some(c) = configuration
                     && let Ok(target) = c.resolve_package_uri(uri)
                 {

@@ -1891,7 +1891,8 @@ impl Engine {
                 Some((i, a, text))
             })
             .collect();
-        let package_config = packages.and_then(|p| dartforge_elements::PackageConfig::load(p).ok());
+        let package_config =
+            packages.and_then(|p| dartforge_elements::PackageConfig::load_valid(p).ok());
         for (i, a, text) in &read {
             let (i, a, text) = (*i, *a, text.clone());
             // A part whose library is not known (the `part of` does not point
@@ -2368,7 +2369,7 @@ impl Engine {
         }
 
         // 2. Directives whose target does not exist.
-        let config = packages.and_then(|p| dartforge_elements::PackageConfig::load(p).ok());
+        let config = packages.and_then(|p| dartforge_elements::PackageConfig::load_valid(p).ok());
         for (k, u) in &unit_of {
             let unit = program.unit(*u);
             let file = match unit.path.as_deref() {

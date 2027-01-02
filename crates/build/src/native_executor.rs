@@ -89,8 +89,8 @@ impl NativeConfig {
 pub fn missing_dependencies(package_config: &Path) -> Result<Vec<&'static str>, String> {
     let text = std::fs::read_to_string(package_config)
         .map_err(|e| format!("{}: {e}", package_config.display()))?;
-    let v: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", package_config.display()))?;
+    let v = dartforge_elements::config::package_config_json(&text)
+        .map_err(|e| format!("{}: {e}", package_config.display()))?;
     let names: Vec<&str> = v["packages"]
         .as_array()
         .ok_or_else(|| format!("{}: no 'packages'", package_config.display()))?

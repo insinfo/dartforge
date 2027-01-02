@@ -1073,7 +1073,7 @@ impl Engine {
                 .root_dir
                 .join(".dart_tool")
                 .join("package_config.json");
-            let cfg = PackageConfig::load(&file)?;
+            let cfg = PackageConfig::load_valid(&file)?;
             *self = Engine::new(&self.root.clone(), &cfg, options)?;
             self.natives = natives;
             self.dart = dart;

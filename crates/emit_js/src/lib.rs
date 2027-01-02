@@ -825,7 +825,7 @@ fn package_config(
     packages
         .map(|p| p.to_path_buf())
         .or_else(|| dartforge_elements::config::PackageConfig::discover(entry))
-        .and_then(|p| dartforge_elements::config::PackageConfig::load(&p).ok())
+        .and_then(|p| dartforge_elements::config::PackageConfig::load_valid(&p).ok())
 }
 
 /// `DARTFORGE_GENERATED_PKGS=a,b` restricts generation to those packages — useful

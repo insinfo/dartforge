@@ -208,20 +208,16 @@ fn directory_uri(p: &Path) -> String {
 pub fn package_config(of_project: &Path, executor: &Path) -> Result<Value, String> {
     let text = std::fs::read_to_string(of_project)
         .map_err(|e| format!("{}: {e}", of_project.display()))?;
-    let mut v: Value =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", of_project.display()))?;
-    let base = url::Url::from_directory_path(
-        std::path::absolute(of_project.parent().unwrap_or(Path::new(".")))
-            .map_err(|e| e.to_string())?,
-    )
-    .map_err(|_| format!("{}: path has no URI", of_project.display()))?;
+    let mut v = dartforge_elements::config::package_config_json(&text)
+        .map_err(|e| format!("{}: {e}", of_project.display()))?;
+    let base = of_project.parent().unwrap_or(Path::new("."));
     let ps = v
         .get_mut("packages")
         .and_then(Value::as_array_mut)
         .ok_or("package_config without 'packages'")?;
     for p in ps.iter_mut() {
         if let Some(r) = p.get("rootUri").and_then(Value::as_str)
-            && let Ok(abs) = base.join(r)
+            && let Some(abs) = dartforge_elements::config::package_folder(base, r)
         {
             p["rootUri"] = json!(abs.to_string());
         }

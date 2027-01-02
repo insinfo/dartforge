@@ -2685,7 +2685,7 @@ fn plan(
     let package_config = root.join(".dart_tool").join("package_config.json");
     let packages = package_config
         .is_file()
-        .then(|| dartforge_elements::PackageConfig::load(&package_config).ok())
+        .then(|| dartforge_elements::PackageConfig::load_valid(&package_config).ok())
         .flatten();
     let path_of = |k: &PathBuf| -> PathBuf {
         open.iter()
@@ -3000,7 +3000,7 @@ fn analyze_package(
     let package_config = package_config.is_file().then_some(package_config);
     let packages = package_config
         .as_deref()
-        .and_then(|c| dartforge_elements::PackageConfig::load(c).ok());
+        .and_then(|c| dartforge_elements::PackageConfig::load_valid(c).ok());
     let texts: HashMap<PathBuf, String> = texts
         .iter()
         .map(|(k, t)| (k.clone(), t.to_string()))

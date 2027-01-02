@@ -441,6 +441,29 @@ fn with_plain_escapes(path: &str) -> String {
     plain
 }
 
+/// `text`, a URI, with its escapes as `Uri.parse` writes them: a plain character without
+/// one (`%70` is `p`) and the others in upper case.
+pub(crate) fn plain_escapes(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut from = 0;
+    for (at, _) in text.match_indices('%') {
+        let code = text.get(at + 1..at + 3);
+        let code = code.filter(|c| c.bytes().all(|b| b.is_ascii_hexdigit()));
+        let Some(byte) = code.and_then(|c| u8::from_str_radix(c, 16).ok()) else {
+            continue;
+        };
+        plain.push_str(&text[from..at]);
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            plain.push(char::from(byte));
+        } else {
+            plain.push_str(&format!("%{byte:02X}"));
+        }
+        from = at + 3;
+    }
+    plain.push_str(&text[from..]);
+    plain
+}
+
 /// `_removeDotSegments` of `dart:core`.
 pub(crate) fn without_dots(path: &str) -> Cow<'_, str> {
     if !path.split('/').any(|s| matches!(s, "." | "..")) {

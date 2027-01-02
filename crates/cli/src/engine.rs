@@ -59,7 +59,7 @@ pub fn detect(input: &Path, packages: Option<&Path>) -> Option<(PathBuf, Package
     let path = packages
         .map(Path::to_path_buf)
         .or_else(|| PackageConfig::discover(input))?;
-    let cfg = PackageConfig::load(&path).ok()?;
+    let cfg = PackageConfig::load_valid(&path).ok()?;
     if !dartforge_build::detect(&cfg) {
         return None;
     }
@@ -259,7 +259,7 @@ fn build(args: &[std::ffi::OsString]) -> Result<(), String> {
     let cfg_path = packages
         .clone()
         .unwrap_or_else(|| root.join(".dart_tool/package_config.json"));
-    let cfg = PackageConfig::load(&cfg_path)?;
+    let cfg = PackageConfig::load_valid(&cfg_path)?;
     if !dartforge_build::detect(&cfg) {
         println!(
             "{}: the project does not use builders (no resolved package defines builders)",

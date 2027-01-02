@@ -1025,7 +1025,7 @@ impl Collector {
         let resolver = crate::known_libraries::Resolver {
             sdk: Some(sdk),
             packages: dartforge_elements::config::PackageConfig::discover(file)
-                .and_then(|c| dartforge_elements::config::PackageConfig::load(&c).ok()),
+                .and_then(|c| dartforge_elements::config::PackageConfig::load_valid(&c).ok()),
         };
         for (path, uri) in candidates {
             for (name, origin, d) in known.exported(path, &resolver, documents) {

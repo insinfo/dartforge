@@ -377,7 +377,7 @@ fn resolve(base: &Url, literal: &StringLit) -> Option<String> {
         return None;
     }
     let origin = base.to_file_path().ok()?;
-    let config = PackageConfig::discover(&origin).and_then(|c| PackageConfig::load(&c).ok());
+    let config = PackageConfig::discover(&origin).and_then(|c| PackageConfig::load_valid(&c).ok());
     let target =
         dartforge_elements::address::analyzed_address(path, &origin, config.as_ref()).path()?;
     if !target.is_file() {

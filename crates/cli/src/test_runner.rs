@@ -247,15 +247,18 @@ impl Options {
 
 /// `dart test` uses the package configuration of the working directory.
 fn package_config(cwd: &Path, explicit: Option<&Path>) -> Result<PathBuf, String> {
+    // `rootUri` starts at the folder in the text of the path.
     if let Some(path) = explicit {
-        return dartforge_elements::config::canonicalize(path)
-            .map_err(|e| format!("test: {}: {e}", path.display()));
+        let file = dartforge_elements::config::lexical_absolute(path);
+        return match fs::metadata(&file) {
+            Ok(_) => Ok(file),
+            Err(e) => Err(format!("test: {}: {e}", path.display())),
+        };
     }
     for ancestor in cwd.ancestors() {
         let path = ancestor.join(".dart_tool/package_config.json");
         if path.is_file() {
-            return dartforge_elements::config::canonicalize(&path)
-                .map_err(|e| format!("test: {}: {e}", path.display()));
+            return Ok(path);
         }
     }
     Err(format!(
@@ -265,7 +268,8 @@ fn package_config(cwd: &Path, explicit: Option<&Path>) -> Result<PathBuf, String
 }
 
 fn check_packages(config: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let configuration: Value = serde_json::from_slice(&fs::read(config)?)?;
+    let configuration =
+        dartforge_elements::config::package_config_json(&fs::read_to_string(config)?)?;
     let packages = configuration["packages"]
         .as_array()
         .ok_or("test: invalid package configuration")?;
@@ -506,15 +510,12 @@ fn suite_key(bootstrap: &Path, arguments: &[OsString]) -> Option<(String, PathBu
         part(sdk.to_string_lossy().as_bytes());
         stamp_tree(&sdk, &mut part);
     }
-    let packages: Value = serde_json::from_slice(&configuration).ok()?;
-    let base = url::Url::from_file_path(config.parent()?).ok()?;
-    let base = url::Url::parse(&format!("{}/", base.as_str().trim_end_matches('/'))).ok()?;
+    let configuration = std::str::from_utf8(&configuration).ok()?;
+    let packages = dartforge_elements::config::package_config_json(configuration).ok()?;
     for package in packages["packages"].as_array()? {
-        let root = base
-            .join(package["rootUri"].as_str()?)
-            .ok()?
-            .to_file_path()
-            .ok()?;
+        let root = package["rootUri"].as_str()?;
+        let root = dartforge_elements::config::package_folder(config.parent()?, root)?;
+        let root = root.to_file_path().ok()?;
         part(root.to_string_lossy().as_bytes());
         stamp_tree(&root, &mut part);
     }
@@ -831,10 +832,7 @@ mod tests {
         )
         .unwrap();
         let found = package_config(&path.join("test/nested"), None).unwrap();
-        assert_eq!(
-            found,
-            dartforge_elements::config::canonicalize(&config).unwrap()
-        );
+        assert_eq!(found, config);
         assert!(
             check_packages(&found)
                 .unwrap_err()

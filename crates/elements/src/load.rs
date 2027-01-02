@@ -497,6 +497,45 @@ fn is_part_on_disk(path: &Path, interner: &mut Interner) -> bool {
         .any(|d| matches!(d.kind, DirectiveKind::PartOf { .. }))
 }
 
+/// The packages of a program, and the errors of the file that lists them. A compilation
+/// fails with the errors, also when the program imports no package, as in the CFE
+/// (`ProcessedOptions._createPackagesFromFile`). The analysis has no error there: it
+/// goes on without packages, as the analyzer does (`parsePackageConfigJsonFile`).
+fn packages_of(entry: &Path, sdk: &SdkLayout, file: Option<&Path>) -> (PackageConfig, Vec<String>) {
+    let found = || match sdk.without_packages {
+        true => None,
+        false => PackageConfig::discover(entry),
+    };
+    let Some(file) = file.map(Path::to_path_buf).or_else(found) else {
+        return (PackageConfig::default(), Vec::new());
+    };
+    let (config, mut errors) = match PackageConfig::load(&file) {
+        Ok(mut config) => {
+            let errors = std::mem::take(&mut config.errors);
+            (config, errors)
+        }
+        Err(e) => (PackageConfig::default(), vec![e]),
+    };
+    // The reader of `package:package_config` since Dart 3.12 only knows version 2.
+    if config.origin.is_some()
+        && config.version != 2
+        && sdk
+            .version
+            .is_some_and(|v| v.language >= LanguageVersion::new(3, 12))
+    {
+        errors.push(format!(
+            "{}: Configuration version {}: Must be 2",
+            file.display(),
+            config.version
+        ));
+    }
+    if sdk.libraries_by_uri || errors.is_empty() {
+        (config, errors)
+    } else {
+        (PackageConfig::default(), Vec::new())
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn load_lenient_(
     entries: &[&Path],
@@ -526,13 +565,9 @@ fn load_lenient_(
     let mut cached_libs: std::collections::HashSet<LibraryId> = std::collections::HashSet::new();
 
     // 1. Loads package_config.json
-    let mut package_config = if let Some(p) = package_config_path {
-        PackageConfig::load(p).unwrap_or_default()
-    } else if let Some(discovered) = PackageConfig::discover(entry) {
-        PackageConfig::load(&discovered).unwrap_or_default()
-    } else {
-        PackageConfig::default()
-    };
+    let (mut package_config, errors) = packages_of(entry, sdk, package_config_path);
+    let start = Span { start: 0, end: 0 };
+    diagnostics.extend(errors.into_iter().map(|e| Diagnostic::new(e, start)));
     package_config.generated_sources = generated_sources;
     package_config.hidden = hidden;
     package_config.libraries_by_uri = sdk.libraries_by_uri;
@@ -610,9 +645,15 @@ fn load_lenient_(
     // library's turn in the queue.
     let mut decoded_sdk: HashMap<String, Vec<crate::sdk_cache::UnitCache>> = HashMap::new();
     for (i, entry_path) in entries.iter().enumerate() {
-        let canonical_entry =
-            crate::config::canonicalize(entry_path).unwrap_or_else(|_| entry_path.to_path_buf());
-        let entry_uri = canonical_file_uri(&canonical_entry, &package_config);
+        let written_entry = crate::config::lexical_absolute(entry_path);
+        let canonical_entry = match crate::config::canonicalize(&written_entry) {
+            Ok(canonical) => {
+                package_config.note_entry(&written_entry, &canonical);
+                canonical
+            }
+            Err(_) => entry_path.to_path_buf(),
+        };
+        let entry_uri = entry_uri(&canonical_entry, &package_config);
         let entry_lib_id = if let Some(&existing) = uri_to_library.get(&entry_uri) {
             existing
         } else {
@@ -1523,7 +1564,8 @@ pub(crate) fn normalize(p: &Path) -> PathBuf {
         match c {
             std::path::Component::CurDir => {}
             std::path::Component::ParentDir => {
-                if !out.pop() {
+                // The folder above the root is the root.
+                if !out.pop() && !out.has_root() {
                     out.push("..");
                 }
             }
@@ -1607,22 +1649,7 @@ pub fn package_address(uri: &str) -> std::borrow::Cow<'_, str> {
         return Cow::Borrowed(uri);
     }
     let (path, rest) = split_tail(path);
-    let mut plain = String::with_capacity(path.len());
-    let mut from = 0;
-    for (at, _) in path.match_indices('%') {
-        let code = path.get(at + 1..at + 3);
-        let Some(byte) = code.and_then(|c| u8::from_str_radix(c, 16).ok()) else {
-            continue;
-        };
-        plain.push_str(&path[from..at]);
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            plain.push(char::from(byte));
-        } else {
-            plain.push_str(&format!("%{byte:02X}"));
-        }
-        from = at + 3;
-    }
-    plain.push_str(&path[from..]);
+    let plain = crate::address::plain_escapes(path);
     let plain = crate::address::without_dots(&plain);
     Cow::Owned(format!("{name}{plain}{rest}"))
 }
@@ -1769,28 +1796,40 @@ fn own_version(
     let zero = Span { start: 0, end: 0 };
     let default_version = match config.library_package(uri, Some(path)) {
         Some(p) => {
-            if let Some(t) = &p.invalid_language_version {
-                error_code(Diagnostic::new(
+            let name = &p.name;
+            let text = p.language_version_text.as_deref().unwrap_or("");
+            // `dart analyze` does not tell.
+            let problem = match p.language_version {
+                _ if !config.libraries_by_uri => None,
+                None if p.language_version_text.is_some() => Some((
                     format!(
-                        "The languageVersion '{t}' of package '{}' in package_config.json isn't a valid x.y version.",
-                        p.name
+                        "The languageVersion '{text}' of package '{name}' in package_config.json isn't a valid x.y version."
                     ),
-                    zero,
-                ));
-            }
-            match p.language_version {
-                Some(v) if v > current_version => {
-                    error_code(Diagnostic::new(
-                        format!(
-                            "The package '{}' has language version {v}, greater than the latest known language version: {current_version}.",
-                            p.name
-                        ),
-                        zero,
-                    ));
-                    current_version
+                    current_version,
+                )),
+                Some(v) if v > current_version => Some((
+                    format!(
+                        "The package '{name}' has language version {text}, greater than the latest known language version: {current_version}."
+                    ),
+                    current_version,
+                )),
+                Some(v) if v < LanguageVersion::MINIMUM => Some((
+                    format!(
+                        "The package '{name}' has language version {text}, lower than the lowest supported language version: {}.",
+                        LanguageVersion::MINIMUM
+                    ),
+                    LanguageVersion::MINIMUM,
+                )),
+                _ => None,
+            };
+            match problem {
+                Some((message, version)) => {
+                    error_code(Diagnostic::new(message, zero));
+                    version
                 }
-                Some(v) => v,
-                None => current_version,
+                None => p
+                    .language_version
+                    .map_or(current_version, |v| v.min(current_version)),
             }
         }
         None => current_version,
@@ -1960,7 +1999,7 @@ fn uri_on_disk(uri: &str, package_config: &PackageConfig) -> Option<String> {
     match crate::file_name::on_disk(&path) {
         std::borrow::Cow::Borrowed(_) => None,
         std::borrow::Cow::Owned(listed) if uri.starts_with("package:") => {
-            Some(canonical_file_uri(&listed, package_config))
+            Some(named_file_uri(uri, &listed, package_config))
         }
         std::borrow::Cow::Owned(listed) => Some(file_uri(&listed, package_config)),
     }
@@ -2046,6 +2085,32 @@ pub(crate) fn canonical_file_uri(canonical: &Path, package_config: &PackageConfi
         return format!("package:{name}/{rel_str}");
     }
     plain_file_uri(&canonical)
+}
+
+/// [`canonical_file_uri`] of the file at the address `uri`, which stays in the package that
+/// `uri` names, also when the folder is in the public directory of another one.
+fn named_file_uri(uri: &str, file: &Path, package_config: &PackageConfig) -> String {
+    let name = uri
+        .strip_prefix("package:")
+        .and_then(|p| p.split('/').next());
+    name.and_then(|name| package_config.address_in(name, file))
+        .unwrap_or_else(|| canonical_file_uri(file, package_config))
+}
+
+/// [`canonical_file_uri`] of a program. A compilation has the package of the text of its
+/// path, unless `build_runner` generated the file.
+fn entry_uri(canonical: &Path, package_config: &PackageConfig) -> String {
+    let generated = package_config.generated_root.as_ref();
+    let generated = generated.is_some_and(|root| canonical.starts_with(root));
+    if generated || !package_config.libraries_by_uri {
+        return canonical_file_uri(canonical, package_config);
+    }
+    match package_config.entry_address(canonical) {
+        Ok(address) => address,
+        Err(true) => plain_file_uri(canonical),
+        // The program and the packages are behind different links.
+        Err(false) => canonical_file_uri(canonical, package_config),
+    }
 }
 
 /// `file:///…`, whatever package the file is in.
@@ -2163,7 +2228,7 @@ fn package_target(
     if uri.contains('%')
         && let Ok(file) = package_config.resolve_package_uri(&uri)
     {
-        return Ok((canonical_file_uri(&file, package_config), Some(file)));
+        return Ok((named_file_uri(&uri, &file, package_config), Some(file)));
     }
     Ok((uri, None))
 }

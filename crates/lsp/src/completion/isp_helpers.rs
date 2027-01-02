@@ -808,7 +808,7 @@ impl<'a, 'c> Isp<'a, 'c> {
             return;
         };
         let Some(config) = dartforge_elements::config::PackageConfig::discover(&file)
-            .and_then(|c| dartforge_elements::config::PackageConfig::load(&c).ok())
+            .and_then(|c| dartforge_elements::config::PackageConfig::load_valid(&c).ok())
         else {
             return;
         };

@@ -457,7 +457,7 @@ fn package_locations(root: &Path) -> Vec<PackageLocation> {
     let Ok(text) = std::fs::read_to_string(&file) else {
         return Vec::new();
     };
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+    let Ok(json) = dartforge_elements::config::package_config_json(&text) else {
         return Vec::new();
     };
     let Some(list) = json.get("packages").and_then(|v| v.as_array()) else {
@@ -466,18 +466,9 @@ fn package_locations(root: &Path) -> Vec<PackageLocation> {
     let Some(base) = file.parent() else {
         return Vec::new();
     };
-    let resolve = |u: &str, relative_to: &Path| -> Option<PathBuf> {
-        if let Ok(x) = Url::parse(u) {
-            return x.to_file_path().ok();
-        }
-        // Both rootUri and packageUri are URI references: resolve dot
-        // segments and percent escapes before using the result as a path.
-        Url::from_directory_path(relative_to)
-            .ok()?
-            .join(u)
-            .ok()?
-            .to_file_path()
-            .ok()
+    let resolve = |text: &str, base: &Path| {
+        let folder = dartforge_elements::config::package_folder(base, text)?;
+        folder.to_file_path().ok()
     };
     let mut output = Vec::new();
     for p in list {
@@ -490,10 +481,7 @@ fn package_locations(root: &Path) -> Vec<PackageLocation> {
         let Some(package_root) = resolve(root_uri, base) else {
             continue;
         };
-        let package_uri = p
-            .get("packageUri")
-            .and_then(|v| v.as_str())
-            .unwrap_or("lib/");
+        let package_uri = p.get("packageUri").and_then(|v| v.as_str()).unwrap_or("");
         if let Some(lib) = resolve(package_uri, &package_root)
             && let Ok(root_uri) = Url::from_directory_path(&package_root)
         {

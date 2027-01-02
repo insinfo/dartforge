@@ -92,7 +92,7 @@ pub fn build_stage(input: &Path, packages: Option<&Path>) -> Result<BuildSupport
     let project = packages
         .map(Path::to_path_buf)
         .or_else(|| PackageConfig::discover(input))
-        .and_then(|path| Some((PackageConfig::load(&path).ok()?, path)))
+        .and_then(|path| Some((PackageConfig::load_valid(&path).ok()?, path)))
         .filter(|(cfg, _)| dartforge_build::detect(cfg))
         .and_then(|(cfg, path)| Some((dartforge_build::package_root(input)?, cfg, path)));
     let Some((root, cfg, path)) = project else {

@@ -166,7 +166,7 @@ impl AnalysisOptions {
             return AnalysisOptions::default();
         }
         let config = dartforge_elements::config::PackageConfig::discover(file)
-            .and_then(|p| dartforge_elements::config::PackageConfig::load(&p).ok());
+            .and_then(|p| dartforge_elements::config::PackageConfig::load_valid(&p).ok());
         let packages = |uri: &str| {
             config
                 .as_ref()

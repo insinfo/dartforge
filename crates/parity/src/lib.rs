@@ -249,7 +249,7 @@ pub fn options_diagnostics(root: &Path, sdk: Option<SdkVersion>) -> Vec<json::Di
         return Vec::new();
     };
     let config = dartforge_elements::config::PackageConfig::discover(&file)
-        .and_then(|p| dartforge_elements::config::PackageConfig::load(&p).ok());
+        .and_then(|p| dartforge_elements::config::PackageConfig::load_valid(&p).ok());
     let resolver = |from: &Path, uri: &str| -> Option<PathBuf> {
         if uri.starts_with("package:") {
             config

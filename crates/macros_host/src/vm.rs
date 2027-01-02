@@ -98,18 +98,17 @@ pub fn package_config(project: Option<&Path>, api: &Path) -> Result<Value, Strin
     let mut cfg: Value = match project {
         Some(p) => {
             let text = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
-            let mut v: Value =
-                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+            let mut v = dartforge_elements::config::package_config_json(&text)
+                .map_err(|e| format!("{}: {e}", p.display()))?;
             // The project's relative URIs become absolute: the new file lives
             // in another directory.
             let base = p.parent().unwrap_or(Path::new("."));
             if let Some(ps) = v.get_mut("packages").and_then(Value::as_array_mut) {
                 for pk in ps.iter_mut() {
                     if let Some(r) = pk.get("rootUri").and_then(Value::as_str)
-                        && !r.contains(':')
+                        && let Some(abs) = dartforge_elements::config::package_folder(base, r)
                     {
-                        let abs = base.join(r);
-                        pk["rootUri"] = json!(file_uri(&abs, true));
+                        pk["rootUri"] = json!(abs.to_string());
                     }
                 }
             }

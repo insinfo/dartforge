@@ -831,7 +831,7 @@ pub fn run(
                 .find(|d| d.join(".dart_tool").join("package_config.json").is_file())
                 .map(|d| d.join(".dart_tool").join("package_config.json"))
         });
-        let packages = config.and_then(|c| dartforge_elements::PackageConfig::load(&c).ok());
+        let packages = config.and_then(|c| dartforge_elements::PackageConfig::load_valid(&c).ok());
         for d in &u.unit.directives {
             let configurations = match &d.kind {
                 DirectiveKind::Import { configurations, .. }

@@ -382,7 +382,9 @@ final class Isolate {
     if (text == null) return null;
     final fileArg = Uri.file(pathArg);
     final map = <String, Uri>{};
-    final json = jsonDecode(text);
+    // The VM's decoder drops a byte order mark.
+    final marked = text.startsWith(String.fromCharCode(0xFEFF));
+    final json = jsonDecode(marked ? text.substring(1) : text);
     if (json is Map && json["packages"] is List) {
       for (final p in json["packages"] as List) {
         if (p is! Map) continue;
@@ -392,7 +394,7 @@ final class Isolate {
         var rootUri = fileArg.resolve(root.endsWith("/") ? root : "$root/");
         final lib = p["packageUri"];
         map[name] = lib is String
-            ? rootUri.resolve(lib.endsWith("/") ? lib : "$lib/")
+            ? rootUri.resolve(lib.isEmpty || lib.endsWith("/") ? lib : "$lib/")
             : rootUri;
       }
     }

@@ -1250,7 +1250,7 @@ pub(crate) fn owning_library(
             _ => None,
         })?;
     let packages = dartforge_elements::PackageConfig::discover(path)
-        .and_then(|config| dartforge_elements::PackageConfig::load(&config).ok());
+        .and_then(|config| dartforge_elements::PackageConfig::load_valid(&config).ok());
     if let Some(uri) = uri {
         return analyzed_address(&uri, path, packages.as_ref()).path();
     }

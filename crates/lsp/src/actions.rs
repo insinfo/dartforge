@@ -584,7 +584,7 @@ pub(crate) fn import(
     let resolver = crate::known_libraries::Resolver {
         sdk,
         packages: dartforge_elements::config::PackageConfig::discover(&file)
-            .and_then(|c| dartforge_elements::config::PackageConfig::load(&c).ok()),
+            .and_then(|c| dartforge_elements::config::PackageConfig::load_valid(&c).ok()),
     };
     let candidates = crate::known_libraries::candidates(&file, sdk, known, documents);
     let library_uri = p.library(lib).uri.clone();
@@ -1367,7 +1367,7 @@ fn create_file(project: &Project, unit: UnitId, _uri: &str, d: &Diagnostic) -> O
     let current = u.path.clone()?;
     // `referencedSource`.
     let packages = dartforge_elements::PackageConfig::discover(&current)
-        .and_then(|c| dartforge_elements::PackageConfig::load(&c).ok());
+        .and_then(|c| dartforge_elements::PackageConfig::load_valid(&c).ok());
     let target =
         dartforge_elements::address::analyzed_address(&text, &current, packages.as_ref()).path()?;
     let name = target.file_name()?.to_string_lossy().into_owned();
