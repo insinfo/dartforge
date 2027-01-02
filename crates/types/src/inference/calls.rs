@@ -2180,14 +2180,49 @@ pub(crate) fn the_call(
             Some(ex) if ex.len() == data.type_params.len() => Some(ex.clone()),
             _ => None,
         };
-        let ctx_arg = match &ext_args {
-            Some(ex) => {
-                let map = inf.map(&data.type_params, ex);
-                inf.subst(data.on, &map)
-            }
-            None => u,
+        // The argument has the extended type as its context, with each type argument
+        // that is not written unknown (`computeExplicitExtensionReceiverContextType`,
+        // 3.14.5 `inference_visitor_base.dart:1027`, and
+        // `computeOverrideReceiverContextType` of the analyzer).
+        let known = match (&ext_args, &explicit) {
+            (Some(ex), _) => ex.clone(),
+            (None, Some(_)) => vec![inf.core.dynamic_; data.type_params.len()],
+            (None, None) => vec![u; data.type_params.len()],
         };
+        let map = inf.map(&data.type_params, &known);
+        let ctx_arg = inf.subst(data.on, &map);
         let t = infer(inf, cx, args.args[0].value, ctx_arg);
+        // An override that is the target of `?.`/`?[`/`?..` (`isNullAware`): the type
+        // arguments come from the non-nullable type of the argument, and that type is
+        // the checked one.
+        let null_aware = match inf.parent_of(cx.unit, e) {
+            dartforge_frontend::parents::Parent::Expr(parent) => {
+                match &inf.program.unit(cx.unit).ast.expr(parent).kind {
+                    ExprKind::Property {
+                        target: tgt,
+                        null_aware: true,
+                        ..
+                    }
+                    | ExprKind::Index {
+                        target: tgt,
+                        null_aware: true,
+                        ..
+                    }
+                    | ExprKind::Cascade {
+                        target: tgt,
+                        null_aware: true,
+                        ..
+                    } => *tgt == e,
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        let receiver = if null_aware {
+            inf.non_null_promotion(t)
+        } else {
+            t
+        };
         let explicit_ok = ext_args.is_some();
         if let Some(ex) = &ext_args {
             let ex = ex.clone();
@@ -2232,7 +2267,7 @@ pub(crate) fn the_call(
                 gi.with_origin(crate::constraints::Origin::Argument {
                     parameter: "extendedType".to_string(),
                     declared: on_new,
-                    argument: t,
+                    argument: receiver,
                     prefix: None,
                 });
                 let use_bounds = inf
@@ -2247,7 +2282,7 @@ pub(crate) fn the_call(
                     .has(dartforge_frontend::Feature::GenericMetadata);
                 let (interner, program) = (inf.interner, inf.program);
                 let mut env = inf.env();
-                gi.constrain_argument(t, on_new, &mut env);
+                gi.constrain_argument(receiver, on_new, &mut env);
                 if use_bounds {
                     gi.restrict_by_bounds(&mut env);
                 }
@@ -2268,31 +2303,6 @@ pub(crate) fn the_call(
                 finals
             }
         };
-        // An override that is the target of `?.`/`?[`/`?..` (`isNullAware`):
-        // the checked argument type is the non-nullable one.
-        let null_aware = match inf.parent_of(cx.unit, e) {
-            dartforge_frontend::parents::Parent::Expr(parent) => {
-                match &inf.program.unit(cx.unit).ast.expr(parent).kind {
-                    ExprKind::Property {
-                        target: tgt,
-                        null_aware: true,
-                        ..
-                    }
-                    | ExprKind::Index {
-                        target: tgt,
-                        null_aware: true,
-                        ..
-                    }
-                    | ExprKind::Cascade {
-                        target: tgt,
-                        null_aware: true,
-                        ..
-                    } => *tgt == e,
-                    _ => false,
-                }
-            }
-            _ => false,
-        };
         // `EXTENSION_OVERRIDE_ARGUMENT_NOT_ASSIGNABLE` at the argument
         // (an611:src/dart/resolver/extension_member_resolver.dart:227-243);
         // `void` is `USE_OF_VOID_RESULT`. Only without type parameters or with
@@ -2312,18 +2322,13 @@ pub(crate) fn the_call(
             } else {
                 let map = inf.map(&data.type_params, &ext_args);
                 let on = inf.subst(data.on, &map);
-                let t = if null_aware {
-                    inf.non_null_promotion(t)
-                } else {
-                    t
-                };
-                if !inf.assignable(t, on) {
+                if !inf.assignable(receiver, on) {
                     let sp = inf.span_expr(cx.unit, arg);
                     let since = inf.diagnostics.len();
                     inf.warning_with_args(
                         dartforge_diagnostics::codes::compile_time_error::EXTENSION_OVERRIDE_ARGUMENT_NOT_ASSIGNABLE,
                         sp,
-                        &[crate::display::Arg::Type_(t), crate::display::Arg::Type_(on)],
+                        &[crate::display::Arg::Type_(receiver), crate::display::Arg::Type_(on)],
                     );
                     inf.attach_non_promotion(since, cx, Some(arg), sp);
                 }

@@ -187,6 +187,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP214 | dartdevc | programa válido lança | chamar um campo ou *getter* cujo tipo é um parâmetro de tipo com uma classe que tem `call` no limite: `greeter()`, com `G extends Greeter`, vira uma chamada de função do JavaScript sobre o objeto, e dá `TypeError` | continua no 3.14.5 | não buscado |
 | UP215 | dartdevc | programa válido termina com erro | lançar, ou receber num `await`, um objeto do JavaScript que não aceita propriedade nova (`Object.freeze`, `Object.seal`, um `Proxy`): o `catch` recebe outro erro, e depois do `await` a função não continua | continua no 3.14.5 | não buscado |
 | UP217 | dartdevc | resultado errado sem aviso | um `LinkedHashSet` ou `LinkedHashMap` com `equals` e `hashCode` próprios junta `-0.0` e `0.0` mesmo quando a igualdade os separa, e guarda `0.0` quando ela os junta | continua no 3.14.5 | talvez relacionada: [#65054](https://github.com/dart-lang/sdk/issues/65054), aberta |
+| UP231 | Compilador comum (CFE) | resultado errado sem aviso | em `E(x)?.m`, `E(x).m = v` e `E(x).m += v`, com `E` uma extensão, `x` é inferido sem o tipo estendido como contexto: `E(cast(null))?.d` escreve `null` em vez de lançar `TypeError` | corrigido no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -3801,3 +3802,28 @@ void main() {
   a causa na [#53864](https://github.com/dart-lang/sdk/issues/53864), fechada
   sem conserto. Por isso os testes oficiais `tests/lib/html/fileapi_*` ficam de
   fora no dartdevc (`lib_dartdevc.status`).
+
+### UP231
+
+**CFE: the argument of an explicit extension application has no context before `?.` and in a write**
+
+```dart
+X cast<X>(Object? o) {
+  print(X);
+  return o as X;
+}
+
+extension E on int {
+  int get half => this ~/ 2;
+}
+
+void main() {
+  E(cast(4)).half;
+  E(cast(4))?.half;
+}
+```
+
+- **Expected:** `int` in both lines: `E(x)` is resolved as a call of a constructor with a parameter of the type `int` (language specification, "Extension Methods"). `dart run` and `dart compile js` of 3.14.5 print it, and `dart analyze` of 3.6.2 and 3.14.5 infers it.
+- **Actual:** `dart run` and `dart compile js` of 3.6.2 print `int` and `dynamic`.
+- **Notes:** the same with `?[i]`, with the writes `E(x).w = v`, `E(x)[i] = v`, `E(x).w += v` and `E(x).w++`, null-aware or not, and when the extension has written type arguments. So 3.6.2 accepts `E(same(q))?.half` with an `int? q` and `T same<T>(T v)`, which `dart analyze` 3.6.2 refuses.
+- *Origem:* FE130, 02/01/2027.

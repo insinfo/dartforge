@@ -84,3 +84,11 @@ void main() { for (const k = 1, l = k + 1; ;) { print(switch (2) { l => "l", _ =
 extension E<T> on T { (T, T) get call => (this, this); } void main() { 1(); }
 === refused 1
 extension E<T> on List<T> { List<List<T>> get call => [this]; } void main() { [1](); }
+=== refused 1
+// The context of a function without types is `_ Function(_)`, and its parameter is an `Object?`.
+extension E<T> on T Function(T) { T ap(T v) => this(v); } void main() { E((x) => x + 1).ap(1); }
+=== refused 1
+// The context of the argument is `int` before `?.` too: `dart analyze` and the CFE of 3.14.5; that of 3.6.2 gives none there (UP231).
+T same<T>(T v) => v;
+extension E on int { int get d => this; }
+void main() { final int? q = [1, null].first; E(same(q))?.d; }
