@@ -503,6 +503,7 @@ fn register_program_classes(ctx: &Context, module: &mut Module) {
             .iter()
             .chain(class.mixin_classes.iter())
             .chain(class.interface_classes.iter())
+            .chain(class.on_classes.iter())
             .all(|&parent| ctx.class_id_of(parent).is_some())
         {
             module.pruning_class_ids.insert(class_id);
@@ -526,7 +527,9 @@ fn register_program_classes(ctx: &Context, module: &mut Module) {
                 module.subtyping_edges.push((class_id, m));
             }
         }
-        for iface in &class.interface_classes {
+        // The `on` types of a mixin are superinterfaces of it, and a class may
+        // implement the mixin without extending them.
+        for iface in class.interface_classes.iter().chain(&class.on_classes) {
             if let Some(i) = ctx.class_id_of(*iface) {
                 module.subtyping_edges.push((class_id, i));
             }
