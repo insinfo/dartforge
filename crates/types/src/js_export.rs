@@ -265,7 +265,7 @@ impl Annotations {
 
     /// The name in JavaScript of the member `id` of the class `class`, when some
     /// annotation exports it.
-    fn name(
+    pub fn name(
         &self,
         program: &Program,
         interner: &Interner,

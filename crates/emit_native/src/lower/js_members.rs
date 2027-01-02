@@ -16,7 +16,8 @@ use crate::hir::*;
 use crate::js_interop::Kind;
 use dartforge_diagnostics::Span;
 use dartforge_elements::model::{
-    ClassId, ClassKind, Element, FunctionElement, FunctionKind, FunctionRef, LibraryId, VariableRef,
+    ClassId, ClassKind, Element, FunctionElement, FunctionElementId, FunctionKind, FunctionRef,
+    LibraryId, VariableRef,
 };
 use dartforge_frontend::ast;
 use dartforge_intern::SymbolId;
@@ -851,35 +852,6 @@ pub(crate) fn create_js_interop_wrapper(ctx: &Context, fid: usize) -> bool {
         )
 }
 
-/// `@JSExport(…)` among `metadata`: `Some("")` without a name.
-fn js_export_annotation(
-    ctx: &Context,
-    unit: dartforge_elements::model::UnitId,
-    metadata: &[ast::Annotation],
-) -> Option<String> {
-    metadata.iter().find_map(|a| {
-        let Some(Element::Class(c)) = annotation_element(ctx, unit, a) else {
-            return None;
-        };
-        let class = &ctx.program.classes[c.0 as usize];
-        if ctx.symbol_name(class.name) != "JSExport" || !interop_library(ctx, class.library) {
-            return None;
-        }
-        let name = a
-            .arguments
-            .as_ref()
-            .and_then(|args| args.args.first())
-            .and_then(
-                |arg| match &ctx.program.unit(unit).ast.expr(arg.value).kind {
-                    ast::ExprKind::String(s) => s.constant_value().map(|v| v.to_string_lossy()),
-                    _ => None,
-                },
-            )
-            .unwrap_or_default();
-        Some(name)
-    })
-}
-
 /// What an export of a Dart object makes a property of the JavaScript object.
 #[derive(Clone, Debug)]
 pub(crate) enum ExportMember {
@@ -897,7 +869,9 @@ pub(crate) enum ExportMember {
 /// The exports of a class (dart2wasm's `ExportChecker`): its exportable
 /// members and those of its superclasses (an override replaces the inherited
 /// member), each with `@JSExport` or in a class with `@JSExport`, by export
-/// name (`@JSExport('name')` or the Dart name), in declaration order.
+/// name (`@JSExport('name')` or the Dart name), in declaration order. What an
+/// annotation says is the same as for the JavaScript targets
+/// (`dartforge_types::js_export::Annotations`).
 pub(crate) fn exports_of(ctx: &Context, c: ClassId) -> Vec<(String, ExportMember)> {
     let mut chain = Vec::new();
     let mut current = Some(c);
@@ -925,10 +899,18 @@ pub(crate) fn exports_of(ctx: &Context, c: ClassId) -> Vec<(String, ExportMember
         Some(m) => m.1 = entry,
         None => members.push((key, entry)),
     };
+    let annotations = ctx.js_exports.get_or_init(|| {
+        dartforge_types::js_export::Annotations::read(
+            ctx.program,
+            ctx.interner,
+            ctx.table,
+            ctx.outline,
+            ctx.bodies,
+        )
+    });
     for k in chain {
         let class = &ctx.program.classes[k.0 as usize];
-        let class_exported = class_metadata(ctx, k)
-            .is_some_and(|(u, meta)| js_export_annotation(ctx, u, meta).is_some());
+        let export_name = |f| annotations.name(ctx.program, ctx.interner, k, f);
         for (i, f) in ctx.program.functions.iter().enumerate() {
             if f.class != Some(k) || f.static_ || f.abstract_ || f.external || f.factory {
                 continue;
@@ -947,13 +929,8 @@ pub(crate) fn exports_of(ctx: &Context, c: ClassId) -> Vec<(String, ExportMember
             if !exportable {
                 continue;
             }
-            let own =
-                function_metadata(ctx, f).and_then(|(u, meta)| js_export_annotation(ctx, u, meta));
             let name = ctx.symbol_name(f.name).trim_end_matches('=').to_string();
-            let entry = (own.is_some() || class_exported).then(|| {
-                let export = own
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| name.clone());
+            let entry = export_name(FunctionElementId(i as u32)).map(|export| {
                 let slot = match f.kind {
                     FunctionKind::Function => Slot::Method(i),
                     FunctionKind::Getter => Slot::Getter(
@@ -986,21 +963,9 @@ pub(crate) fn exports_of(ctx: &Context, c: ClassId) -> Vec<(String, ExportMember
             if var.static_ || var.external || class.representation == Some(v) {
                 continue;
             }
-            let own = match var.node {
-                VariableRef::Field { unit, member, .. } => js_export_annotation(
-                    ctx,
-                    unit,
-                    &ctx.program.unit(unit).ast.member(member).metadata,
-                ),
-                _ => None,
-            };
             let name = ctx.symbol_name(var.name).to_string();
             let ty = super::members::variable_type(ctx, v);
-            let export = (own.is_some() || class_exported).then(|| {
-                own.clone()
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| name.clone())
-            });
+            let export = var.getter.and_then(export_name);
             put(
                 name.clone(),
                 export
