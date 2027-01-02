@@ -1671,7 +1671,7 @@ fn library_outside_batch(
 }
 
 /// Generated-file suffixes (`file_paths.isGenerated`, analyzer 6.11.0).
-fn is_generated(path: &str) -> bool {
+pub(crate) fn is_generated(path: &str) -> bool {
     [
         ".g.dart",
         ".pb.dart",

@@ -547,3 +547,8 @@ invalid_annotation_from_deferred_library
 # programs of `crates/parity/tests/js_interop_annotation.rs` (FE84). It is not
 # reported with an SDK before 3.14.
 js_interop_extension_constructor_js_annotation_has_no_effect
+
+# The reports of the `IgnoreValidator` (FE150): equal to `dart analyze` of 3.6.2 and of
+# 3.14.5 in every program of `crates/cli/tests/ignore_comments.rs`.
+duplicate_ignore
+unignorable_ignore

@@ -71,7 +71,7 @@ pub fn json_diagnostics(
         let options = own.unwrap_or(options);
         let lines = json::LineIndex::new(&a.text);
         let path = p.to_string_lossy();
-        for (d, syntax) in publishable(a, options, only_published) {
+        for (d, syntax) in publishable(a, p, options, only_published) {
             out.push(json::to_json(&path, &lines, &d, syntax));
         }
         // The lint rules enabled in `linter: rules:` (INFRA §8), over the
@@ -79,7 +79,7 @@ pub fn json_diagnostics(
         // `errors:` (which silences the rule or changes its severity).
         if options.rules.values().any(|enabled| *enabled) {
             let enabled = |rule: &str| options.rules.get(rule).copied().unwrap_or(false);
-            let ignored = filters::IgnoreComments::from_text(&a.text);
+            let ignored = filters::IgnoreComments::of(&a.text, options);
             // The reports over the program's tree, with semantics; without it
             // (a file outside the program), over the text's tree.
             let mut reports = match &a.lint_reports {
@@ -363,17 +363,18 @@ pub fn pubspec_diagnostics(root: &Path, options: &filters::AnalysisOptions) -> V
     out
 }
 
-/// The diagnostics of a file that reach the user, with the syntax flag: the
+/// The diagnostics of the file `path` that reach the user, with the syntax flag: the
 /// publication rule (with `only_published`), the `analysis_options.yaml`
 /// (`options`) and the text's `// ignore:` comments. It is the filter shared by
 /// `dartforge analyze` and the LSP.
 pub fn publishable(
     a: &analysis::FileAnalysis,
+    path: &Path,
     options: &filters::AnalysisOptions,
     only_published: bool,
 ) -> Vec<(dartforge_diagnostics::Diagnostic, bool)> {
     let lines = json::LineIndex::new(&a.text);
-    let ignored = filters::IgnoreComments::from_text(&a.text);
+    let ignored = filters::IgnoreComments::of(&a.text, options);
     let mut out = Vec::new();
     for (i, d) in a.diags.iter().enumerate() {
         let syntax = i < a.syntactic_count;
@@ -403,10 +404,16 @@ pub fn publishable(
         }
         out.push((d, syntax));
     }
-    // `IgnoreValidator` (the unit's last phase): the names repeated in the
-    // `ignore` comments.
-    for d in ignored.duplicates() {
+    // `IgnoreValidator` (the unit's last phase): the repeated elements of the
+    // `ignore` comments and the names that none silences. The comments silence these
+    // reports too.
+    let generated = analysis::is_generated(&path.to_string_lossy());
+    for d in ignored.reports(options, generated) {
         if only_published && !is_published(&d, false) {
+            continue;
+        }
+        let line = lines.position(d.span.start).line;
+        if options.is_ignorable(&d) && ignored.ignores(&d, line) {
             continue;
         }
         if let Some(d) = options.process(d) {

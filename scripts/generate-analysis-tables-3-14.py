@@ -2,7 +2,7 @@
 """Writes crates/analysis/src/non_dart/table_3_14_g.rs from the sources of SDK 3.14.5.
 
 What the validation of `analysis_options.yaml` needs to know of that version: the
-names of the diagnostic codes, the lint rules, and the codes of the two reports whose
+names and severities of the diagnostic codes, the lint rules, and the codes of the two reports whose
 text changed since 3.6.2.
 
     generate-analysis-tables-3-14.py <directory of the SDK sources>
@@ -77,6 +77,12 @@ def main():
     values = re.findall(r"(?m)^  diag\.(\w+),$", read(os.path.join(diagnostic, "diagnostic_code_values.g.dart")))
     field = lambda c, f: re.search(r"\b%s:\s*((?:(?:\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*')\s*)+),"% f, constants[c])
     names = sorted({text(field(c, "name")[1]).upper() for c in values})
+    severity = {"STATIC_WARNING": "Warning", "HINT": "Info", "TODO": "Info"}
+    severities = {}
+    for c in values:
+        kind = re.search(r"\btype: DiagnosticType\.(\w+)", constants[c])[1]
+        severities.setdefault(text(field(c, "name")[1]).lower(), set()).add(severity.get(kind, "Error"))
+    other = sorted((n, s) for n, of_name in severities.items() if of_name != {"Error"} for s in of_name)
     lints = rules(os.path.join(sdk, "pkg", "linter", "lib", "src"), os.path.join(sdk, "pkg", "analyzer", "lib"))
     assert len(set(r[0] for r in lints)) == len(lints) and all(r[0] == r[0].lower() for r in lints)
     out = [
@@ -86,6 +92,10 @@ def main():
         "use dartforge_diagnostics::{ErrorType, Severity};", "",
         "/// The name (upper case) of each code of `diagnosticCodeValues` (%d constants), sorted." % len(values),
         "pub static CODE_NAMES: [&str; %d] = [" % len(names), *(f"    {quoted(n)}," for n in names), "];", "",
+        "/// The names, in lower case, with a code whose severity is not `ERROR`, each with the",
+        "/// severity of its codes, sorted.",
+        "pub static NOT_ERRORS: [(&str, Severity); %d] = [" % len(other),
+        *(f"    ({quoted(n)}, Severity::{s})," for n, s in other), "];", "",
         "/// The rules that `registerLintRules()` registers, sorted by name.",
         "pub static RULES: [Rule; %d] = [" % len(lints),
     ]

@@ -3070,13 +3070,13 @@ fn analyze_package(
         // (all, or the requested kinds; always when the severity was promoted above
         // INFO by `analysis_options.yaml`), each at the position where the analyzer
         // reported it.
-        let published: Vec<Diagnostic> = dartforge_parity::publishable(file, &options, true)
+        let published: Vec<Diagnostic> = dartforge_parity::publishable(file, path, &options, true)
             .into_iter()
             .filter(|(_, syntax)| !syntax)
             .map(|(d, _)| d)
             .collect();
         let mut semantic: Vec<Diagnostic> = Vec::new();
-        for (d, syntax) in dartforge_parity::publishable(file, &options, false) {
+        for (d, syntax) in dartforge_parity::publishable(file, path, &options, false) {
             if syntax {
                 continue;
             }

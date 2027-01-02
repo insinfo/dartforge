@@ -13,7 +13,8 @@
 //! `include:`s merged (docs/ANALYZER-ESPECIFICACAO-INFRA.md, III.2.4;
 //! rewritten on 2026-10-04 without compiling or running).
 
-use dartforge_diagnostics::{Diagnostic, Severity};
+use dartforge_analysis::non_dart::table_3_14_g::{CODE_NAMES, NOT_ERRORS};
+use dartforge_diagnostics::{Code, CodeInfo, Diagnostic, Severity, Span, codes};
 use dartforge_elements::sdk::SdkVersion;
 use dartforge_frontend::LanguageVersion;
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,9 +37,12 @@ pub struct AnalysisOptions {
     pub exclude: Vec<String>,
     /// `analyzer: errors:` — code → `None` (ignore) or the new severity.
     pub errors: BTreeMap<String, Option<Severity>>,
-    /// `analyzer: cannot-ignore:` — codes (lower case) and severities
-    /// (`error`, `warning`, `info`) that an `// ignore:` does not silence.
+    /// `analyzer: cannot-ignore:` — the codes, in lower case, that an
+    /// `// ignore:` does not silence. Since 3.14 also those of the severities.
     pub unignorable: BTreeSet<String>,
+    /// The severities of `cannot-ignore:` (`error`, `warning` and `info`, in this
+    /// case) before 3.14, where the severity of a code comes from all the files.
+    pub unignorable_severities: Vec<Severity>,
     /// `analyzer: language: strict-casts`.
     pub strict_casts: bool,
     /// `analyzer: language: strict-inference`.
@@ -162,13 +166,20 @@ fn error_severity(value: &Yaml) -> Option<Option<Severity>> {
         Yaml::Boolean(b) => b.to_string(),
         _ => return None,
     };
-    Some(match action.as_str() {
-        "ignore" | "false" => None,
+    match action.as_str() {
+        "ignore" | "false" => Some(None),
+        name => severity_named(name).map(Some),
+    }
+}
+
+/// `severityMap` (`error_processor.dart`).
+fn severity_named(name: &str) -> Option<Severity> {
+    match name {
         "info" => Some(Severity::Info),
         "warning" => Some(Severity::Warning),
         "error" => Some(Severity::Error),
-        _ => return None,
-    })
+        _ => None,
+    }
 }
 
 /// The codes of `analyzer: errors:` in lower case, so that [`merge`] finds the
@@ -329,7 +340,13 @@ impl AnalysisOptions {
             }
         }
         for n in strings(&analyzer["cannot-ignore"]) {
-            self.unignorable.insert(n.to_lowercase());
+            match severity_named(n) {
+                None => {
+                    self.unignorable.insert(n.to_lowercase());
+                }
+                Some(severity) if since_3_14 => self.add_codes_of(severity),
+                Some(severity) => self.unignorable_severities.push(severity),
+            }
         }
         let language = &analyzer["language"];
         let set = |option: &mut bool, key: &str| {
@@ -355,6 +372,28 @@ impl AnalysisOptions {
             self.chrome_os_manifest_checks = on;
         }
         self.apply_rules(&map["linter"]);
+    }
+
+    /// Adds to [`Self::unignorable`] the codes whose severity is `severity`
+    /// (`_applyCannotIgnore`, 3.14): that of `errors:`, in this file or in one that
+    /// it includes, or the default one. A file that includes this one and changes the
+    /// severity of a code comes later and changes nothing here. The lint rules are not
+    /// among the codes.
+    fn add_codes_of(&mut self, severity: Severity) {
+        for name in CODE_NAMES.iter().map(|name| name.to_lowercase()) {
+            let start = NOT_ERRORS.partition_point(|(other, _)| *other < name.as_str());
+            let mut own = NOT_ERRORS[start..]
+                .iter()
+                .take_while(|(other, _)| *other == name);
+            let has = match self.errors.get(&name) {
+                Some(given) => *given == Some(severity),
+                None if own.clone().next().is_none() => severity == Severity::Error,
+                None => own.any(|(_, of_code)| *of_code == severity),
+            };
+            if has {
+                self.unignorable.insert(name);
+            }
+        }
     }
 
     /// The lint rules of a `linter:` section (`lint/config.dart`): a list of
@@ -447,7 +486,7 @@ impl AnalysisOptions {
     /// `cannot-ignore`, or its severity (the one from `errors:`, if changed
     /// there; otherwise the default) is (`AnalysisOptionsImpl.unignorableNames`).
     pub fn is_ignorable(&self, d: &Diagnostic) -> bool {
-        if self.unignorable.is_empty() {
+        if self.unignorable.is_empty() && self.unignorable_severities.is_empty() {
             return true;
         }
         let Some(c) = d.code else { return true };
@@ -455,31 +494,34 @@ impl AnalysisOptions {
         if self.unignorable.contains(info.name) {
             return false;
         }
-        let name_of = |s: Severity| match s {
-            Severity::Error => "error",
-            Severity::Warning => "warning",
-            Severity::Info => "info",
-        };
-        // `applyUnignorables` (docs/ANALYZER-ESPECIFICACAO-INFRA.md §4.3,
-        // fact c): the code is added through the severity `errors:` gave it
-        // and also through the default one (the second `if` runs whenever the
-        // first did not `continue`): an error downgraded to `warning` stays
-        // unignorable with `cannot-ignore: [error]`.
-        if let Some(Some(s)) = self.errors.get(info.name)
-            && self.unignorable.contains(name_of(*s))
-        {
-            return false;
-        }
-        !self.unignorable.contains(name_of(info.severity))
+        !self.has_unignorable_severity(info)
+    }
+
+    /// `applyUnignorables` (docs/ANALYZER-ESPECIFICACAO-INFRA.md §4.3,
+    /// fact c): the code is added through the severity `errors:` gave it
+    /// and also through the default one (the second `if` runs whenever the
+    /// first did not `continue`): an error downgraded to `warning` stays
+    /// unignorable with `cannot-ignore: [error]`.
+    fn has_unignorable_severity(&self, code: &CodeInfo) -> bool {
+        let given = self.errors.get(code.name).copied().flatten();
+        let listed = |s: Severity| self.unignorable_severities.contains(&s);
+        given.is_some_and(listed) || listed(code.severity)
     }
 
     /// Can the lint `name` (with unique name `unique`) be silenced by
     /// `// ignore:`? Lints only enter `cannot-ignore` by name, never by
     /// severity (§4.3, fact d), and the comparison ignores case
-    /// (`code.name.toUpperCase()`).
+    /// (`code.name.toUpperCase()`). The name may be there by the severity of a code
+    /// that has it too (`unnecessary_final`).
     pub fn lint_ignorable(&self, name: &str, unique: &str) -> bool {
-        !(self.unignorable.contains(&name.to_lowercase())
-            || self.unignorable.contains(&unique.to_lowercase()))
+        let name = name.to_lowercase();
+        let of_code = || {
+            !self.unignorable_severities.is_empty()
+                && Code::by_name(&name).is_some_and(|c| self.has_unignorable_severity(c.info()))
+        };
+        !(self.unignorable.contains(&name)
+            || self.unignorable.contains(&unique.to_lowercase())
+            || of_code())
     }
 
     /// Is `rel` (relative to the root, with `/`) outside the analysis? It
@@ -613,10 +655,38 @@ pub fn glob(pattern: &str, text: &str) -> bool {
 /// An element of the list of an `ignore` comment (`IgnoredElement`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Ignored {
-    /// A diagnostic name, in lower case, and its offset in the source.
-    Name { name: String, offset: usize },
-    /// `type=…`, in lower case.
-    Type { kind: String },
+    /// A diagnostic name, in lower case, and the offset of the element in the
+    /// source. `of_plugin`: written `plugin/name` (3.14), it is of a diagnostic of a
+    /// plugin, and only the `IgnoreValidator` looks at it.
+    Name {
+        name: String,
+        offset: usize,
+        of_plugin: bool,
+    },
+    /// `type=…`, in lower case, and the range of the element.
+    Type { kind: String, span: Span },
+}
+
+impl Ignored {
+    /// What the `IgnoreValidator` compares, with the argument and the range of its
+    /// reports: the range of a name has the length of the name, from the start of
+    /// the element.
+    fn reported(&self) -> (bool, &str, Span) {
+        match self {
+            Ignored::Name { name, offset, .. } => {
+                let end = offset + name.len();
+                (
+                    false,
+                    name,
+                    Span {
+                        start: *offset,
+                        end,
+                    },
+                )
+            }
+            Ignored::Type { kind, span } => (true, kind, *span),
+        }
+    }
 }
 
 /// The `// ignore:` comments of a file, like the analyzer's `IgnoreInfo`
@@ -628,9 +698,6 @@ enum Ignored {
 pub struct IgnoreComments {
     by_line: BTreeMap<usize, Vec<Ignored>>,
     file: Vec<Ignored>,
-    /// The repeated names (`IgnoreValidator`, `duplicate_ignore`): the name
-    /// and the range of the repetition.
-    repeated: Vec<(String, dartforge_diagnostics::Span)>,
 }
 
 /// The line comments (`//…`) of the source: the offset of the `//` and the
@@ -748,8 +815,9 @@ fn line_comments(source: &str) -> Vec<(usize, &str)> {
 
 /// `CommentTokenExtension.ignoredElements` (`ignore_info.dart:202-330`): the
 /// elements of the list after the FIRST `:` of the comment. `base` is the
-/// comment's offset in the source.
-fn comment_elements(lexeme: &str, base: usize) -> Vec<Ignored> {
+/// comment's offset in the source. Since 3.14 a word may start with `_`, and a name
+/// may be of a plugin.
+fn comment_elements(lexeme: &str, base: usize, since_3_14: bool) -> Vec<Ignored> {
     let b = lexeme.as_bytes();
     let n = b.len();
     let mut out = Vec::new();
@@ -765,7 +833,7 @@ fn comment_elements(lexeme: &str, base: usize) -> Vec<Ignored> {
     // A word: starts with a letter, continues with letters, digits or `_`.
     let word = |i: &mut usize| -> Option<(usize, usize)> {
         let start = *i;
-        if *i < n && b[*i].is_ascii_alphabetic() {
+        if *i < n && (b[*i].is_ascii_alphabetic() || since_3_14 && b[*i] == b'_') {
             *i += 1;
             while *i < n && (b[*i].is_ascii_alphanumeric() || b[*i] == b'_') {
                 *i += 1;
@@ -799,16 +867,29 @@ fn comment_elements(lexeme: &str, base: usize) -> Vec<Ignored> {
             }
             out.push(Ignored::Type {
                 kind: lexeme[tstart..tend].to_lowercase(),
+                span: Span {
+                    start: base + start,
+                    end: base + tend,
+                },
             });
         } else {
+            let (mut name, mut of_plugin) = (text, false);
+            if since_3_14 && b.get(i) == Some(&b'/') {
+                i += 1;
+                let Some((start, end)) = word(&mut i) else {
+                    return out;
+                };
+                (name, of_plugin) = (lexeme[start..end].to_lowercase(), true);
+            }
             // A name followed by an odd character (`ignore: http://x`,
             // `name.`) ends the list without including it.
             if i < n && !(b[i] == b' ' || b[i] == b'\t' || b[i] == b',') {
                 return out;
             }
             out.push(Ignored::Name {
-                name: text,
+                name,
                 offset: base + start,
+                of_plugin,
             });
         }
         skip_blanks(&mut i);
@@ -821,7 +902,17 @@ fn comment_elements(lexeme: &str, base: usize) -> Vec<Ignored> {
 }
 
 impl IgnoreComments {
+    /// The comments of `text` as the analyzer of 3.6 reads them.
     pub fn from_text(text: &str) -> IgnoreComments {
+        IgnoreComments::read(text, false)
+    }
+
+    /// The comments of `text` as the analyzer of the options reads them.
+    pub fn of(text: &str, options: &AnalysisOptions) -> IgnoreComments {
+        IgnoreComments::read(text, options.since_3_14())
+    }
+
+    fn read(text: &str, since_3_14: bool) -> IgnoreComments {
         let mut ig = IgnoreComments::default();
         // The start of each line, to find the line of an offset.
         let mut starts: Vec<usize> = vec![0];
@@ -831,8 +922,6 @@ impl IgnoreComments {
                 .filter(|(_, c)| *c == b'\n')
                 .map(|(i, _)| i + 1),
         );
-        let mut file_raw: Vec<Ignored> = Vec::new();
-        let mut line_raw: Vec<(usize, Vec<Ignored>)> = Vec::new();
         for (offset, lexeme) in line_comments(text) {
             // `//+[ ]*ignore:` (two or more slashes) or `//[ ]*ignore_for_file:`
             // (exactly two): only the START of the comment is tested.
@@ -844,7 +933,7 @@ impl IgnoreComments {
             if !is_ignore && !is_for_file {
                 continue;
             }
-            let elements = comment_elements(lexeme, offset);
+            let elements = comment_elements(lexeme, offset, since_3_14);
             // `forDart`: the `ignore:` test comes first — an `ignore_for_file`
             // whose text contains `ignore:` further on becomes a line ignore.
             if lexeme.contains("ignore:") {
@@ -857,68 +946,44 @@ impl IgnoreComments {
                 } else {
                     line0 + 1
                 };
-                line_raw.push((target, elements));
+                ig.by_line.entry(target).or_default().extend(elements);
             } else if lexeme.contains("ignore_for_file:") {
-                file_raw.extend(elements);
+                ig.file.extend(elements);
             }
-        }
-        // `IgnoreValidator`: a name repeated within the file comment itself,
-        // and then a line name that is repeated or already covered by the
-        // file. The report is on the repeated name.
-        let name_of = |e: &Ignored| match e {
-            Ignored::Name { name, offset } => Some((name.clone(), *offset)),
-            Ignored::Type { .. } => None,
-        };
-        let mut seen_in_file: BTreeSet<String> = BTreeSet::new();
-        for e in &file_raw {
-            if let Some((name, offset)) = name_of(e)
-                && !seen_in_file.insert(name.clone())
-            {
-                ig.repeated.push((
-                    name.clone(),
-                    dartforge_diagnostics::Span {
-                        start: offset,
-                        end: offset + name.len(),
-                    },
-                ));
-            }
-        }
-        for (_, elements) in &line_raw {
-            let mut seen_in_line: BTreeSet<String> = BTreeSet::new();
-            for e in elements {
-                if let Some((name, offset)) = name_of(e)
-                    && (seen_in_file.contains(&name) || !seen_in_line.insert(name.clone()))
-                {
-                    ig.repeated.push((
-                        name.clone(),
-                        dartforge_diagnostics::Span {
-                            start: offset,
-                            end: offset + name.len(),
-                        },
-                    ));
-                }
-            }
-        }
-        ig.file = file_raw;
-        for (line, elements) in line_raw {
-            ig.by_line.entry(line).or_default().extend(elements);
         }
         ig
     }
 
-    /// The file's `duplicate_ignore`s (`IgnoreValidator`: in 3.6.2 it is its
-    /// only report).
-    pub fn duplicates(&self) -> Vec<Diagnostic> {
-        self.repeated
-            .iter()
-            .map(|(name, span)| {
-                Diagnostic::with_code(
-                    dartforge_diagnostics::codes::warning::DUPLICATE_IGNORE,
-                    *span,
-                    [name.as_str()],
-                )
-            })
-            .collect()
+    /// The reports of the `IgnoreValidator`: an element repeated in the list of the
+    /// file, or in those of one line, or that the list of the file already has; and,
+    /// since 3.14, a name that `cannot-ignore` lists. `generated`: the file has the
+    /// name of a generated one, which 3.14 does not look at.
+    pub fn reports(&self, options: &AnalysisOptions, generated: bool) -> Vec<Diagnostic> {
+        if generated && options.since_3_14() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut for_file = BTreeSet::new();
+        let file = std::iter::once((true, &self.file));
+        for (whole, list) in file.chain(self.by_line.values().map(|list| (false, list))) {
+            let mut on_line = BTreeSet::new();
+            for element in list {
+                let (is_type, text, span) = element.reported();
+                let code = if options.since_3_14() && !is_type && options.unignorable.contains(text)
+                {
+                    codes::warning::UNIGNORABLE_IGNORE
+                } else if for_file.contains(&(is_type, text)) || !on_line.insert((is_type, text)) {
+                    codes::warning::DUPLICATE_IGNORE
+                } else {
+                    continue;
+                };
+                out.push(Diagnostic::with_code(code, span, [text]));
+            }
+            if whole {
+                for_file = on_line;
+            }
+        }
+        out
     }
 
     /// Is the diagnostic on `line` ignored by a comment?
@@ -949,8 +1014,10 @@ impl IgnoreComments {
         };
         let matches = |list: &Vec<Ignored>| {
             list.iter().any(|e| match e {
-                Ignored::Name { name, .. } => name == info.name || *name == unique,
-                Ignored::Type { kind } => !code_kind.is_empty() && kind == code_kind,
+                Ignored::Name {
+                    name, of_plugin, ..
+                } => !of_plugin && (name == info.name || *name == unique),
+                Ignored::Type { kind, .. } => !code_kind.is_empty() && kind == code_kind,
             })
         };
         matches(&self.file) || self.by_line.get(&line).is_some_and(matches)
@@ -964,8 +1031,10 @@ impl IgnoreComments {
         let (name, unique) = (name.to_lowercase(), unique.to_lowercase());
         let matches = |list: &Vec<Ignored>| {
             list.iter().any(|e| match e {
-                Ignored::Name { name: n, .. } => *n == name || *n == unique,
-                Ignored::Type { kind } => kind == "lint",
+                Ignored::Name {
+                    name: n, of_plugin, ..
+                } => !of_plugin && (*n == name || *n == unique),
+                Ignored::Type { kind, .. } => kind == "lint",
             })
         };
         matches(&self.file) || self.by_line.get(&line).is_some_and(matches)
@@ -1493,7 +1562,8 @@ var x = 1;
 var x = 1;
 ",
         );
-        let ds = ig.duplicates();
+        let none = AnalysisOptions::default();
+        let ds = ig.reports(&none, false);
         assert_eq!(ds.len(), 1);
         assert_eq!((ds[0].span.start, ds[0].span.end), (22, 31));
         let ig = IgnoreComments::from_text(
@@ -1502,14 +1572,14 @@ var x = 1;
 var x = 1;
 ",
         );
-        assert_eq!(ig.duplicates().len(), 1);
+        assert_eq!(ig.reports(&none, false).len(), 1);
         assert!(
             IgnoreComments::from_text(
                 "// ignore: a, dead_code
 var x = 1;
 "
             )
-            .duplicates()
+            .reports(&none, false)
             .is_empty()
         );
     }
