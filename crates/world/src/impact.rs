@@ -2474,7 +2474,8 @@ fn expr(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
     if m.elided_const_initializers.contains(&(ctx.unit, id)) {
         return;
     }
-    if m.weak_calls.contains_key(&(ctx.unit, id)) {
+    if let Some(&target) = m.weak_calls.get(&(ctx.unit, id)) {
+        m.use_weakly(target);
         if let Some(body) = m.e.bodies.units.get(ctx.unit.0 as usize) {
             if let Some(ty) = body.get_type(id) {
                 m.visit_type(ty);

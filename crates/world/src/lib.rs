@@ -1188,6 +1188,7 @@ pub struct Computation<'a> {
 pub struct Basis {
     calls: HashMap<(UnitId, dartforge_frontend::ast::ExprId), FunctionElementId>,
     elided_const_initializers: HashSet<(UnitId, dartforge_frontend::ast::ExprId)>,
+    weak_live: HashSet<FunctionElementId>,
     hier: Arc<Hierarchy>,
 }
 
@@ -1214,27 +1215,34 @@ impl<'a> Computation<'a> {
         }
     }
 
-    /// What depends on the program alone (the hierarchy and the weak
-    /// references), for [`Computation::with_basis`]: another computation of
-    /// the same program, on any thread, without computing it again.
+    /// What the world of the initial file takes from this one, which is
+    /// finished, for [`Computation::with_basis`], on any thread: what depends on
+    /// the program alone (the hierarchy and the weak references), and which
+    /// targets of weak references are live.
     pub fn basis(&self) -> Basis {
         let m = &self.engine;
         Basis {
             calls: m.weak_calls.clone(),
             elided_const_initializers: m.elided_const_initializers.clone(),
+            weak_live: (m.weak_calls.values().copied())
+                .filter(|f| m.fn_live[f.0 as usize])
+                .collect(),
             hier: Arc::clone(&m.hier),
         }
     }
 
-    /// A new computation, without any root, with the [`Computation::basis`]
-    /// of another computation of the same program.
+    /// The computation of the initial file ([`Computation::split_deferred`]),
+    /// without any root, with the [`Computation::basis`] of the one of the whole
+    /// program.
     pub fn with_basis(e: WorldInput<'a>, basis: Basis, op: Options) -> Computation<'a> {
         let weak = dartforge_types::static_weak_references::WeakReferences {
             calls: basis.calls,
             elided_const_initializers: basis.elided_const_initializers,
             ..Default::default()
         };
-        Self::configured(Engine::with_hierarchy(e, weak, basis.hier), op)
+        let mut engine = Engine::with_hierarchy(e, weak, basis.hier);
+        engine.weak_live = basis.weak_live;
+        Self::configured(engine, op)
     }
 
     fn configured(mut m: Engine<'a>, op: Options) -> Computation<'a> {
@@ -1617,6 +1625,9 @@ pub(crate) struct Engine<'a> {
     weak_constructor_targets: HashSet<FunctionElementId>,
     pub(crate) elided_const_initializers: HashSet<(UnitId, dartforge_frontend::ast::ExprId)>,
     pub(crate) weak_calls: HashMap<(UnitId, dartforge_frontend::ast::ExprId), FunctionElementId>,
+    /// In the world of the initial file, the targets of weak references that the
+    /// whole program has ([`Basis`]); empty in any other world.
+    weak_live: HashSet<FunctionElementId>,
     pub(crate) e: WorldInput<'a>,
     pub(crate) preserve_constant_conditions: bool,
     classes: Vec<ClassLevel>,
@@ -2020,6 +2031,7 @@ impl<'a> Engine<'a> {
             preserve_constant_conditions: false,
             weak_constructor_targets,
             weak_calls: weak.calls,
+            weak_live: HashSet::default(),
             elided_const_initializers: weak.elided_const_initializers,
             e,
             classes: vec![ClassLevel::Dead; p.classes.len()],
@@ -2925,6 +2937,18 @@ impl<'a> Engine<'a> {
                     self.mark_fn_live(f);
                 }
             }
+        }
+    }
+
+    /// A weak reference to `f` does not keep it. When something else does, this
+    /// reference reads it, and its code must be loaded by then: an edge for the
+    /// units, and a use in the world of the initial file (`dart2js` gives the
+    /// target a dependency too: `StaticUseKind.weakStaticTearOff`,
+    /// `deferred_load/entity_data_info.dart`).
+    pub(crate) fn use_weakly(&mut self, f: FunctionElementId) {
+        self.edge(node(Cause::Function(f)));
+        if self.weak_live.contains(&f) {
+            self.use_function(f);
         }
     }
 

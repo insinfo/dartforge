@@ -3510,6 +3510,11 @@ Um erro no corpo de uma parte completa o `loadLibrary()` com
 `DeferredLoadException`; antes ele sumia e o `Future` nunca terminava. A parte que
 falhou não roda de novo: as cargas seguintes dão o mesmo erro.
 
+Uma referência fraca (`@pragma('weak-tearoff-reference')`) não mantém a função, mas
+quem a escreve lê a função quando outro código a mantém. Por isso ela também é uma
+aresta do grafo, e no mundo do arquivo inicial é um uso comum se o programa inteiro
+tem a função (JS357).
+
 `tests/support/part_names.mjs` confere a regra nos arquivos finais: lê o inicial e
 as partes e diz cada nome que um arquivo usa e que pode não estar carregado. Um
 corpo que só roda a pedido pode citar o que está só nas partes de quem o pede: o

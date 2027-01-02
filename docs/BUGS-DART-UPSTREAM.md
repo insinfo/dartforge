@@ -179,6 +179,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP195 | front end (VM, dart2js, dartdevc) | o compilador termina com estouro de pilha | chamar um valor por uma extensão cujo *getter* `call` dá o próprio tipo da extensão | continua no 3.14.5 | não buscado |
 | UP206 | Compilador comum (CFE) e analyzer | programa válido derruba o compilador | um `switch` de instrução sobre `x` de tipo `T extends (T, bool)`, com o parâmetro de tipo dentro de um registro no próprio limite: estouro de pilha no `dart run`, no `dart compile js`, no dartdevc e no `dart analyze`; o `switch` expressão e o `if case` aceitam; parente da UP204 | continua no 3.14.5 | não buscado |
 | UP205 | dart2js `-O0`, `-O1` | programa válido que não roda | um campo exportado com um nome que não é identificador, `@JSExport('not an identifier')`, dá o nome a uma variável do JavaScript gerado (`_not an identifierMapping`), e o arquivo inteiro não carrega: `SyntaxError` | corrigido no 3.14.5 | não buscado |
+| UP202 | dart2js | programa válido derruba o compilador | uma referência fraca (`@pragma('weak-tearoff-reference')`) a uma função que nada mais usa, num programa com `import … deferred` | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -3484,6 +3485,36 @@ void main() {
 - **Actual:** dart2js 3.6.2, `-O0` and `-O1`, compiles without a message, and the file does not load: `SyntaxError: Unexpected identifier 'an'`, at `var _not an identifierMapping, ...`. `-O2` to `-O4` of 3.6.2 and every level of 3.14.5 print `1`. With a method in the place of the field, every level of both versions prints `1`.
 - **Notes:** The variable that holds the accessors of the property takes its name from the exported name. At `-O2` and above the names are minified.
 - *Origem:* JS361, 01/01/2027. Corrigido no 3.14.5.
+
+### UP202
+
+**dart2js: the compiler crashes on a weak reference to an unused function in a program with a deferred import.**
+
+```dart
+// main.dart
+import 'late.dart' deferred as later;
+
+@pragma('weak-tearoff-reference')
+Function? weak(Function? value) => value;
+
+int unused() => 1;
+
+Future<void> main() async {
+  print(weak(unused) == null);
+  await later.loadLibrary();
+  later.run();
+}
+```
+
+```dart
+// late.dart
+void run() => print('run');
+```
+
+- **Expected:** `true` and `run`. Without the deferred import dart2js compiles the program and prints `true`.
+- **Actual:** `dart compile js` 3.6.2 and 3.14.5 stop with "The compiler crashed: type 'Null' is not a subtype of type 'FunctionEntity' in type cast", in `_ConstantConverter.visitFunction` (`pkg/compiler/lib/src/js_model/js_to_frontend_map.dart`), called from `JClosedWorldBuilder._convertOutputUnitData`.
+- **Notes:** The deferred loading gives a unit to the constant of the tear-off (`StaticUseKind.weakStaticTearOff`), but the closed world has no such function.
+- *Origem:* 01/01/2027, revisão da especificação JS267.
 
 ## Como repetir
 

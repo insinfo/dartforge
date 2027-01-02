@@ -569,6 +569,52 @@ fn units_of_extension_types() {
     assert!(wrong.is_empty(), "failures:\n{}", wrong.join("\n"));
 }
 
+/// The target of a weak reference is where the reference can read it, and one
+/// that nothing else uses is in no part.
+#[test]
+#[ignore = "compiles against the SDK (bodies inferred); run with --ignored"]
+fn units_of_weak_references() {
+    let wrong = wrong_units(
+        "1299_weak_references_and_deferred_parts",
+        &[
+            ("ofMain", "initial"),
+            ("ofAlias", "initial"),
+            ("ofVariable", "initial"),
+            ("ofField", "initial"),
+            ("ofChain", "initial"),
+            ("chained", "initial"),
+            ("ofArgument", "initial"),
+            ("ofPart", "a b"),
+            ("ofKept", "a b"),
+            ("take", "a"),
+        ],
+        &[
+            ("Chained", "initial"),
+            ("Statics", "initial"),
+            ("PartStatics", "a b"),
+        ],
+    );
+    assert!(wrong.is_empty(), "failures:\n{}", wrong.join("\n"));
+    let wrong = wrong_units(
+        "../../crates/world/tests/programs/unused_weak_target",
+        &[("used", "later"), ("neverUsed", "initial")],
+        &[],
+    );
+    assert!(wrong.is_empty(), "failures:\n{}", wrong.join("\n"));
+    // `dart2js` takes a constructor as a target.
+    let wrong = wrong_units(
+        "../../crates/world/tests/programs/weak_constructors",
+        &[],
+        &[
+            ("OfMain", "initial"),
+            ("Base", "a b"),
+            ("Made", "a b"),
+            ("Implicit", "a b"),
+        ],
+    );
+    assert!(wrong.is_empty(), "failures:\n{}", wrong.join("\n"));
+}
+
 /// The default values that the `noSuchMethod` forwarders of a class pass on are
 /// live, and a function among them may be called with any argument.
 #[test]

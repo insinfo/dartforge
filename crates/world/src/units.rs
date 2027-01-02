@@ -26,6 +26,9 @@
 //!   marked only once, by the first use. Those links are taken from the
 //!   program, not from the edges, and a dispatched member is never reached by
 //!   the name that called it: its object has it.
+//!
+//! A weak reference is an edge too, which counts when something else keeps its
+//! target.
 
 use crate::{Cause, ClassLevel, Engine, World, WorldInput, node};
 use dartforge_elements::model::{
@@ -262,6 +265,10 @@ pub(crate) fn compute(m: View<'_, '_>, initial: &World) -> Units {
     // The element a use needs, when the initial file does not have it, and whether
     // it needs its object: a class that is only a type does not.
     let needed = |to: u32| -> Option<(u32, bool)> {
+        // Only weak references lead to a function that the program does not have.
+        if to >> 30 == 1 && !m.fn_live[(to & ((1 << 30) - 1)) as usize] {
+            return None;
+        }
         let made = instance_of(to).map(|c| node(Cause::Class(c)));
         let target = made.unwrap_or(to);
         let found = in_initial(target)
