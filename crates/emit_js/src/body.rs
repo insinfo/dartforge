@@ -176,10 +176,6 @@ pub struct FnEmitter<'m, 'a> {
     pub extension_type: Option<ClassId>,
     /// Explicitly applied extension (`Ext(x).m`), consumed by the next access.
     pub(crate) forced_ext: Option<crate::expr::ExtensionAccess>,
-    /// The function expression assigned to a promoted local: its common type
-    /// was inferred with the promoted type as context (the analyzer's rule),
-    /// but at run time the context is the declared type (the CFE's).
-    pub declared_context_closure: Option<ExprId>,
     /// [`Self::match_type`] binds a parameter matched against `Never` (the
     /// context of an implicit instantiation, where `Never` is a solution).
     pub match_never: std::cell::Cell<bool>,
@@ -394,7 +390,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             current_extension: None,
             extension_type: None,
             forced_ext: None,
-            declared_context_closure: None,
             match_never: std::cell::Cell::new(false),
             param_names: Vec::new(),
             compound_guards: Vec::new(),

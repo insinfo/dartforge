@@ -4,9 +4,9 @@
 // function infers its return type from every `return`, also those of a branch
 // that is never taken, and a written `dynamic` return type stays `dynamic`.
 // `dynamic` and `void` against `T?` solve `T` to `Object`. `await` on a type
-// variable promoted to a future type awaits it. A closure assigned to a
-// promoted local is inferred against the declared type. An implicit
-// instantiation in a constant solves to `Never`.
+// variable promoted to a future type awaits it. An `is` that is not the condition
+// of a branch promotes nothing: a closure assigned after it is inferred against
+// the declared type. An implicit instantiation in a constant solves to `Never`.
 import 'dart:async';
 
 class A {}

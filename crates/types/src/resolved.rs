@@ -255,10 +255,6 @@ pub struct UnitBodyTypes {
     /// (`a[i] op= v`, `a[i]++`, `a[i] ??= v`), by the index expression. The
     /// write converts the index to it again: `parameter_types` has that of `[]`.
     pub index_write_types: std::collections::HashMap<ast::ExprId, TypeId>,
-    /// The assignments to a local whose right side was analyzed in the context
-    /// of the promoted type instead of the `writeType` (the analyzer's rule;
-    /// the CFE uses the declared type).
-    pub promoted_contexts: std::collections::HashSet<ast::ExprId>,
     /// What the code of a literal or local function knows when it starts, where it
     /// knows something (`if (x is String) return () => x.length;`).
     pub entry_promotions: std::collections::HashMap<ast::FunctionId, EntryPromotions>,
@@ -342,7 +338,6 @@ impl UnitBodyTypes {
             parameter_types: std::collections::HashMap::new(),
             write_types: std::collections::HashMap::new(),
             index_write_types: std::collections::HashMap::new(),
-            promoted_contexts: std::collections::HashSet::new(),
             entry_promotions: std::collections::HashMap::new(),
             field_elements: std::collections::HashMap::new(),
             relational_operators: std::collections::HashMap::new(),
@@ -385,7 +380,6 @@ impl UnitBodyTypes {
             && self.parameter_types.is_empty()
             && self.write_types.is_empty()
             && self.index_write_types.is_empty()
-            && self.promoted_contexts.is_empty()
             && self.entry_promotions.is_empty()
             && self.field_elements.is_empty()
             && self.relational_operators.is_empty()

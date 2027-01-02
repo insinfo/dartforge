@@ -1949,8 +1949,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         u.function_runtime_type(*fid)
                             .or_else(|| u.instantiated_functions.get(&e).copied())
                             .or_else(|| u.get_type(e))
-                    })
-                    .filter(|_| self.declared_context_closure != Some(e));
+                    });
                 let r = self.emit_function_expr(*fid, expected, common, true);
                 self.in_const = saved_const;
                 self.evaluated_once = saved_once;
@@ -7156,28 +7155,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     ) -> (Js, Ty) {
         match op {
             AssignOp::Assign => {
-                // A local's context is its declared type (`writeType`), not
-                // the promoted one the emitter's scope may hold.
+                // The value of a local is converted to its declared type
+                // (`writeType`), not to the promoted one the emitter's scope may
+                // hold, which is the context that the inference gave it.
                 let declared = matches!(
                     self.common_resolution(target),
                     Some(Resolved::Local(_) | Resolved::Parameter { .. })
                 )
                 .then(|| self.common_write_type(e))
                 .flatten();
-                let promoted = self
-                    .ctx
-                    .bodies
-                    .units
-                    .get(self.unit.0 as usize)
-                    .is_some_and(|u| u.promoted_contexts.contains(&e));
-                if promoted && matches!(self.expr(value).kind, ExprKind::FunctionExpression(_)) {
-                    self.declared_context_closure = Some(value);
-                }
                 let tty = declared
                     .or_else(|| self.target_ty(target))
                     .or_else(|| self.common_write_type(e));
                 let (v, vty) = self.emit_expr(value, tty.as_ref());
-                self.declared_context_closure = None;
                 // Update the type of an unannotated local with a known value type (promotion by assignment).
                 let (js, _) = self.emit_assign_to(target, &v, &vty);
                 (js, vty)

@@ -113,6 +113,10 @@ fn generic_literal_in_a_context() {
     check("generic_literal_in_a_context");
 }
 #[test]
+fn literal_in_a_promoted_context() {
+    check("literal_in_a_promoted_context");
+}
+#[test]
 fn p7_patterns() {
     check("p7_patterns");
 }
