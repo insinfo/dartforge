@@ -501,6 +501,22 @@ impl Body {
         }
     }
 
+    /// What is promoted at this point.
+    pub fn promotions(&self) -> crate::resolved::EntryPromotions {
+        let promoted = |id: LocalId| self.flow.model(id).and_then(|m| m.chain.last().copied());
+        let locals = (self.locals.iter().enumerate())
+            .map(|(i, local)| (LocalId(i as u32), local.name))
+            .filter_map(|(id, name)| Some((id, name, promoted(id)?)))
+            .filter(|&(id, _, _)| !self.is_property(id))
+            .map(|(_, name, t)| (name, t))
+            .collect();
+        let properties = (self.fields.iter())
+            .filter(|((base, version, _), _)| *version == self.base_version(*base))
+            .filter_map(|(&(_, _, name), &id)| Some((name, promoted(id)?)))
+            .collect();
+        crate::resolved::EntryPromotions { locals, properties }
+    }
+
     /// The write version of a property's base: the local's (its SSA node);
     /// `this`, `super` and stable properties do not change.
     pub fn base_version(&self, base: Base) -> u32 {

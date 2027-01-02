@@ -23,6 +23,15 @@ pub enum ExtensionSite {
     Lexical,
 }
 
+/// The promoted types of the variables and of the properties from outside a function
+/// where its code starts, in no particular order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EntryPromotions {
+    pub locals: Vec<(SymbolId, TypeId)>,
+    /// By the name of the property, whatever its receiver.
+    pub properties: Vec<(SymbolId, TypeId)>,
+}
+
 /// Reference to a class or extension member (function/method or field/variable).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MemberRef {
@@ -246,6 +255,9 @@ pub struct UnitBodyTypes {
     /// of the promoted type instead of the `writeType` (the analyzer's rule;
     /// the CFE uses the declared type).
     pub promoted_contexts: std::collections::HashSet<ast::ExprId>,
+    /// What the code of a literal or local function knows when it starts, where it
+    /// knows something (`if (x is String) return () => x.length;`).
+    pub entry_promotions: std::collections::HashMap<ast::FunctionId, EntryPromotions>,
     /// The `PatternField.element` of each object pattern field that found a
     /// member, by the field's subpattern.
     pub field_elements: std::collections::HashMap<ast::PatternId, Resolved>,
@@ -326,6 +338,7 @@ impl UnitBodyTypes {
             write_types: std::collections::HashMap::new(),
             index_write_types: std::collections::HashMap::new(),
             promoted_contexts: std::collections::HashSet::new(),
+            entry_promotions: std::collections::HashMap::new(),
             field_elements: std::collections::HashMap::new(),
             relational_operators: std::collections::HashMap::new(),
             double_increments: std::collections::HashSet::new(),
@@ -367,6 +380,7 @@ impl UnitBodyTypes {
             && self.write_types.is_empty()
             && self.index_write_types.is_empty()
             && self.promoted_contexts.is_empty()
+            && self.entry_promotions.is_empty()
             && self.field_elements.is_empty()
             && self.relational_operators.is_empty()
             && self.double_increments.is_empty()

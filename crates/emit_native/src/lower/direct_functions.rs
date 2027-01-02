@@ -182,6 +182,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             ));
         }
         shape.push_str(&format!("{reprs:?}->{ret:?}"));
+        shape.push_str(&self.types_taken_for_granted(
+            fid,
+            ty,
+            captures.iter().map(|c| (c.sym, &c.local)),
+        ));
         let base = format!(
             "{}${}",
             self.func.symbol,

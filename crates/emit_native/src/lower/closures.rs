@@ -204,6 +204,86 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         (abi.0.len() == params.len()).then_some(abi)
     }
 
+    /// What the code of the local function `fid`, of type `typ`, takes for granted about
+    /// the values that reach it: the types of the captures (and those that tests around
+    /// the function gave to them and to properties), of `this` in an extension, of the
+    /// parameters and of the result. It enters the name of the code, because a closure
+    /// that lives through a reload holds values of the old types, and an old caller
+    /// passes them. Empty in a program that cannot be reloaded.
+    ///
+    /// Two types of the same representation are not the same here: the code reads the
+    /// fields of a class without looking at the class of the object.
+    pub(super) fn types_taken_for_granted<'l>(
+        &self,
+        fid: FunctionId,
+        typ: Option<TypeId>,
+        captures: impl Iterator<Item = (SymbolId, &'l super::locals::Local)>,
+    ) -> String {
+        if !self.ctx.reloadable {
+            return String::new();
+        }
+        // Every type parameter in scope, used in a type here or not: the code may test
+        // a value of any type against one and then use it as its bound.
+        let of_class = (self.enclosing_class)
+            .and_then(|c| self.ctx.outline.classes.get(c.0 as usize))
+            .map(|class| &class.type_params[..])
+            .unwrap_or_default();
+        let of_closures = self.local_params.iter().map(|&(_, p, _)| p);
+        let mut parameters: Option<Vec<_>> = Some(
+            (of_class.iter().chain(&self.function_type_params).copied())
+                .chain(of_closures)
+                .collect(),
+        );
+        let mut text_of = |t: TypeId| {
+            self.type_text(t, &mut parameters)
+                .expect("with a list of parameters, every type has a text")
+        };
+        let mut text = String::new();
+        let mut names = std::collections::HashSet::new();
+        for (sym, local) in captures {
+            names.insert(sym);
+            let late = match &local.late {
+                Some(late) if late.final_ => "late final ",
+                Some(_) => "late ",
+                None => "",
+            };
+            let ty = local.static_type.map(&mut text_of).unwrap_or_default();
+            text.push_str(&format!("{late}{}:{ty};", self.ctx.symbol_name(sym)));
+        }
+        let unit = &self.ctx.bodies.units[self.unit_id.0 as usize];
+        if let Some(known) = unit.entry_promotions.get(&fid) {
+            let locals = known.locals.iter().filter(|(sym, _)| names.contains(sym));
+            let mut promoted: Vec<String> = (locals.chain(&known.properties))
+                .map(|&(sym, t)| format!("{} is {};", self.ctx.symbol_name(sym), text_of(t)))
+                .collect();
+            promoted.sort();
+            text.extend(promoted);
+        }
+        if let Some(this) = self.implicit_receiver() {
+            text.push_str(&format!("this:{};", text_of(this)));
+        }
+        if let Some(typ) = typ {
+            text.push_str(&format!("{};", text_of(typ)));
+        }
+        // The type arguments come by position. A bound may name other parameters, which
+        // join the list.
+        let mut bounds = Vec::new();
+        while let Some(&p) = parameters.as_ref().and_then(|list| list.get(bounds.len())) {
+            let (name, bound) = match self.ctx.table.get_param(p) {
+                Some(data) => (
+                    self.ctx.symbol_name(data.name),
+                    self.type_text(data.bound, &mut parameters),
+                ),
+                None => ("", None),
+            };
+            let place = self.place_of_type_parameter(p);
+            bounds.push(format!("{place} {name}:{};", bound.unwrap_or_default()));
+        }
+        bounds.sort();
+        text.extend(bounds);
+        text
+    }
+
     /// `(params) => e`, `(params) { … }` or the value of a local function.
     /// `ty`: the static type of the closure expression (the context one), from
     /// which the value type of an `async`/generator body comes.
@@ -309,6 +389,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if let Some((ps, r, code)) = &abi {
             shape.push_str(&format!("abi:{code}:{ps:?}:{r:?};"));
         }
+        shape.push_str(&self.types_taken_for_granted(
+            fid,
+            typ,
+            captures.iter().map(|(sym, local)| (*sym, local)),
+        ));
         let (reprs, ret_repr) = match &abi {
             Some((ps, r, _)) => (Some(ps.clone()), *r),
             None => (None, Type::Ref),

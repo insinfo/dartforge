@@ -528,6 +528,19 @@ fn cli_a_removed_function_still_chooses_by_the_enum_value() {
     check_live_versions("enums", &["v1 [LRT, LRT] 0", "v2 [LRT, LRT] 2"]);
 }
 
+/// A closure keeps the code that it was created with when what it captures has
+/// another type in the new text, also when only a test before it gives the type.
+#[test]
+fn cli_closures_keep_the_types_of_what_they_captured() {
+    check_live_versions(
+        "captures",
+        &[
+            "v1 [4, 4, 4, 4, 4, 4, 4, 4] 4 null [4, 4, 4, 4, 4]",
+            "v2 [4, 4, 4, 4, 4, 4, 4, 4] 4 4 [declared, named, wrapped, named, lazily]",
+        ],
+    );
+}
+
 /// Structural reload (J03): a removed field, a new nullable field (before an
 /// existing one) and a new `late` field with an initializer. The live object
 /// migrates by name: `valor` carries on, `rotulo` is `null` and `dobro` runs

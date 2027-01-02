@@ -2889,6 +2889,14 @@ fn function_literal(
         .collect();
     cx.written_in_closure.extend(resolved);
     cx.flow = flow_inside;
+    let known = cx.promotions();
+    let table = &mut inf.body_types.units[cx.unit.0 as usize].entry_promotions;
+    if known == Default::default() {
+        // A function inferred again, in another context.
+        table.remove(&fid);
+    } else {
+        table.insert(fid, known);
+    }
     cx.push_scope();
     // Type parameters of the function literal.
     let mut tps: Vec<TypeParamId> = Vec::new();

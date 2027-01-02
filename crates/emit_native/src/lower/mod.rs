@@ -979,11 +979,7 @@ fn lower_one_function(ctx: &Context, module: &mut Module, f_idx: usize, applicat
                 if builder.generic_function(f_idx) {
                     let t = builder.add_param_rti("$types".to_string());
                     builder.type_tuple = Some(Operand::Val(t));
-                    builder.function_type_params = builder
-                        .type_params_of(f_idx)
-                        .iter()
-                        .map(|&p| ctx.table.param(p).name)
-                        .collect();
+                    builder.function_type_params = builder.type_params_of(f_idx);
                 }
 
                 // Outside the closed world of the program (C7, `native_world.rs`):

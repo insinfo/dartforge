@@ -17,7 +17,7 @@ use dartforge_frontend::ast::{
     self, CollectionElement, CreationKeyword, ExprId, ExprKind, UnaryOp,
 };
 use dartforge_types::resolved::{MemberRef, Resolved};
-use dartforge_types::table::{Type as DartType, TypeId};
+use dartforge_types::table::{Type as DartType, TypeId, TypeParamId};
 
 #[cfg(test)]
 mod cache_failure_tests;
@@ -527,9 +527,53 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// If the type depends on a generic parameter, the expression gets no
     /// canonical getter until there is an identity independent of the instance.
     fn stable_type(&self, t: TypeId) -> Option<String> {
-        let parts = |xs: &[TypeId]| -> Option<Vec<String>> {
-            xs.iter().map(|&x| self.stable_type(x)).collect()
-        };
+        self.type_text(t, &mut None)
+    }
+
+    /// [`Self::stable_type`]. With a list, each type parameter goes by its place and
+    /// enters the list, and an extension type also tells its representation: there is
+    /// always a text.
+    pub(super) fn type_text(
+        &self,
+        t: TypeId,
+        parameters: &mut Option<Vec<TypeParamId>>,
+    ) -> Option<String> {
+        let declared = self.declared_type_text(t, parameters)?;
+        let erased = self.ctx.erase(t);
+        if parameters.is_none() || erased == t {
+            return Some(declared);
+        }
+        let value = self.declared_type_text(erased, parameters)?;
+        Some(format!("{declared}={value}"))
+    }
+
+    fn type_texts(
+        &self,
+        types: &[TypeId],
+        parameters: &mut Option<Vec<TypeParamId>>,
+    ) -> Option<String> {
+        let texts: Option<Vec<String>> =
+            (types.iter().map(|&t| self.type_text(t, parameters))).collect();
+        Some(texts?.join(","))
+    }
+
+    fn parameter_text(
+        &self,
+        p: TypeParamId,
+        parameters: &mut Option<Vec<TypeParamId>>,
+    ) -> Option<String> {
+        let list = parameters.as_mut()?;
+        if !list.contains(&p) {
+            list.push(p);
+        }
+        Some(self.place_of_type_parameter(p))
+    }
+
+    fn declared_type_text(
+        &self,
+        t: TypeId,
+        parameters: &mut Option<Vec<TypeParamId>>,
+    ) -> Option<String> {
         match self.ctx.table.get(t) {
             DartType::Dynamic => Some("dynamic".into()),
             DartType::Void => Some("void".into()),
@@ -550,12 +594,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 Some(format!(
                     "{lib:?}.{}<{}>{nullable}",
                     self.ctx.symbol_name(c.name),
-                    parts(args)?.join(",")
+                    self.type_texts(args, parameters)?
                 ))
             }
-            DartType::FutureOr { arg, nullable } => {
-                Some(format!("FutureOr<{}>{nullable}", self.stable_type(*arg)?))
-            }
+            DartType::FutureOr { arg, nullable } => Some(format!(
+                "FutureOr<{}>{nullable}",
+                self.type_text(*arg, parameters)?
+            )),
             DartType::Record {
                 positional,
                 named,
@@ -564,13 +609,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let mut fields: Vec<_> = named
                     .iter()
                     .map(|(n, t)| {
-                        Some((self.ctx.symbol_name(*n).to_owned(), self.stable_type(*t)?))
+                        Some((
+                            self.ctx.symbol_name(*n).to_owned(),
+                            self.type_text(*t, parameters)?,
+                        ))
                     })
                     .collect::<Option<_>>()?;
                 fields.sort();
                 Some(format!(
                     "record({};{:?}){nullable}",
-                    parts(positional)?.join(","),
+                    self.type_texts(positional, parameters)?,
                     fields
                 ))
             }
@@ -581,29 +629,43 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 optional,
                 named,
                 nullable,
-            } if type_params.is_empty() => {
+            } => {
+                let own: Option<Vec<String>> = (type_params.iter())
+                    .map(|&p| self.parameter_text(p, parameters))
+                    .collect();
+                let own = own?.join(",");
                 let mut fields: Vec<_> = named
                     .iter()
                     .map(|(n, t, req)| {
                         Some((
                             self.ctx.symbol_name(*n).to_owned(),
-                            self.stable_type(*t)?,
+                            self.type_text(*t, parameters)?,
                             req,
                         ))
                     })
                     .collect::<Option<_>>()?;
                 fields.sort();
                 Some(format!(
-                    "fn({};{};{:?})->{}{nullable}",
-                    parts(positional)?.join(","),
-                    parts(optional)?.join(","),
+                    "fn{own}({};{};{:?})->{}{nullable}",
+                    self.type_texts(positional, parameters)?,
+                    self.type_texts(optional, parameters)?,
                     fields,
-                    self.stable_type(*ret)?
+                    self.type_text(*ret, parameters)?
                 ))
             }
-            DartType::Function { .. }
-            | DartType::TypeParameter { .. }
-            | DartType::Intersection { .. } => None,
+            DartType::TypeParameter { param, nullable } => {
+                let place = self.parameter_text(*param, parameters)?;
+                Some(format!("{place}{nullable}"))
+            }
+            DartType::Intersection {
+                param,
+                bound,
+                nullable,
+            } => {
+                let place = self.parameter_text(*param, parameters)?;
+                let bound = self.type_text(*bound, parameters)?;
+                Some(format!("{place}&{bound}{nullable}"))
+            }
         }
     }
 

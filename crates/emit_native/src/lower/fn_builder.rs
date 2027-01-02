@@ -269,8 +269,8 @@ pub struct FnBuilder<'a, 'c> {
     /// Body of the current `async` function: the frame, the resumptions.
     pub async_state: Option<Box<super::async_sm::AsyncState>>,
     // --- RTI (`rti.rs`) ---
-    /// The type parameters of the current function (`M<i>`), by name.
-    pub function_type_params: Vec<SymbolId>,
+    /// The type parameters of the current function (`M<i>`).
+    pub function_type_params: Vec<dartforge_types::table::TypeParamId>,
     /// The type parameters of the enclosing generic closures (the local function
     /// `T f<T>()`, the expression `<T>(x) => …`) and the current one: name, parameter and
     /// position in the tuple (`M<i>`), after those of their creators

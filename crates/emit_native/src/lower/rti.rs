@@ -238,6 +238,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
+    /// Where the current code finds the argument of `p`, or the name of `p` when it is
+    /// not one of the parameters of this code (that of a generic function type).
+    pub(super) fn place_of_type_parameter(&self, p: TypeParamId) -> String {
+        match (self.ctx.table.get_param(p), self.variable_of(p)) {
+            (_, Some((letter, i))) => format!("{letter}{i}"),
+            (Some(data), None) => self.ctx.symbol_name(data.name).to_string(),
+            (None, None) => "?".to_string(),
+        }
+    }
+
     /// Recipe of a type from `crates/types`.
     pub fn type_recipe(&self, t: TypeId) -> Recipe {
         let mut r = Recipe {
@@ -419,6 +429,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             .map(|&(_, _, i)| i)
     }
 
+    /// The position in the tuple (`M<i>`) of the type parameter `sym` of the current
+    /// function (the last with that name).
+    pub(super) fn function_type_index(&self, sym: SymbolId) -> Option<usize> {
+        (self.function_type_params.iter()).rposition(|&p| self.ctx.table.param(p).name == sym)
+    }
+
     /// How many type arguments the current tuple carries: those of the function
     /// (and of the extension), those of the class in a factory, those of the enclosing generic
     /// closures. Zero without a tuple.
@@ -510,7 +526,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     pub fn type_variable_recipe(&self, sym: SymbolId) -> Option<Recipe> {
         let text = if let Some(i) = self.local_type_index(sym) {
             format!("M{i}")
-        } else if let Some(i) = self.function_type_params.iter().rposition(|s| *s == sym) {
+        } else if let Some(i) = self.function_type_index(sym) {
             format!("M{i}")
         } else {
             let i = self.class_params().iter().position(|s| *s == sym)?;
@@ -578,12 +594,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 } else if simple && let Some(i) = self.local_type_index(last_one.sym) {
                     r.text.push_str(&format!("M{i}"));
                     r.variables = true;
-                } else if simple
-                    && let Some(i) = self
-                        .function_type_params
-                        .iter()
-                        .rposition(|s| *s == last_one.sym)
-                {
+                } else if simple && let Some(i) = self.function_type_index(last_one.sym) {
                     r.text.push_str(&format!("M{i}"));
                     r.variables = true;
                 } else if simple
@@ -1634,7 +1645,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         );
         if let Some(t) = tuple {
             self.type_tuple = Some(t);
-            let params = match self.combined_type(fid) {
+            self.function_type_params = match self.combined_type(fid) {
                 // The combined type may have type parameters of its own, which no
                 // declaration has: they are read by identity.
                 Some(_) => {
@@ -1646,10 +1657,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
                 None => self.type_params_of(fid),
             };
-            self.function_type_params = params
-                .iter()
-                .map(|&p| self.ctx.table.param(p).name)
-                .collect();
         }
         self.this_param = recv;
         if let Some((class, _)) = self.combined_type(fid) {
@@ -2783,7 +2790,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     return false;
                 };
                 if name.len() == 1
-                    && (self.function_type_params.contains(&last_one.sym)
+                    && (self.function_type_index(last_one.sym).is_some()
                         || self.local_type_index(last_one.sym).is_some()
                         || self.class_params().contains(&last_one.sym))
                     || self.core_type_name(name) == "FutureOr"
