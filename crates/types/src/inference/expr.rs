@@ -4439,13 +4439,20 @@ fn constructor_tearoff(
         }
         _ => (false, None),
     };
+    // The synthetic unnamed one of an enum, which the model does not create.
+    let synthetic = constructor.is_none() && Some(the_key) == inf.sym.empty && {
+        let ce = inf.program.class(c);
+        ce.kind == dartforge_elements::model::ClassKind::Enum && ce.constructors.is_empty()
+    };
     // Generative enum constructors only create the enum's own constants.
     // The implicit unnamed one does not appear in the table, but `E.new` is
     // also a reference to it. Factories declared in the enum can be
     // referenced.
-    // `dart2js` only refuses them in a call; the VM, in a tear-off too
-    // ("Enum constructors can't be torn off"), and `dart2js` too from 3.14 on.
+    // The web compilers refuse a declared one only in a call before 3.14; the
+    // VM, in a tear-off too ("Enum constructors can't be torn off"). All of them
+    // refuse the tear-off of the synthetic one.
     if (!inf.table.web_target
+        || synthetic
         || inf
             .program
             .platform_since(dartforge_frontend::LanguageVersion::DART_3_14))
@@ -4473,26 +4480,9 @@ fn constructor_tearoff(
                 | dartforge_elements::model::ClassKind::MixinApplication
         ) && (ce.modifiers.abstract_ || ce.modifiers.sealed)
     };
-    // The synthetic unnamed one of an enum, which the model does not create.
-    let synthetic = constructor.is_none() && Some(the_key) == inf.sym.empty && {
-        let ce = inf.program.class(c);
-        ce.kind == dartforge_elements::model::ClassKind::Enum && ce.constructors.is_empty()
-    };
     if abstract_ && constructor.is_some_and(|f| !inf.program.function(f).factory) {
         let sp = ast(inf, cx).expr(e).span;
         inf.warning_with_code(dartforge_diagnostics::codes::compile_time_error::TEAROFF_OF_GENERATIVE_CONSTRUCTOR_OF_ABSTRACT_CLASS, sp, &[]);
-    }
-    if synthetic {
-        let ret = inf.class_this_type(c);
-        let sig = inf.table.intern(Type::Function {
-            type_params: Box::new([]),
-            ret,
-            positional: Box::new([]),
-            optional: Box::new([]),
-            named: Box::new([]),
-            nullable: false,
-        });
-        return tearoff_with_arguments(inf, c, sig, args);
     }
     let Some(f) = constructor else {
         if primary {

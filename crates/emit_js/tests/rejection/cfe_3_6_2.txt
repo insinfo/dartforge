@@ -862,6 +862,13 @@ void main() { final _ = [E.named]; }
 === accepted
 enum E { v.named(), w(); const E.named(); const E(); }
 void main() { E.named..hashCode; }
+=== every 3 4 5 6
+enum E { v }
+enum G<T> { v<int>() } typedef A = E;
+void main() { final x = E.new; print(x); }
+void f() { final x = A.new; print(x); }
+G<int> Function() h() => G.new;
+Object? i() => G<int>.new;
 === refused 4
 class A { int get hashCode => 0; }
 abstract class C {}
