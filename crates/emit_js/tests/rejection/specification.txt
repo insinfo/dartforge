@@ -92,3 +92,11 @@ extension E<T> on T Function(T) { T ap(T v) => this(v); } void main() { E((x) =>
 T same<T>(T v) => v;
 extension E on int { int get d => this; }
 void main() { final int? q = [1, null].first; E(same(q))?.d; }
+=== refused 1
+const c = {-0.0: 1, 0: 2}; void main() {}
+// On the web `-0.0` is an integer, equal to `0`: two equal keys. dart2js and dartdevc of 3.6.2
+// and 3.14.5 accept it, and the VM refuses a `double` as a key (UP218).
+=== refused 1
+const d = {0.0: 1, -0.0: 2}; void main() {}
+=== refused 1
+const m = {-0: 1, 0: 2}; void main() => print((1.0 is int) ? m.length : 2);

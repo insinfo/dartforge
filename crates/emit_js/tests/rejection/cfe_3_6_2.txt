@@ -3463,7 +3463,7 @@ void main() {}
 === accepted
 const a = {0.0: 1}; const b = {-0.0: 1}; const c = {1.0}; const d = {1e300: 1}; void main() {}
 === accepted
-const a = {(0.0, 1): 2}; const b = {...[1.0]}; const c = {-0.0: 1, 0: 2}; const d = {0.0: 1, -0.0: 2}; void main() {}
+const a = {(0.0, 1): 2}; const b = {...[1.0]}; void main() {}
 === refused 1
 const a = {0.5: 1}; void main() {}
 === refused 1
@@ -7717,8 +7717,6 @@ const yes = (1.0 is! int) || "${-0.0}" == "0"; int f(bool b) => switch (b) { yes
 const yes = (1.0 is! int) || !(9007199254740992 + 1 > 9007199254740992); int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
 === accepted
 const yes = (1.0 is! int) || (1e300 ~/ 1) == 1e300; int f(bool b) => switch (b) { yes => 1, false => 2 }; void main() => print([f(true), f(false)]);
-=== accepted
-const m = {-0: 1, 0: 2}; void main() => print((1.0 is int) ? m.length : 2);
 === accepted
 const m = {~0: 1, -1: 2}; void main() => print((1.0 is int) ? m.length : 2);
 === accepted
