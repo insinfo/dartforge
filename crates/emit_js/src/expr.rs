@@ -4302,10 +4302,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             if !record_field && let Some(r) = self.try_extension_get(recv, recv_ty, name) {
                 return r;
             }
-            if let Ty::Fn { .. } = recv_nn {
-                if name == "call" {
-                    return (recv.clone(), recv_ty.clone());
-                }
+            if name == "call"
+                && let Some(function) = self.function_of(&recv_nn)
+            {
+                return (recv.clone(), function.with_nullable(recv_ty.is_nullable()));
             }
             if let Ty::Record { pos, named, .. } = &recv_nn {
                 if let Some(idx) = dartforge_frontend::ast::record_position(name) {

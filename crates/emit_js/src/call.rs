@@ -35,8 +35,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if let Some((owner, member)) = self.ext_type_implicit_call(target) {
             let outer = self.before_read.take();
             let (value, _, guards) = self.emit_called_value(target, arguments);
-            let (js, ty) =
-                self.ext_type_call(&value, Some(target), owner, member, arguments, expected);
+            let (js, ty) = self.ext_type_call(
+                &value,
+                Some(target),
+                owner,
+                member,
+                None,
+                arguments,
+                expected,
+            );
             return (self.after_arguments(js, outer), ty, guards);
         }
         let t = self.expr(target);
@@ -85,8 +92,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     } else {
                         rjs
                     };
-                    let (js, ty) =
-                        self.ext_type_call(&r, Some(*recv), owner, member, arguments, expected);
+                    let (js, ty) = self.ext_type_call(
+                        &r,
+                        Some(*recv),
+                        owner,
+                        member,
+                        Some(target),
+                        arguments,
+                        expected,
+                    );
                     let ty = if *null_aware {
                         ty.with_nullable(true)
                     } else {
@@ -165,6 +179,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         None,
                         owner,
                         member,
+                        Some(target),
                         arguments,
                         expected,
                     );
@@ -441,6 +456,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         values.retain(|&v| !matches!(self.expr(v).kind, ExprKind::Null));
         let typed = |&v: &ExprId| self.value_type(v).as_ref() == Some(ty);
         values.len() == 1 || values.iter().all(typed)
+    }
+
+    /// The function type that a value of type `ty`, which is not null, has: `ty` or the
+    /// bound of the type variable. The `call` of that value is the value itself.
+    pub(crate) fn function_of(&self, ty: &Ty) -> Option<Ty> {
+        let bound = self.ctx.resolve_param_bound(ty);
+        matches!(bound, Ty::Fn { .. }).then(|| bound.non_null())
     }
 
     /// Call of a function value.
@@ -1397,10 +1419,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             return self.emit_dsend(recv, name, arguments);
         }
         // Function type: `.call`.
-        if let Ty::Fn { .. } = &recv_nn {
-            if name == "call" {
-                return self.emit_fn_value_call(recv, &recv_nn, arguments, expected);
-            }
+        if name == "call"
+            && let Some(function) = self.function_of(&recv_nn)
+        {
+            return self.emit_fn_value_call(recv, &function, arguments, expected);
         }
         match self.access_member(node, &recv_nn, name, false) {
             Some(m) => {

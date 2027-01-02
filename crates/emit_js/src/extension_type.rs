@@ -380,8 +380,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         continue;
                     }
                     match self.resolved_ext_type_member(call) {
-                        Some((owner, member)) => self
-                            .ext_type_call_on(&value, receiver, owner, member, arguments, expected),
+                        Some((owner, member)) => self.ext_type_call_on(
+                            &value, receiver, owner, member, None, arguments, expected,
+                        ),
                         // An `external` method is the one of the JavaScript object.
                         None => self.emit_fn_value_call(&value, &ty, arguments, expected),
                     }
@@ -649,18 +650,20 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     }
 
     /// `recv.member(args)`: method or operator through the support function; a
-    /// getter or a representation of function type calls the value read.
+    /// getter or a representation calls the value read, which has the type of `callee`,
+    /// the expression `recv.member`, where the program promoted it.
     pub fn ext_type_call(
         &mut self,
         recv: &Js,
         recv_e: Option<ExprId>,
         owner: ClassId,
         member: MemberRef,
+        callee: Option<ExprId>,
         arguments: &ast::Arguments,
         expected: Option<&Ty>,
     ) -> (Js, Ty) {
         let receiver = self.extension_receiver_type(recv_e);
-        self.ext_type_call_on(recv, receiver, owner, member, arguments, expected)
+        self.ext_type_call_on(recv, receiver, owner, member, callee, arguments, expected)
     }
 
     /// [`Self::ext_type_call`] of `recv`, whose static type is the extension type
@@ -671,6 +674,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         receiver: Option<Ty>,
         owner: ClassId,
         member: MemberRef,
+        callee: Option<ExprId>,
         arguments: &ast::Arguments,
         expected: Option<&Ty>,
     ) -> (Js, Ty) {
@@ -682,6 +686,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             _ => {
                 let (g, gty) = self.ext_type_read_on(recv, receiver, owner, member);
+                let gty = match callee {
+                    Some(e) => self.called_ty(e, gty),
+                    None => gty,
+                };
                 return self.emit_fn_value_call(&g, &gty, arguments, expected);
             }
         };

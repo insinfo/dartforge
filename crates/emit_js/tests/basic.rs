@@ -143,6 +143,11 @@ fn call_of_a_function_local() {
 fn called_getter_checks() {
     check("called_getter_checks");
 }
+
+#[test]
+fn promoted_callee_check() {
+    check("promoted_callee_check");
+}
 #[test]
 fn p7_patterns() {
     check("p7_patterns");
