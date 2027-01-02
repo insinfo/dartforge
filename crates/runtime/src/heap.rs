@@ -239,8 +239,13 @@ const MINORS_PER_FULL_UNDER_STRESS: u64 = 8;
 /// allocations made stress quadratic (program 99, ~1 s without stress,
 /// went over 6 min; a live list of 40 thousand elements cost 100 µs per
 /// allocation). This way the cost of full collections per allocation stays at ~64 words
-/// visited; the minor one still comes before every allocation.
+/// visited; the minor one still comes before every allocation …
 const WORK_PER_MINOR_UNDER_STRESS: usize = 64;
+/// … and the minor ones are spaced too when the stack has more slots and frames to read
+/// than these: each one reads all of it, and one per allocation is quadratic in a recursion
+/// that goes to the end of the stack. With a smaller one, which is any program without such
+/// a recursion, a collection comes before every allocation.
+const STACK_PER_ALLOCATION_UNDER_STRESS: usize = 4096;
 /// How many emptied frame slot vectors [`Heap::pop_frame`] keeps for reuse.
 const FRAME_POOL: usize = 32;
 /// The longest pause of aging (in minor collections) when the survivors keep
@@ -1507,9 +1512,9 @@ fn walk_anomaly(reason: &str) {
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[allow(unsafe_code)]
 #[inline(never)]
-fn visit_frames_by_maps(mut f: impl FnMut(i64)) {
+fn visit_frames_by_maps(mut f: impl FnMut(i64)) -> usize {
     if !HAS_STACK_MAPS.load(std::sync::atomic::Ordering::Acquire) {
-        return;
+        return 0;
     }
     /// The x86-64 `CONTEXT`: 1232 bytes, 16-aligned. `Rip`
     /// (0xF8) and the integers from `Rax` (0x78) to `R15` (0xF0) are read.
@@ -1604,6 +1609,7 @@ fn visit_frames_by_maps(mut f: impl FnMut(i64)) {
         }
     }
     FRAMES_WALKED.fetch_add(frames, std::sync::atomic::Ordering::Relaxed);
+    frames as usize
 }
 
 /// The stack pointer of a frame at the point of the call it made, in the
@@ -1634,9 +1640,9 @@ fn frame_top(cfa: usize, callee_cfa: usize) -> usize {
 #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[allow(unsafe_code)]
 #[inline(never)]
-fn visit_frames_by_maps(mut f: impl FnMut(i64)) {
+fn visit_frames_by_maps(mut f: impl FnMut(i64)) -> usize {
     if !HAS_STACK_MAPS.load(std::sync::atomic::Ordering::Acquire) {
-        return;
+        return 0;
     }
     unsafe extern "C" {
         fn _Unwind_Backtrace(
@@ -1706,13 +1712,16 @@ fn visit_frames_by_maps(mut f: impl FnMut(i64)) {
         _Unwind_Backtrace(step, std::ptr::addr_of_mut!(state).cast::<u8>());
     }
     FRAMES_WALKED.fetch_add(state.frames, std::sync::atomic::Ordering::Relaxed);
+    state.frames as usize
 }
 
 #[cfg(not(any(
     all(windows, target_arch = "x86_64"),
     all(unix, any(target_arch = "x86_64", target_arch = "aarch64"))
 )))]
-fn visit_frames_by_maps(_f: impl FnMut(i64)) {}
+fn visit_frames_by_maps(_f: impl FnMut(i64)) -> usize {
+    0
+}
 
 /// The return addresses of this thread's stack, from inside out, with the
 /// function start of each one (0 when the unwinder does not provide it) and the stack
@@ -2160,6 +2169,9 @@ pub struct Heap {
     /// work (the spacing of full ones, [`Heap::collect_automatic`]).
     minors_since_full: u64,
     work_in_full: usize,
+    /// `--gc-stress`: the allocations that still go without a collection
+    /// ([`STACK_PER_ALLOCATION_UNDER_STRESS`]).
+    stress_pause: usize,
     /// Bytes outside the heap that count toward the triggers
     /// ([`Heap::count_external`]); the attachments' bytes the space counts separately.
     external: u128,
@@ -2292,7 +2304,8 @@ impl Drop for Heap {
     }
 }
 impl Heap {
-    /// Initializes the heap; stress forces a collection before each allocation.
+    /// Initializes the heap; stress forces a collection before each allocation, unless the
+    /// stack is very deep ([`STACK_PER_ALLOCATION_UNDER_STRESS`]).
     pub fn new(stress: bool) -> Self {
         Self {
             frames: Vec::new(),
@@ -2369,6 +2382,7 @@ impl Heap {
             aging_pause: (0, 0),
             minors_since_full: 0,
             work_in_full: 0,
+            stress_pause: 0,
             verify: crate::console::env_var("DARTFORGE_GC_VERIFY").as_deref() == Ok("1"),
             validate_handles: stress
                 || cfg!(any(test, debug_assertions))
@@ -3633,7 +3647,7 @@ impl Heap {
     /// trigger the last full one computed (`byte_threshold`) or the ceiling.
     #[inline]
     fn needs_collection(&mut self, bytes: usize) -> bool {
-        let forced = self.stress
+        let forced = self.stress_asks()
             || self.schedule.as_ref().is_some_and(Schedule::draws)
             || (self.byte_limit != usize::MAX && self.total_bytes(bytes) > self.byte_limit);
         // The real ARC: the young list of the reused cells is full (a drain empties
@@ -3652,6 +3666,15 @@ impl Heap {
             self.return_tlabs();
         }
         collect
+    }
+    /// Does `--gc-stress` ask for a collection before this allocation?
+    #[inline]
+    fn stress_asks(&mut self) -> bool {
+        if self.stress_pause == 0 {
+            return self.stress;
+        }
+        self.stress_pause -= 1;
+        false
     }
     /// The collection the triggers ask for before allocating `bytes`: the full one if
     /// the total exceeded its trigger (or the ceiling, or every
@@ -4904,7 +4927,9 @@ impl Heap {
     /// globals, the ready finalizations and the frames (the runtime's and the
     /// generated code's shadow stack).
     #[allow(unsafe_code)]
-    fn root_list(&self, dest: &mut Vec<i64>) {
+    /// Returns how much of the stack it read: the slots of the frames, and the native
+    /// frames that the walk by maps visited.
+    fn root_list(&self, dest: &mut Vec<i64>) -> usize {
         for (area, slots) in &self.area_roots {
             for &slot in slots.iter() {
                 // SAFETY: `register_area_roots`: the area outlives its
@@ -4926,6 +4951,7 @@ impl Heap {
         dest.extend(self.scratch_roots.iter().copied().filter(|&h| h != 0));
         dest.extend(self.empty_storages.iter().copied().filter(|&h| h != 0));
         dest.extend(self.ready_finalizations.iter().copied());
+        let permanent = dest.len();
         dest.extend(
             self.frames
                 .iter()
@@ -4935,14 +4961,15 @@ impl Heap {
         // still keep a handle that died at its last release (the slot is not cleared
         // before a later collection point). The shadow stack is no root there.
         if self.prompt_death {
-            return;
+            return dest.len() - permanent;
         }
         visit_frames(|h| dest.push(h));
         let from_maps = dest.len();
-        visit_frames_by_maps(|h| dest.push(h));
+        let walked = visit_frames_by_maps(|h| dest.push(h));
         if checked_walk() {
             check_walk(&dest[from_maps..]);
         }
+        dest.len() - permanent + walked
     }
 
     /// `DARTFORGE_GC_VERIFY=1`, after the marking of a minor collection:
@@ -5047,7 +5074,13 @@ impl Heap {
         self.marking_work = 0;
         let mut pending_list = std::mem::take(&mut self.pending);
         pending_list.clear();
-        self.root_list(&mut pending_list);
+        let stack = self.root_list(&mut pending_list);
+        if self.stress {
+            // From none to twice the mean, so that the allocations of a loop take turns.
+            let mean = stack / STACK_PER_ALLOCATION_UNDER_STRESS;
+            let mixed = self.stats.collections.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
+            self.stress_pause = mixed as usize % (2 * mean + 1);
+        }
         if aging {
             // The remembered old objects: their references may be young. One
             // that points to a young object (which stays young after this collection)
@@ -6082,6 +6115,26 @@ mod tests {
         heap.collect();
         assert!(!heap.is_live_object(text));
         assert!(heap.is_live_object(object));
+    }
+    /// Under stress a collection comes before every allocation, unless the stack is so deep
+    /// that reading it each time costs more than the rest of the program.
+    #[test]
+    fn stress_is_spaced_by_the_depth_of_the_stack() {
+        let deep = 3 * STACK_PER_ALLOCATION_UNDER_STRESS;
+        for (slots, expected) in [(1, 1000..=1000), (deep, 200..=300)] {
+            let mut heap = Heap::new(true);
+            let frame = heap.push_frame_with_slots(slots);
+            let before = heap.stats().collections;
+            for _ in 0..1000 {
+                heap.allocate_str("temporary");
+            }
+            let collections = heap.stats().collections - before;
+            assert!(
+                expected.contains(&collections),
+                "{slots} slots: {collections}"
+            );
+            heap.pop_frame(frame);
+        }
     }
     /// Nested frames preserve arguments; stress collects during thousands of allocations.
     #[test]

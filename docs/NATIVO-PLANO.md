@@ -540,7 +540,8 @@ representação ser honesta transforma cada escalar em posição `Ref` num
   cruza ponto de coleta não precisa de slot e função sem ponto de coleta não
   precisa de quadro; e "não aloca ⇒ não lança" dispensa o
   `exception_pending()` depois dela (`docs/PESQUISA-LLVM-DART-AOT.md` §2.4).
-* **G7.** `DARTFORGE_GC_STRESS=1` coleta antes de toda alocação; o harness
+* **G7.** `DARTFORGE_GC_STRESS=1` coleta antes de toda alocação (com a pilha muito
+  funda, antes de uma em cada tantas, N418); o harness
   ganha `--gc-stress`, e um programa só conta como aprovado nesse modo se
   passar também sob estresse.
 

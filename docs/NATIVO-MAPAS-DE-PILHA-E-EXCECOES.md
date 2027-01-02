@@ -189,7 +189,7 @@ Cada contrato vale nas quatro combinações e tem pelo menos um teste no §7.
     (`EN/lower/fn_builder.rs:913-938`). Essa chamada é um statepoint como qualquer outra.
   * Intrínsecos do LLVM e externs que não coletam levam `"gc-leaf-function"`.
 * **C8 — `--gc-stress`.**
-  * `DARTFORGE_GC_STRESS=1` coleta em toda alocação, e os mortos são zerados (`RT/heap.rs:582-626`).
+  * `DARTFORGE_GC_STRESS=1` coleta em toda alocação (com a pilha muito funda, em uma de cada tantas, N418), e os mortos são zerados (`RT/heap.rs:582-626`).
   * O diferencial roda o corpus assim (`crates/differential/src/main.rs:13-20`).
   * As quatro combinações passam por ele, e o teste **prova** que coletou (§7.5).
 * **C9 — exceção nunca atravessa quadro Rust.** O runtime é `panic=abort` (`EN/cache.rs:6`, `:50`).

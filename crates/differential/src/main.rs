@@ -24,7 +24,8 @@ const USAGE: &str = "usage:
       marks a negative program; `PENDENTES` in the corpus directory lists what still fails
       because of an unimplemented feature — docs/VERSOES-LINGUAGEM.md §5)
       (--gc-stress: the native executable runs with DARTFORGE_GC_STRESS=1, collecting before
-      every allocation — a program only passes if it also passes this way; docs/NATIVO-PLANO.md G7)
+      every allocation, or fewer with a very deep stack — a program only passes if it also
+      passes this way; docs/NATIVO-PLANO.md G7)
       (--optimize: the native executable is the production one, `aot --optimize` — LTO and
       method-table pruning; docs/NATIVO-PODA-DE-TABELAS.md)
       (exit code 0 if all match; 1 if any fails)

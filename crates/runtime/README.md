@@ -28,7 +28,7 @@ Proposed order: 1–2 (the SDK compiled from source already exercises them), 3, 
 
 Every emitted function that registers references opens a frame for parameters and SSA results. Functions without references omit the GC push/pop, avoiding that cost in purely scalar recursion. Roots stay until the function returns, so loop temporaries may stay alive for the whole function. This conservative duration retention does not turn scalars into roots: field tracing uses exact tags. Pop does not collect; the caller registers the returned reference immediately, before allocating again. int?/bool? fields use presence/payload scalar slots; references use one slot with is_ref=1.
 
-Automatic collection happens before allocating, after a threshold of 256 allocations (adjusted by the number of live objects) or when the estimated-bytes threshold is exceeded (minimum 1 MiB; after a collection, twice the live bytes). DARTFORGE_GC_STRESS forces a collection before every allocation. The result of a new allocation must be rooted before the next one. dartforge_gc_collect allows an explicit collection.
+Automatic collection happens before allocating, after a threshold of 256 allocations (adjusted by the number of live objects) or when the estimated-bytes threshold is exceeded (minimum 1 MiB; after a collection, twice the live bytes). DARTFORGE_GC_STRESS forces a collection before every allocation, or before one in several when the stack is very deep. The result of a new allocation must be rooted before the next one. dartforge_gc_collect allows an explicit collection.
 
 ## ABI
 

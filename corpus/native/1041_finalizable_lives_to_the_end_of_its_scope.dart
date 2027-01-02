@@ -51,9 +51,10 @@ extension on Buf {
 }
 
 List<Object?> keep = [];
+// Few large objects: with `--gc-stress` each one costs a collection.
 void churn() {
-  for (var i = 0; i < 200000; i++) {
-    keep = [i, '$i', keep.length];
+  for (var i = 0; i < 2000; i++) {
+    keep = List.filled(2500, i);
   }
 }
 
