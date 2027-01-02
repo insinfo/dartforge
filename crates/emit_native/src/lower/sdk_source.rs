@@ -4116,10 +4116,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 b.coerce(len, Type::I64)
             });
             len = self.coerce(len, Type::I64);
-            let op = if rest.is_some() {
-                ICmpOp::Sge
-            } else {
-                ICmpOp::Eq
+            // `[]` is `length <= 0`, as in the CFE: a class may say that its length
+            // is negative.
+            let op = match rest {
+                Some(_) => ICmpOp::Sge,
+                None if n_fixed == 0 => ICmpOp::Sle,
+                None => ICmpOp::Eq,
             };
             let ok = self.emit(Instruction::ICmp(op, len.clone(), int(n_fixed)), Type::I1);
             self.require_source(ok, failure);
