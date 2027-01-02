@@ -20,7 +20,7 @@
 //! Written without compiling or running (2026-10-05).
 
 use crate::inheritance::{Conflict, InheritanceManager, OutlineProvider};
-use crate::resolve::OutlineTypes;
+use crate::resolve::{OutlineTypes, VariableTypeData};
 use crate::subtyping::{SubtypeEnv, is_subtype};
 use crate::table::{CoreTypes, Type, TypeId, TypeTable};
 use dartforge_diagnostics::Diagnostic;
@@ -222,18 +222,23 @@ fn declared(program: &Program) -> Vec<ClassId> {
         .collect()
 }
 
-/// The extension types whose representation depends on itself.
+/// The extension types whose representation depends on itself, through the
+/// types of the representations in `variables` (`summary2/extension_type.dart`:
+/// the strongly connected components of the representation graph, with the
+/// self-loop). The outline gives each of them the `InvalidType` as its
+/// representation, as the analyzer does, so that no walk through a
+/// representation (the erasure above all) goes around the cycle.
 pub(crate) fn representation_cycles(
     program: &Program,
     table: &TypeTable,
-    outline: &OutlineTypes,
+    variables: &[VariableTypeData],
 ) -> HashSet<ClassId> {
     let types = declared(program);
     let mut deps: HashMap<ClassId, Vec<ClassId>> = HashMap::new();
     for &t in &types {
         let mut v = Vec::new();
         if let Some(rep) = program.class(t).representation
-            && let Some(r) = outline.variables[rep.0 as usize].declared_type
+            && let Some(r) = variables.get(rep.0 as usize).and_then(|d| d.declared_type)
         {
             cited(table, r, &mut v, 0);
         }
@@ -256,7 +261,9 @@ pub fn verify(
         return output;
     }
     // The `implements` graph (only non-nullable extension types: the others leave
-    // the element's `interfaces`).
+    // the element's `interfaces`). The representation graph is the outline's
+    // (`OutlineTypes::representation_cycles`): it has already replaced the
+    // representations in a cycle.
     let mut deps_impl: HashMap<ClassId, Vec<ClassId>> = HashMap::new();
     for &t in &types {
         let interfaces = outline.classes[t.0 as usize].interfaces.clone();
@@ -273,7 +280,7 @@ pub fn verify(
         }
         deps_impl.insert(t, w);
     }
-    let rep_in_cycle = representation_cycles(program, table, outline);
+    let rep_in_cycle = &outline.representation_cycles;
     let impl_in_cycle = in_cycle(&types, &deps_impl);
     let empty: [&str; 0] = [];
     let mut inheritance = InheritanceManager::default();

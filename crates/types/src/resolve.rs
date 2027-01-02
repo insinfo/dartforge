@@ -300,6 +300,11 @@ pub struct OutlineTypes {
     /// override inference: it runs over their members, and only theirs, before
     /// the next body inference.
     pub overrides_again: std::collections::HashSet<ClassId>,
+    /// The extension types whose representation depends on itself
+    /// ([`crate::extension_types::representation_cycles`]). The representation
+    /// of each has the `InvalidType` here, as in the analyzer
+    /// (`summary2/extension_type.dart`); the error is reported from this set.
+    pub representation_cycles: std::collections::HashSet<ClassId>,
 }
 
 impl OutlineTypes {
@@ -373,6 +378,8 @@ impl OutlineTypes {
         self.forwarders.clear();
         self.written_types
             .retain(|(u, _), _| (u.0 as usize) < at.units);
+        self.representation_cycles
+            .retain(|c| (c.0 as usize) < at.classes);
     }
 }
 
@@ -707,6 +714,8 @@ pub struct OutlineResolver<'a> {
     from: dartforge_elements::frozen::Checkpoint,
     /// The outline of the elements before [`Self::from`].
     prefix: Option<OutlineTypes>,
+    /// See [`OutlineTypes::representation_cycles`].
+    representation_cycles: std::collections::HashSet<ClassId>,
 }
 
 impl<'a> OutlineResolver<'a> {
@@ -746,6 +755,7 @@ impl<'a> OutlineResolver<'a> {
             written_types: HashMap::new(),
             from: Default::default(),
             prefix: None,
+            representation_cycles: Default::default(),
         }
     }
 
@@ -778,6 +788,7 @@ impl<'a> OutlineResolver<'a> {
         this.field_overrides = std::mem::take(&mut prefix.field_overrides);
         this.inferred_formals = std::mem::take(&mut prefix.inferred_formals);
         this.written_types = std::mem::take(&mut prefix.written_types);
+        this.representation_cycles = std::mem::take(&mut prefix.representation_cycles);
         this.from = at;
         this.prefix = Some(prefix);
         this
@@ -835,6 +846,7 @@ impl<'a> OutlineResolver<'a> {
 
         // 5. Resolve top-level variables and fields
         let mut variable_type_data = self.resolve_variables();
+        self.break_representation_cycles(&mut variable_type_data);
 
         // 6. Resolve functions, methods and constructors (with override inference)
         let function_type_data = self.resolve_functions(&hierarchy, &mut variable_type_data);
@@ -875,6 +887,7 @@ impl<'a> OutlineResolver<'a> {
             inferred_overrides: false,
             overrides_from,
             overrides_again: Default::default(),
+            representation_cycles: std::mem::take(&mut self.representation_cycles),
         };
         outline.record_default_types(self.program, self.from, self.table, self.core);
 
@@ -910,6 +923,7 @@ impl<'a> OutlineResolver<'a> {
             },
         );
         let mut variables = this.resolve_variables();
+        this.break_representation_cycles(&mut variables);
         let hierarchy = (this.prefix.as_mut())
             .map(|p| std::mem::take(&mut p.hierarchy))
             .expect("set by `onto`");
@@ -921,6 +935,7 @@ impl<'a> OutlineResolver<'a> {
             field_overrides: std::mem::take(&mut this.field_overrides),
             inferred_formals: std::mem::take(&mut this.inferred_formals),
             written_types: std::mem::take(&mut this.written_types),
+            representation_cycles: std::mem::take(&mut this.representation_cycles),
             ..this.prefix.take().expect("set by `onto`")
         };
         outline.record_default_types(this.program, this.from, this.table, this.core);
@@ -1841,7 +1856,31 @@ impl<'a> OutlineResolver<'a> {
         data
     }
 
-    /// The type of `var`, the representation of an extension type.
+    /// `_breakSelfCycles` (`an611:src/summary2/extension_type.dart`): the
+    /// representation of an extension type that depends on itself becomes the
+    /// `InvalidType`, so that the erasure and every other walk through the
+    /// representations end. The cycles are found over the types just resolved;
+    /// those of a frozen prefix, already replaced, are kept in the set, and a
+    /// representation declared again ([`Self::redeclared`]) is replaced again.
+    fn break_representation_cycles(&mut self, variables: &mut [VariableTypeData]) {
+        let cycles =
+            crate::extension_types::representation_cycles(self.program, self.table, variables);
+        self.representation_cycles.extend(cycles);
+        let invalid = self.table.invalid(self.core.dynamic_);
+        for &c in &self.representation_cycles {
+            if let Some(rep) = self.program.class(c).representation
+                && let Some(d) = variables.get_mut(rep.0 as usize)
+            {
+                d.declared_type = Some(invalid);
+                d.inferred = Some(invalid);
+            }
+        }
+    }
+
+    /// The written type of `var`, the representation of an extension type. It is
+    /// resolved, with its diagnostics, also for one in a cycle: the variable
+    /// becomes the `InvalidType` afterwards
+    /// ([`Self::break_representation_cycles`]).
     fn representation_type(&mut self, var: &VariableElement) -> Option<TypeId> {
         let VariableRef::Representation { unit, decl } = var.node else {
             return None;
@@ -3428,6 +3467,11 @@ impl<'a> OutlineResolver<'a> {
             index,
         } = v.node
         else {
+            // The representation of an extension type in a cycle is the
+            // `InvalidType` ([`Self::break_representation_cycles`]).
+            if self.representation_cycles.contains(&class) {
+                return Some(self.table.invalid(self.core.dynamic_));
+            }
             return self.representation_type(v);
         };
         let mem = self.program.unit(unit).ast.member(member);

@@ -3,7 +3,6 @@
 //! no effect. SDK 3.13 and the older ones do not have the rule.
 
 use crate::annotations::{is_shadowed, library_name};
-use crate::extension_types::representation_cycles;
 use crate::resolve::OutlineTypes;
 use crate::table::{Type, TypeTable};
 use dartforge_diagnostics::codes::compile_time_error::JS_INTEROP_EXTENSION_CONSTRUCTOR_JS_ANNOTATION_HAS_NO_EFFECT;
@@ -13,7 +12,7 @@ use dartforge_elements::sdk::SdkVersion;
 use dartforge_frontend::LanguageVersion;
 use dartforge_frontend::ast::{Annotation, Ast, DeclKind, MemberKind};
 use dartforge_intern::Interner;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// Whether the analyzer of an SDK has the rule; not that of an unknown version.
 pub fn applies(sdk: Option<SdkVersion>) -> bool {
@@ -51,7 +50,7 @@ pub fn verify(
             let Some(class) = program.class_of_decl(u, d) else {
                 continue;
             };
-            let types = types.get_or_insert_with(|| InteropTypes::new(program, table, outline));
+            let types = types.get_or_insert_with(InteropTypes::default);
             if types.contains(program, interner, table, outline, class) {
                 let code = JS_INTEROP_EXTENSION_CONSTRUCTOR_JS_ANNOTATION_HAS_NO_EFFECT;
                 let error = |span| (u, Diagnostic::with_code(code, span, [""; 0]));
@@ -143,21 +142,12 @@ fn name_span(ast: &Ast, m: &Annotation) -> Span {
 }
 
 /// `_isInteropExtensionType`, with the answers it gave.
+#[derive(Default)]
 pub struct InteropTypes {
-    /// The types whose representation the analyzer takes for invalid, because it
-    /// depends on itself.
-    in_cycle: HashSet<ClassId>,
     known: HashMap<ClassId, bool>,
 }
 
 impl InteropTypes {
-    fn new(program: &Program, table: &TypeTable, outline: &OutlineTypes) -> InteropTypes {
-        InteropTypes {
-            in_cycle: representation_cycles(program, table, outline),
-            known: HashMap::new(),
-        }
-    }
-
     /// `class` is one of the `JS…` types of `dart:js_interop`, or its
     /// representation, as written in its declaration, is one of these types.
     fn contains(
@@ -181,9 +171,7 @@ impl InteropTypes {
             {
                 break true;
             }
-            if self.in_cycle.contains(&current) {
-                break false;
-            }
+            // A representation that depends on itself is the `InvalidType`.
             let of = c
                 .representation
                 .and_then(|v| outline.variables[v.0 as usize].declared_type);
