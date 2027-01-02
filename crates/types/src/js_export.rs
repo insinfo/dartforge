@@ -109,10 +109,7 @@ pub fn resolve(
     let mut members = Vec::new();
     for c in chain.into_iter().rev() {
         let k = program.class(c);
-        let all = k.decl.is_some_and(|d| {
-            let metadata = &program.unit(d.unit).ast.decl(d.decl).metadata;
-            annotation(program, interner, d.unit, metadata).is_some()
-        });
+        let all = whole_class(program, interner, c);
         let mut declared: Vec<_> = k.instance_members.iter().collect();
         // The SDK visits procedures before fields.
         declared.sort_by_key(|&(_, &id)| (program.function(id).variable.is_some(), id));
@@ -142,11 +139,7 @@ pub fn resolve(
                 members.push(None);
                 members.len() - 1
             });
-            let (metadata, unit) = crate::phase_result::element_annotations(
-                program,
-                &Resolved::Element(Element::Function(id)),
-            );
-            let own = unit.and_then(|u| annotation(program, interner, u, metadata));
+            let own = own_annotation(program, interner, id);
             members[slot] = ((all || own.is_some())
                 && outline.functions[id.0 as usize].type_params.is_empty())
             .then_some(Member {
@@ -162,6 +155,69 @@ pub fn resolve(
         mock: if index == 1 { argument(0) } else { None },
         members,
     })
+}
+
+/// Every member that an export of some object may have: those of the annotated
+/// classes and the ones annotated on their own, in the classes outside the SDK,
+/// whether or not the program exports an object that has them. [`resolve`] picks
+/// its members among these.
+pub fn exportable(program: &Program, interner: &Interner) -> Vec<Member> {
+    let Some(name) = interner.lookup("JSExport") else {
+        return Vec::new();
+    };
+    // Looking for the annotations of a member walks its unit: only the libraries
+    // that write the name are worth it.
+    let named = |metadata: &[ast::Annotation]| {
+        metadata
+            .iter()
+            .any(|a| a.name.iter().any(|part| part.sym == name))
+    };
+    let mut libraries = vec![false; program.libraries.len()];
+    for unit in &program.units {
+        let library = unit.library.0 as usize;
+        if !libraries[library] && !program.library(unit.library).is_sdk {
+            libraries[library] = unit.ast.decls.iter().any(|d| named(&d.metadata))
+                || unit.ast.members.iter().any(|m| named(&m.metadata));
+        }
+    }
+    let mut members = Vec::new();
+    for (index, class) in program.classes.iter().enumerate() {
+        if !libraries[class.library.0 as usize] {
+            continue;
+        }
+        let all = whole_class(program, interner, ClassId(index as u32));
+        for &id in class.instance_members.values() {
+            let own = own_annotation(program, interner, id);
+            if all || own.is_some() {
+                members.push(Member {
+                    id,
+                    rename: own.flatten(),
+                });
+            }
+        }
+    }
+    members
+}
+
+/// Whether `@JSExport` on the class `c` exports all its members.
+fn whole_class(program: &Program, interner: &Interner, c: ClassId) -> bool {
+    program.class(c).decl.is_some_and(|d| {
+        let metadata = &program.unit(d.unit).ast.decl(d.decl).metadata;
+        annotation(program, interner, d.unit, metadata).is_some()
+    })
+}
+
+/// The `@JSExport` of the member `id` itself, with the name it gives.
+fn own_annotation(
+    program: &Program,
+    interner: &Interner,
+    id: FunctionElementId,
+) -> Option<Option<(UnitId, ast::ExprId)>> {
+    let (metadata, unit) = crate::phase_result::element_annotations(
+        program,
+        &Resolved::Element(Element::Function(id)),
+    );
+    annotation(program, interner, unit?, metadata)
 }
 
 fn annotation(

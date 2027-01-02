@@ -5,11 +5,12 @@
 //! top-level) and to classes, outside native and interop classes. Removed
 //! from that set are the names JavaScript sees: the `external` ones, the
 //! members of `@JS`/`@JSExport`/native classes and the `@JSName` of the
-//! latter, the words of the live `JS()` *templates*, named parameters and
-//! named *record* fields (the key is built at run time), the JS protocol and
-//! — already in the text — every string literal shaped like an identifier
-//! (`dsend(o, "foo")`, `js_util.getProperty`). A name that reaches run time
-//! as a *string* keeps its source name: the program's output does not change.
+//! latter, the names of the members exported with `@JSExport`, the words of
+//! the live `JS()` *templates*, named parameters and named *record* fields (the
+//! key is built at run time), the JS protocol and — already in the text — every
+//! string literal shaped like an identifier (`dsend(o, "foo")`,
+//! `js_util.getProperty`). A name that reaches run time as a *string* keeps its
+//! source name: the program's output does not change.
 
 use dartforge_elements::model::{ClassId, FunctionKind, Program};
 use dartforge_intern::Interner;
@@ -428,6 +429,10 @@ pub fn compute(
             n.renamable.insert(js);
         }
     }
+    // The exported members, by the name JavaScript uses: a member may be
+    // annotated on its own, in a class that is not, and `@JSExport('open')` may
+    // give it the name of a Dart member of another class.
+    n.reserved.extend(ctx.export_names());
     // Named parameters and named record fields: the key of the arguments
     // object and the record's *getter* are built by name at run time.
     let mut positionals = 0;

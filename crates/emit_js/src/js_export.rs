@@ -1,11 +1,35 @@
 //! Lower the SDK's Dart export intrinsics to JavaScript property descriptors.
 
 use crate::body::FnEmitter;
+use crate::ctx::Ctx;
 use crate::js::{self, Js, P_ASSIGN};
 use crate::ty::Ty;
 use dartforge_elements::model::{FunctionElementId, FunctionKind};
 use dartforge_frontend::ast;
-use dartforge_types::js_export::Export;
+use dartforge_types::js_export::{Export, Member};
+use rustc_hash::FxHashSet;
+
+impl Ctx<'_> {
+    /// The name of the exported `member` in JavaScript: the one of its annotation,
+    /// or the one it has in Dart.
+    fn export_name(&self, member: &Member) -> String {
+        member
+            .rename
+            .and_then(|(unit, expr)| self.constant_text(unit, expr))
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| self.name(self.program.function(member.id).name).to_string())
+    }
+
+    /// The names that the members of the program have in JavaScript when an
+    /// object of their class is exported. No text of the program shows who reads
+    /// them: they are never renamed.
+    pub fn export_names(&self) -> FxHashSet<String> {
+        dartforge_types::js_export::exportable(self.program, self.interner)
+            .iter()
+            .map(|member| self.export_name(member))
+            .collect()
+    }
+}
 
 impl FnEmitter<'_, '_> {
     pub(crate) fn wrap_js_function(&self, function: &str, arity: usize, capture: bool) -> Js {
@@ -40,15 +64,7 @@ impl FnEmitter<'_, '_> {
         // A computed key also handles "__proto__" and non-identifier renames.
         let mut properties: Vec<(String, Vec<String>)> = Vec::new();
         for member in export.members {
-            let name = member
-                .rename
-                .and_then(|(unit, expr)| self.ctx.constant_text(unit, expr))
-                .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| {
-                    self.ctx
-                        .name(self.ctx.program.function(member.id).name)
-                        .to_string()
-                });
+            let name = self.ctx.export_name(&member);
             let part = self.export_descriptor(&object, member.id);
             if let Some((_, parts)) = properties.iter_mut().find(|(key, _)| *key == name) {
                 parts.push(part);
