@@ -407,6 +407,47 @@ impl Type {
     }
 }
 
+/// The result of `make` for `root`, which is made from those of other ones, found in `made`:
+/// `make` gives `None` and the ones that are `missing`, and is asked again when they are
+/// there. A value nests as deep as the program builds it (a list made of records), and so
+/// does its type: no walk over them may be a recursion on the stack of the program, nor
+/// visit one again for each place where it is.
+fn from_the_inside(
+    root: i64,
+    made: &mut HashMap<i64, i64>,
+    mut make: impl FnMut(i64, &HashMap<i64, i64>, &mut Vec<i64>) -> Option<i64>,
+) -> i64 {
+    if let Some(&known) = made.get(&root) {
+        return known;
+    }
+    let (mut pending, mut missing) = (vec![root], Vec::new());
+    loop {
+        let &one = pending.last().expect("the root is the last to leave");
+        let result = match made.get(&one) {
+            Some(&known) => Some(known),
+            None => make(one, made, &mut missing),
+        };
+        let Some(result) = result else {
+            pending.append(&mut missing);
+            continue;
+        };
+        pending.pop();
+        made.insert(one, result);
+        if pending.is_empty() {
+            return result;
+        }
+    }
+}
+
+/// The result for `one` in `made`; if there is none, `one` goes to `missing`
+/// ([`from_the_inside`]) and the answer does not count.
+fn known_or_missing(one: i64, made: &HashMap<i64, i64>, missing: &mut Vec<i64>) -> i64 {
+    made.get(&one).copied().unwrap_or_else(|| {
+        missing.push(one);
+        0
+    })
+}
+
 /// The types of a message to another isolate: each id of this isolate's
 /// universe becomes an index of its own table, with children before
 /// parents (type ids are per isolate; class ids, per program).
@@ -419,15 +460,15 @@ pub struct MessageTypes {
 impl MessageTypes {
     /// The index (in the message table) of this isolate's type `id`.
     pub fn export(&mut self, id: i64) -> i64 {
-        if let Some(&i) = self.ix.get(&id) {
-            return i;
-        }
-        let t = RTI.with(|u| u.borrow().ty(id).clone());
-        let local = t.with_children(|child| self.export(child));
-        let i = self.types.len() as i64;
-        self.types.push(local);
-        self.ix.insert(id, i);
-        i
+        let MessageTypes { types, ix } = self;
+        from_the_inside(id, ix, |id, ix, missing| {
+            let t = RTI.with(|u| u.borrow().ty(id));
+            let local = t.with_children(|child| known_or_missing(child, ix, missing));
+            missing.is_empty().then(|| {
+                types.push(local);
+                types.len() as i64 - 1
+            })
+        })
     }
 
     /// The ids, in this isolate's universe, of all types in the table.
@@ -593,7 +634,7 @@ impl Universe {
     }
 
     /// The type `id`, if it exists (the local copy, otherwise the process table).
-    fn get_value(&self, id: i64) -> Option<&Type> {
+    fn get_value(&self, id: i64) -> Option<&'static Type> {
         match usize::try_from(id)
             .ok()
             .and_then(|i| self.types.get(i).copied().flatten())
@@ -603,7 +644,7 @@ impl Universe {
         }
     }
 
-    fn ty(&self, id: i64) -> &Type {
+    fn ty(&self, id: i64) -> &'static Type {
         self.get_value(id).expect("invalid type")
     }
 
@@ -1437,19 +1478,20 @@ impl Universe {
                 names.truncate(level);
                 r
             }
-            Type::Record { pos, named } => {
-                let mut part_list: Vec<String> = pos
-                    .iter()
-                    .map(|&x| self.text_in(x, names, depth, internal))
-                    .collect();
-                if !named.is_empty() {
-                    let n: Vec<String> = named
-                        .iter()
-                        .map(|(m, x)| format!("{} {m}", self.text_in(*x, names, depth, internal)))
-                        .collect();
-                    part_list.push(format!("{{{}}}", n.join(", ")));
+            Type::Record { .. } => {
+                // Records nest without a limit: a list of what is left to write, not a
+                // recursion on the stack of the program.
+                let (mut text, mut left) = (String::new(), vec![Part::Type(t)]);
+                while let Some(part) = left.pop() {
+                    match part {
+                        Part::Text(part) => text.push_str(part),
+                        Part::Type(t) => match self.ty(t) {
+                            Type::Record { pos, named } => push_record(&mut left, pos, named),
+                            _ => text.push_str(&self.text_in(t, names, depth, internal)),
+                        },
+                    }
                 }
-                format!("({})", part_list.join(", "))
+                text
             }
             Type::Enabled(i) => names.get(*i).cloned().unwrap_or_else(|| format!("Y{i}")),
             Type::ClassParam(i) => format!("P{i}"),
@@ -1463,6 +1505,32 @@ impl Universe {
             }
         }
     }
+}
+
+/// What is left to write of the text of a record type, in [`Universe::text_in`].
+enum Part {
+    Text(&'static str),
+    Type(i64),
+}
+
+/// Puts in `left`, whose last part is the next one, `(T, …, {T name, …})`.
+fn push_record(left: &mut Vec<Part>, pos: &'static [i64], named: &'static [(String, i64)]) {
+    let start = left.len();
+    left.push(Part::Text("("));
+    for (i, &t) in pos.iter().enumerate() {
+        left.extend((i > 0).then_some(Part::Text(", ")));
+        left.push(Part::Type(t));
+    }
+    for (i, (name, t)) in named.iter().enumerate() {
+        left.push(Part::Text(match (i, pos.is_empty()) {
+            (0, true) => "{",
+            (0, false) => ", {",
+            _ => ", ",
+        }));
+        left.extend([Part::Type(*t), Part::Text(" "), Part::Text(name)]);
+    }
+    left.push(Part::Text(if named.is_empty() { ")" } else { "})" }));
+    left[start..].reverse();
 }
 
 /// Recipe reader (UTF-16 units of the text). The grammar:
@@ -1672,14 +1740,46 @@ fn value_type(u: &mut Universe, v: crate::heap::Value) -> i64 {
     }
 }
 
-/// The type of a `Ref` (null, `Smi` or object), dispatched by cid (§2.15).
+/// The type of a `Ref` (null, `Smi` or object), dispatched by cid (§2.15). That of a
+/// positional record is made here from its fields: a test does not need it
+/// ([`value_is`]).
 fn ref_type(u: &mut Universe, h: i64) -> i64 {
+    let fields = match stored_type(u, h) {
+        Ok(t) => return t,
+        Err(fields) => fields,
+    };
+    let of_record = |u: &mut Universe, pos: Vec<i64>| {
+        let named = Vec::new();
+        u.intern(Type::Record { pos, named })
+    };
+    let pos: Result<Vec<i64>, _> = fields.iter().map(|&f| stored_type(u, f)).collect();
+    if let Ok(pos) = pos {
+        return of_record(u, pos);
+    }
+    from_the_inside(h, &mut HashMap::default(), |record, made, missing| {
+        let fields = match stored_type(u, record) {
+            Ok(t) => return Some(t),
+            Err(fields) => fields,
+        };
+        let pos = (fields.into_iter())
+            .map(|f| match stored_type(u, f) {
+                Ok(t) => t,
+                Err(_) => known_or_missing(f, made, missing),
+            })
+            .collect();
+        missing.is_empty().then(|| of_record(u, pos))
+    })
+}
+
+/// The type of a `Ref` by its header, or the fields of a positional record, which does not
+/// store its type.
+fn stored_type(u: &mut Universe, h: i64) -> Result<i64, Vec<i64>> {
     use crate::layout::cid;
     if h == 0 {
-        return T_NULL;
+        return Ok(T_NULL);
     }
     if smi::is_smi(h) {
-        return u.interface(u.rt.int, Vec::new());
+        return Ok(u.interface(u.rt.int, Vec::new()));
     }
     enum Shape {
         Ready(i64),
@@ -1713,16 +1813,65 @@ fn ref_type(u: &mut Universe, h: i64) -> i64 {
         }
     });
     match shape {
-        Shape::Ready(t) => t,
-        Shape::Raw(c) => u.raw_value(c),
-        Shape::Record(fields) => {
-            let pos = fields.into_iter().map(|c| ref_type(u, c)).collect();
-            u.intern(Type::Record {
-                pos,
-                named: Vec::new(),
-            })
-        }
+        Shape::Ready(t) => Ok(t),
+        Shape::Raw(c) => Ok(u.raw_value(c)),
+        Shape::Record(fields) => Err(fields),
     }
+}
+
+/// `v is t`. A positional record is tested field by field, as the VM does: only as deep
+/// as `t` is, and without making the type of the record. The fields that are records wait
+/// in a list, not in a recursion: the type argument of a class can be as deep as the value.
+fn value_is(u: &mut Universe, v: i64, t: i64) -> bool {
+    // The pairs are remembered only after so many that the same one may come again and
+    // again, for each place where the record is.
+    const FEW: usize = 64;
+    let (mut left, mut count, mut seen) = (Vec::new(), 0, HashSet::default());
+    let mut next = Some((v, t));
+    while let Some((v, t)) = next {
+        let Some(fields) = HEAP.with(|heap| positional_record(&heap.borrow(), v).map(<[i64]>::len))
+        else {
+            // Only the value of the caller: no other one waits.
+            return value_without_fields_is(u, v, t);
+        };
+        count += 1;
+        next = match u.ty(t) {
+            _ if u.test_without_value(v, t) == Some(true) => left.pop(),
+            _ if count > FEW && !seen.insert((v, t)) => left.pop(),
+            Type::Nullable(x) | Type::FutureOr(x) => Some((v, *x)),
+            Type::Interface(c, _) if *c == u.rt.record => left.pop(),
+            Type::Record { pos, named } if named.is_empty() && pos.len() == fields => {
+                for (i, &t) in pos.iter().enumerate() {
+                    let (field, waits) = HEAP.with(|heap| {
+                        let heap = heap.borrow();
+                        let field = positional_record(&heap, v).expect("the record of before")[i];
+                        (field, positional_record(&heap, field).is_some())
+                    });
+                    if waits {
+                        left.push((field, t));
+                    } else if !value_without_fields_is(u, field, t) {
+                        return false;
+                    }
+                }
+                left.pop()
+            }
+            _ => return false,
+        };
+    }
+    true
+}
+
+/// [`value_is`], of a value that is no positional record or stores its type.
+fn value_without_fields_is(u: &mut Universe, v: i64, t: i64) -> bool {
+    u.test_without_value(v, t).unwrap_or_else(|| {
+        let s = ref_type(u, v);
+        u.sub(s, t)
+    })
+}
+
+/// The fields of `v` if it is a positional record that does not store its type.
+fn positional_record(heap: &Heap, v: i64) -> Option<&[i64]> {
+    heap.record(v).filter(|_| heap.metadata(v) == 0)
 }
 
 /// The type `runtimeType` reports for the RTI type `t` of a value: the VM's
@@ -1754,14 +1903,14 @@ fn visible_type(u: &mut Universe, t: i64) -> i64 {
         {
             u.interface(u.rt.list, args)
         }
-        Type::Record { pos, named } => {
-            let pos = pos.into_iter().map(|x| visible_type(u, x)).collect();
-            let named = named
-                .into_iter()
-                .map(|(n, x)| (n, visible_type(u, x)))
-                .collect();
-            u.intern(Type::Record { pos, named })
-        }
+        Type::Record { .. } => from_the_inside(t, &mut HashMap::default(), |t, made, missing| {
+            let record = u.ty(t);
+            let visible = record.with_children(|x| match u.ty(x) {
+                Type::Record { .. } => known_or_missing(x, made, missing),
+                _ => visible_type(u, x),
+            });
+            missing.is_empty().then(|| u.intern(visible))
+        }),
         _ => t,
     }
 }
@@ -2703,9 +2852,9 @@ pub extern "C" fn dartforge_rti_e(v: i64, t: i64) -> u8 {
         } else if let Some(r) = key.and_then(|c| u.memo_and_read(c, t)) {
             r
         } else {
-            let s = ref_type(&mut u, v);
-            let r = u.sub(s, t);
+            let r = value_is(&mut u, v, t);
             if debug() {
+                let s = ref_type(&mut u, v);
                 eprintln!("[depurar] {} is {} = {r}", u.text(s), u.text(t));
             }
             if let Some(c) = key {
@@ -2892,8 +3041,7 @@ pub extern "C" fn dartforge_rti_as_with_context(v: i64, t: i64, context: i64, na
         if key.and_then(|c| u.memo_and_read(c, t)) == Some(true) {
             return false;
         }
-        let s = ref_type(&mut u, v);
-        let r = u.sub(s, t);
+        let r = value_is(&mut u, v, t);
         if let Some(c) = key {
             u.memo_and_store(c, t, r);
         }
@@ -3279,6 +3427,76 @@ mod tests_list_tuple_types {
                 assert_eq!(heap.list_len(list), 2);
                 heap.set_global_root(-500_000, 0);
                 heap.collect();
+            });
+        })
+        .join()
+        .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests_nested_records {
+    use super::*;
+
+    /// A chain of records longer than the stack could follow, and records that have the
+    /// one inside twice, 200 levels deep.
+    #[test]
+    fn the_type_of_a_record_does_not_depend_on_how_deep_it_is() {
+        std::thread::spawn(|| {
+            let (chain, shared) = HEAP.with(|heap| {
+                let mut heap = heap.borrow_mut();
+                let shared = (0..200).fold(0, |r, _| heap.new_record(&[r, r]));
+                heap.set_global_root(-500_000, shared);
+                let one = smi::of(1).unwrap();
+                let chain = (0..200_000).fold(0, |l, _| heap.new_record(&[one, l]));
+                (chain, shared)
+            });
+            let types = RTI.with(|u| {
+                let u = &mut *u.borrow_mut();
+                (u.rt.int, u.rt.record, u.rt.object) = (1000, 1001, 1002);
+                let int = u.interface(u.rt.int, Vec::new());
+                let mut record = |pos: Vec<i64>| {
+                    let named = Vec::new();
+                    u.intern(Type::Record { pos, named })
+                };
+                let (pair, three) = (record(vec![int, T_DYNAMIC]), record(vec![T_DYNAMIC; 3]));
+                let pairs = record(vec![pair, pair]);
+                assert!(value_is(u, chain, pair) && !value_is(u, chain, three));
+                assert!(!value_is(u, shared, pair) && !value_is(u, shared, pairs));
+                let types = [chain, shared].map(|h| ref_type(u, h));
+                // Against types as deep as they are.
+                assert!(value_is(u, chain, types[0]) && value_is(u, shared, types[1]));
+                assert!(!value_is(u, shared, types[0]) && !value_is(u, chain, types[1]));
+                assert_eq!(types.map(|t| visible_type(u, t)), types);
+                assert_eq!(u.text(types[0]).matches('(').count(), 200_000);
+                types
+            });
+            let mut message = MessageTypes::default();
+            let places = types.map(|t| message.export(t) as usize);
+            let arrived = message.import();
+            assert_eq!(places.map(|i| arrived[i]), types);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn the_text_of_a_record_type() {
+        std::thread::spawn(|| {
+            RTI.with(|u| {
+                let u = &mut *u.borrow_mut();
+                let mut text = |pos: &[i64], names: &[&str]| {
+                    let named = names.iter().map(|n| (n.to_string(), T_NULL)).collect();
+                    let pos = pos.to_vec();
+                    let t = u.intern(Type::Record { pos, named });
+                    (t, u.text(t))
+                };
+                assert_eq!(text(&[], &[]).1, "()");
+                assert_eq!(text(&[], &["a", "b"]).1, "({Null a, Null b})");
+                let (inside, one) = text(&[T_DYNAMIC], &["a"]);
+                assert_eq!(one, "(dynamic, {Null a})");
+                let two = text(&[inside, T_NEVER], &[]).1;
+                assert_eq!(two, "((dynamic, {Null a}), Never)");
             });
         })
         .join()
