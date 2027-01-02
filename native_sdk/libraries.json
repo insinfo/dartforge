@@ -479,6 +479,7 @@
           "_internal/vm/lib/integers.dart": {
             "from": "core/integers.dart",
             "take": [
+              "_IntegerImplementation.gcd",
               "_Smi._fromInt",
               "_Smi._vmToString",
               "_Smi.toString"

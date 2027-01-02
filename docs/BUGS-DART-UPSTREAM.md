@@ -208,6 +208,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP233 | dart2js | resultado errado sem aviso | `HashSet`, `HashMap` e `HashSet.identity` guardam `0.0` onde `-0.0` entrou primeiro, e `lookup(0.0)` de um conjunto com `-0.0` dá `0.0`, o argumento, e não o elemento | continua no 3.14.5 | não buscado |
 | UP234 | dart2js | parada de programa válido | `values` de um `HashMap` com uma chave `NaN` lança `TypeError` ao ser percorrido (o UP110, que o 3.14.5 corrigiu no `LinkedHashMap`) | continua no 3.14.5 | não buscado |
 | UP235 | dartdevc | resultado errado sem aviso | um `LinkedHashSet` ou `LinkedHashMap` com `equals` e `hashCode` próprios guarda um `NaN` só, quando a igualdade (`==`) separa cada um | continua no 3.14.5 | não buscado |
+| UP247 | VM | programa válido que nunca termina | `(-0x8000000000000000).gcd(3)`: com o menor inteiro de um dos lados e outro que não seja `0`, `1`, `-1` nem ele mesmo, `gcd` não volta | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -4417,6 +4418,21 @@ void main() {
 - **Actual:** `<- null (from dart:core)`, in 3.6.2 and in 3.14.5. When the object is in a map or a set, 3.6.2 writes no way at all.
 - **Notes:** for a message that leaves the isolate group the walk also takes the canonical objects, and with them `null`, which is the separator of its own list of work (`RetainingPath::FindPath`, `runtime/vm/object_graph_copy.cc`).
 - *Origem:* leitura da N272, 02/01/2027. O nosso executável escreve a linha da lista.
+
+### UP247
+
+**VM: `gcd` with the smallest integer never returns**
+
+```dart
+void main() {
+  print((-0x8000000000000000).gcd(3));
+}
+```
+
+- **Expected:** `1`.
+- **Actual:** the program never ends, in 3.6.2 and in 3.14.5. It is the same with the two integers swapped.
+- **Notes:** `gcd` gives `this.abs()` and `other.abs()` to `_binaryGcd`, which takes positive integers only, and the smallest integer is its own `abs()` (`sdk/lib/_internal/vm/lib/integers.dart`). Its magnitude is a power of two: the result is the lowest bit of the other integer, `y & -y`. `boxed_int.dart` of dart2wasm has the same text, which was read and not run.
+- *Origem:* caça a defeitos no executável, 02/01/2027. O nosso tinha o mesmo defeito (N428). Caso: `corpus/native/1382`.
 
 ## Já relatados por outros
 

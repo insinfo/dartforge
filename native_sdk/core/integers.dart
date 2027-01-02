@@ -1,6 +1,7 @@
 // DartForge: overlay of `_internal/vm/lib/integers.dart` (native_sdk/,
 // docs/NATIVO-PLANO.md §7 and the JSON section). The same as the 3.6.2 VM's,
-// except for `_Smi.toString` outside the small table, which goes to the runtime.
+// except for `_Smi.toString` outside the small table, which goes to the runtime, and
+// `gcd` with the smallest integer.
 // Copyright (c) 2012, the Dart project authors.  Please see the AUTHORS file
 // for details. All rights reserved. Use of this source code is governed by a
 // BSD-style license that can be found in the LICENSE file.
@@ -529,6 +530,11 @@ abstract final class _IntegerImplementation implements int {
     if (x == 0) return y;
     if (y == 0) return x;
     if ((x == 1) || (y == 1)) return 1;
+    // DartForge: the smallest integer is its own `abs()`. Its magnitude is a power of
+    // two, so the result is the lowest bit of the other integer. `_binaryGcd` takes
+    // positive integers only.
+    if (x < 0) return y & -y;
+    if (y < 0) return x & -x;
     return _binaryGcd(x, y, false);
   }
 }
