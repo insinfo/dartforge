@@ -442,6 +442,50 @@ _canonicalMember(obj, name) {
       return TYPE_REF<LegacyJavaScriptObject>();
 "##,
     ),
+    // A JavaScript object that no Dart class describes has, as in dart2js
+    // (`LegacyJavaScriptObject`), the members of `Object` and the `external`
+    // instance members of the program's `package:js` classes, under their Dart
+    // names, and nothing else: a dynamic read, write or call of another member
+    // ends in `noSuchMethod`, where the runtime of the development compiler
+    // used the property of the object (JS158). A read of a getter, a field or
+    // a method (its tear-off); a write of a setter or a field that is not
+    // final; a call of a method with a number of positional arguments that it
+    // takes, or through a getter or a field, without named arguments. The
+    // type arguments of such a call are left out, as dart2js does. The
+    // bootstrap lists the members (`Ctx::foreign_member_table`). The
+    // development profile keeps the DDC's answer.
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "dloadRepl(obj, field) => dload(obj, replNameLookup(obj, field));\n",
+        r##"/// Whether a dynamic access to [name] of a JavaScript object that no Dart
+/// class describes uses its property: a read ([kind] 1), a write (2) or a call
+/// with [count] positional arguments (4) of a member of `Object` (which has
+/// no setter, and takes no argument or, `noSuchMethod` and `==`, one) or of a
+/// member of a `package:js` class (`dart.foreignMembers`, from the bootstrap).
+bool _foreignMember(Object? name, int kind, int count) => JS<bool>(
+    '!',
+    r'''((n, k, c) => {
+      if (n === "toString" && (k === 1 || k === 4 && c === 0)) return true;
+      if ((n === "noSuchMethod" || n === "_equals") &&
+          (k === 1 || k === 4 && c === 1)) return true;
+      if ((n === "hashCode" || n === "runtimeType") && k === 1) return true;
+      const t = dart.foreignMembers;
+      if (t === void 0 || typeof n != "string" ||
+          !Object.prototype.hasOwnProperty.call(t, n)) return false;
+      const e = t[n];
+      if ((e[0] & k) !== 0) return true;
+      if (k !== 4) return false;
+      for (let i = 1; i < e.length; i += 2) if (c >= e[i] && c <= e[i + 1]) return true;
+      return false;
+    })(#, #, #)''',
+    name,
+    kind,
+    count);
+
+dloadRepl(obj, field) => dload(obj, replNameLookup(obj, field));
+"##,
+    ),
     (
         None,
         "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
@@ -453,7 +497,7 @@ _canonicalMember(obj, name) {
         !isJsInterop(obj)) {
       return dload(obj, field);
     }
-    if (isJsInterop(obj)) return JS('', '#[#]', obj, f);
+    if (isJsInterop(obj) && _foreignMember(f, 1, 0)) return JS('', '#[#]', obj, f);
 "##,
     ),
     (
@@ -467,21 +511,25 @@ _canonicalMember(obj, name) {
         !isJsInterop(obj)) {
       return dput(obj, field, value);
     }
-    if (isJsInterop(obj)) return JS('', '#[#] = #', obj, f, value);
+    if (isJsInterop(obj) && _foreignMember(f, 2, 0)) {
+      return JS('', '#[#] = #', obj, f, value);
+    }
 "##,
     ),
+    // The tear-off `call` of a JavaScript function, through `dynamic` or the
+    // type `Function`, is no member of it either (JS158): `noSuchMethod`, as
+    // in dart2js, unless a `package:js` class declares `call`. A Dart
+    // function is still its own `call`.
     (
         None,
         "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
-        r##"  var ftype = getMethodType(obj, symbol);
+        r##"  if (JS('!', 'typeof # == "function" && # == "call"', obj, field)) {
+    return obj;
+  }
 "##,
-        r##"  var ftype = getMethodType(obj, symbol);
-  if (JS_GET_FLAG('WEB_PEERS') &&
-      ftype == null &&
-      isJsInterop(obj) &&
-      JS<bool>('!', '#(#) != null', _nativeClassByTag, obj) &&
-        !isJsInterop(obj)) {
-    return callMethod(obj, name, typeArgs, args, named, displayName);
+        r##"  if (JS<bool>('!', 'typeof # == "function" && # == "call"', obj, field) &&
+      (!isJsInterop(obj) || _foreignMember(field, 1, 0))) {
+    return obj;
   }
 "##,
     ),
@@ -645,6 +693,46 @@ _canonicalMember(obj, name) {
         "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
         "  var f = obj != null ? JS('', '#[#]', obj, symbol) : null;\n",
         r##"  var f = JS<bool>('!', '# == null || typeof # == "function" && (# == "caller" || # == "arguments")',
+              obj, obj, symbol, symbol) &&
+          (obj == null || !isJsInterop(obj))
+      ? null
+      : JS('', '#[#]', obj, symbol);
+"##,
+    ),
+    // The call of a member of a JavaScript object (JS158, with `dload`),
+    // asked before the property is read (a getter of the object would run)
+    // and only after the method of a Dart object is not found. The object may
+    // be one of a native class that the runtime did not find among the
+    // globals (`native_class_by_tag`), which has the members of that class.
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r##"  var f = JS<bool>('!', '# == null || typeof # == "function" && (# == "caller" || # == "arguments")',
+              obj, obj, symbol, symbol) &&
+          (obj == null || !isJsInterop(obj))
+      ? null
+      : JS('', '#[#]', obj, symbol);
+  var ftype = getMethodType(obj, symbol);
+"##,
+        r##"  var ftype = getMethodType(obj, symbol);
+  if (ftype == null && !_jsInstanceOf(obj, Object) && isJsInterop(obj)) {
+    if (JS_GET_FLAG('WEB_PEERS') &&
+        JS<bool>('!', '#(#) != null', _nativeClassByTag, obj) &&
+        !isJsInterop(obj)) {
+      return callMethod(obj, name, typeArgs, args, named, displayName);
+    }
+    if (named != null ||
+        !_foreignMember(symbol, 4, JS<int>('!', '#.length', args))) {
+      return noSuchMethod(
+          obj,
+          InvocationImpl(displayName, JS<List<Object?>>('!', '#', args),
+              namedArguments: named,
+              typeArguments: JS('!', '# || []', typeArgs),
+              isMethod: true));
+    }
+    typeArgs = null;
+  }
+  var f = JS<bool>('!', '# == null || typeof # == "function" && (# == "caller" || # == "arguments")',
               obj, obj, symbol, symbol) &&
           (obj == null || !isJsInterop(obj))
       ? null
@@ -1420,8 +1508,8 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
     (
         HOST_OBJECTS,
         "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
-        "    if (isJsInterop(obj)) return JS('', '#[#]', obj, f);\n",
-        r##"    if (isJsInterop(obj)) {
+        "    if (isJsInterop(obj) && _foreignMember(f, 1, 0)) return JS('', '#[#]', obj, f);\n",
+        r##"    if (isJsInterop(obj) && _foreignMember(f, 1, 0)) {
       return JS_GET_FLAG('HOST_VALUES')
           ? adoptHost(JS('', '#[#]', obj, f))
           : JS('', '#[#]', obj, f);

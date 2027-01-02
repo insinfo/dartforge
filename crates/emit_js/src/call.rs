@@ -1845,15 +1845,31 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let (args, named, _) = self.emit_args_plain(arguments);
         let named_js = named.map(|n| format!(", {n}")).unwrap_or_default();
         let key = self.dynamic_member_key(name);
-        if arguments.type_args.is_empty()
-            && named_js.is_empty()
+        // In production a JavaScript object takes the call only with a number
+        // of positional arguments that the member takes, and without its type
+        // arguments, as in dart2js (JS158); otherwise the runtime answers, with
+        // `noSuchMethod` for that object.
+        let production = self.ctx.production();
+        if named_js.is_empty()
+            && (arguments.type_args.is_empty() || production)
+            && (!production || self.ctx.foreign_call_accepts(name, args.len()))
             && let Some(access) = self.ctx.dynamic_interop(name, false)
         {
             let r = self.temp();
             let a = self.temp();
+            let other = if arguments.type_args.is_empty() {
+                format!("dart.dsend({r}, {key}, {a})")
+            } else {
+                let targs: Vec<String> = arguments
+                    .type_args
+                    .iter()
+                    .map(|t| self.rti(&self.resolve_type(*t)))
+                    .collect();
+                format!("dart.dgsend({r}, [{}], {key}, {a})", targs.join(", "))
+            };
             return (
                 Js::prim(format!(
-                    "({r} = {}, {a} = [{}], dart.isJsInterop({r}) ? {r}{access}(...{a}) : dart.dsend({r}, {key}, {a}))",
+                    "({r} = {}, {a} = [{}], dart.isJsInterop({r}) ? {r}{access}(...{a}) : {other})",
                     recv.at(P_ASSIGN),
                     args.join(", ")
                 )),

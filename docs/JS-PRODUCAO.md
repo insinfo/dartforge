@@ -462,11 +462,15 @@ sítios são dinâmicos de propósito). No mundo fechado, o receptor `X & B`
 
 Uma função do JavaScript guardada num campo, numa lista ou num registro do Dart
 é chamada sem `this`, como no dart2js: `(0, h.f)(x)`. Só o membro chamado direto
-num objeto do JavaScript recebe esse objeto. **Diferença para o dart2js:** num
-objeto cru do JavaScript lido por `dynamic` (`o.f()`, sem declaração), o objeto
-também vai como `this`; o dart2js lança `NoSuchMethodError` ou chama sem ele. É
-o que um programa que usa interop espera, e custa só a quem chega lá: a chamada
-a um objeto do Dart não faz pergunta nenhuma a mais.
+num objeto do JavaScript recebe esse objeto. Por `dynamic`, um objeto cru do
+JavaScript tem só os membros de `Object` e os membros `external` de instância
+das classes de `package:js` do programa, como no dart2js (JS158): `o.f()` chama
+`f` com o objeto como `this` quando uma dessas classes declara o método `f` (com
+esse número de argumentos posicionais) ou um *getter* ou campo `f`; sem
+declaração, lança `NoSuchMethodError` sem ler a propriedade. O *tear-off*
+`call` de uma função crua do JavaScript também lança. A lista vem no
+*bootstrap* (`dart.foreignMembers`), e o *runtime* só a consulta depois de não
+achar membro Dart: a chamada a um objeto do Dart não faz pergunta nenhuma a mais.
 
 ## 3. Nomes
 

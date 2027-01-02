@@ -3129,6 +3129,16 @@ pub fn bootstrap(ctx: &Ctx, dartx: &BTreeSet<String>, late_fields: bool) -> Stri
             js::string_literal(&t)
         ));
     }
+    // What a dynamic access finds on a JavaScript object that no Dart class
+    // describes (JS158): the runtime's `_foreignMember` (`sdk_patches`).
+    if ctx.production()
+        && let Some(t) = ctx.foreign_member_table()
+    {
+        out.push_str(&format!(
+            "dart.foreignMembers = JSON.parse({});\n",
+            js::string_literal(&t)
+        ));
+    }
     if let Some(t) = ctx.filter.and_then(|f| f.named_table()) {
         out.push_str(&format!(
             "dart.nomeadoJS = (function () {{\n  const t = JSON.parse({});\n  return n => t[n] !== void 0 ? t[n] : n;\n}})();\n",

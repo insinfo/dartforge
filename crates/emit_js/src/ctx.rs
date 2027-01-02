@@ -53,6 +53,10 @@ type MemberResolution = Option<(ClassId, MemberKind)>;
 /// The abstract members of a class without an implementation.
 type Unimplemented = Box<[(String, MemberKind)]>;
 
+/// The members of a JavaScript object that a dynamic access finds, by Dart
+/// name: flags and the ranges of positional arguments ([`Ctx::foreign_members`]).
+pub type ForeignMembers = std::collections::BTreeMap<String, (u8, Vec<(usize, usize)>)>;
+
 /// What emission computes from the declarations of the program and their types,
 /// before any body: names, well-known classes, the hierarchy, the modules, the
 /// interop annotations. It costs one walk of the whole program, so the resident
@@ -175,6 +179,8 @@ pub struct Facts {
     /// The instance member names of every class, and whether a class other
     /// than `Object` declares `noSuchMethod` ([`Ctx::unanswered_selector`]).
     member_names: std::sync::OnceLock<(HashSet<SymbolId>, bool)>,
+    /// [`Ctx::foreign_members`], computed on first use.
+    foreign_members: std::sync::OnceLock<ForeignMembers>,
     /// [`Ctx::unimplemented_abstract`] of each class asked about, by class id.
     unimplemented: std::sync::OnceLock<Box<[std::sync::OnceLock<Unimplemented>]>>,
     /// The classes of each library that declare a private instance member, in
@@ -818,6 +824,98 @@ impl<'a> Ctx<'a> {
             self.dynamic_interop_names.contains(name)
         };
         declared.then(|| js::prop_access(js::legacy_name(name)))
+    }
+
+    /// The members that a dynamic access finds on a JavaScript object that no
+    /// Dart class describes, by Dart name (JS158). dart2js gives that object
+    /// (`LegacyJavaScriptObject`) the members of `Object` and the `external`
+    /// instance members of every `package:js` class of the program, each under
+    /// its Dart name (not its `@JS` one), even of a class that nothing uses; a
+    /// dynamic access of another name ends in `noSuchMethod`. A name has flags
+    /// and ranges: flag 1, a read (a getter, a field, or the tear-off of a
+    /// method); 2, a write (a setter, a field that is not final); 4, a call
+    /// with any positional arguments (through a getter or a field); and, for
+    /// each of its methods, the numbers of positional arguments it takes, from
+    /// the first to the second of a range.
+    pub fn foreign_members(&self) -> &ForeignMembers {
+        self.foreign_members.get_or_init(|| {
+            let mut members = ForeignMembers::default();
+            for &c in self.js_classes.keys() {
+                if !self.is_legacy_js_class(c) {
+                    continue;
+                }
+                for (&key, &f) in &self.program.class(c).instance_members {
+                    if !self.is_js_member(f) {
+                        continue;
+                    }
+                    let key = self.name(key);
+                    let (name, setter) = match key.strip_suffix("_=") {
+                        Some(name) => (name, true),
+                        None => (key, false),
+                    };
+                    let (flags, range) = match self.program.function(f).kind {
+                        _ if setter => (2, None),
+                        FunctionKind::Getter | FunctionKind::ImplicitAccessor => (1 | 4, None),
+                        FunctionKind::Function => {
+                            let parameters = &self.outline.functions[f.0 as usize].parameters;
+                            let (mut required, mut optional) = (0, 0);
+                            for p in parameters.iter() {
+                                match p.kind {
+                                    ast::ParameterKind::Required => required += 1,
+                                    ast::ParameterKind::Optional => optional += 1,
+                                    ast::ParameterKind::Named => {}
+                                }
+                            }
+                            (1, Some((required, required + optional)))
+                        }
+                        _ => continue,
+                    };
+                    let entry = members.entry(name.to_string()).or_default();
+                    entry.0 |= flags;
+                    entry.1.extend(range);
+                }
+            }
+            for (_, ranges) in members.values_mut() {
+                ranges.sort_unstable();
+                ranges.dedup();
+            }
+            members
+        })
+    }
+
+    /// [`Self::foreign_members`] as the text of a JSON object for the
+    /// production bootstrap (`dart.foreignMembers`, read by the runtime's
+    /// `_foreignMember`, `crate::sdk_patches`): each name has `[flags, first,
+    /// last, …]`. The names of [`Self::dynamic_interop`] are accessed inline,
+    /// and are not here. `None` when there is no name.
+    pub fn foreign_member_table(&self) -> Option<String> {
+        let entries: Vec<String> = (self.foreign_members().iter())
+            .filter(|(name, _)| {
+                !name.starts_with('_') && js::legacy_name(name) == crate::body::js_member_name(name)
+            })
+            .map(|(name, (flags, ranges))| {
+                let mut value = flags.to_string();
+                for (first, last) in ranges {
+                    value.push_str(&format!(",{first},{last}"));
+                }
+                format!("{}:[{value}]", js::string_literal(name))
+            })
+            .collect();
+        (!entries.is_empty()).then(|| format!("{{{}}}", entries.join(",")))
+    }
+
+    /// Whether a dynamic call of `name` with `count` positional arguments and
+    /// no named one finds a member on a JavaScript object that no Dart class
+    /// describes ([`Self::foreign_members`]).
+    pub fn foreign_call_accepts(&self, name: &str, count: usize) -> bool {
+        self.foreign_members()
+            .get(name)
+            .is_some_and(|(flags, ranges)| {
+                flags & 4 != 0
+                    || ranges
+                        .iter()
+                        .any(|&(first, last)| (first..=last).contains(&count))
+            })
     }
 
     /// Annotation `@JSName('x')` (from `dart:_js_helper`): the JS name of the native member.
