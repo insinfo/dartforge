@@ -71,6 +71,65 @@ qualquer passe novo da mesma área: são custo que nós mesmos pusemos.
 | N172 | servidor HTTP sem `--optimize`: 986 ms contra 187 | aberto |
 | N162 a N164, N173 | tempo e memória para compilar programas e literais grandes | correções em prova |
 
+### 2.2 A meta de 02/01/2027: rivalizar com Rust, Swift, Go e Blood
+
+Decisão do proprietário em 02/01/2027. Ganhar do `dart compile exe` passa a ser o piso, e não a
+meta. O código nativo do DartForge tem de rivalizar com o de Rust, Swift, Go e Blood, com
+programas muito mais rápidos que os do Dart oficial, a ponto de servir para escrever em Dart o
+tipo de programa destes cinco projetos, todos reescritos em Blood:
+
+| Projeto | O que é | O que ele mostra |
+|---|---|---|
+| [ocb](https://github.com/DanielOu1208/ocb) | agente de programação no terminal | 4,8 MB de memória em repouso, 10 ms para abrir, executável de 9 MB |
+| [firecrawl-blood](https://github.com/firecrawl/firecrawl-blood) | rastreador de páginas, com servidor | cerca de 12 mil páginas por segundo, executável de 8,8 MB |
+| [v8-blood](https://github.com/yvescomputer/v8-blood) | motor de JavaScript: interpretador, compilador otimizador e coletor | empate com o node nos programas pequenos |
+| [bloodana](https://github.com/grotadmorv/bloodana) | servidor de painéis e alertas | 68 MB com 500 pessoas, executável de 11 MB |
+| [llama.blood](https://github.com/Heman10x-NGU/llama.blood) | inferência de modelos de linguagem sobre Metal e CUDA | executável de 1,3 MB, GPU por FFI |
+
+Os números são dos autores, não foram conferidos aqui, e comparam implementações diferentes.
+Servem para dizer **o que medir**: em todos, a vitrine é a soma de cinco números, e não só o tempo.
+
+**Os cinco números.** Toda tabela do nativo passa a ter: tempo, pico de memória, memória em
+repouso, tempo de partida e tamanho do executável. E os comparadores passam a ser o Dart 3.6.2 e
+3.14.5, Rust, Swift e Go (Blood quando der para instalar nesta máquina), com o mesmo algoritmo e
+as mesmas estruturas em cada linguagem.
+
+**Primeira medida** (02/01, `ec8603b82`, Mac mini M4; um programa que só escreve `hello`; tempo
+ainda não medido):
+
+| Compilador | Executável | Memória residente | Observação |
+|---|---:|---:|---|
+| DartForge `--optimize` | 3,0 MB | 8,3 MB | |
+| DartForge sem `--optimize` | 0,08 MB | 14,6 MB | mais a biblioteca do SDK, de 53 MB, ao lado |
+| Dart 3.6.2, `compile exe` | 5,3 MB | 13,3 MB | |
+| Dart 3.14.5, `compile exe` | 5,7 MB | 13,6 MB | |
+| Rust 1.98, `-O` | 0,47 MB | 1,8 MB | 0,30 MB com LTO e sem símbolos |
+| Swift 6.4, `-O` | 0,05 MB | 1,8 MB | o runtime é do sistema |
+
+Já ganhamos do Dart oficial nos dois números, e perdemos de Rust e Swift por 4,6 vezes na
+memória e por 6 a 10 vezes no tamanho. Esse é o primeiro alvo: o que um programa vazio carrega.
+
+**O que cada tipo de programa exige**, e onde entra neste roteiro:
+
+| Programa | Exigência | Etapa |
+|---|---|---|
+| todos | partida sem inicializar o que o programa não usa; heap que começa pequeno; executável só com o que é alcançado | nova, R2 |
+| motor de JavaScript | laço de interpretador denso, valores numéricos sem caixa, mapas de hash rápidos, alocação e coleta baratas | 2, 3, 4 |
+| rastreador e servidores | texto e bytes sem cópia nem conversão, montagem de texto, E/S com milhares de conexões e pouca memória por conexão, todos os núcleos | 5 e nova, R4 |
+| inferência | laços sobre `Float32List` vetorizados, FFI sem custo por chamada, arquivo grande mapeado na memória | 3, 5, 7 e nova, R5 |
+
+**Tarefas novas**, ao lado das etapas:
+
+| # | Tarefa | Fecha quando |
+|---|---|---|
+| R1 | `bench/rivals/`: cada carga em Dart, Rust, Swift e Go, com a saída conferida entre elas, e um script que tira os cinco números. Núcleos: interpretador de bytecode, árvore e coletor, mapa de hash, análise de texto (HTML para Markdown, JSON), montagem de texto, produto de matrizes em `float`, servidor HTTP com muitas conexões | a tabela roda inteira, sozinha na máquina, e cada perda tem a sua issue |
+| R2 | O programa vazio: medir o que se inicializa antes do `main` e o que fica residente, e cortar | memória e partida do `hello` no nível das de Rust e Swift |
+| R3 | Tamanho: o que entra no executável de um programa pequeno e por quê | `hello` otimizado abaixo de 1 MB |
+| R4 | Vários núcleos: medir isolates contra *threads* de Rust e Go num servidor e num rastreador | a vazão por núcleo não cai com o número de núcleos |
+| R5 | FFI: custo de uma chamada a C e de passar um vetor, contra Rust e Swift | igual ao de uma chamada de C |
+
+A ordem das regras não muda: correção primeiro, e nenhuma medida de tempo junto com outro trabalho.
+
 ## 3. O princípio: só o comportamento observável obriga
 
 > O DartForge preserva o comportamento observável do programa Dart e elimina toda
