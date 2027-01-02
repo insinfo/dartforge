@@ -3159,12 +3159,7 @@ pub(crate) fn infer_at(
             // `promoteToNonNull`, as with `?.`: a type parameter with a nullable
             // bound becomes `T & NonNull(bnd)` (`nn?..toRadixString(16)`).
             let r = if *null_aware {
-                match inf.table.get(t) {
-                    Type::TypeParameter {
-                        nullable: false, ..
-                    } => inf.non_null_promotion(t),
-                    _ => inf.non_null(t),
-                }
+                inf.non_null_promotion(t)
             } else {
                 t
             };
@@ -3974,15 +3969,9 @@ pub(crate) fn the_receiver(
             cx.flow = f;
         }
         // `promoteToNonNull` of the target (a type parameter with a nullable
-        // bound becomes `T & NonNull(bnd)`: `nn?.toRadixString(16)` with
-        // `NN extends int?`).
-        let nn = match inf.table.get(t) {
-            Type::TypeParameter {
-                nullable: false, ..
-            } => inf.non_null_promotion(t),
-            _ => inf.non_null(t),
-        };
-        (nn, true)
+        // bound becomes `T & NonNull(bnd)`, also from `T?`:
+        // `nn?.toRadixString(16)` with `NN extends int?`).
+        (inf.non_null_promotion(t), true)
     } else {
         (t, c)
     }
@@ -6444,10 +6433,12 @@ fn read_for_write(
             let recv_read = inf.body_types.units[cx.unit.0 as usize]
                 .get_type(target)
                 .map(|t| {
-                    (
-                        if null_aware { inf.non_null(t) } else { t },
-                        short_circuit_read,
-                    )
+                    let t = if null_aware {
+                        inf.non_null_promotion(t)
+                    } else {
+                        t
+                    };
+                    (t, short_circuit_read)
                 });
             let mut short_circuit = false;
             let write = property_write(
@@ -6538,7 +6529,11 @@ fn read_for_write(
                 // `x[i]++`: the `[]=` is also looked up (the `writeElement` of
                 // `PropertyElementResolver`); missing, `UNDEFINED_OPERATOR` at the
                 // `[…]` (`_reportUnresolvedIndex`).
-                let r = if null_aware { inf.non_null(recv) } else { recv };
+                let r = if null_aware {
+                    inf.non_null_promotion(recv)
+                } else {
+                    recv
+                };
                 let invalid = inf.table.is_invalid(r)
                     || matches!(inf.table.get(r), Type::Dynamic | Type::Never | Type::Void);
                 if matches!(inf.table.get(r), Type::Dynamic) && !inf.table.is_invalid(r) {

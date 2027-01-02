@@ -359,7 +359,7 @@ fn verify_elements(
                     continue;
                 };
                 let tx = if matches!(el, CollectionElement::NullAwareExpression(_)) {
-                    inf.non_null(tx)
+                    inf.non_null_promotion(tx)
                 } else {
                     tx
                 };
@@ -411,12 +411,12 @@ fn verify_elements(
                     continue;
                 }
                 let tk = if *null_aware_key {
-                    inf.non_null(tk)
+                    inf.non_null_promotion(tk)
                 } else {
                     tk
                 };
                 let tv = if *null_aware_value {
-                    inf.non_null(tv)
+                    inf.non_null_promotion(tv)
                 } else {
                     tv
                 };
@@ -933,7 +933,7 @@ fn visit(
             {
                 super::expr::void_use(inf, cx, *x, t);
             }
-            let t = inf.non_null(t);
+            let t = inf.non_null_promotion(t);
             inf.visited_spreads.insert(*x, t);
             if shape != Shape::Map {
                 restrict(inf, &mut gi, t, 0);
@@ -992,12 +992,12 @@ fn visit(
                 }
             }
             let tk = if *null_aware_key {
-                inf.non_null(tk)
+                inf.non_null_promotion(tk)
             } else {
                 tk
             };
             let tv = if *null_aware_value {
-                inf.non_null(tv)
+                inf.non_null_promotion(tv)
             } else {
                 tv
             };

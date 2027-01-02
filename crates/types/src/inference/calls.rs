@@ -2312,7 +2312,11 @@ pub(crate) fn the_call(
             } else {
                 let map = inf.map(&data.type_params, &ext_args);
                 let on = inf.subst(data.on, &map);
-                let t = if null_aware { inf.non_null(t) } else { t };
+                let t = if null_aware {
+                    inf.non_null_promotion(t)
+                } else {
+                    t
+                };
                 if !inf.assignable(t, on) {
                     let sp = inf.span_expr(cx.unit, arg);
                     let since = inf.diagnostics.len();
