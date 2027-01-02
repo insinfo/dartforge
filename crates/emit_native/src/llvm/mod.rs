@@ -1197,6 +1197,9 @@ impl<'a> LlvmEmitter<'a> {
         for id in &self.module.made_classes {
             writeln!(self.out, "; df.made {id}").unwrap();
         }
+        for line in &self.module.live_members {
+            writeln!(self.out, "; df.live {line}").unwrap();
+        }
         for (positional, names) in &self.module.program_shapes {
             writeln!(self.out, "; df.shape {positional} {}", names.join(",")).unwrap();
         }

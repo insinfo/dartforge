@@ -1410,6 +1410,10 @@ pub struct Module {
     /// create an object of, only in a module of the JIT (`; df.made …`): the next
     /// generation keeps their members (`Context::made_classes`).
     pub made_classes: Vec<u32>,
+    /// What this generation or an earlier one compiled of the program, only in a module of
+    /// the JIT (`; df.live …`): the next generation compiles what its text still has
+    /// (`native_world::live_members`).
+    pub live_members: Vec<String>,
     /// The constants of the program with a slot in the globals area, only in a
     /// module of the JIT: the next generation of a reload gives those already read
     /// their new value (`llvm/refresh.rs`).

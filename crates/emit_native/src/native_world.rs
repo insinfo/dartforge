@@ -229,6 +229,134 @@ pub(crate) fn entry_points(
     r
 }
 
+/// What this generation compiled of the program, one line for each: `s` and the name of
+/// an instance member (`x_=` for a write), `f` and a function, `v` and a variable without
+/// a receiver. With `previous`, what the earlier generations of the session compiled: a
+/// function, a closure or a suspended body of any of them may still run and use it.
+pub(crate) fn live_members(ctx: &crate::context::Context, previous: Vec<String>) -> Vec<String> {
+    let mut lines: std::collections::BTreeSet<String> = previous.into_iter().collect();
+    let Some(world) = &ctx.world else {
+        return lines.into_iter().collect();
+    };
+    for class in &ctx.program.classes {
+        if ctx.program.library(class.library).is_sdk {
+            continue;
+        }
+        for (&name, &f) in &class.instance_members {
+            if world.is_live_function(f) {
+                let name = crate::context::escape_str(ctx.symbol_name(name));
+                lines.insert(format!("s {name}"));
+            }
+        }
+    }
+    for (i, _) in ctx.program.functions.iter().enumerate() {
+        let f = FunctionElementId(i as u32);
+        if world.is_live_function(f)
+            && let Some(key) = function_key(ctx, f)
+        {
+            lines.insert(key);
+        }
+    }
+    for (i, _) in ctx.program.variables.iter().enumerate() {
+        let v = dartforge_elements::model::VariableId(i as u32);
+        if world.is_live_variable(v)
+            && let Some(key) = variable_key(ctx, v)
+        {
+            lines.insert(key);
+        }
+    }
+    lines.into_iter().collect()
+}
+
+/// Puts in `roots` what of `lines` ([`live_members`] of the live generation) is still in
+/// the program.
+pub(crate) fn keep_live_members(
+    ctx: &crate::context::Context,
+    lines: &[String],
+    roots: &mut dartforge_world::Roots,
+) {
+    if lines.is_empty() {
+        return;
+    }
+    let lines: std::collections::HashSet<&str> = lines.iter().map(String::as_str).collect();
+    roots.exact_selectors.extend(
+        lines
+            .iter()
+            .filter_map(|l| crate::context::unescape(l.strip_prefix("s ")?)),
+    );
+    let functions = (0..ctx.program.functions.len() as u32).map(FunctionElementId);
+    roots.functions.extend(
+        functions.filter(|&f| function_key(ctx, f).is_some_and(|k| lines.contains(k.as_str()))),
+    );
+    let variables =
+        (0..ctx.program.variables.len() as u32).map(dartforge_elements::model::VariableId);
+    roots.variables.extend(
+        variables.filter(|&v| variable_key(ctx, v).is_some_and(|k| lines.contains(k.as_str()))),
+    );
+}
+
+/// The line of a function of the program: not an abstract one, nor the constructor of a
+/// class without objects. One of an object too, because `super.f()` reaches what no
+/// selector does.
+fn function_key(ctx: &crate::context::Context, f: FunctionElementId) -> Option<String> {
+    use dartforge_elements::model::FunctionKind;
+    let func = ctx.program.function(f);
+    // The accessors of a variable go with it.
+    if ctx.program.library(func.library).is_sdk || func.variable.is_some() || func.abstract_ {
+        return None;
+    }
+    let constructor = matches!(
+        func.kind,
+        FunctionKind::Constructor | FunctionKind::SyntheticConstructor
+    );
+    let abstract_class = (func.class).is_some_and(|c| ctx.program.class(c).modifiers.abstract_);
+    if constructor && !func.factory && abstract_class {
+        return None;
+    }
+    let owner = owner_name(ctx, func.class, func.extension);
+    Some(format!(
+        "f {:?} {} {owner} {}",
+        func.kind,
+        crate::context::escape_str(&ctx.library_name(func.library)),
+        crate::context::escape_str(ctx.symbol_name(func.name))
+    ))
+}
+
+/// The line of a top-level or static variable of the program.
+fn variable_key(
+    ctx: &crate::context::Context,
+    v: dartforge_elements::model::VariableId,
+) -> Option<String> {
+    let var = ctx.program.variable(v);
+    let of_object = var.class.is_some() && !var.static_ && var.extension.is_none();
+    if ctx.program.library(var.library).is_sdk || of_object {
+        return None;
+    }
+    let owner = owner_name(ctx, var.class, var.extension);
+    Some(format!(
+        "v {} {owner} {}",
+        crate::context::escape_str(&ctx.library_name(var.library)),
+        crate::context::escape_str(ctx.symbol_name(var.name))
+    ))
+}
+
+/// The class or the extension that declares a member; `-` without one or without a name.
+fn owner_name(
+    ctx: &crate::context::Context,
+    class: Option<dartforge_elements::model::ClassId>,
+    extension: Option<dartforge_elements::model::ExtensionId>,
+) -> String {
+    let name = match (class, extension) {
+        (Some(c), _) => Some(ctx.program.class(c).name),
+        (None, Some(e)) => ctx.program.extensions[e.0 as usize].name,
+        (None, None) => None,
+    };
+    name.map_or_else(
+        || "-".to_string(),
+        |n| crate::context::escape_str(ctx.symbol_name(n)),
+    )
+}
+
 /// The `Struct` and `Union` classes of the program. No constructor call creates
 /// their objects: the runtime does, from the type (`Struct.create<T>()`,
 /// `pointer.ref`, the argument of a callback). Without them in the world, a member

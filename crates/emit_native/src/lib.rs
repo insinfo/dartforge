@@ -470,6 +470,9 @@ pub fn emit_reloadable_ir_with_flags(
                 edges: context::ir_edges(ir),
                 former: context::ir_class_list(ir, "; df.former"),
                 made: context::ir_class_list(ir, "; df.made"),
+                live: (ir.lines())
+                    .filter_map(|l| l.strip_prefix("; df.live ").map(str::to_string))
+                    .collect(),
                 enum_values: llvm::refresh::ir_enum_values(ir),
                 environment: ir_environment(ir)?,
                 flags: ir_dart_flags(ir)?,
@@ -536,6 +539,8 @@ struct PreviousGeneration {
     former: Vec<u32>,
     /// The classes that it or an earlier one could create an object of.
     made: Vec<u32>,
+    /// What it or an earlier one compiled (`native_world::live_members`).
+    live: Vec<String>,
     enum_values: Vec<hir::ConstantSlot>,
     environment: Option<dartforge_elements::environment::CompilationEnvironment>,
     flags: Option<DartFlags>,
@@ -623,7 +628,7 @@ fn emit_ir_internal(
                 .into(),
         );
     }
-    let (previous_area, previous_classes, previous_enum_values) = match previous {
+    let (previous_area, previous_classes, previously_live, previous_enum_values) = match previous {
         Some(previous) => (
             previous.area,
             Some((
@@ -633,9 +638,10 @@ fn emit_ir_internal(
                 previous.former,
                 previous.made,
             )),
+            previous.live,
             previous.enum_values,
         ),
-        None => (None, None, Vec::new()),
+        None => (None, None, Vec::new(), Vec::new()),
     };
     if let Some(v) = options.language_version {
         sdk.set_language(v)?;
@@ -854,6 +860,7 @@ fn emit_ir_internal(
             .instantiated_classes
             .extend(ctx.classes_with_ids(ids, made));
     }
+    native_world::keep_live_members(&ctx, &previously_live, &mut entry_roots);
     // The closed world of the program (C7, `native_world.rs`): what `main`
     // does not reach is not lowered.
     let t_world = Instant::now();
@@ -919,6 +926,7 @@ fn emit_ir_internal(
     hir_module.former_supertypes = ctx.program_former_supertypes();
     if !prune {
         hir_module.made_classes = ctx.made_classes(previously_made);
+        hir_module.live_members = native_world::live_members(&ctx, previously_live);
         hir_module.constant_slots = lower::constants::slots(&ctx, &hir_module);
         llvm::refresh::add_deleted_values(&mut hir_module.constant_slots, previous_enum_values);
     }

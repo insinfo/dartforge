@@ -614,6 +614,19 @@ fn cli_objects_of_a_class_that_nothing_creates_keep_their_members() {
     check_live_versions("unmade", &["v1 [9, 2]", "v2 [9, 2]", "v3 [9, 2, 20, 90]"]);
 }
 
+/// Functions, closures and a suspended body of the first version use what the second one
+/// has and does not name: also the override of a class that only the second one has.
+#[test]
+fn cli_old_code_runs_what_the_new_text_does_not_name() {
+    check_live_versions(
+        "uncited",
+        &[
+            "v1 8",
+            "v2 1057 [tear-off 42, method 1010, getter 19, setter 9, static 37, constructor 43, extension 8, super 3]",
+        ],
+    );
+}
+
 /// An exhaustive `switch` with an object of a class, or a value of an enum, that left
 /// the program: it goes on where that is sound, and throws where the code after it counts
 /// on one of the cases.
