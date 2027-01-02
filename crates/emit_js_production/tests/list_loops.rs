@@ -102,3 +102,39 @@ void main() {
     assert_eq!(growable, fixed + 2);
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+/// No list is a `Row`: the loop is the one of the program without it.
+#[test]
+#[ignore = "requires Dart 3.6.2 on PATH"]
+fn an_extension_type_over_a_list_leaves_the_index_alone() {
+    let directory = directory("list-extension-type");
+    let (source, artifact) = (directory.join("a.dart"), directory.join("out.js"));
+    let total = |declaration: &str, list: &str| {
+        let program = format!(
+            "{declaration}
+int total(List<int> l) {{
+  var t = 0;
+  for (var i = 0; i < l.length; i++) {{
+    t = (t + l[i]) & 0xffffff;
+  }}
+  return t;
+}}
+void main() {{
+  final l = [for (var i = 0; i < 9; i++) i];
+  print(total({list}));
+}}
+"
+        );
+        std::fs::write(&source, program).unwrap();
+        compile(&source, &artifact, &["-O1"], "0");
+        let text = std::fs::read_to_string(&artifact).unwrap();
+        let start = text.find("total = function").unwrap();
+        let end = start + text[start..].find("\n};").unwrap();
+        text[start..end].to_owned()
+    };
+    let plain = total("", "l");
+    assert!(plain.contains("l[i] ??"), "{plain}");
+    let declaration = "extension type Row(List<int> l) implements List<int> {}";
+    assert_eq!(total(declaration, "Row(l)"), plain);
+    std::fs::remove_dir_all(directory).unwrap();
+}

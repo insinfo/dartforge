@@ -319,7 +319,9 @@ impl<'a> Context<'a> {
 
     /// The program classes that are subtypes of `cid` (itself included), in
     /// element id order — what the implementation lookups used to
-    /// walk by scanning ALL the classes at each member access.
+    /// walk by scanning ALL the classes at each member access. Of the extension
+    /// types only `cid`: no object has one as its class, so `extension type
+    /// Id(int i) implements int` does not open `int`.
     pub fn subtypes(
         &self,
         cid: dartforge_elements::model::ClassId,
@@ -335,7 +337,10 @@ impl<'a> Context<'a> {
         let r: std::sync::Arc<Vec<_>> = std::sync::Arc::new(
             (0..self.program.classes.len() as u32)
                 .map(dartforge_elements::model::ClassId)
-                .filter(|&k| crate::lower::members::subclass_of(self, k, cid))
+                .filter(|&k| {
+                    crate::lower::members::subclass_of(self, k, cid)
+                        && (k == cid || !self.is_extension_type(k))
+                })
                 .collect(),
         );
         self.subtypes_memo

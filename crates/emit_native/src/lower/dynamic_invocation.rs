@@ -132,7 +132,8 @@ pub fn static_calls_may_miss(ctx: &Context) -> bool {
         }) {
             return true;
         }
-        if class.modifiers.abstract_ {
+        // No object is of an extension type.
+        if class.modifiers.abstract_ || ctx.is_extension_type(ClassId(k as u32)) {
             continue;
         }
         // The classes whose members this one inherits: the superclass chain

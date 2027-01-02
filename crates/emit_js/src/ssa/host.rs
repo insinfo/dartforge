@@ -40,8 +40,10 @@ impl Program {
         let interop = ctx.js_classes.keys().copied().collect();
         let runtime = RuntimeClasses::find(ctx.program, ctx.interner, interop)?;
         // Every class may have instances: what the pruning knows of the ones
-        // that JavaScript creates is not asked here.
-        let classes = Classes::new(ctx.program, &runtime, &|_| true);
+        // that JavaScript creates is not asked here. No object is of an extension
+        // type.
+        let objects = |c: ClassId| ctx.program.class(c).kind != ClassKind::ExtensionType;
+        let classes = Classes::new(ctx.program, &runtime, &objects);
         let of_core = |name: &str, class: Option<ClassId>| {
             let name = ctx.sym(name);
             (ctx.program.functions.iter().enumerate())

@@ -82,12 +82,18 @@ fn production_forms_match_dart2js() {
                 " ??= dart.const(",
                 ".moveNext();) {",
                 " != null ? ",
-                " instanceof L$production_forms.Sub",
                 "x >>> 1",
                 "i * i) % 1000003;",
             ] {
                 assert!(text.contains(form), "-O1 lacks {form:?}");
             }
+            // Of `Sub`, not of `SubSub` only.
+            assert!(
+                text.split(" instanceof L$production_forms.Sub")
+                    .skip(1)
+                    .any(|rest| !rest.starts_with("Sub")),
+                "-O1 does not test Sub by its prototype"
+            );
         }
         let run = Command::new("node")
             .args(["-e", "globalThis.self=globalThis;require(process.argv[1])"])

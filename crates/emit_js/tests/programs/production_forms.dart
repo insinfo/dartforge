@@ -244,6 +244,9 @@ class Sub extends Base {}
 
 class SubSub extends Sub {}
 
+/// No object is a `SubView`: the test of `Sub` stays the one of its prototype.
+extension type SubView(Sub s) implements Sub {}
+
 class Implemented {}
 
 class Implementer implements Implemented {}

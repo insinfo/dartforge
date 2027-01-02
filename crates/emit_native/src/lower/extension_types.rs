@@ -787,3 +787,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         None
     }
 }
+
+#[cfg(test)]
+mod direct_call_tests;

@@ -164,9 +164,13 @@ impl Adapter<'_> {
     /// native classes (whose JavaScript objects may belong to an abstract
     /// class): the world lists it among the instantiated classes when a
     /// concrete class mixes it in (`ListBase` in the typed arrays), but every
-    /// object is an instance of a concrete class, listed on its own.
+    /// object is an instance of a concrete class, listed on its own. An
+    /// extension type, listed when its constructor is called, has no object.
     fn without_own_instances(&self, k: ClassId) -> bool {
         let class = self.program.class(k);
+        if class.kind == dartforge_elements::model::ClassKind::ExtensionType {
+            return true;
+        }
         (class.modifiers.abstract_ || class.kind == dartforge_elements::model::ClassKind::Mixin)
             && !matches!(
                 self.program.library(class.library).uri.as_str(),
@@ -372,7 +376,11 @@ impl Liveness for Adapter<'_> {
                 .world
                 .instantiated_subtypes(future)
                 .iter()
-                .any(|&k| !self.program.library(self.program.class(k).library).is_sdk)
+                .map(|&k| self.program.class(k))
+                .any(|k| {
+                    k.kind != dartforge_elements::model::ClassKind::ExtensionType
+                        && !self.program.library(k.library).is_sdk
+                })
     }
     fn const_bool(
         &self,

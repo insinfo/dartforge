@@ -1203,10 +1203,15 @@ impl<'a> Ctx<'a> {
             .get_or_init(|| crate::own_sdk::compute_setter_stubs(self))
     }
 
+    /// The classes that declare each instance member. Not the extension types, whose
+    /// members are static calls and override nothing.
     pub(crate) fn member_declarers(&self) -> &HashMap<SymbolId, Vec<ClassId>> {
         self.emission.member_declarers.get_or_init(|| {
             let mut map: HashMap<SymbolId, Vec<ClassId>> = HashMap::default();
             for (i, class) in self.program.classes.iter().enumerate() {
+                if class.kind == ClassKind::ExtensionType {
+                    continue;
+                }
                 for &member in class.instance_members.keys() {
                     map.entry(member).or_default().push(ClassId(i as u32));
                 }
@@ -2862,10 +2867,10 @@ impl<'a> Ctx<'a> {
 
     /// Whether every subtype of the program class `c` is a subclass through
     /// `extends` (no class implements it, mixes it in or has it as an `on`
-    /// type), so that the JavaScript `instanceof` of its class is its `is`
-    /// test: a user class (`class`, not a mixin, an enum or an extension
-    /// type) without type parameters, emitted, not a JavaScript interop
-    /// class.
+    /// type; an extension type may, as no object is of it), so that the
+    /// JavaScript `instanceof` of its class is its `is` test: a user class
+    /// (`class`, not a mixin, an enum or an extension type) without type
+    /// parameters, emitted, not a JavaScript interop class.
     pub fn nominal_class(&self, c: ClassId) -> bool {
         let class = self.program.class(c);
         if class.kind != ClassKind::Class
@@ -2883,6 +2888,9 @@ impl<'a> Ctx<'a> {
                 let mut out = HashSet::default();
                 for i in 0..self.program.classes.len() as u32 {
                     let d = ClassId(i);
+                    if self.program.class(d).kind == ClassKind::ExtensionType {
+                        continue;
+                    }
                     let mut chain = HashSet::default();
                     let mut k = Some(d);
                     while let Some(x) = k {
@@ -3487,12 +3495,16 @@ impl<'a> Ctx<'a> {
     }
 
     /// The classes of `library` that declare the private instance member `name`.
+    /// That of an extension type is a static function, and overrides nothing.
     pub fn private_declarers(&self, library: LibraryId, name: SymbolId) -> &[ClassId] {
         self.private_declarers
             .get_or_init(|| {
                 let mut declarers: HashMap<(LibraryId, SymbolId), Vec<ClassId>> =
                     HashMap::default();
                 for (i, class) in self.program.classes.iter().enumerate() {
+                    if class.kind == ClassKind::ExtensionType {
+                        continue;
+                    }
                     for &member in class.instance_members.keys() {
                         if self.interner.resolve(member).starts_with('_') {
                             declarers
