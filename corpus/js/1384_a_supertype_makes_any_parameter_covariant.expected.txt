@@ -1,0 +1,297 @@
+SetterOfWide
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+SetterOfField
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+FieldOfWide
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+MixinOfWide
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+SetterMixinOfWide
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+NamedApplication
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+OwnDeclaration
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+TwoUp
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+Beside
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+OfWide
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+OfWide
+mixin 7
+TypeError
+mixin null
+mixin 7
+TypeError
+mixin null
+mixin 7
+TypeError
+mixin null
+mixin 7
+TypeError
+mixin null
+OfBoth
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+OfBoth
+of 7
+TypeError
+of null
+of 7
+TypeError
+of null
+of 7
+TypeError
+of null
+of 7
+TypeError
+of null
+OverCombined
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+OverMixin
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+OverSetter
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+OverInterface
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+SetterOverInterface
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+AfterMixin
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+OverKeyword
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+TypeError
+TypeError
+7
+Below
+8
+TypeError
+TypeError
+8
+TypeError
+TypeError
+8
+TypeError
+TypeError
+8
+NamedOfInterface
+grow 7
+TypeError
+grow null
+grow 7
+TypeError
+grow null
+grow 7
+TypeError
+grow null
+grow 7
+TypeError
+grow null
+NamedByMixin
+grow 7
+TypeError
+grow null
+grow 7
+TypeError
+grow null
+grow 7
+TypeError
+grow null
+grow 7
+TypeError
+grow null
+NamedOfMixin
+mixin 7
+TypeError
+mixin null
+mixin 7
+TypeError
+mixin null
+mixin 7
+TypeError
+mixin null
+mixin 7
+TypeError
+mixin null
+NamedOverClass
+mixin 7
+TypeError
+mixin null
+mixin 7
+TypeError
+mixin null
+mixin 7
+TypeError
+mixin null
+mixin 7
+TypeError
+mixin null
+NamedOverInterface
+mixin 7
+TypeError
+mixin null
+mixin 7
+TypeError
+mixin null
+mixin 7
+TypeError
+mixin null
+mixin 7
+TypeError
+mixin null

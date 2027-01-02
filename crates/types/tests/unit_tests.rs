@@ -642,8 +642,8 @@ fn corpus_invalid_overrides() {
 }
 
 /// The compilers take the keyword `covariant` of the supertypes of the class for the member
-/// that it inherits or that a mixin gives it (FE142). Each program was run by the VM 3.6.2
-/// and 3.14.5.
+/// that it inherits or that a mixin gives it (FE142, FE162). Each program was run by the VM
+/// 3.6.2 and 3.14.5.
 #[test]
 fn covariance_of_an_implementation_from_other_supertypes() {
     const DECLARATIONS: &str = "
@@ -670,6 +670,8 @@ fn covariance_of_an_implementation_from_other_supertypes() {
         mixin AddsSetter implements CovSetter {}
         class Accessors { int get v => 0; set v(int x) {} }
         abstract class CovField { covariant Object? v; }
+        abstract class CovText { set v(covariant String x); }
+        abstract class Takes<T> { set v(T x); }
     ";
     let accepted = [
         "class C extends Impl implements Both {}",
@@ -691,15 +693,9 @@ fn covariance_of_an_implementation_from_other_supertypes() {
         "class C = Impl with AddsNamed, Empty;",
         "class C extends Setter with AddsSetter {}",
         "abstract class S extends Setter implements CovSetter {} class C extends S {}",
-    ];
-    let refused = [
+        // The front end refuses these, and accepts the positional parameter of a method in
+        // the same place (UP200): the language has one rule for every parameter.
         "class C extends Accessors implements CovField {}",
-        "abstract class C extends Wide with PMixin {}",
-        "abstract class C extends Wide with PMixin implements Cov {}",
-        "abstract class C extends Wide with PMixin, AddsCov {}",
-        "class C extends WideBase with PMixin implements Cov {}",
-        "class C extends Impl implements Wide {}",
-        "class C extends Impl implements CovInt {}",
         "class C extends Impl implements CovNamed {}",
         "class C extends Impl with Empty implements CovNamed {}",
         "class C = Impl with AddsNamed;",
@@ -707,6 +703,16 @@ fn covariance_of_an_implementation_from_other_supertypes() {
         "class C extends Setter implements CovSetter {}",
         "class C = Setter with AddsSetter;",
         "class C extends Setter { set v(covariant Object? x); }",
+    ];
+    let refused = [
+        "abstract class C extends Wide with PMixin {}",
+        "abstract class C extends Wide with PMixin implements Cov {}",
+        "abstract class C extends Wide with PMixin, AddsCov {}",
+        "class C extends WideBase with PMixin implements Cov {}",
+        "class C extends Impl implements Wide {}",
+        "class C extends Impl implements CovInt {}",
+        "class C extends Setter implements CovText {}",
+        "class C extends Setter implements Takes<num> {}",
     ];
     let tmp = tempdir().unwrap();
     let sdk = mock_sdk(tmp.path());
