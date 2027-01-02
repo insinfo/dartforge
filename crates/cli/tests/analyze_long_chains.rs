@@ -110,6 +110,18 @@ fn applications(n: usize) -> String {
     text
 }
 
+/// `class A0<T>` with a constructor taking a `T`, `mixin M {}`, the named
+/// application `A1` of `A0<int>`, and `A2` to `An`, each over the one before.
+fn generic_applications(n: usize) -> String {
+    let mut text = String::from(
+        "class A0<T> { final T x; A0(this.x); }\nmixin M {}\nclass A1 = A0<int> with M;\n",
+    );
+    for i in 2..=n {
+        text.push_str(&format!("class A{i} = A{} with M;\n", i - 1));
+    }
+    text
+}
+
 /// The type parameters `X0 extends first` to `X(n-1)`, each bounded by the
 /// one before it.
 fn bounds(first: &str, n: usize) -> String {
@@ -129,9 +141,17 @@ fn void_aliases(n: usize) -> String {
     text
 }
 
+/// A program, its files, the exit code and the codes of `analyze`.
+type Case = (
+    &'static str,
+    Vec<(&'static str, String)>,
+    i32,
+    Vec<&'static str>,
+);
+
 #[test]
 fn long_chains_in_valid_programs_give_no_false_error() {
-    let cases: Vec<(&str, Vec<(&str, String)>, i32, Vec<&str>)> = vec![
+    let cases: Vec<Case> = vec![
         (
             "70 named mixin applications to the constructor",
             vec![(
@@ -252,6 +272,56 @@ fn long_chains_in_valid_programs_give_no_false_error() {
             )],
             0,
             vec![],
+        ),
+        // FE138: the associated parameter is `T` of `A0`, seen with the
+        // arguments of the applications.
+        (
+            "typed super parameter over a named application of a generic class",
+            vec![(
+                "main.dart",
+                format!(
+                    "{}class C extends A1 {{ C(int super.x); }}\nvoid main() {{ C(4); }}\n",
+                    generic_applications(1)
+                ),
+            )],
+            0,
+            vec![],
+        ),
+        (
+            "typed super parameter over 17 named applications of a generic class",
+            vec![(
+                "main.dart",
+                format!(
+                    "{}class C extends A17 {{ C(int super.x); }}\nvoid main() {{ C(4); }}\n",
+                    generic_applications(17)
+                ),
+            )],
+            0,
+            vec![],
+        ),
+        (
+            "typed super parameters over generic named applications",
+            vec![(
+                "main.dart",
+                format!(
+                    "{}class B1<U> = A0<U> with M;\nclass B2<V> = B1<List<V>> with M;\nclass E extends B2<String> {{ E(List<String> super.x); }}\nclass F<W> extends B2<W> {{ F(List<W> super.x); }}\nvoid main() {{ E([]); F<int>([]); }}\n",
+                    generic_applications(1)
+                ),
+            )],
+            0,
+            vec![],
+        ),
+        (
+            "wider super parameter over a named application of a generic class",
+            vec![(
+                "main.dart",
+                format!(
+                    "{}class C extends A1 {{ C(num super.x); }}\nvoid main() {{ C(4); }}\n",
+                    generic_applications(1)
+                ),
+            )],
+            3,
+            vec!["super_formal_parameter_type_is_not_subtype_of_associated"],
         ),
     ];
     for (name, files, exit, want) in cases {

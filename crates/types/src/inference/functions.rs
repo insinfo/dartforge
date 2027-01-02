@@ -1879,12 +1879,6 @@ fn redirecting_initializer(
     }
 }
 
-/// `SuperConstructorResolver._constructor`
-/// (`an611:src/summary2/super_constructor_resolver.dart:28-62`): the
-/// `superConstructor` is the supertype's constructor with the name of the
-/// `super(...)` (or the unnamed one), compared literally (`super.new()` does
-/// not find it), without an accessibility test and including factories; only
-/// for classes (an enum has none).
 /// The superclass chain of `c` comes back to `c` (inheritance cycle).
 fn in_superclass_cycle(inf: &BodyInferrer<'_>, c: ClassId) -> bool {
     let mut current = inf.program.class(c).supertype_class;
@@ -1898,6 +1892,14 @@ fn in_superclass_cycle(inf: &BodyInferrer<'_>, c: ClassId) -> bool {
     false
 }
 
+/// `SuperConstructorResolver._constructor`
+/// (`an611:src/summary2/super_constructor_resolver.dart:28-62`): the
+/// `superConstructor` is the supertype's constructor with the name of the
+/// `super(...)` (or the unnamed one), compared literally (`super.new()` does
+/// not find it), without an accessibility test and including factories; only
+/// for classes (an enum has none). It comes back with the class that declares
+/// that constructor and the type of that class as a supertype of `c`, whose
+/// arguments the constructor's parameter types take.
 fn super_constructor(
     inf: &mut BodyInferrer<'_>,
     c: ClassId,
@@ -1925,15 +1927,31 @@ fn super_constructor(
         }
         key = inf.sym.empty?;
     }
-    // Through the mixin applications to the class that declares constructors:
-    // each step goes to another class, so a hierarchy without a cycle ends
-    // within the number of classes (a circular one is an error).
-    let mut current = s;
+    // Through the mixin applications to the class that declares constructors,
+    // with the supertype of each one written in its own type parameters and
+    // instantiated with the arguments reached so far (`class S = A<int> with
+    // M;` gives `A<int>`): each step goes to another class, so a hierarchy
+    // without a cycle ends within the number of classes (a circular one is an
+    // error).
+    let (mut current, mut current_ty) = (s, st);
     let mut passed_on = false;
     for _ in 0..=inf.program.classes.len() {
         let ce = inf.program.class(current);
         if ce.kind == ClassKind::MixinApplication {
-            current = ce.supertype_class?;
+            let next = ce.supertype_class?;
+            let data = &inf.outline.classes[current.0 as usize];
+            let sup = data.supertype?;
+            let params = data.type_params.clone();
+            let Type::Interface { args, .. } = inf.table.get(current_ty).clone() else {
+                return None;
+            };
+            current_ty = if params.len() == args.len() {
+                let map = inf.map(&params, &args);
+                inf.subst(sup, &map)
+            } else {
+                sup
+            };
+            current = next;
             passed_on = true;
             continue;
         }
@@ -1942,9 +1960,9 @@ fn super_constructor(
                 return None;
             }
             if matches!(inf.program.function(f).node, FunctionRef::None) {
-                return Some((s, st, Constructor::Implicit));
+                return Some((current, current_ty, Constructor::Implicit));
             }
-            return Some((s, st, Constructor::Declared(f)));
+            return Some((current, current_ty, Constructor::Declared(f)));
         }
         return None;
     }
@@ -2004,12 +2022,11 @@ fn super_parameters(
     // The parameters of the associated constructor, as seen by the supertype.
     let (positional_args, named_args): (Vec<TypeId>, Vec<(dartforge_intern::SymbolId, TypeId)>) =
         match associated {
-            Some((s, st, k)) => {
-                // Its types are in terms of the class that declares it, which is not `s`
-                // when `s` is a mixin application (`class S = A<int> with M;`).
-                let map = match inf.table.get(st).clone() {
+            Some((owner, owner_ty, k)) => {
+                // Its types are in terms of the class that declares it, `owner`,
+                // whose arguments as a supertype of `c` are those of `owner_ty`.
+                let map = match inf.table.get(owner_ty).clone() {
                     Type::Interface { args, .. } => {
-                        let (owner, args) = forwarding_superclass(inf, s, args);
                         let ps = inf.outline.classes[owner.0 as usize].type_params.clone();
                         (ps.len() == args.len()).then(|| inf.map(&ps, &args))
                     }
