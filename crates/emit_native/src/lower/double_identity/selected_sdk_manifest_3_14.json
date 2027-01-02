@@ -286,7 +286,7 @@
     {
       "library": "dart:async",
       "role": 3,
-      "source_blake3": "a2eacc11bd6710d585f0d680a8b12387db70867b2d039ec6daef95b8acca87e6"
+      "source_blake3": "c9826c89c67de4f254e9ff9c239380f674cd7e17c9cbcb1935b1d75344c281d7"
     },
     {
       "library": "dart:collection",
@@ -901,7 +901,12 @@
     {
       "library": "dart:ffi",
       "role": 3,
-      "source_blake3": "95a38c75c2260bb7a26916b118c1adccbd407a2f45e54e69cee74cf757e68649"
+      "source_blake3": "4fe4a1a0c75faee493c83a3478a0516ce7f21d0a2e311d8b560f85aab0ba9a97"
+    },
+    {
+      "library": "dart:ffi",
+      "role": 3,
+      "source_blake3": "765d2c3222847456594d28eaef110b907a1568b966b0fd638e47c169d6fa6bdd"
     },
     {
       "library": "dart:ffi",
@@ -912,11 +917,6 @@
       "library": "dart:ffi",
       "role": 3,
       "source_blake3": "a54b3a9a829578f25bb6c08d96437dd7697202cb5bac412ce8e4d37a93df40c4"
-    },
-    {
-      "library": "dart:ffi",
-      "role": 3,
-      "source_blake3": "a78b5e8cc1c77daad20bdc6e3e275c40fcef40a99736a83efd33d731cb443cd5"
     },
     {
       "library": "dart:ffi",
