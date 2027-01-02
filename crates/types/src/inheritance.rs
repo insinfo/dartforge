@@ -99,6 +99,13 @@ pub struct InterfaceMember {
     /// The declared element; for a synthetic one (`topMerge`, inherited
     /// covariance), the first of the candidates (the `prototype`).
     pub function: FunctionElementId,
+    /// The first of the most specific candidates, the one that the CFE makes a
+    /// `noSuchMethod` forwarder from: not `function` where another one has the type
+    /// that they are merged into.
+    pub first: FunctionElementId,
+    /// The type of that candidate, before the merge, in the type parameters of the
+    /// class whose interface contains the member ([`combine`]).
+    pub first_ty: TypeId,
     /// `enclosingElement3`: the declaring class; for a synthetic one, the class
     /// of the interface.
     pub class: ClassId,
@@ -760,8 +767,10 @@ impl InheritanceManager {
         if s.is_empty() {
             return m.clone();
         }
+        let ty = ops::substitute(m.ty, s, p.table());
         InterfaceMember {
-            ty: ops::substitute(m.ty, s, p.table()),
+            ty,
+            first_ty: ty,
             ..m.clone()
         }
     }
@@ -994,6 +1003,8 @@ impl InheritanceManager {
                 name,
                 InterfaceMember {
                     function: f,
+                    first: f,
+                    first_ty: typ,
                     class: c,
                     ty: typ,
                     kind: kind_of(prog, f),
@@ -1118,15 +1129,20 @@ impl InheritanceManager {
                 let name = MemberName::new(interner, lib, key);
                 let m = match declared.get(&name) {
                     Some(d) if d.function == f => d.clone(),
-                    _ => InterfaceMember {
-                        function: f,
-                        class: c,
-                        ty: p.member_type(f),
-                        kind,
-                        the_abstract_: false,
-                        the_covariant: written_covariance(prog, f).into(),
-                        synthetic: false,
-                    },
+                    _ => {
+                        let ty = p.member_type(f);
+                        InterfaceMember {
+                            function: f,
+                            first: f,
+                            first_ty: ty,
+                            class: c,
+                            ty,
+                            kind,
+                            the_abstract_: false,
+                            the_covariant: written_covariance(prog, f).into(),
+                            synthetic: false,
+                        }
+                    }
                 };
                 implemented.insert(name, m);
             }
@@ -1474,15 +1490,20 @@ pub fn combine<'p>(
     name: MemberName,
     conflicts: Option<&mut Vec<Conflict>>,
 ) -> Option<InterfaceMember> {
+    // What a supertype merged is a member with the merged type here.
+    let candidate = |m: &InterfaceMember| InterfaceMember {
+        first_ty: m.ty,
+        ..m.clone()
+    };
     if candidates.len() == 1 {
-        return Some(candidates[0].clone());
+        return Some(candidate(&candidates[0]));
     }
     let mut valid: Vec<InterfaceMember> = Vec::new();
     for (i, c) in candidates.iter().enumerate() {
         let _ = i;
         let ok = candidates.iter().all(|d| p.sub(c.ty, d.ty));
         if ok {
-            valid.push(c.clone());
+            valid.push(candidate(c));
         }
     }
     if valid.is_empty() {
@@ -1589,11 +1610,17 @@ fn top<'p>(
     }
     for m in valid {
         if equal(p.table(), m.ty, result) {
-            return m.clone();
+            return InterfaceMember {
+                first: first.first,
+                first_ty: first.ty,
+                ..m.clone()
+            };
         }
     }
     InterfaceMember {
         function: first.function,
+        first: first.first,
+        first_ty: first.ty,
         class: target,
         ty: result,
         kind: first.kind,
@@ -1906,6 +1933,12 @@ fn the_functions<'p>(
             sub_t.insert(*a, tn);
             sub_s.insert(*b, tn);
             new_.push(n);
+            let defaults = [*a, *b].map(|x| p.table().param(x).default_type);
+            let default_type = match defaults {
+                [Some(x), Some(y)] => Some(top_merge(p, x, y)),
+                [x, y] => x.or(y),
+            };
+            p.table().param_mut(n).default_type = default_type;
         }
         for (i, (a, b)) in tp_t.iter().zip(tp_s.iter()).enumerate() {
             let (ea, eb) = (p.table().param(*a).explicit, p.table().param(*b).explicit);

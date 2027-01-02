@@ -26,11 +26,12 @@ use crate::super_parameters::{inherited_default, super_parameter};
 use crate::table::{CoreTypes, Type, TypeId, TypeParamId, TypeTable};
 use dartforge_diagnostics::{Diagnostic, Span, codes::compile_time_error as c};
 use dartforge_elements::model::{
-    ClassId, FunctionElementId, FunctionKind, FunctionRef, LibraryId, Program, UnitId, VariableRef,
+    ClassId, ClassKind, FunctionElementId, FunctionKind, FunctionRef, LibraryId, Program, UnitId,
+    VariableRef,
 };
 use dartforge_frontend::ast::{self, DeclKind, MemberKind, ParameterKind};
 use dartforge_intern::{Interner, SymbolId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The kind of a member for `member.kind != superMember.kind`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -950,6 +951,140 @@ pub fn unfit_private_members(
         }
     }
     found
+}
+
+/// What a method that passes a call to `noSuchMethod` is made from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Forwarder {
+    /// The class whose interface asked for it: a superclass's one is inherited while
+    /// its type is that of the first of the most specific members. Every member of this
+    /// interface with the name makes a parameter covariant.
+    pub class: ClassId,
+    /// The member that gives the names of the parameters and the default values.
+    pub function: FunctionElementId,
+    /// The function type of the combined member, in the type parameters of `class`: what
+    /// the method takes and returns, and its tear-off. It is not that of `function`
+    /// where the members differ in `dynamic`, `Object?` and `void`. `None` where nobody
+    /// combined it.
+    pub ty: Option<TypeId>,
+}
+
+/// [`Forwarder`] by class and member.
+pub type Forwarders = HashMap<(ClassId, crate::inheritance::MemberName), Forwarder>;
+
+/// The `noSuchMethod` forwarders of the classes of the program, as the CFE makes them
+/// (`ForwardingNode.finalize`): of the members of a name in the interface, the
+/// combined one, which is the first of the most specific.
+pub fn forwarders(
+    program: &Program,
+    interner: &Interner,
+    table: &mut TypeTable,
+    core: &CoreTypes,
+    outline: &OutlineTypes,
+) -> Forwarders {
+    let Some(no_such_method) = interner.lookup("noSuchMethod") else {
+        return HashMap::new();
+    };
+    let classes = || (0..program.classes.len() as u32).map(ClassId);
+    let own: HashSet<ClassId> = classes()
+        .filter(|&c| Some(c) != core.object_class)
+        .filter(|&c| (program.class(c).instance_members).contains_key(&no_such_method))
+        .collect();
+    if own.is_empty() {
+        return HashMap::new();
+    }
+    let mut all = ForwarderSearch {
+        cx: Ctx {
+            program,
+            interner,
+            table,
+            core,
+            outline,
+            inheritance: crate::inheritance::InheritanceManager::default(),
+            library: LibraryId(0),
+        },
+        done: HashSet::new(),
+        found: HashMap::new(),
+    };
+    for c in classes() {
+        let supertypes = outline.hierarchy.get(c).map(|d| &d.supertypes);
+        if own.contains(&c) || supertypes.is_some_and(|s| s.keys().any(|k| own.contains(k))) {
+            all.add(c);
+        }
+    }
+    (all.found.into_iter())
+        .map(|(k, (forwarder, _))| (k, forwarder))
+        .collect()
+}
+
+struct ForwarderSearch<'a> {
+    cx: Ctx<'a>,
+    done: HashSet<ClassId>,
+    /// Each with its type, in the type parameters of its class.
+    found: HashMap<(ClassId, crate::inheritance::MemberName), (Forwarder, TypeId)>,
+}
+
+impl ForwarderSearch<'_> {
+    /// Those of `c`, after those of its superclass.
+    fn add(&mut self, c: ClassId) {
+        let program = self.cx.program;
+        let class = program.class(c);
+        if matches!(class.kind, ClassKind::Mixin | ClassKind::ExtensionType)
+            || program.library(class.library).is_sdk
+            || !self.done.insert(c)
+        {
+            return;
+        }
+        if let Some(s) = class.supertype_class {
+            self.add(s);
+        }
+        let interface = self.cx.interface(c);
+        for (name, member) in interface.map.iter() {
+            if !interface.forwarded.contains(name) {
+                continue;
+            }
+            let above = class
+                .supertype_class
+                .and_then(|s| self.found.get(&(s, *name)).copied());
+            // An abstract class has only what it inherits.
+            let forwarder = if class.modifiers.abstract_ || class.modifiers.sealed {
+                above
+            } else {
+                let inherited = above.filter(|&(f, ty)| {
+                    let seen = self.seen_in(c, f.class, ty);
+                    crate::ops::same_type(seen, member.first_ty, self.cx.table)
+                });
+                let function = member.first;
+                inherited.or(Some((
+                    Forwarder {
+                        class: c,
+                        function,
+                        ty: Some(member.ty),
+                    },
+                    member.ty,
+                )))
+            };
+            if let Some(forwarder) = forwarder {
+                self.found.insert((c, *name), forwarder);
+            }
+        }
+    }
+
+    /// The type `ty` of a member of `owner`, a superclass of `c`, in the type
+    /// parameters of `c`.
+    fn seen_in(&mut self, c: ClassId, owner: ClassId, ty: TypeId) -> TypeId {
+        let outline = self.cx.outline;
+        let seen = outline
+            .hierarchy
+            .get(c)
+            .and_then(|d| d.supertypes.get(&owner));
+        let Some(Type::Interface { args, .. }) = seen.map(|&t| self.cx.table.get(t)) else {
+            return ty;
+        };
+        let formals = outline.classes[owner.0 as usize].type_params.iter();
+        let arguments = formals.copied().zip(args.iter().copied()).collect();
+        substitute(ty, &arguments, self.cx.table)
+    }
 }
 
 /// Where the name of function `f` is (that of the field or variable, for an

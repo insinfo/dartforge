@@ -78,7 +78,12 @@ pub extern "C" fn dartforge_arc_tearoff_owned_v1(code_id: i64) -> i64 {
 /// Queries the symbolic code of a closure for indirect dispatch.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_closure_code(handle: i64) -> i64 {
-    HEAP.with(|heap| heap.borrow().closure(handle).expect("closure esperada").code)
+    HEAP.with(|heap| {
+        heap.borrow()
+            .closure(handle)
+            .expect("closure esperada")
+            .code
+    })
 }
 
 /// The four fields of nobody (`abi` 0): what [`dartforge_closure_header`]
@@ -105,7 +110,11 @@ pub extern "C" fn dartforge_closure_header(h: i64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_cell_get_ref(handle: i64) -> i64 {
     let (bits, is_ref_kind) = HEAP.with(|heap| heap.borrow().cell(handle));
-    if is_ref_kind { bits } else { HEAP.with(|heap| heap.borrow_mut().box_int(bits)) }
+    if is_ref_kind {
+        bits
+    } else {
+        HEAP.with(|heap| heap.borrow_mut().box_int(bits))
+    }
 }
 
 /// The address of a closure's uniform entry (the code written in it). A value
@@ -119,18 +128,20 @@ pub extern "C" fn dartforge_closure_entry(handle: i64) -> i64 {
     // in the class table has the same convention (receiver, args, desc). A field or
     // a getter `call` does not make the object a function
     // (`emit_native/src/pruning.rs`, `CALL_OF_OBJECT`).
-    code.or_else(|| class_method(dartforge_value_class(handle), name_hash("f:call")).map(|f| f as i64))
-        .unwrap_or_else(|| {
-            // Another object without `call`: its `noSuchMethod` receives the
-            // `Invocation` of `call`, as in the VM (the entry of a missing
-            // selector).
-            if handle != 0 {
-                MISSING_SELECTOR.with(|s| *s.borrow_mut() = "c:call".to_string());
-                return dartforge_nsm_selector as usize as i64;
-            }
-            dartforge_nsm_call();
-            0
-        })
+    code.or_else(|| {
+        class_method(dartforge_value_class(handle), name_hash("f:call")).map(|f| f as i64)
+    })
+    .unwrap_or_else(|| {
+        // Another object without `call`: its `noSuchMethod` receives the
+        // `Invocation` of `call`, as in the VM (the entry of a missing
+        // selector).
+        if handle != 0 {
+            MISSING_SELECTOR.with(|s| *s.borrow_mut() = "c:call".to_string());
+            return dartforge_nsm_selector as usize as i64;
+        }
+        dartforge_nsm_call();
+        0
+    })
 }
 
 /// Throws the `NoSuchMethodError` of a function-value call that does not match
@@ -145,7 +156,13 @@ pub extern "C" fn dartforge_nsm_call() {
 /// How many type arguments the tuple `tuple` has (0 for none).
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_rti_tuple_len(tuple: i64) -> i64 {
-    tuple_arguments(tuple).len() as i64
+    if tuple <= 0 {
+        return 0;
+    }
+    RTI.with(|u| match u.borrow().get_value(tuple) {
+        Some(Type::Tuple(v)) => v.len() as i64,
+        _ => 0,
+    })
 }
 
 /// The RTI tuple of a generic closure's body: the `n_outside` type arguments of
@@ -154,7 +171,12 @@ pub extern "C" fn dartforge_rti_tuple_len(tuple: i64) -> i64 {
 /// the arguments) or, when the call passed none (`0`), the defaults (`pattern`,
 /// the instantiation to bounds).
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_rti_tuple_join(from_outside: i64, n_outside: i64, own: i64, pattern: i64) -> i64 {
+pub extern "C" fn dartforge_rti_tuple_join(
+    from_outside: i64,
+    n_outside: i64,
+    own: i64,
+    pattern: i64,
+) -> i64 {
     let mut v = tuple_arguments(from_outside);
     v.resize(usize::try_from(n_outside).unwrap_or(0), 0);
     v.extend(tuple_arguments(if own > 0 { own } else { pattern }));
@@ -236,7 +258,10 @@ pub extern "C" fn dartforge_native_Function_apply(arguments: i64, names: i64) ->
             let mut heap = heap.borrow_mut();
             let function = heap.list_get_ref(arguments, 0);
             // The slot after the arguments is the type tuple's (none).
-            let args: Vec<i64> = (1..count).map(|i| heap.list_get_ref(arguments, i)).chain(std::iter::once(0)).collect();
+            let args: Vec<i64> = (1..count)
+                .map(|i| heap.list_get_ref(arguments, i))
+                .chain(std::iter::once(0))
+                .collect();
             let name_list: Vec<Option<String>> = (0..named)
                 .map(|i| {
                     let v = heap.list_get_ref(names, i);
@@ -259,13 +284,20 @@ pub extern "C" fn dartforge_native_Function_apply(arguments: i64, names: i64) ->
         }
         with_roots(&args, || {
             let code = dartforge_closure_entry(function);
-            if code == 0 { return 0; }
+            if code == 0 {
+                return 0;
+            }
             // SAFETY: `dartforge_closure_entry` returns the address of a uniform
             // entry generated with the signature (closure, arguments, descriptor).
             // Through the port (`exceptions_tables.rs`): both pointers pass as
             // words, the same argument passing on the 64-bit targets.
             #[cfg(not(target_arch = "wasm32"))]
-            let result = dart_r3(code as usize, function, args.as_ptr() as i64, desc.as_ptr() as i64);
+            let result = dart_r3(
+                code as usize,
+                function,
+                args.as_ptr() as i64,
+                desc.as_ptr() as i64,
+            );
             // WebAssembly checks the exact signature of an indirect call, and its
             // pointers are 32-bit: the entry is called with its own type, through
             // its own port (`dart_apply`, no ARC there).
@@ -284,11 +316,18 @@ mod function_apply_tests {
         // The Dart patch supplies 1 positional and two named ones in the order c,b.
         dartforge_gc_collect();
         let matches = unsafe {
-            *desc == 1 && *desc.add(1) == 2
-                && *desc.add(2) == hash("c") && *desc.add(3) == hash("b")
-                && *args.add(1) == 0 && *args.add(2) == 0
+            *desc == 1
+                && *desc.add(1) == 2
+                && *desc.add(2) == hash("c")
+                && *desc.add(3) == hash("b")
+                && *args.add(1) == 0
+                && *args.add(2) == 0
         };
-        let value_alive = HEAP.with(|heap| heap.borrow().text(unsafe { *args }).is_some_and(|t| t.to_dart_string() == "valor"));
+        let value_alive = HEAP.with(|heap| {
+            heap.borrow()
+                .text(unsafe { *args })
+                .is_some_and(|t| t.to_dart_string() == "valor")
+        });
         i64::from(matches && value_alive)
     }
 
@@ -320,7 +359,8 @@ mod function_apply_tests {
                         with_roots(&[arguments], || {
                             let names = HEAP.with(|heap| {
                                 let mut heap = heap.borrow_mut();
-                                let l = heap.new_list(crate::layout::cid::LIST, 2, Element::General);
+                                let l =
+                                    heap.new_list(crate::layout::cid::LIST, 2, Element::General);
                                 heap.list_set(l, 0, Value::Ref(c));
                                 heap.list_set(l, 1, Value::Ref(b));
                                 l

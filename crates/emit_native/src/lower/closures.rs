@@ -1899,8 +1899,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // equal to `super.m` of that application, not to another copy's).
         // Inside that entry, or for `super.m` (`application_of`), the copy is
         // torn off exactly.
+        // The `g:` entry of a class that passes the member to `noSuchMethod` makes the
+        // tear-off of that method, whatever `fid` is where it has a body.
         let copy = matches!(self.application_of, Some((f, _)) if f == fid);
-        if !exact && !copy && super::members::applications_of(self.ctx, fid) > 1 {
+        let forwarder = self.forwarder.filter(|m| m.function.0 as usize == fid);
+        let copies = super::members::applications_of(self.ctx, fid);
+        if !exact && !copy && forwarder.is_none() && copies > 1 {
             let f = &self.ctx.program.functions[fid];
             let selector = super::sdk_source::selector_string(
                 self.ctx,
@@ -1911,7 +1915,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let recv = self.coerce(recv, Type::Ref);
             return self.call_by_selector(recv, selector, &[]);
         }
-        let exact = copy || (exact && self.tearoff_by_selector(fid));
+        let by_selector = forwarder.is_some() || self.tearoff_by_selector(fid);
+        let exact = copy || (exact && by_selector);
         let target = self.target_symbol(fid);
         let symbol_ent = if exact {
             format!("{target}$tears")
@@ -1937,7 +1942,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             e.declare_arc_uniform_return();
             let env = e.closure_context(clo);
             let receiver = e.emit(Instruction::EnvGet { env, index: 0 }, Type::Ref);
-            if !exact && self.tearoff_by_selector(fid) {
+            if !exact && by_selector {
                 // The tear-off is that of the implementation that the dispatch chooses
                 // (as in the VM): the arguments are checked by its
                 // parameters, and the omitted optional ones get its
@@ -2058,7 +2063,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             },
             Type::Ref,
         );
-        self.define_method_tearoff_rti(c.clone(), fid, recv, exact);
+        match forwarder {
+            Some(made) => self.define_forwarded_tearoff_rti(c.clone(), made, recv),
+            None => self.define_method_tearoff_rti(c.clone(), fid, recv, exact),
+        }
         c
     }
 

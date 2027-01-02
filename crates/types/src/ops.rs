@@ -1214,9 +1214,14 @@ fn normalize_(
                                 .iter()
                                 .map(|&p| {
                                     let d = table.param(p).clone();
+                                    let default_type = d
+                                        .default_type
+                                        .map(|t| normalize_(t, table, core, in_progress));
                                     let n = table
                                         .alloc_type_param(d.name, d.owner, d.bound, d.variance);
-                                    table.param_mut(n).explicit = d.explicit;
+                                    let fresh = table.param_mut(n);
+                                    fresh.explicit = d.explicit;
+                                    fresh.default_type = default_type;
                                     n
                                 })
                                 .collect();

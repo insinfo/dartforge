@@ -31,9 +31,10 @@ use crate::context::Context;
 use crate::hir::*;
 use dartforge_diagnostics::Span;
 use dartforge_elements::model::{
-    ClassId, FunctionElement, FunctionKind, LibraryId, UnitId, VariableId,
+    ClassId, FunctionElement, FunctionElementId, FunctionKind, LibraryId, UnitId, VariableId,
 };
 use dartforge_frontend::ast::ParameterKind;
+use dartforge_types::override_checks::Forwarder;
 
 /// What the selector does with the member.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2158,12 +2159,12 @@ fn has_own_no_such_method(ctx: &Context, cid: ClassId) -> bool {
 
 /// The instance members of the superinterfaces of `cid` (superclasses,
 /// mixins, `implements`, `on`, transitively) whose selector the table does not
-/// have: (selector, use, declared member).
+/// have: (selector, use, what the forwarder is made from).
 fn members_to_forward(
     ctx: &Context,
     cid: ClassId,
     table: &[(String, String)],
-) -> Vec<(String, AccessKind, usize)> {
+) -> Vec<(String, AccessKind, Forwarder)> {
     let mut seen_set: std::collections::HashSet<String> =
         table.iter().map(|(s, _)| s.clone()).collect();
     let mut exit = Vec::new();
@@ -2195,8 +2196,14 @@ fn members_to_forward(
                 continue;
             }
             let name_str = key.strip_suffix("_=").unwrap_or(key);
-            // The forwarder has the signature of the interface's member.
-            let fid = unfit_private_member(ctx, cid, fid).unwrap_or(fid);
+            let made_from = match unfit_private_member(ctx, cid, fid) {
+                Some(required) => Forwarder {
+                    class: cid,
+                    function: FunctionElementId(required as u32),
+                    ty: None,
+                },
+                None => forwarder(ctx, cid, fid),
+            };
             let uses: &[AccessKind] = match f.kind {
                 FunctionKind::Setter => &[AccessKind::Write],
                 FunctionKind::ImplicitAccessor if key.ends_with("_=") => &[AccessKind::Write],
@@ -2210,7 +2217,7 @@ fn members_to_forward(
             for &use_site in uses {
                 let s = selector_string(ctx, use_site, name_str, f.library);
                 if seen_set.insert(s.clone()) {
-                    exit.push((s, use_site, fid));
+                    exit.push((s, use_site, made_from));
                 }
             }
         }
@@ -2287,6 +2294,19 @@ pub(super) fn unfit_private_member(ctx: &Context, cid: ClassId, fid: usize) -> O
     (unfit.get(&(cid, member_key(ctx, fid)?, library))).map(|r| r.0 as usize)
 }
 
+/// What the method of `cid` that forwards the member `fid` of its interface to
+/// `noSuchMethod` is made from (`OutlineTypes::forwarder`).
+pub(super) fn forwarder(ctx: &Context, cid: ClassId, fid: usize) -> Forwarder {
+    let library = ctx.program.functions[fid].library;
+    member_key(ctx, fid)
+        .and_then(|key| (ctx.outline).forwarder(ctx.interner, cid, key, library))
+        .unwrap_or(Forwarder {
+            class: cid,
+            function: FunctionElementId(fid as u32),
+            ty: None,
+        })
+}
+
 /// Whether an interface of `cid` has such a member
 /// ([`private_member_inaccessible`]): those get their stub in any class.
 fn has_inaccessible_members(ctx: &Context, cid: ClassId) -> bool {
@@ -2302,12 +2322,12 @@ fn has_inaccessible_members(ctx: &Context, cid: ClassId) -> bool {
     })
 }
 
-/// The `noSuchMethod` forwarder of the member `fid` (uniform entry):
+/// The `noSuchMethod` forwarder made from `made_from` (uniform entry):
 /// unpacks the arguments as the member declares them (the defaults of the
 /// omitted optional ones), and the runtime builds the `Invocation` in declaration
 /// order and calls the `noSuchMethod` of the receiver.
 ///
-/// With `thrower`, the class where `fid` is an inaccessible private member
+/// With `thrower`, the class where the member is an inaccessible private member
 /// (`private_member_inaccessible`), it throws `NoSuchMethodError` instead, after
 /// the same checks of the arguments.
 fn generate_nsm_forwarder(
@@ -2315,15 +2335,17 @@ fn generate_nsm_forwarder(
     module: &mut Module,
     unit: UnitId,
     symbol: &str,
-    fid: usize,
+    made_from: Forwarder,
     ty: AccessKind,
     thrower: Option<ClassId>,
 ) {
+    let fid = made_from.function.0 as usize;
     let f = &ctx.program.functions[fid];
     let name_str = ctx.symbol_name(f.name).to_string();
     // What the `Invocation` names.
     let member = ctx.symbol_text(&name_str, f.library);
     let mut b = FnBuilder::new(ctx, unit, symbol.to_string(), name_str.clone(), Type::Ref);
+    b.forwarder = Some(made_from);
     // The error belongs to the generated forwarder in the implementing class,
     // rather than to the private interface member in another library.
     let frame_name = thrower.map(|c| {
@@ -2372,10 +2394,9 @@ fn generate_nsm_forwarder(
             };
             // The member's signature checks the arguments, as the VM's
             // forwarder does (a dynamic call, or a covariant parameter).
-            b.this_param = Some(this.clone());
-            b.enclosing_class = f.class;
-            b.check_entry_arguments(fid, &vals);
-            b.this_param = None;
+            b.with_member_type_context(fid, Some(this.clone()), None, |b| {
+                b.check_entry_arguments(fid, &vals);
+            });
             let names: Vec<String> = infos
                 .iter()
                 .filter(|p| p.kind == ParameterKind::Named)
@@ -2409,7 +2430,7 @@ fn generate_nsm_forwarder(
                 // The passed type arguments against their bounds, as the VM's
                 // forwarder entry (`(a.m as dynamic)<String>(…)` with `m<T
                 // extends num>`).
-                let params = ctx.outline.functions[fid].type_params.to_vec();
+                let params = b.method_type_params(fid);
                 b.with_member_type_context(fid, Some(this.clone()), Some(tuple.clone()), |b| {
                     b.check_passed_type_argument_bounds(own, &params);
                 });
@@ -2437,10 +2458,10 @@ fn generate_nsm_forwarder(
             // The value of the setter: the type and the name of the parameter
             // (`value` in the one of a field).
             let parameter = ctx.outline.functions[fid].parameters.first();
-            let value_type = match f.variable {
+            let value_type = b.combined_parameter(fid, 0).or_else(|| match f.variable {
                 Some(var) => Some(super::members::variable_type(ctx, var)),
                 None => parameter.map(|p| p.ty),
-            };
+            });
             let value_name = (parameter.and_then(|p| p.name)).filter(|_| f.variable.is_none());
             let value_name = value_name.map_or("value", |n| ctx.symbol_name(n));
             if let Some(t) = value_type.filter(|t| !super::typed_entry::is_top(ctx, *t)) {
@@ -2493,6 +2514,7 @@ fn generate_nsm_forwarder(
         (AccessKind::Read, Some(var)) => Some(super::members::variable_type(ctx, var)),
         _ => Some(ctx.outline.functions[fid].return_type),
     };
+    let returned = returned.map(|t| b.combined_return(fid).unwrap_or(t));
     if let Some(t) = returned.filter(|t| !super::typed_entry::is_top(ctx, *t) && !ctx.is_void(*t))
         && !b.is_terminated()
     {
@@ -3294,7 +3316,8 @@ pub fn lower_adapters_and_tables(ctx: &Context, module: &mut Module) {
             if let Some(decl) = class.decl
                 && (forwards || has_inaccessible_members(ctx, cid))
             {
-                for (selector, ty, fid) in members_to_forward(ctx, cid, &table) {
+                for (selector, ty, made_from) in members_to_forward(ctx, cid, &table) {
+                    let fid = made_from.function.0 as usize;
                     let thrower = private_member_inaccessible(ctx, cid, fid).then_some(cid);
                     if !forwards && thrower.is_none() {
                         continue;
@@ -3305,7 +3328,7 @@ pub fn lower_adapters_and_tables(ctx: &Context, module: &mut Module) {
                         crate::context::escape_str(ctx.symbol_name(class.name)),
                         crate::context::escape_str(&selector)
                     );
-                    generate_nsm_forwarder(ctx, module, decl.unit, &symbol, fid, ty, thrower);
+                    generate_nsm_forwarder(ctx, module, decl.unit, &symbol, made_from, ty, thrower);
                     let kind = &ctx.program.functions[fid].kind;
                     if selector == "c:call"
                         && !matches!(kind, FunctionKind::Getter | FunctionKind::ImplicitAccessor)

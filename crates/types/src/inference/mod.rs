@@ -822,6 +822,7 @@ impl<'a> BodyInferrer<'a> {
         self.infer_everything();
         self.offer_ready_variables();
         self.note_unfit_private_members();
+        self.note_forwarders();
         (self.body_types, self.diagnostics, self.warning_units)
     }
 
@@ -850,6 +851,19 @@ impl<'a> BodyInferrer<'a> {
             &repeated,
         );
         self.outline.repeated_private_names = Some(repeated);
+    }
+
+    /// [`crate::resolve::OutlineTypes::forwarders`], for the compilers.
+    fn note_forwarders(&mut self) {
+        if self.table.for_compile {
+            self.outline.forwarders = crate::override_checks::forwarders(
+                self.program,
+                self.interner,
+                self.table,
+                self.core,
+                self.outline,
+            );
+        }
     }
 
     /// With [`Self::shared`]: the variables of libraries outside this pass

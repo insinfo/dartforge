@@ -3329,6 +3329,28 @@ impl<'a> Ctx<'a> {
         unfit.get(&(c, key, library)).copied()
     }
 
+    /// What the method of `c` that forwards the member `fid` of its interface to
+    /// `noSuchMethod` is made from (`OutlineTypes::forwarder`).
+    pub(crate) fn forwarder(
+        &self,
+        c: ClassId,
+        fid: FunctionElementId,
+    ) -> dartforge_types::override_checks::Forwarder {
+        let f = self.program.function(fid);
+        let setter = f.kind == FunctionKind::Setter
+            || (f.variable).is_some_and(|v| self.program.variable(v).setter == Some(fid));
+        let key = match setter {
+            true => self.sym(&format!("{}_=", self.name(f.name))),
+            false => Some(f.name),
+        };
+        key.and_then(|k| (self.outline).forwarder(self.interner, c, k, f.library))
+            .unwrap_or(dartforge_types::override_checks::Forwarder {
+                class: c,
+                function: fid,
+                ty: None,
+            })
+    }
+
     /// The instance variable `v` is declared `abstract` (`abstract int x;`):
     /// only its implicit accessors carry the flag.
     pub fn abstract_variable(&self, v: VariableId) -> bool {
@@ -3524,11 +3546,12 @@ impl<'a> Ctx<'a> {
                 if self.has_concrete_member(c, &name, setter, f.library) {
                     continue;
                 }
-                // The thrower has the signature of the interface's member.
-                let (fid, f) = match self.unfit_private_member(c, &name, setter, f.library) {
-                    Some(required) => (required, self.program.function(required)),
-                    None => (fid, f),
-                };
+                // The thrower has the signature of the interface's member, as the
+                // method that calls `noSuchMethod` has.
+                let fid = self
+                    .unfit_private_member(c, &name, setter, f.library)
+                    .unwrap_or_else(|| self.forwarder(c, fid).function);
+                let f = self.program.function(fid);
                 let mk = match f.kind {
                     FunctionKind::Getter => MemberKind::Getter(fid),
                     FunctionKind::Setter => MemberKind::Setter(fid),

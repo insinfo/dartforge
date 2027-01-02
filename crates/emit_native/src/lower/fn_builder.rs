@@ -4,6 +4,7 @@ use crate::context::Context;
 use crate::hir::*;
 use dartforge_frontend::ast::{self, BinaryOp, ExprId};
 use dartforge_intern::SymbolId;
+use dartforge_types::override_checks::Forwarder;
 use dartforge_types::resolved::LocalId;
 use std::collections::HashMap;
 
@@ -303,6 +304,9 @@ pub struct FnBuilder<'a, 'c> {
     /// the access code (0 method) — arguments that do not match go to the
     /// receiver's `noSuchMethod` (`unpack`), as in the VM.
     pub(crate) nsm_on_mismatch: Option<(Operand, String, i64)>,
+    /// In a method that passes the call to `noSuchMethod`: what it was made from
+    /// (`OutlineTypes::forwarder`).
+    pub(crate) forwarder: Option<Forwarder>,
     /// The type the value of a `return` must have: the declared return type,
     /// or the future value type of an `async` body (`None`: unknown).
     pub(crate) return_context: Option<dartforge_types::table::TypeId>,
@@ -540,6 +544,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             call_site: None,
             instantiating: None,
             nsm_on_mismatch: None,
+            forwarder: None,
             return_context: None,
             pending_compound: None,
             discarded_target: None,

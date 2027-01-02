@@ -41,6 +41,7 @@ use dartforge_frontend::ast::MemberKind;
 use dartforge_frontend::ast::{self, ParameterKind};
 use dartforge_intern::SymbolId;
 use dartforge_types::TypeId;
+use dartforge_types::override_checks::Forwarder;
 use dartforge_types::resolved::{MemberRef, Resolved};
 use dartforge_types::table::{Type as T, TypeParamId, TypeParamOwner};
 use std::collections::HashMap;
@@ -439,13 +440,26 @@ fn mentions_function_params(ctx: &Context, t: TypeId, bound: &[TypeParamId]) -> 
     }
 }
 
-/// The implementation of the instance method `fid` in each compiled concrete
-/// subtype of its class, with the parameters that the subtype's own
-/// interface makes covariant beyond those of the implementation (the VM's
-/// forwarding stub): `(class id, implementation, extra covariant
-/// parameters)`. The tear-off reifies the type of what the receiver runs, as
-/// the VM tears off the implementation (or the stub) of the dynamic class.
-pub fn tearoff_variants(ctx: &Context, fid: usize) -> Vec<(u32, usize, Vec<usize>)> {
+/// What the instance method `fid` is in a compiled concrete subtype of its class.
+pub struct TearoffVariant {
+    /// The id of the subtype.
+    pub class: u32,
+    /// The implementation, or the declaration that the method passing the call to
+    /// `noSuchMethod` has.
+    pub function: usize,
+    /// The parameters that the subtype's own interface makes covariant beyond those
+    /// of `function` (the VM's forwarding stub).
+    pub covariant: Vec<usize>,
+    /// What the method passing the call to `noSuchMethod` was made from.
+    pub forwarder: Option<Forwarder>,
+}
+
+/// The instance method `fid` in each compiled concrete subtype of its class. The
+/// tear-off reifies the type of what the receiver runs, as the VM tears off the
+/// implementation (or the stub) of the dynamic class. Of a method of the SDK, only the
+/// subtypes of the program: those of the SDK keep the type of the declaration, and the
+/// module of the SDK is the same for every program.
+pub fn tearoff_variants(ctx: &Context, fid: usize) -> Vec<TearoffVariant> {
     use dartforge_elements::model::FunctionKind;
     let f = &ctx.program.functions[fid];
     let Some(cdecl) = f.class else {
@@ -455,14 +469,18 @@ pub fn tearoff_variants(ctx: &Context, fid: usize) -> Vec<(u32, usize, Vec<usize
         || f.variable.is_some()
         || f.kind != FunctionKind::Function
         || !super::user_function(ctx, fid)
-        || ctx.program.library(f.library).is_sdk
     {
+        return Vec::new();
+    }
+    let of_sdk = ctx.program.library(f.library).is_sdk;
+    if of_sdk && ctx.sdk_library {
         return Vec::new();
     }
     let mut exit = Vec::new();
     for &kid in ctx.subtypes(cdecl).iter() {
         let class_ref = &ctx.program.classes[kid.0 as usize];
         if !ctx.compiled_library(class_ref.library)
+            || (of_sdk && ctx.program.library(class_ref.library).is_sdk)
             || class_ref.modifiers.abstract_
             || super::members::is_mixin(ctx, kid)
             || super::sdk_source::unfit_private_member(ctx, kid, fid).is_some()
@@ -472,28 +490,48 @@ pub fn tearoff_variants(ctx: &Context, fid: usize) -> Vec<(u32, usize, Vec<usize
         let Some(id) = ctx.class_id_of(kid) else {
             continue;
         };
-        let implementation = super::members::linearization(ctx, kid)
-            .into_iter()
-            .find_map(|c| {
-                let g = ctx.declared_for(c, f.name, f.library)?.0 as usize;
-                let ok = super::user_function(ctx, g) && super::members::has_body(ctx, g);
-                ok.then_some(g)
-            });
-        let Some(g) = implementation else { continue };
+        let mut implemented = false;
+        let program = (super::members::linearization(ctx, kid).into_iter())
+            .filter_map(|c| Some(ctx.declared_for(c, f.name, f.library)?.0 as usize))
+            .filter(|&g| super::members::has_body(ctx, g))
+            .inspect(|_| implemented = true)
+            .find(|&g| super::user_function(ctx, g));
+        let (g, forwarder) = match program {
+            Some(g) => (g, None),
+            None if !implemented => {
+                let made_from = super::sdk_source::forwarder(ctx, kid, fid);
+                (made_from.function.0 as usize, Some(made_from))
+            }
+            // The one of a class of the SDK.
+            None => continue,
+        };
         if ctx.program.functions[g].kind != FunctionKind::Function {
             continue;
         }
-        let n = ctx
-            .outline
-            .functions
-            .get(g)
-            .map_or(0, |o| o.parameters.len());
-        let extra: Vec<usize> = (0..n)
-            .filter(|&i| !inherited_covariant(ctx, g, i) && covariant_through(ctx, kid, g, i))
-            .collect();
-        exit.push((id, g, extra));
+        let seen_by = forwarder.map_or(kid, |f| f.class);
+        exit.push(TearoffVariant {
+            class: id,
+            function: g,
+            covariant: added_covariant(ctx, seen_by, g),
+            forwarder,
+        });
     }
     exit
+}
+
+/// The parameters of `fid` that the interface of class `c` makes covariant beyond those
+/// that are so in `fid`.
+pub fn added_covariant(ctx: &Context, c: ClassId, fid: usize) -> Vec<usize> {
+    let n = (ctx.outline.functions.get(fid)).map_or(0, |o| o.parameters.len());
+    (0..n)
+        .filter(|&i| !inherited_covariant(ctx, fid, i) && covariant_through(ctx, c, fid, i))
+        .collect()
+}
+
+/// Parameter `i` of `fid` is covariant in the method that class `c` forwards to
+/// `noSuchMethod`: in any member of its interface with the name.
+pub fn covariant_in_forwarder(ctx: &Context, c: ClassId, fid: usize, i: usize) -> bool {
+    covariant_in(ctx, fid, i) || covariant_through(ctx, c, fid, i)
 }
 
 /// Parameter `i` of `fid` needs a check even in a typed
@@ -506,25 +544,34 @@ pub fn covariant_parameter(ctx: &Context, fid: usize, i: usize) -> bool {
 /// dynamic entry checks the ones that are not covariant and calls the method,
 /// which checks first the ones with the keyword `covariant`, written or
 /// inherited, and then the ones covariant by the class. With `only_covariants`
-/// (the typed entry), without the first ones.
-pub fn check_order(ctx: &Context, fid: usize, only_covariants: bool) -> Vec<usize> {
+/// (the typed entry), without the first ones. In the method that class `forwarder`
+/// passes to `noSuchMethod`, every member of its interface makes them covariant, and
+/// those are checked in the order of the declaration.
+pub fn check_order(
+    ctx: &Context,
+    fid: usize,
+    only_covariants: bool,
+    forwarder: Option<ClassId>,
+) -> Vec<usize> {
     let parameters = &ctx.outline.functions[fid].parameters;
+    let covariant = |i: usize| {
+        covariant_parameter(ctx, fid, i)
+            || forwarder.is_some_and(|c| covariant_through(ctx, c, fid, i))
+    };
     let mut checked: Vec<(u8, usize)> = (parameters.iter().enumerate())
         .filter(|(_, p)| {
             checked_at_entry(ctx, fid, p.ty) || checked_with_type_arguments(ctx, fid, p.ty)
         })
         .map(|(i, _)| i)
-        .filter(|&i| !only_covariants || covariant_parameter(ctx, fid, i))
+        .filter(|&i| !only_covariants || covariant(i))
         .map(|i| (0, i))
         .collect();
     if checked.len() > 1 && ctx.program.functions[fid].class.is_some() {
         for (rank, i) in &mut checked {
-            *rank = if written_covariant(ctx, fid, *i) {
-                1
-            } else if covariant_parameter(ctx, fid, *i) {
-                2
-            } else {
-                0
+            *rank = match covariant(*i) {
+                false => 0,
+                true if forwarder.is_some() || written_covariant(ctx, fid, *i) => 1,
+                true => 2,
             };
         }
         checked.sort_unstable();

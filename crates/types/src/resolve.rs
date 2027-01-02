@@ -281,6 +281,10 @@ pub struct OutlineTypes {
     pub unfit_private_members: HashMap<(ClassId, SymbolId, LibraryId), FunctionElementId>,
     /// The classes where such a member can be: `None` until an inference asks.
     pub repeated_private_names: Option<crate::override_checks::RepeatedNames>,
+    /// The methods that pass a call to `noSuchMethod`, by class and member
+    /// ([`OutlineTypes::forwarder`]). Filled for the compilers, by each inference of
+    /// the bodies, for the whole program.
+    pub forwarders: crate::override_checks::Forwarders,
     /// The type of each type annotation that the outline resolved (signatures,
     /// clauses, bounds, and the annotations inside them), by unit and node: the
     /// analyzer's `TypeAnnotation.type`. Those of the bodies are in
@@ -344,6 +348,9 @@ impl OutlineTypes {
         for t in self.written_types.values_mut() {
             f(t);
         }
+        for t in (self.forwarders.values_mut()).filter_map(|m| m.ty.as_mut()) {
+            f(t);
+        }
     }
 
     /// Keeps what belongs to the frozen prefix that ends at `at` (whose types
@@ -363,8 +370,28 @@ impl OutlineTypes {
             .retain(|&(f, _)| (f.0 as usize) < at.functions);
         self.unfit_private_members.clear();
         self.repeated_private_names = None;
+        self.forwarders.clear();
         self.written_types
             .retain(|(u, _), _| (u.0 as usize) < at.units);
+    }
+}
+
+impl OutlineTypes {
+    /// The declaration that the method of class `c` forwarding the member `key` (`x_=`
+    /// for a setter) to `noSuchMethod` has, and the class it was made for. Only for a
+    /// member that `c` does not implement: the table may hold others.
+    pub fn forwarder(
+        &self,
+        interner: &Interner,
+        c: ClassId,
+        key: SymbolId,
+        library: LibraryId,
+    ) -> Option<crate::override_checks::Forwarder> {
+        if self.forwarders.is_empty() {
+            return None;
+        }
+        let name = crate::inheritance::MemberName::new(interner, library, key);
+        self.forwarders.get(&(c, name)).copied()
     }
 }
 
@@ -844,6 +871,7 @@ impl<'a> OutlineResolver<'a> {
             written_types: std::mem::take(&mut self.written_types),
             unfit_private_members: HashMap::new(),
             repeated_private_names: None,
+            forwarders: HashMap::new(),
             inferred_overrides: false,
             overrides_from,
             overrides_again: Default::default(),

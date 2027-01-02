@@ -33,6 +33,7 @@ use dartforge_abi::image_symbols::RTI_START;
 use dartforge_elements::model::{ClassId, Element};
 use dartforge_frontend::ast::{self, TypeKind};
 use dartforge_intern::SymbolId;
+use dartforge_types::override_checks::Forwarder;
 use dartforge_types::table::{Type as T, TypeId, TypeParamId, TypeParamOwner};
 use std::collections::{BTreeSet, HashMap};
 
@@ -1204,7 +1205,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if self.generic_function(fid) && !self.ctx.outline.functions[fid].type_params.is_empty() {
             return;
         }
-        for i in super::typed_entry::check_order(self.ctx, fid, only_covariants) {
+        for i in self.check_order(fid, only_covariants) {
             let Some(v) = vals.get(i) else { continue };
             let (ty, name) = self.parameter_check(fid, i);
             if !super::typed_entry::checked_at_entry(self.ctx, fid, ty) {
@@ -1215,28 +1216,83 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
+    fn check_order(&self, fid: usize, only_covariants: bool) -> Vec<usize> {
+        super::typed_entry::check_order(
+            self.ctx,
+            fid,
+            only_covariants,
+            self.forwarder.map(|m| m.class),
+        )
+    }
+
     /// The runtime type that the argument of the parameter `i` of `fid`, of type
     /// `ty`, is checked against.
     fn parameter_rti(&mut self, fid: usize, i: usize, ty: TypeId) -> Operand {
-        let mut recipe = self.type_recipe(ty);
-        if self.omitted_is_null(fid, i) {
+        let mut recipe = self.type_recipe(self.combined_parameter(fid, i).unwrap_or(ty));
+        if (self.forwarder).is_some_and(|m| self.omitted_is_null(m.class, fid, i)) {
             recipe = recipe.or_null();
         }
         self.recipe_rti(&recipe)
     }
 
-    /// The parameter `i` of the abstract method `fid` takes `null` whatever its type
-    /// is, in the forwarder to `noSuchMethod`: an optional one without a default is
-    /// `null` when it is omitted. Not a covariant one, whose type is checked
+    /// Here, in the method that passes `fid` to `noSuchMethod`: its function type, the
+    /// one of the combined member, and the class whose type parameters it has.
+    pub(super) fn combined_type(&self, fid: usize) -> Option<(ClassId, &'c T)> {
+        let made = (self.forwarder).filter(|m| m.function.0 as usize == fid)?;
+        Some((made.class, self.ctx.table.get(made.ty?)))
+    }
+
+    /// The type of the parameter `i` of `fid` in [`Self::combined_type`].
+    pub(super) fn combined_parameter(&self, fid: usize, i: usize) -> Option<TypeId> {
+        let (
+            _,
+            T::Function {
+                positional,
+                optional,
+                named,
+                ..
+            },
+        ) = self.combined_type(fid)?
+        else {
+            return None;
+        };
+        let parameter = self.ctx.outline.functions[fid].parameters.get(i);
+        match parameter.filter(|p| p.kind == ast::ParameterKind::Named) {
+            Some(p) => (named.iter())
+                .find(|(n, _, _)| Some(*n) == p.external_name)
+                .map(|(_, t, _)| *t),
+            None => positional.iter().chain(optional.iter()).nth(i).copied(),
+        }
+    }
+
+    /// What `fid` returns in [`Self::combined_type`].
+    pub(super) fn combined_return(&self, fid: usize) -> Option<TypeId> {
+        match self.combined_type(fid)?.1 {
+            T::Function { ret, .. } => Some(*ret),
+            _ => None,
+        }
+    }
+
+    /// The type parameters of the generic method `fid`: here, in the method that passes it
+    /// to `noSuchMethod`, those of the combined member, with its bounds.
+    pub(super) fn method_type_params(&self, fid: usize) -> Vec<TypeParamId> {
+        match self.combined_type(fid) {
+            Some((_, T::Function { type_params, .. })) => type_params.to_vec(),
+            _ => self.ctx.outline.functions[fid].type_params.to_vec(),
+        }
+    }
+
+    /// The parameter `i` of `fid` takes `null` whatever its type is, in the method made
+    /// for class `c` that passes the call to `noSuchMethod`: an optional one without a
+    /// default is `null` when it is omitted. Not a covariant one, whose type is checked
     /// (`_createNoSuchMethodForwarder` of the CFE).
-    fn omitted_is_null(&self, fid: usize, i: usize) -> bool {
+    fn omitted_is_null(&self, c: ClassId, fid: usize, i: usize) -> bool {
         let p = &self.ctx.outline.functions[fid].parameters[i];
-        self.ctx.program.functions[fid].abstract_
-            && p.kind != ast::ParameterKind::Required
+        p.kind != ast::ParameterKind::Required
             && !p.required
             && (self.ast_parameters(fid).and_then(|(_, p)| p.get(i)))
                 .is_some_and(|p| p.default_value.is_none())
-            && !super::typed_entry::covariant_parameter(self.ctx, fid, i)
+            && !super::typed_entry::covariant_in_forwarder(self.ctx, c, fid, i)
     }
 
     /// The type of the parameter `i` of `fid`, and its name in the message.
@@ -1339,7 +1395,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         tuple: Operand,
         only_covariants: bool,
     ) {
-        let checks = super::typed_entry::check_order(self.ctx, fid, only_covariants);
+        let checks = self.check_order(fid, only_covariants);
         if checks.is_empty() {
             return;
         }
@@ -1385,7 +1441,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return self.tuple_or_bounds(fid, own);
         }
         let saved = (self.this_param.replace(recv.clone()), self.enclosing_class);
-        self.enclosing_class = self.ctx.program.functions[fid].class;
+        self.enclosing_class = match self.combined_type(fid) {
+            Some((class, _)) => Some(class),
+            None => self.ctx.program.functions[fid].class,
+        };
         let t = self.tuple_or_bounds(fid, own);
         (self.this_param, self.enclosing_class) = saved;
         t
@@ -1396,7 +1455,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// own type parameters (`dynamic` without a bound), as the VM's dynamic
     /// call does.
     pub fn tuple_or_bounds(&mut self, fid: usize, own: Operand) -> Operand {
-        let params = self.ctx.outline.functions[fid].type_params.to_vec();
+        let params = self.method_type_params(fid);
         self.arguments_or_bounds(&params, own)
     }
 
@@ -1559,17 +1618,31 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             std::mem::take(&mut self.function_type_params),
             self.this_param.take(),
             self.enclosing_class,
+            std::mem::take(&mut self.local_params),
         );
         if let Some(t) = tuple {
             self.type_tuple = Some(t);
-            self.function_type_params = self
-                .type_params_of(fid)
+            let params = match self.combined_type(fid) {
+                // The combined type may have type parameters of its own, which no
+                // declaration has: they are read by identity.
+                Some(_) => {
+                    let params = self.method_type_params(fid);
+                    let scope = params.iter().enumerate();
+                    let scope = scope.map(|(i, &p)| (self.ctx.table.param(p).name, p, i));
+                    self.local_params = scope.collect();
+                    params
+                }
+                None => self.type_params_of(fid),
+            };
+            self.function_type_params = params
                 .iter()
                 .map(|&p| self.ctx.table.param(p).name)
                 .collect();
         }
         self.this_param = recv;
-        if super::extension_types::instance_owner(self.ctx, fid).is_none() {
+        if let Some((class, _)) = self.combined_type(fid) {
+            self.enclosing_class = Some(class);
+        } else if super::extension_types::instance_owner(self.ctx, fid).is_none() {
             self.enclosing_class = self.ctx.program.functions[fid].class;
         }
         let result = body(self);
@@ -1578,6 +1651,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.function_type_params,
             self.this_param,
             self.enclosing_class,
+            self.local_params,
         ) = saved;
         result
     }
@@ -2244,6 +2318,29 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.define_tearoff_rti_in(clo, fid, Some(recv), None, !exact);
     }
 
+    /// Stores the signature of the tear-off `clo` of the method, made from `made`, that
+    /// passes the calls to the object `recv` to its `noSuchMethod`.
+    pub(super) fn define_forwarded_tearoff_rti(
+        &mut self,
+        clo: Operand,
+        made: Forwarder,
+        recv: Operand,
+    ) {
+        let fid = made.function.0 as usize;
+        let signature = (made.ty).unwrap_or(self.ctx.outline.functions[fid].signature);
+        let covariant = super::typed_entry::added_covariant(self.ctx, made.class, fid);
+        let outer = self.forwarder.replace(made);
+        self.with_member_type_context(fid, Some(recv), None, |b| {
+            let saved = (b.finalizable_this, b.class_by_tuple);
+            (b.finalizable_this, b.class_by_tuple) = (b.ctx.classify_this(fid), false);
+            let r = b.tearoff_recipe(signature, fid, &covariant, Some(made.class));
+            let ty = b.recipe_rti(&r);
+            b.define_rti(clo, ty);
+            (b.finalizable_this, b.class_by_tuple) = saved;
+        });
+        self.forwarder = outer;
+    }
+
     fn define_tearoff_rti_in(
         &mut self,
         clo: Operand,
@@ -2277,7 +2374,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Vec::new()
         };
         self.type_tuple = tuple;
-        let r = self.tearoff_recipe(sig, fid, &[]);
+        let r = self.tearoff_recipe(sig, fid, &[], None);
         if variants.is_empty() {
             let ty = self.recipe_rti(&r);
             self.define_rti(clo, ty);
@@ -2299,16 +2396,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// makes a parameter covariant. Each carries the class its variables are
     /// read in and the heap class ids that reify it.
     fn tearoff_rti_variants(&self, fid: usize) -> Vec<(Recipe, Option<ClassId>, Vec<u32>)> {
-        let base = self.tearoff_recipe(self.ctx.outline.functions[fid].signature, fid, &[]);
+        let signature = self.ctx.outline.functions[fid].signature;
+        let base = self.tearoff_recipe(signature, fid, &[], None);
         let own_class = self.ctx.program.functions[fid].class;
         let mut groups: Vec<(Recipe, Option<ClassId>, Vec<u32>)> = Vec::new();
         let mut group_of: HashMap<(String, Option<ClassId>), usize> = HashMap::new();
-        for (id, g, extra) in super::typed_entry::tearoff_variants(self.ctx, fid) {
-            let Some(sig) = self.ctx.outline.functions.get(g).map(|o| o.signature) else {
-                continue;
+        for variant in super::typed_entry::tearoff_variants(self.ctx, fid) {
+            let (id, g) = (variant.class, variant.function);
+            let combined = variant.forwarder.and_then(|f| Some((f.ty?, Some(f.class))));
+            let (sig, class) = match (combined, self.ctx.outline.functions.get(g)) {
+                (Some(x), _) => x,
+                (None, Some(o)) => (o.signature, self.ctx.program.functions[g].class),
+                (None, None) => continue,
             };
-            let class = self.ctx.program.functions[g].class;
-            let r = self.tearoff_recipe(sig, g, &extra);
+            let forwarder = variant.forwarder.map(|f| f.class);
+            let r = self.tearoff_recipe(sig, g, &variant.covariant, forwarder);
             if r.text == base.text && (!r.variables || class == own_class) {
                 continue;
             }
@@ -2527,16 +2629,26 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// as in the VM, a covariant parameter (written `covariant`, or generic
     /// covariant in the class) is reified as `Object?` — the method checks it.
     /// `extra`: the parameters a forwarding stub of the receiver's class makes
-    /// covariant besides those of `fid`.
-    fn tearoff_recipe(&self, sig: TypeId, fid: usize, extra: &[usize]) -> Recipe {
+    /// covariant besides those of `fid`. `forwarder`: the class that the method was
+    /// made for, when it passes the call to `noSuchMethod`.
+    fn tearoff_recipe(
+        &self,
+        sig: TypeId,
+        fid: usize,
+        extra: &[usize],
+        forwarder: Option<ClassId>,
+    ) -> Recipe {
         let covariant = self.reified_covariant(fid, extra);
-        self.tearoff_recipe_with(sig, fid, &covariant)
+        let omitted: Vec<usize> = (0..self.ctx.outline.functions[fid].parameters.len())
+            .filter(|&i| forwarder.is_some_and(|c| self.omitted_is_null(c, fid, i)))
+            .collect();
+        self.tearoff_recipe_with(sig, fid, &covariant, &omitted)
     }
 
     /// The recipe of the function type `t`, that of a tear-off of `fid` (whose
     /// type parameters or those of its class it may have instantiated).
     pub(super) fn tearoff_type_recipe(&self, t: TypeId, fid: usize) -> Recipe {
-        self.tearoff_recipe_with(t, fid, &[])
+        self.tearoff_recipe_with(t, fid, &[], &[])
     }
 
     /// The parameters of `fid` whose reified type is `Object?`.
@@ -2552,10 +2664,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// The recipe of the function type `sig` of a tear-off of `fid`, with
-    /// `Object?` in the parameters `covariant`. The named parameters keep the
+    /// `Object?` in the parameters `covariant`, and `null` taken by those in
+    /// `omitted` ([`Self::omitted_is_null`]). The named parameters keep the
     /// order of the declaration, as in the VM, where that of any other function
     /// type is alphabetical: `=` before them tells the runtime.
-    fn tearoff_recipe_with(&self, sig: TypeId, fid: usize, covariant: &[usize]) -> Recipe {
+    fn tearoff_recipe_with(
+        &self,
+        sig: TypeId,
+        fid: usize,
+        covariant: &[usize],
+        omitted: &[usize],
+    ) -> Recipe {
         let T::Function {
             type_params,
             ret,
@@ -2587,9 +2706,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         named.sort_by_key(|n| named_index(n.0));
         let alphabetical = named.is_sorted_by_key(|n| self.ctx.symbol_name(n.0))
             || named.iter().any(|n| named_index(n.0).is_none());
-        let omitted: Vec<usize> = (0..params.len())
-            .filter(|&i| self.omitted_is_null(fid, i))
-            .collect();
         if covariant.is_empty() && omitted.is_empty() && alphabetical {
             return self.type_recipe(sig);
         }
