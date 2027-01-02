@@ -325,7 +325,8 @@ pub struct UnitBodyTypes {
     /// one of a parameter that takes a function; also the value of a pattern
     /// assignment whose schema takes one, with that schema. A relational pattern
     /// also records the parameter of an extension operator and, for a backend, of any
-    /// operator but `==`: a pattern before it may promote the matched value. The index of a
+    /// operator but `==`: a pattern before it may promote the matched value. That of an
+    /// extension is there for a backend only when the operand is cast to it. The index of a
     /// compound assignment has the parameter of `[]`. The same for the `a` of an explicit
     /// `Ext(a)`, with the type the extension is on. And the element, key or
     /// value of type `dynamic` of a literal whose context a pattern gives in

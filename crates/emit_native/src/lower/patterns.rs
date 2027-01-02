@@ -414,6 +414,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     Some(MemberRef::Function(f)) => Some(f.0 as usize),
                     _ => None,
                 };
+                let by_extension = matches!(
+                    unit.relational_operators.get(&p),
+                    Some(Resolved::ExtensionMember { .. })
+                );
                 let site = ExtensionSite::Pattern(p);
                 let step = match member {
                     Some(fid) => self.value_key(ast, *operand).map(|constant| {
@@ -424,11 +428,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let key = self.match_path(key, step);
                 let ok = self.read_once(key, |b| {
                     if let Some(fid) = member {
-                        b.implicit_argument_cast(*operand, &c);
+                        if by_extension {
+                            b.cast_to_parameter(*operand, &c);
+                        } else {
+                            b.implicit_argument_cast(*operand, &c);
+                        }
                         b.extension_access = Some(site);
                         let args = [(None, c)];
                         let ok = b.call_extension(val_ref, fid, &args, of, None, span);
                         b.extension_access = None;
+                        // A `void` one gives `null`, which the cast refuses.
+                        let ok = match b.operand_type(&ok) {
+                            Type::Void => Operand::Constant(Constant::Null),
+                            _ => ok,
+                        };
                         if b.operand_type(&ok) != Type::I1 {
                             b.downcast_dynamic(&ok, b.ctx.core.bool_);
                         }

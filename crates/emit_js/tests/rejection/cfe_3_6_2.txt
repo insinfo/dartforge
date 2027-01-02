@@ -11921,3 +11921,21 @@ void main() {}
 class E<X> { const E(); } typedef Q<X> = int;
 class Ck18<T> { Object? m<U>([Object? o = E<Q<U>>]) => o; }
 void main() {}
+=== accepted
+// The operator of an extension gives its operand no context and checks nothing (FE174).
+typedef F = int Function(int);
+T id<T>(T x) => x;
+class C { const C(); int call(int x) => x; }
+const c = C();
+extension on String { bool operator <(F f) => true; int operator >(String s) => 1; }
+void main() {
+  print(switch ('a') { < c => 1, < id => 2, > 1 => 3, _ => 4 });
+}
+=== every 5 6
+class L { const L(); bool operator <(String s) => true; int operator >(String s) => 1; }
+extension type const N(int i) { bool operator <(String s) => true; int operator >(String s) => 1; }
+void main() {
+  const l = L();
+  print(switch (l) { < 1 => 1, _ => 4 });
+  print(switch (const N(1)) { < 1 => 1, _ => 4 });
+}

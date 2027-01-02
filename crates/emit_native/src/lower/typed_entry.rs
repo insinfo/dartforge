@@ -852,6 +852,23 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
+    /// The cast of the operand `expr` of a relational pattern, `value`, to the parameter of
+    /// its operator, an extension's: recorded when its type is not that of the parameter,
+    /// whatever it is, since the operand has no context there.
+    pub(super) fn cast_to_parameter(&mut self, expr: ast::ExprId, value: &Operand) {
+        let units = &self.ctx.bodies.units;
+        let recorded = units[self.unit_id.0 as usize].parameter_types.get(&expr);
+        if let Some(t) = recorded.copied() {
+            let rti = self.type_rti(t);
+            let v = self.coerce(value.clone(), Type::Ref);
+            self.cast_rti_in(v, rti, super::rti::CastContext::How);
+            if !closed(self.ctx, t) {
+                return;
+            }
+        }
+        self.mark_checked(value);
+    }
+
     /// The conversion of the `dynamic` index of a compound assignment to the
     /// type that `[]=` takes, after that of `[]` or before it.
     pub(super) fn implicit_index_write_cast(&mut self, index: ast::ExprId, value: &Operand) {

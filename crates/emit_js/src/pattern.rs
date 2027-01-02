@@ -862,6 +862,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let (c, cty) = if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
                     let matched = vty.clone();
                     self.with_shorthand_context(*value, &matched, |s| s.emit_expr(*value, None))
+                } else if self.by_extension(p) {
+                    // No context: the cast to the parameter, where the type is not its, is
+                    // one of the program (`isImplicit`, 3.14.5 `matching_expressions.dart:827`).
+                    let (c, cty) = self.emit_expr(*value, None);
+                    match self.common_operand_type(*value) {
+                        Some(parameter) if self.checks.explicit_casts => {
+                            (self.as_cast(&c, &parameter), parameter)
+                        }
+                        _ => (c, cty),
+                    }
                 } else {
                     // The operand's context is the operator's parameter type
                     // (a generic function constant is instantiated for it).
@@ -1300,6 +1310,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             .pattern_field_member(field)
             .and_then(|r| self.static_member_key(&r, field, nominal));
         format!("{path}.{n}{}", member.unwrap_or_default())
+    }
+
+    /// Whether the operator of the relational pattern `p` is that of an extension.
+    fn by_extension(&self, p: ast::PatternId) -> bool {
+        let unit = &self.ctx.bodies.units[self.unit.0 as usize];
+        matches!(
+            unit.relational_operators.get(&p),
+            Some(Resolved::ExtensionMember { .. })
+        )
     }
 
     /// What identifies the extension operator that the relational pattern `p`

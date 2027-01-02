@@ -9,6 +9,7 @@ use super::expr::{self, declare_local, infer, infer_free};
 use super::flow::Flow;
 use super::members::Search;
 use crate::constraints::GenericInferrer;
+use crate::resolved::Resolved;
 use crate::table::{Type, TypeId};
 use dartforge_elements::model::{ClassId, Element};
 use dartforge_frontend::ast::{self, ExprId, ListPatternElement, PatternId, PatternKind};
@@ -1283,6 +1284,25 @@ pub(crate) fn relational_pattern(
         Some((p, _)) => p,
         None => u,
     };
+    // The front end looks for the operator without the extensions before it infers the
+    // operand (`resolveRelationalPatternOperator`, 3.14.5 `inference_visitor.dart:13778`).
+    // That of an extension gives no context and checks nothing there: the operand is cast to
+    // the parameter, and the result to `bool`, when the program runs.
+    let operators = &inf.body_types.units[cx.unit.0 as usize].relational_operators;
+    if inf.table.for_compile
+        && !equality
+        && matches!(operators.get(&p), Some(Resolved::ExtensionMember { .. }))
+    {
+        let tv = infer(inf, cx, value, u);
+        let of_parameter = inf.sub(tv, ctx);
+        let recorded = &mut inf.body_types.units[cx.unit.0 as usize].parameter_types;
+        if of_parameter {
+            recorded.remove(&value);
+        } else {
+            recorded.insert(value, ctx);
+        }
+        return tv;
+    }
     let unit = &mut inf.body_types.units[cx.unit.0 as usize];
     let found = unit.relational_operators.get(&p);
     let backend = inf.table.for_compile && operator.is_some();
