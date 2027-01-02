@@ -225,6 +225,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP256 | VM | parada de programa válido | `entries` de um `LinkedHashMap` com uma chave `NaN` lança `TypeError` ao ser percorrido (procura o valor de cada chave) | corrigido no 3.14.5 | não buscado |
 | UP266 | dartdevc | resultado errado sem aviso | `super.m == m` dá `true` quando uma interface torna `covariant` o parâmetro do método herdado, cujo tipo é o parâmetro de tipo da classe: a classe tem um método próprio, e os dois não são o mesmo | corrigido no 3.14.5 | não buscado |
 | UP267 | dartdevc | resultado errado sem aviso | um método genérico de um *mixin* não confere o argumento de tipo contra o limite que a interface torna covariante: `o.make<String>()` roda com `S extends num` | continua no 3.14.5 quando a superclasse também tem o método | não buscado |
+| UP192 | dart2js | resultado errado sem aviso | `List.generate(n, (i) async => e)` guarda o valor de `e` na lista, e não o futuro: `Future.wait` da lista cai com `TypeError` | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -4374,6 +4375,24 @@ void main() {
 - **Actual:** the VM 3.6.2 prints `1` and throws "type 'Null' is not a subtype of type 'int' in type cast".
 - **Notes:** in 3.6.2 `entries` is that of `MapBase`, `keys.map((key) => MapEntry(key, this[key] as V))`, and `this[NaN]` is `null`. Fixed in 3.14.5.
 - *Origem:* JS401, 02/01/2027; o dartforge segue o 3.6.2 em `entries` e não usa `entries` no espalhamento `{...m}`.
+
+### UP192
+
+**dart2js: `List.generate` with an `async` closure stores the values and not the futures**
+
+```dart
+Future<void> main() async {
+  final List<Future<int>> all = List.generate(2, (i) async => i + 1);
+  final Object first = all.first;
+  print(first is Future<int>);
+  print(await Future.wait(all));
+}
+```
+
+- **Expected:** `true` and `[1, 2]`, as the VM of 3.6.2 and 3.14.5 prints.
+- **Actual:** dart2js of 3.6.2 and 3.14.5 prints `false`, and `Future.wait` stops with `TypeError: future.then$1$2$onError is not a function`. A closure `(i) async { return i; }` gives `false` too.
+- **Notes:** `ListFactorySpecializer.transformListGenerateFactory` (`pkg/compiler/lib/src/kernel/transformations/modular/list_factory_specializer.dart:75` in 3.14.5) replaces the call by a loop that stores the value of the body. `suitableFunctionExpression` (`:272`) looks at the parameters and the body, and not at `asyncMarker`. A closure kept in a variable is right.
+- *Origem:* JS274, 01/01/2027.
 
 ### UP266
 
