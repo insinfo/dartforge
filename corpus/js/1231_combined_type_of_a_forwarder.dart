@@ -71,6 +71,19 @@ class IntClass with Types implements OfInt, OfClass<int> {}
 
 class Generic<K> with Types implements OfClass<Map<K, int>> {}
 
+// A covariant parameter of the type of a type parameter with another name and bound.
+abstract class TakesOfClass<E> {
+  dynamic take<T extends E>(covariant T x, {covariant List<T>? rest});
+}
+
+abstract class TakesNumber {
+  Object? take<U extends num>(covariant U x, {covariant List<U>? rest});
+}
+
+class TakesClassNumber with Wrong implements TakesOfClass<num>, TakesNumber {}
+
+class TakesNumberClass with Wrong implements TakesNumber, TakesOfClass<num> {}
+
 // The result and the parameters are checked against the combined type.
 abstract class AnyList {
   List<dynamic> read();
@@ -166,6 +179,12 @@ void main() {
     tried(() => o.read());
     tried(() => o.write(3));
     tried(() => o.item = 3);
+  }
+  for (final dynamic o in [TakesClassNumber(), TakesNumberClass()]) {
+    tried(() => o.take<int>(1, rest: <int>[2]));
+    tried(() => o.take<int>('wrong'));
+    tried(() => o.take<int>(1.5));
+    tried(() => o.take<int>(1, rest: <num>[2]));
   }
   print(Twice().f());
   for (final dynamic o in [MixinNumber(), NumberMixin(), OnlyMixin()]) {

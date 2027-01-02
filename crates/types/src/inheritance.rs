@@ -2028,8 +2028,9 @@ fn join<'p>(
 }
 
 /// A parameter of `_functionTypes`: the type by `topMerge`, or, if one of the
-/// sides is covariant, the greater of the two (the raw types, without the
-/// substitution, as in the original).
+/// sides is covariant, the greater of the two. Both are written with the new type
+/// parameters first (the original compares them as declared): those of two different
+/// functions are never subtypes of each other, and the result belongs to the new one.
 #[allow(clippy::too_many_arguments)]
 fn parameter<'p>(
     p: &mut dyn Provider<'p>,
@@ -2042,10 +2043,12 @@ fn parameter<'p>(
     sub_s: &HashMap<TypeParamId, TypeId>,
 ) -> TypeId {
     if cov_t.contains(&d) || cov_s.contains(&d) {
+        let a = ops::substitute(a, sub_t, p.table());
+        let b = ops::substitute(b, sub_s, p.table());
         let a_sub_b = p.sub(a, b);
         let b_sub_a = p.sub(b, a);
         if a_sub_b && b_sub_a {
-            join(p, a, b, sub_t, sub_s)
+            top_merge(p, a, b)
         } else if a_sub_b {
             b
         } else {
