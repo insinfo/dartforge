@@ -3828,7 +3828,7 @@ impl<'a> Engine<'a> {
     /// The declared type of the representation of `typ`, an instance of the extension type
     /// `k`: that of the parameter of its primary constructor.
     fn representation_of(&mut self, k: ClassId, typ: TypeId) -> TypeId {
-        let params = self.outline.classes[k.0 as usize].type_params.as_slice();
+        let params = &self.outline.classes[k.0 as usize].type_params[..];
         let declared = (self.program.class(k).representation)
             .and_then(|v| self.outline.variables[v.0 as usize].declared_type);
         let args = match self.table.get(typ) {
