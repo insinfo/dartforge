@@ -311,6 +311,12 @@ pub struct FnBuilder<'a, 'c> {
     /// In a method that passes the call to `noSuchMethod`: what it was made from
     /// (`OutlineTypes::forwarder`).
     pub(crate) forwarder: Option<Forwarder>,
+    /// In the entry of a member that the front end makes in a class, which checks for the
+    /// inherited one (`typed_entry::covariance_stub`): that class.
+    pub(crate) created_in: Option<ClassId>,
+    /// The type arguments of the method being called are known to fit its bounds: it is one
+    /// of `this`, whose type arguments the static types used, or they were checked before.
+    pub(crate) bounds_hold: bool,
     /// The type the value of a `return` must have: the declared return type,
     /// or the future value type of an `async` body (`None`: unknown).
     pub(crate) return_context: Option<dartforge_types::table::TypeId>,
@@ -553,6 +559,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             instantiating: None,
             nsm_on_mismatch: None,
             forwarder: None,
+            created_in: None,
+            bounds_hold: false,
             return_context: None,
             pending_compound: None,
             discarded_target: None,

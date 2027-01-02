@@ -2057,6 +2057,29 @@ pub(super) fn implemented(ctx: &Context, fid: usize) -> bool {
 /// answers (its members and the inherited ones, through the linearization, the first
 /// that implements it), the uniform entry.
 pub fn method_table(ctx: &Context, cid: ClassId) -> Vec<(String, String)> {
+    method_table_and_created(ctx, cid).0
+}
+
+/// What the symbols of the entries of the member that the front end makes in `cid`, to
+/// check for the inherited one of symbol `base`, begin with
+/// (`typed_entry::covariance_stub`).
+fn created_symbol(ctx: &Context, cid: ClassId, base: &str) -> String {
+    let class = &ctx.program.classes[cid.0 as usize];
+    format!(
+        "df.{}.{}.$checks.{}",
+        crate::context::escape_str(&ctx.library_name(class.library)),
+        crate::context::escape_str(ctx.symbol_name(class.name)),
+        crate::context::escape_str(base)
+    )
+}
+
+/// [`method_table`], and the inherited members, with the number of the copy, whose entries
+/// `cid` must have ([`created_symbol`]).
+fn method_table_and_created(
+    ctx: &Context,
+    cid: ClassId,
+) -> (Vec<(String, String)>, Vec<(usize, usize)>) {
+    let mut created = Vec::new();
     let mut seen_set = std::collections::HashSet::new();
     let mut exit = Vec::new();
     let mut chain = super::members::full_linearization(ctx, cid);
@@ -2095,14 +2118,22 @@ pub fn method_table(ctx: &Context, cid: ClassId) -> Vec<(String, String)> {
             // does not happen.
             let live = !ctx.pruned_member(fid);
             // An inherited implementation that `cid`'s interface makes
-            // covariant (`typed_entry::covariance_stub`): the typed call checks
-            // everything too, through the `$c` entry, as the VM's forwarding stub.
-            let stub = typed && super::typed_entry::covariance_stub(ctx, cid, fid);
+            // covariant: the class has its entries, as the VM's forwarding stub.
+            let stub = super::typed_entry::covariance_stub(ctx, cid, fid);
+            let of_sdk = ctx.program.library(f.library).is_sdk;
+            let application = super::members::application_found(ctx, fid, &chain, pos);
             let mut by = |ty: AccessKind, a: Adapter, base: &str| {
                 let s = selector_string(ctx, ty, name_str, f.library);
                 if seen_set.insert(s.clone()) && live {
-                    if typed && a != Adapter::Read {
-                        let entry = if stub {
+                    // The tear-off is that of the implementation.
+                    let own = (stub && !of_sdk && a != Adapter::Read)
+                        .then(|| created_symbol(ctx, cid, base));
+                    if own.is_some() {
+                        created.push((fid, application));
+                    }
+                    let base = own.as_deref().unwrap_or(base);
+                    if (typed || own.is_some()) && a != Adapter::Read {
+                        let entry = if stub && own.is_none() {
                             format!("{base}{}", a.suffix())
                         } else {
                             format!("{base}$t{}", &a.suffix()[1..])
@@ -2122,11 +2153,7 @@ pub fn method_table(ctx: &Context, cid: ClassId) -> Vec<(String, String)> {
                 }
                 continue;
             }
-            let base = super::members::application_symbol(
-                ctx,
-                fid,
-                super::members::application_found(ctx, fid, &chain, pos),
-            );
+            let base = super::members::application_symbol(ctx, fid, application);
             match f.kind {
                 FunctionKind::Setter => by(AccessKind::Write, Adapter::Write, &base),
                 FunctionKind::Getter => {
@@ -2137,6 +2164,11 @@ pub fn method_table(ctx: &Context, cid: ClassId) -> Vec<(String, String)> {
                 _ => {
                     by(AccessKind::Call, Adapter::Call, &base);
                     by(AccessKind::Read, Adapter::Read, &base);
+                    let base = if stub && !of_sdk {
+                        created_symbol(ctx, cid, &base)
+                    } else {
+                        base
+                    };
                     let entry = format!("{base}{}", Adapter::Call.suffix());
                     let called = crate::pruning::CALL_OF_OBJECT;
                     if name_str == "call"
@@ -2149,7 +2181,7 @@ pub fn method_table(ctx: &Context, cid: ClassId) -> Vec<(String, String)> {
             }
         }
     }
-    exit
+    (exit, created)
 }
 
 /// The class (or a superclass of the program) declares `noSuchMethod`: that of
@@ -2493,11 +2525,8 @@ impl FnBuilder<'_, '_> {
             // The passed type arguments against their bounds, as the VM's
             // forwarder entry (`(a.m as dynamic)<String>(…)` with `m<T
             // extends num>`).
-            let params = self.method_type_params(fid);
-            self.with_member_type_context(fid, Some(this.clone()), Some(tuple.clone()), |b| {
-                b.check_passed_type_argument_bounds(own, &params);
-            });
-            self.check_method_type_arguments(fid, &vals, Some(this.clone()), tuple.clone(), false);
+            let recv = Some(this.clone());
+            self.check_method_type_arguments(fid, &vals, recv, tuple.clone(), Some(own), false);
             tuple
         } else {
             Operand::Constant(Constant::Int(0))
@@ -2607,12 +2636,20 @@ impl FnBuilder<'_, '_> {
 /// The uniform entries of an instance member (or field) of the module.
 pub fn lower_function_adapters(ctx: &Context, module: &mut Module, fid: usize) {
     for application in 1..=super::members::applications_of(ctx, fid) {
-        lower_function_adapters_at(ctx, module, fid, application);
+        lower_function_adapters_at(ctx, module, fid, application, None);
     }
 }
 
-/// The entries of copy `application` of `fid` (`members::applications_of`).
-fn lower_function_adapters_at(ctx: &Context, module: &mut Module, fid: usize, application: usize) {
+/// The entries of copy `application` of `fid` (`members::applications_of`): those of the
+/// member itself, or the ones of class `created_in`, which checks for it
+/// ([`created_symbol`]).
+fn lower_function_adapters_at(
+    ctx: &Context,
+    module: &mut Module,
+    fid: usize,
+    application: usize,
+    created_in: Option<ClassId>,
+) {
     let f = &ctx.program.functions[fid];
     if f.static_ || f.class.is_none() || !implemented(ctx, fid) {
         return;
@@ -2628,15 +2665,23 @@ fn lower_function_adapters_at(ctx: &Context, module: &mut Module, fid: usize, ap
         return;
     }
     let base = super::members::application_symbol(ctx, fid, application);
+    let base = match created_in {
+        Some(c) => created_symbol(ctx, c, &base),
+        None => base,
+    };
     let adapters: &[Adapter] = match f.kind {
         FunctionKind::Setter => &[Adapter::Write],
+        _ if created_in.is_some() => &[Adapter::Call],
         FunctionKind::Getter => &[Adapter::Read, Adapter::Call],
         _ => &[Adapter::Call, Adapter::Read],
     };
     // The typed entry (`$tc`, `$ts`): only checks the covariant ones
     // (`typed_entry.rs`), and only exists when it skips some check.
     let mut list: Vec<(Adapter, bool)> = adapters.iter().map(|&a| (a, false)).collect();
-    if !matches!(f.kind, FunctionKind::Getter) && super::typed_entry::needs_typed_entry(ctx, fid) {
+    if created_in.is_some()
+        || !matches!(f.kind, FunctionKind::Getter)
+            && super::typed_entry::needs_typed_entry(ctx, fid)
+    {
         list.extend(
             adapters
                 .iter()
@@ -2660,6 +2705,7 @@ fn lower_function_adapters_at(ctx: &Context, module: &mut Module, fid: usize, ap
             Type::Ref,
         );
         b.in_adapter = true;
+        b.created_in = created_in;
         b.guaranteed_arity = typed;
         // A member with copies: each entry is that of its copy (the first
         // included, so that its `g:` entry tears it off exactly).
@@ -2756,13 +2802,8 @@ fn lower_function_adapters_at(ctx: &Context, module: &mut Module, fid: usize, ap
                 });
                 b.check_entry_arguments_with(fid, &vals, typed);
                 if let Some(t) = &tuple {
-                    let own = ctx.outline.functions[fid].type_params.to_vec();
-                    if let Some(passed) = passed.clone().filter(|_| !typed) {
-                        b.with_member_type_context(fid, Some(recv.clone()), Some(t.clone()), |b| {
-                            b.check_passed_type_argument_bounds(passed, &own);
-                        });
-                    }
-                    b.check_method_type_arguments(fid, &vals, Some(recv.clone()), t.clone(), typed);
+                    let recv = Some(recv.clone());
+                    b.check_method_type_arguments(fid, &vals, recv, t.clone(), passed, typed);
                 }
                 let reprs: Vec<Type> = ctx.outline.functions[fid]
                     .parameters
@@ -3226,7 +3267,12 @@ pub fn lower_adapters_and_tables(ctx: &Context, module: &mut Module) {
         }
         let concrete = !class.modifiers.is_abstract() && !super::members::is_mixin(ctx, cid);
         if concrete && let Some(id) = ctx.class_id_of(cid) {
-            let mut table = method_table(ctx, cid);
+            let (mut table, created) = method_table_and_created(ctx, cid);
+            for (fid, application) in created {
+                adapters_or_reject(ctx, module, |m| {
+                    lower_function_adapters_at(ctx, m, fid, application, Some(cid));
+                });
+            }
             // The VM implements `_StackTrace.toString` in C++, without a Dart
             // declaration in the class. Our object keeps the string in field zero, or
             // the addresses of the `throw` that the runtime symbolizes on the first

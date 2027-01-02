@@ -254,7 +254,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 };
                 e.with_member_type_context(fid, None, joined.clone(), |e| {
                     if let Some(own) = passed {
-                        e.check_passed_type_argument_bounds(own, method_params);
+                        e.check_passed_type_argument_bounds(own, method_params, method_params);
                     }
                     for (p, v) in e.ctx.outline.functions[fid].parameters.iter().zip(&vals) {
                         let name = p.name.map(|n| e.ctx.symbol_name(n)).unwrap_or_default();

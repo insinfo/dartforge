@@ -533,7 +533,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let recv = Some(this.clone());
                 let tuple = if self.generic_function(fid) {
                     let tuple = self.armed_tuple.take().unwrap_or(zero);
-                    self.check_method_type_arguments(fid, &values, recv, tuple.clone(), false);
+                    self.check_method_type_arguments(
+                        fid,
+                        &values,
+                        recv,
+                        tuple.clone(),
+                        None,
+                        false,
+                    );
                     tuple
                 } else {
                     self.with_member_type_context(fid, recv, None, |b| {

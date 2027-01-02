@@ -796,7 +796,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         .map(|(_, id, _)| *id)
                         .filter(|id| id.0 != u32::MAX)
                         .collect();
-                    e.check_passed_type_argument_bounds(passed, &own);
+                    e.check_passed_type_argument_bounds(passed, &own, &own);
                 }
                 for (i, ty, name) in &checks {
                     if let Some(v) = vals.get(*i) {
@@ -1652,11 +1652,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if e.generic_function(fid) {
                     let own = e.slot_tuple(&args, &desc);
                     let t = e.tuple_or_bounds(fid, own.clone());
-                    let params = self.ctx.outline.functions[fid].type_params.to_vec();
-                    e.with_member_type_context(fid, None, Some(t.clone()), |e| {
-                        e.check_passed_type_argument_bounds(own, &params);
-                    });
-                    e.check_method_type_arguments(fid, &vals, None, t.clone(), false);
+                    e.check_method_type_arguments(fid, &vals, None, t.clone(), Some(own), false);
                     e.armed_tuple = Some(t);
                 }
                 let reprs: Vec<Type> = self.ctx.outline.functions[fid]
@@ -2068,20 +2064,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if e.generic_function(fid) {
                     let own = e.slot_tuple(&args_for_tuple, &desc_for_tuple);
                     let t = e.tuple_or_bounds_of(fid, own.clone(), &receiver);
-                    let params = self.ctx.outline.functions[checked].type_params.to_vec();
-                    e.with_member_type_context(
-                        checked,
-                        Some(receiver.clone()),
-                        Some(t.clone()),
-                        |e| {
-                            e.check_passed_type_argument_bounds(own, &params);
-                        },
-                    );
                     e.check_method_type_arguments(
                         checked,
                         &vals,
                         Some(receiver.clone()),
                         t.clone(),
+                        Some(own),
                         false,
                     );
                     e.armed_tuple = Some(t);
@@ -2105,6 +2093,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     let args = e.match_args(fid, &evaluated);
                     e.call_direct(fid, Some(receiver), args)
                 } else {
+                    e.bounds_hold = true;
                     e.call_member(receiver, fid, &evaluated, span)
                 };
                 let r = if matches!(e.operand_type(&r), Type::Void) {
@@ -2328,7 +2317,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // mentions the function's type parameters, with the fixed
                 // type arguments.
                 e.check_entry_arguments(fid, &vals);
-                e.check_method_type_arguments(fid, &vals, None, t.clone(), false);
+                e.check_method_type_arguments(fid, &vals, None, t.clone(), None, false);
                 let reprs: Vec<Type> = self.ctx.outline.functions[fid]
                     .parameters
                     .iter()

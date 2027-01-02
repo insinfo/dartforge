@@ -27,6 +27,7 @@
 //! whoever does not use RTI pays nothing.
 
 use super::fn_builder::FnBuilder;
+use super::typed_entry::EntryCheck;
 use crate::context::Context;
 use crate::hir::*;
 use dartforge_abi::image_symbols::RTI_START;
@@ -1228,7 +1229,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if self.generic_function(fid) && !self.ctx.outline.functions[fid].type_params.is_empty() {
             return;
         }
-        for i in self.check_order(fid, only_covariants) {
+        for check in self.entry_checks(fid, only_covariants) {
+            // Without type parameters there are no bounds.
+            let EntryCheck::Parameter(i) = check else {
+                continue;
+            };
             let Some(v) = vals.get(i) else { continue };
             let (ty, name) = self.parameter_check(fid, i);
             if !super::typed_entry::checked_at_entry(self.ctx, fid, ty) {
@@ -1239,13 +1244,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
-    fn check_order(&self, fid: usize, only_covariants: bool) -> Vec<usize> {
-        super::typed_entry::check_order(
-            self.ctx,
-            fid,
-            only_covariants,
-            self.forwarder.map(|m| m.class),
-        )
+    fn entry_checks(&self, fid: usize, only_covariants: bool) -> Vec<EntryCheck> {
+        let created_in = self.forwarder.map(|m| m.class).or(self.created_in);
+        super::typed_entry::entry_checks(self.ctx, fid, created_in, only_covariants)
     }
 
     /// The runtime type that the argument of the parameter `i` of `fid`, of type
@@ -1408,22 +1409,40 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// type variables (`S x` of `m<S>`) and those of the class (`R f(E x)` of
     /// `map<R>`), in place of [`Self::check_entry_arguments`] — a dynamic call
     /// is checked against the instantiation it passes, like the VM's dynamic
-    /// entry, after its type arguments against their bounds. At the typed entry
-    /// (`only_covariants`), only the covariant parameters.
+    /// entry —, and the type arguments against their bounds, unless the caller knows
+    /// that they fit (`passed`: the ones of the call, zero without them). At the typed
+    /// entry (`only_covariants`), only what is covariant.
     pub fn check_method_type_arguments(
         &mut self,
         fid: usize,
         vals: &[Operand],
         recv: Option<Operand>,
         tuple: Operand,
+        passed: Option<Operand>,
         only_covariants: bool,
     ) {
-        let checks = self.check_order(fid, only_covariants);
+        let checks = self.entry_checks(fid, only_covariants);
         if checks.is_empty() {
             return;
         }
         self.with_member_type_context(fid, recv, Some(tuple), |b| {
-            for i in checks {
+            let params = b.method_type_params(fid);
+            let mut checks = checks.into_iter().peekable();
+            while let Some(check) = checks.next() {
+                let i = match check {
+                    EntryCheck::Parameter(i) => i,
+                    EntryCheck::Bound(i) => {
+                        let mut bounded = vec![params[i]];
+                        while let Some(&EntryCheck::Bound(i)) = checks.peek() {
+                            bounded.push(params[i]);
+                            checks.next();
+                        }
+                        if let Some(passed) = passed.clone() {
+                            b.check_passed_type_argument_bounds(passed, &params, &bounded);
+                        }
+                        continue;
+                    }
+                };
                 if let Some(v) = vals.get(i) {
                     let (ty, name) = b.parameter_check(fid, i);
                     let rti = b.parameter_rti(fid, i, ty);
@@ -1449,7 +1468,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let scope = params.iter().enumerate();
         let scope = scope.map(|(i, &p)| (self.ctx.table.param(p).name, p, i));
         let saved = std::mem::replace(&mut self.local_params, scope.collect());
-        self.check_passed_type_argument_bounds(own, params);
+        self.check_passed_type_argument_bounds(own, params, params);
         self.local_params = saved;
         tuple
     }
@@ -1540,7 +1559,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         )
     }
 
-    /// The type arguments a dynamic call passed for the type parameters
+    /// The type arguments a dynamic call passed for the type parameters `bounded` of
     /// `params` (in scope, through the current tuple) against their bounds:
     /// a `TypeError` "type 'S' is not a subtype of type 'B' of 'U'", as the
     /// VM's dynamic entry.
@@ -1549,14 +1568,19 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// but those in a cycle (`T extends Iterable<T>` gives `Iterable<dynamic>`,
     /// which is no `Iterable<Iterable<dynamic>>`) and those of a parameter in a
     /// contravariant position (`T extends void Function(T)`).
-    pub fn check_passed_type_argument_bounds(&mut self, own: Operand, params: &[TypeParamId]) {
-        if params.iter().all(|&p| {
+    pub fn check_passed_type_argument_bounds(
+        &mut self,
+        own: Operand,
+        params: &[TypeParamId],
+        bounded: &[TypeParamId],
+    ) {
+        if bounded.iter().all(|&p| {
             let d = self.ctx.table.param(p);
             !d.explicit || super::typed_entry::is_top(self.ctx, d.bound)
         }) {
             return;
         }
-        let unsatisfied: Vec<TypeParamId> = (params.iter().copied())
+        let unsatisfied: Vec<TypeParamId> = (bounded.iter().copied())
             .filter(|&p| {
                 self.ctx.table.param(p).default_type.is_some()
                     || (self.bounds_reached(p, params).iter()).any(|&q| {
@@ -1592,7 +1616,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
         }
         self.set_block(b_check);
-        self.check_type_argument_bounds(params);
+        self.check_type_argument_bounds(bounded);
         if !self.is_terminated() {
             self.terminate(Terminator::Branch(b_end));
         }
