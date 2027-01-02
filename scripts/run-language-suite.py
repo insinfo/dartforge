@@ -593,7 +593,7 @@ def no_verdict(r):
     """The last message of a compiler that ended without a result and without an
     error of the program (a missing file, for example), or None. That is a
     failure of the run, not an answer about the program."""
-    if r["code"] not in (1, -1000) or r.get("compile_code", 1) not in (1, 2) or r.get("errors"):
+    if r["code"] not in (1, -1000) or r.get("compile_code", 1) not in (1, 2, 254, 255) or r.get("errors"):
         return None
     lines = [line.strip() for line in r["err"].splitlines() if line.strip()]
     if r["code"] == 1 and "errors" not in r or any(VERDICT.search(line) for line in lines):
@@ -699,7 +699,8 @@ def matches(tool, test, r, ref, alt):
     """The kind of agreement (`static`: see static_match): `vm`, `dart2wasm` (`wasm`: only the web reference), `ddc` (`forge`: the
     same divergence from the VM as DDC's), `rejected` (a program the VM refuses
     to compile, 254, that the tool refuses too: `forge`, `wasm`, `native` and
-    `dartaot`), `passes` (the test passes where the VM fails one of its
+    `dartaot`; `wasm` and `native` by the code 254, because a construct that they
+    do not support is 1), `passes` (the test passes where the VM fails one of its
     expectations), or None (a failure)."""
     if tool == "static":
         return static_match(ref[test], r)
@@ -722,11 +723,8 @@ def matches(tool, test, r, ref, alt):
     if test in ref and vm_fails_expectation(ref[test], r):
         return "passes"
     if tool in ("forge", "wasm", "native", "jit", "dartaot", "dart2js", "jsprod", "ddc", "dart2wasm") and test in ref and ref[test]["code"] == 254 and r["code"] == -1000 and r.get("compile_code", 1) != 101:
-        return "rejected"
-    # `jit` compiles and runs in one process: a refusal exits like a compile
-    # error of `dartforge` (1) with no output, after the VM refused too.
-    if tool == "jit" and test in ref and ref[test]["code"] == 254 and r["code"] == 1 and not r["out"]:
-        return "rejected"
+        # `jit` compiles and runs in one process: its refusal is the VM's, above.
+        return "rejected" if tool not in ("wasm", "native") or r.get("compile_code") == 254 else None
     if tool == "wasm" and test in alt and test in ref:
         a = alt[test]
         if same(r, a) or same(r, by_policy(a)) or fails_like(ref[test], a, r):
@@ -1045,7 +1043,7 @@ def known_reason(tool, test, r, vm_r, web_r, known, level=None):
         if rule.startswith("refused:"):
             words = rule.partition(":")[2].strip()
             said = [e[3] for e in r.get("errors", [])] or [line for line in r["err"].splitlines() if line.startswith("error: ")]
-            holds = vm_r["code"] == 0 and r["code"] in (1, -1000) and said and all(words in m for m in said)
+            holds = vm_r["code"] == 0 and r["code"] in (1, 254, -1000) and said and all(words in m for m in said)
         elif rule.startswith("thrown:"):
             holds = vm_r["code"] == 0 and r["code"] > 0 and rule.partition(":")[2].strip() in r["err"]
         elif rule == "accepted":

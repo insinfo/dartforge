@@ -4,9 +4,13 @@
 //! commands exist but explain how to enable them. This keeps `llvm-sys` out of
 //! the CLI's default build (it was what cost minutes and required `LLVM-C.dll`).
 #![cfg_attr(not(feature = "native"), allow(unused))]
-use std::{fs, path::PathBuf};
+use crate::failure;
+use std::error::Error;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
 
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+type Outcome = Result<(), Box<dyn Error>>;
 
 #[cfg(not(feature = "native"))]
 fn disabled(command: &str) -> Outcome {
@@ -14,24 +18,24 @@ fn disabled(command: &str) -> Outcome {
 }
 
 #[cfg(not(feature = "native"))]
-pub fn abi_info(_args: &[std::ffi::OsString]) -> Outcome {
+pub fn abi_info(_args: &[OsString]) -> Outcome {
     disabled("abi-info")
 }
 #[cfg(not(feature = "native"))]
-pub fn aot(_args: &[std::ffi::OsString]) -> Outcome {
+pub fn aot(_args: &[OsString]) -> Outcome {
     disabled("aot")
 }
 #[cfg(not(feature = "native"))]
-pub fn run_compile_native(_args: &[std::ffi::OsString]) -> Outcome {
+pub fn run_compile_native(_args: &[OsString]) -> Outcome {
     disabled("compile-native")
 }
 #[cfg(not(feature = "native"))]
-pub fn run_compile_wasm(_args: &[std::ffi::OsString]) -> Outcome {
+pub fn run_compile_wasm(_args: &[OsString]) -> Outcome {
     disabled("compile-wasm")
 }
 
 #[cfg(feature = "native")]
-pub fn abi_info(args: &[std::ffi::OsString]) -> Outcome {
+pub fn abi_info(args: &[OsString]) -> Outcome {
     use dartforge_abi::{NativeType, Target};
     if args.len() != 2 {
         return Err("usage: dartforge abi-info <windows-x64|linux-x64|wasm32>".into());
@@ -184,172 +188,217 @@ fn dart_flags(optimize: bool, enable_asserts: bool) -> dartforge_emit_native::Da
 /// the old track and have no equivalent here; they are rejected explicitly
 /// instead of accepted and ignored, because silently not doing what the flag
 /// says is worse than not having the flag.
-pub fn aot(args: &[std::ffi::OsString]) -> Outcome {
-    // The CLI option selects ARC; an inherited environment does not change the default.
-    set_memory_policy("tracing")?;
-    set_subsystem("console")?;
+pub fn aot(args: &[OsString]) -> Outcome {
+    let (input, output, build) = aot_arguments(&args[1..]).map_err(failure::usage)?;
+    compile(input, output, build)
+}
+
+#[cfg(feature = "native")]
+fn aot_arguments(args: &[OsString]) -> Result<(PathBuf, PathBuf, Build), Box<dyn Error>> {
     let usage = "usage: dartforge aot <input.dart> <output.exe> [--optimize] [--enable-asserts] [--debug] [--timings] [--cpu x86-64|x86-64-v2|x86-64-v3|x86-64-v4|native] [--exceptions check|tables] [--memory tracing|arc] [--subsystem console|gui] [--dartforge-contracts verify|ignore] [--stack-trace symbolic|none] [--sdk <lib>] [--packages <package_config.json>] [-Dname=value] [--language-version x.y] [--enable-experiment=a,b]
   --target <triple> --target-bundle <directory>  cross compilation (see export-target)
   --optimize        production: asserts off and dart.vm.product true (dart compile exe)
   --enable-asserts  keeps the asserts on with --optimize (dart compile exe --enable-asserts)";
-    if args.len() < 3 {
-        return Err(usage.into());
+    let mut build = Build::new()?;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        match a.to_str() {
+            Some(option) if option.starts_with('-') => {
+                if option == "--merge-identical-functions" || option == "--link-object" {
+                    return Err(format!(
+                        "{option} belonged to the old track and does not exist in the current native compiler"
+                    )
+                    .into());
+                }
+                build.read(option, &mut rest, usage)?;
+            }
+            _ if paths.len() < 2 => paths.push(PathBuf::from(a)),
+            _ => return Err(usage.into()),
+        }
     }
-    let input = PathBuf::from(&args[1]);
-    let output = PathBuf::from(&args[2]);
-    let mut optimize = false;
-    let mut enable_asserts = false;
-    let mut debug = false;
-    let mut timings = false;
-    let mut sdk: Option<PathBuf> = None;
-    let mut packages: Option<PathBuf> = None;
-    let mut cpu: Option<dartforge_emit_native::generator::Cpu> = None;
-    let mut contracts = dartforge_emit_native::contracts::ContractMode::Verify;
-    let mut language = dartforge_elements::sdk::LanguageOptions::default();
-    let mut flags = args[3..].iter();
-    while let Some(flag) = flags.next() {
-        match flag.to_str() {
-            Some("--optimize") => optimize = true,
-            Some("--language-version" | "--enable-experiment" | "--define" | "-D") => {
-                let value = flags.next().and_then(|v| v.to_str()).ok_or(usage)?;
-                language.read_option(
-                    flag.to_str().unwrap_or_default(),
-                    &mut std::iter::once(value),
-                )?;
+    match <[PathBuf; 2]>::try_from(paths) {
+        Ok([input, output]) => Ok((input, output, build)),
+        Err(_) => Err(usage.into()),
+    }
+}
+
+/// How the native compiler makes a program, as the options of `aot`, `compile-native`
+/// and `compile-wasm` ask.
+#[cfg(feature = "native")]
+struct Build {
+    contracts: dartforge_emit_native::contracts::ContractMode,
+    sdk: Option<PathBuf>,
+    packages: Option<PathBuf>,
+    cpu: Option<dartforge_emit_native::generator::Cpu>,
+    timings: bool,
+    optimize: bool,
+    enable_asserts: bool,
+    debug: bool,
+    language: dartforge_elements::sdk::LanguageOptions,
+}
+
+#[cfg(feature = "native")]
+impl Build {
+    /// The values without options. The CLI option selects ARC and the subsystem: an
+    /// inherited environment does not change the default.
+    fn new() -> Result<Build, String> {
+        set_memory_policy("tracing")?;
+        set_subsystem("console")?;
+        Ok(Build {
+            contracts: dartforge_emit_native::contracts::ContractMode::Verify,
+            sdk: None,
+            packages: None,
+            cpu: None,
+            timings: false,
+            optimize: false,
+            enable_asserts: false,
+            debug: false,
+            language: dartforge_elements::sdk::LanguageOptions::default(),
+        })
+    }
+
+    /// Reads `option`, whose value may be the next one of `rest`.
+    fn read(
+        &mut self,
+        option: &str,
+        rest: &mut std::slice::Iter<'_, OsString>,
+        usage: &str,
+    ) -> Result<(), Box<dyn Error>> {
+        match option {
+            "--help" | "-h" => return Err(failure::help(usage)),
+            "--optimize" => self.optimize = true,
+            "--enable-asserts" => self.enable_asserts = true,
+            "--debug" => self.debug = true,
+            "--timings" => self.timings = true,
+            "--sdk" => self.sdk = Some(rest.next().ok_or("--sdk requires a path")?.into()),
+            "--packages" => {
+                self.packages = Some(rest.next().ok_or("--packages requires a path")?.into());
             }
-            Some(option)
-                if option.starts_with("--language-version=")
-                    || option.starts_with("--enable-experiment=")
-                    || option.starts_with("--define=")
-                    || option.starts_with("-D") =>
-            {
-                language.read_option(option, &mut std::iter::empty::<&str>())?;
+            _ if option.starts_with("--packages=") => {
+                self.packages = Some(option["--packages=".len()..].into());
             }
-            Some("--enable-asserts") => enable_asserts = true,
-            Some("--debug") => debug = true,
-            Some("--timings") => timings = true,
-            Some("--cpu") => {
-                let name = flags
+            "--cpu" => {
+                let name = rest
                     .next()
                     .and_then(|v| v.to_str())
                     .ok_or("--cpu requires the CPU name")?;
-                cpu = Some(dartforge_emit_native::generator::Cpu::from_name(name)?);
+                self.cpu = Some(dartforge_emit_native::generator::Cpu::from_name(name)?);
             }
-            Some("--sdk") => {
-                sdk = Some(PathBuf::from(flags.next().ok_or("--sdk requires a path")?))
+            "--language-version" | "--enable-experiment" | "--define" | "-D" => {
+                let value = rest.next().and_then(|v| v.to_str()).ok_or(usage)?;
+                (self.language).read_option(option, &mut std::iter::once(value))?;
             }
-            Some("--packages") => {
-                packages = Some(PathBuf::from(
-                    flags.next().ok_or("--packages requires a path")?,
-                ))
+            _ if option.starts_with("--language-version=")
+                || option.starts_with("--enable-experiment=")
+                || option.starts_with("--define=")
+                || option.starts_with("-D") =>
+            {
+                (self.language).read_option(option, &mut std::iter::empty::<&str>())?;
             }
-            Some("--memory") => {
-                let value = flags
-                    .next()
-                    .and_then(|v| v.to_str())
-                    .ok_or("--memory requires tracing or arc")?;
-                set_memory_policy(value)?;
-            }
-            Some(option) if option.starts_with("--memory=") => {
-                set_memory_policy(&option["--memory=".len()..])?;
-            }
-            Some("--dartforge-contracts") => {
-                let value = flags
-                    .next()
-                    .and_then(|v| v.to_str())
-                    .ok_or("--dartforge-contracts requires verify or ignore")?;
-                contracts = dartforge_emit_native::contracts::ContractMode::from_name(value)?;
-            }
-            Some(option) if option.starts_with("--dartforge-contracts=") => {
-                contracts = dartforge_emit_native::contracts::ContractMode::from_name(
-                    &option["--dartforge-contracts=".len()..],
-                )?;
-            }
-            Some("--subsystem") => {
-                let value = flags
-                    .next()
-                    .and_then(|v| v.to_str())
-                    .ok_or("--subsystem requires console or gui")?;
-                set_subsystem(value)?;
-            }
-            Some(option) if option.starts_with("--subsystem=") => {
-                set_subsystem(&option["--subsystem=".len()..])?;
-            }
-            Some("--roots") => {
-                let value = flags
-                    .next()
-                    .and_then(|v| v.to_str())
-                    .ok_or("--roots requires shadow or maps")?;
-                set_roots_mode(value)?;
-            }
-            Some(option) if option.starts_with("--roots=") => {
-                set_roots_mode(&option["--roots=".len()..])?;
-            }
-            Some("--exceptions") => {
-                let value = flags
-                    .next()
-                    .and_then(|v| v.to_str())
-                    .ok_or("--exceptions requires check or tables")?;
-                set_exception_model(value)?;
-            }
-            Some(option) if option.starts_with("--exceptions=") => {
-                set_exception_model(&option["--exceptions=".len()..])?;
-            }
-            Some("--stack-trace") => {
-                let value = flags
-                    .next()
-                    .and_then(|v| v.to_str())
-                    .ok_or("--stack-trace requires symbolic or none")?;
-                set_stack_trace(value)?;
-            }
-            Some(option) if option.starts_with("--stack-trace=") => {
-                set_stack_trace(&option["--stack-trace=".len()..])?;
-            }
-            Some("--merge-identical-functions") | Some("--link-object") => return Err(format!(
-                "{} belonged to the old track and does not exist in the current native compiler",
-                flag.to_string_lossy()
-            )
-            .into()),
-            _ => return Err(format!("unknown AOT option: {}", flag.to_string_lossy()).into()),
+            _ => return self.setting(option, rest),
         }
+        Ok(())
     }
 
-    // Large stack: the lowering recurses over the AST and real programs
-    // overflow the main thread's default 8 MiB stack.
-    std::thread::Builder::new()
-        .stack_size(1 << 30)
-        .spawn(move || {
-            // The project's build engine, if it uses builders (DF-BUILD-009).
-            crate::engine::with_generator(&input, packages.as_deref(), |generator| {
-                let options = dartforge_emit_native::CompileOptions {
-                    contracts,
-                    sdk: sdk.as_deref(),
-                    packages: packages.as_deref(),
-                    timings,
-                    optimize,
-                    defines: language.defines.clone(),
-                    language_version: language.current_version,
-                    experiments: language.experiments,
-                    debug,
-                    generator,
-                    cpu,
-                };
-                let flags = dart_flags(optimize, enable_asserts);
-                dartforge_emit_native::compile_with_flags(&input, &output, &options, flags)
-                    .map_err(|e| e.to_string())
+    /// Reads a `--name value` or `--name=value` that chooses between two values.
+    fn setting(
+        &mut self,
+        option: &str,
+        rest: &mut std::slice::Iter<'_, OsString>,
+    ) -> Result<(), Box<dyn Error>> {
+        let (name, inline) = match option.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (option, None),
+        };
+        let values = match name {
+            "--memory" => "tracing or arc",
+            "--dartforge-contracts" => "verify or ignore",
+            "--subsystem" => "console or gui",
+            "--roots" => "shadow or maps",
+            "--exceptions" => "check or tables",
+            "--stack-trace" => "symbolic or none",
+            _ => return Err(failure::unknown_option(option)),
+        };
+        let value = match inline {
+            Some(value) => value,
+            None => (rest.next().and_then(|v| v.to_str()))
+                .ok_or_else(|| format!("{name} requires {values}"))?,
+        };
+        match name {
+            "--memory" => set_memory_policy(value)?,
+            "--subsystem" => set_subsystem(value)?,
+            "--roots" => set_roots_mode(value)?,
+            "--exceptions" => set_exception_model(value)?,
+            "--stack-trace" => set_stack_trace(value)?,
+            _ => {
+                self.contracts = dartforge_emit_native::contracts::ContractMode::from_name(value)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn flags(&self) -> dartforge_emit_native::DartFlags {
+        dart_flags(self.optimize, self.enable_asserts)
+    }
+
+    /// Runs `emit` over `input` with these options and the project's build engine, if it
+    /// uses builders (DF-BUILD-009). On a thread with a large stack: the lowering
+    /// recurses over the AST, and real programs overflow the 8 MiB of the main thread.
+    fn run<R: Send + 'static>(
+        self,
+        input: PathBuf,
+        aborted: &'static str,
+        emit: impl FnOnce(
+            &Path,
+            &dartforge_emit_native::CompileOptions<'_>,
+        ) -> Result<R, dartforge_emit_native::error::EmitError>
+        + Send
+        + 'static,
+    ) -> Result<R, Box<dyn Error>> {
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(move || {
+                crate::engine::with_generator(&input, self.packages.as_deref(), |generator| {
+                    let options = dartforge_emit_native::CompileOptions {
+                        contracts: self.contracts,
+                        sdk: self.sdk.as_deref(),
+                        packages: self.packages.as_deref(),
+                        timings: self.timings,
+                        optimize: self.optimize,
+                        defines: self.language.defines.clone(),
+                        language_version: self.language.current_version,
+                        experiments: self.language.experiments.clone(),
+                        debug: self.debug,
+                        generator,
+                        cpu: self.cpu,
+                    };
+                    emit(&input, &options)
+                })
             })
-        })
-        .map_err(|e| e.to_string())?
-        .join()
-        .map_err(|_| "the AOT compilation aborted".to_string())??;
+            .map_err(|e| e.to_string())?
+            .join()
+            .map_err(|_| aborted)?
+            .map_err(|e| failure::with_code(e.compile_code(), e))
+    }
+}
+
+/// Makes the executable or the module `output`.
+#[cfg(feature = "native")]
+fn compile(input: PathBuf, output: PathBuf, build: Build) -> Outcome {
+    let flags = build.flags();
+    build.run(
+        input,
+        "the native compilation aborted",
+        move |input, options| {
+            dartforge_emit_native::compile_with_flags(input, &output, options, flags)
+        },
+    )?;
     Ok(())
 }
 
 #[cfg(feature = "native")]
-pub fn run_compile_native(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
-    set_memory_policy("tracing")?;
-    set_subsystem("console")?;
-    use dartforge_elements::sdk::LanguageOptions;
+pub fn run_compile_native(args: &[OsString]) -> Outcome {
     let usage = "usage: dartforge compile-native <input.dart> -o <output.exe> [--sdk <lib>] [--packages <package_config.json>] [--timings] [--optimize] [--enable-asserts] [--debug] [--cpu <cpu>] [--exceptions check|tables] [--memory tracing|arc] [--subsystem console|gui] [--dartforge-contracts verify|ignore] [--stack-trace symbolic|none] [-Dname=value] [--language-version x.y] [--enable-experiment=a,b]
        dartforge compile-native <input.dart> --emit-ir -o <output.ll> [--digest] [...]
        dartforge compile-native <input.dart> --digest [...]
@@ -374,173 +423,63 @@ pub fn run_compile_native(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std
   --emit-ir  writes the LLVM IR to -o, without Clang or linking
   --digest   prints `<32-digit hash>  <bytes>` of the LLVM IR (the same digest
              as `dartforge-differential determinism --native`), without Clang";
-    let mut input: Option<PathBuf> = None;
-    let mut out: Option<PathBuf> = None;
-    let mut sdk: Option<PathBuf> = None;
-    let mut packages: Option<PathBuf> = None;
-    let mut cpu: Option<dartforge_emit_native::generator::Cpu> = None;
-    let mut contracts = dartforge_emit_native::contracts::ContractMode::Verify;
-    let mut timings = false;
-    let mut optimize = false;
-    let mut enable_asserts = false;
-    let mut debug = false;
-    let mut emit_ir = false;
-    let mut digest = false;
-    let mut language = LanguageOptions::default();
+    let command = NativeCommand::read(args, usage).map_err(failure::usage)?;
+    command.run()
+}
 
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.to_str() {
-            Some("-o") => out = Some(PathBuf::from(it.next().ok_or(usage)?)),
-            Some("--sdk") => sdk = Some(PathBuf::from(it.next().ok_or(usage)?)),
-            Some("--packages") => packages = Some(PathBuf::from(it.next().ok_or(usage)?)),
-            Some("--timings") => timings = true,
-            Some("--cpu") => {
-                let name = it
-                    .next()
-                    .and_then(|v| v.to_str())
-                    .ok_or("--cpu requires the CPU name")?;
-                cpu = Some(dartforge_emit_native::generator::Cpu::from_name(name)?);
+/// The arguments of `compile-native` and of `compile-wasm`.
+#[cfg(feature = "native")]
+struct NativeCommand {
+    input: PathBuf,
+    /// The executable; with `emit_ir`, the IR.
+    out: Option<PathBuf>,
+    emit_ir: bool,
+    digest: bool,
+    build: Build,
+}
+
+#[cfg(feature = "native")]
+impl NativeCommand {
+    fn read(args: &[OsString], usage: &str) -> Result<NativeCommand, Box<dyn Error>> {
+        let mut build = Build::new()?;
+        let mut input: Option<PathBuf> = None;
+        let mut out: Option<PathBuf> = None;
+        let mut emit_ir = false;
+        let mut digest = false;
+        let mut rest = args.iter();
+        while let Some(a) = rest.next() {
+            match a.to_str() {
+                Some("-o") => out = Some(rest.next().ok_or(usage)?.into()),
+                Some("--emit-ir") => emit_ir = true,
+                Some("--digest") => digest = true,
+                Some(option) if option.starts_with('-') => build.read(option, &mut rest, usage)?,
+                _ if input.is_none() => input = Some(PathBuf::from(a)),
+                _ => return Err(usage.into()),
             }
-            Some("--optimize") => optimize = true,
-            Some("--enable-asserts") => enable_asserts = true,
-            Some("--debug") => debug = true,
-            Some("--emit-ir") => emit_ir = true,
-            Some("--digest") => digest = true,
-            Some("--memory") => {
-                let value = it
-                    .next()
-                    .and_then(|v| v.to_str())
-                    .ok_or("--memory requires tracing or arc")?;
-                set_memory_policy(value)?;
-            }
-            Some(option) if option.starts_with("--memory=") => {
-                set_memory_policy(&option["--memory=".len()..])?;
-            }
-            Some("--dartforge-contracts") => {
-                let value = it
-                    .next()
-                    .and_then(|v| v.to_str())
-                    .ok_or("--dartforge-contracts requires verify or ignore")?;
-                contracts = dartforge_emit_native::contracts::ContractMode::from_name(value)?;
-            }
-            Some(option) if option.starts_with("--dartforge-contracts=") => {
-                contracts = dartforge_emit_native::contracts::ContractMode::from_name(
-                    &option["--dartforge-contracts=".len()..],
-                )?;
-            }
-            Some("--subsystem") => {
-                let value = it
-                    .next()
-                    .and_then(|v| v.to_str())
-                    .ok_or("--subsystem requires console or gui")?;
-                set_subsystem(value)?;
-            }
-            Some(option) if option.starts_with("--subsystem=") => {
-                set_subsystem(&option["--subsystem=".len()..])?;
-            }
-            Some("--roots") => {
-                let value = it
-                    .next()
-                    .and_then(|v| v.to_str())
-                    .ok_or("--roots requires shadow or maps")?;
-                set_roots_mode(value)?;
-            }
-            Some(option) if option.starts_with("--roots=") => {
-                set_roots_mode(&option["--roots=".len()..])?;
-            }
-            Some("--exceptions") => {
-                let value = it
-                    .next()
-                    .and_then(|v| v.to_str())
-                    .ok_or("--exceptions requires check or tables")?;
-                set_exception_model(value)?;
-            }
-            Some(option) if option.starts_with("--exceptions=") => {
-                set_exception_model(&option["--exceptions=".len()..])?;
-            }
-            Some("--stack-trace") => {
-                let value = it
-                    .next()
-                    .and_then(|v| v.to_str())
-                    .ok_or("--stack-trace requires symbolic or none")?;
-                set_stack_trace(value)?;
-            }
-            Some(option) if option.starts_with("--stack-trace=") => {
-                set_stack_trace(&option["--stack-trace=".len()..])?;
-            }
-            Some("--language-version" | "--enable-experiment" | "--define" | "-D") => {
-                let value = it.next().and_then(|v| v.to_str()).ok_or(usage)?;
-                language
-                    .read_option(a.to_str().unwrap_or_default(), &mut std::iter::once(value))?;
-            }
-            Some(option)
-                if option.starts_with("--language-version=")
-                    || option.starts_with("--enable-experiment=")
-                    || option.starts_with("--define=")
-                    || option.starts_with("-D") =>
-            {
-                language.read_option(option, &mut std::iter::empty::<&str>())?;
-            }
-            _ if input.is_none() => input = Some(PathBuf::from(a)),
-            _ => return Err(usage.into()),
         }
-    }
-    let Some(input) = input else {
-        return Err(usage.into());
-    };
-    let flags = dart_flags(optimize, enable_asserts);
-    if emit_ir || digest {
-        if emit_ir && out.is_none() {
+        if out.is_none() && (emit_ir || !digest) {
             return Err(usage.into());
         }
-        return emit_native_ir(IrEmission {
-            input,
-            out: out.filter(|_| emit_ir),
-            sdk,
-            packages,
-            timings,
+        Ok(NativeCommand {
+            input: input.ok_or(usage)?,
+            out,
+            emit_ir,
             digest,
-            language,
-            debug,
-            optimize,
-            contracts,
-            flags,
-        });
-    }
-    let Some(out) = out else {
-        return Err(usage.into());
-    };
-
-    let (i2, o2) = (input.clone(), out.clone());
-    let s2 = sdk.clone();
-    let p2 = packages.clone();
-    std::thread::Builder::new()
-        .stack_size(1 << 30)
-        .spawn(move || {
-            crate::engine::with_generator(&i2, p2.as_deref(), |generator| {
-                let options = dartforge_emit_native::CompileOptions {
-                    contracts,
-                    sdk: s2.as_deref(),
-                    packages: p2.as_deref(),
-                    timings,
-                    optimize,
-                    defines: language.defines.clone(),
-                    language_version: language.current_version,
-                    experiments: language.experiments,
-                    debug,
-                    generator,
-                    cpu,
-                };
-                dartforge_emit_native::compile_with_flags(&i2, &o2, &options, flags)
-                    .map_err(|e| e.to_string())
-            })
+            build,
         })
-        .map_err(|e| e.to_string())?
-        .join()
-        .map_err(|_| "the native compilation aborted".to_string())??;
+    }
 
-    Ok(())
+    fn run(self) -> Outcome {
+        match self.out {
+            Some(out) if !self.emit_ir && !self.digest => compile(self.input, out, self.build),
+            out => emit_native_ir(
+                self.input,
+                out.filter(|_| self.emit_ir),
+                self.digest,
+                self.build,
+            ),
+        }
+    }
 }
 
 /// The options of `compile-native` that only mean something for a native
@@ -560,7 +499,7 @@ const NATIVE_ONLY_OPTIONS: [&str; 5] = [
 /// the counterpart of `dart compile wasm`. The destination was selected before
 /// (`select_destination`); the pipeline is `compile-native`'s, without the
 /// options of a native executable.
-pub fn run_compile_wasm(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run_compile_wasm(args: &[OsString]) -> Outcome {
     let usage = "usage: dartforge compile-wasm <input.dart> -o <module.wasm> [--optimize] [--enable-asserts] [--debug] [--timings] [--exceptions check|tables] [--sdk <lib>] [--packages <package_config.json>] [--dartforge-contracts verify|ignore] [-Dname=value] [--language-version x.y] [--enable-experiment=a,b]
        dartforge compile-wasm <input.dart> --emit-ir -o <output.ll> [--digest] [...]
   WebAssembly over a 32-bit linear memory with DartForge's own collector, no
@@ -569,86 +508,34 @@ pub fn run_compile_wasm(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::
   --optimize    production: asserts off and dart.vm.product true, as `dart compile wasm`
   --exceptions  check: the caller tests a pending exception after each call;
                 tables (the default): native Wasm exceptions (exnref, try_table/throw)";
-    if args.is_empty() || args.iter().any(|a| a == "--help") {
-        return Err(usage.into());
-    }
     for a in args {
         let text = a.to_string_lossy();
         let key = text.split_once('=').map_or(&*text, |(k, _)| k);
         if NATIVE_ONLY_OPTIONS.contains(&key) {
-            return Err(format!(
-                "{key} configures a native executable and does not apply to compile-wasm"
-            )
-            .into());
+            let text =
+                format!("{key} configures a native executable and does not apply to compile-wasm");
+            return Err(failure::usage(text.into()));
         }
     }
     // `dart compile wasm` compiles for production: asserts off and
     // `dart.vm.product` true unless `--enable-asserts`; the module links its SDK
     // statically, through the production pipeline, in every case.
-    let mut args = args.to_vec();
-    if !args.iter().any(|a| a == "--optimize") {
-        args.push("--optimize".into());
-    }
-    run_compile_native(&args)
+    let mut command = NativeCommand::read(args, usage).map_err(failure::usage)?;
+    command.build.optimize = true;
+    command.run()
 }
 
 #[cfg(feature = "native")]
-/// Resolved options for the IR and digest views of native compilation.
-struct IrEmission {
-    input: PathBuf,
-    out: Option<PathBuf>,
-    sdk: Option<PathBuf>,
-    packages: Option<PathBuf>,
-    timings: bool,
-    digest: bool,
-    language: dartforge_elements::sdk::LanguageOptions,
-    debug: bool,
-    // Production IR includes static literals and per-call helpers; link-time
-    // pruning still belongs to executable compilation.
-    optimize: bool,
-    contracts: dartforge_emit_native::contracts::ContractMode,
-    flags: dartforge_emit_native::DartFlags,
-}
-
-#[cfg(feature = "native")]
-/// Emit the same generated sources as executable compilation, without linking.
-fn emit_native_ir(command: IrEmission) -> Outcome {
-    let IrEmission {
+/// Writes to `out` the IR of the executable, and prints its digest when asked: the same
+/// generated sources, without linking. Production IR includes static literals and
+/// per-call helpers; link-time pruning still belongs to executable compilation.
+fn emit_native_ir(input: PathBuf, out: Option<PathBuf>, digest: bool, build: Build) -> Outcome {
+    let (flags, timings) = (build.flags(), build.timings);
+    let ir = build.run(
         input,
-        out,
-        sdk,
-        packages,
-        timings,
-        digest,
-        language,
-        debug,
-        optimize,
-        contracts,
-        flags,
-    } = command;
-    let ir = std::thread::Builder::new()
-        .stack_size(1 << 30)
-        .spawn(move || {
-            crate::engine::with_generator(&input, packages.as_deref(), |generator| {
-                let options = dartforge_emit_native::CompileOptions {
-                    contracts,
-                    sdk: sdk.as_deref(),
-                    packages: packages.as_deref(),
-                    timings,
-                    optimize,
-                    defines: language.defines.clone(),
-                    language_version: language.current_version,
-                    experiments: language.experiments,
-                    debug,
-                    generator,
-                    cpu: None,
-                };
-                dartforge_emit_native::emit_ir_with_flags(&input, &options, flags)
-            })
-        })
-        .map_err(|e| e.to_string())?
-        .join()
-        .map_err(|_| "the LLVM IR emission aborted".to_string())??;
+        "the LLVM IR emission aborted",
+        move |input, options| dartforge_emit_native::emit_ir_with_flags(input, options, flags),
+    )?;
     if timings {
         eprintln!("--- Native Emission Timings ---");
         ir.print_times();
@@ -674,14 +561,10 @@ fn emit_native_ir(command: IrEmission) -> Outcome {
 /// Remove destination flags before the per-command option parser. Selection is
 /// process-wide and happens before compiler workers or target-dependent caches.
 #[cfg(feature = "native")]
-pub fn select_destination(
-    args: &mut Vec<std::ffi::OsString>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    use dartforge_emit_native::target::{self, NativeTarget};
-    let allowed = args
-        .first()
-        .is_some_and(|a| a == "aot" || a == "compile-native");
-    let wasm = args.first().is_some_and(|a| a == "compile-wasm");
+pub fn select_destination(args: &mut Vec<OsString>) -> Outcome {
+    use dartforge_emit_native::target;
+    let as_dart = ["aot", "compile-native", "compile-wasm", "run", "reload"];
+    let as_dart = (args.first()).is_some_and(|a| as_dart.iter().any(|command| a == command));
     if cfg!(windows)
         && !cfg!(target_arch = "x86_64")
         && args.first().is_some_and(|a| {
@@ -695,6 +578,25 @@ pub fn select_destination(
     {
         return Err("the native Windows compiler/runtime currently requires x64; build DartForge with --target x86_64-pc-windows-msvc (runs on Windows ARM64 through x64 compatibility)".into());
     }
+    let (target, bundle) =
+        destination(args).map_err(|e| if as_dart { failure::usage(e) } else { e })?;
+    if let Some(bundle) = bundle {
+        dartforge_emit_native::cross::select_bundle(&bundle, target)?;
+    }
+    target::select(target)?;
+    Ok(())
+}
+
+/// The target of `args` and its bundle, whose flags leave `args`.
+#[cfg(feature = "native")]
+fn destination(
+    args: &mut Vec<OsString>,
+) -> Result<(dartforge_emit_native::target::NativeTarget, Option<PathBuf>), Box<dyn Error>> {
+    use dartforge_emit_native::target::NativeTarget;
+    let allowed = args
+        .first()
+        .is_some_and(|a| a == "aot" || a == "compile-native");
+    let wasm = args.first().is_some_and(|a| a == "compile-wasm");
     let mut target = None;
     let mut bundle = None;
     let mut index = 1;
@@ -722,7 +624,7 @@ pub fn select_destination(
         let key = key.to_string();
         args.remove(index);
         let value = match inline {
-            Some(value) => std::ffi::OsString::from(value),
+            Some(value) => OsString::from(value),
             None if index < args.len() => args.remove(index),
             None => return Err(format!("{key} requires a value").into()),
         };
@@ -737,7 +639,7 @@ pub fn select_destination(
             if bundle.is_some() {
                 return Err("--target-bundle specified twice".into());
             }
-            bundle = Some(std::path::PathBuf::from(value));
+            bundle = Some(PathBuf::from(value));
         }
     }
     if target.is_some_and(NativeTarget::is_wasm) {
@@ -748,9 +650,5 @@ pub fn select_destination(
     } else {
         target.unwrap_or_else(NativeTarget::host)
     };
-    if let Some(bundle) = bundle {
-        dartforge_emit_native::cross::select_bundle(&bundle, target)?;
-    }
-    target::select(target)?;
-    Ok(())
+    Ok((target, bundle))
 }

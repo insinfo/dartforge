@@ -13,6 +13,7 @@ pub mod distributed_lto;
 pub mod driver;
 pub mod duplicates;
 pub mod erasure;
+pub mod error;
 mod finalizables;
 pub mod gcmap;
 pub mod generator;
@@ -49,6 +50,7 @@ use dartforge_elements::load::load_lenient;
 use dartforge_elements::sdk::SdkLayout;
 use dartforge_intern::Interner;
 use dartforge_types::table::{CoreTypes, TypeTable};
+use error::EmitError;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -426,17 +428,18 @@ pub fn dart_sdk() -> Result<PathBuf, String> {
 /// literal of the program is interned in the heap and canonicalized against the
 /// statics of the DLL, as in the JIT.
 pub fn emit_ir_with(entry: &Path, options: &CompileOptions) -> Result<EmittedIr, String> {
-    emit_ir_with_flags(entry, options, DartFlags::DEVELOPMENT)
+    emit_ir_with_flags(entry, options, DartFlags::DEVELOPMENT).map_err(String::from)
 }
 
 /// [`emit_ir_with`] with explicit [`DartFlags`] (asserts, `dart.vm.product`):
 /// the CLI passes [`DartFlags::PRODUCTION`] with `--optimize`; the
 /// differential harness keeps [`DartFlags::DEVELOPMENT`], the oracle's.
+/// The error says whose the failure is.
 pub fn emit_ir_with_flags(
     entry: &Path,
     options: &CompileOptions,
     flags: DartFlags,
-) -> Result<EmittedIr, String> {
+) -> Result<EmittedIr, EmitError> {
     emit_ir_internal(entry, options, None, options.optimize, true, flags)
 }
 
@@ -451,6 +454,7 @@ pub fn emit_reloadable_ir(
     previous_ir: Option<&str>,
 ) -> Result<EmittedIr, String> {
     emit_reloadable_ir_with_flags(entry, options, previous_ir, DartFlags::DEVELOPMENT)
+        .map_err(String::from)
 }
 
 /// [`emit_reloadable_ir`] with explicit [`DartFlags`]. The IR records them:
@@ -461,7 +465,7 @@ pub fn emit_reloadable_ir_with_flags(
     options: &CompileOptions,
     previous_ir: Option<&str>,
     flags: DartFlags,
-) -> Result<EmittedIr, String> {
+) -> Result<EmittedIr, EmitError> {
     let previous = previous_ir
         .map(|ir| -> Result<PreviousGeneration, String> {
             Ok(PreviousGeneration {
@@ -558,7 +562,7 @@ fn emit_ir_internal(
     static_objects: bool,
     prune: bool,
     flags: DartFlags,
-) -> Result<EmittedIr, String> {
+) -> Result<EmittedIr, EmitError> {
     // The exception model (`target::table_exceptions`). The JIT (the only one
     // that emits without pruning) does not have the tables: its code does not register
     // the unwind tables with the system.
@@ -571,7 +575,7 @@ fn emit_ir_internal(
         return Err("hot reload cannot change SDK execution flags; restart the session".into());
     }
     if table_exceptions && !prune {
-        return Err("exceptions by tables (DARTFORGE_EXCEPTIONS=tables) do not exist in the JIT: use compile-native".to_string());
+        return Err("exceptions by tables (DARTFORGE_EXCEPTIONS=tables) do not exist in the JIT: use compile-native".into());
     }
     // The roots mode (`target::roots_by_maps`). In the JIT (the only one that emits
     // without pruning) the map of each object is found and registered by the
@@ -616,12 +620,9 @@ fn emit_ir_internal(
         } else {
             EnvironmentTarget::NativeJit
         };
-        let environment = std::sync::Arc::new(CompilationEnvironment::new(
-            target,
-            &sdk,
-            flags.product,
-            &options.defines,
-        )?);
+        let environment =
+            CompilationEnvironment::new(target, &sdk, flags.product, &options.defines);
+        let environment = std::sync::Arc::new(environment.map_err(EmitError::Program)?);
         environment.install(&mut sdk);
         Some(environment)
     };
@@ -658,7 +659,7 @@ fn emit_ir_internal(
         None => (None, None, Vec::new(), Vec::new(), Vec::new(), Vec::new()),
     };
     if let Some(v) = options.language_version {
-        sdk.set_language(v)?;
+        sdk.set_language(v).map_err(EmitError::Program)?;
     }
     for experiment in &options.experiments {
         if !sdk.experiments.contains(experiment) {
@@ -691,7 +692,12 @@ fn emit_ir_internal(
     if !elements_diags.is_empty() {
         let errors = rejection::load_errors(&program, &elements_diags);
         let count = format!("{} error(s) loading the program", errors.len());
-        return Err(refusal(&errors, &count));
+        let text = refusal(&errors, &count);
+        return Err(if entry.is_file() {
+            EmitError::Program(text)
+        } else {
+            EmitError::Entry(text)
+        });
     }
     // A repeated `_` in a library without wildcard variables (before 3.7, or
     // without the experiment) is a duplicate definition, as in the CFE.
@@ -701,7 +707,7 @@ fn emit_ir_internal(
         for d in rest {
             msg.push_str(&format!("\nerror: {d}"));
         }
-        return Err(msg);
+        return Err(EmitError::Program(msg));
     }
     // The SDK libraries compiled from source (P5c) are separate modules, in the
     // cache: the program does not lower them again; a used `dart:async` turns on the event
@@ -760,7 +766,8 @@ fn emit_ir_internal(
         outline_count,
     );
     if !errors.is_empty() {
-        return Err(refusal(&errors, &rejection::summary(&errors)));
+        let text = refusal(&errors, &rejection::summary(&errors));
+        return Err(EmitError::Program(text));
     }
 
     let ffi_layout = dartforge_types::phase_ffi::layout_annotations(
@@ -783,7 +790,8 @@ fn emit_ir_internal(
                 rejection::CompileError::in_source(&file, source, span.start, message, None)
             })
             .collect();
-        return Err(refusal(&errors, &rejection::summary(&errors)));
+        let text = refusal(&errors, &rejection::summary(&errors));
+        return Err(EmitError::Program(text));
     }
 
     // Without pruning it is the JIT, whose stderr is the program's: `dart run`
@@ -803,17 +811,15 @@ fn emit_ir_internal(
         dartforge_types::static_weak_references::TargetPolicy::Native,
     );
     if !weak_references.issues.is_empty() {
-        return Err(weak_references
-            .issues
-            .iter()
+        let issues: Vec<_> = (weak_references.issues.iter())
             .map(|(unit, offset, code)| {
                 format!(
                     "{}:{offset}: invalid static weak reference: {code}",
                     program.unit_path(*unit)
                 )
             })
-            .collect::<Vec<_>>()
-            .join("\n"));
+            .collect();
+        return Err(EmitError::Program(issues.join("\n")));
     }
 
     let errors = deeply_immutable::errors(
@@ -824,7 +830,8 @@ fn emit_ir_internal(
         &weak_references.deeply_immutable,
     );
     if !errors.is_empty() {
-        return Err(refusal(&errors, &rejection::summary(&errors)));
+        let text = refusal(&errors, &rejection::summary(&errors));
+        return Err(EmitError::Program(text));
     }
 
     let normalized_annotations = dartforge_types::optimization_annotations::normalize(
@@ -837,7 +844,8 @@ fn emit_ir_internal(
         &inferred,
         &user_libraries,
     );
-    let contract_report = contracts::inspect(&normalized_annotations, &program, options.contracts)?;
+    let contract_report = contracts::inspect(&normalized_annotations, &program, options.contracts)
+        .map_err(EmitError::Program)?;
 
     let mut entry_roots =
         native_world::entry_points(&program, &interner, &mut table, &core, &outline, &bodies);
@@ -911,11 +919,11 @@ fn emit_ir_internal(
     // function defined"). On reload, it is the file read in the middle of a
     // write (empty), which cannot become a generation.
     if ctx.entry_main.is_none() {
-        return Err(
+        return Err(EmitError::NoMain(
             "compile error: the program does not define a `main` function \
                     (Invoked Dart programs must have a 'main' function defined)"
                 .to_string(),
-        );
+        ));
     }
     // The ids of the SDK classes are those of the compiled SDK, not those of what this
     // program loaded (`context::IdTable`).
@@ -963,7 +971,8 @@ fn emit_ir_internal(
         sdk_dir.parent().and_then(sdk_version)
     };
     if !hir_module.errors.is_empty() {
-        return Err(compile_error(&hir_module.errors));
+        let text = compile_error(&hir_module.errors);
+        return Err(EmitError::of_lowering(&hir_module.errors, text));
     }
     hir_module.arc_fixed_ancestry = prune;
     // 2a. Pruning of the HIR of the program through the graph of symbols and selectors with
@@ -1264,17 +1273,18 @@ pub fn compile_with(
     exit: &Path,
     options: &CompileOptions,
 ) -> Result<PathBuf, String> {
-    compile_with_flags(entry, exit, options, DartFlags::DEVELOPMENT)
+    compile_with_flags(entry, exit, options, DartFlags::DEVELOPMENT).map_err(String::from)
 }
 
 /// [`compile`] with explicit [`DartFlags`] (asserts, `dart.vm.product`): the
-/// production profile of the CLI, or the oracle's for the harness.
+/// production profile of the CLI, or the oracle's for the harness. The error says
+/// whose the failure is.
 pub fn compile_with_flags(
     entry: &Path,
     exit: &Path,
     options: &CompileOptions,
     flags: DartFlags,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, EmitError> {
     let t_total = Instant::now();
     let cpu_start = dartforge_instrument::cpu_time();
 

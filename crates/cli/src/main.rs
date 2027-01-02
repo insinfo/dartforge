@@ -2,6 +2,8 @@
 use std::{env, path::PathBuf, process::ExitCode};
 mod analyze;
 mod engine;
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+mod failure;
 mod format;
 mod jit;
 mod macros;
@@ -138,10 +140,7 @@ fn command() -> ExitCode {
     }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("error: {e}");
-            ExitCode::FAILURE
-        }
+        Err(e) => ExitCode::from(failure::report(&*e)),
     }
 }
 

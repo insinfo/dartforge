@@ -210,6 +210,7 @@ fn native_weak_declarations_and_targets_are_validated_in_both_modes() {
                         &options,
                         DartFlags::PRODUCTION,
                     )
+                    .map_err(String::from)
                 };
                 match result {
                     Ok(_) => panic!("invalid weak use must fail before pruning"),

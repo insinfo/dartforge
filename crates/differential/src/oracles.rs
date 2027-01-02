@@ -16,6 +16,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use dartforge_emit_native::error::EmitError;
 use dartforge_frontend::LanguageVersion;
 
 use crate::corpus::Program;
@@ -950,16 +951,15 @@ pub fn dartforge_native(env: &Environment, program: &Program, dir: &Path) -> Out
                 dartforge_emit_native::DartFlags::DEVELOPMENT,
             )
         })
-        .map_err(|e| format!("failed to create the compilation thread: {e}"))
+        .map_err(|e| EmitError::Internal(format!("failed to create the compilation thread: {e}")))
         .and_then(|h| {
             h.join()
-                .map_err(|_| "the compilation thread aborted".to_string())
-        })
-        .and_then(|r| r);
+                .unwrap_or_else(|_| Err("the compilation thread aborted".into()))
+        });
 
     if let (true, Err(e)) = (program.compile_error, &compiled) {
         let source = std::fs::read_to_string(&program.entry).unwrap_or_default();
-        return rejection(forge_error_line(e, &source));
+        return rejection(forge_error_line(e.text(), &source));
     }
     if let Err(e) = compiled {
         return compile_error_output(&e);
@@ -1068,18 +1068,18 @@ fn wasm_executor() -> String {
 /// an `Err` with its message (without the thread id, which would change from
 /// run to run), to be compared like any other result.
 pub fn dartforge_native_ir(env: &Environment, program: &Program) -> Result<String, String> {
-    emit_program_ir(env, program, false)
+    emit_program_ir(env, program, false).map_err(|e| format!("[emit-ir] {e}"))
 }
 
 /// The IR the JIT runs: without static objects (the JIT does not have them,
 /// a generation's memory is freed; docs/NATIVO-ESPACO-UNIFICADO.md §2.11), like
 /// `dartforge run --enable-asserts` (`emit_reloadable_ir_with_flags`). `--jit-aot`
 /// links this same IR.
-pub fn dartforge_native_ir_jit(env: &Environment, program: &Program) -> Result<String, String> {
+fn dartforge_native_ir_jit(env: &Environment, program: &Program) -> Result<String, EmitError> {
     emit_program_ir(env, program, true)
 }
 
-fn emit_program_ir(env: &Environment, program: &Program, jit: bool) -> Result<String, String> {
+fn emit_program_ir(env: &Environment, program: &Program, jit: bool) -> Result<String, EmitError> {
     let entry = program.entry.clone();
     let version = program_version(env, program);
     let defines = program.defines.clone();
@@ -1118,15 +1118,9 @@ fn emit_program_ir(env: &Environment, program: &Program, jit: bool) -> Result<St
                 .map(|ir| ir.text)
             }
         })
-        .map_err(|e| format!("[emit-ir] failed to create the emission thread: {e}"))?
+        .map_err(|e| format!("failed to create the emission thread: {e}"))?
         .join()
-        .map_err(|p| {
-            format!(
-                "[emit-ir] the thread aborted: {}",
-                panic_message(p.as_ref())
-            )
-        })?
-        .map_err(|e| format!("[emit-ir] {e}"))
+        .map_err(|p| format!("the thread aborted: {}", panic_message(p.as_ref())))?
 }
 
 fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
@@ -1311,18 +1305,14 @@ fn source_sdk_dll_of(ir: &str) -> Result<PathBuf, String> {
     Ok(sdk.dll)
 }
 
-/// The output of a rejected native compilation (AOT or the JIT's IR). An
-/// error of the program (loading, diagnostic) is the VM's compilation error:
-/// code 254 (`dart run`). An unsupported construct is our failure and gets 1.
-/// The matched texts are the native emitter's messages.
-fn compile_error_output(e: &str) -> Output {
-    let first = e.lines().next().unwrap_or("");
-    let from_program =
-        !e.contains("not supported by the native backend") && !e.contains("compiler bug");
+/// The output of a rejected native compilation (AOT or the JIT's IR), with the exit
+/// code of `dart run`, the oracle.
+fn compile_error_output(e: &EmitError) -> Output {
+    let first = e.text().lines().next().unwrap_or("");
     Output {
         stdout: String::new(),
         stderr: format!("[compile-native] {first}\n{e}"),
-        code: if from_program { 254 } else { 1 },
+        code: i32::from(e.run_code()),
     }
 }
 
@@ -1348,15 +1338,12 @@ pub fn dartforge_jit(
     let ir = match dartforge_native_ir_jit(env, program) {
         Ok(ir) => ir,
         Err(e) => {
-            // Without the prefix, which hides the `error` the diagnostics start
-            // with.
-            let e = e.strip_prefix("[emit-ir] ").unwrap_or(&e);
             // A rejected negative program: the same rejection as `--native`.
             let output = if program.compile_error {
                 let source = std::fs::read_to_string(&program.entry).unwrap_or_default();
-                rejection(forge_error_line(e, &source))
+                rejection(forge_error_line(e.text(), &source))
             } else {
-                compile_error_output(e)
+                compile_error_output(&e)
             };
             let aot = with_aot.then(|| AotFromSameIr {
                 output: output.clone(),

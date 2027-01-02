@@ -10,9 +10,11 @@
 //! Both commands consume the **same** LLVM IR that `dartforge aot` hands to
 //! Clang (`dartforge_emit_native::emit_ir`). See `docs/JIT.md`.
 #![cfg_attr(not(feature = "jit"), allow(unused))]
+use crate::failure;
+use std::error::Error;
 use std::path::{Path, PathBuf};
 
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+type Outcome = Result<(), Box<dyn Error>>;
 
 /// Keep explicit application options outside the CLI option parser.
 #[cfg(any(feature = "jit", test))]
@@ -64,6 +66,15 @@ fn runtime_package_config(
             Ok(path)
         })
         .transpose()
+}
+
+#[cfg(feature = "jit")]
+use dartforge_emit_native::error::EmitError;
+
+/// The failure of a program that does not run, with the exit code of `dart run`.
+#[cfg(feature = "jit")]
+fn not_run(error: EmitError) -> Box<dyn Error> {
+    failure::with_code(error.run_code(), error)
 }
 
 #[cfg(feature = "jit")]
@@ -120,7 +131,7 @@ fn emit(
     packages: Option<&Path>,
     language: &dartforge_elements::sdk::LanguageOptions,
     flags: dartforge_emit_native::DartFlags,
-) -> Result<dartforge_emit_native::EmittedIr, String> {
+) -> Result<dartforge_emit_native::EmittedIr, EmitError> {
     emit_generation(input, sdk, packages, language, flags, None)
 }
 
@@ -134,7 +145,7 @@ fn emit_generation(
     language: &dartforge_elements::sdk::LanguageOptions,
     flags: dartforge_emit_native::DartFlags,
     previous: Option<std::sync::Arc<String>>,
-) -> Result<dartforge_emit_native::EmittedIr, String> {
+) -> Result<dartforge_emit_native::EmittedIr, EmitError> {
     let (input, sdk, packages) = (
         input.to_path_buf(),
         sdk.map(Path::to_path_buf),
@@ -209,6 +220,117 @@ fn sdk_library(ir: &str, sdk: Option<&Path>) -> Result<Option<PathBuf>, String> 
     .map(|sdk| Some(sdk.dll))
 }
 
+/// What `run` runs.
+#[cfg(feature = "jit")]
+enum Runnable {
+    Source(PathBuf),
+    /// `--ir`: an IR emitted before.
+    Ir(PathBuf),
+}
+
+/// The arguments of `run`.
+#[cfg(feature = "jit")]
+struct RunOptions {
+    program: Runnable,
+    sdk: Option<PathBuf>,
+    packages: Option<PathBuf>,
+    timings: bool,
+    enable_asserts: Option<bool>,
+    language: dartforge_elements::sdk::LanguageOptions,
+    program_args: Vec<String>,
+}
+
+#[cfg(feature = "jit")]
+impl RunOptions {
+    fn read(args: &[std::ffi::OsString]) -> Result<RunOptions, Box<dyn Error>> {
+        crate::native::set_memory_policy("tracing")?;
+        let usage = "usage: dartforge run [--sdk <lib>] [--packages <package_config.json>] [--timings] [--enable-asserts] [--memory=tracing|arc] [-Dname=value] [--language-version x.y] [--enable-experiment=a,b] <input.dart> [--] [<main arguments>…]\n       dartforge run --ir <program.ll> [--timings] [--] [<main arguments>…]\n  --enable-asserts  runs the asserts (off by default, as in `dart run`)";
+        let mut language = dartforge_elements::sdk::LanguageOptions::default();
+        let mut input: Option<PathBuf> = None;
+        let mut ready_ir: Option<PathBuf> = None;
+        let mut sdk: Option<PathBuf> = None;
+        let mut packages: Option<PathBuf> = None;
+        let mut timings = false;
+        let mut enable_asserts: Option<bool> = None;
+        // As in `dart run`: the options before the program belong to dartforge;
+        // what comes after it belongs to `main(List<String> args)`.
+        let mut program_args: Vec<String> = Vec::new();
+        let (cli_args, explicit_args) = split_program_arguments(args);
+        let mut it = cli_args.iter();
+        while let Some(a) = it.next() {
+            if input.is_some() || ready_ir.is_some() {
+                match a.to_str() {
+                    Some("--timings") if program_args.is_empty() => timings = true,
+                    _ => program_args.push(a.to_string_lossy().into_owned()),
+                }
+                continue;
+            }
+            match a.to_str() {
+                Some("--ir") => ready_ir = Some(PathBuf::from(it.next().ok_or(usage)?)),
+                Some("--sdk") => sdk = Some(PathBuf::from(it.next().ok_or(usage)?)),
+                Some("--packages") => packages = Some(PathBuf::from(it.next().ok_or(usage)?)),
+                Some(option) if option.starts_with("--packages=") => {
+                    packages = Some(PathBuf::from(&option["--packages=".len()..]));
+                }
+                Some("--timings") => timings = true,
+                Some(option) if asserts_option(option).is_some() => {
+                    enable_asserts = asserts_option(option);
+                }
+                Some("--memory") => {
+                    let value = it
+                        .next()
+                        .and_then(|v| v.to_str())
+                        .ok_or("--memory requires tracing or arc")?;
+                    crate::native::set_memory_policy(value)?;
+                }
+                Some(option) if option.starts_with("--memory=") => {
+                    crate::native::set_memory_policy(&option["--memory=".len()..])?;
+                }
+                Some(
+                    option @ ("--language-version" | "--enable-experiment" | "--define" | "-D"),
+                ) => {
+                    let value = it.next().and_then(|v| v.to_str()).ok_or(usage)?;
+                    language.read_option(option, &mut std::iter::once(value))?;
+                }
+                Some(option)
+                    if option.starts_with("--language-version=")
+                        || option.starts_with("--enable-experiment=")
+                        || option.starts_with("--define=")
+                        || option.starts_with("-D") =>
+                {
+                    language.read_option(option, &mut std::iter::empty::<&str>())?;
+                }
+                Some("--help" | "-h") => return Err(failure::help(usage)),
+                Some(option) if option.starts_with('-') => {
+                    return Err(failure::unknown_option(option));
+                }
+                _ => input = Some(PathBuf::from(a)),
+            }
+        }
+        if ready_ir.is_some() && !language.defines.is_empty() {
+            return Err(
+            "environment declarations are already encoded in LLVM IR; compile the source with -D"
+                .into(),
+        );
+        }
+        program_args.extend(explicit_args);
+        let program = match (input, ready_ir) {
+            (Some(input), None) => Runnable::Source(input),
+            (None, Some(file)) => Runnable::Ir(file),
+            _ => return Err(usage.into()),
+        };
+        Ok(RunOptions {
+            program,
+            sdk,
+            packages,
+            timings,
+            enable_asserts,
+            language,
+            program_args,
+        })
+    }
+}
+
 /// `dartforge run [--sdk <lib>] [--packages <cfg>] [--timings] <input.dart>
 /// [<main arguments>…]` or `dartforge run --ir <program.ll> [--timings]
 /// [<arguments>…]`. What comes after the program belongs to `main(List<String>
@@ -229,90 +351,34 @@ fn sdk_library(ir: &str, sdk: Option<&Path>) -> Result<Option<PathBuf>, String> 
 /// phases of the emission and of the JIT (`docs/JIT.md`, «Medição por fase»).
 #[cfg(feature = "jit")]
 pub fn run(args: &[std::ffi::OsString]) -> Outcome {
-    crate::native::set_memory_policy("tracing")?;
-    let usage = "usage: dartforge run [--sdk <lib>] [--packages <package_config.json>] [--timings] [--enable-asserts] [--memory=tracing|arc] [-Dname=value] [--language-version x.y] [--enable-experiment=a,b] <input.dart> [--] [<main arguments>…]\n       dartforge run --ir <program.ll> [--timings] [--] [<main arguments>…]\n  --enable-asserts  runs the asserts (off by default, as in `dart run`)";
-    let mut language = dartforge_elements::sdk::LanguageOptions::default();
-    let mut input: Option<PathBuf> = None;
-    let mut ready_ir: Option<PathBuf> = None;
-    let mut sdk: Option<PathBuf> = None;
-    let mut packages: Option<PathBuf> = None;
-    let mut timings = false;
-    let mut enable_asserts: Option<bool> = None;
-    // As in `dart run`: the options before the program belong to dartforge;
-    // what comes after it belongs to `main(List<String> args)`.
-    let mut program_args: Vec<String> = Vec::new();
-    let (cli_args, explicit_args) = split_program_arguments(args);
-    let mut it = cli_args.iter();
-    while let Some(a) = it.next() {
-        if input.is_some() || ready_ir.is_some() {
-            match a.to_str() {
-                Some("--timings") if program_args.is_empty() => timings = true,
-                _ => program_args.push(a.to_string_lossy().into_owned()),
-            }
-            continue;
-        }
-        match a.to_str() {
-            Some("--ir") => ready_ir = Some(PathBuf::from(it.next().ok_or(usage)?)),
-            Some("--sdk") => sdk = Some(PathBuf::from(it.next().ok_or(usage)?)),
-            Some("--packages") => packages = Some(PathBuf::from(it.next().ok_or(usage)?)),
-            Some("--timings") => timings = true,
-            Some(option) if asserts_option(option).is_some() => {
-                enable_asserts = asserts_option(option);
-            }
-            Some("--memory") => {
-                let value = it
-                    .next()
-                    .and_then(|v| v.to_str())
-                    .ok_or("--memory requires tracing or arc")?;
-                crate::native::set_memory_policy(value)?;
-            }
-            Some(option) if option.starts_with("--memory=") => {
-                crate::native::set_memory_policy(&option["--memory=".len()..])?;
-            }
-            Some(option @ ("--language-version" | "--enable-experiment" | "--define" | "-D")) => {
-                let value = it.next().and_then(|v| v.to_str()).ok_or(usage)?;
-                language.read_option(option, &mut std::iter::once(value))?;
-            }
-            Some(option)
-                if option.starts_with("--language-version=")
-                    || option.starts_with("--enable-experiment=")
-                    || option.starts_with("--define=")
-                    || option.starts_with("-D") =>
-            {
-                language.read_option(option, &mut std::iter::empty::<&str>())?;
-            }
-            _ => input = Some(PathBuf::from(a)),
-        }
-    }
-    if ready_ir.is_some() && !language.defines.is_empty() {
-        return Err(
-            "environment declarations are already encoded in LLVM IR; compile the source with -D"
-                .into(),
-        );
-    }
-    let flags = jit_flags(enable_asserts);
-    program_args.extend(explicit_args);
-    if let Some(input) = &input {
-        publish_package_config(input, packages.as_deref())?;
-    }
+    let RunOptions {
+        program,
+        sdk,
+        packages,
+        timings,
+        enable_asserts,
+        language,
+        program_args,
+    } = RunOptions::read(args).map_err(failure::usage)?;
     dartforge_jit::set_arguments(program_args);
-    if let Some(input) = &input {
-        dartforge_jit::set_script(input);
-    }
     let prepare_started = timings.then(std::time::Instant::now);
-    let (ir, emission) = match (input, ready_ir) {
-        (Some(input), None) => {
+    let (ir, emission) = match program {
+        Runnable::Source(input) => {
             let ir = emit(
                 &input,
                 sdk.as_deref(),
                 packages.as_deref(),
                 &language,
-                flags,
-            )?;
+                jit_flags(enable_asserts),
+            )
+            .map_err(not_run)?;
+            // After the emission, which says what is wrong with the packages.
+            publish_package_config(&input, packages.as_deref())?;
+            dartforge_jit::set_script(&input);
             let times = ir.times;
             (ir.text, Some(times))
         }
-        (None, Some(file)) => {
+        Runnable::Ir(file) => {
             let ir = std::fs::read_to_string(&file)
                 .map_err(|e| format!("could not read {}: {e}", file.display()))?;
             if let (Some(asked), Some(recorded)) =
@@ -328,7 +394,6 @@ pub fn run(args: &[std::ffi::OsString]) -> Outcome {
             }
             (ir, None)
         }
-        _ => return Err(usage.into()),
     };
     let prepare_ir = prepare_started.map(|started| started.elapsed());
     let sdk_started = timings.then(std::time::Instant::now);
@@ -441,6 +506,121 @@ impl Drop for GenerationsDir {
     }
 }
 
+/// The arguments of `reload` before those of the program.
+#[cfg(feature = "jit")]
+struct ReloadOptions {
+    input: PathBuf,
+    sdk: Option<PathBuf>,
+    packages: Option<PathBuf>,
+    interval_ms: u64,
+    once: bool,
+    timings: bool,
+    restart: bool,
+    child: bool,
+    supervisor: Option<u16>,
+    language: dartforge_elements::sdk::LanguageOptions,
+    flags: dartforge_emit_native::DartFlags,
+}
+
+#[cfg(feature = "jit")]
+impl ReloadOptions {
+    fn read(args: &[std::ffi::OsString]) -> Result<ReloadOptions, Box<dyn Error>> {
+        crate::native::set_memory_policy("tracing")?;
+        let usage = "usage: dartforge reload <input.dart> [--sdk <lib>] [--packages <package_config.json>] [--interval <ms>] [--once] [--timings] [--restart] [--enable-asserts] [--memory=tracing|arc] [-Dname=value] [--language-version x.y] [--enable-experiment=a,b] [-- <main arguments>…]\n  --enable-asserts  runs the asserts (off by default, as in `dart run`)";
+        let mut input: Option<PathBuf> = None;
+        let mut sdk: Option<PathBuf> = None;
+        let mut packages: Option<PathBuf> = None;
+        let mut interval_ms = 300u64;
+        let mut once = false;
+        let mut timings = false;
+        let mut restart = false;
+        let mut enable_asserts: Option<bool> = None;
+        let mut child = false;
+        let mut supervisor: Option<u16> = None;
+        let mut language = dartforge_elements::sdk::LanguageOptions::default();
+        let (cli_args, _) = split_program_arguments(args);
+        let mut it = cli_args.iter();
+        while let Some(a) = it.next() {
+            match a.to_str() {
+                Some("--sdk") => sdk = Some(PathBuf::from(it.next().ok_or(usage)?)),
+                Some("--packages") => packages = Some(PathBuf::from(it.next().ok_or(usage)?)),
+                Some(option) if option.starts_with("--packages=") => {
+                    packages = Some(PathBuf::from(&option["--packages=".len()..]));
+                }
+                Some("--interval") => {
+                    interval_ms = it
+                        .next()
+                        .and_then(|v| v.to_str())
+                        .and_then(|v| v.parse().ok())
+                        .filter(|v| (10..=10_000).contains(v))
+                        .ok_or("--interval requires milliseconds between 10 and 10000")?;
+                }
+                Some("--once") => once = true,
+                Some("--timings") => timings = true,
+                Some(option) if asserts_option(option).is_some() => {
+                    enable_asserts = asserts_option(option);
+                }
+                Some("--memory") => {
+                    let value = it
+                        .next()
+                        .and_then(|v| v.to_str())
+                        .ok_or("--memory requires tracing or arc")?;
+                    crate::native::set_memory_policy(value)?;
+                }
+                Some(option) if option.starts_with("--memory=") => {
+                    crate::native::set_memory_policy(&option["--memory=".len()..])?;
+                }
+                Some("--restart") => restart = true,
+                // The old form of stateful hot reload, which is now the default.
+                Some("--preserve-state") => {}
+                Some("--child") => child = true,
+                Some("--supervisor") => {
+                    supervisor = Some(
+                        it.next()
+                            .and_then(|v| v.to_str())
+                            .and_then(|v| v.parse().ok())
+                            .ok_or(usage)?,
+                    );
+                }
+                Some(
+                    option @ ("--language-version" | "--enable-experiment" | "--define" | "-D"),
+                ) => {
+                    let value = it.next().and_then(|v| v.to_str()).ok_or(usage)?;
+                    language.read_option(option, &mut std::iter::once(value))?;
+                }
+                Some(option)
+                    if option.starts_with("--language-version=")
+                        || option.starts_with("--enable-experiment=")
+                        || option.starts_with("--define=")
+                        || option.starts_with("-D") =>
+                {
+                    language.read_option(option, &mut std::iter::empty::<&str>())?;
+                }
+                Some("--help" | "-h") => return Err(failure::help(usage)),
+                Some(option) if option.starts_with('-') => {
+                    return Err(failure::unknown_option(option));
+                }
+                _ if input.is_none() => input = Some(PathBuf::from(a)),
+                _ => return Err(usage.into()),
+            }
+        }
+        let input = input.ok_or(usage)?;
+        Ok(ReloadOptions {
+            input,
+            sdk,
+            packages,
+            interval_ms,
+            once,
+            timings,
+            restart,
+            child,
+            supervisor,
+            language,
+            flags: jit_flags(enable_asserts),
+        })
+    }
+}
+
 /// `dartforge reload <input.dart> [--sdk] [--packages] [--interval <ms>] [--once] [--timings] [--restart]`
 ///
 /// **Stateful hot reload (default).** The program runs on its own thread of
@@ -463,79 +643,20 @@ impl Drop for GenerationsDir {
 /// generation in its own process (`dartforge run --ir`).
 #[cfg(feature = "jit")]
 pub fn reload(args: &[std::ffi::OsString]) -> Outcome {
-    crate::native::set_memory_policy("tracing")?;
-    let usage = "usage: dartforge reload <input.dart> [--sdk <lib>] [--packages <package_config.json>] [--interval <ms>] [--once] [--timings] [--restart] [--enable-asserts] [--memory=tracing|arc] [-Dname=value] [--language-version x.y] [--enable-experiment=a,b] [-- <main arguments>…]\n  --enable-asserts  runs the asserts (off by default, as in `dart run`)";
-    let mut input: Option<PathBuf> = None;
-    let mut sdk: Option<PathBuf> = None;
-    let mut packages: Option<PathBuf> = None;
-    let mut interval_ms = 300u64;
-    let mut once = false;
-    let mut timings = false;
-    let mut restart = false;
-    let mut enable_asserts: Option<bool> = None;
-    let mut child = false;
-    let mut supervisor: Option<u16> = None;
-    let mut language = dartforge_elements::sdk::LanguageOptions::default();
+    let ReloadOptions {
+        input,
+        sdk,
+        packages,
+        interval_ms,
+        once,
+        timings,
+        restart,
+        child,
+        supervisor,
+        language,
+        flags,
+    } = ReloadOptions::read(args).map_err(failure::usage)?;
     let (cli_args, program_args) = split_program_arguments(args);
-    let mut it = cli_args.iter();
-    while let Some(a) = it.next() {
-        match a.to_str() {
-            Some("--sdk") => sdk = Some(PathBuf::from(it.next().ok_or(usage)?)),
-            Some("--packages") => packages = Some(PathBuf::from(it.next().ok_or(usage)?)),
-            Some("--interval") => {
-                interval_ms = it
-                    .next()
-                    .and_then(|v| v.to_str())
-                    .and_then(|v| v.parse().ok())
-                    .filter(|v| (10..=10_000).contains(v))
-                    .ok_or("--interval requires milliseconds between 10 and 10000")?;
-            }
-            Some("--once") => once = true,
-            Some("--timings") => timings = true,
-            Some(option) if asserts_option(option).is_some() => {
-                enable_asserts = asserts_option(option);
-            }
-            Some("--memory") => {
-                let value = it
-                    .next()
-                    .and_then(|v| v.to_str())
-                    .ok_or("--memory requires tracing or arc")?;
-                crate::native::set_memory_policy(value)?;
-            }
-            Some(option) if option.starts_with("--memory=") => {
-                crate::native::set_memory_policy(&option["--memory=".len()..])?;
-            }
-            Some("--restart") => restart = true,
-            // The old form of stateful hot reload, which is now the default.
-            Some("--preserve-state") => {}
-            Some("--child") => child = true,
-            Some("--supervisor") => {
-                supervisor = Some(
-                    it.next()
-                        .and_then(|v| v.to_str())
-                        .and_then(|v| v.parse().ok())
-                        .ok_or(usage)?,
-                );
-            }
-            Some(option @ ("--language-version" | "--enable-experiment" | "--define" | "-D")) => {
-                let value = it.next().and_then(|v| v.to_str()).ok_or(usage)?;
-                language.read_option(option, &mut std::iter::once(value))?;
-            }
-            Some(option)
-                if option.starts_with("--language-version=")
-                    || option.starts_with("--enable-experiment=")
-                    || option.starts_with("--define=")
-                    || option.starts_with("-D") =>
-            {
-                language.read_option(option, &mut std::iter::empty::<&str>())?;
-            }
-            _ if input.is_none() => input = Some(PathBuf::from(a)),
-            _ => return Err(usage.into()),
-        }
-    }
-    let input = input.ok_or(usage)?;
-    let flags = jit_flags(enable_asserts);
-    publish_package_config(&input, packages.as_deref())?;
     dartforge_jit::set_script(&input);
     dartforge_jit::set_arguments(program_args.clone());
     if !restart {
@@ -564,6 +685,8 @@ pub fn reload(args: &[std::ffi::OsString]) -> Outcome {
     std::fs::create_dir_all(&temp.0)?;
 
     let mut generation = 0u32;
+    // Why the last edit did not compile, for `--once`.
+    let mut refused: Option<EmitError> = None;
     let mut child: Option<std::process::Child> = None;
     let mut end_reported = false;
     let mut sources = Sources::default();
@@ -584,6 +707,7 @@ pub fn reload(args: &[std::ffi::OsString]) -> Outcome {
                     } else {
                         eprintln!("[reload] generation {generation} carries on as it was");
                     }
+                    refused = Some(error);
                 }
                 Ok(ir) => {
                     let emission = start.elapsed();
@@ -655,8 +779,12 @@ pub fn reload(args: &[std::ffi::OsString]) -> Outcome {
                     return Ok(());
                 }
             }
-        } else if once && generation == 0 {
-            return Err("the first compilation failed".into());
+        } else if once && let Some(error) = &refused {
+            // The text of the error is above.
+            return Err(failure::with_code(
+                error.run_code(),
+                "the first compilation failed",
+            ));
         }
         std::thread::sleep(std::time::Duration::from_millis(interval_ms));
     }
@@ -770,12 +898,14 @@ fn live_reload(
         if sources.changed(root, packages) {
             match emit(input, sdk, packages, language, flags) {
                 Ok(ir) => {
+                    // After the emission, which says what is wrong with the packages.
+                    publish_package_config(input, packages)?;
                     let sdk_dll = sdk_library(&ir.text, sdk)?;
                     let session =
                         dartforge_jit::JitSession::new_for_ir_with(&ir.text, sdk_dll.as_deref())?;
                     break (session, ir);
                 }
-                Err(error) if once => return Err(error.into()),
+                Err(error) if once => return Err(not_run(error)),
                 Err(error) => {
                     eprintln!("[reload] compilation error:\n{error}");
                     eprintln!("[reload] no generation running; waiting for the next edit");

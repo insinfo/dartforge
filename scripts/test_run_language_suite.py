@@ -31,9 +31,15 @@ class ClassificationTests(unittest.TestCase):
             self.assertIsNone(suite.matches("native", "a", r, {"a": result(254)}, {}))
 
     def test_mutual_refusal_is_separate_from_execution(self):
-        r = suite.compile_failure(1, "", "unsupported syntax")
-        for tool in ("native", "jsprod", "dart2js"):
-            self.assertEqual(suite.matches(tool, "a", r, {"a": result(254)}, {}), "rejected")
+        refused, unsupported = (suite.compile_failure(code, "", "error: a") for code in (254, 1))
+        vm = {"a": result(254, "")}
+        for tool in ("native", "wasm"):
+            self.assertEqual(suite.matches(tool, "a", refused, vm, {}), "rejected")
+            self.assertIsNone(suite.matches(tool, "a", unsupported, vm, {"a": unsupported}))
+        for tool in ("jsprod", "dart2js"):
+            self.assertEqual(suite.matches(tool, "a", unsupported, vm, {}), "rejected")
+        self.assertEqual(suite.matches("jit", "a", result(254, "", "error: a"), vm, {}), "vm")
+        self.assertIsNone(suite.matches("jit", "a", result(1, "", "error: a"), vm, {}))
 
     def test_production_reference_only_accepts_success(self):
         ref = {"a": result(out="VM type\n")}
