@@ -656,6 +656,38 @@ mod tests {
             function("dart_main$inner$d1271341e").stack_trace_name(),
             "main.inner"
         );
+        for (symbol, name) in [
+            (
+                "df.a$2edart.C.new$clo0$e331902f6",
+                "new C.<anonymous closure>",
+            ),
+            (
+                "df.a$2edart.C.new$3anamed$clo1$e331902f6$ent",
+                "new C.named.<anonymous closure>",
+            ),
+            ("df.a$2edart.C.new$3anamed", "new C.named"),
+            (
+                "df.a$2edart.C.$2b$clo0$e331902f6",
+                "C.+.<anonymous closure>",
+            ),
+            (
+                "df.a$2edart.C.$25$clo0$e331902f6",
+                "C.%.<anonymous closure>",
+            ),
+            ("df.a$2edart.C.$5b$5d$3d", "C.[]="),
+            ("df.a$2edart.C.s$3d$inner$1$e0000ffff", "C.s=.inner"),
+            (
+                "df.a$2edart..a$24b$clo0$e331902f6",
+                "a$b.<anonymous closure>",
+            ),
+            ("df.a$2edart..newest", "newest"),
+            ("df.a$2edart.C.run$inner$25", "C.run.inner"),
+            ("df.a$2edart..f$inner$24", "f.inner"),
+            ("df.a$2edart..a$24", "a$"),
+            ("df.a$2edart.C.newest", "C.newest"),
+        ] {
+            assert_eq!(function(symbol).stack_trace_name(), name);
+        }
     }
 
     #[test]

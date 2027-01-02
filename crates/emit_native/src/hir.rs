@@ -914,60 +914,84 @@ pub struct FunctionDebugInfo {
 }
 
 impl Function {
-    /// The name of the function in the stack trace in the VM's format (the
-    /// `QualifiedUserVisibleName`): the Dart qualified one, taken from the stable
-    /// symbol `df.<library>.<class>.<member>`, with the parts that the
-    /// lowering adds replaced as the VM writes them: `$clo<k>` becomes
-    /// `.<anonymous closure>`, `$<name>` of a local function becomes `.<name>`, and the
-    /// fingerprints and the body suffixes (`$e…`, `$d…`, `$q…`, `$async`,
-    /// `$ent`, `$new`, the repetition `$<k>`) are dropped.
+    /// The name of the function in the stack trace: [`function_name`].
     pub fn stack_trace_name(&self) -> String {
-        if let Some(name) = self
-            .debug_info
-            .as_ref()
-            .and_then(|info| info.user_name.as_ref())
-        {
-            return name.clone();
-        }
-        let base = match self.symbol.strip_prefix("dart_main") {
-            Some(rest) => format!("main{rest}"),
-            None => self
-                .symbol
-                .strip_prefix("df.")
-                .and_then(|rest| rest.split_once('.'))
-                .map(|(_, name)| name.trim_start_matches('.').to_string())
-                .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| self.name.clone()),
-        };
-        let printing = |s: &str, p: char| {
-            s.len() == 9 && s.starts_with(p) && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
-        };
-        let mut parts = base.split('$');
-        let mut name = parts.next().unwrap_or_default().to_string();
-        for p in parts {
-            if p.is_empty()
-                || p == "async"
-                || p == "ent"
-                || p == "new"
-                || printing(p, 'e')
-                || printing(p, 'd')
-                || printing(p, 'q')
-                || p.bytes().all(|b| b.is_ascii_digit())
-            {
-                continue;
-            }
-            if let Some(k) = p.strip_prefix("clo")
-                && !k.is_empty()
-                && k.bytes().all(|b| b.is_ascii_digit())
-            {
-                name.push_str(".<anonymous closure>");
-                continue;
-            }
-            name.push('.');
-            name.push_str(p);
-        }
-        name
+        (self.debug_info.as_ref())
+            .and_then(|info| info.user_name.clone())
+            .unwrap_or_else(|| function_name(&self.symbol, &self.name))
     }
+}
+
+/// The name of the function `symbol` in the VM's format (the `QualifiedUserVisibleName`):
+/// the Dart qualified one, taken from the stable symbol `df.<library>.<class>.<member>`, with
+/// the parts that the lowering adds replaced as the VM writes them: `$clo<k>` becomes
+/// `.<anonymous closure>`, `$<name>` of a local function becomes `.<name>`, the constructor
+/// `C.new:<name>` becomes `new C.<name>`, a character that no symbol has (`$2b`) is itself
+/// again, and the fingerprints and the body suffixes (`$e…`, `$d…`, `$q…`, `$async`, `$ent`,
+/// `$new`, the repetition `$<k>`) are dropped. `name`: that of a symbol in another form.
+pub fn function_name(symbol: &str, name: &str) -> String {
+    let base = match symbol.strip_prefix("dart_main") {
+        Some(rest) => format!("main{rest}"),
+        None => symbol
+            .strip_prefix("df.")
+            .and_then(|rest| rest.split_once('.'))
+            .map(|(_, name)| name.trim_start_matches('.').to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| name.to_string()),
+    };
+    let printing = |s: &str, p: char| {
+        s.len() == 9 && s.starts_with(p) && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
+    };
+    // `context::escape_str`: two digits, of a sign of the name of a member. A local function
+    // has none, and `$25` after its name is its repetition.
+    let escaped = |p: &str| {
+        let digits = p
+            .get(..2)
+            .filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))?;
+        let sign = char::from(u8::from_str_radix(digits, 16).ok()?);
+        "$%&*+-/:<=>[]^|~"
+            .contains(sign)
+            .then(|| (sign, p[2..].to_string()))
+    };
+    let mut parts = base.split('$');
+    let mut name = parts.next().unwrap_or_default().to_string();
+    let mut local = false;
+    for p in parts {
+        if !local && let Some((sign, rest)) = escaped(p) {
+            name.push(sign);
+            name.push_str(&rest);
+            continue;
+        }
+        if p.is_empty()
+            || p == "async"
+            || p == "ent"
+            || p == "new"
+            || printing(p, 'e')
+            || printing(p, 'd')
+            || printing(p, 'q')
+            || p.bytes().all(|b| b.is_ascii_digit())
+        {
+            continue;
+        }
+        if let Some(k) = p.strip_prefix("clo")
+            && !k.is_empty()
+            && k.bytes().all(|b| b.is_ascii_digit())
+        {
+            local = true;
+            name.push_str(".<anonymous closure>");
+            continue;
+        }
+        local = true;
+        name.push('.');
+        name.push_str(p);
+    }
+    if let Some((class, member)) = name.split_once('.')
+        && let Some(rest) = member.strip_prefix("new")
+        && (rest.is_empty() || rest.starts_with(['.', ':']))
+    {
+        return format!("new {class}{}", rest.replacen(':', ".", 1));
+    }
+    name
 }
 
 /// A function copied by HIR inlining.
@@ -1183,6 +1207,30 @@ pub struct RtiClass {
     pub cites: Vec<i64>,
 }
 
+/// Where a closure comes from: see [`Module::closure_places`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosurePlace {
+    /// The URI of the library of the function.
+    pub library: String,
+    /// The name of the function, as the VM writes it ([`function_name`]); empty for the
+    /// function of a method, whose closure has a text of its own.
+    pub name: String,
+    /// The names of the variables that the closure holds, in the order of its context.
+    pub variables: Vec<String>,
+}
+
+impl ClosurePlace {
+    /// What `dartforge_register_closure_place` reads: one in each line.
+    pub fn text(&self) -> String {
+        let mut text = format!("{}\n{}", self.library, self.name);
+        for variable in &self.variables {
+            text.push('\n');
+            text.push_str(variable);
+        }
+        text
+    }
+}
+
 /// Complete HIR module representing a compilable Dart program.
 #[derive(Debug, Default, Clone)]
 pub struct Module {
@@ -1393,6 +1441,10 @@ pub struct Module {
     /// closure says `from Function 'name':[ static].` (the VM's
     /// `Closure::ToCString`), registered at startup.
     pub tearoff_names: std::collections::BTreeMap<String, (String, bool)>,
+    /// Where the closures of each entry come from, which the refusal of a message tells
+    /// (`runtime/src/message_path.rs`); only in a program that imports `dart:isolate`
+    /// (`Context::sends_messages`), and registered at startup.
+    pub closure_places: std::collections::BTreeMap<String, ClosurePlace>,
     /// The entries of the instantiation closures (`f<int>` of a value of
     /// generic function type) the module defines, registered at startup so the
     /// runtime's `==`, `hashCode` and `toString` see through them.

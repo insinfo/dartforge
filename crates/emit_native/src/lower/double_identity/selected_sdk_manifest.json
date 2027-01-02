@@ -1096,7 +1096,7 @@
     {
       "library": "dart:isolate",
       "role": 3,
-      "source_blake3": "92be54eaf8964f1b4224d8b423fd5f2332fa04b77b33f74ab0312fbd60368377"
+      "source_blake3": "c2a95647da89d9a309fb2198dc2f673fbcc6863e8dc0523bd5f94b30d8711562"
     },
     {
       "library": "dart:math",

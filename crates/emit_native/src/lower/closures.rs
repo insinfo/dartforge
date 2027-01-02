@@ -891,6 +891,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         self.absorb(b);
         self.absorb(e);
+        if self.ctx.sends_messages {
+            self.note_closure_place(
+                &symbol,
+                &symbol_ent,
+                &captures,
+                with_this.then_some(this_at),
+            );
+        }
 
         // --- creation --------------------------------------------------------
         let mut values = Vec::with_capacity(base + captures.len() + 2);
@@ -1027,6 +1035,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         b.close_stack_trace();
         self.inline_policies.extend(b.inline_policies);
         self.tearoff_names.extend(b.tearoff_names);
+        self.closure_places.extend(b.closure_places);
         self.instantiation_entries.extend(b.instantiation_entries);
         self.errors.extend(b.errors);
         self.extra_globals.extend(b.extra_globals);
@@ -1990,6 +1999,74 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         };
         self.tearoff_names
             .insert(symbol.to_string(), (name, is_static));
+        if self.ctx.sends_messages && !is_static {
+            let library = self.ctx.program.functions[fid].library;
+            self.add_closure_place(symbol, library, String::new(), Vec::new());
+        }
+    }
+
+    /// Records where the closures of the entry `symbol` come from
+    /// (`Module::closure_places`).
+    pub(super) fn add_closure_place(
+        &mut self,
+        symbol: &str,
+        library: dartforge_elements::model::LibraryId,
+        name: String,
+        variables: Vec<String>,
+    ) {
+        let uri = &self.ctx.program.library(library).uri;
+        let place = crate::hir::ClosurePlace {
+            library: uri.replace(' ', "%20"),
+            name,
+            variables,
+        };
+        self.closure_places.insert(symbol.to_string(), place);
+    }
+
+    /// [`Self::add_closure_place`] of a closure of the program with the body `symbol`, which
+    /// holds `captures` and, at a position among them, the receiver. Not of one that can only
+    /// hold what every message carries.
+    fn note_closure_place(
+        &mut self,
+        symbol: &str,
+        entry: &str,
+        captures: &[(SymbolId, super::locals::Local)],
+        receiver: Option<usize>,
+    ) {
+        if receiver.is_none()
+            && captures
+                .iter()
+                .all(|(_, l)| self.always_sent(l.static_type))
+        {
+            return;
+        }
+        let mut variables: Vec<String> = (captures.iter())
+            .map(|(name, _)| self.ctx.symbol_name(*name).to_string())
+            .collect();
+        if let Some(at) = receiver {
+            let parameter = self.this_extension.is_some() || self.this_ext_type.is_some();
+            variables.insert(at, if parameter { "#this" } else { "this" }.to_string());
+        }
+        let library = self.ctx.program.unit(self.unit_id).library;
+        let name = crate::hir::function_name(symbol, "");
+        self.add_closure_place(entry, library, name, variables);
+    }
+
+    /// A value of the static type `t` is a number, a string or a `bool`, or null.
+    fn always_sent(&self, t: Option<TypeId>) -> bool {
+        use dartforge_types::table::Type as T;
+        let core = self.ctx.core;
+        t.is_some_and(|t| match self.ctx.table.get(self.ctx.erase(t)) {
+            T::Interface { class, .. } => [
+                core.int_class,
+                core.double_class,
+                core.num_class,
+                core.bool_class,
+                core.string_class,
+            ]
+            .contains(&Some(*class)),
+            _ => false,
+        })
     }
 
     /// The function `recv.m`, where `fid` is the `m` of the static type: that of the member

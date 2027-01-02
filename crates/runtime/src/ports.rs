@@ -217,11 +217,13 @@ enum WeakEdge {
 
 /// Why a message cannot be sent.
 pub struct IllegalMessage {
+    /// The object that does not go.
+    pub object: i64,
     /// What `SendPort.send` and the other copies say.
     pub text: String,
-    /// The object and what `Isolate.exit` says of it: it only checks the message, and the
-    /// VM has another text there.
-    pub at_exit: Option<(i64, String)>,
+    /// What `Isolate.exit` says of the object: it only checks the message, and the VM has
+    /// another text there.
+    pub at_exit: Option<String>,
 }
 
 /// Where the objects of a message go.
@@ -274,8 +276,9 @@ fn refusal(h: i64) -> IllegalMessage {
         let n = n.borrow();
         let u = &n[&class];
         IllegalMessage {
-            text: u.text.clone(),
-            at_exit: Some((h, u.at_exit.clone())),
+            object: h,
+            text: format!("Illegal argument in isolate message: {}", u.text),
+            at_exit: Some(u.at_exit.clone()),
         }
     })
 }
@@ -728,8 +731,10 @@ impl Reached {
         {
             let first = heap.object(h).and_then(|o| o.first()).map_or(0, |f| f.0);
             if first == 0 {
+                // With a space more, as in the VM.
                 return Err(IllegalMessage {
-                    text: "(TransferableTypedData has been transferred already)\n".to_string(),
+                    object: h,
+                    text: "Illegal argument in isolate message : (TransferableTypedData has been transferred already)\n".to_string(),
                     at_exit: None,
                 });
             }
@@ -811,7 +816,7 @@ enum Hashes {
 
 /// Registers a class that no message carries or whose instances a message treats in another
 /// way, from its line of the RTI table (`emit_native/src/lower/unsendable.rs`). The
-/// description is the VM's without the private library suffix and without the retaining path.
+/// description is the VM's without the private library suffix.
 fn register_unsendable_class(class: i64, line: &str) {
     let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
     let outside = match kind {
@@ -1011,7 +1016,6 @@ pub(crate) fn type_leaves_the_group(class: i64) -> bool {
 
 /// Throws the error of a message from `root` that leaves the isolate group and reaches what
 /// does not, as `MessageSerializer::Trace` (`runtime/vm/message_snapshot.cc`), in its order.
-/// The VM writes the way to the object after `via`.
 fn refused_outside_the_group(root: i64) -> bool {
     use crate::layout::cid;
     enum Step {
@@ -1069,11 +1073,17 @@ fn refused_outside_the_group(root: i64) -> bool {
         }
         None
     });
-    let Some((refused, text)) = found else {
+    let Some((refused, mut text)) = found else {
         return false;
     };
     let object = match refused {
-        Step::Object(h) => h,
+        Step::Object(h) => {
+            if text.ends_with("via ") {
+                text.push_str(&way_to_refused(root, h, true));
+            }
+            h
+        }
+        // The VM has a line for the type arguments, with their hash.
         Step::Arguments(t) => dartforge_rti_object_type(t),
     };
     throw_argument_error_value(object, &text);
@@ -1125,13 +1135,26 @@ impl Reached {
     }
 }
 
+/// [`graph_of`]; the refusal tells the way to the object ([`way_to`]), which is only looked
+/// for then.
+fn copy_to_graph(root: i64, carry: Carry) -> Result<Graph, IllegalMessage> {
+    graph_of(root, carry).map_err(|mut refused| {
+        let way = way_to_refused(root, refused.object, false);
+        refused.text.push_str(&way);
+        if let Some(text) = &mut refused.at_exit {
+            text.insert_str(0, &way);
+        }
+        refused
+    })
+}
+
 /// Copies the value `root` (a value in a `Ref` position) into a graph.
 ///
 /// The objects go level by level, as in the VM (`object_graph_copy.cc`): a program sees
 /// the order in the object that a refusal names and in the `hashCode` calls of
 /// [`redo_copied_indices`], which follows the nodes. What a closure holds has a level of its own
 /// ([`Held`]).
-fn copy_to_graph(root: i64, carry: Carry) -> Result<Graph, IllegalMessage> {
+fn graph_of(root: i64, carry: Carry) -> Result<Graph, IllegalMessage> {
     let mut reached = Reached {
         carry,
         map: crate::hash::HashMap::default(),

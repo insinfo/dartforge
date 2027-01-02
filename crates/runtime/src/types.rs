@@ -2222,8 +2222,8 @@ pub(crate) fn copied_list_type(origin: i64, concrete_class: Option<i64>) -> Opti
 /// `R<id> <recipe>` (a supertype rule), `F<shape> <id>` (the class of
 /// a runtime shape) and `V<id> <digits>` (the variance of each parameter,
 /// `Universe::variances`), `B<id> <uri> <name>` (the declaration, for
-/// `dart:mirrors`) and `U<id> <kind> …` (not sendable in a message) —, read in
-/// order. A large table comes compressed,
+/// `dart:mirrors`), `U<id> <kind> …` (not sendable in a message) and `N<id> <name> …`
+/// (the names of the fields) —, read in order. A large table comes compressed,
 /// to [`dartforge_rti_init_table_compressed`].
 ///
 /// # Safety
@@ -2275,6 +2275,7 @@ fn register_rti_table(bytes: &[u8]) {
                         u.previous.insert(id, rules);
                         u.variances.remove(&id);
                         NOT_SENDABLE.with(|n| n.borrow_mut().remove(&id));
+                        FIELD_NAMES.with(|n| n.borrow_mut().remove(&id));
                     }
                     u.forget_memos();
                 });
@@ -2295,6 +2296,10 @@ fn register_rti_table(bytes: &[u8]) {
             }),
             // A class whose instances no message carries (`ports.rs`).
             "U" => register_unsendable_class(id, b),
+            // The names of the fields of its objects (`message_path.rs`).
+            "N" => FIELD_NAMES.with(|n| {
+                n.borrow_mut().insert(id, b.to_string());
+            }),
             // The library and the declared name of the class (`dart:mirrors`).
             "B" => {
                 let (uri, name) = b.split_once(' ').unwrap_or((b, ""));

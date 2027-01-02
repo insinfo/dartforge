@@ -152,6 +152,40 @@ pub(super) fn line(ctx: &Context, c: ClassId) -> Option<String> {
     Some(format!("U{id} M {uri} {name}\n"))
 }
 
+/// The `N` line of class `c`: the names of its fields, in the order of the object, for the
+/// way to an object that a message refuses (`runtime/src/message_path.rs`). `-`: a field of
+/// the compiler, one that only holds numbers, text or a `bool`, and those of a hash table,
+/// which the VM does not declare. `None` when there is no other.
+pub(super) fn field_names(ctx: &Context, c: ClassId) -> Option<String> {
+    use dartforge_types::table::Type;
+    let id = ctx.class_id_of(c)?;
+    let core = ctx.core;
+    let plain = [
+        core.int_class,
+        core.double_class,
+        core.num_class,
+        core.bool_class,
+        core.string_class,
+    ];
+    let mut names = vec!["-"; super::enums::layout_base(ctx, c)];
+    for v in super::members::layout(ctx, c) {
+        let var = &ctx.program.variables[v.0 as usize];
+        let of_a_table = ctx.program.library(var.library).uri == "dart:_compact_hash"
+            && (var.class)
+                .is_some_and(|k| ctx.symbol_name(ctx.program.class(k).name) == "_HashVMBase");
+        let type_ = ctx.erase(super::members::variable_type(ctx, v));
+        let named = !of_a_table
+            && !matches!(ctx.table.get(type_), Type::Interface { class, .. } if plain.contains(&Some(*class)));
+        names.push(if named {
+            ctx.symbol_name(var.name)
+        } else {
+            "-"
+        });
+    }
+    let used = names.iter().rposition(|n| *n != "-")?;
+    Some(format!("N{id} {}\n", names[..=used].join(" ")))
+}
+
 /// The `hashCode` of class `c`, or one on the way to it, is declared by the program.
 fn has_hash_code_of_the_program(ctx: &Context, c: ClassId) -> bool {
     ctx.interner.lookup("hashCode").is_some_and(|name| {

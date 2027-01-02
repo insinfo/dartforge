@@ -85,6 +85,8 @@ const FRAGMENTS: &[&str] = &[
     "native_pump",
     // Ports and the isolate's message queue.
     "ports",
+    // The way to the object that a message refuses.
+    "message_path",
     // Isolates (`Isolate.spawn`, the control port).
     "isolates",
     // dart:ffi (dynamic libraries, native memory, call trampolines).

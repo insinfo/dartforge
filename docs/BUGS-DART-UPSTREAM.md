@@ -4325,6 +4325,70 @@ void main() {
 - **Notes:** `_MultiplexingFileSystemWatcher._startWatching` (`sdk/lib/_internal/vm/bin/file_patch.dart`) starts the inotify watcher before it watches the path. When `_watchPath` throws, no `_WatchedPath` was created, so nobody calls `_stopWatcher` and its subscription keeps the isolate alive. Watching a path that exists and cancelling ends the program, because that stops the watcher. macOS accepts a path that does not exist.
 - *Origem:* 01/01/2027, `corpus/native/34` com a biblioteca do 3.14.5, no Linux.
 
+### UP245
+
+**VM: the way to an object that a message refuses names a wrong field (fixed in 3.14.5)**
+
+```dart
+import 'dart:isolate';
+
+class Box<T> {
+  Box(this.held);
+  final T held;
+}
+
+class Two {
+  Two(this.first);
+  final Object first;
+}
+
+class More extends Two {
+  More(super.first, this.second);
+  final Object second;
+}
+
+void main() {
+  final port = RawReceivePort()..close();
+  final closed = RawReceivePort()..close();
+  for (final message in [Box<Object>(closed), More(closed, 1)]) {
+    try {
+      port.sendPort.send(message);
+    } catch (e) {
+      print(e);
+    }
+  }
+}
+```
+
+- **Expected:** `<- held in Instance of 'Box<Object>'` and `<- first in Instance of 'More'`.
+- **Actual:** 3.6.2 prints `<- Instance of 'Box<Object>'` and `<- second in Instance of 'More'`; 3.14.5 prints what is expected.
+- **Notes:** the names of the fields are looked up without those of the superclass and without the position of the type arguments (`runtime/vm/object_graph_copy.cc`, `CollectPath`).
+- *Origem:* leitura da N272, 02/01/2027. O nosso executável imprime o esperado.
+
+### UP246
+
+**VM: the way in the error of `Isolate.ping` and `addOnExitListener` shows `null` in the place of a list**
+
+```dart
+import 'dart:isolate';
+
+class K {}
+
+void main() {
+  final port = RawReceivePort()..close();
+  try {
+    Isolate.current.ping(port.sendPort, response: [K()]);
+  } catch (e) {
+    print(e);
+  }
+}
+```
+
+- **Expected:** `<- _List len:1 (from dart:core)` as the first line of the way, the array of the list that holds the object.
+- **Actual:** `<- null (from dart:core)`, in 3.6.2 and in 3.14.5. When the object is in a map or a set, 3.6.2 writes no way at all.
+- **Notes:** for a message that leaves the isolate group the walk also takes the canonical objects, and with them `null`, which is the separator of its own list of work (`RetainingPath::FindPath`, `runtime/vm/object_graph_copy.cc`).
+- *Origem:* leitura da N272, 02/01/2027. O nosso executável escreve a linha da lista.
+
 ## Já relatados por outros
 
 - **dart2js 3.6.2:** `List.unmodifiable(...)` inlinado num método `async` gera uma

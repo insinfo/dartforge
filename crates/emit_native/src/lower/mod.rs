@@ -776,6 +776,8 @@ pub(crate) fn join_arc_facts(dest: &mut Module, origin: &mut Module) {
     // lowered in parts (the SDK libraries, a large program) registered none.
     dest.tearoff_names
         .extend(std::mem::take(&mut origin.tearoff_names));
+    dest.closure_places
+        .extend(std::mem::take(&mut origin.closure_places));
     dest.instantiation_entries
         .extend(std::mem::take(&mut origin.instantiation_entries));
 }

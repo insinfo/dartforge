@@ -152,6 +152,8 @@ const NOT_ABOUT_OBJECTS: &[&str] = &[
     "layout.rs flags::REFS",
     "natives_developer.rs static EXTENSIONS",
     "natives_lists.rs static HELPERS",
+    "message_path.rs static FIELD_NAMES",
+    "message_path.rs static T",
     "ports.rs static EXPANDOS",
     "ports.rs static HASHES",
     "ports.rs static IMMUTABLE",

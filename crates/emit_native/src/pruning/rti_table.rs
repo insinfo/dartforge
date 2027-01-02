@@ -22,8 +22,8 @@
 //! either is then in the table, which is all the runtime asks of it
 //! (`runtime/src/types.rs`, `dartforge_rti_init_table`). The `B` lines (the
 //! library of each class) stay only when the `dart:mirrors` natives that read
-//! them are live, the `U` lines (the classes no message carries) only when the
-//! program sends messages, and a table below `lower::rti::WASM_COMPRESSION_THRESHOLD`
+//! them are live, the `U` and `N` lines (the classes no message carries, and the
+//! names of the fields, which a refusal tells) only when the program sends messages, and a table below `lower::rti::WASM_COMPRESSION_THRESHOLD`
 //! goes uncompressed, without the decompressor.
 
 use super::{Reach, Summary};
@@ -241,7 +241,7 @@ pub fn rewrite(ir: &str, summaries: &[&Summary], reach: &Reach) -> Option<Rewrit
         optional.push('B');
     }
     if live("dartforge_native_DartForge_port_send") || live("dartforge_native_Isolate_") {
-        optional.push('U');
+        optional.extend(['U', 'N']);
     }
     let (bytes, compressed) = crate::lower::rti::table_bytes(&table, Some(&keep), &optional);
     let words = crate::lower::rti::table_words(&bytes);

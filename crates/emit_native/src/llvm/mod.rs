@@ -1125,6 +1125,16 @@ impl<'a> LlvmEmitter<'a> {
                 name_str.as_bytes(),
             );
         }
+        // Who registers them: `emit_registration` (`selectors.rs`).
+        let places = (!self.module.sdk_library && !crate::target::is_wasm())
+            .then_some(&self.module.closure_places);
+        for place in places.into_iter().flat_map(|places| places.values()) {
+            Self::register_string(
+                &mut self.string_constants,
+                &mut self.string_index,
+                place.text().as_bytes(),
+            );
+        }
     }
 
     /// Adds `bytes` to the constant table, if not there yet.

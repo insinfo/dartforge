@@ -245,8 +245,7 @@ final class _SendPort implements SendPort {
   @pragma("vm:entry-point", "call")
   void send(message) {
     if (_sendNative(_id, message)) {
-      throw new ArgumentError(
-          "Illegal argument in isolate message: ${_refusal()}");
+      throw new ArgumentError(_refusal());
     }
   }
 

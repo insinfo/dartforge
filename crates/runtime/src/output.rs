@@ -374,7 +374,7 @@ enum VmText {
 /// class of the program with the same name has none.
 fn vm_text_of_class(uri: &str, name: &str) -> Option<VmText> {
     Some(match (uri, name) {
-        ("dart:core", "_WeakReference" | "_FinalizerImpl") => VmText::Class,
+        ("dart:core", "_WeakReference" | "_WeakProperty" | "_FinalizerImpl") => VmText::Class,
         ("dart:core", "_RegExp") => VmText::RegExp,
         ("dart:core", "_StackTrace") => VmText::StackTrace,
         ("dart:_compact_hash", "_Map") => VmText::Hash("_Map", 2),
@@ -468,12 +468,18 @@ fn string_in_text(heap: &Heap, h: i64) -> String {
     heap.text(h).map(|t| t.to_dart_string()).unwrap_or_default()
 }
 
-/// A tear-off or an instantiation describes the underlying function.
-fn closure_text(heap: &Heap, h: i64) -> String {
+/// The closure that `h` is an instantiation of, or `h` itself.
+fn function_of_closure(heap: &Heap, h: i64) -> crate::boxes::ClosureRef {
     let mut closure = heap.closure(h).unwrap();
     while let Some((inner, _)) = instantiation_parts(heap, &closure) {
         closure = heap.closure(inner).unwrap();
     }
+    closure
+}
+
+/// A tear-off or an instantiation describes the underlying function.
+fn closure_text(heap: &Heap, h: i64) -> String {
+    let closure = function_of_closure(heap, h);
     let mut text = format!("Closure: {}", type_text_of_value(h));
     if let Some((name, is_static)) = TEAROFF_NAMES.with(|m| m.borrow().get(&closure.code).cloned())
     {

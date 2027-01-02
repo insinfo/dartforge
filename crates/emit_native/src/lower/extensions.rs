@@ -178,6 +178,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         let target = super::symbol_of(self.ctx, fid);
         let symbol_ent = format!("{target}$tearx");
+        if self.ctx.sends_messages {
+            // The front end of the VM writes it as a closure over the receiver.
+            let name = crate::hir::function_name(&target, "") + ".<anonymous closure>";
+            let library = self.ctx.program.functions[fid].library;
+            self.add_closure_place(&symbol_ent, library, name, vec!["#this".to_string()]);
+        }
         let owner_arity = self.receiver_pattern(fid).map_or(0, |(n, _)| n);
         let tuple = if owner_arity > 0 {
             let saved = (

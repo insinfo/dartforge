@@ -133,6 +133,8 @@ pub struct FnBuilder<'a, 'c> {
     pub inline_policies: std::collections::HashMap<String, crate::hir::InlinePolicy>,
     /// The tear-off entries this function creates (`Module::tearoff_names`).
     pub tearoff_names: std::collections::BTreeMap<String, (String, bool)>,
+    /// Where the closures this function creates come from (`Module::closure_places`).
+    pub closure_places: std::collections::BTreeMap<String, crate::hir::ClosurePlace>,
     /// The instantiation closure entries this function defines
     /// (`Module::instantiation_entries`).
     pub instantiation_entries: std::collections::BTreeSet<String>,
@@ -509,6 +511,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             async_frame_layouts: Vec::new(),
             inline_policies: std::collections::HashMap::new(),
             tearoff_names: std::collections::BTreeMap::new(),
+            closure_places: std::collections::BTreeMap::new(),
             instantiation_entries: std::collections::BTreeSet::new(),
             labeled_break_targets: LabelTargets::default(),
             labeled_continue_targets: LabelTargets::default(),
@@ -821,6 +824,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             .extend(self.arc_direct_local_functions);
         module.inline_policies.extend(self.inline_policies);
         module.tearoff_names.extend(self.tearoff_names);
+        module.closure_places.extend(self.closure_places);
         module
             .instantiation_entries
             .extend(self.instantiation_entries);

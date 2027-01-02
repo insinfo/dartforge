@@ -3047,6 +3047,11 @@ pub fn register_universe(ctx: &Context, module: &mut Module) {
         if let Some(line) = super::unsendable::line(ctx, c) {
             entry.lines.push_str(&line);
         }
+        if ctx.sends_messages
+            && let Some(line) = super::unsendable::field_names(ctx, c)
+        {
+            entry.lines.push_str(&line);
+        }
         if let Some(d) = ctx.outline.hierarchy.get(c) {
             let mut sups: Vec<(i64, TypeId)> = d
                 .supertypes
@@ -3114,7 +3119,7 @@ pub fn register_universe(ctx: &Context, module: &mut Module) {
     );
     table.roots.sort_unstable();
     table.roots.dedup();
-    let (bytes, compressed) = table_bytes(&table, None, &['B', 'U']);
+    let (bytes, compressed) = table_bytes(&table, None, &['B', 'U', 'N']);
     let data = b.emit(Instruction::ConstArray(table_words(&bytes)), Type::Ptr);
     b.emit(
         Instruction::CallRuntime {
@@ -3150,8 +3155,9 @@ pub fn table_entry(compressed: bool) -> &'static str {
 /// The bytes of `table` with only the classes of `keep` (all of them without
 /// it), compressed from the threshold on, and whether they are compressed. Of
 /// the lines that only some natives read, `B` (the library of each class, for
-/// `dart:mirrors`) and `U` (the classes no message carries, for the ports),
-/// only the kinds in `optional` stay.
+/// `dart:mirrors`), `U` (the classes no message carries, for the ports) and `N`
+/// (the names of the fields, for the refusal of a message), only the kinds in
+/// `optional` stay.
 pub fn table_bytes(
     table: &RtiTable,
     keep: Option<&std::collections::HashSet<i64>>,
@@ -3161,7 +3167,7 @@ pub fn table_bytes(
     for c in &table.classes {
         if keep.is_none_or(|k| k.contains(&c.id)) {
             for l in c.lines.split_inclusive('\n') {
-                if !l.starts_with(['B', 'U']) || l.starts_with(optional) {
+                if !l.starts_with(['B', 'U', 'N']) || l.starts_with(optional) {
                     text.push_str(l);
                 }
             }

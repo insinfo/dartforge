@@ -377,6 +377,7 @@ impl LlvmEmitter<'_> {
             .tearoff_names
             .keys()
             .chain(module.instantiation_entries.iter())
+            .chain(module.closure_places.keys())
             .filter(|s| {
                 !module.sdk_library
                     && (defined.contains(s.as_str()) || self.externals.contains_key(s.as_str()))
@@ -406,6 +407,19 @@ impl LlvmEmitter<'_> {
                 selector_hash(&tearoff_key(symbol, *is_static))
             )
             .unwrap();
+        }
+        for (symbol, place) in &module.closure_places {
+            // A WebAssembly module sends no message.
+            if registrable(symbol) && !crate::target::is_wasm() {
+                let text = place.text();
+                let idx = self.string_const_index(text.as_bytes()).unwrap_or(0);
+                writeln!(
+                    tearoffs,
+                    "  call void @dartforge_register_closure_place(ptr @{symbol}, ptr @.str.{idx}, i64 {})",
+                    text.len()
+                )
+                .unwrap();
+            }
         }
         for symbol in &module.instantiation_entries {
             if registrable(symbol) {

@@ -239,7 +239,7 @@ fn sendable(graph: Result<Graph, IllegalMessage>) -> Option<Graph> {
     match graph {
         Ok(g) => Some(g),
         Err(IllegalMessage { text: d, .. }) => {
-            throw_argument_error(&format!("Illegal argument in isolate message: {d}"));
+            throw_argument_error(&d);
             None
         }
     }
@@ -1377,7 +1377,8 @@ pub extern "C" fn dartforge_native_Isolate_exit_(port: i64, message: i64) -> i64
         };
         let g = match copy_to_graph(message, Carry::Move) {
             Err(IllegalMessage {
-                at_exit: Some((object, text)),
+                object,
+                at_exit: Some(text),
                 ..
             }) => {
                 throw_argument_error_value(object, &text);
