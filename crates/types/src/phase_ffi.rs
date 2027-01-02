@@ -444,8 +444,9 @@ pub fn layout_annotations(
     if !program.libraries.iter().any(|l| l.uri == "dart:ffi") {
         return found;
     }
-    // By unit: the classes and the native variables.
-    let mut units: std::collections::BTreeMap<UnitId, (Vec<ClassId>, Vec<VariableId>)> =
+    // By unit: the classes, the native variables and the `external` functions.
+    type Functions = HashMap<ast::FunctionId, FunctionElementId>;
+    let mut units: std::collections::BTreeMap<UnitId, (Vec<ClassId>, Vec<VariableId>, Functions)> =
         Default::default();
     for (i, class) in program.classes.iter().enumerate() {
         let of_ffi = class.supertype_class.is_some_and(|s| {
@@ -477,15 +478,16 @@ pub fn layout_annotations(
             units.entry(unit).or_default().1.push(VariableId(i as u32));
         }
     }
-    for function in &program.functions {
-        if function.external
-            && libraries.contains(&function.library)
-            && let FunctionRef::Function { unit, .. } = function.node
+    for (i, element) in program.functions.iter().enumerate() {
+        if element.external
+            && libraries.contains(&element.library)
+            && let FunctionRef::Function { unit, function } = element.node
         {
-            units.entry(unit).or_default();
+            let of_unit = units.entry(unit).or_default();
+            of_unit.2.insert(function, FunctionElementId(i as u32));
         }
     }
-    for (unit, (classes, variables)) in units {
+    for (unit, (classes, variables, functions)) in units {
         let Some(mut v) = V::of_unit(
             program,
             interner,
@@ -504,15 +506,17 @@ pub fn layout_annotations(
         for variable in variables {
             v.native_variable_layout(variable, &mut found);
         }
-        for metadata in native_functions(v.a) {
-            v.layout_values(metadata, &mut found);
+        for (function, metadata) in native_functions(v.a) {
+            if let Some(&f) = functions.get(&function) {
+                v.native_function_layout(f, function, metadata, &mut found);
+            }
         }
     }
     found
 }
 
 /// The annotations of each `external` function and method of a unit.
-fn native_functions(a: &ast::Ast) -> impl Iterator<Item = &[ast::Annotation]> {
+fn native_functions(a: &ast::Ast) -> impl Iterator<Item = (ast::FunctionId, &[ast::Annotation])> {
     let functions = a.decls.iter().filter_map(|d| match d.kind {
         DeclKind::Function(f) => Some((f, &d.metadata[..])),
         _ => None,
@@ -524,7 +528,6 @@ fn native_functions(a: &ast::Ast) -> impl Iterator<Item = &[ast::Annotation]> {
     functions
         .chain(methods)
         .filter(|(f, metadata)| !metadata.is_empty() && a.function(*f).external)
-        .map(|(_, metadata)| metadata)
 }
 
 impl<'a> V<'a> {
@@ -859,6 +862,45 @@ impl<'a> V<'a> {
             }
             let last = i + 1 == members.len();
             self.field_layout(name, declared, &values, last, found);
+        }
+    }
+
+    /// The annotations of the `external` function or accessor `f`. One that stands for
+    /// data is not in an instance and has the type of a field.
+    fn native_function_layout(
+        &mut self,
+        f: FunctionElementId,
+        node: ast::FunctionId,
+        metadata: &'a [ast::Annotation],
+        found: &mut LayoutAnnotations,
+    ) {
+        let values = self.layout_values(metadata, found);
+        let Some(native) = values.iter().find_map(|v| v.native.as_ref()) else {
+            return;
+        };
+        let element = self.program.function(f);
+        let member = element.class.is_some() || element.extension.is_some();
+        let accessor = matches!(element.kind, FunctionKind::Getter | FunctionKind::Setter);
+        let of_function = matches!(
+            self.table_ref().get(native.native_type),
+            Type::Function { .. }
+        );
+        let refused = if of_function || !accessor {
+            None
+        } else if member && !element.static_ {
+            Some("Native fields must be static.")
+        } else if self.is_ffi_t(native.native_type, "Handle") {
+            Some(
+                "Unsupported type for native fields. Native fields only support pointers, \
+                 compounds and numeric types.",
+            )
+        } else {
+            None
+        };
+        if let Some(message) = refused {
+            let node = self.a.function(node);
+            let at = node.name.map_or(node.span, |n| n.span);
+            found.errors.push((self.u, at, message.to_string()));
         }
     }
 

@@ -298,3 +298,33 @@ fn an_annotation_counts_through_any_name() {
     let sizes = found.values.values().filter_map(|v| v.dimensions.clone());
     assert_eq!(sizes.collect::<Vec<_>>(), vec![(vec![4], false); 3]);
 }
+
+#[test]
+fn an_accessor_of_data_is_not_in_an_instance() {
+    let source = "import 'dart:ffi';
+        class A {
+          @Native<Int32>(symbol: 'a') external int get one;
+          @Native<Int32>(symbol: 'a') external set one(int v);
+          @Native<Int32>(symbol: 'a') external static int get two;
+          @Native<Int32 Function(Handle)>(symbol: 'a') external int get three;
+        }
+        extension on int { @Native<Int32>(symbol: 'a') external int get four; }
+        @Native<Handle>(symbol: 'a') external Object get five;
+        @Native<Int32>(symbol: 'a') external int get six;
+        void main() {}";
+    let Some((found, _)) = layout_of(source) else {
+        return;
+    };
+    let errors = found
+        .errors
+        .iter()
+        .map(|(_, at, text)| (&source[at.start..at.end], text.split('.').next().unwrap()));
+    let instance = "Native fields must be static";
+    let expected = [
+        ("five", "Unsupported type for native fields"),
+        ("one", instance),
+        ("one", instance),
+        ("four", instance),
+    ];
+    assert_eq!(errors.collect::<Vec<_>>(), expected);
+}

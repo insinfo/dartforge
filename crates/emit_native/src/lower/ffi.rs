@@ -34,7 +34,7 @@ use super::closures::{DefaultValue, EntryParam};
 use super::fn_builder::FnBuilder;
 use crate::context::Context;
 use crate::hir::*;
-use dartforge_elements::model::{ClassId, FunctionElementId};
+use dartforge_elements::model::{ClassId, FunctionElementId, FunctionKind};
 use dartforge_frontend::ast::{self, ParameterKind};
 use dartforge_types::TypeId;
 use dartforge_types::phase_ffi::{
@@ -1468,11 +1468,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             _ => return None,
         };
+        let declared = super::members::variable_type(self.ctx, vid);
+        self.native_data(unit, metadata, v.name, declared)
+    }
+
+    /// The symbol and the type of the data that the `external` variable, getter or
+    /// setter `name` of type `declared` stands for, by its `@Native<T>()`.
+    fn native_data(
+        &self,
+        unit: dartforge_elements::model::UnitId,
+        metadata: &[ast::Annotation],
+        name: dartforge_intern::SymbolId,
+        declared: TypeId,
+    ) -> Option<Result<(Vec<u8>, FieldType), String>> {
         let native = native_annotation(self.ctx, unit, metadata)?;
         let Some(types) = NativeTypes::of_program(self.ctx) else {
             return Some(Err("@Native without dart:ffi".to_string()));
         };
-        let symbol = native_symbol(self.ctx, native, v.name);
+        let symbol = native_symbol(self.ctx, native, name);
         // `@Array(d0, d1…)` on the variable: the data is the C vector, with the
         // elements of the declared type (`Array<Array<…<E>>>`), like an `@Array`
         // field of a struct.
@@ -1487,7 +1500,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     "@Array of an @Native variable without constant dimensions".to_string(),
                 ));
             };
-            let declared = super::members::variable_type(self.ctx, vid);
             let Some(elem) = native_array_element(self.ctx, &types, declared, dims.len()) else {
                 return Some(Err(
                     "@Native of `Array` with an element that is not a native type".to_string(),
@@ -1725,11 +1737,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 span,
             ));
         }
+        let function = &self.ctx.program.functions[fid];
+        let name = function.name;
+        let accessor = matches!(function.kind, FunctionKind::Getter | FunctionKind::Setter);
+        if accessor && !matches!(self.ctx.table.get(native.native_type), T::Function { .. }) {
+            return Some(self.native_accessor(fid, unit, meta, args, span));
+        }
         let signature = match types.native_signature(self.ctx, native.native_type) {
             Ok(x) => x,
             Err(m) => return Some(self.unsupported(&m, span)),
         };
-        let name = self.ctx.program.functions[fid].name;
         let symbol = native_symbol(self.ctx, native, name);
         let target = self.symbol_address(&symbol);
         if args.len() != signature.params.len() {
@@ -1745,6 +1762,38 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         } else {
             self.coerce(r, dart_ret)
         })
+    }
+
+    /// The getter or setter `fid` of native data (`@Native<Int32>() external int
+    /// get errors;`), which reads or writes it like an `external` variable.
+    fn native_accessor(
+        &mut self,
+        fid: usize,
+        unit: dartforge_elements::model::UnitId,
+        meta: &[ast::Annotation],
+        args: &[Operand],
+        span: dartforge_diagnostics::Span,
+    ) -> Operand {
+        let data = &self.ctx.outline.functions[fid];
+        let declared = (data.parameters.first()).map_or(data.return_type, |p| p.ty);
+        let name = self.ctx.program.functions[fid].name;
+        let (symbol, typ) = match self.native_data(unit, meta, name, declared) {
+            Some(Ok(x)) => x,
+            Some(Err(m)) => return self.unsupported(&m, span),
+            None => return self.unsupported("@Native accessor without the annotation", span),
+        };
+        let base = self.native_variable_base(&symbol);
+        let start = Operand::Constant(Constant::Int(0));
+        match args.last() {
+            Some(value) => {
+                self.store_ffi_memory(base, start, typ, value.clone());
+                Operand::Constant(Constant::Null)
+            }
+            None => {
+                let value = self.read_ffi_memory(base, start, typ);
+                self.coerce(value, self.return_repr(fid))
+            }
+        }
     }
 
     /// The native call of `target` with the Dart values `args` through the
