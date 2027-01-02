@@ -4966,10 +4966,12 @@ argumento do operador, e é convertido como qualquer outro. Antes, um operador
 do usuário recebia o valor errado, e uma `List` dava `RangeError`.
 Em `a[i] op= v`, `a[i]++` e `a[i] ??= v`, um índice `dynamic` é convertido
 duas vezes, como no CFE (`visitCompoundIndexSet`): ao tipo que `[]` pede e ao
-que `[]=` pede. A segunda conversão é a de um argumento, antes da leitura; se o
-valor da atribuição é usado, ela vem depois do lado direito. O *lowering* para o
-Kernel (`js_ir/src/lower/place.rs`), que o SSA e a inferência leem, faz o mesmo.
-Caso: `corpus/js/428`.
+que `[]=` pede. A segunda é a de um argumento de `[]=`: se ninguém lê o valor da
+atribuição, vem antes de tudo, até da que `[]` pede; se o valor é usado, vem
+depois do lado direito. Em `a[i]++` e `a[i]--` com o valor usado, que é o lido,
+ela vem entre a leitura e o operador (JS268). O *lowering* para o Kernel
+(`js_ir/src/lower/place.rs`), que o SSA e a inferência leem, faz o mesmo. Casos:
+`corpus/js/428`, `1083` e `1135`.
 
 **4. A escrita de um campo estático** (`C.x = d`): `setter_parameter_ty` não
 conhecia o *setter* implícito de um campo.

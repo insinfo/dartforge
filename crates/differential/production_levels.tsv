@@ -38,6 +38,8 @@
 3	309_auditoria_a10_member_shapes	parameter check	a covariant field and a setter parameter narrowed by the subclass accept an `Animal` where a `Dog` is required
 3	310_auditoria_a11_dynamic_writes	dynamic-call argument check	dynamic writes of a wrong value to typed fields no longer throw `TypeError`
 3	321_auditoria_b08_gbind_arity	dynamic-call argument check	`d('bad')` with dynamic `d` an `opt<int>` tear-off no longer throws `TypeError` (dart2js -O4 checked without the `Function.apply` with named arguments, which stops the dart2js program at every level)
+3	1135_order_of_the_casts_of_a_compound_index	implicit downcast	a `dynamic` index of a compound assignment is no longer checked against what `[]` and `[]=` take, as in dart2js
+3	1260_dynamic_index_of_a_compound_write_that_takes_a_function	implicit downcast	a `dynamic` index that is not a function is no longer checked against the function that `[]` or `[]=` takes, as in dart2js
 4	331_auditoria_b20_proven_nullable_holes	index range check	the bounds check that -O4 drops: the reads past the end of a growable list give `null` or the element 0 instead of throwing `RangeError` (dart2js -O4 drops it too, except on the empty list)
 3	335_auditoria_b26_jsarray_patches	parameter check	`cov.add(1.5)` on a `List<int>` seen as `List<num>` and `dyn.add(3)` on a `List<String>` no longer throw `TypeError` (dart2js -O4 also drops the range check of `removeLast` on an empty list; ours stays)
 3	337_auditoria_c02_inline_dynamic_param_return	implicit downcast	dynamic values returned as `bool`, `int` or `String`, or used as a condition, no longer throw `TypeError`; the value of a condition that is not a `bool` differs from dart2js -O4 in two lines

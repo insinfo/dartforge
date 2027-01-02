@@ -318,9 +318,12 @@ pub struct FnBuilder<'a, 'c> {
     /// The target of the last assignment whose value nobody reads: an
     /// expression statement, an update of a `for`, a section of a cascade.
     pub(crate) discarded_target: Option<(dartforge_elements::model::UnitId, ExprId)>,
-    /// The `dynamic` index that `[]=` converts after the read and before the value
+    /// The index that `[]=` converts after the read and before the value
     /// (`IndexWrite::BeforeValue`, in `combine`).
     pub(crate) index_before_value: Option<(ExprId, Operand)>,
+    /// The functions that `[]=` takes, of the indexes converted before its call
+    /// (`convert_written_index`).
+    pub(crate) index_written: Vec<(ExprId, Operand)>,
     /// The expressions inside a deferred access already checked by the outer
     /// one (`lower/deferred.rs`).
     pub(crate) deferred_checked: std::collections::HashSet<ExprId>,
@@ -549,6 +552,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             pending_compound: None,
             discarded_target: None,
             index_before_value: None,
+            index_written: Vec::new(),
             active_compound: None,
             deferred_checked: std::collections::HashSet::new(),
             call_types: None,

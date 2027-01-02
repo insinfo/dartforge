@@ -103,6 +103,17 @@ pub struct WrittenFunction {
     pub type_args: Box<[TypeId]>,
 }
 
+/// What a compound assignment converts its index to, for each of the two
+/// operators that take it ([`UnitBodyTypes::index_functions`]). `None` leaves
+/// the value as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexFunctions {
+    /// For `[]`.
+    pub read: Option<WrittenFunction>,
+    /// For `[]=`.
+    pub write: Option<WrittenFunction>,
+}
+
 /// Side tables of static types and resolutions for a single compilation unit.
 ///
 /// Keeps vectors indexed directly by [`ast::ExprId::0 as usize`], without hashing
@@ -257,6 +268,11 @@ pub struct UnitBodyTypes {
     /// (`a[i] op= v`, `a[i]++`, `a[i] ??= v`), by the index expression. The
     /// write converts the index to it again: `parameter_types` has that of `[]`.
     pub index_write_types: std::collections::HashMap<ast::ExprId, TypeId>,
+    /// The index of a compound assignment that `[]`, `[]=` or both take as a
+    /// function, by the index expression. It is evaluated once, without
+    /// conversion, and each operator converts the value for itself. Only for a
+    /// backend, which then does not find the index in [`Self::implicit_calls`].
+    pub index_functions: std::collections::HashMap<ast::ExprId, IndexFunctions>,
     /// What the code of a literal or local function knows when it starts, where it
     /// knows something (`if (x is String) return () => x.length;`).
     pub entry_promotions: std::collections::HashMap<ast::FunctionId, EntryPromotions>,
@@ -340,6 +356,7 @@ impl UnitBodyTypes {
             parameter_types: std::collections::HashMap::new(),
             write_types: std::collections::HashMap::new(),
             index_write_types: std::collections::HashMap::new(),
+            index_functions: std::collections::HashMap::new(),
             entry_promotions: std::collections::HashMap::new(),
             field_elements: std::collections::HashMap::new(),
             relational_operators: std::collections::HashMap::new(),
@@ -382,6 +399,7 @@ impl UnitBodyTypes {
             && self.parameter_types.is_empty()
             && self.write_types.is_empty()
             && self.index_write_types.is_empty()
+            && self.index_functions.is_empty()
             && self.entry_promotions.is_empty()
             && self.field_elements.is_empty()
             && self.relational_operators.is_empty()

@@ -1159,7 +1159,8 @@ fn use_called_extension_type(m: &mut Engine<'_>, ctx: &Context, value: ExprId) {
 /// Uses the `call` of each extension type whose value becomes a function at
 /// `id` without the source naming it: the conversion of the expression itself
 /// (`void Function() f = value;`) and the one of a value that no expression has
-/// (the element of a `for`-`in`, the result of `x op= e`).
+/// (the element of a `for`-`in`, the result of `x op= e`) or that its operators
+/// take (the index of `x[i] op= e`).
 fn use_converted_call(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
     let Some(unit) = m.e.bodies.units.get(ctx.unit.0 as usize) else {
         return;
@@ -1169,13 +1170,15 @@ fn use_converted_call(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
         .contains(&id)
         .then(|| unit.get_type(id))
         .flatten();
-    let written = unit
-        .written_functions
-        .get(&id)
-        .filter(|w| w.call)
-        .map(|w| w.from);
+    let index = unit.index_functions.get(&id);
+    let written = [
+        unit.written_functions.get(&id),
+        index.and_then(|f| f.read.as_ref()),
+        index.and_then(|f| f.write.as_ref()),
+    ];
+    let written = written.into_iter().flatten().filter(|w| w.call);
     let from = m.e.program.unit(ctx.unit).library;
-    for t in converted.into_iter().chain(written) {
+    for t in converted.into_iter().chain(written.map(|w| w.from)) {
         let of = extension_type(m, t);
         use_extension_type_member(m, of, "call", from);
     }

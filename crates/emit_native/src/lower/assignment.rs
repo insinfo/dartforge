@@ -21,7 +21,7 @@ pub enum Rhs {
     Value(ValueId),
 }
 
-/// When the `dynamic` index of `a[i] op= v` is converted to what `[]=` takes: it is an
+/// When the index of `a[i] op= v` is converted to what `[]=` takes: it is an
 /// argument of that call (`writeIndex` of `visitCompoundIndexSet`, in the CFE).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum IndexWrite {
@@ -97,7 +97,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if op != ast::AssignOp::Compound(ast::BinaryOp::IfNull)
             && let Some((index, i)) = self.index_before_value.take()
         {
-            self.implicit_index_write_cast(index, &i);
+            self.convert_written_index(index, &i);
         }
         match (op, cur) {
             (ast::AssignOp::Compound(ast::BinaryOp::IfNull), Some(cur))
@@ -118,7 +118,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let ty = self.operand_type(&cur);
                 self.if_null_joins.push((origin, cur, b_end, ty));
                 if let Some((index, i)) = self.index_before_value.take() {
-                    self.implicit_index_write_cast(index, &i);
+                    self.convert_written_index(index, &i);
                 }
                 let v = self.lower_rhs(ast, value, ty);
                 self.downcast_written(op, value, &v);
@@ -992,13 +992,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     ) else {
                         return self.unsupported("`super[]=` without an operator", span);
                     };
-                    let cur = composite
-                        .then(|| self.call_super_method(get, &[(None, i_op.clone())], span));
+                    let cur = composite.then(|| {
+                        let at = self.index_for_read(*index, &i_op, span);
+                        self.call_super_method(get, &[(None, at)], span)
+                    });
                     let v = self.combine(ast, op, cur, value);
                     if late {
                         self.implicit_index_write_cast(*index, &i_op);
                     }
-                    self.call_super_method(set, &[(None, i_op), (None, v.clone())], span);
+                    let set_at = self.index_for_write(*index, i_op, span);
+                    self.call_super_method(set, &[(None, set_at), (None, v.clone())], span);
                     return v;
                 }
                 let t_op = self.lower_expr(ast, *t);
@@ -1026,9 +1029,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     }
                     let receiver = self.ctx.get_type_raw(self.unit_id, *t);
                     // The accessor of a list, below, is not a call here either.
-                    let list = self
-                        .indexable(self.ctx.get_type(self.unit_id, *t))
-                        .filter(|_| self.operand_type(&i_op) == Type::I64);
+                    let list = self.indexable(self.ctx.get_type(self.unit_id, *t));
+                    let get_at = if composite {
+                        self.index_for_read(*index, &i_op, span)
+                    } else {
+                        i_op.clone()
+                    };
+                    let read_list = list.filter(|_| self.operand_type(&get_at) == Type::I64);
                     let cur = match reads {
                         _ if !composite => None,
                         Some(f) => {
@@ -1041,7 +1048,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                             Some(self.call_extension(
                                 t_op.clone(),
                                 get.0 as usize,
-                                &[(None, i_op.clone())],
+                                &[(None, get_at)],
                                 receiver,
                                 None,
                                 span,
@@ -1050,8 +1057,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         None => {
                             let repr = self.expression_repr(target).unwrap_or(Type::Ref);
                             self.access_proven = self.proven_of(ast, *t, Some(*index));
-                            let direct = list.and_then(|l| {
-                                self.read_indexed(t_op.clone(), i_op.clone(), l, repr)
+                            let direct = read_list.and_then(|l| {
+                                self.read_indexed(t_op.clone(), get_at.clone(), l, repr)
                             });
                             self.access_proven = None;
                             Some(match direct {
@@ -1061,7 +1068,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                                     *t,
                                     AccessKind::Call,
                                     "[]",
-                                    &[(None, i_op.clone())],
+                                    &[(None, get_at)],
                                 ),
                             })
                         }
@@ -1070,7 +1077,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     if late {
                         self.implicit_index_write_cast(*index, &i_op);
                     }
-                    let args = [(None, i_op.clone()), (None, v.clone())];
+                    let set_at = self.index_for_write(*index, i_op, span);
+                    let list = list.filter(|_| self.operand_type(&set_at) == Type::I64);
+                    let args = [(None, set_at.clone()), (None, v.clone())];
                     if let Some(MemberRef::Function(set)) = writes {
                         self.extension_access = Some(if other.is_some() {
                             ExtensionSite::Compound(target)
@@ -1082,7 +1091,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         self.access_proven = self.proven_of(ast, *t, Some(*index));
                         let stored = list.is_some_and(|l| {
                             self.stores_directly(*t, None, &v, l)
-                                && self.store_indexed(t_op.clone(), i_op, v.clone(), l, None)
+                                && self.store_indexed(t_op.clone(), set_at, v.clone(), l, None)
                         });
                         self.access_proven = None;
                         if !stored {
@@ -1168,7 +1177,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // members.
                 if let Some(set) = self.program_operator(*t, "[]=") {
                     let cur = if composite {
-                        let args = [(None, i_op.clone())];
+                        let args = [(None, self.index_for_read(*index, &i_op, span))];
                         // `[]` may come from another interface than `[]=`.
                         Some(match self.program_operator(*t, "[]") {
                             Some(get) => self.call_member(t_op.clone(), get, &args, span),
@@ -1187,19 +1196,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     if late {
                         self.implicit_index_write_cast(*index, &i_op);
                     }
-                    self.call_member(t_op, set, &[(None, i_op), (None, v.clone())], span);
+                    let set_at = self.index_for_write(*index, i_op, span);
+                    self.call_member(t_op, set, &[(None, set_at), (None, v.clone())], span);
                     return v;
                 }
                 // SDK `[]`/`[]=` through the dynamic class.
                 use super::sdk_source::AccessKind;
                 let cur = composite.then(|| {
-                    self.call_by_name_typed(
-                        t_op.clone(),
-                        *t,
-                        AccessKind::Call,
-                        "[]",
-                        &[(None, i_op.clone())],
-                    )
+                    let at = self.index_for_read(*index, &i_op, span);
+                    self.call_by_name_typed(t_op.clone(), *t, AccessKind::Call, "[]", &[(None, at)])
                 });
                 let v = self.combine(ast, op, cur, value);
                 if late {
@@ -1208,12 +1213,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if !composite && let Rhs::Expr(e) = value {
                     self.mark_if_typed(e, &v);
                 }
+                let set_at = self.index_for_write(*index, i_op, span);
                 self.call_by_name_typed(
                     t_op,
                     *t,
                     AccessKind::Call,
                     "[]=",
-                    &[(None, i_op), (None, v.clone())],
+                    &[(None, set_at), (None, v.clone())],
                 );
                 v
             }

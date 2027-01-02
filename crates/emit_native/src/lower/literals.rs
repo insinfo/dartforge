@@ -1113,7 +1113,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 match init {
                     Some(ForInit::Variables(list)) => self.declare_variables(ast, list),
                     Some(ForInit::Expression(e)) => {
-                        self.lower_expr(ast, *e);
+                        self.lower_expr_discarded(ast, *e);
                     }
                     Some(ForInit::Pattern { pattern, value, .. }) => {
                         let v = self.lower_expr(ast, *value);
@@ -1149,7 +1149,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.collection_element(ast, target, typ, body, span, expected);
                 self.renew_loop_variables(ast, init.as_ref());
                 for &u in updates.iter() {
-                    self.lower_expr(ast, u);
+                    self.lower_expr_discarded(ast, u);
                 }
                 self.fence_all(); // see `fence_scopes`
                 self.terminate(Terminator::Branch(head));

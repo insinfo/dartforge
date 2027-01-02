@@ -6,7 +6,7 @@
 //! ([`infer_at`] returns whether the chain is short-circuiting).
 
 use super::BodyInferrer;
-use super::body::{Base, Body, Local, MemberName};
+use super::body::{Base, Body, CompoundIndex, Local, MemberName};
 use super::calls;
 use super::collections;
 use super::flow::Flow;
@@ -28,7 +28,44 @@ pub(crate) fn infer(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, ctx: T
     let (t, ctx) = infer_keeping_context(inf, cx, e, ctx);
     // `(e)` passes its context on: the reference replaces the expression inside.
     // The implicit `call` reference has the (instantiated) type of the method.
+    if cx.compound_index.as_ref().is_some_and(|c| c.index == e) {
+        return read_compound_index(inf, cx, e, t, ctx);
+    }
     convert_value(inf, cx, e, t, ctx)
+}
+
+/// What `[]` takes of the `index`, of type `t`, of a compound assignment, when `read`
+/// is its parameter. The conversion is not of the expression, which keeps its type:
+/// `[]=` takes the same value ([`record_index_functions`]).
+fn read_compound_index(
+    inf: &mut BodyInferrer<'_>,
+    cx: &mut Body,
+    index: ExprId,
+    t: TypeId,
+    read: TypeId,
+) -> TypeId {
+    let read = index_conversion(inf, cx, index, t, read);
+    let to = read.as_ref().map_or(t, |function| function.to);
+    cx.compound_index = Some(CompoundIndex { index, read });
+    to
+}
+
+/// The conversion of the `index`, of type `t`, of a compound assignment to the function
+/// that an operator with the parameter `takes` takes. A `call` is found in the bound of
+/// a type variable, and a function of such a type is not instantiated.
+fn index_conversion(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    index: ExprId,
+    t: TypeId,
+    takes: TypeId,
+) -> Option<crate::resolved::WrittenFunction> {
+    let bound = inf.resolve_to_bound(t);
+    let from = match inf.table.get(bound) {
+        Type::Function { .. } => t,
+        _ => bound,
+    };
+    conversion_to_function(inf, cx, index, from, takes)
 }
 
 /// The conversion to a function of the value `e`, of type `t`, written where `write`
@@ -2297,25 +2334,42 @@ pub(crate) fn convert_written(
     if !inf.table.for_compile {
         return t;
     }
-    let call = implicit_call(inf, t, write);
-    let (function, context) = call.unwrap_or((t, write));
-    let instantiated = instantiation_in_context(inf, cx, node, function, context);
+    let conversion = conversion_to_function(inf, cx, node, t, write);
     let recorded = &mut inf.body_types.units[cx.unit.0 as usize].written_functions;
-    if call.is_none() && instantiated.is_none() {
+    let Some(conversion) = conversion else {
         if !recorded.is_empty() {
             recorded.remove(&node);
         }
         return t;
+    };
+    let to = conversion.to;
+    recorded.insert(node, conversion);
+    to
+}
+
+/// The conversion of a value of type `t` to the function that `context` expects,
+/// by its `call`, by the instantiation of a generic function, or by both. `node`
+/// is where an instantiation that cannot be inferred is reported.
+fn conversion_to_function(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    node: ExprId,
+    t: TypeId,
+    context: TypeId,
+) -> Option<crate::resolved::WrittenFunction> {
+    let call = implicit_call(inf, t, context);
+    let (function, context) = call.unwrap_or((t, context));
+    let instantiated = instantiation_in_context(inf, cx, node, function, context);
+    if call.is_none() && instantiated.is_none() {
+        return None;
     }
     let (to, type_args) = instantiated.unwrap_or((function, Box::new([])));
-    let conversion = crate::resolved::WrittenFunction {
+    Some(crate::resolved::WrittenFunction {
         from: t,
         to,
         call: call.is_some(),
         type_args,
-    };
-    recorded.insert(node, conversion);
-    to
+    })
 }
 
 /// Infers a node; returns `(typ, short_circuit)` where `short_circuit` says there is a `?.`
@@ -5321,6 +5375,35 @@ fn record_index_write(inf: &mut BodyInferrer<'_>, cx: &Body, index: ExprId, take
     }
 }
 
+/// Records the functions that `[]` and `[]=` take for the `index` of a compound
+/// assignment (`readIndex` and `writeIndex` of `visitCompoundIndexSet`, 3.14.5
+/// `inference_visitor.dart`, each with its `ensureAssignable`). The inference of the
+/// operand kept that of `[]` ([`read_compound_index`]); `takes` is the type that `[]=`
+/// takes. Gives the type of the function that `[]=` takes after a conversion.
+fn record_index_functions(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    compound: CompoundIndex,
+    takes: Option<TypeId>,
+) -> Option<TypeId> {
+    let CompoundIndex { index, read } = compound;
+    let unit = &mut inf.body_types.units[cx.unit.0 as usize];
+    // A closure body may be inferred more than once.
+    if !unit.index_functions.is_empty() {
+        unit.index_functions.remove(&index);
+    }
+    let t = unit.get_type(index)?;
+    let write = takes.and_then(|to| index_conversion(inf, cx, index, t, to));
+    let written = write.as_ref().map(|w| w.to);
+    if read.is_some() || write.is_some() {
+        let functions = crate::resolved::IndexFunctions { read, write };
+        inf.body_types.units[cx.unit.0 as usize]
+            .index_functions
+            .insert(index, functions);
+    }
+    written
+}
+
 /// `m` is a member of `int`, `double` or `num`, the ones with special types
 /// (`isSpecialCasedBinaryOperator` of the kernel): not of an extension, nor what
 /// an extension type that implements one of them declares again.
@@ -6194,7 +6277,14 @@ fn read_for_write(
         } => {
             let (target, index, null_aware) = (*target, *index, *null_aware);
             let u = inf.core.unknown;
+            // The target and the index may have a compound assignment inside.
+            let compound = inf
+                .table
+                .for_compile
+                .then_some(CompoundIndex { index, read: None });
+            let outer = std::mem::replace(&mut cx.compound_index, compound);
             let (t, c) = read_index(inf, cx, tgt, target, index, null_aware, u);
+            let compound = std::mem::replace(&mut cx.compound_index, outer);
             *short_circuit_out = c;
             // The write type (`setWriteElement` with `IndexExpression`, 3.6.2
             // `resolver.dart:1722-1728`): the 2nd parameter of `[]=`; without it,
@@ -6208,6 +6298,8 @@ fn read_for_write(
             let mut write = inf.table.invalid(inf.core.dynamic_);
             // The type of the index that `[]=` takes.
             let mut takes = None;
+            // The type of the index, to verify against the one that `[]=` takes.
+            let mut verified = None;
             if let Some((x, args)) = cx.overlays.get(&target).cloned() {
                 match inf
                     .sym
@@ -6284,13 +6376,7 @@ fn read_for_write(
                                 && let Some(ti) =
                                     inf.body_types.units[cx.unit.0 as usize].get_type(index)
                             {
-                                let sp = inf.span_expr(cx.unit, index);
-                                inf.verify_assignable(
-                                    ti,
-                                    p0,
-                                    sp,
-                                    ARGUMENT_TYPE_NOT_ASSIGNABLE.template,
-                                );
+                                verified = Some((ti, p0));
                             }
                         }
                         _ => {}
@@ -6298,6 +6384,14 @@ fn read_for_write(
                 }
             }
             record_index_write(inf, cx, index, takes);
+            let function = compound.and_then(|c| record_index_functions(inf, cx, c, takes));
+            // `[]=` converts the index for itself, as `[]` does.
+            if let Some((ti, p0)) = verified
+                && !function.is_some_and(|f| inf.assignable(f, p0))
+            {
+                let sp = inf.span_expr(cx.unit, index);
+                inf.verify_assignable(ti, p0, sp, ARGUMENT_TYPE_NOT_ASSIGNABLE.template);
+            }
             record_type(inf, cx, tgt, t);
             (t, write, None)
         }

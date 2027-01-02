@@ -230,6 +230,9 @@ impl<'a> Lower<'a> {
                     });
                 }
                 // `writeIndex` and `readIndex` of `visitCompoundIndexSet`.
+                if self.types.index_functions.contains_key(index) {
+                    return refuse("implicit call tear-off");
+                }
                 let value = self.expr(*index)?;
                 let takes = if self.is_dynamic(self.body.ty(value)) {
                     let read = match self.types.parameter_types.get(index) {

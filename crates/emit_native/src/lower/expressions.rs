@@ -327,18 +327,64 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let conversion = ctx.bodies.units[self.unit_id.0 as usize]
             .written_functions
             .get(&node)?;
+        Some(self.convert_to_function(conversion, value, span))
+    }
+
+    /// `value`, the `index` of a compound assignment, as its `[]` takes it: the
+    /// operator may take a function (`UnitBodyTypes::index_functions`).
+    pub(super) fn index_for_read(
+        &mut self,
+        index: ExprId,
+        value: &Operand,
+        span: dartforge_diagnostics::Span,
+    ) -> Operand {
+        let ctx = self.ctx;
+        let functions = &ctx.bodies.units[self.unit_id.0 as usize].index_functions;
+        match functions.get(&index).and_then(|f| f.read.as_ref()) {
+            Some(conversion) => self.convert_to_function(conversion, value, span),
+            None => value.clone(),
+        }
+    }
+
+    /// `value`, the `index` of an assignment, as its `[]=` takes it: converted here,
+    /// after the value, unless it was before ([`Self::convert_written_index`]).
+    pub(super) fn index_for_write(
+        &mut self,
+        index: ExprId,
+        value: Operand,
+        span: dartforge_diagnostics::Span,
+    ) -> Operand {
+        if let Some(p) = self.index_written.iter().rposition(|(e, _)| *e == index) {
+            return self.index_written.remove(p).1;
+        }
+        let ctx = self.ctx;
+        let functions = &ctx.bodies.units[self.unit_id.0 as usize].index_functions;
+        match functions.get(&index).and_then(|f| f.write.as_ref()) {
+            Some(conversion) => self.convert_to_function(conversion, &value, span),
+            None => value,
+        }
+    }
+
+    /// The function that `conversion` makes of `value`.
+    pub(super) fn convert_to_function(
+        &mut self,
+        conversion: &dartforge_types::resolved::WrittenFunction,
+        value: &Operand,
+        span: dartforge_diagnostics::Span,
+    ) -> Operand {
         let value = value.clone();
         if self.is_terminated() {
-            return Some(value);
+            return value;
         }
         let args = Some(&*conversion.type_args).filter(|a| !a.is_empty());
         if conversion.call {
             let member = self.implicit_call_of_type_te(conversion.from);
             let class_member = self.call_member_of_type(conversion.from);
-            return Some(self.call_as_function(value, member, class_member, args, span));
+            return self.call_as_function(value, member, class_member, args, span);
         }
-        let tuple = self.type_argument_tuple(args?);
-        Some(self.instantiate_closure_value(value, false, &tuple, None))
+        // Without a `call`, there is an instantiation.
+        let tuple = self.type_argument_tuple(&conversion.type_args);
+        self.instantiate_closure_value(value, false, &tuple, None)
     }
 
     /// The recipe of the tuple of the type arguments `args`, in the current type context.

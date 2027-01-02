@@ -254,6 +254,15 @@ pub(crate) struct Body {
     /// the metadata with the member's own context: static method, factory,
     /// field that is static or not `late`).
     pub annotation_access: Option<dartforge_diagnostics::Code>,
+    /// The index of the compound assignment being read, for a backend.
+    pub compound_index: Option<CompoundIndex>,
+}
+
+/// The index of `x[i] op= v`, whose two operators convert it each for itself.
+pub(crate) struct CompoundIndex {
+    pub index: ast::ExprId,
+    /// What `[]` takes instead of the value, when that is another function.
+    pub read: Option<crate::resolved::WrittenFunction>,
 }
 
 /// Base of a reference to a promotable field.
@@ -347,6 +356,7 @@ impl Body {
             dead_code: None,
             dead_origin: None,
             annotation_access: None,
+            compound_index: None,
         };
         if inf
             .program

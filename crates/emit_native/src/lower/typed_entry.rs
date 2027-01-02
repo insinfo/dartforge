@@ -656,13 +656,28 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
+    /// The conversion of the index of a compound assignment to what `[]=` takes,
+    /// before the call: the cast of a `dynamic` one, or the function that the value
+    /// becomes, which [`Self::index_for_write`] gives to the call. Both may throw (a
+    /// generic `call` checks the bounds of its type arguments).
+    pub(super) fn convert_written_index(&mut self, index: ast::ExprId, value: &Operand) {
+        self.implicit_index_write_cast(index, value);
+        let ctx = self.ctx;
+        let functions = &ctx.bodies.units[self.unit_id.0 as usize].index_functions;
+        if let Some(conversion) = functions.get(&index).and_then(|f| f.write.as_ref()) {
+            let span = dartforge_diagnostics::Span { start: 0, end: 0 };
+            let function = self.convert_to_function(conversion, value, span);
+            self.index_written.push((index, function));
+        }
+    }
+
     /// The type of `UnitBodyTypes::index_write_types`.
     fn index_write_type(&self, index: ast::ExprId) -> Option<TypeId> {
         let unit = self.ctx.bodies.units.get(self.unit_id.0 as usize)?;
         unit.index_write_types.get(&index).copied()
     }
 
-    /// The conversions of the `dynamic` index `value` of `a[index] op= v`, or of
+    /// The conversions of the index `value` of `a[index] op= v`, or of
     /// `a[index] = v`, that come before the read; `write` says when that of `[]=`
     /// comes.
     pub(super) fn compound_index_casts(
@@ -672,7 +687,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         write: IndexWrite,
     ) {
         if write == IndexWrite::BeforeRead {
-            self.implicit_index_write_cast(index, value);
+            self.convert_written_index(index, value);
         }
         self.implicit_argument_cast(index, value);
         self.index_before_value =
