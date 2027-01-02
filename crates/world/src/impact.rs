@@ -1198,6 +1198,28 @@ fn use_called_extension_type(m: &mut Engine<'_>, ctx: &Context, value: ExprId) {
     use_extension_type_member(m, of, "call", from);
 }
 
+/// The members of extensions and of extension types that the call `e` runs through the
+/// getters of its values. (`call` of a class is always live.)
+fn use_called_values(m: &mut Engine<'_>, ctx: &Context, e: ExprId) {
+    let program = m.e.program;
+    let unit = m.e.bodies.units.get(ctx.unit.0 as usize);
+    let Some(called) = unit.and_then(|u| u.called_values.get(&e)) else {
+        return;
+    };
+    for value in &called.values {
+        match &value.call {
+            Some(Resolved::ExtensionMember { member, .. }) => m.use_function(*member),
+            Some(
+                call @ Resolved::Member {
+                    member: MemberRef::Function(f),
+                    ..
+                },
+            ) if call.is_extension_member(program) => m.use_function(*f),
+            _ => {}
+        }
+    }
+}
+
 /// Uses the `call` of each extension type whose value becomes a function at
 /// `id` without the source naming it: the conversion of the expression itself
 /// (`void Function() f = value;`) and the one of a value that no expression has
@@ -2426,6 +2448,7 @@ fn deferred_entry(m: &mut Engine<'_>, ctx: &Context, id: ExprId) -> bool {
         ExprKind::Call { target, arguments } => match access(m, unwrapped_callee(ast, *target)) {
             Some((prefix, name)) => {
                 use_called_extension_type(m, ctx, *target);
+                use_called_values(m, ctx, id);
                 (prefix, name, Some(arguments))
             }
             None => return false,
@@ -2802,6 +2825,7 @@ fn uses(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
                 m.create(c, "", false);
             }
             use_called_extension_type(m, ctx, *target);
+            use_called_values(m, ctx, id);
             // SDK: `JS_CLASS_REF(C)` hands the class to a JS *template*, which
             // extends or constructs it (`class _Record extends #`, `new #(…)`):
             // the class counts as instantiated.

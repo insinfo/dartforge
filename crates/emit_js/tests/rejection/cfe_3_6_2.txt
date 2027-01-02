@@ -9039,3 +9039,37 @@ typedef F = int Function(int); extension E on F? { int call(String x) => 3; } vo
 typedef F = int Function(int); extension E on int { F? get call => (x) => x; } void main() { int f = 3; print(f(1)); }
 === accepted
 typedef F = int Function(int); extension E on F? { String call(int x) => "$x"; } void main() { F? f = [null, (int x) => x].first; String s = f(1); print(s); }
+=== refused 1
+class GC { int Function(int) get call => (x) => x; } class Hold { GC f = GC(); static GC s = GC(); GC m() => GC(); } GC top = GC(); void main() { print((Hold().f)(1)); }
+=== refused 1
+class GC { int Function(int) get call => (x) => x; } class Hold { GC f = GC(); static GC s = GC(); GC m() => GC(); } GC top = GC(); void main() { print(Hold.s(1)); }
+=== refused 1
+class GC { int Function(int) get call => (x) => x; } class Hold { GC f = GC(); static GC s = GC(); GC m() => GC(); } GC top = GC(); void main() { print(top(1)); }
+=== refused 1
+class GC { int Function(int) get call => (x) => x; } class Hold { GC f = GC(); static GC s = GC(); GC m() => GC(); } GC top = GC(); void main() { print(Hold().m()(1)); }
+=== refused 1
+class GC { int Function(int) get call => (x) => x; } class Hold { GC f = GC(); static GC s = GC(); GC m() => GC(); } GC top = GC(); void main() { GC t = top; print(t(1)); }
+=== refused 1
+class GC { int Function(int) get call => (x) => x; } class Hold { GC f = GC(); static GC s = GC(); GC m() => GC(); } GC top = GC(); void main() { print([top][0](1)); }
+=== refused 1
+class GC { int Function(int) get call => (x) => x; } class Hold { GC f = GC(); static GC s = GC(); GC m() => GC(); } GC top = GC(); class S extends Hold { void q() { print(super.f(1)); } } void main() {}
+=== refused 1
+class GC { int Function(int) get call => (x) => x; } class Hold { GC f = GC(); static GC s = GC(); GC m() => GC(); } GC top = GC(); extension E on int { GC get g => GC(); } void main() { print(E(3).g(1)); }
+=== refused 1
+class GC { int Function(int) get call => (x) => x; } class Hold { GC f = GC(); static GC s = GC(); GC m() => GC(); } GC top = GC(); extension E on int { GC get g => GC(); void q() { print(g(1)); } } void main() {}
+=== refused 1
+class GC { int Function(int) get call => (x) => x; } class Hold { GC f = GC(); static GC s = GC(); GC m() => GC(); } GC top = GC(); extension type X(GC g) implements GC {} void main() { print(X(GC())(1)); }
+=== refused 1
+extension type X(int i) { int? get call => i; } void main() { print(X(1)(1)); }
+=== refused 1
+extension type X(int i) { int Function(int)? get call => null; } void main() { print(X(1)(1)); }
+=== refused 1
+extension type X(int i) { ({int Function(int) call}) get call => (call: (x) => x); } void main() { print(X(1)(1)); }
+=== refused 1
+extension E on int { double get call => 2.5; } void main() { print(E(1)(1)); }
+=== refused 1
+class V { int Function(int)? get call => null; V get f => this; } void main() { print(V().f(1)); }
+=== accepted
+class GC { int Function(int) get call => (x) => x; } class Hold { GC f = GC(); static GC s = GC(); GC m() => GC(); } GC top = GC(); void main() { int i = Hold().f(1); print(i); }
+=== accepted
+class GC { int Function(int) get call => (x) => x; } class Hold { GC f = GC(); static GC s = GC(); GC m() => GC(); } GC top = GC(); extension type X(int i) { GC get call => GC(); } void main() { int i = X(1)(1); print(i); }

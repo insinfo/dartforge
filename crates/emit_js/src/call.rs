@@ -20,6 +20,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         arguments: &ast::Arguments,
         expected: Option<&Ty>,
     ) -> (Js, Ty, Vec<Guard>) {
+        if let Some(r) = self.emit_call_through_getters(node, target, arguments, expected) {
+            return r;
+        }
         if let Some(extension) = self.implicit_call_extension(node, target) {
             let outer = self.before_read.take();
             let (value, ty, guards) = self.emit_called_value(target, arguments);
@@ -534,6 +537,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             // A `call` method of an applicable extension, or a getter whose value
             // is called.
             _ if !fty.is_dynamic()
+                && !matches!(fty, Ty::Never)
                 && !matches!(fty, Ty::Iface { class, .. } if Some(*class) == self.ctx.function_)
                 && self
                     .find_extension_member(fty, "call", false)
@@ -583,7 +587,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// function; any other value is there first. In the first case
     /// [`Self::before_read`] starts here, the arguments join it where they are
     /// written ([`Self::hold_arguments`]) and [`Self::after_arguments`] ends it.
-    fn emit_called_value(
+    pub(crate) fn emit_called_value(
         &mut self,
         target: ExprId,
         arguments: &ast::Arguments,
@@ -609,7 +613,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// The first argument, when `target` is an instance member of a class and one
     /// of `arguments` has to be evaluated before it is read.
     fn read_after_arguments(&self, target: ExprId, arguments: &ast::Arguments) -> Option<ExprId> {
-        let first = arguments.args.first()?.value;
+        let first = self.evaluated_first(arguments)?;
         self.called_receiver(target)?;
         let Some(Resolved::Member {
             class,
@@ -624,9 +628,38 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             MemberRef::Function(f) => program.function(f).static_,
             MemberRef::Variable(v) => program.variable(v).static_,
         };
+        (!static_ && program.class(*class).kind != ClassKind::ExtensionType).then_some(first)
+    }
+
+    /// The first argument, when one of `arguments` has to be evaluated before what the
+    /// call reads after them.
+    fn evaluated_first(&self, arguments: &ast::Arguments) -> Option<ExprId> {
         let all_wait = (arguments.args.iter()).all(|a| self.value_can_wait(a.value, arguments));
-        (!static_ && program.class(*class).kind != ClassKind::ExtensionType && !all_wait)
-            .then_some(first)
+        (arguments.args.first())
+            .filter(|_| !all_wait)
+            .map(|first| first.value)
+    }
+
+    /// `object`, which the call of `arguments` takes before them and reads after them: a
+    /// temporary, unless it is the value of `written` and that one can wait. Starts
+    /// [`Self::before_read`], as [`Self::emit_called_value`].
+    pub(crate) fn hold_object(
+        &mut self,
+        object: Js,
+        written: Option<ExprId>,
+        arguments: &ast::Arguments,
+    ) -> Js {
+        let Some(call) = self.evaluated_first(arguments) else {
+            return object;
+        };
+        if written.is_some_and(|e| self.value_can_wait(e, arguments)) {
+            self.before_read = Some((call, Vec::new()));
+            return object;
+        }
+        let t = self.temp();
+        let held = format!("{t} = {}", object.at(P_ASSIGN));
+        self.before_read = Some((call, vec![held]));
+        Js::prim(t)
     }
 
     /// The value of `e`, a part of the call of `arguments`, may be taken after the
@@ -704,7 +737,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// `js`, a call whose value is [`Self::emit_called_value`], after what runs
     /// before that value is read. `outer` is that of the call around it.
-    fn after_arguments(&mut self, js: Js, outer: Option<(ExprId, Vec<String>)>) -> Js {
+    pub(crate) fn after_arguments(&mut self, js: Js, outer: Option<(ExprId, Vec<String>)>) -> Js {
         let before = std::mem::replace(&mut self.before_read, outer);
         match before {
             Some((_, mut seq)) if !seq.is_empty() => {

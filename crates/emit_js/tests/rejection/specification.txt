@@ -79,3 +79,8 @@ void main() => print(C().m());
 === accepted
 // Two constants in one header: the CFE of 3.6.2 stops with an internal error, that of 3.14.5 accepts them.
 void main() { for (const k = 1, l = k + 1; ;) { print(switch (2) { l => "l", _ => "-" }); break; } }
+=== refused 1
+// The type of `call` of `call` … grows without end: `dart analyze` refuses, the CFE of 3.6.2 and 3.14.5 never stops.
+extension E<T> on T { (T, T) get call => (this, this); } void main() { 1(); }
+=== refused 1
+extension E<T> on List<T> { List<List<T>> get call => [this]; } void main() { [1](); }

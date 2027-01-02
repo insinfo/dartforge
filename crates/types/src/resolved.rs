@@ -20,6 +20,9 @@ pub enum ExtensionSite {
     Expression(ast::ExprId),
     Compound(ast::ExprId),
     Pattern(ast::PatternId),
+    /// The `call` of the value of this index among the
+    /// [`UnitBodyTypes::called_values`] of a call.
+    Called(ast::ExprId, usize),
     Lexical,
 }
 
@@ -85,6 +88,53 @@ impl Resolved {
             }
             _ => false,
         }
+    }
+}
+
+/// What a call `value(…)` goes through ([`UnitBodyTypes::called_values`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalledValues {
+    /// First `value`, then what the `call` of each one gives, until one that is called
+    /// as it is or whose `call` is a method.
+    pub values: Box<[CalledValue]>,
+    /// The first value that is read after the arguments: what the last getter or field
+    /// of a class gives. `0` when that is `value` itself (`o.f(…)`).
+    pub after_arguments: Option<usize>,
+}
+
+/// One of the values that a call `value(…)` goes through ([`CalledValues`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalledValue {
+    /// The static type of the value, with the extension types.
+    pub ty: TypeId,
+    /// The `call` of the value: a member of a class, of an extension type or of an
+    /// extension. `None` when the value is called as it is: a function, or one of type
+    /// `Function`, `dynamic` or `Never`.
+    pub call: Option<Resolved>,
+    /// The type arguments of the extension that has the `call`.
+    pub extension_arguments: Box<[TypeId]>,
+}
+
+impl CalledValue {
+    /// The `call` is a method, which the call runs. Any other is read, and what it
+    /// gives is called.
+    pub fn is_method(&self, program: &dartforge_elements::model::Program) -> bool {
+        match &self.call {
+            Some(
+                Resolved::Member {
+                    member: MemberRef::Function(f),
+                    ..
+                }
+                | Resolved::ExtensionMember { member: f, .. },
+            ) => program.function(*f).kind == dartforge_elements::model::FunctionKind::Function,
+            _ => false,
+        }
+    }
+
+    /// The `call` is a getter or a field of a class.
+    pub fn is_class_getter(&self, program: &dartforge_elements::model::Program) -> bool {
+        matches!(&self.call, Some(call @ Resolved::Member { .. }) if !call.is_extension_member(program))
+            && !self.is_method(program)
     }
 }
 
@@ -245,6 +295,11 @@ pub struct UnitBodyTypes {
     /// of the operator of `x op= e`, `++x` and `x++`, by that expression. Only
     /// for a backend: the analyzer does not convert them.
     pub written_functions: std::collections::HashMap<ast::ExprId, WrittenFunction>,
+    /// The values that the call `value(…)` goes through, when the `call` of `value` is
+    /// a getter. Only in a compilation, and not where the resolution of the call and the
+    /// type of `value` are enough for a backend: the getter is of an extension or of an
+    /// extension type, and gives a value called as it is.
+    pub called_values: std::collections::HashMap<ast::ExprId, CalledValues>,
     /// The type of the parameter that receives each argument (the
     /// `staticParameterElement.type`), by the argument expression (the value of
     /// a named argument): that of the already instantiated invoked type. Of an
@@ -324,6 +379,9 @@ impl UnitBodyTypes {
                 .compound_extension_members
                 .get(&e)
                 .map(|(_, args)| args),
+            ExtensionSite::Called(e, i) => (self.called_values.get(&e))
+                .and_then(|called| called.values.get(i))
+                .map(|value| &value.extension_arguments),
             ExtensionSite::Lexical => None,
         }
         .map(Box::as_ref)
@@ -358,6 +416,7 @@ impl UnitBodyTypes {
             implicit_calls: std::collections::HashSet::new(),
             implicit_call_instantiations: std::collections::HashMap::new(),
             written_functions: std::collections::HashMap::new(),
+            called_values: std::collections::HashMap::new(),
             parameter_types: std::collections::HashMap::new(),
             write_types: std::collections::HashMap::new(),
             index_write_types: std::collections::HashMap::new(),
@@ -402,6 +461,7 @@ impl UnitBodyTypes {
             && self.implicit_calls.is_empty()
             && self.implicit_call_instantiations.is_empty()
             && self.written_functions.is_empty()
+            && self.called_values.is_empty()
             && self.parameter_types.is_empty()
             && self.write_types.is_empty()
             && self.index_write_types.is_empty()

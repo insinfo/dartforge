@@ -751,7 +751,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     if member.is_none()
                         && let Some(Resolved::Member { member, .. }) = resolved
                     {
-                        self.check_seen_value(receiver, *member, false, &x);
+                        self.check_seen_value(receiver, *member, false, None, &x);
                     }
                     let x = Matched {
                         value: x,

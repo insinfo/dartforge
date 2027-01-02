@@ -1215,6 +1215,9 @@ impl<'a> Lower<'a> {
         if let Some(Resolved::Constructor(f)) = self.resolved(e) {
             return self.construct(e, *f, args);
         }
+        if self.types.called_values.contains_key(&e) {
+            return refuse("call through a getter");
+        }
         // The receiver, `None` for the implicit `this`.
         let selector = match &self.ast.expr(target).kind {
             ExprKind::Identifier(_) => None,

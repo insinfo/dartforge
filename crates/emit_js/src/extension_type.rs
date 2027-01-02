@@ -32,6 +32,7 @@
 
 use crate::body::{AsyncKind, FnEmitter, OwnParameters, static_member_name};
 use crate::ctx::Ctx;
+use crate::expr::{ExtensionAccess, ExtensionSite, Guard};
 use crate::js::{self, Js, P_ASSIGN, P_PRIMARY, Writer};
 use crate::module::{ModState, finish_body, flush_stmts, function_text, indent};
 use crate::ty::Ty;
@@ -325,6 +326,99 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// The call `node` has [`UnitBodyTypes::called_values`].
+    pub(crate) fn goes_through_getters(&self, node: ExprId) -> bool {
+        let unit = self.ctx.bodies.units.get(self.unit.0 as usize);
+        unit.is_some_and(|u| u.called_values.contains_key(&node))
+    }
+
+    /// The call `value(…)` through [`UnitBodyTypes::called_values`]: reads the `call` of
+    /// each value and calls the last one. What the last getter of a class gives, and what
+    /// comes after it, is read after the arguments, as in dart2js and in the DDC
+    /// (`_finishFieldGetterInvocation`, 3.14.5 `inference_visitor_base.dart:3285`).
+    pub(crate) fn emit_call_through_getters(
+        &mut self,
+        node: ExprId,
+        target: ExprId,
+        arguments: &ast::Arguments,
+        expected: Option<&Ty>,
+    ) -> Option<(Js, Ty, Vec<Guard>)> {
+        let ctx = self.ctx;
+        let unit = ctx.bodies.units.get(self.unit.0 as usize)?;
+        let called = unit.called_values.get(&node)?;
+        let program = ctx.program;
+        let outer = self.before_read.take();
+        let (mut value, _, guards) = if called.after_arguments == Some(0) {
+            self.emit_called_value(target, arguments)
+        } else {
+            self.emit_target(target)
+        };
+        let mut result = None;
+        for (i, v) in called.values.iter().enumerate() {
+            let ty = ctx.ty_of(v.ty).subst_prop(&self.shared_params);
+            if called.after_arguments == Some(i + 1) {
+                value = self.hold_object(value, (i == 0).then_some(target), arguments);
+            }
+            let (js, ty) = match &v.call {
+                Some(Resolved::ExtensionMember { extension, .. }) => {
+                    let site = ExtensionSite::Called(node, i);
+                    self.forced_ext = Some(ExtensionAccess(*extension, site));
+                    if v.is_method(program) {
+                        self.emit_method_call(&value, &ty, "call", arguments, expected, false, None)
+                    } else {
+                        let read = self.try_extension_get(&value, &ty, "call");
+                        value = read.expect("getter of the extension").0;
+                        continue;
+                    }
+                }
+                Some(call @ Resolved::Member { class, member, .. })
+                    if call.is_extension_member(program) =>
+                {
+                    let receiver = self.nominal_extension_type(v.ty);
+                    if !v.is_method(program) {
+                        value = self.ext_type_read_on(&value, receiver, *class, *member).0;
+                        continue;
+                    }
+                    match self.resolved_ext_type_member(call) {
+                        Some((owner, member)) => self
+                            .ext_type_call_on(&value, receiver, owner, member, arguments, expected),
+                        // An `external` method is the one of the JavaScript object.
+                        None => self.emit_fn_value_call(&value, &ty, arguments, expected),
+                    }
+                }
+                Some(_) => {
+                    let object = if matches!(ty, Ty::Param { .. }) {
+                        ctx.resolve_param_bound(&ty)
+                    } else {
+                        ty
+                    };
+                    let nominal = self.nominal_extension_type(v.ty);
+                    if !v.is_method(program) {
+                        let (read, seen) = self.emit_member_get(&value, &object, "call", None);
+                        value = self
+                            .seen_value_check(read, None, nominal, &object, "call", &seen, true);
+                        continue;
+                    }
+                    let (js, seen) = self.emit_fn_value_call(&value, &object, arguments, expected);
+                    let js = self.seen_value_check(
+                        js,
+                        Some(node),
+                        nominal,
+                        &object,
+                        "call",
+                        &seen,
+                        false,
+                    );
+                    (js, seen)
+                }
+                None => self.emit_fn_value_call(&value, &ty, arguments, expected),
+            };
+            result = Some((js, ty));
+        }
+        let (js, ty) = result.expect("the last value is called");
+        Some((self.after_arguments(js, outer), ty, guards))
+    }
+
     /// Type arguments of `owner` as seen on the receiver: from the static type
     /// (shared inference) of `recv`, or the parameters themselves when the
     /// receiver is the implicit `this` of a member. Returns the recipes and the
@@ -565,6 +659,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         arguments: &ast::Arguments,
         expected: Option<&Ty>,
     ) -> (Js, Ty) {
+        let receiver = self.extension_receiver_type(recv_e);
+        self.ext_type_call_on(recv, receiver, owner, member, arguments, expected)
+    }
+
+    /// [`Self::ext_type_call`] of `recv`, whose static type is the extension type
+    /// `receiver`.
+    fn ext_type_call_on(
+        &mut self,
+        recv: &Js,
+        receiver: Option<Ty>,
+        owner: ClassId,
+        member: MemberRef,
+        arguments: &ast::Arguments,
+        expected: Option<&Ty>,
+    ) -> (Js, Ty) {
         let fid = match member {
             MemberRef::Function(f)
                 if !matches!(self.ctx.program.function(f).kind, FunctionKind::Getter) =>
@@ -572,11 +681,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 f
             }
             _ => {
-                let (g, gty) = self.ext_type_read(recv, recv_e, owner, member);
+                let (g, gty) = self.ext_type_read_on(recv, receiver, owner, member);
                 return self.emit_fn_value_call(&g, &gty, arguments, expected);
             }
         };
-        let (targs, subst) = self.receiver_type_args(recv_e, owner);
+        let (targs, subst) = self.owner_type_args(receiver, owner);
         let f = self.ctx.program.function(fid);
         let key = instance_key(f.kind, self.name(f.name));
         let fty = self.ctx.fn_ty(fid).subst_prop(&subst);

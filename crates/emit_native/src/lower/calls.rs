@@ -74,6 +74,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
         }
 
+        if let Some(r) = self.call_through_getters(ast, expr_id, *target, arguments, expr.span) {
+            return r;
+        }
+
         // `value(args)` resolved to the `call` of an extension
         // (`calloc<Int32>(4)`, the `AllocatorAlloc.call`): the value is the receiver.
         if let Some(Resolved::ExtensionMember { member, .. }) =
@@ -1049,6 +1053,81 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let value = self.lower_target(ast, target);
         self.receiver_ready = outer;
         Some((value, evaluated))
+    }
+
+    /// The call `value(…)` through `UnitBodyTypes::called_values`: reads the `call` of
+    /// each value and calls the last one. What the last getter of a class gives, and what
+    /// comes after it, is read after the arguments.
+    fn call_through_getters(
+        &mut self,
+        ast: &ast::Ast,
+        expr_id: ExprId,
+        target: ExprId,
+        arguments: &ast::Arguments,
+        span: dartforge_diagnostics::Span,
+    ) -> Option<Operand> {
+        let ctx = self.ctx;
+        let called = (ctx.bodies.units[self.unit_id.0 as usize].called_values).get(&expr_id)?;
+        let after = called.after_arguments;
+        let ready = match after {
+            Some(0) => self.value_after_arguments(ast, target, arguments),
+            _ => None,
+        };
+        let (mut value, mut evaluated) = match ready {
+            Some((value, evaluated)) => (value, Some(evaluated)),
+            None => (self.lower_target(ast, target), None),
+        };
+        // The type and the proof are those of `value`, which is not what is called.
+        self.callee_type = None;
+        self.callee_shape_proved = false;
+        for (i, v) in called.values.iter().enumerate() {
+            let method = v.is_method(ctx.program);
+            if evaluated.is_none() && (method || v.call.is_none() || after == Some(i + 1)) {
+                evaluated = Some(self.evaluate_args(ast, &arguments.args));
+            }
+            let args = evaluated.as_deref().unwrap_or_default();
+            let call = Some((expr_id, arguments));
+            match &v.call {
+                Some(Resolved::ExtensionMember { member, .. }) => {
+                    let f = member.0 as usize;
+                    self.extension_access = Some(ExtensionSite::Called(expr_id, i));
+                    let r = if method {
+                        self.call_extension(value, f, args, Some(v.ty), call, span)
+                    } else {
+                        self.read_extension(value, f, Some(v.ty), span)
+                    };
+                    self.extension_access = None;
+                    value = r;
+                }
+                Some(resolved @ Resolved::Member { member, .. }) => {
+                    let receiver = Some(self.bound_of(v.ty));
+                    match self.resolved_member_te(Some(resolved)) {
+                        Some(MemberRef::Function(f)) if method => {
+                            value = self.call_extension(
+                                value,
+                                f.0 as usize,
+                                args,
+                                receiver,
+                                call,
+                                span,
+                            );
+                        }
+                        Some(m) => value = self.read_member_te(value, m, receiver, span),
+                        None => {
+                            value = if method {
+                                self.call_function_value(value, args)
+                            } else {
+                                self.property_by_selector(value, "call", expr_id, span)
+                            };
+                            let arguments = method.then_some(arguments);
+                            self.check_seen_value(receiver, *member, method, arguments, &value);
+                        }
+                    }
+                }
+                _ => value = self.call_function_value(value, args),
+            }
+        }
+        Some(value)
     }
 
     /// The call `expr_id` of `member`, a member of an extension, with the

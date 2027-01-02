@@ -1258,7 +1258,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Some(r) => self.ctx.get_type_raw(self.unit_id, r),
             None => self.implicit_receiver(),
         };
-        self.check_seen_value(receiver, read.member, read.called, v);
+        self.check_seen_value(receiver, read.member, read.called, None, v);
     }
 
     /// The same of `v`, what the operator of the compound assignment in progress
@@ -1272,23 +1272,33 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return;
         };
         let receiver = unit.compound_receivers.get(&e).copied();
-        self.check_seen_value(receiver, *member, true, v);
+        self.check_seen_value(receiver, *member, true, None, v);
     }
 
     /// The covariance check of `v`, that `member` of an object of static type
-    /// `receiver` gave, or what the call of it returned (`called`).
+    /// `receiver` gave, or what the call of it returned (`called`). `arguments` are those
+    /// of the call, for the type arguments of a generic method.
     pub(super) fn check_seen_value(
         &mut self,
         receiver: Option<TypeId>,
         member: MemberRef,
         called: bool,
+        arguments: Option<&ast::Arguments>,
         v: &Operand,
     ) {
         if self.is_terminated() || !self.is_contravariant(member, called) {
             return;
         }
-        let Some(seen) = receiver.and_then(|r| self.seen_type(r, member, called, HashMap::new()))
-        else {
+        let mut of_call = HashMap::new();
+        if let (Some(arguments), MemberRef::Function(f)) = (arguments, member)
+            && let Some(o) = self.ctx.outline.functions.get(f.0 as usize)
+            && let Some(types) = self.ctx.bodies.units[self.unit_id.0 as usize]
+                .instantiation(arguments.span.start)
+                .filter(|types| !types.is_empty())
+        {
+            of_call = self.replacements(&o.type_params, types);
+        }
+        let Some(seen) = receiver.and_then(|r| self.seen_type(r, member, called, of_call)) else {
             return;
         };
         let rti = self.recipe_rti(&seen);

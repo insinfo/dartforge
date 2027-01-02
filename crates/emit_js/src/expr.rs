@@ -5505,6 +5505,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if !matches!(object, Ty::Iface { .. } | Ty::Param { .. })
             || self.ext_type_implicit_call(target).is_some()
             || self.implicit_call_extension(e, target).is_some()
+            || self.goes_through_getters(e)
         {
             return js;
         }

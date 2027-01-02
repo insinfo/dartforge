@@ -300,6 +300,21 @@ fn type_children(t: &Type, out: &mut Vec<TypeId>) {
     }
 }
 
+impl TypeTable {
+    /// Whether `t`, written in full, has more than `limit` types in it. Looks at no
+    /// more than those.
+    pub fn is_larger_than(&self, t: TypeId, limit: usize) -> bool {
+        let mut pending = vec![t];
+        for _ in 0..limit {
+            let Some(t) = pending.pop() else {
+                return false;
+            };
+            type_children(self.get(t), &mut pending);
+        }
+        !pending.is_empty()
+    }
+}
+
 /// Whether `f` holds for some of the types `t` is made of.
 fn type_children_any(t: &Type, f: &mut dyn FnMut(TypeId) -> bool) -> bool {
     match t {
