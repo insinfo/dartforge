@@ -3293,8 +3293,8 @@ pelo arquivo inicial; os membros de instância vão com a classe
 (`world/src/units.rs`). Custo: 10 ms no de 1.000 componentes, mais um mundo
 dividido (o do arquivo inicial). Unidades: 2 no showcase, 8 no de 100 e 68 no de
 1.000 componentes, as mesmas contagens de arquivos do `dart2js`. Nenhum elemento
-que o arquivo inicial tem vai para uma parte; uns poucos que o cálculo do passo 1
-mandava para partes ficam no inicial, por cautela.
+que o arquivo inicial tem vai para uma parte. O §24.5 diz o que o grafo sozinho
+não mostra.
 
 O emissor marca, só quando há import diferido e fora do SDK, onde começam as
 instruções de cada classe, função de topo e variável (`Liveness::unit_markers`;
@@ -3479,6 +3479,39 @@ O DartForge é mais lento que o `dart2js` em execução: até 3 vezes nos
 9% a 42% na carga. É um defeito em aberto. A primeira versão do passo 4 e a atual
 dão os mesmos tempos de carga (29,2 contra 29,3 ms; 67,1 contra 66,9; 310,2
 contra 304,5).
+
+### 24.5 O que o inicial precisa só depois de uma parte (JS333)
+
+Cada arquivo acha tudo o que usa no inicial, nele mesmo ou numa parte que toda
+carga dele também traz. O grafo do §24.2 deixava quatro buracos:
+
+* **O inicial tem o código sem ter andado por ele.** Um objeto do inicial cujo
+  método só as partes chamam, ou um ramo que só os argumentos de uma parte
+  tomam. O que esse código usa ia para a parte que aparecia primeiro na análise,
+  e a outra parte o chamava sem ele. Agora vai para a parte que **todos** os
+  imports carregam. O `dart2js` deixa no arquivo principal.
+* **O inicial tem uma classe que só uma parte constrói**, por causa de um membro
+  estático. A classe continua no inicial, e o que os membros dela usam vai para as
+  partes que a constroem.
+* **O que vem junto com um elemento só era marcado no primeiro uso**: a
+  superclasse, os *mixins*, a classe de um membro estático. A segunda parte ficava
+  sem eles, e a classe não carregava. Agora essas ligações vêm do programa.
+* **Um acesso adiado dizia só o elemento citado.** `p.C()` cita `C` e usa também o
+  construtor; um apelido de tipo cita o apelido e usa a classe. Agora tudo o que o
+  acesso usa é uma entrada daquele import.
+
+O teste `x is C` compilava sempre para `x instanceof C`, que lança um erro quando a
+classe está numa parte que ainda não chegou. Onde a classe pode faltar, o teste é
+`x instanceof (C || $__dfp)`, com uma função do carregador que ninguém cria com
+`new`: sem a classe não há objeto dela, e a resposta é `false`. O `dart2js`
+também só usa o `instanceof` direto quando a classe está sempre carregada (`hasOnlyNonDeferredImportPathsToClass`).
+
+Um erro no corpo de uma parte completa o `loadLibrary()` com
+`DeferredLoadException`; antes ele sumia e o `Future` nunca terminava. A parte que
+falhou não roda de novo: as cargas seguintes dão o mesmo erro.
+
+`tests/support/part_names.mjs` confere a regra nos arquivos finais: lê o inicial e
+as partes e diz cada nome que um arquivo usa e que pode não estar carregado.
 
 ## 24. Nomes do host na renomeação de propriedades (2026-12-21)
 
