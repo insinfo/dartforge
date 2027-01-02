@@ -11,7 +11,6 @@
 //! evaluate as a constant) is lowered as before, without canonicalization.
 
 use super::fn_builder::FnBuilder;
-use super::locals::LocalConsts;
 use crate::hir::*;
 use dartforge_elements::model::Element;
 use dartforge_frontend::ast::{
@@ -431,7 +430,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if *null_aware && self.constant_key(ast, *value, true).as_deref() == Some("n") {
                     return Some(());
                 }
-                parts.extend(self.spread_parts(ast, *value, map)?);
+                parts.extend(self.spread_parts(*value, map)?);
             }
             CollectionElement::If {
                 condition,
@@ -468,60 +467,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         Some(())
     }
 
-    /// The elements (or entries) of the constant collection that `e` denotes: the
-    /// literal, a local `const`, or a top-level/static `const` of this
-    /// unit.
-    fn spread_parts(&self, ast: &ast::Ast, e: ExprId, map: bool) -> Option<Vec<String>> {
-        match &ast.expr(e).kind {
-            ExprKind::Parenthesized(x) => self.spread_parts(ast, *x, map),
-            // A constant cast is the value itself; `null` spreads nothing
-            // (`...?(null as List<int>?)`).
-            ExprKind::As { value, .. } => self.spread_parts(ast, *value, map),
+    /// The elements (or entries) of the constant collection that `e` denotes, from the
+    /// literal that gives it ([`FnBuilder::written_constant`]); `null` spreads nothing
+    /// (`...?(null as List<int>?)`).
+    fn spread_parts(&self, e: ExprId, map: bool) -> Option<Vec<String>> {
+        let at = self.written_constant(e)?;
+        let ast = &self.ctx.program.unit(at.unit).ast;
+        let reader = self.reader_of(&at);
+        match &ast.expr(at.e).kind {
             ExprKind::Null => Some(Vec::new()),
-            ExprKind::List { elements, .. } if !map => self.elements_parts(ast, elements, false),
-            ExprKind::SetOrMap { elements, .. } => {
-                let set = self.literal_is_set(e, elements);
-                if set == map {
-                    return None;
-                }
-                self.elements_parts(ast, elements, map)
-            }
-            ExprKind::Identifier(n) if self.local_consts.get(n.sym).is_some() => {
-                let c = self.local_consts.get(n.sym)?;
-                self.constant_reader(self.unit_id, c.outer.clone())
-                    .spread_parts(ast, c.initializer(), map)
-            }
-            ExprKind::Identifier(_) | ExprKind::Property { .. } | ExprKind::DotShorthand { .. } => {
-                let vid = match self.ctx.get_resolved(self.unit_id, e) {
-                    Some(Resolved::Element(Element::Variable(v))) => *v,
-                    Some(Resolved::Element(Element::Function(f))) => {
-                        self.ctx.program.functions[f.0 as usize].variable?
-                    }
-                    Some(Resolved::Member {
-                        member: MemberRef::Variable(v),
-                        ..
-                    }) => *v,
-                    _ => return None,
-                };
-                let var = &self.ctx.program.variables[vid.0 as usize];
-                if !var.const_ {
-                    return None;
-                }
-                let unit_ref = match var.node {
-                    dartforge_elements::model::VariableRef::Field { unit, .. }
-                    | dartforge_elements::model::VariableRef::TopLevel { unit, .. } => unit,
-                    _ => return None,
-                };
-                let init = self.variable_initializer_in(vid)?;
-                // The initializer is an `ExprId` of the AST of its unit, read with its
-                // resolutions and source, and does not see the constants of this
-                // body. With the current AST, the index pointed to another
-                // expression (the key came out wrong, `identical` gave false) or
-                // outside the arena (panic).
-                let mut other = self.constant_reader(unit_ref, LocalConsts::default());
-                other.keys_by_value = self.keys_by_value.clone();
-                let ast_other = &self.ctx.program.unit(unit_ref).ast;
-                other.spread_parts(ast_other, init, map)
+            ExprKind::List { elements, .. } if !map => reader.elements_parts(ast, elements, false),
+            ExprKind::SetOrMap { elements, .. } if reader.literal_is_set(at.e, elements) != map => {
+                reader.elements_parts(ast, elements, map)
             }
             _ => None,
         }

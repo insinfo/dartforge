@@ -59,6 +59,7 @@ pub mod typed_items;
 mod unsendable;
 mod value_keys;
 pub mod verifier;
+mod written;
 
 use crate::context::Context;
 use crate::hir::*;

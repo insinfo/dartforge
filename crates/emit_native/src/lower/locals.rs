@@ -348,7 +348,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// `run` with none of the variables and constants of this body in scope.
-    fn outside_the_body<R>(&mut self, run: impl FnOnce(&mut Self) -> R) -> R {
+    pub(super) fn outside_the_body<R>(&mut self, run: impl FnOnce(&mut Self) -> R) -> R {
         let scopes = std::mem::take(&mut self.scopes);
         let consts = std::mem::take(&mut self.local_consts);
         self.open_scope();

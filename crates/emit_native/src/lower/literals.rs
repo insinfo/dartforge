@@ -828,63 +828,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             && self.constant_key(ast, e, true).is_some()
     }
 
-    /// `e` names a `const` (top-level or static, of this or of another
-    /// unit) whose initializer is a list, set or map literal:
-    /// the unit, the class and the literal.
-    fn constant_literal(
-        &self,
-        ast: &ast::Ast,
-        e: ExprId,
-    ) -> Option<(
-        dartforge_elements::model::UnitId,
-        Option<dartforge_elements::model::ClassId>,
-        ExprId,
-    )> {
-        use dartforge_elements::model::{Element, VariableRef};
-        use dartforge_types::resolved::{MemberRef, Resolved};
-        if !matches!(
-            ast.expr(e).kind,
-            ast::ExprKind::Identifier(_)
-                | ast::ExprKind::Property { .. }
-                | ast::ExprKind::DotShorthand { .. }
-        ) {
-            return None;
-        }
-        let vid = match self.ctx.get_resolved(self.unit_id, e)? {
-            Resolved::Element(Element::Variable(v)) => *v,
-            Resolved::Element(Element::Function(f)) => {
-                self.ctx.program.functions[f.0 as usize].variable?
-            }
-            Resolved::Member {
-                member: MemberRef::Variable(v),
-                ..
-            } => *v,
-            Resolved::Member {
-                member: MemberRef::Function(f),
-                ..
-            } => self.ctx.program.functions[f.0 as usize].variable?,
-            _ => return None,
-        };
-        let var = &self.ctx.program.variables[vid.0 as usize];
-        if !var.const_ {
-            return None;
-        }
-        let unit_ref = match var.node {
-            VariableRef::Field { unit, .. } | VariableRef::TopLevel { unit, .. } => unit,
-            _ => return None,
-        };
-        let mut init = self.variable_initializer_in(vid)?;
-        let ast_c = &self.ctx.program.unit(unit_ref).ast;
-        while let ast::ExprKind::Parenthesized(x) = &ast_c.expr(init).kind {
-            init = *x;
-        }
-        matches!(
-            ast_c.expr(init).kind,
-            ast::ExprKind::List { .. } | ast::ExprKind::SetOrMap { .. }
-        )
-        .then_some((unit_ref, var.class, init))
-    }
-
     /// The top-level function `name` of library `uri`.
     pub fn top_level_function(&self, uri: &str, name: &str) -> Option<usize> {
         let lib = self
@@ -902,6 +845,37 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             dartforge_elements::model::Element::Function(f) => Some(f.0 as usize),
             _ => None,
         }
+    }
+
+    /// Appends the elements of the constant collection written at `at`; `false`, with nothing
+    /// appended, when that is not a collection of the kind that `typ` takes.
+    fn append_written(
+        &mut self,
+        target: Operand,
+        typ: Collection,
+        at: &super::written::Written,
+        span: Span,
+        expected: &[TypeId],
+    ) -> bool {
+        let ctx = self.ctx;
+        let ast = &ctx.program.unit(at.unit).ast;
+        let elements = match &ast.expr(at.e).kind {
+            ast::ExprKind::Null => return true,
+            ast::ExprKind::List { elements, .. } if typ != Collection::Map => elements,
+            ast::ExprKind::SetOrMap { elements, .. }
+                if self.reader_of(at).literal_is_set(at.e, elements)
+                    != (typ == Collection::Map) =>
+            {
+                elements
+            }
+            _ => return false,
+        };
+        self.at_written(at, |b| {
+            for el in elements.iter() {
+                b.collection_element(ast, target.clone(), typ, el, span, expected);
+            }
+        });
+        true
     }
 
     fn collection_element(
@@ -968,32 +942,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.append_entry(target, k, v);
             }
             CollectionElement::Spread { value, null_aware } => {
-                // In a constant context, `...c` of a `const` whose
-                // initializer is a literal appends the elements OF THE
-                // LITERAL (§17.9.1: the result is the same), instead of reading the
-                // global `c`. Reading the global created a cycle when the
-                // constant being built has the same canonical key as that
-                // of `c` (`const [...c]` with `const c = [1, 2]`): the canonical
-                // getter evaluated `c`, whose initializer called the same
-                // getter still in progress — the `StackOverflowError` of the reentrant
-                // global (corpus/native/120).
+                // In a constant context the elements are those of the literal that gives the
+                // constant (`written.rs`), as in its key: `const [...c]` with
+                // `const c = [1, 2]` has the getter of `c`, and reading `c` here would call
+                // the getter that is running (corpus/native/120, 1371).
                 if self.in_const_context
-                    && let Some((unit_ref, class, init)) = self.constant_literal(ast, *value)
+                    && let Some(at) = self.written_constant(*value)
+                    && self.append_written(target.clone(), typ, &at, span, expected)
                 {
-                    let ctx = self.ctx;
-                    let ast_c = &ctx.program.unit(unit_ref).ast;
-                    let element_list = match &ast_c.expr(init).kind {
-                        ast::ExprKind::List { elements, .. }
-                        | ast::ExprKind::SetOrMap { elements, .. } => elements,
-                        _ => unreachable!("constant_literal returns a literal"),
-                    };
-                    let saved = std::mem::replace(&mut self.unit_id, unit_ref);
-                    self.in_another_declaration(class, |b| {
-                        for el in element_list.iter() {
-                            b.collection_element(ast_c, target.clone(), typ, el, span, expected);
-                        }
-                    });
-                    self.unit_id = saved;
                     return;
                 }
                 let source = self.lower_expr(ast, *value);
