@@ -738,6 +738,10 @@ fn covariance_of_an_implementation_from_other_supertypes() {
         found.extend(dartforge_types::override_checks::abstract_members(
             &prog, &interner, &mut table, &core, &outline, &classes,
         ));
+        // Two members that no signature covers leave nothing to compare with.
+        found.extend(dartforge_types::phase_inheritance::inconsistencies(
+            &prog, &interner, &mut table, &core, &outline, &classes,
+        ));
         let messages: Vec<&str> = found.iter().map(|(_, d)| d.message.as_str()).collect();
         assert_eq!(!messages.is_empty(), expected, "{program}: {messages:?}");
     }

@@ -3854,7 +3854,14 @@ fn constant_modern_null_aware_elements_omit_null_values() {
     let Some(diags) = constant_diagnostics_of(source) else {
         return;
     };
-    assert!(diags.is_empty(), "{diags:?}");
+    // The value of an entry whose key is always null is never read (the analyzer
+    // of Dart 3.14.5 says the same).
+    let unread = source.find("1, 'a'").unwrap();
+    let [dead] = &diags[..] else {
+        panic!("{diags:?}");
+    };
+    assert_eq!(dead.message, DEAD_CODE.template);
+    assert_eq!((dead.span.start, dead.span.end), (unread, unread + 1));
     let inserted = source.replace("const Key(): ?absent", "const Key(): 1");
     let diags = constant_diagnostics_of(&inserted).unwrap();
     assert!(
@@ -3961,8 +3968,8 @@ fn missing_argument_of_a_forwarded_constant_constructor() {
 /// static methods that the analyzer of 3.6 refuses are constants for the later
 /// ones and for the compilers, and nothing behind a deferred prefix is one, but
 /// for the constructors, and later the types, in the analyzer (FE65). A getter
-/// or a variable is not one either: the CFE only says so where a creation
-/// evaluates the initializer.
+/// or a variable is not one either: the compilers, as the CFE, only say so where
+/// a creation evaluates the initializer (FE117).
 #[test]
 fn constants_of_declarations_in_constant_initializers() {
     for (value, for_analyzer, for_later, for_compilers) in [
@@ -3979,8 +3986,8 @@ fn constants_of_declarations_in_constant_initializers() {
         ("p.List<int>.filled", true, true, true),
         ("N.values", true, true, true),
         ("N.a", true, true, true),
-        ("C.getter", false, false, false),
-        ("C.variable", false, false, false),
+        ("C.getter", false, false, true),
+        ("C.variable", false, false, true),
         ("E.inst", false, false, false),
         ("d.pi", false, false, false),
         ("d.max", false, false, false),
@@ -4013,12 +4020,24 @@ fn constants_of_declarations_in_constant_initializers() {
         ] {
             let mode = diagnostics_in_mode(&source, !for_compile, for_compile, reference);
             let Some(diags) = mode else { return };
-            let refused = code_names(&diags).contains(&"invalid_constant");
+            // The compilers may refuse it as a name that is not there, as the CFE.
+            let refused = match for_compile {
+                true => !diags.is_empty(),
+                false => code_names(&diags).contains(&"invalid_constant"),
+            };
             assert_eq!(
                 refused, !valid,
                 "{value}, {for_compile}, {reference:?}: {diags:?}"
             );
         }
+        // The creation evaluates the initializer.
+        let created = source.replace("print(H()", "print(const H()");
+        let Some(diags) = diagnostics_in_mode(&created, false, true, AnalyzerReference::V3_6)
+        else {
+            return;
+        };
+        let constant = for_compilers && !matches!(value, "C.getter" | "C.variable");
+        assert_eq!(diags.is_empty(), constant, "const H(), {value}: {diags:?}");
     }
 }
 
