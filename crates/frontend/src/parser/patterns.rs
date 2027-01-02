@@ -681,15 +681,16 @@ impl<'s, 'i> Parser<'s, 'i> {
     fn parse_identifier_pattern(&mut self, start: Span) -> PResult<PatternId> {
         let pos = self.pos;
         let next = self.kind_of(pos + 1);
-        if self.text() == "_" && !matches!(next, Kind::Op(Op::LParen | Op::Lt | Op::Dot)) {
-            self.advance();
-            return Ok(self.push_pattern(start, PatternKind::Wildcard { ty: None }));
-        }
+        // The type comes first: `_ x` has a type named `_`.
         if self.variable_pattern_type_end(pos).is_some() {
             let ty = self.parse_type()?;
             let name = self.expect_identifier()?;
             self.check_variable_pattern(None, false, true, name);
             return Ok(self.finish_variable(start, false, false, Some(ty), name));
+        }
+        if self.text() == "_" && !matches!(next, Kind::Op(Op::LParen | Op::Lt | Op::Dot)) {
+            self.advance();
+            return Ok(self.push_pattern(start, PatternKind::Wildcard { ty: None }));
         }
         // Object pattern lookahead requires an identifier after the first dot.
         // Later selectors such as the `.new` in `p.G.new` belong to the expression.
@@ -1696,8 +1697,25 @@ mod tests {
                     ..
                 }
             ));
-            let out = ok("int _");
-            assert!(matches!(out.kind(), PatternKind::Wildcard { ty: Some(_) }));
+            for source in ["int _", "_ _", "_? _", "final _ _"] {
+                let out = ok(source);
+                assert!(matches!(out.kind(), PatternKind::Wildcard { ty: Some(_) }));
+            }
+            for source in ["_ x", "_? x", "final _ x", "_<int> x", "_.T x"] {
+                let out = ok(source);
+                assert!(matches!(
+                    out.kind(),
+                    PatternKind::Variable { ty: Some(_), .. }
+                ));
+            }
+            for source in ["_ when x", "_ as int", "_? when x"] {
+                let first = pattern(source);
+                assert!(
+                    (first.ast.patterns.iter())
+                        .any(|p| matches!(p.kind, PatternKind::Wildcard { ty: None })),
+                    "{source}"
+                );
+            }
             let out = ok("List<int> xs");
             assert!(matches!(
                 out.kind(),
