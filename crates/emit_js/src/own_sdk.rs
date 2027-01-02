@@ -1647,7 +1647,14 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId, application: Option<usize>) -> Ve
                 bounds.push((i, *p.bound, p.name));
             }
         }
-        if made && !inherited {
+        // The front end passes no call on to a method that cannot take all the arguments of
+        // the one of the interface: a class below has its own.
+        let more = || {
+            (closure.iter())
+                .filter_map(|&k| ctx.declared_for(k, sym, library))
+                .any(|g| ctx.outline.takes_more_than(g, imp_fid))
+        };
+        if made && !inherited && !more() {
             let signature = signature();
             // No cast in an abstract declaration of `c` itself: the front end gives it a body
             // and the types of the implementation. The member of a mixin is copied into

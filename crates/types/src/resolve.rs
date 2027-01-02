@@ -384,6 +384,17 @@ impl OutlineTypes {
 }
 
 impl OutlineTypes {
+    /// The method `f` takes more arguments than `other` does, by position or by name.
+    pub fn takes_more_than(&self, f: FunctionElementId, other: FunctionElementId) -> bool {
+        let count = |f: FunctionElementId| {
+            let all = &self.functions[f.0 as usize].parameters;
+            let named = (all.iter().filter(|p| p.kind == ParameterKind::Named)).count();
+            (all.len() - named, named)
+        };
+        let ((positional, named), (others, other_names)) = (count(f), count(other));
+        positional > others || named > other_names
+    }
+
     /// The declaration that the method of class `c` forwarding the member `key` (`x_=`
     /// for a setter) to `noSuchMethod` has, and the class it was made for. Only for a
     /// member that `c` does not implement: the table may hold others.
