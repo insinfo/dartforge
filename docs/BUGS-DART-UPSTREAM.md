@@ -229,6 +229,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP263 | dartdevc | resultado errado sem aviso | um conjunto ou mapa constante não lança em sete membros que mudam a coleção (`removeAll`, `retainAll`, `removeWhere` e `retainWhere` do conjunto; `update`, `updateAll` e `removeWhere` do mapa) quando nada mudaria, e chama as funções recebidas | continua no 3.14.5 | não buscado |
 | UP271 | dartdevc | resultado errado sem aviso | `first =` e `last =` de uma lista vazia lançam `RangeError`, e não o `StateError` de `first` e `last` | continua no 3.14.5 | não buscado |
 | UP268 | dart2js e dartdevc | resultado errado sem aviso | numa *mixin*, `super.m(1, 2)` perde o segundo argumento quando o método que a aplicação alcança só tem um parâmetro; com argumentos a menos, o dart2js termina com erro interno | continua no 3.14.5 | não buscado |
+| UP272 | analyzer | programa válido recusado | `super != x` numa *mixin*: a classe que a aplica é recusada por não ter "the super-invoked setter '!'" | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -4940,6 +4941,29 @@ void main() => Child().run();
 - **Expected:** a compile-time error at `with Calls`, as `dart analyze` gives (`mixin_application_concrete_super_invoked_member_type`), or the `NoSuchMethodError` that the VM throws.
 - **Actual:** dart2js from `-O1` to `-O4` and dartdevc, of 3.6.2 and of 3.14.5, print `more 1`. With `void more(int v, int w)` in `Box` and `super.more(1)`, dart2js ends with "The compiler crashed when compiling this element", and dartdevc throws a `NoSuchMethodError`.
 - **Notes:** the common front end has no check of the application; it checks the call in the mixin, against `Wide`. Case: `corpus/js/1420`.
+- *Origem:* 02/01/2027, tabela da FE175.
+
+### UP272
+
+**analyzer: `super != x` in a mixin makes its application an error**
+
+```dart
+mixin Compares on Object {
+  bool differs(Object other) => super != other;
+}
+
+class Point with Compares {}
+
+void main() {
+  final p = Point();
+  print(p.differs(p));
+  print(p.differs(1));
+}
+```
+
+- **Expected:** no error; the VM and dart2js print `false` and `true`.
+- **Actual:** `dart analyze` of 3.6.2 and of 3.14.5 reports at `Compares`, in the `with` clause, "The class doesn't have a concrete implementation of the super-invoked setter '!'" (`mixin_application_no_concrete_super_invoked_member`).
+- **Notes:** `MixinSuperInvokedNamesCollector.visitBinaryOperatorInvocation` (`analyzer/lib/src/dart/ast/mixin_super_invoked_names.dart`) adds the lexeme of the operator, and `_checkForMixinSuperInvokedMembers` takes a name that ends in `=` as that of a setter. `super != x` calls `==`.
 - *Origem:* 02/01/2027, tabela da FE175.
 
 ## Já relatados por outros

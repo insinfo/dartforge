@@ -761,6 +761,11 @@ pub fn decisions(
                     };
                     let sp = a.ty(written).span;
                     for the_name in names {
+                        // `super != x` is `!(super == x)`, and every class has `==`. The
+                        // analyzer looks for a member `!=` (UP272).
+                        if bodies.is_some() && the_name == "!=" {
+                            continue;
+                        }
                         // `isSetter = name.endsWith('=')` (also `==`, `<=`, `[]=`: the name loses
                         // the last `=`).
                         let (missing_code, missing_text) = match the_name.strip_suffix('=') {

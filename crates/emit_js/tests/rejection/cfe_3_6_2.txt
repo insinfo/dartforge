@@ -12300,3 +12300,7 @@ mixin M on Base { Object? run() => super.grow(1, 2); }
 class K extends Base with G, M { Object? grow(int v, [int? y]) => 0; }
 void main() {}
 // Valid by the language: what `super` reaches in the application takes both arguments.
+=== accepted
+mixin Compares on Object { bool differs(Object? other) => super != other || super != null; }
+class Point with Compares {}
+void main() {}
