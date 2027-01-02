@@ -2154,7 +2154,7 @@ pub fn method_table(ctx: &Context, cid: ClassId) -> Vec<(String, String)> {
 
 /// The class (or a superclass of the program) declares `noSuchMethod`: that of
 /// `Object` does not count.
-fn has_own_no_such_method(ctx: &Context, cid: ClassId) -> bool {
+pub(super) fn has_own_no_such_method(ctx: &Context, cid: ClassId) -> bool {
     let Some(nsm) = ctx.interner.lookup("noSuchMethod") else {
         return false;
     };
@@ -2336,6 +2336,18 @@ fn has_inaccessible_members(ctx: &Context, cid: ClassId) -> bool {
     })
 }
 
+/// The symbol of the method of `cid` that passes the member of `selector` to
+/// `noSuchMethod` (uniform entry).
+pub(super) fn forwarder_symbol(ctx: &Context, cid: ClassId, selector: &str) -> String {
+    let class = &ctx.program.classes[cid.0 as usize];
+    format!(
+        "df.{}.{}.$nsm.{}",
+        crate::context::escape_str(&ctx.library_name(class.library)),
+        crate::context::escape_str(ctx.symbol_name(class.name)),
+        crate::context::escape_str(selector)
+    )
+}
+
 /// The `noSuchMethod` forwarder made from `made_from` (uniform entry):
 /// unpacks the arguments as the member declares them (the defaults of the
 /// omitted optional ones), and the runtime builds the `Invocation` in declaration
@@ -2356,8 +2368,6 @@ fn generate_nsm_forwarder(
     let fid = made_from.function.0 as usize;
     let f = &ctx.program.functions[fid];
     let name_str = ctx.symbol_name(f.name).to_string();
-    // What the `Invocation` names.
-    let member = ctx.symbol_text(&name_str, f.library);
     let mut b = FnBuilder::new(ctx, unit, symbol.to_string(), name_str.clone(), Type::Ref);
     b.forwarder = Some(made_from);
     // The error belongs to the generated forwarder in the implementing class,
@@ -2386,81 +2396,22 @@ fn generate_nsm_forwarder(
         return;
     }
     // The call of a getter or field reads it and calls the value.
-    let calls_value = ty == AccessKind::Call
-        && matches!(
-            f.kind,
-            FunctionKind::Getter | FunctionKind::ImplicitAccessor
-        );
+    let calls_value = ty == AccessKind::Call && accessor(ctx, fid);
     let ty = if calls_value { AccessKind::Read } else { ty };
-    let generic = b.generic_function(fid);
-    let (code, values, names, tuple) = match ty {
+    let (values, names, tuple) = match ty {
         AccessKind::Call => {
-            let infos = b.function_params(fid);
             // Arguments that do not match (a dynamic call) go to
             // `noSuchMethod` as they are, also for the inaccessible member.
-            b.nsm_on_mismatch = Some((this.clone(), member.clone(), 0));
-            let n = b.type_parameter_count(fid);
-            let unpacked = b.unpack_closure(&infos, args.clone(), desc.clone(), n);
-            b.nsm_on_mismatch = None;
-            let Some(vals) = unpacked else {
+            let member = ctx.symbol_text(&name_str, f.library);
+            b.nsm_on_mismatch = Some((this.clone(), member, 0));
+            let Some(unpacked) = b.forwarded_arguments(fid, &this, args.clone(), desc.clone())
+            else {
                 b.finish(module);
                 return;
             };
-            // The member's signature checks the arguments, as the VM's
-            // forwarder does (a dynamic call, or a covariant parameter).
-            b.with_member_type_context(fid, Some(this.clone()), None, |b| {
-                b.check_entry_arguments(fid, &vals);
-            });
-            let names: Vec<String> = infos
-                .iter()
-                .filter(|p| p.kind == ParameterKind::Named)
-                .map(|p| p.name.clone().unwrap_or_default())
-                .collect();
-            // The tuple of the generic method comes after the arguments.
-            let tuple = if b.generic_function(fid) {
-                let npos = b.emit(
-                    Instruction::LoadIndexed {
-                        base: desc.clone(),
-                        index: Operand::Constant(Constant::Int(0)),
-                    },
-                    Type::I64,
-                );
-                let n_named = b.emit(
-                    Instruction::LoadIndexed {
-                        base: desc.clone(),
-                        index: Operand::Constant(Constant::Int(1)),
-                    },
-                    Type::I64,
-                );
-                let i = b.emit(Instruction::Add(npos, n_named), Type::I64);
-                let own = b.emit(
-                    Instruction::LoadIndexed {
-                        base: args.clone(),
-                        index: i,
-                    },
-                    Type::I64,
-                );
-                let tuple = b.tuple_or_bounds_of(fid, own.clone(), &this);
-                // The passed type arguments against their bounds, as the VM's
-                // forwarder entry (`(a.m as dynamic)<String>(…)` with `m<T
-                // extends num>`).
-                let params = b.method_type_params(fid);
-                b.with_member_type_context(fid, Some(this.clone()), Some(tuple.clone()), |b| {
-                    b.check_passed_type_argument_bounds(own, &params);
-                });
-                b.check_method_type_arguments(fid, &vals, Some(this.clone()), tuple.clone(), false);
-                tuple
-            } else {
-                Operand::Constant(Constant::Int(0))
-            };
-            (0, vals, names, tuple)
+            unpacked
         }
-        AccessKind::Read => (
-            1,
-            Vec::new(),
-            Vec::new(),
-            Operand::Constant(Constant::Int(0)),
-        ),
+        AccessKind::Read => (Vec::new(), Vec::new(), Operand::Constant(Constant::Int(0))),
         AccessKind::Write => {
             let v = b.emit(
                 Instruction::LoadIndexed {
@@ -2469,75 +2420,11 @@ fn generate_nsm_forwarder(
                 },
                 Type::Ref,
             );
-            // The value of the setter: the type and the name of the parameter
-            // (`value` in the one of a field).
-            let parameter = ctx.outline.functions[fid].parameters.first();
-            let value_type = b.combined_parameter(fid, 0).or_else(|| match f.variable {
-                Some(var) => Some(super::members::variable_type(ctx, var)),
-                None => parameter.map(|p| p.ty),
-            });
-            let value_name = (parameter.and_then(|p| p.name)).filter(|_| f.variable.is_none());
-            let value_name = value_name.map_or("value", |n| ctx.symbol_name(n));
-            if let Some(t) = value_type.filter(|t| !super::typed_entry::is_top(ctx, *t)) {
-                b.with_member_type_context(fid, Some(this.clone()), None, |b| {
-                    let rti = b.type_rti(t);
-                    b.cast_rti_in(
-                        v.clone(),
-                        rti,
-                        super::rti::CastContext::Parameter(value_name.to_string()),
-                    );
-                });
-            }
-            (2, vec![v], Vec::new(), Operand::Constant(Constant::Int(0)))
+            b.check_forwarded_value(fid, &this, &v);
+            (vec![v], Vec::new(), Operand::Constant(Constant::Int(0)))
         }
     };
-    // `_dartforgeNoSuchMethod`: 4 throws without calling `noSuchMethod`.
-    let code = if thrower.is_some() { code | 4 } else { code };
-    let npos = values.len() - names.len();
-    let n_named = names.len();
-    // `dartforge_forward_nsm` reads all the captures as `Ref`: the values
-    // go boxed (docs/NATIVO-ESPACO-UNIFICADO.md §4.10, item 48).
-    let mut fields: Vec<Operand> = values.into_iter().map(|v| b.coerce(v, Type::Ref)).collect();
-    for n in names {
-        fields.push(b.emit(Instruction::Const(Constant::String(n)), Type::Ref));
-    }
-    let env = b.emit(Instruction::AllocEnv { values: fields }, Type::Ref);
-    let (this_value, tuple_value) = (this.clone(), tuple.clone());
-    let text = b.emit(Instruction::Const(Constant::String(member)), Type::Ref);
-    let r = b.emit_call_with_check(
-        Instruction::CallRuntime {
-            name: "dartforge_forward_nsm".to_string(),
-            args: vec![
-                (this, Type::Ref),
-                (Operand::Constant(Constant::Int(code)), Type::I64),
-                (text, Type::Ref),
-                (env, Type::Ref),
-                (Operand::Constant(Constant::Int(npos as i64)), Type::I64),
-                (Operand::Constant(Constant::Int(n_named as i64)), Type::I64),
-                (tuple, Type::I64),
-            ],
-            ret_ty: Type::Ref,
-        },
-        Type::Ref,
-    );
-    // What `noSuchMethod` returns must be of the member's type: the VM's
-    // forwarder casts it (a `bool` where a `String` is declared is a
-    // `TypeError`, never a `String`).
-    let returned = match (ty, f.variable) {
-        (AccessKind::Write, _) => None,
-        (AccessKind::Read, Some(var)) => Some(super::members::variable_type(ctx, var)),
-        _ => Some(ctx.outline.functions[fid].return_type),
-    };
-    let returned = returned.map(|t| b.combined_return(fid).unwrap_or(t));
-    if let Some(t) = returned.filter(|t| !super::typed_entry::is_top(ctx, *t) && !ctx.is_void(*t))
-        && !b.is_terminated()
-    {
-        let tuple = (generic && ty == AccessKind::Call).then(|| tuple_value.clone());
-        b.with_member_type_context(fid, Some(this_value.clone()), tuple, |b| {
-            let rti = b.type_rti(t);
-            b.cast_rti(r.clone(), rti);
-        });
-    }
+    let r = b.pass_to_no_such_method(fid, ty, this, values, names, tuple, thrower.is_some());
     let r = if calls_value && !b.is_terminated() {
         b.emit_call_with_check(
             Instruction::CallClosureForward {
@@ -2558,6 +2445,163 @@ fn generate_nsm_forwarder(
         info.user_name = frame_name;
     }
     b.finish(module);
+}
+
+/// The member `fid` is a getter, or the one of a field.
+pub(super) fn accessor(ctx: &Context, fid: usize) -> bool {
+    matches!(
+        ctx.program.functions[fid].kind,
+        FunctionKind::Getter | FunctionKind::ImplicitAccessor
+    )
+}
+
+/// The arguments that a method passes to `noSuchMethod`: the values in the order of
+/// the declaration, the names of the last ones, and the tuple of the type arguments
+/// (0 when the method is not generic).
+pub(super) type ForwardedArguments = (Vec<Operand>, Vec<String>, Operand);
+
+impl FnBuilder<'_, '_> {
+    /// The arguments of the uniform entry of a method made from `fid` that passes the
+    /// call to the `noSuchMethod` of `this`, checked. `None` where they never match:
+    /// `nsm_on_mismatch`, which ends here, says what the entry does then.
+    pub(super) fn forwarded_arguments(
+        &mut self,
+        fid: usize,
+        this: &Operand,
+        args: Operand,
+        desc: Operand,
+    ) -> Option<ForwardedArguments> {
+        let infos = self.function_params(fid);
+        let n = self.type_parameter_count(fid);
+        let unpacked = self.unpack_closure(&infos, args.clone(), desc.clone(), n);
+        self.nsm_on_mismatch = None;
+        let vals = unpacked?;
+        // The member's signature checks the arguments, as the VM's
+        // forwarder does (a dynamic call, or a covariant parameter).
+        self.with_member_type_context(fid, Some(this.clone()), None, |b| {
+            b.check_entry_arguments(fid, &vals);
+        });
+        let names: Vec<String> = infos
+            .iter()
+            .filter(|p| p.kind == ParameterKind::Named)
+            .map(|p| p.name.clone().unwrap_or_default())
+            .collect();
+        // The tuple of the generic method comes after the arguments.
+        let tuple = if self.generic_function(fid) {
+            let own = self.slot_tuple(&args, &desc);
+            let tuple = self.tuple_or_bounds_of(fid, own.clone(), this);
+            // The passed type arguments against their bounds, as the VM's
+            // forwarder entry (`(a.m as dynamic)<String>(…)` with `m<T
+            // extends num>`).
+            let params = self.method_type_params(fid);
+            self.with_member_type_context(fid, Some(this.clone()), Some(tuple.clone()), |b| {
+                b.check_passed_type_argument_bounds(own, &params);
+            });
+            self.check_method_type_arguments(fid, &vals, Some(this.clone()), tuple.clone(), false);
+            tuple
+        } else {
+            Operand::Constant(Constant::Int(0))
+        };
+        Some((vals, names, tuple))
+    }
+
+    /// Checks the value `v` of a setter made from `fid` against the type of its
+    /// parameter, with its name (`value` in the one of a field).
+    pub(super) fn check_forwarded_value(&mut self, fid: usize, this: &Operand, v: &Operand) {
+        let ctx = self.ctx;
+        let variable = ctx.program.functions[fid].variable;
+        let parameter = ctx.outline.functions[fid].parameters.first();
+        let value_type = (self.combined_parameter(fid, 0)).or_else(|| match variable {
+            Some(var) => Some(super::members::variable_type(ctx, var)),
+            None => parameter.map(|p| p.ty),
+        });
+        let value_name = (parameter.and_then(|p| p.name)).filter(|_| variable.is_none());
+        let value_name = value_name.map_or("value", |n| ctx.symbol_name(n));
+        if let Some(t) = value_type.filter(|t| !super::typed_entry::is_top(ctx, *t)) {
+            self.with_member_type_context(fid, Some(this.clone()), None, |b| {
+                let rti = b.type_rti(t);
+                b.cast_rti_in(
+                    v.clone(),
+                    rti,
+                    super::rti::CastContext::Parameter(value_name.to_string()),
+                );
+            });
+        }
+    }
+
+    /// Passes the use `ty` of the member `fid` to the `noSuchMethod` of `this`, or
+    /// `throws` the error without calling it, and checks what it returns.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn pass_to_no_such_method(
+        &mut self,
+        fid: usize,
+        ty: AccessKind,
+        this: Operand,
+        values: Vec<Operand>,
+        names: Vec<String>,
+        tuple: Operand,
+        throws: bool,
+    ) -> Operand {
+        let ctx = self.ctx;
+        let f = &ctx.program.functions[fid];
+        let code = match ty {
+            AccessKind::Call => 0,
+            AccessKind::Read => 1,
+            AccessKind::Write => 2,
+        };
+        // `_dartforgeNoSuchMethod`: 4 throws without calling `noSuchMethod`.
+        let code = if throws { code | 4 } else { code };
+        let npos = values.len() - names.len();
+        let n_named = names.len();
+        // `dartforge_forward_nsm` reads all the captures as `Ref`: the values
+        // go boxed (docs/NATIVO-ESPACO-UNIFICADO.md §4.10, item 48).
+        let mut fields: Vec<Operand> = (values.into_iter())
+            .map(|v| self.coerce(v, Type::Ref))
+            .collect();
+        for n in names {
+            fields.push(self.emit(Instruction::Const(Constant::String(n)), Type::Ref));
+        }
+        let env = self.emit(Instruction::AllocEnv { values: fields }, Type::Ref);
+        // What the `Invocation` names.
+        let member = ctx.symbol_text(ctx.symbol_name(f.name), f.library);
+        let text = self.emit(Instruction::Const(Constant::String(member)), Type::Ref);
+        let r = self.emit_call_with_check(
+            Instruction::CallRuntime {
+                name: "dartforge_forward_nsm".to_string(),
+                args: vec![
+                    (this.clone(), Type::Ref),
+                    (Operand::Constant(Constant::Int(code)), Type::I64),
+                    (text, Type::Ref),
+                    (env, Type::Ref),
+                    (Operand::Constant(Constant::Int(npos as i64)), Type::I64),
+                    (Operand::Constant(Constant::Int(n_named as i64)), Type::I64),
+                    (tuple.clone(), Type::I64),
+                ],
+                ret_ty: Type::Ref,
+            },
+            Type::Ref,
+        );
+        // What `noSuchMethod` returns must be of the member's type: the VM's
+        // forwarder casts it (a `bool` where a `String` is declared is a
+        // `TypeError`, never a `String`).
+        let returned = match (ty, f.variable) {
+            (AccessKind::Write, _) => None,
+            (AccessKind::Read, Some(var)) => Some(super::members::variable_type(ctx, var)),
+            _ => Some(ctx.outline.functions[fid].return_type),
+        };
+        let returned = returned.map(|t| self.combined_return(fid).unwrap_or(t));
+        if let Some(t) =
+            returned.filter(|t| !super::typed_entry::is_top(ctx, *t) && !ctx.is_void(*t))
+            && !self.is_terminated()
+        {
+            let tuple = (ty == AccessKind::Call && self.generic_function(fid)).then_some(tuple);
+            self.with_member_type_context(fid, Some(this), tuple, |b| {
+                let rti = b.type_rti(t);
+                b.cast_rti(r.clone(), rti);
+            });
+        }
+        r
+    }
 }
 
 /// The uniform entries of an instance member (or field) of the module.
@@ -3335,12 +3379,7 @@ pub fn lower_adapters_and_tables(ctx: &Context, module: &mut Module) {
                     if !forwards && thrower.is_none() {
                         continue;
                     }
-                    let symbol = format!(
-                        "df.{}.{}.$nsm.{}",
-                        crate::context::escape_str(&ctx.library_name(class.library)),
-                        crate::context::escape_str(ctx.symbol_name(class.name)),
-                        crate::context::escape_str(&selector)
-                    );
+                    let symbol = forwarder_symbol(ctx, cid, &selector);
                     generate_nsm_forwarder(ctx, module, decl.unit, &symbol, made_from, ty, thrower);
                     let kind = &ctx.program.functions[fid].kind;
                     if selector == "c:call"

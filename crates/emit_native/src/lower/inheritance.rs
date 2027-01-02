@@ -4,24 +4,19 @@
 //! the superclass of the **lexically** enclosing class, without dispatch on the
 //! dynamic class: the call is direct. When the lookup reaches the SDK
 //! (`Object`), the members of `Object` are the runtime's: `toString()` is
-//! `Instance of 'C'` and `==` is identity.
+//! `Instance of 'C'` and `==` is identity. A member that the superclass does not
+//! implement is that of its method that passes the use to `noSuchMethod`.
 
 use super::fn_builder::FnBuilder;
-use super::members::{Evaluated, has_body};
+use super::members::{Evaluated, full_linearization, has_body};
+use super::sdk_source::{self, AccessKind};
 use super::typed_entry::{covariant_parameter, narrowed_parameters};
 use crate::hir::*;
 use dartforge_diagnostics::Span;
-use dartforge_elements::model::{FunctionKind, VariableId};
-use dartforge_frontend::ast::{self, ExprId};
+use dartforge_elements::model::{ClassId, FunctionKind, VariableId};
+use dartforge_frontend::ast::{self, ExprId, ParameterKind};
 use dartforge_intern::SymbolId;
-
-/// How `super.name` is used (`super_beyond_program`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SuperAccess {
-    Call,
-    Read,
-    Write,
-}
+use dartforge_types::override_checks::Forwarder;
 
 /// What `super.name` found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,12 +29,14 @@ pub enum SuperMember {
     /// Field `.0` of a mixin that some chain applies more than once, in its
     /// `.1`-th application (counted from the base): each one has its slot.
     FieldOfApplication(VariableId, usize),
+    /// The method of the superclass `.0` that passes the use to `noSuchMethod`.
+    Forwarded(ClassId, Forwarder),
     /// The lookup reached the SDK.
     Sdk,
     /// `super.toString()` or `super.index` that reaches the SDK from an enum
     /// (its own body, or a mixin applied to it): the members of the VM's
     /// `_Enum` — `Enum.value` (`EnumAll.v1`) and the index.
-    Enum(dartforge_elements::model::ClassId),
+    Enum(ClassId),
     /// `super` inside a `mixin`: the target depends on the application.
     OfMixin,
 }
@@ -73,18 +70,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if super::members::fields_positioned_by_application(self.ctx, cid) {
             return SuperMember::OfMixin;
         }
-        let lin = super::members::full_linearization(self.ctx, cid);
+        let lin = full_linearization(self.ctx, cid);
         self.search_after(cid, &lin, 0, name, key)
     }
 
     /// Looks `name` up (`key`: the name or the setter's) in `lin`, the
-    /// [`super::members::full_linearization`] of `class`, after position
+    /// [`full_linearization`] of `class`, after position
     /// `pos`. A mixin member with a copy per application answers with the
     /// copy of the application found ([`SuperMember::Application`]).
     fn search_after(
         &self,
-        class: dartforge_elements::model::ClassId,
-        lin: &[dartforge_elements::model::ClassId],
+        class: ClassId,
+        lin: &[ClassId],
         pos: usize,
         name: SymbolId,
         key: Option<SymbolId>,
@@ -129,7 +126,33 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         {
             return SuperMember::Enum(class);
         }
-        SuperMember::Sdk
+        key.and_then(|key| self.forwarded_above(lin.get(pos + 1..)?, key))
+            .map_or(SuperMember::Sdk, |(c, made)| {
+                SuperMember::Forwarded(c, made)
+            })
+    }
+
+    /// The class in `above`, what follows a class or an application of a mixin in its
+    /// [`full_linearization`], whose method passes the member `key` to `noSuchMethod`,
+    /// when nothing there implements it. A mixin and an abstract class have no such
+    /// method.
+    fn forwarded_above(&self, above: &[ClassId], key: SymbolId) -> Option<(ClassId, Forwarder)> {
+        let ctx = self.ctx;
+        let implemented = |&c: &ClassId| {
+            (ctx.declared_for(c, key, self.library()))
+                .is_some_and(|f| sdk_source::implemented(ctx, f.0 as usize))
+        };
+        if above.iter().any(implemented) {
+            return None;
+        }
+        // The superclass has the rest as its own chain; an applied class does not.
+        let (_, &class) = (above.iter().enumerate()).find(|&(i, &c)| {
+            !ctx.program.class(c).modifiers.is_abstract()
+                && !super::members::is_mixin(ctx, c)
+                && full_linearization(ctx, c) == above[i..]
+        })?;
+        let made = (ctx.outline).forwarder(ctx.interner, class, key, self.library())?;
+        sdk_source::has_own_no_such_method(ctx, class).then_some((class, made))
     }
 
     /// `super.name` inside a `mixin` M: the target is what comes after M in the
@@ -154,7 +177,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         };
         let mut exit = Vec::new();
         for (k, class) in self.ctx.program.classes.iter().enumerate() {
-            let kid = dartforge_elements::model::ClassId(k as u32);
+            let kid = ClassId(k as u32);
             // The classes of the source SDK also apply mixins with `super`
             // (`_ConstMap` with `_ImmutableLinkedHashMapMixin`).
             if !self.ctx.compiled_library(class.library)
@@ -168,7 +191,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             };
             // The application this body is (a copy per application, counted
             // from the base): its `super` is what follows it in the chain.
-            let lin = super::members::full_linearization(self.ctx, kid);
+            let lin = full_linearization(self.ctx, kid);
             let Some(pos) =
                 super::members::position_of_application(&lin, mixin, self.mixin_application)
             else {
@@ -331,6 +354,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 | SuperMember::FieldOfApplication(..) => {
                     s.unsupported("`super` inside a mixin", span)
                 }
+                SuperMember::Forwarded(_, made)
+                    if sdk_source::accessor(s.ctx, made.function.0 as usize) =>
+                {
+                    let v = s.use_forwarded(this, made, AccessKind::Read, &[]);
+                    s.call_function_value(v, evaluated)
+                }
+                SuperMember::Forwarded(_, made) => {
+                    if let Some((call, arguments)) = site {
+                        s.arm_tuple(made.function.0 as usize, call, arguments);
+                    }
+                    s.use_forwarded(this, made, AccessKind::Call, evaluated)
+                }
                 SuperMember::Enum(c) if s.ctx.symbol_name(name) == "toString" => {
                     s.enum_value_text(c, this)
                 }
@@ -345,7 +380,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     ),
                     "noSuchMethod" => s.throw_nsm("noSuchMethod"),
                     _ => {
-                        let access = SuperAccess::Call;
+                        let access = AccessKind::Call;
                         s.super_beyond_program(this, name, access, evaluated, site, span)
                     }
                 },
@@ -382,8 +417,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     let this = s.coerce(this, Type::Ref);
                     s.enum_member(c, "index", this).expect("enum")
                 }
+                SuperMember::Forwarded(_, made)
+                    if sdk_source::accessor(s.ctx, made.function.0 as usize) =>
+                {
+                    s.use_forwarded(this, made, AccessKind::Read, &[])
+                }
+                SuperMember::Forwarded(c, made) => s.forwarded_tearoff(this, c, made, span),
                 SuperMember::Sdk | SuperMember::Enum(_) => {
-                    s.super_beyond_program(this, name, SuperAccess::Read, &[], None, span)
+                    s.super_beyond_program(this, name, AccessKind::Read, &[], None, span)
                 }
             },
         )
@@ -425,11 +466,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 | SuperMember::FieldOfApplication(..) => {
                     s.unsupported("`super` inside a mixin", span)
                 }
+                SuperMember::Forwarded(_, made) => {
+                    s.use_forwarded(this, made, AccessKind::Write, &[(None, v2.clone())]);
+                    v2.clone()
+                }
                 SuperMember::Sdk | SuperMember::Enum(_) => {
                     s.super_beyond_program(
                         this,
                         name,
-                        SuperAccess::Write,
+                        AccessKind::Write,
                         &[(None, v2.clone())],
                         None,
                         span,
@@ -441,90 +486,176 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         value
     }
 
+    /// The use `access` of a member that the superclass passes to `noSuchMethod`: what
+    /// its method, made from `made`, does with the arguments `evaluated`. An optional one
+    /// that they omit has its default value, or is `null`.
+    fn use_forwarded(
+        &mut self,
+        this: Operand,
+        made: Forwarder,
+        access: AccessKind,
+        evaluated: &[Evaluated],
+    ) -> Operand {
+        let ctx = self.ctx;
+        let fid = made.function.0 as usize;
+        let this = self.coerce(this, Type::Ref);
+        let zero = Operand::Constant(Constant::Int(0));
+        let saved = self.forwarder.replace(made);
+        let (values, names, tuple) = match access {
+            AccessKind::Read => (Vec::new(), Vec::new(), zero),
+            AccessKind::Write => {
+                let v = self.coerce(evaluated[0].1.clone(), Type::Ref);
+                self.check_forwarded_value(fid, &this, &v);
+                (vec![v], Vec::new(), zero)
+            }
+            AccessKind::Call => {
+                let given = |n: Option<SymbolId>| evaluated.iter().filter(move |e| e.0 == n);
+                let mut positional = given(None);
+                let (mut values, mut names) = (Vec::new(), Vec::new());
+                for (i, p) in ctx.outline.functions[fid].parameters.iter().enumerate() {
+                    let written = if p.kind == ParameterKind::Named {
+                        let name = p.external_name.map(|n| ctx.symbol_name(n).to_string());
+                        names.push(name.unwrap_or_default());
+                        given(p.external_name).next()
+                    } else {
+                        positional.next()
+                    };
+                    let v = match written {
+                        Some((_, v)) => v.clone(),
+                        None => (self.default_value(fid, i))
+                            .unwrap_or(Operand::Constant(Constant::Null)),
+                    };
+                    values.push(self.coerce(v, Type::Ref));
+                }
+                let recv = Some(this.clone());
+                let tuple = if self.generic_function(fid) {
+                    let tuple = self.armed_tuple.take().unwrap_or(zero);
+                    self.check_method_type_arguments(fid, &values, recv, tuple.clone(), false);
+                    tuple
+                } else {
+                    self.with_member_type_context(fid, recv, None, |b| {
+                        b.check_entry_arguments(fid, &values);
+                    });
+                    zero
+                };
+                (values, names, tuple)
+            }
+        };
+        let r = self.pass_to_no_such_method(fid, access, this, values, names, tuple, false);
+        self.forwarder = saved;
+        r
+    }
+
+    /// The tear-off `super.m` of a method that the superclass `class` passes to
+    /// `noSuchMethod`: that of its method, also where the class of the object has
+    /// another one.
+    fn forwarded_tearoff(
+        &mut self,
+        recv: Operand,
+        class: ClassId,
+        made: Forwarder,
+        span: Span,
+    ) -> Operand {
+        let ctx = self.ctx;
+        let fid = made.function.0 as usize;
+        // No subclass has another: it is the one that `m` is, as in the VM.
+        if self.forwarded_in_subclasses(class, made) {
+            return self.method_tearoff(recv, fid, span);
+        }
+        let f = &ctx.program.functions[fid];
+        let name = ctx.symbol_name(f.name).to_string();
+        let selector = sdk_source::selector_string(ctx, AccessKind::Call, &name, f.library);
+        let symbol = format!(
+            "{}$tears",
+            sdk_source::forwarder_symbol(ctx, class, &selector)
+        );
+        self.note_tearoff(&symbol, fid);
+        if ctx.arc_memory {
+            self.arc_shared_functions.insert(symbol.clone());
+        }
+        if self.done_entries.insert(symbol.clone()) {
+            let mut e = FnBuilder::new(ctx, self.unit_id, symbol.clone(), name, Type::Ref);
+            e.forwarder = Some(made);
+            let clo = Operand::Val(e.add_param("closure".to_string(), Type::Ref));
+            let args = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
+            let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
+            e.declare_arc_uniform_return();
+            let env = e.closure_context(clo);
+            let this = e.emit(Instruction::EnvGet { env, index: 0 }, Type::Ref);
+            if let Some((values, names, tuple)) = e.forwarded_arguments(fid, &this, args, desc) {
+                let call = AccessKind::Call;
+                let r = e.pass_to_no_such_method(fid, call, this, values, names, tuple, false);
+                if !e.is_terminated() {
+                    e.terminate(Terminator::Return(Some(r)));
+                }
+            }
+            self.absorb(e);
+        }
+        let recv = self.coerce(recv, Type::Ref);
+        let values = vec![recv.clone()];
+        let env = self.emit(Instruction::AllocEnv { values }, Type::Ref);
+        let code_symbol = symbol;
+        let c = self.emit(Instruction::AllocClosure { code_symbol, env }, Type::Ref);
+        self.define_forwarded_tearoff_rti(c.clone(), made, recv);
+        c
+    }
+
+    /// Every compiled concrete subclass of `class` passes the member to `noSuchMethod`
+    /// by the same method as `class`.
+    fn forwarded_in_subclasses(&self, class: ClassId, made: Forwarder) -> bool {
+        let ctx = self.ctx;
+        let f = &ctx.program.functions[made.function.0 as usize];
+        ctx.subtypes(class).iter().all(|&kid| {
+            let k = ctx.program.class(kid);
+            let chain = full_linearization(ctx, kid);
+            let implemented = |&c: &ClassId| {
+                (ctx.declared_for(c, f.name, f.library))
+                    .is_some_and(|g| sdk_source::implemented(ctx, g.0 as usize))
+            };
+            !ctx.compiled_library(k.library)
+                || k.modifiers.is_abstract()
+                || super::members::is_mixin(ctx, kid)
+                || !chain.contains(&class)
+                || !chain.iter().any(implemented)
+                    && (ctx.outline).forwarder(ctx.interner, kid, f.name, f.library) == Some(made)
+        })
+    }
+
     /// `super.name` whose target is not in the program's linearization: the
     /// implementation of an SDK superclass (`super.add` in a `ListBase`
-    /// subclass), called directly; or, when the superclass only declares the
-    /// member abstractly, its `noSuchMethod` forwarder — the receiver's
-    /// `noSuchMethod` with the `Invocation`, as the VM's forwarder does.
+    /// subclass), called directly.
     fn super_beyond_program(
         &mut self,
         this: Operand,
         name: SymbolId,
-        access: SuperAccess,
+        access: AccessKind,
         evaluated: &[Evaluated],
         site: Option<(ExprId, &ast::Arguments)>,
         span: Span,
     ) -> Operand {
         let text = self.ctx.symbol_name(name).to_string();
         let key = match access {
-            SuperAccess::Write => self.ctx.interner.lookup(&format!("{text}_=")),
+            AccessKind::Write => self.ctx.interner.lookup(&format!("{text}_=")),
             _ => Some(name),
         };
-        if let Some(f) = key.and_then(|k| self.sdk_super_implementation(k)) {
-            let func = &self.ctx.program.functions[f];
-            return match (access, func.kind) {
-                (SuperAccess::Read, FunctionKind::Function) => self.method_tearoff(this, f, span),
-                (SuperAccess::Call, FunctionKind::Getter | FunctionKind::ImplicitAccessor) => {
-                    let v = self.call_direct(f, Some(this), Vec::new());
-                    self.call_function_value(v, evaluated)
-                }
-                _ => {
-                    let args = self.match_args(f, evaluated);
-                    if let Some((call, arguments)) = site {
-                        self.arm_tuple(f, call, arguments);
-                    }
-                    self.call_direct(f, Some(this), args)
-                }
-            };
-        }
-        let positional: Vec<Operand> = evaluated
-            .iter()
-            .filter(|(n, _)| n.is_none())
-            .map(|(_, v)| v.clone())
-            .collect();
-        let named: Vec<(SymbolId, Operand)> = evaluated
-            .iter()
-            .filter_map(|(n, v)| n.map(|n| (n, v.clone())))
-            .collect();
-        let mut fields: Vec<Operand> = positional
-            .iter()
-            .chain(named.iter().map(|(_, v)| v))
-            .map(|v| self.coerce(v.clone(), Type::Ref))
-            .collect();
-        for (n, _) in &named {
-            let s = self.ctx.symbol_name(*n).to_string();
-            fields.push(self.emit(Instruction::Const(Constant::String(s)), Type::Ref));
-        }
-        let env = self.emit(Instruction::AllocEnv { values: fields }, Type::Ref);
-        let name_op = self.emit(Instruction::Const(Constant::String(text)), Type::Ref);
-        let this = self.coerce(this, Type::Ref);
-        let code = match access {
-            SuperAccess::Call => 0,
-            SuperAccess::Read => 1,
-            SuperAccess::Write => 2,
+        let Some(f) = key.and_then(|k| self.sdk_super_implementation(k)) else {
+            return self.unsupported(&format!("`super.{text}` that nothing implements"), span);
         };
-        self.emit_call_with_check(
-            Instruction::CallRuntime {
-                name: "dartforge_forward_nsm".to_string(),
-                args: vec![
-                    (this, Type::Ref),
-                    (Operand::Constant(Constant::Int(code)), Type::I64),
-                    (name_op, Type::Ref),
-                    (env, Type::Ref),
-                    (
-                        Operand::Constant(Constant::Int(positional.len() as i64)),
-                        Type::I64,
-                    ),
-                    (
-                        Operand::Constant(Constant::Int(named.len() as i64)),
-                        Type::I64,
-                    ),
-                    (Operand::Constant(Constant::Int(0)), Type::I64),
-                ],
-                ret_ty: Type::Ref,
-            },
-            Type::Ref,
-        )
+        let func = &self.ctx.program.functions[f];
+        match (access, func.kind) {
+            (AccessKind::Read, FunctionKind::Function) => self.method_tearoff(this, f, span),
+            (AccessKind::Call, FunctionKind::Getter | FunctionKind::ImplicitAccessor) => {
+                let v = self.call_direct(f, Some(this), Vec::new());
+                self.call_function_value(v, evaluated)
+            }
+            _ => {
+                let args = self.match_args(f, evaluated);
+                if let Some((call, arguments)) = site {
+                    self.arm_tuple(f, call, arguments);
+                }
+                self.call_direct(f, Some(this), args)
+            }
+        }
     }
 
     /// The concrete implementation of `key` in the superclass chain of the
@@ -543,7 +674,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let mixins: Vec<_> = class.mixin_classes.iter().rev().copied().collect();
             for k in std::iter::once(c).chain(mixins) {
                 if let Some(f) = self.ctx.declared_for(k, key, self.library())
-                    && super::sdk_source::implemented(self.ctx, f.0 as usize)
+                    && sdk_source::implemented(self.ctx, f.0 as usize)
                 {
                     return Some(f.0 as usize);
                 }
@@ -583,6 +714,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     });
                     let args = s.match_args(f, &argument);
                     s.call_direct(f, Some(this), args)
+                }
+                SuperMember::Forwarded(_, made) => {
+                    let argument = [(None, right.clone())];
+                    s.use_forwarded(this, made, AccessKind::Call, &argument)
                 }
                 _ if equality => s.identical(this, right.clone()),
                 _ => s.unsupported(&format!("`super {op_name}`"), span),

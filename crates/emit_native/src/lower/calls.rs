@@ -545,6 +545,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                             == dartforge_elements::model::FunctionKind::Getter
                     }
                     SuperMember::Field(_) | SuperMember::FieldOfApplication(..) => true,
+                    SuperMember::Forwarded(_, made) => {
+                        super::sdk_source::accessor(s.ctx, made.function.0 as usize)
+                    }
                     _ => false,
                 };
                 let value_member = match self.super_member(method_name.sym, false) {

@@ -1930,7 +1930,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// Records the tear-off entry `symbol` of `fid` (`Module::tearoff_names`):
     /// the VM's name of the function (`C.` and `C.named` for a constructor)
     /// and whether it is static.
-    fn note_tearoff(&mut self, symbol: &str, fid: usize) {
+    pub(super) fn note_tearoff(&mut self, symbol: &str, fid: usize) {
         use dartforge_elements::model::FunctionKind;
         let f = &self.ctx.program.functions[fid];
         let constructor = f.factory
