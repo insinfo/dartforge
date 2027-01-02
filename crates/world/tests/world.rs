@@ -211,6 +211,10 @@ fn closed_world_cases() {
                 "getter and setter of an extension accessor live under `+=` and `++`",
             );
         }
+        check(
+            c.live("Converted.call") && !c.live("Silent.call"),
+            "inherited call of an extension type live where its value becomes a function",
+        );
         // constructors
         check(
             c.level("Fab") == ClassLevel::Instantiated && c.live("Fab._"),

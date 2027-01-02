@@ -151,6 +151,20 @@ class Flauta {
   void assobia() => print('Flauta.assobia');
 }
 
+// The `call` that an extension type inherits is used by the conversion of its
+// value to a function, and by nothing else here.
+extension type Converted(int n) {
+  int call() => n;
+}
+
+extension type ConvertedHeir(int n) implements Converted {}
+
+extension type Silent(int n) {
+  int call() => n;
+}
+
+extension type SilentHeir(int n) implements Silent {}
+
 const usada = ConstUsada();
 const morta = ConstMorta();
 
@@ -190,4 +204,7 @@ void main() {
   Sopro s = Gaita();
   s.toca();
   print(Flauta());
+  int Function() converted = ConvertedHeir(1);
+  print(converted());
+  print(SilentHeir(2));
 }

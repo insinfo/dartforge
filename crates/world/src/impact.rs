@@ -1123,12 +1123,61 @@ fn write_to_target(m: &mut Engine<'_>, ctx: &Context, lhs: ExprId) {
     }
 }
 
-/// The extension type that is the static type of `x`.
+/// The extension type that is the static type of `x` ([`extension_type`]).
 fn extension_type_of(m: &Engine<'_>, ctx: &Context, x: ExprId) -> Option<ClassId> {
     let t = m.e.bodies.units.get(ctx.unit.0 as usize)?.get_type(x)?;
-    match m.e.table.get(t) {
-        dartforge_types::table::Type::ExtensionType { decl, .. } => Some(*decl),
-        _ => None,
+    extension_type(m, t)
+}
+
+/// The extension type whose members a value of type `t` has: `t` itself, or the
+/// bound of the type variable `t`, declared or promoted.
+fn extension_type(m: &Engine<'_>, t: dartforge_types::table::TypeId) -> Option<ClassId> {
+    use dartforge_types::table::Type;
+    let mut current = t;
+    let mut seen = Vec::new();
+    loop {
+        match m.e.table.get(current) {
+            Type::ExtensionType { decl, .. } => return Some(*decl),
+            Type::TypeParameter { param, .. } if !seen.contains(param) => {
+                seen.push(*param);
+                current = m.e.table.param(*param).bound;
+            }
+            Type::Intersection { bound, .. } => current = *bound,
+            _ => return None,
+        }
+    }
+}
+
+/// `value(..)` on an extension type runs its `call`, a static function nothing else
+/// names. (`call` of a class is always live.)
+fn use_called_extension_type(m: &mut Engine<'_>, ctx: &Context, value: ExprId) {
+    let of = extension_type_of(m, ctx, value);
+    let from = m.e.program.unit(ctx.unit).library;
+    use_extension_type_member(m, of, "call", from);
+}
+
+/// Uses the `call` of each extension type whose value becomes a function at
+/// `id` without the source naming it: the conversion of the expression itself
+/// (`void Function() f = value;`) and the one of a value that no expression has
+/// (the element of a `for`-`in`, the result of `x op= e`).
+fn use_converted_call(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
+    let Some(unit) = m.e.bodies.units.get(ctx.unit.0 as usize) else {
+        return;
+    };
+    let converted = unit
+        .implicit_calls
+        .contains(&id)
+        .then(|| unit.get_type(id))
+        .flatten();
+    let written = unit
+        .written_functions
+        .get(&id)
+        .filter(|w| w.call)
+        .map(|w| w.from);
+    let from = m.e.program.unit(ctx.unit).library;
+    for t in converted.into_iter().chain(written) {
+        let of = extension_type(m, t);
+        use_extension_type_member(m, of, "call", from);
     }
 }
 
@@ -2321,7 +2370,10 @@ fn deferred_entry(m: &mut Engine<'_>, ctx: &Context, id: ExprId) -> bool {
             None => return false,
         },
         ExprKind::Call { target, arguments } => match access(m, unwrapped_callee(ast, *target)) {
-            Some((prefix, name)) => (prefix, name, Some(arguments)),
+            Some((prefix, name)) => {
+                use_called_extension_type(m, ctx, *target);
+                (prefix, name, Some(arguments))
+            }
             None => return false,
         },
         ExprKind::InstanceCreation { ty, arguments, .. } => match &ast.ty(*ty).kind {
@@ -2393,6 +2445,8 @@ fn expr(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
     if !m.preserve_constant_conditions && constant_condition(m, ctx, id).is_some() {
         return;
     }
+    // Before a deferred access: the importing code converts the value it gives.
+    use_converted_call(m, ctx, id);
     if m.split_deferred && deferred_entry(m, ctx, id) {
         return;
     }
@@ -2678,11 +2732,7 @@ fn uses(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
             if let Some(StaticTarget::Class(c)) = static_target(m, ctx, *target) {
                 m.create(c, "", false);
             }
-            // `value(..)` on an extension type runs its `call`, a static
-            // function nothing else names. (`call` of a class is always live.)
-            let of = extension_type_of(m, ctx, *target);
-            let from = m.e.program.unit(ctx.unit).library;
-            use_extension_type_member(m, of, "call", from);
+            use_called_extension_type(m, ctx, *target);
             // SDK: `JS_CLASS_REF(C)` hands the class to a JS *template*, which
             // extends or constructs it (`class _Record extends #`, `new #(…)`):
             // the class counts as instantiated.
