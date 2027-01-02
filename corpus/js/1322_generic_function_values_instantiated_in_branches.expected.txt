@@ -29,5 +29,6 @@ switch true false 1: 20 false false true
 switch true false 2: 20 false true true
 same: 20 false false true
 constants: 1 2 true true
+whole: false TypeError 1 TypeError
 await true: 20 false false true
 await false: 20 false true true

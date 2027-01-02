@@ -59,6 +59,37 @@ Future<F> aw(bool c) async {
   return r;
 }
 
+// Accepted by the front end, which converts the whole: not instantiated. A
+// promoted local takes the value of type `Function`, written to an `Object`;
+// a branch under a `dynamic` one fails the cast of the whole.
+int same2(int x) => x;
+bool promotedLocal(bool c) {
+  Object o = same2;
+  if (o is F) {
+    o = c ? alias : id;
+    return o is F;
+  }
+  return true;
+}
+String underDynamic(bool c) {
+  dynamic d = same2;
+  try {
+    F f = c ? (c ? alias : id) : d;
+    return '${f(1)}';
+  } on TypeError {
+    return 'TypeError';
+  }
+}
+String ifNullDynamic(bool c) {
+  dynamic n;
+  try {
+    F f = n ?? (c ? alias : id);
+    return '${f(1)}';
+  } on TypeError {
+    return 'TypeError';
+  }
+}
+
 String show(F Function(bool, bool, int) f, bool c, bool d, int k) {
   final a = f(c, d, k), b = f(c, d, k);
   return '${a(20)} ${a is G} ${identical(a, b)} ${a == b}';
@@ -96,6 +127,7 @@ Future<void> main() async {
   print('switch true false 2: ${show(f13, true, false, 2)}');
   print('same: ${show((c, d, k) => same(c), true, false, 0)}');
   print('constants: ${k1(1)} ${k2(2)} ${identical(k1, k2)} ${identical(k1, f0(true, false, 0))}');
+  print('whole: ${promotedLocal(true)} ${underDynamic(true)} ${underDynamic(false)} ${ifNullDynamic(true)}');
   for (final c in [true, false]) {
     final a = await aw(c), b = await aw(c);
     print('await $c: ${a(20)} ${a is G} ${identical(a, b)} ${a == b}');
