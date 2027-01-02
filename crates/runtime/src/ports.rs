@@ -95,6 +95,9 @@ enum GNode {
     },
     /// A string (the canonical form is rebuilt at the destination).
     Text(Text),
+    /// A string that the heap of each isolate keeps once, by its units
+    /// (`Heap::string_literal`): a literal of the code that has no static objects.
+    Literal(Text),
     /// The accumulator of a `StringBuffer` (`_AcumuladorDeTexto`, `ATTACHMENT`): the
     /// units, which live outside the heap.
     Accumulator(Vec<u16>),
@@ -133,6 +136,7 @@ impl GNode {
             GNode::Compact { .. }
             | GNode::RawHandle { .. }
             | GNode::Text(_)
+            | GNode::Literal(_)
             | GNode::Accumulator(_)
             | GNode::ReProgram { .. }
             | GNode::Typed { .. }
@@ -534,9 +538,12 @@ fn block_node(
         return Ok(GNode::Accumulator(accumulator_units(heap, h)));
     }
     if cid::is_string(class) {
-        return Ok(GNode::Text(
-            heap.text(h).expect("string viva").to_string_fn(),
-        ));
+        let text = heap.text(h).expect("string viva").to_string_fn();
+        return Ok(if heap.is_permanent(h) {
+            GNode::Literal(text)
+        } else {
+            GNode::Text(text)
+        });
     }
     if cid::is_typed(class) {
         let t = heap.typed(h).expect("live typed list");
@@ -812,6 +819,7 @@ impl Graph {
                 GNode::Compact { .. }
                 | GNode::RawHandle { .. }
                 | GNode::Text(_)
+                | GNode::Literal(_)
                 | GNode::Accumulator(_)
                 | GNode::ReProgram { .. }
                 | GNode::Typed { .. }
@@ -1129,7 +1137,7 @@ impl Graph {
             use crate::layout::cid;
             use crate::lists::Element;
             match n {
-                GNode::Text(t) => Portable::Str(t.to_dart_string()),
+                GNode::Text(t) | GNode::Literal(t) => Portable::Str(t.to_dart_string()),
                 GNode::RawHandle {
                     cid: cid::MINT,
                     words,
@@ -1328,6 +1336,7 @@ fn allocate_node(heap: &mut Heap, no: &GNode) -> Option<i64> {
             h
         }
         GNode::Text(t) => heap.allocate_string(t.view()),
+        GNode::Literal(t) => heap.string_literal(t.view()),
         GNode::Typed { ty, bytes } => {
             let ty = if *ty == TYPE_BYTE_DATA {
                 TYPE_UINT8
@@ -1815,6 +1824,48 @@ mod tests_owners_materialization {
         HEAP.with(|h| {
             h.replace(previous);
         });
+    }
+
+    /// A literal of a module without static objects is one object in each isolate, and the
+    /// literal of the other one where a message takes it. Any other string is a new one.
+    #[test]
+    fn a_literal_arrives_as_the_literal_of_the_destination() {
+        for arc in [false, true] {
+            let heap = || {
+                let mut heap = Heap::new(arc);
+                if arc {
+                    heap.enable_arc();
+                }
+                heap
+            };
+            let previous = HEAP.with(|h| h.replace(heap()));
+            for text in ["a literal of no image", "a literal of no image \u{101}"] {
+                let text = Text::from_rust_str(text);
+                let sent = |h| copy_to_graph(h, Carry::Copy).ok().unwrap();
+                let (literal, made) = HEAP.with(|h| {
+                    let mut h = h.borrow_mut();
+                    (
+                        h.string_literal(text.view()),
+                        h.allocate_string(text.view()),
+                    )
+                });
+                let (literal, made) = (sent(literal), sent(made));
+                let source = HEAP.with(|h| h.replace(heap()));
+                let arrived = materialize(&literal);
+                let own = HEAP.with(|h| h.borrow_mut().string_literal(text.view()));
+                assert_eq!(arrived, own);
+                assert_eq!(materialize(&literal), own);
+                let copy = materialize(&made);
+                assert_ne!(copy, own);
+                HEAP.with(|h| {
+                    let mut h = h.borrow_mut();
+                    h.collect();
+                    assert!(h.is_live_object(own) && !h.is_live_object(copy));
+                });
+                HEAP.with(|h| h.replace(source));
+            }
+            HEAP.with(|h| h.replace(previous));
+        }
     }
 
     #[test]
