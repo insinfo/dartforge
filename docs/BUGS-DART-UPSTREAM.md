@@ -191,6 +191,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP230 | Compilador comum (CFE) | programa válido derruba o compilador | `o.hashCode(1)`, com `o` de tipo `dynamic`: a VM e o dart2js param com "Crash when compiling"; o `dart analyze` aceita | continua no 3.14.5 | não buscado |
 | UP238 | dart2js `-O1` a `-O4` | resultado errado sem aviso | `o.missing.runtimeType == int` dá `true` para um texto que o `noSuchMethod` devolveu, quando outra classe tem um *getter* `missing` que dá `int` | continua no 3.14.5 | não buscado |
 | UP239 | dart2js e dartdevc | resultado errado sem aviso | uma `mixin class` com `noSuchMethod` aplicada sobre uma classe que implementa o método: a chamada vai ao `noSuchMethod`, e não ao método da superclasse. No dart2js, quando a própria `mixin class` também é instanciada | continua no 3.14.5 | não buscado |
+| UP240 | analyzer | programa válido recusado e programa inválido aceito | o que uma `mixin class` deixa ao seu `noSuchMethod` conta como implementado na classe que a aplica: recusa a aplicação sobre uma superclasse de tipo mais largo e aceita um `super.m()` que a VM e o dart2js recusam | continua no 3.14.5 | não buscado |
 | UP220 | dart2js `-O3`, `-O4` | programa válido derruba o compilador | uma função local genérica com a variável de tipo da função de fora no limite, `S extends T`: "Internal Error: Runtime type information not available for type_variable_local" | continua no 3.14.5 | não buscado |
 | UP221 | dartdevc | programa válido derruba o compilador | um método genérico herdado, que uma interface torna `covariant` num parâmetro cujo tipo usa a variável de tipo do método (`List<T> rest`): "Type parameter … was not found in the unbound parameters" | continua no 3.14.5 | não buscado |
 | UP222 | dartdevc | resultado errado sem aviso | o método de um *mixin*, com um tipo mais estreito que o do parâmetro `covariant` da superclasse, não confere o argumento, nem por `super` | continua no 3.14.5 | não buscado |
@@ -4162,6 +4163,41 @@ void main() {
 - **Expected:** `Put` and `nothing`, as the VM of 3.6.2 and of 3.14.5 prints. The mixin of `Over` has only the members that `Over` declares, so `put` of `A` is that of `Put`.
 - **Actual:** `nothing` and `nothing` with dartdevc and with `dart compile js -O1` and `-O2` of both versions. With `mixin Over` and no instance of it, all print `Put`.
 - **Notes:** the front end writes a forwarder `put` in the class `Over`. The VM leaves it out when it copies the members of the mixin (`procedure.isNoSuchMethodForwarder` in `pkg/vm/lib/modular/transformations/mixin_full_resolution.dart`), and so does the member table of dart2js (`includeNoSuchMethodForwarders: false` in `pkg/compiler/lib/src/kernel/env.dart`). But the code that both web compilers write copies every property of the prototype of `Over` at run time. In dart2js the forwarder is there only when the program can call it on an `Over`; in dartdevc it always is. dartforge prints `Put` and `nothing`.
+- *Origem:* 02/01/2027, tabela da JS389.
+
+### UP240
+
+**analyzer: what a `mixin class` leaves to its `noSuchMethod` counts as implemented where the mixin is applied**
+
+```dart
+class Put {
+  String put(int x) => 'Put $x';
+}
+
+mixin class Over implements Put {
+  @override
+  Object? noSuchMethod(Invocation i) => 'nothing';
+}
+
+class Wide extends Put {
+  @override
+  String put(num x) => 'Wide $x';
+}
+
+class A extends Wide with Over {}
+
+class B extends Object with Over {
+  String above() => super.put(1);
+}
+
+void main() {
+  print(A().put(1.5));
+}
+```
+
+- **Expected:** no error for `A`, whose `put` is that of `Wide`, and an error for `super.put(1)`: the superclass of `B`, `Object with Over`, has no concrete `put`. It is what the front end of the VM and of dart2js does ("Superclass has no method named 'put'"); without `B` the program prints `Wide 1.5`.
+- **Actual:** `dart analyze` of 3.6.2 and of 3.14.5 reports for `A` "'Put.put' ('String Function(int)') isn't a valid concrete implementation of 'Wide.put' ('String Function(num)')", and nothing for `B`.
+- **Notes:** `_getInterfaceClass` (`pkg/analyzer/lib/src/dart/element/inheritance_manager3.dart`) adds the forwarders of a class to its `implemented` map, and `_addMixinMembers` takes that map whole for an application. The forwarders are listed in `noSuchMethodForwarders`, which it does not look at.
 - *Origem:* 02/01/2027, tabela da JS389.
 
 ## Como repetir

@@ -1082,8 +1082,14 @@ impl InheritanceManager {
             mixin_conflicts.push(mixin_conflicts_of);
             // `_addMixinMembers`.
             let object = p.core().object_class;
+            // The `noSuchMethod` forwarders of a class are not members of its mixin: the
+            // application has what is under it. The analyzer takes them.
+            let compile = p.table().for_compile;
             for (n, m) in mi.implemented.iter() {
-                if m.the_abstract_ || Some(m.class) == object {
+                if m.the_abstract_
+                    || Some(m.class) == object
+                    || (compile && mi.forwarded.contains(n))
+                {
                     continue;
                 }
                 let m = Self::substitute(p, m, &s);

@@ -1815,6 +1815,12 @@ impl Ctx<'_> {
         })
     }
 
+    /// Whether `d` passes the member `key` on to its `noSuchMethod`.
+    fn forwards(&mut self, d: ClassId, key: SymbolId) -> bool {
+        let name = crate::inheritance::MemberName::new(self.interner, self.library, key);
+        self.interface(d).forwarded.contains(&name)
+    }
+
     /// `InterfaceElement.supertype`: the model's, and `Enum` for an enum
     /// (`LibraryBuilder.buildEnumChildren`).
     fn superclass(&self, d: ClassId) -> Option<ClassId> {
@@ -3171,6 +3177,7 @@ pub fn enum_members(
                     }
                     if let Some(a) = cx.implemented(m, key, 1)
                         && !cx.of_object(a.owner)
+                        && !(cx.table.for_compile && cx.forwards(m, key))
                     {
                         inherited = Some(a);
                         break;

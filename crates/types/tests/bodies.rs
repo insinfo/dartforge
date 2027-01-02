@@ -498,6 +498,36 @@ Future<FutureOr<int Function(int)>> w5(Generic c) async => c; // refused
     assert_refused_lines(source, &sdk);
 }
 
+/// What a `mixin class` passes on to its `noSuchMethod` is not in the class that applies
+/// it: `super` finds nothing concrete there, and a superclass with its own method for it
+/// has one (FE161). The lines are those that the front end of the VM refuses.
+#[test]
+fn super_over_the_application_of_a_class_with_no_such_method() {
+    let Some((_, sdk)) = get_real_sdk() else {
+        return;
+    };
+    let source = r#"
+class Put { String put() => ''; String get read => ''; set read(String x) {} }
+mixin class Over implements Put { Object? noSuchMethod(Invocation i) => null; }
+class A extends Object with Over {
+  void m() {
+    super.put(); // refused
+    super.read; // refused
+    super.read = ''; // refused
+  }
+}
+abstract class B extends Object with Over {}
+class C extends B {
+  void m() => super.put(); // refused
+}
+class D extends A { void m() => super.put(); }
+class E extends Over { void m() => super.put(); }
+class F extends Put with Over { void m() => super.put(); }
+void main() {}
+"#;
+    assert_refused_lines(source, &sdk);
+}
+
 /// The `call` that an extension type declares, or has from a type it
 /// implements, is torn off where a function is expected (FE36); a getter named
 /// `call`, a `call` of another type and the representation are not. The lines
