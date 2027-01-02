@@ -422,7 +422,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// The position in the tuple (`M<i>`) of the type parameter `sym` of a
     /// generic closure in scope (the innermost with that name).
-    pub(super) fn local_type_index(&self, sym: SymbolId) -> Option<usize> {
+    fn local_type_index(&self, sym: SymbolId) -> Option<usize> {
         self.local_params
             .iter()
             .rev()
@@ -432,7 +432,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// The position in the tuple (`M<i>`) of the type parameter `sym` of the current
     /// function (the last with that name).
-    pub(super) fn function_type_index(&self, sym: SymbolId) -> Option<usize> {
+    fn function_type_index(&self, sym: SymbolId) -> Option<usize> {
         (self.function_type_params.iter()).rposition(|&p| self.ctx.table.param(p).name == sym)
     }
 
@@ -520,11 +520,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         Some(self.recipe_rti(&r))
     }
 
+    /// No type parameter of this library has the name `sym`: it is `_`, with wildcard
+    /// variables.
+    fn names_nothing(&self, sym: SymbolId) -> bool {
+        let (program, interner) = (self.ctx.program, self.ctx.interner);
+        dartforge_types::resolve::names_nothing(program, interner, self.unit_id, sym)
+    }
+
     /// Recipe of a type variable in scope, by name: of the function (and of the
     /// extension), then of the class. `None` when `sym` is none of them. A
     /// member's own parameter shadows the extension's of the same name (the
     /// last of the tuple wins).
     pub fn type_variable_recipe(&self, sym: SymbolId) -> Option<Recipe> {
+        if self.names_nothing(sym) {
+            return None;
+        }
         let text = if let Some(i) = self.local_type_index(sym) {
             format!("M{i}")
         } else if let Some(i) = self.function_type_index(sym) {
@@ -589,22 +599,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             TypeKind::Named { name, args } => {
                 let last_one = name.last()?;
                 let core_name = self.core_type_name(name);
-                let simple = name.len() == 1;
+                let simple = name.len() == 1 && !self.names_nothing(last_one.sym);
                 if simple && let Some(i) = linked_set.iter().rposition(|s| *s == last_one.sym) {
                     r.text.push_str(&format!("B{i}"));
-                } else if simple && let Some(i) = self.local_type_index(last_one.sym) {
-                    r.text.push_str(&format!("M{i}"));
-                    r.variables = true;
-                } else if simple && let Some(i) = self.function_type_index(last_one.sym) {
-                    r.text.push_str(&format!("M{i}"));
-                    r.variables = true;
-                } else if simple
-                    && let Some(i) = self.class_params().iter().position(|s| *s == last_one.sym)
-                {
-                    r.text.push_str(&format!(
-                        "{}{i}",
-                        if self.class_by_tuple { 'M' } else { 'P' }
-                    ));
+                } else if simple && let Some(v) = self.type_variable_recipe(last_one.sym) {
+                    r.text.push_str(&v.text);
                     r.variables = true;
                 } else if core_name == "dynamic" {
                     r.text.push('D');
@@ -1632,10 +1631,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 continue;
             }
             let (name, bound) = (d.name, d.bound);
-            let Some(arg) = self.type_variable_recipe(name) else {
+            // By identity: several type parameters may be named `_`.
+            let Some((letter, i)) = self.variable_of(p) else {
                 continue;
             };
-            let arg = self.recipe_rti(&arg);
+            let arg = self.recipe_rti(&Recipe {
+                text: format!("{letter}{i}"),
+                variables: true,
+            });
             let bound = self.type_rti(bound);
             let text = self.emit(
                 Instruction::Const(Constant::String(self.ctx.symbol_name(name).to_string())),
@@ -2723,10 +2726,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let Some(last_one) = name.last() else {
                     return false;
                 };
-                if name.len() == 1
-                    && (self.function_type_index(last_one.sym).is_some()
-                        || self.local_type_index(last_one.sym).is_some()
-                        || self.class_params().contains(&last_one.sym))
+                if name.len() == 1 && self.type_variable_recipe(last_one.sym).is_some()
                     || self.core_type_name(name) == "FutureOr"
                 {
                     return true;

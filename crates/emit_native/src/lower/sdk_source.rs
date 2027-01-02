@@ -1075,9 +1075,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if in_sdk
             && !self.cast_by_class_only
             && args.is_empty()
-            && (self.function_type_index(last_one.sym).is_some()
-                || self.local_type_index(last_one.sym).is_some()
-                || self.class_params().contains(&last_one.sym))
+            && self.type_variable_recipe(last_one.sym).is_some()
         {
             let recipe = self.annotation_recipe(ast_ty)?;
             let ty = self.recipe_rti(&recipe);

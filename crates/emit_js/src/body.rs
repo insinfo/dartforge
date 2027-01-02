@@ -1066,8 +1066,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     // Types: resolution of annotations and the rti environment
     // -----------------------------------------------------------------------
 
-    /// Type parameters in scope by name (class + functions).
+    /// Type parameters in scope by name (class + functions). With wildcards `_` is none.
     pub fn type_param_by_name(&self, name: &str) -> Option<Ty> {
+        if name == "_" && self.wildcard.is_some() {
+            return None;
+        }
         for (id, _) in &self.fn_type_params {
             if self.ctx.is_param_named(*id, name) {
                 return Some(Ty::Param {

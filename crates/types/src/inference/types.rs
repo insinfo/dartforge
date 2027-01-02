@@ -720,7 +720,9 @@ impl<'a> BodyInferrer<'a> {
                         .lookup_prefixed_in_unit(unit, name[0].sym, name[1].sym)
                 } else {
                     let sym = name[0].sym;
-                    if let Some(&pid) = scope.get(&sym) {
+                    let wildcard =
+                        crate::resolve::names_nothing(self.program, self.interner, unit, sym);
+                    if let Some(&pid) = scope.get(&sym).filter(|_| !wildcard) {
                         if !args.is_empty() {
                             self.report_type_arguments(&text, 0, args.len(), span);
                         }

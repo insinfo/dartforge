@@ -580,6 +580,19 @@ pub(crate) fn name_in_container(
     setter.then_some(InContainer::OnlySetter)
 }
 
+/// The name `type_parameter` is `_` in a library with wildcard variables (Dart 3.7): a type
+/// parameter with it binds nothing, and a `_` in its scope is the one of the library.
+pub fn names_nothing(
+    program: &Program,
+    interner: &Interner,
+    unit: UnitId,
+    type_parameter: SymbolId,
+) -> bool {
+    interner.lookup("_") == Some(type_parameter)
+        && (program.library(program.unit(unit).library).features)
+            .has(dartforge_frontend::Feature::WildcardVariables)
+}
+
 /// `NamedTypeResolver.resolve` (`named_type_resolver.dart:89-121`): the first
 /// name of `p.N` is looked up in the `ResolutionVisitor` scope; if the
 /// element found is not a prefix, class or alias, it is
@@ -2785,12 +2798,7 @@ impl<'a> OutlineResolver<'a> {
                     //    wildcard variables, a type parameter `_` binds
                     //    nothing: `class B<_> extends A<_>` names the `_` of
                     //    the library).
-                    let wildcard = self.interner.lookup("_") == Some(sym)
-                        && self
-                            .program
-                            .library(self.program.unit(unit_id).library)
-                            .features
-                            .has(dartforge_frontend::Feature::WildcardVariables);
+                    let wildcard = names_nothing(self.program, self.interner, unit_id, sym);
                     if let Some(&param_id) = type_param_scope.get(&sym).filter(|_| !wildcard) {
                         if !args.is_empty() {
                             self.warn(

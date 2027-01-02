@@ -633,6 +633,7 @@ fn name_in_constructor_scope(
             .type_params
             .iter()
             .find(|&&p| inf.table.param(p).name == the_name)
+            && !crate::resolve::names_nothing(inf.program, inf.interner, unit, the_name)
         {
             return InScope::TypeParam(p);
         }
