@@ -170,6 +170,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP141 | VM | queda da VM em programa válido | um laço vazio que nunca termina dentro de um `try` (`try { while (true) {} } finally { … }`) derruba a VM quando ela otimiza a função | só existe no 3.14.5; o 3.6.2 está certo | não buscado |
 | UP138 | analyzer | programa válido recusado | `super.x` com `super.new()` escrito: "No associated positional super constructor parameter" | corrigido no 3.14.5 | — |
 | UP161 | analyzer | programa inválido aceito | `const f = p.C.new;` com `p` adiado (`deferred`): o compilador recusa, o `dart analyze` não | continua no 3.14.5 | não buscado |
+| UP198 | Compilador comum (CFE) | programa válido recusado | `for (var (a) in x)`, um `for` com padrão sobre `x` de tipo `X extends List<int>` (ou `Iterable<int>`; e `await for` com `Stream<int>`), é recusado: "must implement 'Iterable<dynamic>'"; o `for` sem padrão aceita; parente da UP66 | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -3276,6 +3277,38 @@ void main() {}
 - **Actual:** `dart analyze` 3.6.2 and 3.14.5 report nothing. `const f = p.C;` is refused (`const_initialized_with_non_constant_value_from_deferred_library`). The same in a literal, a default value, an annotation and a pattern.
 - **Notes:** The constructor reference is evaluated without a look at the prefix of its type.
 - *Origem:* leitura da especificação EXTNEW (N263), 01/01/2027.
+
+### UP198
+
+**CFE: a pattern `for` over a type variable bounded by an `Iterable` is refused**
+
+```dart
+int sum<X extends List<int>>(X x) {
+  var total = 0;
+  for (var (value) in x) {
+    total += value;
+  }
+  return total;
+}
+
+Future<int> sumAll<Y extends Stream<int>>(Y s) async {
+  var total = 0;
+  await for (var (value) in s) {
+    total += value;
+  }
+  return total;
+}
+
+void main() async {
+  print(sum([1, 2, 3]));
+  print(await sumAll(Stream.fromIterable([1, 2, 3])));
+}
+```
+
+- **Expected:** `6`, `6`. A value of type `X extends List<int>` is an `Iterable<int>`, and the loop without a pattern (`for (var value in x)`) is accepted and prints `6`.
+- **Actual:** the VM and `dart compile js` of 3.6.2 and of 3.14.5 refuse both loops: "The type 'X' used in the 'for' loop must implement 'Iterable<dynamic>'" (the same text, with `Iterable`, for the `await for` over `Y`); 3.6.2 also reports "A value of type 'double' can't be assigned to a variable of type 'int'" at each `total += value`. `dart analyze` of both versions reports no issue. The same with `X extends Iterable<int>`, with `final (int value)`, in a collection `for` (`[for (var (a) in x) a]`), with a class type parameter, and with `X extends List<int>?` after `x != null`. One bound is enough.
+- **Notes:** The pattern `for` asks `matchIterableType` (`matchStreamType` for `await for`) for the element type (`type_analyzer.dart`, `analyzePatternForIn`). In `type_inference_engine.dart`, `matchIterableTypeInternal` returns `null` when the type is not a `TypeDeclarationType`, so a type parameter gives no match, and the loop reports that the type is not iterable. The loop without a pattern takes another path, which follows the bound. The same cause as UP66 (`matchListType`, `matchMapType`), where a type parameter gives `Object?` instead of an error.
+- *Origem:* programa escrito para a FE111 (limites de tipo em cadeia), 01/01/2027; o dartforge aceita e imprime `6`.
 
 ## Como repetir
 
