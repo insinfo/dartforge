@@ -644,8 +644,10 @@ impl<'a> V<'a> {
     fn layout_value(&self, value: &Value) -> Result<Option<LayoutAnnotation>, NotKnown> {
         let unknown = matches!(value.state, InstanceState::Generic { unknown: true, .. });
         let class = self.class_of_type(value.ty);
-        // Of an unknown `Object` not even the class is known.
-        if unknown && (class.is_none() || class == self.class_of_type(self.core.object)) {
+        // Of an unknown `Object` not even the class is known. One that the SDK made, as
+        // `override`, is no object of `dart:ffi`: those have their own type.
+        let object = self.class_of_type(self.core.object);
+        if unknown && !value.of_sdk && (class.is_none() || class == object) {
             return Err(NotKnown);
         }
         let Some(class) = class else { return Ok(None) };

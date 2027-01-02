@@ -261,6 +261,28 @@ fn what_is_not_known_takes_no_other_symbol_or_type() {
 }
 
 #[test]
+fn a_constant_of_the_sdk_says_nothing_of_the_layout() {
+    let source = "import 'dart:ffi';
+        abstract interface class HasX { int get x; }
+        const Object same = override;
+        final class P extends Struct implements HasX {
+          @override @Int32() external int x;
+          @Array(4) @same external Array<Uint8> a;
+          @Object() @Deprecated('') @Int16() external int y;
+        }
+        @override @Native<Int32 Function(Int32)>(symbol: 'abs') external int f(int x);
+        @same @Native<Int32>() external int v;
+        void main() {}";
+    let Some((found, _)) = layout_of(source) else {
+        return;
+    };
+    assert!(found.errors.is_empty(), "{:?}", found.errors);
+    let values = || found.values.values();
+    assert_eq!(values().filter(|v| v.native.is_some()).count(), 2);
+    assert_eq!(values().filter(|v| v.dimensions.is_some()).count(), 1);
+}
+
+#[test]
 fn an_annotation_counts_through_any_name() {
     let source = "import 'dart:ffi';
         typedef Sig = Int32 Function(Int32);
