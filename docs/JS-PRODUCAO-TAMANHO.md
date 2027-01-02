@@ -2848,7 +2848,7 @@ nível no corpo do membro anotado (`annotations.dart`, `getXCheckPolicy`):
 | --- | --- | --- |
 | `as:trust` / `as:check` | confia / checa os `as` do corpo | igual (`checks::Checks`); uma função estática cujo corpo é só `p as T` confiado sobre o seu único parâmetro (o `unsafeCast` do ngdart: `@pragma('dart2js:tryInline') @pragma('dart2js:as:trust') T unsafeCast<T>(dynamic any) => any as T;`) vira o próprio argumento na chamada, sem a chamada nem o argumento de tipo, como o *inlining* do `dart2js` |
 | `downcast:trust` / `downcast:check` | *downcasts* implícitos e condições | igual |
-| `parameter:trust` / `parameter:check` | checagens de parâmetro (covariância) | igual |
+| `parameter:trust` / `parameter:check` | checagens de parâmetro (covariância) | igual, com as diferenças do parágrafo sobre `parameter:check` abaixo |
 | `types:trust` / `types:check` | as duas anteriores juntas, com precedência sobre elas | igual |
 | `index-bounds:trust` / `index-bounds:check` | faixa de índice | igual, nas leituras que o emissor especializa (§21.4) |
 | `late:trust` / `late:check` | checagem de inicialização de campos `late` (com escopo de campo, classe e biblioteca) | **não implementada**: os campos `late` continuam checados |
@@ -2864,6 +2864,26 @@ por `isJavaScript ? … : …` com `identical(1, 1.0)` verdadeiro na web). O
 perfil de desenvolvimento segue o DDC, que ignora essas *pragmas*. O SDK
 compilado também as tem (`pairwiseIsTest` do `rti.dart` com
 `types:trust` e `index-bounds:trust`), e as segue, como o `dart2js`.
+
+**`parameter:check` em `-O3` e `-O4` (JS319).** Nesses níveis quem chama não
+confere a conversão implícita, e nenhum tipo estático prova o valor. Por isso o
+membro com a *pragma* confere todos os parâmetros, e não só os covariantes
+(`Checks::every_parameter`): o *setter*, o método de instância e o limite dos seus
+parâmetros de tipo. Um campo com ela vira um par `get`/`set` cujo `set` confere,
+também com nome privado (`module::explicitly_checked_field`). Uma função estática ou
+do topo só confere quando o programa a lê como valor (`Ctx::torn_off`), como no
+`dart2js`. Um construtor, um campo estático e um membro de extensão não conferem,
+como lá.
+
+O nosso confere em três lugares em que o `dart2js` não confere: um método que só
+tem chamadas com tipo e que ele escreve no lugar, a escrita por `super` e, no
+`dart2js` 3.14.5, a escrita por `this` (o 3.6.2 confere). Nos três o valor errado dá
+`TypeError`, que é o que a *pragma* pede.
+
+`parameter:trust` em `-O1` e `-O2` vale também para a escrita por `dynamic`: a
+assinatura do *setter* diz `dynamic`. A chamada por `dynamic` de um método ou de uma
+função com ela continua conferida (o `dart2js` 3.6.2 confere a do método, e o 3.14.5
+não confere nenhuma das duas).
 
 ### 21.3 `-O3` (`emit_js`, `world`, remendos do SDK de produção)
 

@@ -2943,6 +2943,10 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                                 .parameters
                                 .first()
                                 .map(|p| ctx.ty_of(p.ty))
+                                .filter(|_| {
+                                    let checks = crate::checks::Checks::of_function(ctx, feid);
+                                    !checks.trusts_parameters(ctx)
+                                })
                                 .unwrap_or(Ty::Dynamic);
                             setter_sigs.push((name.clone(), pt));
                             if natives.contains(&name) {
@@ -3898,7 +3902,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     {
         getter_sigs.push((f.name.clone(), f.ty.clone()));
         if !f.final_ || (f.late && f.init.is_none()) {
-            setter_sigs.push((f.name.clone(), f.ty.clone()));
+            setter_sigs.push((f.name.clone(), written_type(ctx, f.vid, &f.ty)));
         }
     }
     // A final field that overrides an assignable member keeps the inherited
@@ -4053,11 +4057,8 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     Some(s) if f.helper || f.name.starts_with('_') || f.late => format!("[{s}]"),
                     _ => js::prop_key(&crate::body::js_member_name(&f.name)),
                 };
-                let ty = if f.late {
-                    f.ty.with_nullable(true)
-                } else {
-                    f.ty.clone()
-                };
+                let ty = written_type(ctx, f.vid, &f.ty);
+                let ty = if f.late { ty.with_nullable(true) } else { ty };
                 let final_ = f.final_ && !f.late;
                 if ctx.production() {
                     // Production profile: `isConst` is only read by the
@@ -4831,7 +4832,16 @@ fn inherited_setter_ty(
     lib: LibraryId,
     name: &str,
 ) -> Option<Ty> {
-    inherited_setter(ctx, c, below_mixin, lib, name).map(|(_, ty)| ty)
+    use crate::{checks::Checks, ctx::MemberKind};
+    let (owner, ty) = inherited_setter(ctx, c, below_mixin, lib, name)?;
+    // A setter that trusts what it receives does it through this one too.
+    let checks = match ctx.declared_member(owner, name, true) {
+        Some(MemberKind::Setter(f)) => Some(Checks::of_function(ctx, f)),
+        Some(MemberKind::Field(v)) => Some(Checks::of_variable(ctx, v)),
+        _ => None,
+    };
+    let trusts = checks.is_some_and(|k| k.trusts_parameters(ctx));
+    Some(if trusts { Ty::Dynamic } else { ty })
 }
 
 /// The value type of the concrete setter `name` that `k` itself declares
@@ -4975,12 +4985,35 @@ pub(crate) fn assignable_field(ctx: &Ctx, vid: VariableId) -> bool {
 /// A covariant field of a program class (`own_sdk::covariant_field`) whose
 /// setter checks the value: parameter checks are on (`-O1`/`-O2`,
 /// development) and its type is not `dynamic`. From `-O3` on the check is
-/// dropped, as in `dart2js`.
+/// dropped, as in `dart2js`, unless the field asks for it
+/// ([`explicitly_checked_field`]), and then it need not be covariant.
 pub(crate) fn covariant_checked_field(ctx: &Ctx, c: ClassId, vid: VariableId) -> bool {
     !ctx.libs[ctx.program.class(c).library.0 as usize].is_sdk
         && crate::checks::Checks::of_variable(ctx, vid).parameters
         && !matches!(ctx.var_ty(vid), Ty::Dynamic)
-        && crate::own_sdk::covariant_field(ctx, c, vid)
+        && (explicitly_checked_field(ctx, vid) || crate::own_sdk::covariant_field(ctx, c, vid))
+}
+
+/// The instance field `vid` has `dart2js:parameter:check` (or `types:check`) at a
+/// level that leaves the implicit checks out. No write of it is proved by a static
+/// type, so it is an accessor pair whose setter checks, also for a private name.
+fn explicitly_checked_field(ctx: &Ctx, vid: VariableId) -> bool {
+    assignable_field(ctx, vid)
+        && !crate::own_sdk::is_top(ctx, &ctx.var_ty(vid))
+        && !ctx.libs[ctx.program.variable(vid).library.0 as usize].is_sdk
+        && crate::checks::Checks::of_variable(ctx, vid).every_parameter(ctx)
+}
+
+/// The type of a write of the field `vid`, of type `ty`, for a dynamic write: none
+/// for a field that trusts what it receives.
+fn written_type(ctx: &Ctx, vid: VariableId, ty: &Ty) -> Ty {
+    if assignable_field(ctx, vid)
+        && crate::checks::Checks::of_variable(ctx, vid).trusts_parameters(ctx)
+    {
+        Ty::Dynamic
+    } else {
+        ty.clone()
+    }
 }
 
 /// The key of the checked setter method of the private field `vid` of `c`:
@@ -5060,6 +5093,10 @@ pub(crate) fn private_field_is_virtual(ctx: &Ctx, c: ClassId, name: &str) -> boo
         || overrides_supertype_member(ctx, c, name)
         || overridden_in_library(ctx, c, name)
         || checked_field_of_implemented_class(ctx, c, name)
+        || (ctx.program.class(c).fields.iter()).any(|&v| {
+            let field = ctx.program.variable(v);
+            !field.static_ && ctx.name(field.name) == name && explicitly_checked_field(ctx, v)
+        })
         || overrides_at_mixin_application(ctx, c, name)
         || ctx.is_repeated_mixin(c)
         || ctx.sym(name).is_some_and(|name| {

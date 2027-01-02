@@ -220,6 +220,8 @@ pub(crate) struct EmissionFacts {
     field_writes: std::sync::OnceLock<crate::field_writes::Writes>,
     /// [`Ctx::late_once`], computed on first use.
     late_once: std::sync::OnceLock<rustc_hash::FxHashSet<VariableId>>,
+    /// [`Ctx::torn_off`], computed on first use.
+    torn_off: std::sync::OnceLock<rustc_hash::FxHashSet<FunctionElementId>>,
     /// [`Ctx::unit_facts`], one entry per unit, computed on first use.
     unit_facts: std::sync::OnceLock<Box<[std::sync::OnceLock<crate::body::UnitFacts>]>>,
     /// [`Ctx::setter_stubs`], computed on first use.
@@ -1190,6 +1192,14 @@ impl<'a> Ctx<'a> {
         self.emission
             .late_once
             .get_or_init(|| crate::late_once::compute(self))
+    }
+
+    /// The program reads the static function `f` as a value (`crate::checks`).
+    pub(crate) fn torn_off(&self, f: FunctionElementId) -> bool {
+        self.emission
+            .torn_off
+            .get_or_init(|| crate::checks::torn_off(self))
+            .contains(&f)
     }
 
     /// What the emission asks about the whole `unit`.

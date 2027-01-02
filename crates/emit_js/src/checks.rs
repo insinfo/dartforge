@@ -28,10 +28,11 @@
 
 use crate::ctx::Ctx;
 use dartforge_elements::model::{
-    Element, FunctionElementId, FunctionRef, UnitId, VariableId, VariableRef,
+    Element, FunctionElementId, FunctionKind, FunctionRef, UnitId, VariableId, VariableRef,
 };
 use dartforge_frontend::ast::{self, ExprId, ExprKind};
-use rustc_hash::FxHashMap as HashMap;
+use dartforge_types::resolved::{MemberRef, Resolved};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::rc::Rc;
 
 /// What a body checks (`true`: the check is emitted).
@@ -73,6 +74,20 @@ impl Checks {
             }
             _ => Checks::ALL,
         }
+    }
+
+    /// A member asks for the check of its parameters where the level leaves it
+    /// out. The implicit casts of the callers are left out too, so no static
+    /// type proves the value: the member checks every parameter, not only those
+    /// that a sound program has to check.
+    pub(crate) fn every_parameter(self, ctx: &Ctx) -> bool {
+        self.parameters && !Checks::level_default(ctx).parameters
+    }
+
+    /// A member trusts its parameters where the level checks them: a dynamic
+    /// write does not check the value either.
+    pub(crate) fn trusts_parameters(self, ctx: &Ctx) -> bool {
+        !self.parameters && Checks::level_default(ctx).parameters
     }
 
     /// `self` overridden by the `dart2js` pragmas in `names`.
@@ -131,6 +146,53 @@ impl Checks {
         }
         base.with_pragmas(&variable_pragmas(ctx, v))
     }
+}
+
+/// The static functions of the program that it reads as values (`f`, not
+/// `f(x)`; nobody reads a setter). `dart2js` checks the parameters of no other static
+/// function at `-O3` (`ssa/builder.dart`, `_checksForFunction`).
+pub(crate) fn torn_off(ctx: &Ctx) -> HashSet<FunctionElementId> {
+    let p = ctx.program;
+    let mut out = HashSet::default();
+    for (i, u) in p.units.iter().enumerate() {
+        let unit = UnitId(i as u32);
+        if p.library(p.unit(unit).library).is_sdk {
+            continue;
+        }
+        let Some(types) = ctx.bodies.units.get(i) else {
+            continue;
+        };
+        let mut called: HashSet<ExprId> = HashSet::default();
+        for e in u.ast.exprs.iter() {
+            let ExprKind::Call { target, .. } = &e.kind else {
+                continue;
+            };
+            let mut target = *target;
+            loop {
+                called.insert(target);
+                target = match &u.ast.expr(target).kind {
+                    ExprKind::Parenthesized(e) => *e,
+                    ExprKind::TypeArguments { target, .. } => *target,
+                    _ => break,
+                };
+            }
+        }
+        for e in (0..u.ast.exprs.len() as u32).map(ExprId) {
+            let read = match types.get_resolved(e) {
+                Some(Resolved::Element(Element::Function(f))) => *f,
+                Some(Resolved::Member {
+                    member: MemberRef::Function(f),
+                    ..
+                }) => *f,
+                _ => continue,
+            };
+            let function = p.function(read).kind == FunctionKind::Function;
+            if function && !called.contains(&e) {
+                out.insert(read);
+            }
+        }
+    }
+    out
 }
 
 /// The `dart2js` pragmas of function `fid` (a top-level function, a method,

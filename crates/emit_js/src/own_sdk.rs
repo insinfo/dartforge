@@ -326,14 +326,17 @@ pub fn non_virtual_field(ctx: &Ctx, c: ClassId, name: dartforge_intern::SymbolId
         stack.extend(ka.supertype_class);
         stack.extend(ka.mixin_classes.iter().copied());
     }
-    // A covariant field keeps its setter, which checks the value.
+    // A covariant field keeps its setter, which checks the value, and so does one
+    // that asks for the check.
     let field = p
         .class(c)
         .fields
         .iter()
         .copied()
         .find(|&v| p.variable(v).name == name && !p.variable(v).static_);
-    !field.is_some_and(|v| covariant_field(ctx, c, v))
+    !field.is_some_and(|v| {
+        covariant_field(ctx, c, v) || crate::module::covariant_checked_field(ctx, c, v)
+    })
 }
 
 /// The instance field `vid` of class `c` is covariant: written `covariant`,
@@ -1184,19 +1187,30 @@ pub fn covariance_checks(
 /// supertype (`m(int x)` overriding `m(T t)` of `C<T>`), checked against its
 /// own declared type — the static type of a call through a supertype does not
 /// guarantee it (`C<Object> c = C<int>(); c.f('s')` throws `TypeError`).
+///
+/// With `dart2js:parameter:check` at `-O3` and `-O4`, every parameter
+/// ([`crate::checks::Checks::every_parameter`]), also of a static function that the
+/// program reads as a value.
 pub fn user_covariance_checks(
     e: &FnEmitter,
     fid: dartforge_elements::model::FunctionElementId,
     params: &[ast::Parameter],
 ) -> String {
-    let Some(c) = e.class else {
-        return String::new();
-    };
-    if e.is_static || e.ctx.libs[e.lib.0 as usize].is_sdk || checks_omitted(e) {
+    let ctx = e.ctx;
+    if ctx.libs[e.lib.0 as usize].is_sdk || checks_omitted(e) {
         return String::new();
     }
-    let ctx = e.ctx;
-    let class_param_ids: HashSet<u32> = ctx.covariant_param_ids(c);
+    let class = e.class.filter(|_| !e.is_static);
+    let every = e.checks.every_parameter(ctx);
+    let torn_off = || {
+        let f = ctx.program.function(fid);
+        f.extension.is_none() && (f.class.is_none() || f.static_) && ctx.torn_off(fid)
+    };
+    if class.is_none() && !(every && torn_off()) {
+        return String::new();
+    }
+    let class_param_ids: HashSet<u32> =
+        class.map_or_else(HashSet::default, |c| ctx.covariant_param_ids(c));
     let mut out = String::new();
     // A type parameter whose bound mentions the class's type parameters is
     // checked against the bound of the receiver's instantiation.
@@ -1204,12 +1218,13 @@ pub fn user_covariance_checks(
         let type_params = &ctx.outline.functions[fid.0 as usize].type_params;
         for (i, &tp) in type_params.iter().enumerate() {
             let param = ctx.ty_param_of(tp);
-            let mentions = !is_top(ctx, &param.bound) && overrides_class_bounded(ctx, c, fid, i)
+            let checked = !is_top(ctx, &param.bound)
+                && (every || class.is_some_and(|c| overrides_class_bounded(ctx, c, fid, i)))
                 || occurs_covariantly(&param.bound, &class_param_ids, true);
             let Some((_, js)) = e.fn_type_params.iter().find(|(id, _)| *id == param.id) else {
                 continue;
             };
-            if mentions {
+            if checked {
                 out.push_str(&format!(
                     "dart.checkTypeBound({js}, {}, {});\n",
                     e.rti(&param.bound),
@@ -1226,11 +1241,16 @@ pub fn user_covariance_checks(
         if is_top(ctx, &l.ty) {
             continue;
         }
-        let covariant = p.covariant
+        let checked = every
+            || p.covariant
             || occurs_covariantly(&l.ty, &class_param_ids, true)
-            || overrides_covariant(ctx, c, fid, i, p);
-        if covariant {
-            out.push_str(&format!("{1}[_as]({0});\n", l.js, e.rti(&l.ty)));
+            || class.is_some_and(|c| overrides_covariant(ctx, c, fid, i, p));
+        if checked {
+            // The type of the outline keeps the `?` of `void f()?`, which the one of the
+            // local does not have.
+            let declared = &ctx.outline.functions[fid.0 as usize].parameters;
+            let ty = (declared.get(i)).map_or_else(|| l.ty.clone(), |d| ctx.ty_of(d.ty));
+            out.push_str(&format!("{1}[_as]({0});\n", l.js, e.rti(&ty)));
         }
     }
     out
@@ -1343,9 +1363,9 @@ fn matching_param(
 
 /// The setter `fid` (named `name`) of class `c` checks its value on entry:
 /// its parameter is covariant (written `covariant`, or mentioning the class's
-/// type parameters covariantly) or overrides a covariant setter parameter of
-/// a supertype. Writing in place what it writes would skip that check
-/// ([`crate::accessor_inline`]).
+/// type parameters covariantly), overrides a covariant setter parameter of
+/// a supertype, or is checked by the pragma of the setter. Writing in place what
+/// it writes would skip that check ([`crate::accessor_inline`]).
 pub(crate) fn setter_param_checked(
     ctx: &Ctx,
     c: ClassId,
@@ -1354,6 +1374,9 @@ pub(crate) fn setter_param_checked(
 ) -> bool {
     param_covariant_in(ctx, c, fid, 0)
         || overrides_covariant_setter(ctx, c, name, ctx.lib_of_class(c))
+        || crate::checks::Checks::of_function(ctx, fid).every_parameter(ctx)
+            && (ctx.outline.functions[fid.0 as usize].parameters.first())
+                .is_some_and(|p| !is_top(ctx, &ctx.ty_of(p.ty)))
 }
 
 /// Parameter `j` of method `g` declared in `k` is covariant there.
