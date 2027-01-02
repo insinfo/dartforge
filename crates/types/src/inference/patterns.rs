@@ -1284,12 +1284,9 @@ pub(crate) fn relational_pattern(
         None => u,
     };
     let unit = &mut inf.body_types.units[cx.unit.0 as usize];
-    if !equality
-        && unit
-            .relational_operators
-            .get(&p)
-            .is_some_and(|r| r.is_extension_member(inf.program))
-    {
+    let found = unit.relational_operators.get(&p);
+    let backend = inf.table.for_compile && operator.is_some();
+    if !equality && (backend || found.is_some_and(|r| r.is_extension_member(inf.program))) {
         unit.parameter_types.insert(value, ctx);
     } else {
         unit.parameter_types.remove(&value);

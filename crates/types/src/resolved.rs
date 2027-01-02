@@ -324,8 +324,9 @@ pub struct UnitBodyTypes {
     /// type `dynamic`, which a backend converts to it, and, in a compilation, the
     /// one of a parameter that takes a function; also the value of a pattern
     /// assignment whose schema takes one, with that schema. A relational pattern
-    /// also records an extension operator’s parameter for contextual typing. The index of a compound
-    /// assignment has the parameter of `[]`. The same for the `a` of an explicit
+    /// also records the parameter of an extension operator and, for a backend, of any
+    /// operator but `==`: a pattern before it may promote the matched value. The index of a
+    /// compound assignment has the parameter of `[]`. The same for the `a` of an explicit
     /// `Ext(a)`, with the type the extension is on. And the element, key or
     /// value of type `dynamic` of a literal whose context a pattern gives in
     /// part (`var [(int a, _)] = [d]`): the type of the literal is of `dynamic`,
