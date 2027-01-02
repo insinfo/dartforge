@@ -39,10 +39,14 @@ F f9(bool c, bool d, int k) => c ? (alias..hashCode) : id;
 F f10(bool c, bool d, int k) => c ? (d ? alias : alias) : id;
 // nested, else
 F f11(bool c, bool d, int k) => c ? inc : d ? alias : id;
+// null assertion of the whole
+F f12(bool c, bool d, int k) => (c ? alias : id)!;
+// cascade on the whole
+F f13(bool c, bool d, int k) => (c ? alias : id)..hashCode;
 // if null
-F f12(bool c, bool d, int k) => n ?? alias;
+F f14(bool c, bool d, int k) => n ?? alias;
 // switch
-F f13(bool c, bool d, int k) => switch (k) { 0 => alias, 1 => fin, _ => id };
+F f15(bool c, bool d, int k) => switch (k) { 0 => alias, 1 => fin, _ => id };
 
 // Both sides the same variable: the front end accepts it and instantiates the
 // whole once, which is not a constant.
@@ -57,6 +61,17 @@ final Future<G> fut = Future.value(id);
 Future<F> aw(bool c) async {
   F r = c ? await fut : id;
   return r;
+}
+
+// Accepted by the front end too, each branch instantiated: the operand of
+// `await` and the value of an `async` function.
+Future<F> awaitWhole(bool c) async {
+  F r = await (c ? alias : id);
+  return r;
+}
+Future<F> asyncValue(bool c) async => c ? alias : id;
+Future<F> asyncReturn(bool c) async {
+  return c ? alias : id;
 }
 
 // Accepted by the front end, which converts the whole: not instantiated. A
@@ -121,15 +136,23 @@ Future<void> main() async {
   print('nested, else true false 0: ${show(f11, true, false, 0)}');
   print('nested, else false true 0: ${show(f11, false, true, 0)}');
   print('nested, else false false 0: ${show(f11, false, false, 0)}');
-  print('if null true false 0: ${show(f12, true, false, 0)}');
-  print('switch true false 0: ${show(f13, true, false, 0)}');
-  print('switch true false 1: ${show(f13, true, false, 1)}');
-  print('switch true false 2: ${show(f13, true, false, 2)}');
+  print('null assertion of the whole true true 0: ${show(f12, true, true, 0)}');
+  print('null assertion of the whole false false 0: ${show(f12, false, false, 0)}');
+  print('cascade on the whole true true 0: ${show(f13, true, true, 0)}');
+  print('cascade on the whole false false 0: ${show(f13, false, false, 0)}');
+  print('if null true false 0: ${show(f14, true, false, 0)}');
+  print('switch true false 0: ${show(f15, true, false, 0)}');
+  print('switch true false 1: ${show(f15, true, false, 1)}');
+  print('switch true false 2: ${show(f15, true, false, 2)}');
   print('same: ${show((c, d, k) => same(c), true, false, 0)}');
   print('constants: ${k1(1)} ${k2(2)} ${identical(k1, k2)} ${identical(k1, f0(true, false, 0))}');
   print('whole: ${promotedLocal(true)} ${underDynamic(true)} ${underDynamic(false)} ${ifNullDynamic(true)}');
   for (final c in [true, false]) {
     final a = await aw(c), b = await aw(c);
     print('await $c: ${a(20)} ${a is G} ${identical(a, b)} ${a == b}');
+  }
+  for (final c in [true, false]) {
+    final a = await awaitWhole(c), b = await asyncValue(c), r = await asyncReturn(c);
+    print('async $c: ${a(20)} ${b(20)} ${r(20)} ${a is G} ${b is G} ${r is G} ${identical(a, alias)} ${identical(b, alias)}');
   }
 }

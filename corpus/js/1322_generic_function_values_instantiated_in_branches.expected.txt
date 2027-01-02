@@ -23,6 +23,10 @@ nested, same false false 0: 20 false true true
 nested, else true false 0: 21 false true true
 nested, else false true 0: 20 false true true
 nested, else false false 0: 20 false true true
+null assertion of the whole true true 0: 20 false true true
+null assertion of the whole false false 0: 20 false true true
+cascade on the whole true true 0: 20 false true true
+cascade on the whole false false 0: 20 false true true
 if null true false 0: 20 false true true
 switch true false 0: 20 false true true
 switch true false 1: 20 false false true
@@ -32,3 +36,5 @@ constants: 1 2 true true
 whole: false TypeError 1 TypeError
 await true: 20 false false true
 await false: 20 false true true
+async true: 20 20 20 false false false false false
+async false: 20 20 20 false false false false false
