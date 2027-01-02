@@ -82,17 +82,20 @@ macro_rules! native_class_by_tag {
     }
   };
   const views = Object.getPrototypeOf(Uint8Array.prototype), view = Object.getOwnPropertyDescriptor(views, tagKey).get;
-  const listed = (object, name, first, known) => {
+  // The constructor of a prototype, without running a getter of the page.
+  const maker = (proto) => (Object.getOwnPropertyDescriptor(proto, "constructor") || bare).value;
+  const listed = (object, name, first, known, passes) => {
     const array = name === "Array", type = classes.get(name);
     if (!type) return known;
     if (made.has(first) && first[key] === type) return type;
     let proto = null;
     for (const each of chain(first)) {
-      if (array ? Array.isArray(each) : own(each, "BYTES_PER_ELEMENT") && each.constructor.name === name) {
+      if (array ? Array.isArray(each) : name === "DataView" ? own(each, "getInt8") : own(each, "BYTES_PER_ELEMENT") && ((passes ? maker(each) : each.constructor) || bare).name === name) {
         proto = each;
         break;
       }
     }
+    if (passes && (proto === null || !own(proto, key) && !Object.isExtensible(proto))) return known;
     // The prototype of the arrays of a realm is an array too.
     if (proto === null && array && own(object, "constructor") && object.constructor.prototype === object) proto = object;
     if (proto === null || !own(proto, key) && !Object.isExtensible(proto)) {
@@ -181,7 +184,7 @@ macro_rules! native_class_by_tag {
     }
   };
   const mark = (proto, found, list) => {
-    let peer = proto.constructor;
+    let peer = list ? maker(proto) : proto.constructor;
     if (typeof peer != "function" || peer.prototype !== proto) {
       peer = function() {};
       peer.prototype = proto;
@@ -224,6 +227,12 @@ macro_rules! native_class_by_tag {
   const lookup = (object) => find(object);
   // The class of a typed list, by what the engine says that it is.
   lookup.list = (object) => classes.get(view.call(object));
+  // For a list that comes into the program, which may only pass through it: the members
+  // go onto the prototype of its realm, and the object itself stays as it is. No getter
+  // of the page runs.
+  lookup.enters = (object) => {
+    listed(object, Array.isArray(object) ? "Array" : view.call(object) || "DataView", Object.getPrototypeOf(object), null, true);
+  };
   lookup.registered = (peer, type) => {
     const proto = peer == null ? null : peer.prototype;
     for (const [above, base] of marked) {
@@ -1330,6 +1339,45 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
     }
     return null;
   }
+  // The arguments may be those that JavaScript gives to a function of the program
+  // (`Ctx::admits_any_object`), and the check of an `Object?` finds no class.
+  if (JS_GET_FLAG('HOST_VALUES')) {
+    for (var i = 0; i < actualsCount; ++i) {
+      adoptHost(JS('', '#[#]', actuals, i));
+    }
+  }
+"##,
+    ),
+    // What the program gets from JavaScript has its class from there on
+    // (`Ctx::admits_any_object`): a dynamic read and a dynamic call.
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "    if (isJsInterop(obj)) return JS('', '#[#]', obj, f);\n",
+        r##"    if (isJsInterop(obj)) {
+      return JS_GET_FLAG('HOST_VALUES')
+          ? adoptHost(JS('', '#[#]', obj, f))
+          : JS('', '#[#]', obj, f);
+    }
+"##,
+    ),
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r##"    if (JS<bool>('!', '# === void 0', obj)) return JS('', '#(...#)', f, args);
+    if (JS_GET_FLAG('JAVASCRIPT_FUNCTIONS') &&
+        JS<bool>('!', '(# instanceof # || Array.isArray(#))', obj, JS_CLASS_REF(Object), obj)) {
+      return JS('', '#(...#)', f, args);
+    }
+    return JS('', '#.apply(#, #)', f, obj, args);
+"##,
+        r##"    final result = JS<bool>('!', '# === void 0', obj) ||
+            JS_GET_FLAG('JAVASCRIPT_FUNCTIONS') &&
+                JS<bool>('!', '(# instanceof # || Array.isArray(#))', obj,
+                    JS_CLASS_REF(Object), obj)
+        ? JS('', '#(...#)', f, args)
+        : JS('', '#.apply(#, #)', f, obj, args);
+    return JS_GET_FLAG('HOST_VALUES') ? adoptHost(result) : result;
 "##,
     ),
     (
@@ -3413,6 +3461,17 @@ class NullThrownFromJavaScriptException implements Exception {
 }
 "#,
     ),
+    // An object that JavaScript threw has its class from there on
+    // (`Ctx::admits_any_object`).
+    (
+        HOST_OBJECTS,
+        "_internal/js_dev_runtime/private/ddc_runtime/errors.dart",
+        "    if (dartError == null) return error;\n",
+        r##"    if (dartError == null) {
+      return JS_GET_FLAG('HOST_VALUES') ? adoptHost(error) : error;
+    }
+"##,
+    ),
     // The trace of a value without `stack` is empty.
     (
         JS_VALUES,
@@ -3850,6 +3909,23 @@ adoptCast(obj) {
     return obj;
   }
   return _adoptOther(obj);
+}
+
+/// [obj], which JavaScript gives to the program under a type that any object may have
+/// (`Ctx::admits_any_object`): an array or typed data of another window gets its class,
+/// from the prototype that its window has. The first question reads nothing of an object
+/// that is neither, which may be a `Proxy` that counts.
+adoptHost(obj) {
+  try {
+    if (JS<bool>('!', 'Array.isArray(#) ? #[#] !== true : ArrayBuffer.isView(#)', obj,
+            obj, _readyProperty, obj) &&
+        JS<bool>('!', '#[#] == null', obj, _objectType)) {
+      JS('', '#.enters(#)', _nativeClassByTag, obj);
+    }
+  } catch (_) {
+    // A proxy that throws, or that was revoked.
+  }
+  return obj;
 }
 
 /// [adoptCast] for a value of a type variable, or of a type of record: a field of

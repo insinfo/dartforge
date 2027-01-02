@@ -353,6 +353,7 @@ const DART_WITHOUT_NAMES: &[&str] = &[
     "adoptNative",
     "adoptRead",
     "adoptCast",
+    "adoptHost",
     "adoptValue",
 ];
 

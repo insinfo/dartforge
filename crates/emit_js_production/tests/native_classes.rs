@@ -370,6 +370,40 @@ fn a_list_of_another_window_is_a_list_however_it_comes() {
     }
 }
 
+/// An array of another window has its class from the place where it comes into the
+/// program: a parameter that a subclass narrows gets it with no conversion, and no level
+/// above `-O2` checks it (JS370).
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn a_value_of_another_window_has_its_class_where_it_comes_in() {
+    let programs = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs/foreign_values");
+    let source = programs.join("main.dart");
+    let prelude = programs.join("prelude.cjs");
+    let directory = Scratch::new("JS370");
+    let reference = directory.0.join("reference.js");
+    let output = Command::new("dart")
+        .args(["compile", "js", "-O4", "--no-source-maps"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&reference)
+        .output()
+        .unwrap();
+    successful(output, "dart2js");
+    let expected = node(&prelude, &reference, "dart2js");
+    assert_eq!(expected.lines().count(), 83, "{expected}");
+    for level in ["-O1", "-O2", "-O3", "-O4"] {
+        for ssa in ["0", "1"] {
+            let artifact = directory.0.join(format!("ours{level}{ssa}.js"));
+            compile(&source, &artifact, level, ssa);
+            assert_eq!(
+                node(&prelude, &artifact, level),
+                expected,
+                "{level} ssa={ssa}"
+            );
+        }
+    }
+}
+
 /// A type parameter whose bound has it inside a record: what its conversion needs is
 /// found, and the compiler ends. dart2js 3.6.2 does not compile this program.
 #[test]

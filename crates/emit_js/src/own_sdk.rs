@@ -2581,6 +2581,9 @@ pub fn emit_intrinsic(
             if e.ctx.is_web_library(e.lib) && e.ctx.adopts_result(&ty) {
                 return Some((Js::prim(format!("dart.adoptNative(({text}))")), ty));
             }
+            if ty.is_dynamic() && !args.type_args.is_empty() && gives_page_value(e) {
+                return Some((Js::prim(format!("dart.adoptHost(({text}))")), ty));
+            }
             Some((
                 if simple {
                     Js::prim(text)
@@ -2859,9 +2862,24 @@ pub fn native_value(ctx: &Ctx, fid: FunctionElementId, x: String) -> String {
     };
     if ctx.adopts_result(&ret) {
         format!("dart.adoptNative({x})")
+    } else if ctx.admits_any_object(&ret) {
+        format!("dart.adoptHost({x})")
     } else {
         x
     }
+}
+
+/// Whether a `JS<dynamic>(...)` of the library of `e` is a value of the page that the
+/// program gets: the reads and calls of `dart:js_interop_unsafe` and `dart:js_util`. The
+/// unchecked conversion of the second to its `T` finds the class already
+/// ([`Ctx::adoption`]), and a checked one does not when `T` is `Object?`.
+fn gives_page_value(e: &FnEmitter) -> bool {
+    e.ctx.admits_any_object(&Ty::Dynamic)
+        && match e.ctx.program.library(e.lib).uri.as_str() {
+            "dart:js_interop_unsafe" => true,
+            "dart:js_util" => e.checks.downcasts,
+            _ => false,
+        }
 }
 
 /// Lines that close the declaration of an SDK class (`compiler.dart:1108-1117`):

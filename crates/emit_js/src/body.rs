@@ -790,20 +790,37 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// this use is `inst`: cast to the declared type (instantiated) for a
     /// member of `dart:js_interop`'s kind ([`Ctx::js_checked_result_at`]),
     /// `dart.jsInteropNullCheck(e)` when another interop member is
-    /// non-nullable. One that is not checked gets its class ([`Self::trusted`]).
+    /// non-nullable. The class of a value that may be any object is found here, at every
+    /// level ([`Ctx::admits_any_object`]), and that of one that is not checked where its
+    /// type needs it ([`Self::trusted`]).
     pub fn js_null_check(&self, js: Js, mk: &MemberKind, inst: &Ty) -> Js {
-        if self.checks.downcasts
-            && !self.in_const
-            && let Some(ty) = self.ctx.js_checked_result_at(mk, Some(inst))
-        {
-            return self.as_cast(&js, &ty);
-        }
-        let js = if self.ctx.js_null_checkable(mk) {
-            Js::prim(format!("dart.jsInteropNullCheck({})", js.code))
+        let cast = (self.checks.downcasts && !self.in_const)
+            .then(|| self.ctx.js_checked_result_at(mk, Some(inst)))
+            .flatten();
+        let trusted = cast.is_none();
+        let js = match cast {
+            Some(ty) => self.as_cast(&js, &ty),
+            None if self.ctx.js_null_checkable(mk) => {
+                Js::prim(format!("dart.jsInteropNullCheck({})", js.code))
+            }
+            None => js,
+        };
+        if self.ctx.is_js_member_kind(mk) && self.ctx.admits_any_object(inst) {
+            self.from_page(js, inst)
+        } else if trusted {
+            self.trusted(&js, inst)
         } else {
             js
-        };
-        self.trusted(&js, inst)
+        }
+    }
+
+    /// `js`, a value that JavaScript gives to the program as a `t`, with its class found
+    /// where `t` may be any object ([`Ctx::admits_any_object`]).
+    pub fn from_page(&self, js: Js, t: &Ty) -> Js {
+        if self.in_const || !self.ctx.admits_any_object(t) {
+            return js;
+        }
+        Js::prim(format!("dart.adoptHost({})", js.at(P_ASSIGN)))
     }
 
     /// JS assignment target for a non-local name (field via `this`, top level).

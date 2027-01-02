@@ -806,6 +806,19 @@ Uma conversão que o nível não confere (a implícita em `-O3` e `-O4`, e o `as
 classe do valor e nunca lançam (JS353). Só quando o tipo pode ser o de um objeto do
 JavaScript (`Ctx::adoption`), e só num programa com `HOST_VALUES`.
 
+Um valor que o JavaScript dá ao programa num tipo que aceita qualquer objeto
+(`Object?`, `dynamic`, `JSAny`, `JSObject`, `JSArray`, um dado tipado de
+`dart:js_interop`, ou um `T` com um desses limites) passa por `dart.adoptHost` no lugar
+em que entra, em todos os níveis (JS370, `Ctx::admits_any_object`): dali ele pode chegar
+sem conversão nenhuma a um parâmetro ou campo que uma subclasse estreita. Os lugares são
+o membro `external`, `dart:js_util`, `dart:js_interop_unsafe`, a leitura e a chamada
+dinâmicas de um objeto do JavaScript, o argumento de uma função que ele chama, o
+`catch` e o membro do DOM de tipo `dynamic` ou `Object`. Só array e dado tipado de outra
+janela recebem a classe: as duas perguntas (`Array.isArray`, `ArrayBuffer.isView`) não
+leem nada de um `Proxy` de outro objeto. Os membros vão para o protótipo daquela janela, e
+o objeto, que pode só passar pelo programa, fica como veio: um sem protótipo, ou com ele
+congelado, só recebe a classe no primeiro uso como lista.
+
 Diferenças do `dart2js`, de propósito: em todas o nosso dá o que o motor diz.
 
 - Um `Proxy` de um `Uint8Array` não é lista. No `dart2js` ele só vira lista depois
@@ -825,13 +838,15 @@ Diferenças do `dart2js`, de propósito: em todas o nosso dá o que o motor diz.
 
 - Um `Proxy` que conta as próprias leituras vê uma a mais numa conversão não
   conferida: a marca que `dart.adoptCast` e `dart.adoptValue` leem. Ele vê também a
-  consulta do seu protótipo, na conversão e como argumento de uma chamada dinâmica.
+  consulta do seu protótipo, na conversão e como argumento de uma chamada dinâmica. O de
+  um array vê a mesma leitura também onde entra no programa.
 
 Falta:
 
-- JS370: em `-O3` e `-O4`, uma lista de outra janela passada como `Object?` a um
-  parâmetro ou campo que uma subclasse estreita (`covariant`, `Box<List<Object?>>`
-  visto como `Box<Object?>`), também o de uma coleção do SDK.
+- JS385: uma lista de outra janela que o programa só vê dentro de um array desta
+  janela, ou num tipo de extensão sobre `JSObject`, e um `ArrayBuffer` ou uma lista do
+  DOM de outra janela, que chegam sem conversão a um parâmetro ou campo que uma
+  subclasse estreita.
 - JS262: um membro de lista chamado num `Proxy` de array que inventa membros, um array
   congelado de outra janela cujo `Array.prototype` também está congelado, e o
   `hashCode` de um `Proxy` de função ou de array que inventa um número novo a cada

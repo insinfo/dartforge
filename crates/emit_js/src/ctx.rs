@@ -2456,6 +2456,43 @@ impl<'a> Ctx<'a> {
         };
         any.then_some("adoptValue")
     }
+    /// Whether a value that JavaScript gives to the program as a `t` may be an array or
+    /// typed data, and `t` is not their type of Dart: one that any object may have, or one
+    /// of `dart:js_interop`. It may go from
+    /// there to a place that needs its class with no conversion on the way (an
+    /// `Object?` given to an `f(covariant List x)` that is called as an `f(Object? x)`),
+    /// so its class is found where it comes in ([`crate::body::FnEmitter::js_null_check`]).
+    /// An extension type of the program over a `JSObject`, as those of `package:web`, says
+    /// which kind of object it has, and is not asked.
+    pub fn admits_any_object(&self, t: &Ty) -> bool {
+        self.finds_native_classes()
+            && self.filter.is_some_and(|f| f.host_values())
+            && self.any_object_inside(t, false, &mut HashSet::default())
+    }
+    /// `represents`: `t` is the representation of an extension type of the program.
+    /// `seen`: the type parameters and the extension types already opened.
+    fn any_object_inside(&self, t: &Ty, represents: bool, seen: &mut HashSet<(bool, u32)>) -> bool {
+        match t {
+            Ty::Dynamic => true,
+            Ty::Iface { class, args, .. } if self.interop_ext_types.contains(class) => {
+                let represents =
+                    represents || self.sdk_interop_lib != Some(self.lib_of_class(*class));
+                seen.insert((true, class.0))
+                    && (self.erase_ext(*class, args)).is_some_and(|t| match t {
+                        Ty::Iface { class: c, .. } if Some(c) == self.js_object_ic => !represents,
+                        Ty::Iface { class: c, .. } if self.native_interface(c) => true,
+                        t => self.any_object_inside(&t, represents, seen),
+                    })
+            }
+            Ty::Iface { class, .. } => Some(*class) == self.object,
+            Ty::Param { id, .. } => {
+                seen.insert((false, *id))
+                    && self.any_object_inside(&self.bound_of(*id), represents, seen)
+            }
+            Ty::FutureOr { arg, .. } => self.any_object_inside(arg, represents, seen),
+            _ => false,
+        }
+    }
     /// `Object` and `Record`: a value of the type says nothing of its members, or fields.
     fn takes_any_object(&self, class: ClassId) -> bool {
         Some(class) == self.object || Some(class) == self.record_
@@ -4208,7 +4245,10 @@ impl<'a> Ctx<'a> {
                     // that finds the class of what it returns.
                     if !is_field && external && self.is_web_library(f.library) {
                         let ret = self.ty_of(self.outline.functions[fid.0 as usize].return_type);
-                        if !ret.is_nullable() || self.adopts_result(&ret) {
+                        if !ret.is_nullable()
+                            || self.adopts_result(&ret)
+                            || self.admits_any_object(&ret)
+                        {
                             return true;
                         }
                     }

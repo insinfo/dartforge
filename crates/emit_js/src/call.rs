@@ -517,6 +517,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let mut all = targs;
                 all.extend(args);
                 let args = all.join(", ");
+                // The function is one of JavaScript, and so is what it returns.
+                let from_page = on_object || f.code.starts_with("dart.global.");
                 // A static or a top level of JavaScript is called without its
                 // object. `o.f(await x)`: the function is the one of before the
                 // `await`. In a state machine, `o.f(…)` is the call of a
@@ -537,7 +539,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 } else {
                     self.called_value(f.clone()).at(P_PRIMARY).into_owned()
                 };
-                (Js::prim(format!("{callee}({args})")), ret)
+                let call = Js::prim(format!("{callee}({args})"));
+                let call = match from_page {
+                    true => self.from_page(call, &ret),
+                    false => call,
+                };
+                (call, ret)
             }
             // Object with a `call` method (callable class): `o(args)` is
             // `o.call(args)`, dispatched on the receiver type like any other
