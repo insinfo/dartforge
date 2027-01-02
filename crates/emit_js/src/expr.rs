@@ -6157,11 +6157,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     ) -> (Js, Ty) {
         // An object of JavaScript may have a getter there, where a list does not: in
         // production, whose indexed reads and writes look at the text, the comment says so.
-        let getter = match self.ctx.filter {
-            Some(_) => crate::settled::GETTER,
-            None => "",
+        let getter = match self.ctx.production() {
+            true => crate::settled::GETTER,
+            false => "",
         };
-        let read = Js::prim(format!("{}[{getter}{}]", recv.at(P_PRIMARY), idx.code));
+        let read = Js::prim(format!("{}{getter}[{}]", recv.at(P_PRIMARY), idx.code));
         (self.js_null_check(read, member, &ty), ty)
     }
 

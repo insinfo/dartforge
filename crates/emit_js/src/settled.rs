@@ -30,8 +30,9 @@ pub(crate) fn inert(code: &str) -> bool {
         && digits.bytes().all(|b| b.is_ascii_digit() || b == b'.')
 }
 
-/// Before the index of a read that may run a getter: the dot is what
-/// [`reads_no_property`] looks for. The minifier removes comments.
+/// Before the `[` of a read that may run a getter: the dot is what
+/// [`reads_no_property`] looks for. The minifier removes comments. Not after the `[`,
+/// whose next character [`is_pure_operand`] and the verifier look at.
 pub(crate) const GETTER: &str = "/*.*/";
 
 /// A text that computes with names, numbers and elements of arrays only: it runs
@@ -111,7 +112,7 @@ mod tests {
             assert!(reads_no_property(x), "{x}");
         }
         for x in [
-            "x[/*.*/i]",
+            "x/*.*/[i]",
             "x.y",
             "x + this.y",
             "x[this.y]",
@@ -120,9 +121,11 @@ mod tests {
         ] {
             assert!(!reads_no_property(x), "{x}");
         }
-        assert!(crate::expr::is_pure_operand(&format!(
-            "x[{}i]",
-            super::GETTER
-        )));
+        // The mark changes nothing else.
+        for (index, pure) in [("i", true), ("$this", false)] {
+            let marked = format!("x{}[{index}]", super::GETTER);
+            assert_eq!(crate::expr::is_pure_operand(&marked), pure);
+            assert_eq!(crate::expr::is_pure_operand(&format!("x[{index}]")), pure);
+        }
     }
 }

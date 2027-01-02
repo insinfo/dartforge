@@ -11,6 +11,18 @@ extension type Plain._(JSObject _) implements JSObject {
   external int? operator [](int i);
 }
 
+// The element of the list is a getter too, and the index the `this` of an extension.
+extension on int {
+  void element(Counter c) {
+    final list = <JSNumber?>[null];
+    _setter().callAsFunction(null, list.toJS);
+    print(list[c[this]] == null);
+  }
+}
+
+JSFunction _setter() => _eval(
+    '(a => { let n = 0; Object.defineProperty(a, 0, { get() { return n++ ? 42 : null; } }); })') as JSFunction;
+
 @JS('eval')
 external JSObject _eval(String code);
 
@@ -54,4 +66,5 @@ void main() {
   tried(() => [values[9 - 9 + c[0] - c[0] + 1], c[0]]);
   final p = Plain._(_eval('({0: 5})'));
   print([p[0], p[1], values[p[1] ?? 1]]);
+  0.element(counter());
 }
