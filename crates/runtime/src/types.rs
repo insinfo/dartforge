@@ -268,8 +268,9 @@ fn value_key(h: i64) -> Option<i64> {
     // passed) points to its block header.
     #[allow(unsafe_code)]
     let c = unsafe { *((h - HANDLE_OFFSET) as *const crate::layout::Header) };
-    if c.metadata != 0 {
-        return Some(i64::from(c.metadata));
+    let ty = crate::layout::type_word(c.metadata);
+    if ty != 0 {
+        return Some(i64::from(ty));
     }
     (c.class_id != cid::RECORD).then(|| -16 - i64::from(c.class_id))
 }
@@ -1789,8 +1790,9 @@ fn stored_type(u: &mut Universe, h: i64) -> Result<i64, Vec<i64>> {
     let shape = HEAP.with(|heap| {
         let heap = heap.borrow();
         let c = *heap.header(h);
-        if c.metadata != 0 {
-            return Shape::Ready(i64::from(c.metadata) - 1);
+        let ty = crate::layout::type_word(c.metadata);
+        if ty != 0 {
+            return Shape::Ready(i64::from(ty) - 1);
         }
         match c.class_id {
             cid::MINT => Shape::Raw(u.rt.int),

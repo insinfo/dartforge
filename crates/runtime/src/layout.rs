@@ -46,7 +46,8 @@ pub const STACK_SLACK: usize = 256 * 1024;
 /// * `map`: for `INSTANCE`, the reference bits of the first 32 fields; for
 ///   strings, the hash (30 bits, 0 = not computed yet); for the others, the
 ///   identity hash (0 = not read yet), or the body words when `n` saturated;
-/// * `metadata`: the RTI, `id + 1` (0 = none).
+/// * `metadata`: the RTI, `id + 1` (0 = none); for a string, [`SHARED_TEXT`] and the mark of a
+///   string that other isolates may have too.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct Header {
@@ -68,6 +69,21 @@ const _: () = {
     assert!(std::mem::offset_of!(Header, map) == offsets::MAP);
     assert!(std::mem::offset_of!(Header, metadata) == offsets::METADATA);
 };
+
+/// The bit of [`Header::metadata`] of a string that went in a message to another isolate, or
+/// came in one: the other bits are a mark that its copies have in every isolate. The isolates
+/// of the VM share their strings, so the copies are `identical`. The id of a type stays below
+/// the bit, and who asks for a type takes a negative `i32` for none ([`type_word`]).
+pub const SHARED_TEXT: u32 = 1 << 31;
+
+/// The type in a [`Header::metadata`] (`id + 1`), 0 when it has none.
+pub fn type_word(metadata: u32) -> u32 {
+    if metadata & SHARED_TEXT == 0 {
+        metadata
+    } else {
+        0
+    }
+}
 
 /// Header bytes.
 pub const HEADER_SIZE: usize = 16;

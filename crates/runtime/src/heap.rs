@@ -1985,6 +1985,40 @@ struct DrainScratch {
     dead_rc: Vec<Ref>,
 }
 
+/// The objects of [`Heap`] that are one object in several isolates, by a number of the process.
+/// The tables do not keep them alive.
+#[derive(Default)]
+struct SharedMaps {
+    ids: crate::hash::HashMap<i64, u64>,
+    objects: crate::hash::HashMap<u64, i64>,
+    /// Those that can still be young: a minor collection looks only at them.
+    new: Vec<i64>,
+}
+
+impl SharedMaps {
+    fn forget(&mut self, h: i64) {
+        if let Some(id) = self.ids.remove(&h) {
+            self.objects.remove(&id);
+        }
+    }
+
+    /// Forgets the objects that are `dead`.
+    fn forget_dead(&mut self, dead: impl Fn(&i64) -> bool) {
+        if self.ids.is_empty() {
+            return;
+        }
+        let objects = &mut self.objects;
+        self.ids.retain(|h, id| {
+            let stays = !dead(h);
+            if !stays {
+                objects.remove(id);
+            }
+            stays
+        });
+        self.new.retain(|h| !dead(h));
+    }
+}
+
 pub struct Heap {
     /// Identifier, slots and category: `true` counts each occurrence in ARC.
     frames: Vec<(i64, Vec<i64>, bool)>,
@@ -2212,6 +2246,9 @@ pub struct Heap {
     /// resources (closes a file, drops a reference count) and never
     /// touches the heap.
     pub finalizable: crate::hash::HashMap<i64, Finalizer>,
+    /// The objects, other than strings, that the isolates of the VM share and that went in a
+    /// message, or came in one: another isolate may have the same object.
+    shared: SharedMaps,
     /// Weak references (`WeakReference`, the VM's `WeakReference_*`):
     /// holder object → target. The target is NOT followed by marking; if it does not
     /// survive through another path, the collection replaces it with 0 (null).
@@ -2396,6 +2433,7 @@ impl Heap {
                 .and_then(|v| v.parse::<u8>().ok())
                 .unwrap_or(0),
             finalizable: crate::hash::HashMap::default(),
+            shared: SharedMaps::default(),
             weak_refs: crate::hash::HashMap::default(),
             ephemerons: crate::hash::HashMap::default(),
             attachments: Vec::new(),
@@ -4230,11 +4268,63 @@ impl Heap {
             self.objects.remember(b);
         }
     }
-    /// The metadata of a live handle (0 = none).
+    /// The type in the metadata of a live handle (0 = none).
     pub fn metadata(&self, handle: i64) -> i64 {
         // SAFETY: live block (or static).
         #[allow(unsafe_code)]
-        i64::from(unsafe { (*self.live_block(handle)).metadata })
+        let metadata = unsafe { (*self.live_block(handle)).metadata };
+        i64::from(crate::layout::type_word(metadata))
+    }
+    /// The mark that string `h` has in every isolate, with [`crate::layout::SHARED_TEXT`]; 0
+    /// when no other isolate has it.
+    pub fn text_mark(&self, h: i64) -> i64 {
+        // SAFETY: live block (or static).
+        #[allow(unsafe_code)]
+        let metadata = unsafe { (*self.live_block(h)).metadata };
+        i64::from(metadata & 0u32.wrapping_sub(metadata >> 31))
+    }
+    /// [`Self::text_mark`] of string `h`, no static one, which another isolate is about to
+    /// get. The marks begin again after 2³¹ strings: who compares two of them also compares
+    /// the texts.
+    pub fn share_text(&mut self, h: i64) -> i64 {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let mark = self.text_mark(h);
+        if mark != 0 {
+            return mark;
+        }
+        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mark = i64::from(next | crate::layout::SHARED_TEXT);
+        self.set_metadata(h, mark);
+        mark
+    }
+    /// The number that the object `h`, which cannot change, has in every isolate, if another
+    /// one may have it.
+    pub fn shared_id(&self, h: i64) -> Option<u64> {
+        self.shared.ids.get(&h).copied()
+    }
+    /// [`Self::shared_id`] of `h`, which another isolate is about to get. Its identity hash is
+    /// read now, because it goes along.
+    pub fn share_object(&mut self, h: i64) -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        if let Some(id) = self.shared_id(h) {
+            return id;
+        }
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.identity_hash(h);
+        self.take_shared(h, id);
+        id
+    }
+    /// `h` is, in this isolate, the object that has the number `id` in every one.
+    pub fn take_shared(&mut self, h: i64, id: u64) {
+        self.shared.ids.insert(h, id);
+        self.shared.objects.insert(id, h);
+        self.shared.new.push(h);
+        self.arc_observe(h, crate::layout::arc_word::INDEXED);
+    }
+    /// The object of this isolate with the number `id`, which nothing else may hold: the
+    /// caller roots it.
+    pub fn shared_object(&self, id: u64) -> Option<i64> {
+        self.shared.objects.get(&id).copied()
     }
     /// Writes the metadata of a live handle.
     pub fn set_metadata(&mut self, handle: i64, value: i64) {
@@ -5218,6 +5308,26 @@ impl Heap {
             }
             alive(holder)
         });
+        if minor {
+            for h in std::mem::take(&mut self.shared.new) {
+                if !alive(&h) {
+                    self.shared.forget(h);
+                } else if aging
+                    && objects.block_of(h).is_some_and(|b| {
+                        // SAFETY: block of the space.
+                        #[allow(unsafe_code)]
+                        unsafe {
+                            (*b).state == kept
+                        }
+                    })
+                {
+                    self.shared.new.push(h);
+                }
+            }
+        } else {
+            self.shared.forget_dead(|h| !alive(h));
+            self.shared.new.clear();
+        }
         // In the minor one, only the `late` marks written since the last collection can
         // belong to a young object (old ones do not die in it): check only those, and
         // not the whole table (one per live object with a `late` field).
@@ -6822,6 +6932,25 @@ mod object_space {
         })
         .join()
         .unwrap();
+    }
+
+    #[test]
+    fn a_collection_forgets_the_shared_objects_that_died() {
+        for minor in [false, true] {
+            let mut heap = Heap::new(false);
+            let frame = heap.push_frame_with_slots(1);
+            let kept = heap.allocate_object(1, 1);
+            heap.set_root(frame, 0, kept);
+            let dead = heap.allocate_object(1, 1);
+            let (kept_id, dead_id) = (heap.share_object(kept), heap.share_object(dead));
+            assert_eq!(heap.share_object(kept), kept_id);
+            heap.run_collection(minor);
+            assert_eq!(heap.shared_object(kept_id), Some(kept));
+            assert_eq!(heap.shared_object(dead_id), None);
+            heap.set_root(frame, 0, 0);
+            heap.run_collection(false);
+            assert!(heap.shared.ids.is_empty() && heap.shared.objects.is_empty());
+        }
     }
 
     #[test]
@@ -9437,6 +9566,7 @@ impl Heap {
             Self::reindex_attachment_list(&self.attachments, &mut self.attachments_by_owner);
             self.late_fields_initialized.retain(|(h, _)| !dead(h));
             self.new_lates.retain(|(h, _)| !dead(h));
+            self.shared.forget_dead(dead);
             self.permanents.retain(|h| !dead(h));
             self.constants.retain(|h, _| !dead(h));
             self.tearoff_code.retain(|h, _| !dead(h));
@@ -9814,9 +9944,12 @@ impl Heap {
                 && self.ephemerons.is_empty()
                 && self.attachments.is_empty()
                 && self.finalizable.is_empty()
+                && self.shared.ids.is_empty()
             {
                 continue;
             }
+            // Before a message can find one.
+            dead_now.iter().for_each(|&h| self.shared.forget(h));
             dead_now.sort_unstable();
             let dead = |h: &Ref| dead_now.binary_search(h).is_ok();
             if !self.weak_refs.is_empty() {
@@ -10082,6 +10215,7 @@ impl Heap {
             };
             self.late_fields_initialized.retain(|(h, _)| !dead(h));
             self.new_lates.retain(|(h, _)| !dead(h));
+            self.shared.forget_dead(dead);
             self.permanents.retain(|h| !dead(h));
             self.constants.retain(|h, _| !dead(h));
             self.tearoff_code.retain(|h, _| !dead(h));
@@ -10205,6 +10339,7 @@ impl Heap {
             Self::reindex_attachment_list(&self.attachments, &mut self.attachments_by_owner);
             self.late_fields_initialized.retain(|(h, _)| !dead(h));
             self.new_lates.retain(|(h, _)| !dead(h));
+            self.shared.forget_dead(dead);
             self.permanents.retain(|h| !dead(h));
             self.constants.retain(|h, _| !dead(h));
             self.tearoff_code.retain(|h, _| !dead(h));

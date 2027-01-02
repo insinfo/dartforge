@@ -1085,7 +1085,8 @@ pub extern "C" fn dartforge_equal(a: i64, b: i64) -> u8 {
 
 /// `identical(a, b)` on references, with the VM's semantics
 /// (`Instance::IsIdenticalTo`): the same handle, or two `_Mint`s with the same
-/// value, or two bitwise-equal `_Double`s (R9; §2.10). It is the slow path of
+/// value, or two bitwise-equal `_Double`s (R9; §2.10), or two copies of a string that the
+/// isolates of the VM share. It is the slow path of
 /// `@df.identical_one`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_identical(a: i64, b: i64) -> u8 {

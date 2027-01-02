@@ -267,6 +267,8 @@ pub fn lower_program(ctx: &Context) -> Module {
     let mut module = Module::new();
     module.arc_memory = ctx.arc_memory;
     module.arc_nursery_writes = ctx.arc_memory && ctx.arc_nursery_writes;
+    // The object of an SDK library serves any program, and a reload can bring the import.
+    module.shares_texts = ctx.sends_messages || ctx.sdk_library || ctx.reloadable;
     module.checked_double_identity = double_identity::certified(ctx);
 
     // 1. Registers known classes

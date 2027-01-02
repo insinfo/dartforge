@@ -93,7 +93,8 @@ enum GNode {
         flags: u8,
         words: Box<[i64]>,
     },
-    /// A string (the canonical form is rebuilt at the destination).
+    /// A string (the canonical form is rebuilt at the destination). Beside it, in the place of
+    /// the type, the mark that it has in every isolate ([`crate::heap::Heap::share_text`]).
     Text(Text),
     /// A string that the heap of each isolate keeps once, by its units
     /// (`Heap::string_literal`): a literal of the code that has no static objects.
@@ -184,6 +185,10 @@ pub struct Graph {
     /// `C<int>.new`), with the function and the type arguments: the destination has its
     /// own, or this copy becomes it ([`canonical_tearoff`]).
     instantiations: Vec<(usize, (i64, i64))>,
+    /// The other objects that the isolates of the VM share ([`shared_in_the_vm`]), by node,
+    /// with the number that each has in every isolate: a destination that has the object takes
+    /// it, and not a copy ([`crate::heap::Heap::share_object`]).
+    shared: Vec<(usize, u64)>,
     /// What the weak objects hold, which the heap also keeps outside them.
     weak: Vec<WeakEdge>,
     /// The identity hashes already read of the objects that are the same in the destination:
@@ -489,7 +494,7 @@ impl Reached {
         if let Some(key) = canonical_tearoff(heap, h) {
             self.instantiations.push((i, key));
         }
-        let mut meta = i64::from(heap.header(h).metadata);
+        let mut meta = heap.metadata(h);
         if let Some(t) = &mut self.types {
             // The metadata is `1 + type` (0 = no type, `types.rs`).
             if meta != 0 {
@@ -662,7 +667,8 @@ impl Reached {
         }
         let mut read = vec![false; self.nodes.len()];
         for (&h, &i) in &self.map {
-            read[i] = heap.read_identity_hash(h).is_some();
+            // That of an object that the isolates share goes along anyway.
+            read[i] = heap.read_identity_hash(h).is_some() && !shared_in_the_vm(heap, h);
         }
         let mut seen = vec![false; self.nodes.len()];
         while let Some(i) = pending.pop() {
@@ -1055,8 +1061,9 @@ fn refused_outside_the_group(root: i64) -> bool {
             if let Some(text) = text {
                 return Some((Step::Object(h), text));
             }
-            if header.metadata != 0 {
-                pending.push(Step::Arguments(i64::from(header.metadata) - 1));
+            let ty = crate::layout::type_word(header.metadata);
+            if ty != 0 {
+                pending.push(Step::Arguments(i64::from(ty) - 1));
             }
             heap.visit_body_references(h, &mut |x| pending.push(Step::Object(x)));
         }
@@ -1071,6 +1078,51 @@ fn refused_outside_the_group(root: i64) -> bool {
     };
     throw_argument_error_value(object, &text);
     true
+}
+
+impl Reached {
+    /// The copies that go to another isolate get the marks and the numbers of the objects that
+    /// the isolates of the VM share, by which a copy of a copy is still the same object. An
+    /// isolate that ends gives no new one: nobody has what it did not send.
+    fn share(&mut self, heap: &mut Heap) -> Vec<(usize, u64)> {
+        use crate::layout::cid;
+        let moved = self.carry == Carry::Move;
+        let mut shared = Vec::new();
+        let mut last = (0, false);
+        for (&h, &i) in &self.map {
+            let (no, meta) = &mut self.nodes[i];
+            let class = match no {
+                GNode::Text(_) => {
+                    *meta = if moved {
+                        heap.text_mark(h)
+                    } else {
+                        heap.share_text(h)
+                    };
+                    continue;
+                }
+                GNode::Instance { cid, .. } | GNode::RawHandle { cid, .. } => *cid,
+                _ => continue,
+            };
+            if last.0 != class {
+                let immutable = IMMUTABLE.with(|c| c.borrow().contains(&i64::from(class)));
+                last = (class, immutable || cid::is_simd(class));
+            }
+            // A canonical one has its own way (`Graph::instantiations`).
+            let one = last.1
+                || class == cid::CLOSURE
+                    && shared_in_the_vm(heap, h)
+                    && canonical_tearoff(heap, h).is_none();
+            if !one {
+                continue;
+            }
+            if moved {
+                shared.extend(heap.shared_id(h).map(|id| (i, id)));
+            } else {
+                shared.push((i, heap.share_object(h)));
+            }
+        }
+        shared
+    }
 }
 
 /// Copies the value `root` (a value in a `Ref` position) into a graph.
@@ -1135,6 +1187,11 @@ fn copy_to_graph(root: i64, carry: Carry) -> Result<Graph, IllegalMessage> {
     if let Some(h) = reached.refused {
         return Err(refusal(h));
     }
+    let shared = if matches!(carry, Carry::Copy | Carry::Move) {
+        HEAP.with(|heap| reached.share(&mut heap.borrow_mut()))
+    } else {
+        Vec::new()
+    };
     let hashes: Vec<(GValue, u32)> = HEAP.with(|heap| {
         let heap = heap.borrow();
         if moved {
@@ -1183,6 +1240,7 @@ fn copy_to_graph(root: i64, carry: Carry) -> Result<Graph, IllegalMessage> {
         tables,
         lates: reached.lates,
         instantiations: reached.instantiations,
+        shared,
         weak: reached.weak,
         hashes,
         moved,
@@ -1231,6 +1289,7 @@ impl Graph {
             tables: Vec::new(),
             lates: Vec::new(),
             instantiations: Vec::new(),
+            shared: Vec::new(),
             weak: Vec::new(),
             hashes: Vec::new(),
             moved: false,
@@ -1409,6 +1468,13 @@ impl Graph {
             *holder = new;
             values.into_iter().for_each(&moved);
             true
+        });
+        self.shared.retain_mut(|(i, _)| match place[*i] {
+            Some(new) => {
+                *i = new;
+                true
+            }
+            None => false,
         });
         self.instantiations.retain_mut(|(i, _)| match place[*i] {
             Some(new) => {
@@ -1878,6 +1944,20 @@ fn materialize(g: &Graph) -> i64 {
     // Owning copies of the nodes, including attachments created outside the
     // heap borrow, last until the edges are linked and the indices rebuilt.
     let frame = HEAP.with(|heap| heap.borrow_mut().push_owning_frame(g.nodes.len()));
+    // Rooted at once: nothing else may hold them.
+    if !g.shared.is_empty() {
+        HEAP.with(|heap| {
+            let mut heap = heap.borrow_mut();
+            // As in `WeakReference.target`: what already died must not come back.
+            heap.arc_settle();
+            for &(i, id) in &g.shared {
+                if let Some(h) = heap.shared_object(id) {
+                    heap.set_root(frame, i, h);
+                    canonical_nodes.insert(i, h);
+                }
+            }
+        });
+    }
     let mut handles = vec![0i64; g.nodes.len()];
     for (i, (no, _)) in g.nodes.iter().enumerate() {
         if let Some(h) = allocate_attachment(no) {
@@ -1970,14 +2050,21 @@ fn materialize(g: &Graph) -> i64 {
             }
             if *meta != 0 {
                 let meta = match &type_ids {
-                    Some(ids) => 1 + ids[(*meta - 1) as usize],
-                    None => *meta,
+                    Some(ids) if !matches!(no, GNode::Text(_)) => 1 + ids[(*meta - 1) as usize],
+                    _ => *meta,
                 };
                 heap.set_metadata(h, meta);
             }
         }
+        for &(i, id) in &g.shared {
+            if !canonical_nodes.contains_key(&i) {
+                heap.take_shared(handles[i], id);
+            }
+        }
         for &(i, k) in &g.lates {
-            heap.mark_late((handles[i], k));
+            if !canonical_nodes.contains_key(&i) {
+                heap.mark_late((handles[i], k));
+            }
         }
         for edge in &g.weak {
             match edge {
@@ -2163,6 +2250,7 @@ mod tests_owners_materialization {
                 WeakEdge::Entry(5, GValue::No(3), GValue::Word(0)),
                 WeakEdge::Entry(5, GValue::Constant(0), GValue::No(8)),
             ],
+            shared: vec![(1, 31), (5, 32)],
             hashes: vec![(GValue::No(1), 21), (GValue::No(4), 22)],
             ..Graph::bare(Vec::new(), GValue::No(0))
         };
@@ -2186,6 +2274,7 @@ mod tests_owners_materialization {
         assert_eq!(part.nodes.len(), 6);
         assert_eq!(part.lates, [(0, 1), (2, 0)]);
         assert_eq!(part.instantiations, [(2, (12, 13))]);
+        assert_eq!(part.shared, [(2, 32)]);
         assert!(matches!(
             part.weak[..],
             [
@@ -2384,6 +2473,56 @@ mod tests_owners_materialization {
         HEAP.with(|h| {
             h.replace(previous);
         });
+    }
+
+    /// What the isolates of the VM share is one object when it comes back.
+    #[test]
+    fn a_message_brings_back_what_the_isolates_share() {
+        use crate::layout::cid;
+        const PLAIN: i64 = 9_000_012;
+        const DEEP: i64 = 9_000_013;
+        register_unsendable_class(DEEP, "I");
+        let previous = HEAP.with(|h| h.replace(Heap::new(true)));
+        let (frame, [text, deep, plain, list]) = HEAP.with(|h| {
+            let mut h = h.borrow_mut();
+            let frame = h.push_frame_with_slots(4);
+            let text = h.allocate_str("text");
+            h.set_root(frame, 0, text);
+            let deep = h.new_object(DEEP, &[(text, true)]);
+            h.set_root(frame, 1, deep);
+            let plain = h.new_object(PLAIN, &[(deep, true)]);
+            h.set_root(frame, 2, plain);
+            let list = h.ref_list(cid::LIST, &[text, deep, plain]);
+            h.set_root(frame, 3, list);
+            (frame, [text, deep, plain, list])
+        });
+        let graph = copy_to_graph(list, Carry::Copy).ok().unwrap();
+        let [(_, id)] = graph.shared[..] else {
+            panic!("{:?}", graph.shared);
+        };
+        let copy = materialize(&graph);
+        HEAP.with(|h| {
+            let mut h = h.borrow_mut();
+            let copies = match h.list_elements(copy) {
+                crate::lists::RefElements::General(e) => e.to_vec(),
+                _ => panic!("a list of objects"),
+            };
+            assert!(copies[0] != text && h.identical_one(copies[0], text));
+            assert_eq!(h.metadata(copies[0]), 0);
+            assert!(copies[1] == deep && copies[2] != plain);
+            // A string with the same units is another one.
+            let equal = h.allocate_str("text");
+            h.share_text(equal);
+            assert!(h.strings_equal(equal, text) && !h.identical_one(equal, text));
+            (1..4).for_each(|i| h.set_root(frame, i, 0));
+            h.collect();
+            assert_eq!(h.shared_object(id), None);
+            h.pop_frame(frame);
+        });
+        HEAP.with(|h| {
+            h.replace(previous);
+        });
+        IMMUTABLE.with(|i| i.borrow_mut().remove(&DEEP));
     }
 
     /// A copy has the identity hashes of the original only when the hash code of a key may

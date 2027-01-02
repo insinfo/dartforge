@@ -1203,6 +1203,9 @@ pub struct Module {
     /// young owner is never remembered), and only a store into an older object
     /// goes through the runtime. The runtime cannot then run the pure ARC.
     pub arc_nursery_writes: bool,
+    /// The program can send a message, and two strings of an isolate can be the same one in
+    /// another (`layout::SHARED_TEXT`): `identical` looks at their marks.
+    pub shares_texts: bool,
     /// With [`Module::table_exceptions`], the decision of the pass for each
     /// function, in the order of [`Module::functions`].
     pub tables: Vec<FunctionTables>,

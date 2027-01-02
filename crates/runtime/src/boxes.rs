@@ -134,7 +134,8 @@ impl Heap {
             None
         }
     }
-    /// `identical(a, b)` (§2.10): the same handle, or `_Mint`/`_Double` with the same value.
+    /// `identical(a, b)` (§2.10): the same handle, `_Mint`/`_Double` with the same value, or two
+    /// copies of one string (`layout::SHARED_TEXT`).
     pub fn identical_one(&self, a: Ref, b: Ref) -> bool {
         if a == b {
             return true;
@@ -152,6 +153,10 @@ impl Heap {
             // The bits: `identical(NaN, NaN)` is true and `0.0`/`-0.0` is not.
             cid::MINT | cid::DOUBLE => self.words(a)[0] == self.words(b)[0],
             cid::BOOL => self.bool_of(a) == self.bool_of(b),
+            cid::ONE_BYTE_STRING | cid::TWO_BYTE_STRING => {
+                let mark = self.text_mark(a);
+                mark != 0 && mark == self.text_mark(b) && self.strings_equal(a, b)
+            }
             _ => false,
         }
     }

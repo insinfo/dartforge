@@ -53,7 +53,8 @@ const CAB_CLOSURE: u64 = layout::header_word(state::YOUNG, flags::INSTANCE, 4, c
 /// * `@df.box_bool`: a `select` between the statics; `@df.unbox_bool`
 ///   compares with them, and the rest goes to the runtime.
 /// * `@df.identical`: `identical` (§2.10) — the same handle, or two `_Mint`/
-///   `_Double` with the same bits.
+///   `_Double` with the same bits; where a message can go, also two strings that are copies of
+///   one (`layout::SHARED_TEXT`).
 /// * `@df.int_eq_double` and `lt`, `le`, `gt`, `ge`: an `int` against a `double` by
 ///   their numerical values. The comparison of the converted `int` (`%c`)
 ///   decides, except when it is equal (`%e`): then the `double` is integral, and
@@ -199,40 +200,6 @@ define internal i64 @df.bit_smi(i64 %x) alwaysinline {\n\
 define internal i64 @df.smi_value(i64 %x) alwaysinline {\n\
   %v = ashr i64 %x, 1\n\
   ret i64 %v\n\
-}\n\
-define internal i1 @df.identical(i64 %a, i64 %b) alwaysinline {\n\
-  %eq = icmp eq i64 %a, %b\n\
-  br i1 %eq, label %sim, label %t1\n\
-t1:\n\
-  %ma = and i64 %a, -9223372036854775801\n\
-  %oa = icmp eq i64 %ma, 2\n\
-  %mb = and i64 %b, -9223372036854775801\n\
-  %ob = icmp eq i64 %mb, 2\n\
-  %ambos = and i1 %oa, %ob\n\
-  br i1 %ambos, label %t2, label %nao\n\
-t2:\n\
-  %pa = inttoptr i64 %a to ptr\n\
-  %pb = inttoptr i64 %b to ptr\n\
-  %cpa = getelementptr inbounds i8, ptr %pa, i64 2\n\
-  %cpb = getelementptr inbounds i8, ptr %pb, i64 2\n\
-  %ca = load i32, ptr %cpa, align 4, !invariant.load !{}\n\
-  %cb = load i32, ptr %cpb, align 4, !invariant.load !{}\n\
-  %mesma = icmp eq i32 %ca, %cb\n\
-  %c3 = sub i32 %ca, 3\n\
-  %num = icmp ult i32 %c3, 2\n\
-  %cmp = and i1 %mesma, %num\n\
-  br i1 %cmp, label %t3, label %nao\n\
-t3:\n\
-  %va = getelementptr inbounds i8, ptr %pa, i64 14\n\
-  %vb = getelementptr inbounds i8, ptr %pb, i64 14\n\
-  %xa = load i64, ptr %va, align 8\n\
-  %xb = load i64, ptr %vb, align 8\n\
-  %r = icmp eq i64 %xa, %xb\n\
-  ret i1 %r\n\
-sim:\n\
-  ret i1 true\n\
-nao:\n\
-  ret i1 false\n\
 }\n\
 define internal i1 @df.int_eq_double(i64 %i, double %d) alwaysinline {\n\
   %f = sitofp i64 %i to double\n\
@@ -403,6 +370,96 @@ done:\n\
   ret i64 %i\n\
 none:\n\
   ret i64 -1\n\
+}\n";
+
+/// `@df.identical` of a program that sends no message.
+pub const IDENTICAL: &str = "define internal i1 @df.identical(i64 %a, i64 %b) alwaysinline {\n\
+  %eq = icmp eq i64 %a, %b\n\
+  br i1 %eq, label %sim, label %t1\n\
+t1:\n\
+  %ma = and i64 %a, -9223372036854775801\n\
+  %oa = icmp eq i64 %ma, 2\n\
+  %mb = and i64 %b, -9223372036854775801\n\
+  %ob = icmp eq i64 %mb, 2\n\
+  %ambos = and i1 %oa, %ob\n\
+  br i1 %ambos, label %t2, label %nao\n\
+t2:\n\
+  %pa = inttoptr i64 %a to ptr\n\
+  %pb = inttoptr i64 %b to ptr\n\
+  %cpa = getelementptr inbounds i8, ptr %pa, i64 2\n\
+  %cpb = getelementptr inbounds i8, ptr %pb, i64 2\n\
+  %ca = load i32, ptr %cpa, align 4, !invariant.load !{}\n\
+  %cb = load i32, ptr %cpb, align 4, !invariant.load !{}\n\
+  %mesma = icmp eq i32 %ca, %cb\n\
+  %c3 = sub i32 %ca, 3\n\
+  %num = icmp ult i32 %c3, 2\n\
+  %cmp = and i1 %mesma, %num\n\
+  br i1 %cmp, label %t3, label %nao\n\
+t3:\n\
+  %va = getelementptr inbounds i8, ptr %pa, i64 14\n\
+  %vb = getelementptr inbounds i8, ptr %pb, i64 14\n\
+  %xa = load i64, ptr %va, align 8\n\
+  %xb = load i64, ptr %vb, align 8\n\
+  %r = icmp eq i64 %xa, %xb\n\
+  ret i1 %r\n\
+sim:\n\
+  ret i1 true\n\
+nao:\n\
+  ret i1 false\n\
+}\n";
+
+/// `@df.identical` of a program that can send one ([`crate::hir::Module::shares_texts`]): two
+/// strings with one mark are also the same.
+pub const IDENTICAL_WITH_SHARED_TEXTS: &str = "define internal i1 @df.identical(i64 %a, i64 %b) alwaysinline {\n\
+  %eq = icmp eq i64 %a, %b\n\
+  br i1 %eq, label %sim, label %t1\n\
+t1:\n\
+  %ma = and i64 %a, -9223372036854775801\n\
+  %oa = icmp eq i64 %ma, 2\n\
+  %mb = and i64 %b, -9223372036854775801\n\
+  %ob = icmp eq i64 %mb, 2\n\
+  %ambos = and i1 %oa, %ob\n\
+  br i1 %ambos, label %t2, label %nao\n\
+t2:\n\
+  %pa = inttoptr i64 %a to ptr\n\
+  %pb = inttoptr i64 %b to ptr\n\
+  %cpa = getelementptr inbounds i8, ptr %pa, i64 2\n\
+  %cpb = getelementptr inbounds i8, ptr %pb, i64 2\n\
+  %ca = load i32, ptr %cpa, align 4, !invariant.load !{}\n\
+  %cb = load i32, ptr %cpb, align 4, !invariant.load !{}\n\
+  %mesma = icmp eq i32 %ca, %cb\n\
+  %c3 = sub i32 %ca, 3\n\
+  %num = icmp ult i32 %c3, 5\n\
+  %cmp = and i1 %mesma, %num\n\
+  br i1 %cmp, label %t3, label %nao\n\
+t3:\n\
+  %bits = icmp ult i32 %c3, 2\n\
+  br i1 %bits, label %t4, label %t5\n\
+t4:\n\
+  %va = getelementptr inbounds i8, ptr %pa, i64 14\n\
+  %vb = getelementptr inbounds i8, ptr %pb, i64 14\n\
+  %xa = load i64, ptr %va, align 8\n\
+  %xb = load i64, ptr %vb, align 8\n\
+  %r = icmp eq i64 %xa, %xb\n\
+  ret i1 %r\n\
+t5:\n\
+  %mpa = getelementptr inbounds i8, ptr %pa, i64 10\n\
+  %mda = load i32, ptr %mpa, align 4\n\
+  %mark = icmp slt i32 %mda, 0\n\
+  br i1 %mark, label %t6, label %nao\n\
+t6:\n\
+  %mpb = getelementptr inbounds i8, ptr %pb, i64 10\n\
+  %mdb = load i32, ptr %mpb, align 4\n\
+  %same = icmp eq i32 %mda, %mdb\n\
+  br i1 %same, label %t7, label %nao\n\
+t7:\n\
+  %u = call i8 @dartforge_string_equals(i64 %a, i64 %b)\n\
+  %ue = icmp ne i8 %u, 0\n\
+  ret i1 %ue\n\
+sim:\n\
+  ret i1 true\n\
+nao:\n\
+  ret i1 false\n\
 }\n";
 
 /// The effects of each `@df.*` helper of this file called by
@@ -929,9 +986,13 @@ mod tests {
         assert_eq!(layout::offsets::VALUE as i64 - layout::HANDLE_OFFSET, 14);
         assert_eq!(layout::offsets::CLASS as i64 - layout::HANDLE_OFFSET, 2);
         assert_eq!((cid::MINT, cid::DOUBLE), (3, 4));
+        assert_eq!((cid::ONE_BYTE_STRING, cid::TWO_BYTE_STRING), (6, 7));
+        assert_eq!(layout::offsets::METADATA as i64 - layout::HANDLE_OFFSET, 10);
         for (name, _, _) in HELPER_EFFECTS {
             assert!(
-                HELPERS.contains(&format!("@{name}(")),
+                [HELPERS, IDENTICAL]
+                    .iter()
+                    .any(|text| text.contains(&format!("@{name}("))),
                 "{name} without a definition"
             );
         }

@@ -64,6 +64,10 @@ const ABOUT_OBJECTS: &[(&str, &str)] = &[
         "shared in the same isolate; in another, as the constants",
     ),
     (
+        "heap.rs Heap.shared",
+        "`Graph::shared`: the number of the object goes, and a destination that has it takes its own",
+    ),
+    (
         "heap.rs Heap.tearoff_code",
         "the code goes, and the destination has its own tear-off",
     ),

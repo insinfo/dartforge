@@ -2885,6 +2885,7 @@ fn helper_effects_agree_with_their_bodies() {
         let mut module = Module::new();
         module.arc_memory = arc;
         module.arc_nursery_writes = nursery;
+        module.shares_texts = true;
         module.arc_prompt_death = prompt;
         let mut emitter = LlvmEmitter::new(&module);
         emitter.production = production;

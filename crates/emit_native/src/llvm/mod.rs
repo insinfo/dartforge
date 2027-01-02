@@ -1337,6 +1337,11 @@ impl<'a> LlvmEmitter<'a> {
         let helpers_start = self.out.len();
         self.out.push_str(ir_strings::HELPERS);
         self.out.push_str(ir_boxes::HELPERS);
+        self.out.push_str(if self.module.shares_texts {
+            ir_boxes::IDENTICAL_WITH_SHARED_TEXTS
+        } else {
+            ir_boxes::IDENTICAL
+        });
         if self.arc_tag_guards && self.module.arc_prompt_death {
             // The real ARC counts inline (`arc_tag_guards::prompt_helpers`).
             self.out.push_str(&arc_tag_guards::prompt_helpers());
@@ -5243,7 +5248,7 @@ impl<'a> LlvmEmitter<'a> {
         writeln!(o, "  %ra{v}mz = zext i32 %ra{v}md to i64").unwrap();
         writeln!(o, "  %ra{v}cs = sext i32 %ra{v}cl to i64").unwrap();
         writeln!(o, "  %ra{v}cn = sub i64 -16, %ra{v}cs").unwrap();
-        writeln!(o, "  %ra{v}tm = icmp ne i32 %ra{v}md, 0").unwrap();
+        writeln!(o, "  %ra{v}tm = icmp sgt i32 %ra{v}md, 0").unwrap();
         writeln!(
             o,
             "  %ra{v}k = select i1 %ra{v}tm, i64 %ra{v}mz, i64 %ra{v}cn"
@@ -9440,8 +9445,8 @@ fn body_helper(per_call: bool, production: bool, without_outside: bool) -> Strin
 /// The shared body of [`LlvmEmitter::emit_rti_evaluate_site_cached`]: `c` holds the
 /// key of `this` and the tuple, `d` the model and the type. Keys are stored with
 /// their top bit flipped, so that a zeroed cache matches nothing. The key of
-/// `this` is the runtime's `value_key`: 0 without `this`, the header metadata, or
-/// `-16 - class`; a record or a non-object `this` is evaluated without the cache.
+/// `this` is the runtime's `value_key`: 0 without `this`, the header metadata (a negative one
+/// is no type, `layout::SHARED_TEXT`), or `-16 - class`; a record or a non-object `this` is evaluated without the cache.
 /// A site miss probes the thread's memo (`layout::rti_memo`) with the flipped key,
 /// `model | tuple << 32` and the class as the kind, and fills it after an
 /// evaluation (only for ids below 2^31 and a class ≥ 0, so that no other kind of
@@ -9470,7 +9475,7 @@ header:\n\
   %mz = zext i32 %md to i64\n\
   %cs = sext i32 %cl to i64\n\
   %cn = sub i64 -16, %cs\n\
-  %hasmd = icmp ne i32 %md, 0\n\
+  %hasmd = icmp sgt i32 %md, 0\n\
   %ok = select i1 %hasmd, i64 %mz, i64 %cn\n\
   br label %keyed\n\
 keyed:\n\
@@ -9742,7 +9747,7 @@ fn write_rti_test(o: &mut String, v: &str, value: &str, t: &str) {
     writeln!(o, "  %rt{v}mz = zext i32 %rt{v}md to i64").unwrap();
     writeln!(o, "  %rt{v}cs = sext i32 %rt{v}cl to i64").unwrap();
     writeln!(o, "  %rt{v}cn = sub i64 -16, %rt{v}cs").unwrap();
-    writeln!(o, "  %rt{v}tm = icmp ne i32 %rt{v}md, 0").unwrap();
+    writeln!(o, "  %rt{v}tm = icmp sgt i32 %rt{v}md, 0").unwrap();
     writeln!(
         o,
         "  %rt{v}ko = select i1 %rt{v}tm, i64 %rt{v}mz, i64 %rt{v}cn"
