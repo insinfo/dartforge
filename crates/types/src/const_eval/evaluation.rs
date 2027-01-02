@@ -4287,6 +4287,17 @@ impl<'a> Engine<'a> {
                 Constant::Invalid(_) => None,
             };
         }
+        // A static constant of the class that the annotated member is in.
+        let units = &self.body.units;
+        let constants = units
+            .get(u.0 as usize)
+            .map(|b| &b.metadata_member_constants);
+        if let Some(&v) = constants.and_then(|c| c.get(&m.span.start)) {
+            return match self.variable_value(v)? {
+                Constant::Value(value) => Some(value),
+                Constant::Invalid(_) => None,
+            };
+        }
         let cx = Ctx::simple(u, lib);
         let names: Vec<SymbolId> = m.name.iter().map(|n| n.sym).collect();
         let (tgt, mem) = match names.as_slice() {
@@ -4295,7 +4306,9 @@ impl<'a> Engine<'a> {
                 None,
             ),
             [a, b] => match self.program.lookup_in_unit(u, *a).and_then(|x| x.getter) {
-                Some(el @ (Element::Class(_) | Element::Typedef(_))) => (Some(el), Some(*b)),
+                Some(el @ (Element::Class(_) | Element::Typedef(_) | Element::Extension(_))) => {
+                    (Some(el), Some(*b))
+                }
                 _ => (
                     self.program
                         .lookup_prefixed_in_unit(u, *a, *b)
@@ -4313,8 +4326,8 @@ impl<'a> Engine<'a> {
         };
         // A constructor alias denotes the target class with the alias's type
         // substitution, rather than a class whose name happens to match it.
-        let (target, alias_type) = match tgt? {
-            Element::Typedef(td) if m.arguments.is_some() => {
+        let (target, alias_type) = match (tgt?, &m.arguments) {
+            (Element::Typedef(td), Some(_)) => {
                 let alias = &self.outline.typedefs[td.0 as usize];
                 let explicit = m
                     .type_args
@@ -4334,41 +4347,32 @@ impl<'a> Engine<'a> {
                 } else {
                     // Omitted arguments: inference records those of the class. Without
                     // a record, do not invent an instantiation.
-                    let Type::Interface { class, .. } = self.table.get(alias.target_type) else {
-                        return None;
-                    };
-                    let class = *class;
+                    let class = self.class_created_by_alias(alias.target_type)?;
                     let body = self.body.units.get(u.0 as usize)?;
                     let args = body.instantiation(m.arguments.as_ref()?.span.start)?;
                     let n = self.program.class(class).type_params.len();
                     if !explicit.is_empty() || args.len() != n {
                         return None;
                     }
-                    let args = args.to_vec().into_boxed_slice();
-                    self.table.intern(Type::Interface {
-                        class,
-                        args,
-                        nullable: false,
-                    })
+                    let args = args.to_vec();
+                    self.created_type(class, args)
                 };
-                let Type::Interface {
-                    class,
-                    nullable: false,
-                    ..
-                } = self.table.get(typ)
-                else {
-                    return None;
-                };
-                (Element::Class(*class), Some(typ))
+                (Element::Class(self.class_created_by_alias(typ)?), Some(typ))
             }
-            target => (target, None),
+            // A static constant of the class that the alias names.
+            (Element::Typedef(td), None) => {
+                let target = self.outline.typedefs[td.0 as usize].target_type;
+                match self.table.get(target) {
+                    Type::Interface { class, .. } | Type::ExtensionType { decl: class, .. } => {
+                        (Element::Class(*class), None)
+                    }
+                    _ => return None,
+                }
+            }
+            (target, _) => (target, None),
         };
         match (target, &m.arguments) {
             (Element::Class(c), Some(args)) => {
-                let the_key = mem
-                    .filter(|name| self.interner.resolve(*name) != "new")
-                    .or_else(|| self.interner.lookup(""))?;
-                let (f, _) = self.program.constructor_or_forwarded(c, the_key)?;
                 let n = self.program.class(c).type_params.len();
                 let args_list: Vec<TypeId> = match self
                     .body
@@ -4379,13 +4383,24 @@ impl<'a> Engine<'a> {
                     Some(v) if v.len() == n => v.to_vec(),
                     _ => vec![self.core.dynamic_; n],
                 };
-                let typ = alias_type.unwrap_or_else(|| {
-                    self.table.intern(Type::Interface {
-                        class: c,
-                        args: args_list.into_boxed_slice(),
-                        nullable: false,
-                    })
-                });
+                let typ = alias_type.unwrap_or_else(|| self.created_type(c, args_list));
+                // The primary constructor of an extension type is not an element. The
+                // analyzer does not infer the annotation that calls it.
+                if self.table.for_compile
+                    && let Some(primary) = self.extension_primary_of(u, c, mem)
+                {
+                    if !primary.const_ {
+                        return None;
+                    }
+                    return match self.primary_value(&cx, c, typ, args, true) {
+                        Constant::Value(v) => Some(v),
+                        Constant::Invalid(_) => None,
+                    };
+                }
+                let the_key = mem
+                    .filter(|name| self.interner.resolve(*name) != "new")
+                    .or_else(|| self.interner.lookup(""))?;
+                let (f, _) = self.program.constructor_or_forwarded(c, the_key)?;
                 let error = ErrorAt {
                     unit: u,
                     span: m.span,
@@ -4409,6 +4424,17 @@ impl<'a> Engine<'a> {
                     Constant::Invalid(_) => None,
                 }
             }
+            (Element::Extension(x), None) => {
+                let name = mem?;
+                let v = self.program.extension(x).fields.iter().copied().find(|v| {
+                    let v = self.program.variable(*v);
+                    v.name == name && v.static_
+                })?;
+                match self.variable_value(v)? {
+                    Constant::Value(x) => Some(x),
+                    Constant::Invalid(_) => None,
+                }
+            }
             (Element::Variable(v), None) => match self.variable_value(v)? {
                 Constant::Value(x) => Some(x),
                 Constant::Invalid(_) => None,
@@ -4421,6 +4447,24 @@ impl<'a> Engine<'a> {
                     Constant::Invalid(_) => None,
                 }
             }
+            _ => None,
+        }
+    }
+
+    /// The class or extension type that an annotation creates through an alias of `t`.
+    /// The analyzer has no value for the one of an extension type.
+    fn class_created_by_alias(&self, t: TypeId) -> Option<ClassId> {
+        match self.table.get(t) {
+            Type::Interface {
+                class,
+                nullable: false,
+                ..
+            } => Some(*class),
+            Type::ExtensionType {
+                decl,
+                nullable: false,
+                ..
+            } if self.table.for_compile => Some(*decl),
             _ => None,
         }
     }
@@ -5257,6 +5301,7 @@ impl<'a> Engine<'a> {
                 named_args = n.iter().map(|(s, v)| (*s, v.clone(), None)).collect();
             }
         }
+        let written = f;
         // `const` factory redirections up to a constructor that is not one.
         let (f, typ) = match self.follow_redirections(f, typ) {
             (Function::Element(f), typ) => (f, typ),
@@ -5285,7 +5330,24 @@ impl<'a> Engine<'a> {
             || fe.kind == FunctionKind::SyntheticConstructor
                 && self.program.class(k).kind == ClassKind::MixinApplication
         {
-            return self.call_factory(error, f, typ, &positional_args, &named_args);
+            let object = self.call_factory(error, f, typ, &positional_args, &named_args);
+            return match object {
+                Constant::Value(v) if self.program.library(fe.library).uri == "dart:ffi" => {
+                    let positional = params.iter().zip(positional_args);
+                    let positional = positional.filter_map(|(p, v)| Some((p.name?, v)));
+                    let named = named_args.into_iter().map(|(n, v, _)| (n, v));
+                    let created = self.created_by(written);
+                    let arguments = positional.chain(named);
+                    let arguments = arguments.map(|(n, v)| (Field::MemberName(n), v));
+                    let fields = std::iter::once((Field::Constructor, created));
+                    let state = InstanceState::Generic {
+                        fields: Rc::new(fields.chain(arguments).collect()),
+                        unknown: true,
+                    };
+                    Constant::Value(Value { state, ..v })
+                }
+                object => object,
+            };
         }
         if !self.replay_constructor(f) {
             return Constant::Value(self.unknown(typ));
@@ -5309,6 +5371,18 @@ impl<'a> Engine<'a> {
         self.leave_constructor(environment);
         self.constructors_in_progress.pop();
         r
+    }
+
+    /// The constructor `f`, as the value of [`Field::Constructor`].
+    fn created_by(&self, f: FunctionElementId) -> Value {
+        Value::new(
+            self.core.function,
+            InstanceState::Function {
+                element: Function::Element(f),
+                args: None,
+                alias: None,
+            },
+        )
     }
 
     /// `_valueOf`.

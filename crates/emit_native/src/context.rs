@@ -135,9 +135,9 @@ pub struct Context<'a> {
     pub with_source_body: std::sync::OnceLock<std::collections::HashSet<String>>,
     /// `dart:ffi`: the layout of the structs and unions of the program (`lower::ffi::composites`).
     pub ffi_composites: std::sync::OnceLock<Option<crate::lower::ffi::Composites>>,
-    /// The values of the `dart:ffi` annotations of the program's compounds and
-    /// native variables (`dartforge_types::phase_ffi::layout_annotations`). The
-    /// SDK has none.
+    /// The values of the `dart:ffi` annotations of the program's compounds,
+    /// ABI-specific integers, native functions and variables
+    /// (`dartforge_types::phase_ffi::layout_annotations`). The SDK has none.
     pub ffi_annotations:
         std::collections::HashMap<(UnitId, usize), dartforge_types::phase_ffi::LayoutAnnotation>,
     /// The mixins that some concrete class applies more than once, with the

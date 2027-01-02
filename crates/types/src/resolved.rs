@@ -206,6 +206,9 @@ pub struct UnitBodyTypes {
     /// lexical inference when local declaration recording is enabled; constant
     /// evaluation must not fall back to a shadowed library declaration.
     pub metadata_local_declarations: std::collections::HashMap<usize, usize>,
+    /// The static constant of its own class or extension that the annotation of a
+    /// member names, by annotation start offset.
+    pub metadata_member_constants: std::collections::HashMap<usize, VariableId>,
     /// Expressions whose type is the analyzer's recovery type (`InvalidType`, a
     /// read that does not resolve): in `static_types` they are `dynamic`, which
     /// is how `InvalidType` behaves; the mark only matters for display.
@@ -413,6 +416,7 @@ impl UnitBodyTypes {
             local_types: std::collections::HashMap::new(),
             local_declarations: std::collections::HashMap::new(),
             metadata_local_declarations: std::collections::HashMap::new(),
+            metadata_member_constants: std::collections::HashMap::new(),
             with_function_type: std::collections::HashSet::new(),
             annotation_types: std::collections::HashMap::new(),
             pattern_declarations: std::collections::HashMap::new(),
@@ -460,6 +464,7 @@ impl UnitBodyTypes {
             && self.local_types.is_empty()
             && self.local_declarations.is_empty()
             && self.metadata_local_declarations.is_empty()
+            && self.metadata_member_constants.is_empty()
             && self.with_function_type.is_empty()
             && self.annotation_types.is_empty()
             && self.pattern_declarations.is_empty()

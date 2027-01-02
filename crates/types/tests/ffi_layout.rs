@@ -24,6 +24,7 @@ fn layout_of(source: &str) -> Option<(LayoutAnnotations, Vec<String>)> {
     let mut names = Interner::new();
     let (program, _) = load_lenient(&file, &sdk, None, &mut names);
     let mut table = TypeTable::new();
+    table.for_compile = true;
     let core = CoreTypes::init(&mut table, &program, &names);
     let (mut outline, _) = resolve_outline(&program, &names, &mut table, &core);
     let entry = program.entry.expect("the entry library");
@@ -183,4 +184,117 @@ fn packing_counts_only_in_a_struct() {
             found.errors
         );
     }
+}
+
+#[test]
+fn a_native_annotation_is_any_constant() {
+    // Of each `external` in order: the symbol that its annotation gives.
+    let source = "import 'dart:ffi' as ffi;
+        typedef Sig = ffi.Int32 Function(ffi.Int32);
+        const start = 'a'; const ffi.Native<Sig>? absent = null;
+        const one = ffi.Native<Sig>(symbol: '${start}bs');
+        const two = bool.fromEnvironment('a') ? ffi.Native<Sig>(symbol: 'no') : (one);
+        const three = absent ?? ffi.Native<Sig>(symbol: 'other');
+        const Object four = ffi.Native<Sig>(symbol: 'cast');
+        const five = four as ffi.Native<Sig>;
+        @two external int f1(int x);
+        @three external int f2(int x);
+        @five external int f3(int x);
+        const six = ffi.Native<Sig>(symbol: 'outer');
+        class C {
+          static const six = ffi.Native<Sig>(symbol: 'inner');
+          @six external static int f4(int x);
+          @ffi.Native<Sig>.new(symbol: null) external static int f5(int x);
+          @ffi.Native<ffi.Int32>() external static int v;
+        }
+        void main() {}";
+    let Some((found, _)) = layout_of(source) else {
+        return;
+    };
+    assert!(found.errors.is_empty(), "{:?}", found.errors);
+    let natives = found.values.iter();
+    let natives = natives.filter_map(|(at, v)| Some((at.1, v.native.as_ref()?)));
+    let natives: std::collections::BTreeMap<_, _> = natives.collect();
+    let symbols: Vec<_> = natives.values().map(|n| n.symbol.as_deref()).collect();
+    let expected = ["abs", "other", "cast", "inner"].map(Some);
+    assert_eq!(symbols, [&expected[..], &[None, None]].concat());
+}
+
+#[test]
+fn an_abi_mapping_has_the_constants_of_abi() {
+    let source = "import 'dart:ffi'; const arm = Abi.linuxArm64;
+        typedef Wide = Int64;
+        @AbiSpecificIntegerMapping({arm: Int32(), Abi.linuxX64: Wide()})
+        final class W extends AbiSpecificInteger { const W(); }
+        void main() {}";
+    let Some((found, classes)) = layout_of(source) else {
+        return;
+    };
+    assert!(found.errors.is_empty(), "{:?}", found.errors);
+    assert_eq!(classes, ["AbiSpecificIntegerMapping"]);
+    let mapping = found.values.values().next().unwrap().mapping.clone();
+    let (arm, x64) = (mapping[0], mapping[1]);
+    // In the order of their declarations: `linuxArm64` and `linuxX64`, `Int32` and `Int64`.
+    assert!(arm.0.0 < x64.0.0 && arm.1.0 < x64.1.0, "{mapping:?}");
+}
+
+#[test]
+fn what_is_not_known_takes_no_other_symbol_or_type() {
+    // The evaluator does not tell two objects of the SDK apart.
+    let source = "import 'dart:ffi';
+        const first = identical(Duration.zero, const Duration(seconds: 1));
+        typedef Sig = Int32 Function(Int32);
+        @Native<Sig>(symbol: first ? 'a' : 'b') external int toupper(int x);
+        const bind = first ? Native<Sig>() : Native<Sig>(symbol: 'b');
+        @bind external int tolower(int x);
+        const Object one = Native<Sig>(symbol: 'a'); const Object two = Native<Sig>();
+        const either = first ? one : two;
+        @either external int isalpha(int x);
+        @AbiSpecificIntegerMapping({Abi.linuxX64: first ? Int32() : Int64()})
+        final class W extends AbiSpecificInteger { const W(); }
+        void main() {}";
+    let Some((found, _)) = layout_of(source) else {
+        return;
+    };
+    assert!(found.values.is_empty(), "{:?}", found.values);
+    assert_eq!(found.errors.len(), 4, "{:?}", found.errors);
+}
+
+#[test]
+fn an_annotation_counts_through_any_name() {
+    let source = "import 'dart:ffi';
+        typedef Sig = Int32 Function(Int32);
+        class C { static const four = Array<Uint8>(4); static const one = Packed(1); }
+        typedef Also = C;
+        typedef Vec<T extends NativeType> = Array<T>;
+        extension E on int { static const abs = Native<Sig>(symbol: 'abs'); }
+        const record = (1, 2); const function = identical;
+        extension type const Of<T>(T value) { const Of.first(this.value, Object other); }
+        typedef AlsoOf = Of<Array<Uint8>>;
+        const bound = Of(Native<Sig>(symbol: 'bound'));
+        @bound external int g(int x);
+        @Of(Native<Sig>(symbol: 'of')) external int h(int x);
+        @Of.first(Native<Sig>(symbol: 'first'), Native<Sig>()) external int i(int x);
+        @Also.one @record @function
+        final class S extends Struct {
+          @record @Also.four external Array<Uint8> a;
+          @Vec(4) external Array<Uint8> b;
+          @AlsoOf(Array<Uint8>(4)) external Array<Uint8> c;
+        }
+        @record @E.abs @function external int f(int x);
+        @record external void unused();
+        void main() {}";
+    let Some((found, classes)) = layout_of(source) else {
+        return;
+    };
+    assert!(found.errors.is_empty(), "{:?}", found.errors);
+    let natives = ["Native"; 4];
+    assert_eq!(classes, [&["Array"; 3][..], &natives, &["Packed"]].concat());
+    let mut symbols: Vec<_> = (found.values.values())
+        .filter_map(|v| v.native.as_ref()?.symbol.as_deref())
+        .collect();
+    symbols.sort();
+    assert_eq!(symbols, ["abs", "bound", "first", "of"]);
+    let sizes = found.values.values().filter_map(|v| v.dimensions.clone());
+    assert_eq!(sizes.collect::<Vec<_>>(), vec![(vec![4], false); 3]);
 }

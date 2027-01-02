@@ -3977,6 +3977,28 @@ fn static_getter(
         .map(|&v| Some(inf.program.variable(v).const_))
 }
 
+/// The variable of the static getter `the_name` of a class or extension
+/// ([`static_getter`]), enum constants included.
+fn static_variable(
+    inf: &BodyInferrer<'_>,
+    cls: Option<ClassId>,
+    ext: Option<dartforge_elements::model::ExtensionId>,
+    the_name: dartforge_intern::SymbolId,
+) -> Option<dartforge_elements::model::VariableId> {
+    let (constants, fields) = match (cls, ext) {
+        (Some(c), _) => {
+            let class = inf.program.class(c);
+            (&class.enum_constants[..], &class.fields[..])
+        }
+        (None, Some(x)) => (&[][..], &inf.program.extension(x).fields[..]),
+        _ => return None,
+    };
+    constants.iter().chain(fields).copied().find(|&v| {
+        let v = inf.program.variable(v);
+        v.name == the_name && v.static_
+    })
+}
+
 /// `AnnotationResolver` (`an611:src/dart/resolver/annotation_resolver.dart:
 /// 30-420`): `UNDEFINED_ANNOTATION` at a name that does not resolve,
 /// `INVALID_ANNOTATION` at an annotation that is neither a reference to a
@@ -4010,6 +4032,10 @@ pub(crate) fn validate_annotation_at(
         if let Some(g) = static_getter(inf, cls, extension, n1.sym) {
             if g != Some(true) || args {
                 inf.warning_with_code(c::INVALID_ANNOTATION, span, &[]);
+            } else if let Some(v) = static_variable(inf, cls, extension, n1.sym) {
+                inf.body_types.units[unit.0 as usize]
+                    .metadata_member_constants
+                    .insert(span.start, v);
             }
             return;
         }

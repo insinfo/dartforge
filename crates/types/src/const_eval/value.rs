@@ -25,6 +25,9 @@ pub enum Field {
     /// `index` and `_name` of an enum constant (`updateEnumConstant`).
     Index,
     EnumName,
+    /// Of an object of `dart:ffi`, whose constructors are not evaluated: the one
+    /// that creates it, with its arguments as the other fields, by parameter name.
+    Constructor,
 }
 
 /// The element of a function value (`FunctionState`).

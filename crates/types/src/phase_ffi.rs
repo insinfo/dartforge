@@ -35,7 +35,7 @@
 //! Written without compiling or running (2026-10-05).
 
 use crate::const_eval::evaluation::{Constant, Ctx, Engine};
-use crate::const_eval::value::{InstanceState, Value};
+use crate::const_eval::value::{Field, Function, InstanceState, Value};
 use crate::display::{Arg, Displayer};
 use crate::resolve::OutlineTypes;
 use crate::resolved::{BodyTypes, MemberRef, Resolved, UnitBodyTypes};
@@ -44,8 +44,8 @@ use crate::table::{CoreTypes, Type, TypeId, TypeTable};
 use dartforge_diagnostics::codes::ffi as cf;
 use dartforge_diagnostics::{Code, Diagnostic, Span};
 use dartforge_elements::model::{
-    ClassId, ClassKind, Element, ExtensionId, FunctionElementId, FunctionKind, FunctionRef,
-    Library, LibraryId, Program, UnitId, VariableId, VariableRef,
+    ClassId, ClassKind, Element, ExtensionId, FunctionElement, FunctionElementId, FunctionKind,
+    FunctionRef, LibraryId, Program, UnitId, VariableId, VariableRef,
 };
 use dartforge_frontend::ast::{
     self, CollectionElement, DeclKind, DirectiveKind, ExprId, ExprKind, MemberKind, ParameterKind,
@@ -139,6 +139,21 @@ struct Instance {
 }
 
 impl Instance {
+    /// A value of which only the type is known.
+    fn new(class: ClassId, ty: TypeId) -> Self {
+        Instance {
+            class,
+            ty,
+            is_leaf: None,
+            alignment: None,
+            list: None,
+            dimensions: [None; 5],
+            variable: None,
+            variable_dimension: 0,
+            map: None,
+        }
+    }
+
     /// `arraySizeDimensions`: the dimensions of an `Array`, and whether the first
     /// one is variable.
     fn size(&self) -> Option<(Vec<i64>, bool)> {
@@ -241,18 +256,6 @@ struct V<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AnalyzerCrash;
 
-fn library_name(interner: &Interner, l: &Library) -> String {
-    l.name
-        .as_ref()
-        .map(|n| {
-            n.iter()
-                .map(|s| interner.resolve(*s))
-                .collect::<Vec<_>>()
-                .join(".")
-        })
-        .unwrap_or_default()
-}
-
 /// The `FfiVerifier` reports in unit `u`, or the analyzer 3.6.2 crash
 /// ([`AnalyzerCrash`]).
 #[allow(clippy::too_many_arguments)]
@@ -300,6 +303,24 @@ pub struct LayoutAnnotation {
     pub dimensions: Option<(Vec<i64>, bool)>,
     /// Of a `Packed`: the largest alignment.
     pub packing: Option<i64>,
+    /// Of a `Native`.
+    pub native: Option<NativeAnnotation>,
+    /// Of an `AbiSpecificIntegerMapping`: the constant of `Abi` and the class of
+    /// the native type of each entry.
+    pub mapping: Vec<(VariableId, ClassId)>,
+}
+
+/// An annotation that the constant evaluator does not know.
+struct NotKnown;
+
+/// The value of a `Native` annotation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeAnnotation {
+    /// The native type: of the function, or of what the variable holds;
+    /// `dynamic` when the annotation has no type argument.
+    pub native_type: TypeId,
+    /// The name of the symbol, when it is not that of the declaration.
+    pub symbol: Option<String>,
 }
 
 /// The values of the annotations by (unit, offset of the annotation), and why
@@ -398,7 +419,8 @@ pub fn compound_members(program: &Program, c: ClassId) -> Vec<CompoundMember> {
 }
 
 /// The layout annotations of `libraries`: of their compounds, of the fields of
-/// these and of their native variables. The value is what counts, not the way it
+/// these, of their ABI-specific integers and of their native functions and
+/// variables. The value is what counts, not the way it
 /// is written (`_checkFieldAnnotations` and `ensureArraySizeAnnotation` of the
 /// VM's FFI transformer): `@Array(4)`, `@ffi.Array(n)`, `@Array(b ? 4 : 8)` and
 /// `@size` with `const size = Array<Uint8>(4)` are the same annotation.
@@ -422,14 +444,17 @@ pub fn layout_annotations(
     if !program.libraries.iter().any(|l| l.uri == "dart:ffi") {
         return found;
     }
-    // By unit: the compounds and the native variables.
+    // By unit: the classes and the native variables.
     let mut units: std::collections::BTreeMap<UnitId, (Vec<ClassId>, Vec<VariableId>)> =
         Default::default();
     for (i, class) in program.classes.iter().enumerate() {
         let of_ffi = class.supertype_class.is_some_and(|s| {
             let s = program.class(s);
             program.library(s.library).uri == "dart:ffi"
-                && matches!(interner.resolve(s.name), "Struct" | "Union")
+                && matches!(
+                    interner.resolve(s.name),
+                    "Struct" | "Union" | "AbiSpecificInteger"
+                )
         });
         if of_ffi
             && libraries.contains(&class.library)
@@ -442,12 +467,25 @@ pub fn layout_annotations(
     for (i, variable) in program.variables.iter().enumerate() {
         if variable.external
             && libraries.contains(&variable.library)
-            && let VariableRef::TopLevel { unit, .. } = variable.node
+            && let Some(unit) = match variable.node {
+                VariableRef::TopLevel { unit, .. } => Some(unit),
+                // A field that is not static is part of a compound.
+                VariableRef::Field { unit, .. } => variable.static_.then_some(unit),
+                _ => None,
+            }
         {
             units.entry(unit).or_default().1.push(VariableId(i as u32));
         }
     }
-    for (unit, (compounds, variables)) in units {
+    for function in &program.functions {
+        if function.external
+            && libraries.contains(&function.library)
+            && let FunctionRef::Function { unit, .. } = function.node
+        {
+            units.entry(unit).or_default();
+        }
+    }
+    for (unit, (classes, variables)) in units {
         let Some(mut v) = V::of_unit(
             program,
             interner,
@@ -460,14 +498,33 @@ pub fn layout_annotations(
         ) else {
             continue;
         };
-        for c in compounds {
-            v.compound_layout(c, &mut found);
+        for c in classes {
+            v.class_layout(c, &mut found);
         }
         for variable in variables {
             v.native_variable_layout(variable, &mut found);
         }
+        for metadata in native_functions(v.a) {
+            v.layout_values(metadata, &mut found);
+        }
     }
     found
+}
+
+/// The annotations of each `external` function and method of a unit.
+fn native_functions(a: &ast::Ast) -> impl Iterator<Item = &[ast::Annotation]> {
+    let functions = a.decls.iter().filter_map(|d| match d.kind {
+        DeclKind::Function(f) => Some((f, &d.metadata[..])),
+        _ => None,
+    });
+    let methods = a.members.iter().filter_map(|m| match m.kind {
+        MemberKind::Method(f) => Some((f, &m.metadata[..])),
+        _ => None,
+    });
+    functions
+        .chain(methods)
+        .filter(|(f, metadata)| !metadata.is_empty() && a.function(*f).external)
+        .map(|(_, metadata)| metadata)
 }
 
 impl<'a> V<'a> {
@@ -489,7 +546,7 @@ impl<'a> V<'a> {
         let Some(ffi) = program
             .libraries
             .iter()
-            .position(|l| library_name(interner, l) == "dart.ffi")
+            .position(|l| l.uri == "dart:ffi")
             .map(|i| LibraryId(i as u32))
         else {
             return None;
@@ -497,7 +554,7 @@ impl<'a> V<'a> {
         let typed_data = program
             .libraries
             .iter()
-            .position(|l| library_name(interner, l) == "dart.typed_data")
+            .position(|l| l.uri == "dart:typed_data")
             .map(|i| LibraryId(i as u32));
         let Some(body) = bodies.units.get(u.0 as usize) else {
             return None;
@@ -544,22 +601,186 @@ impl<'a> V<'a> {
     ) -> Vec<LayoutAnnotation> {
         let mut values = Vec::new();
         for m in metadata {
-            let Some(i) = self.annotation_instance(self.u, m) else {
+            let u = self.u;
+            let value = match self.engine().evaluate_annotation(u, m) {
+                Some(value) => self.layout_value(&value),
+                // Without a value, the type says whether it counts here.
+                None => {
+                    let class = match self.annotation_target(u, m) {
+                        AnnotationTarget::Constructor(class, _) => Some(class),
+                        AnnotationTarget::Variable(v) => self.class_of_type(self.variable_type(v)),
+                        _ => None,
+                    };
+                    match class.is_some_and(|c| self.of_ffi(c)) {
+                        true => Err(NotKnown),
+                        false => Ok(None),
+                    }
+                }
+            };
+            let Ok(value) = value else {
+                found.errors.push((
+                    self.u,
+                    m.span,
+                    "The value of this annotation is not known to DartForge.".to_string(),
+                ));
                 continue;
             };
-            let value = LayoutAnnotation {
-                class: i.class,
-                dimensions: i.size(),
-                packing: i.alignment,
-            };
-            values.push(value.clone());
-            found.values.insert((self.u, m.span.start), value);
+            if let Some(value) = value {
+                values.push(value.clone());
+                found.values.insert((self.u, m.span.start), value);
+            }
         }
         values
     }
 
+    /// What the value of an annotation says. An object of `dart:ffi` is read from the
+    /// arguments of its creation, which the engine keeps ([`Field::Constructor`]).
+    /// `None` for what is not an object of a class (a record, a function), and
+    /// [`NotKnown`] for what may be a native function or an ABI-specific integer with a
+    /// part that is not known: another symbol or type must not replace it.
+    fn layout_value(&self, value: &Value) -> Result<Option<LayoutAnnotation>, NotKnown> {
+        let unknown = matches!(value.state, InstanceState::Generic { unknown: true, .. });
+        let class = self.class_of_type(value.ty);
+        // Of an unknown `Object` not even the class is known.
+        if unknown && (class.is_none() || class == self.class_of_type(self.core.object)) {
+            return Err(NotKnown);
+        }
+        let Some(class) = class else { return Ok(None) };
+        let mut said = LayoutAnnotation {
+            class,
+            dimensions: None,
+            packing: None,
+            native: None,
+            mapping: Vec::new(),
+        };
+        if !self.of_ffi(said.class) {
+            return Ok(Some(said));
+        }
+        let Some((constructor, fields)) = self.created_by(value) else {
+            let needed = ["Native", "AbiSpecificIntegerMapping"];
+            let needed = needed.contains(&self.name(self.program.class(said.class).name));
+            return if needed {
+                Err(NotKnown)
+            } else {
+                Ok(Some(said))
+            };
+        };
+        // `Array(…)` makes an `_ArraySize`.
+        said.class = constructor.class.ok_or(NotKnown)?;
+        let argument = |name: &str| {
+            fields.iter().find_map(|(field, v)| match field {
+                Field::MemberName(n) if self.name(*n) == name => Some(&v.state),
+                _ => None,
+            })
+        };
+        let integer = |name: &str| match argument(name) {
+            Some(InstanceState::Int(v)) => *v,
+            _ => None,
+        };
+        let class = self.name(self.program.class(said.class).name);
+        match (class, self.name(constructor.name)) {
+            ("Native", "") => {
+                let native_type = match self.table_ref().get(value.ty) {
+                    Type::Interface { args, .. } => args.first().copied(),
+                    _ => None,
+                };
+                let symbol = match argument("symbol") {
+                    None | Some(InstanceState::Null { invalid: false }) => None,
+                    Some(InstanceState::Str(Some(text))) => Some(String::from_utf16_lossy(text)),
+                    Some(_) => return Err(NotKnown),
+                };
+                said.native = Some(NativeAnnotation {
+                    native_type: native_type.unwrap_or(self.core.dynamic_),
+                    symbol,
+                });
+            }
+            ("Packed", "") => said.packing = integer("memberAlignment"),
+            ("AbiSpecificIntegerMapping", "") => {
+                let Some(InstanceState::Map {
+                    entries,
+                    unknown: false,
+                }) = argument("mapping")
+                else {
+                    return Err(NotKnown);
+                };
+                for (abi, native) in entries.iter() {
+                    // A constant of `Abi` is known by where it comes from.
+                    let abi = abi.variable.filter(|v| {
+                        let class = self.program.variable(*v).class;
+                        class.is_some_and(|c| self.ffi_class(c, "Abi"))
+                    });
+                    // The class is that of the creation: the type of an unknown value
+                    // may be a supertype of it.
+                    let native = self.created_by(native).and_then(|(f, _)| f.class);
+                    let native = native.filter(|c| self.of_ffi(*c));
+                    let entry = abi.zip(native).ok_or(NotKnown)?;
+                    said.mapping.push(entry);
+                }
+            }
+            ("Array", constructor) => {
+                let mut size = Instance::new(said.class, value.ty);
+                for (k, dimension) in size.dimensions.iter_mut().enumerate() {
+                    *dimension = integer(&format!("dimension{}", k + 1));
+                }
+                if let Some(InstanceState::List {
+                    elements,
+                    unknown: false,
+                    ..
+                }) = argument("dimensions")
+                {
+                    let elements = elements.iter().filter_map(|v| match v.state {
+                        InstanceState::Int(v) => v,
+                        _ => None,
+                    });
+                    size.list = Some(elements.collect());
+                }
+                size.variable = Some(match constructor {
+                    "variable" => {
+                        size.dimensions[0] = Some(0);
+                        true
+                    }
+                    "variableMulti" => {
+                        size.variable_dimension = integer("variableDimension").unwrap_or(0);
+                        true
+                    }
+                    // `variableDimension = dimension1`: without the argument the
+                    // length is not variable.
+                    "variableWithVariableDimension" => size.dimensions[0].is_some(),
+                    _ => false,
+                });
+                said.dimensions = size.size();
+            }
+            _ => {}
+        }
+        Ok(Some(said))
+    }
+
+    /// The constructor that creates an object of `dart:ffi`, and its arguments.
+    fn created_by<'v>(
+        &self,
+        value: &'v Value,
+    ) -> Option<(&'a FunctionElement, &'v [(Field, Value)])> {
+        let InstanceState::Generic { fields, .. } = &value.state else {
+            return None;
+        };
+        let constructor = fields
+            .iter()
+            .find_map(|(field, v)| match (field, &v.state) {
+                (
+                    Field::Constructor,
+                    InstanceState::Function {
+                        element: Function::Element(f),
+                        ..
+                    },
+                ) => Some(self.program.function(*f)),
+                _ => None,
+            })?;
+        Some((constructor, &fields[..]))
+    }
+
+    /// The annotations of a compound or of an ABI-specific integer:
     /// `_checkCompoundClass` (the packing) and `_checkFieldAnnotations` of `c`.
-    fn compound_layout(&mut self, c: ClassId, found: &mut LayoutAnnotations) {
+    fn class_layout(&mut self, c: ClassId, found: &mut LayoutAnnotations) {
         let class = self.program.class(c);
         let Some(decl) = class.decl else { return };
         let decl = &self.a.decls[decl.decl.0 as usize];
@@ -567,8 +788,11 @@ impl<'a> V<'a> {
             DeclKind::Class(k) => k.name.span,
             _ => decl.span,
         };
-        let packings: Vec<Option<i64>> = self
-            .layout_values(&decl.metadata, found)
+        let values = self.layout_values(&decl.metadata, found);
+        if class.supertype_class.is_none_or(|s| !self.compound(s)) {
+            return;
+        }
+        let packings: Vec<Option<i64>> = values
             .iter()
             .filter(|v| self.ffi_class(v.class, "Packed"))
             .map(|v| v.packing)
@@ -639,17 +863,24 @@ impl<'a> V<'a> {
     }
 
     fn native_variable_layout(&mut self, v: VariableId, found: &mut LayoutAnnotations) {
-        let VariableRef::TopLevel { decl, index, .. } = self.program.variable(v).node else {
-            return;
-        };
-        let decl = &self.a.decls[decl.0 as usize];
-        let DeclKind::Variables(list) = &decl.kind else {
-            return;
+        let (list, index) = match self.program.variable(v).node {
+            VariableRef::TopLevel { decl, index, .. } => {
+                match &self.a.decls[decl.0 as usize].kind {
+                    DeclKind::Variables(list) => (list, index),
+                    _ => return,
+                }
+            }
+            VariableRef::Field { member, index, .. } => match &self.a.member(member).kind {
+                MemberKind::Field(list) => (list, index),
+                _ => return,
+            },
+            _ => return,
         };
         let Some(name) = list.variables.get(index).map(|v| v.name) else {
             return;
         };
-        let values = self.layout_values(&decl.metadata, found);
+        let (_, metadata) = self.element_annotations(Declaration::Variable(v));
+        let values = self.layout_values(metadata, found);
         let native = values.iter().any(|v| self.ffi_class(v.class, "Native"));
         let declared = self.variable_type(v);
         if native && self.is_ffi_t(declared, "Array") {
@@ -1730,17 +1961,7 @@ impl<'a> V<'a> {
             Constant::Invalid(_) => return None,
         };
         let cls = self.class_of_type(the_value.ty)?;
-        Some(Instance {
-            class: cls,
-            ty: the_value.ty,
-            is_leaf: None,
-            alignment: None,
-            list: None,
-            dimensions: [None; 5],
-            variable: None,
-            variable_dimension: 0,
-            map: None,
-        })
+        Some(Instance::new(cls, the_value.ty))
     }
 
     /// The object that constructor `f` of class `c` builds with the arguments
@@ -1767,17 +1988,7 @@ impl<'a> V<'a> {
             args: type_arguments.into_boxed_slice(),
             nullable: false,
         });
-        let mut i = Instance {
-            class: c,
-            ty: typ,
-            is_leaf: None,
-            alignment: None,
-            list: None,
-            dimensions: [None; 5],
-            variable: None,
-            variable_dimension: 0,
-            map: None,
-        };
+        let mut i = Instance::new(c, typ);
         if !self.of_ffi(c) {
             return Some(i);
         }

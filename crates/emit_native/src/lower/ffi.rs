@@ -37,7 +37,9 @@ use crate::hir::*;
 use dartforge_elements::model::{ClassId, FunctionElementId};
 use dartforge_frontend::ast::{self, ParameterKind};
 use dartforge_types::TypeId;
-use dartforge_types::phase_ffi::{CompoundMember, LayoutAnnotation, compound_members};
+use dartforge_types::phase_ffi::{
+    CompoundMember, LayoutAnnotation, NativeAnnotation, compound_members,
+};
 use dartforge_types::table::Type as T;
 
 /// The name of the target ABI in the `Abi` enum of `dart:ffi` (the key of the
@@ -337,12 +339,35 @@ pub(super) fn contains_type_parameter(ctx: &Context, t: TypeId) -> bool {
 /// The C type that `@AbiSpecificIntegerMapping({Abi.x: Int32(), …})` gives the
 /// class on the target.
 fn abi_mapping(ctx: &Context, c: ClassId) -> Option<CType> {
-    let decl = ctx.program.classes[c.0 as usize].decl?;
+    let class = &ctx.program.classes[c.0 as usize];
+    let decl = class.decl?;
+    let of_sdk = ctx.program.library(class.library).is_sdk;
     let unit = ctx.program.unit(decl.unit);
     let a = &unit.ast;
     let target = target_abi();
+    let native = |name: &str| {
+        primitive(name).filter(|t| {
+            !matches!(
+                t,
+                CType::Void | CType::Ptr | CType::F32 | CType::F64 | CType::Bool
+            )
+        })
+    };
     for an in a.decls[decl.decl.0 as usize].metadata.iter() {
-        if an.name.last().map(|n| ctx.interner.resolve(n.sym)) != Some("AbiSpecificIntegerMapping")
+        // By the value, however it is written (`ffi.Int32()`, a constant).
+        if let Some(value) = ctx.ffi_annotations.get(&(decl.unit, an.span.start))
+            && !value.mapping.is_empty()
+        {
+            let (_, class) = value.mapping.iter().find(|(abi, _)| {
+                ctx.symbol_name(ctx.program.variables[abi.0 as usize].name) == target
+            })?;
+            return native(ctx.symbol_name(ctx.program.classes[class.0 as usize].name));
+        }
+        // The annotations of `dart:ffi` itself have no value here: it is a module
+        // apart, and all of them have this form.
+        if !of_sdk
+            || an.name.last().map(|n| ctx.interner.resolve(n.sym))
+                != Some("AbiSpecificIntegerMapping")
         {
             continue;
         }
@@ -372,12 +397,7 @@ fn abi_mapping(ctx: &Context, c: ClassId) -> Option<CType> {
                 },
                 _ => return None,
             };
-            return primitive(cls).filter(|t| {
-                !matches!(
-                    t,
-                    CType::Void | CType::Ptr | CType::F32 | CType::F64 | CType::Bool
-                )
-            });
+            return native(cls);
         }
     }
     None
@@ -1045,10 +1065,7 @@ impl Computation<'_, '_> {
         let T::Interface { class, args, .. } = self.ctx.table.get(t) else {
             return None;
         };
-        let name_str = self
-            .ctx
-            .symbol_name(self.ctx.program.classes[class.0 as usize].name);
-        if name_str == "Array" {
+        if Some(*class) == self.types.array {
             return self.array_element(*args.first()?);
         }
         if let Some(tc) = self.types.classes.get(class) {
@@ -1451,15 +1468,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             _ => return None,
         };
-        let u = self.ctx.program.unit(unit);
-        let an = metadata.iter().find(|an| {
-            an.name.last().map(|n| self.ctx.interner.resolve(n.sym)) == Some("Native")
-        })?;
+        let native = native_annotation(self.ctx, unit, metadata)?;
         let Some(types) = NativeTypes::of_program(self.ctx) else {
             return Some(Err("@Native without dart:ffi".to_string()));
         };
-        let symbol = annotation_symbol(self.ctx, &u.ast, an)
-            .unwrap_or_else(|| self.ctx.symbol_name(v.name).as_bytes().to_vec());
+        let symbol = native_symbol(self.ctx, native, v.name);
         // `@Array(d0, d1…)` on the variable: the data is the C vector, with the
         // elements of the declared type (`Array<Array<…<E>>>`), like an `@Array`
         // field of a struct.
@@ -1489,10 +1502,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 },
             )));
         }
-        let Some(&t) = an.type_args.first() else {
+        if matches!(self.ctx.table.get(native.native_type), T::Dynamic) {
             return Some(Err("@Native variable without the type argument".to_string()));
-        };
-        let typ = match types.annotation_native_type(self.ctx, &u.ast, t, v.library) {
+        }
+        let typ = match types.native_type(self.ctx, native.native_type) {
             Ok((NativeType::Prim(CType::Void), _)) => {
                 return Some(Err("`Void` @Native variable".to_string()));
             }
@@ -1598,17 +1611,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         .native_variable(vid)
                         .and_then(Result::ok)
                         .map(|(s, _)| s),
-                    None => function_metadata(self.ctx, fid).and_then(|(_, a, meta)| {
-                        let an = meta.iter().find(|an| {
-                            an.name.last().map(|n| self.ctx.interner.resolve(n.sym))
-                                == Some("Native")
-                        })?;
-                        Some(annotation_symbol(self.ctx, a, an).unwrap_or_else(|| {
-                            self.ctx
-                                .symbol_name(self.ctx.program.functions[fid].name)
-                                .as_bytes()
-                                .to_vec()
-                        }))
+                    None => function_metadata(self.ctx, fid).and_then(|(unit, meta)| {
+                        let native = native_annotation(self.ctx, unit, meta)?;
+                        let name = self.ctx.program.functions[fid].name;
+                        Some(native_symbol(self.ctx, native, name))
                     }),
                 }
             }
@@ -1628,17 +1634,30 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 }
 
-/// The `symbol:` of an `@Native` annotation.
-fn annotation_symbol(ctx: &Context, ast: &ast::Ast, an: &ast::Annotation) -> Option<Vec<u8>> {
-    an.arguments
-        .as_ref()?
-        .args
-        .iter()
-        .find(|x| x.name.map(|n| ctx.interner.resolve(n.sym)) == Some("symbol"))
-        .and_then(|x| match &ast.expr(x.value).kind {
-            ast::ExprKind::String(s) => s.constant_value().map(|t| t.as_bytes().to_vec()),
-            _ => None,
-        })
+/// The value of the `@Native` annotation among `metadata`, of unit `unit`,
+/// however it is written (`@ffi.Native<…>()`, a constant).
+fn native_annotation<'c>(
+    ctx: &'c Context,
+    unit: dartforge_elements::model::UnitId,
+    metadata: &[ast::Annotation],
+) -> Option<&'c NativeAnnotation> {
+    metadata.iter().find_map(|an| {
+        let value = ctx.ffi_annotations.get(&(unit, an.span.start))?;
+        value.native.as_ref()
+    })
+}
+
+/// The symbol of an `@Native` annotation on the declaration `name`.
+fn native_symbol(
+    ctx: &Context,
+    native: &NativeAnnotation,
+    name: dartforge_intern::SymbolId,
+) -> Vec<u8> {
+    let symbol = native.symbol.as_deref();
+    symbol
+        .unwrap_or_else(|| ctx.symbol_name(name))
+        .as_bytes()
+        .to_vec()
 }
 
 /// The size in bytes of a field type (compounds already computed).
@@ -1666,14 +1685,13 @@ fn size_of(ctx: &Context, t: &FieldType) -> usize {
 fn function_metadata<'p>(
     ctx: &'p Context,
     fid: usize,
-) -> Option<(&'p str, &'p ast::Ast, &'p [ast::Annotation])> {
+) -> Option<(dartforge_elements::model::UnitId, &'p [ast::Annotation])> {
     use dartforge_elements::model::FunctionRef;
     let f = &ctx.program.functions[fid];
     let FunctionRef::Function { unit, function } = f.node else {
         return None;
     };
-    let u = ctx.program.unit(unit);
-    let a = &u.ast;
+    let a = &ctx.program.unit(unit).ast;
     let meta = a
         .members
         .iter()
@@ -1685,173 +1703,7 @@ fn function_metadata<'p>(
                 .find(|d| matches!(d.kind, ast::DeclKind::Function(id) if id == function))
                 .map(|d| &*d.metadata)
         })?;
-    Some((&u.source, a, meta))
-}
-
-/// Mark of [`NativeTypes::annotation_c_type`]: the name is of a
-/// struct/union (resolved by [`NativeTypes::annotation_native_type`]).
-const COMPOSITE_IN_ANNOTATION: &str = "struct by value";
-
-impl NativeTypes {
-    /// The native type written in the annotation, with a struct/union by value (the
-    /// class of the same name, preferably from library `lib`).
-    fn annotation_native_type(
-        &self,
-        ctx: &Context,
-        ast: &ast::Ast,
-        t: ast::TypeId,
-        lib: dartforge_elements::model::LibraryId,
-    ) -> Result<(NativeType, Option<ClassId>), String> {
-        match self.annotation_c_type(ctx, ast, t) {
-            Ok(tc) => Ok((NativeType::Prim(tc), None)),
-            Err(m) if m == COMPOSITE_IN_ANNOTATION => {
-                let ast::TypeKind::Named { name, .. } = &ast.ty(t).kind else {
-                    return Err(m);
-                };
-                let name_str = ctx
-                    .interner
-                    .resolve(name.last().ok_or("type without a name")?.sym);
-                let mut candidates: Vec<ClassId> = self
-                    .composites
-                    .iter()
-                    .copied()
-                    .filter(|c| ctx.symbol_name(ctx.program.classes[c.0 as usize].name) == name_str)
-                    .collect();
-                candidates.sort_by_key(|c| (ctx.program.classes[c.0 as usize].library != lib, c.0));
-                let c = *candidates.first().ok_or(m)?;
-                let layout = layout_c(ctx, c)
-                    .ok_or_else(|| format!("struct `{name_str}` without a layout"))?;
-                Ok((NativeType::Composite(layout), Some(c)))
-            }
-            Err(m) => Err(m),
-        }
-    }
-
-    /// The C type of a native type written in the annotation (`Pointer<Utf8>`,
-    /// `Size`, `Int32`), by the class name.
-    fn annotation_c_type(
-        &self,
-        ctx: &Context,
-        ast: &ast::Ast,
-        t: ast::TypeId,
-    ) -> Result<CType, String> {
-        match &ast.ty(t).kind {
-            ast::TypeKind::Void => Ok(CType::Void),
-            ast::TypeKind::Named { name, .. } => {
-                let name_str = ctx
-                    .interner
-                    .resolve(name.last().ok_or("type without a name")?.sym);
-                if let Some(tc) = primitive(name_str) {
-                    return Ok(tc);
-                }
-                if let Some((_, tc)) = self.classes.iter().find(|(c, _)| {
-                    ctx.symbol_name(ctx.program.classes[c.0 as usize].name) == name_str
-                }) {
-                    return Ok(*tc);
-                }
-                if self
-                    .composites
-                    .iter()
-                    .any(|c| ctx.symbol_name(ctx.program.classes[c.0 as usize].name) == name_str)
-                {
-                    return Err(COMPOSITE_IN_ANNOTATION.to_string());
-                }
-                if let Some((_, m)) = self.rejected.iter().find(|(c, _)| {
-                    ctx.symbol_name(ctx.program.classes[c.0 as usize].name) == name_str
-                }) {
-                    return Err(format!("{m} is not supported by the native backend yet"));
-                }
-                Err(format!(
-                    "`{name_str}` is not a native type supported in @Native"
-                ))
-            }
-            _ => Err("unexpected native type in @Native".to_string()),
-        }
-    }
-}
-
-/// The native signature of the function type `t` written in an annotation
-/// (following `typedef`s, including from another unit, through a chain as long
-/// as the program declares it). `seen` holds the indexes of the `typedef`s
-/// already passed: one passed again is a circular alias, an error.
-fn annotation_signature(
-    ctx: &Context,
-    types: &NativeTypes,
-    ast: &ast::Ast,
-    t: ast::TypeId,
-    lib: dartforge_elements::model::LibraryId,
-    seen: &mut Vec<usize>,
-) -> Result<NativeSignature, String> {
-    let from_params = |ast: &ast::Ast,
-                       lib,
-                       ret: Option<ast::TypeId>,
-                       params: &[ast::Parameter]|
-     -> Result<NativeSignature, String> {
-        let (r, ret_class) = match ret {
-            Some(r) => types.annotation_native_type(ctx, ast, r, lib)?,
-            None => (NativeType::Prim(CType::Void), None),
-        };
-        let mut ps = Vec::with_capacity(params.len());
-        let mut cs = Vec::with_capacity(params.len());
-        for p in params {
-            let t =
-                p.ty.ok_or_else(|| "native parameter without a type".to_string())?;
-            let (tn, c) = types.annotation_native_type(ctx, ast, t, lib)?;
-            ps.push(tn);
-            cs.push(c);
-        }
-        Ok(NativeSignature {
-            ret: r,
-            ret_class,
-            params: ps,
-            class_params: cs,
-            variadic_flag: None,
-        })
-    };
-    match &ast.ty(t).kind {
-        ast::TypeKind::Function {
-            return_type,
-            parameters,
-            ..
-        } => from_params(ast, lib, *return_type, parameters),
-        ast::TypeKind::Named { name, .. } => {
-            let name_str = ctx
-                .interner
-                .resolve(name.last().ok_or("type without a name")?.sym);
-            // The `typedef` with that name, preferably from the same library.
-            let mut candidates: Vec<(usize, &dartforge_elements::model::TypedefElement)> = ctx
-                .program
-                .typedefs
-                .iter()
-                .enumerate()
-                .filter(|(_, td)| ctx.symbol_name(td.name) == name_str)
-                .collect();
-            candidates.sort_by_key(|(_, td)| td.library != lib);
-            let Some(&(index, td)) = candidates.first() else {
-                return Err(
-                    "@Native variable (pointer to native data) is not supported yet".to_string(),
-                );
-            };
-            if seen.contains(&index) {
-                return Err("unexpected native signature in @Native".to_string());
-            }
-            seen.push(index);
-            let u = ctx.program.unit(td.decl.unit);
-            let ast::DeclKind::Typedef(decl) = &u.ast.decls[td.decl.decl.0 as usize].kind else {
-                return Err(format!("`{name_str}` is not a typedef"));
-            };
-            match &decl.kind {
-                ast::TypedefKind::Alias(target) => {
-                    annotation_signature(ctx, types, &u.ast, *target, td.library, seen)
-                }
-                ast::TypedefKind::Legacy {
-                    return_type,
-                    parameters,
-                } => from_params(&u.ast, td.library, *return_type, parameters),
-            }
-        }
-        _ => Err("unexpected native signature in @Native".to_string()),
-    }
+    Some((unit, meta))
 }
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
@@ -1862,34 +1714,23 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         args: &[Operand],
         span: dartforge_diagnostics::Span,
     ) -> Option<Operand> {
-        let (source, ast, meta) = function_metadata(self.ctx, fid)?;
-        let an = meta.iter().find(|an| {
-            an.name.last().map(|n| self.ctx.interner.resolve(n.sym)) == Some("Native")
-        })?;
+        let (unit, meta) = function_metadata(self.ctx, fid)?;
+        let native = native_annotation(self.ctx, unit, meta)?;
         let Some(types) = NativeTypes::of_program(self.ctx) else {
             return Some(self.unsupported("@Native without dart:ffi", span));
         };
-        // The signature: `NF` of the annotation.
-        let Some(&nf) = an.type_args.first() else {
+        if matches!(self.ctx.table.get(native.native_type), T::Dynamic) {
             return Some(self.unsupported(
                 "@Native without the type argument of the native signature",
                 span,
             ));
-        };
-        let lib = self.ctx.program.functions[fid].library;
-        let signature = annotation_signature(self.ctx, &types, ast, nf, lib, &mut Vec::new());
-        let signature = match signature {
+        }
+        let signature = match types.native_signature(self.ctx, native.native_type) {
             Ok(x) => x,
             Err(m) => return Some(self.unsupported(&m, span)),
         };
-        // The symbol: `symbol: 'x'`, or the function name.
-        let symbol = annotation_symbol(self.ctx, ast, an).unwrap_or_else(|| {
-            self.ctx
-                .symbol_name(self.ctx.program.functions[fid].name)
-                .as_bytes()
-                .to_vec()
-        });
-        let _ = source;
+        let name = self.ctx.program.functions[fid].name;
+        let symbol = native_symbol(self.ctx, native, name);
         let target = self.symbol_address(&symbol);
         if args.len() != signature.params.len() {
             return Some(self.unsupported(
