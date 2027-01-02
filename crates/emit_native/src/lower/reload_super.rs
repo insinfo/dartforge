@@ -13,6 +13,7 @@ use super::fn_builder::FnBuilder;
 use super::inheritance::SuperMember;
 use super::members::{self, Evaluated};
 use super::sdk_source::{self, AccessKind};
+use super::typed_entry::MadeOver;
 use crate::context::{Context, escape_str, unescape};
 use crate::hir::{Constant, DartEntryVector, Instruction, Module, Operand, Type};
 use dartforge_elements::model::{ClassId, FunctionKind, VariableId};
@@ -28,7 +29,7 @@ const LINE: &str = "; df.super ";
 pub struct SuperEntry {
     /// The number of the class of the objects.
     class: u32,
-    /// The selector of the call ([`selector`]).
+    /// The selector of the call: that of the member, a `^` and [`body_path`].
     selector: String,
     /// The entry of the member; empty when a later generation must not use it.
     symbol: String,
@@ -56,27 +57,26 @@ pub(crate) fn write(out: &mut String, entries: &[SuperEntry]) {
     }
 }
 
-/// The selector of `super` in the body of `class` for the member of selector `member`.
-fn selector(ctx: &Context, class: ClassId, member: &str) -> String {
-    format!("{member}^{}", class_path(ctx, class))
-}
-
-/// The library and the name of `class`, without a `^`.
-fn class_path(ctx: &Context, class: ClassId) -> String {
+/// The body that uses `super`: the library and the name of its class, without a `^`, and
+/// the number of the application when the class is a mixin that some class applies more than
+/// once, from the second one on (`members::application_at`).
+fn body_path(ctx: &Context, class: ClassId, application: usize) -> String {
     let c = ctx.program.class(class);
-    format!(
+    let path = format!(
         "{}.{}",
         escape_str(&ctx.library_name(c.library)),
         escape_str(ctx.symbol_name(c.name))
-    )
+    );
+    match application {
+        0 | 1 => path,
+        n => format!("{path}#{n}"),
+    }
 }
 
 impl FnBuilder<'_, '_> {
     /// `super.name` by its selector, in a session that gets edits; the result is `Ref`.
-    /// `site` is the call, whose type arguments the method gets. `None` where it goes
-    /// directly: outside such a session, in the values of an enum, whose members the
-    /// compiler makes, in a mixin that some class applies twice, and where the check of an
-    /// argument depends on what is above the mixin.
+    /// `site` is the call, whose type arguments the method gets. `None` outside such a
+    /// session, and in the SDK.
     pub(super) fn super_by_selector(
         &mut self,
         this: &Operand,
@@ -87,10 +87,7 @@ impl FnBuilder<'_, '_> {
     ) -> Option<Operand> {
         let ctx = self.ctx;
         let class = self.enclosing_class?;
-        if !ctx.open_text
-            || ctx.program.library(ctx.program.class(class).library).is_sdk
-            || super::enums::is_enum(ctx, class)
-        {
+        if !ctx.open_text || ctx.program.library(ctx.program.class(class).library).is_sdk {
             return None;
         }
         let member = self.super_function(class, name, access)?;
@@ -111,7 +108,9 @@ impl FnBuilder<'_, '_> {
         };
         let text = ctx.symbol_name(name).to_string();
         let plain = sdk_source::selector_string(ctx, access, &text, self.library());
-        let selector = selector(ctx, class, &plain);
+        let repeated = members::repeated_mixins(ctx).contains_key(&class);
+        let application = if repeated { self.mixin_application } else { 1 };
+        let selector = format!("{plain}^{}", body_path(ctx, class, application));
         let value =
             self.call_by_selector_with_tuple(this.clone(), selector, evaluated, tuple.clone());
         if access != AccessKind::Write && !self.is_terminated() {
@@ -131,39 +130,34 @@ impl FnBuilder<'_, '_> {
     fn super_function(&self, class: ClassId, name: SymbolId, access: AccessKind) -> Option<usize> {
         let ctx = self.ctx;
         let setter = access == AccessKind::Write;
-        let member = match self.super_member(name, setter) {
-            SuperMember::OfMixin => {
-                if members::repeated_mixins(ctx).contains_key(&class) {
-                    return None;
-                }
-                let targets = self.mixin_super_targets(name, setter);
-                let direct = |m: &SuperMember| {
-                    matches!(
-                        m,
-                        SuperMember::Enum(_)
-                            | SuperMember::Application(..)
-                            | SuperMember::FieldOfApplication(..)
-                    )
+        let member = self.super_member(name, setter);
+        if !matches!(member, SuperMember::OfMixin) {
+            return self.function_of(member, name, setter);
+        }
+        // Each class has another member there, and it may be one of the SDK that the mixin
+        // knows only from its `on` types.
+        (self.mixin_super_targets(name, setter).into_iter())
+            .find_map(|(_, target)| self.function_of(target.member, name, setter))
+            .or_else(|| {
+                let text = ctx.symbol_name(name);
+                let key = if setter {
+                    ctx.interner.lookup(&format!("{text}_="))?
+                } else {
+                    name
                 };
-                if (targets.iter()).any(|(_, t)| {
-                    direct(&t.member) || !t.narrowed.is_empty() || t.made_over.is_some()
-                }) {
-                    return None;
-                }
-                targets.first()?.1.member
-            }
-            member => {
-                let applies = !ctx.program.class(class).mixin_classes.is_empty();
-                if applies && self.made_above(member).is_some() {
-                    return None;
-                }
-                member
-            }
-        };
+                self.declarations_above(class, key).first().copied()
+            })
+    }
+
+    /// The function of `member`, which `super.name` reaches.
+    fn function_of(&self, member: SuperMember, name: SymbolId, setter: bool) -> Option<usize> {
+        let ctx = self.ctx;
         match member {
-            SuperMember::Function(f) => Some(f),
-            SuperMember::Field(v) if setter => self.implicit_setter(v),
-            SuperMember::Field(v) => {
+            SuperMember::Function(f) | SuperMember::Application(f, _) => Some(f),
+            SuperMember::Field(v) | SuperMember::FieldOfApplication(v, _) if setter => {
+                self.implicit_setter(v)
+            }
+            SuperMember::Field(v) | SuperMember::FieldOfApplication(v, _) => {
                 let var = ctx.program.variable(v);
                 let members = &ctx.program.class(var.class?).instance_members;
                 members.get(&var.name).map(|f| f.0 as usize)
@@ -171,6 +165,16 @@ impl FnBuilder<'_, '_> {
             SuperMember::Forwarded(c, made) => {
                 let of_sdk = ctx.program.library(ctx.program.class(c).library).is_sdk;
                 (!of_sdk).then_some(made.function.0 as usize)
+            }
+            SuperMember::Enum(_) if ctx.symbol_name(name) == "toString" => {
+                sdk_source::object_to_string(ctx)
+            }
+            SuperMember::Enum(_) => {
+                let members = &ctx
+                    .program
+                    .class(ctx.sdk_class("core", "Enum")?)
+                    .instance_members;
+                members.get(&name).map(|f| f.0 as usize)
             }
             SuperMember::Sdk => {
                 let text = ctx.symbol_name(name);
@@ -181,10 +185,7 @@ impl FnBuilder<'_, '_> {
                 };
                 self.sdk_super_implementation(key?)
             }
-            SuperMember::Enum(_)
-            | SuperMember::OfMixin
-            | SuperMember::Application(..)
-            | SuperMember::FieldOfApplication(..) => None,
+            SuperMember::OfMixin => None,
         }
     }
 
@@ -195,6 +196,12 @@ impl FnBuilder<'_, '_> {
         if !members::fields_positioned_by_application(ctx, class) {
             return vec![member];
         }
+        self.declarations_above(class, name)
+    }
+
+    /// The declarations of `name` in the types above `class`.
+    fn declarations_above(&self, class: ClassId, name: SymbolId) -> Vec<usize> {
+        let ctx = self.ctx;
         let above = ctx.outline.hierarchy.get(class).into_iter();
         let mut all: Vec<usize> = (above.flat_map(|d| d.supertypes.keys().copied()))
             .filter(|&s| s != class)
@@ -247,13 +254,12 @@ pub(super) fn lower(ctx: &Context, module: &mut Module) {
     let mut above = Above {
         ctx,
         tables: HashMap::new(),
+        fields: (0..ctx.program.variables.len())
+            .filter(|&v| ctx.program.variables[v].class.is_some())
+            .map(|v| sdk_source::field_symbol(ctx, VariableId(v as u32)))
+            .collect(),
+        made: HashSet::new(),
     };
-    let fields: HashSet<String> = (0..ctx.program.variables.len())
-        .filter(|&v| ctx.program.variables[v].class.is_some())
-        .map(|v| sdk_source::field_symbol(ctx, VariableId(v as u32)))
-        .collect();
-    let of_field =
-        |symbol: &str| (symbol.rsplit_once('$')).is_some_and(|(b, _)| fields.contains(b));
     let mut thrown = HashSet::new();
     let mut present = BTreeSet::new();
     for i in 0..ctx.program.classes.len() {
@@ -266,18 +272,18 @@ pub(super) fn lower(ctx: &Context, module: &mut Module) {
         };
         present.insert(id);
         let chain = members::full_linearization(ctx, kid);
+        let bodies: Vec<String> = (0..chain.len())
+            .map(|p| body_path(ctx, chain[p], members::application_at(&chain, p)))
+            .collect();
         for (path, members) in &selectors {
-            let of = (chain.iter()).find(|&&c| class_path(ctx, c) == *path);
+            let of = bodies.iter().position(|b| b == path);
             for member in members {
                 let selector = format!("{member}^{path}");
-                let found = of.and_then(|&of| above.entry(module, kid, of, member));
+                let found = of.and_then(|of| above.entry(module, kid, &chain, of, member));
                 let same = |e: &&SuperEntry| e.class == id && e.selector == selector;
                 let earlier = ctx.previous_super.iter().find(same);
                 let (symbol, lasts) = match (found, earlier) {
-                    (Some(symbol), _) => {
-                        let lasts = !of_field(&symbol);
-                        (symbol, lasts)
-                    }
+                    (Some(found), _) => (found.symbol, !found.of_field),
                     (None, Some(e)) if !e.symbol.is_empty() => (e.symbol.clone(), true),
                     (None, None) if of.is_none() => continue,
                     (None, _) => {
@@ -358,45 +364,165 @@ fn used(ctx: &Context, module: &Module) -> Vec<(String, Vec<String>)> {
     by_class
 }
 
+/// What `super` finds in the objects of a class.
+struct Found {
+    /// The entry of the member.
+    symbol: String,
+    /// It is a field: the entry counts on its place in the object.
+    of_field: bool,
+}
+
 /// The members above a class, by selector.
 struct Above<'c, 'p> {
     ctx: &'c Context<'p>,
     /// The method tables of the superclasses.
     tables: HashMap<ClassId, HashMap<String, String>>,
+    /// What the symbols of the entries of the fields begin with.
+    fields: HashSet<String>,
+    /// The entries that only `super` uses, which the module has already.
+    made: HashSet<String>,
 }
 
 impl Above<'_, '_> {
-    /// The entry of `member` in what comes after `of` in the objects of class `kid`: the
-    /// mixins applied over it, and then the superclass.
+    /// The entry of `member` in what comes after the body at position `of` of `chain`, the
+    /// linearization of class `kid`: the mixins applied over it, and then the superclass.
     fn entry(
         &mut self,
         module: &mut Module,
         kid: ClassId,
-        of: ClassId,
+        chain: &[ClassId],
+        of: usize,
         member: &str,
-    ) -> Option<String> {
+    ) -> Option<Found> {
         let ctx = self.ctx;
+        // The class that has the body or applies it, and where its superclass begins.
         let mut class = kid;
-        for _ in 0..ctx.program.classes.len() {
-            let chain = members::full_linearization(ctx, class);
+        let (superclass, end) = loop {
             let superclass = ctx.program.class(class).supertype_class;
             let rest = superclass.map_or(0, |s| members::full_linearization(ctx, s).len());
-            // The class and the mixins that it applies.
-            let own = chain.len().checked_sub(rest)?;
-            let Some(place) = chain[..own].iter().position(|&c| c == of) else {
-                class = superclass?;
-                continue;
-            };
-            for applied in place + 1..own {
-                let entries = sdk_source::applied_members(ctx, class, &chain, applied);
-                if let Some((_, symbol)) = entries.into_iter().find(|(s, _)| s == member) {
-                    return Some(symbol);
-                }
+            let end = chain.len().checked_sub(rest)?;
+            if of < end {
+                break (superclass, end);
             }
-            let superclass = superclass.or(ctx.core.object_class)?;
-            return self.table(module, superclass).get(member).cloned();
+            class = superclass?;
+        };
+        if let Some(found) = self.made_for_super(module, kid, chain, of, end, member) {
+            return Some(found);
         }
-        None
+        for applied in of + 1..end {
+            let entries = sdk_source::applied_members(ctx, class, chain, applied);
+            if let Some((_, symbol)) = entries.into_iter().find(|(s, _)| s == member) {
+                return Some(self.found(symbol));
+            }
+        }
+        let superclass = superclass.or(ctx.core.object_class)?;
+        let symbol = self.table(module, superclass).get(member).cloned()?;
+        Some(self.found(symbol))
+    }
+
+    fn found(&self, symbol: String) -> Found {
+        let base = symbol.rsplit_once('$').map(|(base, _)| base);
+        let of_field = base.is_some_and(|b| self.fields.contains(b));
+        Found { symbol, of_field }
+    }
+
+    /// The entry of a member that no method table has as `super` uses it: the text of a value
+    /// of an enum with a `toString` of its own, the field of a mixin in an application that is
+    /// not the outermost one, and a function with the covariant parameters of what the front
+    /// end makes between the mixins. The arguments of [`Self::entry`], with the position
+    /// `end` of the superclass of the class that applies the body.
+    fn made_for_super(
+        &mut self,
+        module: &mut Module,
+        kid: ClassId,
+        chain: &[ClassId],
+        of: usize,
+        end: usize,
+        member: &str,
+    ) -> Option<Found> {
+        let ctx = self.ctx;
+        let (access, name) = member.split_once(':')?;
+        let text = name.split_once('@').map_or(name, |(name, _)| name);
+        let name = ctx.interner.lookup(text)?;
+        let key = match access {
+            "s" => ctx.interner.lookup(&format!("{text}_="))?,
+            _ => name,
+        };
+        let unit = sdk_source::unit_of(ctx, chain[of])?;
+        let b = FnBuilder::new(ctx, unit, String::new(), String::new(), Type::Ref);
+        let (function, application) = match b.search_after(kid, chain, of, name, Some(key)) {
+            SuperMember::Enum(_) if text == "index" => {
+                let symbol = self.table(module, kid).get(member).cloned()?;
+                return Some(self.found(symbol));
+            }
+            SuperMember::Enum(class) => {
+                let c = ctx.program.class(class);
+                let base = format!(
+                    "df.{}.{}.$enumSuper",
+                    escape_str(&ctx.library_name(c.library)),
+                    escape_str(ctx.symbol_name(c.name))
+                );
+                if self.made.insert(base.clone()) {
+                    let unit = sdk_source::unit_of(ctx, class)?;
+                    let text =
+                        |b: &mut FnBuilder<'_, '_>, this: Operand| b.enum_value_text(class, this);
+                    let tearoff =
+                        |b: &mut FnBuilder<'_, '_>, this: Operand| b.enum_text_tearoff(class, this);
+                    sdk_source::text_entries(ctx, module, unit, &base, &text, &tearoff);
+                }
+                return Some(self.found(format!("{base}${access}")));
+            }
+            SuperMember::FieldOfApplication(field, application) => {
+                let application = Some(application);
+                let base = sdk_source::application_field_symbol(ctx, field, application);
+                if self.made.insert(base.clone()) {
+                    sdk_source::lower_field_adapters_at(ctx, module, field, application);
+                }
+                return Some(Found {
+                    symbol: format!("{base}${access}"),
+                    of_field: true,
+                });
+            }
+            SuperMember::Function(f) => (f, 1),
+            SuperMember::Application(f, application) => (f, application),
+            SuperMember::Field(_)
+            | SuperMember::Forwarded(..)
+            | SuperMember::Sdk
+            | SuperMember::OfMixin => return None,
+        };
+        let f = &ctx.program.functions[function];
+        if access != "g" || f.kind == FunctionKind::Getter {
+            return None;
+        }
+        let applied = members::fields_positioned_by_application(ctx, chain[of]);
+        let maker = if applied { kid } else { chain[of] };
+        let made = MadeOver::find(ctx, maker, &chain[of + 1..], function);
+        if made.is_empty() {
+            return None;
+        }
+        // The table of the superclass has what is made there.
+        let above = (end..chain.len())
+            .any(|p| Some(chain[p]) == f.class && members::application_at(chain, p) == application);
+        let between = (of + 1..end).any(|p| Some(chain[p]) == f.class);
+        if above && !between {
+            let superclass = *chain.get(end)?;
+            if MadeOver::find(ctx, superclass, &chain[end..], function).name() == made.name() {
+                return None;
+            }
+        }
+        let base = members::application_symbol(ctx, function, application);
+        let symbol = format!("{base}$cov{}$g", made.name());
+        if self.made.insert(symbol.clone()) {
+            sdk_source::lower_made_tearoff(
+                ctx,
+                module,
+                function,
+                application,
+                &made,
+                symbol.clone(),
+            );
+        }
+        Some(self.found(symbol))
     }
 
     fn table(&mut self, module: &mut Module, class: ClassId) -> &HashMap<String, String> {

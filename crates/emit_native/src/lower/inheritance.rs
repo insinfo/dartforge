@@ -81,7 +81,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// [`full_linearization`] of `class`, after position
     /// `pos`. A mixin member with a copy per application answers with the
     /// copy of the application found ([`SuperMember::Application`]).
-    fn search_after(
+    pub(super) fn search_after(
         &self,
         class: ClassId,
         lin: &[ClassId],
@@ -254,7 +254,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// [`Self::made_in_superclass`], for the enclosing class.
-    pub(super) fn made_above(&self, member: SuperMember) -> Option<MadeOver> {
+    fn made_above(&self, member: SuperMember) -> Option<MadeOver> {
         let c = self.enclosing_class?;
         let all = full_linearization(self.ctx, c);
         self.made_in_superclass(member, c, all.get(1..)?)

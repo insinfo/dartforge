@@ -2917,9 +2917,67 @@ fn lower_function_adapters_at(
     }
 }
 
+/// The entry `symbol` that reads the method `fid`, of copy `application`, as the function of
+/// the member `made_over` that the front end makes over it.
+pub(super) fn lower_made_tearoff(
+    ctx: &Context,
+    module: &mut Module,
+    fid: usize,
+    application: usize,
+    made_over: &super::typed_entry::MadeOver,
+    symbol: String,
+) {
+    let f = &ctx.program.functions[fid];
+    let unit = unit_of(ctx, f.class.expect("class member")).expect("a class has a unit");
+    let name = ctx.symbol_name(f.name).to_string();
+    let mut b = FnBuilder::new(ctx, unit, symbol, name, Type::Ref);
+    b.in_adapter = true;
+    b.made_over = Some(made_over.clone());
+    if super::members::applications_of(ctx, fid) > 1 {
+        b.application_of = Some((fid, application));
+    }
+    let recv = Operand::Val(b.add_param("this".to_string(), Type::Ref));
+    b.this_param = Some(recv.clone());
+    b.enclosing_class = f.class;
+    let args = Operand::Val(b.add_param_vector(DartEntryVector::Arguments));
+    let desc = Operand::Val(b.add_param_vector(DartEntryVector::Descriptor));
+    b.declare_arc_uniform_return();
+    if b.unpack(&[], args, desc).is_some() {
+        let r = b.member_tearoff(recv, fid, Some(made_over));
+        b.terminate(Terminator::Return(Some(r)));
+    }
+    b.finish(module);
+}
+
 /// The uniform entries of an instance field: `$g`, `$c` and, if it has a
 /// setter, `$s`.
 pub fn lower_field_adapters(ctx: &Context, module: &mut Module, vid: VariableId) {
+    lower_field_adapters_at(ctx, module, vid, None);
+}
+
+/// What the symbols of the entries of the mixin field `vid` in the `application`-th
+/// application of the mixin, counted from the base, begin with. Without a number, they are
+/// those of the outermost one ([`field_symbol`]).
+pub(super) fn application_field_symbol(
+    ctx: &Context,
+    vid: VariableId,
+    application: Option<usize>,
+) -> String {
+    let base = field_symbol(ctx, vid);
+    match application {
+        Some(application) => format!("{base}$app{application}"),
+        None => base,
+    }
+}
+
+/// [`lower_field_adapters`], for the slot of one application of a mixin
+/// ([`application_field_symbol`]).
+pub(super) fn lower_field_adapters_at(
+    ctx: &Context,
+    module: &mut Module,
+    vid: VariableId,
+    application: Option<usize>,
+) {
     let v = &ctx.program.variables[vid.0 as usize];
     let Some(cid) = v.class else { return };
     if v.static_ {
@@ -2928,7 +2986,7 @@ pub fn lower_field_adapters(ctx: &Context, module: &mut Module, vid: VariableId)
     let Some(unit) = unit_of(ctx, cid) else {
         return;
     };
-    let base = field_symbol(ctx, vid);
+    let base = application_field_symbol(ctx, vid, application);
     let span = Span { start: 0, end: 0 };
     let mut types = vec![Adapter::Read, Adapter::Call];
     if v.setter.is_some() {
@@ -2943,6 +3001,7 @@ pub fn lower_field_adapters(ctx: &Context, module: &mut Module, vid: VariableId)
             Type::Ref,
         );
         b.in_adapter = true;
+        b.field_application = application.map(|n| (cid, n));
         let recv = Operand::Val(b.add_param("this".to_string(), Type::Ref));
         let args = Operand::Val(b.add_param_vector(DartEntryVector::Arguments));
         let desc = Operand::Val(b.add_param_vector(DartEntryVector::Descriptor));

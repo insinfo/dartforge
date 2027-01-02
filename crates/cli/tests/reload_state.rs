@@ -955,6 +955,28 @@ fn cli_old_code_uses_the_super_members_of_the_new_text() {
     );
 }
 
+/// As `cli_old_code_uses_the_super_members_of_the_new_text`, in an enum, in a mixin that a
+/// class has twice, where each application has its own superclass and its own fields, and in
+/// a mixin whose superclass takes less than the `on` type does.
+#[test]
+fn cli_old_code_uses_super_in_enums_and_in_repeated_mixins() {
+    check_live_versions(
+        "super_applied",
+        &[
+            "v1 use 0 B.m, use 1 100, use 2 B.m, use 3 100, use 4 T B.m, use 5 1, use 6 T B.m, \
+             use 7 1, text Color.green, text function Color.green, index 1, label label 1, \
+             hash true, equal true, W take TypeError, W take function TypeError, Z take S x, \
+             Z take function (Object?) => String S y, named named Color.green, \
+             sdk length 2, length 41",
+            "v2 use 0 B2.m, use 1 100, use 2 B2.m, use 3 100, use 4 P.m, use 5 1, use 6 P.m, \
+             use 7 1, text Color.green, text function Color.green, index 1, label label2 1, \
+             hash true, equal true, W take R2 x, W take function (Object?) => String R2 y, \
+             Z take S x, Z take function (Object?) => String S y, named named Color.green, \
+             sdk length 2, length 42",
+        ],
+    );
+}
+
 /// Closures and a suspended body of an earlier version leave arguments out: the function
 /// takes the default values that it has now, also when it gained an optional parameter or
 /// lost the one that is left out. A call with an argument that it does not take any more
