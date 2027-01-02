@@ -862,6 +862,7 @@ impl<'a> Engine<'a> {
     pub(super) fn evaluate_node(&mut self, cx: &Ctx, e: ExprId, in_const: bool) -> R {
         let before = self.unread;
         let r = self.evaluate_at(cx, e, in_const);
+        let r = self.torn_off_call(cx.unit, e, r);
         let mut r = self.instantiate_reference(cx, e, r);
         if let Constant::Value(v) = &mut r
             && v.state.unknown()
@@ -873,6 +874,24 @@ impl<'a> Engine<'a> {
             }
         }
         r
+    }
+
+    /// Where a function is expected, the front end puts `object.call` in the place of an
+    /// object with a method `call`, and no constant reads that property.
+    fn torn_off_call(&self, u: UnitId, e: ExprId, r: R) -> R {
+        let units = &self.body.units;
+        match &r {
+            Constant::Value(object)
+                if self.table.for_compile
+                    && (units.get(u.0 as usize)).is_some_and(|b| b.implicit_calls.contains(&e)) =>
+            {
+                let mut i = self.error(u, self.span(u, e), c::CONST_EVAL_PROPERTY_ACCESS);
+                i.args = vec!["call".to_string(), self.format(object.ty)];
+                i.exception = true;
+                Constant::Invalid(Box::new(i))
+            }
+            _ => r,
+        }
     }
 
     /// `visitFunctionReference` without written arguments (3.6.2
