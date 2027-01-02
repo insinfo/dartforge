@@ -11360,3 +11360,19 @@ class Z { static const r2 = Q(true); }
 class Q { final bool b; final Object? y; const Q(this.b) : y = b ? const E() : null; }
 class E extends A with M { const E(); }
 void main() { print(Z.r2.b); }
+=== refused 1
+void main() { Object o = <Object, int>{Duration.zero: 1}; switch (o) { case {Duration.zero: _, Duration.zero: _}: print('a'); default: print('b'); } }
+=== refused 2
+const d = Duration.zero;
+void main() { Object o = <Object, int>{Duration.zero: 1}; switch (o) { case {d: _, Duration.zero: _}: print('a'); default: print('b'); } }
+=== refused 2
+const d = Duration(seconds: 1);
+void main() { Object o = <Object, int>{Duration.zero: 1}; switch (o) { case {d: _, d: _}: print('a'); default: print('b'); } }
+=== refused 2
+import 'dart:convert';
+void main() { Object o = <Object, int>{Duration.zero: 1}; switch (o) { case {utf8: _, utf8: _}: print('a'); default: print('b'); } }
+=== accepted
+void main() { Object o = <Object, int>{Duration.zero: 1}; switch (o) { case {Duration.zero: _, Duration.hoursPerDay: _}: print('a'); default: print('b'); } }
+=== accepted
+const d = Duration(seconds: 1), e = Duration(seconds: 2);
+void main() { Object o = <Object, int>{Duration.zero: 1}; switch (o) { case {d: _, e: _}: print('a'); default: print('b'); } }

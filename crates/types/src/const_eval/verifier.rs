@@ -1959,8 +1959,11 @@ impl Verifier<'_, '_> {
                     if let Constant::Value(v) =
                         self.evaluate_operand(en.key, c::NON_CONSTANT_MAP_PATTERN_KEY)
                     {
-                        let known = !(v.actually_unknown()
-                            || matches!(v.state, InstanceState::Null { invalid: true }));
+                        // To the compiler, a constant whose value is not known (one of
+                        // the SDK) is the same as itself (`Engine::compare_unknown`).
+                        let named = compile && v.variable.is_some();
+                        let invalid = matches!(v.state, InstanceState::Null { invalid: true });
+                        let known = !invalid && (named || !v.actually_unknown());
                         if known {
                             let span = a.expr(en.key).span;
                             let lib = self.lib;
