@@ -41,6 +41,14 @@ fn the_end_of_the_stack_in_an_async_function_goes_to_the_caller() {
     matches_the_vm("overflow_of_an_async_function");
 }
 
+/// A `null` that the function cannot give ends it with an error, also where the value is
+/// not checked at the `return`.
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn a_null_that_an_async_function_cannot_give_is_its_error() {
+    matches_the_vm("null_from_an_async_function");
+}
+
 fn matches_the_vm(program: &str) {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../emit_js/tests/programs/{program}.dart"));

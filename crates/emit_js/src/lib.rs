@@ -2102,11 +2102,19 @@ dart._lateTearoff = function _lateTearoff(context, immediateMethodTargetOrLabel,
   if (completer.isCompleted) completer = async._makeAsyncAwaitCompleter(dart_rti._Universe.eval(dart_rti._theUniverse(), "@", true));
 "#,
         ),
-        // JS345: an error of the delivery itself goes to the caller (see
-        // `sdk_patches`).
+        // JS345: an error of the delivery itself goes to the caller, and not the one of a
+        // `null` that the function cannot give (JS391, see `sdk_patches`).
         (
             "async._asyncReturn = function _asyncReturn(object, completer) {\n  completer.complete(object);\n",
-            "async._asyncReturn = function _asyncReturn(object, completer) {\n  try {\n    completer.complete(object);\n  } catch (error) {\n    async._undelivered = true;\n    throw error;\n  }\n",
+            r#"async._asyncReturn = function _asyncReturn(object, completer) {
+  try {
+    completer.complete(object);
+  } catch (error) {
+    async._undelivered = true;
+    if (object == null) async._undelivered = dart_rti.evalInInstance(completer, "_AsyncAwaitCompleter.T")[_is](object);
+    throw error;
+  }
+"#,
         ),
         (
             "        } catch (error) {\n          result = error;\n",

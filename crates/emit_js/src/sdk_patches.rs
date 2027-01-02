@@ -2182,6 +2182,17 @@ Object? _continuationType<T>() => TYPE_REF<dynamic Function(T)>();
     // calls the step with an error, and the step takes it away: one that it cannot even
     // enter would be called for ever. `patch_dart_sdk` has the same for the development
     // profile.
+    //
+    // JS391. `complete` refuses a `null` that the function cannot give, which gets there
+    // where nothing has checked the value: at `-O3` and `-O4`, and at every level from a
+    // member of a class of `package:js`. That error is one of the `return`, without the
+    // mark, and ends the function.
+    (
+        None,
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "  bool get isCompleted => !_future._mayComplete;\n",
+        "  bool get isCompleted => !_future._mayComplete;\n\n  /// Whether the function can give `null`.\n  bool get _takesNull => null is T;\n",
+    ),
     (
         None,
         "_internal/js_dev_runtime/patch/async_patch.dart",
@@ -2193,7 +2204,10 @@ Object? _continuationType<T>() => TYPE_REF<dynamic Function(T)>();
     completer.complete(object);
     delivered = true;
   } finally {
-    if (!delivered) _undelivered = true;
+    if (!delivered) {
+      _undelivered = true;
+      if (object == null) _undelivered = completer._takesNull;
+    }
   }
 }
 

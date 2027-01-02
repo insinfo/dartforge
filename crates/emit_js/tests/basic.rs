@@ -104,6 +104,11 @@ fn async_state_machine() {
 fn errors_of_an_async_end() {
     check("errors_of_an_async_end");
 }
+/// A `null` that an `async` function cannot give is the error of its future.
+#[test]
+fn null_from_an_async_function() {
+    check("null_from_an_async_function");
+}
 /// The end of the stack inside an `async` function goes to the caller.
 #[test]
 fn overflow_of_an_async_function() {
