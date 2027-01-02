@@ -71,9 +71,15 @@ fn every_fn_transmute_outside_ports_is_listed() {
             continue;
         }
         let text = std::fs::read_to_string(&file_path).expect("read source");
-        for (n, line) in text.lines().enumerate() {
+        let lines: Vec<&str> = text.lines().collect();
+        for (n, line) in lines.iter().enumerate() {
             if !line.contains("transmute") || line.trim_start().starts_with("//") {
                 continue;
+            }
+            // The formatter may put the argument of the call on the next line.
+            let mut line = line.to_string();
+            if line.ends_with('(') {
+                line.push_str(lines.get(n + 1).unwrap_or(&"").trim_start());
             }
             let allowed = ALLOWED
                 .iter()
