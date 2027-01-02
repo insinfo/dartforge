@@ -395,6 +395,7 @@ fn wrong_units(program: &str, functions: &[(&str, &str)], classes: &[(&str, &str
         preserve_constant_conditions: false,
         without_asserts: true,
         without_records: false,
+        without_host_values: false,
         without_legacy: false,
         without_dynamic_named: false,
         without_function_targets: false,
