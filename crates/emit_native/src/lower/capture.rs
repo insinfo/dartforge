@@ -102,6 +102,11 @@ struct Walk<'x, 'a> {
     /// parameter — the variable only needs a cell if some escaping
     /// function also captures it.
     directs: Option<HashSet<FunctionId>>,
+    /// The type parameters of the class around the function: a type with one is read from the
+    /// receiver.
+    class_params: &'x [TypeParamId],
+    /// The walk found a use of the receiver ([`Free::receiver`]).
+    receiver: bool,
     /// What [`uses_parameters_in_closure`] asks for. With it, the initializer of a `late`
     /// variable is a function, and an `assert` that is not compiled has nothing.
     nested: Option<Nested>,
@@ -161,8 +166,36 @@ impl<'x, 'a> Walk<'x, 'a> {
             outside_lates: HashSet::new(),
             call_target: None,
             directs: None,
+            class_params: &[],
+            receiver: false,
             nested: None,
         }
+    }
+
+    /// A type that the code needs when it runs.
+    fn reads_type(&mut self, t: Option<TypeId>) {
+        self.receiver = self.receiver
+            || (!self.class_params.is_empty()
+                && t.is_some_and(|t| {
+                    super::typed_entry::mentions_params(self.ctx, t, self.class_params)
+                }));
+    }
+
+    /// The same of the types written in the code.
+    fn reads_written<'t>(&mut self, written: impl IntoIterator<Item = &'t ast::TypeId>) {
+        if self.class_params.is_empty() {
+            return;
+        }
+        let ctx = self.ctx;
+        let known = &ctx.bodies.units[self.unit.0 as usize].annotation_types;
+        for t in written {
+            self.reads_type(known.get(t).copied());
+        }
+    }
+
+    fn needs_receiver(&mut self, e: ExprId) {
+        self.receiver =
+            self.receiver || needs_receiver(self.ctx, self.unit, self.ast, e, self.class_params);
     }
 
     fn open(&mut self) {
@@ -179,6 +212,9 @@ impl<'x, 'a> Walk<'x, 'a> {
             prof: self.prof,
         };
         self.scopes.last_mut().expect("scope").insert(name.sym, d);
+        if !self.class_params.is_empty() {
+            self.reads_type(self.ctx.local_type(self.unit, name.span.start));
+        }
     }
 
     fn lookup(&self, sym: SymbolId) -> Option<Decl> {
@@ -497,6 +533,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             } => {
                 self.stmt(*body);
                 for c in catches.iter() {
+                    self.reads_written(&c.on_type);
                     self.open();
                     if let Some(n) = c.exception {
                         self.declare(n);
@@ -517,9 +554,13 @@ impl<'x, 'a> Walk<'x, 'a> {
                     nested.ignored.push(ast.stmt(s).span);
                     return;
                 }
+                let receiver = self.receiver;
                 self.expr(*condition);
                 if let Some(m) = message {
                     self.expr(*m);
+                }
+                if !self.ctx.enable_asserts {
+                    self.receiver = receiver;
                 }
             }
             StmtKind::Break(_) | StmtKind::Continue(_) | StmtKind::Empty => {}
@@ -539,6 +580,7 @@ impl<'x, 'a> Walk<'x, 'a> {
     /// subexpressions.
     fn assignment_target(&mut self, e: ExprId, reads: bool) {
         if let ExprKind::Identifier(n) = &self.ast.expr(e).kind {
+            self.needs_receiver(e);
             self.reference(e, n.sym, true);
             if reads && self.lookup(n.sym).is_none() && self.free_set.contains(&n.sym) {
                 self.read_free.insert(n.sym);
@@ -550,6 +592,18 @@ impl<'x, 'a> Walk<'x, 'a> {
 
     fn pattern(&mut self, p: PatternId, names: Names) {
         let ast = self.ast;
+        match &ast.pattern(p).kind {
+            PatternKind::Wildcard { ty } | PatternKind::Variable { ty, .. } => {
+                self.reads_written(ty)
+            }
+            PatternKind::Cast { ty, .. } | PatternKind::Object { ty, .. } => {
+                self.reads_written([ty])
+            }
+            PatternKind::List { type_args, .. } | PatternKind::Map { type_args, .. } => {
+                self.reads_written(type_args.iter())
+            }
+            _ => {}
+        }
         match &ast.pattern(p).kind {
             PatternKind::Wildcard { .. } => {}
             PatternKind::Variable { name, .. } if names == Names::Assigned => {
@@ -675,6 +729,13 @@ impl<'x, 'a> Walk<'x, 'a> {
     }
 
     fn arguments(&mut self, a: &ast::Arguments) {
+        if !self.class_params.is_empty() {
+            let ctx = self.ctx;
+            let types = &ctx.bodies.units[self.unit.0 as usize];
+            for &t in types.instantiation(a.span.start).unwrap_or_default() {
+                self.reads_type(Some(t));
+            }
+        }
         for x in a.args.iter() {
             self.expr(x.value);
         }
@@ -682,6 +743,7 @@ impl<'x, 'a> Walk<'x, 'a> {
 
     fn expr(&mut self, e: ExprId) {
         let ast = self.ast;
+        self.needs_receiver(e);
         match &ast.expr(e).kind {
             ExprKind::Int(_)
             | ExprKind::Double(_)
@@ -731,7 +793,10 @@ impl<'x, 'a> Walk<'x, 'a> {
                 self.call_target = saved;
                 self.arguments(arguments);
             }
-            ExprKind::TypeArguments { target, .. } => self.expr(*target),
+            ExprKind::TypeArguments { target, type_args } => {
+                self.reads_written(type_args.iter());
+                self.expr(*target);
+            }
             ExprKind::Unary { op, operand } => match op {
                 UnaryOp::PrefixInc | UnaryOp::PrefixDec | UnaryOp::PostfixInc | UnaryOp::PostfixDec => {
                     self.assignment_target(*operand, true)
@@ -751,7 +816,10 @@ impl<'x, 'a> Walk<'x, 'a> {
                 self.expr(*then);
                 self.expr(*else_);
             }
-            ExprKind::Is { value, .. } | ExprKind::As { value, .. } => self.expr(*value),
+            ExprKind::Is { value, ty, .. } | ExprKind::As { value, ty } => {
+                self.reads_written([ty]);
+                self.expr(*value);
+            }
             ExprKind::Assign { op, target, value } => {
                 self.assignment_target(*target, !matches!(op, ast::AssignOp::Assign));
                 self.expr(*value);
@@ -870,6 +938,15 @@ pub fn analyze_with(
 }
 
 impl Walk<'_, '_> {
+    fn free(self) -> Free {
+        Free {
+            names: self.free_set,
+            read: self.read_free,
+            stored: self.stored_free,
+            receiver: self.receiver,
+        }
+    }
+
     /// Walks the whole function `root`: parameters, initializer
     /// list and body.
     fn walk(&mut self, root: &Root) {
@@ -947,33 +1024,9 @@ fn find_parameters_in_closure(
         in_one(&nested.functions) && !in_one(&nested.ignored)
     };
     let of_class = |t: TypeId| super::typed_entry::mentions_params(ctx, t, class_params);
-    let of_instance = |f: FunctionElementId| !ctx.program.functions[f.0 as usize].static_;
     let reads_receiver = |(i, e): (usize, &ast::Expr)| {
-        let id = ExprId(i as u32);
         within(e.span.start, e.span.end)
-            && match &e.kind {
-                ExprKind::This | ExprKind::Super => true,
-                ExprKind::Identifier(_) => match ctx.get_resolved(unit, id) {
-                    Some(Resolved::Member { member, .. }) => match member {
-                        MemberRef::Variable(v) => !ctx.program.variables[v.0 as usize].static_,
-                        MemberRef::Function(f) => of_instance(*f),
-                    },
-                    Some(Resolved::ExtensionMember { member, .. }) => of_instance(*member),
-                    Some(Resolved::TypeParameter(p)) => class_params.contains(p),
-                    _ => false,
-                },
-                ExprKind::Call { .. }
-                    if !matches!(ctx.get_resolved(unit, id), Some(Resolved::Constructor(_))) =>
-                {
-                    false
-                }
-                ExprKind::Call { .. }
-                | ExprKind::InstanceCreation { .. }
-                | ExprKind::List { .. }
-                | ExprKind::SetOrMap { .. }
-                | ExprKind::FunctionExpression(_) => ctx.get_type(unit, id).is_some_and(of_class),
-                _ => false,
-            }
+            && needs_receiver(ctx, unit, ast, ExprId(i as u32), class_params)
     };
     let types = &ctx.bodies.units[unit.0 as usize];
     ast.exprs.iter().enumerate().any(reads_receiver)
@@ -986,6 +1039,42 @@ fn find_parameters_in_closure(
         })
 }
 
+/// The expression `e`, without those inside it, uses the receiver of the method around it:
+/// it names it or one of its members, or makes a value whose type has one of `class_params`.
+fn needs_receiver(
+    ctx: &Context,
+    unit: UnitId,
+    ast: &ast::Ast,
+    e: ExprId,
+    class_params: &[TypeParamId],
+) -> bool {
+    let of_instance = |f: FunctionElementId| !ctx.program.functions[f.0 as usize].static_;
+    match &ast.expr(e).kind {
+        ExprKind::This | ExprKind::Super => true,
+        ExprKind::Identifier(_) => match ctx.get_resolved(unit, e) {
+            Some(Resolved::Member { member, .. }) => match member {
+                MemberRef::Variable(v) => !ctx.program.variables[v.0 as usize].static_,
+                MemberRef::Function(f) => of_instance(*f),
+            },
+            Some(Resolved::ExtensionMember { member, .. }) => of_instance(*member),
+            Some(Resolved::TypeParameter(p)) => class_params.contains(p),
+            _ => false,
+        },
+        ExprKind::Call { .. }
+            if !matches!(ctx.get_resolved(unit, e), Some(Resolved::Constructor(_))) =>
+        {
+            false
+        }
+        ExprKind::Call { .. }
+        | ExprKind::InstanceCreation { .. }
+        | ExprKind::List { .. }
+        | ExprKind::SetOrMap { .. }
+        | ExprKind::FunctionExpression(_) => (ctx.get_type(unit, e))
+            .is_some_and(|t| super::typed_entry::mentions_params(ctx, t, class_params)),
+        _ => false,
+    }
+}
+
 /// The names a piece of code uses without declaring them.
 pub struct Free {
     /// In order of first reference.
@@ -995,33 +1084,43 @@ pub struct Free {
     /// Those it writes (assignment, `++`/`--`, compound assignment, pattern;
     /// also from inside nested closures).
     pub stored: HashSet<SymbolId>,
+    /// It uses the receiver of the method around it, as the VM counts the uses
+    /// (`scope_builder.cc`): by name, or in a type with a type parameter of the class.
+    pub receiver: bool,
 }
 
-/// The free variables of the nested function `fid`.
-pub fn free_set(ctx: &Context, unit: UnitId, ast: &ast::Ast, fid: FunctionId) -> Free {
+/// The free variables of the nested function `fid`, in a class with the type parameters
+/// `class_params`.
+pub fn free_set(
+    ctx: &Context,
+    unit: UnitId,
+    ast: &ast::Ast,
+    fid: FunctionId,
+    class_params: &[TypeParamId],
+) -> Free {
     let mut p = Walk::new(ctx, unit, ast);
+    p.class_params = class_params;
     let f = ast.function(fid);
     if let Some(params) = &f.parameters {
         p.parameters(params);
     }
     p.body(&f.body);
-    Free {
-        names: p.free_set,
-        read: p.read_free,
-        stored: p.stored_free,
-    }
+    p.free()
 }
 
 /// The free variables of the expression `e` (the initializer of a `late`
 /// local that a closure may run).
-pub fn expression_free_set(ctx: &Context, unit: UnitId, ast: &ast::Ast, e: ExprId) -> Free {
+pub fn expression_free_set(
+    ctx: &Context,
+    unit: UnitId,
+    ast: &ast::Ast,
+    e: ExprId,
+    class_params: &[TypeParamId],
+) -> Free {
     let mut p = Walk::new(ctx, unit, ast);
+    p.class_params = class_params;
     p.expr(e);
-    Free {
-        names: p.free_set,
-        read: p.read_free,
-        stored: p.stored_free,
-    }
+    p.free()
 }
 
 /// The names declared outside a loop that its `body` and its `condition` use:
@@ -1036,9 +1135,5 @@ pub fn free_of_loop(
     let mut p = Walk::new(ctx, unit, ast);
     p.stmt(body);
     p.expr(condition);
-    Free {
-        names: p.free_set,
-        read: p.read_free,
-        stored: p.stored_free,
-    }
+    p.free()
 }

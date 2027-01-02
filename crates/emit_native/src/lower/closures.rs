@@ -15,9 +15,9 @@
 //! The body of a closure is `i64 @<symbol>(i64 env, i64 p0, …)`, with all
 //! the parameters and the return `Ref` (the uniform convention; the body is inferred
 //! by `crates/types`, and [`FnBuilder::resolve_by_name`] covers a name without a
-//! stored resolution). The environment keeps, in this order, `this`
-//! (when the closure is born in an instance member) and the free variables —
-//! the cell handle of those that live in one (`capture.rs`), or a copy of the value.
+//! stored resolution). The environment keeps `this`, when the body uses it
+//! ([`capture::Free::receiver`]), and the free variables — the cell handle of those that
+//! live in one (`capture.rs`), or a copy of the value.
 //!
 //! The closure is `AllocClosure { code, env }`; the code is the address of the
 //! uniform entry (`ptrtoint`, in the emitter), valid between the SDK module and
@@ -284,6 +284,26 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         text
     }
 
+    /// A variable of the static type `t` can hold null.
+    fn may_hold_null(&self, t: Option<TypeId>) -> bool {
+        use dartforge_types::table::Type as T;
+        !t.is_some_and(|t| {
+            matches!(
+                self.ctx.table.get(self.ctx.erase(t)),
+                T::Interface {
+                    nullable: false,
+                    ..
+                } | T::Function {
+                    nullable: false,
+                    ..
+                } | T::Record {
+                    nullable: false,
+                    ..
+                }
+            )
+        })
+    }
+
     /// `(params) => e`, `(params) { … }` or the value of a local function.
     /// `ty`: the static type of the closure expression (the context one), from
     /// which the value type of an `async`/generator body comes.
@@ -294,14 +314,30 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         span: Span,
         typ: Option<TypeId>,
     ) -> Operand {
+        let name = self.closure_name(ast.function(fid).name.map(|n| n.sym));
+        // `None`: the body reads the receiver where `capture.rs` saw no use, and the second
+        // time the closure holds it. The name of the code says what the closure holds, so
+        // what it does not hold has to be known before.
+        (self.lower_closure_named(ast, fid, span, typ, &name))
+            .or_else(|| self.lower_closure_named(ast, fid, span, typ, &name))
+            .expect("a closure that holds the receiver")
+    }
+
+    fn lower_closure_named(
+        &mut self,
+        ast: &ast::Ast,
+        fid: FunctionId,
+        span: Span,
+        typ: Option<TypeId>,
+        name: &str,
+    ) -> Option<Operand> {
         let f = ast.function(fid);
+        let class_params = self.class_type_params();
+        let free = capture::free_set(self.ctx, self.unit_id, ast, fid, class_params);
         // Free variables that are locals visible here.
-        let mut captures: Vec<(SymbolId, super::locals::Local)> =
-            capture::free_set(self.ctx, self.unit_id, ast, fid)
-                .names
-                .into_iter()
-                .filter_map(|s| self.lookup_local(s).map(|l| (s, l)))
-                .collect();
+        let mut captures: Vec<(SymbolId, super::locals::Local)> = (free.names.into_iter())
+            .filter_map(|s| self.lookup_local(s).map(|l| (s, l)))
+            .collect();
         // A captured `late` local with an initializer: the closure may run the
         // initializer, so it also captures what the initializer reads, which has no name in
         // the body.
@@ -313,7 +349,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let mut captures: Vec<_> = captures.into_iter().enumerate().collect();
         captures.sort_by_key(|(_, (_, l))| (std::cmp::Reverse(l.level), l.declared));
         let (found, captures): (Vec<usize>, Vec<_>) = captures.into_iter().unzip();
-        let with_this = self.this_param.is_some();
+        let with_this = self.this_param.is_some()
+            && (free.receiver
+                || self.receiver_readers.contains(&fid)
+                || typ.is_some_and(|t| {
+                    super::typed_entry::mentions_params(self.ctx, t, class_params)
+                })
+                || captures.iter().any(|(_, l)| {
+                    let init = l.late.as_ref().and_then(|l| l.initializer.as_ref());
+                    init.is_some_and(|i| i.receiver)
+                }));
+        let absent = self.this_param.is_some() && !with_this;
         let base = usize::from(with_this);
         // The receiver is the first variable of the outermost scope.
         let this_at = captures.iter().take_while(|(_, l)| l.level > 0).count();
@@ -366,7 +412,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // the body receives it as the `env` parameter: without the environment object
         // (one allocation and one indirection less). Excluded: an `async`/generator body
         // (the frame keeps the environment), generic, type tuple, `late`. The copy of a
-        // message knows this form by the class of the value (`held_by_closure`, runtime).
+        // message knows this form by the class of the value (`held_by_closure`, runtime), and a
+        // closure over null by a program that sends messages is not of it: that is how one
+        // without variables looks, which a message does not copy (`shared_in_the_vm`).
         let direct = f.modifier == AsyncModifier::None
             && !generic
             && self.type_tuple.is_none()
@@ -375,7 +423,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 (false, [(_, l)]) => {
                     l.late.is_none()
                         && (matches!(l.mode, Mode::Cell(_) | Mode::Environment { cell: true, .. })
-                            || l.ty == Type::Ref)
+                            || l.ty == Type::Ref
+                                && !(self.ctx.sends_messages && self.may_hold_null(l.static_type)))
                 }
                 _ => false,
             };
@@ -410,11 +459,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Some((ps, r, _)) => (Some(ps.clone()), *r),
             None => (None, Type::Ref),
         };
-        let symbol = format!(
-            "{}$e{:08x}",
-            self.closure_name(f.name.map(|n| n.sym)),
-            (hash_name(&shape) as u64) as u32
-        );
+        let symbol = format!("{name}$e{:08x}", (hash_name(&shape) as u64) as u32);
         let readable = f.name.map_or_else(
             || "<closure>".to_string(),
             |n| self.ctx.symbol_name(n.sym).to_string(),
@@ -503,6 +548,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             );
             b.this_param = Some(t);
             b.finalizable_this = self.finalizable_this;
+            b.enclosing_class = self.enclosing_class;
+        }
+        b.receiver_readers.clone_from(&self.receiver_readers);
+        if absent {
+            b.without_receiver();
             b.enclosing_class = self.enclosing_class;
         }
         // The position and the representation of each capture in the environment,
@@ -607,7 +657,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             b.dart_ref_returns.insert(symbol.clone());
         }
         b.record_local_inline_policy(ast, fid);
-        self.absorb(b);
 
         // --- entrada uniforme ----------------------------------------------
         let infos = self.closure_params(f);
@@ -633,8 +682,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // their defaults (`T2 extends Map<Q1, T1>`), one that mentions the
         // enclosing functions' parameters (`M<i>`) is read in the outer tuple
         // at the entry, and one that mentions the class's (`P<i>`) is read
-        // from the instantiation of the captured `this` (in the environment,
-        // already there for every closure created in an instance member).
+        // from the instantiation of the captured `this` (in the environment).
         // Without a receiver (no `this` where the closure was created), a
         // bound over the class's parameters stays `dynamic`.
         let pattern = generic.then(|| {
@@ -653,7 +701,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let limit = (id.0 != u32::MAX)
                     .then(|| defaults.next())
                     .flatten()
-                    .filter(|r| with_this || !r.reads('P'));
+                    .filter(|r| with_this || absent || !r.reads('P'));
                 if let Some(r) = &limit {
                     variables |= r.variables;
                 }
@@ -666,6 +714,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             // The receiver of the creator, which the class's type variables
             // of the defaults (`P<i>`) read; the checks below reuse it (a
             // generic closure never has a direct environment).
+            if absent {
+                e.without_receiver();
+                e.enclosing_class = self.enclosing_class;
+            }
             if with_this && generic {
                 e.this_param = Some(e.emit(
                     Instruction::EnvGet {
@@ -832,13 +884,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
             }
         }
+        self.receiver_readers.extend(b.receiver_readers.drain());
+        if b.reads_absent_receiver() || e.reads_absent_receiver() {
+            self.receiver_readers.insert(fid);
+            return None;
+        }
+        self.absorb(b);
         self.absorb(e);
 
         // --- creation --------------------------------------------------------
         let mut values = Vec::with_capacity(base + captures.len() + 2);
         // The `this` of an extension member may be a number or a `bool` without a
         // box; in the environment it is a `Ref`, as every body reads it.
-        let this = (self.this_param.clone()).map(|t| self.coerce(t, Type::Ref));
+        let this = (self.this_param.clone())
+            .filter(|_| with_this)
+            .map(|t| self.coerce(t, Type::Ref));
         for ((_, l), (_, ty)) in captures.iter().zip(&places) {
             let v = match self.local_cell(l) {
                 Some(c) => c,
@@ -874,7 +934,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         } else {
             self.emit(Instruction::AllocEnv { values }, Type::Ref)
         };
-        match abi {
+        Some(match abi {
             Some((_, _, code)) => self.emit(
                 Instruction::AllocClosureTyped {
                     code_symbol: symbol_ent,
@@ -904,7 +964,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 },
                 Type::Ref,
             ),
-        }
+        })
     }
 
     /// The parameter declared at `offset` has `@pragma('vm:awaiter-link')`:

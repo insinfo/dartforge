@@ -24,9 +24,10 @@
 //!
 //! **The code.** The direct function becomes a module function,
 //! `<outer>$<name>$d<fingerprint>`, with the parameters
-//! `[this] captures… [type tuple of the outer function] parameters…`, and the call is a
-//! static `call` — no closure, environment nor cell for the name. Each
-//! capture goes in one of three ways, decided at the declaration:
+//! `[this] captures… [type tuple of the outer function] parameters…` (`this` only when the
+//! body uses it, as in a closure), and the call is a static `call` — no closure,
+//! environment nor cell for the name. Each capture goes in one of three ways, decided at the
+//! declaration:
 //!
 //! * **value** — the variable is never assigned (the parameter, the `final`, the
 //!   `var` only initialized): the value read at the time of the call;
@@ -122,7 +123,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
         // The captures: the free variables visible here, and those of the direct
         // functions the body calls (forwarded).
-        let free = super::capture::free_set(self.ctx, self.unit_id, ast, fid);
+        let class_params = self.class_type_params();
+        let free = super::capture::free_set(self.ctx, self.unit_id, ast, fid, class_params);
         let mut captures: Vec<Capture> = Vec::new();
         let mut calls: Vec<(SymbolId, usize)> = Vec::new();
         for s in free.names {
@@ -161,7 +163,50 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
             }
         }
-        let with_this = self.this_param.is_some();
+        let base = format!(
+            "{}${}",
+            self.func.symbol,
+            super::sanitize_symbol(self.ctx.symbol_name(name.sym))
+        );
+        let mut symbol = base.clone();
+        let mut k = 1;
+        while !self.local_names.insert(symbol.clone()) {
+            symbol = format!("{base}${k}");
+            k += 1;
+        }
+        let ty = self.literal_function_type(ast, fid, None);
+        let with_this = self.this_param.is_some()
+            && (free.receiver
+                || self.receiver_readers.contains(&fid)
+                || ty.is_some_and(|t| {
+                    super::typed_entry::mentions_params(self.ctx, t, class_params)
+                })
+                || calls
+                    .iter()
+                    .any(|(_, o)| self.direct_functions.get(o).is_some_and(|d| d.with_this)));
+        // As for a closure (`lower_closure`): the second time with the receiver, if the body
+        // reads it after all.
+        let lowered = self
+            .lower_direct_function(ast, fid, span, name, &symbol, &captures, &calls, with_this)
+            || self.lower_direct_function(ast, fid, span, name, &symbol, &captures, &calls, true);
+        assert!(lowered, "a direct function that gets the receiver");
+    }
+
+    /// The body of the direct function `symbol` and its entry in `direct_functions`. `false`:
+    /// it reads the receiver, which it does not get.
+    #[allow(clippy::too_many_arguments)]
+    fn lower_direct_function(
+        &mut self,
+        ast: &ast::Ast,
+        fid: FunctionId,
+        span: Span,
+        name: ast::Name,
+        symbol: &str,
+        captures: &[Capture],
+        calls: &[(SymbolId, usize)],
+        with_this: bool,
+    ) -> bool {
+        let f = ast.function(fid);
         let with_tuple = self.type_tuple.is_some();
         let params = f.parameters.as_deref().unwrap_or(&[]);
         let ty = self.literal_function_type(ast, fid, None);
@@ -173,7 +218,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // a closure, `closures.rs`): on a JIT reload, a caller of
         // a version with other captures calls another symbol.
         let mut shape = format!("{with_this}|{with_tuple}|");
-        for c in &captures {
+        for c in captures {
             shape.push_str(&format!(
                 "{}:{:?}:{:?};",
                 self.ctx.symbol_name(c.sym),
@@ -187,17 +232,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             ty,
             captures.iter().map(|c| (c.sym, &c.local)),
         ));
-        let base = format!(
-            "{}${}",
-            self.func.symbol,
-            super::sanitize_symbol(self.ctx.symbol_name(name.sym))
-        );
-        let mut symbol = base.clone();
-        let mut k = 1;
-        while !self.local_names.insert(symbol.clone()) {
-            symbol = format!("{base}${k}");
-            k += 1;
-        }
         let symbol = format!(
             "{symbol}$d{:08x}",
             (super::closures::hash_name(&shape) as u64) as u32
@@ -206,7 +240,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             symbol: symbol.clone(),
             with_this,
             with_tuple,
-            captures,
+            captures: captures.to_vec(),
             reprs,
             ret,
         };
@@ -230,7 +264,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             b.this_param = Some(Operand::Val(t));
             b.finalizable_this = self.finalizable_this;
             b.enclosing_class = self.enclosing_class;
+        } else if self.this_param.is_some() {
+            b.without_receiver();
+            b.enclosing_class = self.enclosing_class;
         }
+        b.receiver_readers.clone_from(&self.receiver_readers);
         // Each capture, bound in the body; the function forwards the same place to the
         // direct functions it calls. One that is only forwarded has no name here:
         // the same name may denote another variable of the body.
@@ -312,7 +350,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         // The direct functions the body calls (itself, in recursion), with the
         // captures replaced by the bindings from there.
-        for (s, o) in &calls {
+        for (s, o) in calls {
             let Some(d) = self.direct_functions.get(o) else {
                 continue;
             };
@@ -361,6 +399,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 b.unsupported("direct local function without a body", span);
             }
         }
+        self.receiver_readers.extend(b.receiver_readers.drain());
+        if b.reads_absent_receiver() {
+            self.receiver_readers.insert(fid);
+            return false;
+        }
         if self.ctx.arc_memory {
             self.arc_direct_local_functions
                 .insert(b.func.symbol.clone());
@@ -371,6 +414,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         b.record_local_inline_policy(ast, fid);
         self.absorb(b);
+        true
     }
 
     /// The direct function registered in local `l` (the name of a direct local

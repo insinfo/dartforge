@@ -267,6 +267,8 @@ pub struct LateInitializer {
     /// How many entries of `local_params` are visible at the declaration: those
     /// after them belong to functions inside its scope.
     pub type_params: usize,
+    /// It reads the receiver ([`super::capture::Free::receiver`]).
+    pub receiver: bool,
     /// One level further in than the declaration, wherever the first read is
     /// ([`FnBuilder::level`]).
     pub level: u32,
@@ -615,7 +617,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// and the constants its names denote at this point.
     fn late_initializer(&self, sym: SymbolId, expression: ExprId) -> LateInitializer {
         let ast = &self.ctx.program.unit(self.unit_id).ast;
-        let free = super::capture::expression_free_set(self.ctx, self.unit_id, ast, expression);
+        let free = super::capture::expression_free_set(
+            self.ctx,
+            self.unit_id,
+            ast,
+            expression,
+            self.class_type_params(),
+        );
         let mut writes = self.written_through(free.read.iter().filter(|&&s| s != sym));
         writes.extend(
             (free.stored.iter().filter(|&&s| s != sym)).filter_map(|&s| self.lookup_local(s)),
@@ -633,6 +641,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             writes: Rc::new(writes),
             consts: self.local_consts.clone(),
             type_params: self.local_params.len(),
+            receiver: free.receiver,
             level: self.level + 1,
         }
     }

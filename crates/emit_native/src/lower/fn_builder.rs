@@ -104,6 +104,14 @@ pub struct FnBuilder<'a, 'c> {
     pub break_targets: Vec<BlockId>,
     pub continue_targets: Vec<BlockId>,
     pub this_param: Option<Operand>,
+    /// In a nested function that should not read the receiver, the value of `this_param`, which
+    /// nothing defines ([`Self::without_receiver`]).
+    pub absent_receiver: Option<ValueId>,
+    /// The body of the state machine of this function read it
+    /// ([`Self::reads_absent_receiver`]).
+    pub read_absent_receiver: bool,
+    /// The nested functions that read the receiver although `capture.rs` saw no use of it.
+    pub receiver_readers: std::collections::HashSet<dartforge_frontend::ast::FunctionId>,
     /// Whether the receiver is `Finalizable` and lives up to every way out
     /// ([`Self::fence_all`]). None requires proof; there is only a capture obligation
     /// when this_param represents an effective capture.
@@ -486,6 +494,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             break_targets: Vec::new(),
             continue_targets: Vec::new(),
             this_param: None,
+            absent_receiver: None,
+            read_absent_receiver: false,
+            receiver_readers: std::collections::HashSet::new(),
             finalizable_this: None,
             leaving_by_exception: false,
             enclosing_class: None,
@@ -1027,6 +1038,44 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.value_types.insert(vid, ty);
         self.func.params.push((vid, name, ty));
         vid
+    }
+
+    /// The method around this nested function has a receiver, and this one does not get it, as
+    /// in the VM: a closure would keep an object alive, and take it along in a message, for
+    /// nothing. The types and the members are found as with one, over a value that nothing
+    /// defines: after the lowering, [`Self::reads_absent_receiver`] says whether that held.
+    pub(super) fn without_receiver(&mut self) {
+        let receiver = ValueId(self.next_value);
+        self.next_value += 1;
+        self.value_types.insert(receiver, Type::Ref);
+        self.absent_receiver = Some(receiver);
+        self.this_param = Some(Operand::Val(receiver));
+    }
+
+    /// The code written so far reads the receiver that it does not have: it has to be lowered
+    /// again with one.
+    pub(super) fn reads_absent_receiver(&self) -> bool {
+        let Some(receiver) = self.absent_receiver else {
+            return false;
+        };
+        let mut read = self.read_absent_receiver;
+        let mut look = |o: &Operand| read |= matches!(o, Operand::Val(v) if *v == receiver);
+        for block in &self.func.blocks {
+            for (_, instruction, _) in &block.instructions {
+                crate::optimize::operands::operands(instruction, &mut look);
+            }
+            crate::optimize::operands::terminator_operands(&block.terminator, &mut look);
+        }
+        read
+    }
+
+    /// The type parameters of the class around the function.
+    pub(super) fn class_type_params(&self) -> &'a [dartforge_types::table::TypeParamId] {
+        let outline = self.ctx.outline;
+        (self.enclosing_class)
+            .and_then(|c| outline.classes.get(c.0 as usize))
+            .map(|class| &class.type_params[..])
+            .unwrap_or_default()
     }
 
     /// Declares a vector of the uniform entry, without inferring a role from the Ptr type.

@@ -324,10 +324,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let completer = b.read_position(frame.clone(), Q_COMPLETER, Type::Ref);
         let closer = b.read_position(frame.clone(), Q_BODY, Type::Ref);
         if self.this_param.is_some() {
-            let t = b.read_position(frame.clone(), Q_THIS, Type::Ref);
-            b.this_param = Some(t);
-            b.finalizable_this = self.finalizable_this;
+            if self.absent_receiver.is_some() {
+                b.without_receiver();
+            } else {
+                let t = b.read_position(frame.clone(), Q_THIS, Type::Ref);
+                b.this_param = Some(t);
+                b.finalizable_this = self.finalizable_this;
+            }
             b.enclosing_class = self.enclosing_class;
+            b.receiver_readers.clone_from(&self.receiver_readers);
         }
         for (k, l) in unnamed.iter().enumerate() {
             let at = Q_PARAMS + parameters.len() + k;
@@ -474,6 +479,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             BodyType::SyncStar => {}
         }
         b.terminate_raw(Operand::Constant(Constant::Null));
+        self.receiver_readers.extend(b.receiver_readers.drain());
+        if b.reads_absent_receiver() {
+            // `lower_closure` throws all this away and starts again.
+            self.read_absent_receiver = true;
+            self.terminate(Terminator::Return(Some(Operand::Constant(Constant::Null))));
+            return;
+        }
 
         // The jump on the state, at the end of the entry block.
         let st = b.async_state.take().expect("estado async");
@@ -603,6 +615,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         fields[Q_THIS] = self
             .this_param
             .clone()
+            .filter(|_| self.absent_receiver.is_none())
             .map_or(Operand::Constant(Constant::Null), |t| {
                 self.coerce(t, Type::Ref)
             });
