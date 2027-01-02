@@ -536,10 +536,14 @@ novo (R1b de `docs/PESQUISA-HOT-RELOAD.md`, `crates/jit/src/vivo.rs`):
    estáticos (a área de globais migra pelo nome), timers, portas e conexões
    continuam.
 
-Algumas edições não entram no programa em execução: uma variável que muda de tipo,
-argumentos de tipo da superclasse que mudam o tipo de um campo herdado, uma classe que
-ganha ou perde um parâmetro de tipo, e um `enum` que vira classe ou o contrário. A
-mensagem diz o arquivo, a linha e o que mudou (`[reload] the edit needs a restart: …`), e
+Uma variável que muda de tipo fica com o valor, quando ele é do tipo novo. O código das
+versões anteriores continua a ler e a escrever a mesma variável, e lança `TypeError` se o
+valor não é do tipo que ele conhece. Um valor que não é do tipo novo fica só com o código
+antigo, e o texto novo começa pelo inicializador (`lower/reload_variables.rs`).
+
+Algumas edições não entram no programa em execução: argumentos de tipo da superclasse que
+mudam o tipo de um campo herdado, uma classe que ganha ou perde um parâmetro de tipo, e um
+`enum` que vira classe ou o contrário. A mensagem diz o arquivo, a linha e o que mudou (`[reload] the edit needs a restart: …`), e
 o programa continua na versão que estava rodando. Desfeita a mudança, as próximas edições
 entram; para rodar o texto novo, pare o comando e execute-o de novo.
 

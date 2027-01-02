@@ -689,6 +689,9 @@ pub const CONSTANT_DELETED: i64 = 3;
 /// A constant that only the earlier generations read. It stays as it is, but its getter may
 /// run a constructor of the new one: a message to another isolate copies it.
 pub const CONSTANT_REPLACED: i64 = 4;
+/// No constant: the getter is the function that moves the values of the variables that
+/// changed their types, `() -> void`. It comes first.
+pub const CONSTANT_VARIABLES: i64 = 5;
 
 /// The constants already read take the value they have in the new generation, at the
 /// end of its publication in this isolate. A constant has no state of its own, so
@@ -711,6 +714,10 @@ pub unsafe extern "C" fn dartforge_refresh_constants(
     let slot = |i: i64| area.wrapping_add(i as usize);
     let (mut read, mut deleted, mut refreshed) = (Vec::new(), Vec::new(), Vec::new());
     for row in rows {
+        if row.kind == CONSTANT_VARIABLES {
+            in_native_scope_if_arc(|| dart_v0(row.getter));
+            continue;
+        }
         let (value, ready) = (slot(row.value), slot(row.ready));
         // SAFETY: slots of the area, which only this thread writes.
         let old = unsafe {

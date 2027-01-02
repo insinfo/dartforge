@@ -1122,6 +1122,31 @@ fn cli_evaluated_constants_follow_the_edit() {
     );
 }
 
+/// A variable that changes its type keeps the value that is of the new type, and the code of
+/// the earlier versions reads and writes the same variable: here `shared` and `three` (also
+/// when the type comes back), one that is `final`, `late`, static, never read or that gains
+/// an initializer. In `same`, another isolate has the same answers.
+///
+/// Three answers are not those of the VM, which does not check the types: a value that is
+/// not of the new type stays with the old code, and the new one starts from the initializer
+/// (`misfit`, and both variables in v4); an old closure that returns an `int` throws when it
+/// reads 1.5; and one that reads a variable that left the program has its last value.
+#[test]
+fn cli_a_variable_that_changes_its_type_keeps_its_value() {
+    check_live_versions(
+        "variables",
+        &[
+            "v1 2, 2, 7, 7, 6, 5, 9, LateInitializationError, null, 1, 4 | same",
+            "v2 [3, 3, 3, 1.5, TypeError, TypeError, 1.5] [a, 8, 8, b, 8, 9, b] [6] \
+             [5, 5, 9, 9] [5, 4, 9, LateInitializationError] \
+             [LateInitializationError, LateInitializationError, 7, 7, 7] [null, null] \
+             [[1], 1] [4, 5, 5] | same",
+            "v3 [1, 1, 2, 2] [9, 9, 10, 10] | same",
+            "v4 [2, x] [10, null] | same",
+        ],
+    );
+}
+
 /// An edit that would leave a value where the new code reads another type does not go in:
 /// the CLI says what changed and where, and the program goes on with its state. The next
 /// edit, without those changes, goes in.
@@ -1212,7 +1237,6 @@ fn cli_an_edit_that_needs_a_restart_does_not_go_in() {
             "main.dart:3: `E` was an enum and is a class now",
             "main.dart:8: `G` changed its number of type parameters from 1 to 2",
             "main.dart:18: the type arguments of the superclass give `P.v` another type (S<int> to S<String>)",
-            "main.dart:22: the variable `n` changed its type from int to String",
         ] {
             assert!(
                 lines.iter().any(|l| l.ends_with(change)),

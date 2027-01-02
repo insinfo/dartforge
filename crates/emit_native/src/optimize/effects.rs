@@ -89,6 +89,7 @@ pub fn do_not_throw(module: &Module) -> HashSet<String> {
                 || canonical_cache_getter(f)
                 || super::constant_specialize::is_specialized_symbol(&f.symbol)
                 || module.simple_enum_constants.contains_key(&f.symbol)
+                || module.replaceable.contains(&f.symbol)
                 || function_throws(f, &all)
         })
         .map(|(k, _)| k)

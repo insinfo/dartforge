@@ -1,21 +1,19 @@
 //! The edits that hot reload does not apply to a running program yet.
 //!
 //! A generation writes into its IR what the live code and the live objects were compiled
-//! for (`; df.guard …`): the type of each variable, the number of type parameters of each
-//! class, whether it is an enum, and the type that its superclasses give to each field it
-//! inherits. An edit that changes one of them would leave a value where the new code reads
-//! another type. The CLI compares both programs ([`changes`]) before the publication: the
-//! edit does not go in, and the program goes on.
+//! for (`; df.guard …`): the number of type parameters of each class, whether it is an enum,
+//! and the type that its superclasses give to each field it inherits. An edit that changes
+//! one of them would leave a value where the new code reads another type. The CLI compares
+//! both programs ([`changes`]) before the publication: the edit does not go in, and the
+//! program goes on.
 
 use crate::context::{Context, escape_str, unescape};
-use dartforge_elements::model::{ClassId, ClassKind, UnitId, VariableId, VariableRef};
+use dartforge_elements::model::{ClassId, ClassKind, UnitId};
 use std::collections::HashMap;
 use std::fmt::Write;
 
 const PREFIX: &str = "; df.guard ";
 
-/// The type of a variable.
-const VARIABLE: &str = "variable";
 /// The number of type parameters of a class.
 const PARAMETERS: &str = "parameters";
 /// Whether a class is an enum.
@@ -56,9 +54,6 @@ impl Guard {
     fn change(&self, now: &Self) -> String {
         let (place, name, old, new) = (&now.place, &now.name, &self.shown, &now.shown);
         match self.kind.as_str() {
-            VARIABLE => {
-                format!("{place}: the variable `{name}` changed its type from {old} to {new}")
-            }
             PARAMETERS => format!(
                 "{place}: `{name}` changed its number of type parameters from {old} to {new}"
             ),
@@ -90,10 +85,10 @@ pub(crate) fn write(out: &mut String, guards: &[Guard]) {
 /// cannot take, one line for each, with the file and the declaration.
 ///
 /// ```
-/// let guard = |ty: &str| format!("; df.guard variable n {ty} n {ty} a$2edart$3a1\n");
-/// let changes = dartforge_emit_native::reload_guards::changes(&guard("int"), &guard("num"));
-/// assert_eq!(changes, ["a.dart:1: the variable `n` changed its type from int to num"]);
-/// assert!(dartforge_emit_native::reload_guards::changes(&guard("int"), "").is_empty());
+/// let guard = |n: u32| format!("; df.guard parameters A {n} A {n} a$2edart$3a1\n");
+/// let changes = dartforge_emit_native::reload_guards::changes(&guard(1), &guard(2));
+/// assert_eq!(changes, ["a.dart:1: `A` changed its number of type parameters from 1 to 2"]);
+/// assert!(dartforge_emit_native::reload_guards::changes(&guard(1), "").is_empty());
 /// ```
 pub fn changes(before: &str, after: &str) -> Vec<String> {
     let before = of_ir(before);
@@ -117,9 +112,6 @@ pub(crate) fn of_program(ctx: &Context, previous: Vec<Guard>) -> Vec<Guard> {
     };
     for i in 0..ctx.program.classes.len() {
         class_guards(ctx, &mut places, ClassId(i as u32), &mut guards);
-    }
-    for i in 0..ctx.program.variables.len() {
-        guards.extend(variable_guard(ctx, &mut places, VariableId(i as u32)));
     }
     let present: std::collections::HashSet<_> = guards
         .iter()
@@ -214,34 +206,4 @@ fn class_guards(ctx: &Context, places: &mut Places, id: ClassId, guards: &mut Ve
             shown.join(", "),
         );
     }
-}
-
-fn variable_guard(ctx: &Context, places: &mut Places, id: VariableId) -> Option<Guard> {
-    let var = ctx.program.variable(id);
-    if var.const_
-        || var.external
-        || ctx.program.library(var.library).is_sdk
-        || !crate::lower::is_global(ctx, id)
-    {
-        return None;
-    }
-    let (unit, span) = match var.node {
-        VariableRef::TopLevel { unit, decl, .. } => {
-            (unit, ctx.program.unit(unit).ast.decl(decl).span)
-        }
-        VariableRef::Field { unit, member, .. } => {
-            (unit, ctx.program.unit(unit).ast.member(member).span)
-        }
-        _ => return None,
-    };
-    let ty = crate::lower::members::variable_type(ctx, id);
-    let shown = ctx.table.format(ty, ctx.interner, ctx.program);
-    Some(Guard {
-        kind: VARIABLE.to_string(),
-        key: crate::lower::global_value_symbol(ctx, id),
-        value: (ctx.layout_type_identity(ty)).unwrap_or_else(|| format!("?{shown}")),
-        name: ctx.symbol_name(var.name).to_string(),
-        shown,
-        place: places.at(unit, span.start),
-    })
 }

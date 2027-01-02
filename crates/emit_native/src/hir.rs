@@ -1416,6 +1416,14 @@ pub struct Module {
     pub live_members: Vec<String>,
     /// What a hot reload may not change yet, only in a module of the JIT (`; df.guard …`).
     pub reload_guards: Vec<crate::reload_guards::Guard>,
+    /// The variables of the program with the types that they had in the session, only in a
+    /// module of the JIT (`; df.variable …`, `lower/reload_variables.rs`).
+    pub variable_slots: Vec<crate::lower::reload_variables::VariableSlot>,
+    /// The functions that the next generation may define again with a body that throws: the
+    /// accessors of `variable_slots`.
+    pub replaceable: std::collections::HashSet<String>,
+    /// The module has `df.move_variables`, which the publication calls.
+    pub moves_variables: bool,
     /// The constants of the program with a slot in the globals area, only in a
     /// module of the JIT: the next generation of a reload gives those already read
     /// their new value (`llvm/refresh.rs`).

@@ -169,6 +169,12 @@ pub struct Context<'a> {
     former_supertypes: std::collections::BTreeSet<u32>,
     /// On a reload, the numbers that the enum values of the earlier generations have.
     pub enum_names: crate::llvm::refresh::EnumNames,
+    /// The variables of the live generation, with the types that they had in the session.
+    pub previous_variables: Vec<crate::lower::reload_variables::VariableSlot>,
+    /// What the type of each variable adds to its path ([`Context::variable_suffix`]).
+    variable_suffixes: std::sync::OnceLock<
+        std::collections::HashMap<dartforge_elements::model::VariableId, String>,
+    >,
     /// The closed world of the program (`native_world.rs`): a program function or
     /// global outside it becomes a body that throws. `None`: no pruning
     /// (the SDK modules, `DARTFORGE_NO_PROGRAM_PRUNING=1`).
@@ -532,6 +538,8 @@ impl<'a> Context<'a> {
             previous_ids: None,
             former_supertypes: Default::default(),
             enum_names: Default::default(),
+            previous_variables: Vec::new(),
+            variable_suffixes: std::sync::OnceLock::new(),
             debug_info: None,
             dwarf: false,
             stack_trace: false,
@@ -723,6 +731,30 @@ impl<'a> Context<'a> {
     pub fn with_enum_names(mut self, names: crate::llvm::refresh::EnumNames) -> Self {
         self.enum_names = names;
         self
+    }
+
+    /// On a reload, the variables of the live generation.
+    pub fn with_previous_variables(
+        mut self,
+        variables: Vec<crate::lower::reload_variables::VariableSlot>,
+    ) -> Self {
+        self.previous_variables = variables;
+        self
+    }
+
+    /// What the type of the variable `id` of the program adds to its path, in reloadable
+    /// code (`lower/reload_variables.rs`).
+    pub(crate) fn variable_suffix(
+        &self,
+        id: dartforge_elements::model::VariableId,
+    ) -> Option<&str> {
+        if !self.reloadable {
+            return None;
+        }
+        (self.variable_suffixes)
+            .get_or_init(|| crate::lower::reload_variables::suffixes(self))
+            .get(&id)
+            .map(String::as_str)
     }
 
     /// The program has an enum of class id `id`.

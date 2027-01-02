@@ -3242,6 +3242,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             );
             return val;
         }
+        // The value may be in the slot of another type by now: the setter knows.
+        let asked = super::reload_variables::asks(self.ctx, vid, &self.func.symbol)
+            .then(|| self.ask_setter(vid, &val));
         let var = &self.ctx.program.variables[vid.0 as usize];
         if var.late && var.final_ {
             let flag = format!("{}$ok", super::global_value_symbol(self.ctx, vid));
@@ -3287,7 +3290,47 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             },
             Type::Void,
         );
+        if let Some(end) = asked {
+            self.terminate(Terminator::Branch(end));
+            self.set_block(end);
+        }
         val
+    }
+
+    /// Calls the setter of the variable `vid` when its slot has no value, and goes on in the
+    /// other case. Returns the block where both meet.
+    fn ask_setter(&mut self, vid: VariableId, val: &Operand) -> BlockId {
+        let flag = self.emit(
+            Instruction::LoadGlobal {
+                symbol: format!("{}$ok", super::global_value_symbol(self.ctx, vid)),
+                ty: Type::I8,
+            },
+            Type::I8,
+        );
+        let ready = self.emit(
+            Instruction::ICmp(ICmpOp::Eq, flag, Operand::Constant(Constant::Int(1))),
+            Type::I1,
+        );
+        let (own, ask, end) = (self.new_block(), self.new_block(), self.new_block());
+        self.terminate(Terminator::CondBranch {
+            cond: ready,
+            then_block: own,
+            else_block: ask,
+        });
+        self.set_block(ask);
+        self.emit_call_with_check(
+            Instruction::CallStatic {
+                symbol: format!("{}$set", super::global_symbol(self.ctx, vid)),
+                args: vec![val.clone()],
+                ret_ty: Type::Void,
+            },
+            Type::Void,
+        );
+        if !self.is_terminated() {
+            self.terminate(Terminator::Branch(end));
+        }
+        self.set_block(own);
+        end
     }
 
     /// The constructor that the redirecting factory target `r`, written in

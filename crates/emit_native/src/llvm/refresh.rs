@@ -4,7 +4,8 @@
 //! the value of a constant that was already read. Its text may have changed in the
 //! edit: `@df.prepare_constants`, which the publication of a generation calls at the end,
 //! gives the runtime the slots that the live generation already had, each one with its
-//! new getter (`dartforge_refresh_constants`).
+//! new getter (`dartforge_refresh_constants`). Before them, the variables that changed
+//! their types move (`lower/reload_variables.rs`).
 
 use super::{LlvmEmitter, slot_hash};
 use crate::hir::{ConstantKind, ConstantSlot};
@@ -134,6 +135,13 @@ impl LlvmEmitter<'_> {
             return;
         }
         let mut rows = Vec::new();
+        if self.module.moves_variables {
+            rows.push(format!(
+                "{{ i64, i64, i64, ptr }} {{ i64 0, i64 0, i64 {}, ptr @{} }}",
+                dartforge_runtime::abi::CONSTANT_VARIABLES,
+                crate::lower::reload_variables::MOVE
+            ));
+        }
         let slots = &self.module.constant_slots;
         for s in slots {
             let slot = |name: &str| self.slot_index.get(&slot_hash(name));
