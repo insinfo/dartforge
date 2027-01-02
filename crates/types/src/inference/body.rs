@@ -106,6 +106,17 @@ pub(crate) enum ExecutableKind {
 /// promotion target the first case resolved.
 pub(crate) type SwitchScrutinee = (ast::ExprId, LocalId, Option<u32>, Option<LocalId>);
 
+/// A `?.` whose chain is still being inferred (`_NullAwareAccessContext`).
+#[derive(Debug, Clone)]
+pub(crate) struct NullAwareAccess {
+    /// What comes before the `?.`.
+    pub receiver: ast::ExprId,
+    /// The flow of the path that skips the rest of the chain.
+    pub shortcut: Flow,
+    /// The split to go back to where the two paths join.
+    pub around: u64,
+}
+
 /// Inference state of a body.
 pub(crate) struct Body {
     pub unit: UnitId,
@@ -226,8 +237,8 @@ pub(crate) struct Body {
     /// The synthetic local of `this` (the `thisPromotionKey`), which keeps the
     /// promotions that `this` never uses (only why-not-promoted sees them).
     pub local_this: Option<LocalId>,
-    /// Flows from before each `?.` of the chains in progress.
-    pub chains: Vec<super::flow::Flow>,
+    /// Each `?.` of the chains in progress, from the outermost.
+    pub chains: Vec<NullAwareAccess>,
     /// Condition variables (§7.10): `(true_, false_)` of the value written to
     /// the variable, by the write's version, restored when it is read as a
     /// condition with that version. Every write stays: a write on a branch

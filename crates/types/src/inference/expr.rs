@@ -294,17 +294,14 @@ fn implicit_call(inf: &mut BodyInferrer<'_>, t: TypeId, ctx: TypeId) -> Option<(
 /// afterwards, the flow is the join of "was null" (the one from before the
 /// first `?.`) with having gone through the chain.
 fn close_chain(inf: &mut BodyInferrer<'_>, cx: &mut Body, mark: usize) {
-    if cx.chains.len() > mark {
-        // Each `?.` splits, and the first is the one whose paths are joined.
-        let around = cx.chains[mark].split;
-        let first = cx.chains.get(mark + 1).map_or(cx.flow.split, |f| f.split);
-        let mut before = cx.chains[mark].clone();
-        before.unsplit(first);
-        cx.chains.truncate(mark);
-        let mut after = cx.flow.clone();
-        after.unsplit(first);
-        cx.flow = inf.join(cx, &before, &after);
-        cx.flow.unsplit(around);
+    // `nullAwareAccess_end` of each `?.`, from the last one.
+    while cx.chains.len() > mark {
+        let Some(access) = cx.chains.pop() else {
+            break;
+        };
+        let after = cx.flow.clone();
+        cx.flow = inf.join(cx, &access.shortcut, &after);
+        cx.flow.unsplit(access.around);
     }
 }
 
@@ -1758,6 +1755,15 @@ fn nullable_this_code(
     }
 }
 
+/// The access `target.p`, or `target?.p` with `null_aware`, reads a property of the
+/// object that `target` denotes, so that the promotions of the property apply.
+/// Through a `?.` only from Dart 3.9 on, and only while its chain goes on
+/// (`c?._f!` promotes `c._f`, and `c?._f != null` nothing): `_nullAwareAccess_rightBegin`
+/// (3.14.5 `flow_analysis.dart:9200-9257`) gives no reference in older libraries.
+fn keeps_reference(inf: &BodyInferrer<'_>, cx: &Body, target: ExprId, null_aware: bool) -> bool {
+    !null_aware || (inf.sound_flow() && cx.chains.iter().any(|access| access.receiver == target))
+}
+
 /// The promotion target that `e` denotes, without parentheses: the local
 /// variable, the property (`_PropertyReference`: the stable synthetic of a
 /// promotable one, or the generation of this read of a non-promotable one)
@@ -1780,10 +1786,8 @@ pub(crate) fn promotion_target(
             None => property_target(inf, cx, e, Base::This),
         },
         ExprKind::Property {
-            target,
-            null_aware: false,
-            ..
-        } => {
+            target, null_aware, ..
+        } if keeps_reference(inf, cx, *target, *null_aware) => {
             let t = *target;
             let base = property_base(inf, cx, t)?;
             let before = force_cascade_version(inf, cx, t);
@@ -1831,10 +1835,8 @@ fn property_base(inf: &mut BodyInferrer<'_>, cx: &mut Body, t: ExprId) -> Option
             None => stable_property(inf, cx, t, Base::This).map(Base::Local),
         },
         ExprKind::Property {
-            target,
-            null_aware: false,
-            ..
-        } => {
+            target, null_aware, ..
+        } if keeps_reference(inf, cx, *target, *null_aware) => {
             let t2 = *target;
             let b = property_base(inf, cx, t2)?;
             let before = force_cascade_version(inf, cx, t2);
@@ -2071,14 +2073,15 @@ pub(crate) fn property_read_type(
     t: TypeId,
 ) -> TypeId {
     let ExprKind::Property {
-        target,
-        null_aware: false,
-        ..
+        target, null_aware, ..
     } = &inf.program.unit(cx.unit).ast.expr(e).kind
     else {
         return t;
     };
-    let tgt = *target;
+    let (tgt, null_aware) = (*target, *null_aware);
+    if !keeps_reference(inf, cx, tgt, null_aware) {
+        return t;
+    }
     match property_base(inf, cx, tgt) {
         Some(base) => field_read(inf, cx, e, base, t),
         None => t,
@@ -3198,6 +3201,9 @@ pub(crate) fn infer_at(
                     );
                 }
             }
+            if inf.disjoint_by_null(v, t) {
+                cx.flow.set_unreachable();
+            }
             if let Some(id) = promotion_target(inf, cx, *value) {
                 let decl = cx.local(id).ty;
                 let mut f = std::mem::replace(&mut cx.flow, Flow::reachable());
@@ -3294,7 +3300,11 @@ pub(crate) fn infer_at(
             cx.flow.splits += 1;
             let skipped = null_aware.then(|| {
                 cx.flow.split();
-                cx.flow.clone()
+                if inf.never_null(t) {
+                    cx.flow.unreachable()
+                } else {
+                    cx.flow.clone()
+                }
             });
             if *null_aware {
                 // The sections see the target itself as not null too
@@ -4068,8 +4078,8 @@ pub(crate) fn the_receiver(
         unnecessary_null_operator(inf, cx, r, t);
         // Promotes the receiver inside the chain; `close_chain` undoes it at
         // the end.
-        cx.chains.push(cx.flow.clone());
-        cx.flow.split();
+        let around = cx.flow.split();
+        let mut shortcut = cx.flow.clone();
         if let Some(id) = promotion_target(inf, cx, r) {
             let mut f = std::mem::replace(&mut cx.flow, Flow::reachable());
             mark_non_null(inf, cx, &mut f, id);
@@ -4077,7 +4087,14 @@ pub(crate) fn the_receiver(
         }
         if inf.is_null_type(t) {
             cx.flow.set_unreachable();
+        } else if inf.never_null(t) {
+            shortcut.set_unreachable();
         }
+        cx.chains.push(super::body::NullAwareAccess {
+            receiver: r,
+            shortcut,
+            around,
+        });
         // `promoteToNonNull` of the target (a type parameter with a nullable
         // bound becomes `T & NonNull(bnd)`, also from `T?`:
         // `nn?.toRadixString(16)` with `NN extends int?`).
@@ -4236,10 +4253,10 @@ fn property(
         );
         return (inf.core.dynamic_, short_circuit);
     }
-    let base = if null_aware {
-        None
-    } else {
+    let base = if keeps_reference(inf, cx, target, null_aware) {
         property_base(inf, cx, target)
+    } else {
+        None
     };
     // `void`: the value cannot be used (analyzer: `use_of_void_result`, at the name).
     // Not for an `E(x)` target: the member comes from the extension, and the
@@ -5874,11 +5891,22 @@ fn binary(
                 }
                 mark_non_null(inf, cx, &mut before, id);
             }
-            // The path that skips the right side does not exist for a `null`.
+            // The path that skips the right side does not exist for a `null`, and
+            // the right side only runs for one.
             if inf.is_null_type(t1) {
                 before.set_unreachable();
             }
+            let dead = inf.never_null(t1);
+            if dead {
+                cx.flow.set_unreachable();
+                let end = inf.span_expr(cx.unit, right).end;
+                super::statements::enter_flow(cx, end);
+                dead_in_right_operand(inf, cx, left, right);
+            }
             let t2 = infer_without_implicit_call(inf, cx, right, j);
+            if dead {
+                super::statements::exit_flow(cx);
+            }
             let after = cx.flow.clone();
             cx.flow = inf.join(cx, &before, &after);
             cx.flow.unsplit(around);
@@ -7237,6 +7265,9 @@ fn assignment(
                 // does not promote `element`).
                 let around = cx.flow.split();
                 let before = cx.flow.clone();
+                if inf.never_null(read) {
+                    cx.flow.set_unreachable();
+                }
                 // An index without a resolved `[]` (`Never` receiver) has an invalid
                 // `readType` (3.6.2 `resolver.dart:1665-1672`): `isStrictlyNonNullable`
                 // does not apply.
@@ -8675,15 +8706,17 @@ fn equality_flows(
         after
     };
     // `_equalityCheck` (3.6.2 `flow_analysis.dart:5658-5689`) classifies the
-    // type of each operand's expression info: a property or `this` reference
-    // has the unpromoted type, any other operand its static type.
-    let info_type = |cx: &Body, target: Option<LocalId>, t: TypeId| match target {
-        Some(id) if reference_has_unpromoted_type(cx, id) => cx.local(id).ty,
-        _ => t,
-    };
+    // type of each operand's expression info, which for some references is the
+    // unpromoted type ([`reference_has_unpromoted_type`]), and for any other
+    // operand its static type.
+    let info_type =
+        |inf: &BodyInferrer<'_>, cx: &Body, target: Option<LocalId>, t: TypeId| match target {
+            Some(id) if reference_has_unpromoted_type(inf, cx, id) => cx.local(id).ty,
+            _ => t,
+        };
     let (lt, rt) = (
-        info_type(cx, left_target, tl),
-        info_type(cx, right_target, tr),
+        info_type(inf, cx, left_target, tl),
+        info_type(inf, cx, right_target, tr),
     );
     let classify = |inf: &mut BodyInferrer<'_>, t: TypeId| {
         if inf.sub(t, inf.core.object) {
@@ -8700,8 +8733,8 @@ fn equality_flows(
         // Both `Null`: certainly equal (`_GuaranteedEqual`), the expression is a
         // boolean literal.
         (Some(false), Some(false)) => different = different.unreachable(),
-        // `Null` against a non-nullable type: no information (in weak mode
-        // they could be equal).
+        // `Null` against a non-nullable type: no information before Dart 3.9 (in
+        // weak mode they could be equal), and nothing to promote after it.
         (Some(false), Some(true)) | (Some(true), Some(false)) => {}
         _ => {
             let tgt = if left_null {
@@ -8716,43 +8749,46 @@ fn equality_flows(
             }
         }
     }
-    // Sound flow (3.9, `sound-flow-analysis`): comparing an expression of a
-    // non-nullable type with `null` has a known result: the "equal" branch
-    // is unreachable (`flow-analysis.md`, `equalityOp`:
-    // `equivalentToNull(T1)` and `T2` non-nullable, or the reverse). Before
-    // 3.9 both branches stay reachable (mixed mode).
-    let sound = inf
-        .program
-        .library(cx.lib)
-        .features
-        .has(dartforge_frontend::Feature::SoundFlowAnalysis);
-    if sound {
-        let null = |inf: &BodyInferrer<'_>, t: TypeId| matches!(inf.table.get(t), Type::Null);
-        if (null(inf, tr) && inf.is_non_nullable(tl)) || (null(inf, tl) && inf.is_non_nullable(tr))
-        {
-            the_equal = the_equal.unreachable();
-        }
+    // From Dart 3.9 on a value without `null` is never equal to `null`: the
+    // "equal" branch is unreachable (`flow-analysis.md`, `equalityOp`).
+    if inf.disjoint_by_null(tl, tr) {
+        the_equal.set_unreachable();
     }
     (the_equal, different)
 }
 
-/// The reference of `id` has its unpromoted type as `_type`: a property
-/// (`propertyGet` makes the reference with `unpromotedType`) or `this`; a
-/// variable's reference has its promoted type (`_variableReference`).
-pub(crate) fn reference_has_unpromoted_type(cx: &Body, id: LocalId) -> bool {
-    cx.local_this == Some(id) || cx.is_property(id)
+/// The reference of `id` has its unpromoted type as `_type`: `this` and, before
+/// Dart 3.7, a property (3.6.2 `flow_analysis.dart` `propertyGet` makes the
+/// reference with `unpromotedType`; since dart-lang/sdk#56893, with the promoted
+/// one, whatever the language version of the library). A variable's reference has
+/// its promoted type (`_variableReference`).
+pub(crate) fn reference_has_unpromoted_type(
+    inf: &BodyInferrer<'_>,
+    cx: &Body,
+    id: LocalId,
+) -> bool {
+    if cx.local_this == Some(id) {
+        return true;
+    }
+    let since_3_7 = dartforge_frontend::LanguageVersion::new(3, 7);
+    !inf.program.platform_since(since_3_7)
+        && inf.program.library(cx.lib).features.version() < since_3_7
+        && cx.is_property(id)
 }
 
 /// `tryMarkNonNullable` (3.6.2 `flow_analysis.dart:2476-2498`) of the
 /// reference `id` in `flow`: the null check of `x == null`, `x!`, `x?.`, `x ??`
-/// and `x ??=`. A property or `this` appends **NonNull** of its unpromoted
-/// type to the chain, even below a promotion it does not refine
-/// (`c._f is int` then `c._f != null` reads `c._f` as `Object`); a variable
-/// promotes its current type.
+/// and `x ??=`. A reference with its unpromoted type
+/// ([`reference_has_unpromoted_type`]) appends **NonNull** of it to the chain, even
+/// below a promotion it does not refine (`c._f is int` then `c._f != null` reads
+/// `c._f` as `Object`); any other promotes its current type.
 pub(crate) fn mark_non_null(inf: &mut BodyInferrer<'_>, cx: &Body, flow: &mut Flow, id: LocalId) {
     let decl = cx.local(id).ty;
-    if reference_has_unpromoted_type(cx, id) {
+    if reference_has_unpromoted_type(inf, cx, id) {
         inf.mark_non_nullable(flow, id, decl);
+    } else if cx.is_property(id) {
+        let current = flow.current_type(id, decl);
+        inf.mark_non_nullable(flow, id, current);
     } else {
         inf.promote_non_null(flow, id, decl);
     }
@@ -8858,8 +8894,10 @@ fn type_test(
     // `x is Never` does not promote `x` (the "yes" branch keeps the previous
     // type), nor `x is T` with another bottom type (`T extends Never`):
     // `isExpression_end` makes it a boolean literal (`isNever` is `isBottom`).
-    let bottom = inf.is_bottom(t);
-    let tgt = promotion_target(inf, cx, value).filter(|_| !bottom);
+    // The same for a test that fails because one type is `Null` and the other has
+    // no `null` (3.14.5 `flow_analysis.dart:7184-7214`).
+    let fails = inf.is_bottom(t) || inf.disjoint_by_null(v, t);
+    let tgt = promotion_target(inf, cx, value).filter(|_| !fails);
     let after = cx.flow.clone();
     let (mut yes, mut not_) = (after.clone(), after.clone());
     if let Some(id) = tgt {
@@ -8870,13 +8908,14 @@ fn type_test(
         // `Never` does not promote (it would mark the branch as unreachable, and
         // mixed-mode unsoundness may reach it), nor a factor equal to the
         // previous type; the tested type is recorded anyway.
-        let promotes = !matches!(inf.table.get(factored), Type::Never) && factored != v;
-        inf.promote_factored(&mut not_, id, promotes.then_some(factored), t);
+        inf.promote_factored(&mut not_, id, v, factored, t);
+    } else if !fails && inf.sound_flow() && inf.sub(v, t) {
+        not_.set_unreachable();
     }
     // `e is Never` is never true: the "yes" branch is unreachable (without
     // promoting the target).
-    if bottom {
-        yes = yes.unreachable();
+    if fails {
+        yes.set_unreachable();
     }
     if the_negated {
         (not_, yes)

@@ -183,8 +183,8 @@ fn classify(inf: &mut BodyInferrer<'_>, t: TypeId) -> Class {
 /// began. What a previous case established does not change it: after `null =>`,
 /// a variable declared `Object?` reads as `Object` and is still promoted to an
 /// extension type that is no subtype of `Object`.
-fn scrutinee_type(cx: &Body, r: &MatchedRef, id: LocalId) -> TypeId {
-    if expr::reference_has_unpromoted_type(cx, id) {
+fn scrutinee_type(inf: &BodyInferrer<'_>, cx: &Body, r: &MatchedRef, id: LocalId) -> TypeId {
+    if expr::reference_has_unpromoted_type(inf, cx, id) {
         cx.local(id).ty
     } else {
         r.ty
@@ -192,7 +192,7 @@ fn scrutinee_type(cx: &Body, r: &MatchedRef, id: LocalId) -> TypeId {
 }
 
 /// The true branch of `tryPromoteForTypeCheck` of a reference of type `s`.
-/// Promoting never makes the flow unreachable, not even to `Never`.
+/// Promoting to a type never makes the flow unreachable, not even to `Never`.
 fn promote_yes(inf: &mut BodyInferrer<'_>, f: &mut Flow, id: LocalId, s: TypeId, k: TypeId) {
     let reachable = (f.reachable, f.dead_at);
     inf.promote_from(f, id, s, k);
@@ -201,11 +201,10 @@ fn promote_yes(inf: &mut BodyInferrer<'_>, f: &mut Flow, id: LocalId, s: TypeId,
 
 /// The false branch: promotes to `factor(current, K)`, except when the factor
 /// is `Never` or the current type itself (then only the type of interest
-/// stays).
+/// stays). From Dart 3.9 on a factor of `Never` makes the branch unreachable.
 fn promote_not(inf: &mut BodyInferrer<'_>, f: &mut Flow, id: LocalId, s: TypeId, k: TypeId) {
     let factored = expr::factor(inf, s, k);
-    let promotes = factored != s && !matches!(inf.table.get(factored), Type::Never);
-    inf.promote_factored(f, id, promotes.then_some(factored), k);
+    inf.promote_factored(f, id, s, factored, k);
 }
 
 /// `promoteForPattern` (`:5191-5258`): returns whether `K` covers the
@@ -226,6 +225,8 @@ fn promote_for_pattern(
     }
     let Some(r) = top(cx) else { return true };
     let t = matched(cx, &r);
+    // `Null` against a type without `null`, in either order: no value matches.
+    let cannot_match = inf.disjoint_by_null(t, k);
     // A non-nullable matched type: the known one becomes its non-nullable
     // (`:5201-5207`), and `case int? x?` promotes to `int`.
     let k = if classify(inf, t) == Class::NonNull {
@@ -242,19 +243,22 @@ fn promote_for_pattern(
     promote_yes(inf, &mut yes, r.key, t, k);
     promote_not(inf, &mut not_, r.key, t, k);
     if let Some(id) = valid_target(cx, &r) {
-        let s = scrutinee_type(cx, &r, id);
+        let s = scrutinee_type(inf, cx, &r, id);
         promote_yes(inf, &mut yes, id, s, k);
         promote_not(inf, &mut not_, id, s, k);
     }
+    let matched_flow = can.then(|| yes.clone());
     cx.flow = yes;
+    if cannot_match {
+        cx.flow.set_unreachable();
+    }
     // A wrong type fails the match; a match that may fail anyway (a list
     // pattern's length) also fails with the right type: both states reach
     // "did not match" (`[]` against `List<Object?>?` leaves the list there).
     if failure && !covers {
         join_not_matched(inf, cx, &not_);
     }
-    if can {
-        let matched = cx.flow.clone();
+    if let Some(matched) = matched_flow {
         join_not_matched(inf, cx, &matched);
     }
     covers
@@ -272,7 +276,7 @@ fn check_null(inf: &mut BodyInferrer<'_>, cx: &mut Body) -> Option<Flow> {
     let mut yes = cx.flow.clone();
     inf.mark_non_nullable(&mut yes, r.key, t);
     if let Some(id) = valid_target(cx, &r) {
-        let s = scrutinee_type(cx, &r, id);
+        let s = scrutinee_type(inf, cx, &r, id);
         inf.mark_non_nullable(&mut yes, id, s);
     }
     if cls == Class::Null {
@@ -309,8 +313,14 @@ fn equality(
     } else if (ct == Class::Null && co == Class::NonNull)
         || (co == Class::Null && ct == Class::NonNull)
     {
-        // No information (in weak mode they could be equal).
-        join_not_matched(inf, cx, &current);
+        // Certainly different from Dart 3.9 on: `!=` always matches, `==` never.
+        // Before, no information (in weak mode they could be equal).
+        if !inf.sound_flow() {
+            join_not_matched(inf, cx, &current);
+        } else if !different {
+            join_not_matched(inf, cx, &current);
+            cx.flow.set_unreachable();
+        }
     } else if null_literal {
         // Comparing with `null` is a null check of the matched value.
         let non_null = check_null(inf, cx).unwrap_or_else(|| current.clone());
@@ -938,13 +948,7 @@ pub(crate) fn type_check(
                     // `nullCheckOrAssertPattern_begin` (3.6.2): a `?` may still not
                     // match a non-nullable value (mixed mode); only sound flow
                     // analysis (3.9) skips that join.
-                    if !assertion
-                        && !inf
-                            .program
-                            .library(cx.lib)
-                            .features
-                            .has(dartforge_frontend::Feature::SoundFlowAnalysis)
-                    {
+                    if !assertion && !inf.sound_flow() {
                         let current = cx.flow.clone();
                         join_not_matched(inf, cx, &current);
                     }

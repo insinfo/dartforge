@@ -959,7 +959,7 @@ fn visit(
             // `nullAwareMapEntry_valueBegin`/`_end` of the flow analysis: the
             // value only runs with a key that is not null, which promotes it;
             // the path around the value does not exist when the key's type is
-            // not nullable.
+            // not nullable, nor, from Dart 3.9 on, the value's when it is `Null`.
             let split = cx.flow.split;
             let around = null_aware_key.then(|| {
                 cx.flow.split();
@@ -967,9 +967,14 @@ fn visit(
                 if inf.is_non_nullable(tk) {
                     around = around.unreachable();
                 }
+                let reachable = (cx.flow.reachable, cx.flow.dead_at);
                 let mut flow = std::mem::replace(&mut cx.flow, Flow::reachable());
                 if let Some(id) = super::expr::promotion_target(inf, cx, *key) {
                     super::expr::mark_non_null(inf, cx, &mut flow, id);
+                }
+                (flow.reachable, flow.dead_at) = reachable;
+                if inf.sound_flow() && inf.is_null_type(tk) {
+                    flow.set_unreachable();
                 }
                 cx.flow = flow;
                 around

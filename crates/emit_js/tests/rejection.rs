@@ -334,6 +334,74 @@ fn prefixed_enum_constants_in_constructor_initializers() {
     }
 }
 
+/// The lines of `rejection/sound_flow.dart` that the CFE of 3.14.5 refuses in the
+/// language version `version`.
+fn refused_with_sound_flow(text: &str, version: &str) -> Vec<usize> {
+    (text.lines().enumerate())
+        .filter(|(_, line)| {
+            line.rsplit_once(" // ")
+                .is_some_and(|(_, versions)| versions.split(' ').any(|v| v == version))
+        })
+        .map(|(i, _)| i + 1)
+        .collect()
+}
+
+/// From the language version 3.9 on a test that the types decide has one way out.
+/// Each line of the program is a function, and has the versions that refuse it.
+#[test]
+fn sound_flow_analysis_follows_the_language_version() {
+    with_a_large_stack(|| {
+        let text = include_str!("rejection/sound_flow.dart");
+        let dir = tempfile::tempdir().unwrap();
+        for (version, cases) in [("3.9", 59), ("3.8", 182)] {
+            let main = dir.path().join(format!("main_{}.dart", &version[2..]));
+            let marker = format!("// @dart={version}\n");
+            std::fs::write(&main, text.replacen("// @dart=3.9\n", &marker, 1)).unwrap();
+            let refused = refused_with_sound_flow(text, version);
+            assert_eq!(refused.len(), cases);
+            let found = errors(&[main], &default_sdk(), true);
+            let mut lines: Vec<usize> = found.iter().map(|e| e.line).collect();
+            lines.sort_unstable();
+            lines.dedup();
+            let source = |lines: &[usize], of: &[usize]| -> Vec<String> {
+                (lines.iter().filter(|l| !of.contains(l)))
+                    .map(|&l| format!("{l}: {}", text.lines().nth(l - 1).unwrap_or_default()))
+                    .collect()
+            };
+            assert!(
+                lines == refused,
+                "{version}\nrefused only here: {:#?}\naccepted only here: {:#?}",
+                source(&lines, &refused),
+                source(&refused, &lines)
+            );
+        }
+    });
+}
+
+/// Before Dart 3.7 a null check of a property starts from its declared type, and
+/// drops what an `is` had promoted it to (dart-lang/sdk#56893). The verdicts are
+/// those of the CFE 3.6.2.
+#[test]
+fn a_null_check_of_a_promoted_property_follows_the_version() {
+    const PROGRAM: &str = "class C { final Object? _o; C(this._o); }\n\
+        int a(C c) { if (c._o is Null) { if (c._o == null) return 1; } else { return 2; } }\n\
+        int b(C c) { if (c._o is int) { c._o.isEven; if (c._o != null) return c._o.abs(); } return 1; }\n\
+        int d(C c) { if (c._o is int) { c._o!; return c._o.abs(); } return 1; }\n\
+        int e(C c) { if (c._o is int?) { c._o!; return c._o.abs(); } return 1; }\n\
+        int f(C c) { if (c._o is int?) { c._o ?? (throw 1); return c._o.abs(); } return 1; }\n\
+        void main() {}\n";
+    let dir = tempfile::tempdir().unwrap();
+    for (version, refused) in [("3.6", vec![3, 4, 5, 6, 7]), ("3.7", vec![])] {
+        let main = dir.path().join(format!("main_{}.dart", &version[2..]));
+        std::fs::write(&main, format!("// @dart={version}\n{PROGRAM}")).unwrap();
+        let found = errors(&[main], &default_sdk(), true);
+        let mut lines: Vec<usize> = found.iter().map(|e| e.line).collect();
+        lines.sort_unstable();
+        lines.dedup();
+        assert_eq!(lines, refused, "{version}");
+    }
+}
+
 /// A part has the import prefixes of its library, the deferred ones too (the
 /// lines are those of the CFE and of `dart analyze` 3.6.2).
 #[test]

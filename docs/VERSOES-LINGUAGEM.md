@@ -57,7 +57,7 @@ conjunto de bits. Medido em §7.
 | 3.7 | inferência usando bounds (`inference-using-bounds`) | inferência | `types/constraints.rs`, inferência de argumentos de tipo do `emit_js` | argumentos de tipo reificados diferentes |
 | 3.7 | #56893: campo promovido a `Null` conta na alcançabilidade | fluxo | `types/flow.rs` | nada (só aceita/recusa programas) |
 | 3.8 | elementos null-aware `?e`, `?k: ?v` (`null-aware-elements`) | sintaxe + tipos | parser (gating), `types`, `emit_js`, `emit_native` (entrada de mapa null-aware recusada) | `CollectionElement::NullAwareExpression` / `MapEntry{null_aware_*}` |
-| 3.9 | fluxo sólido (`sound-flow-analysis`) | fluxo | `types/flow.rs` | nada |
+| 3.9 | fluxo sólido (`sound-flow-analysis`): as dez regras de `INFERENCIA-ESPECIFICACAO.md` §7.18 | fluxo | `types/inference/flow.rs`, `expr.rs`, `patterns/matching.rs`, `collections.rs` | nada novo: um campo lido por `?.` já chega com o tipo promovido, como por `.` |
 | 3.9 | getter/setter com tipos diferentes deixa de ser erro (`getter-setter-error`) | diagnóstico | `types` | nada |
 | 3.10 | atalhos de ponto (`dot-shorthands`) | sintaxe + inferência | parser (`ExprKind::DotShorthand`), `types` (resolução), `emit_js`, `mundo`, `emit_native` | um caso por consumidor: "`.id` é `D.id`", `D` gravado em `Resolved` |
 | 3.10 | tipo de retorno de gerador sem `Null` espúrio | inferência | `types/src/inferencia` | tipo reificado |
@@ -299,8 +299,9 @@ corrigido lá e vale este.
   versão da biblioteca da chamada.
 * **Fluxo sólido (3.9)** e #56893/#62889: `e == null` / `e != null` com `e`
   de tipo não anulável (ou o inverso) tem resultado conhecido — o ramo
-  "igual" é inalcançável (`condicao_binaria` em `types/inferencia/expr.rs`,
-  só com `sound-flow-analysis`). Isso muda a atribuição definitiva, e a
+  "igual" é inalcançável. O mesmo vale para `is`, `as`, `??`, `?.`, os padrões
+  e a chave `?k` de um mapa (`BodyInferrer::disjoint_by_null` e `never_null`,
+  em `types/inference/flow.rs`, só com `sound-flow-analysis`). Isso muda a atribuição definitiva, e a
   leitura de local não anulável (ou `final`) que não está definitivamente
   atribuído passou a **recusar** o programa, como no CFE
   (`codes::e_erro_de_compilacao`, consultado por `compile-js`,

@@ -344,7 +344,8 @@ impl<'a> BodyInferrer<'a> {
     /// `catch`es, `before_try` the one before the statement, and
     /// `before_finally`/`after_finally` those around the `finally` block. A
     /// variable the `finally` does not write keeps the `try`'s promotions with
-    /// the `finally`'s rebased onto them; one it writes takes the `finally`'s.
+    /// the `finally`'s rebased onto them (before Dart 3.9, the other way around,
+    /// dart-lang/language#4382); one it writes takes the `finally`'s.
     /// Only a `finally` with no effect at all, not even a split, is skipped:
     /// after any other one a variable that the `try` writes is not definitely
     /// unassigned.
@@ -388,7 +389,12 @@ impl<'a> BodyInferrer<'a> {
                 if v1.version != v3.version {
                     reapply.push((id, v1.version, v3.version));
                 }
-                (self.rebase_promotions(&v1.chain, &v3.chain), v1.version)
+                let chain = if self.sound_flow() {
+                    self.rebase_promotions(&v3.chain, &v1.chain)
+                } else {
+                    self.rebase_promotions(&v1.chain, &v3.chain)
+                };
+                (chain, v1.version)
             } else {
                 (v3.chain.clone(), v3.version)
             };
@@ -490,7 +496,7 @@ impl<'a> BodyInferrer<'a> {
             return this.to_vec();
         };
         for (i, &t) in this.iter().enumerate() {
-            if !same_type(t, other, self.table) && self.sub(t, other) {
+            if self.sub(t, other) && self.valid_step(other, t) {
                 let mut r = base.to_vec();
                 r.extend_from_slice(&this[i..]);
                 return r;
@@ -516,13 +522,10 @@ impl<'a> BodyInferrer<'a> {
             return;
         }
         // `tryPromoteForTypeCheck` (3.6.2 `flow_analysis.dart:2534-2542`):
-        // `tryPromoteToType` gives `T` when `T <: S`, and only does not promote
-        // when the result is the previous type itself. Mutual and different
-        // subtypes (`dynamic Function()` and `void Function()`) promote.
+        // `tryPromoteToType` gives `T` when `T <: S`, and [`Self::valid_step`]
+        // tells whether the result promotes. Before Dart 3.9 mutual and different
+        // subtypes (`dynamic Function()` and `void Function()`) do.
         // A test that does not promote records no type of interest.
-        if same_type(t, s, self.table) {
-            return;
-        }
         let t1 = if self.sub(t, s) {
             Some(t)
         } else {
@@ -563,7 +566,9 @@ impl<'a> BodyInferrer<'a> {
                 _ => None,
             }
         };
-        let Some(t1) = t1 else { return };
+        let Some(t1) = t1.filter(|&t1| self.valid_step(s, t1)) else {
+            return;
+        };
         if let Some(Some(mm)) = flow.vars.get_mut(id.0 as usize) {
             if !contains_type(&mm.tested, t, self.table) {
                 mm.tested.push(t);
@@ -584,20 +589,26 @@ impl<'a> BodyInferrer<'a> {
         &mut self,
         flow: &mut Flow,
         id: LocalId,
-        factored: Option<TypeId>,
+        previous: TypeId,
+        factored: TypeId,
         the_tested: TypeId,
     ) {
         let Some(m) = flow.model(id) else { return };
         if m.captured {
             return;
         }
+        let nothing_left = self.is_bottom(factored);
+        let promotes = !nothing_left && self.valid_step(previous, factored);
         if let Some(Some(mm)) = flow.vars.get_mut(id.0 as usize) {
             if !contains_type(&mm.tested, the_tested, self.table) {
                 mm.tested.push(the_tested);
             }
-            if let Some(t) = factored {
-                mm.chain.push(t);
+            if promotes {
+                mm.chain.push(factored);
             }
+        }
+        if nothing_left && self.sound_flow() {
+            flow.set_unreachable();
         }
     }
 
@@ -619,7 +630,7 @@ impl<'a> BodyInferrer<'a> {
     /// tested type and does not change reachability (`_finishTypeTest`).
     pub(crate) fn mark_non_nullable(&mut self, flow: &mut Flow, id: LocalId, previous: TypeId) {
         let nn = self.non_null_promotion(previous);
-        if nn == previous {
+        if !self.valid_step(previous, nn) {
             return;
         }
         let Some(Some(m)) = flow.vars.get_mut(id.0 as usize) else {
@@ -628,6 +639,40 @@ impl<'a> BodyInferrer<'a> {
         if !m.captured && m.chain.last() != Some(&nn) {
             m.chain.push(nn);
         }
+    }
+
+    /// `soundFlowAnalysisEnabled`: from Dart 3.9 on, the language of the library
+    /// trusts null safety, and a test that the types decide has one way out.
+    pub(crate) fn sound_flow(&self) -> bool {
+        self.current_unit.is_some_and(|unit| {
+            let library = self.program.unit(unit).library;
+            let features = &self.program.library(library).features;
+            features.has(dartforge_frontend::Feature::SoundFlowAnalysis)
+        })
+    }
+
+    /// `isValidPromotionStep` (3.14.5 `flow_analysis.dart:7229-7247`) from
+    /// `previous` to its subtype `new`. With sound flow analysis a type that
+    /// is also a supertype of the previous one (`List<dynamic>` of
+    /// `List<Object?>`) does not promote.
+    fn valid_step(&mut self, previous: TypeId, new: TypeId) -> bool {
+        if same_type(previous, new, self.table) {
+            return false;
+        }
+        !self.sound_flow() || !self.sub(previous, new)
+    }
+
+    /// `_isTypeCheckGuaranteedToFailWithSoundNullSafety`, also of `==`: one of
+    /// the types is `Null` and the other has no `null`.
+    pub(crate) fn disjoint_by_null(&mut self, a: TypeId, b: TypeId) -> bool {
+        self.sound_flow()
+            && ((self.is_null_type(a) && self.is_non_nullable(b))
+                || (self.is_null_type(b) && self.is_non_nullable(a)))
+    }
+
+    /// `_isGuaranteedNonNullWithSoundNullSafety`.
+    pub(crate) fn never_null(&mut self, t: TypeId) -> bool {
+        self.sound_flow() && self.is_non_nullable(t)
     }
 
     /// `_isNullType`: a value of type `t` is certainly `null`.
@@ -814,7 +859,7 @@ impl<'a> BodyInferrer<'a> {
                         let nt = self.non_null_promotion(t);
                         interesting.push(nt);
                     }
-                    interesting.retain(|&t| !same_type(t, provisional, self.table));
+                    interesting.retain(|&t| self.valid_step(provisional, t));
                     interesting.dedup();
                     if contains_type(&interesting, written, self.table) {
                         chain.push(written);
@@ -845,12 +890,12 @@ impl<'a> BodyInferrer<'a> {
             }
             // `PromotionModel.write`: with no change in the chain of an already
             // assigned variable, the new model does not carry history; otherwise it
-            // carries the demotion's. The tested types are dropped when the
-            // promotion goes away entirely.
+            // carries the demotion's. Before Dart 3.9 the tested types are dropped
+            // when the promotion goes away entirely (dart-lang/language#4380).
             if chain == chain_before && assigned_before {
                 m.history = None;
             } else {
-                if chain.is_empty() && !chain_before.is_empty() {
+                if chain.is_empty() && !chain_before.is_empty() && !self.sound_flow() {
                     m.tested.clear();
                 }
                 m.history = history;

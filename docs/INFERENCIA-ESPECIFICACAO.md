@@ -1452,6 +1452,12 @@ Ex. (3.9+): `String y; if (i != null) y = 'a'; y` (`int i`) é válido; em 3.6
 é erro "y precisa ser atribuída" (`sdk:tools/experimental_features.yaml:
 258-264`).
 
+No DartForge as dez valem conforme a versão da linguagem da biblioteca
+(`BodyInferrer::sound_flow`, `inference/flow.rs`), no `analyze` e nos
+compiladores. A 11ª diferença não depende da linguagem: desde o SDK 3.7
+(#56893) a checagem de `null` de uma propriedade parte do tipo promovido, e não
+do declarado (`reference_has_unpromoted_type`, `inference/expr.rs`).
+
 ## 8. Membros: busca, extensões, `call`, tear-offs, operadores, cascatas
 
 Implementação: `an611:lib/src/dart/resolver/` (`type_property_resolver.dart`,
