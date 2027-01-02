@@ -321,7 +321,9 @@ pub struct World {
     /// [`Engine::deferred_entries`], in the order they were met.
     deferred_entries: Vec<(LibraryId, SymbolId, Element)>,
     preserve_constant_conditions: bool,
-    constant_asserts_disabled: bool,
+    /// What the evaluator of the constant conditions knew: [`check_consistency`]
+    /// folds the same ones.
+    constants: Option<constants::Settings>,
     elided_const_initializers: HashSet<(UnitId, dartforge_frontend::ast::ExprId)>,
     weak_calls: HashMap<(UnitId, dartforge_frontend::ast::ExprId), FunctionElementId>,
     classes: Vec<ClassLevel>,
@@ -1444,9 +1446,9 @@ pub fn check_consistency(e: WorldInput<'_>, r: &Roots, world: &World) -> Vec<Inc
     };
     let mut m = Engine::with_weak_references(e, weak);
     m.preserve_constant_conditions = world.preserve_constant_conditions;
-    if world.preserve_constant_conditions && !world.include_sdk {
-        m.constants = Some(Constants::new(e, world.constant_asserts_disabled).with_opaque_sdk());
-    }
+    // With the flags of the SDK and the parameters proved always `null`: the branches
+    // that the world did not walk are not walked here.
+    m.constants = (world.constants.as_ref()).map(|s| Constants::with_settings(e, s));
     if world.include_sdk {
         m.include_sdk = true;
         m.natives = native_classes(&e);
@@ -3566,10 +3568,7 @@ impl<'a> Engine<'a> {
         World {
             deferred_entries: self.deferred_entries.clone(),
             preserve_constant_conditions: self.preserve_constant_conditions,
-            constant_asserts_disabled: self
-                .constants
-                .as_ref()
-                .is_some_and(Constants::without_asserts),
+            constants: self.constants.as_ref().map(Constants::settings),
             elided_const_initializers: self.elided_const_initializers.clone(),
             weak_calls: self.weak_calls.clone(),
             classes: self.classes.clone(),
@@ -3672,10 +3671,7 @@ impl<'a> Engine<'a> {
         World {
             deferred_entries: self.deferred_entries.clone(),
             preserve_constant_conditions: self.preserve_constant_conditions,
-            constant_asserts_disabled: self
-                .constants
-                .as_ref()
-                .is_some_and(Constants::without_asserts),
+            constants: self.constants.as_ref().map(Constants::settings),
             elided_const_initializers: self.elided_const_initializers,
             weak_calls: self.weak_calls,
             classes: self.classes,
