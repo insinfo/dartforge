@@ -4099,7 +4099,12 @@ int hostIdentityHashCode(obj) {
   final hash = JS<int>('!', '(Math.random() * 0x3fffffff) | 0');
   try {
     if (!JS<bool>('!', 'Object.isExtensible(#)', obj)) return 0;
-    if (JS<bool>('!', 'typeof # == "function"', obj) || _hostClass(obj) != null) {
+    // A function without the members of Dart, which is of another window or has no
+    // prototype, is as an object without a class: `_hostHashCode` only looks there.
+    if (JS<bool>('!', 'typeof # == "function"', obj)
+        ? JS<bool>('!', '# in Object(Object.getPrototypeOf(#))',
+            extensionSymbol('hashCode'), obj)
+        : _hostClass(obj) != null) {
       JS('', '#[#] = #', obj, identityHashCode_, hash);
       if (JS<bool>('!', '#[#] === #', obj, identityHashCode_, hash)) return hash;
       JS('', 'delete #[#]', obj, identityHashCode_);
