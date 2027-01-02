@@ -36,7 +36,7 @@ use super::fn_builder::FnBuilder;
 use super::members::Evaluated;
 use crate::context::Context;
 use crate::hir::*;
-use dartforge_elements::model::{ClassId, FunctionElementId, FunctionRef};
+use dartforge_elements::model::{ClassId, FunctionElementId, FunctionRef, VariableId};
 use dartforge_frontend::ast::MemberKind;
 use dartforge_frontend::ast::{self, ParameterKind};
 use dartforge_intern::SymbolId;
@@ -1070,17 +1070,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         })
     }
 
+    /// The field that `member` is, by itself or by its implicit getter or setter.
+    fn field_of(&self, member: MemberRef) -> Option<VariableId> {
+        match member {
+            MemberRef::Variable(v) => Some(v),
+            MemberRef::Function(f) => self.ctx.program.functions[f.0 as usize].variable,
+        }
+    }
+
     /// The value that `member` gives, or what the call of it returns (`called`), uses a
     /// type parameter of its class in a contravariant position. A member of an
     /// extension type itself is a static function, with the type arguments of the
     /// receiver's static type.
     fn is_contravariant(&self, member: MemberRef, called: bool) -> bool {
         use dartforge_elements::model::FunctionKind;
-        let field = match member {
-            MemberRef::Variable(v) => Some(v),
-            MemberRef::Function(f) => self.ctx.program.functions[f.0 as usize].variable,
-        };
-        let (class, ty) = if let Some(v) = field {
+        let (class, ty) = if let Some(v) = self.field_of(member) {
             let var = &self.ctx.program.variables[v.0 as usize];
             // A static one has no receiver, and the type variables of its class
             // in its type are those of the function that it holds
@@ -1329,22 +1333,23 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         of_call: HashMap<TypeParamId, super::rti::Recipe>,
     ) -> Option<super::rti::Recipe> {
         // The type of a method, or of what its call gives; of a getter or a field,
-        // that of the value.
-        let (class, sig) = match member {
-            MemberRef::Function(f) => {
-                let func = &self.ctx.program.functions[f.0 as usize];
-                let o = self.ctx.outline.functions.get(f.0 as usize)?;
-                let method =
-                    !called && func.kind == dartforge_elements::model::FunctionKind::Function;
-                (
-                    func.class?,
-                    if method { o.signature } else { o.return_type },
-                )
-            }
-            MemberRef::Variable(v) => (
+        // that of the value. The target of a compound assignment resolves to the
+        // implicit setter of a field, whose own return type is `void`.
+        let (class, sig) = if let Some(v) = self.field_of(member) {
+            (
                 self.ctx.program.variables[v.0 as usize].class?,
                 super::members::variable_type(self.ctx, v),
-            ),
+            )
+        } else if let MemberRef::Function(f) = member {
+            let func = &self.ctx.program.functions[f.0 as usize];
+            let o = self.ctx.outline.functions.get(f.0 as usize)?;
+            let method = !called && func.kind == dartforge_elements::model::FunctionKind::Function;
+            (
+                func.class?,
+                if method { o.signature } else { o.return_type },
+            )
+        } else {
+            return None;
         };
         let params = self
             .ctx

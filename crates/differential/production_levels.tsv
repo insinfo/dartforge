@@ -47,6 +47,7 @@
 3	1110_checked_operators_and_compound_reads	implicit downcast	a member whose type has the type parameter of its class in a parameter position is no longer checked when it is read through a wider type, as in dart2js
 3	1226_checked_object_patterns	implicit downcast	the same of a member read by an object pattern, as in dart2js 3.14.5 (3.6.2 keeps this check)
 3	1232_checked_reads_in_short_getters	implicit downcast	the same of a member read by the short body of a getter or a setter, as in dart2js
+3	1325_compound_reads_of_a_field_through_a_wider_type	implicit downcast	the same of the field that a compound assignment reads, as in dart2js
 3	341_auditoria_c06_field_writes_dynamic_forwarding_setter	parameter check	`v.addNum(2.5)` on a `List<int>` stored in a `List<num>` field no longer throws `TypeError`
 3	343_auditoria_c08_field_writes_narrow_setter_param	parameter check	`add` of a wrong element to a list stored through a setter with a narrower parameter no longer throws `TypeError` (dart2js -O4 also prints the result of `push` for a `void` method; ours prints `null`, as the VM)
 3	344_auditoria_c09_field_writes_forin_loop_variable	parameter check	`c.addNum(1.5)` on a `List<int>` stored by a `for-in` in a `List<num>` field no longer throws `TypeError`
