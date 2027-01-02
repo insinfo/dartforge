@@ -157,6 +157,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP134 | dartdevc | resultado errado sem aviso | onde `FontFaceSet` não é global (Chrome 103), todo `EventTarget` é um `FontFaceSet` | continua no 3.14.5 | não buscado |
 | UP158 | dart2js | resultado errado | uma função do JavaScript criada em outra página (outro objeto global) não pode ser chamada depois de lida de um objeto: `NoSuchMethodError` | continua no 3.14.5 | não buscado |
 | UP172 | dart2js | resultado errado sem aviso | `if` e `!` sobre uma variável `final` de valor `true` de uma biblioteca adiada tomam o outro ramo, depois de carregada | continua no 3.14.5 | não buscado |
+| UP173 | dart2js | resultado errado sem aviso | uma função usada só como valor padrão de um membro que o `noSuchMethod` responde é compilada como se o parâmetro dela fosse sempre `null` | continua no 3.14.5 | não buscado |
 | UP152 | CFE | parada do compilador | `import` ou `part of` com um endereço de arquivo que tem consulta ou fragmento (`a.dart?x`) dá "Crash when compiling" em vez de um erro na diretiva | continua no 3.14.5 | não buscado |
 | UP146 | dart2js | resultado errado sem aviso | uma função dentro do inicializador de um campo de instância não compartilha a variável do `for` que ela captura: lê `undefined`, e o que ela escreve se perde; com construtor que redireciona, o compilador cai | continua no 3.14.5 | — |
 | UP147 | Compilador comum (CFE) | programa inválido derruba o compilador | ciclo de typedef pelo argumento de um alias genérico (`typedef A = Id<A>;` com `typedef Id<T> = T;`): estouro de pilha em vez de `cyclicTypedef` | continua no 3.14.5 | não buscado |
@@ -2959,6 +2960,37 @@ Future<void> main() async {
 - **Actual:** `true`, `else`, `true` in 3.6.2 and 3.14.5, at every level from `-O0` to `-O4`, with no warning. `p.on ? 1 : 2` gives `2` too. With a `const` variable they are right, and so are `&&` and `||`.
 - **Notes:** the value is a constant of the deferred part (`DeferredGlobalConstantValue`), which is a constant and is not the constant `true`, so a condition on it is decided as false while compiling: the function that has only the `if` becomes `checkDeferredIsLoaded("p"); return "else";`.
 - *Origem:* JS265, `corpus/js/1072_constants_of_a_deferred_library`, 01/01/2027.
+
+### UP173
+
+**dart2js: a function that only the default value of a forwarded member names is compiled as if its parameter were always null**
+
+```dart
+int helper(int? x) => x == null ? 0 : 42;
+
+abstract class Api {
+  int deliver([int Function(int?) callback = helper]);
+}
+
+class A implements Api {
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    final callback = invocation.positionalArguments[0] as int Function(int?);
+    return callback(7);
+  }
+}
+
+void main() {
+  print(helper(null));
+  final Api a = A();
+  print(a.deliver());
+}
+```
+
+- **Expected:** `0`, `42`, as the VM prints, and dart2js at `-O0`.
+- **Actual:** `0`, `0` in 3.6.2 and 3.14.5, from `-O1` to `-O4`, with no warning.
+- **Notes:** the same with a static method as the default value, and with a named parameter. With a constant object that holds the function (`const K(helper)`) it is right. The type inference follows the call `helper(null)` and does not follow the default value that the generated member passes on, so it takes the parameter for `null` and drops the test.
+- *Origem:* JS295, `corpus/js/1159_default_values_only_a_forwarder_passes`, 01/01/2027.
 
 ### UP152
 
