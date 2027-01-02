@@ -1558,7 +1558,11 @@ mod tests {
             return;
         };
         let directory = tempfile::tempdir().unwrap();
-        let main = directory.path().join("main.dart");
+        // The loader records the files by their canonical path, which that of the
+        // temporary directory may not be (a link, a short name on Windows).
+        let main = dartforge_elements::config::canonicalize(directory.path())
+            .unwrap()
+            .join("main.dart");
         std::fs::write(
             &main,
             "class Box<T> {}\n\

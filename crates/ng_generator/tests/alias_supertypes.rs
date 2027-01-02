@@ -119,15 +119,18 @@ fn supertype_arguments_come_from_the_expansion_of_the_alias() {
         return;
     };
     let directory = tempfile::tempdir().unwrap();
+    // The loader records the files by their canonical path, which that of the
+    // temporary directory may not be (a link, a short name on Windows).
+    let directory = dartforge_elements::config::canonicalize(directory.path()).unwrap();
     for (name, text) in [
         ("aliases.dart", ALIASES),
         ("main.dart", OLD),
         ("wildcard.dart", WILDCARD),
     ] {
-        std::fs::write(directory.path().join(name), text).unwrap();
+        std::fs::write(directory.join(name), text).unwrap();
     }
-    let main = directory.path().join("main.dart");
-    let wildcard = directory.path().join("wildcard.dart");
+    let main = directory.join("main.dart");
+    let wildcard = directory.join("wildcard.dart");
     let mut names = Interner::new();
     let (program, diagnostics) = load_lenient(&main, &sdk, None, &mut names);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -173,7 +176,9 @@ fn aliases_in_a_cycle_do_not_hold_the_compiler() {
         return;
     };
     let directory = tempfile::tempdir().unwrap();
-    let main = directory.path().join("cycle.dart");
+    let main = dartforge_elements::config::canonicalize(directory.path())
+        .unwrap()
+        .join("cycle.dart");
     std::fs::write(
         &main,
         "\
@@ -203,6 +208,7 @@ void main() {
     let mut names = Interner::new();
     let (program, _) = load_lenient(&main, &sdk, None, &mut names);
     let resolver = Resolver::new(&program, &names);
+    assert!(resolver.library(&main).is_some());
     for class in ["C", "G"] {
         assert_eq!(
             resolver
