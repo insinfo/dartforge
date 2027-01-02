@@ -1718,6 +1718,8 @@ pub fn require_supported_sdk(sdk: &dartforge_elements::sdk::SdkLayout) -> Result
 /// * each mutator of a constant set or map throws, also one that would change
 ///   nothing, and before it calls a function (JS405; the production profile patches
 ///   `linked_hash_set.dart` and `linked_hash_map.dart`).
+/// * `first =` and `last =` of an empty list throw the error of `first` and `last`
+///   (JS406; the production profile patches `js_array.dart`).
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
@@ -2229,6 +2231,15 @@ dart._lateTearoff = function _lateTearoff(context, immediateMethodTargetOrLabel,
         (
             "dart.defineExtensionMethods(_js_helper.ImmutableMap, [\n",
             "dart.defineExtensionMethods(_js_helper.ImmutableMap, [\n  'update',\n  'updateAll',\n  'removeWhere',\n",
+        ),
+        // JS406 (see `sdk_patches`).
+        (
+            "    if (this[$isEmpty]) dart.throw(new core.IndexError.withLength(0, this[$length], {indexable: this}));\n    this[$_set](0, element);\n",
+            "    if (this[$isEmpty]) dart.throw(_internal.IterableElementError.noElement());\n    this[$_set](0, element);\n",
+        ),
+        (
+            "    if (this[$isEmpty]) dart.throw(new core.IndexError.withLength(0, this[$length], {indexable: this}));\n    this[$_set](this[$length] - 1, element);\n",
+            "    if (this[$isEmpty]) dart.throw(_internal.IterableElementError.noElement());\n    this[$_set](this[$length] - 1, element);\n",
         ),
         (
             "dart.constants = new Map();\n",

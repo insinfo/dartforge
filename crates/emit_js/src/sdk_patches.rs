@@ -3271,6 +3271,20 @@ _oddKey(table, key) => JS('', r'''((t, k) => {
         "  V? remove(Object? key) => throw _unsupported();\n",
         "  V? remove(Object? key) => throw _unsupported();\n  V update(K key, V update(V value), {V Function()? ifAbsent}) => throw _unsupported();\n  void updateAll(V update(K key, V value)) => throw _unsupported();\n  void removeWhere(bool test(K key, V value)) => throw _unsupported();\n",
     ),
+    // `first =` and `last =` of an empty list throw the error of `first` and `last`, as in
+    // dart2js and on the VM, and not that of an index (JS406).
+    (
+        None,
+        "_internal/js_dev_runtime/private/js_array.dart",
+        "    if (this.isEmpty) throw IndexError.withLength(0, length, indexable: this);\n    this[0] = element;\n",
+        "    if (this.isEmpty) throw IterableElementError.noElement();\n    this[0] = element;\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/js_array.dart",
+        "    if (this.isEmpty) throw IndexError.withLength(0, length, indexable: this);\n    this[this.length - 1] = element;\n",
+        "    if (this.isEmpty) throw IterableElementError.noElement();\n    this[this.length - 1] = element;\n",
+    ),
     // `gbind` (the instantiation of a generic function, `f<int>`): the
     // wrapper of one type argument passes it and the arguments as written,
     // instead of a rest array, a `concat` and an `apply` on every call. The
