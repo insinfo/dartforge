@@ -854,6 +854,31 @@ impl Verifier<'_, '_> {
         }
     }
 
+    /// `x op y op z`, which is `(x op y) op z`: an operand is reached when each one before
+    /// it lets the evaluation go on, so each one is evaluated once.
+    fn chain(&mut self, a: &ast::Ast, op: ast::BinaryOp, e: ExprId, in_const: bool) {
+        let mut first = unparenthesize(a, e);
+        let mut others = Vec::new();
+        while let ExprKind::Binary {
+            op: same,
+            left,
+            right,
+        } = &a.expr(first).kind
+            && *same == op
+        {
+            others.push(*right);
+            first = unparenthesize(a, *left);
+        }
+        self.expr(a, first, in_const);
+        let mut before = first;
+        let mut reached = true;
+        for x in others.into_iter().rev() {
+            reached = reached && self.goes_on(op, before, in_const);
+            self.part(a, x, in_const, reached);
+            before = x;
+        }
+    }
+
     /// Whether the evaluation reaches the right of the operator `op` after `left`.
     fn goes_on(&mut self, op: ast::BinaryOp, left: ExprId, in_const: bool) -> bool {
         match op {
@@ -2243,10 +2268,13 @@ impl Verifier<'_, '_> {
                 self.expr(a, *target, in_const)
             }
             ExprKind::Unary { operand, .. } => self.expr(a, *operand, in_const),
-            ExprKind::Binary { op, left, right } => {
+            ExprKind::Binary {
+                op: op @ (ast::BinaryOp::And | ast::BinaryOp::Or | ast::BinaryOp::IfNull),
+                ..
+            } => self.chain(a, *op, e, in_const),
+            ExprKind::Binary { left, right, .. } => {
                 self.expr(a, *left, in_const);
-                let reached = self.goes_on(*op, *left, in_const);
-                self.part(a, *right, in_const, reached);
+                self.expr(a, *right, in_const);
             }
             ExprKind::Conditional {
                 condition,

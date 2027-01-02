@@ -263,7 +263,6 @@ pub struct Engine<'a> {
     /// Native folding keeps double interpolation unknown until its exact
     /// runtime formatting contract can be reproduced at compile time.
     pub conservative_string_interpolation: bool,
-    depth: u32,
     /// The evaluation in the order of the front end, which decides what a cycle is
     /// ([`super::replay`]).
     pub(super) replay: Option<Box<super::replay::Replay>>,
@@ -322,7 +321,6 @@ impl<'a> Engine<'a> {
             witnesses: None,
             parameters: std::cell::RefCell::new(HashMap::new()),
             conservative_string_interpolation: false,
-            depth: 0,
             replay: None,
             unread: 0,
             unknown_values: 0,
@@ -862,13 +860,8 @@ impl<'a> Engine<'a> {
 
     /// [`Self::evaluate`], without a look at the cycles of a replay.
     pub(super) fn evaluate_node(&mut self, cx: &Ctx, e: ExprId, in_const: bool) -> R {
-        if self.depth > 400 {
-            return self.generic(cx.unit, e, true);
-        }
-        self.depth += 1;
         let before = self.unread;
         let r = self.evaluate_at(cx, e, in_const);
-        self.depth -= 1;
         let mut r = self.instantiate_reference(cx, e, r);
         if let Constant::Value(v) = &mut r
             && v.state.unknown()
@@ -3126,12 +3119,10 @@ impl<'a> Engine<'a> {
     /// `c` (superclasses and mixins, in lookup order).
     fn concrete_member(&self, c: ClassId, the_name: SymbolId) -> Option<ClassId> {
         let mut current = Some(c);
-        let mut seen = 0;
-        while let Some(k) = current {
-            seen += 1;
-            if seen > 100 {
-                return None;
-            }
+        // A program with errors may have a cycle of superclasses, and no chain of them is
+        // longer than the classes of the program.
+        for _ in &self.program.classes {
+            let k = current?;
             let cls = self.program.class(k);
             if let Some(f) = cls.instance_members.get(&the_name)
                 && !self.program.function(*f).abstract_
@@ -5200,10 +5191,7 @@ impl<'a> Engine<'a> {
             )));
         }
         let through = self.taken_through();
-        if self.replay.is_none()
-            && (self.constructors_in_progress.contains(&f)
-                || self.constructors_in_progress.len() > 64)
-        {
+        if self.replay.is_none() && self.constructors_in_progress.contains(&f) {
             return Constant::Value(self.unknown(typ));
         }
         // Arguments (`_valueOf`: an unresolved one is reported and becomes a

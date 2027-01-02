@@ -279,6 +279,95 @@ fn the_verdicts_on_newer_syntax_are_the_cfes() {
     assert!(with_a_large_stack(move || check(text, &default_sdk(), "")) >= 8);
 }
 
+/// A constant has no limit of size: each program is one that the official compilers of both
+/// versions accept, and the refused one of each pair fails only in its last link.
+#[test]
+fn a_long_constant_is_evaluated_to_its_end() {
+    let many = |n: usize, part: &dyn Fn(usize) -> String, between: &str| {
+        (0..n).map(part).collect::<Vec<_>>().join(between)
+    };
+    let chain = |operand: &str, op: &str| many(1000, &|_| operand.to_string(), op);
+    let conditions = many(1000, &|i| format!("n == {} ? {i}", i + 1), " : ");
+    let variables = many(300, &|i| format!("const c{i} = c{} + 1;\n", i + 1), "");
+    let fields = many(
+        300,
+        &|i| format!("static const c{i} = c{} + 1;\n", i + 1),
+        "",
+    );
+    let redirecting = many(
+        100,
+        &|i| format!("const C.c{}(int v) : this.c{i}(v + 1);\n", i + 1),
+        "",
+    );
+    let created = format!(
+        "class C {{\nconst C.c0(this.v) : assert(v <= 100);\n{redirecting}final int v;\n}}\n"
+    );
+    let parentheses = format!("{}n{}", "(".repeat(300), " && n)".repeat(300));
+    let classes = many(
+        150,
+        &|i| format!("class C{} extends C{i} {{ const C{0}(); }}\n", i + 1),
+        "",
+    );
+    let equality = "class C0 { const C0(); bool operator ==(Object o) => true; }";
+    let programs = [
+        (
+            format!("const n = true; const c = {parentheses} && "),
+            "n",
+            "1 ~/ 0 == 0",
+        ),
+        (
+            format!("{equality}\n{classes}const c = "),
+            "[C150()]",
+            "{C150()}",
+        ),
+        (
+            format!("const n = 0; const c = {} + ", chain("n", " + ")),
+            "0",
+            "1 ~/ 0",
+        ),
+        (
+            format!("const n = true; const c = {} && ", chain("n", " && ")),
+            "n",
+            "1 ~/ 0 == 0",
+        ),
+        (
+            format!("const n = false; const c = {} || ", chain("n", " || ")),
+            "n",
+            "1 ~/ 0 == 0",
+        ),
+        (
+            format!("const int? n = null; const c = {} ?? ", chain("n", " ?? ")),
+            "0",
+            "1 ~/ 0",
+        ),
+        (
+            format!("const n = 'a'; const c = {} + ", chain("n", " + ")),
+            "n",
+            "(0 as String)",
+        ),
+        (
+            format!("const n = 0; const c = {conditions} : "),
+            "n",
+            "1 ~/ 0",
+        ),
+        (format!("{variables}const c300 = "), "0", "1 ~/ 0"),
+        (format!("{created}const c = C.c100("), "0)", "1)"),
+    ];
+    let mut text = String::from("\n");
+    for (start, good, bad) in &programs {
+        for (verdict, end) in [("accepted", good), ("refused", bad)] {
+            text += &format!("=== {verdict}\n{start}{end};\nvoid main() {{}}\n");
+        }
+    }
+    for (verdict, end) in [("accepted", "0"), ("refused", "1 ~/ 0")] {
+        text += &format!(
+            "=== {verdict}\nclass S {{\n{fields}static const c300 = {end};\n}}\nvoid main() {{}}\n"
+        );
+    }
+    let cases = with_a_large_stack(move || check(&text, &default_sdk(), ""));
+    assert_eq!(cases, 2 * (programs.len() + 1));
+}
+
 #[test]
 fn the_verdicts_are_the_cfes() {
     let cases = with_a_large_stack(|| check(CFE_3_6_2, &default_sdk(), ""));

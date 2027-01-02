@@ -254,13 +254,10 @@ fn constant_element(m: &Engine<'_>, v: VariableId) -> bool {
 /// clause do not count (the analyzer's `superclass` is `S`).
 pub(super) fn declared_superclass(program: &Program, k: ClassId) -> Option<ClassId> {
     let mut sup = program.class(k).supertype_class?;
-    let mut steps = 0;
     while program.class(sup).kind == ClassKind::MixinApplication
         && program.class(sup).decl.is_none()
-        && steps < 64
     {
         sup = program.class(sup).supertype_class?;
-        steps += 1;
     }
     Some(sup)
 }
