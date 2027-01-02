@@ -60,6 +60,13 @@ impl FnEmitter<'_, '_> {
     }
 
     fn window_primitive(&self, e: ExprId) -> Option<Primitive> {
+        // The operator of an extension type is a function, whatever it is erased to.
+        if self
+            .common_resolution(e)
+            .is_some_and(|r| r.is_extension_member(self.ctx.program))
+        {
+            return None;
+        }
         match &self.expr(e).kind {
             ExprKind::Int(_) => Some(Primitive::Int),
             ExprKind::Double(_) => Some(Primitive::Double),

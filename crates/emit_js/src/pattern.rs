@@ -339,9 +339,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.ctx.is_js_primitive(&t.non_null()) && (nullable || !t.is_nullable())
             })
         };
+        // The operator of an extension type is a function, whatever it is erased to.
         let operator = |x: ast::ExprId, op: &str| {
-            self.common_type(x)
-                .is_some_and(|t| self.primitive_member(&t, op))
+            !self
+                .common_resolution(e)
+                .is_some_and(|r| r.is_extension_member(self.ctx.program))
+                && self
+                    .common_type(x)
+                    .is_some_and(|t| self.primitive_member(&t, op))
         };
         match &self.expr(e).kind {
             // A `late` local with an initializer runs it on its first read.

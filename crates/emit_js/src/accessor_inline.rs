@@ -427,7 +427,12 @@ fn shape(ctx: &Ctx, unit: UnitId, e: ExprId, count: &mut Count) -> Option<bool> 
             (text.len() <= 9 && text.bytes().all(|b| b.is_ascii_digit())).then_some(false)
         }
         ExprKind::Bool(_) | ExprKind::Null => Some(false),
-        ExprKind::Binary { op, left, right } if OPERATORS.contains(op) => {
+        // An operator of an extension, or of an extension type, is a function:
+        // the values alone do not tell it.
+        ExprKind::Binary { op, left, right }
+            if OPERATORS.contains(op)
+                && !resolved(ctx, unit, e).is_some_and(|r| r.is_extension_member(ctx.program)) =>
+        {
             shape(ctx, unit, *left, count)?;
             shape(ctx, unit, *right, count)?;
             // The operator of any other class is code of the program.
