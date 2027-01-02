@@ -9429,7 +9429,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// The type of the constructor `name` that the named mixin application
     /// `class` forwards to its superclass (`class C<T> = B<T> with M;`), in
     /// terms of the parameters of `class`, so that the arguments are checked
-    /// against the superclass constructor's parameters like in the CFE.
+    /// against the superclass constructor's parameters like in the CFE. As in
+    /// the type of a declared constructor, those parameters are free: the
+    /// callers put type arguments in their place.
     fn forwarded_constructor_ty(
         &self,
         class: ClassId,
@@ -9493,7 +9495,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     return None;
                 };
                 return Some(Ty::Fn {
-                    type_params: params.clone(),
+                    type_params: vec![],
                     ret: Box::new(own),
                     pos,
                     opt,
