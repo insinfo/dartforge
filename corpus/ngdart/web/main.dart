@@ -317,6 +317,7 @@ import 'package:corpus_ngdart/src/j131_projetado_e_pedidos.template.dart' as j13
 import 'package:corpus_ngdart/src/j132_consulta_de_visao_por_token.template.dart' as j132;
 import 'package:corpus_ngdart/src/j133_svg.template.dart' as j133;
 import 'package:corpus_ngdart/src/j135_propriedade_do_elemento_do_filho.template.dart' as j135;
+import 'package:corpus_ngdart/src/k07_parametro_anulavel_com_argumento_anulavel.template.dart' as k07;
 
 void main() {
   print([
@@ -641,5 +642,6 @@ void main() {
     j132.J132UsaNgFactory,
     j133.J133UsaNgFactory,
     j135.J135UsaNgFactory,
+    k07.K07ParametroAnulavelComArgumentoAnulavelNgFactory,
   ].length);
 }

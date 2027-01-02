@@ -1346,23 +1346,35 @@ fn written_the_same_in_every_scope(ty: &str, free: &[String]) -> bool {
 }
 
 /// Replaces each word of `text` that is one of the names of `troca` with the
-/// value.
+/// value. A value that ends in `?` right before a written `?` (`List<T?>`
+/// with `T = int?`) keeps one: `int??` is not a type, and `T?` of a
+/// nullable `T` is `T`.
 fn replace_words(text: &str, troca: &[(&str, String)]) -> String {
     let mut output = String::with_capacity(text.len());
     let mut word = String::new();
-    let close = |word: &mut String, output: &mut String| {
-        match troca.iter().find(|(n, _)| *n == word.as_str()) {
-            Some((_, v)) => output.push_str(v),
-            None => output.push_str(word),
-        }
+    // Whether the value written for the word ends in `?`.
+    let close = |word: &mut String, output: &mut String| -> bool {
+        let nullable = match troca.iter().find(|(n, _)| *n == word.as_str()) {
+            Some((_, v)) => {
+                output.push_str(v);
+                v.ends_with('?')
+            }
+            None => {
+                output.push_str(word);
+                false
+            }
+        };
         word.clear();
+        nullable
     };
     for ch in text.chars() {
         if ch.is_alphanumeric() || ch == '_' || ch == '$' {
             word.push(ch);
         } else {
-            close(&mut word, &mut output);
-            output.push(ch);
+            let nullable = close(&mut word, &mut output);
+            if !(nullable && ch == '?') {
+                output.push(ch);
+            }
         }
     }
     close(&mut word, &mut output);
@@ -1395,6 +1407,20 @@ mod tests {
         assert_eq!(
             import_path(module, module).unwrap(),
             "callback_component.dart"
+        );
+    }
+
+    /// `T?` of a nullable argument keeps one `?`; the other `?` stay.
+    #[test]
+    fn nullable_arguments_keep_one_question_mark() {
+        let troca = [("T", "int?".to_string()), ("U", "String".to_string())];
+        assert_eq!(replace_words("List<T?>", &troca), "List<int?>");
+        assert_eq!(replace_words("Map<T?, U?>", &troca), "Map<int?, String?>");
+        assert_eq!(replace_words("T", &troca), "int?");
+        assert_eq!(replace_words("T?", &troca), "int?");
+        assert_eq!(
+            replace_words("T Function(U?)?", &troca),
+            "int? Function(String?)?"
         );
     }
 
