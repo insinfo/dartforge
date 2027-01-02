@@ -91,6 +91,66 @@ struct Retired {
     superclasses: Vec<i64>,
 }
 
+impl Retired {
+    /// The superclasses, each with its type arguments in the parameters of the class.
+    fn arguments(&self) -> impl Iterator<Item = (i64, i64)> + '_ {
+        let above = |(sup, _): &(i64, i64)| self.superclasses.contains(sup);
+        self.rules.iter().copied().filter(above)
+    }
+}
+
+/// A class as the objects see it that were created before an edit of the type arguments
+/// of its superclasses (`extends S<int>`, now `extends S<String>`): an object has those
+/// it was created with. In the type of such an object ([`ref_type`]), and nowhere else,
+/// the class is the number of this entry ([`kept_class`]), which has rules of its own.
+struct Kept {
+    class: i64,
+    /// The superclasses of then, each with its type arguments in the parameters of
+    /// `class`.
+    arguments: Vec<(i64, i64)>,
+}
+
+/// The [`Kept`] classes of the process, as the types are: an object takes its type to
+/// another isolate.
+static KEPT: std::sync::RwLock<Vec<Kept>> = std::sync::RwLock::new(Vec::new());
+
+/// Set by the first publication: what gives an isolate the rules of the [`Kept`]
+/// classes, at the end of its registrations. Only a reload refers to that code, so an
+/// executable does not have it.
+static KEPT_RULES: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// The number in types of entry `index` of [`KEPT`], a class `class`: above 32 bits, where
+/// no class of the program is.
+fn kept_number(class: i64, index: usize) -> i64 {
+    class | (index as i64 + 1) << 32
+}
+
+/// The class declared in the program that `class`, maybe a [`Kept`] one, is.
+fn declared_class(class: i64) -> i64 {
+    if class >> 32 > 0 {
+        class & 0xffff_ffff
+    } else {
+        class
+    }
+}
+
+/// The number of the [`Kept`] class of `class` with `arguments`, the same in every isolate.
+fn kept_class(class: i64, arguments: Vec<(i64, i64)>) -> i64 {
+    let mut kept = KEPT.write().unwrap_or_else(|e| e.into_inner());
+    let known = (kept.iter()).position(|k| k.class == class && k.arguments == arguments);
+    let index = known.unwrap_or_else(|| {
+        kept.push(Kept { class, arguments });
+        kept.len() - 1
+    });
+    kept_number(class, index)
+}
+
+/// The type arguments of the supertype `sup` in `rules`.
+fn rule_of(rules: &[(i64, i64)], sup: i64) -> Option<i64> {
+    let rule = rules.iter().find(|(c, _)| *c == sup);
+    rule.map(|&(_, model)| model)
+}
+
 #[derive(Default)]
 struct Universe {
     /// Local copy (without lock) of the types of the [`GlobalUniverse`] that
@@ -110,6 +170,9 @@ struct Universe {
     /// During the publication of a reload, the classes that the table of the new
     /// text has not named yet: in the end, those that left the program.
     left: HashSet<i64>,
+    /// During the publication of a reload, the rules that each class which the table
+    /// named had before.
+    previous: HashMap<i64, Vec<(i64, i64)>>,
     /// What the last text of each class that left the program said of it. Its `rules`
     /// are derived from this and from the current text of the others.
     retired: HashMap<i64, Retired>,
@@ -637,25 +700,64 @@ impl Universe {
     /// The rules of `class`, which left the program, with the direct supertypes that
     /// the program has `now` ([`settle_left_classes`]).
     fn settle_rules(&mut self, class: i64, now: &SupertypeEdges) {
-        type Level = (i64, Vec<(i64, i64)>, Option<Vec<i64>>);
-        let of = |rules: &[(i64, i64)], sup: i64| {
-            let rule = rules.iter().find(|(c, _)| *c == sup);
-            rule.map(|&(_, model)| model)
-        };
         let Some(own) = self.retired.get(&class).cloned() else {
             return;
         };
+        let arguments: Vec<_> = own.arguments().collect();
+        let rules = self.derived_rules(class, own.rules, &arguments, now);
+        self.rules.insert(class, rules);
+    }
+
+    /// Gives each [`Kept`] class its rules, with the direct supertypes that the program
+    /// has `now`: as those of a class that left the program, from the text that the class
+    /// has, or had last, and the type arguments of its objects.
+    fn settle_kept_classes(&mut self, now: &SupertypeEdges) {
+        let kept = KEPT.read().unwrap_or_else(|e| e.into_inner());
+        for (i, Kept { class, arguments }) in kept.iter().enumerate() {
+            let Some(described) = self.classes.get(class).cloned() else {
+                continue;
+            };
+            let mut arguments = arguments.clone();
+            if let Some(own) = self.retired.get(class) {
+                let gained = |(sup, _): &(i64, i64)| rule_of(&arguments, *sup).is_none();
+                let gained: Vec<_> = own.arguments().filter(gained).collect();
+                arguments.extend(gained);
+            }
+            let parameters = (0..described.1)
+                .map(|i| self.intern(Type::ClassParam(i)))
+                .collect();
+            let declared = self.interface(*class, parameters);
+            let mut text = self.text_rules(*class);
+            text.push((*class, declared));
+            let rules = self.derived_rules(*class, text, &arguments, now);
+            let number = kept_number(*class, i);
+            self.rules.insert(number, rules);
+            self.classes.insert(number, described);
+        }
+    }
+
+    /// The rules of `class`, whose text has the rules `text`, with the direct supertypes
+    /// that the program has `now`. Its superclasses have the type arguments of
+    /// `arguments`; one that is not there, those that the class below gives it.
+    fn derived_rules(
+        &mut self,
+        class: i64,
+        text: Vec<(i64, i64)>,
+        arguments: &[(i64, i64)],
+        now: &SupertypeEdges,
+    ) -> Vec<(i64, i64)> {
+        type Level = (i64, Vec<(i64, i64)>, Option<Vec<i64>>);
         // What the edges cannot say: the class itself and what has no edges.
-        let mut rules = own.rules.clone();
+        let mut rules = text.clone();
         rules.retain(|(sup, _)| *sup == class || !now.contains_key(sup));
         // The class and its superclasses, with the rules of their own text and their
         // type arguments in the parameters of `class` (`None`: the class itself).
-        let mut levels: Vec<Level> = vec![(class, own.rules.clone(), None)];
+        let mut levels: Vec<Level> = vec![(class, text, None)];
         for sup in superclasses_of(class, now) {
             let (_, text, args) = levels.last().expect("the class itself");
-            let model = match of(&own.rules, sup) {
-                Some(model) if own.superclasses.contains(&sup) => model,
-                _ => match of(text, sup) {
+            let model = match rule_of(arguments, sup) {
+                Some(model) => model,
+                None => match rule_of(text, sup) {
                     Some(model) => self.model_within(model, args.as_deref()),
                     None => continue,
                 },
@@ -666,7 +768,7 @@ impl Universe {
         for (level, text, args) in &levels {
             let mut direct = Vec::new();
             for &sup in now.get(level).into_iter().flatten().skip(1) {
-                if let Some(model) = of(text, sup) {
+                if let Some(model) = rule_of(text, sup) {
                     direct.push((sup, self.model_within(model, args.as_deref())));
                 }
             }
@@ -679,12 +781,107 @@ impl Universe {
                 }
             }
             for (sup, model) in found {
-                if of(&rules, sup).is_none() {
+                if rule_of(&rules, sup).is_none() {
                     rules.push((sup, model));
                 }
             }
         }
-        self.rules.insert(class, rules);
+        rules
+    }
+
+    /// The classes, in types, that the objects change at the publication of a reload, each
+    /// with what it becomes: a class of the program becomes the [`Kept`] one when the edit
+    /// changed the type arguments of a superclass that it still has, and a [`Kept`] one the
+    /// class of the program when the text has its type arguments again.
+    fn classes_of_objects(
+        &mut self,
+        before: &SupertypeEdges,
+        now: &SupertypeEdges,
+    ) -> HashMap<i64, i64> {
+        let mut changes = HashMap::default();
+        for (class, old) in std::mem::take(&mut self.previous) {
+            let text = self.text_rules(class);
+            if old == text {
+                continue;
+            }
+            let above = superclasses_of(class, now);
+            // Does an object with the superclasses `arguments` have type arguments that
+            // the program does not give to a new one? With another number of them, which
+            // is that of the declaration of the superclass, there is nothing to keep.
+            let differ = |arguments: &[(i64, i64)]| {
+                arguments.iter().any(|&(sup, model)| {
+                    let of_object = self.arguments_of(model);
+                    match rule_of(&text, sup).filter(|_| above.contains(&sup)) {
+                        Some(new) => {
+                            new != model && self.arguments_of(new).len() == of_object.len()
+                        }
+                        // The superclass may come back.
+                        None => !of_object.is_empty(),
+                    }
+                })
+            };
+            for (i, k) in (KEPT.read().unwrap_or_else(|e| e.into_inner()).iter()).enumerate() {
+                if k.class == class && !differ(&k.arguments) {
+                    changes.insert(kept_number(class, i), class);
+                }
+            }
+            let arguments: Vec<_> = superclasses_of(class, before)
+                .into_iter()
+                .filter_map(|sup| Some((sup, rule_of(&old, sup)?)))
+                .collect();
+            if differ(&arguments) {
+                changes.insert(class, kept_class(class, arguments));
+            }
+        }
+        changes
+    }
+
+    /// Puts in `types`, which has the type that each object of a class that changed has
+    /// now, that of each record with such an object in its fields, or in those of a record
+    /// in them. `records` has every record with its metadata: the type it was created with,
+    /// or 0. Each record is visited once, after those in its fields, and without
+    /// recursion: a list made of records is as deep as it is long.
+    fn add_types_of_records(
+        &mut self,
+        heap: &Heap,
+        records: &HashMap<i64, i64>,
+        types: &mut HashMap<i64, i64>,
+    ) {
+        let mut visited = HashSet::default();
+        for (&h, &metadata) in records.iter().filter(|(_, metadata)| **metadata != 0) {
+            // A record, its type, and whether those in its fields are done.
+            let mut pending = vec![(h, metadata - 1, false)];
+            while let Some((h, t, ready)) = pending.pop() {
+                if !ready && !visited.insert(h) {
+                    continue;
+                }
+                let Type::Record { mut pos, mut named } = self.ty(t).clone() else {
+                    continue;
+                };
+                let values: Vec<i64> = match (heap.record(h), heap.object(h)) {
+                    (Some(fields), _) => fields.to_vec(),
+                    (None, Some(object)) => object.iter().map(|(bits, _)| bits).collect(),
+                    (None, None) => continue,
+                };
+                let fields = pos.iter_mut().chain(named.iter_mut().map(|(_, t)| t));
+                if !ready {
+                    pending.push((h, t, true));
+                    let inside = fields.zip(values).map(|(t, value)| (value, *t, false));
+                    pending.extend(inside.filter(|(value, ..)| records.contains_key(value)));
+                    continue;
+                }
+                let mut changed = false;
+                for (t, value) in fields.zip(values) {
+                    if let Some(&ty) = types.get(&value) {
+                        *t = ty;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    types.insert(h, self.intern(Type::Record { pos, named }));
+                }
+            }
+        }
     }
 
     /// The rules of `class` as its own text has them.
@@ -1532,13 +1729,18 @@ fn ref_type(u: &mut Universe, h: i64) -> i64 {
 /// list classes (`_List`, `_GrowableList`, `_ImmutableList`) are `List<E>`,
 /// also as the fields of a record, so `List<int>.filled(3, 1)`,
 /// `List<int>.filled(3, 1, growable: true)` and `List<int>.unmodifiable(…)`
-/// have the same `Type`, equal to `List<int>`, as in the VM.
+/// have the same `Type`, equal to `List<int>`, as in the VM. A [`Kept`] class is the
+/// declared one.
 pub(crate) fn user_visible_type(t: i64) -> i64 {
     RTI.with(|u| visible_type(&mut u.borrow_mut(), t))
 }
 
 fn visible_type(u: &mut Universe, t: i64) -> i64 {
     match u.ty(t).clone() {
+        Type::Interface(c, args) if c != declared_class(c) => {
+            let declared = u.interface(declared_class(c), args);
+            visible_type(u, declared)
+        }
         Type::Interface(c, args)
             if u.rt.list != 0
                 && c != u.rt.list
@@ -1918,7 +2120,8 @@ fn register_rti_table(bytes: &[u8]) {
                     if u.classes.insert(id, (name.to_string(), n)).is_some() {
                         u.left.remove(&id);
                         u.retired.remove(&id);
-                        u.rules.remove(&id);
+                        let rules = u.rules.remove(&id).unwrap_or_default();
+                        u.previous.insert(id, rules);
                         u.variances.remove(&id);
                         NOT_SENDABLE.with(|n| n.borrow_mut().remove(&id));
                     }
@@ -1949,6 +2152,12 @@ fn register_rti_table(bytes: &[u8]) {
             _ => panic!("unknown RTI registration: {line}"),
         }
     }
+    // An isolate created after a reload. A publication does it at its end.
+    if RTI.with(|u| u.borrow().previous.is_empty())
+        && let Some(settle) = KEPT_RULES.get()
+    {
+        settle();
+    }
 }
 
 /// Before the publication of a reload registers the types of the new text again.
@@ -1965,6 +2174,9 @@ fn expect_rti_classes() {
 /// of the class had and that is still one keeps its type arguments, which the object
 /// has had since it was created; the interfaces and the mixins are those of the new
 /// text. Nothing depends on the edits in between.
+///
+/// An object of a class that is still there has the type arguments it was created with
+/// too: when the new text gives others to a superclass, its type names a [`Kept`] class.
 fn settle_left_classes(before: &SupertypeEdges, now: &SupertypeEdges) {
     RTI.with(|u| {
         let mut u = u.borrow_mut();
@@ -1991,10 +2203,63 @@ fn settle_left_classes(before: &SupertypeEdges, now: &SupertypeEdges) {
                 u.settle_rules(c, now);
             }
         }
+        let changes = u.classes_of_objects(before, now);
+        u.settle_kept_classes(now);
+        HEAP.with(|heap| keep_created_types(&mut heap.borrow_mut(), u, &changes));
         u.cache_sub.clear();
         u.eval_cache.clear();
         u.forget_memos();
     });
+    KEPT_RULES.get_or_init(|| {
+        || {
+            let now = supertype_edges();
+            RTI.with(|u| u.borrow_mut().settle_kept_classes(&now));
+        }
+    });
+}
+
+/// The objects of this isolate whose class is one of `changes`
+/// ([`Universe::classes_of_objects`]) take the type with the other class. So does the type
+/// of a record with such an object.
+fn keep_created_types(heap: &mut Heap, u: &mut Universe, changes: &HashMap<i64, i64>) {
+    if changes.is_empty() {
+        return;
+    }
+    let (mut types, mut records) = (HashMap::default(), HashMap::default());
+    heap.for_each_live_object(|h, class, metadata| {
+        let class = i64::from(class);
+        if class == i64::from(crate::layout::cid::RECORD)
+            || class >= i64::from(crate::layout::SHAPE_BASE_ID)
+        {
+            records.insert(h, metadata);
+            return;
+        }
+        let ty = match metadata {
+            0 if changes.contains_key(&class) => u.raw_value(class),
+            0 => return,
+            metadata => metadata - 1,
+        };
+        if let Type::Interface(c, args) = u.ty(ty)
+            && let Some(&class) = changes.get(c)
+        {
+            let args = args.clone();
+            types.insert(h, u.interface(class, args));
+        }
+    });
+    if types.is_empty() {
+        return;
+    }
+    u.add_types_of_records(heap, &records, &mut types);
+    // A positional record has no type of its own, nor has an object without type arguments,
+    // unless its class is a `Kept` one.
+    types.retain(|h, _| records.get(h) != Some(&0));
+    for ty in types.values_mut() {
+        *ty = match u.ty(*ty) {
+            Type::Interface(c, args) if args.is_empty() && *c == declared_class(*c) => 0,
+            _ => *ty + 1,
+        };
+    }
+    heap.set_metadata_of(&types);
 }
 
 /// Registers a supertype rule: `class` has the supertype `model` (an

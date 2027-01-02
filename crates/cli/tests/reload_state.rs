@@ -339,6 +339,48 @@ fn cli_the_supertypes_of_a_removed_class_do_not_depend_on_the_edits_in_between()
     );
 }
 
+/// An object has the type arguments that its superclasses had when it was created, also
+/// inside a record; those created after the edit have the new ones. With the first text
+/// again, a canonical constant is the first object again.
+#[test]
+fn cli_a_live_object_keeps_the_type_arguments_of_its_superclasses() {
+    check_live_versions(
+        "created",
+        &[
+            "v1 tfftftffff; tfftftffff; ffffffffff num int; tfftftffff; ffffffftff; fffffffftf; ffffffffft; tfftftffff; true P true true",
+            "v2 tfftftffff; tfftftffff; ffffffffff num int; tfftftffff; ffffffftff; fffffffftf; ffffffffft; ftfftftfff; ftfftftfff; ftfftftfff; true P true false",
+            "v3 tfftftffff; tfftftffff; ffffffffff num int; tfftftffff; ffffffftff; fffffffftf; ffffffffft; ftfftftfff; ftfftftfff; fftfffffff; fftfffffff; true P true false",
+            "v4 tfftftffff; tfftftffff; ffffffffff num int; tfftftffff; ffffffftff; fffffffftf; ffffffffft; ftfftftfff; ftfftftfff; fftfffffff; tfftftffff; true P true true",
+        ],
+    );
+}
+
+/// The same in records that share their fields and in a long list made of records. The type
+/// arguments of a mixin are those of the new text.
+#[test]
+fn cli_the_records_of_an_old_object_keep_its_type() {
+    check_live_versions(
+        "created_records",
+        &[
+            "v1 true false true false false true true int int true",
+            "v2 true false true false false true false String String false",
+            "v3 true false true false false true true int int true",
+        ],
+    );
+}
+
+/// The same object in an isolate created after the edit.
+#[test]
+fn cli_an_isolate_created_later_sees_the_type_arguments_of_an_old_object() {
+    check_live_versions(
+        "isolate_created",
+        &[
+            "v1 true false true P; true false true P",
+            "v2 true false true P; false true false P",
+        ],
+    );
+}
+
 /// Structural reload (J03): a new class inserted before a class with a live
 /// object (in name order, which used to number the classes) is accepted —
 /// the same class keeps the same id in the new generation — and the live

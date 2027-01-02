@@ -4217,6 +4217,41 @@ impl Heap {
             (*b).metadata = u32::try_from(value).expect("metadata beyond 32 bits")
         };
     }
+    /// Visits the handle, the class and the metadata of each object of the space that is
+    /// live, or that died since the last collection.
+    pub fn for_each_live_object(&mut self, mut f: impl FnMut(i64, i32, i64)) {
+        self.objects.for_each_live(|b| {
+            // SAFETY: occupied block of the space.
+            #[allow(unsafe_code)]
+            let (class, metadata) = unsafe { ((*b).class_id, (*b).metadata) };
+            f(b as i64 + HANDLE_OFFSET, class, i64::from(metadata));
+        });
+    }
+
+    /// Gives other metadata, another type, to objects of the space: to each one and, for a
+    /// canonical constant, to its key. If another object already has that key, it stays the
+    /// one that the key finds, and the table goes on owning this one.
+    pub fn set_metadata_of(&mut self, objects: &crate::hash::HashMap<i64, i64>) {
+        for (&h, &metadata) in objects {
+            self.set_metadata(h, metadata);
+        }
+        let changed: Vec<(Vec<i64>, i64)> = (self.canonical_instances.iter())
+            .filter(|(_, h)| objects.contains_key(h))
+            .map(|(key, &h)| (key.clone(), h))
+            .collect();
+        for (key, _) in &changed {
+            self.canonical_instances.remove(key);
+        }
+        for (mut key, h) in changed {
+            key[1] = objects[&h];
+            if self.canonical_instances.contains_key(&key) {
+                // No constant has this one: the keys of a class and a length are of one size.
+                key.push(h);
+            }
+            self.canonical_instances.insert(key, h);
+        }
+    }
+
     /// Migrates the objects of the classes in `plan` to the new layout (J03):
     /// each new position receives the value of the indicated old one (`-1`: zero, which
     /// is `null` for the nullable field and "uninitialized" for `late`), and
@@ -6172,6 +6207,32 @@ mod object_space {
         let (one, other) = (hashes(0, 1), hashes(1000, 7));
         assert_eq!(one, other);
         assert_ne!(one[0], one[1]);
+    }
+
+    /// A canonical constant is found by the type it has now. Of two that come to have the
+    /// same one, the table finds the one that already had it, and owns both.
+    #[test]
+    fn a_canonical_constant_changes_its_type() {
+        let mut heap = Heap::new(false);
+        let constant = |heap: &mut Heap, metadata: i64| {
+            let h = heap.new_object(300, &[(smi::of(1).unwrap(), true)]);
+            heap.set_metadata(h, metadata);
+            heap.canonical_instance(h)
+        };
+        let to = |h: i64, metadata: i64| [(h, metadata)].into_iter().collect();
+        let first = constant(&mut heap, 0);
+        heap.set_metadata_of(&to(first, 7));
+        let second = constant(&mut heap, 0);
+        assert_ne!(second, first);
+        assert_eq!(constant(&mut heap, 7), first);
+        heap.set_metadata_of(&to(first, 0));
+        assert_eq!(constant(&mut heap, 0), second);
+        heap.set_metadata_of(&to(second, 9));
+        assert_eq!(constant(&mut heap, 9), second);
+        let mut owned: Vec<_> = heap.canonical_instances.values().copied().collect();
+        owned.sort_unstable();
+        owned.dedup();
+        assert!(owned.contains(&first) && owned.contains(&second));
     }
 
     /// A number in a list of any kind of value is a box: its value counts.

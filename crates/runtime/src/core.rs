@@ -764,6 +764,11 @@ pub(crate) fn restore_supertype_edges(before: &SupertypeEdges) -> SupertypeEdges
     })
 }
 
+/// The direct supertypes of each class of this isolate.
+pub(crate) fn supertype_edges() -> SupertypeEdges {
+    SUBCLASSES.with(|map| map.borrow().clone())
+}
+
 /// The superclasses of `class` in `edges`, from the nearest one.
 pub(crate) fn superclasses_of(class: i64, edges: &SupertypeEdges) -> Vec<i64> {
     let above = |c: &i64| edges.get(c)?.first().copied().filter(|s| s != c);
