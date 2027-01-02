@@ -8,19 +8,20 @@
 
 use super::{LlvmEmitter, slot_hash};
 use crate::hir::{ConstantKind, ConstantSlot};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 const ENUM: &str = "; df.enum ";
 const DELETED: &str = "; df.enum.deleted ";
 const LEFT: &str = "; df.enum.left ";
+const OBJECT: &str = "; df.constant ";
 
-/// The values of the enums that the IR of a generation declares, and those that it or
-/// an earlier one lost.
+/// The constants with an object that the IR of a generation declares, and the values that
+/// its enums or those of an earlier one lost.
 pub(crate) fn ir_enum_values(ir: &str) -> Vec<ConstantSlot> {
     ir.lines()
         .filter_map(|l| {
-            let (start, rest) = [ENUM, DELETED, LEFT]
+            let (start, rest) = [ENUM, DELETED, LEFT, OBJECT]
                 .into_iter()
                 .find_map(|start| Some((start, l.strip_prefix(start)?)))?;
             let mut p = rest.split(' ');
@@ -33,6 +34,7 @@ pub(crate) fn ir_enum_values(ir: &str) -> Vec<ConstantSlot> {
                 kind: match start {
                     ENUM => ConstantKind::Enum { class, name },
                     DELETED => ConstantKind::DeletedEnum { class, name },
+                    OBJECT => ConstantKind::Object,
                     _ => ConstantKind::LeftEnum { class, name },
                 },
             })
@@ -77,19 +79,25 @@ impl EnumNames {
     }
 }
 
-/// Adds to the constants `slots` of a generation the enum values that the `previous`
-/// one had and this one does not, and those that an earlier one lost. `is_enum`: the
+/// Adds to the constants `slots` of a generation those that the `previous` one had and
+/// this one does not, and the enum values that an earlier one lost. `is_enum`: the
 /// program still has an enum of that class id.
 pub(crate) fn add_deleted_values(
     slots: &mut Vec<ConstantSlot>,
     previous: Vec<ConstantSlot>,
     is_enum: &dyn Fn(u32) -> bool,
 ) {
+    let present: HashSet<String> = slots.iter().map(|s| s.value.clone()).collect();
     for mut slot in previous {
-        if let ConstantKind::Enum { class, name } | ConstantKind::LeftEnum { class, name } =
+        if slot.kind == ConstantKind::Object {
+            if present.contains(&slot.value) {
+                continue;
+            }
+            slot.kind = ConstantKind::Replaced;
+        } else if let ConstantKind::Enum { class, name } | ConstantKind::LeftEnum { class, name } =
             &slot.kind
         {
-            if slots.iter().any(|s| s.value == slot.value) {
+            if present.contains(&slot.value) {
                 continue;
             }
             let (class, name) = (*class, name.clone());
@@ -106,11 +114,13 @@ pub(crate) fn add_deleted_values(
 impl LlvmEmitter<'_> {
     /// The enum values, for the next generation ([`ir_enum_values`]).
     pub(super) fn emit_enum_lines(&mut self) {
+        let object = String::from("-");
         for s in &self.module.constant_slots {
             let (start, class, name) = match &s.kind {
                 ConstantKind::Enum { class, name } => (ENUM, class, name),
                 ConstantKind::DeletedEnum { class, name } => (DELETED, class, name),
                 ConstantKind::LeftEnum { class, name } => (LEFT, class, name),
+                ConstantKind::Object => (OBJECT, &0, &object),
                 _ => continue,
             };
             let name = crate::context::escape_str(name);
@@ -138,9 +148,10 @@ impl LlvmEmitter<'_> {
                 ConstantKind::Enum { .. } => dartforge_runtime::abi::CONSTANT_ENUM,
                 ConstantKind::DeletedEnum { .. } => dartforge_runtime::abi::CONSTANT_DELETED,
                 ConstantKind::LeftEnum { .. } => continue,
+                ConstantKind::Replaced => dartforge_runtime::abi::CONSTANT_REPLACED,
             };
             let getter = match &s.kind {
-                ConstantKind::Scalar => "null".to_string(),
+                ConstantKind::Scalar | ConstantKind::Replaced => "null".to_string(),
                 ConstantKind::DeletedEnum { name, .. } => {
                     // The name that the VM gives it.
                     let text = format!("Deleted enum value from {name}\0");

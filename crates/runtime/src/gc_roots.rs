@@ -686,6 +686,9 @@ pub const CONSTANT_ENUM: i64 = 2;
 /// A value the `enum` no longer has: its object stays in the slot, for the code of the
 /// earlier generations that is still alive.
 pub const CONSTANT_DELETED: i64 = 3;
+/// A constant that only the earlier generations read. It stays as it is, but its getter may
+/// run a constructor of the new one: a message to another isolate copies it.
+pub const CONSTANT_REPLACED: i64 = 4;
 
 /// The constants already read take the value they have in the new generation, at the
 /// end of its publication in this isolate. A constant has no state of its own, so
@@ -715,7 +718,7 @@ pub unsafe extern "C" fn dartforge_refresh_constants(
                 continue;
             }
             // A constant may use any other one: none of the old ones is read again.
-            if !matches!(row.kind, CONSTANT_ENUM | CONSTANT_DELETED) {
+            if matches!(row.kind, CONSTANT_SCALAR | CONSTANT_OBJECT) {
                 *ready = 0;
             }
             *value
@@ -734,6 +737,7 @@ pub unsafe extern "C" fn dartforge_refresh_constants(
                 read.push((row, old));
             }
             CONSTANT_ENUM => read.push((row, old)),
+            CONSTANT_REPLACED => HEAP.with(|h| h.borrow_mut().forget_constant(old)),
             _ => {}
         }
     }

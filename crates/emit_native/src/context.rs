@@ -47,6 +47,8 @@ pub struct Context<'a> {
     pub(crate) code_units: std::sync::OnceLock<Option<(u32, usize)>>,
     /// What the names of types mean in the program, computed once (`lower/value_keys.rs`).
     pub(crate) types_hash: std::sync::OnceLock<i64>,
+    /// What the constants of the program are made of (`lower/value_keys.rs`).
+    pub(crate) constants_hash: std::sync::OnceLock<i64>,
     /// Identity of the SDK marker, never of a same-named user class.
     finalizable_class: Option<dartforge_elements::model::ClassId>,
     pub entry_lib: Option<LibraryId>,
@@ -468,6 +470,7 @@ impl<'a> Context<'a> {
             js_exports: std::sync::OnceLock::new(),
             code_units: std::sync::OnceLock::new(),
             types_hash: std::sync::OnceLock::new(),
+            constants_hash: std::sync::OnceLock::new(),
             finalizable_class: program.classes.iter().enumerate().find_map(|(i, c)| {
                 (program.library(c.library).uri == "dart:ffi"
                     && interner.resolve(c.name) == "Finalizable")

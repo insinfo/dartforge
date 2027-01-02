@@ -208,10 +208,11 @@ pub fn is_global(ctx: &Context, vid: VariableId) -> bool {
         )
 }
 
-/// Stable path of a top-level variable or static field (P2). In reloadable code that of an
-/// enum value ends with a number, which is no name of Dart: nothing else of the enum gets
-/// the path of a value that left, and a value that comes back gets the next number. The
-/// code of the earlier generations that is still alive reads the one it always read.
+/// Stable path of a top-level variable or static field (P2). In reloadable code that of a
+/// constant ends with a number, which is no name of Dart, so that the code of the earlier
+/// generations that is still alive reads the one it always read. That of an enum value
+/// counts how many times the value came back; that of any other says what the constants
+/// are made of.
 fn variable_path(ctx: &Context, vid: VariableId) -> String {
     let v = &ctx.program.variables[vid.0 as usize];
     let path = format!(
@@ -221,8 +222,13 @@ fn variable_path(ctx: &Context, vid: VariableId) -> String {
         crate::context::escape_str(ctx.symbol_name(v.name))
     );
     let enum_value = matches!(v.node, VariableRef::EnumConstant { .. });
-    if enum_value && ctx.reloadable && value_keys::of_program(ctx, v.library) {
-        return format!("{path}.{}", ctx.enum_names.number(&path));
+    if ctx.reloadable && value_keys::of_program(ctx, v.library) {
+        if enum_value {
+            return format!("{path}.{}", ctx.enum_names.number(&path));
+        }
+        if v.const_ {
+            return format!("{path}.0x{:x}", value_keys::constants_hash(ctx));
+        }
     }
     path
 }

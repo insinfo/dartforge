@@ -907,7 +907,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// The getter of the constant `e`, whose key is `key`.
     fn getter_of_key(&mut self, ast: &ast::Ast, e: ExprId, key: &str) -> String {
-        let hash = super::closures::hash_name(key) as u64;
+        let mut hash = super::closures::hash_name(key) as u64;
+        if self.ctx.reloadable {
+            // The key does not say what the constructors do: the code of an earlier
+            // generation reads the constant that it was compiled with.
+            let made_of = super::value_keys::constants_hash(self.ctx);
+            hash = super::closures::hash_name(&format!("{hash:x} {made_of:x}")) as u64;
+        }
         let value_symbol = format!("dfc.{hash:016x}");
         let getter = format!("{value_symbol}.get");
         if !self.done_entries.contains(&getter) {

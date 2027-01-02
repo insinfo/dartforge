@@ -13,7 +13,7 @@ use super::fn_builder::FnBuilder;
 use super::locals::{LocalConst, LocalConsts};
 use crate::context::Context;
 use dartforge_elements::model::{Element, LibraryId, UnitId, VariableId, VariableRef};
-use dartforge_frontend::ast::{self, CollectionElement, DeclKind, ExprId, ExprKind};
+use dartforge_frontend::ast::{self, CollectionElement, DeclKind, ExprId, ExprKind, MemberKind};
 use dartforge_types::resolved::Resolved;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -57,6 +57,91 @@ pub(super) fn shortened(key: String) -> String {
 /// `library` is not one of the SDK.
 pub(super) fn of_program(ctx: &Context, library: LibraryId) -> bool {
     !ctx.program.library(library).is_sdk && !ctx.from_source.contains(&library)
+}
+
+/// A number for what the constants of the program are made of, without the SDK: the types
+/// ([`types_hash`]), the constants, the constant constructors, the final fields of
+/// instances, the signatures of the functions that a constant can name, and which values
+/// the enums have. Two generations with the same number have the same value in each
+/// constant.
+pub(super) fn constants_hash(ctx: &Context) -> i64 {
+    *ctx.constants_hash.get_or_init(|| {
+        let mut all = *ctx.types_hash.get_or_init(|| types_hash(ctx));
+        let mut add = |text: &str| all = super::closures::hash_name(&format!("{all:x} {text}"));
+        for unit in &ctx.program.units {
+            if !of_program(ctx, unit.library) {
+                continue;
+            }
+            // The library says what the names mean.
+            add(&ctx.library_name(unit.library));
+            let text = |span: dartforge_diagnostics::Span| &unit.source[span.start..span.end];
+            let signature = |f: ast::FunctionId| {
+                let f = unit.ast.function(f);
+                let parameters = f.parameters.iter().flat_map(|p| p.iter()).map(|p| p.span);
+                let result = f.return_type.map(|t| unit.ast.ty(t).span);
+                (f.name.map(|n| n.span).into_iter())
+                    .chain(f.type_params.iter().map(|p| p.span))
+                    .chain(parameters)
+                    .chain(result)
+                    .map(text)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            for d in &unit.unit.declarations {
+                let d = unit.ast.decl(*d);
+                // The owner of the members says what a name in them means.
+                let (name, members): (_, &[ast::MemberId]) = match &d.kind {
+                    DeclKind::Variables(list) => {
+                        if list.const_ {
+                            add(text(d.span));
+                        }
+                        continue;
+                    }
+                    DeclKind::Function(f) => {
+                        add(&signature(*f));
+                        continue;
+                    }
+                    DeclKind::Typedef(_) => continue,
+                    DeclKind::Class(c) => (Some(&c.name), &c.members[..]),
+                    DeclKind::Mixin(m) => (Some(&m.name), &m.members[..]),
+                    DeclKind::Enum(e) => (Some(&e.name), &e.members[..]),
+                    DeclKind::Extension(e) => (e.name.as_ref(), &e.members[..]),
+                    DeclKind::ExtensionType(x) => (Some(&x.name), &x.members[..]),
+                };
+                add(name.map_or("", |n| ctx.symbol_name(n.sym)));
+                for m in members {
+                    let m = unit.ast.member(*m);
+                    match &m.kind {
+                        MemberKind::Field(list)
+                            if list.const_ || (list.final_ && !list.static_) =>
+                        {
+                            add(text(m.span));
+                        }
+                        // Of a primary one the span is only its part in the body.
+                        MemberKind::Constructor(c) => {
+                            add(c.name.map_or("", |n| ctx.symbol_name(n.sym)));
+                            for p in &c.parameters {
+                                add(text(p.span));
+                            }
+                            if c.const_ {
+                                add(text(m.span));
+                            }
+                        }
+                        MemberKind::Method(f) if unit.ast.function(*f).static_ => {
+                            add(&signature(*f));
+                        }
+                        MemberKind::Field(_) | MemberKind::Method(_) => {}
+                    }
+                }
+            }
+        }
+        for (i, v) in ctx.program.variables.iter().enumerate() {
+            if matches!(v.node, VariableRef::EnumConstant { .. }) && of_program(ctx, v.library) {
+                add(&super::global_symbol(ctx, VariableId(i as u32)));
+            }
+        }
+        all
+    })
 }
 
 /// A number for what the names of types mean in the program, without the SDK: the imports and

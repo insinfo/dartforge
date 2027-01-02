@@ -1497,6 +1497,8 @@ pub enum ConstantKind {
         class: u32,
         name: String,
     },
+    /// An object that only the generation before this one reads.
+    Replaced,
 }
 
 impl Module {

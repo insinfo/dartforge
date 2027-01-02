@@ -420,11 +420,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // `E.values` is a constant: the same list (`List<E>`, immutable)
         // on every read.
         let class = &self.ctx.program.classes[cid.0 as usize];
-        let symbol = format!(
+        let mut symbol = format!(
             "dfc.{}.{}.values",
             crate::context::escape_str(&self.ctx.library_name(class.library)),
             crate::context::escape_str(self.ctx.symbol_name(class.name))
         );
+        if self.ctx.reloadable && super::value_keys::of_program(self.ctx, class.library) {
+            // The code of an earlier generation reads the list that it was compiled with.
+            let made_of = super::value_keys::constants_hash(self.ctx);
+            symbol.push_str(&format!(".0x{made_of:x}"));
+        }
         let consts: Vec<VariableId> = class.enum_constants.clone();
         let list_type = self.enum_values_type(cid);
         self.generated_constant(&symbol, true, |b| {

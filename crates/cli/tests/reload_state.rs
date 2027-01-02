@@ -712,6 +712,36 @@ fn cli_an_enum_that_comes_back_finds_its_values() {
     );
 }
 
+/// The code of an earlier generation reads the constants that it was compiled with, also
+/// those whose type, default value or constructor the new text changes.
+#[test]
+fn cli_old_code_reads_the_old_constants() {
+    let old = "6 [1, 2] 2 3.0 11 [old 4 one, old 5 five] 2 3 old 3 one old 9 nine old 7 one [old 8 one] {x: old 2 one} true List<(int) => int>";
+    check_live_versions(
+        "old_constants",
+        &[
+            &format!("v1 {old}"),
+            &format!(
+                "v2 text [n] 4 kk [new 4 two] [3.5] 7 new 9 nine new 7 two false List<(int) => String> | {old}"
+            ),
+            &format!(
+                "v3 5 [1, 2] 3.0 10 [old 4 one, old 5 five] old 1 one old 3 one old 9 nine old 7 one true List<(int) => int> | {old}"
+            ),
+        ],
+    );
+    // A list of the values, a name that means another constant, and a constant that the
+    // other isolate has not read.
+    check_live_versions(
+        "enum_values",
+        &[
+            "v1 [E.a, E.b] 2",
+            "v2 [E.c, E.b, E.d] 3 | [E.Deleted enum value from E, E.b] 2 2",
+        ],
+    );
+    check_live_versions("constant_moves", &["v1 [2]", "v2 [1] [2] | [2]"]);
+    check_live_versions("constant_sent", &["v1 P 1", "v2 P 1 P 2 P 1"]);
+}
+
 /// A value and another constant of the enum exchange their names.
 #[test]
 fn cli_an_enum_value_and_a_constant_exchange_their_names() {
