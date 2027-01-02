@@ -22,6 +22,11 @@
 //! `StringBuffer` and the classes that extend it write into the string that they hold: a
 //! message copies that one, also where it shares every other string.
 //!
+//! A hash table finds the keys without a hash code of their own by their identity hash, and a
+//! copy has another one. A table that only needs that is indexed again where the message
+//! arrives; the runtime needs to know what reads the hashes in another way: the entries of a
+//! `HashMap`, the tables with functions of the program and the classes with a `hashCode` of it.
+//!
 //! The compiler knows the whole hierarchy, so it writes one line per such class
 //! in the RTI table (`U<class> <kind> …`, read by `runtime/src/ports.rs`) and
 //! sending a message costs the one lookup by class it already did.
@@ -69,9 +74,15 @@ const TYPES_THAT_LEAVE: &[(&str, &str)] = &[
 /// * `U<class> I [kind]`: its instances cannot change, and do not leave the group when they
 ///   are a `kind`;
 /// * `U<class> B`: sent, with a copy of the string of its first field;
+/// * `U<class> H <n>`: sent, a hash table with functions of the program, which keeps its index
+///   in a copy; with a key at each `n` positions of its data, or 0 (its keys are in entries);
+/// * `U<class> Y`: sent, an entry of a `HashMap` or `HashSet`: the key, its first field, and
+///   its hash code;
+/// * `U<class> Q`: sent, a class with a `hashCode` of the program;
 /// * `U<class> E`: sent, and the copy of an `Expando` finds its entries again;
 /// * `U<class> N <kind>`: sent, but does not leave the group;
-/// * `U<class> X`: its instances leave the group;
+/// * `U<class> X [n]`: its instances leave the group; the copy of one with `n`, a hash table
+///   with a key at each `n` positions of its data, is indexed again;
 /// * `U<class> T`: a type of the class leaves the group.
 pub(super) fn line(ctx: &Context, c: ClassId) -> Option<String> {
     let id = ctx.class_id_of(c)?;
@@ -103,7 +114,13 @@ pub(super) fn line(ctx: &Context, c: ClassId) -> Option<String> {
             ("dart:core", "_WeakReference") => "N WeakReference",
             ("dart:core", "_WeakProperty") => "N WeakProperty",
             ("dart:ffi", "Pointer") => "I Pointer",
-            ("dart:_compact_hash", "_Map" | "_ConstMap" | "_Set" | "_ConstSet") => "X",
+            ("dart:_compact_hash", "_Map") => "X 2",
+            ("dart:_compact_hash", "_Set") => "X 1",
+            ("dart:_compact_hash", "_ConstMap" | "_ConstSet") => "X",
+            ("dart:_compact_hash", "CompactLinkedCustomHashMap") => "H 2",
+            ("dart:_compact_hash", "CompactLinkedCustomHashSet") => "H 1",
+            ("dart:collection", "_CustomHashMap" | "_CustomHashSet") => "H 0",
+            ("dart:collection", "_HashMapEntry" | "_HashSetEntry") => "Y",
             _ if TYPES_THAT_LEAVE.contains(&(library.uri.as_str(), name)) => "T",
             _ => "",
         };
@@ -116,10 +133,16 @@ pub(super) fn line(ctx: &Context, c: ClassId) -> Option<String> {
         || extends(ctx, c, "dart:nativewrappers", "NativeFieldWrapperClass1")
         || ancestors.is_some_and(|d| d.supertypes.keys().any(|&s| is_marked(ctx, s)));
     if !marked {
+        let mut lines = String::new();
         if extends(ctx, c, "dart:core", "StringBuffer") {
-            return Some(format!("U{id} B\n"));
+            lines = format!("U{id} B\n");
+        } else if has_pragma(ctx, c, "vm:deeply-immutable") {
+            lines = format!("U{id} I\n");
         }
-        return has_pragma(ctx, c, "vm:deeply-immutable").then(|| format!("U{id} I\n"));
+        if ctx.sends_messages && has_hash_code_of_the_program(ctx, c) {
+            lines += &format!("U{id} Q\n");
+        }
+        return (!lines.is_empty()).then_some(lines);
     }
     // The VM declares its timer in `dart:isolate`.
     let uri = match (library.uri.as_str(), name) {
@@ -127,6 +150,17 @@ pub(super) fn line(ctx: &Context, c: ClassId) -> Option<String> {
         (uri, _) => uri.replace(' ', "%20"),
     };
     Some(format!("U{id} M {uri} {name}\n"))
+}
+
+/// The `hashCode` of class `c`, or one on the way to it, is declared by the program.
+fn has_hash_code_of_the_program(ctx: &Context, c: ClassId) -> bool {
+    ctx.interner.lookup("hashCode").is_some_and(|name| {
+        let chain = super::members::full_linearization(ctx, c);
+        chain.iter().any(|k| {
+            let class = &ctx.program.classes[k.0 as usize];
+            !ctx.program.library(class.library).is_sdk && class.instance_members.contains_key(&name)
+        })
+    })
 }
 
 /// `c` is the class `name` of the SDK library `uri` or extends it.

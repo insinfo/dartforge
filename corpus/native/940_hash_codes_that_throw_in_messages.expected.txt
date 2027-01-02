@@ -1,0 +1,90 @@
+Map: throws
+  before
+  after
+  error: Bad state: hash of 2
+  [0, 1, 2, 3] 4 true
+HashMap: throws
+  before
+  [0, 1, 2, 3] 4 true
+  after
+  [0, 1, 2, 3] 4 true
+LinkedHashMap custom: throws
+  before
+  [0, 1, 2, 3] 4 true
+  after
+  [0, 1, 2, 3] 4 true
+HashMap custom: throws
+  before
+  [0, 1, 2, 3] 4 true
+  after
+  [0, 1, 2, 3] 4 true
+Set: throws
+  before
+  after
+  error: Bad state: hash of 2
+  [0, 1, 2, 3] 4 true
+HashSet: throws
+  before
+  [0, 1, 2, 3] 4 true
+  after
+  [0, 1, 2, 3] 4 true
+LinkedHashSet custom: throws
+  before
+  [0, 1, 2, 3] 4 true
+  after
+  [0, 1, 2, 3] 4 true
+HashSet custom: throws
+  before
+  [0, 1, 2, 3] 4 true
+  after
+  [0, 1, 2, 3] 4 true
+Map: changes
+  before
+  [0, 1, 2, 3, new] 5 true
+  after
+  [0, 1, 2, 3, old] 5 true
+HashMap: changes
+  before
+  [0, 1, 2, 3, old] 5 true
+  after
+  [0, 1, 2, 3, old] 5 true
+LinkedHashMap custom: changes
+  before
+  [0, 1, 2, 3, old] 5 true
+  after
+  [0, 1, 2, 3, old] 5 true
+HashMap custom: changes
+  before
+  [0, 1, 2, 3, old] 5 true
+  after
+  [0, 1, 2, 3, old] 5 true
+Set: changes
+  before
+  [0, 1, 2, 3, new] 5 true
+  after
+  [0, 1, 2, 3, old] 5 true
+HashSet: changes
+  before
+  [0, 1, 2, 3, old] 5 true
+  after
+  [0, 1, 2, 3, old] 5 true
+LinkedHashSet custom: changes
+  before
+  [0, 1, 2, 3, old] 5 true
+  after
+  [0, 1, 2, 3, old] 5 true
+HashSet custom: changes
+  before
+  [0, 1, 2, 3, old] 5 true
+  after
+  [0, 1, 2, 3, old] 5 true
+spawn: throws
+  IsolateSpawnException: Unable to spawn isolate: Failed to deserialize the passed arguments to the new isolate.
+spawn: throws
+  IsolateSpawnException: Unable to spawn isolate: Failed to deserialize the passed entrypoint to the new isolate.
+spawn: throws
+  the child runs
+  null
+spawn: throws
+  the child has 1
+  null

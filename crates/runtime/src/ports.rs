@@ -145,6 +145,23 @@ impl GNode {
     }
 }
 
+impl GNode {
+    /// Visits the nodes that the node holds.
+    fn visit_held(&self, visit: &mut dyn FnMut(usize)) {
+        let mut value = |v: &GValue| {
+            if let GValue::No(i) = *v {
+                visit(i);
+            }
+        };
+        match self {
+            GNode::Instance { fields, .. } => fields.iter().for_each(|(v, _)| value(v)),
+            GNode::Refs { refs, .. } => refs.iter().for_each(value),
+            GNode::View { base, .. } => value(base),
+            _ => {}
+        }
+    }
+}
+
 /// A copied message: the nodes (with the RTI metadata of each) and the root.
 #[derive(Clone)]
 pub struct Graph {
@@ -171,7 +188,8 @@ pub struct Graph {
     weak: Vec<WeakEdge>,
     /// The identity hashes already read of the objects that are the same in the destination:
     /// in the last message of `Isolate.exit` all of them, and the constants it reaches; in a
-    /// copy those that the isolates of the VM share ([`shared_in_the_vm`]).
+    /// copy those that the isolates of the VM share ([`shared_in_the_vm`]), and all when the
+    /// hash code of a key may read one ([`Reached::a_key_reads_identity_hashes`]).
     hashes: Vec<(GValue, u32)>,
     /// The last message of `Isolate.exit`: its objects are the same ones in the destination.
     moved: bool,
@@ -582,6 +600,113 @@ impl Reached {
         }
     }
 
+    /// Whether the hash code of a key of this message may come from an identity hash in
+    /// another way than the key being a key by identity. The copies take the identity hashes
+    /// along then, so that the index a table came with stays right:
+    ///
+    /// * an entry of a `HashMap` keeps the hash code of its key, and a table with functions of
+    ///   the program its index: nothing makes them again;
+    /// * a `_Map` and a `_Set` are indexed again ([`redo_copied_indices`]), but the `hashCode`
+    ///   of a key can read a table that still waits for its turn, or its own.
+    ///
+    /// In any other message a copy has a hash of its own, as in the VM: many copies of one
+    /// object, kept in one table, must not collide.
+    fn a_key_reads_identity_hashes(&self, heap: &Heap) -> bool {
+        // Those whose hash code counts, and those that only count by what they hold.
+        let (mut pending, mut own) = (Vec::new(), Vec::new());
+        HASHES.with(|t| {
+            let t = t.borrow();
+            let mut last = (0, None);
+            for (no, _) in &self.nodes {
+                let GNode::Instance { cid, fields } = no else {
+                    continue;
+                };
+                if last.0 != *cid {
+                    last = (*cid, t.get(&i64::from(*cid)).copied());
+                }
+                match last.1 {
+                    Some(Hashes::IndexedAgain(step)) => {
+                        own.extend(self.keys(fields, step).filter(|&k| match &self.nodes[k].0 {
+                            GNode::Instance { cid, .. } => {
+                                *cid as u32 >= crate::layout::SHAPE_BASE_ID
+                                    || t.get(&i64::from(*cid)) == Some(&Hashes::OfTheProgram)
+                            }
+                            GNode::Refs { cid, .. } => *cid == crate::layout::cid::RECORD,
+                            _ => false,
+                        }));
+                    }
+                    Some(Hashes::Kept(step)) => {
+                        if step != 0 {
+                            pending.extend(self.keys(fields, step));
+                        }
+                        // What the functions of the program hold.
+                        pending.extend(fields.iter().filter_map(|(v, _)| match *v {
+                            GValue::No(i) if self.is_closure(i) => Some(i),
+                            _ => None,
+                        }));
+                    }
+                    Some(Hashes::Entry) => {
+                        if let Some(&(GValue::No(key), _)) = fields.first() {
+                            pending.push(key);
+                        }
+                    }
+                    Some(Hashes::OfTheProgram) | None => {}
+                }
+            }
+        });
+        for i in own {
+            self.nodes[i].0.visit_held(&mut |k| pending.push(k));
+        }
+        if pending.is_empty() {
+            return false;
+        }
+        let mut read = vec![false; self.nodes.len()];
+        for (&h, &i) in &self.map {
+            read[i] = heap.read_identity_hash(h).is_some();
+        }
+        let mut seen = vec![false; self.nodes.len()];
+        while let Some(i) = pending.pop() {
+            if read[i] {
+                return true;
+            }
+            if !std::mem::replace(&mut seen[i], true) {
+                self.nodes[i].0.visit_held(&mut |k| pending.push(k));
+            }
+        }
+        false
+    }
+
+    fn is_closure(&self, i: usize) -> bool {
+        matches!(self.nodes[i].0, GNode::Instance { cid, .. } if cid == crate::layout::cid::CLOSURE)
+    }
+
+    /// The nodes of the keys of a table with these `fields`, one of which is the list of its
+    /// entries, with a key at each `step` positions. A removed key is the list itself.
+    fn keys<'a>(
+        &'a self,
+        fields: &'a [(GValue, bool)],
+        step: usize,
+    ) -> impl Iterator<Item = usize> + 'a {
+        fields
+            .iter()
+            .filter_map(move |(v, _)| match *v {
+                GValue::No(list) => Some((list, &self.nodes[list].0)),
+                _ => None,
+            })
+            .flat_map(move |(list, no)| {
+                let refs: &[GValue] = match no {
+                    GNode::Refs { cid, refs, .. } if crate::layout::cid::is_fixed_list(*cid) => {
+                        refs
+                    }
+                    _ => &[],
+                };
+                refs.iter().step_by(step).filter_map(move |key| match *key {
+                    GValue::No(k) if k != list => Some(k),
+                    _ => None,
+                })
+            })
+    }
+
     /// What is only refused at the turn of the object.
     fn check(&mut self, heap: &Heap, h: i64) -> Result<(), IllegalMessage> {
         if self.carry == Carry::Move {
@@ -632,6 +757,9 @@ thread_local! {
     /// The classes that write into the string of their first field, a `StringBuffer`, by the
     /// same lines. Any other string is a value, which a message to the same isolate shares.
     static WRITES_ITS_TEXT: RefCell<crate::hash::HashSet<i64>> = RefCell::new(crate::hash::HashSet::default());
+    /// The classes of the hash tables that ask a hash code to the program, and the classes
+    /// with one, by the same lines.
+    static HASHES: RefCell<crate::hash::HashMap<i64, Hashes>> = RefCell::new(crate::hash::HashMap::default());
     /// The class of the `Expando`s, registered by the same lines.
     static EXPANDOS: RefCell<crate::hash::HashSet<i64>> = RefCell::new(crate::hash::HashSet::default());
     /// The description of the last refused message.
@@ -660,6 +788,21 @@ enum Outside {
     Kind(String),
 }
 
+/// What a class has to do with the hash codes of the keys of a table.
+#[derive(Clone, Copy, PartialEq)]
+enum Hashes {
+    /// A `_Map` or a `_Set`, with a key at each so many positions of its data: where a message
+    /// arrives, its index is made again with the hash codes of the keys.
+    IndexedAgain(usize),
+    /// A table with functions of the program, whose copy keeps the index; 0 when its keys are
+    /// in entries.
+    Kept(usize),
+    /// An entry of a `HashMap` or a `HashSet`, which keeps the hash code of its first field.
+    Entry,
+    /// The `hashCode` of its instances is of the program.
+    OfTheProgram,
+}
+
 /// Registers a class that no message carries or whose instances a message treats in another
 /// way, from its line of the RTI table (`emit_native/src/lower/unsendable.rs`). The
 /// description is the VM's without the private library suffix and without the retaining path.
@@ -676,10 +819,20 @@ fn register_unsendable_class(class: i64, line: &str) {
     if let Some(outside) = outside {
         OUTSIDE.with(|o| o.borrow_mut().insert(class, outside));
     }
+    let hashes = match kind {
+        "X" => rest.parse().ok().map(Hashes::IndexedAgain),
+        "H" => rest.parse().ok().map(Hashes::Kept),
+        "Y" => Some(Hashes::Entry),
+        "Q" => Some(Hashes::OfTheProgram),
+        _ => None,
+    };
+    if let Some(hashes) = hashes {
+        HASHES.with(|t| t.borrow_mut().insert(class, hashes));
+    }
     if kind == "I" {
         IMMUTABLE.with(|i| i.borrow_mut().insert(class));
     }
-    if matches!(kind, "I" | "N" | "X" | "T") {
+    if matches!(kind, "I" | "N" | "X" | "T" | "H" | "Y" | "Q") {
         return;
     }
     if kind == "B" {
@@ -992,9 +1145,10 @@ fn copy_to_graph(root: i64, carry: Carry) -> Result<Graph, IllegalMessage> {
                 .collect();
         }
         // What the VM shares has one hash, here and there.
+        let all = reached.a_key_reads_identity_hashes(&heap);
         let shared = reached.map.iter().filter_map(|(&h, &i)| {
             let hash = heap.read_identity_hash(h)?;
-            shared_in_the_vm(&heap, h).then_some((GValue::No(i), hash))
+            (all || shared_in_the_vm(&heap, h)).then_some((GValue::No(i), hash))
         });
         let hashes = shared.collect();
         for &(i, target) in &reached.references {
@@ -1925,13 +2079,13 @@ fn redo_copied_expandos(g: &Graph, handles: &[i64]) {
     HEAP.with(|heap| heap.borrow_mut().pop_frame(frame));
 }
 
-/// Copied `_Map`/`_Set` arrive with the source's `_index`, computed with
-/// the identity hashes there (here the hash is the address, `heap.rs`
-/// `identity_hash`): like the VM (`runtime/vm/object_graph_copy.cc`,
+/// Copied `_Map`/`_Set` and identity tables arrive with the source's `_index`, computed with
+/// the identity hashes there (a copy gets its own, `heap.rs` `identity_hash`, unless
+/// [`Reached::a_key_reads_identity_hashes`]): like the VM (`runtime/vm/object_graph_copy.cc`,
 /// `CopyLinkedHashBase` + `_rehashObjects`), the index is rebuilt at the destination
 /// when some key may have another hash. The decision and the rebuild belong to
 /// Dart (`_dartforgeRebuildCopiedIndex`, `native_sdk/collection/
-/// compact_hash.dart`): -1 for an object that is not a `_Map`/`_Set` (the whole class
+/// compact_hash.dart`): -1 for an object that is none of them (the whole class
 /// is left out from then on). The nodes stay rooted in the
 /// frame of [`materialize`].
 ///
@@ -2227,6 +2381,71 @@ mod tests_owners_materialization {
         assert_eq!(classes(7), [INNER, OUTER, DEEP]);
         let word = scopes_word(&[1, 0]).expect("two scopes");
         assert_eq!(classes(word), [INNER, DEEP, OUTER]);
+        HEAP.with(|h| {
+            h.replace(previous);
+        });
+    }
+
+    /// A copy has the identity hashes of the original only when the hash code of a key may
+    /// come from one.
+    #[test]
+    fn the_identity_hashes_go_with_the_keys_that_read_them() {
+        use crate::layout::cid;
+        const PLAIN: i64 = 9_000_007;
+        const OWN: i64 = 9_000_008;
+        const MAP: i64 = 9_000_009;
+        const CUSTOM: i64 = 9_000_010;
+        const ENTRY: i64 = 9_000_011;
+        register_unsendable_class(OWN, "Q");
+        register_unsendable_class(MAP, "X 2");
+        register_unsendable_class(CUSTOM, "H 2");
+        register_unsendable_class(ENTRY, "Y");
+        let previous = HEAP.with(|h| h.replace(Heap::new(true)));
+        // How many hashes go with a table of one entry whose key is of class `key` and holds
+        // an object whose hash was read.
+        let hashes = |table: i64, key: i64| {
+            let (frame, table) = HEAP.with(|h| {
+                let mut h = h.borrow_mut();
+                let frame = h.push_frame_with_slots(3);
+                let read = h.new_object(PLAIN, &[(0, false)]);
+                h.set_root(frame, 0, read);
+                h.identity_hash(read).expect("object");
+                let key = if key == 0 {
+                    h.allocate_str("key")
+                } else {
+                    h.new_object(key, &[(read, true)])
+                };
+                h.set_root(frame, 1, key);
+                let held = if table == ENTRY {
+                    key
+                } else {
+                    h.ref_list(cid::LIST, &[key, read])
+                };
+                h.set_root(frame, 2, held);
+                (frame, h.new_object(table, &[(held, true)]))
+            });
+            let graph = copy_to_graph(table, Carry::Copy).ok().unwrap();
+            HEAP.with(|h| h.borrow_mut().pop_frame(frame));
+            graph.hashes.len()
+        };
+        for (table, key, expected) in [
+            (PLAIN, OWN, 0),
+            (MAP, 0, 0),
+            (MAP, PLAIN, 0),
+            (MAP, OWN, 1),
+            (CUSTOM, 0, 0),
+            (CUSTOM, PLAIN, 1),
+            (ENTRY, PLAIN, 1),
+        ] {
+            assert_eq!(hashes(table, key), expected, "{table} {key}");
+        }
+        HASHES.with(|t| {
+            let mut t = t.borrow_mut();
+            for class in [OWN, MAP, CUSTOM, ENTRY] {
+                t.remove(&class);
+            }
+        });
+        OUTSIDE.with(|o| o.borrow_mut().remove(&MAP));
         HEAP.with(|h| {
             h.replace(previous);
         });

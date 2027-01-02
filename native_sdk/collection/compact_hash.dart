@@ -107,36 +107,94 @@ void _rehashObjects(List objects) {
 // origin's `_index`. Like the VM (`object_graph_copy.cc`,
 // `CopyLinkedHashBase` with `MightNeedReHashing`, and `_rehashObjects` above),
 // the index is rebuilt when some key may have another hash at the destination
-// — strings, numbers, bool and null have a structural hash. Returns -1 for an
-// object that is not a `_Map`/`_Set`, 1 when it rebuilt and 0 when it did not need to.
+// — strings, numbers, bool and null have a structural hash. Until it is whole, the
+// table answers with the one it came with. So is that of an identity table.
+// Returns -1 for an object that is none of them, 1 when it rebuilt and 0 when it did
+// not need to.
 @pragma("vm:entry-point")
 int _dartforgeRebuildCopiedIndex(Object object) {
   final int step;
+  bool byIdentity = false;
   if (object is _Map) {
     step = 2;
   } else if (object is _Set) {
     step = 1;
+  } else if (object is CompactLinkedIdentityHashMap) {
+    step = 2;
+    byIdentity = true;
+  } else if (object is CompactLinkedIdentityHashSet) {
+    step = 1;
+    byIdentity = true;
   } else {
     return -1;
   }
-  final h = internal.unsafeCast<_HashVMBase>(object);
-  final data = h._data;
-  final used = h._usedData;
-  for (int i = 0; i < used; i += step) {
-    final keyArg = data[i];
-    if (_HashBase._isDeleted(data, keyArg) ||
-        keyArg == null ||
-        keyArg is String ||
-        keyArg is num ||
-        keyArg is bool) {
-      continue;
+  final table = internal.unsafeCast<_HashBase>(object);
+  // A `hashCode` or an `==` of the program may change the table, which then has the
+  // change in the index it came with: that one is read again, once.
+  again:
+  for (int turn = 0; turn < 2; turn++) {
+    final List data = table._data;
+    final int used = table._usedData;
+    int first = 0;
+    while (first < used) {
+      final Object? key = data[first];
+      if (!_HashBase._isDeleted(data, key) &&
+          key != null &&
+          key is! String &&
+          key is! num &&
+          key is! bool) {
+        break;
+      }
+      first += step;
     }
-    h._hashMask = _HashBase._UNINITIALIZED_HASH_MASK;
-    h._deletedKeys = 0;
-    internal.unsafeCast<_HashBase>(object)._regenerateIndex();
+    if (first >= used) return turn;
+    final int size = table._index.length;
+    final int sizeMask = size - 1;
+    final int maxEntries = size >> 1;
+    final int hashMask = table._hashMask;
+    final index = new Uint32List(size);
+    int checkSum = table._checkSum;
+    // The data stay where they are: an iterator that came along goes on.
+    for (int d = 0; d < used; d += step) {
+      final Object? key = data[d];
+      if (_HashBase._isDeleted(data, key)) continue;
+      final int fullHash = byIdentity ? identityHashCode(key) : key.hashCode;
+      if (table._isModifiedSince(data, checkSum)) continue again;
+      final int hashPattern = _HashBase._hashPattern(fullHash, hashMask, size);
+      int i = _HashBase._firstProbe(fullHash, sizeMask);
+      int same = -1;
+      for (int pair = index[i];
+          pair != _HashBase._UNUSED_PAIR;
+          pair = index[i]) {
+        final int entry = hashPattern ^ pair;
+        if (entry < maxEntries) {
+          final Object? other = data[entry * step];
+          final bool equal = byIdentity ? identical(key, other) : key == other;
+          if (table._isModifiedSince(data, checkSum)) continue again;
+          if (equal) {
+            same = entry * step;
+            break;
+          }
+        }
+        i = _HashBase._nextProbe(i, sizeMask);
+      }
+      if (same < 0) {
+        index[i] = hashPattern | (d >> (step - 1));
+        continue;
+      }
+      // Equal to one before it, like a second store: the first key, the last value.
+      if (step == 2) {
+        data[same + 1] = data[d + 1];
+        _HashBase._setDeletedAt(data, d + 1);
+      }
+      _HashBase._setDeletedAt(data, d);
+      ++table._deletedKeys;
+      checkSum = table._checkSum;
+    }
+    table._index = index;
     return 1;
   }
-  return 0;
+  return 1;
 }
 
 // Common interface for [_HashFieldBase] and [_HashVMBase].

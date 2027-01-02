@@ -93,7 +93,7 @@ const ABOUT_OBJECTS: &[(&str, &str)] = &[
     ),
     (
         "layout.rs flags::HASHED",
-        "not copied, as in the VM; `Isolate.exit` moves it (`Graph::hashes`)",
+        "`Graph::hashes`: when the hash code of a key may read it; always in `Isolate.exit`",
     ),
     (
         "layout.rs flags::OUT_OF_LINE",
@@ -105,7 +105,7 @@ const ABOUT_OBJECTS: &[(&str, &str)] = &[
     ),
     (
         "space.rs Page.hashes",
-        "not copied, as in the VM; `Isolate.exit` moves it (`Graph::hashes`)",
+        "`Graph::hashes`: when the hash code of a key may read it; always in `Isolate.exit`",
     ),
     (
         "types.rs static TYPE_OBJECTS",
@@ -149,6 +149,7 @@ const NOT_ABOUT_OBJECTS: &[&str] = &[
     "natives_developer.rs static EXTENSIONS",
     "natives_lists.rs static HELPERS",
     "ports.rs static EXPANDOS",
+    "ports.rs static HASHES",
     "ports.rs static IMMUTABLE",
     "ports.rs static NOT_SENDABLE",
     "ports.rs static OPEN_PORTS",

@@ -561,7 +561,8 @@ mod tests_control_owner {
         let (input, message) = with_isolate_entry(&input, &message, |input, message, _| {
             dartforge_exception_throw(input, 3);
             (input, message)
-        });
+        })
+        .expect("nothing of the program runs");
         HEAP.with(|h| {
             let mut h = h.borrow_mut();
             h.collect();
@@ -600,7 +601,8 @@ mod tests_control_owner {
                     ready_flag
                 });
                 (input, message, ready_flag)
-            });
+            })
+            .expect("nothing of the program runs");
         HEAP.with(|h| {
             let mut h = h.borrow_mut();
             h.collect();
@@ -1053,19 +1055,28 @@ struct IsolateRequest {
 
 /// Materializes the entry and the argument keeping owners until the call returns.
 /// The third slot belongs to the ready message produced by the handling.
+///
+/// # Errors
+/// What did not arrive, in the words of the VM: a `hashCode` of the program that a hash table
+/// of the message asked for threw, and its error is pending.
 fn with_isolate_entry<R>(
     input: &Graph,
     message: &Graph,
     handle_it: impl FnOnce(i64, i64, i64) -> R,
-) -> R {
+) -> Result<R, &'static str> {
     let frame = HEAP.with(|h| h.borrow_mut().push_owning_frame(3));
-    let input = materialize(input);
-    HEAP.with(|h| h.borrow_mut().set_root(frame, 0, input));
-    let message = materialize(message);
-    HEAP.with(|h| h.borrow_mut().set_root(frame, 1, message));
-    let result = handle_it(input, message, frame);
+    let mut values = [0; 2];
+    for (slot, graph) in [input, message].into_iter().enumerate() {
+        values[slot] = materialize(graph);
+        HEAP.with(|h| h.borrow_mut().set_root(frame, slot, values[slot]));
+        if dartforge_exception_pending() != 0 {
+            HEAP.with(|h| h.borrow_mut().pop_frame(frame));
+            return Err(["entrypoint", "arguments"][slot]);
+        }
+    }
+    let result = handle_it(values[0], values[1], frame);
     HEAP.with(|h| h.borrow_mut().pop_frame(frame));
-    result
+    Ok(result)
 }
 
 /// The life of an isolate created by `Isolate.spawn`, on its thread.
@@ -1113,7 +1124,7 @@ fn run_entry_and_loop(
     pause: i64,
     termination: i64,
 ) {
-    with_isolate_entry(&p.input, &p.message, |input, message, frame| {
+    let entered = with_isolate_entry(&p.input, &p.message, |input, message, frame| {
         // SAFETY: registered by the `dart:isolate` overlay with the signatures
         // (`int`, `int`, `int`) → `List` and (`Function`, `Object?`) → `void`.
         let ready_flag = {
@@ -1134,6 +1145,17 @@ fn run_entry_and_loop(
         }
         start(input, message);
     });
+    if let Err(what) = entered {
+        // Only the isolate that asked for this one hears of it: none was made.
+        dartforge_exception_clear();
+        with_state(|e| {
+            e.exit_listeners = Listeners::default();
+            e.error_listeners = Listeners::default();
+        });
+        let text = format!("Failed to deserialize the passed {what} to the new isolate.");
+        post(p.ready_flag, Portable::Str(text).to_graph());
+        return;
+    }
     dartforge_event_loop(call);
     write_worker_error();
 }

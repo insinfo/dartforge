@@ -2523,8 +2523,8 @@ void main() async {
 
 - **Expected:** `[true, 1, true]`: the message copies the map and its keys, and a key of the copied map is in it.
 - **Actual:** The VM 3.6.2 and 3.14.5 print `[false, null, false]`.
-- **Notes:** The keys have no `hashCode` of their own. The same happens with `HashMap<Key, int>()`, and when the message goes to the isolate that sent it. A map literal and a `SplayTreeMap` with the same keys find them. The lookup of a key fails; the iteration is right.
-- *Origem:* 31/12/2026, um programa da rodada 3 (r75). O dartforge responde o mesmo que a VM.
+- **Notes:** The keys have no `hashCode` of their own. The same happens with `HashMap<Key, int>()`, and when the message goes to the isolate that sent it. A map literal and a `SplayTreeMap` with the same keys find them. The lookup of a key fails; the iteration is right. A map or set literal is indexed again on arrival, one table after the other, and that fails too: a `hashCode` that reads another map of the same message, which comes after its own, throws `NoSuchMethodError: The getter 'length' was called on null`; a `hashCode` that adds to its own map loses its key; an iterator of a set literal, sent with the set, throws `ConcurrentModificationError` at the first `moveNext()`.
+- *Origem:* 31/12/2026, um programa da rodada 3 (r75). No dartforge todos acham as próprias chaves (N231; `corpus/native/938`, `940` e `1338`).
 
 ### UP128
 
