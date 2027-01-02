@@ -825,6 +825,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return false;
         }
         match &ast.expr(e).kind {
+            ExprKind::Parenthesized(x) => self.is_evaluated(ast, *x),
             ExprKind::Symbol(_) => true,
             ExprKind::List { const_, .. } | ExprKind::SetOrMap { const_, .. } => *const_,
             ExprKind::InstanceCreation { keyword, .. } => *keyword == Some(CreationKeyword::Const),
