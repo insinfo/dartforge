@@ -1267,7 +1267,7 @@ pub(crate) fn emit_static_fields(
     for &vid in static_fields {
         let v = ctx.program.variable(vid);
         let name = static_member_name(ctx.name(v.name));
-        let slot = ctx.static_slot(c, crate::ctx::MemberKind::Field(vid));
+        let slot = ctx.static_slot(crate::ctx::MemberKind::Field(vid));
         let object: &str = if slot.is_some() { lvar } else { cref };
         let key = slot.unwrap_or(&name);
         let lazy = match slot {

@@ -886,7 +886,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// The static member `name` of `c` that is not JavaScript's: a property of
     /// the class, or of its library object ([`crate::static_slots`]).
     pub(crate) fn static_ref(&self, c: ClassId, name: &str, mk: MemberKind) -> String {
-        match self.ctx.static_slot(c, mk) {
+        match self.ctx.static_slot(mk) {
             Some(slot) => format!("{}.{slot}", self.lib_var(self.ctx.lib_of_class(c))),
             None => format!(
                 "{}{}",

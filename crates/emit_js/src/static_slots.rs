@@ -191,11 +191,11 @@ impl Ctx<'_> {
             .get_or_init(|| StaticSlots::new(self.program, self.interner))
     }
 
-    /// The property of the library object that holds the static member `mk` of
-    /// `c`; `None` when the class holds it: in development, over a runtime that
+    /// The property of the library object that holds the static member `mk` of a
+    /// class; `None` when the class holds it: in development, over a runtime that
     /// this compiler does not emit (its lazy fields keep the getter), and for the
     /// members [`StaticSlots`] leaves there.
-    pub fn static_slot(&self, c: ClassId, mk: MemberKind) -> Option<&str> {
+    pub fn static_slot(&self, mk: MemberKind) -> Option<&str> {
         if !self.has_slots() {
             return None;
         }

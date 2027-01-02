@@ -19,7 +19,7 @@
 
 use super::super::BodyInferrer;
 use super::super::body::{Base, Body, Local, MemberName};
-use super::super::expr::{self, declare_local, infer};
+use super::super::expr::{self, declare_local};
 use super::super::flow::Flow;
 use super::super::members::Search;
 use super::{

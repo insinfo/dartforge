@@ -4249,7 +4249,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 .enum_constants
                 .iter()
                 .find(|v| ctx.program.variable(**v).name == ec.name.sym)
-                .and_then(|&v| ctx.static_slot(c, crate::ctx::MemberKind::Field(v)));
+                .and_then(|&v| ctx.static_slot(crate::ctx::MemberKind::Field(v)));
             let object = if slot.is_some() { &lvar } else { &cref };
             let key = slot.map_or_else(|| static_member_name(&n), str::to_string);
             names.push(format!("{object}{}", js::prop_access(&key)));
@@ -4356,7 +4356,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             let slot = ctx
                 .sym("values")
                 .and_then(|s| class.static_members.get(&s))
-                .and_then(|&f| ctx.static_slot(c, crate::ctx::MemberKind::Getter(f)));
+                .and_then(|&f| ctx.static_slot(crate::ctx::MemberKind::Getter(f)));
             let entry = format!(
                 "get {}() {{ return dart.constList({rti}, [{}]); }}",
                 slot.unwrap_or("values"),
@@ -4371,7 +4371,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     for vid in static_fields {
         let v = ctx.program.variable(vid);
         let name = static_member_name(ctx.name(v.name));
-        let slot = ctx.static_slot(c, crate::ctx::MemberKind::Field(vid));
+        let slot = ctx.static_slot(crate::ctx::MemberKind::Field(vid));
         let object = if slot.is_some() { &lvar } else { &cref };
         let key = slot.unwrap_or(&name);
         let lazy = match slot {

@@ -4072,7 +4072,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     && self.ctx.program.variable(vid).static_
                     && self.ctx.program.variable(vid).const_
                     && self.ctx.program.class(c).kind != ClassKind::Enum
-                    && self.ctx.static_slot(c, mk).is_none()
+                    && self.ctx.static_slot(mk).is_none()
                     && !self.in_foreign_js =>
                 {
                     (Js::prim(self.const_slot(js)), self.ctx.var_ty(vid))
@@ -5450,14 +5450,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     }
 
     /// The member `name` of `recv`, an object of type `recv_ty` given by the
-    /// expression `object` or by the `this` of an extension (`None`), that the compound
-    /// assignment to `target` reads.
+    /// expression `object` or by the `this` of an extension (`None`), that a compound
+    /// assignment reads.
     fn emit_compound_read(
         &mut self,
         recv: &Js,
         recv_ty: &Ty,
         name: &str,
-        target: ExprId,
         object: Option<ExprId>,
     ) -> (Js, Ty) {
         let by_extension = self.forced_ext.is_some();
@@ -8567,7 +8566,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     {
                         let ty = self.extension_this.clone().unwrap_or(Ty::Dynamic);
                         let name = self.name(name.sym).to_string();
-                        Some(self.emit_compound_read(&this, &ty, &name, target, None))
+                        Some(self.emit_compound_read(&this, &ty, &name, None))
                     }
                     _ => None,
                 };
@@ -8602,7 +8601,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let read = self.other_ext_type_accessor(target).unwrap_or(written);
                 let (r, rt) = match read {
                     Some((c, getter)) => self.ext_type_read(&this, Some(recv_e), c, getter),
-                    None => self.emit_compound_read(&this, &rty, &n, target, Some(recv_e)),
+                    None => self.emit_compound_read(&this, &rty, &n, Some(recv_e)),
                 };
                 (
                     r,
@@ -8778,7 +8777,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     let forced = self.forced_ext;
                     self.forced_ext = explicit.or_else(|| self.compound_extension(target));
                     let object = Js::prim(recv_js.clone());
-                    let (r, rt) = self.emit_compound_read(&object, &rty, &n, target, Some(*recv));
+                    let (r, rt) = self.emit_compound_read(&object, &rty, &n, Some(*recv));
                     let recv_ty2 = rty.clone();
                     let recv_e2 = *recv;
                     let n2 = n.clone();
