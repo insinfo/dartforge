@@ -125,3 +125,4 @@
 3	1312_type_arguments_in_a_covariance_check	parameter check	the method that the class gets to check the argument of the inherited one passes a value of the wrong type, as in dart2js
 3	1309_super_and_a_mixin_that_narrows_a_parameter	parameter check	the methods, fields and setters of the mixins take a value of the wrong type, as in dart2js
 3	1302_covariance_over_an_implementation_of_the_sdk	parameter check	the parameters covariant by the type parameter of `List` in the `add`, `insert` and `remove` of a `ListMixin<int>` take a value of the wrong type, as in dart2js
+3	1313_the_keyword_covariant_of_another_supertype	parameter check	the methods of the mixins take a value of the wrong type, as in dart2js

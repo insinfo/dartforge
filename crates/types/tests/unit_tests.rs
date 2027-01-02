@@ -641,6 +641,102 @@ fn corpus_invalid_overrides() {
     );
 }
 
+/// The compilers take the keyword `covariant` of the supertypes of the class for the member
+/// that it inherits or that a mixin gives it (FE142). Each program was run by the VM 3.6.2
+/// and 3.14.5.
+#[test]
+fn covariance_of_an_implementation_from_other_supertypes() {
+    const DECLARATIONS: &str = "
+        class Impl { void p(int x) {} void n({int? x}) {} void s(String x) {} }
+        mixin PMixin { void p(int x) {} }
+        mixin NMixin { void n({int? x}) {} }
+        mixin Empty {}
+        abstract class Wide { void p(Object? x); }
+        abstract class Cov { void p(covariant Object? x); }
+        abstract class Both implements Wide, Cov {}
+        mixin AddsCov implements Cov {}
+        mixin AddsWide implements Wide {}
+        mixin OnWide on Wide {}
+        class Base implements Wide { void p(covariant Object? x) {} }
+        class WideBase implements Wide { void p(Object? x) {} }
+        abstract class CovInt { void s(covariant int x); }
+        abstract class CovTop { void s(covariant Object? x); }
+        abstract class Named { void n({Object? x}); }
+        abstract class CovNamed { void n({covariant Object? x}); }
+        class CovNamedBase { void n({covariant Object? x}) {} }
+        mixin AddsNamed implements CovNamed {}
+        class Setter { set v(int x) {} }
+        abstract class CovSetter { set v(covariant Object? x); }
+        mixin AddsSetter implements CovSetter {}
+        class Accessors { int get v => 0; set v(int x) {} }
+        abstract class CovField { covariant Object? v; }
+    ";
+    let accepted = [
+        "class C extends Impl implements Both {}",
+        "class C extends Impl with AddsWide, AddsCov {}",
+        "class C extends Impl implements Wide, Cov {}",
+        "class C extends Impl implements Cov, Wide {}",
+        "class C extends Base with PMixin, OnWide {}",
+        "class C extends Base with OnWide, PMixin {}",
+        "class C extends WideBase with AddsCov, PMixin {}",
+        "class C = WideBase with AddsCov, PMixin;",
+        "class C extends WideBase with AddsCov { void p(int x) {} }",
+        "abstract class C extends Wide with AddsCov, PMixin {}",
+        "enum C with PMixin implements Both { a }",
+        "class C extends Impl implements CovInt, CovTop {}",
+        "class C extends Impl with AddsNamed {}",
+        "class C extends Impl with AddsNamed implements Named {}",
+        "class C extends Impl { void n({covariant Object? x}); }",
+        "class C extends CovNamedBase { void n({int? x}) {} }",
+        "class C = Impl with AddsNamed, Empty;",
+        "class C extends Setter with AddsSetter {}",
+        "abstract class S extends Setter implements CovSetter {} class C extends S {}",
+    ];
+    let refused = [
+        "class C extends Accessors implements CovField {}",
+        "abstract class C extends Wide with PMixin {}",
+        "abstract class C extends Wide with PMixin implements Cov {}",
+        "abstract class C extends Wide with PMixin, AddsCov {}",
+        "class C extends WideBase with PMixin implements Cov {}",
+        "class C extends Impl implements Wide {}",
+        "class C extends Impl implements CovInt {}",
+        "class C extends Impl implements CovNamed {}",
+        "class C extends Impl with Empty implements CovNamed {}",
+        "class C = Impl with AddsNamed;",
+        "class C extends CovNamedBase with NMixin {}",
+        "class C extends Setter implements CovSetter {}",
+        "class C = Setter with AddsSetter;",
+        "class C extends Setter { set v(covariant Object? x); }",
+    ];
+    let tmp = tempdir().unwrap();
+    let sdk = mock_sdk(tmp.path());
+    let main_dart = tmp.path().join("main.dart");
+    let all = (accepted.iter().map(|p| (p, false))).chain(refused.iter().map(|p| (p, true)));
+    for (program, expected) in all {
+        fs::write(&main_dart, format!("{DECLARATIONS}{program}")).unwrap();
+        let mut interner = Interner::new();
+        let (prog, _) =
+            dartforge_elements::load::load_lenient(&main_dart, &sdk, None, &mut interner);
+        let mut table = TypeTable::new();
+        table.for_compile = true;
+        let core = CoreTypes::init(&mut table, &prog, &interner);
+        let (outline, _) = resolve_outline(&prog, &interner, &mut table, &core);
+        let lib = prog.entry.unwrap();
+        let classes: Vec<ClassId> = (0..prog.classes.len() as u32)
+            .map(ClassId)
+            .filter(|c| prog.class(*c).library == lib)
+            .collect();
+        let mut found = dartforge_types::override_checks::invalid_overrides(
+            &prog, &interner, &mut table, &core, &outline, &classes,
+        );
+        found.extend(dartforge_types::override_checks::abstract_members(
+            &prog, &interner, &mut table, &core, &outline, &classes,
+        ));
+        let messages: Vec<&str> = found.iter().map(|(_, d)| d.message.as_str()).collect();
+        assert_eq!(!messages.is_empty(), expected, "{program}: {messages:?}");
+    }
+}
+
 /// `types::variance`: variance positions and supertypes (checked against
 /// `dart analyze` 3.6.2, which keeps the written variance even without the
 /// experiment).

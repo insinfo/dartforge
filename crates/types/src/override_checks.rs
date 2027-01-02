@@ -469,41 +469,94 @@ impl Ctx<'_> {
 }
 
 impl Ctx<'_> {
-    /// Whether `own` overrides `base`, the type of the member `overridden`, thanks
-    /// to the `covariant` of the latter, which the member of a mixin does not
-    /// inherit: the CFE takes that of the positional parameters of a method and
-    /// that of a field, for a parameter with a narrower type
-    /// (`checkMethodOverride`, `checkSetterOverride`). The analyzer refuses it.
+    /// The parameters that have the keyword `covariant` in a member `key` of `types` or of
+    /// their supertypes: by position and by name.
+    fn covariant_in(
+        &mut self,
+        types: &[ClassId],
+        key: SymbolId,
+        library: LibraryId,
+    ) -> (Vec<usize>, Vec<SymbolId>) {
+        let (program, outline) = (self.program, self.outline);
+        let private = self.interner.resolve(key).starts_with('_');
+        let (mut positions, mut names) = (Vec::new(), Vec::new());
+        for &t in types {
+            let above = outline.hierarchy.get(t).into_iter();
+            for k in std::iter::once(t).chain(above.flat_map(|d| d.supertypes.keys().copied())) {
+                let class = program.class(k);
+                let Some(&f) = class.instance_members.get(&key) else {
+                    continue;
+                };
+                if !private || class.library == library {
+                    let (p, n) = self.effective_covariant(k, f, key);
+                    positions.extend(p);
+                    names.extend(n);
+                }
+            }
+        }
+        (positions, names)
+    }
+
+    /// Whether the member `m`, of type `own` with its own covariant parameters as
+    /// `Object?`, overrides `overridden`, of type `base`, thanks to the `covariant` of the
+    /// members of `supers`, which the CFE combines. Every parameter of a member that the
+    /// class itself declares has it, but the member of a mixin takes only that of the
+    /// positional parameters of a method and that of a field (`checkMethodOverride`,
+    /// `checkSetterOverride`). The analyzer refuses it.
     fn covariant_in_overridden(
         &mut self,
+        m: Check,
         own: TypeId,
         base: TypeId,
         overridden: Finding,
         key: SymbolId,
+        supers: &[TypeId],
     ) -> bool {
-        if !self.table.for_compile
-            || (self.kind(overridden.function) == Some(Kind::Setter)
-                && self
-                    .program
-                    .function(overridden.function)
-                    .variable
-                    .is_none())
-        {
+        if !self.table.for_compile {
             return false;
         }
-        let (mut positions, _) =
-            self.effective_covariant(overridden.owner, overridden.function, key);
+        if m.mixed_in && self.kind(overridden.function) == Some(Kind::Setter) {
+            let field = self.program.function(overridden.function).variable;
+            let (positions, _) =
+                self.effective_covariant(overridden.owner, overridden.function, key);
+            return field.is_some() && self.narrows(own, base, positions, Vec::new());
+        }
+        let classes: Vec<ClassId> = (supers.iter())
+            .filter_map(|&t| match self.table.get(t) {
+                Type::Interface { class, .. } => Some(*class),
+                _ => None,
+            })
+            .collect();
+        let library = self.program.class(m.declaring).library;
+        let (positions, mut names) = self.covariant_in(&classes, key, library);
+        if m.mixed_in {
+            names.clear();
+        }
+        self.narrows(own, base, positions, names)
+    }
+
+    /// Whether the member type `own` is a subtype of `base` once its parameters `positions`
+    /// and `names` are covariant, those with a narrower type than in `base`.
+    fn narrows(
+        &mut self,
+        own: TypeId,
+        base: TypeId,
+        mut positions: Vec<usize>,
+        mut names: Vec<SymbolId>,
+    ) -> bool {
         let (
             Type::Function {
                 type_params: own_params,
                 positional: own_positional,
                 optional: own_optional,
+                named: own_named,
                 ..
             },
             Type::Function {
                 type_params: base_params,
                 positional: base_positional,
                 optional: base_optional,
+                named: base_named,
                 ..
             },
         ) = (self.table.get(own).clone(), self.table.get(base).clone())
@@ -520,20 +573,68 @@ impl Ctx<'_> {
             renamed.insert(b, t);
         }
         let nth = |a: &[TypeId], b: &[TypeId], i: usize| a.iter().chain(b).nth(i).copied();
-        positions.retain(|&i| {
-            let (Some(o), Some(b)) = (
-                nth(&own_positional, &own_optional, i),
-                nth(&base_positional, &base_optional, i),
-            ) else {
+        let mut narrower = |own: Option<TypeId>, base: Option<TypeId>| {
+            let (Some(own), Some(base)) = (own, base) else {
                 return false;
             };
-            let b = substitute(b, &renamed, self.table);
+            let base = substitute(base, &renamed, self.table);
             let mut env = SubtypeEnv::new(self.table, &self.outline.hierarchy, self.core);
-            is_subtype(o, b, &mut env)
+            is_subtype(own, base, &mut env)
+        };
+        positions.retain(|&i| {
+            narrower(
+                nth(&own_positional, &own_optional, i),
+                nth(&base_positional, &base_optional, i),
+            )
         });
-        let own = self.for_subtype(own, &positions, &[]);
+        let named = |types: &[(SymbolId, TypeId, bool)], name: SymbolId| {
+            types.iter().find(|t| t.0 == name).map(|t| t.1)
+        };
+        names.retain(|&n| narrower(named(&own_named, n), named(&base_named, n)));
+        if positions.is_empty() && names.is_empty() {
+            return false;
+        }
+        let own = self.for_subtype(own, &positions, &names);
         let mut env = SubtypeEnv::new(self.table, &self.outline.hierarchy, self.core);
-        !positions.is_empty() && is_subtype(own, base, &mut env)
+        is_subtype(own, base, &mut env)
+    }
+
+    /// Whether the implementation of type `own` that the class `c` inherits fits the member
+    /// of type `base` of its interface thanks to the `covariant` of some supertype. The CFE
+    /// combines the members of each class and each application of a mixin, and the method
+    /// that checks the argument (a stub) is there. For `c` itself it takes the keyword of
+    /// the positional parameters, and the others only from a declaration of `c`.
+    fn covariant_implementation(
+        &mut self,
+        c: ClassId,
+        own: TypeId,
+        base: TypeId,
+        kind: Kind,
+        key: SymbolId,
+    ) -> bool {
+        if !self.table.for_compile {
+            return false;
+        }
+        let class = self.program.class(c);
+        let library = class.library;
+        // `class C = S with M` is the application of `M`.
+        let alias = class.decl.is_some_and(|d| {
+            let kind = &self.program.unit(d.unit).ast.decl(d.decl).kind;
+            matches!(kind, DeclKind::Class(d) if d.mixin_application)
+        });
+        let applied = class.mixin_classes.len() - usize::from(alias).min(class.mixin_classes.len());
+        let below: Vec<ClassId> = (class.supertype_class.iter())
+            .chain(&class.mixin_classes[..applied])
+            .copied()
+            .collect();
+        let (mut positions, mut names) = self.covariant_in(&below, key, library);
+        if kind != Kind::Setter {
+            positions.extend(self.covariant_in(&[c], key, library).0);
+            if let Some(&f) = class.instance_members.get(&key) {
+                names.extend(self.effective_covariant(c, f, key).1);
+            }
+        }
+        self.narrows(own, base, positions, names)
     }
 }
 
@@ -546,6 +647,8 @@ struct Check {
     ty: TypeId,
     declaring: ClassId,
     span: Span,
+    /// The member of a mixin, in the class that applies it.
+    mixed_in: bool,
 }
 
 impl Ctx<'_> {
@@ -584,7 +687,7 @@ impl Ctx<'_> {
                 let mut env = SubtypeEnv::new(self.table, &self.outline.hierarchy, self.core);
                 is_subtype(to_sub, expected, &mut env)
             };
-            if !ok && !self.covariant_in_overridden(to_sub, expected, finding, key) {
+            if !ok && !self.covariant_in_overridden(m, to_sub, expected, finding, key, supers) {
                 let code = if the_kind == Kind::Setter {
                     c::INVALID_OVERRIDE_SETTER
                 } else {
@@ -804,6 +907,7 @@ pub fn invalid_overrides(
                             ty: typ,
                             declaring: m,
                             span,
+                            mixed_in: true,
                         },
                         &supers.clone(),
                         &mut diags,
@@ -829,6 +933,7 @@ pub fn invalid_overrides(
                 ty: typ,
                 declaring: cid,
                 span,
+                mixed_in: false,
             };
             cx.check(Check { ..conf }, &supers, &mut diags);
             if let Some(key) = cx.key(f) {
@@ -2073,20 +2178,18 @@ pub fn abstract_members(
                     };
                     // `_inheritCovariance`: the covariance comes from all the
                     // same-named members in the class hierarchy.
-                    let (mut pos, mut names) = cx.effective_covariant(intf, concrete.function, key);
-                    // The CFE also takes the covariance of the interface's own
-                    // parameter: the class gets a stub that checks the argument.
-                    if cx.table.for_compile {
-                        let (p, n) = cx.effective_covariant(mem.owner, mem.function, key);
-                        pos.extend(p);
-                        names.extend(n);
-                    }
+                    let seen_by = match cx.table.for_compile {
+                        true => cx.declaring_class(concrete),
+                        false => intf,
+                    };
+                    let (pos, names) = cx.effective_covariant(seen_by, concrete.function, key);
                     let to_sub = cx.for_subtype(concrete_type, &pos, &names);
                     let ok = {
                         let mut env = SubtypeEnv::new(cx.table, &outline.hierarchy, core);
                         is_subtype(to_sub, member_type, &mut env)
                     };
-                    if !ok {
+                    if !ok && !cx.covariant_implementation(intf, to_sub, member_type, the_kind, key)
+                    {
                         let code = if the_kind == Kind::Setter {
                             c::INVALID_IMPLEMENTATION_OVERRIDE_SETTER
                         } else {
